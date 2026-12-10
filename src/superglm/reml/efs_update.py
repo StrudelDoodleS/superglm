@@ -191,6 +191,12 @@ class EFSComponentState:
         state._validate_weights()
         return state
 
+    def apply(self, local_beta: NDArray[np.float64]) -> NDArray[np.float64]:
+        """``S b`` for the component's own coefficients."""
+        if "penalty" not in self.__dict__:  # an identity's, not formed
+            return local_beta
+        return self.penalty @ local_beta
+
     def quadratic(self, local_beta: NDArray[np.float64]) -> float:
         """``b' S b`` for the component's own coefficients."""
         if "penalty" not in self.__dict__:  # an identity's, not formed

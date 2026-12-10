@@ -481,8 +481,8 @@ class _SmoothingSearch:
         self.chunk_size = None if chunk_size is None else layout_chunk_size(layout, chunk_size)
         self.phase_recorder = phase_recorder
         self.reuse_session = _DenseObservedReuseSession(owns_design=True)
-        # The levels of the large random effect that the rounds' fits eliminate first, until the
-        # search leaves the rounds (``_hand_over``); None keeps full matrices throughout.
+        # The levels of the large random effect that the search's fits eliminate first, until
+        # ``_hand_over``; None keeps full matrices throughout.
         self.levels = large_effect(
             layout,
             self.reuse_session.pass_factors(),
@@ -696,10 +696,10 @@ class _SmoothingSearch:
         return self._adopt(self._evidence_at(self.state.lambdas, self.state.fit, memo))
 
     def _hand_over(self) -> None:
-        """Leave the rounds: the accepted fit takes full matrices, and so does every fit after it.
+        """The accepted fit takes full matrices, and so does every fit after it.
 
-        The finish, the caps' assessment and the result read a fit in more ways than a round
-        does. The past fits keep no matrices (``compact_coefficient_history``).
+        The caps' assessment and the result read a fit in more ways than a round or the
+        finish does. The past fits keep no matrices (``compact_coefficient_history``).
         """
         if self.levels is None:
             return
@@ -768,7 +768,6 @@ class _SmoothingSearch:
         terminal_endpoint_directions: Mapping[str, EndpointDirectionEvidence] | None = None,
     ) -> DistributionalEFSResult:
         """The search's result at the accepted state."""
-        self._hand_over()
         self._release_held_caps()  # a result names every cap still pressed
         evidence = self.state.evidence
         endgame = self.endgame_outcome
@@ -796,6 +795,7 @@ class _SmoothingSearch:
             and getattr(getattr(self.family, "capabilities", None), "continuous_curvature", False)
             else StopSlope()
         )
+        self._hand_over()
         return _efs_result(
             layout=self.layout,
             config=self.outer_config,
@@ -1442,7 +1442,6 @@ class _SmoothingSearch:
             return None
         # An early finish that stalls leaves no trace: the rounds go on from where it
         # started, with the budget and endpoint trials the plateau's finish would have had.
-        self._hand_over()
         mark = self._mark() if self.aitken == "running" else None
         outcome, stalled = self._endgame_from_here(budget)
         if stalled and mark is not None:
@@ -1564,6 +1563,7 @@ class _SmoothingSearch:
             cap_tolerance=self.outer_config.tolerance,
             endpoint_trial=self._endpoint_names,
             entry=self._take_entry(),
+            levels=self.levels,
         )
 
     def _take_entry(self) -> EntryGradient | None:
@@ -1889,7 +1889,6 @@ class _SmoothingSearch:
         """
         if not self._rejection_hands_off("objective_rejected", pending=1):
             return False
-        self._hand_over()
         entry = entry_gradient(
             self.family,
             self.layout,

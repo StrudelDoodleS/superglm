@@ -1,14 +1,15 @@
 """A random effect of many levels is eliminated first in a SuperLSS fit's smoothing search.
 
-Its block of the curvature is diagonal, so the search keeps the matrix as an arrow
-(``superglm.solvers._structured.arrow``) instead of a full array. The fit must not change: the
-same rounds, stop and answers, the same rank decisions on hard matrices, and no full array
-before the search hands its last fit over.
+Its block of the curvature is diagonal, so the search, its rounds and its Newton finish, keeps
+the matrix as an arrow (``superglm.solvers._structured.arrow``) instead of a full array. The fit
+must not change: the same rounds, steps, stop and answers, the same rank decisions on hard
+matrices, and no full array before the result takes the search's last fit.
 """
 
 import math
 import warnings
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -25,8 +26,10 @@ from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.results.solver import DenseSolverConfig
-from superglm.distributional.smoothing import initialization, loop
+from superglm.distributional.smoothing import initialization, loop, newton
+from superglm.distributional.smoothing.derivatives import laml_derivatives, laml_pass_inputs
 from superglm.distributional.solver.assembly import GroupedGeometryAccumulator
+from superglm.distributional.solver.binned_rows import BinnedRows
 from superglm.features import RandomEffect
 from superglm.reml.efs_update import EFSComponentState, wood_fasiolo_update
 from superglm.solvers._structured.arrow import (
@@ -58,7 +61,9 @@ def _book():
     y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
     names = [f"g{level:02d}" for level in g]
     region = [f"r{level % 3}" for level in g]
-    return pd.DataFrame({"x": x, "twin": x, "g": names, "h": names[::-1], "region": region}), y
+    noise = np.random.default_rng(5).uniform(size=ROWS)
+    columns = {"x": x, "twin": x, "g": names, "h": names[::-1], "region": region, "noise": noise}
+    return pd.DataFrame(columns), y
 
 
 def _model(mean=None, theta=None, offset=None, **options):
@@ -88,8 +93,7 @@ def _same_predictions(left, right):
     np.testing.assert_allclose(one, other, rtol=1e-9)
 
 
-@pytest.fixture(scope="module")
-def both():
+def _both_ways(model=_model, **options):
     """One model fitted on full matrices and on an arrow, and the full arrays each fit formed."""
     fitted, formed = [], []
     for threshold in (LEVELS + 1, LEVELS):
@@ -100,14 +104,38 @@ def both():
             hand_over = loop._SmoothingSearch._hand_over
 
             def counted(self, handed=handed):
-                handed.append((self.levels, Arrow.conversions))
+                handed.append((self.levels, Arrow.conversions, len(self.history)))
                 hand_over(self)
 
             patched.setattr(loop._SmoothingSearch, "_hand_over", counted)
             before = Arrow.conversions
-            fitted.append(_fit())
+            fitted.append(_fit(model(), **options))
             formed.append((before, handed, Arrow.conversions))
     return fitted, formed
+
+
+@pytest.fixture(scope="module")
+def both():
+    return _both_ways()
+
+
+def _assert_the_same_search(full, arrow):
+    """The same rows, whichever matrices the search kept."""
+    a, b = full._model.smoothing, arrow._model.smoothing
+    assert (a.converged, a.convergence_reason) == (b.converged, b.convergence_reason)
+    for attribute in ("stage", "step_source", "accepted", "backtracks", "coefficient_fit_indices"):
+        assert [getattr(row, attribute) for row in a.history] == [
+            getattr(row, attribute) for row in b.history
+        ]
+    for one, other in zip(a.history, b.history, strict=True):
+        assert dict(other.lambdas_after) == pytest.approx(dict(one.lambdas_after), rel=1e-8)
+        if one.gradient is not None:
+            assert dict(other.gradient) == pytest.approx(dict(one.gradient), rel=1e-6, abs=1e-9)
+            assert dict(other.gradient_certificate) == pytest.approx(
+                dict(one.gradient_certificate), rel=1e-6
+            )
+    assert b.objective == pytest.approx(a.objective, rel=1e-12)
+    return a, b
 
 
 # The fit.
@@ -116,9 +144,8 @@ def both():
 def test_the_fit_is_the_one_full_matrices_give(both):
     full, arrow = both[0]
     left, right = (model._model.fit_state for model in (full, arrow))
-    a, b = left.smoothing, right.smoothing
-    assert a.converged and a.convergence_reason == b.convergence_reason
-    assert len(a.history) == len(b.history) > 4
+    a, b = _assert_the_same_search(full, arrow)
+    assert a.converged and a.newton_iterations == b.newton_iterations == 2
     for attribute in ("iterations", "convergence_reason", "backtracking_steps"):
         assert [getattr(fit, attribute) for fit in a.coefficient_fits] == [
             getattr(fit, attribute) for fit in b.coefficient_fits
@@ -150,15 +177,17 @@ def test_what_leaves_the_search_is_what_full_matrices_leave(both):
 
 
 def test_the_search_forms_no_full_array(both):
-    """None in the rounds, whatever their number; the last fit's three where they end.
+    """None in the rounds or the finish, whatever their number; the last fit's three at the result.
 
-    Kills a reader of the search that asks an arrow for an array, and a fit handed over twice.
+    Kills a reader of the search that asks an arrow for an array, a finish on full matrices and
+    a fit handed over twice.
     """
     (_full, arrow), ((_, kept, _), (before, handed, after)) = both
-    assert all(levels is None for levels, _formed in kept)
-    (levels, at_the_end), *later = handed
-    assert levels is not None and all(again is None for again, _formed in later)
-    assert len(arrow._model.smoothing.history) > 4
+    smoothing = arrow._model.smoothing
+    assert smoothing.newton_iterations > 0 and len(smoothing.history) > 4
+    assert all(levels is None for levels, _formed, _rows in kept)
+    ((levels, at_the_end, rows),) = handed
+    assert levels is not None and rows == len(smoothing.history)
     assert at_the_end == before
     assert after == before + 3
 
@@ -229,6 +258,158 @@ def test_an_aliased_column_is_decided_as_on_full_matrices(monkeypatch):
         arrow.solver_result.coefficients, full.solver_result.coefficients, rtol=1e-9, atol=1e-9
     )
     _same_predictions(*fits)
+
+
+# The finish.
+
+
+def _handed_to_the_finish(monkeypatch, model):
+    """A search on an arrow, at the arguments of its finish."""
+    caught = {}
+
+    def stopped(*args, **kwargs):
+        caught.update(kwargs, args=args)
+        raise InterruptedError
+
+    monkeypatch.setattr(chunks, "LARGE_EFFECT_LEVELS", LEVELS)
+    monkeypatch.setattr(loop, "run_newton_endgame", stopped)
+    with pytest.raises(InterruptedError):
+        _fit(model)
+    return caught
+
+
+@pytest.mark.parametrize(("case", "formed"), [("gradient", 0), ("rows", 1), ("hessian", 1)])
+def test_a_finish_differentiates_as_on_full_matrices(case, formed, monkeypatch):
+    """The gradient, its certificate and the step's Hessian, beside a straight line's columns.
+
+    The rows read the inverse where the tables decline them, and the exact Hessian multiplies
+    by it: each forms it once. Kills a trace, a leverage or the mode's response that leaves out
+    the strip, the levels' variances or the block between two levels.
+    """
+    caught = _handed_to_the_finish(
+        monkeypatch, _model(mean=[s("x", k=8), "noise", re("g")], theta=[s("x", k=5), "noise"])
+    )
+    if case == "rows":
+        monkeypatch.setattr(BinnedRows, "leverage_jobs", lambda *_args: None)
+    (family, layout, y, plan), state = caught["args"], caught["state"]
+    assert isinstance(state.fit.terminal_rank, ArrowRank)
+    full = state.fit.dense()
+    before, passes = Arrow.conversions, []
+    inputs = [laml_pass_inputs(layout, state.lambdas, fit) for fit in (state.fit, full)]
+    for fit, read in zip((state.fit, full), inputs, strict=True):
+        matrices = newton._derivative_matrices(layout, fit, caught["reuse_session"], None)
+        passes.append(
+            laml_derivatives(
+                family, layout, y, plan, lambdas=state.lambdas, fit=fit, dense_matrices=matrices,
+                want_hessian=case == "hessian", inputs=read,
+            )
+        )  # fmt: skip
+    assert Arrow.conversions - before == formed
+    (effect,) = [part for part in inputs[0].components if part.name == "mean:g#wiggle"]
+    assert ("penalty" in vars(effect)) == (case == "hessian")  # an identity of levels by levels
+    found, expected = passes
+    for name in ("gradient", "gradient_certificate", "score_term", "penalty_hessian"):
+        np.testing.assert_allclose(getattr(found, name), getattr(expected, name), rtol=1e-9)
+    if case == "hessian":
+        np.testing.assert_allclose(found.hessian, expected.hessian, rtol=1e-9)
+        np.testing.assert_allclose(
+            found.hessian_certificate, expected.hessian_certificate, rtol=1e-6
+        )
+
+
+@pytest.mark.parametrize("share", [0.98, 1.02])
+def test_a_step_is_admitted_as_on_full_matrices(share):
+    """On either side of the penalty whose half the data cancel in a direction of the levels.
+
+    Kills a test that reads the levels' diagonal alone, which each side passes.
+    """
+    matrix = _arrow()
+    full = matrix.toarray()
+    inverse = np.linalg.inv(full)[matrix.levels, matrix.levels]
+    penalty = np.zeros(len(full))
+    penalty[matrix.levels] = share * 2.0 / np.linalg.eigvalsh(inverse)[-1]
+    answers = []
+    for kept, found in ((matrix, decompose_arrow(matrix)), (full, rank.decompose_gram(full))):
+        fit = SimpleNamespace(
+            coefficient_face=None,
+            terminal_rank=found,
+            terminal_penalized_curvature=kept,
+            terminal_data_curvature=raised(kept, -penalty),
+        )
+        answers.append(newton._admits_penalty_hessian(fit))
+    assert (2.0 * matrix.d - penalty[matrix.levels]).min() > 0.0
+    assert answers == [share < 1.0] * 2
+
+
+def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
+    """An early finish that stalls on both Hessians, the rounds after it and a second finish.
+
+    The one array before the result is the exact Hessian's inverse. Kills full matrices kept, or
+    formed again, once a finish is rewound.
+    """
+    real, finishes = loop.run_newton_endgame, []
+
+    def stalling():
+        runs = []
+
+        def finish(*args, **kwargs):
+            outcome = real(*args, **kwargs)
+            runs.append(outcome.newton_iterations)
+            return replace(outcome, kind="gradient_unresolved") if len(runs) <= 2 else outcome
+
+        monkeypatch.setattr(loop, "run_newton_endgame", finish)
+        finishes.append(runs)
+        return _model()
+
+    (full, arrow), (_, (before, handed, after)) = _both_ways(stalling)
+    _a, b = _assert_the_same_search(full, arrow)
+    assert len(finishes[1]) == 3 and min(finishes[1]) > 0 and finishes[0] == finishes[1]
+    ((levels, at_the_end, rows),) = handed
+    assert levels is not None and rows == len(b.history)
+    assert (at_the_end, after) == (before + 1, before + 4)
+
+
+def test_a_pressed_cap_is_assessed_on_full_matrices(monkeypatch):
+    """A curve of noise goes to its cap: its face, and the fits after it, are the full matrices'.
+
+    Kills a face built on an arrow.
+    """
+    assessed = []
+    original = loop._try_joint_exact_face
+
+    def seen(*args, **kwargs):
+        assessed.append(type(kwargs["current_fit"].penalty))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "_try_joint_exact_face", seen)
+    (full, arrow), (_, (before, handed, after)) = _both_ways(
+        lambda: _model(theta=[s("x", k=5), s("noise", k=6)])
+    )
+    _a, b = _assert_the_same_search(full, arrow)
+    assert b.terminal_fit.coefficient_face.component_names == ("theta:noise#wiggle",)
+    assert assessed == [np.ndarray] * 2
+    (levels, at_the_cap, rows), *later = handed
+    assert levels is not None and at_the_cap == before and rows < len(b.history)
+    assert later and all(again is None for again, _formed, _rows in later)
+    assert after == before + 3
+
+
+def test_a_plain_search_s_slope_reads_the_arrow(monkeypatch):
+    """Where no finish is asked for. Kills full matrices formed before the slope is measured."""
+    slopes = []
+    original = loop.fellner_schall_stop_slope
+
+    def seen(*args, **kwargs):
+        slopes.append((Arrow.conversions, original(*args, **kwargs)))
+        return slopes[-1][1]
+
+    monkeypatch.setattr(loop, "fellner_schall_stop_slope", seen)
+    (full, arrow), (_, (before, _handed, after)) = _both_ways(outer="efs")
+    _assert_the_same_search(full, arrow)
+    (_, one), (formed, other) = slopes
+    assert formed == before and after == before + 3
+    assert other.gradient == pytest.approx(dict(one.gradient), rel=1e-6)
+    assert other.certificate == pytest.approx(dict(one.certificate), rel=1e-6)
 
 
 # The choice.
@@ -436,6 +617,13 @@ def test_a_factor_gives_the_full_matrix_s_numbers():
     inverse = np.linalg.inv(full)
     np.testing.assert_allclose(np.asarray(found.pseudo_inverse()), inverse, rtol=1e-9, atol=1e-13)
     np.testing.assert_allclose(found.pseudo_inverse().diagonal(), np.diag(inverse), rtol=1e-11)
+    np.testing.assert_allclose(found.pseudo_inverse() @ rhs[:, 0], inverse @ rhs[:, 0], rtol=1e-9)
+    squares = np.sum(inverse[matrix.levels, matrix.levels] ** 2)
+    assert found.pseudo_inverse().level_squares() == pytest.approx(squares, rel=1e-11)
+    others = np.array([0, FIRST + COUNT, FIRST + COUNT + 1])
+    np.testing.assert_allclose(
+        found.pseudo_inverse()[matrix.levels, others], inverse[matrix.levels][:, others], rtol=1e-9
+    )
     overlap = np.sum(np.abs(inverse) * np.abs(full))
     assert found.pseudo_inverse().overlap(abs(matrix)) == pytest.approx(overlap, rel=1e-11)
     full_rank = found.dense(full)

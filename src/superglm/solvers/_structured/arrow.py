@@ -26,6 +26,7 @@ the order of elimination does not change. Anywhere else the caller decides on th
 from __future__ import annotations
 
 from collections.abc import Iterator
+from copy import copy
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
 from typing import Any
@@ -68,6 +69,11 @@ class _Blocks:
         """The entries between two lists of levels."""
         raise NotImplementedError
 
+    @property
+    def levels(self) -> slice:
+        first = int(self.structured_indices[0])
+        return slice(first, first + len(self.d))
+
     def __len__(self) -> int:
         return self.shape[0]
 
@@ -77,8 +83,8 @@ class _Blocks:
         values[self.structured_indices] = self.d
         return values
 
-    def __getitem__(self, key: tuple[slice, slice]) -> NDArray:
-        """The entries at two slices of coefficients, as an array."""
+    def __getitem__(self, key: tuple[slice | NDArray, slice | NDArray]) -> NDArray:
+        """The entries at two slices or lists of coefficients, as an array."""
         levels = np.zeros(len(self), dtype=bool)
         levels[self.structured_indices] = True
         # Each coefficient's position among the levels, or among the others.
@@ -110,19 +116,28 @@ class Arrow(_Blocks, SymmetricBlockOperator):
         others = np.concatenate((np.arange(first), np.arange(stop, width)))
         return cls(border, strip, diagonal, others, np.arange(first, stop))
 
-    @property
-    def levels(self) -> slice:
-        first = int(self.structured_indices[0])
-        return slice(first, first + len(self.d))
-
     def _with(self, border: NDArray, strip: NDArray, diagonal: NDArray) -> Arrow:
-        return Arrow(border, strip, diagonal, self.small_indices, self.structured_indices)
+        """The arrow of these blocks at the same coefficients: the blocks are its own to keep."""
+        arrow = copy(self)
+        for name, block in (("A", border), ("C", strip), ("d", diagonal)):
+            object.__setattr__(arrow, name, _read_only(np.asarray(block, dtype=np.float64)))
+        return arrow
 
     def _level_block(self, rows: NDArray, columns: NDArray) -> NDArray:
         block = np.zeros((len(rows), len(columns)))
         shared, row, column = np.intersect1d(rows, columns, return_indices=True)
         block[row, column] = self.d[shared]
         return block
+
+    def toarray(self) -> NDArray:
+        _Blocks.conversions += 1
+        small, large = self.small_indices, self.structured_indices
+        full = np.zeros(self.shape)
+        full[np.ix_(small, small)] = self.A
+        full[np.ix_(large, small)] = self.C
+        full[np.ix_(small, large)] = self.C.T
+        full[large, large] = self.d
+        return full
 
     def __matmul__(self, values: NDArray) -> NDArray:
         return self.matvec(values)
@@ -257,6 +272,20 @@ class ArrowInverse(_Blocks):
         block[row, column] += self.pivots[shared]
         return block
 
+    def __matmul__(self, values: NDArray) -> NDArray:
+        small, large = values[self.small_indices], values[self.structured_indices]
+        product = np.empty(values.shape)
+        product[self.small_indices] = self.A @ small + self.C.T @ large
+        own = self.pivots * large + self.spread @ (self.spread.T @ large)
+        product[self.structured_indices] = self.C @ small + own
+        return product
+
+    def level_squares(self) -> float:
+        """The sum of the squares of the levels' block."""
+        rows = np.sum(self.spread * self.spread, axis=1)
+        crossed = self.spread.T @ self.spread
+        return float(np.sum(self.pivots * (self.pivots + 2.0 * rows)) + np.sum(crossed * crossed))
+
     def overlap(self, other: Arrow) -> float:
         """``sum |inverse| |other|`` over the arrow's entries, the only ones ``other`` has."""
         border, strip, levels = (
@@ -384,13 +413,7 @@ class ArrowRank(RankDecomposition):
         norm's reciprocal.
         """
         inverse = self.cholesky_factor.inverse
-        rows = np.sum(inverse.spread * inverse.spread, axis=1)
-        squares = (
-            np.sum(inverse.A**2)
-            + 2.0 * np.sum(inverse.C**2)
-            + np.sum(inverse.pivots * (inverse.pivots + 2.0 * rows))
-            + np.sum((inverse.spread.T @ inverse.spread) ** 2)
-        )
+        squares = np.sum(inverse.A**2) + 2.0 * np.sum(inverse.C**2) + inverse.level_squares()
         floor = 0.99 / float(np.sqrt(squares))
         return float(np.nextafter(1.0 / floor, np.inf)) if self._clears(floor) else None
 
@@ -468,6 +491,11 @@ def decompose_arrow(matrix: Arrow, *, residual_tol: float = 1e-6) -> ArrowRank |
         parameter_null_basis=_freeze(np.zeros((width, 0))),
         structural_aliases=_freeze(np.zeros(width, dtype=bool), dtype=bool),
     )
+
+
+def is_positive_definite(matrix: Arrow) -> bool:
+    """Whether a Cholesky factor of ``matrix`` completes."""
+    return is_finite(matrix) and _Factor.of(matrix) is not None
 
 
 # Questions asked of an array or of an arrow.
@@ -554,6 +582,7 @@ __all__ = [
     "decompose_arrow",
     "frobenius_norm",
     "is_finite",
+    "is_positive_definite",
     "largest_column_norm",
     "proved_indefinite",
     "raised",

@@ -428,9 +428,10 @@ class BinnedRows:
         for t, u, form, x, y in forms:
             q, term_t = terms[t]
             r, term_u = terms[u]
-            local = inverse[
-                _shifted(term_t.columns, slices[q]), _shifted(term_u.columns, slices[r])
-            ]
+            at, beside = _shifted(term_t.columns, slices[q]), _shifted(term_u.columns, slices[r])
+            # A one-hot term's own pair reads the diagonal alone (``_diagonal_table``).
+            own = t == u and term_t.one_hot
+            local = inverse.diagonal()[at] if own else inverse[at, beside]
             scale = 2.0 if q == r and t != u else 1.0
             if form == "dot":
                 term_x, term_y = terms[x][1], terms[y][1]
@@ -489,7 +490,7 @@ class BinnedRows:
                 continue
             columns = np.r_[tuple(_shifted(term.columns, slices[r]) for term in dense)]
             for q, terms in enumerate(self._terms):
-                local = inverse[slices[q]][:, columns]
+                local = inverse[slices[q], columns]
                 for term in terms:
                     if q == r and not term.dense:
                         local[term.columns] *= 2.0
@@ -1011,10 +1012,11 @@ def _joined(parts: list) -> NDArray[np.float64]:
 def _diagonal_table(term_t: _Term, term_u: _Term, local: NDArray) -> NDArray[np.float64]:
     """``(T_t V T_u')[a, a]`` for every table row ``a``: what a pair reading the same rows reads.
 
-    Two one-hot terms read ``V``'s diagonal (zero at the base level, which reads a zero row).
+    Two one-hot terms read ``V``'s diagonal (zero at the base level, which reads a zero row);
+    ``local`` may be that diagonal.
     """
     if term_t.one_hot:
-        return np.append(np.diagonal(local), 0.0)
+        return np.append(local if local.ndim == 1 else np.diagonal(local), 0.0)
     return np.einsum("ij,ij->i", cast(NDArray, term_t.table) @ local, cast(NDArray, term_u.table))
 
 
