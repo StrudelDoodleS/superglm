@@ -12,7 +12,8 @@ import copy
 import itertools
 import math
 import numbers
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, Literal, NamedTuple
 
@@ -259,20 +260,58 @@ def _ends_cross(rules: ConstraintRules, at: Mapping[ChangePoint, float]) -> bool
     return False
 
 
-def combinations(spec: Any) -> Combinations:
+def searched(terms: Mapping[Any, Any]) -> dict[ChangePoint, tuple]:
+    """The positions each change point of the built ``terms`` is tried at, lowest first.
+
+    One on several terms is tried at the positions they all have, as the first has them.
+    """
+    found: dict[ChangePoint, tuple] = {}
+    for spec in terms.values():
+        for point in rules_of(spec).change_points:
+            own = candidates(spec, point)
+            found[point] = _in_common(found[point], own) if point in found else own
+    return found
+
+
+def _in_common(ours: tuple, theirs: tuple) -> tuple:
+    """The positions of ``ours`` that are in ``theirs`` too: places to rounding, or levels."""
+    if ours and theirs and all(isinstance(x, float) for x in (*ours, *theirs)):
+        at = np.array(theirs)
+        near = _shape_rule_rows.knot_rounding(at)
+        return tuple(x for x in ours if np.min(np.abs(at - x)) <= near)
+    both = [x for x in ours if x in theirs]
+    return tuple(both) if both == [x for x in theirs if x in ours] else ()
+
+
+def joined(possible: Iterable[list[dict[ChangePoint, Any]]]) -> list[dict[ChangePoint, Any]]:
+    """Every choice of one combination per term that puts a shared change point in one place."""
+    whole: list[dict[ChangePoint, Any]] = [{}]
+    for placeable in possible:
+        whole = [
+            {**before, **after}
+            for before, after in itertools.product(whole, placeable)
+            if all(before.get(point, x) == x for point, x in after.items())
+        ]
+    return whole
+
+
+def combinations(spec: Any, tried: Mapping[ChangePoint, tuple] | None = None) -> Combinations:
     """Every combination of positions of a built term's change points, lowest first.
 
-    Each is built a change point at a time, and one the term's rules refuse is left out as it
-    stands, with the message. One whose only fault is two change points the wrong way round,
-    or one at an end of the range, where the rules have no room for it, is in neither list.
-    Once there are more than ``MAX_COMBINATIONS`` the rest are not built.
+    ``tried`` are the positions to try, all of the term's own when left out. Each combination
+    is built a change point at a time, and one the term's rules refuse is left out as it
+    stands, with the message. One whose only fault is two change points the wrong way round, or one
+    at an end of the range, where the rules have no room for it, is in neither list. Once
+    there are more than ``MAX_COMBINATIONS`` the rest are not built.
     """
     rules = rules_of(spec)
     points = rules.change_points
     every = candidates(spec)
     ordered = isinstance(spec, OrderedCategorical)
     on_axis = rules_of(spec._basis_spline) if ordered else rules
-    places = [candidates(spec, point) for point in points]
+    if tried is None:
+        tried = searched({None: spec})
+    places = [tried[point] for point in points]
     found = Combinations([], [])
     begun: list[dict[ChangePoint, Any]] = [{}]
     while begun and len(found.placeable) <= MAX_COMBINATIONS:
@@ -298,19 +337,40 @@ def _shown(position: Any) -> str:
     return f"{position:.6g}" if isinstance(position, float) else repr(position)
 
 
-def _count(spec: Any) -> int:
-    """How many combinations a term has, refusing a change point with fewer than two positions."""
-    rules = rules_of(spec)
-    ordered = isinstance(spec, OrderedCategorical)
-    degree = (spec._basis_spline if ordered else spec).degree
-    for rule in rules:
+@contextmanager
+def _naming(name: Any) -> Iterator[None]:
+    """Name the term ``name`` in what a check of it refuses."""
+    try:
+        yield
+    except ValueError as why:
+        raise ValueError(f"feature {name!r}: {why}") from None
+
+
+def _refuse_low_degree(spec: Any) -> None:
+    degree = getattr(spec, "_basis_spline", spec).degree
+    for rule in rules_of(spec):
         if rule.change_points and rule.kind != "flat":
             _shape_rule_rows.refuse_low_degree(rule.kind, degree, rule.describe())
-    found = combinations(spec)
-    if len(found.placeable) > MAX_COMBINATIONS:
-        return len(found.placeable)
-    for point in rules.change_points:
-        left = list(dict.fromkeys(positions[point] for positions in found.placeable))
+
+
+def _refuse_different_knots(point: ChangePoint, specs: Mapping[Any, Any], name: Any) -> None:
+    """Refuse a ``point`` of two terms with no position in common but the ends of the range."""
+    (owner, theirs), spec = next(iter(specs.items())), specs[name]
+    own, every = candidates(spec, point), candidates(spec)
+    inside = set(own).difference((every[0], every[-1]))
+    if inside and inside.isdisjoint(_in_common(own, candidates(theirs, point))):
+        same = "levels, in the same order" if isinstance(spec, OrderedCategorical) else "knots"
+        raise ValueError(
+            f"{point!r} is also on {owner!r}, and the two terms have no position in common inside "
+            f"the range; give them the same {same}, or declare a second change_point() for {name!r}"
+        )
+
+
+def _refuse_few_positions(spec: Any, found: Combinations, placeable: list[dict]) -> None:
+    """Refuse a change point of a term that has fewer than two positions in ``placeable``."""
+    ordered = isinstance(spec, OrderedCategorical)
+    for point in rules_of(spec).change_points:
+        left = list(dict.fromkeys(positions[point] for positions in placeable))
         if len(left) > 1:
             continue
         where = f"1 position to search ({_shown(left[0])})" if left else "0 positions to search"
@@ -322,27 +382,45 @@ def _count(spec: Any) -> int:
         at, why = next(((x, why) for x, why in refused if x not in left), (None, ""))
         reason = f"; {_shown(at)} could not be placed: {why}" if why else ""
         raise ValueError(f"{point!r} leaves {where}; {advice}{reason}")
-    return len(found.placeable)
 
 
-def check_combinations(specs: Mapping[Any, Any]) -> None:
-    """Refuse change points the built terms ``specs`` leave too few or too many positions for."""
-    owners: dict[ChangePoint, Any] = {}
-    counts: dict[Any, int] = {}
-    for name, spec in specs.items():
-        points = rules_of(spec).change_points
-        for point in points:
-            if owners.setdefault(point, name) != name:
+def check_combinations(
+    specs: Mapping[Any, Any], inputs: Mapping[Any, Hashable] | None = None
+) -> None:
+    """Refuse change points the built terms ``specs`` leave too few or too many positions for.
+
+    ``inputs`` names the input of every term, where that is not its own name.
+    """
+    terms = {name: spec for name, spec in specs.items() if rules_of(spec).change_points}
+    owners: dict[ChangePoint, dict[Any, Any]] = {}
+    for name, spec in terms.items():
+        for point in rules_of(spec).change_points:
+            on = owners.setdefault(point, {})
+            on[name] = spec
+            first = next(iter(on))
+            if first != name and (inputs is None or inputs[first] != inputs[name]):
                 raise ValueError(
-                    f"{point!r} is used on {owners[point]!r} and on {name!r}; a change point is "
+                    f"{point!r} is used on {first!r} and on {name!r}; a change point is "
                     f"one position on one input. Declare a second change_point() for {name!r}"
                 )
-        if points:
-            try:
-                counts[name] = _count(spec)
-            except ValueError as why:
-                raise ValueError(f"feature {name!r}: {why}") from None
+    for name, spec in terms.items():
+        with _naming(name):
+            _refuse_low_degree(spec)
+            for point in rules_of(spec).change_points:
+                _refuse_different_knots(point, owners[point], name)
+    tried = searched(terms)
+    found = {name: combinations(spec, tried) for name, spec in terms.items()}
+    counts = {name: len(term.placeable) for name, term in found.items()}
     total = math.prod(counts.values())
+    if max(counts.values(), default=0) <= MAX_COMBINATIONS:
+        shares = {name for on in owners.values() if len(on) > 1 for name in on}
+        together = joined(found[name].placeable for name in terms if name in shares)
+        for name, spec in terms.items():
+            with _naming(name):
+                _refuse_few_positions(
+                    spec, found[name], together if name in shares else found[name].placeable
+                )
+        total = len(together) * math.prod(counts[name] for name in counts if name not in shares)
     if total > MAX_COMBINATIONS:
         *first, last = map(repr, counts)
         names = f"{', '.join(first)} and {last}" if first else last
