@@ -13,7 +13,9 @@ one thread during fits; an integer caps to that many; ``native`` disables
 capping.  Wide designs the structured backend can take (a RandomEffect or
 FactorSmooth term) release the automatic cap once they reach the measured p³
 break-even; every other design keeps it below 2,500 columns, its row passes
-running on the worker pool (``_parallel``).
+running on the worker pool (``_parallel``).  A ``SuperLSS`` fit keeps it at every
+width: its dense kernels alternate between NumPy's and SciPy's BLAS, whose two
+pools of spinning threads hold each other up.
 """
 
 from __future__ import annotations
