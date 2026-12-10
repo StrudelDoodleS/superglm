@@ -838,9 +838,9 @@ def test_a_cap_reaches_a_held_level_on_what_is_scored():
 
 
 def test_a_cap_holds_on_a_held_level_that_nothing_smooths():
-    """Level B's responses sit at one value, so no row moves most of its curve's coefficients.
+    """Level B's responses sit at one value, so its curve is zero, whatever its coefficients.
 
-    Left to drift, they grow until the curve, which adds them to almost nothing, leaves the cap.
+    Fitted to the rounding the curve reads them at, they grow until it leaves the cap.
     """
     rng = np.random.default_rng(0)
     df = pd.DataFrame({"a": rng.integers(0, 41, 4000) / 4.0, "r": rng.choice(["A", "B"], 4000)})
@@ -856,7 +856,8 @@ def test_a_cap_holds_on_a_held_level_that_nothing_smooths():
         terms=[owner, other, sg.interaction(owner, other)],
     ).fit(df, y, max_iter=12)
     ratio = np.diff(_slices(model, [{"r": "A"}, {"r": "B"}]), axis=0)
-    assert np.abs(ratio).max() <= np.log(1.25) + 1e-6
+    assert model.result.converged
+    assert np.abs(ratio).max() <= np.log(1.25) + 1e-9
 
 
 @pytest.mark.parametrize("kind", KINDS)
