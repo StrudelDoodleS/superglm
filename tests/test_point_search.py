@@ -11,6 +11,7 @@ from sklearn.model_selection import KFold
 
 import superglm as sg
 from superglm.model import change_point_ops
+from superglm.solvers.irls_direct import _fit
 from tests.test_change_point_fit import criterion
 
 matplotlib.use("Agg")
@@ -83,6 +84,7 @@ def test_the_fit_is_the_one_with_the_place_typed(case, method, options):
     assert_same_fit(found, fitted(report.position), X)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("declare", "places"),
     [
@@ -91,18 +93,41 @@ def test_the_fit_is_the_one_with_the_place_typed(case, method, options):
         (lambda p: age(constraint=knee(p)).kink(at=p), 5),
         (lambda p: age(constraint=C.increasing.below(p) & C.increasing.above(p)).jump(at=p), 28),
         (lambda p: age(constraint=C.convex.below(p) & C.convex.above(p)).kink(at=p), 6),
+        (lambda p: age().jump(at=p), 29),
     ],
-    ids=["typed kink and a rule", "cap", "corner", "a rule each side", "a bend each side"],
+    ids=["typed kink", "cap", "corner", "a rule each side", "a bend each side", "a jump to zero"],
 )
 def test_each_place_is_compared_on_its_own_fit(declare, places):
     """``fit`` takes its smoothing as given, so a place's fit is the one with it typed."""
     X, y = book(n=600)
+    y[X.age >= 40] = 0.0
     point = sg.change_point()
     found = model(declare(point), spline_penalty=50.0).fit(X, y).change_point(point)
     assert len(found.candidates) == places
     values = [criterion(model(declare(x), spline_penalty=50.0).fit(X, y)) for x in found.candidates]
     assert found.position == found.candidates[int(np.argmin(values))]
-    np.testing.assert_allclose(found.criterion, np.array(values) - min(values), atol=1e-6)
+    np.testing.assert_allclose(found.criterion, np.array(values) - min(values), atol=1e-3)
+
+
+def test_more_places_need_no_more_weighted_systems(monkeypatch):
+    built, real = [], _fit.build_centered_system
+
+    def counted(**arguments):
+        built.append(None)
+        return real(**arguments)
+
+    for module in (_fit, change_point_ops):
+        monkeypatch.setattr(module, "build_centered_system", counted, raising=False)
+    X, y = book()
+
+    def systems(within):
+        built.clear()
+        point = sg.change_point(within=within)
+        fitted = model(age().jump(at=point), spline_penalty=50.0).fit(X, y)
+        assert fitted.change_point(point).position == 25.0
+        return len(built)
+
+    assert systems((24, 26)) == systems(None)
 
 
 def test_places_are_compared_at_the_smoothing_of_the_fit_without_the_point():

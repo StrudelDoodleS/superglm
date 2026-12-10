@@ -554,6 +554,7 @@ def failing(monkeypatch, places):
         return replace(output[0], converged=False, termination_reason="constraint_infeasible"), None
 
     monkeypatch.setattr(change_point_ops, "fit_irls_direct", fit)
+    monkeypatch.setattr(change_point_ops._Refits, "stepped", lambda *_: None)
 
 
 def test_one_position_left_by_the_other_is_not_one_the_data_fail_to_locate(monkeypatch):
@@ -648,7 +649,9 @@ def test_the_payload_is_strict_json(monkeypatch):
     assert replace(found, dispersion=np.nan).to_dict()["dispersion"] is None
 
 
+@pytest.mark.pins_behaviour
 def test_the_frame_has_a_row_for_each_position():
+    """Its deviances are the typed fits', as near as a search reads them."""
     X, y, exposure = turn_book(n=600)
     rows = {"offset": np.log(exposure)}
     point = sg.change_point()
@@ -659,7 +662,7 @@ def test_the_frame_has_a_row_for_each_position():
     assert len(frame) == 14
     inside = frame["position"][1:-1]
     typed = [model(turn(p)).fit(X, y, **rows, tol=1e-10).result.deviance for p in inside]
-    np.testing.assert_allclose(frame["deviance"][1:-1], typed, rtol=1e-7)
+    np.testing.assert_allclose(frame["deviance"][1:-1], typed, rtol=1e-4)
     assert frame["criterion"].min() == 0.0
     assert tuple(frame["position"][frame["about_as_well"]]) == found.about_as_well
     missing = replace(found, criterion=(None,) * 14).to_frame()

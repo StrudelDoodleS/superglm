@@ -24,7 +24,7 @@ _SAME_LENGTH = 1e-9
 
 @dataclass(frozen=True)
 class Refit:
-    """One combination's full fit.
+    """One combination's fit.
 
     ``rise`` is its criterion less the base fit's. A ``"failed"`` fit does not meet its rules and
     has none; a ``"not_converged"`` one meets them and counts at the value it reached. ``fit`` is

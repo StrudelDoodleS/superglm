@@ -612,8 +612,8 @@ holds for it, with these differences:
 - **A kink is tried at the spline's interior knots.** The spline follows a gentle
   corner by itself, so expect `the data do not locate it` unless the corner is
   sharp.
-- **`within=` makes the search quicker,** as each place takes a fit. A jump on an
-  age column of 82 values adds 82 fits; `within=(20, 35)` leaves 16.
+- **`within=` makes the search quicker.** A jump on an age column of 82 values is
+  tried at 82 places; `within=(20, 35)` leaves 16.
 - **A jump that fits about as well is within 7.35 of the best,** and a kink within
   3.84. Both are conventional cut-offs.
 - **The place is found at the smoothing of the fit without it.** The model is then
@@ -724,7 +724,9 @@ nearly always binds, found or typed.
 Each position takes one more fit, at smoothing already chosen. One change point
 on a term with 12 knots adds 14 fits. Two on the same term add about 105.
 `within=` cuts the positions, and adds a fit for each end it leaves out.
-Cross-validation multiplies this by the number of folds.
+Cross-validation multiplies this by the number of folds. In a `SuperGLM` most of
+these fits are quick: they start from the fit without the rules, and end once
+the numbers they are compared on are settled.
 
 ### On a distributional model
 
