@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 
 from superglm._lambda_box import LAMBDA_CEILING, LAMBDA_FLOOR, relative_bounds
 from superglm.distributional._common import frozen_float_mapping
+from superglm.distributional._score import stop_scale
 from superglm.distributional.results.endpoint_evidence import (
     EFSAccelerationOutcome,
     EndpointAssessmentFailureReason,
@@ -106,6 +107,8 @@ class DistributionalEFSConfig:
     # name not listed has unit 1.
     relative_box: bool = False
     lambda_units: tuple[tuple[str, float], ...] = ()
+    # The observations the log-likelihood sums over, which the fit records for ``scale``.
+    observations: float = math.inf
 
     @property
     def stationarity_tolerance(self) -> float:
@@ -113,10 +116,21 @@ class DistributionalEFSConfig:
         # SuperGLM (1e-9) arguments. Each tighter request tightens both bars.
         return self.tolerance * 1e-3 if self.outer == "efs+stationary" else self.tolerance
 
-    def score_bar(self, objective: float) -> float:
+    def scale(self, objective: float) -> float:
+        """What a stationary point's slope, and a flat direction's, are compared with."""
+        return stop_scale(objective, self.observations)
+
+    def score_bar(self, objective: float, certificate: float = 0.0) -> float:
+        """The slope in log lambda that a stationary point may keep.
+
+        A slope known only to ``certificate`` is read no closer than that.
+        """
+        tolerance = self.stationarity_tolerance
         if self.outer == "efs+stationary":
-            return free_score_bar(objective, self.stationarity_tolerance)
-        return self.tolerance * (1.0 + abs(objective))
+            largest = free_score_bar(objective, tolerance)
+        else:
+            largest = tolerance * (1.0 + abs(objective))
+        return min(largest, max(tolerance * self.scale(objective), certificate))
 
     def unit(self, name: str) -> float:
         """Component ``name``'s information unit."""

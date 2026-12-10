@@ -133,7 +133,7 @@ class DistributionalEFSResult:
     A ``stationary`` result is the Newton endgame's: its authority is the
     exact LAML gradient in log lambda, ``terminal_gradient``, projected onto
     the box (``terminal_projected_gradient_norm`` within
-    ``tolerance * (1 + |F|)``); the Fellner--Schall residual may then exceed
+    ``stationarity_bar``); the Fellner--Schall residual may then exceed
     the tolerance. ``smoothing_hessian`` is the exact Hessian at that point
     over ``terminal_gradient``'s names. ``beyond_cap_components`` names
     components released above ``maximum_lambda`` (never above
@@ -181,7 +181,8 @@ class DistributionalEFSResult:
     def stationarity_bar(self) -> float:
         """The projected-gradient bar of the Newton endgame at this objective."""
 
-        return self.config.score_bar(self.objective)
+        certificate = self.terminal_gradient_certificate or {}
+        return self.config.score_bar(self.objective, max(certificate.values(), default=0.0))
 
     def bound_pressure(self) -> tuple[tuple[str, str], ...]:
         """``(name, "floor" | "ceiling")`` for each component a bound held back.

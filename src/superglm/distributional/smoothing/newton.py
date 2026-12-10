@@ -1304,7 +1304,7 @@ def run_newton_endgame(
             bound_window=0.0,
         )
         fs_stepped = certificate >= np.abs(gradient)
-        score_bar = config.score_bar(objective)
+        score_bar = config.score_bar(objective, float(np.max(certificate, initial=0.0)))
         blocking = certificate > score_bar
         ranks_by_name = {
             component.name: component.rank for component in current.evidence.components
@@ -1322,7 +1322,7 @@ def run_newton_endgame(
                 step_bound=config.max_log_step if stationary else None,
                 gradient_bar=None
                 if stationary
-                else max(0.1 * tolerance, FLAT_DIRECTION_FREEZE_FLOOR) * score_scale,
+                else max(0.1 * tolerance, FLAT_DIRECTION_FREEZE_FLOOR) * config.scale(objective),
             )
 
         freeze = classify(derivatives.penalty_hessian if stationary else estimate)
