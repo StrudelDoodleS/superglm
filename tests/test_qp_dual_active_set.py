@@ -45,7 +45,7 @@ def _reference(H, g, A, b):
 def test_many_more_rows_than_coefficients_reach_their_optimum(size):
     H, g, A, b = _capped_surface(*size)
     result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
-    assert result.converged
+    assert result.converged and not result._budget_hits
     np.testing.assert_allclose(result.beta, _reference(H, g, A, b), rtol=0, atol=1e-9)
     assert np.linalg.matrix_rank(A[result.active_set]) == len(result.active_set)
 
@@ -63,19 +63,55 @@ def test_a_warm_start_from_the_wrong_rows_reaches_the_same_optimum():
     H, g, A, b = _capped_surface(7, 20, 0.1)
     opposite = qp.solve_constrained_qp(H, -g, A, b, max_iter=200).active_set
     result = qp.solve_constrained_qp(H, g, A, b, opposite, max_iter=200)
-    assert result.converged
+    assert result.converged and not result._budget_hits
     np.testing.assert_allclose(result.beta, _reference(H, g, A, b), rtol=0, atol=1e-9)
 
 
-def test_a_coefficient_the_rank_rule_drops_leaves_the_rest_their_optimum():
-    """Two columns alike, read alike by every row: the fit and the rows know only their sum."""
+def test_a_nearly_flat_fit_meets_its_rows_within_the_certificates_tolerance():
+    """A cap of two rows that nearly agree, on a fit of condition 1e4."""
+    H, g = np.array([[0.857, -0.407], [-0.407, 0.194]]), np.array([-0.395, -3.97])
+    rows = np.array([[0.213, -1.23], [0.213, -1.23], [-0.391, 1.48]])
+    A, b = np.vstack([rows, -rows]), np.array([0.163, 0.166, -0.237, -0.306, -0.246, 0.213])
+    result = qp.solve_constrained_qp(H, g, A, b)
+    assert result.converged
+    # The optimum is the corner where the second row and the third meet their bounds.
+    np.testing.assert_allclose(rows @ result.beta, [0.246, 0.246, -0.213], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("apart", [0.0, 1e-9])
+def test_a_coefficient_the_rank_rule_drops_leaves_the_rest_their_optimum(apart):
+    """Two columns all but alike, read alike by every row: the fit and the rows know their sum."""
     H, g, A, b = _capped_surface(7, 20, 0.1)
-    twice = np.r_[np.arange(len(g)), 0]
-    result = qp.solve_constrained_qp(H[np.ix_(twice, twice)], g[twice], A[:, twice], b, None, 200)
-    assert result.converged and result.rank == len(g) < result.width
-    np.testing.assert_allclose(
-        A[:, twice] @ result.beta, A @ _reference(H, g, A, b), rtol=0, atol=1e-9
-    )
+    last = np.eye(len(g))[0] + apart * np.random.default_rng(0).normal(size=len(g))
+    twice = np.column_stack([np.eye(len(g)), last])
+    A = np.column_stack([A, A[:, 0]])
+    result = qp.solve_constrained_qp(twice.T @ H @ twice, g @ twice, A, b, None, 200)
+    assert result.converged and not result._budget_hits
+    assert result.rank == len(g) < result.width
+    read = A[:, :-1] @ _reference(H, g, A[:, :-1], b)
+    np.testing.assert_allclose(A @ result.beta, read, rtol=0, atol=1e-7 if apart else 1e-9)
+
+
+def test_a_solve_that_does_not_converge_still_meets_its_rows():
+    """The last coefficient moves every row and not the fit, which the dual method cannot use."""
+    H, g, A, b = _capped_surface(8, 24, 0.02)
+    A = np.column_stack([A, np.repeat([1.0, -1.0], len(A) // 2)])
+    H, g = scipy.linalg.block_diag(H, 0.0), np.r_[g, 0.0]
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    assert not result.converged and np.all(A @ result.beta >= b - 1e-9)
+
+
+@pytest.mark.pins_behaviour
+def test_a_coefficient_only_the_rows_read_is_not_held_at_zero():
+    """A row may be met through a coefficient the fit does not move. The dual method holds it at
+    zero, so the primal loop finds the optimum, and without it nothing is certified."""
+    H, g = np.diag([1.0, 1.0, 0.0]), np.array([1.0, 1.0, 0.0])
+    A = np.array([[-1.0, 0.0, 1.0]] * 2 + [[0.0, -1.0, 1.0]] * 2 + [[0.0, 0.0, -1.0]])
+    b = np.array([-0.5, -0.6, -0.5, -0.6, -10.0])
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    assert result.converged
+    np.testing.assert_allclose(result.beta[:2], 1.0, rtol=0, atol=1e-9)
+    assert not qp.solve_constrained_qp(H, g, A, b, max_iter=1).converged
 
 
 @pytest.mark.pins_behaviour

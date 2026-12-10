@@ -495,25 +495,44 @@ def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
+def _recorded_solves(monkeypatch):
+    """The results of every quadratic program a fit solves from here on."""
+    from superglm.solvers.irls_direct import _qp
+
+    solve, results = _qp.solve_constrained_qp, []
+
+    def recorded(*args, **kwargs):
+        results.append(solve(*args, **kwargs))
+        return results[-1]
+
+    monkeypatch.setattr(_qp, "solve_constrained_qp", recorded)
+    return results
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_every_solve_under_a_tight_reaching_cap_is_certified(kind, monkeypatch):
     """The cap's rows far outnumber the coefficients, and no step may stop short of its optimum."""
-    from superglm.solvers.irls_direct import _qp
-
-    solve, certified = _qp.solve_constrained_qp, []
-
-    def recorded(*args, **kwargs):
-        result = solve(*args, **kwargs)
-        certified.append(result.converged)
-        return result
-
-    monkeypatch.setattr(_qp, "solve_constrained_qp", recorded)
+    solves = _recorded_solves(monkeypatch)
     df, y, _ = _tensor_data(3000)
     model = _tensor(kind, C.cap(0.95, 1.05).with_interactions).fit(df, y)
     assert model.result.converged
-    assert certified and all(certified)
+    assert solves and all(result.converged for result in solves)
     held = _centred_on_training_rows(model, df, B_VALUES)
     assert held.min() >= np.log(0.95) - 1e-9 and held.max() <= np.log(1.05) + 1e-9
+
+
+def test_a_level_without_responses_leaves_every_solve_certified(monkeypatch):
+    """Its effect has no finite value, so one coefficient, which no row reads, is dropped."""
+    solves = _recorded_solves(monkeypatch)
+    df, y, _ = _tensor_data(3000)
+    df["r"] = np.where(np.arange(len(df)) < 30, "N", "S")
+    y[:30] = 0.0
+    a = _spline("a", "ps", C.cap(0.95, 1.05).with_interactions, k=8)
+    b = _spline("b", "ps", k=7)
+    terms = [a, b, sg.ti("a", "b"), sg.cat("r", base="S")]
+    _model(terms, "fit_reml").fit_reml(df, y, max_reml_iter=3)
+    assert any(result.rank < result.width for result in solves)
+    assert all(result.converged for result in solves)
 
 
 @pytest.mark.parametrize("kind", KINDS)

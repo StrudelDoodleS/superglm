@@ -1788,12 +1788,12 @@ def _solve_qp(
 
     # --- The dual method ---
     def by_dual(columns: NDArray) -> QPResult | None:
-        """The dual method's result, certified on ``columns``, or ``None`` where its point does
-        not meet the rows."""
+        """The dual method's result, certified on ``columns``, or ``None`` where no point meets
+        the rows."""
         warm = [] if active_set_init is None else list(active_set_init)
         faces = (blocks, block_zero_face, zero_meets)
         found = _dual_active_set(decomposition, beta_unc, A, b, warm, tol, structure, faces)
-        if found is None or not _is_feasible(A, found[0], b, tol, abs_A=abs_A):
+        if found is None:
             return None
         beta, active, steps = found
         certified, _ = _certifies_kkt_point(
@@ -1805,7 +1805,6 @@ def _solve_qp(
             active,
             tol,
             abs_A[:, columns],
-            feasible=True,
         )
         return _result(beta, active, steps, certified)
 
@@ -2247,8 +2246,8 @@ def _solve_qp(
             departed=departed,
         )
         return replace(retry, n_iter=used + retry.n_iter)
-    # The loop can drift where ``H`` is flat, to a point that meets the rows only by rounding.
-    if many and dual is None:
+    # A point that leaves its rows is no use to a fit; the dual method's meets them.
+    if many and dual is None and not _is_feasible(A, beta, b, tol, abs_A=abs_A):
         dual = by_dual(np.arange(p))
     if dual is not None:
         return replace(dual, n_iter=used + dual.n_iter, _budget_hits=int(used == max_iter))
