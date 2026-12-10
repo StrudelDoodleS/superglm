@@ -17,7 +17,6 @@ those builders' rows, which exist at every degree.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from typing import NamedTuple
 
 import numpy as np
 import scipy.linalg
@@ -35,16 +34,8 @@ from superglm.features.constraint import ConstraintRules, ConstraintSpec
 from superglm.types import LinearConstraintSet
 
 ShapePiece = tuple[str, float, float]
-
-
-class SlopeLimit(NamedTuple):
-    """Bounds on the slope of the log curve on [lo, hi], per unit of the input."""
-
-    lo: float
-    hi: float
-    least: float
-    most: float
-
+# Where a slope limit applies, and the least and the most the log curve's slope may be there.
+SlopeLimit = tuple[float, float, float, float]
 
 _SIGN = {"increasing": 1.0, "decreasing": -1.0, "convex": 1.0, "concave": -1.0}
 _DIRECTION = ("increasing", "decreasing")
@@ -215,7 +206,7 @@ def slope_limits(
 ) -> list[SlopeLimit]:
     """The step limits given a distance (``per=``), placed as :func:`shape_pieces` places rules."""
     return [
-        SlopeLimit(
+        (
             *_placed(
                 rule,
                 lo,
@@ -224,7 +215,7 @@ def slope_limits(
                 warning_feature=warning_feature,
                 stacklevel=stacklevel + 1,
             ),
-            *rule.slope,
+            *rule._slope,
         )
         for rule in rules
         if rule.per is not None

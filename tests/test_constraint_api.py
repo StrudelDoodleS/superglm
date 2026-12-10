@@ -211,7 +211,7 @@ def test_per_must_be_a_distance(per):
 
 def test_a_slope_limit_keeps_a_small_change_over_a_small_distance():
     """Mutation: ``log(1 + up)`` reads 1e-17 as no rise at all."""
-    (least, most) = C.max_step(1e-17, per=1e-17).slope
+    (least, most) = C.max_step(1e-17, per=1e-17)._slope
     assert most == pytest.approx(1.0, rel=1e-12) and least == pytest.approx(-1.0, rel=1e-12)
     with pytest.raises(ValueError, match="per=1e-320 is too short"):
         C.max_step(0.02, per=1e-320)

@@ -75,7 +75,7 @@ class ConstraintSpec:
         return (self.lo, self.hi)
 
     @property
-    def slope(self) -> tuple[float, float]:
+    def _slope(self) -> tuple[float, float]:
         """The least and the most a ``max_step`` lets the log curve change per unit of the input."""
         assert self.bounds is not None and self.per is not None
         up, down = self.bounds
@@ -305,7 +305,7 @@ def _max_step(up: float, down: float | None = None, *, per: float | None = None)
             f"max_step needs per > 0, a distance in the input's own units, got per={per!r}"
         )
     rule = replace(rule, per=float(per))
-    if not all(map(math.isfinite, rule.slope)):
+    if not all(map(math.isfinite, rule._slope)):
         raise ValueError(f"per={per!r} is too short a distance for {rule.describe()} to limit")
     return rule
 

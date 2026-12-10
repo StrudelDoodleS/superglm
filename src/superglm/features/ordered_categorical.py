@@ -977,7 +977,7 @@ class OrderedCategorical:
                     up, down = cast(tuple[float, float], rule.bounds)
                     least, most = np.log(1.0 - down), np.log(1.0 + up)
                 else:
-                    least, most = np.outer(rule.slope, np.diff(own)[inside])
+                    least, most = np.outer(rule._slope, np.diff(own)[inside])
             blocks += [D, -D]
             bounds += [np.full(len(D), least), np.full(len(D), -most)]
         return np.vstack(blocks), np.concatenate(bounds)

@@ -31,7 +31,6 @@ from superglm.types import GroupInfo, LambdaPolicy, LinearConstraintSet, TensorM
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from superglm.features._shape_rule_rows import SlopeLimit
     from superglm.features._spline_ranges import PolynomialRange
 
 
@@ -135,7 +134,7 @@ class _SplineBase:
     # A rule collection's pieces, slope limits and flat equality rows, resolved on
     # the placed knots at each build (``_spline_subclass_ops.prepare_shape_rules``).
     _shape_pieces: list[tuple[str, float, float]] | None = None
-    _slope_limits: list[SlopeLimit] | None = None
+    _slope_limits: list[tuple[float, float, float, float]] | None = None
     _flat_rows: NDArray | None = None
     # Set on the margin of an interaction on a stretch (``_stretch.stretch_margin``):
     # the equality rows that bring the curve to zero at each stretch end, and the

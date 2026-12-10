@@ -261,9 +261,9 @@ class _SplineRows:
                 if kind != "flat" and max(a, s) < min(b, e)
             ]
             limits = [
-                limit._replace(lo=max(limit.lo, s), hi=min(limit.hi, e))
-                for limit in self.limits
-                if max(limit.lo, s) < min(limit.hi, e)
+                (max(a, s), min(b, e), least, most)
+                for a, b, least, most in self.limits
+                if max(a, s) < min(b, e)
             ]
             if not on_stretch and not limits:
                 continue

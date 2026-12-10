@@ -236,7 +236,7 @@ def _warn_extended_limits(
     """
     if spec.extrapolation != "extend" or has_natural_ends(spec):
         return
-    if any(limit.lo == spec._lo or limit.hi == spec._hi for limit in limits):
+    if any(lo == spec._lo or hi == spec._hi for lo, hi, _, _ in limits):
         rules = " & ".join(rule.describe() for rule in rules_of(spec) if rule.per is not None)
         warn_feature(
             f"{rules} holds inside the fitted range [{spec._lo:g}, {spec._hi:g}]; with "
