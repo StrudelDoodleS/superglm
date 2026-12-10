@@ -16,19 +16,67 @@ model = SuperGLM(
 model.fit(df, y, sample_weight=exposure)
 ```
 
-The same model as one list of terms names the interaction class itself: `ti`
-joins two smooths, and `interaction(spec)` takes any class in the table below.
-See [Declaring terms](specify-features.md#declaring-terms).
+As one list of terms, declare each column once and pass the two term objects to
+`sg.interaction(age, area)`:
 
 ```python
-from superglm import SplineCategorical, SuperGLM, cat, interaction, s
+import superglm as sg
 
-model = SuperGLM(
-    terms=[s("age", k=14), cat("region"), interaction(SplineCategorical("age", "region"))],
+age = sg.s("DrivAge", k=10)
+area = sg.cat("Area", base="A")
+
+model = sg.SuperGLM(
+    family="poisson",
+    terms=[age, area, sg.interaction(age, area)],
+)
+model.fit_reml(df, y)
+```
+
+`sg.interaction(age, area)` picks the same interaction class from the two terms
+as the `interactions=[("DrivAge", "Area")]` tuple does, and gives the identical
+fit. Either order of the two terms is the same declaration. Its name in results
+is `DrivAge:Area` unless `name=` gives another. Assign each term to a name once
+and use that same object in both the term list and `sg.interaction`; passing a
+fresh term object or a column name string is refused.
+
+The same form works in `SuperLSS` for each parameter. Each parameter's
+interaction uses the term objects in that parameter's own list, and one term
+object may be reused in several parameters:
+
+```python
+import superglm as sg
+
+age = sg.s("DrivAge", k=10)
+area = sg.cat("Area", base="A")
+
+family = sg.GammaLS()
+model = sg.SuperLSS(
+    family,
+    family.mean(age, area, sg.interaction(age, area)),
+    family.scale(age, area),
+)
+model.fit_reml(df, y)
+```
+
+The older forms — `sg.interaction(spec)`, `sg.ti(...)`, `features=` and
+`interactions=` — keep working unchanged. Pass an explicit specification when
+you need options on the interaction class itself:
+
+```python
+import superglm as sg
+
+model = sg.SuperGLM(
+    terms=[
+        sg.s("age", k=14),
+        sg.cat("region"),
+        sg.interaction(sg.SplineCategorical("age", "region")),
+    ],
     selection_penalty=0.01,
 )
 model.fit(df, y, sample_weight=exposure)
 ```
+
+See [Declaring terms](specify-features.md#declaring-terms).
 
 ## Auto-detected interaction types
 
@@ -55,6 +103,323 @@ prediction path: fit-time discretization is skipped for them, because the
 margin already lives on at most one score point per level and there is nothing
 for binning to compress. Such pairs also screen — as `ti` and `spline_cat`
 rows on the mapped scores; see [Interaction Screening](screen-interactions.md).
+
+## An interaction on part of a term
+
+Suppose the young drivers of one area claim more than young drivers elsewhere,
+and you do not want that extra loading to reach anyone aged 30 or older. A
+whole-term interaction lets that area's curve move at every age. Putting the
+interaction on a stretch of `DrivAge` keeps it below 30, and it is 1.0 from 30
+upward.
+
+Declare a stretch with `.below(x)`, `.above(x)` or `.within(lo, hi)` on a term
+inside `sg.interaction(...)`:
+
+```python
+import superglm as sg
+
+age = sg.s("DrivAge", k=10)
+area = sg.cat("Area", base="A")
+
+model = sg.SuperGLM(
+    family="poisson",
+    terms=[age, area, sg.interaction(age.below(30), area)],
+)
+model.fit_reml(df, y)
+```
+
+The same declaration works in `SuperLSS`, and one term object can carry a
+stretch in every parameter where it is declared:
+
+```python
+import superglm as sg
+
+age = sg.s("DrivAge", k=10)
+area = sg.cat("Area", base="A")
+
+family = sg.GammaLS()
+model = sg.SuperLSS(
+    family,
+    family.mean(age, area, sg.interaction(age.below(30), area)),
+    family.scale(age, area, sg.interaction(age.below(30), area)),
+)
+model.fit_reml(df, y)
+```
+
+Outside the stretch, the interaction contributes exactly 0 to the linear
+predictor, in the fit and in `predict`, at any covariate value. With a log link
+that is a relativity of exactly 1.0. On a spline, the named end lies outside
+the stretch: `age.below(30)` is exactly 1.0 at 30 and above, `age.above(70)` is
+1.0 up to 70, and `age.within(25, 40)` is 1.0 at 25, at 40 and outside them.
+
+### Worked example and how to read it
+
+On a 40,000-row Poisson fit (log link) where area B runs above area A at all
+ages and carries an extra loading for drivers under 30, `Area[B]` has
+coefficient `0.0676` (`exp(0.0676) = 1.070`). Area B is 1.07 times area A from
+age 30 upward. Against area A, area B's relativity is:
+
+| `DrivAge` | Area B against Area A |
+|---|---|
+| 18 | 1.465 |
+| 22 | 1.408 |
+| 26 | 1.300 |
+| 28 | 1.124 |
+| 29.99 | 1.070 |
+| 30 and upward | 1.070 |
+
+An interaction on a stretch is not centred. The partner's own relativity is its
+relativity outside the stretch, and the interaction is the extra inside it.
+Here `Area[B]` gives the 1.070 relativity from 30 upward, and `DrivAge:Area[B]`
+adds the extra loading below 30.
+
+This reading needs each level of the partner to have positive-weight rows
+outside the stretch. If a level has no row outside the stretch, the data do not
+separate its baseline relativity from its curve inside the stretch, and the
+summary says so. The partner's base level needs some inside the stretch:
+without them the data do not separate the interaction from the `DrivAge` curve
+there, and the summary says that too.
+
+### The fade and the number of knots
+
+At each stretch end, a spline interaction reaches 1.0 smoothly, with no jump
+and no bend: its value and every derivative up to `degree - 1` are zero there.
+For the default cubic spline (`degree=3`), value, slope and curvature are all
+zero at the end. Because the curve must flatten into 1.0 there, a loading that
+drops sharply just before the end is drawn as a slope. A spline of `degree=1`
+has a corner at the end.
+
+The stretch takes the parent term's own `k`, places its spline knots on the
+rows inside the stretch, and never uses more columns than the distinct values
+inside it. Bringing each end smoothly to zero removes columns from that basis:
+
+- `k=10` on `below(30)` gives 8 columns per level for `cr` and 7 for `ps` and
+  `bs` (against 9 on the main effect).
+- `k=10` on `within(25, 60)` gives 6 columns per level for `cr` and 4 for `ps`
+  and `bs`.
+- Three distinct ages inside a stretch give 3 columns per level.
+
+If bringing the ends to zero leaves no coefficient, the fit refuses the term
+and asks you to raise `k` on the parent.
+
+An end beyond the data is dropped with a warning, and the summary prints the
+end that was kept: for example, `within(10, 30)` when `DrivAge` runs from 18 to
+90 is fitted as `below(30)`. A stretch with no positive-weight rows inside it,
+or with every positive-weight row inside it, is refused.
+
+A spline parent with `select=True` is allowed, and so is a parent with a
+fit-time shape rule (`Constraint.fit`): the rule binds that parent's own curve,
+not the interaction. A rule on the other term can reach the interaction too,
+written `.with_interactions`: it then holds inside the stretch and outside it.
+On the term the stretch is of, such a rule is refused. See
+[A rule that reaches the interactions](constrain-a-smooth.md#a-rule-that-reaches-the-interactions).
+
+### Ordered terms
+
+On an `OrderedCategorical` with a spline basis, a stretch is a set of levels
+and the named level is inside it:
+
+```python
+import superglm as sg
+
+bands = ["B1", "B2", "B3", "B4", "B5", "B6"]
+band = sg.term(
+    "Band",
+    sg.OrderedCategorical(order=bands, basis=sg.Spline(k=5)),
+)
+area = sg.cat("Area", base="A")
+
+model = sg.SuperGLM(
+    family="poisson",
+    terms=[band, area, sg.interaction(band.below("B3"), area)],
+)
+model.fit_reml(df, y)
+```
+
+`band.below("B3")` holds `B1`, `B2` and `B3`; `band.above("B4")` holds `B4`
+upward; `band.within("B2", "B4")` holds `B2`, `B3` and `B4`. Every other level
+gets 1.0 (0 on the link scale). A set of levels has no faded end.
+
+The set needs at least two levels with rows (so `band.below("B1")` is refused)
+and cannot hold every level. On a `cr` basis, a set of two levels is a straight
+line and has no smoothing parameter. It is the set named, whether or not each level has
+rows: a declared level outside it gets 1.0 even where the fit saw no row of it.
+
+### A tensor on one stretch or two
+
+Two splines — or an ordered term with a spline basis and a spline — build a
+`TensorInteraction`. Either term, or both, may carry a stretch:
+
+```python
+import superglm as sg
+
+age = sg.s("DrivAge", k=10)
+power = sg.s("VehPower", k=8)
+
+model = sg.SuperGLM(
+    family="poisson",
+    terms=[age, power, sg.interaction(age.below(30), power.above(11))],
+)
+model.fit_reml(df, y)
+```
+
+A margin on a stretch is not centred. If no positive-weight row lies on both
+stretches at once, the summary notes that the data do not determine the
+interaction.
+
+### Two interactions on the same two terms
+
+Two stretches on the same two terms are allowed, and a stretch may sit beside
+the whole-term interaction. Give at least one of them a `name=` so their names
+do not collide:
+
+```python
+import superglm as sg
+
+age = sg.s("DrivAge", k=10)
+area = sg.cat("Area", base="A")
+
+model = sg.SuperGLM(
+    family="poisson",
+    terms=[
+        age,
+        area,
+        sg.interaction(age.below(30), area, name="young"),
+        sg.interaction(age.above(70), area, name="old"),
+    ],
+)
+model.fit_reml(df, y)
+```
+
+Declaring the same stretch twice on the same two columns is refused in both
+`SuperGLM` and `SuperLSS`, including when dropping an end beyond the data makes
+two stretches match. On an ordered term, stretches that share no level and
+between them hold every level are refused beside a partner on its whole term:
+together they repeat the partner's own effect.
+
+A stretch beside the whole-term interaction shares its curve with it. Where the
+data cannot tell the two apart, the smoothing penalties decide how the curve is
+split between them, and each one's test in the summary is about that split.
+
+### What the summary prints
+
+Every reporting surface records where a stretched interaction applies and where
+it is 1.0:
+
+| Engine | Surface | What it prints |
+|---|---|---|
+| `SuperGLM` | `summary()` | one line under the interaction's header |
+| `SuperGLM` | `summary().to_dict()["stretches"]` | dict mapping interaction name to that line (absent without a stretch) |
+| `SuperGLM` | `term_inference(name).stretch` | the same text |
+| `SuperLSS` | `summary()`, `note` column | the same text on each of the interaction's rows, first, before any other note |
+| `SuperLSS` | `term_test(parameter, term).note` and `.to_json()["note"]` | the same text |
+
+The printed text always says `1.0`, whatever the link. Outside the stretch
+nothing is added to the linear predictor, which is a relativity of 1.0 on a log
+link.
+
+In `SuperGLM`, the interaction block of `summary()` reads:
+
+```text
+╠══════════════════════════════════╡ DrivAge:Area ╞═══════════════════════════════════╣
+║                                                                                     ║
+║   on DrivAge below 30: 1.0 from 30 upward                                           ║
+║ DrivAge:Area[B]  [spline, 8 params, chi2(2.9)=19.2, p=<0.001]               ***     ║
+║                    rank=8, edf=2.3, lam=2e+02                                       ║
+║ DrivAge:Area[C]  [spline, 8 params, chi2(0.0)=0.0, p=0.997]                         ║
+║                    rank=8, edf=0.0, lam=1.2e+08                                     ║
+```
+
+In `SuperLSS`, `summary()` places the same text in the `note` column on each of
+the interaction's rows:
+
+```text
+  parameter             term    edf        lambda   statistic   rank  p_value  estimate     se                                     note
+3      mean  DrivAge:Area[B]  3.879  1.394430e+02     132.644  4.747    0.000       NaN    NaN  on DrivAge below 30: 1.0 from 30 upward
+4      mean  DrivAge:Area[C]  0.597  3.365510e+05       1.167  0.886    0.280       NaN    NaN  on DrivAge below 30: 1.0 from 30 upward
+```
+
+The printed lines for the supported forms are:
+
+- `on DrivAge below 30: 1.0 from 30 upward`
+- `on DrivAge above 70: 1.0 up to 70`
+- `on DrivAge within 25 to 40: 1.0 outside it`
+- `on DrivAge below 30: 1.0 from 30 upward; on VehPower above 11: 1.0 up to 11`
+- `on Band below 'B3': 1.0 for every other level` (and `above 'B4'`, `within 'B2' to 'B4'`)
+
+When the data do not determine part of the term, that sentence is added to the
+line:
+
+- `on DrivAge below 30: 1.0 from 30 upward. Area 'C' has no row outside the stretch, so the data do not determine its relativity there`
+- `on DrivAge below 30: 1.0 from 30 upward. Area 'A', the base, has no row inside the stretch, so the data do not separate this interaction from the DrivAge curve there`
+- `on DrivAge below 30: 1.0 from 30 upward; on VehPower above 11: 1.0 up to 11. No row lies on both stretches at once, so the data do not determine this interaction`
+- `on DrivAge below 30: 1.0 from 30 upward. Area 'B' has every response 0 on DrivAge 26 to 29, where its curve is held at its value at DrivAge 25 and tapered to 1.0 at DrivAge 30`
+- at an open end: `... on DrivAge 18 to 21, where its curve is held at its value at DrivAge 22`
+- a gap between claims, or no claim anywhere inside: `... where its curve is left to the smoothing penalty`
+
+When an end beyond the data is dropped, a `UserWarning` reports the kept end:
+
+```text
+Interaction 'DrivAge:Area': within(10, 30) starts below the values of 'DrivAge' (its values run from 18 to 90); it is fitted as below(30)
+```
+
+When a level has no claims on part of the stretch, a `SeparationWarning` names
+the level, the range and how it is held:
+
+```text
+'DrivAge:Area', level 'B': DrivAge 26 to 29 (498 rows, total weight 498, every response 0): held at its value at DrivAge 25 and tapered to 1.0 at DrivAge 30
+```
+
+### Limits
+
+- **Rating-table export.** `SuperGLM` refuses `export_rating_tables` and
+  `rating_table_payload` for a model with a stretched interaction: a rating
+  table's bands have no edge at a stretch end, so a band crossing that end
+  would apply the interaction outside its stretch. Use `model.predict`,
+  or declare the interaction on the whole term if you need to export a rating
+  table. `SuperLSS` does not export curve-by-levels (`SplineCategorical`) or
+  tensor (`TensorInteraction`) interactions, stretched or not. That parameter is
+  left out with a note in `payload.omitted`, and the remaining parameters are
+  exported; if no parameter qualifies, the call raises `ValueError`.
+- **A level with no claims on part of the stretch.** If a level has no claims
+  between its last claim and a faded end, its curve is held at its value at
+  that last claim and brought down to 1.0 at the end with no step. The curve
+  can have a corner at the last claim. Beside the edge of
+  the data (an open end) or on a set of ordered levels, it is held flat at the
+  nearest claim. A gap with claims on both sides inside the stretch, or a level
+  with no claims anywhere inside the stretch, is named and left to the
+  smoothing penalty. The claim-free rows remain in the fit and pull the held
+  value down, more strongly when those rows make up a large share of the
+  level's data.
+- **Separation hold scope and unwarned cases.** In `SuperLSS`, the hold applies
+  to a negative binomial's `mean` and `theta` and to a Tweedie's `mean` and
+  `dispersion`, under log links, and to no other parameter. Two claim-free
+  cases on a stretch emit no warning today: a level with no claims anywhere
+  outside the stretch (in either engine), and a stretched interaction in
+  Tweedie's `power` alone (which has no hold). An exact binomial fit with one
+  row per distinct value names a claim-free range and leaves the curve there to
+  the smoothing penalty; the binned fit holds it. `separation="ignore"` leaves
+  these curves free in both engines; `separation="error"` refuses the design in
+  `SuperGLM` only (in `SuperLSS` it warns and fits).
+- **Which kinds of term take no stretch.** Only splines of kind `cr`, `ps` or
+  `bs` with a single penalty order `m`, a `degree` of at least 1 and no
+  `polynomial_ranges`, and
+  `OrderedCategorical` terms with such a spline basis, take a stretch.
+  Unordered `Categorical`, `Numeric`, `Polynomial`, `Piecewise`, `RandomEffect`,
+  `NaturalSpline` (`kind="ns"`), `cr_cardinal`, multi-order penalties
+  (`m=(1, 2)`), splines with `polynomial_ranges`, and an `OrderedCategorical`
+  whose basis has `select=True` all refuse a stretch. `decompose=True` on a
+  `TensorInteraction` is not available on a stretch. A stretch cannot stand
+  alone in `terms=`; put the whole term in `terms=` and pass the stretch inside
+  `sg.interaction(...)`. A stretch must also lie inside the parent's
+  `boundary=`.
+- **The editor.** The model editor opens a model with a stretched interaction,
+  does not edit the interaction, and refuses structural changes (knots, basis,
+  range, collapse, reference level) to its parents. Refitting after a change to
+  another term keeps the interaction on its stretch.
+- **`SuperLSS.term_inference`.** As with whole-term interactions,
+  `SuperLSS.term_inference` does not accept an interaction (report it as a
+  surface instead).
 
 ## Choosing a factor-varying curve
 
@@ -570,8 +935,9 @@ every response 0): held at its value at VehAge 22`. A range the fit cannot hold
 is named too, as "left to the smoothing penalty". The hold applies whatever
 else bounds the term, a selection penalty included. `separation="ignore"`
 leaves these curves free, as earlier versions did, and `separation="error"`
-refuses the design. To let the data shape these ranges, merge the level into a
-similar one or drop the interaction.
+refuses the design in `SuperGLM` (in `SuperLSS` it warns and fits). To let the
+data shape these ranges, merge the level into a similar one or drop the
+interaction.
 
 ## Hierarchical make/model/trim data
 

@@ -780,6 +780,24 @@ def _require_distinct_level_texts(model: SuperGLM) -> None:
             )
 
 
+def _require_whole_term_interactions(model: SuperGLM) -> None:
+    """An interaction on a stretch is exactly 1.0 outside it, which a table's bands cannot keep.
+
+    The bands have no edge at a stretch end, so a band there holds values on
+    both sides of it and gives them one relativity: the table would apply the
+    interaction outside its stretch.
+    """
+    from superglm.features._stretch import stretch_texts
+
+    for name, text in stretch_texts(model._interaction_specs).items():
+        raise NotImplementedError(
+            f"Interaction {name!r} cannot be exported: it is {text}, and a rating table's "
+            "bands have no edge at a stretch end, so a band there would apply the interaction "
+            "outside its stretch. Rate with model.predict, or declare the interaction on the "
+            "whole term to export a table."
+        )
+
+
 def _require_unclamped_response_export(model: SuperGLM) -> None:
     """``clip_mu`` bounds a binomial mean, and a bound is not a factor.
 
@@ -2140,6 +2158,7 @@ def build_rating_table_payload(
     _require_unclamped_response_export(model)
     # Also the model alone, and before the banding passes a refused term would waste.
     _require_distinct_level_texts(model)
+    _require_whole_term_interactions(model)
 
     native_X = X
     frame = as_eager_frame(X)

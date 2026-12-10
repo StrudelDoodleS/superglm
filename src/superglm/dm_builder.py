@@ -449,36 +449,6 @@ def auto_detect_features(
     logger.info("\n".join(lines))
 
 
-# How each term kind pairs in an interaction. A smoothed ordinal pairs as its
-# spline: ``add_interaction`` refuses an OrderedCategorical without one first.
-_INTERACTION_KINDS = {
-    "spline": "spline",
-    "ordered": "spline",
-    "polynomial": "polynomial",
-    "numeric": "numeric",
-    "categorical": "categorical",
-}
-
-# The interaction class each pair of parent kinds builds. An asymmetric pair is
-# listed in one orientation (spline first, categorical second) and matched
-# either way round; ``add_interaction`` passes the parents in this orientation.
-_INTERACTION_CLASSES: dict[tuple[str, str], str] = {
-    ("spline", "categorical"): "SplineCategorical",
-    ("polynomial", "categorical"): "PolynomialCategorical",
-    ("numeric", "categorical"): "NumericCategorical",
-    ("categorical", "categorical"): "CategoricalInteraction",
-    ("numeric", "numeric"): "NumericInteraction",
-    ("polynomial", "polynomial"): "PolynomialInteraction",
-    ("spline", "spline"): "TensorInteraction",
-}
-
-
-def _spec_kind(spec: FeatureSpec) -> str:
-    """Classify a feature spec into one of the four canonical kinds, else its class name."""
-    kind = _INTERACTION_KINDS.get(getattr(spec, "_term_kind", None))
-    return type(spec).__name__ if kind is None else kind
-
-
 def _shared_row_support(B_csr, supports: dict | None):
     """``detect_row_support`` once per basis object within one build.
 
@@ -640,21 +610,12 @@ def add_interaction(
         raise ValueError(f"Parent feature not found: {feat2}")
     refuse_unsupported_interaction_parents(feat1, feat2, specs)
 
-    from superglm.features import interaction
+    from superglm.features.interaction import TensorInteraction, interaction_class
 
-    kind1 = _spec_kind(specs[feat1])
-    kind2 = _spec_kind(specs[feat2])
-    if (kind1, kind2) in _INTERACTION_CLASSES:
-        parents, cls = (feat1, feat2), getattr(interaction, _INTERACTION_CLASSES[kind1, kind2])
-    elif (kind2, kind1) in _INTERACTION_CLASSES:
-        parents, cls = (feat2, feat1), getattr(interaction, _INTERACTION_CLASSES[kind2, kind1])
-    else:
-        raise TypeError(
-            f"Cannot create interaction between {kind1} "
-            f"and {kind2}. Supported: {', '.join('+'.join(k) for k in _INTERACTION_CLASSES)}."
-        )
+    cls, swapped = interaction_class(specs[feat1], specs[feat2])
+    parents = (feat2, feat1) if swapped else (feat1, feat2)
     # Only a tensor takes keyword arguments; every other pair drops them.
-    ispec = cls(*parents, **kwargs) if cls is interaction.TensorInteraction else cls(*parents)
+    ispec = cls(*parents, **kwargs) if cls is TensorInteraction else cls(*parents)
     iname = name or f"{parents[0]}:{parents[1]}"
 
     if iname in interaction_specs:

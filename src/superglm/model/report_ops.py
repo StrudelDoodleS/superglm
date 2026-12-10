@@ -16,6 +16,7 @@ from superglm.diagnostics.convergence import (
     stop_report,
 )
 from superglm.distributions import scale_is_known
+from superglm.features._stretch import stretch_texts
 from superglm.inference._term_helpers import (
     ordered_level_fit,
     spline_group_enrichment,
@@ -586,9 +587,14 @@ def summary(
         model_info["tweedie_phi"] = tw_pr.phi_hat
         model_info["tweedie_profile_nll"] = tw_pr.nll
 
+    stretches = stretch_texts(model._interaction_specs)
+    if stretches:
+        data["stretches"] = stretches
     editor_inference_stale = bool(model_info.get("editor_inference_stale", False))
     if editor_inference_stale:
         coef_rows = _build_editor_stale_coef_rows(model)
+        for row in coef_rows:
+            row.stretch = stretches.get(row.group)
         _suppress_editor_inference(coef_rows)
         data["standard_errors"] = {"inference_stale": True}
         level_presentation = build_summary_level_display(

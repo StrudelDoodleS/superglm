@@ -12,6 +12,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._weight_units import coefficient_covariance, standard_errors
+from superglm.features._stretch import stretch_texts
 from superglm.features.constraint import held_with, rule_reach, rules_of
 from superglm.inference._metrics_design import MetricsDesign, factor_from_gram, weighted_moments
 from superglm.inference._term_covariance import (
@@ -434,9 +435,11 @@ class _CoefTable:
             self.mark_reach(g, produced)
             rows.extend(produced)
         # Not every producer sets ``estimable``; a blank error always means it is False.
+        stretches = stretch_texts(self.interaction_specs)
         for row in rows:
             if row.se is not None and np.isnan(row.se):
                 row.estimable = False
+            row.stretch = stretches.get(row.group)
         _flag_outsized_errors(rows)
         return rows
 

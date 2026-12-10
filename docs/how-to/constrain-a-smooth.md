@@ -446,7 +446,9 @@ The fit refuses combinations that its rows cannot guarantee, raising a
 - **An interaction limited to a stretch of the ruled term.** Drop the stretch
   from the interaction, or drop `.with_interactions`. (A rule on a stretch of
   the term, such as `C.increasing.above(40).with_interactions`, does reach its
-  interactions.)
+  interactions. An interaction limited to a stretch of the other term, such as
+  `sg.interaction(bonus, age.below(30))`, is not refused: the rule holds inside
+  the stretch, and outside it, where that interaction adds nothing.)
 
 If the ruled column also feeds the model's offset, the rule holds with the
 offset fixed, not across changes to the offset.

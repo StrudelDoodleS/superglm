@@ -281,6 +281,8 @@ class InteractionInference:
     # rules reach it (``.with_interactions``); None otherwise. After fit_path() it ends
     # "(not enforced: fit_path)" for rules a path does not enforce.
     monotone: str | None = None
+    # Where an interaction on a stretch applies and where it is 1.0; None on whole terms.
+    stretch: str | None = None
 
 
 __all__ = [

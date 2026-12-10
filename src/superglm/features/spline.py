@@ -135,6 +135,13 @@ class _SplineBase:
     # knots at each build (``_spline_subclass_ops.prepare_shape_rules``).
     _shape_pieces: list[tuple[str, float, float]] | None = None
     _flat_rows: NDArray | None = None
+    # Set on the margin of an interaction on a stretch (``_stretch.stretch_margin``):
+    # the equality rows that bring the curve to zero at each stretch end, and the
+    # stretch as ``(lo, hi, closed)``, outside which its rows are zero.
+    _stretch_rows: NDArray | None = None
+    _stretch_inside: tuple[float, float, bool] | None = None
+    # Whether that margin is a straight line, which the penalty leaves alone.
+    _straight_margin: bool = False
     # The training basis mean a cap's rows are centred by, stored at each build
     # (``_spline_build.training_basis_mean``).
     _training_basis_mean: NDArray | None = None
@@ -349,12 +356,15 @@ class _SplineBase:
         the basis is left as it is. The main effect's rows include its flat
         stretches (``_flat_rows``). An interaction margin (``main_effect=False``)
         takes them only when the term's rules reach its interactions, where the
-        stretch is then flat in every slice, and never records ``_Z``.
+        stretch is then flat in every slice, and never records ``_Z``. The margin
+        of an interaction on a stretch adds its ends' rows (``_stretch_rows``).
         """
         C = self._constraint_rows()
         flat = self._flat_rows
         if flat is not None and flat.shape[0] and (main_effect or reaches_interactions(self)):
             C = np.vstack([C, flat])
+        if self._stretch_rows is not None:
+            C = np.vstack([C, self._stretch_rows])
         if C.shape[0] == 0:
             return B, omega, self._n_basis, None
         Z = _spline_ranges.constraint_null_space(C)
@@ -588,7 +598,7 @@ class _IntegratedPenaltySpline(_SplineBase):
         With polynomial ranges, the penalty is certified to keep its rank
         under REML's threshold (``certify_penalty_rank``).
         """
-        excluded = _spline_ranges.pinned_intervals(self._polynomial_ranges, self._lo, self._hi)
+        excluded = self._unpenalised_intervals()
         omega = _spline_penalties.build_integrated_derivative_penalty(
             self._knots, self.degree, order, excluded=excluded, intervals=self._penalty_intervals()
         )
@@ -603,17 +613,23 @@ class _IntegratedPenaltySpline(_SplineBase):
 
     def _penalty_root_for_order(self, order: int) -> NDArray:
         """The quadrature root over the unpinned intervals (``integrated_derivative_root``)."""
-        excluded = _spline_ranges.pinned_intervals(self._polynomial_ranges, self._lo, self._hi)
+        excluded = self._unpenalised_intervals()
         return _spline_penalties.integrated_derivative_root(
             self._knots, self.degree, order, excluded=excluded, intervals=self._penalty_intervals()
         )
 
     def _structural_penalty_for_order(self, order: int) -> NDArray:
         """Each unpinned knot interval's block at unit norm (``structural_derivative_penalty``)."""
-        excluded = _spline_ranges.pinned_intervals(self._polynomial_ranges, self._lo, self._hi)
+        excluded = self._unpenalised_intervals()
         return _spline_penalties.structural_derivative_penalty(
             self._knots, self.degree, order, excluded=excluded, intervals=self._penalty_intervals()
         )
+
+    def _unpenalised_intervals(self) -> list[tuple[float, float]]:
+        """The intervals the penalty skips: the ones a range pins, or all of a straight margin."""
+        if self._straight_margin:
+            return [(-np.inf, np.inf)]
+        return _spline_ranges.pinned_intervals(self._polynomial_ranges, self._lo, self._hi)
 
     def _penalty_intervals(self) -> int | None:
         """The base layout's knot intervals, which the penalty's ``hbar`` divides the domain into.

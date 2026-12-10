@@ -473,6 +473,12 @@ class TensorMarginalInfo:
     # cardinal margin normalisation. Earlier and custom margins can omit both.
     penalty_root: NDArray | None = None
     penalty_nullity: int | None = None
+    # On a stretch of its parent (``_stretch.stretch_margin``): the stretch as
+    # ``(lo, hi, closed)``, outside which the margin's rows are exactly zero, and
+    # the parent's range, which the interaction is drawn over. ``lo`` and ``hi``
+    # are then the range of the margin's own spline.
+    inside: tuple[float, float, bool] | None = None
+    drawn: tuple[float, float] | None = None
     # ``(values, index)``: the distinct points the basis was evaluated on and
     # each row's index into them (``distinct_values``).  Set only on a margin
     # ``tensor_marginal_info`` evaluated so, and read with ``getattr``;

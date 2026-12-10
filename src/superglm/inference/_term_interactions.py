@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from superglm.features._stretch import stretch_texts
 from superglm.inference._term_types import InteractionInference
 from superglm.solvers.rank import selected_group_name_set
 
@@ -34,6 +35,7 @@ def _interaction_inference(
     active = any(group.name in selected_names for group in feature_groups)
 
     raw = ispec.reconstruct(beta_combined)
+    stretch = stretch_texts({name: ispec}).get(name)
 
     if "per_level" in raw and "x" in raw:
         return InteractionInference(
@@ -43,6 +45,7 @@ def _interaction_inference(
             x=raw["x"],
             levels=raw["levels"],
             per_level=raw["per_level"],
+            stretch=stretch,
         )
 
     if "pairs" in raw:
@@ -86,6 +89,7 @@ def _interaction_inference(
         name=name,
         kind="surface",
         active=active,
+        stretch=stretch,
     )
 
 

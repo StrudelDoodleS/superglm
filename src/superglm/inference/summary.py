@@ -110,6 +110,8 @@ class _CoefRow:
     monotone: str | None = None  # the term's rules as written, e.g. "increasing & concave", or None
     monotone_engine: str | None = None  # "qp" or "scop"
     monotone_repaired: bool = False
+    # Where an interaction on a stretch applies and where it is 1.0, on each of its rows.
+    stretch: str | None = None
     # Low-credibility advisory: a thin categorical level, or a standard error far above the
     # model's typical one. The name predates issue #239 (renamed under issue #304); renderers no
     # longer report it as a diagnosis.
@@ -803,6 +805,9 @@ class ModelSummary:
                     lines.append(box.row(""))
                 lines.extend((box.group_sep(row.group), box.row("")))
                 lines.extend(box.row(f"  {line}") for line in level_rules.get(row.group, ()))
+                if row.stretch is not None:
+                    wrapped = textwrap.wrap(row.stretch, width=box.W - 2)
+                    lines.extend(box.row(f"  {line}") for line in wrapped)
             prev_group = row.group
             lines.extend(self._text_row(box, row))
         return lines
@@ -905,6 +910,8 @@ class ModelSummary:
             if row.group and row.group != prev_group:
                 parts.append(page.group_separator(row.group))
                 parts.extend(page.rule_line(line) for line in level_rules.get(row.group, ()))
+                if row.stretch is not None:
+                    parts.append(page.rule_line(row.stretch))
             prev_group = row.group
             parts.extend(self._html_row(page, row))
         return parts

@@ -99,7 +99,9 @@ def _spy_on_the_endgame(monkeypatch, outcome=lambda outcome: outcome):
     calls = []
 
     def record_endgame(*args, **kwargs):
-        calls.append(kwargs)
+        # A stalled finish run again on the exact Hessian, from the same state, is one finish.
+        if not calls or kwargs["state"] is not calls[-1]["state"]:
+            calls.append(kwargs)
         return outcome(real_endgame(*args, **kwargs))
 
     monkeypatch.setattr(loop, "run_newton_endgame", record_endgame)
@@ -191,6 +193,46 @@ def test_the_outward_stop_and_the_interior_stop_reach_one_stationary_point(monke
     assert smoothing.convergence_reason == reference.convergence_reason == "stationary"
     assert smoothing.matched_certified
     assert smoothing.objective == pytest.approx(reference.objective, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [{}, {"step_source": "endpoint"}, {"accepted": False}],
+    ids=["a step", "a landing on a bound", "a refused step"],
+)
+def test_a_finish_that_stalls_on_the_derivative_free_hessian_is_run_again_on_the_exact_one(
+    monkeypatch, recorded
+):
+    """A step on the derivative-free Hessian never costs the default search its convergence: the
+    finish it stalls is run again on the exact Hessian from where it started, and leaves no
+    record. A step that also landed a term on its bound is recorded as the landing, and a refused
+    one spent the finish's budget. Mutation checks: with no second run the search ends on its
+    plateau; so do the last two cases where only an accepted ``"newton"`` row asks for it."""
+    real_endgame, calls = loop.run_newton_endgame, []
+
+    def stall_first(*args, **kwargs):
+        named, rows = kwargs["efs_config"].newton_hessian, kwargs["history"]
+        calls.append((named, kwargs["state"], len(rows)))
+        outcome = real_endgame(*args, **kwargs)
+        if len(calls) > 1:
+            return outcome
+        steps = rows[calls[0][2] :]
+        assert steps and all(
+            row.newton_ridge is not None and row.hessian_certificate is None for row in steps
+        )
+        rows[calls[0][2] :] = [dataclasses.replace(row, **recorded) for row in steps]
+        return dataclasses.replace(outcome, kind="objective_rejected")
+
+    monkeypatch.setattr(loop, "run_newton_endgame", stall_first)
+    model, frame, response = _two_smooth_gaussian()
+    model.fit_reml(frame, response)
+    first, again = calls
+    assert (first[0], again[0]) == ("penalty", "exact")
+    assert again[1] is first[1] and again[2] == first[2]
+    smoothing = model._require_fitted().smoothing
+    assert smoothing.convergence_reason == "stationary"
+    newton = [step for step in smoothing.history if step.step_source == "newton"]
+    assert newton and all(step.hessian_certificate is not None for step in newton)
 
 
 @pytest.mark.usefixtures("no_uphill_handoff")
@@ -736,7 +778,7 @@ def test_the_early_finish_walks_its_table():
 
 
 def _gaussian_with_a_random_effect():
-    """Sol's case: 160 rows whose early finish stalls with the finish's whole budget spent."""
+    """Sol's case: 160 rows with a random effect, whose early finish lands nothing."""
     rng = np.random.default_rng(83)
     x, z = rng.uniform(-1.0, 1.0, 160), rng.uniform(-1.0, 1.0, 160)
     frame = pd.DataFrame({"x": x, "z": z, "g": rng.choice(list("abcdefgh"), 160)})
@@ -747,7 +789,7 @@ def _gaussian_with_a_random_effect():
         family.location(s("x", kind="cr", k=7), re("g")),
         family.scale(s("z", kind="cr", k=5)),
     )
-    return model, frame, 0.3 * np.sin(4.4 * x) + noise, False
+    return model, frame, 0.3 * np.sin(4.4 * x) + noise, ()
 
 
 def _gamma_with_an_endpoint_trial():
@@ -761,19 +803,21 @@ def _gamma_with_an_endpoint_trial():
     model = SuperLSS(
         family, family.mean(s("x", kind="cr", k=7)), family.scale(s("z", kind="cr", k=5))
     )
-    return model, pd.DataFrame({"x": x, "z": z}), rng.gamma(shape, 1.0 / shape), True
+    return model, pd.DataFrame({"x": x, "z": z}), rng.gamma(shape, 1.0 / shape), ("mean:x#wiggle",)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("case", [_gaussian_with_a_random_effect, _gamma_with_an_endpoint_trial])
 def test_a_stalled_early_finish_leaves_no_trace(monkeypatch, case):
-    """A stalled early finish is rewound whole: the fit is the one its rounds reach without it.
+    """Pins that a stalled early finish is rewound whole: the fit is the one its rounds reach
+    without it.
 
-    Sol's random-effect case stalls with all 16 Newton iterations spent; kept spent, the
-    plateau had no finish (random-effect EDF 0.471 against 0.00078). The gamma case's early
-    finish takes ``mean:x#wiggle`` to its bound and is made to stall there; a trial kept
-    from it leaves the rounds that follow neither that trial nor that cap to make.
+    Each case's early finish runs its Newton steps and is then made to stall. In Sol's
+    random-effect case a finish kept spent left the plateau no finish (random-effect EDF 0.471
+    against 0.00078). The gamma case's early finish takes ``mean:x#wiggle`` to its bound; a
+    trial kept from it leaves the rounds that follow neither that trial nor that cap to make.
     """
-    model, frame, response, force_stall = case()
+    model, frame, response, landed = case()
     reference = case()[0]
     with monkeypatch.context() as patch:
         patch.setattr(loop._SmoothingSearch, "_aitken_hands_off", lambda search: False)
@@ -799,9 +843,10 @@ def test_a_stalled_early_finish_leaves_no_trace(monkeypatch, case):
         started = search_state(kwargs["endpoint_trial"].__self__)
         outcome = real_endgame(*args, **kwargs)
         if not early:
-            early.append((kwargs["efs_config"], outcome, started))
-            if force_stall:
-                outcome = dataclasses.replace(outcome, kind="gradient_unresolved")
+            early.append((kwargs["efs_config"], outcome, started, kwargs["state"]))
+        # The stalled finish runs again on the exact Hessian from where it started, and stalls.
+        if kwargs["state"] is early[0][3]:
+            outcome = dataclasses.replace(outcome, kind="gradient_unresolved")
         return outcome
 
     def note_the_round_after(search):
@@ -813,13 +858,10 @@ def test_a_stalled_early_finish_leaves_no_trace(monkeypatch, case):
     monkeypatch.setattr(loop._SmoothingSearch, "_fellner_schall_round", note_the_round_after)
     model.fit_reml(frame, response, reml_plateau_tol=1e-4)
 
-    ((config, outcome, started),) = early
+    ((config, outcome, started, _state),) = early
     assert resumed == [started]
     assert config.tolerance == config.objective_tolerance
-    if force_stall:
-        assert (outcome.kind, outcome.endpoint_components) == ("stationary", ("mean:x#wiggle",))
-    else:
-        assert (outcome.kind, outcome.newton_iterations) == ("max_iterations", 16)
+    assert outcome.newton_iterations > 0 and outcome.endpoint_components == landed
     fitted, expected = model._require_fitted().smoothing, reference._require_fitted().smoothing
 
     def rows(smoothing):

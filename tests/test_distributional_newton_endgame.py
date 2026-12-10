@@ -219,6 +219,11 @@ def _newton_stop(kind: str, *, family=None, **cfg):
     return _fit_smoothing(kind, outer="efs+newton", family=family, **cfg)
 
 
+def _finish_stop(kind: str, **cfg):
+    """The same problem under the default schedule, outer="efs+finish"."""
+    return _fit_smoothing(kind, outer="efs+finish", practical_convergence=True, **cfg)
+
+
 def _face_components(result) -> tuple[str, ...]:
     face = result.terminal_fit.coefficient_face
     return () if face is None else face.component_names
@@ -461,6 +466,66 @@ def test_endgame_forms_a_hessian_only_when_it_steps(monkeypatch) -> None:
     assert calls[0] is False and calls[-1] is False
     assert sum(calls) == len(with_hessian)
     assert newton.smoothing_hessian is None
+
+
+def _pass_spy(monkeypatch) -> dict[str, int]:
+    """Count the derivative passes a fit makes: gradient passes and exact Hessian passes."""
+    from superglm.distributional.smoothing import derivatives
+
+    counts = {"gradient": 0, "hessian": 0}
+    real_gradient, real_hessian = derivatives._gradient_pass, derivatives._hessian_pass
+
+    def gradient_pass(*args, **kwargs):
+        counts["gradient"] += 1
+        return real_gradient(*args, **kwargs)
+
+    def hessian_pass(*args, **kwargs):
+        counts["hessian"] += 1
+        return real_hessian(*args, **kwargs)
+
+    monkeypatch.setattr(derivatives, "_gradient_pass", gradient_pass)
+    monkeypatch.setattr(derivatives, "_hessian_pass", hessian_pass)
+    return counts
+
+
+@pytest.mark.parametrize("kind", ["gaussian", "gamma"])
+def test_the_finish_steps_on_the_derivative_free_hessian(monkeypatch, kind) -> None:
+    """Every gradient pass forms the LAML Hessian's terms that need no third or fourth
+    likelihood derivative (Wood, Pya and Saefken 2016, sec. 3). Positive definite on the
+    active set, they step the finish, which then forms no exact Hessian pass, and it ends
+    stationary at the objective the exact-Hessian finish reaches, within the stationarity bar,
+    in fewer derivative passes (an exact Hessian pass costing two gradient passes). The
+    unfixed finish formed an exact Hessian pass for its first step."""
+    counts = _pass_spy(monkeypatch)
+    exact = _finish_stop(kind, newton_hessian="exact")
+    exact_counts = dict(counts)
+    counts.update(gradient=0, hessian=0)
+    result = _finish_stop(kind)
+    assert result.config.newton_hessian == "penalty"
+    assert exact_counts["hessian"] >= 1
+    assert result.convergence_reason == exact.convergence_reason == "stationary"
+    steps = [it for it in result.history if it.stage == "newton"]
+    assert steps and all(it.accepted for it in steps)
+    assert all(it.hessian_certificate is None and it.newton_ridge == 0.0 for it in steps)
+    assert counts["hessian"] == 0
+    cost = counts["gradient"] + 2 * counts["hessian"]
+    assert cost < exact_counts["gradient"] + 2 * exact_counts["hessian"]
+    bar = result.config.tolerance * (1.0 + abs(exact.objective))
+    assert abs(result.objective - exact.objective) <= bar
+    assert result.terminal_projected_gradient_norm <= result.stationarity_bar
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("kind", ["gaussian", "gamma"])
+def test_a_finish_ending_on_a_gradient_pass_publishes_no_smoothing_hessian(kind) -> None:
+    """Pins the published smoothing Hessian of a finish whose last pass formed no exact Hessian:
+    none, so the corrected covariance replays the exact one at the terminal fit
+    (``posterior._correction_inputs``). Whatever curvature steered the steps, the published
+    Hessian is an exact pass's or absent."""
+    result = _finish_stop(kind)
+    assert result.convergence_reason == "stationary"
+    assert result.terminal_gradient is not None
+    assert result.smoothing_hessian is None and result.smoothing_hessian_certificate is None
 
 
 def test_a_modified_hessian_seeds_no_reusable_memory(monkeypatch) -> None:

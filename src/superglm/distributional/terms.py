@@ -105,6 +105,7 @@ from superglm.distributional.prediction_design import (
     build_feature_rows,
     build_predictor_design,
 )
+from superglm.features._stretch import stretch_texts
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import held_with, rule_reach, rules_of, together_with
 from superglm.features.interaction import declared_group_names
@@ -224,7 +225,8 @@ class TermTest:
     """The Wood (2013) test of a term against zero, or its Wald analogue.
 
     ``note`` explains when separation limits the test or a corrected covariance
-    request falls back to the fixed covariance.
+    request falls back to the fixed covariance, and says where an interaction on
+    a stretch applies.
     """
 
     parameter: str
@@ -300,6 +302,7 @@ class _PreparedTermTest:
     identified: NDArray[np.intp] | None = None
     separation_note: str = ""
     unrecorded_note: str = ""
+    stretch_note: str = ""
 
 
 def _level_domain(spec: Any) -> tuple[Any, ...] | None:
@@ -371,6 +374,18 @@ def _unfitted_group_note(fitted: Any, parameter: str, term: str) -> str:
         f"{str(term)!r} was not fitted, because the training rows do not identify a "
         f"bilinear direction for {name!r}; {name + ':wiggly'!r} holds the whole term."
     )
+
+
+def _stretch_note(fitted: Any, parameter: str, term: Hashable) -> str:
+    """Where the interaction that owns ``term`` applies, when it is on a stretch; ``""`` otherwise.
+
+    The interaction's own text (``stretch_text``): the stretch with the ends the fit kept,
+    where the interaction is 1.0, and what the rows do not determine or the fit held there.
+    """
+    compiled = _compiled_predictor(fitted, parameter).compiled
+    texts = stretch_texts(compiled.interaction_specs)
+    owners = (g.feature_name for g in compiled.groups if g.interaction and g.name == str(term))
+    return next((texts.get(owner, "") for owner in owners), "")
 
 
 def repaired_terms(fitted: Any) -> tuple[str, ...]:
@@ -1210,6 +1225,7 @@ def _prepare_term_test(
         identified=identified,
         separation_note=separation_note,
         unrecorded_note=unrecorded_note,
+        stretch_note=_stretch_note(fitted, parameter, term),
     )
 
 
@@ -1226,7 +1242,9 @@ def _term_test_from_covariance(
     note: str = "",
 ) -> TermTest:
     """Evaluate one fully prepared term test from a resolved covariance."""
-    note = _join_notes(prepared.separation_note, prepared.unrecorded_note, note)
+    note = _join_notes(
+        prepared.stretch_note, prepared.separation_note, prepared.unrecorded_note, note
+    )
     identified = prepared.identified
     if prepared.withheld or (prepared.separation_note and identified is None):
         return TermTest(
@@ -1432,8 +1450,11 @@ def summary_table(
     under its raw ``:special`` suffix, and ``note`` carries what a row cannot
     state in numbers: ``"absorbed by <interaction>"`` where a level term has no
     estimable direction left because an interaction on the same feature spans
-    it; ``"fit not converged: ..."`` on every row of a fit that stopped before
-    its convergence test passed (``result_.converged`` is False); and
+    it; where an interaction on a stretch applies and where it is 1.0, as in
+    ``"on age below 30: 1.0 from 30 upward"``, on each of its rows, with what
+    the rows do not determine there; ``"fit not converged: ..."`` on every row
+    of a fit that stopped before its convergence test passed
+    (``result_.converged`` is False); and
     ``"negative EDF (...) is not interpretable"`` where a term's EDF is below
     zero. Where ``covariance="corrected"`` could not be formed, every row says
     ``"corrected covariance unavailable: fixed shown"``, because its ``se``,

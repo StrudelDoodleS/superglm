@@ -15,9 +15,14 @@ therefore holds on every slice, and the row theory of the term's own rule then
 gives the rule on that slice. Levels attain their corners, so across a factor
 the rows are also necessary; across a spline partner they are on the safe side.
 
+An interaction on a stretch of the partner has one more corner, the
+interaction left out (``spline_partner``).
+
 Interactions read at the same partner value share one set of corners, so the
-combinations run over distinct partners, never over interactions. The term's
-own rows stay as they are and these rows are added after them.
+combinations run over distinct partners, never over interactions. Two that read
+one column on different knots or stretches keep a set each and take the
+combinations some value of the column weighs. The term's own rows stay as they
+are and these rows are added after them.
 
 An ordered term's slice is its inner curve's, read at the levels, so its cap
 and step limit are rows on that curve like any other. A capped categorical's
@@ -41,6 +46,7 @@ from numpy.typing import NDArray
 from superglm._warn import warn_caller
 from superglm.features import _shape_rule_rows
 from superglm.features._spline_subclass_ops import _collection_pieces, has_natural_ends
+from superglm.features._stretch import stretch_words
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import CONSTRAINT_KINDS, reaches_interactions, rules_of
 from superglm.features.spline import (
@@ -77,6 +83,18 @@ class Hold(NamedTuple):
     mean: NDArray | None
 
 
+class Spans(NamedTuple):
+    """Where on a partner's column each corner carries weight.
+
+    Corner ``corner[i]`` does on ``[start[i], stop[i]]``, and nowhere outside its spans.
+    """
+
+    column: Hashable
+    corner: NDArray
+    start: NDArray
+    stop: NDArray
+
+
 @dataclass(frozen=True)
 class Corners:
     """How one interaction enters its parent's slices.
@@ -89,7 +107,8 @@ class Corners:
     such corner from the group's coefficients, before its solver map, to
     ``Gamma``; ``None`` where that matrix is the identity. ``held`` names the
     corners whose curve is read at a held value of the term. ``within`` is the
-    partner's range the corners span, given where the interaction runs on past it.
+    partner's range the corners span, given where the interaction runs on past it,
+    and ``spans`` where on a spline partner's column each corner carries weight.
     """
 
     partner: Hashable
@@ -98,6 +117,44 @@ class Corners:
     maps: Callable[[GroupSlice], tuple[NDArray, NDArray | None]]
     held: Mapping[int, Hold] = field(default_factory=dict)
     within: tuple[float, float] | None = None
+    spans: Spans | None = None
+
+
+def spline_partner(
+    column: Hashable,
+    knots: NDArray,
+    degree: int,
+    domain: tuple[float, float],
+    inside: tuple[float, float, bool] | None,
+    *,
+    held: bool = False,
+) -> dict[str, Any]:
+    """The ``Corners`` fields of a spline partner: a corner for each of its raw coefficients.
+
+    The margin is a spline on ``knots`` over ``domain``, read on the stretch ``inside`` when
+    there is one. ``held`` says some level's curve is read at a held value, whose weights it
+    then keeps at other values of the column.
+    """
+    n_basis = len(knots) - degree - 1
+    corner = np.arange(n_basis)
+    # Past its range a spline reads the range's end.
+    start = np.where(knots[:n_basis] <= domain[0], -np.inf, knots[:n_basis])
+    stop = np.where(knots[degree + 1 :] >= domain[1], np.inf, knots[degree + 1 :])
+    if inside is not None:
+        # On the stretch the weights are the spline's, non-negative and summing to one. Outside
+        # they are zero, and a held curve tapered to the stretch's end has a share of them. They
+        # sum to at most one everywhere, so what is missing is the weight of one more corner,
+        # the interaction left out: the rule at the corners holds on both sides of each end.
+        lo, hi = inside[:2]
+        corner = np.append(1 + corner, [0, 0])
+        start = np.append(np.maximum(start, lo), [-np.inf, hi])
+        stop = np.append(np.minimum(stop, hi), [lo, np.inf])
+    return dict(
+        partner=("spline", column, degree, knots.tobytes(), inside),
+        count=n_basis + (inside is not None),
+        absent=inside is not None,
+        spans=None if held else Spans(column, corner, start, stop),
+    )
 
 
 def partner_refusal(name: str, spec: Any) -> str | None:
@@ -358,6 +415,17 @@ def _reached(
                 "drop the interaction, or drop .with_interactions",
             )
         other = right if left == name else left
+        stretch = getattr(ispec, "_stretch", (None, None))[ispec.parent_names.index(name)]
+        if stretch is not None:
+            raise _refuse(
+                name,
+                spec,
+                iname,
+                f"it is on a stretch of {name!r} itself, {stretch_words(*stretch)}, where its "
+                "curve has knots of its own, and the rule needs the interaction on the term's "
+                f"knots; declare the interaction on the whole of {name!r}, or drop "
+                ".with_interactions",
+            )
         build = getattr(ispec, "_reach_corners", None)
         if build is None:
             raise NotImplementedError(
@@ -471,6 +539,23 @@ class _Part(NamedTuple):
     to_gamma: NDArray  # one matrix per corner entered, from solver coefficients to ``Gamma``
 
 
+def _read_together(corners: Sequence[Corners], grid: NDArray) -> NDArray:
+    """Which combinations of corners some value of the one column they are read at weighs.
+
+    ``grid`` has a row for each of ``corners`` and a column for each combination.
+    """
+    spans = [each.spans for each in corners if each.spans is not None]
+    # Spans that share a value share one of their ends; an open end is past every other.
+    values = np.unique(np.nan_to_num([end for each in spans for end in (*each.start, *each.stop)]))
+    weighed = np.ones((len(values), grid.shape[1]), dtype=bool)
+    for each, picked in zip(spans, grid, strict=True):
+        within = (each.start <= values[:, None]) & (values[:, None] <= each.stop)
+        weighs = np.zeros((len(values), each.corner.max() + 1), dtype=bool)
+        np.logical_or.at(weighs, (slice(None), each.corner), within)
+        weighed &= weighs[:, picked]
+    return weighed.any(axis=0)
+
+
 def _attach(
     rule: Any,
     owner: int,
@@ -484,11 +569,19 @@ def _attach(
     """
     partners = list(dict.fromkeys(corners.partner for _, corners in reached))
     axes = [partners.index(corners.partner) for _, corners in reached]
-    counts = [reached[axes.index(axis)][1].count for axis in range(len(partners))]
+    weighed = [reached[axes.index(axis)][1] for axis in range(len(partners))]
+    counts = [corners.count for corners in weighed]
     grid = np.indices(counts).reshape(len(counts), -1)
     # The combination with every interaction left out is the term on its own: its own rows.
     if all(corners.absent for _, corners in reached):
         grid = grid[:, 1:]
+    by_column: dict[Hashable, list[int]] = {}
+    for axis, corners in enumerate(weighed):
+        if corners.spans is not None:
+            by_column.setdefault(corners.spans.column, []).append(axis)
+    for shared in by_column.values():
+        if len(shared) > 1:
+            grid = grid[:, _read_together([weighed[axis] for axis in shared], grid[shared])]
 
     own_map = _solver_map(matrices[owner])
     own_columns = slice(0, groups[owner].size)
@@ -575,4 +668,11 @@ def _attach(
     )
 
 
-__all__ = ["Corners", "Hold", "UnreachableError", "attach_reaching_rows", "partner_refusal"]
+__all__ = [
+    "Corners",
+    "Hold",
+    "UnreachableError",
+    "attach_reaching_rows",
+    "partner_refusal",
+    "spline_partner",
+]
