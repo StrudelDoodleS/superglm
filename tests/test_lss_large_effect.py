@@ -20,9 +20,14 @@ import superglm.distributional.solver.chunks as chunks
 import superglm.distributional.solver.curvature as curvature
 import superglm.solvers.rank as rank
 from superglm import Constraint, GammaLS, NegativeBinomialLS, SuperLSS, re, s
+from superglm._frame import as_eager_frame
+from superglm._group_matrix._group_matrix_algebra import PassFactors
+from superglm.distributional.layout import build_stacked_layout
+from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.smoothing import initialization, loop
 from superglm.distributional.solver.assembly import GroupedGeometryAccumulator
+from superglm.features import RandomEffect
 from superglm.reml.efs_update import EFSComponentState, wood_fasiolo_update
 from superglm.solvers._structured.arrow import (
     Arrow,
@@ -38,6 +43,9 @@ from superglm.solvers._structured.arrow import (
     row_maxima,
 )
 from superglm.types import LambdaPolicy
+
+from ._distributional_weights import resolved_prior
+from .test_distributional_endpoint_laml import _UnitGaussian
 
 LEVELS = 60
 ROWS = 5000
@@ -265,6 +273,32 @@ def test_the_layout_decides_which_matrices_a_search_keeps(case, monkeypatch):
     assert levels == (effect if case == "chosen" else None)
 
 
+def test_a_random_effect_alone_keeps_full_matrices(monkeypatch):
+    """No other coefficient leaves the levels without a border. Kills an arrow for it."""
+    monkeypatch.setattr(chunks, "LARGE_EFFECT_LEVELS", LEVELS)
+    frame, y = _book()
+    parameters = _UnitGaussian().parameters
+    for intercept, chosen in ((False, None), (True, slice(1, LEVELS + 1))):
+        predictor = Predictor("mean", {"g": RandomEffect()}, intercept=intercept)
+        layout = build_stacked_layout(
+            compile_predictors(
+                as_eager_frame(frame),
+                resolved_prior(np.ones(len(y))),
+                parameters,
+                [predictor],
+                model_discrete=True,
+            )
+        )
+        levels = chunks.large_effect(
+            layout,
+            PassFactors(),
+            chunk_size="auto",
+            solver_config=DenseSolverConfig(),
+            keeps_history=False,
+        )
+        assert levels == chosen
+
+
 # The matrix and its rank.
 
 BORDER = 7
@@ -438,10 +472,10 @@ def test_the_inverse_norm_bound_is_a_bound():
         found = decompose_arrow(hard)
         matrix = found.cholesky_factor.matrix.toarray()
         norm, frobenius = (np.linalg.norm(np.linalg.inv(matrix), ord=kind) for kind in (2, "fro"))
-        assert norm <= found.inverse_norm_bound() <= 1.2 * frobenius
+        assert norm <= found.inverse_norm_bound() <= 1.02 * frobenius
 
 
-@pytest.mark.parametrize("size", [0.2, 0.9, 1.1, 5.0])
+@pytest.mark.parametrize("size", [0.2, 0.95, 1.1, 5.0])
 def test_a_stationary_fit_is_proved_as_on_the_full_matrix(size):
     """The Newton decrement's certificate on either side of its limit."""
     matrix = _arrow()

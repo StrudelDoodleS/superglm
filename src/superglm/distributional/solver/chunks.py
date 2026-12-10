@@ -1192,8 +1192,8 @@ def large_effect(
 ) -> slice | None:
     """The levels a smoothing search keeps as an :class:`Arrow`'s; None where it keeps full matrices.
 
-    They are a random effect's of ``LARGE_EFFECT_LEVELS`` or more, with its one identity penalty.
-    A second such effect, the same factor in another predictor
+    They are a random effect's of ``LARGE_EFFECT_LEVELS`` or more, with its one identity penalty,
+    beside other coefficients. A second such effect, the same factor in another predictor
     included, would leave a wide border, and a shape rule needs the whole matrix. The joint tables
     must serve the layout, since the rows of any other route form full blocks. A Fisher step
     has a decomposition of its own, and a history that keeps its fits publishes their matrices.
@@ -1208,7 +1208,7 @@ def large_effect(
         for group, matrix in zip(state.groups, state.design.group_matrices, strict=True):
             if type(matrix) is RandomEffectGroupMatrix and group.size >= LARGE_EFFECT_LEVELS:
                 effects.append(slice(slopes + group.start, slopes + group.end))
-    if len(effects) != 1:
+    if len(effects) != 1 or effects[0].stop - effects[0].start == layout.n_coefficients:
         return None
     penalties = [part.penalty_kind for part in layout.penalties if part.group_sl == effects[0]]
     if penalties != ["identity"]:

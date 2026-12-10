@@ -380,8 +380,8 @@ class ArrowRank(RankDecomposition):
         """A proved bound on the equilibrated inverse's spectral norm; None where there is none.
 
         The Frobenius norm of the inverse, its levels' block ``diag(pivots) + spread spread'``
-        included, is no smaller. A Cholesky proves the smallest eigenvalue past nine tenths of
-        that norm's reciprocal.
+        included, is no smaller. A Cholesky proves the smallest eigenvalue past 0.99 of that
+        norm's reciprocal.
         """
         inverse = self.cholesky_factor.inverse
         rows = np.sum(inverse.spread * inverse.spread, axis=1)
@@ -391,7 +391,7 @@ class ArrowRank(RankDecomposition):
             + np.sum(inverse.pivots * (inverse.pivots + 2.0 * rows))
             + np.sum((inverse.spread.T @ inverse.spread) ** 2)
         )
-        floor = 0.9 / float(np.sqrt(squares))
+        floor = 0.99 / float(np.sqrt(squares))
         return float(np.nextafter(1.0 / floor, np.inf)) if self._clears(floor) else None
 
     def estimability_only(self) -> RankDecomposition:
