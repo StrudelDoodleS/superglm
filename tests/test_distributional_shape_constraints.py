@@ -681,3 +681,19 @@ def test_a_rule_fit_settles_beside_a_level_with_no_claims():
     np.testing.assert_allclose(
         whole.predict_parameters(X[seen]), rest.predict_parameters(X[seen]), rtol=1e-5
     )
+
+
+@pytest.mark.pins_behaviour
+def test_a_rule_fit_on_large_counts_is_not_stopped_early():
+    """The log-likelihood of counts near 100,000 is so large that a ratio to it stops too soon."""
+    x = np.repeat(np.linspace(0.0, 1.0, 20), 2)
+    y = np.round(1000.0 * (100.0 - 99.0 * x) * np.tile([1.0, 3.0], 20))
+    X = pd.DataFrame({"x": x})
+    family = NegativeBinomialLS()
+    rule = s("x", k=8, constraint=Constraint.fit.increasing)
+
+    def fitted(**kwargs):
+        model = SuperLSS(family, family.mean(rule), family.theta())
+        return model.fit(X, y, lambdas={"mean:x#wiggle": 3.0}, **kwargs).predict_parameters(X)
+
+    np.testing.assert_allclose(fitted(), fitted(inner_tol=1e-10), rtol=1e-3)
