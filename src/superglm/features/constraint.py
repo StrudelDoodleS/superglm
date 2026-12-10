@@ -6,14 +6,11 @@ import math
 import numbers
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import numpy as np
 
 from superglm.features.change_point import ChangePoint
-
-if TYPE_CHECKING:
-    from superglm.features.given_curve import Given
 
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
@@ -96,7 +93,7 @@ class ConstraintSpec:
     bounds: tuple[Any, Any] | None = None
     interactions: bool = False
     per: float | None = None
-    against: Given | None = None
+    against: Any = None  # a ``given_curve.Given``
 
     @property
     def with_interactions(self) -> ConstraintSpec:
