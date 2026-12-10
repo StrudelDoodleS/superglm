@@ -163,7 +163,9 @@ class _Refits:
             logger.info("no fit with change points at %s: %s", list(positions.values()), why)
             return Refit("failed")
         result, shape = ended
-        if shape is not None and not shape.converged and shape.max_violation > _OUTSIDE:
+        if shape is not None and (
+            shape.unruled or (not shape.converged and shape.max_violation > _OUTSIDE)
+        ):
             return Refit("failed")
         rise = 2.0 * (result.objective - self.base.objective)
         return Refit("converged" if result.converged else "not_converged", rise, ended)
