@@ -9,9 +9,9 @@ of ``theta`` takes the knots of the mean's.
     uv run python benchmarks/change_point_lss_fit_cost.py --case turn --arm found --discrete
 
 One process runs one arm, so its peak memory is its own. Threads are not pinned here; pin them on
-the command line. ``wall_s`` is around the fit call, after an untimed fit of 60,000 rows that
-compiles. ``search_s`` is the part of it spent in the search, ``fits`` the refits the search made,
-and ``fit_iterations`` their steps before each was refined on the rows that bind.
+the command line. ``wall_s`` is around the fit call, after an untimed fit of 60,000 rows with no
+rule, which compiles. ``search_s`` is the part of it spent in the search, ``fits`` the refits the
+search made, and ``fit_iterations`` their steps before each was refined on the rows that bind.
 """
 
 from __future__ import annotations
@@ -91,12 +91,11 @@ def run(case, arm, positions, train, test, on, discrete):
     ends = {"found": points, "typed": positions, "none": ()}[arm]
     ruled = train[scalar.RULED[case]]
     span = (ruled.min(), ruled.max()) if arm == "typed" else ()
-    to_find = [sg.change_point() for _ in ends]
     warm = train.iloc[: books.CASES["lss_nb"]["warmup"]["rows"]]
     counts = [frame["ClaimNb"].to_numpy(np.float64) for frame in (warm, train, test)]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        build(case, to_find, ON[on], discrete).fit_reml(warm, counts[0], max_reml_iter=2)
+        build(case, (), ON[on], discrete).fit_reml(warm, counts[0], max_reml_iter=2)
         model = build(case, ends, ON[on], discrete, *span)
         with SearchCount() as searched:
             started = time.perf_counter()

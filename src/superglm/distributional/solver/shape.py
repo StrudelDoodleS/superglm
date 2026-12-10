@@ -26,6 +26,7 @@ from __future__ import annotations
 import time
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -43,7 +44,6 @@ from superglm.distributional.timing import FitPhaseRecorder
 from superglm.features.constraint import rules_of
 from superglm.links import LogLink
 from superglm.solvers.constrained_qp import (
-    _IMPLIED_TOL,
     QPResult,
     _constraint_structure,
     _ConstraintStructure,
@@ -210,16 +210,27 @@ def _face_of(
     )
 
 
-def _missed(A: NDArray, b: NDArray, beta: NDArray, scale: NDArray) -> NDArray[np.intp]:
-    """The rows of ``A beta >= b`` that ``beta`` misses by more than rounding.
+def _slack(A: NDArray, b: NDArray, beta: NDArray, scale: NDArray) -> NDArray[np.float64]:
+    """The slack of the rows ``A beta >= b`` on their own scale, or zero for a miss by rounding.
 
     A curve held level everywhere has coefficients at round-off, whose own scale reads that as
     a miss: the row's opposite then binds on the whole fit's scale (``_binding_rows``).
     """
-    bar = _QP_FEASIBILITY_TOL + gamma(A.shape[1] + 2)
-    missed = np.flatnonzero(_feasibility_slack(A, beta, b) < -bar)
-    rounding = [len(_binding_rows(-A[[i]], -b[[i]], beta, scale)) > 0 for i in missed]
-    return missed[~np.array(rounding, dtype=bool)]
+    slack = _feasibility_slack(A, beta, b)
+    for i in _missed(slack, A.shape[1]):
+        if len(_binding_rows(-A[[i]], -b[[i]], beta, scale)):
+            slack[i] = 0.0
+    return slack
+
+
+def _missed(slack: NDArray, width: int) -> NDArray[np.intp]:
+    """The rows, over ``width`` columns, that ``slack`` says are missed."""
+    return np.flatnonzero(slack < -_QP_FEASIBILITY_TOL - gamma(width + 2))
+
+
+def _column_scale(geometry: Any) -> NDArray[np.float64]:
+    """The working columns' norms, which ``_binding_rows`` reads a fit's scale from."""
+    return np.sqrt(np.maximum(np.diag(np.asarray(geometry.data_curvature)), 0.0))
 
 
 def _term_changes(
@@ -295,6 +306,7 @@ def refit_with_shape_rules(
     base = unconstrained.coefficient_face
     beta0 = np.asarray(unconstrained.coefficients, dtype=np.float64)
     weights = np.asarray(likelihood_plan.weights.values, dtype=np.float64)
+    scale = np.zeros(A.shape[1])
 
     def record(
         result: DenseSolverResult,
@@ -308,7 +320,7 @@ def refit_with_shape_rules(
     ) -> tuple[DenseSolverResult, ShapeFit]:
         beta = np.asarray(result.coefficients, dtype=np.float64)
         flags = np.zeros(A.shape[0], dtype=bool) if binding is None else binding
-        slack = _feasibility_slack(A, beta, b, abs_A=structure.abs_entries)
+        slack = _slack(A, b, beta, scale)
         unruled = applied and result is unconstrained
         # A refit that stopped short is a fit that did not converge, whatever the solver said
         # of the fit it started from.
@@ -359,11 +371,8 @@ def refit_with_shape_rules(
     A_inside, inner = A, structure
     if inside is not None:
         A_inside = A @ inside
-        # An equality the face meets already is zero on it, and not its rounding.
-        before, after = np.linalg.norm(A, axis=1), np.linalg.norm(A_inside, axis=1)
-        met = [i for i in rows.equal if after[i] <= _IMPLIED_TOL * before[i]]
-        A_inside[met] = 0.0
-        inner = _constraint_structure(A_inside, [i for i in rows.equal if i not in met])
+        # A level stretch of a curve that is level throughout on the face is no row there.
+        inner = _constraint_structure(A_inside, [i for i in rows.equal if A_inside[i].any()])
 
     def reduce(vector: NDArray) -> NDArray:
         return vector if inside is None else inside.T @ vector
@@ -421,7 +430,8 @@ def refit_with_shape_rules(
         beta, state = candidate, moved
         geometry = measure(state)
         active = step.active_set
-    if not _is_feasible(A, beta, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
+    scale = _column_scale(geometry)
+    if _missed(_slack(A, b, beta, scale), A.shape[1]).size:
         return record(unconstrained, applied=True, converged=False, reason="no_feasible_start")
 
     iterations = backtracks = 0
@@ -481,7 +491,7 @@ def refit_with_shape_rules(
     # The fit is refined on the face of the rows that bind, which its degrees of freedom hold.
     # The other rows must still hold there: a refinement that crosses one steps back to where it
     # meets that row, which is then held too, and refines again (a primal active-set step).
-    scale = np.sqrt(np.maximum(np.diag(np.asarray(geometry.data_curvature)), 0.0))
+    scale = _column_scale(geometry)
     held_rows = list(last_active)
     anchor = beta
     for _ in range(A.shape[0] + 1):
@@ -506,7 +516,7 @@ def refit_with_shape_rules(
             _reuse_session=session,
         )
         moved = np.asarray(polished.coefficients, dtype=np.float64)
-        crossed = _missed(A, b, moved, scale)
+        crossed = _missed(_slack(A, b, moved, scale), A.shape[1])
         if not crossed.size:
             break
         before, after = A[crossed] @ anchor - b[crossed], A[crossed] @ moved - b[crossed]

@@ -241,8 +241,8 @@ def test_a_row_missed_by_rounding_is_not_missed():
     A, b = np.array([[1.0, -1.0, 0.0]]), np.zeros(1)
     scale = np.ones(3)
     level, falls = np.array([0.0, 1e-17, 1.0]), np.array([0.0, 1e-3, 1.0])
-    assert shape._missed(A, b, level, scale).size == 0
-    assert shape._missed(A, b, falls, scale).tolist() == [0]
+    assert shape._slack(A, b, level, scale).tolist() == [0.0]
+    assert shape._slack(A, b, falls, scale).tolist() == [-1.0]
 
 
 # One change point on two parameters.
@@ -420,17 +420,21 @@ def test_a_straight_line_keeps_its_effect(truth):
         assert np.ptp(sides(fitted, fitted.change_point(point).position)[1]) <= 1e-9
 
 
-def test_a_level_stretch_that_smoothing_leaves_already():
-    """With ``m=1`` the smoothest curve is level, which meets every row of a level stretch."""
-    X, y = gamma_book("level", n=3000)
+@pytest.mark.parametrize("seed, smoothed_level", [(1, True), (4, False)])
+def test_a_level_stretch_holds_beside_a_curve_that_is_level_throughout(seed, smoothed_level):
+    """The mean is level, by its smoothing or by its rule; the CV's level stretch is still found."""
+    X, y = gamma_book("corner", ("scale",), seed=seed, n=2000)
     point = sg.change_point()
-    fitted = fitted_by(gamma(knee(point), m=1), X, y)
-    assert "mean:x#wiggle" in fitted.exact_face_components_
-    assert set(fitted.change_point(point).state) == {"converged"}
-    free = fitted_by(gamma(None, m=1), X, y)
-    pd.testing.assert_frame_equal(
-        fitted.predict_parameters(X), free.predict_parameters(X), check_exact=False, rtol=1e-7
-    )
+    straight = {"x": spline(knee(point), m=1), "z": sg.Spline(kind="ps", n_knots=4)}
+    model = lss(sg.GammaLS(), mean=straight, scale={"x": spline(knee(point))})
+    fitted = model.fit_reml(X, y)
+    assert ("mean:x#wiggle" in fitted.exact_face_components_) == smoothed_level
+    found = fitted.change_point(point)
+    assert set(found.state) == {"converged"} and 0.6 < found.position < 0.9
+    assert np.ptp(curve(fitted)[1]) <= 1e-9
+    assert state(fitted).shape_fit.max_violation < 1e-9
+    left, right = sides(fitted, found.position, "scale")
+    assert np.ptp(right) <= 1e-9 and np.ptp(left) > 0.3
 
 
 @pytest.mark.parametrize("truth, method", [("corner", "fit"), ("line", "fit_reml")])
@@ -577,7 +581,7 @@ def test_a_change_point_on_an_ordered_term():
     y = rng.gamma(4.0, np.exp(0.15 * np.abs(place - 2)))
     point = sg.change_point()
     basis = sg.Spline(kind="ps", n_knots=4, constraint=turn(point))
-    scores = dict(zip(levels, (0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0)))
+    scores = dict(zip(levels, (0.0, 1.0, 3.0, 4.0, 5.0, 8.0, 10.0)))
     model = lss(sg.GammaLS(), mean={"band": sg.OrderedCategorical(values=scores, basis=basis)})
     fitted = model.fit_reml(X, y)
     found = fitted.change_point(point)
