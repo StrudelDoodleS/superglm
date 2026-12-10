@@ -967,8 +967,8 @@ class OrderedCategorical:
                 D = np.delete(B - B[base], base, axis=0)
                 least, most = (np.log(bound) for bound in cast(tuple, rule.bounds))
             else:
-                first = -np.inf if rule.lo is None else rule.lo
-                last = np.inf if rule.hi is None else rule.hi
+                first = -np.inf if rule.lo is None else float(rule.lo)
+                last = np.inf if rule.hi is None else float(rule.hi)
                 inside = (own[:-1] >= first) & (own[1:] <= last)
                 D = np.diff(B, axis=0)[inside]
                 if rule.per is None:

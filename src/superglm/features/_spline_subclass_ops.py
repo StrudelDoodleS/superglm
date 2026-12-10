@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -70,7 +70,7 @@ def refuse_max_step(spec: Any) -> None:
     """Refuse a step limit with no distance on a spline term, which has no levels to step between."""
     for rule in rules_of(spec):
         if rule.kind == "max_step" and rule.per is None:
-            up, down = (f"{100 * bound:g}%" for bound in rule.bounds)
+            up, down = (f"{100 * bound:g}%" for bound in cast(tuple, rule.bounds))
             change = up if up == down else f"{up} up and {down} down"
             raise ValueError(
                 f"{rule.describe()} limits the step between adjacent levels, and a spline term "
