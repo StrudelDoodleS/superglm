@@ -387,6 +387,26 @@ def _separated_points(support: NDArray, scan_map: NDArray, flags: tuple, scan) -
     return None if result is None else (used[result[0]], result[1])
 
 
+def _anchors(separated: NDArray, flags: tuple) -> NDArray:
+    """The first and last support points a separated level's curve is held at, or none.
+
+    From the outermost separated point on each side: the outermost point that is not
+    separated and holds a response off that point's boundary. A count's is its outermost
+    positive response; a binomial's may hold the other outcome alone, as every point
+    does with one row per value.
+    """
+    lower, upper, inside = flags
+    pinned = lower | upper | inside
+    pinned[separated] = False
+
+    def off(point: int) -> NDArray:
+        return np.flatnonzero(pinned & (inside | (upper if lower[point] else lower)))
+
+    low, high = off(separated[0]), off(separated[-1])
+    both = low.size and high.size and low[0] <= high[-1]
+    return np.array([low[0], high[-1]] if both else [], dtype=np.intp)
+
+
 def _outermost_claim(
     x: NDArray, idx: NDArray, kinds: tuple, flags: tuple, anchor: int, past: slice, pick: Any
 ) -> float:
@@ -992,11 +1012,9 @@ class SplineCategorical:
                 held_groups.append(info)
                 continue
             rows, support, idx, flags, separated, values = scanned
-            anchors = np.flatnonzero(flags[2] | (flags[0] & flags[1]))
+            anchors = _anchors(separated, flags)
             unclipped = idx
-            first, last = (
-                (int(anchors[0]), int(anchors[-1])) if anchors.size else (len(support), -1)
-            )
+            first, last = map(int, anchors) if anchors.size else (len(support), -1)
             low = separated[separated < first] if anchors.size else separated[:0]
             high = separated[separated > last] if anchors.size else separated[:0]
             held = info
