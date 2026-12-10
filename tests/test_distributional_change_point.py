@@ -128,6 +128,8 @@ def assert_best_of_the_typed(fitted, point, build, X, y, **kwargs):
     values = np.array([criterion(fit) for fit in typed.values()])
     assert found.position == list(typed)[int(np.argmin(values))]
     np.testing.assert_allclose(found.criterion[1:-1], values - values.min(), atol=1e-4)
+    whole = -2.0 * state(typed[found.position]).solver_result.penalized_log_likelihood
+    assert found.reference.criterion == pytest.approx(whole, rel=1e-7)
     deviances = [-2.0 * fit.result_.log_likelihood for fit in typed.values()]
     np.testing.assert_allclose(found.deviance[1:-1], deviances, rtol=1e-7)
     same = typed[found.position]
@@ -161,6 +163,8 @@ def test_a_turn_is_found_on_either_parameter_and_no_typed_one_fits_better(
     # a level curve would pass the line above
     assert np.ptp(left) > 0.1 and np.ptp(right) > 0.3
     assert_best_of_the_typed(fitted, point, lambda p: gamma(turn(p), (parameter,), discrete), X, y)
+    free = gamma(None, (parameter,), discrete).fit(X, y, lambdas=dict(fitted.smoothing_parameters_))
+    np.testing.assert_allclose(fitted.covariance_, free.covariance_, rtol=1e-4)
 
 
 def family_book(family, seed=4, n=1200):
@@ -230,6 +234,15 @@ def test_the_fit_held_level_everywhere_is_compared_too():
     _, eta = curve(typed)
     assert np.ptp(eta) < 1e-9
     assert found.position == found.candidates[0] and found.throughout == "rises"
+
+
+def test_a_row_missed_by_rounding_is_not_missed():
+    """A curve held level has coefficients at round-off, which no row's own scale tells from a miss."""
+    A, b = np.array([[1.0, -1.0, 0.0]]), np.zeros(1)
+    scale = np.ones(3)
+    level, falls = np.array([0.0, 1e-17, 1.0]), np.array([0.0, 1e-3, 1.0])
+    assert shape._missed(A, b, level, scale).size == 0
+    assert shape._missed(A, b, falls, scale).tolist() == [0]
 
 
 # One change point on two parameters.
@@ -328,6 +341,11 @@ def test_a_found_level_stretch_holds_and_its_cost_is_against_one_that_keeps_risi
     left, right = sides(fitted, found.position, parameter)
     assert np.ptp(right) <= 1e-9
     assert np.all(np.diff(left) >= -1e-9) and np.ptp(left) > 0.3
+    # a level stretch is a row and its opposite, and one checkpoint
+    rows = shape.shape_rows(state(fitted).layout, state(fitted).compiled_predictors)
+    held = state(fitted).shape_fit
+    assert rows.equal and held.n_rows == len(rows.A) - len(rows.equal) // 2
+    assert held.terms[0].n_rows == held.n_rows >= held.n_binding >= len(rows.equal) // 2
     rising = gamma(C.increasing, (parameter,), discrete)
     rising.fit(X, y, lambdas=dict(fitted.smoothing_parameters_))
     assert found.cost == pytest.approx(criterion(fitted) - criterion(rising), abs=1e-3)
@@ -362,6 +380,18 @@ def test_a_cost_is_against_a_fit_that_keeps_the_other_level_stretch(other, param
     assert found.cost == pytest.approx(criterion(fitted) - criterion(rising), abs=1e-3)
 
 
+def test_the_fit_a_cost_is_against_keeps_a_penalty_at_its_limit():
+    """``z`` is straight, so its smoothing leaves a line, which the fit made for the cost keeps."""
+    X, y = gamma_book("corner", n=3000)
+    point = sg.change_point(within=(0.3, 0.7))
+    fitted = fitted_by(gamma(knee(point)), X, y)
+    assert "mean:z#wiggle" in fitted.exact_face_components_
+    rising = gamma(C.increasing).fit(X, y, lambdas=dict(fitted.smoothing_parameters_))
+    assert fitted.change_point(point).cost == pytest.approx(
+        criterion(fitted) - criterion(rising), abs=1e-2
+    )
+
+
 def test_a_level_stretch_every_position_has_is_smoothed_with_it():
     X, y = gamma_book("line", n=3000)
     point = sg.change_point(within=(0.3, 0.7))
@@ -390,7 +420,21 @@ def test_a_straight_line_keeps_its_effect(truth):
         assert np.ptp(sides(fitted, fitted.change_point(point).position)[1]) <= 1e-9
 
 
-def test_the_qp_takes_a_found_level_stretch_as_equalities(monkeypatch):
+def test_a_level_stretch_that_smoothing_leaves_already():
+    """With ``m=1`` the smoothest curve is level, which meets every row of a level stretch."""
+    X, y = gamma_book("level", n=3000)
+    point = sg.change_point()
+    fitted = fitted_by(gamma(knee(point), m=1), X, y)
+    assert "mean:x#wiggle" in fitted.exact_face_components_
+    assert set(fitted.change_point(point).state) == {"converged"}
+    free = fitted_by(gamma(None, m=1), X, y)
+    pd.testing.assert_frame_equal(
+        fitted.predict_parameters(X), free.predict_parameters(X), check_exact=False, rtol=1e-7
+    )
+
+
+@pytest.mark.parametrize("truth, method", [("corner", "fit"), ("line", "fit_reml")])
+def test_the_qp_takes_a_found_level_stretch_as_equalities(monkeypatch, truth, method):
     """No solve sees a row beside its opposite, which its active set can circle between."""
     solve = constrained_qp.solve_constrained_qp
     pairs = []
@@ -405,9 +449,9 @@ def test_the_qp_takes_a_found_level_stretch_as_equalities(monkeypatch):
 
     for module in (constrained_qp, sys.modules["superglm.solvers.irls_direct._qp"]):
         monkeypatch.setattr(module, "solve_constrained_qp", watched)
-    X, y = gamma_book("corner")
+    X, y = gamma_book(truth)
     point = sg.change_point()
-    fitted_by(gamma(C.concave & C.flat.above(point)), X, y, "fit")
+    fitted_by(gamma(knee(point)), X, y, method)
     assert pairs and min(pairs) > -1.0 + 1e-9
 
 
@@ -466,6 +510,10 @@ def test_no_position_could_be_fitted(monkeypatch):
     )
     (record,) = state(fitted).shape_fit.terms
     assert record.rules == "cap(0.95, 1.05)"
+    held = shape.shape_rows(state(fitted).layout, state(fitted).compiled_predictors)
+    assert len(held.A) == record.n_rows
+    (said,) = [x for x in fitted.diagnose().findings if x.code == "shape.change_point"]
+    assert said.severity == "warning"
     note = fitted.summary().set_index(["parameter", "term"]).note["mean", "x"]
     assert note.startswith("cap(0.95, 1.05). Change point on mean:x: no position could be fitted.")
     json.dumps(found.to_dict(), allow_nan=False)
@@ -529,7 +577,8 @@ def test_a_change_point_on_an_ordered_term():
     y = rng.gamma(4.0, np.exp(0.15 * np.abs(place - 2)))
     point = sg.change_point()
     basis = sg.Spline(kind="ps", n_knots=4, constraint=turn(point))
-    model = lss(sg.GammaLS(), mean={"band": sg.OrderedCategorical(order=levels, basis=basis)})
+    scores = dict(zip(levels, (0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0)))
+    model = lss(sg.GammaLS(), mean={"band": sg.OrderedCategorical(values=scores, basis=basis)})
     fitted = model.fit_reml(X, y)
     found = fitted.change_point(point)
     assert found.position == "C" and found.terms == ("mean:band",)
@@ -537,6 +586,12 @@ def test_a_change_point_on_an_ordered_term():
     assert np.all(np.diff(eta[:3]) <= 1e-9) and np.all(np.diff(eta[2:]) >= -1e-9)
     note = fitted.summary().set_index("term").note["band"]
     assert note.startswith("decreasing.below('C') & increasing.above('C'). Change point on")
+    # a chart draws the levels one step apart, whatever their scores
+    axis = fitted.plot(parameter="mean", terms="band").axes[0]
+    at = levels.index("C")
+    assert [at, at] in [list(line.get_xdata()) for line in axis.lines]
+    traces = fitted.plot(parameter="mean", terms="band", engine="plotly").data
+    assert ("C", "C") in [tuple(trace.x) for trace in traces]
 
 
 # What cannot be searched.

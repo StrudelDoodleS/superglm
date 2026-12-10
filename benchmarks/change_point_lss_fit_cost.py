@@ -1,9 +1,9 @@
 """Fit cost of a stretch end a SuperLSS fit finds, on freMTPL2: one JSON line for one fit.
 
-The book, the split, the terms, the cases and the arms are those of
-``change_point_fit_cost.py``. The family is the negative binomial, with the mean's offset
-``log(Exposure)``. ``--on`` is the parameter the rule is on: ``mean``, beside the other terms;
-``theta``, where it is the only term; or ``both``, at one position.
+The book, the split, the cases and the arms are those of ``change_point_fit_cost.py``, and the
+model is ``lss_nb`` of ``books.py``: a negative binomial with terms and an offset on both
+parameters. ``--on`` is the parameter the rule is on, or ``both``, at one position. The ruled term
+of ``theta`` takes the knots of the mean's.
 
     uv run python benchmarks/change_point_lss_fit_cost.py --case turn --arm found --rows 125000
     uv run python benchmarks/change_point_lss_fit_cost.py --case turn --arm found --discrete
@@ -25,7 +25,7 @@ import warnings
 import change_point_fit_cost as scalar
 import numpy as np
 import shape_rules_fit_cost as shapes
-from shape_rules_fit_cost import fremtpl2_data
+from shape_rules_fit_cost import books, fremtpl2_data
 
 import superglm as sg
 from superglm.distributional.solver import change_points
@@ -34,17 +34,23 @@ ON = {"mean": ("mean",), "theta": ("theta",), "both": ("mean", "theta")}
 
 
 def build(case, ends, on, discrete, lo=None, hi=None):
-    plain = scalar.build_features(case, ())
     ruled = scalar.RULED[case]
-    spec = scalar.build_features(case, ends, lo, hi)[ruled]
-    mean = plain | ({ruled: spec} if "mean" in on else {})
+    rules = {"constraint": scalar.rule(case, ends, lo, hi)} if ends else {}
+    declared = {name: list(terms) for name, terms in books.CASES["lss_nb"]["predictors"]}
+    curve = next(term for term in declared["mean"] if term[1] == ruled)
+    for name in on:
+        others = [term for term in declared[name] if term[1] != ruled]
+        declared[name] = [["s", ruled, curve[2] | rules], *others]
+    make = {"s": sg.s, "cat": sg.cat}
     family = sg.NegativeBinomialLS()
-    return sg.SuperLSS(
-        family,
-        family.mean(*(sg.term(*item) for item in mean.items()), offset="log_exposure"),
-        family.theta(*([sg.term(ruled, spec)] if "theta" in on else [])),
-        discrete=discrete,
-    )
+    predictors = [
+        getattr(family, name)(
+            *(make[kind](column, **options) for kind, column, options in terms),
+            offset="log_exposure",
+        )
+        for name, terms in declared.items()
+    ]
+    return sg.SuperLSS(family, *predictors, discrete=discrete)
 
 
 class SearchCount:
