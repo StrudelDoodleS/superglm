@@ -517,6 +517,8 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
     input_mu, input_eta, input_y = metrics._mu, metrics.eta, metrics._y
     raw_eta = np.asarray(metrics._raw_eta, dtype=np.float64)
     quantile = metrics.residuals("quantile", seed=observed_seed)
+    # On the training rows, a row the fit left out has weight 0.
+    given, weights = weights, metrics._weights
     found = _diagnostic_rows(
         model,
         input_y,
@@ -552,9 +554,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
         def transform(values: NDArray) -> NDArray:
             full = np.array(input_y, dtype=np.float64)
             full[index] = values
-            return _quantile_transform(model, full, input_mu, weights, observed_seed, raw_eta)[
-                index
-            ]
+            return _quantile_transform(model, full, input_mu, given, observed_seed, raw_eta)[index]
 
     rows = GLMResidualRows(
         y=_readonly(found.y),

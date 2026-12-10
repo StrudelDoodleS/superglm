@@ -175,7 +175,7 @@ class _PowerProfile:
         own, None for a search candidate's."""
         mu, pirls_converged, reml = fitted
         # The fit's weights are 0 on the rows it left out.
-        weights = self.w if self.clone._fit_weights is None else self.clone._fit_weights
+        weights = self.clone.__dict__.get("_profile_design_cache", {}).get("sample_weight", self.w)
         solved = profile_phi_at(self.y, mu, weights, p, grouping=self.grouping)
         # A fit's tolerance certifies its objective to tol (1 + |objective|): the
         # REML objective, or for a fit without one the likelihood itself, n nll.

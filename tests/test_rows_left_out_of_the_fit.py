@@ -177,11 +177,12 @@ def test_the_fit_is_the_one_on_the_frame_without_the_rows(name, discrete):
         assert found[block][field] == pytest.approx(expected[block][field], rel=1e-6), field
 
 
-def test_a_power_search_reads_the_other_rows():
+@pytest.mark.parametrize("retain_fit_state", [True, False])
+def test_a_power_search_reads_the_other_rows(retain_fit_state):
     """Both the fit at each power and the likelihood that ranks the powers."""
     X, y, out, data = family_book("tweedie")
     y, data = np.where(out, 0.0, y), {"offset": data["offset"]}
-    model = declared(family=families.tweedie(p=1.5))
+    model = declared(family=families.tweedie(p=1.5), retain_fit_state=retain_fit_state)
     other = without_the_rows(
         fitted(declared(family=families.tweedie(p=1.5)), X, y, **data), X, y, out, **data
     )
@@ -313,6 +314,18 @@ def test_metrics_on_the_training_rows_are_the_fits():
     mean = model.predict(other)
     everywhere = 2.0 * np.sum(special.xlogy(y, y / mean) - (y - mean))
     assert model.metrics(other, y).deviance == pytest.approx(everywhere, rel=1e-8)
+
+
+@pytest.mark.parametrize("name", ["poisson", "tweedie"])
+def test_the_checks_read_the_fitted_rows(name):
+    """A row the fit left out has no residual."""
+    X, y, out, data = family_book(name)
+    y, data = np.where(out, 0.0, y), {"offset": data["offset"]}
+    model = fitted(declared(family=FAMILIES[name]), X, y, **data)
+    rows = sg.glm_residual_rows(model, X, y, **data)
+    np.testing.assert_array_equal(rows.index, np.flatnonzero(~out))
+    draws = sg.glm_null_replicates(model, X, rows, n_draws=2)
+    assert draws.quantile.shape == (2, np.sum(~out))
 
 
 @pytest.mark.pins_behaviour

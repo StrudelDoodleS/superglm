@@ -1035,7 +1035,7 @@ def _fetch_or_build_design(model, X, y, sample_weight, offset, cache: dict):
     from superglm.model.fit_state import configured_family, configured_link
     from superglm.solvers._structured.selection import has_structured_term
 
-    if cache:
+    if "dm" in cache:
         dm = cache["dm"]
         if np.array_equal(dm.matvec(cache["probe"]), cache["expected_probe"]):
             distribution = resolve_distribution(configured_family(model))
@@ -1059,6 +1059,7 @@ def _fetch_or_build_design(model, X, y, sample_weight, offset, cache: dict):
         cache.clear()
 
     y_out, w_out, off_out = model_build_design_matrix(model, X, y, sample_weight, offset)
+    cache["sample_weight"] = np.array(w_out, copy=True)
     has_constrained_group, _ = constraint_engine_flags(model._groups)
     if has_constrained_group:
         # The constrained REML path mutates GroupSlice objects in place, which
@@ -1072,7 +1073,6 @@ def _fetch_or_build_design(model, X, y, sample_weight, offset, cache: dict):
         interaction_specs=model._interaction_specs,
         interaction_order=model._interaction_order,
         y=np.array(y_out, copy=True),
-        sample_weight=np.array(w_out, copy=True),
         offset=None if off_out is None else np.array(off_out, copy=True),
         probe=probe,
         expected_probe=model._dm.matvec(probe),
