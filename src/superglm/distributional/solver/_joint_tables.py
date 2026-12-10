@@ -13,6 +13,13 @@ A categorical's sink level is a table level like any other: rows at the base
 level add to a cell the contraction never reads, and the row pass has no
 branch to mispredict.
 
+A dense column ``x`` (a straight-line or polynomial term) is a weight and no index: its
+block with a binned group reads the level sums of ``c x``, and with another dense column
+``z`` the total of ``c x z``. An intercept is the dense column of ones. So the rows gain
+one derived row ``c x`` per channel and dense column, which a level table holds as it
+holds a channel, and the totals gain the rows' products with the dense columns. These are
+the aggregates of a continuous feature in Schleich et al. (sec. 1.1), and nothing is binned.
+
 Rows reach the tables in shards. A worker takes one shard and runs its rows
 through every table, so a row stays in that worker's cache from its channels to
 its last table; one task per table would stream every channel from memory once
@@ -41,6 +48,7 @@ invalidates it. Owner of the tables: one assembly.
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -53,6 +61,7 @@ from superglm._group_matrix._block_queue import BlockTask
 from superglm._group_matrix._group_matrix_algebra import _MAX_DISC_DISC_HIST_CELLS
 from superglm._group_matrix._group_matrix_core import (
     CategoricalGroupMatrix,
+    DenseGroupMatrix,
     RandomEffectGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_discretized import (
@@ -80,6 +89,10 @@ _MIN_SHARDS = 8
 # moving to the worker that next claims it.
 MORSEL_ROWS = 2**12
 TABLE_BLOCK_ROWS = 2**17
+# The largest size a dense column's values may have: no sum of their products with plain
+# channels and plain factors can overflow. They need no floor, as no route gives a dense
+# column exact arithmetic.
+_MAX_DENSE = 2.0**128
 
 
 # One kernel per table width, each channel's row vector its own operand, so a row reads its
@@ -121,20 +134,28 @@ _MAX_TABLE_CHANNELS = 4
 
 
 @njit(cache=True, nogil=True)
-def _predictor_rows(stack, first, last, row_start, index, columns, owners, tables, constants):
+def _predictor_rows(
+    stack, first, last, row_start, index, dense, columns, owners, tables, constants
+):  # fmt: skip
     """Columns ``first..last`` of ``stack`` become each predictor's value on its rows.
 
     Each group's table at the row's level, the group's coefficients read through
     its levels once per pass (Lang et al. 2014), summed in the design's order and
-    then the intercept, as the row route and prediction sum them.
+    then the intercept, as the row route and prediction sum them. A column ``~d`` is
+    dense column ``d``, times its table's one entry.
     """
     count = last - first
     for k in range(constants.shape[0]):
         stack[k, first:last] = 0.0
     for g in range(columns.shape[0]):
-        column = index[columns[g], row_start + first : row_start + last]
         table = tables[g]
         target = stack[owners[g], first:last]
+        if columns[g] < 0:
+            values = dense[~columns[g], row_start + first : row_start + last]
+            for i in range(count):
+                target[i] += values[i] * table[0]
+            continue
+        column = index[columns[g], row_start + first : row_start + last]
         for i in range(count):
             target[i] += table[column[i]]
     for k in range(constants.shape[0]):
@@ -204,15 +225,24 @@ def _rows_finite(stack, rows, first, last) -> bool:
 
 @njit(cache=True, nogil=True)
 def _prepare_rows(
-    stack, first, last, checked, diagonal, cross_channel, cross_left, cross_right, base
-) -> bool:
-    """Test the leading ``checked`` rows of ``stack``, False if not plain; else form the weights.
+    stack, first, last, checked, diagonal, cross_channel, cross_left, cross_right, base,
+    row_start, dense, sources, factors,
+) -> bool:  # fmt: skip
+    """Test the leading ``checked`` rows of ``stack``, False if not plain; else form the rest.
 
-    Rows ``base + k`` of columns ``first..last`` take the majorant weights.
+    Rows ``base + k`` of columns ``first..last`` take the majorant weights, and the rows
+    after them the derived rows, each row ``sources[d]`` times dense column ``factors[d]``.
     """
     if not _channels_in_range(stack, checked, first, last):
         return False
     _majorant_weights(stack, first, last, diagonal, cross_channel, cross_left, cross_right, base)
+    derived = base + diagonal.shape[0]
+    for d in range(sources.shape[0]):
+        source = stack[sources[d], first:last]
+        factor = dense[factors[d], row_start + first : row_start + last]
+        target = stack[derived + d, first:last]
+        for i in range(target.shape[0]):
+            target[i] = source[i] * factor[i]
     return True
 
 
@@ -253,12 +283,13 @@ def _add_totals(totals, stack, first, last):
 def _joint_rows(
     flat, totals, starts, widths, lefts, rights, seconds, picks,
     index, stack, first, last, row_start, checked,
-    diagonal, cross_channel, cross_left, cross_right, base,
+    diagonal, cross_channel, cross_left, cross_right, base, dense, sources, factors,
 ):  # fmt: skip
     """Columns ``first..last`` of ``stack`` into one shard's tables; False, adding nothing, if not plain."""
     if not _prepare_rows(
-        stack, first, last, checked, diagonal, cross_channel, cross_left, cross_right, base
-    ):
+        stack, first, last, checked, diagonal, cross_channel, cross_left, cross_right, base,
+        row_start, dense, sources, factors,
+    ):  # fmt: skip
         return False
     _add_tables(
         flat, starts, widths, lefts, rights, seconds, picks,
@@ -282,20 +313,24 @@ _POOLED_ROW_KERNELS = (
 def _warmup_joint_tables() -> None:
     """Compile the row kernels for the operands a fit passes: a read-only index, one stack."""
     index = _native(np.zeros((1, 1), dtype=np.uint16))
-    stack = np.zeros((4, 1))
+    dense = _native(np.zeros((1, 1)))
+    stack = np.zeros((5, 1))
     position = np.zeros(1, dtype=np.intp)
-    _predictor_rows(stack, 0, 1, 0, index, position, position, np.zeros((1, 1)), np.zeros(1))
+    _predictor_rows(
+        stack, 0, 1, 0, index, dense, position, position, np.zeros((1, 1)), np.zeros(1)
+    )  # fmt: skip
     _rows_finite(stack, 1, 0, 1)
     table_layout = (
         np.array([0, 1], dtype=np.intp), np.ones(1, dtype=np.intp),
         position, position, position, np.zeros((1, 4), dtype=np.intp),
     )  # fmt: skip
-    _prepare_rows(stack, 0, 1, 1, position, position, position, position, 3)
+    derived = (dense, position, position)
+    _prepare_rows(stack, 0, 1, 1, position, position, position, position, 3, 0, *derived)
     _add_tables(np.zeros(1), *table_layout, index, stack, 0, 1, 0, 0, 1)
-    _add_totals(np.zeros(4), stack, 0, 1)
+    _add_totals(np.zeros(5), stack, 0, 1)
     _joint_rows(
-        np.zeros(1), np.zeros(4), *table_layout,
-        index, stack, 0, 1, 0, 1, position, position, position, position, 3,
+        np.zeros(1), np.zeros(5), *table_layout,
+        index, stack, 0, 1, 0, 1, position, position, position, position, 3, *derived,
     )  # fmt: skip
 
 
@@ -307,6 +342,7 @@ class _Side:
     categorical's one-hot levels, whose matrix is the identity without its sink level.
     ``factors`` are the group's own two arrays. A predictor multiplies them as every other
     route does, ``B_unique @ (R_inv @ beta)``, since the other association can cancel apart.
+    ``group`` is the group's position in its predictor's design.
     """
 
     column: int
@@ -314,6 +350,16 @@ class _Side:
     width: int
     columns: slice
     factors: tuple[NDArray[np.float64], NDArray[np.float64]] | None
+    group: int
+
+
+@dataclass(frozen=True)
+class _DenseColumn:
+    """One column of a dense group: its row of the plan's ``dense`` and its coefficient."""
+
+    row: int
+    coefficient: int
+    group: int
 
 
 @dataclass(frozen=True)
@@ -377,12 +423,16 @@ class JointTablePlan:
         "block_rows",
         "blocks",
         "cross",
+        "dense",
+        "derived",
+        "derived_rows",
         "diagonal",
         "group_columns",
         "group_owners",
         "index",
         "intercepts",
         "levels",
+        "linear",
         "n_channels",
         "n_inputs",
         "n_shards",
@@ -395,22 +445,40 @@ class JointTablePlan:
         "table_bytes",
         "table_layout",
         "tables",
+        "terms",
     )
 
-    def __init__(self, layout: StackedLayout, sides, indices, levels, budget: int) -> None:
-        self.sides = sides
+    def __init__(self, layout: StackedLayout, terms, indices, levels, dense, budget: int) -> None:
+        # Every predictor's sides and dense columns in one list, each predictor's in the design's
+        # order.
+        self.terms = tuple((k, term) for k, row in enumerate(terms) for term in row)
+        self.sides = sides = tuple(
+            tuple(term for term in row if isinstance(term, _Side)) for row in terms
+        )
         # One narrow array of every distinct column, the rows' levels contiguous per column:
         # the row passes read two columns sequentially and need no wider index.
         self.index = np.empty((len(indices), layout.predictors[0].design.n), dtype=np.uint16)
         for position, index in enumerate(indices):
             self.index[position] = index
         self.index.setflags(write=False)
+        self.dense = np.empty((len(dense), self.index.shape[1]))
+        for position, values in enumerate(dense):
+            self.dense[position] = values
+        self.dense.setflags(write=False)
         self.levels = levels
         self.intercepts = tuple(state.intercept_index for state in layout.predictors)
-        self.group_columns = np.array([side.column for row in sides for side in row], dtype=np.intp)
-        self.group_owners = np.array(
-            [k for k, row in enumerate(sides) for _side in row], dtype=np.intp
+        # Each predictor's columns that index no table, ``(coefficient, dense column)``: the
+        # intercept's, whose column is ones, has None.
+        self.linear = tuple(
+            tuple((at, None) for at in (intercept,) if at is not None)
+            + tuple((term.coefficient, term.row) for term in row if isinstance(term, _DenseColumn))
+            for intercept, row in zip(self.intercepts, terms, strict=True)
         )
+        self.group_columns = np.array(
+            [~t.row if isinstance(t, _DenseColumn) else t.column for _k, t in self.terms],
+            dtype=np.intp,
+        )
+        self.group_owners = np.array([k for k, _term in self.terms], dtype=np.intp)
         self.offsets = tuple(
             (k, state.offset) for k, state in enumerate(layout.predictors) if np.any(state.offset)
         )
@@ -419,7 +487,22 @@ class JointTablePlan:
         # The channels and scores a row pass supplies, then each predictor's row weight
         # for the terminal certificate's majorant, formed from them.
         self.n_inputs = self.n_channels + len(sides)
-        self.stack_rows = self.n_inputs + len(sides)
+        # Last the derived rows: a dense column times each channel of its predictor, and times its
+        # row weight. ``derived`` finds one by its row of the stack and its dense column.
+        weights = range(self.n_inputs, self.n_inputs + len(sides))
+        self.derived = {
+            key: weights.stop + position
+            for position, key in enumerate(
+                (row, term.row)
+                for k, term in self.terms
+                if isinstance(term, _DenseColumn)
+                for row in (*(at for at, pair in enumerate(channels) if k in pair), weights[k])
+            )
+        }
+        self.derived_rows = tuple(
+            np.array([key[part] for key in self.derived], dtype=np.intp) for part in range(2)
+        )
+        self.stack_rows = weights.stop + len(self.derived)
         self.diagonal = np.array([channels.index((k, k)) for k in range(len(sides))], dtype=np.intp)
         off_diagonal = [
             (index, k, other) for index, (k, other) in enumerate(channels) if k != other
@@ -445,12 +528,10 @@ class JointTablePlan:
                     )
                     wants(*key, channel)
                     needs.append((channel, (k, other), left, right, key))
-            if self.intercepts[k] is not None:
-                for right in sides[other]:
-                    wants(right.column, None, channel)
-            if k != other and self.intercepts[other] is not None:
-                for left in sides[k]:
-                    wants(left.column, None, channel)
+            for own, beside in dict.fromkeys(((k, other), (other, k))):
+                for _at, dense_column in self.linear[own]:
+                    for side in sides[beside]:
+                        wants(side.column, None, self.weighted(channel, dense_column))
         for k, row in enumerate(sides):
             for side in row:
                 wants(side.column, None, self.n_channels + k)
@@ -516,6 +597,10 @@ class JointTablePlan:
         left = (budget - self.table_bytes) // (8 * self.stack_rows)
         self.block_rows = max(MORSEL_ROWS, min(TABLE_BLOCK_ROWS, left))
 
+    def weighted(self, row: int, dense_column: int | None) -> int:
+        """The stack's row for ``row`` times a dense column, or times an intercept's ones."""
+        return row if dense_column is None else self.derived[row, dense_column]
+
     @property
     def shard_bytes(self) -> int:
         """Bytes every shard's tables hold together."""
@@ -523,9 +608,11 @@ class JointTablePlan:
 
     def predictor_tables(self, coefficients: NDArray) -> tuple[NDArray, NDArray]:
         """``(tables, constants)``: each group's value per level and each predictor's intercept."""
-        sides = [side for row in self.sides for side in row]
-        tables = np.zeros((len(sides), max((self.levels[s.column] for s in sides), default=0)))
-        for position, side in enumerate(sides):
+        tables = np.zeros((len(self.terms), max(self.levels, default=1)))
+        for position, (_k, side) in enumerate(self.terms):
+            if isinstance(side, _DenseColumn):
+                tables[position, 0] = coefficients[side.coefficient]
+                continue
             beta = coefficients[side.columns]
             if side.factors is None:
                 tables[position, : side.width] = beta
@@ -542,8 +629,8 @@ class JointTablePlan:
     ) -> None:
         """Columns ``first..last`` of ``stack`` take the predictors of rows from ``row_start``."""
         _predictor_rows(
-            stack, first, last, row_start, self.index, self.group_columns, self.group_owners,
-            tables, constants,
+            stack, first, last, row_start, self.index, self.dense, self.group_columns,
+            self.group_owners, tables, constants,
         )  # fmt: skip
         if offsets:
             for k, offset in self.offsets:
@@ -557,21 +644,22 @@ class JointTablePlan:
     def shares_last_predictor(self) -> bool:
         """Whether the last predictor takes one value on every row: an intercept, no offset."""
         last = len(self.sides) - 1
-        return not self.sides[last] and all(k != last for k, _offset in self.offsets)
+        return all(k != last for k, _term in (*self.terms, *self.offsets))
 
 
 def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | None:
-    """The layout's plan, or None where a design has no one index column per group.
+    """The layout's plan, or None where a group is neither one index column nor dense columns.
 
-    None also for a support whose factors need the exact route, for tables over
-    ``budget`` bytes, and for a pair of supports whose row-by-row product is
-    the cheaper (few rows against many bins).
+    None also for a support whose factors need the exact route or dense values past
+    ``_MAX_DENSE``, for tables or a block's derived rows over ``budget`` bytes, and for a
+    pair of supports whose row-by-row product is the cheaper (few rows against many bins).
     """
     n = layout.predictors[0].design.n
-    sides: list[tuple[_Side, ...]] = []
+    terms: list[tuple[_Side | _DenseColumn, ...]] = []
     indices: list[NDArray] = []
     levels: list[int] = []
     one_hot: list[bool] = []
+    dense: list[NDArray] = []
 
     def column_of(index: NDArray, count: int, levels_are_one_hot: bool) -> int:
         for position, other in enumerate(indices):
@@ -591,10 +679,22 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
         if type(design) is not DesignMatrix or design.n != n:
             return None
         cursor = state.coefficient_slice.start + int(state.intercept_index is not None)
-        row = []
-        for group in design.group_matrices:
+        row: list[_Side | _DenseColumn] = []
+        for position, group in enumerate(design.group_matrices):
             width = int(group.shape[1])
             kind = type(group)
+            if kind is DenseGroupMatrix:
+                values = group.M
+                if not _plain_float(values) or not (
+                    values.size == 0
+                    or (-_MAX_DENSE <= np.min(values) and np.max(values) <= _MAX_DENSE)
+                ):
+                    return None
+                for at in range(width):
+                    row.append(_DenseColumn(len(dense), cursor + at, position))
+                    dense.append(values[:, at])
+                cursor += width
+                continue
             if kind in _SUPPORTS:
                 factors = (group.B_unique, group.R_inv)
                 if not all(_plain_float(factor) for factor in factors) or _ssp_gram_needs_exact(
@@ -611,17 +711,20 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
             if index.size and not (0 <= index.min() and index.max() < count):
                 return None
             column = column_of(index, count, support is None)
-            row.append(_Side(column, support, width, slice(cursor, cursor + width), factors))
+            row.append(
+                _Side(column, support, width, slice(cursor, cursor + width), factors, position)
+            )
             cursor += width
-        sides.append(tuple(row))
+        terms.append(tuple(row))
     if max(levels, default=0) > 1 << 16:
         return None
-    plan = JointTablePlan(layout, tuple(sides), tuple(indices), tuple(levels), budget)
-    if plan.table_bytes > budget or any(
+    plan = JointTablePlan(layout, terms, tuple(indices), tuple(levels), dense, budget)
+    derived_bytes = 8 * len(plan.derived) * STACK_BLOCK_ROWS
+    if max(plan.table_bytes, derived_bytes) > budget or any(
         _rows_are_cheaper(left, right, levels, n)
-        for k, row in enumerate(sides)
-        for left in row
-        for other in sides[k:]
+        for k, sides in enumerate(plan.sides)
+        for left in sides
+        for other in plan.sides[k:]
         for right in other
         if left.column != right.column
     ):
@@ -672,22 +775,37 @@ class JointTables:
         self.plan = plan
         self._shards = np.zeros((plan.n_shards, plan.table_bytes // 8))
         self._shard_totals = np.zeros((plan.n_shards, plan.stack_rows))
+        self._shard_products = np.zeros((plan.n_shards, plan.stack_rows, len(plan.dense)))
         self._merged = np.empty(0)
         self._totals = np.empty(0)
+        self._products = np.empty((0, 0))
 
     def add_block(self, shard, stack, first, last, row_start, checked) -> bool:
         """Columns ``first..last`` of ``stack`` into ``shard``; see :func:`_joint_rows`."""
         plan = self.plan
-        return _joint_rows(
+        plain = _joint_rows(
             self._shards[shard], self._shard_totals[shard], *plan.table_layout,
             plan.index, stack, first, last, row_start, checked,
-            plan.diagonal, *plan.cross, plan.n_inputs,
+            plan.diagonal, *plan.cross, plan.n_inputs, plan.dense, *plan.derived_rows,
         )  # fmt: skip
+        if plain:
+            self._add_products(shard, stack, first, last, row_start)
+        return plain
 
-    def prepare_rows(self, stack, first, last, checked) -> bool:
+    def prepare_rows(self, stack, first, last, row_start, checked) -> bool:
         """Test and form one morsel for :meth:`add_by_table`; see :func:`_prepare_rows`."""
         plan = self.plan
-        return _prepare_rows(stack, first, last, checked, plan.diagonal, *plan.cross, plan.n_inputs)
+        return _prepare_rows(
+            stack, first, last, checked, plan.diagonal, *plan.cross, plan.n_inputs,
+            row_start, plan.dense, *plan.derived_rows,
+        )  # fmt: skip
+
+    def _add_products(self, shard, stack, first, last, row_start) -> None:
+        """Columns ``first..last`` of every row of ``stack``, against the dense columns."""
+        dense = self.plan.dense
+        if len(dense):
+            rows = dense[:, row_start + first : row_start + last]
+            self._shard_products[shard] += stack[:, first:last] @ rows.T
 
     def add_by_table(self, stack, first, last, row_start) -> None:
         """Columns ``first..last``, prepared, into the one set of tables, a task per table and totals."""
@@ -698,6 +816,7 @@ class JointTables:
         def task(at: int) -> None:
             if at == n_tables:
                 _add_totals(totals, stack, first, last)
+                self._add_products(0, stack, first, last, row_start)
                 return
             _add_tables(
                 flat, *plan.table_layout, plan.index, stack, first, last, row_start, at, at + 1
@@ -714,7 +833,7 @@ class JointTables:
                 last = min(first + TABLE_BLOCK_ROWS, filled)
 
                 def morsel(begin: int, end: int, first: int = first) -> None:
-                    self.prepare_rows(stack, first + begin, first + end, 0)
+                    self.prepare_rows(stack, first + begin, first + end, start, 0)
 
                 pooled_row_blocks(morsel, last - first, MORSEL_ROWS)
                 self.add_by_table(stack, first, last, start)
@@ -731,14 +850,16 @@ class JointTables:
         """Add the shards in order; what the blocks read from here on. One shard is the sum."""
         if len(self._shards) == 1:
             self._merged, self._totals = self._shards[0], self._shard_totals[0]
+            self._products = self._shard_products[0]
         else:
             self._merged = np.sum(self._shards, axis=0)
             self._totals = np.sum(self._shard_totals, axis=0)
+            self._products = np.sum(self._shard_products, axis=0)
         self.release()
 
     def release(self) -> None:
         """Let the shards' tables go; a pass that declines holds none through its fallback."""
-        self._shards = self._shard_totals = np.empty((0, 0))
+        self._shards = self._shard_totals = self._shard_products = np.empty((0, 0))
 
     def _entries(self, table: int, slot: int) -> NDArray:
         """One channel's entries of a table, in cell order."""
@@ -797,39 +918,51 @@ class JointTables:
         return self._entries(*self.plan.slot[(column, None, channel)])
 
     def majorant_sums(self):
-        """``(predictor k, position, level sums of k's row weight)`` per group."""
+        """``(predictor k, position, k's row weight summed)`` per group: a side's over each of its
+        levels, a dense group's times the square of each of its columns."""
         plan = self.plan
         for k, row in enumerate(plan.sides):
-            for position, side in enumerate(row):
+            for side in row:
                 sums = self._sums(side.column, plan.n_inputs + k)
-                yield k, position, sums if side.support is not None else sums[: side.width]
+                yield k, side.group, sums if side.support is not None else sums[: side.width]
+        dense = [(k, term) for k, term in plan.terms if isinstance(term, _DenseColumn)]
+        for (k, group), columns in itertools.groupby(dense, lambda held: (held[0], held[1].group)):
+            weight = plan.n_inputs + k
+            squares = [
+                self._products[plan.weighted(weight, term.row), term.row] for _k, term in columns
+            ]
+            yield k, group, np.array(squares)
 
     def majorant_total(self, k: int) -> float:
         return float(self._totals[self.plan.n_inputs + k])
 
+    def _total(self, row: int, dense_column: int | None) -> float:
+        """A stack row's total, weighted by a dense column if one is given."""
+        return self._totals[row] if dense_column is None else self._products[row, dense_column]
+
     def _add_linear(self, score: NDArray, curvature: NDArray) -> None:
-        """The score, and every block with an intercept: both read level sums and totals only."""
+        """The score, and every block of an intercept or a dense column: sums and totals only."""
         plan = self.plan
         n_channels = plan.n_channels
         for k, row in enumerate(plan.sides):
-            intercept = plan.intercepts[k]
             for side in row:
                 score[side.columns] += _side_sums(side, self._sums(side.column, n_channels + k))
-            if intercept is not None:
-                score[intercept] += self._totals[n_channels + k]
+            for at, dense_column in plan.linear[k]:
+                score[at] += self._total(n_channels + k, dense_column)
         for channel, (k, other) in enumerate(packed_pairs(len(plan.sides))):
-            left_intercept, right_intercept = plan.intercepts[k], plan.intercepts[other]
-            if left_intercept is not None:
-                for side in plan.sides[other]:
-                    values = _side_sums(side, self._sums(side.column, channel))
-                    curvature[left_intercept, side.columns] += values
-                    curvature[side.columns, left_intercept] += values
-            if k != other and right_intercept is not None:
-                for side in plan.sides[k]:
-                    values = _side_sums(side, self._sums(side.column, channel))
-                    curvature[side.columns, right_intercept] += values
-                    curvature[right_intercept, side.columns] += values
-            if left_intercept is not None and right_intercept is not None:
-                curvature[left_intercept, right_intercept] += self._totals[channel]
-                if left_intercept != right_intercept:
-                    curvature[right_intercept, left_intercept] += self._totals[channel]
+            for own, beside in dict.fromkeys(((k, other), (other, k))):
+                for at, dense_column in plan.linear[own]:
+                    row = plan.weighted(channel, dense_column)
+                    for side in plan.sides[beside]:
+                        values = _side_sums(side, self._sums(side.column, row))
+                        curvature[at, side.columns] += values
+                        curvature[side.columns, at] += values
+            for at, dense_column in plan.linear[k]:
+                row = plan.weighted(channel, dense_column)
+                for to, other_column in plan.linear[other]:
+                    # Each pair of one predictor's columns once, so symmetry is bit-for-bit exact.
+                    if k == other and to < at:
+                        continue
+                    curvature[at, to] += self._total(row, other_column)
+                    if at != to:
+                        curvature[to, at] += self._total(row, other_column)
