@@ -575,6 +575,32 @@ def test_whole_range_combination_on_a_low_degree_spline(degree, combined, single
         _assert_inside(_printed(model), 0.5, 2.5)
 
 
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+@pytest.mark.parametrize(
+    "rule",
+    [
+        C.increasing.above(7),
+        C.decreasing.within(4, 7),
+        C.flat.above(7),
+        C.flat.below(7),
+        C.max_step(0.02, per=1).above(7),
+    ],
+    ids=lambda rule: rule.describe(),
+)
+def test_a_rule_that_ends_a_rounding_error_from_a_knot_ends_at_it(rule, kind):
+    """Evenly placed knots miss a round number by one: the curve is as with the knot there."""
+    X, y = _rising_to_three()
+
+    def curve(knot):
+        spline = Spline(kind=kind, knots=[2, 4, knot, 8.5], constraint=rule)
+        features = {"x": spline}
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features=features)
+        return model.fit(X, y).predict(X)
+
+    for knot in (np.nextafter(7.0, 0.0), np.nextafter(7.0, 10.0)):
+        np.testing.assert_allclose(curve(knot), curve(7.0), rtol=1e-6)
+
+
 def test_stretch_on_a_degree_one_spline_is_refused():
     X, y = _rising_to_three()
     rule = C.increasing.below(5) & C.cap(0.5, 2.5)

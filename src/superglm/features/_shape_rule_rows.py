@@ -25,6 +25,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
 from scipy.interpolate import BSpline
 
+from superglm._roundoff import SQRT_EPS
 from superglm._warn import warn_feature
 from superglm.features._spline_constraints import (
     build_curvature_difference_constraints,
@@ -104,7 +105,9 @@ def _refined(
         )
     knots = np.asarray(knots, dtype=np.float64)
     t_r = knots[order : len(knots) - order]
-    stretch = np.concatenate([[lo], t_r[(t_r > lo) & (t_r < hi)], [hi]])
+    # A knot at an end but for rounding is that end: no point lies between the two.
+    beside = SQRT_EPS * (hi - lo)
+    stretch = np.concatenate([[lo], t_r[(t_r > lo + beside) & (t_r < hi - beside)], [hi]])
     return clamped_coefficients(
         lambda x: derivative_design(knots, degree, x, order), stretch, p, parts
     )

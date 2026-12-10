@@ -91,6 +91,19 @@ def test_inside_coefficients_draw_the_curve_on_knots_that_stop_at_the_stretchs_e
     np.testing.assert_allclose(R.sum(axis=1), 1.0, rtol=1e3 * U)
 
 
+@pytest.mark.parametrize("toward", [-np.inf, np.inf])
+@pytest.mark.parametrize("stretch", [(0.0, 7.0), (7.0, 10.0)])
+def test_rows_beside_a_knot_a_rounding_error_from_the_end(stretch, toward):
+    """Such as where a level's curve is held at a value one rounding error from a knot."""
+    inner = np.array([2.0, 4.0, 7.0, 8.5])
+    near = np.where(inner == 7.0, np.nextafter(7.0, toward), inner)
+    at, beside = (
+        refined_derivative_rows(np.concatenate([np.zeros(4), k, np.full(4, 10.0)]), 3, 1, *stretch)
+        for k in (inner, near)
+    )
+    np.testing.assert_allclose(beside, at, atol=1e-6)
+
+
 def test_inside_coefficients_at_an_end_whose_copies_do_not_average_to_it():
     """Three copies of 0.1 average above 0.1 in floating point, past the last knot: the end is read instead."""
     assert np.mean([0.1, 0.1, 0.1]) > 0.1
