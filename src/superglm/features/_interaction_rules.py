@@ -52,7 +52,7 @@ def interaction_rules(
     rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
     on = f"interaction '{parents[0]}:{parents[1]}'"
     for rule in rules:
-        whole = rule.stretch == (None, None) and rule.per is None and not rule.interactions
+        whole = rule.stretch == (None, None) and not (rule.per or rule.against or rule.interactions)
         if not whole or rule.kind not in (*DIFFERENCES_KINDS, "cap", "max_step"):
             raise ValueError(
                 f"{rule!r} is on {on}, which takes increasing_differences, "

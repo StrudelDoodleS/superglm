@@ -113,6 +113,11 @@ def _relativity_rules_on_log_links_only(
     for name, spec in predictor.features.items():
         rules = rules_of(spec)
         dropped = tuple(r for r in rules if r.mode == "fit" and r.kind in _RELATIVITY_RULES)
+        if rules.against:
+            raise ValueError(
+                f"Feature {name!r}: {rules.describe()} bounds a relativity, which needs a log "
+                f"link. Drop the cap, or give {predictor.name} a log link"
+            )
         if dropped:
             kept = ConstraintRules(tuple(r for r in rules if r not in dropped))
             # A term's rules reach together, so the dropped rule's interactions lose it too.
@@ -775,13 +780,15 @@ def compile_predictors(
                     term_coordinates=True,
                     intercept=predictor.intercept,
                     weighted_centre=True,
+                    parameter=predictor.name,
                 )
                 break
             except FeatureBuildError as exc:
                 # SuperLSS accepted every shape rule before it enforced any (it fitted the
                 # term unconstrained), so a rule its own term's build refuses is disclosed and
                 # dropped, never refused: that fit worked on every earlier release. A rule
-                # refused anywhere else, one that cannot reach an interaction, is refused.
+                # refused anywhere else, one that cannot reach an interaction, is refused, and so
+                # is one no earlier release accepted.
                 refused = next(
                     (
                         (name, rules)
@@ -790,9 +797,12 @@ def compile_predictors(
                     ),
                     None,
                 )
-                if refused is None or rules_of(predictor.features[refused[0]]).change_points:
+                if refused is None:
                     raise
-                reaches = rules_of(predictor.features[refused[0]]).reaches_interactions
+                rules = rules_of(predictor.features[refused[0]])
+                if rules.change_points or rules.against:
+                    raise
+                reaches = rules.reaches_interactions
                 warnings.warn(
                     f"SuperLSS ignores shape constraints: {predictor.name}:{refused[0]} asked "
                     f"for {refused[1]} (fit), which cannot be applied as written ({exc}), so "

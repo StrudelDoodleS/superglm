@@ -1392,6 +1392,7 @@ def _fit_candidate(
             result.penalty,
             result,
             shape,
+            lambdas=ordered_lambdas,
             config=config,
             chunk_size=chunk_size,
             phase_recorder=phase_recorder,

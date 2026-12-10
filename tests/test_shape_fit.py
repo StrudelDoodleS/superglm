@@ -516,7 +516,7 @@ def test_cap_rows_include_centring_shift(monkeypatch):
     _assert_inside(_printed(fit()), 0.6, 1.8)
 
     monkeypatch.setattr(
-        _spline_build, "training_basis_mean", lambda spec, x: np.zeros(spec._n_basis)
+        _spline_build, "training_basis_mean", lambda spec, *_: np.zeros(spec._n_basis)
     )
     unshifted = fit()
     printed = _printed(unshifted)

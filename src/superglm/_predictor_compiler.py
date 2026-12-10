@@ -31,6 +31,7 @@ from superglm.features._stretch import margins_on_stretches, placed_stretch, str
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import rules_of
 from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.given_curve import read_given, refuse_unmeetable, say_free_levels
 from superglm.features.interaction import (
     CategoricalInteraction,
     NumericCategorical,
@@ -575,6 +576,7 @@ def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: 
         raise RuntimeError(
             f"QP constraint width for feature {name!r} does not match its solver-coordinate group"
         )
+    refuse_unmeetable(name, spec, constraints)
     waits = not constraints.n_constraints and rules_of(spec).change_points
     return None if waits else constraints
 
@@ -1039,6 +1041,7 @@ def compile_predictor_design(
     centre_held_as_scored: bool = False,
     weighted_centre: bool = False,
     separation_offset: NDArray | None = None,
+    parameter: str = "mean",
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1063,7 +1066,8 @@ def compile_predictor_design(
     SuperLSS keeps the shared centring.  ``weighted_centre=True`` says a spline's
     curve is printed as it is fitted, centred on ``geometry_weight``, which its cap
     is then stated on; scalar SuperGLM centres it on each row of positive weight
-    once (``runtime_canonicalize``).  ``group_pricing`` and ``alias_prune`` are as
+    once (``runtime_canonicalize``).  ``parameter`` names the predictor, whose own
+    curves a cap against a fitted model reads.  ``group_pricing`` and ``alias_prune`` are as
     ``build_design_matrix`` documents them; ``ranged_margins`` as
     ``refuse_unsupported_interaction_parents``.  ``eigenbasis_turn=False``
     keeps every raw block in its declared coordinates (``_process_info``).
@@ -1143,9 +1147,11 @@ def compile_predictor_design(
         # A build's messages are emitted from this frame, so they name the
         # compile's caller (``feature_build_messages``).
         with feature_build_messages(name):
+            read_given(term.spec, name, parameter)
             term.built = (
                 _exact_build(build, assembly, term) if term.n_bins is None else _spline_knots(term)
             )
+            say_free_levels(term.spec)
         _place_main_effect(build, assembly, term, sz_groups.get(name, ()))
 
     # Resolve pending interactions from constructor

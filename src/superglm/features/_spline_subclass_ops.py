@@ -446,4 +446,5 @@ def _cap_rows(spec: Any) -> LinearConstraintSet | None:
         cap.bounds,
         domain=(spec._lo, spec._hi),
         monotone=monotone,
+        against=None if cap.against is None else (spec._given, spec._given_mean),
     )
