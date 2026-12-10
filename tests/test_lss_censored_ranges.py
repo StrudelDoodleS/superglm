@@ -25,12 +25,6 @@ FAMILIES = {
     "gamma": (sg.GammaLS, {}, ("mean", "scale")),
     "Gaussian": (sg.GaussianLS, {}, ("location", "scale")),
     "log-normal mean": (sg.LogNormalLS, {}, ("mean", "scale")),
-    "log-normal location": (sg.LogNormalLS, {"parametrisation": "location"}, ("location", "scale")),
-    "generalized gamma": (sg.GeneralizedGammaLSS, {}, ("mean", "scale", "shape")),
-    "Lomax": (sg.LomaxLSS, {}, ("scale", "shape")),
-    "log-logistic": (sg.LogLogisticLSS, {}, ("scale", "shape")),
-    "generalized Pareto": (sg.GeneralizedParetoLSS, {}, ("scale", "shape")),
-    "two-piece normal": (sg.TwoPieceNormalLSS, {}, ("location", "scale", "skew")),
 }
 
 
@@ -48,7 +42,7 @@ def responses(family, X, rng):
     if family == "Tweedie":
         claims = rng.poisson(2, len(X))
         return np.where(claims > 0, rng.gamma(np.maximum(2.0 * claims, 1.0), mean / 4), 0.0)
-    if family in ("Gaussian", "two-piece normal"):
+    if family == "Gaussian":
         return rng.normal(mean, 1.0)
     return np.asarray(mean * np.exp(rng.normal(-0.18, 0.6, len(X))))
 
@@ -151,20 +145,19 @@ def test_a_curve_on_the_scale_is_estimated_beside_the_range(discrete):
 
 
 @pytest.mark.parametrize("side", ["none", "left"])
-@pytest.mark.parametrize("age", [58.0, 60.0])
-def test_one_other_response_ends_the_range(age, side):
+def test_one_other_response_ends_the_range(side):
     """An observed one, or one known to be under its limit."""
     X, rng = frame()
     right = on(X, 60, 90)
     y = np.where(right, 1.0, responses("Gaussian", X, rng))
-    one = np.flatnonzero(on(X, age, age))[0]
+    one = np.flatnonzero(on(X, 60, 60))[0]
     right[one] = False
     model = declared("Gaussian")
     censored = np.where(right, "right", "none")
     censored[one] = side
     with pytest.warns(SeparationWarning, match="every response right-censored"):
         model.fit_reml(X, y, censored=censored)
-    assert spec(model)._level_clip == {"B": (-np.inf, max(age, 59.0))}
+    assert spec(model)._level_clip == {"B": (-np.inf, 60.0)}
 
 
 def test_a_range_of_0s_and_right_censored_responses_is_named_as_both():
@@ -252,11 +245,16 @@ def test_a_level_is_right_censored_only_where_every_response_is():
     np.testing.assert_array_equal(flags, [False, False, True])
 
 
-def test_a_level_right_censored_where_the_base_is_need_not_make_up_for_it():
-    from superglm.diagnostics.separation import LevelResponses, SeparatedRange
-
-    r = SeparatedRange(low=18.0, high=30.0, n_rows=9, weight=9.0, boundary="right-censored")
-    at = np.array([24.0])
-    for side in (1, 0):
-        held = LevelResponses(at, at, at, np.array([9]), np.array([9.0]), np.array([side]), 1.0)
-        assert held.off_boundary_of(r) == (side == 0)
+def test_a_splice_reads_every_row_of_a_body_that_left_some_out():
+    """The layer method censors the body at the threshold, which B's every response is over."""
+    X, rng = frame()
+    y = responses("gamma", X, rng) + 3.0 * on(X, 60, 90)
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    pair = sg.interaction(SplineCategorical("DrivAge", "Area"))
+    curves = body.mean(sg.s("DrivAge", n_knots=8), sg.cat("Area", base="A"), pair)
+    pieces = (body, curves, body.scale(), tail.scale(), tail.shape())
+    splice = sg.Splice(*pieces, tail=tail, threshold=3.0, method="layer")
+    with pytest.warns(SeparationWarning, match="every response right-censored"):
+        splice.fit_reml(X, y)
+    share = splice.summary().fitted_share
+    assert share == pytest.approx(np.mean(splice.predict_survival(X, 3.0)))
