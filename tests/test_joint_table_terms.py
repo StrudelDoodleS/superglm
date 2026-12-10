@@ -268,6 +268,29 @@ def test_a_rows_curves_take_one_pass(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("split", (False, True), ids=("in_one_predictor", "in_two"))
+def test_a_curve_on_another_terms_bins_reads_what_the_group_routes_form(monkeypatch, split):
+    """A spline whose bins are a curve's column, its first bin the rows that the curve is not on:
+    the two share rows, though they cover different levels. Mutation checks: two sides of one
+    column that cover different levels taken for disjoint, and their block read from the levels
+    of one of them."""
+    frame, _ = _frame()
+    held = frame.native.copy()
+    held["x"] = np.tile(np.arange(6.0), N // 6)
+    held["z"] = np.where(held["h"] == "q", held["x"] + 1.0, 0.0)
+    monkeypatch.setitem(
+        globals(), "_frame", lambda: (as_eager_frame(held), np.random.default_rng(3))
+    )
+    curve = _curves({"x": _spline(3), "h": Categorical(base="p")}, ("x", "h"))
+    case = ({"z": _spline(4)}, curve) if split else (({"z": _spline(4), **curve[0]}, curve[1]), {})
+    problem = _problem(GammaLS, case)
+    sides = [side for row in joint_table_plan(problem[1], BUDGET).sides for side in row]
+    assert any(
+        a.column == b.column and a.levels != b.levels for a in sides for b in sides if a is not b
+    )
+    _check_geometry(problem, monkeypatch, compiled=False)
+
+
 @pytest.mark.parametrize("held", ("row", "bin", "factor"))
 def test_a_curve_out_of_range_keeps_the_group_routes(held):
     """A bin past the first curve's is the next curve's level. Mutation checks: a curve's rows,
@@ -393,8 +416,9 @@ def test_dense_values_past_the_plain_range_keep_the_group_routes(monkeypatch, ba
     assert joint_table_plan(layout, BUDGET) is None
 
 
-def test_derived_rows_over_the_allowance_keep_the_group_routes():
-    """Mutation check: a plan that charges its tables alone."""
+def test_derived_rows_over_the_allowance_keep_the_group_routes(monkeypatch):
+    """A declined plan has copied no dense column. Mutation check: a plan that charges its tables
+    alone, or only once it is made."""
     layout = _problem(GammaLS, DENSE["in_two_predictors"])[1]
     plan = joint_table_plan(layout, BUDGET)
     # A dense column times each of its predictor's two channels and its row weight.
@@ -402,7 +426,13 @@ def test_derived_rows_over_the_allowance_keep_the_group_routes():
     block = 8 * len(plan.derived) * _joint_tables.STACK_BLOCK_ROWS
     assert plan.table_bytes < block
     assert joint_table_plan(layout, block) is not None
-    assert joint_table_plan(layout, block - 1) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(_joint_tables, "JointTablePlan", None)
+        assert joint_table_plan(layout, block - 1) is None
+    with parallel_config(max_memory=4 * 8 * N * len(plan.dense)):
+        assert joint_table_plan(layout, BUDGET) is not None
+    with parallel_config(max_memory=4 * 8 * N * len(plan.dense) - 4):
+        assert joint_table_plan(layout, BUDGET) is None
 
 
 def _assert_same_fit(monkeypatch, build, frame, y):

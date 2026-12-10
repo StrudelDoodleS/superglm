@@ -79,7 +79,7 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_kernels import _native, _ssp_gram_needs_exact
-from superglm._parallel import pooled_for, pooled_row_blocks
+from superglm._parallel import pooled_for, pooled_row_blocks, resolve_max_memory
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DesignMatrix
@@ -546,7 +546,8 @@ class JointTablePlan:
                 for j, right in enumerate(sides[other]):
                     if k == other and j < i:
                         continue
-                    if left.column == right.column and left.levels != right.levels:
+                    shared = _shared_levels(left, right)
+                    if left.column == right.column and shared.stop <= shared.start:
                         # Two curves on disjoint rows: their block is zero.
                         continue
                     key = (
@@ -713,8 +714,9 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
     """The layout's plan, or None where a group is neither one index column nor dense columns.
 
     None also for a support whose factors need the exact route or dense values past
-    ``_MAX_DENSE``, for tables or a block's derived rows over ``budget`` bytes, and for a
-    pair of supports whose row-by-row product is the cheaper (few rows against many bins).
+    ``_MAX_DENSE``, for tables or a block's derived rows over ``budget`` bytes, for dense
+    columns past a quarter of ``max_memory``, which the plan copies, and for a pair of
+    supports whose row-by-row product is the cheaper (few rows against many bins).
     """
     n = layout.predictors[0].design.n
     terms: list[tuple[_Side | _DenseColumn, ...]] = []
@@ -789,9 +791,12 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
         terms.append(tuple(row))
     if max(levels, default=0) > 1 << 16:
         return None
+    # A dense column times each channel of its predictor, and times its row weight.
+    derived_bytes = 8 * len(dense) * (len(terms) + 1) * STACK_BLOCK_ROWS
+    if derived_bytes > budget or 8 * n * len(dense) > resolve_max_memory() // 4:
+        return None
     plan = JointTablePlan(layout, terms, tuple(indices), tuple(levels), dense, budget)
-    derived_bytes = 8 * len(plan.derived) * STACK_BLOCK_ROWS
-    if max(plan.table_bytes, derived_bytes) > budget or any(
+    if plan.table_bytes > budget or any(
         _rows_are_cheaper(left, right, levels, n)
         for k, sides in enumerate(plan.sides)
         for left in sides
@@ -824,12 +829,24 @@ def _contract(left: _Side, right: _Side, table: NDArray) -> NDArray:
     return np.dot(left.support.T, np.dot(table, right.support))
 
 
+def _shared_levels(left: _Side, right: _Side) -> slice:
+    """The levels that two sides of one column both cover; no rows are on both where it is empty."""
+    return slice(
+        max(left.levels.start, right.levels.start), min(left.levels.stop, right.levels.stop)
+    )
+
+
 def _level_contract(left: _Side, right: _Side, sums: NDArray) -> NDArray:
-    """``S_a' diag(sums) S_b`` for two groups on one column's levels, both supports or both one-hot."""
-    sums = sums[left.levels]
+    """``S_a' diag(sums) S_b`` for two groups on one column, both supports or both one-hot."""
+    shared = _shared_levels(left, right)
+    sums = sums[shared]
     if left.support is None:
         return np.diag(sums[: left.width])
-    return np.dot(left.support.T, right.support * sums[:, None])
+    a, b = (
+        side.support[shared.start - side.levels.start : shared.stop - side.levels.start]
+        for side in (left, right)
+    )
+    return np.dot(a.T, b * sums[:, None])
 
 
 def _side_sums(side: _Side, sums: NDArray) -> NDArray:
