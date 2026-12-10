@@ -288,6 +288,7 @@ def test_a_curve_out_of_range_keeps_the_group_routes(held):
 
 BLOCKS = {
     "dense": DENSE["in_two_predictors"],
+    "dense_alone": DENSE["dense_alone"],
     "curves": CURVES["in_two_predictors"],
     "both": CURVES["beside_dense_columns"],
 }

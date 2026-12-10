@@ -752,8 +752,10 @@ def test_channels_past_float64s_plain_range_keep_the_group_routes(monkeypatch):
         assert stack_in_range(stack, 3)
 
 
+@pytest.mark.pins_behaviour
 def test_a_design_without_one_index_per_group_keeps_its_group_routes():
-    """An unbinned spline of many distinct values has no row index to a support."""
+    """Pins the decline of a group the row passes cannot read: an unbinned spline of many
+    distinct values has no index to a support, and is no dense block."""
     x = np.random.default_rng(3).normal(size=400)
     frame = as_eager_frame(pd.DataFrame({"x": x, "g": np.where(x > 0, "a", "b")}))
     family = GaussianLS(scale_floor=0.02)
@@ -1262,8 +1264,9 @@ def test_a_link_with_walls_past_the_familys_keeps_the_natural_route():
     assert rows(1.3, 1.6 + 1e-10) is None
 
 
+@pytest.mark.pins_behaviour
 def test_the_first_trial_owns_its_geometry_only_where_compiled_rows_serve():
-    """An unbinned Tweedie fit, and one whose weights the rows do not take, keep their value pass.
+    """Pins that an unbinned Tweedie spline, and weights the rows do not take, keep their value pass.
     Mutation check: read whether the hook exists, not whether its rows serve this fit."""
 
     def eligible(problem):

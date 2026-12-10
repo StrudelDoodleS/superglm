@@ -17,8 +17,9 @@ A dense column ``x`` (a straight-line or polynomial term) is a weight and no ind
 block with a binned group reads the level sums of ``c x``, and with another dense column
 ``z`` the total of ``c x z``. An intercept is the dense column of ones. So the rows gain
 one derived row ``c x`` per channel and dense column, which a level table holds as it
-holds a channel, and the totals gain the rows' products with the dense columns. These are
-the aggregates of a continuous feature in Schleich et al. (sec. 1.1), and nothing is binned.
+holds a channel, and the totals gain the rows' products with the dense columns: the
+covariance aggregates of Schleich et al. (sec. 2, eqs. 2 to 4), where a continuous feature
+multiplies and a categorical one groups. Nothing is binned.
 
 A level curve (one level of a spline by a categorical) reads its support on the level's
 rows and is zero elsewhere. Curves on disjoint rows share one index column: a row's level
@@ -47,8 +48,8 @@ buffer. Each table still sums its rows in row order, so again the bits do not de
 on the workers.
 
 Owner of a :class:`JointTablePlan`: the fit session's ``PassFactors``. It holds
-each support projection and the index columns' identities, reads no weight,
-penalty or coefficient, and lives as long as the session's designs, so nothing
+each support projection and one copy of the rows' index and dense columns, reads no
+weight, penalty or coefficient, and lives as long as the session's designs, so nothing
 invalidates it. Owner of the tables: one assembly.
 """
 
@@ -57,6 +58,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import numpy.random
@@ -738,12 +740,13 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
         design = state.design
         if type(design) is not DesignMatrix or design.n != n:
             return None
-        curves = _curve_columns(design.group_matrices, n)
+        groups: tuple[Any, ...] = design.group_matrices
+        curves = _curve_columns(groups, n)
         if curves is None:
             return None
         cursor = state.coefficient_slice.start + int(state.intercept_index is not None)
         row: list[_Side | _DenseColumn] = []
-        for position, group in enumerate(design.group_matrices):
+        for position, group in enumerate(groups):
             width = int(group.shape[1])
             kind = type(group)
             if kind is DenseGroupMatrix:
