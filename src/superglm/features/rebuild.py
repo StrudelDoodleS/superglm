@@ -281,6 +281,7 @@ def rebuilt_ordered_spec(
             specials=specials or None,
         )
     rebuilt._base_is_level = named and str(base) in SYMBOLIC_BASE_POLICIES
+    rebuilt._spaced_by_order = spec._spaced_by_order
     if record:
         setattr(rebuilt, FREED_LEVELS_ATTRIBUTE, record)
     return rebuilt

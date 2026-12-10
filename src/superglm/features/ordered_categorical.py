@@ -386,6 +386,9 @@ class OrderedCategorical:
     # Whether `base=` names a band although it reads "first" or "most_exposed";
     # set only by a rebuild. A class attribute so older pickles read False.
     _base_is_level: bool = False
+    # Whether the levels came from `order=`, which gives them no distances; a
+    # rebuild keeps it, because it always declares `values=`.
+    _spaced_by_order: bool = False
     # The cap and step limit the last build holds at the levels; a spec pickled
     # before level rules existed reads none.
     _level_rules: ConstraintRules = ConstraintRules(())
@@ -521,6 +524,7 @@ class OrderedCategorical:
         self._ordered_levels: list[Any] = []
 
         # Derive smooth levels and numeric values
+        self._spaced_by_order = values is None
         if values is not None:
             sorted_items = sorted(values.items(), key=lambda kv: kv[1])
             self._smooth_levels = [k for k, _ in sorted_items]
@@ -658,6 +662,7 @@ class OrderedCategorical:
         # n_levels is known, because the knot count clamps against it).
         self._spline: _SplineBase | None = None
         self._init_spline()
+        self._refuse_distance_without_values()
 
     @property
     def _basis_spline(self) -> _SplineBase:
@@ -763,6 +768,7 @@ class OrderedCategorical:
         A special level is fitted as a free effect off the curve, so rows at the
         level values do not bound its printed relativity.
         """
+        self._refuse_distance_without_values()
         held = next((rule for rule in rules_of(self) if rule.kind in _LEVEL_RULE_KINDS), None)
         if held is None or not self.has_specials:
             return
@@ -773,28 +779,40 @@ class OrderedCategorical:
             "or drop the rule"
         )
 
+    def _refuse_distance_without_values(self) -> None:
+        """Refuse a step limit given a distance on levels that have none between them."""
+        rule = next((rule for rule in rules_of(self) if rule.per is not None), None)
+        if rule is not None and self._spaced_by_order:
+            raise ValueError(
+                f"{rule.describe()} limits the change over a distance, and levels given by "
+                "order= have no distances between them; give each level its number with "
+                "values={...}, or drop per= to limit each step"
+            )
+
     def _place_basis_rules(self) -> None:
         """Split the declared rules between the inner spline and this term, once per build.
 
         The shape rules go onto the inner spline, each stretch end moved to the
         value of the level it names (``_stretch_end_value``); a stretch is
-        inclusive at the levels that end it. The cap and step limit stay here
-        (``_level_rules``) and become rows at the levels. A declaration with
-        neither stretches nor level rules leaves the inner spline as built, so
-        a single full-range rule builds the rows it always has.
+        inclusive at the levels that end it. The cap and step limits stay here
+        (``_level_rules``, placed the same way) and become rows at the levels. A
+        declaration with neither stretches nor level rules leaves the inner spline
+        as built, so a single full-range rule builds the rows it always has.
         """
         from superglm.features._spline_config import _normalize_constraint, fit_time_select_message
 
         self._refuse_level_rules()
-        level, shape = rules_of(self)._split(_LEVEL_RULE_KINDS)
+        declared = rules_of(self)
+        level, shape = declared._split(_LEVEL_RULE_KINDS)
         self._level_rules = level
         inner = cast(Any, self._basis_spline)  # ty: the constraint fields are set per instance
-        inner._host_reaches = rules_of(self).reaches_interactions
+        inner._host_reaches = declared.reaches_interactions
         if not level and all(rule.stretch == (None, None) for rule in shape):
             return
         if level and inner.select:
-            raise NotImplementedError(fit_time_select_message(rules_of(self)))
-        self._refuse_stretches_in_levels(shape)
+            raise NotImplementedError(fit_time_select_message(declared))
+        self._refuse_stretches_in_levels(declared)
+        self._level_rules = level._resolve(self._stretch_end_value)
         rules, kind, mode = _normalize_constraint(shape._resolve(self._stretch_end_value))
         inner.constraint_rules = rules
         inner.constraint_kind = inner.monotone = kind
@@ -803,14 +821,14 @@ class OrderedCategorical:
             (float(self._level_to_value[level]), level) for level in self._smooth_levels
         )
 
-    def _refuse_stretches_in_levels(self, shape: ConstraintRules) -> None:
+    def _refuse_stretches_in_levels(self, rules: ConstraintRules) -> None:
         """Refuse empty, reversed or overlapping stretches in level labels, before resolving.
 
         Resolving would refuse each of them too, but in axis values. A stretch
         is empty when its ends name one level, or when it lies below the first
         level or above the last. Overlap is checked within the direction,
-        curvature and flat groups, as ``ConstraintRules.validate`` checks it;
-        stretches that only touch at a level do not overlap.
+        curvature, flat and step-limit groups, as ``ConstraintRules.validate_stretches``
+        checks it; stretches that only touch at a level do not overlap.
         """
         levels = sorted(self._smooth_levels, key=self._level_to_value.__getitem__)
         name = {float(self._level_to_value[level]): level for level in levels}
@@ -819,7 +837,7 @@ class OrderedCategorical:
             float(self._level_to_value[levels[-1]]),
         )
         spans = []
-        for rule in shape:
+        for rule in rules:
             lo = -np.inf if rule.lo is None else self._stretch_end_value(rule.lo)
             hi = np.inf if rule.hi is None else self._stretch_end_value(rule.hi)
             if lo == hi:
@@ -845,7 +863,7 @@ class OrderedCategorical:
                     "drop .above to apply the rule on every level"
                 )
             spans.append((rule, lo, hi))
-        for group in _DIRECTION_KINDS, _CURVATURE_KINDS, ("flat",):
+        for group in _DIRECTION_KINDS, _CURVATURE_KINDS, ("flat",), ("max_step",):
             members = [span for span in spans if span[0].kind in group]
             for i, (a, a_lo, a_hi) in enumerate(members):
                 for b, b_lo, b_hi in members[i + 1 :]:
@@ -922,22 +940,21 @@ class OrderedCategorical:
     def _level_differences(
         self, held: tuple[float, float] | None = None
     ) -> tuple[NDArray, NDArray]:
-        """The cap and step limit as rows ``D @ c >= b`` on the curve's differences between levels.
+        """The cap and step limits as rows ``D @ c >= b`` on the curve's differences between levels.
 
-        ``B(l) @ c`` is the curve the term predicts at level ``l`` (the inner raw
-        basis under its extrapolation policy, since a level absent from training
-        can sit outside the inner range). A cap is ``log lo <= (B(l) - B(base)) @ c
-        <= log hi`` at every other level, and a step limit bounds ``(B(l_{j+1}) -
-        B(l_j)) @ c`` by ``log(1 - down)`` and ``log(1 + up)``. Under
-        ``extrapolation="error"`` an out-of-range level is read clipped: it cannot
-        be predicted. ``held`` reads every level at its value held to that range,
-        as a curve on this axis that is held past a range is scored there.
+        ``B(l) @ c`` is the curve predicted at level ``l``: the inner basis under its
+        extrapolation policy, since a level absent from training can sit outside the
+        inner range (under ``"error"``, where it cannot be predicted, read clipped). A
+        cap is ``log lo <= (B(l) - B(base)) @ c <= log hi`` at every other level. A step
+        limit bounds ``(B(l_{j+1}) - B(l_j)) @ c``, both levels in its stretch, by
+        ``log(1 - down)`` and ``log(1 + up)``, times their distance over ``per`` if given.
+        ``held`` reads every level at its value held to that range, as a curve on this
+        axis that is held past a range is scored there.
         """
         inner = cast(Any, self._basis_spline)  # ty: the knots are set per instance at the build
         levels = sorted(self._smooth_levels, key=self._level_to_value.__getitem__)
-        values = np.array([self._level_to_value[level] for level in levels], dtype=np.float64)
-        if held is not None:
-            values = np.clip(values, *held)
+        own = np.array([self._level_to_value[level] for level in levels], dtype=np.float64)
+        values = own if held is None else np.clip(own, *held)
         if inner.extrapolation == "error":
             values = np.clip(values, inner._lo, inner._hi)
         B = inner._basis_matrix(values)
@@ -948,13 +965,19 @@ class OrderedCategorical:
             if rule.kind == "cap":
                 base = levels.index(self._base_level)
                 D = np.delete(B - B[base], base, axis=0)
-                lo, hi = cast(tuple[float, float], rule.bounds)
+                least, most = (np.log(bound) for bound in cast(tuple, rule.bounds))
             else:
-                D = np.diff(B, axis=0)
-                up, down = cast(tuple[float, float], rule.bounds)
-                lo, hi = 1.0 - down, 1.0 + up
+                first = -np.inf if rule.lo is None else float(rule.lo)
+                last = np.inf if rule.hi is None else float(rule.hi)
+                inside = (own[:-1] >= first) & (own[1:] <= last)
+                D = np.diff(B, axis=0)[inside]
+                if rule.per is None:
+                    up, down = cast(tuple[float, float], rule.bounds)
+                    least, most = np.log(1.0 - down), np.log(1.0 + up)
+                else:
+                    least, most = np.outer(rule._slope, np.diff(own)[inside])
             blocks += [D, -D]
-            bounds += [np.full(len(D), np.log(lo)), np.full(len(D), -np.log(hi))]
+            bounds += [np.full(len(D), least), np.full(len(D), -most)]
         return np.vstack(blocks), np.concatenate(bounds)
 
     def shape_axis(self, x: NDArray) -> tuple[NDArray, NDArray[np.bool_]]:

@@ -7,6 +7,7 @@ penalized likelihood and rows, and its covariance against the null-space formula
 
 from __future__ import annotations
 
+import pickle
 import warnings
 
 import numpy as np
@@ -512,6 +513,60 @@ def test_a_cap_on_a_link_that_adds_is_disclosed_and_dropped_keeping_the_shape():
     # The cap is gone (log(1.1) - log(0.9) is 0.2), the increasing rule kept.
     assert np.ptp(location) > 3.0
     assert np.min(np.diff(location)) >= -1e-9 * np.abs(location).max()
+
+
+def test_a_slope_limit_on_the_scale_holds_and_is_named_and_kept_by_a_refit():
+    """The scale's own curve stays inside the limit, at the rule's own best fit."""
+    X, y = _data("gamma_scale")
+    rule = Constraint.fit.max_step(0.1, 0.02, per=0.5)
+    least, most = 0.98**2, 1.1**2  # over one unit
+
+    def per_unit(model):
+        scale = model.predict_parameters(_GRID)["scale"].to_numpy()
+        return np.exp(np.diff(np.log(scale)) / np.diff(_GRID["x"].to_numpy()))
+
+    free = per_unit(_model("gamma_scale").fit_reml(X, y))
+    assert free.min() < least - 0.05 and free.max() > most + 0.05
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ShapeConstraintIgnoredWarning)
+        held = _model("gamma_scale", rule).fit_reml(X, y)
+    ratio = per_unit(held)
+    assert least * (1 - 1e-9) <= ratio.min() <= least * (1 + 1e-4)
+    assert most * (1 - 1e-4) <= ratio.max() <= most * (1 + 1e-9)
+    assert held.predict_parameters(_GRID)["mean"].nunique() == 1
+    oracle_value, _ = _oracle(held, y)
+    assert abs(_objective(held) - oracle_value) <= 1e-5 * (1.0 + abs(oracle_value))
+    assert "The rule 'max_step(0.1, 0.02, per=0.5)' on scale:x binds at" in (
+        held.diagnose().render(detail="full")
+    )
+    X2, y2 = _data("gamma_scale", seed=11)
+    again = per_unit(pickle.loads(pickle.dumps(held)).fit_reml(X2, y2))
+    assert again.min() >= least * (1 - 1e-9) and again.max() <= most * (1 + 1e-9)
+
+
+def test_a_step_limit_with_no_distance_on_a_spline_is_disclosed_and_names_per():
+    X, y = _data("gamma")
+    told = (
+        r"mean:x asked for max_step\(0\.3\) \(fit\), which cannot be applied as written \(.*"
+        r"give per=, the distance the limit is for, as in max_step\(0\.3, per=1\).*\), so the "
+        r"smooth is fitted unconstrained$"
+    )
+    with pytest.warns(ShapeConstraintIgnoredWarning, match=told):
+        model = _model("gamma", Constraint.fit.max_step(0.3)).fit_reml(X, y)
+    assert _state(model).shape_fit is None
+
+
+def test_a_slope_limit_on_a_link_that_adds_is_disclosed_and_dropped():
+    X, y = _data("gamma")
+    family = GaussianLS()
+    rule = INCREASING & Constraint.fit.max_step(0.01, per=1).below(5)
+    told = r"max_step\(0\.01, per=1\)\.below\(5\) on location:x.*the term keeps its other rules"
+    with pytest.warns(ShapeConstraintIgnoredWarning, match=told):
+        model = SuperLSS(
+            family, family.location(s("x", kind="cr", k=8, constraint=rule)), family.scale()
+        ).fit_reml(X, y)
+    location = model.predict_parameters(_GRID)["location"].to_numpy()
+    assert np.diff(location).min() >= -1e-9 and np.ptp(location) > 0.5
 
 
 def test_the_rows_reported_as_binding_are_the_rows_the_face_holds():

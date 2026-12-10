@@ -16,7 +16,7 @@ RULE_KINDS = CONSTRAINT_KINDS + ("flat", "cap", "max_step")
 
 _DIRECTION_KINDS = ("increasing", "decreasing")
 _CURVATURE_KINDS = ("convex", "concave")
-_STRETCH_KINDS = _DIRECTION_KINDS + _CURVATURE_KINDS + ("flat",)
+_STRETCH_KINDS = _DIRECTION_KINDS + _CURVATURE_KINDS + ("flat", "max_step")
 _FIT_TIME_ONLY = (
     "{what} is fit-time only: write it with Constraint.fit, because Constraint.postfit "
     "repairs one monotone or curvature shape after the fit and cannot combine rules"
@@ -45,10 +45,11 @@ class ConstraintSpec:
     ``lo`` and ``hi`` bound the stretch of the feature the rule applies to
     (``None`` is unbounded; an end is a number or an ordered-categorical band
     label). ``bounds`` carries the two numbers of a ``cap`` (lo, hi) or a
-    ``max_step`` (up, down). ``interactions`` says the rule holds for the term
-    together with every interaction that contains it, at every value of the
-    other inputs, where a plain rule holds for the term alone. Rules join with
-    ``&`` into :class:`ConstraintRules`.
+    ``max_step`` (up, down), and ``per`` the distance a ``max_step`` is for,
+    ``None`` for one step between levels. ``interactions`` says the rule holds
+    for the term together with every interaction that contains it, at every
+    value of the other inputs, where a plain rule holds for the term alone.
+    Rules join with ``&`` into :class:`ConstraintRules`.
     """
 
     mode: Literal["fit", "postfit"]
@@ -57,6 +58,7 @@ class ConstraintSpec:
     hi: float | str | None = None
     bounds: tuple[float, float] | None = None
     interactions: bool = False
+    per: float | None = None
 
     @property
     def with_interactions(self) -> ConstraintSpec:
@@ -71,6 +73,13 @@ class ConstraintSpec:
     @property
     def stretch(self) -> tuple[float | str | None, float | str | None]:
         return (self.lo, self.hi)
+
+    @property
+    def _slope(self) -> tuple[float, float]:
+        """The least and the most a ``max_step`` lets the log curve change per unit of the input."""
+        assert self.bounds is not None and self.per is not None
+        up, down = self.bounds
+        return math.log1p(-down) / self.per, math.log1p(up) / self.per
 
     def _with_stretch(self, lo: float | str | None, hi: float | str | None) -> ConstraintSpec:
         if self.mode != "fit":
@@ -105,18 +114,21 @@ class ConstraintSpec:
 
     def _text(self) -> str:
         """The rule as written, without its reach."""
-        if self.kind in ("cap", "max_step"):
-            up, down = self.bounds if self.bounds is not None else (None, None)
-            if self.kind == "max_step" and up == down:
-                return f"max_step({_fmt(up)})"
-            return f"{self.kind}({_fmt(up)}, {_fmt(down)})"
-        if self.lo is None and self.hi is None:
-            return self.kind
+        if self.kind not in ("cap", "max_step"):
+            return self.kind + self._stretch_text()
+        up, down = self.bounds if self.bounds is not None else (None, None)
+        both = _fmt(up) if self.kind == "max_step" and up == down else f"{_fmt(up)}, {_fmt(down)}"
+        return f"{self.kind}({both}{self._per_text()}){self._stretch_text()}"
+
+    def _per_text(self) -> str:
+        return "" if self.per is None else f", per={_fmt(self.per)}"
+
+    def _stretch_text(self) -> str:
         if self.lo is None:
-            return f"{self.kind}.below({_fmt(self.hi)})"
+            return "" if self.hi is None else f".below({_fmt(self.hi)})"
         if self.hi is None:
-            return f"{self.kind}.above({_fmt(self.lo)})"
-        return f"{self.kind}.within({_fmt(self.lo)}, {_fmt(self.hi)})"
+            return f".above({_fmt(self.lo)})"
+        return f".within({_fmt(self.lo)}, {_fmt(self.hi)})"
 
     def __repr__(self) -> str:
         return f"Constraint.{self.mode}.{self.describe()}"
@@ -205,9 +217,12 @@ class ConstraintRules:
         """
         for r in self.rules:
             self._validate_one(r)
-        for kind in ("cap", "max_step"):
-            if sum(r.kind == kind for r in self.rules) > 1:
-                raise ValueError(f"give at most one {kind} rule per term; merge them into one")
+        for kind, remedy in (("cap", ""), ("max_step", ", or give each a stretch of its own")):
+            same = [r for r in self.rules if r.kind == kind]
+            if len(same) > 1 and any(r.stretch == (None, None) for r in same):
+                raise ValueError(
+                    f"give at most one {kind} rule per term; merge them into one{remedy}"
+                )
         if any(r.interactions for r in self.rules) and not self.reaches_interactions:
             raise ValueError(
                 f"{self.describe()} gives {_REACH} to some of this term's rules and not to "
@@ -227,7 +242,7 @@ class ConstraintRules:
                 raise ValueError(
                     f"{r.describe()} needs lo < hi; swap the ends or use a single below/above"
                 )
-        for group in (_DIRECTION_KINDS, _CURVATURE_KINDS, ("flat",)):
+        for group in (_DIRECTION_KINDS, _CURVATURE_KINDS, ("flat",), ("max_step",)):
             members = [r for r in placed if r.kind in group]
             for i, a in enumerate(members):
                 for b in members[i + 1 :]:
@@ -265,7 +280,14 @@ def _cap(lo: float, hi: float) -> ConstraintSpec:
     return ConstraintSpec("fit", "cap", bounds=(float(lo), float(hi)))
 
 
-def _max_step(up: float, down: float | None = None) -> ConstraintSpec:
+def _max_step(up: float, down: float | None = None, *, per: float | None = None) -> ConstraintSpec:
+    """Limit how fast the relativity changes: per step between levels, or per distance.
+
+    ``max_step(0.15)`` keeps the ratio of adjacent levels of an ordered term inside
+    ``[1 - down, 1 + up]``. ``max_step(0.02, per=1)`` is for a spline too: over any
+    distance ``d`` the relativity changes by a factor inside
+    ``[(1 - down) ** (d / per), (1 + up) ** (d / per)]``. ``down`` is ``up`` by default.
+    """
     down = up if down is None else down
     if not (0 < up < math.inf):
         raise ValueError(f"max_step needs up > 0, got up={_fmt(up)}")
@@ -274,7 +296,18 @@ def _max_step(up: float, down: float | None = None) -> ConstraintSpec:
             f"max_step needs 0 < down < 1 (adjacent ratios stay in [1 - down, 1 + up]), "
             f"got down={_fmt(down)}; give down explicitly when up is 1 or more"
         )
-    return ConstraintSpec("fit", "max_step", bounds=(float(up), float(down)))
+    rule = ConstraintSpec("fit", "max_step", bounds=(float(up), float(down)))
+    if per is None:
+        return rule
+    number = isinstance(per, numbers.Real) and not isinstance(per, bool)
+    if not number or not 0 < per < math.inf:
+        raise ValueError(
+            f"max_step needs per > 0, a distance in the input's own units, got per={per!r}"
+        )
+    rule = replace(rule, per=float(per))
+    if not all(map(math.isfinite, rule._slope)):
+        raise ValueError(f"per={per!r} is too short a distance for {rule.describe()} to limit")
+    return rule
 
 
 class _ConstraintKindNamespace:
@@ -299,8 +332,8 @@ class _ConstraintNamespace:
     ``Constraint.fit`` enforces rules during fitting (``"cr"``, ``"ps"``, ``"bs"`` with
     ``select=False``); ``Constraint.postfit`` repairs after fitting (also ``"cr_cardinal"``;
     ``"ns"`` takes none). Both offer ``increasing``, ``decreasing``, ``convex``, ``concave``
-    (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi)`` and
-    ``max_step(up, down=None)`` (ordered terms), ``&`` (:class:`ConstraintRules`), stretches
+    (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi)``,
+    ``max_step(up, down=None, per=None)``, ``&`` (:class:`ConstraintRules`), stretches
     (``.below``/``.above``/``.within``), and ``.with_interactions`` to reach interactions.
 
     >>> import superglm as sg

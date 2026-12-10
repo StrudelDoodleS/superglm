@@ -1790,3 +1790,123 @@ def test_no_claim_at_the_last_levels_of_a_set_is_held_flat(band_book):
     rows = (X["Area"] == "B").to_numpy()
     np.testing.assert_allclose(eta[rows & (X["Band"] == "B3").to_numpy()], own[1], rtol=1e-9)
     assert not eta[rows & (X["Band"] > "B3").to_numpy()].any()
+
+
+def _at_one_value(book, column, others, left):
+    """Areas A and B, B with no claim, or no row (``left``), at the values ``others``."""
+    X, y = book
+    out = ((X["Area"] == "B") & X[column].isin(others)).to_numpy()
+    keep = (X["Area"] != "C").to_numpy() & ~(out & (left == "row"))
+    return X[keep].reset_index(drop=True), np.where(out, 0.0, y)[keep]
+
+
+def _fit_reml(X, y, terms, **options):
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms, **options)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the claim-free values are reported, as on any stretch
+        return model.fit_reml(X, y)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+@pytest.mark.parametrize("left", ["row", "claim"])
+@pytest.mark.parametrize("on", ["bands", "ages"])
+def test_a_level_at_one_value_of_a_stretch_fits_as_one_number(band_book, book, on, left, discrete):
+    """B's rows, or its claims, are all at one value, so one number is all of its curve there is to
+    fit, and the fit is that of a column holding it. The curve's other unpenalised direction, zero
+    at that value, is seen by nothing: counted or not by its rounding, it put 1 on EDF."""
+    if on == "bands":
+        X, y = _at_one_value(band_book, "Band", ["B2", "B3"], left)
+        term = _band(kind="ps")
+        stretch, held = term.below("B3"), X["Band"].isin(["B1", "B2", "B3"])
+    else:
+        X, y = _at_one_value(book, "DrivAge", set(range(18, 30)) - {25}, left)
+        term = sg.s("DrivAge", kind="ps", k=10, degree=1, m=3)
+        ages = X["DrivAge"].to_numpy()
+        stretch = term.below(30)
+        held = ages == 25.0 if left == "row" else _taper(ages, 25.0, 30.0)
+    X["loading"] = np.where(X["Area"] == "B", held, 0.0)
+    area = sg.cat("Area", base="A")
+    curve = _fit_reml(X, y, [term, area, sg.interaction(stretch, area)], discrete=discrete)
+    column = sg.term("loading", sg.Numeric())
+    number = _fit_reml(X, y, [term, area, column], discrete=discrete)
+    assert curve.reml_diagnostics()["converged"]
+    assert curve.result.effective_df == pytest.approx(number.result.effective_df, abs=1e-3)
+    np.testing.assert_allclose(curve.predict(X), number.predict(X), rtol=1e-4)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_level_held_at_one_value_of_the_whole_term_is_measured(band_book, discrete):
+    """B's curve is centred where it is held, so it is zero, and the fit is that of no curve: B's
+    own relativity is what its claims in B3 say, with a standard error."""
+    others = [band for band in BANDS if band != "B3"]
+    X, y = _at_one_value(band_book, "Band", others, "claim")
+    band, area = _band(kind="ps"), sg.cat("Area", base="A")
+    held = _fit_reml(X, y, [band, area, sg.interaction(band, area)], discrete=discrete)
+    none = _fit_reml(X, y, [band, area], discrete=discrete)
+    assert held.result.effective_df == pytest.approx(none.result.effective_df, abs=1e-3)
+    np.testing.assert_allclose(held.predict(X), none.predict(X), rtol=1e-4)
+    errors = [
+        model.relativities(with_se=True)["Area"]["se_log_relativity"] for model in (held, none)
+    ]
+    assert np.isfinite(errors[0]).all()
+    np.testing.assert_allclose(*errors, rtol=1e-4)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+@pytest.mark.parametrize("left", ["row", "claim"])
+def test_a_level_at_one_value_has_no_column_its_rows_and_penalty_leave_at_zero(
+    band_book, left, discrete
+):
+    """The whitening makes a level's Gram and penalty sum to the identity. A direction that neither
+    sees adds a column of rounding, scaled up by 10,000, where the sum is zero instead."""
+    X, y = _at_one_value(band_book, "Band", ["B2", "B3"], left)
+    area, band = sg.cat("Area", base="A"), _band(kind="ps")
+    terms = [band, area, sg.interaction(band.below("B3"), area)]
+    model = sg.SuperGLM(
+        family="poisson", selection_penalty=0.0, spline_penalty=1.0, discrete=discrete, terms=terms
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X, y)
+    ((index, group),) = [(i, g) for i, g in enumerate(model._groups) if g.feature_name == BAND_PAIR]
+    block = model._dm.group_matrices[index]
+    rows = block.toarray()[(X["Area"] == "B").to_numpy()]
+    penalty = block.R_inv.T @ block.omega @ block.R_inv
+    total = np.linalg.eigvalsh(rows.T @ rows / len(rows) + penalty)
+    np.testing.assert_allclose(total, np.ones(group.size), atol=1e-6)
+
+
+@pytest.mark.parametrize("left", ["row", "claim"])
+def test_a_level_keeps_its_one_number_over_the_stretch(band_book, left):
+    """B's curve is flat over the set. A prediction in B2 or B3 is named where B has no row there;
+    where B has rows but no claim the curve is held, which the fit itself reports."""
+    X, y = _at_one_value(band_book, "Band", ["B2", "B3"], left)
+    area, band = sg.cat("Area", base="A"), _band(kind="ps")
+    model = _fit_reml(X, y, [band, area, sg.interaction(band.below("B3"), area)])
+    own = _band_own(model, BANDS, "B")
+    assert abs(own[0]) > 0.05 and not own[3:].any()
+    np.testing.assert_allclose(own[:3], own[0], rtol=1e-9)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.predict(pd.DataFrame({"Band": BANDS * 2, "Area": ["A"] * 6 + ["B"] * 6}))
+    rows = [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")]
+    assert rows == ([[7, 8]] if left == "row" else [])
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_level_at_two_values_keeps_every_direction_its_penalty_sees(discrete):
+    """The weakest directions of a third-difference penalty on 100 coefficients are a billionth of
+    its strongest, and a heavy weight still holds them: they are not the curve's to leave out."""
+    own = np.tile([-0.8, -0.6], 40)
+    X = pd.DataFrame({"x": np.r_[np.linspace(-1, 1, 200), own], "g": ["A"] * 200 + ["B"] * 80})
+    y = np.r_[np.zeros(200), np.where(own < -0.7, -1.0, 1.0)]
+    x, g = sg.s("x", kind="ps", k=100, m=3), sg.cat("g", base="A")
+    model = sg.SuperGLM(
+        family="gaussian",
+        selection_penalty=0.0,
+        spline_penalty=1e8,
+        discrete=discrete,
+        terms=[x, g, sg.interaction(x, g)],
+    ).fit(X, y)
+    np.testing.assert_allclose(model.predict(X)[200:], y[200:], atol=1e-6)

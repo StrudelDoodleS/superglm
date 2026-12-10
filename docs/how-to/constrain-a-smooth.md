@@ -25,8 +25,9 @@ estimation instead.
 
 - `Constraint.fit.flat`, a flat stretch of the curve
 - `Constraint.fit.cap(lo, hi)`, a floor and a ceiling on the printed relativity
-- `Constraint.fit.max_step(up, down)`, a limit on the step between adjacent
-  bands of an ordered categorical
+- `Constraint.fit.max_step(up, down, per=)`, a limit on how fast the relativity
+  changes: over a distance on a curve, or, without `per=`, from one band of an
+  ordered categorical to the next
 
 Join rules with `&`, and limit a shape rule to part of the feature with
 `.below(x)`, `.above(x)` or `.within(a, b)`. The next section shows each.
@@ -191,6 +192,63 @@ curve.min(), curve.max()  # inside 0.6 and 1.8, to solver tolerance
   warns that the tails beyond it are not capped. Use `extrapolation="clip"` to
   keep predictions inside the cap.
 
+### A limit on the slope
+
+`C.max_step(0.02, per=1)` lets the relativity change by at most 2% for each
+unit of the input, up or down, everywhere on the curve:
+
+```python
+model = SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    features={"age": Spline(kind="cr", k=10, constraint=C.max_step(0.02, per=1))},
+)
+model.fit(df, y)
+
+ages = pd.DataFrame({"age": np.arange(20.0, 81.0)})
+prediction = model.predict(ages)
+yearly = prediction[1:] / prediction[:-1]
+yearly.min(), yearly.max()  # inside 0.98 and 1.02
+```
+
+The change compounds. Over ten years the relativity rises by a factor of at
+most 1.22, which is 1.02 multiplied by itself ten times, and falls by a factor
+of at least 0.82. In general, as the input rises by a distance `d`, the
+relativity changes by a factor between `(1 - down) ** (d / per)` and
+`(1 + up) ** (d / per)`.
+
+`per` is a distance in the input's own units: `per=5` on an age in years is
+five years, and `per=1000` on a weight in grams is a kilogram. It is not a step.
+The limit holds at every point of the curve, so `C.max_step(0.10, per=5)` allows
+a rise of 1.9% over one year, not 10% in one year and nothing for the next four.
+
+```python
+C.max_step(0.03, 0.01, per=1)  # up to 3% up and 1% down
+C.increasing & C.max_step(0.02, per=1)
+C.max_step(0.02, per=1).below(30)  # only up to 30
+C.max_step(0.01, per=1).below(30) & C.max_step(0.03, per=1).above(30)
+```
+
+- `down` defaults to `up`. Both are fractions, `up > 0` and `0 < down < 1`.
+- It works on `kind="cr"`, `"ps"` and `"bs"` of degree 1 or more, and beside
+  every other fit-time rule.
+- A term takes several if each has a stretch of its own and they do not
+  overlap. On a spline of degree 1 a stretch costs every knot span it meets,
+  because the slope cannot change inside a span.
+- On an `OrderedCategorical`, `per=` needs the levels' numbers, given by
+  `values={...}`. The limit then holds between any two levels, at the distance
+  between their values; a merged group sits at the mean of its members'.
+  Levels given by `order=` have no distances, so `per=` is refused there.
+- A limit the fit stays inside changes nothing.
+- The limit holds over the range the model was fitted on. Past it, a clipped
+  curve is flat and a `cr` curve is a straight line, so the limit carries on.
+  With `extrapolation="extend"`, a `ps` or `bs` curve runs on as its last
+  polynomial piece, and the fit warns that the limit is not held there.
+- It needs a log link, like a cap.
+- On a cubic spline the limit bounds the coefficients of the slope, which is
+  sufficient but not necessary, so the steepest point of a curve may stop
+  slightly short of it.
+
 ### Ordered categoricals
 
 Put the rules on the spline basis of an `OrderedCategorical`. Add a cap to
@@ -218,11 +276,11 @@ down. Both are fractions, `up > 0` and `0 < down < 1`.
 
 - `down` defaults to `up`. When `up` is 1 or more, give `down` explicitly:
   `C.max_step(1.0)` is refused, while `C.max_step(1.0, 0.5)` fits.
-- A term takes at most one `max_step`.
-- `max_step` applies only to ordered categoricals, where it limits the step
-  between the levels.
-- On a spline term `max_step` is refused. To limit steps on a numeric
-  feature, band it with `OrderedCategorical` first.
+- A term takes one `max_step`, or several on stretches that do not overlap. A
+  step is inside a stretch when both its levels are.
+- Without `per=`, `max_step` is for ordered categoricals only. A spline has no
+  levels to step between, so there it needs `per=`; see
+  [A limit on the slope](#a-limit-on-the-slope).
 - `max_step` needs a log link, like a cap.
 - Shape rules and `flat` bind on the whole level axis, as stated under
   [Constraints on an `OrderedCategorical`](#constraints-on-an-orderedcategorical-bind-on-the-whole-level-axis).
@@ -366,7 +424,8 @@ its own.
   `C.cap(0.8, 1.25).with_interactions` on `Area`, every area stays between 0.8
   and 1.25 times the base area at every value of the other inputs.
 - For `max_step` on an ordered categorical, adjacent levels stay within the
-  step limit at every value of the partners.
+  step limit at every value of the partners. With `per=` on a curve, every
+  slice keeps to the slope limit.
 - A reaching flat stretch is flat in every slice, because it sits in the
   interaction bases as well as the term's basis.
 - The guarantee covers the fitted ranges only. With `extrapolation="extend"` on
@@ -904,7 +963,10 @@ These combinations are intentionally guarded:
 - `Constraint.fit.cap` or `Constraint.fit.max_step` under any link but log
 - `Constraint.fit.cap` or `Constraint.fit.max_step` on an `OrderedCategorical`
   with special levels
-- `Constraint.fit.max_step` on a spline term
+- `Constraint.fit.max_step` on a spline term without `per=`, or with it on a
+  spline of degree 0
+- `Constraint.fit.max_step` with `per=` on an `OrderedCategorical` declared by
+  `order=`
 - `Constraint.fit.flat` with no stretch, or with a stretch that holds every knot
   span of the term
 - `Constraint.fit.flat` on a spline of degree 0

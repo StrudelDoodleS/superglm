@@ -131,9 +131,10 @@ class _SplineBase:
     # Unpickled specs saved before rule collections read the empty default;
     # ``rules_of`` then derives their single rule from ``constraint_kind``.
     constraint_rules: ConstraintRules = ConstraintRules(())
-    # A rule collection's pieces and flat equality rows, resolved on the placed
-    # knots at each build (``_spline_subclass_ops.prepare_shape_rules``).
+    # A rule collection's pieces, slope limits and flat equality rows, resolved on
+    # the placed knots at each build (``_spline_subclass_ops.prepare_shape_rules``).
     _shape_pieces: list[tuple[str, float, float]] | None = None
+    _slope_limits: list[tuple[float, float, float, float]] | None = None
     _flat_rows: NDArray | None = None
     # Set on the margin of an interaction on a stretch (``_stretch.stretch_margin``):
     # the equality rows that bring the curve to zero at each stretch end, and the
@@ -713,8 +714,8 @@ class PSpline(_BSplineBase):
         QP solver: monotone rules constrain adjacent B-spline coefficient
         differences to one sign, and convex/concave rules enforce exact
         curvature constraints. Both exact and ``discrete=True`` fits are
-        supported; fit-time rules require ``select=False`` and do not accept
-        ``max_step``. With ``fit_reml()``, fixed lambdas work directly;
+        supported; fit-time rules require ``select=False``, and ``max_step``
+        needs ``per=``. With ``fit_reml()``, fixed lambdas work directly;
         automatic lambda estimation runs unconstrained REML followed by a
         constrained refit. Whole-range fit-time convexity/concavity is
         supported for degrees 1 to 3 (higher degrees require
@@ -858,7 +859,7 @@ class BSplineSmooth(_IntegratedPenaltySpline, _BSplineBase):
         ``Constraint.postfit.concave``. Fit-time monotone and curvature
         constraints apply on the spline term's linear-predictor contribution
         via the constrained QP solver (requires ``select=False``; ``max_step``
-        is not accepted on splines). With ``fit_reml()``, fixed lambdas work
+        needs ``per=``). With ``fit_reml()``, fixed lambdas work
         directly; automatic lambda estimation runs unconstrained REML followed
         by a constrained refit rather than joint constrained REML. Whole-range
         fit-time convexity/concavity is supported for degrees 1 to 3 (higher
@@ -1086,8 +1087,8 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
         ``Constraint.fit.concave``, or any of the corresponding
         ``Constraint.postfit.*`` kinds. Fit-time constraints apply on the
         spline term's linear-predictor contribution via the constrained QP
-        solver (requires ``select=False``; ``max_step`` is not accepted on
-        splines). An increasing or decreasing rule holds adjacent B-spline
+        solver (requires ``select=False``; ``max_step`` needs
+        ``per=``). An increasing or decreasing rule holds adjacent B-spline
         coefficient differences of the natural cubic to one sign; this is
         sufficient for monotonicity (like Wood 1994 behind mgcv's
         ``mono.con``) and more knots narrow the gap to all monotone curves.
@@ -1439,8 +1440,8 @@ def Spline(
     knot_alpha : float, default 0.2
         Density-weighting exponent for ``knot_strategy="quantile_tempered"``.
     constraint : ConstraintSpec, ConstraintRules, or None, default None
-        Shape constraint(s) for the curve. Fit-time rules (``Constraint.fit.*``,
-        excluding ``max_step``) are supported for ``"cr"``, ``"ps"``, and
+        Shape constraint(s) for the curve. Fit-time rules (``Constraint.fit.*``;
+        ``max_step`` needs ``per=``) are supported for ``"cr"``, ``"ps"``, and
         ``"bs"`` with ``select=False`` (whole-range curvature requires
         ``degree <= 3``; stretch rules require ``degree >= 2`` for direction
         and ``degree >= 3`` for curvature). ``"cr_cardinal"`` supports

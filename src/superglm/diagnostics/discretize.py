@@ -40,7 +40,9 @@ class DiscretizationResult:
         the physical row count. ``sample_weight`` is the supplied weight total
         in the bin -- replication mass under the frequency contract, precision
         mass under the prior one -- and is reported for display rather than
-        reinterpreted as a count under either reading.
+        reinterpreted as a count under either reading. A bin with no row of
+        positive weight, which ``bin_strategy="uniform"`` can leave, has the
+        fitted curve's relativity inside it.
     interaction_tables : dict[str, DataFrame]
         Per-INTERACTION grids, one row per grid cell, with two axis-value
         columns named for the parents -- suffixed ``(axis 1)``/``(axis 2)``
@@ -298,7 +300,8 @@ def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
 def _points_inside(edges: NDArray, whole: bool) -> NDArray:
     """A value in each band: its middle, a whole number in a band of ``whole`` numbers."""
     lower, upper = edges[:-1], edges[1:]
-    middle = np.minimum(0.5 * lower + 0.5 * upper, np.nextafter(upper, lower))
+    middle = 0.5 * lower + 0.5 * upper
+    middle = np.where(middle < upper, middle, lower)  # the middle of adjacent doubles is an end
     return np.maximum(np.floor(middle), lower) if whole else middle
 
 
@@ -1580,12 +1583,10 @@ def discretization_impact(
                     )
 
         if exact_factors is None:
-            # A bin cut short by a stretch end may hold no row: it carries the curve inside it.
-            cuts = np.union1d(ends.inside, ends.past)
-            cut = np.isin(edges[:-1], cuts) | np.isin(edges[1:], cuts)
-            cut[np.unique(bin_idx[geometry_weight > 0.0])] = False
-            if np.any(cut):
-                bin_log_rel[cut] = main_at(_points_inside(edges, ends.whole)[cut])
+            # A bin that holds no row of positive weight carries the curve inside it.
+            empty = np.bincount(bin_idx[geometry_weight > 0.0], minlength=actual_n_bins) == 0
+            if np.any(empty):
+                bin_log_rel[empty] = main_at(_points_inside(edges, ends.whole)[empty])
 
         # Exact bands export the factors they were certified with, one per band,
         # rather than a re-averaged copy that can differ by a rounding.

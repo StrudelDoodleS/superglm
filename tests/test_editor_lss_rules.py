@@ -490,6 +490,57 @@ def test_a_rule_read_on_the_overdispersion_keeps_its_reach():
     )
 
 
+def test_a_slope_limit_read_on_the_overdispersion_keeps_its_distance_and_stretch():
+    """θ rising by at most 4% and falling by at most 20% a unit, below 40, is 1/θ rising by 25%."""
+    from superglm.editor.lss.rules import _on_overdispersion
+
+    C = Constraint.fit
+    assert _on_overdispersion(C.max_step(0.04, 0.2, per=1).below(30)) == (
+        "max_step(0.25, 0.0385, per=1).below(30)"
+    )
+    assert _on_overdispersion(C.max_step(0.25, 0.2, per=2.5).within(3, 8).with_interactions) == (
+        "max_step(0.25, 0.2, per=2.5).within(3, 8).with_interactions"
+    )
+
+
+@functools.cache
+def _slope_limited_theta_case() -> FitCase:
+    X, y, offsets = _nb_rows(_SEEDS[NegativeBinomialLS], N_ROWS)
+    family = NegativeBinomialLS()
+    rule = Constraint.fit.max_step(0.004, 0.02, per=1)
+    model = SuperLSS(
+        family,
+        family.mean(s("age", k=6), offset=offsets["mean"]),
+        family.theta(s("age", kind="cr", k=6, constraint=rule)),
+    ).fit_reml(X, y, outer="efs+newton")
+    return FitCase(model, X, y, None, offsets)
+
+
+def test_a_theta_terms_slope_limit_is_drawn_and_kept_on_the_overdispersion():
+    """The text is the limit of the curve drawn, 1/θ, and a hand edit past the limit stops at it."""
+    case = _slope_limited_theta_case()
+    session = open_case(case)
+    payload = session_payload(session)["theta:age"]
+    assert payload["rules"]["text"] == "max_step(0.0204, 0.00398, per=1)"
+    assert payload["rules"]["kept"]
+    ages = np.linspace(case.X["age"].min(), case.X["age"].max(), 400)
+    rows = pd.concat([case.X.iloc[[0]]] * ages.size, ignore_index=True).assign(age=ages)
+    offsets = {"mean": np.zeros(ages.size)}
+
+    def per_unit(model):
+        theta = model.predict_parameters(rows, offsets=offsets)["theta"].to_numpy()
+        return np.exp(np.diff(np.log(theta)) / np.diff(ages))
+
+    term = session.terms["theta:age"]
+    last = np.flatnonzero(term.x > np.quantile(term.x, 0.8))
+    before = term.edited_log_effect.copy()
+    session.set_values("theta:age", last, before[last] + 3.0)
+    fitted, edited = per_unit(case.model), per_unit(session.to_model())
+    for ratio in (fitted, edited):
+        assert ratio.min() >= 0.98 * (1 - 1e-9) and ratio.max() <= 1.004 * (1 + 1e-9)
+    assert fitted.max() < 1.0 and edited.max() >= 1.004 * (1 - 1e-6)
+
+
 def test_shape_support_counts_the_bins_a_per_column_bin_count_gives():
     rng = np.random.default_rng(5)
     X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 1001)})

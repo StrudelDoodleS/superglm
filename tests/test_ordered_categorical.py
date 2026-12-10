@@ -1,5 +1,7 @@
 """Tests for OrderedCategorical feature type."""
 
+import copy
+import pickle
 import warnings
 
 import numpy as np
@@ -16,6 +18,7 @@ from superglm import (
     collapse_levels,
 )
 from superglm.constraints import shape_constraint_certificate
+from superglm.features.rebuild import rebuilt_ordered_spec
 from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
 
 # ── Fixtures ──────────────────────────────────────────────────────
@@ -1230,6 +1233,146 @@ def test_ordered_max_step():
     assert np.max(ratios) == pytest.approx(1.15, abs=1e-3)  # the limit binds
     free = _printed_levels(_ordered_fit(X, y, C.increasing))
     assert np.max(free[1:] / free[:-1]) > 1.2
+
+
+# Levels at unequal distances, two at one value, and an effect that climbs and falls.
+_UNEVEN = {"a": 10.0, "b": 11.0, "c": 15.0, "d": 15.0, "e": 18.0, "f": 30.0, "g": 34.0}
+_UNEVEN_EFFECT = [0.0, 0.3, 0.2, 0.2, 0.9, 0.1, 0.5]
+
+
+def _uneven_fit(constraint, *, values=_UNEVEN, drop=(), grouping=None, method="fit"):
+    """The model, and each adjacent step of its log prediction per unit of the levels' values."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"band": rng.choice([b for b in _UNEVEN if b not in drop], 30_000)})
+    effect = dict(zip(_UNEVEN, _UNEVEN_EFFECT, strict=True))
+    y = rng.poisson(np.exp(X["band"].map(effect).to_numpy(float))).astype(float)
+    basis = Spline(kind="ps", k=8, constraint=constraint)
+    spec = OrderedCategorical(values=values, basis=basis, grouping=grouping)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="OrderedCategorical: n_knots exceeds")
+        model = SuperGLM(
+            family="poisson", selection_penalty=0.0, spline_penalty=1e-4, features={"band": spec}
+        )
+        getattr(model, method)(X, y)
+    return model, np.log(model.predict(pd.DataFrame({"band": list(values)})))
+
+
+def _slopes(values, curve):
+    """The log prediction's change per unit between every two levels at different values."""
+    at = np.array(list(values.values()))
+    apart = np.subtract.outer(at, at)
+    return np.subtract.outer(curve, curve)[apart > 0] / apart[apart > 0]
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_step_limit_per_unit_follows_the_levels_own_distances(method):
+    """Between any two levels the ratio stays inside the limit to the power of their distance.
+
+    Mutation: every step given distance 1 holds a step of 12 units to one unit's change.
+    """
+    rule = Constraint.fit.max_step(0.04, 0.02, per=1)
+    least, most = np.log(0.98), np.log(1.04)
+    free = _slopes(_UNEVEN, _uneven_fit(None, method=method)[1])
+    assert free.min() < 2 * least and free.max() > 2 * most
+    _, curve = _uneven_fit(rule, method=method)
+    slopes = _slopes(_UNEVEN, curve)
+    assert least - 1e-9 <= slopes.min() and slopes.max() <= most + 1e-9
+    steps = np.diff(curve)
+    assert steps[2] == pytest.approx(0.0, abs=1e-12)  # two levels at one value
+    apart = np.diff(list(_UNEVEN.values()))
+    reached = apart[np.isclose(steps, apart * least, rtol=1e-6, atol=0)]
+    climbed = apart[np.isclose(steps, apart * most, rtol=1e-6, atol=0)]
+    assert reached.size and climbed.size and set(reached) != set(climbed)
+
+
+def test_a_step_limit_on_a_stretch_of_levels():
+    """A step is limited when both its levels are in the stretch, with or without a distance."""
+    C = Constraint.fit
+    _, curve = _uneven_fit(C.max_step(0.02, per=1).within("b", "e"))
+    slopes = np.diff(curve)[[0, 1, 3, 4, 5]] / np.array([1.0, 4.0, 3.0, 12.0, 4.0])
+    inside, outside = slopes[1:3], slopes[[0, 3, 4]]
+    assert np.abs(inside).max() <= np.log(1.02) + 1e-9
+    assert outside[0] > 0.2 and outside[1] < -0.03 and outside[2] > 0.03
+    X, y = _band_rows(_steep_effect())
+    part = _printed_levels(_ordered_fit(X, y, C.max_step(0.1).above("56-65")))
+    ratio = part[1:] / part[:-1]
+    assert ratio[4:].max() <= 1.1 * (1.0 + _SLACK) and ratio[:4].max() > 1.2
+    for rule, match in (
+        (
+            C.max_step(0.1).above("86+"),
+            r"max_step\(0\.1\)\.above\('86\+'\) starts at the last level",
+        ),
+        (C.max_step(0.1).below("18-25"), "ends at the first level"),
+        (
+            C.max_step(0.1).below("46-55") & C.max_step(0.2).above("26-35"),
+            "both apply from level '26-35' to level '46-55'",
+        ),
+    ):
+        with pytest.raises(ValueError, match=match):
+            _ordered_fit(X, y, rule)
+
+
+def test_a_step_limit_per_unit_reads_a_groups_mean_and_levels_with_no_rows():
+    """A merged group sits at its members' mean; a level with no rows still has its distance."""
+    rule = Constraint.fit.max_step(0.04, 0.02, per=1)
+    least, most = np.log(0.98) - 1e-9, np.log(1.04) + 1e-9
+    for drop in (("e",), ("g",)):
+        slopes = _slopes(_UNEVEN, _uneven_fit(rule, drop=drop)[1])
+        assert least <= slopes.min() and slopes.max() <= most
+    grouping = collapse_levels(
+        pd.Series(list(_UNEVEN)), groups={"ef": ["e", "f"]}, order=list(_UNEVEN)
+    )
+    _, curve = _uneven_fit(rule, grouping=grouping)
+    assert curve[4] == curve[5]
+    merged = {**_UNEVEN, "e": 24.0, "f": 24.0}
+    slopes = _slopes(merged, curve)
+    assert least <= slopes.min() and slopes.max() <= most
+
+
+def test_levels_without_values_refuse_per():
+    """Levels given by ``order=`` have no distances, also once a rebuild has spelled them out.
+
+    The same numbers given by ``values=`` are the user's own, and are taken.
+    """
+    rule = Constraint.fit.max_step(0.02, per=1)
+    told = (
+        r"max_step\(0\.02, per=1\) limits the change over a distance, and levels given by order= "
+        r"have no distances between them; give each level its number with values=\{\.\.\.\}, or "
+        r"drop per= to limit each step$"
+    )
+    with pytest.raises(ValueError, match="^" + told):
+        OrderedCategorical(order=_AGE_BANDS, basis=Spline(k=6, constraint=rule))
+    X, y = _band_rows(_steep_effect(), n=2_000)
+    plain = OrderedCategorical(order=_AGE_BANDS, basis=Spline(k=6))
+    for spec in (copy.deepcopy(plain), pickle.loads(pickle.dumps(plain))):
+        ruled = rebuilt_ordered_spec(
+            spec,
+            grouping=None,
+            base="most_exposed",
+            data=X["band"],
+            basis=Spline(k=6, constraint=rule),
+        )
+        with pytest.raises(ValueError, match="^Feature 'band': " + told):
+            SuperGLM(family="poisson", selection_penalty=0.0, features={"band": ruled}).fit(X, y)
+    invented = dict(zip(_AGE_BANDS, np.linspace(0.0, 1.0, 8).tolist(), strict=True))
+    given = OrderedCategorical(values=invented, basis=Spline(k=6, constraint=rule))
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features={"band": given}).fit(X, y)
+    assert np.abs(np.diff(np.log(_printed_levels(model)))).max() <= np.log(1.02) / 7 + 1e-9
+
+
+@pytest.mark.pins_behaviour
+def test_a_plain_step_limit_is_the_difference_of_adjacent_levels():
+    """Pins a step limit with no ``per=`` and no stretch: the same arrays as before, to the bit."""
+    basis = Spline(kind="ps", k=6, constraint=Constraint.fit.max_step(0.2, 0.1))
+    spec = OrderedCategorical(values=_LEVEL_VALUES, basis=basis)
+    spec.build(np.arange(10).repeat(20))
+    B = spec._basis_spline._basis_matrix(np.arange(10.0)).toarray()
+    rows, bounds = spec._level_differences()
+    step = np.diff(B, axis=0)
+    assert np.array_equal(rows, np.vstack([step, -step]))
+    assert np.array_equal(
+        bounds, np.concatenate([np.full(9, np.log(1.0 - 0.1)), np.full(9, -np.log(1.0 + 0.2))])
+    )
 
 
 @pytest.mark.parametrize(
