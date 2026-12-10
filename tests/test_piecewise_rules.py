@@ -55,9 +55,11 @@ def _log_curve(rule, method, **options):
 _SLOPE_AT = (_GRID[1:] + _GRID[:-1]) / 2
 _HOLDS = {
     C.increasing: lambda f, s: s.min() > -1e-7,
-    C.decreasing.above(6): lambda f, s: s[_SLOPE_AT > 6].max() < 1e-7,
+    C.decreasing.above(6): lambda f, s: s[_SLOPE_AT > 6].max() < 1e-7 and s.max() > 0.1,
     C.convex: lambda f, s: np.diff(s).min() > -1e-7,
-    C.concave.within(2, 8): lambda f, s: np.diff(s[(_SLOPE_AT > 2) & (_SLOPE_AT < 8)]).max() < 1e-7,
+    C.concave.within(2, 6): lambda f, s: (
+        np.diff(s[(_SLOPE_AT > 2) & (_SLOPE_AT < 6)]).max() < 1e-7 and np.diff(s).max() > 0.01
+    ),
     C.flat.below(4): lambda f, s: abs(s[_SLOPE_AT < 4]).max() < 1e-12,
     C.max_step(0.2, 0.1, per=2): lambda f, s: (
         np.log(0.9) / 2 - 1e-7 < s.min() and s.max() < np.log(1.2) / 2 + 1e-7
@@ -69,7 +71,7 @@ _HOLDS = {
 @pytest.mark.parametrize("method", ["fit", "fit_reml", "binned", "superlss"])
 @pytest.mark.parametrize("rule", _HOLDS, ids=lambda rule: rule.describe())
 def test_the_fitted_line_keeps_its_rule_at_every_value(rule, method):
-    """Past the end knots too; the same line without the rule breaks it."""
+    """Past the end knots too, and off a stretch it is free. Without the rule the line breaks it."""
     ends = {"extrapolation": "clip"} if rule.kind == "cap" else {}
 
     def holds(constraint):
