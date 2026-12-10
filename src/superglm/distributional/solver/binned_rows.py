@@ -897,8 +897,11 @@ class BinnedRows:
         """Each row's cell of the partition the classes' columns make together, and each cell's labels.
 
         Cells are numbered by first appearance; ``labels[cell, i]`` is the rank of first
-        appearance (:class:`_Partition`) that class ``classes[i]``'s columns read there.
+        appearance (:class:`_Partition`) that class ``classes[i]``'s columns read there. With
+        no class, every row is in one cell.
         """
+        if not classes:
+            return np.zeros(self.n, dtype=np.int32), np.zeros((1, 0), dtype=np.intp)
         codes = self._index()
         partitions = self._row_partitions()
         first = partitions[classes[0]]
@@ -981,5 +984,14 @@ def _shifted(columns: slice, block: slice) -> slice:
 
 
 def binned_rows(layout: StackedLayout) -> BinnedRows | None:
-    """The layout's :class:`BinnedRows`, or None where it is not binned."""
-    return BinnedRows(layout) if binned_layout(layout) else None
+    """The layout's :class:`BinnedRows`, or None where it is not binned, or where the tables of
+    a predictor's level curves, all their bins by all their columns, could pass a quarter of
+    ``max_memory``."""
+    cells = 0
+    for state in layout.predictors:
+        groups: tuple[Any, ...] = state.design.group_matrices
+        curves = [group for group in groups if type(group) in _LEVELS]
+        cells += sum(int(g.n_bins) for g in curves) * sum(int(g.shape[1]) for g in curves)
+    if 8 * cells > resolve_max_memory() // 4 or not binned_layout(layout):
+        return None
+    return BinnedRows(layout)

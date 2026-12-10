@@ -1141,6 +1141,37 @@ def test_lines_past_the_memory_bound_keep_the_row_products():
         assert all(getattr(reader, name)(*inputs) is None for name, inputs in passes.items())
 
 
+def test_level_curves_whose_table_could_pass_the_memory_bound_have_no_reader():
+    """The curves' one table holds all their bins by all their columns, so it is bounded before
+    it is formed. Mutation check: a reader formed whatever its tables hold."""
+    layout, *_ = _term_layout(*TERMS["curves_of_many_levels"][:2])
+    reader = br.binned_rows(layout)
+    table = max((term.table for _, term in reader._flat_terms() if not term.one_hot), key=np.size)
+    assert table.shape == (11 * 24 + 1, 11 * 7)
+    charge = 4 * 8 * (11 * 24) * (11 * 7)
+    with parallel_config(max_memory=charge):
+        assert br.binned_rows(layout) is not None
+    with parallel_config(max_memory=charge - 4):
+        assert br.binned_rows(layout) is None
+
+
+def test_a_pair_whose_columns_every_row_reads_alike_accumulates_one_cell():
+    """Rows that all read one bin of each of two supports, whose table would pass the rows.
+    Mutation check: the first of a pair's row partitions, which it has none of, read all the same."""
+    layout, _matrices, slices, rng = _term_layout(
+        ({"x": _x(), "z": _x(5)}, {}), ({"x": _x(4)}, {}), n=300
+    )
+    reader = br.binned_rows(layout)
+    # The intercept, ``x`` and ``z``, and the second predictor's intercept and ``x``.
+    reader._index()[:] = np.array([0, 0, 1, 0, 2])[:, None]
+    weights = _set_weights(layout, rng)
+    got = reader.crosses(weights, slices, layout.n_coefficients)
+    read = [(q, term.table[code]) for (q, term), code in zip(reader._flat_terms(), (0, 0, 1, 0, 2))]
+    rows = [np.concatenate([row for p, row in read if p == q]) for q in range(2)]
+    matrices = [np.tile(row, (reader.n, 1)) for row in rows]
+    assert _crosses_match_the_dense_rows(matrices, slices, got, weights)
+
+
 @pytest.mark.parametrize("case", ("curves_and_lines", "several_lines"))
 def test_curves_and_lines_keep_their_bits_at_every_worker_count(case, monkeypatch):
     """Rows gather in blocks, and term pairs sum, whatever the workers: one and four give the
