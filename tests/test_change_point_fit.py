@@ -1569,6 +1569,7 @@ def test_a_model_without_a_change_point_does_no_search_work(monkeypatch, rules, 
 )
 def test_the_cost_script_types_the_rule_a_position_leaves(monkeypatch, case, ends, left):
     """An input on [18, 90]; a stretch of no length cannot be typed."""
+    pytest.importorskip("resource", reason="the benchmarks read peak memory from it")
     monkeypatch.syspath_prepend(Path(__file__).parents[1] / "benchmarks")
     script = importlib.import_module("change_point_fit_cost")
     assert script.rule(case, ends, 18.0, 90.0).describe() == left
