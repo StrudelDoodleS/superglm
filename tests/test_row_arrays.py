@@ -105,6 +105,23 @@ def test_a_columns_distinct_values_are_numpys(column):
     assert index.dtype == np.intp
 
 
+def test_values_whose_hashes_meet_are_numpys():
+    """An evenly spaced column can hash to one slot, where numbering it would search every value
+    for every row. Mutation check: the search left unbounded."""
+    from superglm._group_matrix import _group_matrix_support as support
+
+    # 2971215073 (a Fibonacci number) times the hash's golden-ratio multiplier is near 0 mod 2**64.
+    bits = np.float64(1.25).view(np.uint64) + np.arange(4000, dtype=np.uint64) * np.uint64(
+        2971215073
+    )
+    grid = bits.view(np.float64)
+    assert support._numbered_values(grid, bits, np.empty(4000, np.intp), np.empty(4000)) == -1
+    for found, expected in zip(
+        support.unique_inverse(grid), np.unique(grid, return_inverse=True), strict=True
+    ):
+        np.testing.assert_array_equal(found, expected)
+
+
 def test_more_values_than_the_table_holds_are_numpys(monkeypatch):
     from superglm._group_matrix import _group_matrix_support as support
 
@@ -171,3 +188,5 @@ def test_expected_information_is_formed_in_blocks_of_rows(monkeypatch):
     mean[333] = 0.0
     with pytest.raises(kernel.NegativeBinomialNumericalDomainError, match="row 333"):
         kernel.negative_binomial_expected_information(mean, size, weight, "prior")
+    with pytest.raises(kernel.NegativeBinomialNumericalDomainError, match="row 333"):
+        kernel.poisson_limit_row_count(mean, size, weight, "prior", np.ones(400))

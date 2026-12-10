@@ -387,9 +387,14 @@ def poisson_limit_row_count(mean, theta, weights, semantics, counts) -> int:
     as flat but not counted.
     """
     limited = 0
-    for rows in row_blocks(len(mean)):
-        block = _domain(mean[rows], theta[rows], weights[rows], semantics, counts[rows])
-        limited += int(np.count_nonzero(block[-1]))
+    try:
+        for rows in row_blocks(len(mean)):
+            block = _domain(mean[rows], theta[rows], weights[rows], semantics, counts[rows])
+            limited += int(np.count_nonzero(block[-1]))
+    except NegativeBinomialNumericalDomainError:
+        # Every row at once, whose refusal names its row among them all.
+        _domain(mean, theta, weights, semantics, counts)
+        raise
     return limited
 
 

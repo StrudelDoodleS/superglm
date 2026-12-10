@@ -69,13 +69,14 @@ _HASHED_VALUES = 1 << 14
 @njit(cache=True, nogil=True)
 def _numbered_values(x, bits, index, values):  # pragma: no cover - compiled
     """Number ``x``'s distinct values as they first appear: each row's number in ``index``, and
-    the values in ``values``; how many, or -1 at a NaN, at a negative zero or past ``values``.
+    the values in ``values``; how many, or -1 at a NaN, at a negative zero, past ``values``, or
+    past a collision a row, which a column of evenly spaced values may meet.
 
     ``bits`` is ``x``'s bit patterns, which find a value's number by linear probing from its
     multiplicative hash's top 16 bits (Knuth, *TAOCP* 3, sec. 6.4).
     """
     slots = np.full(1 << 16, -1, dtype=np.int32)
-    found = 0
+    found = collisions = 0
     for r in range(x.shape[0]):
         value = x[r]
         if value != value or bits[r] == np.uint64(0x8000000000000000):
@@ -85,6 +86,9 @@ def _numbered_values(x, bits, index, values):  # pragma: no cover - compiled
         while number >= 0 and values[number] != value:
             slot = (slot + 1) & 0xFFFF
             number = slots[slot]
+            collisions += 1
+            if collisions > x.shape[0]:
+                return -1
         if number < 0:
             if found == values.shape[0]:
                 return -1
