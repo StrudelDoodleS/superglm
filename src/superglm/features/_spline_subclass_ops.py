@@ -67,13 +67,16 @@ def _is_rule_collection(spec: Any) -> bool:
 
 
 def refuse_max_step(spec: Any) -> None:
-    """Refuse a step limit on a spline term, which has no levels to step between."""
+    """Refuse a step limit with no distance on a spline term, which has no levels to step between."""
     for rule in rules_of(spec):
-        if rule.kind == "max_step":
+        if rule.kind == "max_step" and rule.per is None:
+            up, down = (f"{100 * bound:g}%" for bound in rule.bounds)
+            change = up if up == down else f"{up} up and {down} down"
             raise ValueError(
                 f"{rule.describe()} limits the step between adjacent levels, and a spline term "
-                "has no levels; band the feature with OrderedCategorical to limit its steps, "
-                "or drop the rule"
+                "has no levels; give per=, the distance the limit is for, as in "
+                f"{replace(rule, per=1.0).describe()} for {change} per unit of the input, or "
+                "band the feature with OrderedCategorical"
             )
 
 
