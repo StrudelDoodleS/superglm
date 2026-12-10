@@ -1026,7 +1026,7 @@ class JointTablePlan:
         return all(k != last for k, _term in (*self.terms, *self.offsets))
 
 
-def _curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice]] | None:
+def curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice]] | None:
     """``{position: (index column, its levels, the curve's own)}`` for the level curves of a design.
 
     A curve joins the column of the curve before it if no row is on both. None for a row or a
@@ -1139,7 +1139,7 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
         if type(design) is not DesignMatrix or design.n != n:
             return None
         groups: tuple[Any, ...] = design.group_matrices
-        curves = _curve_columns(groups, n)
+        curves = curve_columns(groups, n)
         if curves is None:
             return None
         cursor = state.coefficient_slice.start + int(state.intercept_index is not None)

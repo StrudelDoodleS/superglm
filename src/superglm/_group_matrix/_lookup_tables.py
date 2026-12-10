@@ -81,7 +81,7 @@ from numpy.typing import NDArray
 
 # Fixed row blocks of the leverage gather: the partition never depends on the worker count.
 _BLOCK_ROWS = 8192
-# Row blocks of the SuperLSS passes' gathers (``gather_jobs``, ``gather_sums``,
+# Row blocks of the SuperLSS passes' gathers (``gather_jobs``, ``RowProducts``,
 # ``cross_weights``), one item each on the fit's crew: a row is written by one block alone,
 # in a fixed order, so the bits depend on neither the partition nor the workers.
 _GATHER_ROWS = 2048
@@ -1218,18 +1218,20 @@ def gather_jobs(
     Q: NDArray,
     A: NDArray,
     out: NDArray,
+    beside: Callable[[int, int], None] | None = None,
 ) -> list[Callable[[], None]]:
     """Jobs adding :func:`_gather_channels`'s and then :func:`_gather_dots`'s sums into ``out``.
 
     One job per block of rows, writing only those rows, each row's pairs in the order they
     are given; the caller runs them on the fit's crew. Every block reads every pair's table,
-    so there is one block per thread of a section (``section_threads``), of at least
-    ``_GATHER_ROWS`` rows. ``dots`` with no rows dots nothing.
+    so there is one block per thread of a section (``section_threads``), of whole runs of
+    ``_GATHER_ROWS`` rows. ``dots`` with no rows dots nothing. ``beside(start, stop)`` adds
+    the caller's own sums to a run's rows, the same runs whatever the threads.
     """
     from superglm._parallel import section_threads
 
     n = codes.shape[1]
-    rows = max(_GATHER_ROWS, -(-n // section_threads()))
+    rows = _GATHER_ROWS * max(1, math.ceil(n / section_threads() / _GATHER_ROWS))
 
     def job(start: int) -> Callable[[], None]:
         stop = min(start + rows, n)
@@ -1238,6 +1240,9 @@ def gather_jobs(
             _gather_channels(start, stop, codes, pairs, tables, out)
             if len(dots):
                 _gather_dots(start, stop, codes, dots, Q, A, out)
+            if beside is not None:
+                for first in range(start, stop, _GATHER_ROWS):
+                    beside(first, min(first + _GATHER_ROWS, stop))
 
         return run
 
@@ -1246,7 +1251,8 @@ def gather_jobs(
 
 @njit(cache=True, nogil=True)
 def _gather_sums(start, stop, codes, terms, offsets, values, out):  # pragma: no cover - compiled
-    """``out[r] = sum_t values[offsets[t] + k_t(r)]`` on ``[start, stop)``, ``t`` in ``terms``'s order.
+    """Row ``r`` of ``[start, stop)``'s ``sum_t values[offsets[t] + k_t(r)]``, ``t`` in ``terms``'s
+    order, in ``out``'s row ``r - start``.
 
     Each entry starts at zero and adds the terms in that order, as a sum of gathers
     ``out += values_t[k_t]`` does, whatever the block.
@@ -1254,25 +1260,11 @@ def _gather_sums(start, stop, codes, terms, offsets, values, out):  # pragma: no
     width = out.shape[1]
     for r in range(start, stop):
         for c in range(width):
-            out[r, c] = 0.0
+            out[r - start, c] = 0.0
         for t in range(terms.shape[0]):
             row = offsets[t] + codes[terms[t], r]
             for c in range(width):
-                out[r, c] += values[row, c]
-
-
-def gather_sums(
-    codes: NDArray, terms: NDArray, offsets: NDArray, values: NDArray, out: NDArray
-) -> None:
-    """:func:`_gather_sums` into every row of ``out``, in fixed blocks of ``_GATHER_ROWS`` on the fit's crew."""
-    from superglm._parallel import pooled_row_blocks
-
-    pooled_row_blocks(
-        lambda start, stop: _gather_sums(start, stop, codes, terms, offsets, values, out),
-        codes.shape[1],
-        _GATHER_ROWS,
-        kernels=(_gather_sums,),
-    )
+                out[r - start, c] += values[row, c]
 
 
 @njit(cache=True, nogil=True)
@@ -1340,8 +1332,11 @@ def cross_weights(first: NDArray, eta: NDArray, out: NDArray) -> bool:
     )
 
 
-# A term pair's forms in the Hessian's cross-products (:func:`_pair_cross`).
-CROSS_DIAGONAL, CROSS_TABLE, CROSS_ACCUMULATE = 0, 1, 2
+# A term pair's forms in the Hessian's cross-products (:func:`_pair_cross`), and a group whose
+# pairs read the row weights themselves, each row a cell of its own (:func:`_cross_group`).
+CROSS_DIAGONAL, CROSS_TABLE, CROSS_ACCUMULATE, CROSS_ROWS = 0, 1, 2, 3
+# Table rows a diagonal pair's product weights at a time.
+CROSS_BLOCK_ROWS = 8192
 
 
 @njit(cache=True)
@@ -1508,12 +1503,15 @@ def _pair_cross(
                     if mirror:
                         out[j, right + a, left + a] += counts[a, j]
             return
-        weighted = np.empty((mx, wx * n_sets))
-        for a in range(mx):
-            for b in range(wx):
-                for j in range(n_sets):
-                    weighted[a, b * n_sets + j] = Tx[a, b] * counts[a, j]
-        result = np.dot(weighted.T, Ty)
+        result = np.zeros((wx * n_sets, wy))
+        for first in range(0, mx, CROSS_BLOCK_ROWS):
+            last = min(first + CROSS_BLOCK_ROWS, mx)
+            weighted = np.empty((last - first, wx * n_sets))
+            for a in range(first, last):
+                for b in range(wx):
+                    for j in range(n_sets):
+                        weighted[a - first, b * n_sets + j] = Tx[a, b] * counts[a, j]
+            result += np.dot(weighted.T, Ty[first:last])
     else:
         grid = counts.reshape((mx, my * n_sets))
         rows = grid[:wx].copy() if hot_x else np.dot(Tx.T, grid)
@@ -1563,20 +1561,24 @@ def _cross_group(
     """One group of :func:`_pair_cross` calls on the table of row sums they share.
 
     ``head`` is ``(form, x term, x offset, y term, y offset, cell codes, y rows, channel,
-    cells)`` for :func:`_pair_counts` (a term ``-1`` reads ``cell_codes``); each row of
+    cells)`` for :func:`_pair_counts` (a term ``-1`` reads ``cell_codes``), or a
+    ``CROSS_ROWS`` group's, whose sums are its channel's row weights; each row of
     ``members`` is ``(form, x term, x offset, y term, y offset, cell codes, channel, x table
     term, y table term, x left, left, right, mirror, map offset, map length, cells)``, a map
     of length zero reading the table as it is and any other :func:`_relabelled` by
     ``cell_maps``. Each member writes only its own block of ``out``.
     """
-    counts = _pair_counts(
-        head[0],
-        _codes_of(codes, cell_codes, head[1], head[2], head[5]),
-        _codes_of(codes, cell_codes, head[3], head[4], head[5]),
-        head[6],
-        weights[head[7]],
-        head[8],
-    )
+    if head[0] == CROSS_ROWS:
+        counts = weights[head[7]]
+    else:
+        counts = _pair_counts(
+            head[0],
+            _codes_of(codes, cell_codes, head[1], head[2], head[5]),
+            _codes_of(codes, cell_codes, head[3], head[4], head[5]),
+            head[6],
+            weights[head[7]],
+            head[8],
+        )
     for k in range(members.shape[0]):
         d = members[k]
         own = counts

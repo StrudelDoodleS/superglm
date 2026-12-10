@@ -1186,7 +1186,7 @@ def test_binned_layout_derivatives_equal_the_dense_row_chunks(case, authority, m
         )
 
 
-@pytest.mark.parametrize("case", ["K2-lookup", "K3-lookup", "compressed-lookup"])
+@pytest.mark.parametrize("case", ["K2", "K3", "K2-lookup", "K3-lookup", "compressed-lookup"])
 def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, monkeypatch) -> None:
     """Work count: ``X' V_k X`` for every direction ``k`` reads each term pair's index columns
     once, and the pass forms no group-route Gram. The route it replaces formed one Gram per
@@ -1243,7 +1243,8 @@ def test_a_hessian_pass_keeps_its_bits_at_every_worker_count(authority, monkeypa
         np.testing.assert_array_equal(getattr(results[1], name), getattr(results[0], name), name)
 
 
-def test_a_hessian_pass_gathers_its_predictor_directions_once(monkeypatch) -> None:
+@pytest.mark.parametrize("case", ["K2", "K2-lookup"])
+def test_a_hessian_pass_gathers_its_predictor_directions_once(case, monkeypatch) -> None:
     """Work count: the cross-products' row weights and the fourth-derivative row loop read one
     gather of ``X_q beta_k`` for every predictor, row and direction; no row chunk forms them
     again. The route it replaces formed them for the weights and again in every chunk."""
@@ -1253,7 +1254,7 @@ def test_a_hessian_pass_gathers_its_predictor_directions_once(monkeypatch) -> No
     from superglm.distributional.solver import binned_rows as rows_module
 
     monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
-    family, layout, y, plan, options = _binned_case("K2-lookup")
+    family, layout, y, plan, options = _binned_case(case)
     matrices = bounded_predictor_matrices(layout)
     workspace = LamlDerivativeWorkspace()
     common = dict(dense_matrices=matrices, reuse=workspace, **options)
