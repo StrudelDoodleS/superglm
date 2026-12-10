@@ -300,7 +300,8 @@ def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
 def _points_inside(edges: NDArray, whole: bool) -> NDArray:
     """A value in each band: its middle, a whole number in a band of ``whole`` numbers."""
     lower, upper = edges[:-1], edges[1:]
-    middle = np.minimum(0.5 * lower + 0.5 * upper, np.nextafter(upper, lower))
+    middle = 0.5 * lower + 0.5 * upper
+    middle = np.where(middle < upper, middle, lower)  # the middle of adjacent doubles is an end
     return np.maximum(np.floor(middle), lower) if whole else middle
 
 
