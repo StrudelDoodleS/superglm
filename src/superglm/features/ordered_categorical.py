@@ -938,11 +938,11 @@ class OrderedCategorical:
         """Rows ``A @ c >= b`` holding the cap and step limit at the levels.
 
         The rows of ``_level_differences``, scaled by their largest entry, with
-        zero rows dropped.
+        zero rows dropped, but those no curve meets.
         """
         A, b = self._level_differences()
         scale = np.max(np.abs(A), axis=1)
-        keep = scale > 0.0
+        keep = (scale > 0.0) | (b > 0.0)
         if self._given is not None:
             scale = np.ones_like(scale)
         return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])

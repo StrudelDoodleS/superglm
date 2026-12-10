@@ -126,6 +126,11 @@ def test_what_no_curve_meets_is_refused_and_says_by_how_much():
             _fit(C.cap(0.9, 1.1, against=step(1.35)), method=method)
     with pytest.raises(ValueError, match="nothing meets increasing & cap"):
         _fit(C.increasing & C.cap(0.9, 1.1, against=_last_year()))
+    # Levels with no rows this year are read at C, the nearest with some.
+    X, y = _areas(2, EFFECTS)
+    kept, old = X["area"].isin(list("CDE")), dict(zip("ABCDE", (2, 2, 1, 1, 1), strict=True))
+    with pytest.raises(ValueError, match="nothing meets cap"):
+        _ordered(C.cap(0.9, 1.1, against=old), base="C", data=(X[kept], y[kept]))
 
 
 # --- levels -------------------------------------------------------------------------------------
