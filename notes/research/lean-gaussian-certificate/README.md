@@ -28,6 +28,13 @@ exact.
 The [change-point note](../2026-12-09-change-point-search.md) adds `ShapeChangePoint`, also in
 the default build: a level stretch held by opposite rows, and zero slope at a turn.
 
+`InteractionRules`, also in the default build, is why the rows of a rule on an interaction
+(`sg.interaction(a, b, constraint=...)`) hold it: that no main effect enters a difference
+taken across both inputs, that rows on the grid an interaction reads hold the two differences
+rules, a cap and a step limit everywhere between, and that along levels they are exact. It
+also has the two refusals that follow (a floor of 1.0 on a table that averages 1.0, and a
+differences rule on a stretch with two ends), and why rows at a spline's knots are not enough.
+
 ## Reading a proof
 
 This example is in [ProofTour.lean](ProofTour.lean):

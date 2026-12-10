@@ -488,6 +488,7 @@ def interaction(
     other: BoundTerm | TermStretch | EllipsisType = ...,
     *,
     name: str | None = None,
+    constraint: ConstraintSpec | ConstraintRules | None = None,
 ) -> BoundInteraction:
     """Declare an interaction, from two declared terms or from a specification.
 
@@ -506,6 +507,9 @@ def interaction(
     exactly 1.0 from 30 upward. The partner's own relativities are then the
     ones outside the stretch, and the interaction is the extra inside it. A
     stretch is of a spline or of an ordered term.
+
+    ``constraint`` holds rules on the interaction itself, as in
+    ``interaction(age, area, constraint=Constraint.fit.cap(0.8, 1.25))``.
 
     ``interaction(spec)`` uses an existing specification. Declare its parent
     terms in the same predictor. Their order within the specification is
@@ -526,6 +530,13 @@ def interaction(
         Name used in model results. By default, use the factor smooth's own
         name or join the two parents' column names with ``":"``, in the order
         the interaction's class takes them.
+    constraint : ConstraintSpec or ConstraintRules, optional
+        Rules on an interaction of splines, ordered terms and factors, joined with
+        ``&``: ``Constraint.fit.cap(lo, hi)`` bounds its own relativities (``None``
+        leaves a side open), ``max_step(up, down=None)`` its steps between adjacent
+        levels of an ordered term, and ``increasing_differences`` or
+        ``decreasing_differences`` lets the difference between the linear predictors
+        at two values of one term only rise, or only fall, along the other.
 
     Returns
     -------
@@ -537,12 +548,17 @@ def interaction(
     ti : Shorthand for a two-spline interaction-only tensor.
     """
     if other is not ...:
-        return _interaction_of_terms(spec, other, name)
+        return _interaction_of_terms(spec, other, name, constraint)
     if isinstance(spec, BoundTerm | TermStretch):
         given = spec._text if isinstance(spec, TermStretch) else _term_text(spec)
         raise TypeError(
             f"interaction() got one term, {given}; an interaction needs two, as in "
             "interaction(a, b)"
+        )
+    if constraint is not None:
+        raise TypeError(
+            "interaction(spec) takes no constraint=; give it to the specification, as in "
+            "SplineCategorical('DrivAge', 'Area', constraint=...)"
         )
     if name is None and isinstance(spec, FactorSmooth):
         name = spec.name
@@ -556,7 +572,12 @@ def interaction(
     return BoundInteraction(name, spec)
 
 
-def _interaction_of_terms(first: object, second: object, name: str | None) -> BoundInteraction:
+def _interaction_of_terms(
+    first: object,
+    second: object,
+    name: str | None,
+    constraint: ConstraintSpec | ConstraintRules | None,
+) -> BoundInteraction:
     """``interaction(a, b)``: the interaction two declared terms' kinds pair as."""
     for position, given in enumerate((first, second), start=1):
         if isinstance(given, _INTERACTION_TYPES):
@@ -583,8 +604,16 @@ def _interaction_of_terms(first: object, second: object, name: str | None) -> Bo
         terms.reverse()
         stretches.reverse()
     left, right = terms
-    # Without a stretch the specification is the one a (left, right) tuple builds.
-    options = {"stretch": tuple(stretches)} if any(stretches) else {}
+    # Without a stretch or a rule the specification is the one a (left, right) tuple builds.
+    options: dict[str, Any] = {"stretch": tuple(stretches)} if any(stretches) else {}
+    if constraint is not None:
+        if cls not in (SplineCategorical, CategoricalInteraction, TensorInteraction):
+            raise TypeError(
+                f"interaction({left.column!r}, {right.column!r}) takes no constraint=: a rule is "
+                "on an interaction of splines, ordered terms and factors. Declare a number or a "
+                "polynomial with s(...), or drop the rule"
+            )
+        options["constraint"] = constraint
     return BoundInteraction(
         f"{left.column}:{right.column}" if name is None else name,
         cls(left.column, right.column, **options),

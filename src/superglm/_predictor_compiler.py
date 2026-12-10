@@ -21,6 +21,7 @@ from superglm._frame import EagerFrame
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller
+from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
 from superglm.features._spline_build import finish_penalties, qp_geometry, shape_engine
 from superglm.features._spline_penalties import structural_penalty_ranks
@@ -1168,6 +1169,7 @@ def compile_predictor_design(
         built.close()
 
     attach_reaching_rows(specs, interaction_specs, assembly.groups, assembly.matrices)
+    attach_interaction_rows(specs, interaction_specs, assembly.groups, assembly.matrices)
     validate_term_name_namespace(specs, interaction_specs)
     validate_fitted_group_names(assembly.groups)
     compiled = CompiledPredictorDesign(

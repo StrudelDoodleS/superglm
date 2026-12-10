@@ -402,7 +402,7 @@ def test_an_ordered_term_and_interactions_shown_as_level_rows_read_the_same_way(
     assert _rule_lines(model.summary()) == [
         "mono=increasing.with_interactions together with band:r (qp, 12 checkpoints)",
         "mono=cap(0.8, 1.25).with_interactions together with band:r, r:q and x:r "
-        "(qp, 244 checkpoints)",
+        "(qp, 100 checkpoints)",
         "mono=held with band: increasing; held with r: cap(0.8, 1.25)",
         "mono=held with r: cap(0.8, 1.25)",
         "mono=held with r: cap(0.8, 1.25)",

@@ -326,6 +326,31 @@ def test_an_ordered_partner_weighs_the_rule_by_its_levels():
     assert _worst_step(fitted(True), levels) >= -1e-9
 
 
+@pytest.mark.parametrize("partner", ["spline", "factor"])
+def test_a_reaching_rule_met_at_an_ordered_partners_levels_changes_nothing(partner):
+    """Nothing is predicted between its levels, where the curve through them breaks the rule."""
+    df, rng = _frame(6000)
+    bands = [f"B{i}" for i in range(6)]
+    df["band"] = rng.choice(bands, len(df))
+    tilt = df["a"] / 10 if partner == "spline" else (df["r"] == "S") * 1.0
+    y = np.exp(tilt * (0.2 + 0.8 * df["band"].isin(bands[1::2])))
+
+    def fitted(rule):
+        basis = sg.Spline(kind="cr", k=6)
+        order = sg.term("band", sg.OrderedCategorical(order=bands, basis=basis))
+        owner = (
+            sg.s("a", kind="ps", k=6, constraint=rule)
+            if partner == "spline"
+            else sg.cat("r", base="N", constraint=rule)
+        )
+        terms = [owner, order, sg.interaction(order, owner)]
+        return _model(terms, spline_penalty=1e-2).fit(df, y, tol=1e-10).predict(df)
+
+    met = C.increasing if partner == "spline" else C.cap(0.99, 2.73)
+    loose = fitted(C.cap(1e-3, 1e3).with_interactions)
+    np.testing.assert_allclose(fitted(met.with_interactions), loose, rtol=1e-6)
+
+
 def test_a_direction_rule_carries_past_the_fitted_range_and_a_curvature_rule_stops_at_it():
     """Past the fitted range a term is held at its end value, so the surface is level there.
 

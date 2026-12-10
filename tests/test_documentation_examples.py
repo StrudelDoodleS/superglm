@@ -620,8 +620,13 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
     }
     namespace.update(
         {
+            "sg": superglm,
             "C": superglm.Constraint.fit,
             "bands": _constrain_page_bands(),
+            "age": superglm.s("DrivAge", k=8),
+            "power": superglm.s("VehPower", k=6),
+            "area": superglm.cat("Area", base="A"),
+            "region": superglm.cat("Region", base="R24"),
             "X": frame,
             "X_train": frame,
             "X_validation": frame,

@@ -31,6 +31,14 @@ from numpy.typing import NDArray
 from superglm._roundoff import PENALTY_RANK_CUT
 from superglm._warn import quiet_warnings
 from superglm.features import _basis_kernels
+from superglm.features._interaction_rules import (
+    Side,
+    interaction_rules,
+    level_rows,
+    level_side,
+    spline_coefficients,
+    spline_side,
+)
 from superglm.features._spline_build import (
     _rows_identify_null_products,
     declared_null_coordinates,
@@ -63,7 +71,7 @@ from superglm.features.categorical import (
     _validate_missing_only,
     _warn_unseen_routed,
 )
-from superglm.features.constraint import reaches_interactions
+from superglm.features.constraint import ConstraintRules, ConstraintSpec, reaches_interactions
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
     DiscreteTensorBuildResult,
@@ -589,13 +597,24 @@ class SplineCategorical:
     # (``_declare_curve``).
     _unseen: Mapping = {}
 
-    def __init__(self, spline_name: str, cat_name: str, *, stretch: Any = None):
+    def __init__(
+        self,
+        spline_name: str,
+        cat_name: str,
+        *,
+        stretch: Any = None,
+        constraint: ConstraintSpec | ConstraintRules | None = None,
+    ):
         self.spline_name = spline_name
         self.cat_name = cat_name
         self._stretch = checked_stretch(stretch)
         if self._stretch[1] is not None:
             what = f"cat({cat_name!r}).{stretch_words(*self._stretch[1])}"
             raise no_stretch(what, cat_name, "categorical")
+        if constraint is not None:
+            self.constraint_rules = interaction_rules(
+                constraint, self.parent_names, {spline_name: self._stretch[0]}
+            )
 
         self._knots: NDArray = np.array([])
         self._n_basis: int = 0
@@ -1308,45 +1327,45 @@ class SplineCategorical:
         A cap on the factor compares a level with the base at one value of the spline: the
         level's own effect plus its curve there, a weighted average of the curve's coefficients
         where it moves. That is one corner per coefficient (``spline_partner``), on a basis that
-        is non-negative and sums to one; any other is refused (``_reach.UnreachableError``).
+        is non-negative and sums to one; any other is refused (``_reach.UnreachableError``). An
+        ordered term in the spline's place is read at its levels, one corner each.
         """
         from superglm.features._reach import (
             Corners,
             Hold,
             UnreachableError,
+            ordered_partner,
             partner_refusal,
             spline_partner,
         )
-        from superglm.features._shape_rule_rows import inside_coefficients
 
-        del spec, partner
+        del spec
         levels: list[Any] = self._non_base
         if parent == self.cat_name:
-            refusal = partner_refusal(self.spline_name, self._spline_spec)
-            if refusal is not None:
-                raise UnreachableError(refusal)
-            start, stop = self._spline_spec._lo, self._spline_spec._hi
-            reads, fields = spline_partner(
-                self.spline_name,
-                self._knots,
-                self._degree,
-                (start, stop),
-                self._spline_spec._stretch_inside,
-                intervals=intervals,
-                held=bool(self._level_clip),
-            )
+            if partner._term_kind == "ordered":
 
-            def held_reads(lo: float, hi: float) -> NDArray:
-                # A held curve takes the values it has where it moves and no other: held
-                # beside the range or at one value, it has one value there.
-                a, b = max(lo, start), min(hi, stop)
-                if a < b:
-                    return inside_coefficients(
-                        self._knots, self._degree, a, b, intervals=intervals
-                    )[0]
-                return self._raw_rows(np.clip([start], lo, hi))
+                def read(clip: tuple[float, float]) -> NDArray:
+                    scored = partial(self._held_rows, clip=clip)
+                    return level_rows(partner, self._spline_spec, scored)
 
-            held = {level: held_reads(*clip) for level, clip in self._level_clip.items()}
+                reads = read((-np.inf, np.inf))
+                fields = ordered_partner(self.spline_name, len(reads))
+            else:
+                refusal = partner_refusal(self.spline_name, self._spline_spec)
+                if refusal is not None:
+                    raise UnreachableError(refusal)
+                read = partial(self._moving_rows, intervals=intervals)
+                reads, fields = spline_partner(
+                    self.spline_name,
+                    self._knots,
+                    self._degree,
+                    (self._spline_spec._lo, self._spline_spec._hi),
+                    self._spline_spec._stretch_inside,
+                    intervals=intervals,
+                    held=bool(self._level_clip),
+                )
+
+            held = {level: read(clip) for level, clip in self._level_clip.items()}
             count = max(map(len, [reads, *held.values()]))
             fields["count"] = fields["absent"] + count
 
@@ -1370,6 +1389,29 @@ class SplineCategorical:
                 for level, (lo, hi) in getattr(self, "_level_clip", {}).items()
             },
         )
+
+    def _moving_rows(self, clip: tuple[float, float], intervals: int = 1) -> NDArray:
+        """Rows reading a curve held at the values ``clip`` as B-spline coefficients where it moves.
+
+        It takes the values it has there and no other: held beside the range or at one value,
+        it has one value.
+        """
+        lo, hi = max(clip[0], self._spline_spec._lo), min(clip[1], self._spline_spec._hi)
+        if lo < hi:
+            return spline_coefficients(self._spline_spec, lo, hi, intervals)
+        return self._raw_rows(np.clip([self._spline_spec._lo], *clip))
+
+    def _rule_sides(self, level: Hashable, specs: Mapping) -> tuple[Side, Side]:
+        """The table of ``level``'s curve against the base, for this term's own rules."""
+        clip = self._level_clip.get(level, (-np.inf, np.inf))
+        curve = spline_side(
+            specs[self.spline_name],
+            self._spline_spec,
+            np.eye(self._n_basis),
+            partial(self._moving_rows, clip),
+            partial(self._held_rows, clip=clip),
+        )
+        return curve, level_side(self._cat_levels, level)
 
     def _raw_rows(self, x: NDArray) -> Any:
         """The spline's raw basis at ``x``: its own basis, policy included, where the curves follow it.
@@ -2038,9 +2080,17 @@ class CategoricalInteraction:
     # saved before this field existed keep the unconstrained default.
     _bounded_groups_at_fit: tuple[bool, bool, bool] = (False, False, False)
 
-    def __init__(self, cat1_name: str, cat2_name: str):
+    def __init__(
+        self,
+        cat1_name: str,
+        cat2_name: str,
+        *,
+        constraint: ConstraintSpec | ConstraintRules | None = None,
+    ):
         self.cat1_name = cat1_name
         self.cat2_name = cat2_name
+        if constraint is not None:
+            self.constraint_rules = interaction_rules(constraint, self.parent_names, {})
 
         self._non_base1: list[str] = []
         self._non_base2: list[str] = []
@@ -2213,6 +2263,14 @@ class CategoricalInteraction:
             absent=True,
             maps=lambda group: (1 + np.arange(len(other)), to_gamma),
         )
+
+    def _rule_sides(self, level: None, specs: Mapping) -> tuple[Side, Side]:
+        """The cells the fit kept, for this term's own rules; every other cell is 1.0."""
+        del level, specs
+        levels1, levels2 = self._pairs[0]
+        cells = np.eye(len(self._pairs))
+        first = level_side(self._cat1_levels, levels1)._replace(values=cells, to_basis=cells)
+        return first, level_side(self._cat2_levels, levels2)
 
     def _pruned_codes(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
         """Row codes in EMITTED column space; ``-1`` off-grid or pruned.
@@ -2933,6 +2991,7 @@ class TensorInteraction:
         n_knots: tuple[int, int] | None = None,
         decompose: bool = False,
         stretch: Any = None,
+        constraint: ConstraintSpec | ConstraintRules | None = None,
     ):
         self.feat1_name = feat1_name
         self.feat2_name = feat2_name
@@ -2945,6 +3004,15 @@ class TensorInteraction:
                 "stretch: splitting off the bilinear part is not available for an "
                 "interaction on a stretch; pass decompose=False"
             )
+
+        if constraint is not None:
+            if decompose:
+                raise ValueError(
+                    f"TensorInteraction({feat1_name!r}, {feat2_name!r}, decompose=True) takes no "
+                    "constraint=; pass decompose=False"
+                )
+            stretches = dict(zip(self.parent_names, self._stretch, strict=True))
+            self.constraint_rules = interaction_rules(constraint, self.parent_names, stretches)
 
         # State set during build()
         self._marginal1: TensorMarginalInfo | None = None
@@ -3654,6 +3722,7 @@ class TensorInteraction:
         from superglm.features._reach import (
             Corners,
             UnreachableError,
+            ordered_partner,
             partner_refusal,
             spline_partner,
         )
@@ -3669,17 +3738,22 @@ class TensorInteraction:
                 f"interaction on the term's knots; drop n_knots for {parent!r} in the "
                 "interaction, or give the term that knot count"
             )
-        refusal = partner_refusal(other_name, partner)
-        if refusal is not None:
-            raise UnreachableError(refusal)
-        reads, fields = spline_partner(
-            other_name,
-            other.knots,
-            other.degree,
-            (other.lo, other.hi),
-            other.inside,
-            intervals=intervals,
-        )
+        if partner._term_kind == "ordered":
+            spline = cast(Any, other.raw_basis_eval).__self__
+            reads = level_rows(partner, spline, partial(_margin_rows, other, kernels=False))
+            fields = ordered_partner(other_name, len(reads))
+        else:
+            refusal = partner_refusal(other_name, partner)
+            if refusal is not None:
+                raise UnreachableError(refusal)
+            reads, fields = spline_partner(
+                other_name,
+                other.knots,
+                other.degree,
+                (other.lo, other.hi),
+                other.inside,
+                intervals=intervals,
+            )
         # Coefficient (a, b) of C enters Gamma(j)[i] with weight P_own[i, .] P_other[j, .].
         pair = (own.projection, reads @ other.projection)
         weights = np.einsum("ia,jb->jiab" if first else "ib,ja->jiab", *pair)
@@ -3687,6 +3761,23 @@ class TensorInteraction:
         return Corners(
             maps=lambda group: (fields["absent"] + np.arange(len(to_gamma)), to_gamma), **fields
         )
+
+    def _rule_sides(self, level: None, specs: Mapping) -> tuple[Side, Side]:
+        """This tensor's table, for its own rules."""
+        del level
+
+        def side(name: str, margin: TensorMarginalInfo) -> Side:
+            spline = cast(Any, margin.raw_basis_eval).__self__
+            return spline_side(
+                specs[name],
+                spline,
+                margin.projection,
+                partial(spline_coefficients, spline, margin.lo, margin.hi),
+                partial(_margin_rows, margin, kernels=False),
+            )
+
+        assert self._marginal1 is not None and self._marginal2 is not None
+        return side(self.feat1_name, self._marginal1), side(self.feat2_name, self._marginal2)
 
     def set_reparametrisation(self, R_inv: NDArray) -> None:
         self._R_inv = R_inv
