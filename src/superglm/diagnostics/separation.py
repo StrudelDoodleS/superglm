@@ -1576,6 +1576,11 @@ _PROGRAM_TOL = 1e-5
 _CERTIFICATE_SPREAD = 1e8
 
 
+#: Rows ``_unmoved_rows`` is asked about at once, a covariate's usual bins and more: its program's
+#: cost grows faster than its rows.
+_CERTIFIED_ROWS = 512
+
+
 def _unmoved_rows(D: NDArray) -> NDArray:
     """Rows no direction ``a`` with ``D a >= 0`` and ``|a| <= 1`` moves by more than ``_PROGRAM_TOL``.
 
@@ -1644,13 +1649,13 @@ def _held_rows(D: NDArray) -> NDArray:
     2009, section 3.12). The direction that moves the rows furthest in all (Konis 2007) holds
     those it moves, and the rest are asked again without them. When they move by no more than
     ``_PROGRAM_TOL`` in all, none is held; when they do but no one row does, each half is asked.
-    A direction that breaks a row by more than its rounding is solver tolerance: the rows held
-    are then dropped where ``_unmoved_rows`` certifies them. Rows are scaled to unit length, and
-    are those the free directions see by more than the rank cut (``separated_curve_support``).
+    A direction that breaks a row by more than its rounding may only be solver tolerance: the
+    held rows moved least are then dropped where ``_unmoved_rows`` certifies them. Rows are scaled
+    to unit length, and are those the free directions see by more than the rank cut.
     """
     D = D / np.linalg.norm(D, axis=1, keepdims=True)
     n_rows, width = D.shape
-    held = np.zeros(n_rows, dtype=bool)
+    reach = np.full(n_rows, np.inf)  # how far each held row is moved
     near = np.unique(np.linspace(0, n_rows - 1, 2 * width).astype(int))
     breaks = False
     unasked = [np.arange(n_rows)]
@@ -1661,13 +1666,16 @@ def _held_rows(D: NDArray) -> NDArray:
             continue
         move = D @ direction
         breaks |= bool(np.any(move < -gamma(width) * (np.abs(D) @ np.abs(direction))))
-        moved = move[rows] > _PROGRAM_TOL
-        held[rows[moved]] = True
-        if moved.all() or move[rows].sum() <= _PROGRAM_TOL:
+        move = move[rows]
+        moved = move > _PROGRAM_TOL
+        reach[rows[moved]] = move[moved]
+        if moved.all() or move.sum() <= _PROGRAM_TOL:
             continue
         unasked.extend([rows[~moved]] if moved.any() else np.array_split(rows, 2))
+    held = np.isfinite(reach)
     if breaks and held.any():
-        held &= ~_unmoved_rows(D)
+        asked = np.union1d(near, np.argsort(reach, kind="stable")[:_CERTIFIED_ROWS])
+        held[asked[_unmoved_rows(D[asked])]] = False
     return held
 
 
