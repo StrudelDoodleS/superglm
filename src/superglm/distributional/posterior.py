@@ -928,10 +928,10 @@ def posterior_parameters(
     The link only keeps the search inside the walls, and near one it is so flat
     that draws through it land on one wall or the other. On the parameter's own
     scale the likelihood is regular (Smith 1985, *Biometrika* 72, for the
-    generalized Pareto shape), and an estimate at a wall has the normal law
-    projected onto the allowed range (Self and Liang 1987, *JASA* 82), here the
-    clip. At the wall itself the fit has no curvature on the link scale, so the
-    draws hold the parameter there and do not carry its uncertainty.
+    generalized Pareto shape). This is a first-order approximation made row by
+    row. At the wall itself the fit has no curvature on the link scale, so the
+    draws hold the parameter there and do not carry its uncertainty; at
+    covariate values unlike any the fit saw, they can still be too wide.
 
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that
@@ -1032,13 +1032,12 @@ def _posterior_blocks(
         for index, state in enumerate(layout.predictors):
             design = local[state.name]
             eta = predictors(draws.coefficients, rows, design, index)
+            values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
             delta_inverse = cast("Callable | None", declared(state.link, "delta_inverse"))
-            if delta_inverse is None:
-                values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
-            else:
+            if delta_inverse is not None:
                 # Kept between two walls: drawn on its own scale, about the fitted predictor.
                 fit = predictors(fitted.prediction_coefficients[None, :], rows, design, index)
-                values, outside = delta_inverse(eta, fit), np.zeros(eta.shape, dtype=bool)
+                values = delta_inverse(eta, fit)
             if not np.all(parameters[index].support.contains(values)):
                 raise ValueError(f"Posterior draws put {state.name} outside its supported range")
             pieces.append((values.reshape(draws.n_draws, -1), outside.reshape(draws.n_draws, -1)))
