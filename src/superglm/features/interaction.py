@@ -1219,14 +1219,13 @@ class SplineCategorical:
                 n_held,
                 (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
             )
-            if centre_as_scored:
-                own = rows[fitted[rows]]
-                x, responses, shares = x_spline[own], y[own], exposure[own]
-                left_out = [own[_left_out(r, x, responses, shares)] for r in ranges]
-                ranges = tuple(
-                    replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
-                )
-                self._left_out += left_out
+            own = rows[fitted[rows]]
+            x, responses, shares = x_spline[own], y[own], exposure[own]
+            left_out = [own[_left_out(r, x, responses, shares)] for r in ranges]
+            ranges = tuple(
+                replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
+            )
+            self._left_out += left_out
             found.append(SeparatedCurve(term, str(self.spline_name), level, ranges))
         self._separated_curves = tuple(found)
         return held_groups

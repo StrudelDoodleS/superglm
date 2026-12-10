@@ -96,6 +96,23 @@ def predictor_response_boundaries(
     return boundaries
 
 
+def scanned_response(y: NDArray, bounds: ResponseBounds | None) -> NDArray[np.float64]:
+    """``y`` as the scans for responses at 0 or 1 read it, a censored row's value being its limit.
+
+    A censoring limit is not an exact observation, except on the boundary itself: Y <= 0 on
+    a support that starts at 0 is Y = 0, and Y >= 1 on one that ends at 1 is Y = 1. Other
+    limits read as 0.5, which is neither; censoring has its own scan.
+    """
+    response = np.asarray(y, dtype=np.float64)
+    if bounds is not None and (censored := bounds.censored_rows()).size:
+        side, limit = bounds.side[censored], response[censored]
+        at_zero = (side < 0) & (limit <= 0.0)
+        at_one = (side > 0) & (limit >= 1.0)
+        response = response.copy()
+        response[censored] = np.where(at_zero, 0.0, np.where(at_one, 1.0, 0.5))
+    return response
+
+
 def scan_predictor_separation(
     compiled: Sequence[CompiledPredictor],
     y: NDArray,
@@ -116,20 +133,7 @@ def scan_predictor_separation(
     boundary_tuple = tuple(tuple(boundary) for boundary in boundaries)
     if len(boundary_tuple) != len(compiled_tuple):
         raise ValueError("boundaries must supply one tuple per compiled predictor")
-    response = np.asarray(y, dtype=np.float64)
-    if bounds is not None:
-        censored = bounds.censored_rows()
-        if censored.size:
-            # A censoring limit is not an exact observation, except on the boundary
-            # itself: Y <= 0 on a support that starts at 0 is Y = 0, and Y >= 1 on
-            # one that ends at 1 is Y = 1. Other limits take an interior value for
-            # this scan of the 0 and 1 boundaries; censoring has its own scan.
-            side = bounds.side[censored]
-            limit = response[censored]
-            at_zero = (side < 0) & (limit <= 0.0)
-            at_one = (side > 0) & (limit >= 1.0)
-            response = response.copy()
-            response[censored] = np.where(at_zero, 0.0, np.where(at_one, 1.0, 0.5))
+    response = scanned_response(y, bounds)
     weight_values = np.asarray(weights, dtype=np.float64)
     findings: list[SeparatedTerm] = []
     curves: list = []
@@ -540,5 +544,6 @@ __all__ = [
     "record_factor_smooth_levels",
     "scan_censored_separation",
     "scan_predictor_separation",
+    "scanned_response",
     "validate_separation_policy",
 ]

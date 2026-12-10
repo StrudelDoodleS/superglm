@@ -61,6 +61,12 @@ times `exp(offset)` under a log link), and a share `s` of it lies past the last
 one. All `k` would miss it with probability `(1 - s)^k`, and the rows leave where
 that is below 1 in 1,000: at a share of 29% for 20 responses, 6.7% for 100.
 
+In `SuperLSS` the rows leave the fit for every parameter. They pulled other
+levels' curves too: on a simulated negative binomial book with `theta` 2
+everywhere and the interaction on `theta`, level A's `theta` at 55 was 10,662 and
+is now 2.30. A row right-censored at 0 is no longer read as a response of 0 when
+such ranges are found.
+
 ## Who is affected
 
 - **Spline-by-factor terms where a level's responses are all zero over a

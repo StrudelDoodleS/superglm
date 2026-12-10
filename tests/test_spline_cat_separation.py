@@ -928,16 +928,13 @@ def test_a_held_level_model_saved_by_0_45_quotes_and_reports_as_saved():
     pd.testing.assert_frame_equal(relativities["DrivAge:Area[B]"], record["curve"], rtol=1e-12)
 
 
-@pytest.mark.pins_behaviour
-def test_superlss_keeps_the_released_centring_of_a_held_curve():
-    """Pins that a SuperLSS curve held past its last response keeps the centring every curve has.
+def test_superlss_keeps_the_centring_every_curve_has_for_a_held_one():
+    """B's main effect is near its average relativity as predicted, and is not centred on it.
 
-    ``SuperGLM`` centres a held curve as scored; SuperLSS changes its
-    decomposition with the correction of its own scan, which counts a
-    right-censored zero as a zero response. Until then its mean's main effect
-    for B is the released one, far below B's average relativity as predicted.
-    The book is Poisson, so the size sits at its Poisson limit and the fit
-    says so; that is beside the point here.
+    ``SuperGLM`` centres a held curve as scored, which makes the two equal. In SuperLSS
+    they were 8 apart while the rows past B's last response, which the fit now leaves
+    out, pulled its curve down. The book is Poisson, so the size sits at its Poisson
+    limit and the fit says so; that is beside the point here.
     """
     from superglm import SuperLSS, cat, s
     from superglm.distributional import NegativeBinomialLS
@@ -959,8 +956,9 @@ def test_superlss_keeps_the_released_centring_of_a_held_curve():
         warnings.simplefilter("ignore", ConvergenceWarning)
         model.fit_reml(X, y)
     effect = model.term_inference("mean", "Area")
-    shown = float(effect.effect[list(effect.levels).index("B")])
-    assert shown < predicted_log_ratio(model, X).mean() - 1.0
+    at = list(effect.levels).index("B")
+    apart = abs(effect.effect[at] - predicted_log_ratio(model, X).mean())
+    assert 1e-3 < apart < effect.se[at]
 
 
 # ── ranges the fit drives to almost nothing, though the scan does not hold them ──

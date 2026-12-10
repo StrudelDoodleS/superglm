@@ -428,11 +428,11 @@ Area B's own relativity is 1.078. At 28 in area B the three relativities are
   the data (an open end) or on a set of ordered levels, it is held flat at the
   nearest claim. A gap with claims on both sides inside the stretch, or a level
   with no claims anywhere inside the stretch, is named and left to the
-  smoothing penalty. `SuperGLM` leaves the claim-free rows of a held range out of
-  the fit [where chance does not explain
-  them](../development/migrations/spline-factor-separation-hold.md). Otherwise,
-  and in `SuperLSS`, they remain in the fit and pull the held value down, more
-  strongly when those rows make up a large share of the level's data.
+  smoothing penalty. The claim-free rows of a held range leave the fit, in
+  `SuperLSS` for every parameter, [where chance does not explain
+  them](../development/migrations/spline-factor-separation-hold.md). Otherwise
+  they remain in the fit and pull the held value down, more strongly when those
+  rows make up a large share of the level's data.
 - **Separation hold scope and unwarned cases.** In `SuperLSS`, the hold applies
   to a negative binomial's `mean` and `theta` and to a Tweedie's `mean` and
   `dispersion`, under log links, and to no other parameter. Two claim-free

@@ -36,7 +36,7 @@ from superglm.distributional.terms import (
     _resolve_term,
     repaired_terms,
 )
-from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
+from superglm.distributional.weights import LikelihoodWeightError
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.terms import LSSTermInference, lss_term_inference
 from superglm.features.rebuild import interaction_users as glm_interaction_users
@@ -139,9 +139,7 @@ def kept_rows(lss: SuperLSS, train: Any) -> Any:
         positions = state.retained_rows.likelihood_weights.input_positions
     else:
         try:
-            positions = resolve_likelihood_weights(
-                train.sample_weight, n_observations=train.n_obs, contract=state.weight_contract
-            ).input_positions
+            positions = state.resolved_weights(train.sample_weight, train.n_obs).input_positions
         except LikelihoodWeightError as exc:
             raise EditorValueError(
                 "The editor finds the rows this model's fit kept from train_data's weights, "
@@ -173,9 +171,7 @@ def rows_describe_fit(lss: SuperLSS, train: Any) -> bool:
     if rows is None:
         return False
     try:
-        weights = resolve_likelihood_weights(
-            train.sample_weight, n_observations=train.n_obs, contract=state.weight_contract
-        )
+        weights = state.resolved_weights(train.sample_weight, train.n_obs)
         positions = np.asarray(weights.input_positions, dtype=np.intp)
         frame = as_eager_frame(train.X)
         offsets = prediction_offsets(

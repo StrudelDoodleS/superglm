@@ -1419,18 +1419,18 @@ def _held_outside(owner, rule, only, *, engine="fit", kind="ps"):
 
     B's curve is held where its claims stop. With ``extrapolation="extend"`` it
     is read there, so the whole of [0, 10] can read it at one point outside. The
-    claim-free rows leave a SuperGLM fit, and B's value is held far from its average
-    all the same: it has many claims next to [0, 10] and few further out.
+    claim-free rows leave the fit, and B's value is held far from its average all the
+    same: it has many claims next to [0, 10] and few further out.
     """
     rng = np.random.default_rng(0)
     grid = np.linspace(-6, 16, 89)
     df = pd.DataFrame({"a": rng.choice(grid, 4000), "r": rng.choice(["A", "B"], 4000)})
     a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
     mean = np.exp(0.5 - 0.05 * (a - 5) - is_b * 0.2 * (a - 5))
-    far = is_b & (np.abs(a - 5) > 8) & (engine != "superlss")
+    far = is_b & (np.abs(a - 5) > 8)
     y = rng.poisson(np.where(far, 0.02, 1.0) * mean * rng.gamma(2.0, 0.5, 4000)).astype(float)
     y[is_b & ~only(a)] = 0.0
-    y[is_b & only(a) & ~far] += 1.0 if engine == "superlss" else 4.0
+    y[is_b & only(a) & ~far] += 4.0
     terms = [
         sg.s(
             "a",

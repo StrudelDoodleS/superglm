@@ -40,6 +40,7 @@ from superglm.distributional.predictor import (
     CompiledPredictor,
     Predictor,
     PredictorExecutionPlan,
+    rows_left_out,
 )
 from superglm.distributional.response import ResponseSpec, response_spec
 from superglm.distributional.results.endpoint_evidence import ConvergenceReason
@@ -55,6 +56,8 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     WeightContract,
     WeightProvenance,
+    resolve_likelihood_weights,
+    without_rows,
 )
 from superglm.features.change_point import Placements
 
@@ -297,6 +300,20 @@ class DistributionalFitState:
     shape_fit: ShapeFit | None = None
     # Where the fit put the change points its rules end at; None without one.
     change_points: Placements | None = None
+
+    def resolved_weights(
+        self, sample_weight: NDArray | None, n_rows: int
+    ) -> ResolvedLikelihoodWeights:
+        """``sample_weight`` as the fit resolved its own: without the rows it left out."""
+        resolved = resolve_likelihood_weights(
+            sample_weight, n_observations=n_rows, contract=self.weight_contract
+        )
+        rows = rows_left_out(self.compiled_predictors)
+        if n_rows != self.weight_provenance.original_count or not np.all(
+            rows < len(resolved.values)
+        ):
+            return resolved
+        return without_rows(resolved, rows)
 
     @property
     def reported_coefficients(self) -> NDArray[np.float64]:

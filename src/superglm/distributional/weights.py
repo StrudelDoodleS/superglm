@@ -198,6 +198,19 @@ def resolve_likelihood_weights(
     )
 
 
+def without_rows(
+    resolved: ResolvedLikelihoodWeights, rows: np.ndarray
+) -> ResolvedLikelihoodWeights:
+    """``resolved`` as it would be had its ``rows`` been given at weight 0."""
+
+    weights = np.zeros(resolved.provenance.original_count)
+    weights[resolved.input_positions] = resolved.values
+    weights[resolved.input_positions[rows]] = 0.0
+    return resolve_likelihood_weights(
+        weights, n_observations=len(weights), contract=resolved.provenance.contract
+    )
+
+
 def _observation_count(value: int) -> int:
     try:
         count = operator.index(value)
@@ -369,4 +382,5 @@ __all__ = [
     "WeightProvenance",
     "WeightSemantics",
     "resolve_likelihood_weights",
+    "without_rows",
 ]
