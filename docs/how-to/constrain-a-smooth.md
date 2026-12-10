@@ -642,6 +642,49 @@ on a term with 12 knots adds 14 fits. Two on the same term add about 105.
 `within=` cuts the positions, and adds a fit for each end it leaves out.
 Cross-validation multiplies this by the number of folds.
 
+### On a distributional model
+
+A [`SuperLSS`](fit-a-distributional-model.md) term takes a change point on any
+parameter. Use the same one on two parameters of one input, and both turn at the
+same place. Here the mean amount and its spread do:
+
+```python
+import superglm as sg
+
+rng = np.random.default_rng(6)
+gap = (df["age"] - 45.0) ** 2
+mean, cv = np.exp(3.0 + 0.0006 * gap), np.exp(-0.9 + 0.0003 * gap)
+amount = rng.gamma(1.0 / cv**2, mean * cv**2)
+
+turn = sg.change_point()
+rules = C.decreasing.below(turn) & C.increasing.above(turn)
+age = sg.s("age", kind="ps", knots=list(range(25, 81, 5)), constraint=rules)
+
+family = sg.GammaLS()
+model = sg.SuperLSS(family, family.mean(age, "mileage"), family.scale(age))
+model.fit_reml(df, amount)
+
+print(" ".join(model.change_point(turn).sentences))
+```
+
+> Change point on mean:age and scale:age: 45, the position that fits best of
+> the 14 searched, from 18 to 84. Positions that fit about as well (within
+> 3.84): 45, 50. Standard errors take the position as given and do not account
+> for the search.
+
+This page holds for a `SuperLSS` model too, with these differences:
+
+- **The paragraph is in the `note` column of `summary()`,** after the term's
+  rules, and in `diagnose()`. Terms carry their parameter's name.
+- **A shared change point is tried at the knots both terms have.**
+- **The number compared is minus twice the log-likelihood plus the smoothing
+  penalty.** The `deviance` column of `found.to_frame()` is minus twice the
+  log-likelihood.
+- **Standard errors are those of the fit without the rules.** A level stretch
+  you type is in that fit too.
+- **A rule its term cannot hold is refused.** Where `SuperLSS` would warn and
+  fit the term without a typed rule, it refuses one that ends at a change point.
+
 ### What is refused
 
 | You wrote | Do this instead |
@@ -652,7 +695,7 @@ Cross-validation multiplies this by the number of folds.
 | `C.increasing.below(p) & C.increasing.above(p)` | Write `C.increasing` |
 | A change point in a rule with `.with_interactions` | Type the position, or drop `.with_interactions` |
 | A change point at the end of a `max_step`, as in `C.max_step(0.02, per=1).below(p)` | Type the position, or limit the whole curve |
-| A change point in a `SuperLSS` model | Type the position |
+| One change point on two `SuperLSS` parameters whose terms share no knot inside the range | Give both terms the same knots, or declare a change point for each |
 
 `fit_path()` searches for nothing. It warns and leaves out the rules that end at
 a change point.
@@ -904,6 +947,9 @@ What you can rely on:
 - A rule the term cannot state as rows, or one that cannot be applied as
   written, warns with `ShapeConstraintIgnoredWarning` and the term is fitted
   unconstrained.
+
+A stretch can end where the fit finds it: see [A stretch end the fit finds, on a
+distributional model](#on-a-distributional-model).
 
 What it does not do yet: choose the smoothing under the rules. The smoothing
 is the unconstrained one, so a rule that binds hard leaves a curve a little
@@ -1289,8 +1335,8 @@ These combinations are intentionally guarded:
 - `Constraint.fit.flat` on a spline of degree 0
 - `polynomial_ranges=` on a term that also has a shape constraint
 - a shape rule other than a cap on a `Categorical`
-- a change point in a `SuperLSS` model, in a rule with `.with_interactions`, or
-  at the end of a `max_step` (see [What is refused](#what-is-refused))
+- a change point in a rule with `.with_interactions`, or at the end of a
+  `max_step` (see [What is refused](#what-is-refused))
 
 If you need one of these combinations, treat it as unsupported rather than
 assuming it is a valid workflow.

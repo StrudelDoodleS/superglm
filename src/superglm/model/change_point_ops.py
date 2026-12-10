@@ -1,15 +1,19 @@
-"""Where a SuperGLM fit puts its change points: the search, and the report of each."""
+"""Where a fit puts its change points: the search, the report of each, and SuperGLM's fits.
+
+``place`` searches for either engine, through the fits it is handed (``Fits``). Those of
+SuperLSS are in ``distributional/solver/change_points.py``.
+"""
 
 from __future__ import annotations
 
 import copy
-import itertools
 import logging
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from operator import attrgetter
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -27,14 +31,22 @@ from superglm.features._change_point_rows import (
     candidates,
     change_point_rows,
     combinations,
+    joined,
     keeps_typed_rows,
     nesting,
     rows_at,
+    searched,
     stretch,
     where_it_asks_nothing,
     without_always_level,
 )
-from superglm.features._change_point_text import _amount, figures_apart, throughout, wording
+from superglm.features._change_point_text import (
+    _amount,
+    _joined,
+    figures_apart,
+    throughout,
+    wording,
+)
 from superglm.features._spline_ranges import constraint_null_space
 from superglm.features._spline_subclass_ops import _shown_and_held
 from superglm.features.change_point import (
@@ -43,6 +55,7 @@ from superglm.features.change_point import (
     ChangePoint,
     FoundChangePoint,
     HeldLevel,
+    Measure,
     Placement,
     Reference,
     Wording,
@@ -61,20 +74,16 @@ from superglm.solvers.dispersion import model_weight_semantics
 from superglm.solvers.irls_direct._fit import Settled, fit_irls_direct
 from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
 from superglm.solvers.mode_score import centred_warm_start, linear_predictor
-from superglm.types import stack_group_constraints
+from superglm.types import GroupSlice, stack_group_constraints
 
 if TYPE_CHECKING:
+    from superglm.features.change_point import Placements
     from superglm.solvers.pirls import PIRLSResult
 
 logger = logging.getLogger(__name__)
 
 # How a fit ends that is outside the rules, or has no criterion to compare.
 _FAILED = frozenset({"constraint_infeasible", "link_domain_infeasible", "nonfinite_deviance"})
-
-
-def _declared(terms: Mapping[Any, Any]) -> list[tuple[Any, ChangePoint]]:
-    """Every change point of ``terms``, each with its term's name, in order of declaration."""
-    return [(name, point) for name, spec in terms.items() for point in rules_of(spec).change_points]
 
 
 def always_waits(*_: Any) -> bool:
@@ -110,90 +119,183 @@ def search(
         return base
 
     refits = _Refits(model, base, base_mu, y, sample_weight, offset, tol=tol, **solver)
-    terms = {name: spec for name, spec in model._specs.items() if rules_of(spec).change_points}
-    possible = {name: combinations(spec) for name, spec in terms.items()}
-    placed = _placed(terms, possible)
-    held = {name: always_level(spec) for name, spec in terms.items()}
-    declared = _declared(terms)
-    sides = [nesting([rules_of(terms[name])], point) for name, point in declared]
+    smoothed = {
+        model._groups[penalty.group_index].feature_name
+        for penalty in refits.settings["reml_penalties"] or ()
+        if penalty.lambda_policy is None or penalty.lambda_policy.mode != "fixed"
+    }
+    result = place(
+        placements,
+        model._specs,
+        refits,
+        scale=1.0 if scale_is_known(model._distribution) else float(base.phi),
+        tolerance=tol,
+        smoothed=smoothed,
+    )
+    if result is None:
+        refits.put({})
+        return base
+    return result
 
-    def length(i: int) -> Callable[[Combination], float]:
-        name, point = declared[i]
-        at = stretch(terms[name], point)
+
+class Fits(Protocol):
+    """An engine's fits of one model with its change points placed, all at one smoothing.
+
+    A ``Refit``'s rise is from one fit common to them all. ``result`` is what it ended at,
+    which ``deviance`` and ``criterion`` read, and ``publish`` returns complete. ``measure``
+    is ``FoundChangePoint.measure``.
+    """
+
+    measure: Measure
+
+    def at(self, positions: Positions) -> Refit: ...
+    def unheld(self, name: Any) -> Fits: ...
+    def result(self, refit: Refit) -> Any: ...
+    def publish(self, positions: Positions, refit: Refit) -> Any: ...
+    def deviance(self, result: Any, /) -> float: ...
+    def criterion(self, result: Any, /) -> float: ...
+    def changes_nothing(self) -> bool: ...
+
+
+class _Sought(NamedTuple):
+    """The change points of a model's built terms, and the positions a fit tries them at.
+
+    ``on`` holds the terms each is on, by name, and ``side`` where its stronger rule is.
+    ``placed`` is keyed by each position's place among its change point's, lowest first.
+    """
+
+    terms: dict[Any, Any]
+    on: dict[ChangePoint, dict[Any, Any]]
+    side: dict[ChangePoint, Nesting]
+    possible: dict[Any, Combinations]
+    placed: dict[Combination, dict[ChangePoint, Any]]
+
+
+def _sought(specs: Mapping[Any, Any]) -> _Sought:
+    terms = {name: spec for name, spec in specs.items() if rules_of(spec).change_points}
+    tried = searched(terms)
+    on = {
+        point: {n: spec for n, spec in terms.items() if point in rules_of(spec).change_points}
+        for point in tried
+    }
+    possible = {name: combinations(spec, tried) for name, spec in terms.items()}
+    return _Sought(
+        terms,
+        on,
+        {
+            point: nesting([rules_of(x) for x in specs.values()], point)
+            for point, specs in on.items()
+        },
+        possible,
+        {
+            tuple(float(tried[point].index(at)) for point, at in positions.items()): positions
+            for positions in joined(term.placeable for term in possible.values())
+        },
+    )
+
+
+def place(
+    placements: Placements,
+    specs: Mapping[Any, Any],
+    refits: Fits,
+    *,
+    scale: float,
+    tolerance: float,
+    smoothed: Collection[Any],
+) -> Any:
+    """The fit at the change points found in the built ``specs``, or None where none was fitted.
+
+    Says in ``placements`` where each landed. ``scale`` is the dispersion, and ``smoothed``
+    names the terms whose smoothing the fit chose.
+    """
+    sought = _sought(specs)
+    terms, placed = sought.terms, sought.placed
+    points = list(sought.on.items())
+    held = {name: always_level(spec) for name, spec in terms.items()}
+
+    def length(point: ChangePoint, spec: Any) -> Callable[[Combination], float]:
+        at = stretch(spec, point)
         return lambda combination: at(placed[combination])
 
     def unasked(combination: Combination, i: int) -> Refit:
-        name, point = declared[i]
-        positions = placed[combination]
-        fits = refits.unheld(name) if held[name] else refits
-        return fits.at({**positions, point: where_it_asks_nothing(terms[name], point, positions)})
+        point, on = points[i]
+        positions, fits = placed[combination], refits
+        for name in on:
+            fits = fits.unheld(name) if held[name] else fits
+        first = next(iter(on.values()))
+        return fits.at({**positions, point: where_it_asks_nothing(first, point, positions)})
 
     def left_out_end(i: int, chosen: Combination, unit: float) -> BetterEnd | None:
         """The end of the range that ``within=`` leaves out, where it fits better than ``chosen``."""
-        name, point = declared[i]
-        spec = terms[name]
+        point, on = points[i]
+        spec = next(iter(on.values()))
         every, inside = candidates(spec), candidates(spec, point)
         at = {x: {**placed[chosen], point: x} for x in (every[0], every[-1]) if x not in inside}
         fits = {x: refits.at(positions) for x, positions in at.items()}
         rises = {x: fit.rise for x, fit in fits.items() if fit.state != "failed"}
         end = min(rises, key=rises.__getitem__, default=None)
         better = 0.0 if end is None else (outcome.refits[chosen].rise - rises[end]) / unit
-        return BetterEnd(end, better, throughout(spec, point, at[end])) if better > CUTOFF else None
+        if better <= CUTOFF:
+            return None
+        return BetterEnd(end, better, _each(on, lambda spec: throughout(spec, point, at[end])))
 
-    scale = 1.0 if scale_is_known(model._distribution) else float(base.phi)
     with quiet_warnings():  # a fit that is compared and dropped says nothing of its own
         outcome = change_point_search.search(
             placed,
             lambda combination: refits.at(placed[combination]),
-            stretches={i: length(i) for i, side in enumerate(sides) if side != "free"},
+            stretches={
+                i: length(point, next(iter(on.values())))
+                for i, (point, on) in enumerate(points)
+                if sought.side[point] != "free"
+            },
             unasked=unasked,
             cutoff=CUTOFF,
             scale=scale,
-            tolerance=tol,
+            tolerance=tolerance,
         )
         better_ends = {
             point: None
-            if outcome.chosen is None or sides[i] != "free"
+            if outcome.chosen is None or sought.side[point] != "free"
             else left_out_end(i, outcome.chosen, scale if outcome.scaled else 1.0)
-            for i, (_, point) in enumerate(declared)
+            for i, point in enumerate(sought.on)
         }
 
     if outcome.chosen is None or outcome.reference is None:
-        refits.put({})
-        for point, report in _reports(terms, possible, placed, outcome, scale, fits={}).items():
+        for point, report in _reports(sought, outcome, scale, refits, fits={}).items():
             placements.move(point, Placement("not_found", None, report))
         _warn_nothing_fitted(terms)
-        return base
+        return None
 
     positions = placed[outcome.chosen]
     for point, position in positions.items():
         placements.move(point, Placement("placed", position))
-    fits = {c: r.fit.result for c, r in outcome.refits.items() if r.state != "failed"}
+    fits = {c: refits.result(r) for c, r in outcome.refits.items() if r.state != "failed"}
     result = fits[outcome.chosen] = refits.publish(positions, outcome.refits[outcome.chosen])
     reports = _reports(
-        terms,
-        possible,
-        placed,
+        sought,
         outcome,
         scale,
+        refits,
         fits=fits,
-        reference=Reference(placed[outcome.reference], refits.criterion(fits[outcome.reference])),
-        # a base fit that is held level already is under some of the rules
-        changes_nothing=refits.met_by(base)
-        and not any(held.values())
-        and all(keeps_typed_rows(spec, positions) for spec in terms.values()),
+        # a fit that is held level at every position is under some of the rules already
+        changes_nothing=not any(held.values())
+        and all(keeps_typed_rows(spec, positions) for spec in terms.values())
+        and refits.changes_nothing(),
     )
-    smoothed = {
-        model._groups[penalty.group_index].feature_name
-        for penalty in refits.settings["reml_penalties"] or ()
-        if penalty.lambda_policy is None or penalty.lambda_policy.mode != "fixed"
-    }
-    for name, point in declared:
+    for point, on in points:
         report = replace(reports[point], better_end=better_ends[point])
-        if name in smoothed and not held[name]:
-            _warn_left_out_end(name, report)
+        if any(name in smoothed and not held[name] for name in on):
+            _warn_left_out_end(on, report)
         placements.move(point, Placement("found", positions[point], report))
     return result
+
+
+def _each(on: Mapping[Any, Any], say: Callable[[Any], str | None]) -> str | None:
+    """What ``say`` says of the terms ``on``: once where they agree, or each with its name."""
+    said = {name: words for name, spec in on.items() if (words := say(spec)) is not None}
+    if len(said) == len(on) and len(set(said.values())) == 1:
+        return next(iter(said.values()))
+    return _joined(f"{words} ({name})" for name, words in said.items()) if said else None
 
 
 def _mean(model, result: PIRLSResult, offset: NDArray | None) -> NDArray:
@@ -203,6 +305,8 @@ def _mean(model, result: PIRLSResult, offset: NDArray | None) -> NDArray:
 
 class _Refits:
     """The fits of a model with its change points placed: one smoothing, all from ``base``."""
+
+    measure: Measure = "deviance"
 
     def __init__(
         self,
@@ -276,27 +380,17 @@ class _Refits:
         model, base = copy.copy(self.model), self.base
         spec = without_always_level(model._specs[name])
         model._specs = {**model._specs, name: spec}
-        dm, groups = model._dm, model._groups
-        at = next(
-            i for i, g in enumerate(groups) if g.feature_name == name and g.monotone_engine == "qp"
-        )
-        held, sl = dm.group_matrices[at], groups[at].sl
-        free = _on_the_basis_of(held, spec)
-        wider = free.shape[1] - held.shape[1]
-        matrices = [*dm.group_matrices[:at], free, *dm.group_matrices[at + 1 :]]
-        model._dm = DesignMatrix(matrices, dm.n, dm.p + wider)
-        model._groups = [
-            replace(g, start=g.start + wider * (i > at), end=g.end + wider * (i >= at))
-            for i, g in enumerate(groups)
-        ]
+        model._dm, model._groups, moved = on_wider_basis(model._dm, model._groups, name, spec)
         settings = dict(self.settings)
         if settings["reml_penalties"] is not None:
+            matrices = list(model._dm.group_matrices)
             penalised = collect_reml_groups(model._groups, matrices)
             settings["reml_penalties"], *_ = build_penalty_context(matrices, penalised)
-        curve, *_ = np.linalg.lstsq(free.R_inv, held.R_inv @ base.beta[sl])
-        beta = np.concatenate([base.beta[: sl.start], curve, base.beta[sl.stop :]])
-        base = replace(base, beta=beta, centred_intercept=None, state_center=None)
+        base = replace(base, beta=moved(base.beta), centred_intercept=None, state_center=None)
         return _Refits(model, base, self.base_mu, self.y, self.weights, self.offset, **settings)
+
+    def result(self, refit: Refit) -> PIRLSResult:
+        return refit.fit.result
 
     def publish(self, positions: Positions, refit: Refit) -> PIRLSResult:
         """The fit that ended at ``refit``, with every statistic and no further iteration."""
@@ -321,13 +415,43 @@ class _Refits:
             )
         return float(moved + (result.beta - base.beta) @ self.penalty @ (result.beta + base.beta))
 
+    def deviance(self, result: PIRLSResult) -> float:
+        return result.deviance
+
     def criterion(self, result: PIRLSResult) -> float:
         return float(result.deviance + result.beta @ self.penalty @ result.beta)
 
-    def met_by(self, result: PIRLSResult) -> bool:
-        """Whether ``result`` meets the rows the groups hold."""
+    def changes_nothing(self) -> bool:
+        """Whether the base fit meets the rows the groups hold."""
         A, b, _ = stack_group_constraints(self.model._groups, self.model._dm.p)
-        return _is_feasible(A, result.beta, b, _QP_FEASIBILITY_TOL)
+        return _is_feasible(A, self.base.beta, b, _QP_FEASIBILITY_TOL)
+
+
+def on_wider_basis(
+    dm: DesignMatrix, groups: Sequence[GroupSlice], name: Any, spec: Any
+) -> tuple[DesignMatrix, list[GroupSlice], Callable[[NDArray], NDArray]]:
+    """A design and its groups with the curve of ``name`` on the basis of ``spec``.
+
+    Beside them, what takes coefficients of the design to the same curves on that one.
+    """
+    at = next(
+        i for i, g in enumerate(groups) if g.feature_name == name and g.monotone_engine == "qp"
+    )
+    held: Any = dm.group_matrices[at]
+    sl = groups[at].sl
+    free = _on_the_basis_of(held, spec)
+    wider = free.shape[1] - held.shape[1]
+    matrices = [*dm.group_matrices[:at], free, *dm.group_matrices[at + 1 :]]
+
+    def moved(beta: NDArray) -> NDArray:
+        curve, *_ = np.linalg.lstsq(free.R_inv, held.R_inv @ beta[sl])
+        return np.concatenate([beta[: sl.start], curve, beta[sl.stop :]])
+
+    placed = [
+        replace(g, start=g.start + wider * (i > at), end=g.end + wider * (i >= at))
+        for i, g in enumerate(groups)
+    ]
+    return DesignMatrix(matrices, dm.n, dm.p + wider), placed, moved
 
 
 def _on_the_basis_of(matrix: Any, spec: Any) -> Any:
@@ -358,44 +482,36 @@ def _start(result: PIRLSResult) -> dict[str, Any]:
     }
 
 
-def _placed(
-    terms: Mapping[Any, Any], possible: Mapping[Any, Combinations]
-) -> dict[Combination, dict[ChangePoint, Any]]:
-    """Every combination of positions of the terms' change points, in order of declaration.
-
-    A position is its place among its change point's candidates, lowest first.
-    """
-    place = {
-        point: {position: float(i) for i, position in enumerate(candidates(spec, point))}
-        for spec in terms.values()
-        for point in rules_of(spec).change_points
-    }
-    placed = {}
-    for parts in itertools.product(*(term.placeable for term in possible.values())):
-        positions = {point: at for part in parts for point, at in part.items()}
-        placed[tuple(place[point][at] for point, at in positions.items())] = positions
-    return placed
-
-
 def _reports(
-    terms: Mapping[Any, Any],
-    possible: Mapping[Any, Combinations],
-    placed: Mapping[Combination, Positions],
+    sought: _Sought,
     outcome: Outcome,
     dispersion: float,
+    refits: Fits,
     *,
-    fits: Mapping[Combination, PIRLSResult],
-    reference: Reference | None = None,
+    fits: Mapping[Combination, Any],
     changes_nothing: bool = False,
 ) -> dict[ChangePoint, FoundChangePoint]:
     """What the search says of each change point; ``fits`` are the fits that did not fail."""
+    possible, placed = sought.possible, sought.placed
     found = None if outcome.chosen is None else placed[outcome.chosen]
-    declared = _declared(terms)
-    figures = {point: _figures(terms[name], point, possible[name]) for name, point in declared}
+    reference = None
+    if outcome.reference is not None:
+        criterion = refits.criterion(fits[outcome.reference])
+        reference = Reference(placed[outcome.reference], criterion)
+    named = {point: next(iter(on.items())) for point, on in sought.on.items()}
+    figures = {
+        point: _figures(spec, point, possible[name]) for point, (name, spec) in named.items()
+    }
     reports = {}
-    for i, (name, point) in enumerate(declared):
-        spec, unplaceable = terms[name], possible[name].left_out
-        ends = ConstraintRules(tuple(r for r in rules_of(spec) if point in r.change_points))
+    for i, (point, on) in enumerate(sought.on.items()):
+        _, spec = named[point]
+
+        def rules(spec: Any, positions: Positions | None, point: ChangePoint = point) -> str:
+            ends = ConstraintRules(tuple(r for r in rules_of(spec) if point in r.change_points))
+            if positions is None:
+                return ends.describe()
+            return _rounded(ends.at(positions).describe(), positions, figures)
+
         # One combination per position: those that hold every other change point where it was
         # found, or with nothing found, any.
         searched = (
@@ -404,19 +520,21 @@ def _reports(
             else list(outcome.profiles[i])
         )
         at = [placed[c][point] for c in searched]
-        usable = {positions[point] for positions in possible[name].placeable}
+        usable = {positions[point] for positions in placed.values()}
         left_out = [
-            (positions, _rounded(why, positions, figures)) for positions, why in unplaceable
+            (positions, _rounded(why, positions, figures))
+            for name in on
+            for positions, why in possible[name].left_out
         ]
         alone = {x[point]: why for x, why in left_out if point in x}
         report = FoundChangePoint(
             point=point,
-            terms=(name,),
-            rules=ends.describe(),
+            terms=tuple(on),
+            rules=_each(on, partial(rules, positions=None)) or "",
             candidates=tuple(at),
             state=tuple(outcome.refits[c].state for c in searched),
             criterion=tuple(outcome.excess.get(c) for c in searched),
-            deviance=tuple(fits[c].deviance if c in fits else None for c in searched),
+            deviance=tuple(refits.deviance(fits[c]) if c in fits else None for c in searched),
             dispersion=dispersion,
             scaled=outcome.scaled,
             left_out=tuple(left_out),
@@ -427,11 +545,14 @@ def _reports(
             places=tuple(spec._level_to_value[x] for x in at)
             if isinstance(spec, OrderedCategorical)
             else tuple(at),
-            held_level=_shared_level(spec, point) if found is None else None,
+            held_level=_widest(_shared_level(x, point) for x in on.values())
+            if found is None
+            else None,
+            measure=refits.measure,
         )
         if found is not None and outcome.chosen is not None and reference is not None:
-            side = nesting([rules_of(spec)], point)
-            nested, cost = side != "free", outcome.costs.get(i)
+            side, cost = sought.side[point], outcome.costs.get(i)
+            nested = side != "free"
             no_stretch = nested and (cost is None or cost.at != outcome.chosen)
             every = candidates(spec)
             about_as_well = [x for x, c in zip(at, searched) if c in outcome.about_as_well]
@@ -440,7 +561,7 @@ def _reports(
             report = replace(
                 report,
                 position=found[point],
-                rules=_rounded(ends.at(found).describe(), found, figures),
+                rules=_each(on, partial(rules, positions=found)) or "",
                 chosen_by="longest_stretch" if nested else "best_fit",
                 about_as_well=tuple(about_as_well),
                 reference=reference,
@@ -451,11 +572,11 @@ def _reports(
                 at_end={ever[0]: "lowest", ever[-1]: "highest"}.get(outcome.chosen[i]),
                 range_end=found[point] in (every[0], every[-1]),
                 changes_nothing=changes_nothing,
-                held_level=_held_level(spec, point, found, figures),
+                held_level=_widest(_held_level(x, point, found, figures) for x in on.values()),
                 others={p: x for p, x in found.items() if p != point},
-                throughout=throughout(spec, point, found),
+                throughout=_each(on, partial(throughout, point=point, positions=found)),
                 wording=_words(
-                    spec, point, side, found if cost is None else placed[cost.at], at, figures
+                    on, point, side, found if cost is None else placed[cost.at], at, figures
                 )
                 if nested
                 else None,
@@ -464,21 +585,31 @@ def _reports(
     return reports
 
 
+def _widest(held: Iterable[HeldLevel | None]) -> HeldLevel | None:
+    known = [x for x in held if x is not None]
+    return max(known, key=lambda x: x.hi - x.lo) if known else None
+
+
 def _words(
-    spec: Any,
+    on: Mapping[Any, Any],
     point: ChangePoint,
     side: Nesting,
     positions: Positions,
     searched: list,
     figures: Mapping[ChangePoint, int | None],
 ) -> Wording:
-    """The words for a nested ``point`` whose cost is read at ``positions``."""
-    words = wording(spec, point, side, positions)
-    asks_nothing = where_it_asks_nothing(spec, point, positions) in searched
-    return words._replace(
-        requirement=None if asks_nothing else words.requirement,
-        shortest=_rounded(words.shortest, positions, figures),
-    )
+    """The words for a nested ``point`` of the terms ``on`` whose cost is read at ``positions``."""
+
+    def words(spec: Any) -> Wording:
+        words = wording(spec, point, side, positions)
+        asks_nothing = where_it_asks_nothing(spec, point, positions) in searched
+        return words._replace(
+            requirement=None if asks_nothing else words.requirement,
+            shortest=_rounded(words.shortest, positions, figures),
+        )
+
+    each = {name: words(spec) for name, spec in on.items()}
+    return Wording._make(_each(each, attrgetter(field)) for field in Wording._fields)
 
 
 def _figures(spec: Any, point: ChangePoint, possible: Combinations) -> int | None:
@@ -545,7 +676,7 @@ def _warn_nothing_fitted(terms: Mapping[Any, Any]) -> None:
         )
 
 
-def _warn_left_out_end(name: Any, report: FoundChangePoint) -> None:
+def _warn_left_out_end(names: Iterable[Any], report: FoundChangePoint) -> None:
     """Say that ``within=`` leaves out the end of the range where the rules would cost nothing.
 
     The smoothing, chosen without them, can be too strong for any curve they allow, and take the
@@ -556,7 +687,7 @@ def _warn_left_out_end(name: Any, report: FoundChangePoint) -> None:
     better = costs if end is None else end.by
     if better is not None and better > report.cutoff:
         warn_caller(
-            f"feature {name!r}: the fit is better by {_amount(better)} with its change point at "
+            f"feature {_joined(map(repr, names))}: the fit is better by {_amount(better)} with its change point at "
             f"the end of the range, which {report.point!r} leaves out. The smoothing is chosen "
             "without the rules that end there, and can leave the input little or no effect "
             "under them; widen within=, or drop those rules"

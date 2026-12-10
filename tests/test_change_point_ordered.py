@@ -402,3 +402,6 @@ def test_a_level_that_is_no_number_or_text_can_end_a_stretch(labels):
     assert found.to_dict()["within"] == [str(order[1]), str(order[4])]
     assert f"decreasing.below({found.position!r})" in found.rules
     json.dumps(model.summary().to_dict()["change_points"], allow_nan=False)
+    typed = sg.Spline(kind="cr", n_knots=3, constraint=turn(found.position))
+    typed = fitted_model(X, y, sg.OrderedCategorical(order=order, basis=typed))
+    np.testing.assert_allclose(typed.predict(X), model.predict(X), rtol=1e-6)

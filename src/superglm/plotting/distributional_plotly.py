@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from superglm._utils import bin_rows, score_bins
+from superglm.plotting.common import _CHANGE_POINT_COLOR, change_point_marks
 from superglm.plotting.editor_style import (
     BODY_PT,
     CHART,
@@ -1249,6 +1250,7 @@ def _effect_traces(
                 ),
                 **cell,
             )
+        _change_point_traces(fig, effect, domain, cell)
         return
 
     fig.add_trace(
@@ -1292,6 +1294,30 @@ def _effect_traces(
         ),
         **cell,
     )
+    _change_point_traces(fig, effect, None, cell)
+
+
+def _change_point_traces(
+    fig: go.Figure, effect: Any, levels: list[str] | None, cell: dict[str, Any]
+) -> None:
+    """A line at each change point, and a tick at the foot where one fits about as well."""
+    found, near = change_point_marks(effect, levels)
+    drawn = np.concatenate([effect.effect, effect.lower, effect.upper])
+    foot, top = float(np.nanmin(drawn)), float(np.nanmax(drawn))
+
+    def at(place: float) -> Any:
+        return place if levels is None else levels[int(place)]
+
+    line = dict(color=_CHANGE_POINT_COLOR, width=1.4)
+    marks = [go.Scatter(x=[at(x)] * 2, y=[foot, top], mode="lines", line=line) for x in found]
+    if near:
+        tick = dict(symbol="line-ns", size=14, line=line)
+        marks.append(
+            go.Scatter(x=list(map(at, near)), y=[foot] * len(near), mode="markers", marker=tick)
+        )
+    for trace in marks:
+        trace.update(hoverinfo="skip", showlegend=False)
+        fig.add_trace(trace, **cell)
 
 
 def _effect_title(effect: Any) -> str:

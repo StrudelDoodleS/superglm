@@ -95,6 +95,7 @@ def change_point(within: tuple[Any, Any] | None = None) -> ChangePoint:
 
 
 type Status = Literal["waiting", "placed", "found", "not_found", "not_searched"]
+type Measure = Literal["deviance", "log_likelihood"]
 
 # Whether each status carries a position, and whether it carries a report.
 _CARRIES: dict[Status, tuple[bool, bool]] = {
@@ -195,8 +196,9 @@ class FoundChangePoint:
 
     ``model.change_point(turn)`` reads it, and a summary prints its
     ``sentences``. A position is a value of the input, or the level of an
-    ordered term. A fit's criterion is its deviance plus its smoothing penalty.
-    The positions that fit about as well describe the search, with no claim of
+    ordered term. A fit's criterion is its deviance plus its smoothing penalty;
+    a SuperLSS fit has minus twice its log-likelihood for its deviance. The
+    positions that fit about as well describe the search, with no claim of
     coverage.
 
     Attributes
@@ -204,7 +206,8 @@ class FoundChangePoint:
     point : ChangePoint
         The change point declared.
     terms : tuple
-        The terms that use it.
+        The terms that use it; a SuperLSS term carries its parameter's name, as
+        in ``"mean:x"``.
     position : float or str or None
         Where it landed; ``None`` when no position could be fitted.
     rules : str
@@ -223,7 +226,8 @@ class FoundChangePoint:
         Each one's criterion above the best of all, in units of the
         dispersion; ``None`` for a fit that failed.
     deviance : tuple of (float or None)
-        Each one's deviance; ``None`` for a fit that failed.
+        Each one's deviance, or minus twice its log-likelihood (``measure``);
+        ``None`` for a fit that failed.
     cutoff : float
         The most ``criterion`` may be for a position to fit about as well.
     about_as_well : tuple
@@ -283,6 +287,8 @@ class FoundChangePoint:
     wording : Wording or None
         The words for the stronger rule of a change point placed by its
         longest stretch.
+    measure : {"deviance", "log_likelihood"}
+        What the fits are compared on, beside their smoothing penalty.
     """
 
     point: ChangePoint
@@ -318,6 +324,7 @@ class FoundChangePoint:
     figures: int | None = None
     places: tuple[float, ...] = ()
     wording: Wording | None = field(default=None, repr=False)
+    measure: Measure = "deviance"
 
     def shown(self, position: Any) -> Any:
         """``position`` rounded for reading, or a level as it is."""
@@ -362,6 +369,7 @@ class FoundChangePoint:
             return [{"key": p._key, "position": _json(x)} for p, x in positions.items()]
 
         best, wide = self.reference, self.held_level
+        likelihood = self.measure == "log_likelihood"
         return {
             "key": self.point._key,
             "within": None if self.point.within is None else list(map(_json, self.point.within)),
@@ -375,8 +383,10 @@ class FoundChangePoint:
             "cutoff": self.cutoff,
             "dispersion": _json(self.dispersion),
             "scaled": self.scaled,
-            "criterion_kind": "deviance plus smoothing penalty",
-            "deviance_kind": "deviance",
+            "criterion_kind": "-2 penalised log-likelihood"
+            if likelihood
+            else "deviance plus smoothing penalty",
+            "deviance_kind": "-2 log-likelihood" if likelihood else "deviance",
             "reference": None
             if best is None
             else {"criterion": _json(best.criterion), "positions": at(best.positions)},

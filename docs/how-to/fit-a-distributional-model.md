@@ -2321,7 +2321,9 @@ order you are likely to meet them.
   (`Constraint.fit.*`) is enforced: the smoothing is chosen without the rules
   and the model is then refit with them; see
   [Rules On A Distributional Model](constrain-a-smooth.md#rules-on-a-distributional-model).
-  A post-fit rule (`Constraint.postfit.*`) is not applied, and
+  The fit can also [find where a rule starts or
+  stops](constrain-a-smooth.md#on-a-distributional-model). A post-fit rule
+  (`Constraint.postfit.*`) is not applied, and
   `ShapeConstraintIgnoredWarning` says so when the model is compiled.
 - **Each predictor is penalised on its own.** A penalty cannot tie a term in
   the mean predictor to a term in the scale predictor.

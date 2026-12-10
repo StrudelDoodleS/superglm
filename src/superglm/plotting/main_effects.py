@@ -50,15 +50,16 @@ from superglm.plotting.group_display import (
 from superglm.plotting.offset_panel import LockedPanel, draw_locked_panel
 
 if TYPE_CHECKING:
+    from superglm.distributional.terms import ParameterTermEffect
     from superglm.inference._term_types import TermInference
 
 
 # ── New TermInference-based plotting ─────────────────────────────
 
 
-def _mark_change_points(ax, ti: TermInference) -> None:
+def _mark_change_points(ax, ti: TermInference | ParameterTermEffect, levels=None) -> None:
     """A line at each change point, and a tick on the axis where one fits about as well."""
-    found, near = change_point_marks(ti)
+    found, near = change_point_marks(ti, levels)
     line = {"color": _CHANGE_POINT_COLOR, "linewidth": 1.2, "zorder": 2}
     for x in found:
         ax.axvline(x, label="Change point", **line)

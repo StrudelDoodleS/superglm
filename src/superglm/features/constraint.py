@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 import numbers
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal, NamedTuple, cast
+
+import numpy as np
 
 from superglm.features.change_point import ChangePoint
 
@@ -41,10 +43,17 @@ def _refuse_reach_to_change_point(rule: str) -> ValueError:
     )
 
 
-def _check_end(x: float | str | None) -> None:
-    if x is None or isinstance(x, str):
-        return
-    if isinstance(x, bool) or not isinstance(x, numbers.Real) or not math.isfinite(x):
+def names_level(end: Any) -> bool:
+    """Whether a stretch end is the label of a level: a text or a date, and not a number."""
+    return end is not None and not isinstance(end, numbers.Real | ChangePoint)
+
+
+def _check_end(x: Any) -> None:
+    if names_level(x):
+        refused = not isinstance(x, Hashable) or isinstance(x, np.bool_)
+    else:
+        refused = x is not None and (isinstance(x, bool) or not math.isfinite(x))
+    if refused:
         raise ValueError(f"a stretch end must be a finite number or a band label, got {x!r}")
 
 
@@ -296,8 +305,9 @@ class ConstraintRules:
         those in level order before it places them. So is one that ends at a
         change point, which has no position yet.
         """
-        unplaced = str | ChangePoint
-        placed = [r for r in self.rules if not any(isinstance(x, unplaced) for x in r.stretch)]
+        placed = [
+            r for r in self.rules if not (r.change_points or any(map(names_level, r.stretch)))
+        ]
         for r in placed:
             lo, hi = cast(tuple[float | None, float | None], r.stretch)
             if lo is not None and hi is not None and not lo < hi:

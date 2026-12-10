@@ -48,6 +48,7 @@ from superglm.plotting.editor_style import (
     matplotlib_context,
     sequential_cmap,
 )
+from superglm.plotting.main_effects import _mark_change_points
 from superglm.plotting.offset_panel import LockedPanel
 
 if TYPE_CHECKING:
@@ -768,6 +769,7 @@ def _draw_term_effect(ax: Axes, effect: ParameterTermEffect, exposure: NDArray |
         _level_ticks(ax, positions, effect.levels)
     else:  # pragma: no cover - a term reports a grid or its levels
         raise ValueError("a term effect carries either a grid or a set of levels")
+    _mark_change_points(ax, effect, effect.levels)
     ax.set_xlabel(effect.term)
     ax.set_ylabel(f"effect on the {effect.link} scale")
     ax.set_title(f"{effect.parameter}: {effect.term} (edf {effect.edf:.2f})")

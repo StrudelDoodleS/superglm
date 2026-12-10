@@ -184,11 +184,18 @@ def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
     return density / peak if peak > 0 else np.zeros_like(density)
 
 
-def change_point_marks(ti) -> tuple[list[float], list[float]]:
-    """Where a term's change points are on its axis, and the positions that fit about as well."""
+def change_point_marks(ti, levels=None) -> tuple[list[float], list[float]]:
+    """Where a term's change points are on its axis, and the positions that fit about as well.
+
+    Where ``levels`` are drawn one step apart, a place is a level's in that order.
+    """
+
+    def place(report, position):
+        return report.place(position) if levels is None else float(levels.index(str(position)))
+
     found = [report for report in ti.change_points if report.position is not None]
-    near = [report.place(x) for report in found for x in report.about_as_well]
-    return [report.place(report.position) for report in found], near
+    near = [place(report, x) for report in found for x in report.about_as_well]
+    return [place(report, report.position) for report in found], near
 
 
 def piecewise_display_term(ti, n_points: int = 200):

@@ -432,9 +432,8 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
     )
     _method_double(monkeypatch, superglm.SuperGLM, "predict", side_effect=predict)
     _method_double(monkeypatch, superglm.SuperGLM, "summary", return_value="model summary")
-    _method_double(
-        monkeypatch, superglm.SuperGLM, "change_point", return_value=results["change_point"]
-    )
+    for engine in (superglm.SuperGLM, superglm.SuperLSS):
+        _method_double(monkeypatch, engine, "change_point", return_value=results["change_point"])
     _method_double(monkeypatch, superglm.SuperGLM, "metrics", return_value=metrics)
     _method_double(
         monkeypatch,
@@ -861,9 +860,10 @@ def test_the_stretch_end_the_fit_finds_reads_as_the_page_says() -> None:
         exec(compile(block, f"{page.name}#{heading}", "exec"), namespace)
         if "model" in namespace:
             found.extend(namespace.pop("model").change_points)
-    turn, _, knee = found
+    turn, _, knee, shared = found
     assert (turn.position, turn.about_as_well) == (45.0, (45.0, 50.0))
     assert knee.position == 18.0 and knee.cost == pytest.approx(3.5, abs=0.01)
+    assert (shared.position, shared.about_as_well) == (45.0, (45.0, 50.0))
 
     point, C = superglm.change_point(), superglm.Constraint.fit
     rules = C.increasing.below(point) & C.flat.above(point)
@@ -873,7 +873,7 @@ def test_the_stretch_end_the_fit_finds_reads_as_the_page_says() -> None:
         selection_penalty=0.0,
         terms=[*map(superglm.s, ("age", "value", "mileage")), density],
     ).fit_reml(namespace["df"], namespace["y"])
-    found.append(rising.change_point(point))
+    found.insert(3, rising.change_point(point))
     assert [" ".join(each.sentences) for each in found] == quoted
 
 

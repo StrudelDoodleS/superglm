@@ -285,6 +285,21 @@ def test_non_finite_and_boolean_stretch_ends_are_refused(end):
         C.increasing.below(end)
 
 
+def test_a_stretch_end_names_any_level_and_no_spline_can_place_it():
+    """A date is a level of an ordered term, where a list is nothing a level can be."""
+    day = pd.Timestamp("2024-03-01")
+    rules = C.decreasing.below(day) & C.increasing.above(day)
+    rules.validate()
+    rules.validate_stretches()
+    with pytest.raises(ValueError, match="a stretch end must be a finite number or a band label"):
+        C.decreasing.below([day])
+    model = SuperGLM(
+        family="gaussian", features={"x": Spline(kind="ps", n_knots=5, constraint=rules)}
+    )
+    with pytest.raises(ValueError, match="ends at a band label, which only an ordered"):
+        model.fit(pd.DataFrame({"x": np.linspace(0, 1, 50)}), np.zeros(50))
+
+
 def rules_of_flat():
     return C.flat & C.increasing
 

@@ -56,6 +56,7 @@ from superglm.distributional.weights import (
     WeightContract,
     WeightProvenance,
 )
+from superglm.features.change_point import Placements
 
 
 def _positive_integer(value: Any, *, name: str) -> int:
@@ -294,6 +295,8 @@ class DistributionalFitState:
     # pickles, and a fit with no rule, as having none. A refit that binds replaces the smoothing
     # search's terminal fit as ``solver_result``.
     shape_fit: ShapeFit | None = None
+    # Where the fit put the change points its rules end at; None without one.
+    change_points: Placements | None = None
 
     @property
     def reported_coefficients(self) -> NDArray[np.float64]:
@@ -785,6 +788,7 @@ def prepare_distributional_fit_state(
     requested_chunk_size: ChunkSize | None,
     shape_fit: ShapeFit | None = None,
     rule_free_covariance: NDArray | None = None,
+    change_points: Placements | None = None,
 ) -> DistributionalFitState:
     """Finish every terminal calculation before returning a publishable candidate.
 
@@ -928,6 +932,7 @@ def prepare_distributional_fit_state(
         truncated_row_count=0 if bounds is None else len(bounds.truncated_rows()),
         censored_row_count=0 if bounds is None else len(bounds.censored_rows()),
         shape_fit=shape_fit,
+        change_points=change_points,
     )
 
 

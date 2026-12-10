@@ -33,7 +33,7 @@ from superglm.features._spline_constraints import (
     build_monotone_difference_constraints,
 )
 from superglm.features._spline_ranges import derivative_design
-from superglm.features.constraint import ConstraintRules, ConstraintSpec
+from superglm.features.constraint import ConstraintRules, ConstraintSpec, names_level
 from superglm.types import LinearConstraintSet
 
 ShapePiece = tuple[str, float, float]
@@ -162,7 +162,7 @@ def _placed(
 ) -> tuple[float, float]:
     """The stretch of ``rule`` inside [lo, hi], as :func:`shape_pieces` places it."""
     where = "" if feature is None else f"feature {feature!r}: "
-    if isinstance(rule.lo, str) or isinstance(rule.hi, str):
+    if any(map(names_level, rule.stretch)):
         raise ValueError(
             f"{where}{rule.describe()} ends at a band label, which only an ordered categorical "
             "feature can place; give the stretch in the feature's own values"
