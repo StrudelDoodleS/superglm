@@ -213,10 +213,10 @@ NOT_ENFORCED_ON_PATH = "not enforced: fit_path"
 def unenforced_rules_tag(rules: Any) -> str:
     """The engine tag for ``rules`` a ``fit_path`` fit left unenforced.
 
-    A flat stretch is part of the term's basis and still holds on the path; the
-    tag says so when the rules carry one.
+    A flat stretch is part of the term's basis and still holds on the path, unless it ends
+    at a change point; the tag says so when the rules carry one.
     """
-    flat = any(rule.kind == "flat" for rule in rules)
+    flat = any(rule.kind == "flat" and not rule.change_points for rule in rules)
     return NOT_ENFORCED_ON_PATH + ("; a flat stretch still holds" if flat else "")
 
 
@@ -560,7 +560,7 @@ def _escaped_with_breaks(text: str) -> str:
 
 # Each footer note's style: the text summary wraps the long free-text ones; the HTML
 # summary gives each its colour and escaping.  HTML shows no penalty abbreviations.
-_TEXT_WRAPPED_NOTES = frozenset({"warning", "shared_cell"})
+_TEXT_WRAPPED_NOTES = frozenset({"warning", "change_point", "shared_cell"})
 _HTML_NOTES: dict[str, tuple[str, Callable[[str], str]] | None] = {
     "legend": ("color:#666;border:none;", _plain),
     "low_credibility": ("color:#c60;border:none;", _with_breaks),
@@ -568,6 +568,7 @@ _HTML_NOTES: dict[str, tuple[str, Callable[[str], str]] | None] = {
     "abbrevs": None,
     "warning": ("color:#c60;white-space:normal;border:none;", html_escape),
     "editor": ("color:#8a4b00;font-style:italic;border:none;", _plain),
+    "change_point": ("white-space:normal;border:none;", html_escape),
     "shared_cell": ("white-space:normal;border:none;", html_escape),
     "method": ("color:#888;font-style:italic;border:none;", _with_breaks),
 }
@@ -629,6 +630,9 @@ class ModelSummary:
         term's ``"rules"``, ``"interactions"``, ``"checkpoints"`` and ``"enforced"``) and
         ``"interactions"`` (each held interaction mapped to its holding parents and rules).
         ``"rule_reach"`` is omitted when no rule reaches an interaction or after a hand edit.
+
+        When the fit searched for change points, the dict includes ``"change_points"``, one
+        :meth:`~superglm.FoundChangePoint.to_dict` for each.
         """
         return self._data
 
@@ -750,6 +754,7 @@ class ModelSummary:
             if note:
                 notes.append(("warning", note))
         notes.extend(("editor", note) for note in _editor_notes(info))
+        notes.extend(("change_point", note) for note in info.get("change_point_notes") or ())
         notes.extend(("shared_cell", note) for note in info.get("shared_cell_rows") or ())
         if not info.get("editor_inference_stale", False):
             notes.append(("method", self._method_note()))

@@ -116,6 +116,46 @@ from superglm.types import GroupSlice, LinearConstraintSet, PenaltyComponent
 logger = logging.getLogger(__package__)
 
 
+# What a solve says of how it ended, which its statistics do not decide.
+_VERDICT = (
+    "converged",
+    "termination_reason",
+    "iteration_log",
+    "mean_space_boundary_rows",
+    "mean_space_true_mode",
+    "mean_space_boundary_unresolved",
+    "mean_space_wall_verdict",
+    "truncated_directions",
+    "clip_held_rows",
+    "separation_message",
+    "separation_groups",
+)
+
+
+@dataclass
+class Settled:
+    """Where a solve ended: its result, and the rows its last working QP held and certified.
+
+    A solve given an empty one fills it. Given a filled one, started at its coefficients, a
+    solve runs no iteration: it returns that result with the statistics it is asked for, so
+    many solves can be compared on coefficients alone and one of them published.
+    """
+
+    result: PIRLSResult | None = None
+    active_set: list[int] | None = None
+    certified: bool = False
+
+    def take(self, output: tuple, qp: _IRLSDirectQPStep | None) -> tuple:
+        """A solve's ``output``: kept when this is empty, else with this result's verdict."""
+        if self.result is not None:
+            verdict = {name: getattr(self.result, name) for name in _VERDICT}
+            return replace(output[0], **verdict), *output[1:]
+        self.result = output[0]
+        if qp is not None:
+            self.active_set, self.certified = qp.active_set, qp.retained_converged
+        return output
+
+
 @dataclass(frozen=True)
 class _CenteredFactorCertification:
     """One fit-local factor certificate tied to immutable centered geometry."""
@@ -224,6 +264,7 @@ def fit_irls_direct(
     _clip_rows: ClipRows | None = None,
     _published: bool = False,
     _wall_state_discarded: bool = False,
+    _settled: Settled | None = None,
 ) -> tuple[PIRLSResult, NDArray] | tuple[PIRLSResult, NDArray, NDArray]:
     """Fit by direct IRLS (``_IRLSDirectFit``, whose docstring documents the parameters).
 
@@ -293,6 +334,7 @@ def fit_irls_direct(
             _clip_rows=_clip_rows,
             _published=_published,
             _wall_state_discarded=_wall_state_discarded,
+            _settled=_settled,
         )
         return result
     finally:
@@ -912,6 +954,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
     # (``_mean_space._constrained_maximum``), since its caller reads the state: a model publishes
     # it, or a search seeds, starts or decides from it.
     _wall_state_discarded: bool = False
+    _settled: Settled | None = None
 
     def run(self) -> tuple[PIRLSResult, NDArray] | tuple[PIRLSResult, NDArray, NDArray]:
         self._setup_design()
@@ -920,18 +963,37 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         self._setup_systems()
         recorder.start()
         self._setup_loop()
-        it = self._iterate(0)
-        clip = self.clip
-        if clip is not None and not clip.likelihood and clip.moves_to_likelihood(self, it):
-            # the loop ended on a row the clip holds against its outcome: the
-            # iterations left solve the likelihood's own rows from there
-            it = self._iterate(it + 1)
+        settled = self._settled
+        if settled is not None and settled.result is not None:
+            it = self._settle(settled)
+        else:
+            it = self._iterate(0)
+            clip = self.clip
+            if clip is not None and not clip.likelihood and clip.moves_to_likelihood(self, it):
+                # the loop ended on a row the clip holds against its outcome: the
+                # iterations left solve the likelihood's own rows from there
+                it = self._iterate(it + 1)
         recorder.stop(it)
         self._finish(it)
         self._terminal_rows()
         recorder.profile_fit(self, it)
         # the step's finaliser: the retained model's geometry
-        return self._publish(it, self.step.finalise(self))
+        output = self._publish(it, self.step.finalise(self))
+        return output if settled is None else settled.take(output, self.qp)
+
+    def _settle(self, settled: Settled) -> int:
+        """Stand where ``settled`` ended, in place of the loop; its last iteration."""
+        result, qp = settled.result, self.qp
+        assert result is not None
+        self._working(0)
+        self.retained, self.dev, self.step_rejected = self.committed, self.committed.deviance, False
+        self.converged = result.converged
+        self.termination_reason = result.termination_reason or "converged"
+        # its own finding stands (``Settled.take``)
+        self.separation = "ignore"
+        if qp is not None:
+            qp.active_set, qp.retained_converged = settled.active_set, settled.certified
+        return result.n_iter - 1
 
     def _iterate(self, first: int) -> int:
         """Run the loop from iteration ``first`` until a verdict or the budget ends it; the last iteration."""

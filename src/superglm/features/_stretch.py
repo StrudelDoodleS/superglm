@@ -19,6 +19,7 @@ from superglm.features._spline_config import SplineOptionWarning
 from superglm.features._spline_knots import knot_geometry_data
 from superglm.features._spline_ranges import derivative_design
 from superglm.features._spline_subclass_ops import has_natural_ends
+from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import _check_end, _fmt
 
 type Ends = tuple[float | str | None, float | str | None]
@@ -68,6 +69,11 @@ def check_stretch_ends(lo: float | str | None, hi: float | str | None) -> None:
     here beyond equality: a number may be a band label of an ordered term, whose
     order is its declared one (``place_stretch`` compares them on the term's axis).
     """
+    if isinstance(lo, ChangePoint) or isinstance(hi, ChangePoint):
+        raise ValueError(
+            f"{stretch_words(lo, hi)} is a stretch of a term ending at a change point, which "
+            "is not fitted yet; give the stretch a number"
+        )
     _check_end(lo)
     _check_end(hi)
     if lo is None and hi is None:

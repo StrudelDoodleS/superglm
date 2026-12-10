@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from superglm._warn import warn_feature
 from superglm.features import _shape_rule_rows
-from superglm.features.constraint import CONSTRAINT_KINDS, rules_of
+from superglm.features.constraint import CONSTRAINT_KINDS, ConstraintRules, rules_of
 from superglm.types import LinearConstraintSet
 
 
@@ -92,17 +92,34 @@ def _at_a_knot(spec: Any, end: float) -> float:
     return knot if inside and near else end
 
 
+def _at_knots(spec: Any, pieces: list) -> list:
+    """``pieces`` with each end read by :func:`_at_a_knot`."""
+    return [(kind, _at_a_knot(spec, a), _at_a_knot(spec, b)) for kind, a, b in pieces]
+
+
+def _typed_rules(spec: Any) -> ConstraintRules:
+    """The spec's rules that end at no change point."""
+    return rules_of(spec).placed({})[0]
+
+
+def _built_rules(spec: Any) -> ConstraintRules:
+    """The rules the spec's own build holds: the typed ones, and ``always_level``."""
+    from superglm.features._change_point_rows import always_level
+
+    return _typed_rules(spec) & always_level(spec)
+
+
 def _collection_pieces(spec: Any, *, stacklevel: int, feature_name: str | None = None) -> list:
-    """The spec's rules as pieces on its range, refusing rules a spline cannot fit."""
+    """The rules the spec's build holds as pieces on its range, refusing ones it cannot fit."""
     refuse_max_step(spec)
     pieces = _shape_rule_rows.shape_pieces(
-        rules_of(spec),
+        _built_rules(spec),
         spec._lo,
         spec._hi,
         stacklevel=stacklevel + 1,
         warning_feature=feature_name,
     )
-    return [(kind, _at_a_knot(spec, a), _at_a_knot(spec, b)) for kind, a, b in pieces]
+    return _at_knots(spec, pieces)
 
 
 def _collection_limits(
@@ -145,10 +162,23 @@ def _shown_and_held(spec: Any, rule: Any, lo: float, hi: float) -> tuple[Any, st
     return shown, f"the levels {covered[0]!r} to {covered[-1]!r}"
 
 
-def _warn_widened_flats(
-    spec: Any, pieces: list, *, stacklevel: int, feature_name: str | None
-) -> None:
-    """Warn once when flat stretches hold on more than they state, naming where they hold.
+class WidenedFlat(NamedTuple):
+    """Flat rules that hold a curve level on ``[lo, hi]``, more than they say.
+
+    ``said`` and ``held`` are the rules and that range in the term's own words.
+    """
+
+    rules: tuple
+    lo: float
+    hi: float
+    said: str
+    held: str
+    reason: str
+    fixes: tuple[str, ...]
+
+
+def _widened_flats(spec: Any, pieces: list, rules: ConstraintRules) -> list[WidenedFlat]:
+    """Where flat stretches of ``rules``, whose pieces are ``pieces``, hold on more than they state.
 
     They do when an end is not a knot (the whole knot spans it touches), when a
     natural end holds the boundary span flat beside them, and when two sit fewer
@@ -159,7 +189,7 @@ def _warn_widened_flats(
     """
     levels = spec._axis_levels
     label = {} if levels is None else dict(levels)
-    flat_rules = [rule for rule in rules_of(spec) if rule.kind == "flat"]
+    flat_rules = [rule for rule in rules if rule.kind == "flat"]
     flat_pieces = [piece for piece in pieces if piece[0] == "flat"]
     zero = _shape_rule_rows.flat_zero_regions(spec._knots, pieces)
     regions = _shape_rule_rows.held_flat_regions(
@@ -200,12 +230,25 @@ def _warn_widened_flats(
         lo, hi = max(s, spec._lo), min(e, spec._hi)
         shown = [_shown_and_held(spec, rule, lo, hi)[0].describe() for rule, _, _ in held_flats]
         held = _shown_and_held(spec, held_flats[0][0], lo, hi)[1]
-        widened.append(f"{' & '.join(shown)} holds on {held}, {reason}; {'; '.join(fixes)}")
+        there = tuple(rule for rule, _, _ in held_flats)
+        widened.append(WidenedFlat(there, lo, hi, " & ".join(shown), held, reason, tuple(fixes)))
+    return widened
+
+
+def _warn_widened_flats(
+    spec: Any, pieces: list, *, stacklevel: int, feature_name: str | None
+) -> None:
+    """Warn once when the typed flat stretches hold on more than they state (``_widened_flats``)."""
+    typed = set(_typed_rules(spec))
+    widened = [
+        w for w in _widened_flats(spec, pieces, _built_rules(spec)) if typed.issuperset(w.rules)
+    ]
     if widened:
-        warn_feature("; ".join(widened), feature_name, stacklevel=stacklevel + 1)
+        lines = [f"{w.said} holds on {w.held}, {w.reason}; {'; '.join(w.fixes)}" for w in widened]
+        warn_feature("; ".join(lines), feature_name, stacklevel=stacklevel + 1)
 
 
-def _refuse_flat_over_curve(spec: Any, pieces: list) -> None:
+def _refuse_flat_over_curve(spec: Any, pieces: list, rules: ConstraintRules) -> None:
     """Refuse flat stretches that hold the whole curve constant.
 
     Every first-derivative coefficient is then held at zero, which leaves one
@@ -222,7 +265,7 @@ def _refuse_flat_over_curve(spec: Any, pieces: list) -> None:
         spec._knots, spec.degree, pieces, natural_ends=natural
     )
     lo, hi = max(regions[0][0], spec._lo), min(regions[-1][1], spec._hi)
-    flat_rules = [rule for rule in rules_of(spec) if rule.kind == "flat"]
+    flat_rules = [rule for rule in rules if rule.kind == "flat"]
     shown, held = zip(*(_shown_and_held(spec, rule, lo, hi) for rule in flat_rules), strict=True)
     zero = _shape_rule_rows.flat_zero_regions(spec._knots, pieces)
     natural = regions[0][0] < zero[0][0] or regions[-1][1] > zero[-1][1]
@@ -262,14 +305,15 @@ def _warn_extended_limits(
 
 
 def prepare_shape_rules(spec: Any, *, stacklevel: int = 1, feature_name: str | None = None) -> None:
-    """Resolve the spec's rule collection on its placed knots, once per build.
+    """Resolve the rules the spec's build holds on its placed knots, once per build.
 
     Stores the pieces (``_shape_pieces``) and slope limits (``_slope_limits``)
     the inequality rows are built from, and the flat equality rows
     (``_flat_rows``) the main effect absorbs, so every later rebuild of the rows
     (the REML restore, the design compiler) reads them without warning again.
-    Refusals and warnings are raised here, at the build. ``stacklevel`` counts
-    frames above this function, 1 being its caller.
+    Refusals and warnings are raised here, at the build. A rule that ends at a
+    change point waits for its position (``placed_rule_rows``). ``stacklevel``
+    counts frames above this function, 1 being its caller.
     """
     spec._shape_pieces = None
     spec._slope_limits = None
@@ -278,7 +322,7 @@ def prepare_shape_rules(spec: Any, *, stacklevel: int = 1, feature_name: str | N
         return
     pieces = _collection_pieces(spec, stacklevel=stacklevel + 1, feature_name=feature_name)
     limits = _collection_limits(spec, stacklevel=stacklevel + 1, feature_name=feature_name)
-    _refuse_flat_over_curve(spec, pieces)
+    _refuse_flat_over_curve(spec, pieces, _built_rules(spec))
     _warn_widened_flats(spec, pieces, stacklevel=stacklevel + 1, feature_name=feature_name)
     _warn_extended_limits(spec, limits, stacklevel=stacklevel + 1, feature_name=feature_name)
     _, flat_rows = _shape_rule_rows.shape_rows(
@@ -325,6 +369,55 @@ def build_shape_constraints_raw(spec: Any) -> LinearConstraintSet:
     if cap is None:
         return rows
     return LinearConstraintSet(A=np.vstack([rows.A, cap.A]), b=np.concatenate([rows.b, cap.b]))
+
+
+def placed_pieces(spec: Any, rules: ConstraintRules) -> list:
+    """Placed ``rules`` as pieces on a built spline, refused as typed ones are, without a warning."""
+    pieces = _at_knots(spec, _shape_rule_rows.shape_pieces(rules, spec._lo, spec._hi, warn=False))
+    _refuse_flat_over_curve(spec, pieces, rules)
+    return pieces
+
+
+def placed_rule_rows(
+    spec: Any, rules: ConstraintRules
+) -> tuple[LinearConstraintSet, list[WidenedFlat]]:
+    """Every row of a built spline under ``rules``, its change points placed, on raw coefficients.
+
+    A flat stretch the basis does not hold is a row and its opposite; a cap and a
+    slope limit keep their own rows. A shape that a position, or a level stretch at
+    one, can cut is stated as on a stretch where it covers the whole range too: its
+    full-range rows ask for more, and positions are compared on the same rules.
+    Beside the rows, where the curve is held level on more than a rule with a placed
+    change point says.
+    """
+    pieces, natural = placed_pieces(spec, rules), has_natural_ends(spec)
+    cut = any(rule.kind == "flat" and rule.change_points for rule in rules_of(spec))
+    whole = () if cut else {rule.kind for rule in rules if rule.stretch == (None, None)}
+    shape, flat = _shape_rule_rows.shape_rows(
+        spec._knots,
+        spec.degree,
+        pieces,
+        domain=(spec._lo, spec._hi),
+        natural_ends=natural,
+        absorbed=spec._shape_pieces or (),
+        whole=whole,
+    )
+    flat = flat / np.max(np.abs(flat), axis=1, keepdims=True) if flat.shape[0] else flat
+    held = _shape_rule_rows.held_flat_regions(
+        spec._knots, spec.degree, pieces, natural_ends=natural
+    )
+    slope = _shape_rule_rows.slope_rows(
+        spec._knots, spec.degree, spec._slope_limits or (), held_zero=held
+    )
+    cap = _cap_rows(spec)
+    n_equal = 2 * flat.shape[0]
+    A, b = [flat, -flat, shape.A, slope.A], [np.zeros(n_equal), shape.b, slope.b]
+    if cap is not None:
+        A.append(cap.A)
+        b.append(cap.b)
+    typed = set(_typed_rules(spec))
+    widened = [w for w in _widened_flats(spec, pieces, rules) if not typed.issuperset(w.rules)]
+    return LinearConstraintSet(np.vstack(A), np.concatenate(b), n_equal=n_equal), widened
 
 
 def _cap_rows(spec: Any) -> LinearConstraintSet | None:

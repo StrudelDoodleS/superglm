@@ -91,6 +91,7 @@ if _typing.TYPE_CHECKING:
     from superglm.features._spline_config import SCOPRetiredWarning, SplineOptionWarning
     from superglm.features._spline_ranges import PolynomialRange
     from superglm.features.categorical import Categorical
+    from superglm.features.change_point import ChangePoint, FoundChangePoint, change_point
     from superglm.features.constraint import Constraint, ConstraintRules
     from superglm.features.constraint import ConstraintSpec as ConstraintSpec
     from superglm.features.factor_smooth import FactorSmooth, FactorSmoothGroupTermWarning
@@ -320,6 +321,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.features._spline_config": ("SCOPRetiredWarning", "SplineOptionWarning"),
     "superglm.features._spline_ranges": ("PolynomialRange",),
     "superglm.features.categorical": ("Categorical",),
+    "superglm.features.change_point": ("ChangePoint", "FoundChangePoint", "change_point"),
     "superglm.features.constraint": ("Constraint", "ConstraintRules", "ConstraintSpec"),
     "superglm.features.factor_smooth": ("FactorSmooth", "FactorSmoothGroupTermWarning"),
     "superglm.features.grouping": ("LevelGrouping", "collapse_levels"),
@@ -684,6 +686,9 @@ __all__ = [
     "OrderedCategorical",
     "Constraint",
     "ConstraintRules",
+    "ChangePoint",
+    "FoundChangePoint",
+    "change_point",
     "FactorSmooth",
     "FactorSmoothResult",
     "RandomEffect",

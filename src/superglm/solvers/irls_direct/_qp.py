@@ -151,10 +151,14 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
     finalise = _finalise_centred
 
     def __init__(self, groups: list[GroupSlice], p: int, family: Distribution, link: Link) -> None:
-        self.A_all, self.b_all, _ = stack_group_constraints(groups, p)
+        self.A_all, self.b_all, placed = stack_group_constraints(groups, p)
+        ruled = (g.constraints for g in groups if g.constraints is not None)
+        equal = [
+            i for at, rows in zip(placed, ruled) for i in range(at.start, at.start + rows.n_equal)
+        ]
         # The system is fixed for the whole fit, so what every QP solve reads
         # from it alone is built once; the feasibility tests read ``|A_all|``.
-        self.qp_structure = _constraint_structure(self.A_all)
+        self.qp_structure = _constraint_structure(self.A_all, equal)
         self.abs_A_all = self.qp_structure.abs_entries
         self.active_set: list[int] | None = None
         self.committed_active_set: list[int] | None = None

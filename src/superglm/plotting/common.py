@@ -25,6 +25,7 @@ _REF_LW = 0.8
 _KNOT_COLOR = _LINE_COLOR
 _CAT_BAR_COLOR = _LINE_COLOR
 _SPECIAL_COLOR = "#CF6A32"
+_CHANGE_POINT_COLOR = "#8B6BA5"
 _TEXT_COLOR = "#263445"
 _MUTED_COLOR = "#647181"
 _GRID_COLOR = "#E5E9ED"
@@ -181,6 +182,13 @@ def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
         density += kernel @ weights[start : start + step]
     peak = density.max()
     return density / peak if peak > 0 else np.zeros_like(density)
+
+
+def change_point_marks(ti) -> tuple[list[float], list[float]]:
+    """Where a term's change points are on its axis, and the positions that fit about as well."""
+    found = [report for report in ti.change_points if report.position is not None]
+    near = [report.place(x) for report in found for x in report.about_as_well]
+    return [report.place(report.position) for report in found], near
 
 
 def piecewise_display_term(ti, n_points: int = 200):

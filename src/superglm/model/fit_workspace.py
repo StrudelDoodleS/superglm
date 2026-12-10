@@ -15,6 +15,8 @@ _ATTEMPT_RUNTIME_OPTIONS = (
     # workspace fills and reads the same dict (fit_ops._fetch_or_build_design).
     "_profile_design_cache",
     "_profile_level_anchors",
+    # Whether a change point's search waits for a later fit (change_point_ops.search).
+    "_change_points_wait",
 )
 _SUBCLASS_STATE_NAMES = "_fit_workspace_subclass_state_names"
 

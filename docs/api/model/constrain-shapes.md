@@ -13,14 +13,21 @@ curvature constraints by projecting the fitted curve and mapping it back to
 spline coefficients; {py:meth}`~superglm.SuperGLM.monotonize` is the same
 repair under its original name and is idempotent, and
 {py:meth}`~superglm.SuperGLM.apply_monotone_postfit` is its compatibility
-alias. The [how-to on constraining a
-smooth](../../how-to/constrain-a-smooth.md) walks through both routes.
+alias. {py:meth}`~superglm.SuperGLM.change_point` reads where a fit put the
+end of a rule's stretch that it was left to find
+({py:func}`superglm.change_point`), and
+{py:attr}`~superglm.SuperGLM.change_points` lists them all, each a
+{py:class}`~superglm.FoundChangePoint`. The [how-to on constraining a
+smooth](../../how-to/constrain-a-smooth.md) walks through both routes, and
+through [the search](../../how-to/constrain-a-smooth.md#a-stretch-end-the-fit-finds).
 
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
    :nosignatures:
 
+   ~superglm.SuperGLM.change_point
+   ~superglm.SuperGLM.change_points
    ~superglm.SuperGLM.apply_shape_postfit
    ~superglm.SuperGLM.monotonize
    ~superglm.SuperGLM.apply_monotone_postfit

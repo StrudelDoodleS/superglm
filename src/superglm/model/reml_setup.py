@@ -7,7 +7,9 @@ import warnings
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from superglm.features._change_point_rows import change_point_rows
 from superglm.features._reach import attach_reaching_rows
+from superglm.features.constraint import rules_of
 from superglm.group_matrix import (
     DiscretizedSplineCategoricalGroupMatrix,
     DiscretizedSSPGroupMatrix,
@@ -210,19 +212,28 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
     Rebuild spline constraints from their raw coefficient rows and compose
     them with the current group matrix instead; a block with no ``R_inv`` (a
     categorical's one-hot block, a spline on a column with one value) is in raw
-    coordinates and takes the raw rows unchanged.
+    coordinates and takes the raw rows unchanged. A term with a change point
+    takes the rows of the positions its fit has found, or of its other rules.
     """
     groups = model._groups
     dm = getattr(model, "_dm", None)
+    placements = getattr(model, "_change_points", None)
+    positions = {} if placements is None else placements.positions
     for group_index, monotone_engine, constraints in saved_state:
         group = groups[group_index]
         group.monotone_engine = monotone_engine
 
+        spec = model._specs.get(group.feature_name)
+        if spec is None:
+            spec = model._interaction_specs.get(group.feature_name)
+        finds = bool(rules_of(spec).change_points)
+
         # A successful retain_fit_state=False path has already restored the
         # current constraint matrix before releasing the design. Preserve it
         # rather than falling back to the stale saved coordinates in finally.
+        # A term with a change point may have no rows to restore.
         if dm is None:
-            if group.constraints is None:
+            if group.constraints is None and not finds:
                 raise RuntimeError(
                     f"cannot restore QP constraints for group {group.name!r}: "
                     "its fitted design was released before current-coordinate "
@@ -230,9 +241,6 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
                 )
             continue
 
-        spec = model._specs.get(group.feature_name)
-        if spec is None:
-            spec = model._interaction_specs.get(group.feature_name)
         if spec is None:
             raise RuntimeError(
                 f"cannot restore QP constraints for group {group.name!r}: "
@@ -247,7 +255,7 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
         # A block with no map is fitted on its raw coefficients, so its raw rows
         # are the current ones.
         current_map = getattr(dm.group_matrices[group_index], "R_inv", None)
-        raw_constraints = raw_builder()
+        raw_constraints = change_point_rows(spec, positions).rows if finds else raw_builder()
         current_constraints = (
             raw_constraints if current_map is None else raw_constraints.compose(current_map)
         )
@@ -255,7 +263,8 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
             raise RuntimeError(
                 "restored QP constraint width does not match its current coefficient group"
             )
-        group.constraints = current_constraints
+        waits = finds and not current_constraints.n_constraints
+        group.constraints = None if waits else current_constraints
     if dm is None or not saved_state:
         return
     # A rule that reaches its term's interactions has rows on their groups as
@@ -268,7 +277,7 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
         groups[index].name
         for index, _, rows in saved_state
         if {name for name, _ in getattr(rows, "linked", ())}
-        - {name for name, _ in groups[index].constraints.linked}
+        - {name for name, _ in getattr(groups[index].constraints, "linked", ())}
     ]
     if short:
         raise RuntimeError(

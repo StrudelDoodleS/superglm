@@ -418,6 +418,7 @@ def _summary_notes(
     notes: list[str] = []
     inference_stale = bool(info.get("editor_inference_stale", False))
     notes.extend(_editor_notes(info))
+    notes.extend(info.get("change_point_notes") or ())
     notes.extend(info.get("shared_cell_rows") or ())
     if info.get("standard_error_note"):
         notes.append(info["standard_error_note"])

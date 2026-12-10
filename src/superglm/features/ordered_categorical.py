@@ -794,11 +794,14 @@ class OrderedCategorical:
 
         The shape rules go onto the inner spline, each stretch end moved to the
         value of the level it names (``_stretch_end_value``); a stretch is
-        inclusive at the levels that end it. The cap and step limits stay here
-        (``_level_rules``, placed the same way) and become rows at the levels. A
-        declaration with neither stretches nor level rules leaves the inner spline
-        as built, so a single full-range rule builds the rows it always has.
+        inclusive at the levels that end it. A change point stays as it is, so
+        the inner spline waits for its position as any spline does. The cap and
+        step limits stay here (``_level_rules``, placed the same way) and become
+        rows at the levels. A declaration with neither stretches nor level rules
+        leaves the inner spline as built, so a single full-range rule builds the
+        rows it always has.
         """
+        from superglm.features._change_point_rows import always_level
         from superglm.features._spline_config import _normalize_constraint, fit_time_select_message
 
         self._refuse_level_rules()
@@ -811,7 +814,7 @@ class OrderedCategorical:
             return
         if level and inner.select:
             raise NotImplementedError(fit_time_select_message(declared))
-        self._refuse_stretches_in_levels(declared)
+        self._refuse_stretches_in_levels(declared.placed({})[0])
         self._level_rules = level._resolve(self._stretch_end_value)
         rules, kind, mode = _normalize_constraint(shape._resolve(self._stretch_end_value))
         inner.constraint_rules = rules
@@ -820,6 +823,7 @@ class OrderedCategorical:
         inner._axis_levels = tuple(
             (float(self._level_to_value[level]), level) for level in self._smooth_levels
         )
+        inner._always_level = always_level(self)
 
     def _refuse_stretches_in_levels(self, rules: ConstraintRules) -> None:
         """Refuse empty, reversed or overlapping stretches in level labels, before resolving.
@@ -838,8 +842,9 @@ class OrderedCategorical:
         )
         spans = []
         for rule in rules:
-            lo = -np.inf if rule.lo is None else self._stretch_end_value(rule.lo)
-            hi = np.inf if rule.hi is None else self._stretch_end_value(rule.hi)
+            first_end, last_end = cast(tuple[float | str | None, float | str | None], rule.stretch)
+            lo = -np.inf if first_end is None else self._stretch_end_value(first_end)
+            hi = np.inf if last_end is None else self._stretch_end_value(last_end)
             if lo == hi:
                 raise ValueError(
                     f"{rule.describe()} starts and ends at level {name[lo]!r}, which leaves no "

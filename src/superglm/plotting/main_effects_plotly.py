@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.inference._term_types import TermInference
 from superglm.plotting.common import (
+    _CHANGE_POINT_COLOR,
     _EXP_EDGE_LW,
     _LINE_WIDTH,
     _PLOTLY_EXP_EDGE,
@@ -35,6 +36,7 @@ from superglm.plotting.common import (
     _hex_to_rgba,
     _level_positions_with_specials,
     _ordered_level_spacing,
+    change_point_marks,
     piecewise_display_term,
 )
 from superglm.plotting.group_display import (
@@ -707,13 +709,15 @@ def _add_term_traces(
             )
         resp_vals = np.asarray(ti.relativity)
         pad = (resp_vals.max() - resp_vals.min()) * 0.15
+        resp_y_range = [max(0, float(resp_vals.min()) - pad), float(resp_vals.max()) + pad]
+        _add_change_point_traces(fig, ti, term_idx, entries, link_variants, resp_y_range)
         return _XAxisConfig(
             top_x_title=ti.name,
             top_x_type="linear",
             bottom_x_title=ti.name,
             bottom_y_title=density_y_title,
             bottom_x_type="linear",
-            resp_y_range=[max(0, float(resp_vals.min()) - pad), float(resp_vals.max()) + pad],
+            resp_y_range=resp_y_range,
         )
 
     if ti.kind == "numeric":
@@ -786,6 +790,7 @@ def _add_term_traces(
             show_knots=show_knots,
             show_bases=False,  # basis contributions not shown for categoricals
         )
+    _add_change_point_traces(fig, ti, term_idx, entries, link_variants, resp_y_range)
     if ti.smooth_curve is not None and ti.smooth_curve.level_x is not None:
         tickvals = _level_positions_with_specials(
             np.asarray(ti.smooth_curve.level_x, dtype=np.float64),
@@ -817,6 +822,42 @@ def _add_term_traces(
         top_secondary_y_title="Exposure",
         resp_y_range=resp_y_range,
     )
+
+
+def _add_change_point_traces(
+    fig,
+    ti: TermInference,
+    term_idx: int,
+    entries: list[_TraceEntry],
+    link_variants: list[_LinkVariant],
+    y_range: list[float],
+) -> None:
+    """A line at each change point, and a tick at the foot where one fits about as well."""
+    import plotly.graph_objects as go
+
+    found, near = change_point_marks(ti)
+    link = np.asarray(ti.log_relativity)
+    foot, top = float(link.min()), float(link.max())
+    line = dict(color=_CHANGE_POINT_COLOR, width=1.4)
+    tick = dict(symbol="line-ns", size=14, line=line)
+    marks = [
+        (go.Scatter(x=[x, x], y=y_range, mode="lines", line=line, name="Change point"), [foot, top])
+        for x in found
+    ]
+    if near:
+        at_foot = go.Scatter(
+            x=near,
+            y=y_range[:1] * len(near),
+            mode="markers",
+            marker=tick,
+            name="Fits about as well",
+        )
+        marks.append((at_foot, [foot] * len(near)))
+    for trace, link_y in marks:
+        trace.update(hoverinfo="skip", legendgroup=f"{ti.name}:{trace.name}")
+        fig.add_trace(trace, row=1, col=1)
+        entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
+        link_variants.append(_LinkVariant(y=link_y))
 
 
 # ── Locked panels (the offset, held terms) ────────────────────
