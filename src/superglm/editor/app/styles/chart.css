@@ -328,8 +328,9 @@
 .place-search-title { fill: var(--muted); font-size: var(--font-size-xs); }
 .place-search-line { fill: none; stroke: var(--map-p3); }
 .place-search-cutoff { stroke: var(--muted); stroke-dasharray: 2 3; }
-.place-search-dot { fill: var(--map-p3); }
-.place-search-dot.is-near { fill: var(--map-p-edge); }
+.place-search-dots { fill: none; stroke: var(--map-p3); stroke-width: 4; stroke-linecap: round; }
+.place-search-dots:is(.is-near, .is-here) { stroke: var(--map-p-edge); }
+.place-search-dots.is-here { stroke-width: 8; }
 
 /* The basis a knot change reshapes, in a band along the bottom of the plot,
    beneath the curve: the functions it reaches in the basis palette, a pastel

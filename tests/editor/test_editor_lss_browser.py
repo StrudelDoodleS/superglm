@@ -395,7 +395,7 @@ def test_hovering_a_rules_bracket_tints_its_stretch_and_says_what_it_does(
 ):
     with open_lss_editor_page(case=ruled_case(), selected_term="mean:power") as (page, _session):
         bracket = page.locator("#chart .rule-bracket")
-        assert bracket.locator("text").inner_text() == "increasing"
+        assert bracket.text_content() == "increasing"
         tint = "() => getComputedStyle(document.querySelector('#chart .rule-tint')).opacity"
         assert page.evaluate(tint) == "0"
         bracket.hover()

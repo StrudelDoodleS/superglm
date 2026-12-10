@@ -300,10 +300,11 @@ function drawSearch(place, found, px, x, plot) {
   group.appendChild(el("polyline", {
     class: "place-search-line", points: dots.map((dot) => `${dot.x},${y(dot.depth)}`).join(" ")
   }));
-  for (const dot of dots) {
-    group.appendChild(el("circle", {
-      class: dot.about_as_well ? "place-search-dot is-near" : "place-search-dot",
-      cx: dot.x, cy: y(dot.depth), r: dot.position === found.position ? 4 : 2
-    }));
+  // One path for each kind of dot: a search can try hundreds of positions, and every redraw draws them.
+  for (const kind of ["", "is-near", "is-here"]) {
+    const kinds = dots.filter((dot) =>
+      kind === (dot.position === found.position ? "is-here" : dot.about_as_well ? "is-near" : ""));
+    const d = kinds.map((dot) => `M ${dot.x} ${y(dot.depth)} h 0`).join(" ");
+    group.appendChild(el("path", { class: `place-search-dots ${kind}`, d }));
   }
 }
