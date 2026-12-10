@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -36,6 +37,7 @@ from superglm.plotting.common import (
     _hex_to_rgba,
     _level_positions_with_specials,
     _ordered_level_spacing,
+    band_outline,
     change_point_marks,
     parted_at_jumps,
     piecewise_display_term,
@@ -961,12 +963,7 @@ def _add_continuous_term_traces(
 
     ti = parted_at_jumps(ti)
     x = np.asarray(ti.x)
-    cuts = np.flatnonzero(np.isnan(x))
-
-    def outline(upper: NDArray, lower: NDArray) -> NDArray:
-        """A band's outline, along its top and back along its bottom, for each side of a jump."""
-        sides = zip(np.split(upper, cuts), np.split(lower, cuts), strict=True)
-        return np.concatenate([edge for top, bottom in sides for edge in (top, bottom[::-1])])
+    outline = partial(band_outline, x)
 
     y_resp = np.asarray(ti.relativity)
     y_link = np.asarray(ti.log_relativity)

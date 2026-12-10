@@ -398,7 +398,9 @@ What else to know:
 - An interaction reads the curve without its jumps and kinks.
 - In a rating table, a band starts at each place. In the editor, dragging the
   curve keeps their size.
-- `SuperLSS` does not take one yet.
+- `SuperLSS` takes one on a term of any parameter. Its sentence is in the `note`
+  column of `summary()`, and `model.term_inference("mean", "age").points` holds
+  its numbers.
 
 [A jump or a kink the fit finds](constrain-a-smooth.md#a-jump-or-a-kink-the-fit-finds)
 says which places are tried, and what that costs.

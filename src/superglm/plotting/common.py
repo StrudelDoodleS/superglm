@@ -214,6 +214,13 @@ def parted_at_jumps(ti):
     return replace(ti, **curves)
 
 
+def band_outline(x: NDArray, upper: NDArray, lower: NDArray) -> NDArray:
+    """A band's outline, along its top and back along its bottom, for each side of a jump."""
+    cuts = np.flatnonzero(np.isnan(x))
+    sides = zip(np.split(upper, cuts), np.split(lower, cuts), strict=True)
+    return np.concatenate([edge for top, bottom in sides for edge in (top, bottom[::-1])])
+
+
 def piecewise_display_term(ti, n_points: int = 200):
     """Resample a piecewise ``TermInference`` onto a dense display grid.
 

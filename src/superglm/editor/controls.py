@@ -165,6 +165,13 @@ def raw_control_components(
     return drawn, basis_indices, x_ctrl[basis_indices], np.asarray(coeff, dtype=np.float64)
 
 
+def point_sizes(model, term: EditableTerm) -> NDArray[np.float64]:
+    """The size of each jump and kink in a spline term's drawn curve, which an edit keeps."""
+    raw = raw_control_components(model, term)
+    assert raw is not None
+    return raw[-1][-len(points_of(model._specs[term.name])) :]
+
+
 def fallback_control_handle_limits(term: EditableTerm) -> tuple[int, int]:
     spline_meta = term.metadata.get("spline", {})
     n_basis = int(spline_meta.get("n_basis", 9)) if isinstance(spline_meta, dict) else 9

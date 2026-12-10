@@ -83,11 +83,17 @@ def with_places(spec: Any, positions: Mapping[ChangePoint, Any]) -> Any:
 
 
 def support(spec: Any, x: NDArray, sample_weight: NDArray) -> tuple[NDArray, NDArray]:
-    """The values of a spline's column on its rows of positive weight, and how many have each."""
+    """The values of a spline's column on its rows of positive weight, and how much each counts.
+
+    That is a row as one, or as its weight where the curve is centred on the weights.
+    """
     from superglm.features._spline_runtime import prepare_eval_points
 
     values, _ = prepare_eval_points(spec, x)
-    return np.unique(values[np.asarray(sample_weight) > 0.0], return_counts=True)
+    weight = np.asarray(sample_weight, dtype=np.float64)
+    kept = weight > 0.0
+    values, at = np.unique(values[kept], return_inverse=True)
+    return values, np.bincount(at, weights=weight[kept] if spec._weighted_centre else None)
 
 
 def jump_places(spec: Any) -> NDArray:
@@ -223,11 +229,15 @@ def points_block(spec: Any, x: NDArray, sample_weight: NDArray) -> GroupInfo:
 
 
 def curve_grid(spec: Any, n_points: int) -> NDArray:
-    """The grid a spline's curve is reported on: ``n_points`` evenly spaced, plus its points.
+    """The grid a spline's curve is reported on: ``n_points`` evenly spaced, plus its points."""
+    return with_points_on(np.linspace(spec._lo, spec._hi, n_points), spec)
+
+
+def with_points_on(grid: NDArray, spec: Any) -> NDArray:
+    """``grid`` with the points of a spline on it.
 
     A jump adds the last value below it and its own value, so the curve has both sides of it.
     """
-    grid = np.linspace(spec._lo, spec._hi, n_points)
     points = points_of(spec)
     if not points:
         return grid
@@ -251,16 +261,17 @@ class TermPoint(Point):
         """The jump, or the bend, by itself at ``x``: 0 below its place."""
         return self.size * (x >= self.at if self.kind == "jump" else np.maximum(x - self.at, 0.0))
 
-    def sentence(self, log_link: bool) -> str:
-        """The size in words, as a summary prints it below its table."""
+    def sentence(self, log_link: bool, parameter: str | None = None) -> str:
+        """The size in words, as a summary prints it; ``parameter`` is the one of a SuperLSS."""
+        of = "" if parameter is None else f" of the {parameter}"
         at, size = self.found or _fmt(self.at), f"{abs(self.size):.3g}"
         if self.kind == "kink":
-            of = "log relativity" if log_link else "linear predictor"
+            of = f"{'log relativity' if log_link else 'linear predictor'}{of}"
             way = "falls" if self.size < 0 else "rises"
             return f"At {at}, the slope of the {of} {way} by {size} per unit."
         if log_link:
-            moved = f"the relativity just above the jump is {np.exp(self.size):.3g} times that"
+            moved = f"the relativity{of} just above the jump is {np.exp(self.size):.3g} times that"
         else:
             way = "lower" if self.size < 0 else "higher"
-            moved = f"the linear predictor just above the jump is {size} {way} than"
+            moved = f"the linear predictor{of} just above the jump is {size} {way} than"
         return f"At {at}, {moved} just below it; {at} itself is above."

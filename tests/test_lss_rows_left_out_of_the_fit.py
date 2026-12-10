@@ -146,3 +146,11 @@ def test_the_editor_opens_edits_and_refits_such_a_fit(retain_rows):
         warnings.simplefilter("ignore", SeparationWarning)
         session.refit_pending()
     assert session.model.lss._model.fit_state.null_model.n_observations == np.sum(~out)
+
+
+def test_a_jump_is_found_on_the_rows_that_stay():
+    X, y, _ = book()
+    point = sg.change_point(within=(40, 50))
+    age = sg.s("DrivAge", n_knots=10).jump(at=point)
+    model = fitted(declared("mean", age=age), X, y)
+    assert 40 <= model.change_point(point).position <= 50

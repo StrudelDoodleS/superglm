@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -182,6 +182,7 @@ class _SignedCurves:
             x=prepared.x,
             log_relativity=self.sign * prepared.effect,
             centering_shift=0.0,
+            points=[replace(p, size=self.sign * p.size) for p in prepared.points],
         )
 
 

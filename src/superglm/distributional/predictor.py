@@ -29,6 +29,7 @@ from superglm.features.random_effect import validate_declared_nesting
 from superglm.features.spline import _SplineBase
 from superglm.group_matrix import (
     CrossMatrixExecutionPlan,
+    DenseGroupMatrix,
     DesignMatrix,
     DiscretizedSSPGroupMatrix,
     SparseSSPGroupMatrix,
@@ -531,7 +532,7 @@ def _center_selected_smooths(
         group_indices = [
             index
             for index, group in enumerate(compiled.groups)
-            if group.feature_name == feature_name
+            if group.feature_name == feature_name and group.subgroup_type != "points"
         ]
         if len(group_indices) != 1:
             raise ValueError("a centered select smooth must compile to exactly one group")
@@ -584,6 +585,16 @@ def _center_selected_smooths(
         compiled,
         design=DesignMatrix(matrices, compiled.design.n, compiled.design.p),
     )
+
+
+def _center_points(compiled: CompiledPredictorDesign, geometry_weight: NDArray) -> None:
+    """Center the jumps and kinks of splines as the splines are, so curves print as fitted."""
+    for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
+        if group.subgroup_type == "points":
+            block = cast(DenseGroupMatrix, matrix)
+            means = np.average(block.M, axis=0, weights=geometry_weight)
+            compiled.specs[group.feature_name]._point_means = means
+            block.M = block.M - means
 
 
 def _validate_predictor_order(
@@ -757,12 +768,6 @@ def compile_predictors(
         # RandomEffect(nested_in=) is a statement about the training rows,
         # checked where they are first bound.
         validate_declared_nesting(predictor.features, X.column_array)
-        for name, spec in predictor.features.items():
-            if getattr(spec, "_points", ()):
-                raise NotImplementedError(
-                    f"SuperLSS does not fit a jump or a kink yet ({predictor.name}:{name}); "
-                    "use SuperGLM, or leave it out"
-                )
         while True:
             try:
                 compiled = compile_predictor_design(
@@ -810,8 +815,9 @@ def compile_predictors(
                     raise
                 spec = predictor.features[refused[0]]
                 rules = rules_of(spec)
-                # A rule on a Piecewise term is as new as a change point, and refused as one.
-                if rules.change_points or rules.against or isinstance(spec, Piecewise):
+                # These are newer than that, so their rules are refused.
+                newer = isinstance(spec, Piecewise) or getattr(spec, "_points", ())
+                if rules.change_points or rules.against or newer:
                     raise
                 reaches = rules.reaches_interactions
                 warnings.warn(
@@ -831,6 +837,8 @@ def compile_predictors(
             geometry_weight,
             intercept=predictor.intercept,
         )
+        if predictor.intercept:
+            _center_points(compiled, geometry_weight)
         _record_selected_sz_levels(compiled, weights)
         local_groups = list(compiled.groups)
         local_matrices = list(compiled.design.group_matrices)

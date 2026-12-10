@@ -175,12 +175,3 @@ def test_refused_at_the_fit(declare, message):
     X = pd.DataFrame({"age": np.repeat([20.0, 30.0, 40.0, 50.0, 60.0, 70.0], 5)})
     with pytest.raises(ValueError, match=f"Feature 'age': .*{message}"):
         model(declare()).fit(X, np.ones(30), sample_weight=(X.age < 70) * 1.0)
-
-
-@pytest.mark.parametrize("at", [JUMP, sg.change_point()], ids=["typed", "found"])
-def test_super_lss_does_not_take_a_point_yet(at):
-    X, y, _ = book(200)
-    family = sg.GammaLS()
-    fit = sg.SuperLSS(family, family.mean(sg.s("age").jump(at=at)), family.scale())
-    with pytest.raises(NotImplementedError, match="SuperLSS does not fit .*mean:age"):
-        fit.fit_reml(X, y + 1.0)

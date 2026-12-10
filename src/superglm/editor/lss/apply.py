@@ -36,6 +36,7 @@ from numpy.typing import NDArray
 from superglm._roundoff import gamma
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.terms import (
+    _block_beside,
     _free_level_slice,
     _level_domain,
     _resolve_term,
@@ -43,12 +44,14 @@ from superglm.distributional.terms import (
 )
 from superglm.editor import apply as editor_apply
 from superglm.editor._types import EditableTerm
+from superglm.editor.controls import point_sizes
 from superglm.editor.display import display_for, is_edited
 from superglm.editor.errors import EditorValueError
 from superglm.editor.lss.rules import TermRows, term_rows
 from superglm.editor.lss.view import LSSModelView, split_key
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
+from superglm.features.points import columns, points_of
 from superglm.solvers.irls_direct._qp import (
     _QP_FEASIBILITY_TOL,
     _solve_constrained_qp_with_cold_retry,
@@ -75,9 +78,11 @@ def lss_model_with_edits(
     coefficients = np.array(view._fitted.coefficients, dtype=np.float64)
     for term in changed:
         _write_term(view, term, coefficients, keep_pinned=keep_pinned)
+    edited = [term.name for term in changed]
+    points = [_block_beside(view._fitted, *split_key(name)) for name in edited]
     return view.lss._with_revised_coefficients(
         coefficients,
-        edited_terms=[term.name for term in changed],
+        edited_terms=[*edited, *filter(None, points)],
         X_train=view.X_train if refresh_training_rows else None,
         refresh_training_rows=refresh_training_rows,
     )
@@ -97,6 +102,9 @@ def _write_term(
     state, term_slice, block, shift = _term_block(view, term, keep_pinned=keep_pinned)
     coefficients[term_slice] = block
     coefficients[state.intercept_index] += shift
+    if points_of(view._specs[term.name]):  # as large as they are drawn
+        block = _block_beside(view._fitted, *split_key(term.name))
+        coefficients[view._fitted.layout.term_slices[block]] = point_sizes(view, term)
 
 
 def _term_block(
@@ -131,7 +139,8 @@ def _editable_slice(view: LSSModelView, term: EditableTerm) -> tuple[str, Any, s
     parameter, label = split_key(term.name)
     fitted = view._fitted
     _, state, term_slice = _resolve_term(fitted, parameter, label)
-    if _free_level_slice(fitted, parameter, label) is not None:
+    beside = _free_level_slice(fitted, parameter, label)
+    if beside is not None and not points_of(view._specs[term.name]):
         raise EditorValueError(
             f"{term.name!r} has special levels, whose coefficients the editor does not write yet. "
             "Edit a term without specials, or refit with the change."
@@ -170,7 +179,7 @@ def _level_block(term: EditableTerm, spec: Categorical) -> tuple[NDArray[np.floa
 
 def _grid_design(
     view: LSSModelView, term: EditableTerm, label: str, state: Any, term_slice: slice
-) -> tuple[NDArray[np.float64], float]:
+) -> tuple[NDArray[np.float64], float | NDArray[np.float64]]:
     """The term's design on the editor's grid, and the shown curve's distance from its own.
 
     A term with levels is read at its levels, each from the value the term was
@@ -178,7 +187,7 @@ def _grid_design(
     A reordered level term carries display positions in ``term.x``, which are
     not values the term reads. The shown curve is measured from
     the reference level, so the term's own effect is the shown curve plus the
-    returned constant.
+    returned constant, and less its jumps and kinks, whose sizes the edit keeps.
     """
     if term.levels is not None:
         native = _native_levels(view._specs[term.name])
@@ -191,8 +200,11 @@ def _grid_design(
     rows = rows.iloc[np.zeros(len(grid), dtype=np.intp)].reset_index(drop=True)
     rows[label] = grid
     design = _term_design(view._fitted, rows, state, term_slice)
-    fitted = np.asarray(view._fitted.coefficients, dtype=np.float64)[term_slice]
-    return design, float(view.reference_design(term.name) @ fitted)
+    centre = view.reference_log_effect(term.name)
+    if points_of(spec := view._specs[term.name]):
+        beside = columns(spec, grid) - spec._point_means
+        return design, centre - beside @ point_sizes(view, term)
+    return design, centre
 
 
 _OUTSIDE_RULES = (
