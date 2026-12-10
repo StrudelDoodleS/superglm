@@ -253,8 +253,9 @@ class SuperGLM:
             for separation the build scan cannot see (read on the fit
             returned, or each point ``fit_path`` returns, not on a search's
             trial solves), the hold on a
-            spline-by-factor level's curve over a boundary-only range, and the
-            warning for a ``FactorSmooth(basis="sz")`` level whose line
+            spline-by-factor level's curve over a boundary-only range, the
+            warning for one the fit drives to almost nothing there (never
+            refused), and the warning for a ``FactorSmooth(basis="sz")`` level whose line
             separates (warned, never refused; ``select=True`` is the remedy).
             See the how-to *Interactions*, section *Separated cells*.
         group_pricing : {"rank", "spanned"}

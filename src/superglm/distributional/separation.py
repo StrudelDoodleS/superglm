@@ -21,6 +21,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import CompiledPredictorDesign
 from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
+    SeparatedCurve,
     SeparatedLevels,
     SeparatedTerm,
     SeparationError,
@@ -28,6 +29,7 @@ from superglm.diagnostics.separation import (
     _format_labels,
     emit_curve_separation,
     emit_level_curve_separation,
+    format_driven_curves,
     format_factor_smooth_canonical,
     format_factor_smooth_separation,
     format_separated_levels,
@@ -42,10 +44,11 @@ from superglm.distributional.family import (
     ParameterSpec,
     ResponseBoundaryFamily,
 )
+from superglm.distributional.layout import StackedLayout
 from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, ResponseBounds
 from superglm.distributional.predictor import CompiledPredictor
 from superglm.features.categorical import Categorical
-from superglm.features.interaction import CategoricalInteraction
+from superglm.features.interaction import CategoricalInteraction, driven_curves
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.links import (
     CauchitLink,
@@ -140,7 +143,7 @@ def scan_predictor_separation(
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
         for record in predictor.compiled.separation_records:
             if record[0] == "curve":
-                curves.extend(record[2])
+                curves.extend(_on_parameter(predictor, record[2]))
             elif record[0] == "level_curve":
                 level_curves.append((f"{predictor.name}:{record[1]}", record[2]))
             elif record[0] == "cat":
@@ -180,9 +183,34 @@ def scan_predictor_separation(
                 )
     for predictor in compiled_tuple:
         predictor.compiled.scan_codes.clear()
-    emit_curve_separation(curves, "warn")
+    emit_curve_separation(curves, "warn", parameter_effects=True)
     emit_level_curve_separation(level_curves)
     return findings
+
+
+def _on_parameter(
+    predictor: CompiledPredictor, curves: Sequence[SeparatedCurve]
+) -> list[SeparatedCurve]:
+    return [replace(curve, term=f"{predictor.name}:{curve.term}") for curve in curves]
+
+
+def disclose_driven_curves(
+    compiled: Sequence[CompiledPredictor], layout: StackedLayout, coefficients: NDArray
+) -> None:
+    """Warn of the spline-by-factor ranges a fit drove to almost nothing, with their parameter."""
+    found = []
+    for predictor, state in zip(compiled, layout.predictors, strict=True):
+        beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
+        # Responses of 0 send a dispersion to infinity, and a mean or a size to 0.
+        curves = driven_curves(
+            predictor.compiled.interaction_specs,
+            predictor.compiled.groups,
+            beta,
+            rises=predictor.name == "dispersion",
+        )
+        found.extend(_on_parameter(predictor, curves))
+    if found:
+        warn_caller(format_driven_curves(found, parameter_effects=True), SeparationWarning)
 
 
 def disclose_predictor_separation(

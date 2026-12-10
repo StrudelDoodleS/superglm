@@ -1250,19 +1250,25 @@ def capture_fit_state(
             disclose_runtime_separation,
             restates_separated_level,
         )
-        from superglm.model.separated_levels import disclose_held_levels, separated_terms
+        from superglm.model.separated_levels import (
+            disclose_driven_curves,
+            disclose_held_levels,
+            separated_terms,
+        )
 
         disclose_held_levels(workspace.model)
+        disclosed = disclose_driven_curves(workspace.model)
         named: tuple[str, ...] = ()
         if separation_statement is None:
             result = getattr(workspace.model, "_result", None)
             separation_statement = getattr(result, "separation_message", None)
             named = tuple(getattr(result, "separation_groups", ()) or ())
-        # The walk of levels the scan recorded is the fit's separation disclosure's to state.
-        if not restates_separated_level(named, separated_terms(workspace.model)):
-            disclose_runtime_separation(
-                separation_statement, getattr(workspace.model, "_separation", "warn")
-            )
+        # The walk of levels the scan recorded, or of curves just named, is stated once; a
+        # curve's still refuses under "error".
+        mode = getattr(workspace.model, "_separation", "warn")
+        disclosed = separated_terms(workspace.model) | (disclosed if mode != "error" else set())
+        if not restates_separated_level(named, disclosed):
+            disclose_runtime_separation(separation_statement, mode)
         precision = (workspace.model._last_fit_meta or {}).get("initial_precision")
         if precision:
             warn_initial_precision(precision)
