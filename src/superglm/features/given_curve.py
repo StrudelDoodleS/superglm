@@ -132,7 +132,8 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
     from superglm.model.separated_levels import separated_labels
 
     read = spec.reconstruct(beta)
-    unknown = {*read.get("pinned_levels", ()), *separated_labels(spec)}
+    pinned = (*read.get("pinned_levels", ()), *read.get("pinned_specials", ()))
+    unknown = {*pinned, *separated_labels(spec)}
     logs = read[
         "level_log_relativities" if "level_log_relativities" in read else "log_relativities"
     ]
@@ -194,7 +195,8 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
     if not rules_of(spec).against:
         return np.zeros((2, len(levels)))
     logs = spec._given or {}
-    match = _declared_matcher(list(logs))
+    # A grouping holds its members' labels as text.
+    match = _declared_matcher(list(logs), numeric_strings=spec._grouping is not None)
     members = {} if spec._grouping is None else spec._grouping.group_to_originals
     least, most = np.full((2, len(levels) + 1), np.nan)
     for i, level in enumerate((*levels, spec._base_level)):

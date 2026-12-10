@@ -181,6 +181,26 @@ def test_a_group_of_levels_stays_near_each_of_them():
     assert fitted["BC"] == pytest.approx(0.9 * 1.25)
 
 
+def test_numbers_as_levels_are_read_through_a_group():
+    X, y = _areas(2, EFFECTS)
+    X["area"] = X["area"].map(dict(zip("ABCDE", (1.0, 2.0, 3.0, 4.0, 5.0), strict=True)))
+    grouping = sg.collapse_levels(X["area"], groups={"2+3": [2.0, 3.0]})
+    old = {1: 1.0, 2: 1.3, 3: 0.9, 4: 0.7, 5: 0.7}
+    cap = C.cap(0.8, 1.25, against=old)
+    fitted = _table(_levels(cap, base="1.0", data=(X, y), grouping=grouping))
+    assert fitted["2+3"] == pytest.approx(0.9 * 1.25)
+
+
+def test_a_level_with_no_rows_last_year_is_free():
+    spline = sg.Spline(kind="cr", n_knots=3)
+    term = sg.OrderedCategorical(order=list("ABCDE"), specials=["F"], basis=spline, base="A")
+    old = sg.SuperGLM(family="poisson", features={"area": term}).fit(*_last_years_areas())
+    X, y = _areas(2, EFFECTS)
+    X.loc[:60, "area"] = "F"
+    with pytest.warns(UserWarning, match=r"no relativity for \['F'\]"):
+        _levels(C.cap(0.9, 1.1, against=old), data=(X, y))
+
+
 def test_a_new_level_is_free_and_the_fit_says_so_once():
     """A new level with no claims is unbounded, so it is still reported as separated."""
     X, y = _areas(2, EFFECTS)
