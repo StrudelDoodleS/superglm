@@ -279,14 +279,23 @@ def test_a_rule_holds_on_a_whole_term_interaction_and_a_stretched_one_together(c
     assert _breach(_fit(declared, engine, book), *case, book[0]) <= 1e-9
 
 
-@pytest.mark.pins_behaviour
-def test_a_cap_on_three_interactions_holds_under_superlss():
-    """The cap has thousands of rows here, and the solve that starts from the curve without them
-    does not finish; the one that starts from no effect at all, which meets every cap, does."""
+def test_a_cap_on_three_interactions_holds_under_superlss(monkeypatch):
+    """The cap has thousands of rows here, and each step reaches its optimum at the first solve."""
+    from superglm.distributional.solver import shape
+
+    solve, certified = shape._solve_constrained_qp_with_cold_retry, []
+
+    def recorded(*args, **kwargs):
+        result = solve(*args, **kwargs)
+        certified.append(result.converged)
+        return result
+
+    monkeypatch.setattr(shape, "_solve_constrained_qp_with_cold_retry", recorded)
     book = _book("a", "z", "cap")
     owner, other, *rest = _declared("a", "z", C.cap(*CAP).with_interactions)
     model = _fit([owner, other, *rest, sg.interaction(other, owner)], "superlss", book)
     assert model.result_.converged
+    assert certified and all(certified)
     assert _breach(model, "a", "z", "cap", book[0]) <= 1e-9
 
 

@@ -496,6 +496,27 @@ def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_every_solve_under_a_tight_reaching_cap_is_certified(kind, monkeypatch):
+    """The cap's rows far outnumber the coefficients, and no step may stop short of its optimum."""
+    from superglm.solvers.irls_direct import _qp
+
+    solve, certified = _qp.solve_constrained_qp, []
+
+    def recorded(*args, **kwargs):
+        result = solve(*args, **kwargs)
+        certified.append(result.converged)
+        return result
+
+    monkeypatch.setattr(_qp, "solve_constrained_qp", recorded)
+    df, y, _ = _tensor_data(3000)
+    model = _tensor(kind, C.cap(0.95, 1.05).with_interactions).fit(df, y)
+    assert model.result.converged
+    assert certified and all(certified)
+    held = _centred_on_training_rows(model, df, B_VALUES)
+    assert held.min() >= np.log(0.95) - 1e-9 and held.max() <= np.log(1.05) + 1e-9
+
+
+@pytest.mark.parametrize("kind", KINDS)
 def test_a_reaching_direction_rule_every_slice_keeps_changes_nothing(kind):
     """The slices rise least at the end of a spline partner's range, and no slope past it is read."""
     df, _ = _frame(6000)
@@ -814,6 +835,28 @@ def test_a_cap_reaches_a_held_level_on_what_is_scored():
     held = _centred_on_training_rows(reach, df, [{"r": "A"}, {"r": "B"}])
     assert held.min() >= lo - 1e-9 and held.max() <= hi + 1e-9
     assert held[1].max() > hi - 1e-6
+
+
+def test_a_cap_holds_on_a_held_level_that_nothing_smooths():
+    """Level B's responses sit at one value, so no row moves most of its curve's coefficients.
+
+    Left to drift, they grow until the curve, which adds them to almost nothing, leaves the cap.
+    """
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"a": rng.integers(0, 41, 4000) / 4.0, "r": rng.choice(["A", "B"], 4000)})
+    a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
+    y = rng.poisson(np.exp(0.5 + is_b * 0.5 * np.sin(a))).astype(float)
+    y[is_b & (a != 5.0)] = 0.0
+    other = sg.cat("r", base="A", constraint=C.cap(0.8, 1.25).with_interactions)
+    owner = sg.s("a", kind="ps", k=8)
+    model = sg.SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        spline_penalty=0.0,
+        terms=[owner, other, sg.interaction(owner, other)],
+    ).fit(df, y, max_iter=12)
+    ratio = np.diff(_slices(model, [{"r": "A"}, {"r": "B"}]), axis=0)
+    assert np.abs(ratio).max() <= np.log(1.25) + 1e-6
 
 
 @pytest.mark.parametrize("kind", KINDS)

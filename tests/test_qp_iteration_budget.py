@@ -89,6 +89,7 @@ def test_last_small_step_allows_gaussian_fit_to_reach_nonnegative_optimum():
 def _partial_gaussian_fit(monkeypatch, *, persistent=False, max_iter=6):
     from superglm.distributions import Gaussian
     from superglm.links import IdentityLink
+    from superglm.solvers import constrained_qp as qp
     from superglm.solvers.irls_direct import _qp, _search, fit_irls_direct
     from superglm.solvers.irls_state import _IRLSStepDecision
     from superglm.types import GroupSlice, LinearConstraintSet
@@ -130,6 +131,8 @@ def _partial_gaussian_fit(monkeypatch, *, persistent=False, max_iter=6):
             return _IRLSStepDecision(alpha=0.0, step_halvings=1, step_rejected=True)
         return select(**kwargs)
 
+    # Only the primal loop can run out of its budget here.
+    monkeypatch.setattr(qp, "_dual_active_set", lambda *args: None)
     monkeypatch.setattr(_qp, "solve_constrained_qp", force_partial)
     monkeypatch.setattr(_search, "_select_irls_trial", choose_trial)
     result, _ = fit_irls_direct(

@@ -2,10 +2,11 @@
 
 Solves ``min 0.5 beta' H beta - g' beta`` subject to ``A @ beta >= b`` with
 ``H`` positive semidefinite, by a primal active-set method (Nocedal and
-Wright, *Numerical Optimization*, 2nd ed., 2006, Algorithm 16.3). A
-rank-deficient ``H`` is rank-truncated by the shared rank policy, never
-regularized; a materially indefinite one is refused. ``active_set_init``
-warm-starts the working set from a previous solve.
+Wright, *Numerical Optimization*, 2nd ed., 2006, Algorithm 16.3) and a dual
+one (Goldfarb and Idnani, Math. Program. 27, 1983). A rank-deficient ``H`` is
+rank-truncated by the shared rank policy, never regularized; a materially
+indefinite one is refused. ``active_set_init`` warm-starts the working set
+from a previous solve.
 """
 
 from __future__ import annotations
@@ -1104,6 +1105,17 @@ class _WorkingBasis:
         stacked = np.column_stack([self.q, self.rows[row]])
         return int(np.linalg.matrix_rank(stacked)) > self.q.shape[1]
 
+    def coordinates(self, along: NDArray) -> NDArray:
+        """The weights of the working rows that sum to ``q @ along``."""
+        return _solve_triangular(self.r, along, check_finite=False) if along.size else along
+
+    def least_norm(self, target: NDArray) -> tuple[NDArray, NDArray]:
+        """The point of least norm where the working rows read ``target``, and its multipliers."""
+        if not target.size:
+            return np.zeros(self.q.shape[0]), target
+        along = _solve_triangular(self.r, target, trans="T", check_finite=False)
+        return self.q @ along, self.coordinates(along)
+
     def exchange(self, row: int, positions: NDArray) -> int | None:
         """Of the working rows at ``positions``, the one whose removal lets dependent row ``row``
         raise the rank, or ``None``.
@@ -1326,6 +1338,100 @@ def _zero_block_faces(
     return beta
 
 
+def _inverse_root(decomposition: RankDecomposition) -> NDArray | None:
+    """``S`` with ``S @ S.T`` the inverse that ``decomposition`` solves with, or ``None`` where
+    its entries leave the float64 range."""
+    if decomposition.equilibrated_solution_basis is not None:
+        return None
+    factor, basis = decomposition.cholesky_factor, decomposition.solution_basis
+    if factor is None:
+        values = decomposition.retained_values
+        return None if basis is None or values is None else basis / np.sqrt(values)
+    columns = decomposition.active_columns
+    root = np.zeros((decomposition.width, columns.size))
+    scale = np.diag(1.0 / decomposition.column_scale[columns])
+    root[columns] = _solve_triangular(factor, scale, lower=True, check_finite=False).T
+    return root
+
+
+def _dual_active_set(
+    decomposition: RankDecomposition,
+    start: NDArray,
+    A: NDArray,
+    b: NDArray,
+    warm: list[int],
+    tol: float,
+    structure: _ConstraintStructure,
+    faces: tuple[_ConstraintBlocks, dict[tuple[int, ...], bool], NDArray],
+) -> tuple[NDArray, list[int], int] | None:
+    """The optimum, its working rows and the steps taken, by the dual active-set method.
+
+    Goldfarb and Idnani (Math. Program. 27, 1983): from the unconstrained optimum ``start``, the
+    most violated row enters, and a working row whose multiplier would turn negative leaves
+    first. No point that meets the rows is needed, and a row in the working rows' span enters
+    only once one of them has left, so they stay independent. With ``root @ root.T = H^-1`` and
+    ``beta = start + root @ y`` it is the least ``||y||`` with ``A @ beta >= b``. A warm set keeps
+    its rows with nonnegative multipliers. ``None`` where no solution is found.
+    """
+    root = _inverse_root(decomposition)
+    if root is None or root.shape[1] < 2:  # SciPy's updates need two columns
+        return None
+    rows = A @ root
+    size = _row_norms(rows)
+    size = np.where(size > 0.0, size, 1.0)
+    rows /= size[:, None]
+    target = (b - A @ start) / size
+    rounding = _roundoff_tolerance(A.shape[1])
+    basis = _WorkingBasis(rows)
+    active = basis.start(warm)
+    y, multipliers = basis.least_norm(target[active])
+    while np.any(multipliers < 0.0):
+        for position in np.flatnonzero(multipliers < 0.0)[::-1].tolist():
+            active.pop(position)
+            basis.delete(position)
+        y, multipliers = basis.least_norm(target[active])
+    entering = -1
+    for used in range(1, _qp_iteration_budget(A) + 1):
+        if entering < 0:
+            beta = start + root @ y
+            # One step of iterative refinement on the working rows.
+            gap, _ = basis.least_norm((b[active] - A[active] @ beta) / size[active])
+            beta = _zero_block_faces(
+                beta + root @ gap, structure.scaled_rows[active], b, active, *faces
+            )
+            slack = _feasibility_slack(A, beta, b, abs_A=structure.abs_entries)
+            slack[active] = 0.0
+            entering = int(np.argmin(slack))
+            if slack[entering] >= -tol - rounding:
+                return beta, active, used
+        row = rows[entering]
+        along = basis.q.T @ row
+        step = row - basis.q @ along
+        fall = basis.coordinates(along)
+        length = float(step @ step)
+        full = part = np.inf
+        if _raises_rank(math.sqrt(length)):
+            full = (target[entering] - row @ y) / length
+        leaving = np.flatnonzero(fall > rounding * _maximum(np.abs(fall), 0.0))
+        if leaving.size:
+            ratios = multipliers[leaving] / fall[leaving]
+            first = int(np.argmin(ratios))
+            part, position = float(ratios[first]), int(leaving[first])
+        if part < full:
+            y = y + part * step
+            multipliers = np.delete(multipliers - part * fall, position)
+            active.pop(position)
+            basis.delete(position)
+        elif full < np.inf:
+            active.append(entering)
+            basis.insert(entering)
+            y, multipliers = basis.least_norm(target[active])
+            entering = -1
+        else:
+            return None  # no point meets every row
+    return None
+
+
 BLOCKING_TRACE_CHANNEL = "constrained_qp_blocking"
 
 
@@ -1439,9 +1545,14 @@ def solve_constrained_qp(
     the complete certificate rather than establish it. An exhausted or
     uncertified candidate is not converged.
 
+    Where the rows outnumber the coefficients they move, the dual method
+    (_dual_active_set) goes first, and the primal loop, below, follows where
+    it does not reach the certificate.
+
     Each active-set attempt gets max_iter iterations, by default
-    max(200, 4 * (number of constraint rows + number of coefficients)).
-    This limits work; active-set methods can visit many more faces.
+    max(200, 4 * (number of constraint rows + number of coefficients)), which
+    the dual method's cheaper steps always get. This limits work; active-set
+    methods can visit many more faces.
 
     The working rows stay linearly independent (Nocedal and Wright 2006,
     section 16.5): the ratio test takes the least step among rows that raise
@@ -1667,6 +1778,29 @@ def _solve_qp(
     # ``|A|`` is loop-invariant; only the ``|beta|`` matvec is per iteration.
     abs_A = structure.abs_entries
 
+    # --- The dual method ---
+    # Rows that outnumber the coefficients they move depend on one another, and many can meet
+    # at one point, where the primal loop takes steps of length zero. The dual method takes
+    # none, and needs no start that meets the rows.
+    blocks = structure.blocks
+    block_zero_face: dict[tuple[int, ...], bool] = {}
+    # Zero meets a row exactly when ``b_i <= 0``. The exact zero face below is a jump, not a
+    # step, so it is taken only where zero meets the rows it could break.
+    zero_meets = np.ones(blocks.width.size, dtype=bool)
+    if not conservative:
+        zero_meets[blocks.row_label[(b > 0.0) & (blocks.row_label >= 0)]] = False
+    dual = None
+    if m > blocks.width.sum() and not conservative:
+        warm = [] if active_set_init is None else list(active_set_init)
+        faces = (blocks, block_zero_face, zero_meets)
+        dual = _dual_active_set(decomposition, beta_unc, A, b, warm, tol, structure, faces)
+        if dual is not None and not _is_feasible(A, dual[0], b, tol, abs_A=abs_A):
+            dual = None
+    if dual is not None:
+        beta, active, used = dual
+        if _certifies_kkt_point(H_sym, g, beta, A, b, active, tol, abs_A, feasible=True)[0]:
+            return _result(beta, active, used)
+
     # --- Initialize active set ---
     # The working rows stay linearly independent in every solve; a warm set
     # is a hint, so a row dependent on those before it is left out.
@@ -1715,13 +1849,6 @@ def _solve_qp(
     # Saddle solves of a long solve on a large system (_SaddleUpdates).
     updates = None if kkt_may_be_singular else _SaddleUpdates(H_sym, structure.scaled_rows, tol)
     direct_solves = 0
-    blocks = structure.blocks
-    block_zero_face: dict[tuple[int, ...], bool] = {}
-    # Zero meets a row exactly when ``b_i <= 0``. The exact zero face below is a jump, not a
-    # step, so it is taken only where zero meets the rows it could break.
-    zero_meets = np.ones(blocks.width.size, dtype=bool)
-    if not conservative:
-        zero_meets[blocks.row_label[(b > 0.0) & (blocks.row_label >= 0)]] = False
     zero_meets_all = conservative or bool(np.all(b <= 0.0))
     if nonbinding or not zero_meets_all:
         departed.append(True)
@@ -2095,7 +2222,11 @@ def _solve_qp(
             conservative=conservative,
             departed=departed,
         )
-        return replace(retry, n_iter=used + retry.n_iter)
+        if retry.converged or dual is None:
+            return replace(retry, n_iter=used + retry.n_iter)
+    if dual is not None:
+        # It meets the rows, where the loop can have left them along a direction ``H`` is flat in.
+        beta, active, _ = dual
     result = _result(beta, active, used, converged=False)
     result._budget_hits = int(used == max_iter)
     return result
