@@ -45,7 +45,7 @@ from superglm._group_matrix._lookup_tables import (
     CROSS_DIAGONAL,
     CROSS_ROWS,
     CROSS_TABLE,
-    _cross_group,
+    _cross_job,
     _first_appearance,
     _gather_channels,
     _gather_sums,
@@ -53,6 +53,7 @@ from superglm._group_matrix._lookup_tables import (
     _row_cell_map,
     _same_partition,
     gather_jobs,
+    row_array,
 )
 from superglm._parallel import pooled_for, pooled_row_blocks, resolve_max_memory
 from superglm.distributional.layout import PredictorState, StackedLayout
@@ -74,7 +75,12 @@ _LEVERAGE_MAX_CELLS = 1 << 26
 _PRODUCT_ROWS = 2048
 # The compiled kernel every leverage job and every cross job calls (``pooled_for``'s ``kernels``).
 LEVERAGE_KERNELS = (_gather_channels,)
-CROSS_KERNELS = (_cross_group,)
+CROSS_KERNELS = (_cross_job,)
+# Groups of term pairs (:meth:`BinnedRows._cross_groups`) a cross job sweeps the rows for, and the
+# cells of their tables, where no pair's alone has more: enough that forming the rows' weights
+# is a small part of its sweep.
+_CROSS_JOB_GROUPS = 12
+_CROSS_JOB_CELLS = 1 << 16
 
 
 def binned_layout(layout: StackedLayout) -> bool:
@@ -215,16 +221,9 @@ class RowProducts:
         self._index = index
         self.n = n
 
-    @property
-    def gathered(self) -> bool:
-        """Whether every term is a gather, so a row's product adds its own table rows alone and
-        any span of rows holding it gives its bits; a dense term's product is a matrix product
-        over the rows asked for."""
-        return not self._dense
-
     def __call__(self, rows: slice) -> NDArray[np.float64]:
         start, stop, _ = rows.indices(self.n)
-        out = np.empty((stop - start, self._values.shape[1]), dtype=np.float64)
+        out = row_array(stop - start, self._values.shape[1])
         self.fill(start, stop, out)
         return out
 
@@ -325,7 +324,7 @@ class BinnedRows:
         """
         if not self._index_fits():
             return None
-        out = np.empty((len(self._terms), self.n, coefficients.shape[1]), dtype=np.float64)
+        out = row_array(len(self._terms), self.n, coefficients.shape[1])
         for q, block in enumerate(slices):
             products = self.row_products(q, coefficients[block])
             pooled_row_blocks(
@@ -523,64 +522,68 @@ class BinnedRows:
             self._leverage_plan = (forms, cells)
         return self._leverage_plan
 
-    def crosses(self, weights: NDArray, slices: tuple[slice, ...], width: int) -> NDArray | None:
+    def crosses(
+        self, first: NDArray, eta: NDArray, slices: tuple[slice, ...], width: int
+    ) -> NDArray | None:
         """``X' diag(W_j) X`` for every set ``j`` of packed row weights, as ``(J, P, P)``.
 
-        ``weights`` is ``(K(K+1)/2, n, J)`` C-order. Each term pair sweeps its index columns
-        once for all ``J`` sets, Li and Wood (2020)'s tables with ``J`` entries a cell: the
+        Channel ``c``'s weights are ``W[r, j] = sum_q first[q, r, c] eta[q, r, j]``, ``first``
+        ``(K, n, K(K+1)/2)`` and ``eta`` ``(K, n, J)``, both C-order. Each term pair's index columns
+        are swept once for all ``J`` sets, Li and Wood (2020)'s tables with ``J`` entries a cell: the
         1-D table of a pair reading the same rows, a 2-D table while it has no more cells
         than rows or both sides are one-hot, else the narrower support's rows, or a dense
-        term's, accumulated by the other side's (their Algorithms 1-3). Each pair is one
-        compiled task on the fit's crew writing its own block, so the bits do not depend on
-        the workers. None for weights or tables outside the range the group route reads
+        term's, accumulated by the other side's (their Algorithms 1-3). Each pair's sums take the
+        rows in row order and its block is its own, so the bits depend neither on the workers nor
+        on which job sweeps it. None for weights or tables outside the range the group route reads
         without its exact arithmetic (``_ssp_gram_needs_exact`` on the weights, tables and
         the factors ``B``, ``R`` the tables round; no route reads dense values exactly), or
         index or scratch past a quarter of ``max_memory``.
         """
-        section = self.cross_jobs(weights, slices, width)
+        section = self.cross_jobs(first, eta, slices, width)
         if section is None:
             return None
-        jobs, out, job_bytes = section
+        jobs, finish, job_bytes = section
         pooled_for(_run, jobs, job_bytes, kernels=CROSS_KERNELS)
-        return 0.5 * (out + np.transpose(out, (0, 2, 1)))
+        return finish()
 
     def cross_jobs(
-        self, weights: NDArray, slices: tuple[slice, ...], width: int
-    ) -> tuple[list[Callable[[], None]], NDArray, int] | None:
-        """:meth:`crosses` as one job per term pair, the array they fill and a job's scratch bytes.
+        self, first: NDArray, eta: NDArray, slices: tuple[slice, ...], width: int
+    ) -> tuple[list[Callable[[], None]], Callable[[], NDArray | None], int] | None:
+        """:meth:`crosses` as jobs, what reads its value once they have run, and a job's scratch bytes.
 
-        None where :meth:`crosses` declines. The array holds each pair's block and its
-        mirror, not yet symmetrised; the caller runs the jobs on the fit's crew.
+        None where :meth:`crosses` declines before any job runs. A job forms the rows' weights a
+        cache's worth at a time and takes them through its groups' tables, so no array holds
+        every row's; the caller runs the jobs on the fit's crew.
         """
         terms = self._flat_terms()
-        if not self._index_fits():
+        if not self._index_fits() or self._tables_need_exact():
             return None
-        n_sets = weights.shape[2]
-        if self._tables_need_exact() or _ssp_gram_needs_exact(weights.reshape(-1, n_sets)):
-            return None
-        # A group's job holds its table and one member's relabelled copy or sums at a time. The
+        n_sets = eta.shape[2]
+        # A job holds its groups' tables, and one member's relabelled copy or sums at a time. The
         # index, the plan this reader keeps and the pairs' own tables (which bound the cell maps
         # grouping forms) are charged before the plan is formed.
-        _pairs, cells = self._cross_pairs()
-        plan_bytes, plan_cells = self._cross_plan_bound()
-        kept = 4 * len(terms) * self.n + plan_bytes
-        if kept + 16 * max(cells, plan_cells) * n_sets > resolve_max_memory() // 4:
+        cells = self._cross_job_cells()
+        kept = 4 * len(terms) * self.n + self._cross_plan_bound()[0]
+        if kept + 16 * cells * n_sets > resolve_max_memory() // 4:
             return None
-        cells = max(cells, self._cross_groups()[1])
         codes = self._index()
-        heads, members, cell_codes, cell_maps, tables, meta = self._cross_packing(slices)
+        batches, *packed = self._cross_packing(slices)
         out = np.zeros((n_sets, width, width), dtype=np.float64)
-        jobs = [
-            partial(
-                _cross_group, head, rows, codes, cell_codes, cell_maps, tables, meta, weights, out
-            )
-            for head, rows in zip(heads, members, strict=True)
-        ]
-        return jobs, out, 16 * cells * n_sets
+        plain = [True] * len(batches)
+
+        def sweep(at: int) -> None:
+            plain[at] = _cross_job(*batches[at], codes, *packed, first, eta, out)
+
+        def finish() -> NDArray | None:
+            return 0.5 * (out + np.transpose(out, (0, 2, 1))) if all(plain) else None
+
+        jobs = [partial(sweep, at) for at in range(len(batches))]
+        return jobs, finish, 16 * cells * n_sets
 
     def _cross_packing(self, slices: tuple[slice, ...]) -> tuple:
-        """:meth:`_cross_groups` packed for :func:`_cross_group`: per group its ``head`` and
-        member rows, and the cell codes, cell maps, tables and table rows they index.
+        """:meth:`_cross_groups` packed for :func:`_cross_job`: per job its groups' heads, the
+        bounds of their members and the members, and then the cell codes, cell maps, tables and
+        table rows they index.
 
         Owner: this reader, for the coefficient ``slices`` it was packed at (one layout's);
         other slices pack afresh.
@@ -616,11 +619,15 @@ class BinnedRows:
                 t, u, form, x, y = pairs[lead]
                 own = sizes[x] if form == CROSS_DIAGONAL else sizes[x] * sizes[y]
                 channel = channels[(terms[t][0], terms[u][0])]
-                head = (form, x, 0, y, 0, 0, sizes[y], channel, own)
+                beside = 0 if form == CROSS_DIAGONAL else sizes[y]
+                head = (form, x, 0, y, 0, 0, beside, channel, own)
             else:
                 channel, cell_of_row, partition_cells = lead
                 if cell_of_row is None:
-                    head = (CROSS_ROWS, -1, 0, -1, 0, 0, 0, channel, 0)
+                    # A dense term's one pair: its own sums, for each set, are the cells.
+                    _t, _u, form, x, y = pairs[group[0][0]]
+                    rows_x = terms[x][1].width if form == CROSS_DIAGONAL else sizes[x]
+                    head = (CROSS_ROWS, -1, 0, -1, 0, 0, 0, channel, rows_x * terms[y][1].width)
                 else:
                     start = cell_codes(cell_of_row)
                     head = (
@@ -651,13 +658,15 @@ class BinnedRows:
                 )  # fmt: skip
             heads.append(head)
             members.append(rows)
-        # One array each for the heads and the member rows, sliced per group.
-        head_rows = np.array(heads, dtype=np.int64).reshape(-1, 9)
-        member_rows = np.array([row for rows in members for row in rows], dtype=np.int64)
-        bounds = np.cumsum([0] + [len(rows) for rows in members])
         packed = (
-            list(head_rows),
-            [member_rows.reshape(-1, 16)[a:b] for a, b in itertools.pairwise(bounds)],
+            [
+                (
+                    np.array([heads[g] for g in batch], dtype=np.int64),
+                    np.cumsum([0] + [len(members[g]) for g in batch], dtype=np.int64),
+                    np.array([row for g in batch for row in members[g]], dtype=np.int64),
+                )
+                for batch in self._cross_batches(heads)
+            ],
             np.ascontiguousarray(np.concatenate(code_parts), dtype=np.int32)
             if code_parts
             else np.zeros(0, dtype=np.int32),
@@ -667,6 +676,30 @@ class BinnedRows:
         )
         self._cross_packed = (slices, packed)
         return packed
+
+    def _cross_job_cells(self) -> int:
+        """The most cells a cross job's tables hold together: a bound on one group's, or more
+        where that is few and the rows many (``_CROSS_JOB_CELLS``)."""
+        group = max(self._cross_pairs()[1], self._cross_plan_bound()[1])
+        return max(group, min(self.n, _CROSS_JOB_CELLS))
+
+    def _cross_batches(self, heads: list[tuple]) -> list[list[int]]:
+        """The groups each cross job sweeps the rows for, as positions in ``heads``: one channel's,
+        in order, at most ``_CROSS_JOB_GROUPS`` and :meth:`_cross_job_cells`.
+
+        The partition reads the layout alone, so it is one at every worker count.
+        """
+        most = self._cross_job_cells()
+        batches: list[list[int]] = []
+        held, cells = None, 0
+        for g in sorted(range(len(heads)), key=lambda g: heads[g][7]):
+            channel, own = heads[g][7], heads[g][8]
+            if channel != held or cells + own > most or len(batches[-1]) == _CROSS_JOB_GROUPS:
+                batches.append([])
+                held, cells = channel, 0
+            batches[-1].append(g)
+            cells += own
+        return batches
 
     def _tables_need_exact(self) -> bool:
         """Whether a table, or a factor ``B``, ``R`` it rounds, is outside the range the group
@@ -772,9 +805,10 @@ class BinnedRows:
         An accumulating partition keeps each row's cell (int32) and an accumulating pair its
         two codes at each cell (int32; a partition has at most a cell a row), another member
         of a diagonal or table group a cell map (int64 a lead cell), each twice (the plan and
-        its packing), beside the packed tables, the groups' descriptor rows (``_cross_group``'s
-        ``head`` and ``members``, at most one each a pair) and the partitions' ranks. Owner:
-        this reader; it reads only the layout's fixed index columns and tables.
+        its packing), beside the packed tables, the jobs' descriptor rows (``_cross_job``'s
+        ``heads``, ``bounds`` and ``members``, at most a head, two bounds and a member a pair) and
+        the partitions' ranks. Owner: this reader; it reads only the layout's fixed index
+        columns and tables.
         """
         if self._cross_bound is not None:
             return self._cross_bound
@@ -804,7 +838,7 @@ class BinnedRows:
         self._cross_bound = (
             2 * plan
             + tables
-            + 8 * (9 + 16) * len(pairs)
+            + 8 * (9 + 16 + 2) * len(pairs)
             + 16 * sum(len(p.rank) for p in partitions),
             largest,
         )

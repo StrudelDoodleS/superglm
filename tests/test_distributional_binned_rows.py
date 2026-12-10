@@ -443,6 +443,16 @@ def _set_weights(layout, rng, sets: int = 3):
     return rng.normal(size=(channels, layout.predictors[0].design.n, sets))
 
 
+def _row_factors(weights):
+    """``(first, eta)`` whose ``sum_q first[q, :, c] eta[q]`` are the row weights ``weights[c]``."""
+    channels, n, _sets = weights.shape
+    return np.repeat(np.eye(channels)[:, None, :], n, axis=1), weights
+
+
+def _crosses(reader, weights, slices, width):
+    return reader.crosses(*_row_factors(weights), slices, width)
+
+
 def _absolute_grams(matrices, slices, weights):
     """``|X|' |W_j| |X|`` for every set: the scale of each Gram entry's rounding."""
     width = sum(matrix.shape[1] for matrix in matrices)
@@ -473,7 +483,7 @@ def test_crosses_equal_the_group_route_for_every_set(case):
     weights = _set_weights(layout, rng)
     width = layout.n_coefficients
     reader = br.binned_rows(layout)
-    got = reader.crosses(weights, slices, width)
+    got = _crosses(reader, weights, slices, width)
     forms = {form for _t, _u, form, _x, _y in reader._cross_pairs()[0]}
     if case != "compressed":
         assert forms == {br.CROSS_DIAGONAL, br.CROSS_TABLE, br.CROSS_ACCUMULATE}
@@ -491,12 +501,12 @@ def test_crosses_decline_exact_arithmetic_and_a_small_budget():
     layout, _matrices, slices, rng = _layout(2)
     reader = br.binned_rows(layout)
     weights = _set_weights(layout, rng)
-    assert reader.crosses(weights, slices, layout.n_coefficients) is not None
+    assert _crosses(reader, weights, slices, layout.n_coefficients) is not None
     with parallel_config(max_memory=1 << 16):
-        assert reader.crosses(weights, slices, layout.n_coefficients) is None
+        assert _crosses(reader, weights, slices, layout.n_coefficients) is None
     weights[0, 5, 1] = 1e-200
     assert _ssp_gram_needs_exact(weights.reshape(-1, weights.shape[2]))
-    assert reader.crosses(weights, slices, layout.n_coefficients) is None
+    assert _crosses(reader, weights, slices, layout.n_coefficients) is None
 
 
 def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
@@ -521,9 +531,9 @@ def test_crosses_keep_their_bits_at_every_worker_count():
     weights = _set_weights(layout, rng)
     reader = br.binned_rows(layout)
     with parallel_config(n_jobs=1):
-        serial = reader.crosses(weights, slices, layout.n_coefficients)
+        serial = _crosses(reader, weights, slices, layout.n_coefficients)
     with parallel_config(n_jobs=4):
-        pooled = reader.crosses(weights, slices, layout.n_coefficients)
+        pooled = _crosses(reader, weights, slices, layout.n_coefficients)
     np.testing.assert_array_equal(serial, pooled)
 
 
@@ -575,7 +585,7 @@ def test_crosses_read_the_range_of_the_factors_their_tables_round():
         if term.groups == (group,)
     )
     assert grouped_curvature(layout, weights[:, :, 0])[column, column] == N
-    assert reader.crosses(weights, slices, layout.n_coefficients) is None
+    assert _crosses(reader, weights, slices, layout.n_coefficients) is None
 
 
 @pytest.mark.parametrize("reader_pass", ["leverages", "crosses"])
@@ -590,7 +600,7 @@ def test_an_index_past_the_budget_is_declined_before_it_is_formed(reader_pass):
     assert index_bytes == 25_600
     inputs = {
         "leverages": (_inverse(layout, rng), slices),
-        "crosses": (_set_weights(layout, rng), slices, layout.n_coefficients),
+        "crosses": (*_row_factors(_set_weights(layout, rng)), slices, layout.n_coefficients),
     }[reader_pass]
     with parallel_config(max_memory=16 << 10):
         tracemalloc.start()
@@ -645,18 +655,18 @@ def _relabelled_layout():
     return layout, matrices, tuple(state.coefficient_slice for state in layout.predictors), rng
 
 
-def _shared_sums(reader, weights, slices, width):
-    """The cross jobs' blocks before symmetrising: the diagonal and table groups' alone, and all."""
-    jobs, out, _ = reader.cross_jobs(weights, slices, width)
-    groups, _ = reader._cross_groups()
-    for job, (lead, _members) in zip(jobs, groups, strict=True):
-        if isinstance(lead, int):
-            job()
-    tables = out.copy()
-    for job, (lead, _members) in zip(jobs, groups, strict=True):
-        if not isinstance(lead, int):
-            job()
-    return tables, 0.5 * (out + np.transpose(out, (0, 2, 1)))
+def _cross_blocks(reader, weights, slices, width, wanted):
+    """The blocks, before symmetrising, of the cross-product groups whose form is ``wanted``."""
+    batches, *packed = reader._cross_packing(slices)
+    out = np.zeros((weights.shape[2], width, width))
+    for heads, bounds, members in batches:
+        for g in np.flatnonzero([wanted(head) for head in heads]):
+            pairs = members[bounds[g] : bounds[g + 1]]
+            assert lookup_tables._cross_job(
+                heads[g : g + 1], np.array([0, len(pairs)]), pairs, reader._index(), *packed,
+                *_row_factors(weights), out,
+            )  # fmt: skip
+    return out
 
 
 def _own_tables(reader, weights, slices, width):
@@ -675,10 +685,13 @@ def _own_tables(reader, weights, slices, width):
             br._cross_operand(terms[x][1]),
             br._cross_operand(terms[y][1]),
         )
+        beside = 0 if form == br.CROSS_DIAGONAL else m_y
+        counts = np.zeros((m_x * max(1, beside), weights.shape[2]))
+        lookup_tables._hist_columns(codes[x], codes[y], beside, weights[channels[(q, r)]], counts)
         lookup_tables._pair_cross(
-            form, codes[x], codes[y], weights[channels[(q, r)]], table_x, table_y, m_x, m_y,
+            form, codes[x], codes[y], counts, table_x, table_y, m_x, m_y,
             w_x, w_y, hot_x, hot_y, x == t, out, slices[q].start + term_t.columns.start,
-            slices[r].start + term_u.columns.start, t != u, np.zeros((0, 0)),
+            slices[r].start + term_u.columns.start, t != u,
         )  # fmt: skip
     return out
 
@@ -699,14 +712,18 @@ def test_pairs_on_one_row_partition_share_their_row_sums(monkeypatch):
     reads = [read for _lead, members in groups for _pair, read in members]
     assert any(isinstance(read, np.ndarray) for read in reads)
     assert any(isinstance(read, tuple) for read in reads)
-    tables, crosses = _shared_sums(reader, weights, slices, width)
+    # A lead pair's head reads its terms' codes, a partition's its cells'.
+    tables = _cross_blocks(reader, weights, slices, width, lambda head: head[1] >= 0)
+    crosses = _crosses(reader, weights, slices, width)
     np.testing.assert_array_equal(tables, _own_tables(reader, weights, slices, width))
     bound = 2 * (weights.shape[1] + 16 * width) * U * _absolute_grams(matrices, slices, weights)
     for j in range(weights.shape[2]):
         assert np.all(np.abs(crosses[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
 
     monkeypatch.setattr(br.BinnedRows, "_cell_map", lambda self, lead, member, sizes: None)
-    unrelabelled, _ = _shared_sums(br.binned_rows(layout), weights, slices, width)
+    unrelabelled = _cross_blocks(
+        br.binned_rows(layout), weights, slices, width, lambda head: head[1] >= 0
+    )
     assert not np.array_equal(unrelabelled, tables)
     monkeypatch.undo()
     cells = br.BinnedRows._partition_cells
@@ -716,7 +733,7 @@ def test_pairs_on_one_row_partition_share_their_row_sums(monkeypatch):
         return cell_of_row, labels[::-1]
 
     monkeypatch.setattr(br.BinnedRows, "_partition_cells", misplaced)
-    _, misread = _shared_sums(br.binned_rows(layout), weights, slices, width)
+    misread = _crosses(br.binned_rows(layout), weights, slices, width)
     assert not all(
         np.all(np.abs(misread[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
         for j in range(weights.shape[2])
@@ -780,7 +797,7 @@ def test_two_partitions_join_in_scratch_proportional_to_their_rows():
     with parallel_config(max_memory=budget):
         tracemalloc.start()
         try:
-            got = reader.crosses(weights, slices, layout.n_coefficients)
+            got = _crosses(reader, weights, slices, layout.n_coefficients)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
@@ -828,7 +845,7 @@ def test_a_column_every_row_reads_alike_joins_an_accumulating_pair():
     ]
     assert any(-1 in (partitions[a].klass, partitions[b].klass) for a, b in accumulating)
     weights = _set_weights(layout, np.random.default_rng(64))
-    got = reader.crosses(weights, slices, layout.n_coefficients)
+    got = _crosses(reader, weights, slices, layout.n_coefficients)
     assert got is not None
     assert _crosses_match_the_group_route(layout, matrices, slices, got, weights)
 
@@ -870,17 +887,17 @@ def test_the_cross_plan_is_charged_against_max_memory_before_it_is_formed(case):
     index = 4 * len(fresh._flat_terms()) * fresh.n
     bound, bound_cells = fresh._cross_plan_bound()
     assert fresh._cross_groups()[1] <= bound_cells
-    scratch = 16 * max(fresh._cross_pairs()[1], bound_cells) * weights.shape[2]
+    scratch = 16 * fresh._cross_job_cells() * weights.shape[2]
     needed = index + bound + scratch
 
     short = br.binned_rows(layout)
     with parallel_config(max_memory=4 * needed - 4):
-        assert short.crosses(weights, slices, layout.n_coefficients) is None
+        assert _crosses(short, weights, slices, layout.n_coefficients) is None
     assert short._cross_groups_plan is None and short._cross_packed is None
 
     reader = br.binned_rows(layout)
     with parallel_config(max_memory=4 * needed):
-        assert reader.crosses(weights, slices, layout.n_coefficients) is not None
+        assert _crosses(reader, weights, slices, layout.n_coefficients) is not None
     kept = _kept_bytes([reader._cross_groups_plan, reader._cross_packed, reader._partitions])
     assert 0 < kept <= bound
 
@@ -1068,7 +1085,7 @@ def test_curves_and_lines_read_what_the_dense_rows_give(case, monkeypatch):
     assert _within(leverages, _dense_leverages(matrices, slices, inverse), width)
 
     weights = _set_weights(layout, rng)
-    crosses = reader.crosses(weights, slices, width)
+    crosses = _crosses(reader, weights, slices, width)
     assert _crosses_match_the_dense_rows(matrices, slices, crosses, weights)
     np.testing.assert_array_equal(crosses, np.transpose(crosses, (0, 2, 1)))
 
@@ -1089,29 +1106,141 @@ def test_a_diagonal_pair_reads_every_block_of_its_rows():
     out = np.zeros((4, 5, 5))
     lookup_tables._pair_cross(
         br.CROSS_DIAGONAL, np.zeros(0, np.int32), np.zeros(0, np.int32), weights, left, right,
-        n, n, 2, 3, False, False, True, out, 0, 2, False, weights,
+        n, n, 2, 3, False, False, True, out, 0, 2, False,
     )  # fmt: skip
     expected = np.einsum("rj,ra,rb->jab", weights, left, right)
     scale = np.einsum("rj,ra,rb->jab", abs(weights), abs(left), abs(right))
     assert np.all(np.abs(out[:, :2, 2:] - expected) <= 2 * (n + 16) * U * scale)
 
 
+def test_a_cross_job_reads_every_block_of_its_rows():
+    """Row weights are formed a block of ``CROSS_BLOCK_ROWS`` rows at a time: past two blocks, the
+    last ragged, every form's products (tables, accumulated rows, two lines) read every row.
+    Mutation check: a block left out."""
+    n = 2 * lookup_tables.CROSS_BLOCK_ROWS + 37
+    layout, matrices, slices, rng = _term_layout(*TERMS["curves_and_lines"][:2], n=n)
+    weights = _set_weights(layout, rng)
+    got = _crosses(br.binned_rows(layout), weights, slices, layout.n_coefficients)
+    assert _crosses_match_the_dense_rows(matrices, slices, got, weights)
+
+
+@pytest.mark.parametrize("groups", [2, 100])
+@pytest.mark.parametrize("case", ["K2", "K3", "lines"])
+def test_cross_jobs_are_the_layouts_whatever_the_workers(case, groups, monkeypatch):
+    """Which groups a job sweeps reads the layout alone: each pair's group is in one job, a job's
+    groups are of one channel, and together they hold no more cells than the memory bound
+    charges a job. Mutation checks: a partition that follows the workers, one that mixes
+    channels, one that drops its last job and one that holds any number of cells."""
+    monkeypatch.setattr(br, "_CROSS_JOB_GROUPS", groups)
+    if case == "lines":
+        layout, _matrices, slices, _rng = _term_layout(*TERMS["curves_and_lines"][:2])
+    else:
+        layout, _matrices, slices, _rng = _layout(int(case[1]), dense=False)
+    partitions = []
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            reader = br.binned_rows(layout)
+            partitions.append(reader._cross_packing(slices)[0])
+    for one, four in zip(*partitions, strict=True):
+        for held, other in zip(one, four, strict=True):
+            np.testing.assert_array_equal(held, other)
+    pairs = []
+    for heads, bounds, members in partitions[0]:
+        assert len(heads) <= br._CROSS_JOB_GROUPS and len(set(heads[:, 7])) == 1
+        assert heads[:, 8].sum() <= reader._cross_job_cells()
+        assert bounds[-1] == len(members)
+        pairs += [tuple(row) for row in members[:, 10:12]]
+    assert len(partitions[0]) > 1
+    assert len(set(pairs)) == len(pairs) == len(reader._cross_pairs()[0])
+
+
+def test_one_row_weight_out_of_range_declines_the_crosses():
+    """A product past the range the group route reads without exact arithmetic, on the last row,
+    in the last channel and of the last set, declines the cross-products, as the weights it
+    comes from would; inside the range they form. Mutation checks: the range read on the
+    first block, on the first channel's jobs, or not at all."""
+    n = lookup_tables.CROSS_BLOCK_ROWS + 37
+    layout, _matrices, slices, rng = _term_layout(*TERMS["curves_and_lines"][:2], n=n)
+    first, eta = _row_factors(_set_weights(layout, rng))
+    reader = br.binned_rows(layout)
+    for factor, formed in ((2.0**-64, True), (2.0**-65, False), (np.nan, False), (np.inf, False)):
+        eta[-1, -1, -1], first[-1, -1, -1] = 2.0**-64, factor
+        got = reader.crosses(first, eta, slices, layout.n_coefficients)
+        assert (got is not None) is formed
+
+
+def test_the_hessians_cross_products_hold_no_array_of_every_rows_weights():
+    """The weights of every row, channel and direction together would outweigh all else the
+    cross-products hold; each job forms its rows' in blocks, so the peak is the predictor
+    directions and the products. Mutation check: the weights formed whole before the sweeps."""
+    from superglm.distributional.smoothing.derivatives import _binned_crosses
+
+    sets, n = 8, 20_000
+    layout, _matrices, slices, rng = _term_layout(*TERMS["curves_of_two_levels"][:2], n=n)
+    reader = br.binned_rows(layout)
+    first = rng.normal(size=(2, n, 3))
+    directions = rng.normal(size=(layout.n_coefficients, sets))
+
+    def crosses():
+        return _binned_crosses(layout, reader, list(first), directions, slices, None, first)[0]
+
+    reference = crosses()
+    tracemalloc.start()
+    try:
+        repeated = crosses()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(repeated, reference)
+    directions_bytes, weights_bytes = 8 * 2 * n * sets, 8 * 3 * n * sets
+    assert peak < directions_bytes + weights_bytes // 2
+
+
+def test_an_absolute_contraction_reads_no_row_of_a_predictor_with_zero_weights():
+    """Work count: a predictor whose row weights are all zero, as a family's closed-form
+    derivatives leave its certificate, adds exact zeros, so its row products are not formed."""
+    from superglm.distributional.smoothing.derivatives import _absolute_contraction
+
+    layout, _matrices, slices, rng = _term_layout(*TERMS["curves_and_lines"][:2])
+    reader = br.binned_rows(layout)
+    directions = rng.normal(size=(layout.n_coefficients, 4))
+    weights = rng.uniform(size=(reader.n, 2))
+    weights[:, 0] = 0.0
+    read = []
+
+    class Counted:
+        n = reader.n
+
+        @staticmethod
+        def row_products(q, coefficients):
+            read.append(q)
+            return reader.row_products(q, coefficients)
+
+    total = _absolute_contraction(Counted, directions, weights, slices, 97)
+    assert read == [1]
+    rows = np.abs(reader.row_products(1, directions[slices[1]])(slice(0, reader.n)))
+    np.testing.assert_allclose(total, rows.T @ weights[:, 1], rtol=2 * reader.n * U)
+    assert not np.any(_absolute_contraction(Counted, directions, 0.0 * weights, slices, 97))
+    assert read == [1]
+
+
+@pytest.mark.pins_behaviour
 def test_an_interactions_term_pairs_do_not_grow_with_its_levels():
-    """Work count: the leverages gather one entry a row for each term pair, and the cross-products
-    sweep the rows once for each, so an interaction of 12 levels costs the rows no more than one
-    of 2. A term for each curve gives 11 times the pairs of its own."""
+    """Pins a work count: the leverages gather one entry a row for each term pair, and the
+    cross-products sweep the rows once for each, so an interaction of 12 levels costs the rows no
+    more than one of 2. A term for each curve gives 11 times the pairs of its own."""
     counts = []
     for levels in (2, 12):
-        layout, _matrices, slices, rng = _term_layout(
+        layout, *_ = _term_layout(
             ({"x": _x(), "z": _x(5), **_cats("l")}, _by(("x", "l"))),
             ({"x": _x(4)}, {}),
             levels=levels,
         )
         reader = br.binned_rows(layout)
-        jobs, _out, _bytes = reader.cross_jobs(
-            _set_weights(layout, rng), slices, layout.n_coefficients
+        groups, _ = reader._cross_groups()
+        counts.append(
+            (len(reader._leverage_pairs()[0]), len(reader._cross_pairs()[0]), len(groups))
         )
-        counts.append((len(reader._leverage_pairs()[0]), len(reader._cross_pairs()[0]), len(jobs)))
     assert counts[0] == counts[1]
     assert counts[0][0] == 7 * 8 // 2
 
@@ -1133,7 +1262,7 @@ def test_lines_past_the_memory_bound_keep_the_row_products():
     inverse, weights = _inverse(layout, rng), _set_weights(layout, rng)
     passes = {
         "leverages": (inverse, slices),
-        "crosses": (weights, slices, layout.n_coefficients),
+        "crosses": (*_row_factors(weights), slices, layout.n_coefficients),
         "direction_rows": (inverse, slices),
     }
     assert all(getattr(reader, name)(*inputs) is not None for name, inputs in passes.items())
@@ -1165,7 +1294,7 @@ def test_a_pair_whose_columns_every_row_reads_alike_accumulates_one_cell():
     # The intercept, ``x`` and ``z``, and the second predictor's intercept and ``x``.
     reader._index()[:] = np.array([0, 0, 1, 0, 2])[:, None]
     weights = _set_weights(layout, rng)
-    got = reader.crosses(weights, slices, layout.n_coefficients)
+    got = _crosses(reader, weights, slices, layout.n_coefficients)
     read = [(q, term.table[code]) for (q, term), code in zip(reader._flat_terms(), (0, 0, 1, 0, 2))]
     rows = [np.concatenate([row for p, row in read if p == q]) for q in range(2)]
     matrices = [np.tile(row, (reader.n, 1)) for row in rows]
@@ -1188,7 +1317,7 @@ def test_curves_and_lines_keep_their_bits_at_every_worker_count(case, monkeypatc
             found.append(
                 (
                     reader.leverages(inverse, slices),
-                    reader.crosses(weights, slices, layout.n_coefficients),
+                    _crosses(reader, weights, slices, layout.n_coefficients),
                     reader.direction_rows(coefficients, slices),
                 )
             )

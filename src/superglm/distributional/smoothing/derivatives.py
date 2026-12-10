@@ -34,7 +34,11 @@ from numpy.typing import NDArray
 
 import superglm.distributional.kernels._curvature_direction as curvature_kernels
 from superglm._group_matrix._group_matrix_algebra import PassFactors
-from superglm._group_matrix._lookup_tables import cross_weights
+from superglm._group_matrix._lookup_tables import (
+    _add_direction_forms,
+    _row_dots,
+    row_array,
+)
 from superglm._parallel import parallel_config, pooled_for, resolve_max_memory, section_threads
 from superglm.distributional._row_design import (
     BoundedPredictorMatrix,
@@ -112,7 +116,8 @@ _FAMILY_LANES = 4
 #: Rows per task of a family's compiled third-derivative rows. Fixed, so the partition does
 #: not depend on the workers; small, because a positive row's series costs many zero rows.
 _THIRD_ROW_BLOCK = 1 << 12
-#: Rows per task of the gradient pass's row-wise leverage terms (``_row_contractions``).
+#: Rows per task of the passes' row-wise leverage terms (``_row_contractions``,
+#: ``_second_contractions``).
 _CONTRACTION_ROWS = 1 << 15
 #: Which terminal curvature ``laml_derivatives`` differentiates: always the
 #: observed one, or whatever the fit accepted (see the module docstring).
@@ -421,54 +426,50 @@ def _binned_crosses(
     """``X' V_k X`` as ``(m, P, P)``, ``V_k = sum_q (X_q beta_k) D1_q``, all directions per sweep.
 
     ``BinnedRows.cross_jobs`` reads each term pair's index columns once for a set of
-    directions, the sets sized to keep their row weights within a quarter of ``max_memory``.
-    Where it declines, each direction is one Gram on the group route, sharing one set of pass
-    factors. Also returns the predictor directions ``X_q beta_k`` as ``(K, n, m)`` when one
-    set holds every direction (else None), for the Hessian pass's row loop, and the value of
-    ``beside(section)``, the family's evaluation, which runs the first set's jobs beside its
-    own (``_beside``), or alone without ``section`` where no set has jobs. ``stacked`` is
-    ``first`` as one C-ordered ``(K, n, c)`` float64 array where the caller holds one.
+    directions, the sets sized to keep their predictor directions within a quarter of
+    ``max_memory``. Where it declines, each direction is one Gram on the group route, sharing
+    one set of pass factors. Also returns the predictor directions ``X_q beta_k`` as
+    ``(K, n, m)`` when one set holds every direction (else None), for the Hessian pass's row
+    loop, and the value of ``beside(section)``, the family's evaluation, which runs the first
+    set's jobs beside its own (``_beside``), or alone without ``section`` where no set has
+    jobs. ``stacked`` is ``first`` as one C-ordered ``(K, n, c)`` float64 array where the caller
+    holds one.
     """
     width = layout.n_coefficients
     count = directions.shape[1]
     n_observations, n_channels = first[0].shape
-    every_row = slice(0, tables.n)
-    per_direction = 8 * n_observations * (n_channels + len(first))
-    batch = max(1, min(count, resolve_max_memory() // 4 // per_direction))
+    batch = max(1, min(count, resolve_max_memory() // 4 // (8 * n_observations * len(first))))
     crosses = np.empty((count, width, width), dtype=np.float64)
     factors = PassFactors()
     if stacked is None:
         stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
+
+    def grouped(k: int) -> NDArray[np.float64]:
+        """Direction ``k``'s ``X' V_k X`` on the group route."""
+        weights = np.zeros((n_channels, n_observations), dtype=np.float64)
+        for q, derivative in enumerate(first):
+            rows = tables.row_products(q, directions[slices[q], k : k + 1])
+            with np.errstate(over="ignore", invalid="ignore"):
+                weights += derivative.T * rows(slice(0, n_observations))[:, 0]
+        if not np.all(np.isfinite(weights)):
+            raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
+        return grouped_curvature(layout, weights, factors=factors)
+
     kept, value, pending = None, None, beside
     for start in range(0, count, batch):
         stop = min(start + batch, count)
-        weights = np.empty((n_channels, n_observations, stop - start), dtype=np.float64)
         eta = tables.direction_rows(directions[:, start:stop], slices)
-        if eta is not None:
-            finite = cross_weights(stacked, eta, weights)
-        else:
-            weights[...] = 0.0
-            for q, derivative in enumerate(first):
-                local = tables.row_products(q, directions[slices[q], start:stop])(every_row)
-                weights += derivative.T[:, :, None] * local[None, :, :]
-            finite = bool(np.all(np.isfinite(weights)))
-        if not finite:
-            raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
-        section = tables.cross_jobs(weights, slices, width)
-        if section is None:
-            block = np.stack(
-                [
-                    grouped_curvature(layout, weights[:, :, k], factors=factors)
-                    for k in range(stop - start)
-                ]
-            )
-        else:
-            jobs, out, job_bytes = section
+        section = None if eta is None else tables.cross_jobs(stacked, eta, slices, width)
+        block = None
+        if section is not None:
+            jobs, finish, job_bytes = section
             if pending is None:
                 pooled_for(_call, jobs, job_bytes, kernels=CROSS_KERNELS)
             else:
                 value, pending = pending(_Section(jobs, job_bytes, CROSS_KERNELS)), None
-            block = 0.5 * (out + np.transpose(out, (0, 2, 1)))
+            block = finish()
+        if block is None:
+            block = np.stack([grouped(k) for k in range(start, stop)])
         crosses[start:stop] = block
         if stop - start == count:
             kept = eta
@@ -595,7 +596,7 @@ def _beside(
             lanes = [partial(_at_one_level, lane) for lane in lanes]
         lead = 1 if jobs and not all(kernel.signatures for kernel in kernels) else 0
         items = [*jobs[:lead], *lanes, *jobs[lead:]]
-        pooled_for(_call, items, max(job_bytes, work.chunk_bytes), kernels=kernels)
+        pooled_for(_call, items, max(job_bytes, work.chunk_bytes), kernels=kernels, long_items=True)
         return work.join()
     for lane in work.lanes:
         lane()
@@ -611,43 +612,36 @@ def _absolute_contraction(
     slices: tuple[slice, ...],
     chunk: int,
 ) -> NDArray[np.float64]:
-    """``sum_q |X_q directions|' row_weights[:, q]``; all-zero weights read no row.
+    """``sum_q |X_q directions|' row_weights[:, q]``; no row is read of a predictor whose weights
+    are all zero.
 
     A predictor's span of whole row chunks is a task on the fit's crew, which forms each
     chunk's sum as one loop over the chunks forms it; the sums join the total in predictor
-    and row order, so the bits do not depend on the workers. A gathered predictor's products
-    are formed once for the span, a row's product reading its own row alone. A span's
-    products and the sums a window of spans holds each stay within ``_HELD_ADDEND_BYTES``,
-    however many directions and rows there are.
+    and row order, so the bits do not depend on the workers. The sums a window of spans holds
+    stay within ``_HELD_ADDEND_BYTES``, however many directions and rows there are.
     """
     width = directions.shape[1]
     total = np.zeros(width, dtype=np.float64)
-    if not np.any(row_weights):
-        return total
-    products = [tables.row_products(q, directions[block]) for q, block in enumerate(slices)]
+    read = [q for q in range(len(slices)) if np.any(row_weights[:, q])]
+    products = {q: tables.row_products(q, directions[slices[q]]) for q in read}
     span_rows = min(_CONTRACTION_ROWS, _HELD_ADDEND_BYTES // (8 * max(1, width)))
     span = chunk * max(1, span_rows // chunk)
-    items = [(q, start) for q in range(len(slices)) for start in range(0, tables.n, span)]
+    items = [(q, start) for q in read for start in range(0, tables.n, span)]
 
     def contract(item: tuple[int, int]) -> list[NDArray[np.float64]]:
         q, start = item
         stop = min(start + span, tables.n)
-        formed = products[q](slice(start, stop)) if products[q].gathered else None
         sums = []
         for first in range(start, stop, chunk):
             rows = slice(first, min(first + chunk, stop))
-            local = (
-                products[q](rows)
-                if formed is None
-                else formed[rows.start - start : rows.stop - start]
-            )
-            sums.append(np.abs(local).T @ row_weights[rows, q])
+            local = products[q](rows)
+            sums.append(np.abs(local, out=local).T @ row_weights[rows, q])
         return sums
 
     held = 8 * max(1, width) * (span // chunk)
     window = max(2 * section_threads(), _HELD_ADDEND_BYTES // held)
     for group in itertools.batched(items, window):
-        for sums in pooled_for(contract, list(group), 16 * span * max(1, width)):
+        for sums in pooled_for(contract, list(group), 16 * chunk * max(1, width)):
             for part in sums:
                 total += part
     return total
@@ -697,6 +691,47 @@ def _row_contractions(
     starts = list(range(0, n_observations, _CONTRACTION_ROWS))
     pooled_for(block, starts, 32 * _CONTRACTION_ROWS * leverages.shape[1])
     return weighted, absolute, trace, first_leverage, certificate_leverage
+
+
+def _second_contractions(
+    p: _GradientPass,
+    second: Mapping[tuple[int, int], NDArray[np.float64]],
+    second_certificate: Mapping[tuple[int, int], NDArray[np.float64]],
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None, NDArray[np.float64] | None, float]:
+    """Each row's terms of the second derivatives' contractions, with ``G_i`` its leverage blocks.
+
+    ``(Q, C, N, s)``: ``Q[qr, i] = <D2_qr[i], G_i>_w`` for each packed pair, ``C[qr, i] =
+    <C2_qr[i], |G_i|>_w``, ``N[q, i] = tr(G_i) <C1_q[i], w>`` and ``s = sum_i sqrt(tr G_i)
+    <|G_i w|, ||D1[i]||>``. Certificates that are zero on every row (a closed form's) leave
+    ``C`` None, or ``N`` None and ``s`` zero. Blocks of ``_CONTRACTION_ROWS`` rows are tasks on
+    the fit's crew, each writing only its rows.
+    """
+    n_observations, k_parameters = p.eta.shape
+    pairs = packed_pairs(k_parameters)
+    second_rows = row_array(len(pairs), n_observations)
+    second_certified = any(_nonzero(second_certificate[pair]) for pair in pairs)
+    error_rows = row_array(len(pairs), n_observations) if second_certified else None
+    norm_rows = row_array(k_parameters, n_observations) if p.first_certified else None
+    shares = row_array(n_observations if p.first_certified else 0)
+
+    def block(start: int) -> None:
+        rows = slice(start, min(start + _CONTRACTION_ROWS, n_observations))
+        for at, pair in enumerate(pairs):
+            _row_dots(p.weighted_blocks[rows], second[pair][rows], second_rows[at, rows])
+            if error_rows is not None:
+                error = second_certificate[pair][rows]
+                _row_dots(p.absolute_weighted_blocks[rows], error, error_rows[at, rows])
+        if norm_rows is None:
+            return
+        for q in range(k_parameters):
+            norm_rows[q, rows] = (p.first_certificate[q][rows] @ p.weights) * p.leverage_trace[rows]
+        size = np.sqrt(sum(p.first[q][rows] * p.first[q][rows] for q in range(k_parameters)))
+        _row_dots(p.absolute_weighted_blocks[rows], size, shares[rows])
+        shares[rows] *= np.sqrt(p.leverage_trace[rows])
+
+    starts = list(range(0, n_observations, _CONTRACTION_ROWS))
+    pooled_for(block, starts, 32 * _CONTRACTION_ROWS * len(pairs))
+    return second_rows, error_rows, norm_rows, float(np.sum(shares))
 
 
 def _leverage_blocks(
@@ -1060,7 +1095,7 @@ def _analytic_second_derivatives(
     stacked = getattr(family, "stacked_curvature_directions", False) is True
     chunk = min(curvature_kernels.STACKED_ROW_CHUNK, n_observations) if stacked else n_observations
     channels = k_parameters * (k_parameters + 1) // 2
-    values = np.empty((len(pairs), n_observations, channels), dtype=np.float64)
+    values = row_array(len(pairs), n_observations, channels)
     starts = list(range(0, n_observations, chunk))
     whole = chunk == n_observations
     held: dict[str, NDArray[np.float64]] = {}
@@ -1105,7 +1140,8 @@ def _analytic_second_derivatives(
             raise _ChunkRefusedError
         with lock:  # the first block with a certificate allocates the whole one
             if "certificate" not in held:
-                held["certificate"] = np.zeros_like(values)
+                held["certificate"] = row_array(*values.shape)
+                held["certificate"][:] = 0.0
         held["certificate"][:, start:stop] = row_certificate
 
     def finish() -> tuple[dict, dict]:
@@ -1811,15 +1847,9 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         p.quadratic,
         p.trace,
     )
-    beta_k, weights = p.beta_k, p.weights
-    weighted_blocks, absolute_weighted_blocks = p.weighted_blocks, p.absolute_weighted_blocks
-    first, first_certificate = p.first, p.first_certificate
-    third_vector, certificate_leverage, leverage_trace = (
-        p.third_vector,
-        p.certificate_leverage,
-        p.leverage_trace,
-    )
-    channels = weighted_blocks.shape[1]
+    beta_k, first = p.beta_k, p.first
+    third_vector, certificate_leverage = p.third_vector, p.certificate_leverage
+    channels = p.weighted_blocks.shape[1]
 
     # Predictor directions and derivative row weights depend on the number of smoothing
     # components. The dense route keeps both to a bounded row chunk; the binned route reads
@@ -1829,56 +1859,32 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     fourth_certificate = np.zeros((count, count), dtype=np.float64)
     chunk = matrix_row_chunk(matrices, _ROW_CHUNK)
     starts = list(range(0, n_observations, chunk))
-    # A certificate that is zero on every row (a closed form's) adds exact zeros to its
-    # sums, so its products are not formed and its sums stay at zero.
-    first_certified = p.first_certified
-    second_certified = any(_nonzero(certificate) for certificate in second_certificate.values())
+    second_rows, error_rows, norm_rows, drift_base = _second_contractions(
+        p, second, second_certificate
+    )
 
-    def chunk_terms(rows: slice, directions: list[NDArray[np.float64]]) -> list:
-        """One row chunk's addends of the three sums below, in the order they are added."""
-        absolute_directions = [np.abs(direction) for direction in directions]
-        # Q_qr = <D2_qr, G>_w (and its certificate's) once per unordered pair.
-        second_leverage = {
-            pair: np.sum(weighted_blocks[rows] * values[rows], axis=1)
-            for pair, values in second.items()
-        }
-        second_certificate_leverage = (
-            {
-                pair: np.sum(absolute_weighted_blocks[rows] * values[rows], axis=1)
-                for pair, values in second_certificate.items()
-            }
-            if second_certified
-            else {}
-        )
-        terms: list = []
-        for q in range(k_parameters):
-            if first_certified:
-                certificate_weight = (first_certificate[q][rows] @ weights) * leverage_trace[rows]
-                terms.append(absolute_directions[q].T @ certificate_weight)
-            else:
-                terms.append(None)
-            for r in range(k_parameters):
-                pair = (q, r) if q <= r else (r, q)
-                terms.append((directions[q] * second_leverage[pair][:, None]).T @ directions[r])
-                if not second_certified:
-                    terms.append(None)
-                    continue
-                terms.append(
-                    (absolute_directions[q] * second_certificate_leverage[pair][:, None]).T
-                    @ absolute_directions[r]
-                )
+    def chunk_terms(rows: slice, directions: NDArray[np.float64], base: int = 0) -> list:
+        """One row chunk's addends of the three sums above; ``directions``' row 0 is ``base``."""
+
+        def form(weights: NDArray[np.float64], absolute: bool) -> NDArray[np.float64]:
+            out = np.zeros((count, count), dtype=np.float64)
+            _add_direction_forms(rows.start, rows.stop, directions, base, weights, absolute, out)
+            return out
+
+        terms = [form(second_rows, False), None if error_rows is None else form(error_rows, True)]
+        if norm_rows is not None:
+            local = np.abs(directions[:, rows.start - base : rows.stop - base])
+            terms += [local[q].T @ norm_rows[q, rows] for q in range(k_parameters)]
         return terms
 
     def add(terms: list) -> None:
         nonlocal hessian_error_norm, fourth_trace, fourth_certificate
-        addends = iter(terms)
-        for _q in range(k_parameters):
-            if (error := next(addends)) is not None:
-                hessian_error_norm += error
-            for _r in range(k_parameters):
-                fourth_trace += next(addends)
-                if (bound := next(addends)) is not None:
-                    fourth_certificate += bound
+        trace_part, error_part, *norm_parts = terms
+        fourth_trace += trace_part
+        if error_part is not None:
+            fourth_certificate += error_part
+        for part in norm_parts:
+            hessian_error_norm += part
 
     if p.tables is None:
         crosses = np.zeros((count, width, width), dtype=np.float64)
@@ -1892,7 +1898,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
             for q in range(k_parameters):
                 packed += directions[q][:, :, None] * first[q][rows, None, :]
             crosses += _cross_all(local, slices, packed, width)
-            add(chunk_terms(rows, directions))
+            add(chunk_terms(rows, np.stack(directions), start))
     else:
         row_products = [
             p.tables.row_products(q, p.coefficient_directions[slices[q]])
@@ -1905,13 +1911,15 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         def chunk_task(start: int) -> list[NDArray]:
             rows = slice(start, min(start + chunk, n_observations))
             if kept is None:
-                return chunk_terms(rows, [products(rows) for products in row_products])
-            return chunk_terms(rows, [kept[q, rows] for q in range(k_parameters)])
+                return chunk_terms(
+                    rows, np.stack([products(rows) for products in row_products]), start
+                )
+            return chunk_terms(rows, kept)
 
         # The crew holds a window's addends until the reduction reaches them, so windows of
         # chunks keep what is held within _HELD_ADDEND_BYTES however many chunks there are.
-        scratch = 8 * chunk * (4 * k_parameters * count + 4 * channels)
-        held = 8 * (count * count + 16) * k_parameters * (2 * k_parameters + 1)
+        scratch = 8 * chunk * 4 * k_parameters * count
+        held = 8 * (2 * count * count + k_parameters * count + 16)
         window = max(2 * section_threads(), _HELD_ADDEND_BYTES // held)
         for group in itertools.batched(starts, window):
             for terms in pooled_for(chunk_task, list(group), scratch):
@@ -1941,21 +1949,15 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         spectrum = np.linalg.eigvalsh(root @ hessian @ root)
         return hessian, inverse @ hessian, float(np.max(np.abs(spectrum), initial=0.0))
 
-    by_direction = pooled_for(direction, list(range(count)), 8 * 5 * width * width)
+    by_direction = pooled_for(direction, list(range(count)), 8 * 5 * width * width, long_items=True)
     hessians = [hessian for hessian, _, _ in by_direction]
     products = [product for _, product, _ in by_direction]
     relative_norm = np.array([norm for _, _, norm in by_direction])
     # eta_kl drift through H_l's error: ||X_i delta beta_kl|| <= sqrt(tr G_i) e_l
-    # ||H^1/2 beta_k||, with ||H^1/2 beta_k||^2 = -lambda_k (S_k beta) . beta_k.
-    drift_base = 0.0
-    if measured:
-        first_norm = np.sqrt(sum(first[q] * first[q] for q in range(k_parameters)))
-        drift_base = float(
-            np.sum(
-                np.sqrt(leverage_trace)[:, None] * absolute_weighted_blocks * first_norm,
-                dtype=np.float64,
-            )
-        )
+    # ||H^1/2 beta_k||, with ||H^1/2 beta_k||^2 = -lambda_k (S_k beta) . beta_k; the rows'
+    # share of it, sum_i sqrt(tr G_i) <|G_i w|, ||D1[i]||>, is ``drift_base``.
+    if not measured:
+        drift_base = 0.0
     direction_h_norm = np.sqrt(
         np.maximum(
             [-lambda_values[k] * float(penalty_beta[k] @ beta_k[k]) for k in range(count)], 0.0
@@ -1963,7 +1965,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     )
 
     # Fourth-derivative contractions for every pair at once: sum_i <V_kl[i], G_i>_w
-    # = beta_kl . v (v = sum_q X_q' P_q) + K^2 GEMMs of eta_k Q_qr eta_l, with
+    # = beta_kl . v (v = sum_q X_q' P_q) + sum_qr eta_k Q_qr eta_l, with
     # Q_qr[i] = <D2_qr[i], G_i>_w; the certificate splits the same way in |.|.
     flat = np.stack([product.ravel() for product in products])
     flat_transposed = np.stack([product.T.ravel() for product in products])
