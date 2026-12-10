@@ -658,6 +658,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/solver/chunks.py::_compiled_one_table_set": (
         "test_distributional_joint_tables.py::test_a_one_set_pass_hands_the_pool_its_rows_and_its_tables"
     ),
+    "distributional/solver/chunks.py::joint_least_squares": (
+        "test_lss_large_effect.py::test_a_start_is_the_one_full_matrices_give"
+    ),
     "distributional/solver/chunks.py::iter_row_chunks": (
         "test_declared_scalar_vertical_slice.py::test_fixed_penalty_independent_objective_chunk_replay_and_offsets"
     ),

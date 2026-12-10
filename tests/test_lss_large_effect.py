@@ -16,6 +16,7 @@ import pandas as pd
 import pytest
 
 import superglm.distributional.results.solver as solver_results
+import superglm.distributional.solver._joint_tables as joint_tables
 import superglm.distributional.solver.certificate as certificate
 import superglm.distributional.solver.chunks as chunks
 import superglm.distributional.solver.curvature as curvature
@@ -193,7 +194,10 @@ def test_the_search_forms_no_full_array(both):
 
 
 def test_a_start_is_the_one_full_matrices_give(monkeypatch):
-    """Kills solving a predictor for another's target, or without its penalty."""
+    """From two blocks of rows. Kills solving a predictor for another's target or without its
+    penalty, and a block of rows left out."""
+    monkeypatch.setattr(joint_tables, "TABLE_BLOCK_ROWS", joint_tables.MORSEL_ROWS)
+    assert joint_tables.MORSEL_ROWS < ROWS
     starts = []
     original = initialization._initial_coefficients
 
