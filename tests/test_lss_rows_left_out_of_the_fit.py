@@ -116,8 +116,9 @@ def test_the_exposure_chance_reads_is_the_means_offset():
     assert fitted(declared("spread"), X, y)._training_frame.shape[0] == np.sum(~out)
 
 
+@pytest.mark.pins_behaviour
 def test_rows_right_censored_at_0_are_responses():
-    """Their responses are above 0, so a curve on B's size has a response at every age."""
+    """Pins that a curve on B's size is not held: their responses are above 0, at every age."""
     X, y, out = book()
     model = fitted(declared("spread"), X, y, censored=np.where(out, "right", "none"))
     predictor = model._model.compiled_predictors[1]
