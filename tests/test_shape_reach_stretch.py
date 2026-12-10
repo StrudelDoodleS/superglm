@@ -30,6 +30,7 @@ RULES = {
     "flat": lambda: C.flat.within(3, 7),
     "cap": lambda: C.cap(*CAP),
     "step": lambda: C.max_step(0.1),
+    "slope": lambda: C.max_step(0.1, per=1),
 }
 # The ruled column, the column its interaction is on a stretch of (``z`` below 4, or ``band``
 # up to B3), and the rule.
@@ -38,11 +39,13 @@ CASES = [
     ("a", "z", "convex"),
     ("a", "z", "flat"),
     ("a", "z", "cap"),
+    ("a", "z", "slope"),
     ("band", "z", "rising"),
     ("band", "z", "step"),
     ("band", "z", "cap"),
     ("a", "band", "rising"),
     ("a", "band", "cap"),
+    ("a", "band", "slope"),
     ("r", "z", "cap"),
     ("r", "band", "cap"),
 ]
@@ -173,8 +176,8 @@ def _breach(model, ruled, partner, rule, df, *, along=None):
         return -np.diff(lines, 2, axis=1).min()
     if rule == "flat":
         return np.ptp(lines[:, (GRID >= 3.0) & (GRID <= 7.0)], axis=1).max()
-    if rule == "step":
-        step = np.diff(lines, axis=1)
+    if rule in ("step", "slope"):
+        step = np.diff(lines, axis=1) / (1.0 if rule == "step" else np.diff(GRID))
         return max(step.max() - np.log(1.1), np.log(0.9) - step.min())
     if ruled == "a":  # measured against the curve's average over the training rows
         centre = np.bincount(np.round(df["a"] * 10).astype(int), minlength=101) / len(df)
