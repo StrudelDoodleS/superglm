@@ -1023,6 +1023,11 @@ def test_a_driven_range_of_a_covariate_with_many_values_is_named():
     past = b[b > last]
     assert (found["low"], found["high"], found["n_rows"]) == (past.min(), past.max(), len(past))
     assert found["beside"] == last
+    rates = [model.predict(pd.DataFrame({"DrivAge": [last, *past], "Area": area})) for area in "BA"]
+    against_base = rates[0] / rates[1]
+    np.testing.assert_allclose(
+        found["driven_to"], against_base[1:].min() / against_base[0], rtol=1e-6
+    )
 
 
 @pytest.mark.parametrize("levels", ["A", "AC"], ids=["base", "base-and-another"])
@@ -1207,6 +1212,18 @@ def level_responses(side, mean=0.4):
     value = np.arange(float(len(side)))
     ones = np.ones(len(side), dtype=int)
     return LevelResponses(value, value, value, ones, ones.astype(float), np.asarray(side), mean)
+
+
+def test_a_base_range_needs_every_level_with_a_response_on_it_to_make_up_for_it():
+    from superglm.diagnostics.separation import SeparatedRange
+    from superglm.features.interaction import _made_up_by_all
+
+    r = SeparatedRange(1.0, 3.0, 3, 3.0, "zero", driven_to=1e-6, beside=0.0)
+    seen, unseen = level_responses([0, 0, -1, 0, 0]), level_responses([0, -1, -1, -1, 0])
+    assert _made_up_by_all({"B": [r], "C": [r]}, {"B": seen, "C": seen}) == [r]
+    assert _made_up_by_all({"B": [r], "C": []}, {"B": seen, "C": unseen}) == [r]
+    assert _made_up_by_all({"B": [r], "C": []}, {"B": seen, "C": seen}) == []
+    assert _made_up_by_all({"B": [r]}, {"B": unseen}) == []
 
 
 @pytest.mark.parametrize(
