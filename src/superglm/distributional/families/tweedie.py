@@ -29,6 +29,7 @@ from superglm.distributional.families._base import (
 )
 from superglm.distributional.families._predictors import TweediePredictors
 from superglm.distributional.families._response_bounds import (
+    ResponseBounds,
     bind_observation,
     bounded_channels,
     log_window_values,
@@ -850,6 +851,10 @@ class TweedieLSS(TweediePredictors):
             ("zero",) if isinstance(dispersion_link, LogLink) else (),
             (),
         )
+
+    def censored_recession(self, bounds: ResponseBounds) -> NDArray[np.bool_]:
+        """Every censored row's likelihood is monotone in the mean, and in nothing else."""
+        return np.column_stack((bounds.side != 0, np.zeros((bounds.n_rows, 2), dtype=bool)))
 
     def bind_likelihood(
         self,

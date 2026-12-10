@@ -330,6 +330,11 @@ def _level_codes(
     return codes, levels
 
 
+#: The response on each boundary a curve rises to: a right-censored one is read as infinite
+#: (``distributional.separation.curve_scan``).
+UPPER_BOUNDARIES = {"one": 1.0, "right-censored": np.inf}
+
+
 def _separated_flags(
     codes: NDArray,
     n_cells: int,
@@ -345,7 +350,7 @@ def _separated_flags(
     """
     valid = (codes >= 0) & (sample_weight > 0)
     exposure = np.bincount(codes[valid], weights=sample_weight[valid], minlength=n_cells)
-    off_boundary = (y > 0) if boundary == "zero" else (y < 1)
+    off_boundary = (y > 0) if boundary == "zero" else (y < UPPER_BOUNDARIES[boundary])
     anchor = valid & off_boundary
     anchored = np.bincount(codes[anchor], weights=sample_weight[anchor], minlength=n_cells) > 0
     occupied = exposure > 0
@@ -1432,7 +1437,7 @@ class SeparatedRange:
     high: float
     n_rows: int
     weight: float
-    boundary: str  # "zero", "one", or "mixed" when the run holds both
+    boundary: str  # a key of ``BOUNDARY_WORDS``
     # Past the level's first or last anchor: the covariate value the curve is
     # held at there.  ``None`` for a run between anchors, where ``interpolated``
     # says whether the curve directions only it sees are held.
@@ -1476,7 +1481,7 @@ class LevelResponses(NamedTuple):
 
     def off_boundary_of(self, r: SeparatedRange) -> bool:
         """Whether a value on the range has a response off the range's boundary."""
-        edge = 1 if r.boundary == "one" else -1
+        edge = -1 if r.boundary == "zero" else 1
         return bool(np.any((self.side != edge) & (self.value >= r.low) & (self.value <= r.high)))
 
 
@@ -1528,6 +1533,8 @@ def driven_ranges(
             share = (mu / (1.0 - mu) * (1.0 - level.mean) / level.mean) ** -toward
         multiple = np.where(toward > 0, 1.0 / share, share)
     runs = np.flatnonzero((toward != 0) & (share < DRIVEN_SHARE))
+    # Off a binomial's link, only right-censored responses are on an upper boundary.
+    upper = "right-censored" if link is None else "one"
     nearest = np.where(left >= right, starts - 1, stops + 1)
     return [
         SeparatedRange(
@@ -1535,7 +1542,7 @@ def driven_ranges(
             high=float(level.high[stops[run]]),
             n_rows=int(level.rows[starts[run] : stops[run] + 1].sum()),
             weight=float(level.weight[starts[run] : stops[run] + 1].sum()),
-            boundary="one" if level.side[starts[run]] > 0 else "zero",
+            boundary="zero" if level.side[starts[run]] < 0 else upper,
             driven_to=float(multiple[run]),
             beside=float(level.value[nearest[run]]),
             odds=link is not None,
@@ -1775,6 +1782,8 @@ BOUNDARY_WORDS = {
     "zero": "every response 0",
     "one": "every response 1",
     "mixed": "every response 0 or 1",
+    "right-censored": "every response right-censored",
+    "mixed censored": "every response 0 or right-censored",
 }
 
 
@@ -1831,8 +1840,10 @@ def _curve_lines(findings: Sequence[SeparatedCurve]) -> list[str]:
 
 
 def _boundary_text(findings: Sequence[SeparatedCurve]) -> str:
-    upper = any(r.boundary != "zero" for item in findings for r in item.ranges)
-    return "0 (or 1)" if upper else "0"
+    seen = {r.boundary for item in findings for r in item.ranges}
+    if seen & {"right-censored", "mixed censored"}:
+        return "right-censored" if seen == {"right-censored"} else "0 or right-censored"
+    return "0 (or 1)" if seen != {"zero"} else "0"
 
 
 def format_driven_curves(

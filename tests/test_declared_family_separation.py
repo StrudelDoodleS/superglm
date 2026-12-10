@@ -1,7 +1,6 @@
 """Family-owned recession declarations must reach the public separation policy."""
 
 import warnings
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -63,10 +62,7 @@ def test_censored_categorical_scale_level_with_truncation(cls, side, truncation)
 )
 def test_censoring_recession_respects_link_endpoints(cls, link, expected):
     bounds = ResponseBounds.from_arrays(np.full(3, 0.2), np.full(3, 5.0), np.array([-1, 1, 0]))
-    compiled = [
-        SimpleNamespace(parameter_index=j, link=lnk) for j, lnk in enumerate((link, LogLink()))
-    ]
-    actual = censored_recession(cls(), bounds, compiled)
+    actual = censored_recession(cls(), bounds, (link, LogLink()))
     np.testing.assert_array_equal(actual[:, 0], expected)
     assert not actual[:, 1].any()
 

@@ -479,11 +479,12 @@ def test_bounded_fits_exclude_an_exact_claim_free_level(bounded_separation_book,
 
 
 def test_a_right_censoring_limit_of_zero_is_not_an_observed_zero(bounded_separation_book):
+    """The level is named for its censored rows, which nothing bounds from above, and not for 0s."""
     X, y = bounded_separation_book
     model = _model(cat("lev", base="A"))
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", SeparationWarning)
+    with pytest.warns(SeparationWarning, match="only right-censored rows: 'E'") as caught:
         model.fit(X, y, censored=(X.lev == "E").to_numpy())
+    assert not any("every response 0" in str(w.message) for w in caught)
     assert model.term_inference("mean", "lev", simultaneous=False).separated is None
 
 

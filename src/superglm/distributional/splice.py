@@ -116,6 +116,18 @@ def _log_window(family: _Body, a: ArrayLike, b: ArrayLike, theta: NDArray) -> ND
     return family.log_window_probability(np.asarray(a), np.asarray(b), theta)
 
 
+def _survival(body: SuperLSS, X: FrameLike, offsets: Mapping[str, Any], u: float) -> NDArray:
+    """The predicted chance, row by row, that the body exceeds ``u``; NaN without a law."""
+    theta = body.predict_parameters(X, offsets=offsets or None).to_numpy()
+    family: Any = body._require_fitted().family
+    defined = _body_defined(family, theta)
+    q = np.full(len(theta), np.nan)
+    if defined.any():
+        above = np.full(int(defined.sum()), u)
+        q[defined] = np.exp(family.log_window_probability(above, np.inf, theta[defined]))
+    return q
+
+
 def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDArray, q: NDArray):
     """Integrate q*S over [a, a+w] after shifting the GPD scale to a."""
     scale, shape = theta.T
@@ -1251,9 +1263,17 @@ class Splice:
             body = piece(
                 "body", config.body, body_rows, np.minimum(loss, u), censored=body_censored
             )
-            # q is the body's own survival at u, read at its fitted parameters on these rows.
-            theta = body._require_fitted().fit_state.retained_rows.fitted_parameters
-            q = np.exp(body.family.log_window_probability(np.full(len(theta), u), np.inf, theta))
+            # q is the body's own survival at u, also on the rows its fit left out.
+            sources = {
+                predictor.name: [
+                    _kept_offset(frame, predictor.name, source, positions)
+                    for source in sources_of(predictor)
+                    if not isinstance(source, str)
+                ]
+                for predictor in config.body._predictors
+            }
+            given = {name: np.sum(own, axis=0) for name, own in sources.items() if own}
+            q = _survival(body, rows_X, given, u)
         tail = piece("tail", config.tail, tail_rows, loss[tail_rows] - u, censored=right[tail_rows])
         pieces = {"body": (body_rows, body_censored), "tail": (tail_rows, right[tail_rows])}
         if exceedance is not None:
@@ -1417,14 +1437,7 @@ class Splice:
         if state.exceedance is not None:
             offset = self._exceedance_offset(X, supplied)
             return state.exceedance._predict_with_complement(X, offset=offset)[0]
-        body = state.body.predict_parameters(X, offsets=by_piece["body"] or None).to_numpy()
-        family: Any = state.body._require_fitted().family
-        defined = _body_defined(family, body)
-        q = np.full(len(body), np.nan)
-        if defined.any():
-            u = np.full(int(defined.sum()), self.threshold)
-            q[defined] = np.exp(family.log_window_probability(u, np.inf, body[defined]))
-        return q
+        return _survival(state.body, X, by_piece["body"], self.threshold)
 
     def _law(self, X: FrameLike, offsets: Mapping[str, ArrayLike] | None) -> tuple:
         """Each row's predicted pieces: families, parameters, ``q``, the body mass, validity."""

@@ -435,7 +435,10 @@ Area B's own relativity is 1.078. At 28 in area B the three relativities are
   rows make up a large share of the level's data.
 - **Separation hold scope and unwarned cases.** In `SuperLSS`, the hold applies
   to a negative binomial's `mean` and `theta` and to a Tweedie's `mean` and
-  `dispersion`, under log links, and to no other parameter. Two claim-free
+  `dispersion`, under log links. A range where every response is
+  right-censored is held too, on the parameters such a response bounds from
+  below only: the mean or location of most families ([the full
+  list](fit-a-distributional-model.md#separated-cells)). Two claim-free
   cases on a stretch emit no warning today: a level with no claims anywhere
   outside the stretch (in either engine), and a stretched interaction in
   Tweedie's `power` alone (which has no hold). `separation="ignore"` leaves

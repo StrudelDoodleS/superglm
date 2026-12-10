@@ -1475,10 +1475,10 @@ Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has
 only a bound on its response, so its effect walks to infinity along any
 predictor that moves every such bound probability one way: the location or
-mean of `GaussianLS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS` and
-the two-piece families, the scale of `LomaxLSS` and `LogLogisticLSS`, and
-both predictors of `GeneralizedParetoLSS`. NB and Tweedie do not currently
-declare a censored-recession scan. A fit with censored rows scans every `Categorical`
+mean of `GaussianLS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`,
+`TweedieLSS`, `NegativeBinomialLS` and the two-piece families, the scale of
+`LomaxLSS` and `LogLogisticLSS`, and both predictors of
+`GeneralizedParetoLSS`. A fit with censored rows scans every `Categorical`
 term and `CategoricalInteraction` on those predictors for such levels and
 cells, under the same `separation` policy. When every row is censored on the
 same side, as with `censored=True` for all rows, the predictor's intercept has
