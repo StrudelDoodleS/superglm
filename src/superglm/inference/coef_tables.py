@@ -1296,7 +1296,8 @@ class _CoefTable:
         # statistic then converges to a supremum of a nonstandard Gaussian process even though df
         # stays nominally J+1; quantile placement ``breaks=int`` looks only at x and is milder; kinks
         # read off a fitted Spline and refit on the same data are the offender); (4) the term is
-        # unconstrained (an active monotone constraint makes df the data-dependent size of the face).
+        # unconstrained (an active monotone constraint makes df the data-dependent size of the face);
+        # like every other term's, a ruled term's are printed all the same.
         active = g.name in self.selected
         shrunk = g.name in (self.selection_shrunk_group_names or ())
         knots = spec._knots

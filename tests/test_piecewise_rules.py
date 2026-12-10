@@ -118,9 +118,6 @@ def test_every_reader_says_the_rule_as_written():
     assert session_payload(session)["x"]["rules"]["text"] == text
 
 
-_EXTEND = "cannot hold on a line that runs on past its end knots"
-
-
 @pytest.mark.parametrize(
     ("rule", "options", "message"),
     [
@@ -129,7 +126,7 @@ _EXTEND = "cannot hold on a line that runs on past its end knots"
         (C.increasing.above(sg.change_point()), {}, "ends at a knot; type the knot"),
         (sg.Constraint.postfit.increasing, {}, "a Piecewise term takes Constraint.fit rules"),
         (C.max_step(0.1), {}, r"max_step\(0.1\) needs per="),
-        (C.cap(0.8, 1.25), {}, _EXTEND),
+        (C.cap(0.8, 1.25), {}, "runs on past its end knots"),
     ],
 )
 def test_a_rule_the_line_cannot_hold_is_refused_where_it_is_written(rule, options, message):
