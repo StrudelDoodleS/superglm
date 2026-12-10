@@ -225,8 +225,9 @@ puts every risk in the same bin the model did.
 ### Exact continuous blocks with `continuous_kind="ppform"`
 
 A binned continuous block is an approximation, and the default `n_bins=150` is a **budget** rather
-than a target: the exporter emits at most that many intervals, and a covariate with fewer distinct
-values than the budget is still binned — 30 distinct ages export as 29 interval rows, not 30 exact
+than a target: the exporter emits at most that many intervals (and at most one more for each end of
+[an interaction on a stretch](specify-interactions.md#rating-tables)), and a covariate with fewer
+distinct values than the budget is still binned — 30 distinct ages export as 29 interval rows, not 30 exact
 ones. On a motor book with 81 distinct ages the worst row came out **mis-rated by 60%**,
 concentrated in the wide intervals the quantile strategy opens in the sparse tails, which is where
 exposure is thinnest and a single large risk absorbs all of it.

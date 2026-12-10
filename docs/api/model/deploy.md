@@ -163,6 +163,8 @@ of two of them is predicted at the main effect plus both levels' curves, and tha
 sum is held to its own limit (from the standard error of the sum) for every
 combination of levels that occurs in the training data; a combination that
 does not occur there is not certified.
+An interaction [on a stretch of a term](../../how-to/specify-interactions.md#rating-tables)
+puts a band edge at each end of the stretch, under every `bin_strategy`.
 A model carrying editor edits, or a term with a post-fit shape repair, is
 refused, because its standard errors are not the published curve's.
 

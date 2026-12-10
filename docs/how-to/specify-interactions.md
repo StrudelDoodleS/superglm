@@ -367,17 +367,57 @@ the level, the range and how it is held:
 'DrivAge:Area', level 'B': DrivAge 26 to 29 (498 rows, total weight 498, every response 0): held at its value at DrivAge 25 and tapered to 1.0 at DrivAge 30
 ```
 
+### Rating tables
+
+A rating table gives one relativity to everyone in a band. If a band held both
+29 and 30, an interaction on `age.below(30)` would reach someone aged 30. So
+`export_rating_tables` and `rating_table_payload` put a band edge at each end of
+the stretch. The main effect and the interaction share the same bands, and
+outside the stretch every relativity of the interaction is exactly 1.0.
+
+Here is `sg.interaction(age.below(30), area)` on 40,000 rows, exported with
+`n_bins=8`. Without the stretch, the third band is `[26.0, 32.0)`. The edge at 30
+splits it in two and moves no other band:
+
+| `DrivAge` | Main effect | Area A | Area B | Area C |
+|---|---|---|---|---|
+| `[18.0, 22.0)` | 1.449 | 1.000 | 1.354 | 1.000 |
+| `[22.0, 26.0)` | 1.257 | 1.000 | 1.338 | 1.000 |
+| **`[26.0, 30.0)`** | 1.115 | 1.000 | 1.226 | 1.000 |
+| **`[30.0, 32.0)`** | 1.042 | 1.000 | 1.000 | 1.000 |
+| `[32.0, 43.0)` | 0.960 | 1.000 | 1.000 | 1.000 |
+| `[43.0, 55.0)` | 0.884 | 1.000 | 1.000 | 1.000 |
+| `[55.0, 67.0)` | 0.845 | 1.000 | 1.000 | 1.000 |
+| `[67.0, 79.0)` | 0.854 | 1.000 | 1.000 | 1.000 |
+| `[79.0, 90.0)` | 0.844 | 1.000 | 1.000 | 1.000 |
+
+Area B's own relativity is 1.078. At 28 in area B the three relativities are
+1.115 × 1.078 × 1.226 = 1.474, and at 30 they are 1.042 × 1.078 × 1.000 = 1.123.
+
+- **A stretch that starts at a value.** `age.above(70)` leaves 70 itself outside,
+  and a band includes its lower edge. Where every age is a whole number, the band
+  inside starts at 71: the table prints `[67.0, 71.0)` and then `[71.0, 79.0)`.
+  Otherwise it starts at the next number after 70, which prints as
+  `70.00000000000001`.
+- **How many bands.** An edge adds at most one band to `n_bins`. With
+  `bin_strategy="exact"`, `n_bins` stays the most bands there can be, the bands
+  are chosen again with the edge in place, and the export stops with a
+  `ValueError` if `n_bins` is too small to keep the two sides apart.
+- **Two splines.** The grid has a row or a column at each end of a stretch, so
+  the nearest cell to any value outside reads 1.0.
+- **A set of levels.** An ordered term by levels has one row per level, so the
+  table is exact.
+- **Rows that stop short of the end.** The edge is there even when the rows you
+  export on do not reach it. The last band then reads `[30.0, 30.0]` and holds
+  everyone from 30 upward.
+
 ### Limits
 
-- **Rating-table export.** `SuperGLM` refuses `export_rating_tables` and
-  `rating_table_payload` for a model with a stretched interaction: a rating
-  table's bands have no edge at a stretch end, so a band crossing that end
-  would apply the interaction outside its stretch. Use `model.predict`,
-  or declare the interaction on the whole term if you need to export a rating
-  table. `SuperLSS` does not export curve-by-levels (`SplineCategorical`) or
-  tensor (`TensorInteraction`) interactions, stretched or not. That parameter is
-  left out with a note in `payload.omitted`, and the remaining parameters are
-  exported; if no parameter qualifies, the call raises `ValueError`.
+- **Rating tables in `SuperLSS`.** `SuperLSS` does not export curve-by-levels
+  (`SplineCategorical`) or tensor (`TensorInteraction`) interactions, stretched
+  or not. That parameter is left out with a note in `payload.omitted`, and the
+  remaining parameters are exported; if no parameter qualifies, the call raises
+  `ValueError`.
 - **A level with no claims on part of the stretch.** If a level has no claims
   between its last claim and a faded end, its curve is held at its value at
   that last claim and brought down to 1.0 at the end with no step. The curve

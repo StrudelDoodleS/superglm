@@ -780,22 +780,25 @@ def _require_distinct_level_texts(model: SuperGLM) -> None:
             )
 
 
-def _require_whole_term_interactions(model: SuperGLM) -> None:
-    """An interaction on a stretch is exactly 1.0 outside it, which a table's bands cannot keep.
+def _require_tables_with_stretch_ends(model: SuperGLM) -> None:
+    """Refuse an interaction on a stretch whose table this module does not lay out.
 
-    The bands have no edge at a stretch end, so a band there holds values on
-    both sides of it and gives them one relativity: the table would apply the
+    Its tables keep an edge or a node at each stretch end (``stretch_ends``,
+    ``stretch_nodes``). Any other class draws its own, which may apply the
     interaction outside its stretch.
     """
     from superglm.features._stretch import stretch_texts
+    from superglm.features.interaction import SplineCategorical, TensorInteraction
 
     for name, text in stretch_texts(model._interaction_specs).items():
-        raise NotImplementedError(
-            f"Interaction {name!r} cannot be exported: it is {text}, and a rating table's "
-            "bands have no edge at a stretch end, so a band there would apply the interaction "
-            "outside its stretch. Rate with model.predict, or declare the interaction on the "
-            "whole term to export a table."
-        )
+        kind = type(model._interaction_specs[name])
+        if kind not in (SplineCategorical, TensorInteraction):
+            raise NotImplementedError(
+                f"Interaction {name!r} cannot be exported: it is {text}, and the table of a "
+                f"{kind.__name__} has no edge at a stretch end, so it would apply the "
+                "interaction outside its stretch. Predict with model.predict, or declare the "
+                "interaction with sg.interaction to export a table."
+            )
 
 
 def _require_unclamped_response_export(model: SuperGLM) -> None:
@@ -1565,6 +1568,7 @@ def _spline_categorical_block(
         has_ordinal_parent,
         ordinal_parent_cells,
         spline_categorical_bins,
+        stretch_ends,
     )
 
     parent1, _ = ispec.parent_names
@@ -1582,13 +1586,15 @@ def _spline_categorical_block(
                 "are read from the training frame; pass frame=."
             )
         _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
+        x = frame.column_array(parent1, dtype=np.float64)
         bins = spline_categorical_bins(
             ispec,
             _interaction_beta(model, name),
-            frame.column_array(parent1, dtype=np.float64),
+            x,
             geometry_weight,
             n_bins,
             bin_strategy,
+            stretch_ends(model, parent1, x),
         )
         keys = _interval_keys(bins.edges[:-1], bins.edges[1:])
         log_deviation = bins.log_deviation
@@ -1632,9 +1638,11 @@ def _interaction_blocks(
             continue
         # Shared with the impact sweep, so "does this spec take n_points" and
         # "which orientation is this surface" are answered in one place.
-        from superglm.diagnostics.discretize import reconstruct_interaction
+        from superglm.diagnostics.discretize import reconstruct_interaction, stretch_nodes
 
-        raw = reconstruct_interaction(ispec, _interaction_beta(model, name), n_bins)
+        raw = reconstruct_interaction(
+            ispec, _interaction_beta(model, name), n_bins, stretch_nodes(model, ispec)
+        )
         # The sweep's predicate, imported rather than respelled.  Four review
         # rounds found the same failure -- the exporter routes a grid on one
         # rule and the sweep re-decides with a second, and where they disagree
@@ -1997,7 +2005,8 @@ def build_rating_table_payload(
       share the covariate, one shared set of bands holds the main effect and
       each level's total relativity (main effect plus that level's deviation,
       each with its own standard error; or the deviations alone when
-      ``continuous_kind="ppform"`` makes the main effect exact) within that
+      ``continuous_kind="ppform"`` makes the main effect exact, held to the
+      total relativity's standard error where one is on a stretch) within that
       limit at every positive-weight observed value, with each cell equal to the
       band's weighted mean of the level's deviation; with multiple such
       interactions on one covariate, every combination of levels observed among
@@ -2052,6 +2061,15 @@ def build_rating_table_payload(
     (exact at representatives, approximate between them). When the spline parent
     is an ``OrderedCategorical``, the interaction exports as an exact
     ``"cells"`` block and is excluded from the impact sheet.
+
+    An interaction on a stretch of a term is exactly ``1.0`` outside the stretch
+    in its block too. The bands of a covariate, its main effect's and its
+    interactions', have an edge at each end of every stretch of it: at most one
+    band more than ``n_bins`` for each end, or within ``n_bins`` under
+    ``"exact"``, which raises ``ValueError`` when ``n_bins`` is too few. The end a
+    stretch is above lies outside it, so the edge there is the next whole number
+    where the covariate holds nothing else, and otherwise the next double. A
+    ``"grid"`` block has a node at each end.
 
     All approximated blocks (binned main effects, sampled grids, binned
     spline-categorical deviations, and ``offset_kind="binned"``) are swept
@@ -2158,7 +2176,7 @@ def build_rating_table_payload(
     _require_unclamped_response_export(model)
     # Also the model alone, and before the banding passes a refused term would waste.
     _require_distinct_level_texts(model)
-    _require_whole_term_interactions(model)
+    _require_tables_with_stretch_ends(model)
 
     native_X = X
     frame = as_eager_frame(X)
