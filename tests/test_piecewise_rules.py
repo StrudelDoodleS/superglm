@@ -1,5 +1,7 @@
 """Fit-time shape rules on a ``Piecewise`` line."""
 
+import re
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -44,7 +46,7 @@ def _log_curve(rule, method, **options):
         family = GammaLS()
         line = sg.term("x", _line(rule, **options))
         model = SuperLSS(family, family.mean(line, sg.s("z", k=5)), family.scale())
-        log = model.fit(*_rows()).predict_link(frame)["mean"].to_numpy()
+        log = model.fit_reml(*_rows()).predict_link(frame)["mean"].to_numpy()
     else:
         log = np.log(_fit(rule, method, **options).predict(frame))
     return log[:-1] - log[-1]
@@ -80,7 +82,10 @@ def test_the_fitted_line_keeps_its_rule_at_every_value(rule, method):
 def test_an_increasing_line_is_the_best_increasing_line():
     """Least squares over the non-negative rises from knot to knot, by SciPy's bounded solver."""
     X, y = _rows()
-    model = SuperGLM(selection_penalty=0.0, features={"x": _line(C.increasing)}).fit(X, y)
+    model = SuperGLM(
+        family="gaussian", selection_penalty=0.0, terms=[sg.term("x", _line(C.increasing))]
+    )
+    model.fit(X, y)
     hats = np.column_stack([np.interp(X["x"], _KNOTS, hat) for hat in np.eye(_KNOTS.size)])
     rises = hats @ np.tri(_KNOTS.size)
     best = lsq_linear(rises, y, bounds=([-np.inf] + [0.0] * 5, np.inf), tol=1e-14)
@@ -88,16 +93,18 @@ def test_an_increasing_line_is_the_best_increasing_line():
 
 
 def test_the_knots_of_a_flat_stretch_share_one_value_and_one_error():
-    model = _fit(C.flat.above(6))
+    """In the fit, in its summary, which keeps the base knot in its place, and in an edit."""
+    model = _fit(C.flat.below(4), base=8.0)
     term = model.term_inference("x")
-    for flat in (term.log_relativity[3:], term.se_log_relativity[3:]):
+    for flat in (term.log_relativity[:3], term.se_log_relativity[:3]):
         assert flat[0] != 0.0
         np.testing.assert_array_equal(flat, flat[0])
+    assert re.findall(r"x\[\d+\]", str(model.summary())) == ["x[0]", "x[6]", "x[8]", "x[10]"]
     session = EditorSession.from_model(model, terms=["x"])
-    session.select_x("x", 6, 10)
+    session.select_x("x", 0, 4)
     session.shift("x", 0.2)
-    moved = session.apply().term_inference("x", with_se=False).log_relativity
-    np.testing.assert_allclose(moved - term.log_relativity, [0, 0, 0, 0.2, 0.2, 0.2], atol=1e-12)
+    moved = session.to_model().term_inference("x", with_se=False).log_relativity
+    np.testing.assert_allclose(moved - term.log_relativity, [0.2] * 3 + [0] * 3, atol=1e-12)
 
 
 def test_every_reader_says_the_rule_as_written():

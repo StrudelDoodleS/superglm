@@ -567,9 +567,11 @@ def _withhold_undetermined_levels(
 def knot_map(spec) -> NDArray:
     """A Piecewise term's knot values as rows over its coefficients.
 
-    The base knot's row is zero, so its error is 0 without a special case.
+    ``_raw_basis_matrix`` at the knots is the identity; its retained columns are the
+    identity with a zero row at the base knot, so the base knot's error is 0 without a
+    special case.
     """
-    return spec._knot_map()
+    return spec._columns_of(spec._raw_basis_matrix(spec._knots))
 
 
 @dataclass(frozen=True, eq=False, repr=False)

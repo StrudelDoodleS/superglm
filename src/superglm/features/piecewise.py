@@ -428,13 +428,16 @@ class Piecewise(RuledTerm):
         base = level[self._base_index]
         return np.where(level == base, -1, level - (level > base))
 
-    def _knot_map(self) -> NDArray[np.float64]:
-        """Each knot's value as a row over the columns."""
-        return np.equal.outer(self._knot_column, np.arange(self._non_base_indices.size)) * 1.0
+    def _columns_of(self, hats: NDArray[np.float64]) -> NDArray[np.float64]:
+        """The term's columns from its hats: all but the base's, a flat stretch's added up."""
+        kept = self._non_base_indices
+        if kept.size == self._knots.size - 1:
+            return hats[:, kept]
+        return hats @ np.equal.outer(self._knot_column, np.arange(kept.size)).astype(np.float64)
 
     def _build_monotone_constraints_raw(self) -> LinearConstraintSet:
         """Rows ``A @ beta >= b`` holding the rules, each exact on a straight line."""
-        values = self._knot_map()
+        values = self._columns_of(np.eye(self._knots.size))
         slopes = np.diff(values, axis=0) / np.diff(self._knots)[:, None]
         A, b = [values[:0]], [np.zeros(0)]
         for rule in self._constraint_rules:
@@ -1105,7 +1108,7 @@ class Piecewise(RuledTerm):
         """
         if self._degrees_active:
             return self._segmented_transform(_finite_x(x))
-        return self._hat_basis(_finite_x(x)) @ self._knot_map()
+        return self._columns_of(self._hat_basis(_finite_x(x)))
 
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
         """Score the fitted piecewise contribution directly on new data."""

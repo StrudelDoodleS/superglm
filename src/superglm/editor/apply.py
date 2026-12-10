@@ -629,7 +629,7 @@ def _apply_piecewise_term(
         )
     base_value = float(target[spec._base_index])
     # The knots of a flat stretch move together, to the mean of their targets.
-    on_column = spec._knot_map()
+    on_column = spec._columns_of(np.eye(knots.size))
     beta_new = (target - base_value) @ on_column / on_column.sum(axis=0)
     _adjust_intercept(model, base_value, term)
     _patch_beta_block(model, groups, beta_new)
