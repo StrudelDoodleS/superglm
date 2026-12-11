@@ -283,6 +283,13 @@ degrees of freedom, the smoothing parameter, and the Wood (2013) test that the
 term is flat, with its rank and p-value. Because the scale is itself modelled,
 the reference distribution is a chi-squared and not an F.
 
+A random effect's row asks whether its levels differ at all. Its levels are
+shrunk, so the statistic is read against what shrinkage leaves rather than
+against one degree of freedom per level: `rank` is the effective degrees of
+freedom, which is what the statistic would average if there were no effect
+(Wood 2013, *Biometrika* 100(4)). With no effect the p-value is below 0.05 in
+about 5% of fits, and it is large where the fit puts the variance at zero.
+
 ```{admonition} The training frame
 :class: note
 Term grids need the frame the model was fitted on. It is kept **by

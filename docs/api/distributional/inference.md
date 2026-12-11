@@ -35,7 +35,8 @@ else:
 {py:meth}`~superglm.SuperLSS.summary` gives one row per intercept and per term
 of every parameter: effective degrees of freedom, smoothing parameter, the
 Wood (2013) statistic with its p-value and, for single-coefficient terms, the
-estimate and standard error. {py:meth}`~superglm.SuperLSS.term_inference`
+estimate and standard error; a random effect's statistic is read against its
+effective degrees of freedom, since its levels are shrunk. {py:meth}`~superglm.SuperLSS.term_inference`
 sweeps one term of one parameter over its training range with pointwise and
 simultaneous bands, and {py:meth}`~superglm.SuperLSS.term_test` is the test
 that the term is flat; all three read the training frame, so a model restored

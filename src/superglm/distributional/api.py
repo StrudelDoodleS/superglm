@@ -2234,7 +2234,9 @@ class SuperLSS:
         The statistic is a Wald form on the rank-truncated pseudo-inverse of
         the term's Bayesian covariance, with the rank tied to the term's
         effective degrees of freedom; because the scale is itself modelled the
-        reference is a chi-squared and not an F.  Like :meth:`term_inference`
+        reference is a chi-squared and not an F.  A random effect has a test of
+        its own (Wood 2013, *Biometrika* 100(4), 1005-1010), whose ``rank`` is
+        its effective degrees of freedom.  Like :meth:`term_inference`
         it evaluates on the training frame, so a restored model needs
         ``X_train=``.
         """
