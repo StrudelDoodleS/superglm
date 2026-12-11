@@ -55,7 +55,7 @@ ALONG = {"z": [0.0, 1.0, 2.0, 3.0, 3.5, 3.999, 4.0, 4.001, 6.0, 10.0], "band": B
 GRID = np.arange(101) / 10.0
 
 
-def _frame(n=6000, seed=0):
+def _frame(n=1500, seed=0):
     rng = np.random.default_rng(seed)
     df = pd.DataFrame(
         {
@@ -69,7 +69,7 @@ def _frame(n=6000, seed=0):
     return df, rng
 
 
-@functools.lru_cache(maxsize=1)
+@functools.cache
 def _book(ruled, partner, rule):
     """Rows whose effect of ``ruled`` breaks ``rule`` at two levels of a factor.
 

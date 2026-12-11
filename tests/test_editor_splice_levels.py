@@ -11,6 +11,7 @@ on the rows every piece fitted.
 
 from __future__ import annotations
 
+import functools
 import logging
 import warnings
 
@@ -112,11 +113,20 @@ CASES = {
 }
 
 
-def _opened(name: str):
+@functools.cache
+def _fitted(name: str):
+    """Fitted splice and splits shared across tests; each test opens its own editor session."""
     splice, train, held = CASES[name]()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         splice.fit_reml(*train)
+    return splice, train, held
+
+
+def _opened(name: str):
+    splice, train, held = _fitted(name)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
         session = ed.edit(splice, train_data=train, validation_data=held, with_se=False)
     return splice, train, held, session
 
@@ -229,11 +239,10 @@ def test_a_split_missing_a_level_column_on_every_row_still_opens():
     missing values are its own check's to refuse, not the level reading's. Mutation check: on
     ``f26049bda`` the level reading indexed an empty list of labels and raised ``IndexError``,
     so the state request failed and the editor could not open."""
-    splice, train, (held_X, held_y) = CASES["scale"]()
+    splice, train, (held_X, held_y) = _fitted("scale")
     held_X = held_X.assign(group=pd.Series([None] * len(held_X), dtype="object"))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        splice.fit_reml(*train)
         session = ed.edit(splice, train_data=train, validation_data=(held_X, held_y), with_se=False)
     widget = EditorWidget(session)
     try:
