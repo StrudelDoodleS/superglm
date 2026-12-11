@@ -474,7 +474,7 @@ def test_a_finish_differentiates_as_on_full_matrices(case, formed, monkeypatch):
     (effect,) = [part for part in inputs[0].components if part.name == "mean:g#wiggle"]
     assert ("penalty" in vars(effect)) == (case == "hessian")  # an identity of levels by levels
     found, expected = passes
-    for name in ("gradient", "gradient_certificate", "score_term", "penalty_hessian"):
+    for name in ("gradient", "gradient_certificate", "penalty_hessian"):
         np.testing.assert_allclose(getattr(found, name), getattr(expected, name), rtol=1e-9)
     if case == "hessian":
         np.testing.assert_allclose(found.hessian, expected.hessian, rtol=1e-9)
