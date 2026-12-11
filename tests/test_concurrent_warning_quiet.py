@@ -14,6 +14,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.utils.parallel import Parallel, delayed
 
 from superglm import Categorical, ConvergenceWarning, Numeric, SuperGLM
 from superglm._warn import _CONTEXT_FILTERS, quiet_warnings
@@ -216,3 +217,18 @@ def test_moving_the_gate_never_lets_another_threads_scan_skip_a_filter():
             scanner.join(10)
     assert not scanner.is_alive()
     assert [str(err) for err in raised] == ["scanned"]
+
+
+def test_scikit_learn_runs_after_a_probe_and_keeps_its_warnings():
+    """scikit-learn's ``Parallel`` sets every warning filter again from its pattern."""
+
+    def work():
+        warnings.warn("from the worker", UserWarning)
+        return "done"
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with quiet_warnings():
+            pass
+        assert Parallel()([delayed(work)()]) == ["done"]
+    assert "from the worker" in [str(w.message) for w in caught]
