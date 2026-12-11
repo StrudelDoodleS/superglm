@@ -21,6 +21,11 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import (
+    CompiledThirdRows,
+    LawRows,
+    multiplied_rows,
+)
 from superglm.distributional.families._predictors import (
     LocationPredictor,
     MeanPredictor,
@@ -251,7 +256,7 @@ class LogNormalLikelihoodPlan:
 
 
 @dataclass(frozen=True)
-class LogNormalLS(MeanPredictor, LocationPredictor, ScalePredictor):
+class LogNormalLS(CompiledThirdRows, MeanPredictor, LocationPredictor, ScalePredictor):
     """Log-normal with natural parameters ``(mean | location, scale)``.
 
     ``log Y ~ N(mu, sigma^2)`` on ``y > 0``.  The default mean form puts
@@ -492,6 +497,12 @@ class LogNormalLS(MeanPredictor, LocationPredictor, ScalePredictor):
             parameters=self.parameters,
             family_name=_FAMILY_NAME,
         )
+
+    def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows:
+        bound = self._plan(plan, len(y))
+        if self.parametrisation == "mean":
+            return multiplied_rows("log_normal_mean", y, bound)
+        return multiplied_rows("normal", np.log(y), bound)._replace(data=(1.0,))
 
     def evaluate_natural(
         self,

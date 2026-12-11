@@ -307,11 +307,10 @@ def test_a_binned_superlss_fit_builds_each_stage_once_and_makes_two_moment_passe
 @pytest.mark.pins_behaviour
 @pytest.mark.usefixtures("no_endpoint_trial")
 def test_a_binned_superlss_fit_evaluates_the_whole_likelihood_at_most_every_other_solve():
-    """An ordinary solve adds no evaluation of the whole likelihood of its own.
+    """Pins that an ordinary solve adds no evaluation of the whole likelihood of its own.
 
-    The first trial of a solve is fused and not counted, so what remains is the initial and
-    terminal state: two for a search of ordinary solves, however many it makes (6 to 52 over 27
-    data sets). Backtracked trials add more when the fit is forced, a count that follows the
+    A solve's start and its first trial are fused and not counted, so nothing remains of a
+    search of ordinary solves, however many it makes (6 to 52 over 27 data sets). Backtracked trials add more when the fit is forced, a count that follows the
     line search and so has no ceiling; an evaluation added to every solve fails this one.
 
     The search here makes no endpoint trial. With one it assesses an exact face, and each fit
@@ -322,4 +321,6 @@ def test_a_binned_superlss_fit_evaluates_the_whole_likelihood_at_most_every_othe
     ledger = _recorded(_lss_binned)
     evaluations = ledger.count("_evaluate_state_unmeasured")
 
-    assert 0 < evaluations <= 0.5 * ledger.count("_fit_dense_fixed_lambda_core")
+    solves = ledger.count("_fit_dense_fixed_lambda_core")
+    assert solves > 0
+    assert evaluations <= 0.5 * solves

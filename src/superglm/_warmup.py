@@ -78,6 +78,12 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
     ),
     ("declared_rows", "superglm.distributional.kernels._declared", "_warmup_rows", ()),
     (
+        "declared_rows",
+        "superglm.distributional.kernels._predictor_rows",
+        "_warmup_predictor_rows",
+        (),
+    ),
+    (
         "negative_binomial",
         "superglm.distributional.kernels.negative_binomial",
         "_warmup_negative_binomial",

@@ -32,6 +32,7 @@ from superglm.distributional.kernels._common import (
     readonly_bool,
     stacked_direction,
     validated_derivative_order,
+    whole_rows,
 )
 from superglm.distributional.kernels._curvature_direction import (
     compose_derivatives,
@@ -135,7 +136,7 @@ def _placeholders_where_invalid(
     valid = valid & np.isfinite(optimizing)
     for values in (score, hessian):
         if values is not None:
-            valid = valid & np.all(np.isfinite(values), axis=1)
+            valid = valid & whole_rows(np.isfinite(values))
     if not np.all(valid):
         invalid = ~valid
         optimizing = np.where(invalid, 0.0, optimizing)

@@ -111,6 +111,7 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
             "kernels._common",
         },
         "lomax.py": {"kernels._declared", "kernels._declared_adapter", "kernels._common"},
+        "_predictor_rows.py": {"kernels._declared", "kernels._generalized_gamma_numba"},
         "_weighted.py": {"kernels.gamma"},
         "_mean_excess.py": {"kernels._common"},
         "_body_functionals.py": {
@@ -241,12 +242,14 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "likelihood_identity",
         },
         ADAPTERS / "lomax.py": {
+            "families._compiled_rows",
             "families._declared",
             "families._predictors",
             "family",
             "kernels._mean_excess",
         },
         ADAPTERS / "log_logistic.py": {
+            "families._compiled_rows",
             "families._declared",
             "families._predictors",
             "family",
@@ -267,6 +270,8 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         ADAPTERS / "_predictors.py": {"binding", "family"},
         ROOT / "binding.py": {"family", "predictor"},
         ADAPTERS / "gaussian.py": {
+            "families._compiled_rows",
+            "families._links",
             "family",
             "families._response_bounds",
             "kernels._declared_bounds",
@@ -279,6 +284,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "kernels._mean_excess",
         },
         ADAPTERS / "gamma.py": {
+            "families._compiled_rows",
             "family",
             "kernels._body_functionals",
             "families._response_bounds",
@@ -293,6 +299,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         },
         ADAPTERS / "_variance.py": {"kernels._common", "kernels.gamma"},
         ADAPTERS / "generalized_gamma.py": {
+            "families._compiled_rows",
             "family",
             "kernels._body_functionals",
             "families._response_bounds",
@@ -335,6 +342,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "kernels.dirichlet",
         },
         ADAPTERS / "generalized_pareto.py": {
+            "families._compiled_rows",
             "family",
             "families._response_bounds",
             "kernels._declared_bounds",
@@ -346,6 +354,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "kernels._mean_excess",
         },
         ADAPTERS / "two_piece.py": {
+            "families._compiled_rows",
             "family",
             "weights",
             "likelihood_identity",
@@ -359,6 +368,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "kernels._mean_excess",
         },
         ADAPTERS / "log_normal.py": {
+            "families._compiled_rows",
             "family",
             "kernels._body_functionals",
             "families._response_bounds",
@@ -373,6 +383,11 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "kernels._mean_excess",
         },
         ADAPTERS / "_links.py": set(),
+        ADAPTERS / "_compiled_rows.py": {
+            "families._links",
+            "family",
+            "kernels._predictor_rows",
+        },
     }
     offenders = {
         str(path.relative_to(ROOT)): sorted(set(_distributional_imports(path)) - admitted)

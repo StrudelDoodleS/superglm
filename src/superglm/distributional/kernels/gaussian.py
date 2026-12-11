@@ -90,11 +90,7 @@ def initialize_gaussian(
     weight_sum = float(np.sum(weight_values))
     location = float(np.dot(weight_values, response_values) / weight_sum)
     residual = response_values - location
-    normalizer_mass = (
-        len(weight_values)
-        if weight_semantics == "prior"
-        else sum(int(weight) for weight in weight_values)
-    )
+    normalizer_mass = len(weight_values) if weight_semantics == "prior" else weight_sum
     raw_scale = math.sqrt(float(np.dot(weight_values, residual * residual) / normalizer_mass))
     margin = max(1.0e-8, np.sqrt(np.finfo(np.float64).eps) * max(1.0, abs(location)))
     scale = max(raw_scale, floor + margin)

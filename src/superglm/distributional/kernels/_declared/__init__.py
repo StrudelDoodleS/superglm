@@ -19,6 +19,8 @@ import numpy.random
 from numba import njit
 from numpy.typing import NDArray
 
+from superglm.distributional.kernels._common import whole_rows
+
 
 def _column(values: object, n_rows: int) -> NDArray[np.float64]:
     # One operand form, whatever the caller holds (read-only, strided): one compiled signature.
@@ -78,7 +80,7 @@ def law_jets(
     jets = _evaluate(module, law, order, response, theta.T, data, multiplier)
     valid = np.isfinite(jets[0])
     for channel in jets[1:]:
-        valid &= np.isfinite(channel).all(axis=1)
+        valid &= whole_rows(np.isfinite(channel))
     return jets, valid
 
 

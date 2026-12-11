@@ -226,3 +226,13 @@ for kernel in (lomax, log_logistic):
 """
     completed = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr
+
+
+def test_a_mask_is_reduced_to_its_rows_only_where_one_fails():
+    from superglm.distributional.kernels._common import whole_rows
+
+    mask = np.ones((3, 2), dtype=bool)
+    assert np.ndim(whole_rows(mask)) == 0
+    assert not ~whole_rows(mask)
+    mask[1, 0] = False
+    np.testing.assert_array_equal(whole_rows(mask), [True, False, True])

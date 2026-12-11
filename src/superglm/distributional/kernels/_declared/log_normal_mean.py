@@ -21,12 +21,12 @@ PARAMETERS = ('mean', 'scale')
 DATA = ()
 COORDINATES = 'natural'
 LAWS = ('density',)
-MAX_ORDER = 2
+MAX_ORDER = 3
 PRIMITIVES_DIGEST = "1552c0bc633fbef0125de686969af008e7e5a9adc32e1446b8ed23cccbb36d2f"
 ENGINES_DIGEST = ""
 
 @njit(cache=True, nogil=True, error_model='numpy')
-def density(Y, P0, P1, M, order, J0, J1, J2):
+def density(Y, P0, P1, M, order, J0, J1, J2, J3):
     for i in range(Y.shape[0]):
         y = Y[i]
         p0 = P0[i]
@@ -43,10 +43,19 @@ def density(Y, P0, P1, M, order, J0, J1, J2):
             J1[i, 0] = m * (t2*t4)
             J1[i, 1] = m * (-t1*t5 - t3)
             if order >= 2:
-                t6 = 1.0 - 2.0*t4
-                J2[i, 0] = m * (-t3*(t1 + t3)/(p0 * p0))
-                J2[i, 1] = m * (t2*t3*t6)
-                J2[i, 2] = m * (t4*t6 - (t5 * t5) + (1.0 / (t0)))
+                t6 = t3/(p0 * p0)
+                t7 = 2.0*t4
+                t8 = 1.0 - t7
+                t9 = (1.0 / (t0))
+                J2[i, 0] = m * (-t6*(t1 + t3))
+                J2[i, 1] = m * (t2*t3*t8)
+                J2[i, 2] = m * (t4*t8 - (t5 * t5) + t9)
+                if order >= 3:
+                    t10 = 2.0*t9
+                    J3[i, 0] = m * (t3*(2.0*t1 + 3.0*t3)/(p0 * p0 * p0))
+                    J3[i, 1] = m * (t6*(t10 + t7 - 1.0))
+                    J3[i, 2] = m * (t2*t9*(6.0*t1*t3 - 3.0))
+                    J3[i, 3] = m * (t3*(-t10 - 3.0*t4*t8 + 3.0*t5*t8))
 
 
 @njit(cache=True, nogil=True, error_model='numpy')

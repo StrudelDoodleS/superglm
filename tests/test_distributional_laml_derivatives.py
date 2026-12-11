@@ -719,6 +719,8 @@ def test_a_hessian_pass_reads_the_shape_terms_its_gradient_pass_formed(monkeypat
     from superglm.distributional.smoothing import derivatives as derivatives_module
 
     family, layout, y, plan, lambdas, fit, _config, session = _interior_case("gamma", "observed")
+    # The compiled rows form no state: these passes take the natural route.
+    monkeypatch.setattr(type(family), "predictor_third_rows", lambda *args: None)
     terms = gamma_kernels._gamma_curvature_terms
     calls = []
 
@@ -1885,6 +1887,8 @@ def test_a_row_weight_past_float64_stops_the_derivative_not_the_fit(monkeypatch)
 
     family, layout, y, plan, options = _binned_case("K2-lookup")
     common = dict(dense_matrices=bounded_predictor_matrices(layout), **options)
+    # The natural route's axes are arrays of their own, so one can be spoiled.
+    monkeypatch.setattr(type(family), "predictor_third_rows", lambda *args: None)
 
     workspace = LamlDerivativeWorkspace()
     laml_derivatives(family, layout, y, plan, want_hessian=False, reuse=workspace, **common)

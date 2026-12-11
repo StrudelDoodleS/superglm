@@ -3,9 +3,9 @@ of the formula each compiled derivative is computed by.
 
 The reference differentiates the row's log-likelihood itself (Dunn and Smyth, *Series
 evaluation of Tweedie exponential dispersion model densities*, Statistics and Computing 15,
-2005, eq. 4) on ``(log mean, log dispersion, logit power)`` by central differences at four
+2005, eq. 4) on ``(log mean, log dispersion, logit power)`` by central differences at five
 times the working precision, step ``2^-bits``: truncation ``2^-2 bits`` and rounding
-``2^-bits`` of the row's value. A positive row sums the series terms of the window the
+``2^-2 bits`` of the row's value. A positive row sums the series terms of the window the
 published curvature sums, found by repeating its walk with the kernel's own float64 ratios,
 so the reference is the derivative of that windowed series.
 
@@ -120,14 +120,14 @@ def _law(y, weight, prior, window, eta_p):
 def reference_thirds(y, eta, weight, prior, bits=96, log_cutoff=LOG_CUTOFF):
     """The ten ``L[a, b, c]``, ``a <= b <= c``, keyed by the sorted triple, as floats, and the
     reference's own error: its quotients' rounding, ``2^-bits`` of the largest value they read
-    times their coefficients' sum (``4`` at most) and the values' own rounding at four times the
+    times their coefficients' sum (``4`` at most) and the values' own rounding at five times the
     precision, well inside ``64 * 2^-bits`` (its truncation is ``2^-2 bits``)."""
     window = None
     if y > 0.0:
         rho = effective_rho(eta[1], weight, prior)
         window = series_window(y, rho, float(LINK.inverse(np.array([eta[2]]))[0]), log_cutoff)
-    law = _law(y, weight, prior, window, eta[2])
-    with mp.workprec(4 * bits):
+    with mp.workprec(5 * bits):  # whatever precision the tests before it left behind
+        law = _law(y, weight, prior, window, eta[2])
         h = mp.ldexp(mp.mpf(1), -bits)
         start = [mp.mpf(float(value)) for value in eta]
         cache: dict[tuple[int, int, int], mp.mpf] = {}

@@ -28,6 +28,11 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import (
+    CompiledThirdRows,
+    LawRows,
+    multiplied_rows,
+)
 from superglm.distributional.families._links import BoundedLogitLink
 from superglm.distributional.families._predictors import (
     ScalePredictor,
@@ -209,7 +214,7 @@ def _window_jets(theta: NDArray):
 
 
 @dataclass(frozen=True)
-class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
+class GeneralizedParetoLSS(CompiledThirdRows, ScalePredictor, ShapePredictor):
     """Threshold excesses with generalized Pareto scale and shape predictors.
 
     Choose the threshold before fitting and supply the nonnegative excesses
@@ -433,6 +438,9 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
             parameters=self.parameters,
             family_name="GeneralizedParetoLSS",
         )
+
+    def _law_rows(self, y: NDArray[np.float64], plan) -> LawRows:
+        return multiplied_rows("generalized_pareto", y, self._plan(plan, len(y)))
 
     def evaluate_natural(
         self, y, theta, plan, *, derivative_order: int = 2

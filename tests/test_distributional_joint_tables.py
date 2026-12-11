@@ -21,8 +21,14 @@ from superglm._group_matrix._group_matrix_core import CategoricalGroupMatrix
 from superglm._parallel import parallel_config
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
+from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
+from superglm.distributional.families.log_logistic import LogLogisticLSS
+from superglm.distributional.families.log_normal import LogNormalLS
+from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.families.tweedie import BoundedPowerLink, TweedieLSS
+from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.layout import build_stacked_layout
@@ -170,14 +176,37 @@ def test_joint_tables_read_what_the_group_routes_form(monkeypatch, make, offsets
     np.testing.assert_allclose(major, groups.formed().majorant, rtol=ROUND, atol=0.0)
 
 
-def test_the_compiled_rows_read_what_the_natural_route_forms(monkeypatch):
-    problem = _problem(TweedieLSS(), offsets=True)
+@pytest.mark.parametrize(
+    "make",
+    (
+        TweedieLSS,
+        GaussianLS,
+        GammaLS,
+        LogNormalLS,
+        GeneralizedParetoLSS,
+        LogLogisticLSS,
+        LomaxLSS,
+        TwoPieceNormalLSS,
+        TwoPieceLogNormalLSS,
+        GeneralizedGammaLSS,
+    ),
+)
+def test_the_compiled_rows_read_what_the_natural_route_forms(monkeypatch, make):
+    """A family without prior weights of its own takes frequencies. Mutation check: without its
+    hook, or off the list of the package's own families, its natural route is asked."""
+    problem = _problem(
+        make(), offsets=True, frequency=make not in (TweedieLSS, GaussianLS, GammaLS)
+    )
+    asked = _counted_natural(monkeypatch, make)
     sums = [0.0, 0.0]
     compiled = _geometry(problem, sums=sums)
+    assert asked == []
     natural_sums = [0.0, 0.0]
     natural = _geometry(problem, compiled=False, sums=natural_sums)
+    assert asked
     _assert_same_geometry(natural, compiled)
     assert abs(sums[0] - natural_sums[0]) <= ROUND * abs(natural_sums[0])
+    assert abs(sums[1] - natural_sums[1]) <= ROUND * abs(natural_sums[1])
     np.testing.assert_allclose(compiled.formed().majorant, natural.formed().majorant, rtol=ROUND)
     assert compiled.formed().rows == natural.formed().rows
 
@@ -372,9 +401,10 @@ def _counted_natural(monkeypatch, family_type):
     return asked
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("frequency", (False, True), ids=("prior", "frequency"))
 def test_negative_binomial_compiled_rows_read_what_the_natural_route_forms(monkeypatch, frequency):
-    """Geometry, likelihood and factorial carrier, with offsets on both predictors and means
+    """Pins the geometry, likelihood and factorial carrier, with offsets on both predictors and means
     near a claim frequency's, and no row read by the natural route. Mutation checks: report no
     carrier, or flip the size score's sign, and this fails; without the family's hook every
     pass asks the natural route for its rows."""
@@ -388,7 +418,6 @@ def test_negative_binomial_compiled_rows_read_what_the_natural_route_forms(monke
     natural = _geometry(problem, compiled=False, sums=natural_sums)
     asked = _counted_natural(monkeypatch, NegativeBinomialLS)
     factors = PassFactors()
-    assert chunking.compiled_rows_serve(family, layout, response, plan, factors)
     sums = [0.0, 0.0]
     compiled = _geometry(problem, factors=factors, sums=sums)
     value = chunking.evaluate_chunked_log_likelihood(
@@ -1403,43 +1432,6 @@ def test_a_link_with_walls_past_the_familys_keeps_the_natural_route():
     assert rows(1.3, 1.6 + 1e-10) is None
 
 
-@pytest.mark.pins_behaviour
-def test_the_first_trial_owns_its_geometry_only_where_compiled_rows_serve():
-    """Pins that an unbinned Tweedie spline, and weights the rows do not take, keep their value pass.
-    Mutation check: read whether the hook exists, not whether its rows serve this fit."""
-
-    def eligible(problem):
-        family, layout, response, plan, _coefficients = problem
-        context = solver_api._validated_context(
-            family, layout, response, plan, np.eye(layout.n_coefficients) * 0.1,
-            coefficient_curvature="observed", chunk_size="auto", coefficient_face=None,
-        )  # fmt: skip
-        return solver_api._fused_first_trial_eligible(context)
-
-    problem = _problem(TweedieLSS())
-    assert eligible(problem)
-    family, layout, response, _plan, coefficients = problem
-    weights = np.ones(N)
-    weights[::7] = 1e-50
-    past = family.bind_likelihood(response, resolved_prior(weights), COMPLETE_OBSERVATION)
-    assert not eligible((family, layout, response, past, coefficients))
-    frame = as_eager_frame(pd.DataFrame({"x": np.random.default_rng(3).normal(size=N)}))
-    unbinned = build_stacked_layout(
-        compile_predictors(
-            frame,
-            resolved_prior(np.ones(N)),
-            family.parameters,
-            tuple(
-                Predictor(spec.name, {"x": Spline(kind="cr", n_knots=5)} if index == 0 else {})
-                for index, spec in enumerate(family.parameters)
-            ),
-            model_discrete=False,
-        )
-    )
-    plain = family.bind_likelihood(response, resolved_prior(np.ones(N)), COMPLETE_OBSERVATION)
-    assert not eligible((family, unbinned, response, plain, np.zeros(unbinned.n_coefficients)))
-
-
 def test_a_subclass_with_its_own_likelihood_reads_its_own_numbers():
     """The compiled rows evaluate ``TweedieLSS``'s law, which a subclass may have changed.
     Mutation check: serve any family that has the hook, and the score keeps its parent's."""
@@ -1574,7 +1566,7 @@ def test_a_step_that_its_tables_bound_is_taken_whole_without_the_rows(monkeypatc
 
 def test_a_search_reads_its_rows_no_more_than_its_steps_need(monkeypatch):
     """Counted over a fit of several rounds. Mutation checks: a response validated by each
-    coefficient fit, a value pass before each trial's geometry, a step's change read from the rows
+    coefficient fit, a value pass before a start's or a trial's geometry, a step's change read from the rows
     whatever its size, and a fit's predictions formed again for the next to start from."""
     rng = np.random.default_rng(17)
     frame = pd.DataFrame({"x": rng.uniform(-1, 1, N), "h": rng.choice(["u", "v"], N)})
@@ -1604,10 +1596,10 @@ def test_a_search_reads_its_rows_no_more_than_its_steps_need(monkeypatch):
     ).fit_reml(frame, y)
     smoothing = model._model.smoothing
     assert len(smoothing.coefficient_fits) > 3
-    # The search and the null model: each validates once, and evaluates the rows where it starts.
+    # The search and the null model: each validates once.
     assert calls == {
         "_validate_bound_likelihood": 2,
-        "evaluate_chunked_log_likelihood": 2,
+        "evaluate_chunked_log_likelihood": 0,
         "maximum_chunked_predictor_change": 0,
         "predictions_are": 0,
     }

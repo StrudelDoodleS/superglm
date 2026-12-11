@@ -12,7 +12,7 @@ from typing import Protocol, SupportsIndex, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.kernels._common import UnrepresentableLawError, readonly
+from superglm.distributional.kernels._common import UnrepresentableLawError, readonly, whole_rows
 from superglm.distributional.kernels._declared import _column, law_jets
 from superglm.distributional.kernels._declared_bounds import declared_window_jets
 from superglm.distributional.kernels._response_tails import NARROW_WINDOW, quadrature_window_jets
@@ -136,11 +136,11 @@ def positive_window_jets(
         sub = quadrature_window_jets(0.5 * span, nodes, order=order)
         for target, source in zip(result, sub, strict=True):
             target[rows] = source
-    valid = ~empty & np.all(np.isfinite(theta) & (theta > 0), axis=1)
+    valid = ~empty & whole_rows(np.isfinite(theta) & (theta > 0))
     if order:
-        valid &= np.all((theta >= 2.0**-200) & (theta <= 2.0**200), axis=1)
+        valid &= whole_rows((theta >= 2.0**-200) & (theta <= 2.0**200))
     for values in result:
-        valid &= np.isfinite(values) if values.ndim == 1 else np.all(np.isfinite(values), axis=1)
+        valid &= np.isfinite(values) if values.ndim == 1 else whole_rows(np.isfinite(values))
     return result, valid
 
 

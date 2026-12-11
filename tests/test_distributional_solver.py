@@ -894,9 +894,11 @@ def test_solver_result_plan_and_execution_fields_are_required() -> None:
         assert parameters[name].default is inspect.Parameter.empty
 
 
+@pytest.mark.pins_behaviour
 def test_solver_stamps_root_plan_and_actual_dense_or_chunked_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins which of the two routes a fit takes, and what its result names."""
     y = np.array([-2.0, -0.5, 0.2, 1.4, 3.0, 7.0])
     weights = np.ones(len(y))
     family, layout = _intercept_layout(len(y))
@@ -921,7 +923,7 @@ def test_solver_stamps_root_plan_and_actual_dense_or_chunked_route(
 
     chunked_plan = _plan(family, y, weights)
     chunk_calls = 0
-    original_chunked = solver_module.chunking.evaluate_chunked_log_likelihood
+    original_chunked = solver_module.chunking.assemble_chunked_geometry
 
     def count_chunked(*args, **kwargs):
         nonlocal chunk_calls
@@ -934,7 +936,7 @@ def test_solver_stamps_root_plan_and_actual_dense_or_chunked_route(
     with monkeypatch.context() as patch:
         patch.setattr(
             solver_module.chunking,
-            "evaluate_chunked_log_likelihood",
+            "assemble_chunked_geometry",
             count_chunked,
         )
         patch.setattr(solver_module, "_evaluate_predictors_from_matrices", forbid_dense)

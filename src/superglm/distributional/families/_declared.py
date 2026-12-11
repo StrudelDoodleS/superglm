@@ -502,12 +502,16 @@ class DeclaredScalarFamily:
                 window=window,
                 derivative_order=order,
             )
-        # Finite placeholders preserve the shared invalid-row convention.
-        optimizing = np.where(valid, optimizing, 0.0)
-        if score is not None:
-            score = np.where(valid[:, None], score, 0.0)
-        if hessian is not None:
-            hessian = np.where(valid[:, None], hessian, 0.0)
+        if not valid.all():
+            # Finite placeholders preserve the shared invalid-row convention.
+            optimizing = np.where(valid, optimizing, 0.0)
+            if score is not None:
+                score = np.where(valid[:, None], score, 0.0)
+            if hessian is not None:
+                hessian = np.where(valid[:, None], hessian, 0.0)
+        for channel in (optimizing, score, hessian):
+            if channel is not None:
+                channel.setflags(write=False)  # formed here, so the evaluation needs no copy
         return NaturalLikelihoodEvaluation(
             optimizing, bound.parameter_independent_carrier, score, hessian, valid=valid
         )

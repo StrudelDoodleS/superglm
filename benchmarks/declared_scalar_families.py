@@ -197,7 +197,6 @@ def family_for(law, variant):
         Direct,
         DeclaredScalarPlan,
         prepared_array_fields=("exact_response", "parameter_independent_carrier"),
-        deterministic_chunk_replay=True,
     )
     return Direct()
 

@@ -24,7 +24,7 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.kernels._common import FLOAT
+from superglm.distributional.kernels._common import FLOAT, whole_rows
 from superglm.distributional.kernels._curvature_direction import (
     _set_partitions,
     compose_derivatives,
@@ -109,7 +109,7 @@ class CoreLogMixtureAccumulator:
         absent = value == -np.inf
         finite = np.isfinite(value)
         for channel in channels[1:]:
-            finite &= np.all(np.isfinite(channel), axis=1)
+            finite &= whole_rows(np.isfinite(channel))
         self._invalid |= ~absent & ~finite
         present = ~absent & ~self._invalid
         fresh = present & (self._mass == 0.0)
@@ -174,7 +174,7 @@ class CoreLogMixtureAccumulator:
         empty = self._mass == 0.0
         invalid = self._invalid | (~empty & ~np.isfinite(value))
         for channel in result[1:]:
-            invalid |= ~empty & ~np.all(np.isfinite(channel), axis=1)
+            invalid |= ~empty & ~whole_rows(np.isfinite(channel))
             channel[empty] = np.nan
         for channel in result:
             channel[invalid] = np.nan

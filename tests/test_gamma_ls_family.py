@@ -634,7 +634,7 @@ def test_initial_target_requests_only_the_ratio_value_channel(
     """Kills allocating unused ratio derivatives or touching J in initialization."""
 
     mean = float(np.dot(weights / np.sum(weights), y))
-    legacy_target = _gamma_initial_target(y, mean, weights, semantics, 0.0)
+    legacy_target = _gamma_initial_target(y, mean, weights, semantics)(0.0)
     assert legacy_target is not None
     original_ratio = gamma_kernel._scaled_ratio_terms
     requested_orders: list[int] = []
@@ -655,7 +655,7 @@ def test_initial_target_requests_only_the_ratio_value_channel(
 
     monkeypatch.setattr(gamma_kernel, "_scaled_ratio_terms", audited_ratio)
     monkeypatch.setattr(gamma_kernel, "_scaled_trigamma_residual", unexpected_trigamma)
-    target = _gamma_initial_target(y, mean, weights, semantics, 0.0)
+    target = _gamma_initial_target(y, mean, weights, semantics)(0.0)
 
     assert requested_orders == [0]
     assert target == legacy_target

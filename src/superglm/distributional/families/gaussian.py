@@ -13,6 +13,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy import special
 
+from superglm._row_arrays import row_blocks
 from superglm.distributional.families._base import (
     array_digest,
     contract_second_direction,
@@ -23,6 +24,8 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import CompiledThirdRows, LawRows
+from superglm.distributional.families._links import ROW_LINKS
 from superglm.distributional.families._predictors import (
     LocationPredictor,
     ScalePredictor,
@@ -163,6 +166,9 @@ class LowerBoundedLogLink:
     def deriv4_inverse(self, eta: NDArray) -> NDArray:
         with np.errstate(over="ignore", invalid="ignore"):
             return np.exp(np.asarray(eta, dtype=np.float64))
+
+
+ROW_LINKS[LowerBoundedLogLink] = lambda link: ("log", link.floor, np.inf)
 
 
 def _prior_weight_vector(weights: NDArray, n_observations: int) -> NDArray[np.float64]:
@@ -428,7 +434,7 @@ def _validated_response(y: NDArray, observation=None, weights=None) -> NDArray[n
 
 
 @dataclass(frozen=True)
-class GaussianLS(LocationPredictor, ScalePredictor):
+class GaussianLS(CompiledThirdRows, LocationPredictor, ScalePredictor):
     """Gaussian responses with separate mean and standard-deviation predictors.
 
     Declare ``family.location(...)`` for the conditional mean and
@@ -588,6 +594,18 @@ class GaussianLS(LocationPredictor, ScalePredictor):
             self.scale_floor,
         )
         return InitialParameterState(theta=theta)
+
+    def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows:
+        gaussian_plan = _validated_plan(plan, len(y), self.scale_floor)
+        weights = gaussian_plan.weights.values
+        semantics = gaussian_plan.weights.provenance.contract.semantics
+        root, multiplier = _row_law(weights, semantics)
+        carrier = 0.0  # ``_carrier_block``'s total
+        if semantics == "prior":
+            for rows in row_blocks(len(weights)):
+                carrier += 0.5 * float(np.sum(np.log(weights[rows])))
+        constant = -multiplier * (0.5 * np.log(2.0 * np.pi))  # the kernel leaves it out
+        return LawRows("normal", y, carrier, (root,), multiplier, constant)
 
     def evaluate_natural(
         self,
@@ -906,7 +924,6 @@ _register_likelihood_reuse_contract(
     GaussianLikelihoodPlan,
     prepared_array_fields=("parameter_independent_carrier",),
     link_types=(LowerBoundedLogLink,),
-    deterministic_chunk_replay=True,
     derived_prepared_fields=(
         ("parameter_independent_carrier", "carrier_preparation", _DERIVED_CARRIER),
     ),

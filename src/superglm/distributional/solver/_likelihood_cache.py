@@ -14,6 +14,7 @@ from dataclasses import fields
 
 import numpy as np
 
+from superglm.distributional.families._declared import DeclaredScalarPlan
 from superglm.distributional.families.gamma import GammaLikelihoodPlan, GammaLS
 from superglm.distributional.families.gaussian import GaussianLikelihoodPlan, GaussianLS
 from superglm.distributional.families.generalized_gamma import (
@@ -24,7 +25,9 @@ from superglm.distributional.families.generalized_pareto import (
     GeneralizedParetoLikelihoodPlan,
     GeneralizedParetoLSS,
 )
+from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLikelihoodPlan, LogNormalLS
+from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.negative_binomial import (
     NegativeBinomialLikelihoodPlan,
     NegativeBinomialLS,
@@ -52,7 +55,9 @@ _BUILTIN_FAMILIES = (
     GammaLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
+    LogLogisticLSS,
     LogNormalLS,
+    LomaxLSS,
     NegativeBinomialLS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
@@ -60,6 +65,7 @@ _BUILTIN_FAMILIES = (
 )
 _DATACLASSES = (
     *_BUILTIN_FAMILIES,
+    DeclaredScalarPlan,
     GaussianLikelihoodPlan,
     GammaLikelihoodPlan,
     GeneralizedGammaLikelihoodPlan,
@@ -143,6 +149,11 @@ class _ArrayAuthority:
         return matched
 
 
+def _field_names(value):
+    """The fields ``value`` holds; a declared family's parameters aside, which no plan reads."""
+    return set(vars(value)) - {"_parameters"}
+
+
 def _capture(value, source_ids):
     """Snapshot only the fixed builtin plan schema, retaining arrays weakly."""
     kind = type(value)
@@ -153,7 +164,7 @@ def _capture(value, source_ids):
     if kind is np.ndarray:
         return _ArrayAuthority(value, source_ids)
     if kind in _SCALARS:
-        if kind is str and len(value) > 1024:
+        if kind is str and len(value) > 4096:
             raise _UncertifiedError
         return (kind, value)
     if kind is tuple:
@@ -161,7 +172,7 @@ def _capture(value, source_ids):
             raise _UncertifiedError
         return (tuple, tuple(_capture(item, source_ids) for item in value))
     if kind in _DATACLASSES:
-        if set(vars(value)) != {field.name for field in fields(kind)}:
+        if _field_names(value) != {field.name for field in fields(kind)}:
             raise _UncertifiedError
         return (
             kind,
@@ -188,7 +199,7 @@ def _matches(value, snapshot):
         )
     return (
         snapshot[1]() is value
-        and set(vars(value)) == {name for name, _ in snapshot[2]}
+        and _field_names(value) == {name for name, _ in snapshot[2]}
         and all(_matches(getattr(value, name), saved) for name, saved in snapshot[2])
     )
 
@@ -242,11 +253,6 @@ def _include_buffer_ownership(snapshot, excluded):
     elif type(snapshot) is tuple:
         for item in snapshot:
             _include_buffer_ownership(item, excluded)
-
-
-def _is_builtin_gaussian_gamma(family: object) -> bool:
-    """Exact adapter types admitted by the bounded likelihood optimizations."""
-    return type(family) in (GaussianLS, GammaLS)
 
 
 def _eligible(family, plan):

@@ -43,7 +43,7 @@ from ._distributional_weights import resolved_prior
 
 N = 6000
 BUDGET = chunking.AUTO_CONTRACTION_MEMORY_BYTES
-# The families whose fits have compiled rows, and two that read theirs from the natural route.
+# The families whose compiled rows these tests take, and two whose natural route they take.
 COMPILED = (NegativeBinomialLS, TweedieLSS)
 FAMILIES = (*COMPILED, GammaLS, lambda: GaussianLS(scale_floor=0.02))
 NAMES = ("negative_binomial", "tweedie", "gamma", "gaussian")
@@ -286,6 +286,8 @@ def _row_passes(monkeypatch):
 
 def _check_geometry(problem, monkeypatch, *, compiled):
     expected_sums, sums = [0.0, 0.0], [0.0, 0.0]
+    if not compiled:
+        monkeypatch.setattr(type(problem[0]), "predictor_rows", lambda *args: None)
     expected = _geometry(problem, monkeypatch, joint=False, sums=expected_sums)
     seen = _row_passes(monkeypatch)
     _assert_same_geometry(_geometry(problem, monkeypatch, sums=sums), expected)

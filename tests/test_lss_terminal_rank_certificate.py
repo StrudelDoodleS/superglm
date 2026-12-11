@@ -125,8 +125,11 @@ def _formed_keeps_the_alias(monkeypatch, *, eigensolver):
     monkeypatch.setattr(curvature_module, "_decompose_gram", lifted)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("constant", [True, False], ids=["constant_shortcut", "uniform_eigh"])
 def test_exact_alias_is_certified_rank_deficient(terminal, monkeypatch, constant):
+    """Pins that the certificate drops an exact alias the formed decision keeps. Mutation check,
+    below: without the certificate the fit keeps it."""
     decisions, calls = terminal
     _formed_keeps_the_alias(monkeypatch, eigensolver=not constant)
     model, frame, y, weights = _alias(constant)
@@ -139,10 +142,11 @@ def test_exact_alias_is_certified_rank_deficient(terminal, monkeypatch, constant
     assert calls in ([1], [1, 1])
     standard_errors = np.sqrt(np.diag(np.asarray(model.covariance_)))
     assert standard_errors[0] == pytest.approx(0.008, abs=4e-4)
-    # The formed decision keeps the alias, through the shortcut on constant weights.
+    # The formed decision keeps the alias, through the shortcut on constant weights. Past the
+    # shortcut rounding decides whether its Cholesky factor or its spectrum is published.
     formed = _main(decisions, 3)[0].decomposition
     assert formed.rank == 3
-    assert formed.method == ("cholesky" if constant else "gram_eigh")
+    assert formed.method == "cholesky" or not constant
     # The dropped level takes the representative value with the variance it publishes.
     assert result.terminal_rank.structural_aliases.tolist() == [False, True, False]
     assert result.coefficients[1] == 0.0 and standard_errors[1] == 0.0

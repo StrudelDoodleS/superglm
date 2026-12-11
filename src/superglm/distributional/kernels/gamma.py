@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -1017,29 +1018,33 @@ def _gamma_initial_target(
     mean: float,
     weights: NDArray[np.float64],
     semantics: str,
-    rho: float,
-) -> float | None:
+) -> Callable[[float], float | None]:
+    """The starting shape's equation in ``rho``, None where it is not representable.
+
+    A row's shape is a share of ``exp(rho)``, and its deviance is in proportion to it, so the
+    rows are read once, here.
+    """
+    shares, counts = np.ones(1), np.sum(weights, keepdims=True)
+    if semantics == "prior":
+        shares, counts = np.unique(weights, return_counts=True)
     try:
-        k = math.exp(rho)
-        with np.errstate(over="raise", invalid="raise"):
-            shape = weights * k if semantics == "prior" else np.full(len(response), k)
-        if not np.all(np.isfinite(shape)) or np.any(shape <= 0.0):
-            return None
-        # Frequency weights do not enter shape. Equal prior shapes likewise
-        # have an identical residual; retain the original row summands below.
-        if semantics == "frequency" or np.all(shape == shape[:1]):
-            a_residual = _scaled_digamma_residual(shape[:1])[0]
-        else:
-            a_residual = _scaled_digamma_residual(shape)
         location = np.full(len(response), mean)
-        _, _, a_deviance = _scaled_ratio_terms(response, location, shape, derivative_order=0)
-        multiplier = np.ones(len(response), dtype=_FLOAT) if semantics == "prior" else weights
-        with np.errstate(over="raise", invalid="raise"):
-            terms = multiplier * (a_residual + a_deviance)
-        target = math.fsum(terms.tolist())
-    except (FloatingPointError, OverflowError, ValueError):
-        return None
-    return target if math.isfinite(target) else None
+        deviances = _scaled_ratio_terms(response, location, weights, derivative_order=0)[2]
+        deviance = math.fsum(deviances.tolist())
+    except (OverflowError, ValueError):
+        deviance = math.nan
+
+    def target(rho: float) -> float | None:
+        try:
+            k = math.exp(rho)
+            with np.errstate(over="raise", invalid="raise"):
+                residuals = counts * _scaled_digamma_residual(shares * k)
+            value = math.fsum(residuals.tolist()) + k * deviance
+        except (FloatingPointError, OverflowError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
+
+    return target
 
 
 def _refine_gamma_initial_rho(
@@ -1051,19 +1056,20 @@ def _refine_gamma_initial_rho(
 ) -> float | None:
     """Best-effort initializer refinement; final-fit certification lives elsewhere."""
 
+    read = _gamma_initial_target(response, mean, weights, semantics)
     lower, upper = _gamma_initial_rho_bounds(weights, semantics)
     center = min(max(seed_rho, lower), upper)
     left = right = center
-    left_target = right_target = _gamma_initial_target(response, mean, weights, semantics, center)
+    left_target = right_target = read(center)
     step = 1.0
     while left > lower and (left_target is None or left_target >= 0.0):
         left = max(lower, center - step)
-        left_target = _gamma_initial_target(response, mean, weights, semantics, left)
+        left_target = read(left)
         step *= 2.0
     step = 1.0
     while right < upper and (right_target is None or right_target <= 0.0):
         right = min(upper, center + step)
-        right_target = _gamma_initial_target(response, mean, weights, semantics, right)
+        right_target = read(right)
         step *= 2.0
     if left_target is None or right_target is None or left_target >= 0.0 or right_target <= 0.0:
         return None
@@ -1074,13 +1080,12 @@ def _refine_gamma_initial_rho(
     def target(rho: float) -> float:
         value = known.pop(rho, None)
         if value is None:
-            value = _gamma_initial_target(response, mean, weights, semantics, rho)
+            value = read(rho)
         if value is None:
             raise ArithmeticError("Gamma initial target is not representable here")
         return value
 
-    # Each evaluation reads every row, and the target is smooth in rho, so this takes
-    # Brent's method (Brent 1973, ch. 4) over bisection.
+    # The target is smooth in rho, so this takes Brent's method (Brent 1973, ch. 4) over bisection.
     tolerance = _INITIAL_RHO_RTOL * max(1.0, abs(left), abs(right))
     try:
         return float(brentq(target, left, right, xtol=tolerance, maxiter=256))

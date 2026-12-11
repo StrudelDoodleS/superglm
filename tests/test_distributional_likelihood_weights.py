@@ -11,6 +11,7 @@ from superglm.distributional.weights import (
     LikelihoodWeightError,
     UnsupportedLikelihoodContractError,
     WeightContract,
+    _frequency_counts,
     resolve_likelihood_weights,
 )
 
@@ -103,6 +104,18 @@ def test_frequency_count_must_fit_the_exact_likelihood_count_bound():
             n_observations=2,
             contract=WeightContract(semantics="frequency"),
         )
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.uint8, np.float32])
+def test_a_numeric_vector_of_counts_is_read_as_an_array(dtype):
+    """Mutation check: a Python loop over the rows."""
+
+    class Unvisited(np.ndarray):
+        def __iter__(self):
+            raise AssertionError("the rows were visited one by one")
+
+    counts = np.array([3, 0, 2], dtype=dtype).view(Unvisited)
+    np.testing.assert_array_equal(np.asarray(_frequency_counts(counts)), [3, 0, 2])
 
 
 @pytest.mark.parametrize("dtype", [np.int64, np.uint64, object])

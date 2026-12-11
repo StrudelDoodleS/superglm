@@ -4,18 +4,21 @@
 with a logit, so a parameter that misbehaves at both edges of its support can
 carry an unconstrained linear predictor.  The inverse is strictly interior for
 every finite ``eta``, which is what ``_validate_link_support`` requires of a
-bounded link at its ``eta = +-20`` probe. Imports only numpy, scipy and the standard library.
+bounded link at its ``eta = +-20`` probe.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
 from scipy.special import expit
+
+from superglm.links import IdentityLink, LogLink
 
 
 def _finite_wall(value: object, *, name: str) -> float:
@@ -118,4 +121,13 @@ class BoundedLogitLink:
         return self._span * product * (complement - probability) * (1.0 - 12.0 * product)
 
 
-__all__ = ["BoundedLogitLink"]
+# The links a compiled row kernel applies, by exact class: each gives the kind of its inverse and
+# the open interval its values fill.
+ROW_LINKS: dict[type, Callable[..., tuple[str, float, float]]] = {
+    IdentityLink: lambda link: ("identity", -math.inf, math.inf),
+    LogLink: lambda link: ("log", 0.0, math.inf),
+    BoundedLogitLink: lambda link: ("logit", link.lower, link.upper),
+}
+
+
+__all__ = ["BoundedLogitLink", "ROW_LINKS"]

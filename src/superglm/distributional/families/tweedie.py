@@ -1532,5 +1532,4 @@ _register_likelihood_reuse_contract(
     # numerical channel. The cache snapshots all dataclass fields already.
     prepared_array_fields=(),
     link_types=(BoundedPowerLink,),
-    deterministic_chunk_replay=True,
 )

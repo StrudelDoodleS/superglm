@@ -113,7 +113,6 @@ class _LikelihoodReuseContract:
     plan_type: type
     prepared_array_fields: tuple[str, ...]
     link_types: tuple[type, ...]
-    deterministic_chunk_replay: bool = False
     # (prepared field, storage-mode field, audited derivation identifier).
     derived_prepared_fields: tuple[tuple[str, str, str], ...] = ()
 
@@ -127,7 +126,6 @@ def _register_likelihood_reuse_contract(
     *,
     prepared_array_fields: tuple[str, ...],
     link_types: tuple[type, ...] = (),
-    deterministic_chunk_replay: bool = False,
     derived_prepared_fields: tuple[tuple[str, str, str], ...] = (),
 ) -> None:
     """Register an audited adapter after its exact family/plan types exist.
@@ -140,7 +138,6 @@ def _register_likelihood_reuse_contract(
         plan_type,
         tuple(prepared_array_fields),
         tuple(link_types),
-        deterministic_chunk_replay,
         tuple(derived_prepared_fields),
     )
     previous = _LIKELIHOOD_REUSE_CONTRACTS.get(family_type)
@@ -197,7 +194,9 @@ class LikelihoodPlanValidatingFamily(Protocol):
 
 
 def _readonly_float_array(value: NDArray, *, name: str) -> NDArray[np.float64]:
-    array = np.array(value, dtype=np.float64, copy=True)
+    """``value`` itself where it is a read-only array that owns its memory, else a copy."""
+    held = type(value) is np.ndarray and value.flags.owndata and not value.flags.writeable
+    array = np.array(value, dtype=np.float64, copy=None if held else True)
     if not np.all(np.isfinite(array)):
         raise ValueError(f"{name} must contain only finite values")
     array.setflags(write=False)
