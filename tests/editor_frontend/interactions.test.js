@@ -67,7 +67,7 @@ function selectionHarness({ displayIsCollapsed, displayToSourceIndices = undefin
   };
 }
 
-function moveHarness({ mutationResult, levelGroups = [], mode = "move", display = undefined, yMin = 0, yMax = 10 }) {
+function moveHarness({ mutationResult, held = false, levelGroups = [], mode = "move", display = undefined, yMin = 0, yMax = 10 }) {
   const listeners = new Map();
   const previews = [];
   const mutations = [];
@@ -101,6 +101,7 @@ function moveHarness({ mutationResult, levelGroups = [], mode = "move", display 
     currentTerm: () => term,
     currentSelection: () => new Set(),
     mode: () => mode,
+    changeHeld: () => held,
     selectedTerm: () => "feature",
     setPreviewTerm(_term, preview, selection) {
       previews.push({ preview, selection });
@@ -169,6 +170,14 @@ test("a skipped point drag clears its private curve preview", async () => {
 
   assert.equal(harness.previews.length > 0, true);
   assert.equal(harness.clears, 1);
+});
+
+test("no drag starts while another change runs", async () => {
+  for (const mode of ["move", "handles"]) {
+    const harness = moveHarness({ mode, held: true });
+    await harness.drag(0);
+    assert.deepEqual([harness.previews, harness.mutations], [[], []]);
+  }
 });
 
 test("a skipped handle drag clears its private curve preview", async () => {
