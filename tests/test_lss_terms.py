@@ -11,12 +11,24 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from superglm import Categorical, GammaLS, Numeric, Spline, SuperLSS, cat, term
+from superglm import (
+    Categorical,
+    GammaLS,
+    NegativeBinomialLS,
+    Numeric,
+    Spline,
+    SuperLSS,
+    cat,
+    re,
+    s,
+    term,
+)
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional import Predictor
 from superglm.distributional import terms as terms_module
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.model import DenseDistributionalModel
+from superglm.distributional.solver import chunks
 from superglm.distributional.terms import (
     ParameterTermEffect,
     TermTest,
@@ -28,6 +40,7 @@ from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import TensorInteraction
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
+from superglm.solvers._structured.arrow import Arrow, ArrowInverse, kept
 from tests.bound_predictor_fixtures import model_from_templates
 
 SUMMARY_COLUMNS = (
@@ -806,3 +819,117 @@ def test_corrected_covariance_without_retained_rows_discloses_fixed_bands(fit_ca
     fixed = term_effect(fitted, frame, "location", "x", covariance="fixed", n_points=8)
     assert effect.covariance_kind == "fixed"
     np.testing.assert_array_equal(effect.se, fixed.se)
+
+
+def _mixture_tail(statistic: float, weights: np.ndarray) -> float:
+    """``P[sum(w chi2_1) > statistic]`` by simulation, to about 0.0005."""
+    draws = np.random.default_rng(0).chisquare(1.0, (200_000, weights.size)) @ weights
+    return float(np.mean(draws > statistic))
+
+
+def _random_effect_case(levels: int, rows: int, sd: float, seed: int = 0):
+    rng = np.random.default_rng(seed)
+    g, x = rng.integers(0, levels, rows), rng.uniform(size=rows)
+    y = rng.normal(0.0, sd, levels)[g] + np.sin(3.0 * x) + rng.normal(size=rows)
+    frame = pd.DataFrame({"g": g.astype(str), "x": x})
+    model = model_from_templates(
+        family=GaussianLS(),
+        predictors=[
+            Predictor("location", {"g": RandomEffect(), "x": Spline(n_knots=6)}),
+            Predictor("scale", {}),
+        ],
+    ).fit_reml(frame, y)
+    return model._require_fitted(), frame
+
+
+def test_a_shrunk_random_effect_is_tested_against_what_shrinkage_leaves() -> None:
+    """``b' V^-1 b`` against the eigenvalues of ``I - lambda V`` (Wood 2013, Biometrika 100(4))."""
+    fitted, frame = _random_effect_case(50, 2000, 0.1)
+    test = term_test(fitted, frame, "location", "g")
+
+    at = fitted.layout.term_slices["location:g"]
+    beta, block = fitted.fitted_result.coefficients[at], fitted.inference.covariance[at, at]
+    (strength,) = term_effect(fitted, frame, "location", "g").lambdas.values()
+    weights = 1.0 - strength * np.linalg.eigvalsh(block)
+    assert test.statistic == pytest.approx(beta @ np.linalg.solve(block, beta), rel=1e-8)
+    assert test.rank == test.edf == pytest.approx(np.sum(weights), rel=1e-6)
+    assert test.p_value == pytest.approx(_mixture_tail(test.statistic, weights), abs=0.002)
+    assert test.p_value < 0.05
+    row = summary_table(fitted, frame).query("term == 'g'").iloc[0]
+    assert (row["rank"], row["p_value"], row["note"]) == (test.rank, test.p_value, "")
+
+
+def test_a_random_effects_p_value_is_small_for_an_effect_and_not_for_none() -> None:
+    fitted, frame = _random_effect_case(200, 4000, 0.2)
+    test = term_test(fitted, frame, "location", "g")
+    assert test.p_value < 1e-6 and stats.chi2.sf(test.statistic, 200) > 0.01
+
+    fitted, frame = _random_effect_case(50, 2000, 0.0, seed=11)
+    test = term_test(fitted, frame, "location", "g")
+    assert test.edf > 1.0
+    assert 0.1 < test.p_value < 0.9
+
+
+def test_a_strong_random_effect_is_tested_on_every_level() -> None:
+    """The levels' common shift varies 10,000 times as much as their differences, which the test
+    of them all must not take for rounding."""
+    rng = np.random.default_rng(1)
+    g = rng.integers(0, 20, 2000)
+    frame = pd.DataFrame({"g": g.astype(str)})
+    model = model_from_templates(
+        family=GaussianLS(),
+        predictors=[Predictor("location", {"g": RandomEffect()}), Predictor("scale", {})],
+    ).fit_reml(frame, rng.normal(size=20)[g] + rng.normal(0.0, 0.01, 2000))
+    test = term_test(model._require_fitted(), frame, "location", "g")
+    assert test.statistic > 1e6 and test.p_value == 0.0
+
+
+def test_a_rare_level_hides_no_other_from_the_test_in_a_large_model() -> None:
+    """Kills a rank tolerance that grows with the model's whole EDF: beside 40 levels of a random
+    effect, a level of next to no weight left the other out of the test."""
+    rng = np.random.default_rng(2)
+    rows = 2000
+    c, g = rng.integers(0, 2, rows), rng.integers(0, 40, rows)
+    c[0] = 2
+    weights = np.ones(rows)
+    weights[0] = 5e-4
+    y = rng.normal(size=40)[g] + 0.2 * c + rng.normal(size=rows)
+    frame = pd.DataFrame({"c": np.array(["a", "b", "z"])[c], "g": g.astype(str)})
+    family = GaussianLS()
+    model = SuperLSS(family, family.location(cat("c"), re("g")), family.scale())
+    fitted = model.fit_reml(frame, y, sample_weight=weights)._require_fitted()
+    at = fitted.layout.term_slices["location:c"]
+    beta, block = fitted.fitted_result.coefficients[at], fitted.inference.covariance[at, at]
+    test = term_test(fitted, frame, "location", "c")
+    assert test.rank == 2.0
+    assert test.statistic == pytest.approx(beta @ np.linalg.solve(block, beta), rel=1e-6)
+
+
+def test_a_random_effect_kept_as_an_arrow_is_tested_as_one_on_full_matrices(monkeypatch) -> None:
+    """Kills a second effect read at the arrow's levels, and a summary that forms their block."""
+    rng = np.random.default_rng(3)
+    rows, levels = 6000, 60
+    share = rng.lognormal(0.0, 1.0, levels)
+    g, x = rng.choice(levels, rows, p=share / share.sum()), rng.uniform(size=rows)
+    mean = np.exp(np.sin(3.0 * x) - 0.5 + rng.normal(0.0, 0.08, levels)[g])
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
+    frame = pd.DataFrame({"x": x, "g": g.astype(str), "h": rng.integers(0, 8, rows).astype(str)})
+    tests = {}
+    for threshold in (levels + 1, levels):
+        monkeypatch.setattr(chunks, "LARGE_EFFECT_LEVELS", threshold)
+        family = NegativeBinomialLS()
+        model = SuperLSS(
+            family, family.mean(s("x", k=6), re("g"), re("h")), family.theta(), discrete=True
+        ).fit_reml(frame, y)
+        fitted = model._require_fitted()
+        formed = Arrow.conversions
+        kind = type(kept(fitted.inference, "covariance"))
+        tests[kind] = [term_test(fitted, frame, "mean", name) for name in "gh"]
+        assert Arrow.conversions == formed
+    full, arrow = tests[np.ndarray], tests[ArrowInverse]
+    for one, other in zip(full, arrow, strict=True):
+        assert other.rank == other.edf
+        assert other.statistic == pytest.approx(one.statistic, rel=1e-4)
+        assert other.rank == pytest.approx(one.rank, rel=1e-4)
+        assert other.p_value == pytest.approx(one.p_value, rel=1e-3)
+    assert 0.001 < full[0].p_value < full[1].p_value < 0.2

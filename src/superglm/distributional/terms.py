@@ -63,6 +63,13 @@ A one-variable term is therefore evaluated on its own ``n_points`` grid across
 the training range -- the same grid the reported effect uses -- and a term with
 no one-dimensional grid (an interaction) on the training design itself.
 
+**A random effect** is tested by Wood (2013), *Biometrika* 100(4), 1005-1010, "A simple
+test for random effects in regression models": ``b' V^-1 b`` for its levels ``b`` and their
+Bayesian covariance block ``V``.  With no effect ``b`` has covariance ``F V``, for the term's
+influence block ``F = I - lambda V``, so the statistic is a sum of ``chi^2_1`` variables
+weighted by the eigenvalues of ``F``.  It averages the EDF, which shrinkage holds well below
+the number of levels.  The smoothing parameters are taken as known.
+
 **Two shapes a level term takes.**  A term whose free levels live in a second
 block -- an ``OrderedCategorical`` with ``specials=``, whose special levels sit
 beside the smooth in the qualified term ``<parameter>:<term>:special`` --
@@ -121,8 +128,10 @@ from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
+from superglm.features.random_effect import RandomEffect
 from superglm.links import _is_shifted_log_link
 from superglm.solvers._structured.arrow import (
+    ArrowInverse,
     Matrix,
     kept,
     principal_block,
@@ -157,6 +166,10 @@ _INTERCEPT = "(intercept)"
 _BESIDE = ("special", "points")
 #: An EDF at or below this counts as "this term has no estimable direction".
 _ABSORBED_EDF = 1.0e-10
+#: A level block's eigenvalue at or below this share of its largest is an aliased direction's.
+_LEVEL_RANK_RTOL = 1.0e-7
+#: A random effect whose EDF a level is at or below this is fitted as none: its p-value is one.
+_NO_EFFECT_EDF = 1.0e-6
 #: What a term repaired after the fit reports in place of its inference.
 REPAIRED_NOTE = "repaired after the fit (Constraint.postfit): inference withheld"
 #: What the intercept of a parameter with a repaired term reports in place of its inference.
@@ -251,6 +264,9 @@ class ParameterTermEffect:
 class TermTest:
     """The Wood (2013) test of a term against zero, or its Wald analogue.
 
+    ``rank`` is the degrees of freedom ``statistic`` is read against. For a random effect it
+    is the EDF: what ``statistic`` averages where there is no effect.
+
     ``note`` explains when separation limits the test or a corrected covariance
     request falls back to the fixed covariance, and says where an interaction on
     a stretch applies.
@@ -322,9 +338,10 @@ class _PreparedTermTest:
     beta: NDArray[np.float64]
     edf: float
     level_term: bool
+    # A random effect's block of the fixed covariance, which its test reads.
+    random_effect: Matrix | None
     design: NDArray[np.float64] | None
     alternative_edf: float | None
-    reconciliation_tolerance: float
     term_basis: NDArray | None = None
     withheld: bool = False
     identified: NDArray[np.intp] | None = None
@@ -908,8 +925,8 @@ def _block_wald(
 
     A level term has no smooth to shrink towards a null space, so the level
     block gets the plain quadratic form the scalar summary reports for a
-    parametric group, with the pseudo-inverse taken at the fit's own
-    reconciliation tolerance relative to the largest eigenvalue.
+    parametric group, with the pseudo-inverse taken at ``tolerance``
+    relative to the largest eigenvalue.
     """
     from scipy import stats
 
@@ -917,6 +934,32 @@ def _block_wald(
     if rank == 0:
         return 0.0, 0.0, 1.0
     return statistic, float(rank), float(stats.chi2.sf(statistic, rank))
+
+
+def _random_effect_wald(
+    beta: NDArray[np.float64],
+    block: Matrix,
+    edf: float,
+) -> tuple[float, float, float]:
+    """Wood's test of a random effect (module docstring): statistic, EDF and p-value.
+
+    The tail is one scaled chi-squared's, of the mixture's mean ``tr(F)`` and variance
+    ``2 tr(F F)`` (Satterthwaite 1946, *Biometrics Bulletin* 2(6)), so no eigenvalue is needed.
+    """
+    from scipy import stats
+
+    count = len(beta)
+    # The penalty makes the block definite, so only rounding's share is left out: the levels'
+    # common shift, which the intercept absorbs, can exceed the rest a million times.
+    statistic, rank = retained_form(block, beta, count * np.finfo(np.float64).eps)
+    if rank == 0 or edf <= _NO_EFFECT_EDF * count:
+        return statistic, edf, 1.0
+    squares = block.level_squares() if isinstance(block, ArrowInverse) else np.sum(block * block)
+    shrinkage = (count - edf) / np.sum(block.diagonal())
+    # tr(F F), between its values for equal weights and for weights of 0 and 1.
+    squares = min(max(2.0 * edf - count + shrinkage**2 * squares, edf**2 / count), edf)
+    scale = squares / edf
+    return statistic, edf, float(stats.chi2.sf(statistic / scale, edf / scale))
 
 
 def term_effect(
@@ -1165,7 +1208,9 @@ def term_test(
     is modelled here, so the reference is never an F.  An interaction has no
     such grid and is evaluated on the training design instead, which is the
     construction of section 2.4 without the subsample.  A term with levels gets
-    the chi-square Wald test of its level block.  A group the predictor declares
+    the chi-square Wald test of its level block, and a random effect the test the
+    module docstring describes, from the fixed covariance whichever ``covariance``
+    asks for.  A group the predictor declares
     but its rows left out has no test: EDF 0 and no statistic, with a note.
     """
     absent = _unfitted_group_note(fitted, parameter, term)
@@ -1265,9 +1310,13 @@ def _prepare_term_test(
         beta=beta,
         edf=edf,
         level_term=level_term,
+        random_effect=(
+            principal_block(kept(fitted.inference, "covariance"), term_slice)
+            if isinstance(spec, RandomEffect)
+            else None
+        ),
         design=design,
         alternative_edf=None if level_term else _alternative_edf(fitted, term_slice, edf),
-        reconciliation_tolerance=float(fitted.inference.reconciliation_tolerance),
         term_basis=basis,
         withheld=_inference_withheld(fitted, qualified),
         identified=identified,
@@ -1309,12 +1358,16 @@ def _term_test_from_covariance(
             note=_join_notes(REPAIRED_NOTE if prepared.withheld else "", note),
         )
     block = principal_block(matrix, prepared.term_slice)
-    if prepared.level_term:
+    if prepared.random_effect is not None:
+        statistic, rank, p_value = _random_effect_wald(
+            prepared.beta, prepared.random_effect, prepared.edf
+        )
+    elif prepared.level_term:
         beta = prepared.beta
         if identified is not None:
             beta = beta[identified]
             block = block[np.ix_(identified, identified)]
-        statistic, rank, p_value = _block_wald(beta, block, prepared.reconciliation_tolerance)
+        statistic, rank, p_value = _block_wald(beta, block, _LEVEL_RANK_RTOL)
         if identified is not None and not identified.size:
             statistic = p_value = np.nan
     else:
