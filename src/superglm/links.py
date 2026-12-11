@@ -192,6 +192,21 @@ def eta_domain_text(link: object) -> str:
     return "anywhere"
 
 
+def between_walls(values: NDArray, lower: float, upper: float) -> NDArray[np.float64]:
+    """``values`` clipped at ``lower`` and reflected at ``upper``, strictly inside both.
+
+    Clipping at the upper wall of a generalized Pareto shape would leave many values a rounding
+    below 1, where the mean, ``scale / (1 - shape)``, is past ``1e15`` times the scale.
+    """
+    span = upper - lower
+    reflected = upper - np.abs(np.mod(values - lower, 2.0 * span) - span)
+    return np.clip(
+        np.where(values > upper, reflected, values),
+        np.nextafter(lower, upper),
+        np.nextafter(upper, lower),
+    )
+
+
 class LogLink:
     """Log link: eta = log(mu), mu = exp(eta)."""
 

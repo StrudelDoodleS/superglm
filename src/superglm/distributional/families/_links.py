@@ -18,7 +18,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy.special import expit
 
-from superglm.links import IdentityLink, LogLink
+from superglm.links import IdentityLink, LogLink, between_walls
 
 
 def _finite_wall(value: object, *, name: str) -> float:
@@ -31,21 +31,6 @@ def _finite_wall(value: object, *, name: str) -> float:
     if not math.isfinite(wall):
         raise ValueError(f"{name} wall must be a finite real number")
     return wall
-
-
-def between_walls(values: NDArray, lower: float, upper: float) -> NDArray[np.float64]:
-    """``values`` clipped at ``lower`` and reflected at ``upper``, strictly inside both.
-
-    Clipping at the upper wall of a generalized Pareto shape would leave many values a rounding
-    below 1, where the mean, ``scale / (1 - shape)``, is past ``1e15`` times the scale.
-    """
-    span = upper - lower
-    reflected = upper - np.abs(np.mod(values - lower, 2.0 * span) - span)
-    return np.clip(
-        np.where(values > upper, reflected, values),
-        np.nextafter(lower, upper),
-        np.nextafter(upper, lower),
-    )
 
 
 @dataclass(frozen=True)
