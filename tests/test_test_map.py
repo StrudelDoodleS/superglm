@@ -268,12 +268,13 @@ def test_a_package_name_reaches_a_module_that_imports_it_relatively(tmp_path):
 
 
 @pytest.mark.parametrize("path", ["pyproject.toml", "tests/conftest.py"])
-def test_a_change_to_what_configures_every_test_runs_the_whole_suite(tmp_path, path):
+def test_a_change_to_what_configures_every_test_selects_every_test_file(tmp_path, path):
     root = _repo(tmp_path)
     (root / path).write_text("# changed\n", encoding="utf-8")
     _git(root, "add", path)
     selection = test_map.select(_map(root), test_map.changes(_map(root)["commit"], root), root)
-    assert selection.full is not None and path in selection.full
+    assert _selected(selection) == set(TESTS)
+    assert all(path in selection.files[name] for name in TESTS)
 
 
 def test_data_files_select_their_readers_or_the_files_that_name_them(tmp_path):
@@ -284,12 +285,42 @@ def test_data_files_select_their_readers_or_the_files_that_name_them(tmp_path):
     assert _selected(test_map.select(_map(root), unread, root)) >= {"tests/test_names_it.py"}
 
 
-def test_a_selection_that_is_most_of_the_suite_runs_the_whole_suite(tmp_path):
+def test_a_selection_past_the_limit_keeps_the_test_files_closest_to_the_change(
+    tmp_path, monkeypatch
+):
+    """One test file, the slowest, runs the changed ``use``. Two others read a changed name, each
+    in a test nobody else runs, which does not make them as close: four seconds hold the one and
+    not both of them too.
+
+    Mutation: each was taken for the only file its change reaches, and the two came first.
+    """
     root = _repo(tmp_path)
-    data = _map(root, ran={"src/superglm/user.py": {"use": ["tests/test_other.py"]}})
+    named = ["tests/test_caller.py", "tests/test_names_it.py"]
+    reader = "from superglm.constants import CAP\n\n\ndef test_cap():\n    assert CAP\n"
+    _commit_module(root, dict.fromkeys(named, reader))
+    ran = {
+        "src/superglm/user.py": {"use": ["tests/test_other.py"]},
+        **{name: {"test_cap": [name]} for name in named},
+    }
+    seconds = dict.fromkeys(named, 1.0) | {"tests/test_other.py": 3.0}
+    data = _map(root, ran=ran, tests={name: [1, value] for name, value in seconds.items()})
+    monkeypatch.setattr(test_map, "LIMIT", 4.0)
+    _change(root, "src/superglm/constants.py", CONSTANTS.replace("LIMIT = 3", "LIMIT = 4"))
     changed = _change(root, "src/superglm/user.py", USER.replace("return CAP", "return 0"))
     selection = test_map.select(data, changed, root)
-    assert selection.full is not None and "recorded seconds" in selection.full
+    assert "tests/test_other.py" in _selected(selection)
+    assert selection.seconds == 4.0 and selection.left == 1
+
+
+def test_a_commit_already_on_master_is_not_the_branchs_change(tmp_path, monkeypatch):
+    """The map is older than the merge base: what master changed in between selects nothing."""
+    root = _repo(tmp_path)
+    data = _map(root)
+    monkeypatch.setattr(test_map, "best_map", lambda _: (data, []))
+    _commit_module(root, {"src/superglm/user.py": USER.replace("return CAP", "return 0")})
+    _git(root, "update-ref", "refs/remotes/origin/master", "HEAD")
+    (root / "src/superglm/caller.py").write_text(CALLER.replace("return", "return 0 +"), "utf-8")
+    assert _selected(test_map.choose(root)) == {"tests/test_caller.py"}
 
 
 def test_a_deleted_test_file_leaves_the_selection_but_whoever_ran_its_code_stays(tmp_path):
@@ -457,7 +488,7 @@ def {hook}:
 )
 def test_a_hook_after_collection_runs_in_the_session_not_the_last_collected_file(tmp_path, hook):
     """A hook after collection, or after the last test, runs for every test file, so what it runs
-    is the session's: a change to it runs the whole suite.
+    is the session's: a change to it selects every test file.
 
     Mutation: the context stayed on the last module collected, or on the last test file run, so
     only that file was selected.

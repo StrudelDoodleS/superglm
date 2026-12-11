@@ -17,14 +17,15 @@ A map is recorded by running the quick suite with ``test_map_site`` first on ``P
 ``sitecustomize`` starts ``test_map_recorder`` in every process and ``-p test_map_plugin`` names
 the contexts; both describe what they record). It is local, kept beside the git objects
 (``<git common dir>/superglm-test-map/<commit>.json``, shared by every worktree, never committed),
-and stays usable for any later tree: the files that differ between the map's commit and the
-working tree (``git diff <map commit>``) are the change, so commits master made after the map
-count as changed too. The map with the fewest such files is used. ``pre_push.py`` records a new
-one whenever it runs the whole quick suite on a clean tree, and keeps the newest ``KEEP``.
+and stays usable for any later tree. The change is what the branch makes: the files that differ
+between its merge base with ``origin/master`` and the working tree, since GitHub has run every
+test on what is already on master. The map of the commit with the fewest files differing from the
+working tree is used. ``pre_push.py --full`` records a new one on a clean tree, and the newest
+``KEEP`` are kept.
 
 A test file *ran* a function when one of its tests, its module's collection, or a fixture broader
 than a function that it uses started it, in the test process or a Python subprocess. For a changed
-Python file, comparing the map's version with the working tree's (``ast``, so comments and
+Python file, comparing the merge base's version with the working tree's (``ast``, so comments and
 formatting do not count), a test file is selected when:
 
 1. it changed or is new, or it is a contract test (``ALWAYS``);
@@ -62,14 +63,19 @@ formatting do not count), a test file is selected when:
    Python file outside ``tests/`` changed. A new or deleted module counts as all its names
    changing, and a deleted one also selects every test file that ran any of its functions.
 
-The whole quick suite runs instead when there is no map, when a file that configures every test
-changed (``FULL_FILES``, any ``conftest.py``), when a changed function runs before any test (in the
-session: conftest hooks, startup), when a ``conftest.py`` reads a changed name, when a function
-registered through numba's extension API (``NUMBA_EXTENSIONS``) changed, or when the selection
-would take at least ``FULL_SHARE`` of the suite's recorded seconds anyway. A map is recorded only
-from a run in which every test passed.
+Every test file is selected when a file that configures every test changed (``FULL_FILES``, any
+``conftest.py``), when a changed function runs before any test (in the session: conftest hooks,
+startup), when a ``conftest.py`` reads a changed name, or when a function registered through
+numba's extension API (``NUMBA_EXTENSIONS``) changed.
 
-Blind spots: a test whose result depends on state left by another test file (beyond ``functools``
+A selection stops at ``LIMIT`` recorded seconds. The contract tests and the changed test files come
+first, then the test files closest to the change: a changed function that 5 test files run brings
+those 5 in ahead of the 300 that run some other one, and of files equally close the quickest come
+first. The rest are left to GitHub. The whole quick suite runs when there is no map. A map is
+recorded only from a run in which every test passed.
+
+Blind spots: what differs between the map's commit, which may be another branch's, and the merge
+base (a function renamed, a test file added, what a test file runs); a test whose result depends on state left by another test file (beyond ``functools``
 caches, which the recorder clears between test files); a name reached other than by reading it
 (``getattr`` with a computed string, ``globals()``); files read by a library's own I/O (a C reader)
 rather than Python's ``open``. GitHub's CI runs every test on every platform before a merge, so a
@@ -99,7 +105,8 @@ OUT_ENV = "SUPERGLM_TEST_MAP_OUT"
 ROOT_ENV = "SUPERGLM_TEST_MAP_ROOT"
 VERSION = 2
 KEEP = 3
-FULL_SHARE = 0.6
+# Recorded seconds of tests in one selection: two to four minutes on pre_push.py's workers.
+LIMIT = 1000
 QUICK = "not slow and not browser and not docs"
 SESSION = ""
 # Contract tests: they read the repository's own configuration rather than exercising src/.
@@ -110,7 +117,7 @@ ALWAYS = (
     "tests/test_public_api_snapshot.py",
     "tests/test_supply_chain_governance.py",
 )
-# Files that configure every test run, or the selection itself; a change to one runs everything.
+# Files that configure every test run, or the selection itself; a change to one selects every test.
 FULL_FILES = frozenset(
     {
         "pyproject.toml",
@@ -763,10 +770,7 @@ class Selection:
     total_seconds: float = 0.0
     map_commit: str = ""
     map_tests: int = 0
-
-    def add(self, files: Iterable[str], reason: str) -> None:
-        for name in files:
-            self.files.setdefault(name, reason)
+    left: int = 0
 
 
 def _git_reader(commit: str, root: Path) -> Callable[[str], str | None]:
@@ -794,13 +798,15 @@ def _tree_reader(root: Path) -> Callable[[str], str | None]:
 class _Selector:
     """One selection: the map, the two versions of the tree, and what has been chosen."""
 
-    def __init__(self, data: dict, root: Path):
+    def __init__(self, data: dict, root: Path, base: str):
         self.data = data
         self.root = root
-        self.old = _git_reader(data["commit"], root)
+        self.old = _git_reader(base, root)
         self.new = _tree_reader(root)
         self.modules, self.old_modules = Modules(root, self.new), Modules(root, self.old)
         self.selection = Selection()
+        # The test files each change reached: by function, or by everything it did through names.
+        self.reached: dict[str, set[str]] = {}
         self.propagated: dict[str, tuple[set[str], set[str]]] = {}
 
     def ran(self, path: str, qualnames: Iterable[str] | None = None) -> set[str]:
@@ -810,16 +816,30 @@ class _Selector:
         files = self.data["files"]
         return {files[index] for qualname in wanted for index in by_name[qualname]}
 
+    def add(self, files: Iterable[str], reason: str, change: str | None = None) -> None:
+        for name in files:
+            self.selection.files.setdefault(name, reason)
+        self.reached.setdefault(change or reason, set()).update(files)
+
     def run_functions(
-        self, path: str, qualnames: Iterable[str], reason: str, session_counts: bool = True
+        self,
+        path: str,
+        qualnames: Iterable[str],
+        reason: str,
+        session_counts: bool = True,
+        change: str | None = None,
     ) -> None:
         """Select who ran ``qualnames`` of ``path``; one that runs before any test, outside a
-        reader of docstrings or names, runs everything."""
+        reader of docstrings or names, selects everything."""
         qualnames = set(qualnames)
         session = qualnames & set(self.data["session"].get(path, ())) if session_counts else ()
         if session:
-            self.selection.full = f"{path}: {min(session)} runs before any test, and it changed"
-        self.selection.add(self.ran(path, qualnames), reason)
+            self.everything(f"{path}: {min(session)} runs before any test, and it changed")
+        for qualname in qualnames:
+            self.add(self.ran(path, {qualname}), reason, change or f"{path}: {qualname}")
+
+    def everything(self, reason: str) -> None:
+        self.add(self.data["tests"], reason)
 
     def _imported(self, importer: str, path: str, names: set[str], shape: Shape) -> set[str]:
         """The names ``importer`` binds to ``names`` of ``path``, or reads as ``m.name``."""
@@ -874,9 +894,10 @@ class _Selector:
         reading |= {q for q in shape.functions if q.split(".")[0] in names and "." in q}
         if reading:
             reason = f"runs code of {path} that reads {min(names)}, from a change to {origin}"
-            self.run_functions(path, reading, reason)
+            self.run_functions(path, reading, reason, change=f"names of {origin}")
         if _module_name(path) is None:
             return
+        importing = set()
         for importer in sorted(self.modules.importers(path, names | callables)):
             importer_shape = self.modules.shape(importer)
             if importer_shape is None:
@@ -884,11 +905,12 @@ class _Selector:
             local = self._imported(importer, path, names, importer_shape)
             local_callables = self._imported(importer, path, callables, importer_shape)
             if local and _is_conftest(importer):
-                self.selection.full = f"{importer} reads {min(local)}, which {origin} changed"
-                return
+                self.everything(f"{importer} reads {min(local)}, which {origin} changed")
             if local and is_test_file(importer):
-                self.selection.add([importer], f"imports {min(local)}, which {origin} changed")
+                importing.add(importer)
             self.propagate(importer, local, importer_shape, local_callables, origin)
+        reason = f"imports a name that a change to {origin} reaches"
+        self.add(importing, reason, f"names of {origin}")
 
     def python(self, status: str, path: str) -> None:
         before = None if status == "A" else self.old_modules.shape(path)
@@ -898,7 +920,7 @@ class _Selector:
         if before is None or after is None:
             present = before or after
             if status == "D":
-                self.selection.add(self.ran(path), f"runs {path}, which was deleted")
+                self.add(self.ran(path), f"runs {path}, which was deleted")
             if present is not None:
                 every = {name for binds, _, _, _ in present.statements for name in binds}
                 every |= {q.split(".")[0] for q in present.functions}
@@ -917,8 +939,7 @@ class _Selector:
             (modified & (before.extensions | after.extensions)) if self.compiles(path) else ()
         )
         if extended:
-            self.selection.full = f"{path}: {min(extended)} extends numba, and it changed"
-            return
+            self.everything(f"{path}: {min(extended)} extends numba, and it changed")
         if before.docstrings != after.docstrings:
             self.readers(DOCSTRING_READERS, path, "reads docstrings", tests_only=True)
         top_before = {q for q in before.functions if "." not in q} | set(before.bindings())
@@ -939,7 +960,7 @@ class _Selector:
                 # name reaches it.
                 grown.add(owner.split(".")[0])
             if method in after.decorated:
-                self.selection.add(self.ran(path), f"runs {path}, which gained decorated {method}")
+                self.add(self.ran(path), f"runs {path}, which gained decorated {method}")
         old_bindings, new_bindings = before.bindings(), after.bindings()
         names = {
             name
@@ -951,7 +972,7 @@ class _Selector:
             names.discard("")
             # It runs for its effect (a registration): every test that ran this module, and every
             # one that ran a module whose names it calls.
-            self.selection.add(self.ran(path), f"runs {path}, whose import-time effects changed")
+            self.add(self.ran(path), f"runs {path}, whose import-time effects changed")
             imported, _ = self.modules.bindings(path)
             for _, reads, calls, dump in [*before.statements, *after.statements]:
                 if dump in unbound:
@@ -960,7 +981,7 @@ class _Selector:
                         if module in self.modules.paths:
                             target = self.modules.paths[module]
                             reason = f"runs {target}, which {path} calls at import"
-                            self.selection.add(self.ran(target), reason)
+                            self.add(self.ran(target), reason)
         attributes = {
             key.split(".", 1)[1]
             for key in before.attributes.keys() | after.attributes.keys()
@@ -1000,7 +1021,7 @@ class _Selector:
                     if reads & identifiers and (also is None or reads & also)
                 }
                 reason = f"runs code of {source} that {what}"
-                self.run_functions(source, reading, reason, session_counts=False)
+                self.run_functions(source, reading, reason, session_counts=False, change=what)
 
     def attribute_readers(self, attributes: set[str], origin: str) -> None:
         """Rule 4 for class attributes: every function, in any Python file, that reads one by
@@ -1013,7 +1034,7 @@ class _Selector:
             reason = (
                 f"runs code of {source} that reads {min(attributes)}, from a change to {origin}"
             )
-            self.run_functions(source, reading, reason)
+            self.run_functions(source, reading, reason, change=f"names of {origin}")
             if any(reads & attributes for _, reads, _, _ in shape.statements):
                 self.propagate(source, set(attributes), shape, origin=origin)
 
@@ -1033,53 +1054,60 @@ class _Selector:
         basename = PurePosixPath(path).name
         for source, text in self.texts.items():
             if source != path and basename in text:
-                self.selection.add([source] if is_test_file(source) else (), f"names {path}")
-                self.selection.add(self.ran(source), f"runs {source}, which names {path}")
+                self.add([source] if is_test_file(source) else (), f"names {path}")
+                self.add(self.ran(source), f"runs {source}, which names {path}")
 
     def select(self, changed: list[tuple[str, str]]) -> Selection:
         selection, data = self.selection, self.data
         outside_tests = False
         for status, path in changed:
             if path in FULL_FILES or _is_conftest(path):
-                selection.full = f"{path} changed, and it configures every test"
-                break
-            selection.add(data["opened"].get(path, ()), f"reads {path}")
+                self.everything(f"{path} changed, and it configures every test")
+            self.add(data["opened"].get(path, ()), f"reads {path}")
             # A test that lists a directory may hand its files to a process the recorder cannot
             # see (a linter, node): it counts for any change there, not only an addition.
             parent = str(PurePosixPath(path).parent)
-            selection.add(data["listed"].get(parent, ()), f"lists {parent}, where {path} is")
+            self.add(data["listed"].get(parent, ()), f"lists {parent}, where {path} is")
             if is_test_file(path) and status != "D":
-                selection.add([path], "changed")
+                self.add([path], "changed")
             if path.endswith(".py"):
                 outside_tests |= not path.startswith("tests/")
                 self.python(status, path)
             elif path not in data["opened"] and status != "D":
                 self.named(path)  # rule 5: nothing recorded reads it
-            if selection.full:
-                break
         if outside_tests:
-            selection.add(data["untracked"], "starts a Python the recorder cannot follow")
-        selection.add(ALWAYS, "contract test")
-        # A deleted test file ran its own code, but pytest refuses a path that is not there.
-        selection.files = {
-            name: reason for name, reason in selection.files.items() if (self.root / name).exists()
-        }
+            self.add(data["untracked"], "starts a Python the recorder cannot follow")
+        self.add(ALWAYS, "contract test")
         tests = data["tests"]
+        seconds = {name: tests.get(name, (0, 0.0))[1] for name in selection.files}
+        first = {*ALWAYS, *(path for _, path in changed)}
+        others = {}  # how many test files the narrowest change that reaches each one reaches
+        for names in self.reached.values():
+            for name in names:
+                others[name] = min(others.get(name, len(names)), len(names))
+        kept = {}
+        for name in sorted(seconds, key=lambda n: (n not in first, others[n], seconds[n])):
+            # A deleted test file ran its own code, but pytest refuses a path that is not there.
+            if not (self.root / name).exists():
+                continue
+            if selection.seconds + seconds[name] > LIMIT:
+                selection.left += 1
+                continue
+            kept[name] = selection.files[name]
+            selection.seconds += seconds[name]
+        selection.files = kept
         selection.map_commit = data["commit"]
         selection.map_tests = sum(count for count, _ in tests.values())
         selection.total_seconds = sum(seconds for _, seconds in tests.values())
-        selection.seconds = sum(tests.get(name, (0, 0.0))[1] for name in selection.files)
-        if selection.full is None and selection.seconds >= FULL_SHARE * selection.total_seconds:
-            selection.full = (
-                f"the selection is {selection.seconds:.0f} of the suite's "
-                f"{selection.total_seconds:.0f} recorded seconds"
-            )
         return selection
 
 
-def select(data: dict, changed: list[tuple[str, str]], root: Path = ROOT) -> Selection:
-    """The test files ``changed`` (``(status, path)`` since the map's commit) reaches."""
-    return _Selector(data, root).select(changed)
+def select(
+    data: dict, changed: list[tuple[str, str]], root: Path = ROOT, base: str | None = None
+) -> Selection:
+    """The test files ``changed`` (``(status, path)`` since ``base``, by default the map's
+    commit) reaches."""
+    return _Selector(data, root, base or data["commit"]).select(changed)
 
 
 def choose(root: Path = ROOT) -> Selection:
@@ -1087,8 +1115,9 @@ def choose(root: Path = ROOT) -> Selection:
     found = best_map(root)
     if found is None:
         return Selection(full="no test map is stored; this run records one")
-    data, changed = found
-    return select(data, changed, root)
+    data, _ = found
+    base = git(root, "merge-base", "HEAD", "origin/master")
+    return select(data, changes(base, root), root, base)
 
 
 # -- Command line ------------------------------------------------------------------------------
@@ -1108,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name}\t{reason}")
         print(
             f"{len(selection.files)} files, {selection.seconds:.0f} of "
-            f"{selection.total_seconds:.0f} recorded seconds",
+            f"{selection.total_seconds:.0f} recorded seconds; {selection.left} left to GitHub",
             file=sys.stderr,
         )
         return 0

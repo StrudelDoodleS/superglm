@@ -26,10 +26,9 @@ suite, and on a clean tree stamps the commit as passed; `--install` adds a
 git pre-push hook that refuses a push of any commit without that stamp. Of the
 quick suite it runs the test files the change reaches, by a local test map
 (`scripts/test_map.py`, whose docstring gives the rules; `uv run python
-scripts/test_map.py select` lists them and why), plus the contract tests. It runs
-the whole quick suite when no map is stored, when `pyproject.toml`, `uv.lock`, a
-`conftest.py`, the test runner or the selector changes, when the selection would
-take most of the suite's time anyway, or with `--full`; such a run on a clean tree
+scripts/test_map.py select` lists them and why), plus the contract tests, up to
+a few minutes of them, the closest to the change first. It runs the whole
+quick suite when no map is stored or with `--full`; such a run on a clean tree
 records a new map, at little extra cost. The stamp and the hook say which ran. A
 commit without a stamp of its own carries the stamp of a commit with the same
 patch series over `origin/master`, so a rebase that changed no commit's diff
