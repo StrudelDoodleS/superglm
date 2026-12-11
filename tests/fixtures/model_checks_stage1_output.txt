@@ -53,14 +53,14 @@ figure threshold_stability.png: size=1650x720
 === Stage 1.3: Return levels (freMTPL2 recounted claims, Splice u=20,000) ===
 n_year=26,383 n_above=215 q=0.00815 per_week=4.1 tail_scale=23,266 tail_shape=0.769
 largest_claims: 1st=4,075,401 (4.08m), 2nd=1,403,057 (1.40m)
-T=1y (1.00y): level=1,871,431.24 (1.87m) band=[914,236, 3,831,123] ([0.91m, 3.83m]) span_ratio=4x
-T=10y (10.00y): level=11,046,028.52 (11.05m) band=[3,535,312, 35,386,133] ([3.54m, 35.39m]) span_ratio=10x
-T=100y (100.00y): level=64,953,569.74 (64.95m) band=[13,362,424, 330,370,255] ([13.36m, 330.37m]) span_ratio=25x
+T=1y (1.00y): level=1,871,431.24 (1.87m) band=[914,236, 3,716,122] ([0.91m, 3.72m]) span_ratio=4x
+T=10y (10.00y): level=11,046,028.52 (11.05m) band=[3,535,312, 33,628,058] ([3.54m, 33.63m]) span_ratio=10x
+T=100y (100.00y): level=64,953,569.74 (64.95m) band=[13,362,424, 298,414,175] ([13.36m, 298.41m]) span_ratio=22x
 figure return_levels.png: size=1440x870
-  ring 1 (fine): cx=457 cy=615 rx=118 ry=60 r=-28 bx=317 by=579
-  ring 2 (note): cx=1088 cy=333 rx=65 ry=88 r=0 bx=999 by=299
-  ring 3 (ignore): cx=828 cy=399 rx=49 ry=29 r=0 bx=753 by=389
-  ring 4 (note): cx=1310 cy=215 rx=53 ry=116 r=0 bx=1229 by=257
+  ring 1 (fine): cx=457 cy=613 rx=118 ry=60 r=-28 bx=317 by=577
+  ring 2 (note): cx=1088 cy=330 rx=65 ry=87 r=0 bx=999 by=296
+  ring 3 (ignore): cx=828 cy=395 rx=49 ry=30 r=0 bx=753 by=385
+  ring 4 (note): cx=1310 cy=213 rx=53 ry=113 r=0 bx=1229 by=255
   ring 5 (note): cx=237 cy=727 rx=71 ry=38 r=0 bx=336 by=739
 
 === Stage 1.4: Centile fan (freMTPL2 recounted claims, LogNormalLS) ===
