@@ -28,6 +28,12 @@ C = sg.Constraint.fit
 FIXED = sg.LambdaPolicy.fixed
 
 
+@pytest.fixture(autouse=True)
+def tight(monkeypatch):
+    """Stop a search here where it agrees with typed fits to more digits than it needs."""
+    monkeypatch.setattr(change_point_ops, "_SMALL", 1e-9)
+
+
 def turn(p):
     return C.decreasing.below(p) & C.increasing.above(p)
 
@@ -808,6 +814,7 @@ def ended(monkeypatch, failing, *, how="infeasible"):
         return replace(output[0], converged=False, termination_reason="constraint_infeasible"), None
 
     monkeypatch.setattr(change_point_ops, "fit_irls_direct", fit)
+    monkeypatch.setattr(change_point_ops._Refits, "stepped", lambda *_: None)
 
 
 @pytest.mark.parametrize("how", ["infeasible", "refused"])

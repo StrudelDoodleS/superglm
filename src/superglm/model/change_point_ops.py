@@ -12,13 +12,14 @@ import logging
 import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
-from functools import partial
+from functools import cached_property, partial
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._family_link import pair_of
 from superglm._utils import weighted_row_sum
 from superglm._warn import quiet_warnings, warn_caller
 from superglm.distributions import clip_mu, scale_is_known
@@ -75,13 +76,24 @@ from superglm.model.fit_state import configured_lambda2
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_context, build_penalty_matrix
 from superglm.solvers import change_point_search
+from superglm.solvers.centered_system import CenteredSystem, build_centered_system
 from superglm.solvers.change_point_search import Combination, Outcome, Refit
 from superglm.solvers.clip_rows import clip_rows_after, on_likelihood_rows
 from superglm.solvers.constrained_qp import _is_feasible
 from superglm.solvers.dispersion import model_weight_semantics
 from superglm.solvers.irls_direct._fit import Settled, fit_irls_direct
-from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
-from superglm.solvers.mode_score import centred_warm_start, linear_predictor
+from superglm.solvers.irls_direct._qp import (
+    _QP_FEASIBILITY_TOL,
+    _IRLSDirectQPStep,
+    _solve_constrained_qp_with_cold_retry,
+)
+from superglm.solvers.mode_score import (
+    centred_data_score,
+    centred_matvec,
+    centred_warm_start,
+    linear_predictor,
+)
+from superglm.solvers.working_rows import coefficient_working_rows
 from superglm.types import GroupSlice, stack_group_constraints
 
 if TYPE_CHECKING:
@@ -92,6 +104,8 @@ logger = logging.getLogger(__name__)
 
 # How a fit ends that is outside the rules, or has no criterion to compare.
 _FAILED = frozenset({"constraint_infeasible", "link_domain_infeasible", "nonfinite_deviance"})
+# The gain at which a fit's steps end, in units of the dispersion (``_Refits.stepped``).
+_SMALL = 1e-3
 
 
 def always_waits(*_: Any) -> bool:
@@ -138,7 +152,7 @@ def search(
         placements,
         model._specs,
         refits,
-        scale=1.0 if scale_is_known(model._distribution) else float(base.phi),
+        scale=refits.scale,
         tolerance=tol,
         smoothed=smoothed,
     )
@@ -389,6 +403,7 @@ class _Refits:
         self.settings["X"] = self.X = X
         self.model, self.base, self.base_mu = model, base, base_mu
         self.y, self.weights, self.offset = y, sample_weight, offset
+        self.scale = 1.0 if scale_is_known(model._distribution) else float(base.phi)
         dm, groups = model._dm, model._groups
         self.penalty = build_penalty_matrix(
             dm.group_matrices, groups, lambda2, dm.p, reml_penalties=reml_penalties
@@ -419,11 +434,13 @@ class _Refits:
         for at, constraints in held.items():
             model._groups[at].constraints = constraints
 
-    def at(self, positions: Positions) -> Refit:
-        """The fit at ``positions``: its coefficients, and what it takes to publish it."""
+    def at(self, positions: Positions, *, in_full: bool = False) -> Refit:
+        """The fit at ``positions``, by steps or the solver, and what it takes to publish it."""
         end, fits = Settled(), self.with_points(positions)
         try:
             fits.put(positions)
+            if not in_full and (refit := fits.stepped(self)) is not None:
+                return refit
             result, *_ = fits.solve(
                 **_start(fits.base),
                 compute_rank_info=False,
@@ -438,6 +455,89 @@ class _Refits:
         if result.termination_reason in _FAILED or not math.isfinite(rise):
             return Refit("failed")
         return Refit("converged" if result.converged else "not_converged", rise, end)
+
+    def scored(self, eta: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+        """The mean, weight and working residual of every row at the predictor ``eta``."""
+        family, link = self.model._distribution, self.model._link
+        eta = stabilize_eta(eta, link)
+        mu = clip_mu(link.inverse(eta), family)
+        rows = coefficient_working_rows(
+            distribution=family,
+            link=link,
+            y=self.y,
+            mu=mu,
+            eta=eta,
+            sample_weight=self.weights,
+            prefer_observed=False,
+        )
+        return mu, rows.weights, rows.response - eta
+
+    @cached_property
+    def held(self) -> tuple[NDArray, NDArray, NDArray, CenteredSystem]:
+        """What every place starts from at ``base``: its predictor, weights, score and system."""
+        dm = self.model._dm
+        eta = linear_predictor(dm, self.base, self.offset)
+        _, w, residual = self.scored(eta)
+        system = build_centered_system(dm=dm, W=w, z_off=residual, penalty=self.penalty)
+        return eta, w, w * residual, system
+
+    def stepped(self, shared: _Refits) -> Refit | None:
+        """The fit by Newton steps that keep the Hessian of ``shared``, or None where they stall.
+
+        The modified Newton method (Kelley 1995, section 5.4). ``gain`` is a step's square in the
+        Hessian's norm, what it takes off a quadratic criterion. They end at a small one, whose
+        criterion is read off the quadratic, and stall at one over a quarter of the one before.
+        """
+        base, model, dm, penalty = self.base, self.model, self.model._dm, self.penalty
+        if not base.converged or on_likelihood_rows(base) or base.direct_backend == "structured":
+            return None
+        outside = pair_of(model._distribution, model._link).predictor_violation
+        eta, w, rows, system = shared.held
+        n_shared, p = len(shared.model._dm.group_matrices), len(system.mean_x)
+        new = [z for block in dm.group_matrices[n_shared:] for z in block.M.T]
+        mean = np.append(system.mean_x, [w @ z / system.sum_w for z in new])
+        score = np.append(system.rhs, [(z - m) @ rows for z, m in zip(new, mean[p:])])
+        gram = np.pad(system.data_gram, (0, len(new)))
+        for j, z in enumerate(new, p):
+            gram[j] = gram[:, j] = centred_data_score(dm, w * z, mean)
+        hessian = gram + penalty
+        qp = _IRLSDirectQPStep(model._groups, dm.p, model._distribution, model._link)
+        beta, intercept, mu, active, gain = base.beta, base.intercept, self.base_mu, None, math.inf
+        while True:
+            try:
+                end = _solve_constrained_qp_with_cold_retry(
+                    hessian,
+                    gram @ beta + score,
+                    qp.A_all,
+                    qp.b_all,
+                    active,
+                    structure=qp.qp_structure,
+                )
+            except ValueError:  # no point meets the rows
+                return None
+            step, shift, last = end.beta - beta, rows.sum() / system.sum_w, gain
+            fall = (2.0 * score - gram @ step) @ step + shift * rows.sum()
+            gain = step @ hessian @ step + shift * rows.sum()
+            if not (end.converged and gain < last / 4.0):
+                return None
+            beta, active = end.beta, end.active_set
+            intercept = intercept + shift - mean @ step
+            ended = gain <= _SMALL * self.scale
+            if outside is not None or not ended:
+                eta = eta + centred_matvec(dm, step, mean) + shift
+            if outside is not None and outside(eta, self.weights):
+                return None
+            if ended:
+                break
+            mu, weights, residual = self.scored(eta)
+            rows = weights * residual
+            score = centred_data_score(dm, rows, mean)
+        unit = model._distribution.deviance_unit
+        deviance = weighted_row_sum(self.weights, unit, self.y, mu) - fall
+        rise = deviance - base.deviance + (beta - base.beta) @ penalty @ (beta + base.beta)
+        base = replace(base, centred_intercept=None, state_center=None)
+        result = replace(base, beta=beta, intercept=float(intercept), deviance=float(deviance))
+        return Refit("converged", float(rise), Settled(result, active, True))
 
     def with_points(self, positions: Positions) -> _Refits:
         """These fits with a column for every jump and kink that ``positions`` places."""
@@ -471,14 +571,14 @@ class _Refits:
         return refit.fit.result
 
     def publish(self, positions: Positions, refit: Refit) -> PIRLSResult:
-        """The fit that ended at ``refit``, with every statistic and no further iteration.
+        """The solver's fit at ``positions``, with every statistic.
 
         One with a jump or a kink to find is fitted again (``find_points``), and needs none.
         """
         if any(map(to_find, self.model._specs.values())):
             return refit.fit.result
-        self.put(positions)
-        result, *_ = self.solve(**_start(refit.fit.result), _settled=refit.fit)
+        end = self.at(positions, in_full=True).fit or refit.fit
+        result, *_ = self.solve(**_start(end.result), _settled=end)
         return result
 
     def rise(self, result: PIRLSResult) -> float:
