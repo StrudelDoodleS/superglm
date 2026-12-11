@@ -111,6 +111,15 @@ def test_a_refit_whose_changes_moved_on_is_refused_and_leaves_them(monkeypatch):
     assert session.model is model and session.pending[1:] == [step]
 
 
+def test_two_stopped_jobs_that_still_run_keep_the_next_waiting():
+    runner, end = JobRunner(name="test"), threading.Event()
+    for _ in range(2):
+        runner.cancel(runner.start("refit", lambda _: end.wait(60), dict))
+    with pytest.raises(EditorValueError, match="still ending"):
+        runner.start("refit", lambda _: None, dict)
+    end.set()
+
+
 @pytest.mark.parametrize("state", JOB_MOVES)
 def test_a_job_moves_only_as_its_table_says(state):
     runner = JobRunner(name="test")

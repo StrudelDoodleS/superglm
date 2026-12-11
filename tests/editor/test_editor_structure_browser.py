@@ -238,14 +238,23 @@ def test_the_page_stays_in_use_while_a_refit_runs(open_editor_page, choose_featu
         page.on("request", lambda request: sent.append(urlsplit(request.url).path))
         page.get_by_role("button", name="Increase selection", exact=True).click()
         page.keyboard.press("Control+z")
-        assert page.locator("#status").text_content() == (
-            "Another change is still running; try again once it has finished."
-        )
-        assert "/op" not in sent
+        held = "Another change is still running; try again once it has finished."
+        assert page.locator("#status").text_content() == held
+        page.locator("#historyTab").click()
+        page.get_by_role("button", name="Add a note").click()
+        note = page.get_by_role("textbox", name="Note for this step")
+        note.fill("Agreed with und")
+        note.press("Enter")
+        assert not {"/op", "/note"} & set(sent)
 
         release.set()
         page.locator("#refitPill").wait_for(state="hidden")
         _settled_after_refit(page)
+        assert page.locator("#status").text_content() != held
+        note.press_sequentially("erwriting")
+        with page.expect_response(_posted("/note")):
+            note.press("Enter")
+        assert list(session.step_notes.values()) == ["Agreed with underwriting"]
         assert page.locator("#status").get_attribute("data-term") == "territory"
         assert [step.label for step in session.structure_history] == ["Refit · 1 change"]
         assert session.pending == []

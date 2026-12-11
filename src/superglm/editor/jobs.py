@@ -27,6 +27,7 @@ from superglm.editor.io import jsonable
 _LOGGER = logging.getLogger(__name__)
 
 _ALREADY_RUNNING = "That job is already running. Wait for it, or cancel it first."
+_STILL_ENDING = "The jobs you stopped are still ending. Try again in a moment."
 _UNKNOWN_JOB = "Unknown job. It may have finished and been replaced by a newer one."
 INTERNAL_ERROR = "internal editor error"
 
@@ -86,16 +87,21 @@ class JobRunner:
         """Run ``work`` on a new thread, then ``publish`` its value; return the job id.
 
         ``unpublished`` runs instead of a publication that never happened, on a cancel or a
-        failure, before the job's status says so. A job asked to stop keeps no other waiting.
+        failure, before the job's status says so. One job asked to stop keeps no other waiting;
+        two do, since each still holds its memory until it ends.
         """
         with self._condition:
             if self._closed:
                 raise RuntimeError("The job runner is closed.")
-            if any(
-                job["kind"] == kind and job["status"] in ("running", "publishing")
-                for job in self._jobs.values()
-            ):
+            going = [
+                job["status"]
+                for job_id, job in self._jobs.items()
+                if job["kind"] == kind and not self._ended(job_id)
+            ]
+            if going.count("stopping") < len(going):
                 raise EditorValueError(_ALREADY_RUNNING)
+            if len(going) > 1:
+                raise EditorValueError(_STILL_ENDING)
             self._counter += 1
             job_id = f"{kind}-{self._counter}"
             flag = threading.Event()

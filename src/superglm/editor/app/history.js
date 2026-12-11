@@ -82,6 +82,8 @@ const OPENED_ITEM = '<li class="history-item root"><div class="history-row">'
 
 /** The timeline each pane last drew, so a cancelled note can put it back. */
 const drawn = new WeakMap();
+/** The panes with a note being written, which are drawn once it is saved or given up. */
+const writing = new WeakSet();
 
 /**
  * Render the session's timeline: the waiting changes, then the applied ones,
@@ -94,6 +96,7 @@ export function renderHistory(timeline, node) {
   if (!node) return;
   const entries = Array.isArray(timeline) ? timeline : [];
   drawn.set(node, entries);
+  if (writing.has(node)) return;
   const marker = entries.findIndex((entry) => entry.kind === "marker");
   const done = marker < 0 ? entries : entries.slice(0, marker);
   const undone = marker < 0 ? [] : entries.slice(marker + 1);
@@ -120,10 +123,10 @@ export function renderHistory(timeline, node) {
 /**
  * Wire the pane's pencils. A click opens the step's note in place. Enter, or
  * leaving the field, saves it, and Escape keeps the old one. The pane redraws
- * from the next confirmed timeline, and a note that did not save is put back
+ * from the next confirmed timeline, and a note that was refused is put back
  * as it was.
  * @param {HTMLElement} node
- * @param {{onNote:(id:string, note:string)=>unknown}} handlers
+ * @param {{onNote:(id:string, note:string)=>Promise<{skipped?:boolean}>}} handlers
  * @returns {{destroy:()=>void}}
  */
 export function bindHistory(node, { onNote }) {
@@ -159,19 +162,25 @@ export function bindHistory(node, { onNote }) {
     if (shown) shown.replaceWith(editor);
     else item.append(editor);
     input.focus();
+    writing.add(node);
 
     let settled = false;
     /** @param {boolean} save */
     const finish = (save) => {
       if (settled) return;
       settled = true;
+      writing.delete(node);
       const note = input.value.trim();
       if (!save || note === current) {
         renderHistory(drawn.get(node), node);
         return;
       }
-      void Promise.resolve(onNote(id, note)).finally(() => {
-        if (editor.isConnected) renderHistory(drawn.get(node), node);
+      void Promise.resolve(onNote(id, note)).catch(() => undefined).then((result) => {
+        if (!editor.isConnected) return;
+        if (result?.skipped) {  // another change runs: the words stay, to save once it has finished
+          settled = false;
+          writing.add(node);
+        } else renderHistory(drawn.get(node), node);
       });
     };
     input.addEventListener("keydown", (event) => {

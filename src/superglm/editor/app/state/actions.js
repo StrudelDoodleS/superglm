@@ -289,6 +289,21 @@ export function createEditorActions({
   /** @returns {boolean} whether a change is running and the next must wait for it */
   const held = () => isHeld(store.getState().request);
 
+  /**
+   * The answer to a question about a job, asked again each second, half a minute at most, while
+   * the network loses it.
+   * @param {()=>Promise<unknown>} ask @returns {Promise<unknown>}
+   */
+  async function answered(ask, tries = 30) {
+    try {
+      return await ask();
+    } catch (value) {
+      if ((value instanceof Error && "status" in value) || tries === 0) throw value;
+      await new Promise((resolve) => setTimer(() => resolve(undefined), 1000));
+      return answered(ask, tries - 1);
+    }
+  }
+
   /** A change that finds another running is not sent, and the page says so. */
   function heldMutation() {
     onHeld();
@@ -729,7 +744,7 @@ export function createEditorActions({
         const news = job;
         store.update((state) => moved(state, { type: "job", job: news }));
         const level_display = selectSummaryLevelDisplay(store.getState());
-        response = await client.postJSON(path, { ...requestPayload, level_display, job_id: job.job_id });
+        response = await answered(() => client.postJSON(path, { ...requestPayload, level_display, job_id: news.job_id }));
       }
     } catch (value) {
       await notifyTimingHook(onRequestSettled);

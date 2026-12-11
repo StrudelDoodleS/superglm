@@ -2316,6 +2316,7 @@ function renderMutationBusy(mutation) {
   setAppBusy(active, mutation.operation || "Working...", mutation.detail || "Starting...");
   // What waited for the change may be tried again.
   if (mutation.status !== "running" && statusNode.textContent === CHANGE_RUNNING) {
+    knotGestures?.say(null);
     renderSelectionState(selectSelectionState(store.getState()));
   }
   renderJobPill(refitPill, refitPillState(mutation.job));
@@ -3276,6 +3277,7 @@ handleCount.addEventListener("change", async () => {
     term: selectedTerm(),
     count: Number(handleCount.value)
   });
+  updateHandleCount(currentTerm());  // a refused count is taken back
 });
 
 for (const button of document.querySelectorAll("button[data-op]")) {

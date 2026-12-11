@@ -2300,7 +2300,7 @@ test("a Refit still running is asked after, with every other change held, until 
     job: { job_id: "refit-1", kind: "refit", status: "running", progress: [{ place, places: 28 }], ...its }
   });
   for (const [last, revision] of /** @type {const} */ ([[transitionEnvelope(), 7], [at(2, { cancel_requested: true }), 4]])) {
-    const answers = [at(1), at(2), last];
+    const answers = [at(1), new TypeError("Failed to fetch"), at(2), last];
     /** @type {unknown[]} */
     const asked = [];
     let held = 0;
@@ -2311,11 +2311,14 @@ test("a Refit still running is asked after, with every other change held, until 
         postJSON: async (_path, payload) => {
           asked.push([payload.job_id, store.getState().request.mutation.job?.progress[0].place]);
           await actions.executeStateMutation({ name: "undo", path: "/op", payload: {} });
-          return answers.shift();
+          const answer = answers.shift();
+          if (answer instanceof Error) throw answer;
+          return answer;
         },
         getState: async () => snapshot(4)
       },
       onHeld: () => { held += 1; },
+      setTimer: (callback) => { callback(); },
       waitForPaint: async () => {}
     });
 
@@ -2324,8 +2327,9 @@ test("a Refit still running is asked after, with every other change held, until 
     });
 
     assert.equal(result.ok, revision === 7);
-    assert.deepEqual(asked, [[undefined, undefined], ["refit-1", 1], ["refit-1", 2]]);
-    assert.equal(held, 3, "no Undo was sent, and the page said so");
+    // The network lost the second, which was asked again.
+    assert.deepEqual(asked, [[undefined, undefined], ["refit-1", 1], ["refit-1", 1], ["refit-1", 2]]);
+    assert.equal(held, 4, "no Undo was sent, and the page said so");
     const { remote, request } = store.getState();
     assert.equal(remote.snapshot?.model_revision, revision);
     assert.deepEqual(request.mutation, { status: "idle", operation: null, error: null });
