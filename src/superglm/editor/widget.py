@@ -73,7 +73,7 @@ from superglm.editor.evaluation_cache import (
 )
 from superglm.editor.evidence import EvidenceCoordinator, EvidenceKey
 from superglm.editor.io import jsonable
-from superglm.editor.jobs import JobContext, JobRunner
+from superglm.editor.jobs import INTERNAL_ERROR, JobContext, JobRunner
 from superglm.editor.lss import is_lss
 from superglm.editor.lss.availability import (
     require_available,
@@ -2036,7 +2036,8 @@ class EditorWidget:
         asked = job_id or self._job_start("refit")["job_id"]
         job = self._jobs.status(asked, wait=True, timeout=_REFIT_ANSWER_S)
         if job["status"] == "failed":
-            raise EditorValueError(job["error"])
+            refused = job["error"] != INTERNAL_ERROR
+            raise (EditorValueError if refused else RuntimeError)(job["error"])
         if job["status"] != "done":
             if job_id is None:
                 self._notify_changed()  # the notebook's other views wait for it too

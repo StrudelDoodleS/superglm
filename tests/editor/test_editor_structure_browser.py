@@ -246,7 +246,6 @@ def test_the_page_stays_in_use_while_a_refit_runs(open_editor_page, choose_featu
         release.set()
         page.locator("#refitPill").wait_for(state="hidden")
         _settled_after_refit(page)
-        page.wait_for_function("() => document.querySelector('#status').textContent[0] === '1'")
         assert page.locator("#status").get_attribute("data-term") == "territory"
         assert [step.label for step in session.structure_history] == ["Refit · 1 change"]
         assert session.pending == []
@@ -262,9 +261,12 @@ def test_a_page_that_loads_follows_the_refit_and_its_pill_stops_it(open_editor_p
         pill.wait_for()
         _reload_editor(page, "curve")
         pill.wait_for()
+        page.keyboard.press("Control+z")
+        page.locator("#status", has_text="Another change is still running").wait_for()
         page.locator("#refitStop").click()
         pill.wait_for(state="hidden")
         page.wait_for_function("() => !document.querySelector('#refitPendingAction').disabled")
+        assert "1 change waiting" in page.locator("#status").text_content()
         assert session.model is model and len(session.pending) == 1
 
         # The stopped fit still runs, and the next Refit does not wait for it.

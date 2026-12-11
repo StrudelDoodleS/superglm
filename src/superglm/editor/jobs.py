@@ -28,7 +28,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _ALREADY_RUNNING = "That job is already running. Wait for it, or cancel it first."
 _UNKNOWN_JOB = "Unknown job. It may have finished and been replaced by a newer one."
-_INTERNAL_ERROR = "internal editor error"
+INTERNAL_ERROR = "internal editor error"
 
 # The states a job moves to from each. ``stopping`` is a cancel its work has not met yet, and a
 # job ``publishing`` is past one; to the page both are ``"running"``.
@@ -179,7 +179,7 @@ class JobRunner:
             self._finish_unpublished(job_id, unpublished, "failed", error=exc.public_message)
         except Exception:
             _LOGGER.exception("Unhandled SuperGLM editor job error.")
-            self._finish_unpublished(job_id, unpublished, "failed", error=_INTERNAL_ERROR)
+            self._finish_unpublished(job_id, unpublished, "failed", error=INTERNAL_ERROR)
         else:
             self._finish(job_id, "done", result=result)
 

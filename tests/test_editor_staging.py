@@ -1349,9 +1349,10 @@ def test_widget_http_refit_pending_answers_a_refusal_with_the_fixed_sentence(boo
     model, _, _ = book
     session = _session(model)
     widget = session.widget()
+    errors = [RuntimeError("not a refusal"), ValueError("solver failed")]
 
     def refused(*args, **kwargs):
-        raise ValueError("solver failed")
+        raise errors.pop()
 
     try:
         _post_json(
@@ -1363,6 +1364,8 @@ def test_widget_http_refit_pending_answers_a_refusal_with_the_fixed_sentence(boo
         assert _refused(f"{widget.url}/refit_pending", {}) == (
             "The refit was refused. Undo the last waiting change and try again."
         )
+        with pytest.raises(urllib.error.HTTPError, match="500"):
+            _post_json(f"{widget.url}/refit_pending", {})
     finally:
         widget.close()
     assert len(session.pending) == 1 and session.model is model
