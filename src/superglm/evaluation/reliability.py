@@ -624,9 +624,12 @@ def _reliability(
 
     pearson = None
     if score.power == 0.0 or np.all(x > 0.0):
-        pearson = float(
-            np.dot(weight, (outcome - x) ** 2 / score.variance(x)) / float(np.sum(forecast.mass))
+        denom = (
+            float(np.sum(weight if forecast.exposure is None else weight / forecast.exposure))
+            if forecast.weight_reading == "case"
+            else float(np.sum(forecast.mass))
         )
+        pearson = float(np.dot(weight, (outcome - x) ** 2 / score.variance(x)) / denom)
 
     return MeanReliability(
         x_lo=pooled.levels[steps.starts],

@@ -734,7 +734,8 @@ class Tweedie:
         return TweedieScaleProfile(
             prepare_tweedie_reml_scale_data(
                 y, sample_weight, self.p, weight_semantics=weight_semantics
-            )
+            ),
+            weight_semantics=weight_semantics,
         )
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:

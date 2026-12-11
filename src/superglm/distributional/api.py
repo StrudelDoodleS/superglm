@@ -444,8 +444,10 @@ class SuperLSS:
         dispersion model (dispersion ``phi / w``); frequency weights count
         literal integer replications; case weights form the weighted
         log-likelihood ``sum w_i log f(y_i | x_i)`` on unit single-observation
-        row laws with arbitrary nonnegative real weights. Families not closed
-        under arithmetic averaging accept ``"prior"`` only at unit weights.
+        row laws with arbitrary nonnegative real weights (rescale positive case
+        weights to mean 1 so ``sum(w) = n_pos`` when using REML smoothing or
+        model-based Hessian standard errors). Families not closed under
+        arithmetic averaging accept ``"prior"`` only at unit weights.
     discrete : bool, default=False
         Use grouped marginal designs and row chunks during fitting. This can
         reduce design memory, but it does not make fitting out of core.

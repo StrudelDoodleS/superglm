@@ -81,7 +81,7 @@ from superglm.solvers.clip_rows import (
     unheld_weights,
     weighted_deviance_sum,
 )
-from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
+from superglm.solvers.dispersion import model_weight_semantics, observation_count
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import linear_predictor
 from superglm.solvers.pirls import fit_pirls
@@ -702,7 +702,7 @@ def _compute_fit_stats(
         explained_deviance=expl_dev,
         pearson_chi2=float(np.ldexp(pearson, -exponent)) if exponent else pearson,
         n_obs=len(y),
-        likelihood_size=dispersion_likelihood_size(
+        likelihood_size=observation_count(
             physical_weights,
             weight_semantics=weight_semantics,
         ),
@@ -1309,6 +1309,7 @@ def _publish_fit_statistics(
     mu = clip_mu(model._link.inverse(eta), model._distribution)
     from superglm._weight_units import likelihood_scale, solver_weights
     from superglm.solvers.dispersion import (
+        CASE_WEIGHTS,
         ML_AT_MEAN,
         lifted_ml_scale,
         profile_likelihood_scale,
@@ -1332,6 +1333,20 @@ def _publish_fit_statistics(
                 w_arr,
                 mu,
                 weight_semantics=model_weight_semantics(model),
+                exponent=model._result.weight_exponent,
+            )
+        elif (
+            getattr(model._result, "weight_exponent", 0)
+            and model_weight_semantics(model) == CASE_WEIGHTS
+        ):
+            # Case weights keep a physical scale invariant to weight lifting; profile in
+            # the lifted unit so subnormal physical weights keep full precision.
+            likelihood_phi = lifted_ml_scale(
+                distribution,
+                y_arr,
+                w_arr,
+                mu,
+                weight_semantics=CASE_WEIGHTS,
                 exponent=model._result.weight_exponent,
             )
         else:

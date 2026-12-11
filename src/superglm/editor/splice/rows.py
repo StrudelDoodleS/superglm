@@ -42,7 +42,7 @@ CASE_WEIGHTS = (
 PRIOR_WEIGHTS = (
     "The {split} split cannot be scored with its weights: a splice under prior weight semantics "
     "admits unit weights (0 or 1) only, with at least one row of weight 1. Pass unit weights, "
-    "or fit under case or count weight semantics."
+    "or fit under case or replication weight semantics."
 )
 AMOUNTS = (
     "The {split} split cannot be scored: {rows:,} of its counted rows hold an amount that is not "

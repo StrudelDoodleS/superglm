@@ -456,6 +456,7 @@ def compare_models(
                 a_quantiles,
                 b_quantiles,
                 aggregation_mass=aggregation_mass,
+                continuous_weights=case_weighted,
             )
             if thresholds is None
             else np.asarray(thresholds, dtype=np.float64)

@@ -347,15 +347,19 @@ def _clustered_quantile_murphy(
 def _default_thresholds(
     *columns: NDArray[np.float64],
     aggregation_mass: NDArray[np.float64] | None = None,
+    continuous_weights: bool = False,
 ) -> NDArray[np.float64]:
-    """A grid over the central 98 % of the replication-expanded pooled rows."""
+    """A grid over the central 98 % of the pooled rows."""
+    from superglm.distributional.checks._aggregate import _weighted_quantiles
+
     pooled = np.concatenate(columns)
     with np.errstate(over="ignore", invalid="ignore"):
         if aggregation_mass is None:
             bounds = np.quantile(pooled, [0.01, 0.99])
         else:
             mass = np.asarray(aggregation_mass, dtype=np.float64)
-            bounds = _replicated_quantiles(
+            quantile_fn = _weighted_quantiles if continuous_weights else _replicated_quantiles
+            bounds = quantile_fn(
                 pooled,
                 np.tile(mass, len(columns)),
                 np.array([0.01, 0.99]),

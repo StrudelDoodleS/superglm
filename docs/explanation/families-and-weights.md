@@ -153,7 +153,7 @@ Frequency-replication and prior-weighted binomial warnings are unchanged.
 
 ### What the choice moves
 
-With the same family parameters, design and penalty, both contracts give the
+With the same family parameters, design and penalty, all three contracts give the
 same mean score equations. This does **not** guarantee identical complete fits:
 estimated NB `theta`, REML smoothing parameters, and learned design geometry
 can differ and change the fitted means. Other affected quantities include:
@@ -166,12 +166,13 @@ can differ and change the fitted means. Other affected quantities include:
 | learned spline knots & bins | physical rows | weight mass (`w_i`) | physical rows |
 | `Var(sum w_i Y_i)` in A/E | `sum w_i^2 Var(Y_i \| w_i)` | `sum w_i Var_unit(Y_i)` | `sum w_i^2 Var_unit(Y_i)` |
 | paired score comparison SE | HC1 on `n` physical rows | replication SE on `sum w_i` rows | HC1 sandwich on `n` physical rows |
-| `SuperGLM` likelihood size | rows carrying positive weight | `sum(sample_weight)` | `sum(sample_weight)` (effective mass) |
+| observation count (BIC, residual d.f.) | physical positive-weight rows | `sum(sample_weight)` | physical positive-weight rows |
+| `SuperGLM` REML/profile mass | physical positive-weight rows | `sum(sample_weight)` | `sum(sample_weight)` (rescale positive weights to mean 1) |
 | `SuperLSS` `likelihood_count` | physical positive-weight rows | `int(sum(sample_weight))` | physical positive-weight rows |
 
-Unweighted fits and fits with `w == 1` are identical under both.
+Unweighted fits and fits with `w == 1` are identical under all three.
 
-A zero weight is admissible under either contract and means the row leaves the
+A zero weight is admissible under all three contracts and means the row leaves the
 likelihood: under `"frequency"` it drops out of `sum(w)` on its own, and under
 `"prior"` it is excluded from the row count, matching R's rule that
 "observations with zero weight [are] not used for calculating dispersion". The

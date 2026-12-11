@@ -20,7 +20,7 @@ from superglm.editor.lss.availability import unavailable_evidence
 from superglm.editor.lss.validation import RowScores, lss_dataset_scores
 from superglm.editor.lss.view import is_lss
 from superglm.editor.splice.view import is_splice
-from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
+from superglm.solvers.dispersion import model_weight_semantics, observation_count
 from superglm.solvers.working_rows import pearson_chi2
 
 METRIC_LABELS = {
@@ -423,7 +423,7 @@ def _compute_metrics(
     mu = np.asarray(predicted, dtype=np.float64).ravel()
     family = model._distribution
     edf = float(model.result.effective_df)
-    likelihood_size = dispersion_likelihood_size(
+    likelihood_size = observation_count(
         w,
         weight_semantics=model_weight_semantics(model),
     )

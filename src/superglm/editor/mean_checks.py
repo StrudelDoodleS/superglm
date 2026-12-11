@@ -112,8 +112,8 @@ MEAN_REPORTS = ("check_mean", "check_exceedance", "check_compare")
 #: Floats a block of replicate parameters holds at most: draws are pushed to the rows a block
 #: at a time, never all at once (99 replicates of 120,000 rows of two parameters are 190 MB).
 _DRAW_BLOCK_FLOATS = 4_000_000
-#: A frequency weight is read as that many identical rows; a prior weight as part of one row.
-_WEIGHT_READINGS = {"prior": "prior", "frequency": "repeated rows"}
+#: A frequency weight is read as repeated rows; prior as part of one row; case as a row weight.
+_WEIGHT_READINGS = {"prior": "prior", "frequency": "repeated rows", "case": "case"}
 #: The group of the rows whose label is missing, after every level.
 _MISSING = "(missing)"
 
@@ -578,9 +578,20 @@ def _count_dispersion(forecast: Forecast, split: _Split) -> float | None:
     score's ``V = m``, which a correct NB2 law exceeds by ``1 + m / theta``."""
     mean, size = split.estimate[:, 0], split.estimate[:, 1]
     variance = mean + mean * mean / size
+    denom = (
+        float(
+            np.sum(
+                forecast.weight
+                if forecast.exposure is None
+                else forecast.weight / forecast.exposure
+            )
+        )
+        if forecast.weight_reading == "case"
+        else float(np.sum(forecast.mass))
+    )
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         squared = forecast.weight * (forecast.response - forecast.mean) ** 2 / variance
-        value = float(np.sum(squared) / np.sum(forecast.mass))
+        value = float(np.sum(squared) / denom)
     return value if np.isfinite(value) else None
 
 
@@ -923,7 +934,9 @@ def _quantile_mode(
             b,
             response,
             level=level,
-            thresholds=_default_thresholds(response, a, b, aggregation_mass=mass),
+            thresholds=_default_thresholds(
+                response, a, b, aggregation_mass=mass, continuous_weights=case_weighted
+            ),
             aggregation_mass=mass,
             observation_mass=obs_mass,
             alpha=CHECK_ALPHA,

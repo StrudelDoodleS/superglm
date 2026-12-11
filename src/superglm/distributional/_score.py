@@ -69,13 +69,15 @@ def _group_limits(group, chunk_size, weights, with_intercept):
     return low, high
 
 
-def stop_scale(objective: float, observations: float) -> float:
+def stop_scale(objective: float, observations: float, *, unit_scale: float = 1.0) -> float:
     """What a stop compares a slope of ``objective``, or a gain in it, with.
 
     Its own size (Dennis and Schnabel's section 7.2), up to two an observation. The rest of a
-    larger one is a constant, such as the factorials a count family leaves out.
+    larger one is a constant, such as the factorials a count family leaves out. Under case
+    weights ``unit_scale`` carries the mean weight and ``observations`` the weight sum so the
+    stopping criterion stays homogeneous of degree 1 under constant weight rescaling.
     """
-    return 1.0 + min(abs(objective), 2.0 * observations)
+    return unit_scale + min(abs(objective), 2.0 * observations)
 
 
 @dataclass(frozen=True, eq=False)
@@ -86,6 +88,7 @@ class ScoreUnits:
     observations: float = math.inf
     # Each coefficient's predictor's typical size; an older saved model reads one.
     size: NDArray[np.float64] | float = 1.0
+    unit_scale: float = 1.0
 
     @classmethod
     def from_layout(
@@ -137,10 +140,19 @@ class ScoreUnits:
         size = np.repeat(predictor_sizes, [part.stop - part.start for part in slices])
         for values in (centre, spread, intercept, size):
             values.setflags(write=False)
-        return cls(centre, spread, intercept, float(provenance.likelihood_count), size)
+        if provenance.contract.semantics == "case" and provenance.physical_count > 0:
+            observations = float(provenance.weight_sum)
+            unit_scale = max(
+                float(provenance.weight_sum) / float(provenance.physical_count),
+                float(np.finfo(np.float64).tiny),
+            )
+        else:
+            observations = float(provenance.likelihood_count)
+            unit_scale = 1.0
+        return cls(centre, spread, intercept, observations, size, unit_scale)
 
     def scale(self, objective: float) -> float:
-        return stop_scale(objective, self.observations)
+        return stop_scale(objective, self.observations, unit_scale=self.unit_scale)
 
     def gradient(self, score):
         """Chain rule for centred and rescaled coefficients, for vectors or columns."""

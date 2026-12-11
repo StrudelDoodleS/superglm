@@ -62,7 +62,7 @@ from superglm.solvers.centered_system import (
 )
 from superglm.solvers.clip_rows import ClipRows
 from superglm.solvers.constrained_qp import _feasibility_slack
-from superglm.solvers.dispersion import pearson_residual_degrees_of_freedom
+from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
 from superglm.solvers.irls_direct._clip import _IRLSDirectClipOverlay
 from superglm.solvers.irls_direct._convergence import _IRLSDirectConvergence
 from superglm.solvers.irls_direct._dense import _IRLSDirectDenseStep
@@ -2108,8 +2108,13 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # size distinguishes them.
         if _compute_fit_statistics and not scale_is_known(family):
             pearson_sum = pearson_chi2(distribution=family, y=y, mu=self.mu, sample_weight=weights)
-            df_resid = pearson_residual_degrees_of_freedom(
-                self._physical_weights,
+            # Under case weights both numerator and denominator scale linearly with the
+            # solver weight unit, so dividing in the lifted unit gives physical phi directly.
+            denom_weights = (
+                weights if self.weight_semantics == CASE_WEIGHTS else self._physical_weights
+            )
+            df_resid = pearson_dispersion_denominator(
+                denom_weights,
                 p_eff,
                 weight_semantics=self.weight_semantics,
             )
@@ -2126,7 +2131,11 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             phi = float("nan")
 
         exponent = self.weight_exponent
-        solver_phi = phi if exponent and not scale_is_known(family) else None
+        solver_phi = (
+            phi
+            if exponent and not scale_is_known(family) and self.weight_semantics != CASE_WEIGHTS
+            else None
+        )
         deviance, log_det_H = self.dev, final.log_det_H
         iteration_log = self.recorder.iteration_log if self.record_diagnostics else None
         if exponent:

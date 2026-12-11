@@ -273,11 +273,11 @@ def _drop_term_refit(model, X, y, sample_weight, offset) -> pd.DataFrame:
     )
 
     from superglm.solvers.dispersion import (
-        dispersion_likelihood_size,
         model_weight_semantics,
+        observation_count,
     )
 
-    likelihood_size = dispersion_likelihood_size(
+    likelihood_size = observation_count(
         weights,
         weight_semantics=model_weight_semantics(model),
     )

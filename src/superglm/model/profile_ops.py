@@ -283,12 +283,17 @@ def _refuse_replication_weights(model, weights) -> None:
     """
     semantics = model_weight_semantics(model)
     if semantics != PRIOR_WEIGHTS and np.any(weights != 1.0):
+        remedy = (
+            'Fit with weight_semantics="prior" if the weights are reproductive EDM '
+            "precisions, or evaluate profile power on unit-weighted rows."
+            if semantics == "case"
+            else 'Fit with weight_semantics="prior", or expand the rows the replication '
+            "counts stand for and profile with unit weights."
+        )
         raise ValueError(
             "estimate_p profiles the Tweedie power against the EDM "
             "prior-weight likelihood, so it cannot honour "
-            f'weight_semantics="{semantics}" with non-unit weights. Fit with '
-            'weight_semantics="prior", or expand the rows the replication '
-            "counts stand for and profile with unit weights."
+            f'weight_semantics="{semantics}" with non-unit weights. {remedy}'
         )
 
 

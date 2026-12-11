@@ -626,17 +626,33 @@ def _actual_expected(
             "actual-versus-expected standard errors require finite nonnegative predictive variance"
         )
     with np.errstate(over="ignore", invalid="ignore"):
-        weighted_variance = weights * row_variance
-        if rows.semantics != "frequency":
-            weighted_variance = weights * weighted_variance
-        total_variance = np.bincount(binning.codes, weights=weighted_variance, minlength=width)
-    if not np.all(np.isfinite(total_variance)):
-        raise ValueError(
-            "actual-versus-expected standard errors require finite representable aggregate variance"
-        )
+        if rows.semantics == "frequency":
+            total_variance = np.bincount(
+                binning.codes, weights=weights * row_variance, minlength=width
+            )
+            if not np.all(np.isfinite(total_variance)):
+                raise ValueError(
+                    "actual-versus-expected standard errors require finite representable aggregate variance"
+                )
+            total_sd = np.sqrt(total_variance)
+        else:
+            # Scale weights per group by exact powers of two before squaring so
+            # extreme prior/case weight scales never underflow to 0 or overflow to inf.
+            largest = np.zeros(width, dtype=np.float64)
+            np.maximum.at(largest, binning.codes, weights)
+            power = np.where(largest > 0.0, np.frexp(largest)[1] - 1, 0)
+            scaled_w = np.ldexp(weights, -power[binning.codes])
+            scaled_var = np.bincount(
+                binning.codes, weights=scaled_w * scaled_w * row_variance, minlength=width
+            )
+            total_sd = np.ldexp(np.sqrt(scaled_var), power)
+            if not np.all(np.isfinite(total_sd)):
+                raise ValueError(
+                    "actual-versus-expected standard errors require finite representable aggregate variance"
+                )
     error = np.full(width, np.nan, dtype=np.float64)
     magnitude = np.abs(expected)
-    np.divide(np.sqrt(total_variance), magnitude, out=error, where=magnitude > 0.0)
+    np.divide(total_sd, magnitude, out=error, where=magnitude > 0.0)
 
     return ActualExpected(
         covariate=str(name),

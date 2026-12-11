@@ -84,7 +84,7 @@ from superglm.screening._structured import (
 )
 from superglm.solvers.dispersion import (
     model_weight_semantics,
-    pearson_residual_degrees_of_freedom,
+    pearson_dispersion_denominator,
 )
 
 _RESULT_COLUMNS = [
@@ -698,14 +698,13 @@ def screen_interactions(
     else:
         edf_mains = float(getattr(model._result, "effective_df", float("nan")))
         resolved_edf = edf_mains if np.isfinite(edf_mains) else 0.0
-        denom = pearson_residual_degrees_of_freedom(
+        semantics = model_weight_semantics(model)
+        denom = pearson_dispersion_denominator(
             weights,
             resolved_edf,
-            weight_semantics=model_weight_semantics(model),
+            weight_semantics=semantics,
         )
-        phi_hat = pearson_chi2(distribution=distribution, y=y, mu=mu, sample_weight=weights) / max(
-            denom, 1.0
-        )
+        phi_hat = pearson_chi2(distribution=distribution, y=y, mu=mu, sample_weight=weights) / denom
         phi_hat = max(phi_hat, float(np.finfo(np.float64).tiny))
 
     support_cache: dict[tuple[str, bool], dict] = {}

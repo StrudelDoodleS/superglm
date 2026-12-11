@@ -73,8 +73,10 @@ _NON_UNIT_PRIOR_MESSAGE = (
     "Splice does not admit non-unit prior weights: reproductive prior weights assume "
     "the observation law is closed under arithmetic averaging (dispersion phi/w), which "
     "fails for GeneralizedParetoLSS, non-reproductive body families, and a fixed scalar "
-    "threshold u. Fit with unit weights, use weight_semantics='case' for fractional "
-    "observation weights, or use weight_semantics='frequency' for integer replication counts."
+    "threshold u. Fit with unit weights, or construct the splice (or its from_models "
+    "pieces, which default to weight_semantics='prior') with weight_semantics='case' "
+    "for fractional observation weights or weight_semantics='frequency' for integer "
+    "replication counts."
 )
 
 type _Body = GammaLS | LogNormalLS | GeneralizedGammaLSS
@@ -532,7 +534,7 @@ def _merge_offsets(
             "offsets must be a mapping keyed by 'body.<parameter>', 'tail.<parameter>', "
             f"or 'exceedance'; got {type(offsets).__name__}."
         )
-    if method == "layer" and "exceedance" in offsets:
+    if method == "layer" and offsets.get("exceedance") is not None:
         _refuse_layer_exceedance(method, True)
     body_params = {spec.name for spec in body.parameters}
     tail_params = {spec.name for spec in tail.parameters}
@@ -542,7 +544,11 @@ def _merge_offsets(
         *(("exceedance",) if method == "split" else ()),
     ]
     valid = set(valid_order)
-    unknown = [key for key in offsets if key not in valid]
+    unknown = [
+        key
+        for key, value in offsets.items()
+        if key not in valid and not (method == "layer" and key == "exceedance" and value is None)
+    ]
     if unknown:
         names = ", ".join(repr(key) for key in unknown)
         expected = ", ".join(repr(key) for key in valid_order)
@@ -940,7 +946,9 @@ class Splice:
         - ``"case"``: nonnegative real observation weights forming the weighted
           log-likelihood ``sum w_i log f(y_i | x_i)`` on unit single-observation
           row laws; physical rows govern spline/bin geometry and variance sums
-          scale as ``w_i^2 Var_unit(Y_i)``.
+          scale as ``w_i^2 Var_unit(Y_i)``. Rescale positive case weights to
+          have mean 1 (``sum(w_i) = n_pos``) when using REML smoothing or
+          model-based Hessian standard errors.
         - ``"prior"``: unit weights only (``w in {0, 1}``). Non-unit reproductive
           prior weights are refused because neither ``GeneralizedParetoLSS``,
           non-reproductive body families, nor a fixed scalar threshold ``u`` is
@@ -1094,7 +1102,6 @@ class Splice:
                 f"from_models requires every piece to share one weight_semantics; got {details}. "
                 "Build all pieces with the same weight_semantics."
             )
-        WeightContract(body._weight_contract.semantics)
         splice = cls.__new__(cls)
         splice._start(
             _Config(
@@ -2105,11 +2112,21 @@ class Splice:
         variance = splice_variance(rows.law, self.threshold)
         semantics = self.weight_semantics
         with np.errstate(invalid="ignore", over="ignore"):
-            weighted_variance = counts * variance
-            if semantics != "frequency":
-                weighted_variance = counts * weighted_variance
-            total = np.bincount(binning.codes, weights=weighted_variance, minlength=width)
-            error = np.sqrt(total) / np.abs(expected)
+            if semantics == "frequency":
+                total = np.bincount(binning.codes, weights=counts * variance, minlength=width)
+                total_sd = np.sqrt(total)
+            else:
+                largest = np.zeros(width, dtype=np.float64)
+                np.maximum.at(largest, binning.codes, counts)
+                power = np.where(largest > 0.0, np.frexp(largest)[1] - 1, 0)
+                scaled_counts = np.ldexp(counts, -power[binning.codes])
+                scaled_var = np.bincount(
+                    binning.codes,
+                    weights=scaled_counts * scaled_counts * variance,
+                    minlength=width,
+                )
+                total_sd = np.ldexp(np.sqrt(scaled_var), power)
+            error = total_sd / np.abs(expected)
         return ActualExpected(
             covariate=str(label),
             edges=None if binning.edges is None else readonly(binning.edges),

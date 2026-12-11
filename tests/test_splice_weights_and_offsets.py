@@ -1226,3 +1226,313 @@ def test_lss_offset_check_case_weights_is_scale_invariant():
     assert chk_1.z == pytest.approx(chk_4.z, rel=1e-11)
     np.testing.assert_allclose(chk_1.bands["lower"], chk_4.bands["lower"], rtol=1e-11)
     np.testing.assert_allclose(chk_1.bands["upper"], chk_4.bands["upper"], rtol=1e-11)
+
+
+def test_splice_column_only_offsets_work_in_spliced_fit_and_editor_compare():
+    """Column-only Splice offsets work in SplicedFit._predict_parameters_resolved and Editor check_compare; layer accepts exceedance=None."""
+    from superglm.distributional.checks.compare import _quantiles_at
+    from superglm.distributional.checks.scores import _scoring_rows
+
+    X, y, w, _, _, u = _synthetic_splice_data(n=500, seed=506)
+    X_tr, y_tr, w_tr = X.iloc[:350].reset_index(drop=True), y[:350], w[:350]
+    X_va, y_va, w_va = X.iloc[350:].reset_index(drop=True), y[350:], w[350:]
+
+    # Split splice with column-only offsets on body and exceedance
+    sp_split = _quiet(
+        Splice(
+            GammaLS(),
+            threshold=u,
+            terms=[cat("group"), "x"],
+            offsets={"body.mean": "col_off", "exceedance": "exc_col"},
+            weight_semantics="case",
+        ).fit,
+        X_tr,
+        y_tr,
+        w_tr,
+    )
+    # Layer splice accepts offsets={"exceedance": None} cleanly
+    sp_layer = _quiet(
+        Splice(
+            GammaLS(),
+            threshold=u,
+            terms=[cat("group"), "x"],
+            method="layer",
+            offsets={"body.mean": "col_off", "exceedance": None},
+            weight_semantics="case",
+        ).fit,
+        X_tr,
+        y_tr,
+        w_tr,
+    )
+
+    for sp in (sp_split, sp_layer):
+        reading = SplicedFit.of(sp)
+        rows = _scoring_rows(reading, X_va, y_va, sample_weight=w_va, offsets=None)
+        qs = _quantiles_at(reading, rows, (0.5, 0.9))
+        assert all(np.all(np.isfinite(q)) for q in qs)
+
+        session = edit(
+            sp,
+            train_data=(X_tr, y_tr, w_tr),
+            validation_data=(X_va, y_va, w_va),
+            with_se=False,
+        )
+        session.select_levels("body.mean:group", ["B"]).shift("body.mean:group", 0.08)
+        edited = session.to_model()
+        val_ds = session._evaluation_data["validation"]
+        inputs = check_inputs(session.model, session.terms)
+        cmp_body = check_body(
+            "check_compare", edited, val_ds, inputs=inputs, against=session.reference_model
+        )
+        assert cmp_body["available"] is True
+
+
+def test_case_weights_murphy_quantile_and_score_ladder_normalized_and_scale_invariant():
+    """compare(..., murphy_quantile=...) and score_ladder handle normalized sub-unit case weights and are scale-invariant."""
+    from superglm import score_ladder
+
+    rng = np.random.default_rng(507)
+    n = 300
+    x = rng.uniform(-1.0, 1.0, n)
+    X = pd.DataFrame({"x": x})
+    y = rng.gamma(shape=4.0, scale=np.exp(1.5 + 0.35 * x) / 4.0)
+    w = rng.uniform(0.2, 2.8, n)
+    w[::30] = 0.0
+    w_norm = w / float(np.sum(w))
+    n_pos = int(np.count_nonzero(w > 0.0))
+
+    g1, g2 = GammaLS(), GammaLS()
+    m1 = _quiet(SuperLSS(g1, g1.mean("x"), g1.scale(), weight_semantics="case").fit, X, y, w)
+    m2 = _quiet(SuperLSS(g2, g2.mean(), g2.scale(), weight_semantics="case").fit, X, y, w)
+
+    cmp_1 = m1.compare(m2, X, y, sample_weight=w, murphy_quantile=0.5)
+    cmp_10 = m1.compare(m2, X, y, sample_weight=10.0 * w, murphy_quantile=0.5)
+    cmp_norm = m1.compare(m2, X, y, sample_weight=w_norm, murphy_quantile=0.5)
+    assert cmp_norm.murphy is not None and cmp_1.murphy is not None and cmp_10.murphy is not None
+    np.testing.assert_allclose(cmp_1.murphy.thresholds, cmp_10.murphy.thresholds, rtol=1e-12)
+    np.testing.assert_allclose(cmp_1.murphy.thresholds, cmp_norm.murphy.thresholds, rtol=1e-12)
+    np.testing.assert_allclose(cmp_1.murphy.difference_se, cmp_10.murphy.difference_se, rtol=1e-12)
+    np.testing.assert_allclose(
+        cmp_1.murphy.difference_se, cmp_norm.murphy.difference_se, rtol=1e-12
+    )
+
+    lad_1 = score_ladder({"x": m1, "const": m2}, X, y, sample_weight=w)
+    lad_10 = score_ladder({"x": m1, "const": m2}, X, y, sample_weight=10.0 * w)
+    lad_norm = score_ladder({"x": m1, "const": m2}, X, y, sample_weight=w_norm)
+    assert lad_1.n_observations == n_pos
+    assert lad_10.n_observations == n_pos
+    assert lad_norm.n_observations == n_pos
+    for r1, r10, rn in zip(lad_1.rungs, lad_10.rungs, lad_norm.rungs, strict=True):
+        assert r1.name == r10.name == rn.name
+        assert r1.gap == pytest.approx(r10.gap, rel=1e-12)
+        assert r1.gap == pytest.approx(rn.gap, rel=1e-12)
+        if np.isfinite(r1.se):
+            assert r1.se == pytest.approx(r10.se, rel=1e-12)
+            assert r1.se == pytest.approx(rn.se, rel=1e-12)
+        if np.isfinite(r1.t):
+            assert r1.t == pytest.approx(r10.t, rel=1e-12)
+            assert r1.t == pytest.approx(rn.t, rel=1e-12)
+
+
+def test_case_weights_pearson_dispersion_and_editor_weight_reading():
+    """mean_reliability().pearson_dispersion and Editor check_mean/check_exceedance stay scale-invariant and report weight_reading='case'."""
+    rng = np.random.default_rng(508)
+    n = 350
+    x = rng.uniform(-1.0, 1.0, n)
+    exp = rng.uniform(0.5, 2.5, n)
+    X = pd.DataFrame({"x": x})
+    w = rng.uniform(0.3, 3.2, n)
+
+    # SuperGLM Poisson with and without exposure
+    y_pois = rng.poisson(exp * np.exp(0.3 + 0.4 * x)).astype(float)
+    pois = SuperGLM(family="poisson", terms=["x"], weight_semantics="case")
+    _quiet(pois.fit, X, y_pois, sample_weight=w, offset=np.log(exp))
+    rel_p1 = mean_reliability(pois, X, y_pois, sample_weight=w, offset=np.log(exp), n_redraws=19)
+    rel_p100 = mean_reliability(
+        pois, X, y_pois, sample_weight=100.0 * w, offset=np.log(exp), n_redraws=19
+    )
+    assert rel_p1.pearson_dispersion == pytest.approx(rel_p100.pearson_dispersion, rel=1e-12)
+    rel_pe1 = mean_reliability(
+        pois, X, y_pois, sample_weight=w, offset=np.log(exp), exposure=exp, n_redraws=19
+    )
+    rel_pe100 = mean_reliability(
+        pois, X, y_pois, sample_weight=100.0 * w, offset=np.log(exp), exposure=exp, n_redraws=19
+    )
+    assert rel_pe1.pearson_dispersion == pytest.approx(rel_pe100.pearson_dispersion, rel=1e-12)
+
+    # Editor check_mean and check_exceedance on case-weighted NegativeBinomialLS
+    nb = NegativeBinomialLS()
+    y_nb = rng.negative_binomial(3, 3.0 / (3.0 + np.exp(0.5 + 0.3 * x))).astype(float)
+    nb_model = _quiet(
+        SuperLSS(nb, nb.mean("x"), nb.theta(), weight_semantics="case").fit, X, y_nb, w
+    )
+    ds_1 = EvaluationDataset("validation", "Validation", X, y_nb, sample_weight=w)
+    ds_10 = EvaluationDataset("validation", "Validation", X, y_nb, sample_weight=10.0 * w)
+    m_1 = check_body("check_mean", nb_model, ds_1, inputs=["x"])
+    m_10 = check_body("check_mean", nb_model, ds_10, inputs=["x"])
+    assert m_1["reliability"]["weight_reading"] == "case"
+    assert m_1["reliability"]["pearson_dispersion"] == pytest.approx(
+        m_10["reliability"]["pearson_dispersion"], rel=1e-12
+    )
+    e_1 = check_body("check_exceedance", nb_model, ds_1, inputs=["x"], graph_inputs=("2",))
+    e_10 = check_body("check_exceedance", nb_model, ds_10, inputs=["x"], graph_inputs=("2",))
+    assert e_1["reliability"]["weight_reading"] == "case"
+    assert e_1["reliability"]["pearson_dispersion"] == pytest.approx(
+        e_10["reliability"]["pearson_dispersion"], rel=1e-12
+    )
+
+
+def test_superglm_and_superlss_case_weights_extreme_scales_and_reml_guidance():
+    """Case weights preserve Pearson phi, positive BIC, and LSS convergence across extreme weight scales and give clear REML guidance."""
+    from superglm.distributions import Tweedie
+    from superglm.offset_diagnostics import offset_check
+
+    rng = np.random.default_rng(509)
+    n = 160
+    x = rng.uniform(-1.0, 1.0, n)
+    off = rng.normal(0.0, 0.25, n)
+    X = pd.DataFrame({"x": x})
+    w = rng.uniform(0.3, 2.7, n)
+    w_norm = w / float(np.sum(w))
+    w_tiny = np.ldexp(w, -600)
+
+    # SuperGLM Gamma: Pearson phi, phi_likelihood, and BIC under w, w_norm, and 2**-600 * w
+    y_gam = rng.gamma(shape=4.0, scale=np.exp(1.0 + 0.4 * x) / 4.0)
+    m_1 = _quiet(SuperGLM(family="gamma", terms=["x"], weight_semantics="case").fit, X, y_gam, w)
+    m_norm = _quiet(
+        SuperGLM(family="gamma", terms=["x"], weight_semantics="case").fit, X, y_gam, w_norm
+    )
+    m_tiny = _quiet(
+        SuperGLM(family="gamma", terms=["x"], weight_semantics="case").fit, X, y_gam, w_tiny
+    )
+    assert m_1.result.phi == pytest.approx(m_norm.result.phi, rel=1e-11)
+    assert m_1.result.phi == pytest.approx(m_tiny.result.phi, rel=1e-11)
+    assert m_1.result.phi_likelihood == pytest.approx(m_tiny.result.phi_likelihood, rel=1e-10)
+    # Lifted case weights keep exact 2**300 SE scaling for both estimated-scale and known-scale families
+    se_1 = m_1.metrics(X, y_gam, sample_weight=w).coefficient_se["x"]
+    se_tiny = m_tiny.metrics(X, y_gam, sample_weight=w_tiny).coefficient_se["x"]
+    np.testing.assert_allclose(se_tiny, np.ldexp(se_1, 300), rtol=1e-10)
+    met_norm = m_norm.metrics(X, y_gam, sample_weight=w_norm)
+    assert met_norm.bic > met_norm.aic  # log(n_pos) > 2 for n = 160
+
+    # SuperGLM unknown-dispersion fit_reml with sum(w) below profile threshold gives actionable rescale guidance
+    for fam, w_bad in (("gaussian", w_norm), ("gamma", w_norm), (Tweedie(p=1.5), 0.4 * w_norm)):
+        y_fit = y_gam if fam != "gaussian" else rng.normal(1.0 + 0.5 * x, 0.5)
+        with pytest.raises(ValueError, match="(?i)rescale positive case weights to have mean 1"):
+            _quiet(
+                SuperGLM(family=fam, terms=[s("x", k=5)], weight_semantics="case").fit_reml,
+                X,
+                y_fit,
+                w_bad,
+            )
+
+    # SuperGLM Poisson fit_reml at sum(w) = 1.0 on n = 160 does not warn about "1 observations"
+    y_pois = rng.poisson(np.exp(0.4 + 0.3 * x + off)).astype(float)
+    p_1 = _quiet(SuperGLM(family="poisson", terms=["x"], weight_semantics="case").fit, X, y_pois, w)
+    p_tiny = _quiet(
+        SuperGLM(family="poisson", terms=["x"], weight_semantics="case").fit, X, y_pois, w_tiny
+    )
+    np.testing.assert_allclose(
+        p_tiny.metrics(X, y_pois, sample_weight=w_tiny).coefficient_se["x"],
+        np.ldexp(p_1.metrics(X, y_pois, sample_weight=w).coefficient_se["x"], 300),
+        rtol=1e-10,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        SuperGLM(family="poisson", terms=[s("x", k=5)], weight_semantics="case").fit_reml(
+            X, y_pois, sample_weight=w_norm
+        )
+    assert not any("1 observations" in str(item.message) for item in caught)
+
+    # SuperGLM Poisson non-integer response warns under case weights; {0,1} case offset_check uses garwood
+    with pytest.warns(PriorWeightLatticeWarning, match='weight_semantics="case"'):
+        SuperGLM(family="poisson", terms=["x"], weight_semantics="case").fit(
+            X, y_gam, sample_weight=w
+        )
+    w_unit0 = np.ones(n)
+    w_unit0[0] = 0.0
+    pois_off = _quiet(
+        SuperGLM(family="poisson", terms=["x"], weight_semantics="case").fit,
+        X,
+        y_pois,
+        sample_weight=w_unit0,
+        offset=off,
+    )
+    assert (
+        offset_check(pois_off, X, y_pois, sample_weight=w_unit0, offset=off).interval == "garwood"
+    )
+
+    # Tweedie estimate_p refusal under case weights does not mention expanding replication counts
+    tw_glm = SuperGLM(family=Tweedie(p=1.5), terms=["x"], weight_semantics="case")
+    with pytest.raises(ValueError, match='weight_semantics="case"') as exc_info:
+        tw_glm.estimate_p(X, y_gam, sample_weight=w)
+    assert "replication counts" not in str(exc_info.value)
+
+    # SuperLSS GammaLS and GaussianLS stay accurate and converged at tiny (1e-9) and huge (1e9) case weights
+    g1, g2, g3 = GammaLS(), GammaLS(), GammaLS()
+    lss_1 = _quiet(SuperLSS(g1, g1.mean("x"), g1.scale(), weight_semantics="case").fit, X, y_gam, w)
+    lss_small = _quiet(
+        SuperLSS(g2, g2.mean("x"), g2.scale(), weight_semantics="case").fit, X, y_gam, 1e-9 * w
+    )
+    lss_large = _quiet(
+        SuperLSS(g3, g3.mean("x"), g3.scale(), weight_semantics="case").fit, X, y_gam, 1e9 * w
+    )
+    assert lss_small.result_.converged and lss_large.result_.converged
+    np.testing.assert_allclose(lss_1.predict(X), lss_small.predict(X), rtol=1e-6)
+    np.testing.assert_allclose(lss_1.predict(X), lss_large.predict(X), rtol=1e-6)
+
+
+def test_case_weights_extreme_scale_overflow_underflow_safety():
+    """Vuong, actual_expected (LSS & Splice), offset_check, and threshold_stability handle extreme scales cleanly."""
+    from superglm.offset_diagnostics import offset_check
+    from superglm.stats import vuong_test
+
+    X, y, w, _, _, u = _synthetic_splice_data(n=300, seed=510)
+    pos = w > 0.0
+    w_small = 1e-170 * w
+    w_large = 1e160 * w
+
+    # Vuong test under case weights is exact and invariant across 1e-170 .. 1e160
+    m_a = _quiet(SuperGLM(family="gamma", terms=["x"], weight_semantics="case").fit, X, y, w)
+    m_b = _quiet(SuperGLM(family="gamma", terms=[], weight_semantics="case").fit, X, y, w)
+    v_1 = vuong_test(m_a, m_b, X, y, sample_weight=w)
+    v_s = vuong_test(m_a, m_b, X, y, sample_weight=w_small)
+    v_l = vuong_test(m_a, m_b, X, y, sample_weight=w_large)
+    assert v_1.preferred == v_s.preferred == v_l.preferred
+    assert v_1.statistic == pytest.approx(v_s.statistic, rel=1e-11)
+    assert v_1.statistic == pytest.approx(v_l.statistic, rel=1e-11)
+    assert np.isfinite(v_s.omega) and v_s.omega > 0.0
+    assert np.isfinite(v_l.omega) and v_l.omega > 0.0
+
+    # SuperLSS.actual_expected and Splice.actual_expected stay finite & invariant at 1e-170 and 1e160
+    g = GammaLS()
+    lss = _quiet(SuperLSS(g, g.mean("x"), g.scale(), weight_semantics="case").fit, X, y, w)
+    ae_lss_1 = lss.actual_expected(X, y, "group", sample_weight=w)
+    ae_lss_s = lss.actual_expected(X, y, "group", sample_weight=w_small)
+    ae_lss_l = lss.actual_expected(X, y, "group", sample_weight=w_large)
+    np.testing.assert_allclose(ae_lss_1.ratio_se, ae_lss_s.ratio_se, rtol=1e-11)
+    np.testing.assert_allclose(ae_lss_1.ratio_se, ae_lss_l.ratio_se, rtol=1e-11)
+
+    sp = _quiet(Splice(GammaLS(), threshold=u, terms=["x"], weight_semantics="case").fit, X, y, w)
+    ae_sp_1 = sp.actual_expected(X, y, "group", sample_weight=w)
+    ae_sp_s = sp.actual_expected(X, y, "group", sample_weight=w_small)
+    ae_sp_l = sp.actual_expected(X, y, "group", sample_weight=w_large)
+    np.testing.assert_allclose(ae_sp_1.ratio_se, ae_sp_s.ratio_se, rtol=1e-11)
+    np.testing.assert_allclose(ae_sp_1.ratio_se, ae_sp_l.ratio_se, rtol=1e-11)
+
+    # GLM offset_check stays finite & scale-invariant at 1e-170 and 1e160
+    off = X["col_off"].to_numpy()
+    m_off = _quiet(
+        SuperGLM(family="gamma", terms=["x"], weight_semantics="case").fit, X, y, w, offset=off
+    )
+    oc_1 = offset_check(m_off, X, y, sample_weight=w, offset=off)
+    oc_s = offset_check(m_off, X, y, sample_weight=w_small, offset=off)
+    oc_l = offset_check(m_off, X, y, sample_weight=w_large, offset=off)
+    assert oc_1.slope_se == pytest.approx(oc_s.slope_se, rel=1e-10)
+    assert oc_1.slope_se == pytest.approx(oc_l.slope_se, rel=1e-10)
+    np.testing.assert_allclose(oc_1.bands["lower"], oc_s.bands["lower"], rtol=1e-10)
+    np.testing.assert_allclose(oc_1.bands["lower"], oc_l.bands["lower"], rtol=1e-10)
+
+    # threshold_stability with tail=None and fractional weights guides to weight_semantics='case'
+    with pytest.raises(LikelihoodWeightError, match="weight_semantics='case'"):
+        threshold_stability(X.iloc[pos], y[pos], [u], sample_weight=w[pos])

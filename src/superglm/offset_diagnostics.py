@@ -718,26 +718,45 @@ def _glm_check(
     actual = np.bincount(codes, weights=weights * response, minlength=count)
     expected = np.bincount(codes, weights=weights * mu, minlength=count)
     band_level = alpha / count
-    if isinstance(distribution, Poisson) and (semantics != CASE_WEIGHTS or np.all(weights == 1.0)):
+    positive_weights = weights[weights > 0.0]
+    if isinstance(distribution, Poisson) and (
+        semantics != CASE_WEIGHTS or (positive_weights.size > 0 and np.all(positive_weights == 1.0))
+    ):
         low, high = garwood_interval(actual, band_level)
         with np.errstate(divide="ignore", invalid="ignore"):
             lower, upper = low / expected, high / expected
         interval: Literal["garwood", "normal"] = "garwood"
     else:
         phi = 1.0 if scale_is_known(distribution) else float(model.result.phi)
-        var_weight = weights**2 if semantics == CASE_WEIGHTS else weights
-        total_variance = phi * np.bincount(
-            codes, weights=var_weight * distribution.variance(mu), minlength=count
-        )
+        if semantics == CASE_WEIGHTS:
+            largest = np.zeros(count, dtype=np.float64)
+            np.maximum.at(largest, codes, weights)
+            power = np.where(largest > 0.0, np.frexp(largest)[1] - 1, 0)
+            scaled_w = np.ldexp(weights, -power[codes])
+            scaled_var = phi * np.bincount(
+                codes, weights=scaled_w * scaled_w * distribution.variance(mu), minlength=count
+            )
+            total_sd = np.ldexp(np.sqrt(scaled_var), power)
+        else:
+            total_variance = phi * np.bincount(
+                codes, weights=weights * distribution.variance(mu), minlength=count
+            )
+            total_sd = np.sqrt(total_variance)
         with np.errstate(divide="ignore", invalid="ignore"):
             lower, upper = _normal_limits(
-                actual / expected, np.sqrt(total_variance) / np.abs(expected), band_level
+                actual / expected, total_sd / np.abs(expected), band_level
             )
         interval = "normal"
     table = _band_table(codes, o, source, weights, actual, expected, lower, upper)
 
-    meat_factor = weights**2 if semantics != FREQUENCY_WEIGHTS else weights
-    slope = _glm_recalibration(response, mu, eta, o, weights, meat_factor, distribution, link)
+    if semantics != FREQUENCY_WEIGHTS and positive_weights.size > 0:
+        w_exp = math.frexp(float(np.max(positive_weights)))[1] - 1
+        w_scaled = np.ldexp(weights, -w_exp)
+        slope = _glm_recalibration(
+            response, mu, eta, o, w_scaled, w_scaled * w_scaled, distribution, link
+        )
+    else:
+        slope = _glm_recalibration(response, mu, eta, o, weights, weights, distribution, link)
     fitted_rows = _rows_fitted(model, response, o)
     return _payload(
         None, source, table, interval, band_level, alpha, slope, fitted_rows, semantics, n

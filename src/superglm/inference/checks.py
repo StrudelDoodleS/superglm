@@ -949,7 +949,7 @@ def _dispersion_ratios(model, count: int, rng: np.random.Generator) -> NDArray |
     chi-square on the same degrees of freedom (McCullagh and Nelder 1989, section 8.3.6).
     """
     from superglm.distributions import scale_is_known
-    from superglm.solvers.dispersion import dispersion_likelihood_size
+    from superglm.solvers.dispersion import observation_count
 
     if scale_is_known(getattr(model, "_distribution")):
         return None
@@ -958,7 +958,7 @@ def _dispersion_ratios(model, count: int, rng: np.random.Generator) -> NDArray |
         weights = getattr(model, "_fit_weights", None)
         if weights is None:
             return None
-        size = dispersion_likelihood_size(weights, weight_semantics=model_weight_semantics(model))
+        size = observation_count(weights, weight_semantics=model_weight_semantics(model))
     nu = max(float(size) - float(model.result.effective_df), 1.0)
     return nu / rng.chisquare(nu, count)
 

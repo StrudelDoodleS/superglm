@@ -36,7 +36,11 @@ from superglm.distributional.prediction_design import DesignRows, map_design_blo
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.splice import Splice, _aligned, _split_offsets
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
-from superglm.distributional.weights import WeightContract, _weight_values
+from superglm.distributional.weights import (
+    LikelihoodWeightError,
+    WeightContract,
+    _weight_values,
+)
 from superglm.solvers._structured.arrow import kept
 
 __all__ = [
@@ -975,9 +979,17 @@ def threshold_stability(
         for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
             _aligned(frame, values, name)
     weight_contract = _FREQUENCY if tail is None else tail._weight_contract
-    claims = _read_claims(
-        y, sample_weight, censored, None if frame is None else len(frame), weight_contract
-    )
+    try:
+        claims = _read_claims(
+            y, sample_weight, censored, None if frame is None else len(frame), weight_contract
+        )
+    except LikelihoodWeightError as exc:
+        if tail is None and "integers" in str(exc):
+            raise LikelihoodWeightError(
+                f"{exc}. For fractional case weights, pass tail=SuperLSS("
+                "GeneralizedParetoLSS(), ..., weight_semantics='case') or a case-weighted Splice."
+            ) from exc
+        raise
     if tail is not None and tail.weight_semantics == "prior" and np.any(claims.counts != 1):
         raise ValueError(
             "sample_weight holds counts other than one, and the supplied tail reads weights "

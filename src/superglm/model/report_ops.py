@@ -398,8 +398,8 @@ def summary(
     n = fs.n_obs
     ll = fs.log_likelihood
     from superglm.solvers.dispersion import (
-        dispersion_likelihood_size,
         model_weight_semantics,
+        observation_count,
     )
 
     likelihood_weights = getattr(model, "_fit_weights", None)
@@ -412,7 +412,7 @@ def summary(
     if recorded_size is not None:
         likelihood_size = float(recorded_size)
     else:
-        likelihood_size = dispersion_likelihood_size(
+        likelihood_size = observation_count(
             np.ones(n, dtype=np.float64) if likelihood_weights is None else likelihood_weights,
             weight_semantics=model_weight_semantics(model),
         )

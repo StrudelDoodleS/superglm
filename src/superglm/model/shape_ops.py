@@ -29,8 +29,9 @@ from superglm.model.fit_state import (
 )
 from superglm.model.runtime_canonicalize import recorded_centring_rows
 from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
     model_weight_semantics,
-    pearson_residual_degrees_of_freedom,
+    pearson_dispersion_denominator,
 )
 from superglm.solvers.working_rows import fisher_working_weights
 from superglm.types import PenaltyComponent
@@ -1711,13 +1712,15 @@ def _refresh_repaired_scale_and_statistics(
             scoring_weights[carried] * (y[carried] - mu[carried]) ** 2 / variance[carried]
         )
         pearson = float(np.sum(terms))
-        residual_df = pearson_residual_degrees_of_freedom(
-            weights,
+        semantics = model_weight_semantics(model)
+        denom_weights = scoring_weights if semantics == CASE_WEIGHTS else weights
+        residual_df = pearson_dispersion_denominator(
+            denom_weights,
             model._solver_result.effective_df,
-            weight_semantics=model_weight_semantics(model),
+            weight_semantics=semantics,
         )
         phi = pearson / residual_df
-        if model._solver_result.weight_exponent:
+        if model._solver_result.weight_exponent and semantics != CASE_WEIGHTS:
             solver_phi = phi
             phi = float(np.ldexp(phi, -model._solver_result.weight_exponent))
 
@@ -1764,6 +1767,15 @@ def _refresh_repaired_scale_and_statistics(
             weights,
             mu,
             weight_semantics=model_weight_semantics(model),
+            exponent=model._solver_result.weight_exponent,
+        )
+    elif model._solver_result.weight_exponent and model_weight_semantics(model) == CASE_WEIGHTS:
+        likelihood_phi = lifted_ml_scale(
+            distribution,
+            y,
+            weights,
+            mu,
+            weight_semantics=CASE_WEIGHTS,
             exponent=model._solver_result.weight_exponent,
         )
     else:

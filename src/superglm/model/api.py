@@ -276,20 +276,26 @@ class SuperGLM:
             What ``sample_weight`` says about a row.  ``"prior"`` (default)
             reads it as an EDM prior weight -- a statement of precision,
             ``Var(Y_i) = phi V(mu_i) / w_i`` -- which is what you have when the
-            response is an average: ``incurred / exposure`` weighted by
-            exposure, or an average severity weighted by claim count.  This is
-            the reading R's ``glm`` and glum give their single weight
+            response is an arithmetic average of ``w_i`` unit observations.
+            This is the reading R's ``glm`` and glum give their single weight
             argument, and the one statsmodels calls ``var_weights``.
-            ``"frequency"`` reads it as a replication count, so an integer
-            weight is exactly equivalent to repeating the row; that is
+            ``"frequency"`` reads it as a literal integer replication count, so
+            an integer weight is equivalent to repeating the row; that is
             statsmodels' ``freq_weights`` and Stata's ``fweight``.
+            ``"case"`` reads it as a nonnegative real observation weight in the
+            weighted unit-row log-likelihood ``sum_i w_i log f_unit(y_i | x_i)``,
+            with physical-row spline knot geometry, physical-row observation
+            count ``n_pos`` for BIC/residual d.f., and ``w_i^2`` variance in
+            robust/sandwich checks. Because ``sum(w_i)`` enters the weighted
+            likelihood magnitude, rescale positive case weights to mean 1
+            (``sum(w_i) = n_pos``) when using penalized fits, REML, or
+            model-based standard errors.
 
-            The two agree only at ``w == 1``, and only the prior reading is a
-            likelihood at fractional weights.  At fixed smoothing they share
+            All three agree at ``w == 1``. At fixed smoothing they share
             ``beta``; ``phi``, Wald standard errors, residual degrees of
             freedom, AIC/BIC, and through REML the smoothing parameters and
-            fitted surface all differ, as does learned knot placement. See
-            the explanation *Families and Dispersion Estimation*.
+            fitted surface differ, as does learned knot placement. See the
+            explanation *Families and Dispersion Estimation*.
         n_jobs : int or "auto"
             The most threads a fit uses for its heaviest steps: forming the
             weighted Gram block by block and checking the rank of the design.

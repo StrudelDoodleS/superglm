@@ -516,7 +516,8 @@ class SplicedFit:
     def _predict_parameters_resolved(
         self, frame: EagerFrame, offsets: Mapping[str, ArrayLike] | None
     ) -> NDArray[np.float64]:
-        return self.predict_eta(frame, offsets=offsets)
+        resolved = {} if offsets is None else offsets
+        return self._predict_eta_resolved(self.prediction_coefficients, frame, resolved)
 
     def _predict_eta_resolved(
         self, coefficients: NDArray, frame: EagerFrame, resolved: Mapping[str, NDArray]

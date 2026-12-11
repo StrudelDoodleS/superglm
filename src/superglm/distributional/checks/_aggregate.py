@@ -12,6 +12,33 @@ import numpy as np
 from numpy.typing import NDArray
 
 
+def _weighted_quantiles(
+    values: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    probabilities: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Scale-invariant float64 weighted quantiles for continuous positive weights."""
+    data = np.asarray(values, dtype=np.float64)
+    mass = np.asarray(weights, dtype=np.float64)
+    if data.shape != mass.shape:
+        raise ValueError("aggregation mass must give one weight per value")
+    positive = mass > 0.0
+    if not np.any(positive):
+        raise ValueError("weighted quantiles require at least one positive weight")
+    data = data[positive]
+    mass = mass[positive]
+    order = np.argsort(data, kind="stable")
+    ordered = data[order]
+    w_ord = mass[order]
+    # Scale by max weight before accumulating so cumsum never overflows or underflows.
+    w_scaled = w_ord / float(np.max(w_ord))
+    cumulative = np.cumsum(w_scaled, dtype=np.float64)
+    total = float(cumulative[-1])
+    probs = np.asarray(probabilities, dtype=np.float64)
+    idx = np.minimum(np.searchsorted(cumulative, probs * total, side="left"), len(ordered) - 1)
+    return np.asarray(ordered[idx], dtype=np.float64)
+
+
 def _replicated_quantiles(
     values: NDArray[np.float64],
     aggregation_mass: NDArray[np.float64],
@@ -24,6 +51,8 @@ def _replicated_quantiles(
         raise ValueError("aggregation mass must give one weight per value")
     if np.all(mass == 1.0):
         return np.asarray(np.quantile(data, probabilities), dtype=np.float64)
+    if not np.array_equal(mass, np.rint(mass)) or float(np.sum(mass, dtype=np.float64)) < 1.0:
+        return _weighted_quantiles(data, mass, probabilities)
 
     order = np.argsort(data)
     ordered = data[order]

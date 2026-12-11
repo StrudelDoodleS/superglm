@@ -361,10 +361,10 @@ def plot_diagnostics(
     ax4.set_xlabel("Quantile residuals")
     ax4.set_ylabel("Density")
     # Annotate with phi and Pearson chi2/df
-    from superglm.solvers.dispersion import pearson_residual_degrees_of_freedom
+    from superglm.solvers.dispersion import pearson_dispersion_denominator
 
     phi = m.phi_likelihood  # the scale the quantile residuals above were drawn at
-    resid_df = pearson_residual_degrees_of_freedom(
+    resid_df = pearson_dispersion_denominator(
         original_weights,
         m.effective_df,
         weight_semantics=m._weight_semantics,

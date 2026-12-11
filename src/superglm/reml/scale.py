@@ -744,7 +744,19 @@ def profile_gamma_reml_scale(
 
     likelihood_size = profile_data.sum_weight
     if 2.0 * likelihood_size <= penalty_nullity:
-        raise ValueError("Gamma REML scale profile has no finite interior optimum")
+        hint = (
+            f" Under weight_semantics='case', REML requires 2 * sum(sample_weight) > M_p "
+            f"(got sum(sample_weight)={likelihood_size:g}, M_p={penalty_nullity:g}); "
+            "rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+            "before calling fit_reml()."
+            if profile_data.weight_semantics == CASE_WEIGHTS
+            else ""
+        )
+        raise ValueError(
+            f"Gamma REML scale profile has no finite interior optimum.{hint}"
+            if hint
+            else "Gamma REML scale profile has no finite interior optimum"
+        )
 
     is_prior = profile_data.weight_semantics == PRIOR_WEIGHTS
     if is_prior:
@@ -882,6 +894,14 @@ class GaussianScaleProfile:
         )
 
     def profile(self, penalized_deviance: float, penalty_nullity: float) -> ProfiledScaleTerm:
+        if self.weight_semantics == CASE_WEIGHTS and self.likelihood_size - penalty_nullity <= 0.0:
+            raise ValueError(
+                "Gaussian REML profile requires positive residual likelihood size: "
+                f"under weight_semantics='case', REML requires sum(sample_weight) > M_p "
+                f"(got sum(sample_weight)={self.likelihood_size:g}, M_p={penalty_nullity:g}). "
+                "Rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+                "before calling fit_reml()."
+            )
         return profile_gaussian_reml_scale(
             penalized_deviance,
             self.likelihood_size,
@@ -890,6 +910,14 @@ class GaussianScaleProfile:
         )
 
     def phi(self, penalized_deviance: float, penalty_nullity: float) -> float:
+        if self.weight_semantics == CASE_WEIGHTS and self.likelihood_size - penalty_nullity <= 0.0:
+            raise ValueError(
+                "Gaussian REML profile requires positive residual likelihood size: "
+                f"under weight_semantics='case', REML requires sum(sample_weight) > M_p "
+                f"(got sum(sample_weight)={self.likelihood_size:g}, M_p={penalty_nullity:g}). "
+                "Rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+                "before calling fit_reml()."
+            )
         # The closed form, without the derivative only a REML search reads.
         return gaussian_reml_scale_phi(penalized_deviance, self.likelihood_size, penalty_nullity)
 
@@ -902,8 +930,21 @@ class TweedieScaleProfile:
     """The Tweedie dispersion's REML profile on one fit's positive rows."""
 
     rows: TweedieRows
+    weight_semantics: str = PRIOR_WEIGHTS
 
     def profile(self, penalized_deviance: float, penalty_nullity: float) -> ProfiledScaleTerm:
+        if (
+            self.weight_semantics == CASE_WEIGHTS
+            and 2.0 * self.rows.size <= (self.rows.p - 1.0) * penalty_nullity
+        ):
+            raise ValueError(
+                "Tweedie dispersion profile has no finite interior optimum: "
+                "under weight_semantics='case', REML requires "
+                f"2 * sum(sample_weight) > (p - 1) * M_p (got sum(sample_weight)={self.rows.size:g}, "
+                f"p={self.rows.p:g}, M_p={penalty_nullity:g}). "
+                "Rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+                "before calling fit_reml()."
+            )
         return profile_tweedie_reml_scale(self.rows, penalized_deviance, penalty_nullity)
 
     def phi(self, penalized_deviance: float, penalty_nullity: float) -> float:
