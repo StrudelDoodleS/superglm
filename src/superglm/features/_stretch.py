@@ -20,10 +20,9 @@ from superglm.features._spline_knots import knot_geometry_data
 from superglm.features._spline_ranges import derivative_design
 from superglm.features._spline_subclass_ops import has_natural_ends
 from superglm.features.change_point import ChangePoint
-from superglm.features.constraint import _check_end, _fmt, names_level
+from superglm.features.constraint import End, _check_end, _fmt, names_level
 
-type End = float | str | ChangePoint | None
-type Ends = tuple[End, End]
+type Ends = tuple[End | None, End | None]
 
 # Why a term of each kind has no stretch, and what to declare instead. A term of
 # any other kind is named by its class.
@@ -47,7 +46,7 @@ _NO_STRETCH_OTHER = (
 )
 
 
-def stretch_words(lo: End, hi: End) -> str:
+def stretch_words(lo: End | None, hi: End | None) -> str:
     """A stretch as it is declared: ``below(30)``, ``above(70)`` or ``within(25, 40)``."""
     low, high = (None if end is None else _fmt(end) for end in (lo, hi))
     if low is None:
@@ -63,7 +62,7 @@ def no_stretch(what: str, column: Hashable, kind: str) -> ValueError:
     return ValueError(f"{what} is a stretch of {reason.format(kind=kind, column=column)}")
 
 
-def check_stretch_ends(lo: End, hi: End) -> None:
+def check_stretch_ends(lo: End | None, hi: End | None) -> None:
     """Refuse ends that cannot bound a stretch, as a rule's stretch refuses them.
 
     Each end is a finite number, a band label, a change point or ``None``. Ends are not
@@ -109,7 +108,7 @@ def checked_stretch(stretch: Any) -> tuple[Ends | None, Ends | None]:
 
 
 def place_stretch(
-    column: Hashable, spec: Any, lo: End, hi: End, *, what: str
+    column: Hashable, spec: Any, lo: End | None, hi: End | None, *, what: str
 ) -> tuple[float | None, float | None, bool]:
     """Place a stretch of the term on ``column`` on the axis its interaction margin is built on.
 
@@ -151,7 +150,9 @@ def place_stretch(
     return lo, hi, kind == "ordered"
 
 
-def _stretch_line(parent: Hashable, lo: End, hi: End, levels: bool | None = None) -> str:
+def _stretch_line(
+    parent: Hashable, lo: End | None, hi: End | None, levels: bool | None = None
+) -> str:
     """Where one parent's stretch lies, and where the interaction is 1.0 instead.
 
     ``levels`` says whether the stretch is a set of an ordered term's levels. Before

@@ -16,9 +16,9 @@ import numpy as _numpy  # noqa: F401  # Initialize NumPy before importing numpy.
 from numpy.typing import ArrayLike
 
 from superglm.features import Categorical, LevelGrouping, Numeric, RandomEffect, Spline
-from superglm.features._stretch import End, check_stretch_ends, place_stretch, stretch_words
+from superglm.features._stretch import check_stretch_ends, place_stretch, stretch_words
 from superglm.features.change_point import ChangePoint
-from superglm.features.constraint import ConstraintRules, ConstraintSpec
+from superglm.features.constraint import ConstraintRules, ConstraintSpec, End
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import (
     CategoricalInteraction,
@@ -199,8 +199,8 @@ class TermStretch:
     """
 
     term: BoundTerm
-    lo: End = None
-    hi: End = None
+    lo: End | None = None
+    hi: End | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.term, BoundTerm):
@@ -778,7 +778,7 @@ def _term_text(declared: BoundTerm) -> str:
     return declaration_text(declared.column, declared._spec)
 
 
-def _stretch_declaration(column: Hashable, spec: object, lo: End, hi: End) -> str:
+def _stretch_declaration(column: Hashable, spec: object, lo: End | None, hi: End | None) -> str:
     """How a stretch of the term on ``column`` reads where it is declared, for messages."""
     return f"{declaration_text(column, spec)}.{stretch_words(lo, hi)}"
 
