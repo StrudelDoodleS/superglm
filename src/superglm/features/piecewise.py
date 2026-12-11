@@ -18,24 +18,28 @@ numeric meaning.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+import copy
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from superglm._warn import warn_feature
+from superglm._warn import quiet_warnings, warn_feature
 from superglm.features._shape_rule_rows import scaled_rows
 from superglm.features._spline_config import EXTRAPOLATIONS, _normalize_constraint
 from superglm.features._spline_knots import weighted_quantile_knots
+from superglm.features.change_point import ChangePoint, Found
 from superglm.features.constraint import (
     _CURVATURE_KINDS,
     ConstraintRules,
     ConstraintSpec,
     RuledTerm,
+    rules_of,
 )
+from superglm.features.points import Point, columns, to_find
 from superglm.types import GroupInfo, LinearConstraintSet
 
 # Placement rules for int-mode ``breaks``, kept as a frozenset so a second rule
@@ -209,7 +213,8 @@ class Piecewise(RuledTerm):
     Parameters
     ----------
     breaks : sequence of float, or int
-        The breakpoints.  A sequence states where the kinks are.  An int places
+        The breakpoints.  A sequence states where the kinks are, and one that is a
+        :func:`~superglm.change_point` is found by the fit.  An int places
         that many at exposure-weighted quantiles of *x*, snapped to observed
         values (for exploration, not a filed tariff); heaped data can collapse tied
         quantiles, so fewer may be realised, with a warning.  As the ``basis=`` of
@@ -228,8 +233,8 @@ class Piecewise(RuledTerm):
         Fit-time shape rules on the line, such as
         ``Constraint.fit.increasing.above(60) & Constraint.fit.cap(0.8, 2.0)``:
         ``increasing``, ``decreasing``, ``convex``, ``concave``, ``flat``, ``cap``
-        and ``max_step(..., per=)``.  A stretch ends at knots, and a cap is
-        measured from the base knot.  The rules hold exactly.
+        and ``max_step(..., per=)``.  A stretch ends at knots, a found break
+        among them, and a cap is measured from the base knot.  The rules hold exactly.
     base : float or {'most_exposed', 'first'}
         Reference knot, mirroring ``Categorical``.  ``'most_exposed'`` picks the
         knot carrying the largest hat-carried mass under the fit weights (the
@@ -276,9 +281,16 @@ class Piecewise(RuledTerm):
     # column is a reported coefficient with a knot to sit on.
     _editor_wants_all_handles = True
 
+    # What the search for a change point reads of any term: the breaks the fit finds, where it
+    # has found them, and that no level stretch is in the basis.
+    _points: tuple[Point, ...] = ()
+    _found: Found | None = None
+    _always_level = ConstraintRules(())
+    _support: tuple[NDArray, NDArray]
+
     def __init__(
         self,
-        breaks: Sequence[float | str] | int,
+        breaks: Sequence[float | str | ChangePoint] | int,
         *,
         base: float | Literal["most_exposed", "first"] | str = "most_exposed",
         strategy: Literal["quantile"] = "quantile",
@@ -294,12 +306,21 @@ class Piecewise(RuledTerm):
             raise ValueError(
                 f"extrapolation must be one of ('clip', 'extend', 'error'), got {extrapolation!r}"
             )
+        stated = [] if isinstance(breaks, int | np.integer) else breaks
+        found = [entry for entry in stated if isinstance(entry, ChangePoint)]
+        if found and degrees is not None:
+            raise ValueError(
+                "Piecewise takes no degrees= beside a break the fit finds; drop degrees=, or type "
+                "the break"
+            )
+        self._points = tuple(Point("break", entry) for entry in found)
         # Finiteness is validated here because NaN passes every ordering comparison
         # (rules 4 and 6) and would surface at build() as a rank/SVD failure.  Name-mode
         # breaks defer: a level name is resolved against an OrderedCategorical's levels,
         # and a numeric-axis build refuses it.
         if not isinstance(breaks, int | np.integer) and not _breaks_contain_names(breaks):
-            requested = np.asarray(breaks, dtype=np.float64).ravel()
+            typed = [entry for entry in breaks if entry not in found]
+            requested = np.asarray(typed, dtype=np.float64).ravel()
             if not np.all(np.isfinite(requested)):
                 raise ValueError(
                     f"Piecewise breaks must be finite, got {_format_values(requested)}."
@@ -359,7 +380,7 @@ class Piecewise(RuledTerm):
         breaks = self.breaks
         if isinstance(breaks, int | np.integer):
             shown = str(breaks)
-        elif _breaks_contain_names(breaks):
+        elif self._points or _breaks_contain_names(breaks):
             shown = "[" + ", ".join(repr(entry) for entry in breaks) + "]"
         else:
             shown = _format_values(np.asarray(breaks, dtype=np.float64))
@@ -384,8 +405,11 @@ class Piecewise(RuledTerm):
                 why = "repairs a spline after the fit; a Piecewise term takes Constraint.fit rules"
             elif rule.interactions:
                 why = "holds for interactions, which a Piecewise term has none of; drop it"
-            elif rule.change_points:
-                why = "ends at a change point, and a Piecewise rule ends at a knot; type the knot"
+            elif not {point.at for point in self._points}.issuperset(rule.change_points):
+                why = (
+                    "ends at a change point, and a Piecewise rule ends at a knot; type the knot, or "
+                    "put the change point in breaks="
+                )
             elif rule.against is not None:
                 why = "is against a given curve, which a Piecewise term does not take; use a spline"
             elif rule.kind == "max_step" and rule.per is None:
@@ -398,6 +422,11 @@ class Piecewise(RuledTerm):
             else:
                 continue
             raise ValueError(f"{rule!r} {why}")
+
+    @property
+    def _placed_rules(self) -> ConstraintRules:
+        """The rules less those that end at a break the fit has yet to find."""
+        return rules_of(self).placed({})[0]
 
     def _segments(self, rule: ConstraintSpec) -> slice:
         """The segments of the line ``rule`` holds on."""
@@ -421,7 +450,7 @@ class Piecewise(RuledTerm):
         """
         rises = np.ones(self._knots.size, dtype=np.intp)
         rises[0] = 0
-        for rule in self._constraint_rules:
+        for rule in self._placed_rules:
             if rule.kind == "flat":
                 rises[1:][self._segments(rule)] = 0
         level = np.cumsum(rises)
@@ -437,15 +466,20 @@ class Piecewise(RuledTerm):
 
     def _build_monotone_constraints_raw(self) -> LinearConstraintSet:
         """Rows ``A @ beta >= b`` holding the rules, each exact on a straight line."""
-        values = self._columns_of(np.eye(self._knots.size))
+        return self._rule_rows(self._columns_of(np.eye(self._knots.size)))
+
+    def _rule_rows(self, values: NDArray[np.float64]) -> LinearConstraintSet:
+        """The rules' rows on the coefficients that make ``values`` of the knots, a row each."""
         slopes = np.diff(values, axis=0) / np.diff(self._knots)[:, None]
         A, b = [values[:0]], [np.zeros(0)]
-        for rule in self._constraint_rules:
+        for rule in self._placed_rules:
             rows = slopes[self._segments(rule)]
             if rule.kind == "cap":
                 rows, (least, most) = values, rule._log_bounds
             elif rule.kind == "max_step":
                 least, most = rule._slope
+            elif rule.kind == "flat":
+                least, most = 0.0, 0.0
             else:
                 rows = np.diff(rows, axis=0) if rule.kind in _CURVATURE_KINDS else rows
                 up = rule.kind in ("increasing", "convex")
@@ -453,6 +487,48 @@ class Piecewise(RuledTerm):
             A += [rows, -rows]
             b += [np.full(len(rows), least), np.full(len(rows), -most)]
         return scaled_rows(np.vstack(A), np.concatenate(b))
+
+    # ── breaks the fit finds ─────────────────────────────────────────
+
+    # The ends of the line, under the names a spline has them.
+    _lo = property(lambda self: float(self._knots[0]))
+    _hi = property(lambda self: float(self._knots[-1]))
+
+    def _breaks_at(self, positions: Mapping[ChangePoint, Any]) -> list:
+        """The breaks, with those of ``positions`` placed and no others to find."""
+        breaks = cast(list, self.breaks)
+        return [
+            positions.get(b, b) for b in breaks if b in positions or not isinstance(b, ChangePoint)
+        ]
+
+    def _with_breaks(self, positions: Mapping[ChangePoint, Any]) -> Piecewise:
+        """A copy of this built term with the breaks that ``positions`` places as knots."""
+        line = copy.copy(self)
+        line._knots = np.array([self._lo, *self._breaks_at(positions), self._hi])
+        line._points = tuple(
+            replace(point, at=positions[point.at])
+            for point in self._points
+            if point.at in positions
+        )
+        line._constraint_rules = rules_of(self).at(positions)
+        line._base_knot = None
+        return line
+
+    def _settle(self) -> None:
+        """Take the base, and refuse the knots, that a build of ``_with_breaks`` would."""
+        x, weights = self._support
+        seg, frac = self._hat_entries(x)
+        self._resolve_base(self._knot_mass(seg, frac, weights, signed=True))
+        with quiet_warnings():
+            self._validate_support(x, seg, frac, weights, None)
+
+    def _rows_with(self, line: Piecewise) -> LinearConstraintSet:
+        """The rows of ``line``, on this term's columns and one for each break it has placed."""
+        line._settle()
+        values = np.hstack([self.transform(line._knots), columns(line, line._knots)])
+        rows = line._rule_rows(values - values[line._base_index])
+        A, found = np.hsplit(rows.A, [self._non_base_indices.size])
+        return replace(rows, A=A, linked=(("found", found),))
 
     # ── basis ────────────────────────────────────────────────────────
 
@@ -464,6 +540,11 @@ class Piecewise(RuledTerm):
         """Index of the segment each row falls in, clamped to the outer segments."""
         n_seg = self._knots.size - 1
         return np.clip(np.searchsorted(self._knots, x, side="right") - 1, 0, n_seg - 1)
+
+    def _hat_entries(self, x: NDArray[np.float64]) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
+        """The segment each row falls in, and how far along it the row is."""
+        t, seg = self._knots, self._segment_index(x)
+        return seg, (x - t[seg]) / (t[seg + 1] - t[seg])
 
     def _policy_x(self, x: NDArray[np.float64], lo: float, hi: float) -> NDArray[np.float64]:
         """Apply the extrapolation policy against a resolved ``[lo, hi]`` range.
@@ -623,8 +704,10 @@ class Piecewise(RuledTerm):
                 )
             requested = np.empty(0, dtype=np.float64)
         else:
-            requested = np.asarray(breaks, dtype=np.float64).ravel()
-            if requested.size == 0:
+            reports = {} if self._found is None else self._found.reports
+            at = self._breaks_at({point: found.position for point, found in reports.items()})
+            requested = np.asarray(at, dtype=np.float64).ravel()
+            if requested.size == 0 and not self._points:
                 raise ValueError(
                     "Piecewise(breaks=[]) has no breakpoints: a piecewise term with no "
                     "breaks is a straight line. Use Numeric() instead."
@@ -1042,9 +1125,9 @@ class Piecewise(RuledTerm):
         # Work from the two hat entries per row (segment index and within-segment
         # fraction) rather than a dense (n_unique, J+2) basis: the same information at
         # O(n) with identical arithmetic (`_hat_values` computes `1 - frac` and `frac`).
-        t = self._knots
-        seg = self._segment_index(x_unique)
-        frac = (x_unique - t[seg]) / (t[seg + 1] - t[seg])
+        seg, frac = self._hat_entries(x_unique)
+        if self._points:
+            self._support = x_unique[w_agg > 0.0], w_agg[w_agg > 0.0]
         self._resolve_base(self._knot_mass(seg, frac, w_agg, signed=True))
         if self._degrees_active:
             self._resolve_segmented_structure()
@@ -1066,12 +1149,13 @@ class Piecewise(RuledTerm):
         columns = self._emit_unique_csr(seg, frac)[inverse]
         rows = self._build_monotone_constraints_raw() if self._constraint_rules else None
         ruled = rows is not None and rows.n_constraints > 0
+        waits = bool(to_find(self) and self._constraint_rules)  # a break can give a rule its rows
         return GroupInfo(
             columns=columns,
             n_cols=int(columns.shape[1]),
             supports_row_compression=True,
             constraints=rows if ruled else None,
-            monotone_engine="qp" if ruled else None,
+            monotone_engine="qp" if ruled or waits else None,
         )
 
     def _emit_unique_csr(

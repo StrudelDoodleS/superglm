@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from superglm._weight_units import coefficient_covariance, standard_errors
 from superglm.features._stretch import stretch_texts
 from superglm.features.constraint import declared_rules, held_with, rule_reach, rules_of
-from superglm.features.points import points_of
+from superglm.features.points import found_points, points_of
 from superglm.inference._metrics_design import MetricsDesign, factor_from_gram, weighted_moments
 from superglm.inference._term_covariance import (
     Determinacy,
@@ -1299,7 +1299,7 @@ class _CoefTable:
         # unconstrained (an active monotone constraint makes df the data-dependent size of the face);
         # like every other term's, a ruled term's are printed all the same.
         active = g.name in self.selected
-        shrunk = g.name in (self.selection_shrunk_group_names or ())
+        shrunk = g.name in (self.selection_shrunk_group_names or ()) or bool(found_points(spec))
         knots = spec._knots
         edf = self.group_edf().get(g.name, 0.0) if active else 0.0
         rows = [

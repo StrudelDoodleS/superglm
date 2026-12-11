@@ -1,7 +1,7 @@
 """Where a term's change points may be placed, and its rows once they are.
 
 A change point's position is a knot of the term's spline or an end of its
-range, or a level of an ordered term; a jump's is a value of the column. A rule
+range, or a level of an ordered term; a jump's or a break's is a value of the column. A rule
 whose stretch a position leaves empty binds nothing: a turn at an end of the
 range is a curve that only rises or only falls. A combination gives every change
 point of a term its position.
@@ -16,9 +16,10 @@ import numbers
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from superglm.features import _shape_rule_rows, _spline_subclass_ops
 from superglm.features.change_point import ChangePoint
@@ -30,6 +31,7 @@ from superglm.features.constraint import (
     rules_of,
 )
 from superglm.features.ordered_categorical import _LEVEL_RULE_KINDS, OrderedCategorical
+from superglm.features.piecewise import Piecewise
 from superglm.features.points import jump_places, of_term, points_of, to_find, with_places
 from superglm.types import GroupSlice, LinearConstraintSet
 
@@ -83,8 +85,12 @@ def candidates(spec: Any, point: ChangePoint | None = None, *, whole: bool = Fal
 
     The ends of a spline's range and its interior knots, or the levels of an ordered
     term that a stretch may end at, inside ``within=`` unless ``whole``. A kink takes no
-    end, and a jump has ``points.jump_places``.
+    end, a jump has ``points.jump_places``, and a ``Piecewise`` break ``_break_places``.
     """
+    if isinstance(spec, Piecewise):
+        if point is None:
+            return spec._lo, spec._hi
+        return _break_places(spec, whole and point.within is not None)[point]
     within = None if point is None or whole else point.within
     if isinstance(spec, OrderedCategorical):
         levels = [level for level in _levels(spec) if _takes_an_end(spec, level)]
@@ -104,16 +110,55 @@ def candidates(spec: Any, point: ChangePoint | None = None, *, whole: bool = Fal
             knots = knots[knots < spec._hi]  # where a rule above would hold nowhere
     else:
         knots = np.unique(inside if kinds else [spec._lo, *inside, spec._hi])
-    if within is not None:
-        if not all(isinstance(end, numbers.Real) for end in within):
-            raise ValueError(
-                f"{point!r} names levels, and the term is a numeric spline; give numbers"
-            )
-        lo, hi = within
-        if not lo < hi:
-            raise ValueError(f"{point!r} needs its first end below its second; swap them")
-        knots = knots[(knots >= lo) & (knots <= hi)]
-    return tuple(knots.tolist())
+    return tuple((knots if within is None else knots[_inside(point, knots)]).tolist())
+
+
+def _inside(point: ChangePoint, values: NDArray) -> NDArray:
+    """Which ``values`` are inside the ``within=`` of ``point``."""
+    if point.within is None:
+        return np.ones(len(values), dtype=bool)
+    lo, hi = point.within
+    if not all(isinstance(end, numbers.Real) for end in point.within):
+        raise ValueError(f"{point!r} names levels, and the term is a numeric spline; give numbers")
+    if not lo < hi:
+        raise ValueError(f"{point!r} needs its first end below its second; swap them")
+    return (values >= lo) & (values <= hi)
+
+
+def _break_places(spec: Piecewise, whole: bool) -> dict[ChangePoint, tuple]:
+    """Where each break that a built ``Piecewise`` finds is looked for, or ``whole`` could be.
+
+    At the column's values between the typed breaks beside it, inside ``within=``; where those
+    have over ``MAX_COMBINATIONS`` in order, at the most weighted quantiles of them that have not.
+    """
+    values, weight = spec._support
+    points, breaks = to_find(spec), cast(list[Any], spec.breaks)
+    typed = [math.nan if x in points else x for x in (spec._lo, *breaks, spec._hi)]
+    least, most = np.fmax.accumulate(typed), np.fmin.accumulate(typed[::-1])[::-1]
+    between = {
+        x: (lo < values) & (values < hi) & (whole or _inside(x, values))
+        for x, lo, hi in zip(breaks, least[1:], most[1:])
+        if x in points
+    }
+
+    def thinned(n: int) -> Iterator[NDArray]:
+        for rows in map(np.flatnonzero, between.values()):
+            if len(rows) > n:
+                share, i = np.cumsum(weight[rows]), np.arange(n)
+                at = np.searchsorted(share, share[-1] * (i + 1) / (n + 1))
+                at = np.maximum.accumulate(at - i) + i  # the next one, where a value has several
+                rows = rows[np.minimum(at, len(rows) - n + i)]
+            yield rows
+
+    def in_order(n: int) -> float:
+        ways, last = np.ones(1), np.array([-1])
+        for rows in thinned(n):
+            ways, last = np.append(0.0, np.cumsum(ways))[np.searchsorted(last, rows)], rows
+        return ways.sum()
+
+    tried = itertools.chain([len(values)], range(MAX_COMBINATIONS, 0, -1))
+    n = next(n for n in tried if whole or in_order(n) <= MAX_COMBINATIONS)
+    return {x: tuple(values[rows].tolist()) for x, rows in zip(between, thinned(n))}
 
 
 def _span(spec: Any, rule: ConstraintSpec) -> tuple[float, float]:
@@ -157,6 +202,8 @@ def change_point_rows(spec: Any, positions: Positions) -> PlacedRows:
     same rules typed, and warns of nothing.
     """
     curve, placed = _on_the_curve(spec, positions)
+    if isinstance(spec, Piecewise):
+        return PlacedRows(spec._rows_with(curve), [])
     rows, widened = _spline_subclass_ops.placed_rule_rows(curve, placed)
     if isinstance(spec, OrderedCategorical) and spec._level_rules:
         level = spec._level_rows()
@@ -340,11 +387,15 @@ def combinations(spec: Any, tried: Mapping[ChangePoint, tuple] | None = None) ->
         at = {p: spec._level_to_value[x] if ordered else x for p, x in positions.items()}
         if _ends_cross(on_axis, at):
             continue
-        taken = [p.at for p in points_of(with_places(spec, positions))]
-        if len(set(taken)) < len(taken):
+        curve = with_places(spec, positions)
+        taken = [p.at for p in points_of(curve)]
+        if sorted(set(taken)) != (taken if isinstance(spec, Piecewise) else sorted(taken)):
             continue
         try:
-            _spline_subclass_ops.placed_pieces(*_on_the_curve(spec, positions))
+            if isinstance(curve, Piecewise):
+                curve._settle()
+            else:
+                _spline_subclass_ops.placed_pieces(*_on_the_curve(spec, positions))
         except ValueError as why:
             if not {every[0], every[-1]}.intersection(positions.values()):
                 found.left_out.append((positions, str(why)))
@@ -371,6 +422,8 @@ def _naming(name: Any) -> Iterator[None]:
 
 
 def _refuse_low_degree(spec: Any) -> None:
+    if isinstance(spec, Piecewise):
+        return  # its rules hold on straight lines
     degree = getattr(spec, "_basis_spline", spec).degree
     for rule in rules_of(spec):
         if rule.change_points and rule.kind != "flat":
@@ -416,7 +469,7 @@ def _refuse_few_positions(spec: Any, found: Combinations, placeable: list[dict])
             continue
         where = f"1 position to search ({_shown(left[0])})" if left else "0 positions to search"
         more = ["widen within="] if point.within is not None else []
-        more += [] if ordered else ["give the term more knots"]
+        more += [] if ordered or isinstance(spec, Piecewise) else ["give the term more knots"]
         typed = "name the level" if ordered else "type the position"
         advice = ", ".join([*more, f"or {typed}"]) if more else typed
         refused = ((p[point], why) for p, why in found.left_out if point in p)

@@ -459,7 +459,7 @@ Piecewise(breaks=[3000, 6000, 12000])   # stated kinks — the filed form
 Piecewise(breaks=4)                     # exploratory: weighted-quantile placement
 ```
 
-Because the breaks are *inputs*, the design stays linear in every parameter
+Because stated breaks are *inputs*, the design stays linear in every parameter
 and each per-knot Wald row is ordinary regression inference — none of the
 estimated-breakpoint machinery (Muggeo 2003, *Stat. Med.* 22:3055–3071) is
 needed, and none of its corrections apply.
@@ -470,6 +470,35 @@ reproduces every prediction exactly. Any higher degree would break that
 workbook-alone contract, so a numeric-axis `degrees=` other than all-1 refuses
 loudly. Higher-degree shapes on a numeric axis belong to `Spline`, which can
 carry [a jump or a kink](#a-jump-or-a-kink) as well.
+
+### A break the fit finds
+
+Put `sg.change_point()` among the breaks, and the fit tries the column's values between the
+breaks beside it, inside `within=`, and keeps the one that fits best. The rest of the line is as
+you typed it:
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+rng = np.random.default_rng(2)
+df = pd.DataFrame({"BonusMalus": rng.integers(50, 151, 20_000)})
+log_mean = -2 + 0.04 * np.minimum(df["BonusMalus"], 85) - 0.01 * np.maximum(df["BonusMalus"], 100)
+claims = rng.poisson(np.exp(log_mean))
+
+knee = sg.change_point(within=(70, 95))
+bonus = sg.term("BonusMalus", sg.Piecewise(breaks=[60, knee, 100]))
+model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[bonus]).fit(df, claims)
+print(model.change_point(knee).position)
+```
+
+The model is then the one with that break typed: the same predictions, rating table and
+standard errors. The place was chosen on the data, so the summary says which places fit about as
+well, and gives the line no test. A term may find several breaks, which stay in the order
+written. A fit tries every combination of places up to 500, and above that the exposure-weighted
+quantiles of the values that make at most 500; a narrower `within=` tries them all. A rule's
+stretch may end at a found break: `C.increasing.below(knee) & C.flat.above(knee)`.
 
 ### Rules on the pieces
 
@@ -496,8 +525,8 @@ A line is its values at its knots, so every rule holds exactly, at every value b
 them. Past the end knots, a line that runs on (`extrapolation="extend"`) keeps its rule; a
 clipped one is level there, where a `convex` or `concave` rule stops. A stretch must end
 at knots. A `cap` is measured from the base knot and needs a clipped line, and `max_step`
-needs `per=`. Refused: `degrees=` other than 1, `.with_interactions`, a change point,
-a cap `against=` a curve, `Constraint.postfit`, and a rule on the `basis=` of an ordered term.
+needs `per=`. Refused: `degrees=` other than 1, `.with_interactions`, a change point that is
+not one of the breaks, a cap `against=` a curve, `Constraint.postfit`, and a rule on the `basis=` of an ordered term.
 
 ## Categorical
 
