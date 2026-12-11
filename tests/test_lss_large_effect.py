@@ -6,6 +6,7 @@ must not change: the same rounds, steps, stop and answers, the same rank decisio
 matrices. It forms no full array: one that is read afterwards is formed then.
 """
 
+import itertools
 import math
 import pickle
 import threading
@@ -1069,6 +1070,8 @@ def test_an_arrow_reads_as_its_array():
             matrix.scaled(1.0 + np.abs(values))[block, block],
             (full / np.outer(1.0 + np.abs(values), 1.0 + np.abs(values)))[block, block],
         )
+    for row, column in itertools.product((1, FIRST, FIRST + COUNT + 1), repeat=2):
+        assert isinstance(matrix[row, column], float) and matrix[row, column] == full[row, column]
     rows, columns, entries = matrix.entries()
     for found, expected in zip((rows, columns), np.nonzero(full), strict=True):
         np.testing.assert_array_equal(found, expected)

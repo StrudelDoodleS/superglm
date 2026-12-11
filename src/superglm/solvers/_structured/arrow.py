@@ -156,7 +156,7 @@ class _Blocks(_Kept):
         return values
 
     def __getitem__(self, key: tuple[slice | NDArray, slice | NDArray]) -> NDArray:
-        """The entries at two slices or lists (``np.ix_``) of coefficients, as an array."""
+        """The entries at two slices or lists (``np.ix_``) of coefficients, or single ones."""
         levels = np.zeros(len(self), dtype=bool)
         levels[self.structured_indices] = True
         # Each coefficient's position among the levels, or among the others.
@@ -169,7 +169,8 @@ class _Blocks(_Kept):
         block[np.ix_(row_is, ~column_is)] = self.C[np.ix_(row_at[row_is], column_at[~column_is])]
         block[np.ix_(~row_is, column_is)] = self.C[np.ix_(column_at[column_is], row_at[~row_is])].T
         block[np.ix_(row_is, column_is)] = self._level_block(row_at[row_is], column_at[column_is])
-        return block
+        single = (0 if isinstance(part, int | np.integer) else slice(None) for part in key)
+        return block[tuple(single)]
 
     def toarray(self) -> NDArray:
         return self[:, :]
