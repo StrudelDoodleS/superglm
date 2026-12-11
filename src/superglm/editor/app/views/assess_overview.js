@@ -220,7 +220,7 @@ function overviewCard(entry, evidence, options, removable, off) {
   if (kind !== null) {
     const check = checkPayload(held);
     card.thumbnail = checkThumbnail(kind, check, options);
-    face = checkFace(kind, check, status);
+    face = checkFace(kind, check, status, error);
     if (check === null) return { ...card, ...face };
   } else if (payload === null) {
     return { ...card, value: MISSING, note: status === "error" ? "Report unavailable." : "Loading report..." };

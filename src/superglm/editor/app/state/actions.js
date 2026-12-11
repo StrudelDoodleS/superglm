@@ -15,6 +15,7 @@ import {
   sessionKey,
   waitingListChanged
 } from "./store.js";
+import { CHECK_UNANSWERED } from "./assess.js";
 import { holdsGraph, withGraphChoice } from "./graph_choice.js";
 import { isHeld, moveMutation } from "./mutation.js";
 import {
@@ -100,6 +101,14 @@ function normalizeError(value) {
     // Hostile proxies and null-prototype values still receive a safe message.
   }
   return new Error("Editor request failed.");
+}
+
+// A gateway's reply in place of a server that gave it none.
+const GATEWAY_FAILURES = new Set([502, 503, 504]);
+
+/** @param {Error} error @returns {boolean} whether the request it ended got no answer */
+function unanswered(error) {
+  return !("status" in error) || GATEWAY_FAILURES.has(Number(error.status));
 }
 
 /** @param {Record<string, unknown>} payload @returns {Record<string, unknown>} */
@@ -890,7 +899,8 @@ export function createEditorActions({
       return accepted ? "accepted" : "refused";
     } catch (value) {
       const error = normalizeError(value);
-      store.update((state) => failEvidence(state, panel, revision, sequence, error.message));
+      const message = isCheckKey(panel) && unanswered(error) ? CHECK_UNANSWERED : error.message;
+      store.update((state) => failEvidence(state, panel, revision, sequence, message));
       return "refused";
     }
   }

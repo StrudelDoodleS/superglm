@@ -6,6 +6,7 @@ import test from "node:test";
 import { CHECK_REPORTS } from "../../src/superglm/editor/app/api/contracts.js";
 import { countText } from "../../src/superglm/editor/app/reports.js";
 import { fmt, fmtCount } from "../../src/superglm/editor/app/format.js";
+import { CHECK_UNANSWERED } from "../../src/superglm/editor/app/state/assess.js";
 import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
 import { checkScene, nearestMark } from "../../src/superglm/editor/app/chart/check_plots.js";
 import {
@@ -86,7 +87,9 @@ test("a check with no answer for this model says why, with no flag", () => {
   const off = { ...FIXTURE.calm.check_ae, available: false, reason: "R", models: { edited: { available: false, reason: "R", flagged: false, outside: 0, cells: 0 }, original: null } };
   assert.deepEqual(checkFace("check_ae", off, "current"), { value: "—", note: "R", flagged: false });
   assert.deepEqual(checkFace("check_ae", null, "updating"), { value: "—", note: "Loading check...", flagged: false });
-  assert.deepEqual(checkFace("check_ae", null, "error"), { value: "—", note: "Check unavailable.", flagged: false });
+  // A failed request shows what it failed with: no answer at all, or the server's own sentence.
+  assert.deepEqual(checkFace("check_ae", null, "error"), { value: "—", note: CHECK_UNANSWERED, flagged: false });
+  assert.equal(checkFace("check_ae", null, "error", "internal editor error").note, "internal editor error");
   // Unavailable for this model alone: the model's own reason, and a flag it carries does not show.
   const body = { ...FIXTURE.wrong.check_qq, models: { edited: { available: false, reason: "Only one row.", flagged: true, outside: 0, cells: 0 }, original: null } };
   assert.deepEqual(checkFace("check_qq", body, "current"), { value: "—", note: "Only one row.", flagged: false });
@@ -104,7 +107,7 @@ test("every face is in neutral words", () => {
 test("the flagged checks are the offered ones whose model as edited left its band", () => {
   const wrong = evidenceFrom(FIXTURE.wrong);
   assert.deepEqual(flaggedChecks(wrong, CHECK_REPORTS), CHECK_REPORTS.filter((name) => FIXTURE.wrong[name].models.edited.flagged));
-  assert.deepEqual(flaggedChecks(wrong, ["check_ae", "check_qq"]), ["check_qq"]);
+  assert.deepEqual(flaggedChecks(evidenceFrom(FIXTURE.wrong_mean), ["check_ae", "check_qq"]), ["check_ae"]);
   assert.deepEqual(flaggedChecks(evidenceFrom(FIXTURE.calm), CHECK_REPORTS), []);
   assert.deepEqual(flaggedChecks({ ...wrong, check_qq: { ...wrong.check_qq, payload: null } }, ["check_qq"]), []);
 });

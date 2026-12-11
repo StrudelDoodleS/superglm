@@ -326,7 +326,7 @@ test("a check card waits, says it failed, and keeps an earlier result as a repor
   const loading = card({ status: "updating", payload: null });
   assert.deepEqual([loading.value, loading.note, loading.flagged], ["—", "Loading check...", false]);
   assert.ok(loading.thumbnail.startsWith("<svg") && !loading.thumbnail.includes("<path"));
-  assert.deepEqual([card({ status: "error", payload: null, error: "boom" }).note], ["Check unavailable."]);
+  assert.deepEqual([card({ status: "error", payload: null, error: "boom" }).note], ["boom"]);
   const failed = card({ status: "stale", error: "offline" });
   assert.deepEqual([failed.note, failed.marker, failed.markerShown, failed.flagged],
     ["Update failed. offline", "Earlier result", true, true]);

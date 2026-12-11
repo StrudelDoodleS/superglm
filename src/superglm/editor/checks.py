@@ -12,7 +12,9 @@ the overview shows by default:
 * ``check_calibration``: the realised exceedance of each predicted quantile
   against its binomial band, over the grid;
 * ``check_ae``: actual over expected by band of the predicted Mean and by each
-  input, each interval ``ratio -/+ z ratio_se``;
+  input, each group's ratio scored on a gamma of its own spread, so one ``z`` means
+  the same for a group of one row and one of thousands (:func:`_ae_scores`), and its
+  interval leaving out 1 where that score passes ``z`` (:func:`_ae_interval`);
 * ``check_residuals``: the mean, SD and skewness of the quantile residuals in
   each bin of the predicted Mean and of each input (Fasiolo, Nedellec, Goude
   and Wood 2020), each against its exact null law
@@ -138,6 +140,8 @@ from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
 from superglm.model.base import NoPredictedMeanError
 from superglm.stats.bands import (
+    _EPS,
+    _LEAST_NORMAL,
     _LOG_BELOW,
     MOMENT_MIN_ROWS,
     _binomial_cell_levels,
@@ -148,6 +152,7 @@ from superglm.stats.bands import (
     _monte_carlo_order_statistic_level,
     _monte_carlo_rank,
     _order_statistic_levels,
+    _sd_edges,
     _stored_median,
     band_at_level,
     bonferroni_binomial_band,
@@ -695,15 +700,42 @@ def _binning(values: NDArray, bins: int) -> _Binning:
 
 
 class _AETable(NamedTuple):
-    """One actual-over-expected table, with the cell of each retained row."""
+    """One actual-over-expected table, with the cell of each retained row and the log chance
+    that each cell's total is zero, NaN where its ratio is read as a normal (``_log_zero``)."""
 
     check: ActualExpected
     codes: NDArray[np.intp]
     by: str
+    log_zero: NDArray[np.float64]
 
 
-def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance) -> _AETable:
-    """The table of the retained ``rows`` by ``covariate``, one value per retained row."""
+def _log_zero(fitted, rows, theta) -> NDArray[np.float64]:
+    """The log chance that each retained row's occurrences are all zero, ``-inf`` for a law
+    without a mass there, and NaN on every row where a ratio is not read as a gamma: some
+    outcome can be negative, so a total can be, or the rows' law cannot be read at zero."""
+    family = fitted.family
+    support = getattr(family, "response_support", None)
+    if support is not None and (support.lower is None or support.lower < 0.0):
+        return np.full(len(theta), np.nan)
+    zero = np.zeros(len(theta))
+    try:
+        cdf, _ = _row_law(family, rows.prior_law)
+        at_zero = np.asarray(cdf(zero, theta), dtype=np.float64)
+        below = at_zero
+        if isinstance(family, AtomFamily):
+            below = np.asarray(family.cdf_left_limit(zero, theta, weights=rows.prior_law))
+    except (NotImplementedError, ValueError):
+        return np.full(len(theta), np.nan)
+    if not np.all(below == 0.0):
+        return np.full(len(theta), np.nan)
+    with np.errstate(divide="ignore"):
+        logs = np.log(at_zero)
+    return rows.weights * logs if rows.semantics == "frequency" else logs
+
+
+def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance, zero) -> _AETable:
+    """The table of the retained ``rows`` by ``covariate``, one value per retained row; ``zero``
+    is each row's ``_log_zero``."""
     # A missing label, which a fit with an unseen-level rule accepts, is a group of its own.
     binning = _binning(covariate, AE_BINS)
     try:
@@ -722,7 +754,8 @@ def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance) -> _
         if str(exc) in _OVERFLOWED_SUMS:
             raise CheckUnavailable(_AE_TOO_LARGE) from None
         raise
-    return _AETable(table, binning.codes, by)
+    log_zero = np.bincount(binning.codes, weights=zero, minlength=binning.n_groups)
+    return _AETable(table, binning.codes, by, log_zero)
 
 
 def _ae_tables(fitted, dataset: EvaluationDataset, y, inputs: Sequence[str]) -> list[_AETable]:
@@ -757,8 +790,9 @@ def _ae_tables(fitted, dataset: EvaluationDataset, y, inputs: Sequence[str]) -> 
             _row_variance, fitted, rows, theta, n_draws=_VARIANCE_DRAWS, seed=CHECK_SEED
         )
     )
+    zero = _log_zero(fitted, rows, theta)
     return [
-        _ae_table(fitted, rows, theta, covariate, name, by, variance)
+        _ae_table(fitted, rows, theta, covariate, name, by, variance, zero)
         for covariate, name, by in covariates
     ]
 
@@ -766,6 +800,73 @@ def _ae_tables(fitted, dataset: EvaluationDataset, y, inputs: Sequence[str]) -> 
 def _ae_read(se: NDArray[np.float64]) -> NDArray[np.bool_]:
     """The cells actual over expected reads: those whose ratio has a finite, positive SE."""
     return np.isfinite(se) & (se > 0.0)
+
+
+def _ae_gamma(se: NDArray, log_zero: NDArray) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+    """The cells whose ratio is read as a gamma, and the gamma's shape in each, ``se^-2``.
+
+    A total of outcomes that cannot be negative is skewed, the more so the fewer its rows. Its
+    ratio is matched to the gamma of mean 1 and variance ``se^2``, as Fay and Feuer (1997,
+    Statistics in Medicine 16, 791-801) match a weighted sum's. The gamma's skewness is ``2
+    se``, so below an SE of ``sqrt(eps)`` it is the normal to float64, and is read as one.
+    """
+    cells = _ae_read(se) & (se >= math.sqrt(_EPS)) & ~np.isnan(log_zero)
+    return cells, np.maximum(se[cells] ** -2.0, _EPS)
+
+
+def _ae_scores(ratio: NDArray, se: NDArray, log_zero: NDArray) -> NDArray[np.float64]:
+    """Each cell's score, the normal score of the chance of a ratio at least this far from 1 on
+    its own side; ``ratio`` may hold a row of cells per replicate, every one of them read
+    (:func:`_ae_read`).
+
+    A ratio read as a gamma (:func:`_ae_gamma`) has the gamma's upper tail above 1, and its
+    lower tail otherwise, never below the chance that the cell's total is zero: without that, a
+    cell whose outcomes are mostly zero would score without limit whenever they all are. Any
+    other scores ``|ratio - 1| / se``. The replicates' largest score is the single-step min-p
+    statistic of Westfall and Young (1993), which puts cells of unequal skew on one scale.
+    """
+    scores = np.abs(ratio - 1.0) / se
+    cells, shape = _ae_gamma(se, log_zero)
+    if np.any(cells):
+        # A total that underflowed to zero is read at the least normal float, so its log is finite.
+        at = np.maximum(ratio[..., cells], _LEAST_NORMAL)
+        low, high = _log_chi2_tails(2.0 * shape * at, 2.0 * shape, np.log(2.0 * shape) + np.log(at))
+        tail = np.where(at > 1.0, high, np.maximum(low, log_zero[cells]))
+        scores[..., cells] = -special.ndtri_exp(tail)
+    return scores
+
+
+def _ae_interval(
+    ratio: NDArray, se: NDArray, log_zero: NDArray, z: float | None
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Each cell's interval, which leaves out 1 exactly where its score is above ``z``; NaN in a
+    cell that is not read.
+
+    With ``b`` the ratio above 1 and ``a`` the one below whose scores are ``z``, it is
+    ``[ratio - (b - 1), ratio + (1 - a)]``, ``ratio -/+ z se`` where the ratio is read as a
+    normal. ``a`` is zero where the chance of a zero total keeps every low ratio's score at or
+    below ``z``, and an interval of outcomes that cannot be negative stops at zero.
+    """
+    read = _ae_read(se)
+    if z is None or not np.any(read):
+        return np.full(ratio.shape, np.nan), np.full(ratio.shape, np.nan)
+    ratio, se = np.where(read, ratio, np.nan), np.where(read, se, np.nan)
+    below, above = z * se, z * se
+    cells, shape = _ae_gamma(se, log_zero)
+    if np.any(cells):
+        log_cut = float(special.log_ndtr(-z))
+        # The gamma's edges are the squares of an SD's on ``2 shape`` degrees of freedom.
+        a, b = (edge**2 for edge in _sd_edges(2.0 * shape, math.exp(log_cut), log_cut))
+        below[cells] = np.where(log_zero[cells] >= log_cut, 1.0, np.maximum(1.0 - a, 0.0))
+        above[cells] = np.maximum(b - 1.0, 0.0)
+    least = np.where(np.isnan(log_zero), -np.inf, 0.0)
+    lower, upper = np.maximum(ratio - above, least), ratio + below
+    # The score decides, so an edge whose rounding puts 1 on its other side is moved to 1's side.
+    outside = _ae_scores(ratio, se, log_zero) > z
+    high, low = outside & (ratio > 1.0), outside & (ratio < 1.0)
+    lower = np.where(high, np.maximum(lower, np.nextafter(1.0, 2.0)), np.minimum(lower, 1.0))
+    upper = np.where(low, np.minimum(upper, np.nextafter(1.0, 0.0)), np.maximum(upper, 1.0))
+    return lower, upper
 
 
 def _ae_body(
@@ -791,12 +892,11 @@ def _ae_body(
     if z is None and cells:
         z = float(stats.norm.isf(CHECK_ALPHA / (2.0 * cells)))
     outside = 0
-    for table, ratio, se in zip(tables, ratios, errors, strict=True):
+    for table, own, ratio, se in zip(tables, built, ratios, errors, strict=True):
         # A cell that is not read has no interval, so the page draws nothing it does not count.
-        with np.errstate(invalid="ignore"):
-            half = np.where(_ae_read(se), np.nan if z is None else z * se, np.nan)
-        table["lower"], table["upper"] = ratio - half, ratio + half
-        outside += int(np.count_nonzero((ratio - half > 1.0) | (ratio + half < 1.0)))
+        lower, upper = _ae_interval(ratio, se, own.log_zero, z)
+        table["lower"], table["upper"] = lower, upper
+        outside += int(np.count_nonzero((lower > 1.0) | (upper < 1.0)))
     # A zero expected total has no ratio: NaN, as the library's grouped ratios, sent as null.
     ratio = actual / expected if expected != 0.0 else math.nan
     body = {
@@ -1818,14 +1918,15 @@ def _quantile_thresholds(split: _Split) -> NDArray[np.float64]:
 
 
 def _ae_statistics(tables: list[_AETable], totals: NDArray) -> NDArray[np.float64] | None:
-    """Per replicate, the largest ``|ratio - 1| / ratio_se`` over the cells with a positive SE."""
+    """Per replicate, the largest score (:func:`_ae_scores`) over the cells read."""
     expected = np.concatenate([table.check.expected for table in tables])
     se = np.concatenate([table.check.ratio_se for table in tables])
+    log_zero = np.concatenate([table.log_zero for table in tables])
     cells = _ae_read(se)
     if not np.any(cells):
         return None
     ratio = totals[:, cells] / expected[cells]
-    return np.max(np.abs(ratio - 1.0) / se[cells], axis=1)
+    return np.max(_ae_scores(ratio, se[cells], log_zero[cells]), axis=1)
 
 
 class _Scores(NamedTuple):

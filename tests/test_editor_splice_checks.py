@@ -343,8 +343,8 @@ def test_held_out_levels_are_barnards_over_each_pieces_draws(kind):
     spliced quantile. Each default check's level is the public ``monte_carlo_level`` of each
     replicate's statistic under the fitted law, each statistic formed here: PIT's and Q-Q's
     from SciPy's spliced CDF; quantile calibration's from the replicate's counts above SciPy's
-    spliced quantiles; actual over expected's the largest ``|ratio - 1| / ratio_se`` over the
-    cells of ``splice.actual_expected``; residuals by input's from pandas group moments of
+    spliced quantiles; actual over expected's the largest score, on SciPy's gamma of mean 1 and
+    variance ``ratio_se^2``, over the cells of ``splice.actual_expected``; residuals by input's from pandas group moments of
     ``ndtri`` of the PIT. Mutation checks (``splice_law``): the chance kept at its fitted value,
     or one seed for every piece, moves the responses; the PIT's statistics read for actual
     over expected, quantile calibration or residuals by input moves that level."""
@@ -398,7 +398,12 @@ def test_held_out_levels_are_barnards_over_each_pieces_draws(kind):
     totals = np.column_stack(
         [np.stack([np.bincount(codes, row, width) for row in responses]) for codes, width in cuts]
     )
-    ae = np.max(np.abs(totals[:, read] / expected_total[read] - 1.0) / se[read], axis=1)
+    ratio, law = (
+        totals[:, read] / expected_total[read],
+        stats.gamma(se[read] ** -2, scale=se[read] ** 2),
+    )
+    tail = np.where(ratio > 1.0, law.logsf(ratio), law.logcdf(ratio))
+    ae = np.max(-special.ndtri_exp(tail), axis=1)
 
     replicates = null_replicates(view, dataset, inputs=inputs)
     assert (replicates.n_draws, replicates.note) == (count, None)

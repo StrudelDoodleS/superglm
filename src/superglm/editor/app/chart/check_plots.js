@@ -297,6 +297,21 @@ const readoutName = (name) => {
 /** @param {AETable} table @param {number} i */
 const aeDrawn = (table, i) => [table.ratio[i], table.lower[i], table.upper[i]].every(Number.isFinite);
 
+/** @param {AETable} table @param {number} i @returns {boolean} whether a drawn group's interval leaves out 1 */
+const aeOutside = (table, i) => table.lower[i] > 1 || table.upper[i] < 1;
+
+/** @param {AETable} table @returns {string} its panel's title */
+const aeTitle = (table) => (table.by === "band" ? table.covariate.charAt(0).toUpperCase() + table.covariate.slice(1) : table.covariate);
+
+/**
+ * The groups outside their interval, in the order drawn: each one's input, name and ratio.
+ * @param {AEStats} stats @returns {Array<{input: string, group: string, ratio: number}>}
+ */
+export function aeOutsideGroups({ tables }) {
+  return tables.flatMap((table) => [...table.ratio.keys()].filter((i) => aeDrawn(table, i) && aeOutside(table, i))
+    .map((i) => ({ input: aeTitle(table), group: aeGroup(table, i), ratio: table.ratio[i] })));
+}
+
 /**
  * One A/E panel: the reference at 1, the weight bars along its foot, and each group's ratio
  * with its interval; the fitted model's beside it when compared. A ratio outside `domain` is not
@@ -353,7 +368,7 @@ function aePanel(parts, labels, marks, rect, domain, table, original, box, highl
     if (!aeDrawn(table, i)) continue;
     const x = centre + shift(table);
     const y = sy(table.ratio[i]);
-    const outside = table.lower[i] > 1 || table.upper[i] < 1;
+    const outside = aeOutside(table, i);
     const line = interval(x, table.lower[i], table.upper[i]);
     if (line) parts.interval.push(line);
     if (!inDomain(table.ratio[i])) continue;
@@ -376,8 +391,7 @@ function aePanel(parts, labels, marks, rect, domain, table, original, box, highl
   for (const [i, name] of names.entries()) {
     if (i % every === 0) labels.push({ x: rect.left + (i + 0.5) * slot, y: rect.bottom + 16, text: name, anchor: "middle" });
   }
-  const title = table.by === "band" ? table.covariate.charAt(0).toUpperCase() + table.covariate.slice(1) : table.covariate;
-  labels.push({ x: rect.left, y: rect.top - 8, text: title, anchor: "start", axis: true });
+  labels.push({ x: rect.left, y: rect.top - 8, text: aeTitle(table), anchor: "start", axis: true });
 }
 
 /**

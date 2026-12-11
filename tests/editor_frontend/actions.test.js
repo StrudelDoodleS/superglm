@@ -3,6 +3,7 @@ import test from "node:test";
 
 import * as actionsModule from "../../src/superglm/editor/app/state/actions.js";
 import { CHECK_REPORTS, facetKey, graphKey } from "../../src/superglm/editor/app/api/contracts.js";
+import { CHECK_UNANSWERED } from "../../src/superglm/editor/app/state/assess.js";
 import { withCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
 import { withGraphChoice } from "../../src/superglm/editor/app/state/graph_choice.js";
 import {
@@ -1689,6 +1690,26 @@ test("Retry of a report waits its turn behind the report in flight", async () =>
   await answer(2, 0);
   assert.equal(await retried, true);
   assert.equal(store.getState().request.evidence.cv.status, "current");
+});
+
+test("a check whose request got no answer says so; one the server refused keeps its sentence", async () => {
+  /** @param {Error} error @param {'check_ae'|'validation'} panel */
+  const failedWith = async (error, panel) => {
+    const { held, client } = heldReportClient(async () => snapshot(0));
+    const store = createEditorStore(createInitialEditorState(snapshot(0)));
+    const actions = createEditorActions({ store, client });
+    actions.scheduleReports([panel], { immediate: true });
+    held[0].reply.reject(error);
+    await settled();
+    return store.getState().request.evidence[panel].error;
+  };
+  const gone = () => new TypeError("Failed to fetch");
+  assert.equal(await failedWith(gone(), "check_ae"), CHECK_UNANSWERED);
+  // A gateway that found no server replies in its place.
+  assert.equal(await failedWith(Object.assign(new Error("Bad Gateway"), { status: 502 }), "check_ae"), CHECK_UNANSWERED);
+  const refused = Object.assign(new Error("internal editor error"), { status: 500 });
+  assert.equal(await failedWith(refused, "check_ae"), "internal editor error");
+  assert.equal(await failedWith(gone(), "validation"), "Failed to fetch");
 });
 
 test("the overview asks its reports and then each offered check, never two at once", async () => {

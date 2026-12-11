@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import integrate, special, stats
+from sklearn.model_selection import KFold
 
 import superglm as sg
 from superglm.distributional.splice_scores import splice_variance
@@ -208,6 +209,13 @@ def test_compare_refuses_a_law_score_of_stored_means_in_words(grouped_splice):
     splice, X, y = grouped_splice
     with pytest.raises(ValueError, match="stored predictions carry only a mean"):
         sg.compare(splice, np.full(len(y), y.mean()), X, y, which="crps")
+
+
+def test_cross_validating_a_splice_is_refused_with_what_to_do_instead(flat_splice):
+    """Mutation check: without the refusal it stops with an ``AttributeError`` on ``_Config``."""
+    _, X, y = flat_splice
+    with pytest.raises(TypeError, match=r"does not support a Splice yet.*splice\.scores\(X, y\)"):
+        sg.cross_validate(sg.Splice(sg.LogNormalLS(), threshold=U), X, y, cv=KFold(3))
 
 
 def test_residuals_are_the_normal_quantile_of_the_cdf_and_censored_ones_lie_above(grouped_splice):

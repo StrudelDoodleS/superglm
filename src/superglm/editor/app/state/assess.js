@@ -20,6 +20,10 @@ import { GRAPH_CATALOGUE, GRAPH_GROUPS, graphKind, graphLabel, shownGraphs } fro
 /** @typedef {{id: "assess", label: string, hint: string, icon: string}} OverviewEntry */
 /** @typedef {{key: string, name: string, entries: readonly AssessEntry[]}} AssessGroup */
 
+/** What a check says when its request got no answer. */
+export const CHECK_UNANSWERED =
+  "This check could not be loaded: the editor's server did not answer. Retry to load it again.";
+
 /**
  * The reports the overview's cards read: the Final fit card reads the cv report's `final_fit`.
  * @type {readonly ReportView[]}
