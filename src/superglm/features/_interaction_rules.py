@@ -51,6 +51,8 @@ def interaction_rules(
     """
     rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
     on = f"interaction '{parents[0]}:{parents[1]}'"
+    if sum(rule.against is not None for rule in rules) > 1:
+        raise ValueError(f"give at most one cap with against= on {on}")
     for rule in rules:
         whole = rule.stretch == (None, None) and not rule.interactions
         if not whole or rule.kind not in (*DIFFERENCES_KINDS, "cap", "max_step"):
@@ -62,9 +64,10 @@ def interaction_rules(
             )
         for parent, stretch in stretches.items():
             if stretch is None and rule.kind == "cap" and 1.0 in (rule.bounds or ()):
+                only = "1.0" if rule.against is None else "what it is against"
                 raise ValueError(
                     f"{rule.describe()} on {on} has a bound at 1.0, and the interaction averages "
-                    f"1.0 along {parent!r}, so it could only be 1.0 everywhere. Put {parent!r} on "
+                    f"1.0 along {parent!r}, so it could only be {only} everywhere. Put {parent!r} on "
                     "a stretch, as in interaction(age.below(30), other, constraint=...), which "
                     "makes the interaction 1.0 outside it, or move the bound away from 1.0"
                 )
