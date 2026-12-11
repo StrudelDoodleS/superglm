@@ -466,16 +466,34 @@ class ArrowInverse(_Blocks):
             structured_indices=self.structured_indices - columns.start,
         )
 
+    def plus(self, root: NDArray) -> ArrowInverse:
+        """This matrix and ``root root'``: ``root``'s columns beside the border's own."""
+        small, large = root[self.small_indices], root[self.structured_indices]
+        return replace(
+            self,
+            A=self.A + small @ small.T,
+            C=self.C + large @ small.T,
+            d=self.d + np.einsum("ij,ij->i", large, large),
+            spread=np.hstack((self.spread, -large)),
+            root=np.hstack((self.border_root(), small)),
+        )
+
+    @property
+    def draw_width(self) -> int:
+        """The standard normals that a draw reads: no fewer than the coefficients."""
+        return max(len(self), len(self.d) + self.border_root().shape[1])
+
     def draws(self, normals: NDArray) -> NDArray:
-        """A draw of ``N(0, M)`` from each row of standard normals.
+        """A draw of ``N(0, M)`` from each row of ``draw_width`` standard normals.
 
         The others' from their own block ``A = R R'``, then each level's given theirs, whose
         covariance is ``diag(pivots)``.
         """
         root = self.border_root()
-        small = normals[:, self.small_indices[: root.shape[1]]]
+        beside = np.concatenate((self.small_indices, np.arange(len(self), normals.shape[1])))
+        small = normals[:, beside[: root.shape[1]]]
         large = normals[:, self.levels]
-        drawn = np.empty(normals.shape)
+        drawn = np.empty((len(normals), len(self)))
         drawn[:, self.small_indices] = small @ root.T
         drawn[:, self.levels] = large * np.sqrt(self.pivots) - small @ self.spread.T
         return drawn

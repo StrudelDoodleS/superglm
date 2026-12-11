@@ -297,6 +297,21 @@ def test_a_fit_is_read_as_full_matrices_are(case):
     )
 
 
+def test_a_fit_corrected_for_its_smoothing_is_read_as_full_matrices_are(both):
+    """Kills a correction that forms the full covariance, and one the arrow leaves out."""
+    full, arrow = (model._model for model in both[0])
+    frame, _y = _book()
+    before = Arrow.conversions
+    one, other = (
+        link_standard_errors(fitted, frame[:300], covariance="corrected")
+        for fitted in (full, arrow)
+    )
+    np.testing.assert_allclose(other, one, rtol=1e-7)
+    assert np.all(np.max(other / link_standard_errors(arrow, frame[:300]), axis=0) > 1.001)
+    drawn = posterior_draws(arrow, 3, covariance="corrected")
+    assert drawn.covariance_kind == "corrected" and Arrow.conversions == before
+
+
 def test_two_threads_form_an_array_once(both, monkeypatch):
     """Kills a first read that does not wait for another thread's."""
     _, arrow = both[0]
@@ -983,6 +998,23 @@ def test_an_inverse_answers_as_its_array():
         expected, reference = retained_form(np.asarray(levels), values, tolerance)
         assert held == reference == left
         assert form == pytest.approx(expected, rel=1e-10)
+
+
+def test_an_inverse_takes_in_a_low_rank_term():
+    """Kills a term whose share of the border, the strip, a level or a draw is left out."""
+    inverse = decompose_arrow(_arrow()).pseudo_inverse()
+    rng = np.random.default_rng(6)
+    root = rng.normal(size=(len(inverse), 3))
+    wider, full = inverse.plus(root), inverse.full + root @ root.T
+    np.testing.assert_allclose(wider.toarray(), full, rtol=1e-12)
+    rows = _rows(rng.normal(size=(40, BORDER)), rng.integers(-1, COUNT, size=40))
+    for columns in (slice(0, len(full)), slice(0, FIRST + COUNT), slice(0, FIRST)):
+        part, block = rows.part(columns), principal_block(wider, columns)
+        np.testing.assert_allclose(
+            row_forms(block)(part), row_forms(full[columns, columns])(part), rtol=1e-11
+        )
+    drawn = wider.draws(np.eye(wider.draw_width))
+    np.testing.assert_allclose(drawn.T @ drawn, full, rtol=1e-9, atol=1e-12)
 
 
 @pytest.mark.parametrize("times_the_smallest", [0.5, 0.99, 1.01, 2.0, 1e6])

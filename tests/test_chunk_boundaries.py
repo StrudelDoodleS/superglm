@@ -597,6 +597,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/posterior.py::_posterior_blocks": (
         "test_lss_posterior.py::test_chunking_never_changes_the_pushforward"
     ),
+    "distributional/posterior.py::simultaneous_critical_value": (
+        "test_lss_posterior.py::test_a_simultaneous_band_reads_every_block_of_its_grid"
+    ),
     "distributional/smoothing/derivatives.py::_absolute_contraction": (
         "test_distributional_laml_derivatives.py::test_binned_layout_derivatives_equal_the_dense_row_chunks"
     ),

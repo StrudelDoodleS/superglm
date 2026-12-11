@@ -72,11 +72,12 @@ from superglm.reml.multi_penalty import (
     _positive_product,
     _upper,
 )
-from superglm.reml.penalty_algebra import penalty_component_dense_matrix
+from superglm.reml.penalty_algebra import penalty_component_matvec
 from superglm.reml.penalty_support import PenaltyNumericalError
 from superglm.solvers._structured.arrow import (
     ArrowInverse,
     Matrix,
+    is_finite,
     kept,
     principal_block,
     row_forms,
@@ -660,7 +661,9 @@ def _resolved_posterior_covariance(
             ConvergenceWarning,
             stacklevel=3,
         )
-    return _posterior_symmetric_matrix(corrected), "corrected"
+    if not isinstance(corrected, ArrowInverse):
+        corrected = _posterior_symmetric_matrix(corrected)
+    return corrected, "corrected"
 
 
 def _conditional_covariance(covariance: Matrix, cause: str) -> tuple[Matrix, CovarianceKind]:
@@ -675,7 +678,7 @@ def _conditional_covariance(covariance: Matrix, cause: str) -> tuple[Matrix, Cov
 
 def _smoothing_corrected_covariance(
     fitted: Any, smoothing: Any, covariance: Matrix
-) -> tuple[NDArray[np.float64] | None, str | None, str | None]:
+) -> tuple[Matrix | None, str | None, str | None]:
     """Form ``V + J V_rho J'``; ``None`` when no smoothing parameter was estimated."""
     names, rho_hessian, open_stop = _correction_inputs(fitted, smoothing)
     substitute = _substitute_curvature(fitted.result)
@@ -688,10 +691,11 @@ def _smoothing_corrected_covariance(
     columns = []
     for name in names:
         component = components[name]
-        omega = np.asarray(penalty_component_dense_matrix(component), dtype=np.float64)
         rhs = np.zeros_like(beta)
         block = component.group_sl
-        rhs[block] = float(smoothing.lambdas[name]) * (omega @ beta[block])
+        rhs[block] = float(smoothing.lambdas[name]) * penalty_component_matvec(
+            component, beta[block]
+        )
         columns.append(-np.asarray(fitted.result.solve_terminal(rhs), dtype=np.float64))
     if not columns:
         return None, None, None
@@ -710,8 +714,12 @@ def _smoothing_corrected_covariance(
         correction_root = linalg.solve_triangular(
             factor, scaled_jacobian, lower=True, check_finite=False
         ).T
-        corrected = _add_covariance_correction(np.asarray(covariance), correction_root)
-        if not np.all(np.isfinite(corrected)):
+        corrected = (
+            covariance.plus(correction_root)
+            if isinstance(covariance, ArrowInverse)
+            else _add_covariance_correction(covariance, correction_root)
+        )
+        if not is_finite(corrected):
             raise ValueError("the corrected posterior covariance is nonfinite")
     except (ValueError, np.linalg.LinAlgError) as exc:
         raise RuntimeError("the corrected posterior covariance could not be represented") from exc
@@ -815,7 +823,8 @@ def _posterior_draws_from_covariance(
     if matrix.shape != (len(beta), len(beta)):
         raise ValueError("the posterior covariance does not match the fitted coefficients")
 
-    normals = np.random.default_rng(seed).standard_normal((count, len(beta)))
+    width = matrix.draw_width if isinstance(matrix, ArrowInverse) else len(beta)
+    normals = np.random.default_rng(seed).standard_normal((count, width))
     if isinstance(matrix, ArrowInverse):
         moves = matrix.draws(normals)
     else:
