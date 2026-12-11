@@ -47,7 +47,7 @@ from superglm.features.ordered_categorical import (
     resolve_interaction_parent_of,
 )
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
-from superglm.features.points import of_term, points_block, points_of
+from superglm.features.points import of_term, points_block, points_of, support
 from superglm.features.spline import _BUILT_IN_SPLINES, _SPLINE_BUILD, _SplineBase
 from superglm.group_matrix import (
     DesignMatrix,
@@ -782,11 +782,17 @@ def _place_stretches(
                 read.append(None)
                 continue
             spec = build.specs[parent]
+            column = build.X.column_array(parent)
+            _, x = resolve_interaction_parent_of(ispec, spec, column)
+            if isinstance(spec, _SplineBase) and stretches_to_find(spec):
+                weight = build.weight(ispec)
+                spec._support = support(
+                    spec, column, np.ones(len(column)) if weight is None else weight
+                )
             found = getattr(spec, "_found", None)
             reports = [] if found is None else found.reports.values()
             at = stretch_at(spec, declared, {r.point: r.position for r in reports})
             read.append(stretch_at(spec, declared, {r.point: r.shown(r.position) for r in reports}))
-            _, x = resolve_interaction_parent_of(ispec, spec, build.X.column_array(parent))
             ends.append(placed_stretch(parent, spec, x, build.weight(ispec), at, name=name))
         ispec._read_stretch = stretch = (read[0], read[1])
         key = (type(ispec), frozenset(zip(ispec.parent_names, ends)))

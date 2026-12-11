@@ -99,7 +99,12 @@ def kinds_at(spec: Any, point: ChangePoint | None) -> tuple[str, ...]:
 
 
 def ended_rules(spec: Any) -> tuple[ConstraintSpec, ...]:
-    """A term's rules, and a level stretch where each interaction with an end to find is 1.0.
+    """A term's rules, and its :func:`interaction_ends`."""
+    return (*rules_of(spec), *interaction_ends(spec))
+
+
+def interaction_ends(spec: Any) -> tuple[ConstraintSpec, ...]:
+    """A level stretch where each of a term's interactions with an end to find is 1.0.
 
     An interaction can do all that it can on a shorter stretch, so the best fit cannot place
     its end, as it cannot place the end of a level stretch.
@@ -107,7 +112,7 @@ def ended_rules(spec: Any) -> tuple[ConstraintSpec, ...]:
     ends = [ends for _, ends in stretches_to_find(spec)]
     above = (ConstraintSpec("fit", "flat", lo=hi) for _, hi in ends if isinstance(hi, ChangePoint))
     below = (ConstraintSpec("fit", "flat", hi=lo) for lo, _ in ends if isinstance(lo, ChangePoint))
-    return (*rules_of(spec), *above, *below)
+    return (*above, *below)
 
 
 def stretch_at(spec: Any, ends: Ends, positions: Positions) -> Ends:
@@ -151,7 +156,10 @@ def candidates(spec: Any, point: ChangePoint | None = None, *, whole: bool = Fal
                 f"{point!r} needs its first level before its second in level order; swap them"
             )
         return tuple(level for level in levels if lo <= spec._level_to_value[level] <= hi)
-    inside = spec._knots[(spec._knots > spec._lo) & (spec._knots < spec._hi)]
+    lo, hi = spec._lo, spec._hi
+    if spec._support is not None and any(kind.startswith("stretch") for kind in kinds):
+        lo, hi = spec._support[0].min(), spec._support[0].max()  # with rows on each side
+    inside = spec._knots[(spec._knots > lo) & (spec._knots < hi)]
     if "jump" in kinds and spec._support is not None:  # known once the design is built
         knots = jump_places(spec)
         if point in rules_of(spec).change_points:

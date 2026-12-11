@@ -36,7 +36,7 @@ from superglm.features._change_point_rows import (
     change_point_rows,
     change_points_of,
     combinations,
-    ended_rules,
+    interaction_ends,
     joined,
     keeps_typed_rows,
     kinds_at,
@@ -217,7 +217,7 @@ def with_found_columns(
     end at them. Beside them, the column of ``dm`` that each column is, or ``dm.p`` for those.
     """
     matrices: list[Any] = []
-    placed, p, came = [], 0, []
+    placed, p, came = [], 0, [np.arange(0)]
     again = None if compiled is None else compiled.with_stretches(positions)
     moved: dict[str, Any] = {}
     if again is not None:
@@ -301,7 +301,15 @@ def _sought(specs: Mapping[Any, Any]) -> _Sought:
         {
             point: "free"
             if kinds[point] & {"jump", "kink", "break"}
-            else nesting([ended_rules(x) for x in specs.values()], point)
+            else nesting(
+                [
+                    rules
+                    for x in specs.values()
+                    for rules in (rules_of(x), interaction_ends(x))
+                    if any(point in rule.stretch for rule in rules)
+                ],
+                point,
+            )
             for point, specs in on.items()
         },
         possible,
@@ -602,8 +610,7 @@ class _Refits:
         model._dm, model._groups, came = with_found_columns(
             dm, groups, model._specs, positions, self.X, compiled
         )
-        moved = any(map(stretches_to_find, model._specs.values()))
-        return self._on(model, np.append(self.base.beta, 0.0)[came], penalties=moved)
+        return self._on(model, np.append(self.base.beta, 0.0)[came])
 
     def unheld(self, name: Any) -> _Refits:
         """These fits with the curve of ``name`` level only where a rule holds it at a position."""
@@ -611,12 +618,12 @@ class _Refits:
         spec = without_always_level(model._specs[name])
         model._specs = {**model._specs, name: spec}
         model._dm, model._groups, moved = on_wider_basis(model._dm, model._groups, name, spec)
-        return self._on(model, moved(self.base.beta), penalties=True)
+        return self._on(model, moved(self.base.beta))
 
-    def _on(self, model: Any, start: NDArray, *, penalties: bool) -> _Refits:
-        """These fits on the design of ``model``, from ``start``, with its own ``penalties`` or not."""
+    def _on(self, model: Any, start: NDArray) -> _Refits:
+        """These fits on the design of ``model``, from ``start``."""
         settings = dict(self.settings)
-        if penalties and settings["reml_penalties"] is not None:
+        if settings["reml_penalties"] is not None:
             matrices = list(model._dm.group_matrices)
             penalised = collect_reml_groups(model._groups, matrices)
             settings["reml_penalties"], *_ = build_penalty_context(matrices, penalised)

@@ -117,6 +117,46 @@ def test_super_lss_finds_one_place_on_two_parameters(book, terms, options):
     np.testing.assert_allclose(found.predict_parameters(X), typed.predict_parameters(X), rtol=1e-8)
 
 
+@pytest.mark.parametrize(
+    "terms", [factor, lambda p: [age.kink(at=p), area]], ids=["stretch", "kink"]
+)
+def test_a_place_is_found_beside_a_parameter_without_terms(book, terms):
+    X, y = book
+    point = sg.change_point()
+    model = sg.SuperLSS(FAMILY, FAMILY.mean(*terms(point)), FAMILY.theta()).fit_reml(X, y)
+    assert set(model.change_point(point).state) == {"converged"}
+
+
+def test_estimating_theta_finds_the_place(book):
+    X, y = book
+    point = sg.change_point()
+    terms = {"selection_penalty": 0.0, "terms": factor(point)}
+    model = sg.SuperGLM(family=sg.NegativeBinomial(theta=1.0), **terms)
+    model.estimate_theta(X, y)
+    assert model.change_point(point).position is not None
+
+
+def test_only_knots_with_rows_beyond_them_are_tried(book):
+    """A filed layout of knots, on a book without the oldest."""
+    X, y = book
+    point = sg.change_point()
+    filed = sg.s("age", knots=[25, 30, 40, 50, 60, 70], boundary=(17, 100))
+    model = glm([filed, area, sg.interaction(filed.below(point), area)]).fit_reml(X, y)
+    assert model.change_point(point).candidates == (25.0, 30.0, 40.0, 50.0)
+
+
+def test_a_turn_that_an_interaction_shares_takes_the_best_fit(book):
+    X, y = book
+    point = sg.change_point()
+    turned = sg.s(
+        "age", n_knots=6, constraint=C.decreasing.below(point) & C.increasing.above(point)
+    )
+    terms = [turned, area, sg.interaction(turned.below(point), area)]
+    report = glm(terms).fit_reml(X, y).change_point(point)
+    assert report.chosen_by == "best_fit" and min(report.criterion) == 0.0
+    assert report.position == report.candidates[int(np.argmin(report.criterion))]
+
+
 @pytest.mark.parametrize("side", ["below", "above"])
 def test_an_interaction_stops_as_soon_as_the_data_allow(book, side):
     """A wider stretch fits a little better still, and is no evidence that it is needed."""
