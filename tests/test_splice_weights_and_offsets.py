@@ -1104,3 +1104,125 @@ def test_lss_calibration_case_weights_uses_kish_neff_and_w_squared_tail_se():
     # Export notes for TweedieLSS under case weights use unit-law rate without w* scaling
     notes = _family_notes("TweedieLSS", tw_model)
     assert notes and "w * mean" not in notes[0] and "case weight" in notes[0]
+
+
+def test_glm_actual_expected_case_weights_uses_squared_weight_variance():
+    """SuperGLM actual_expected_table under case weights uses w^2 phi V(mu) and is scale-invariant."""
+    from superglm.inference.checks import actual_expected_table
+
+    rng = np.random.default_rng(503)
+    n = 120
+    x = rng.uniform(-1.0, 1.0, n)
+    X = pd.DataFrame({"x": x, "band": np.where(x < 0.0, "lo", "hi")})
+    w_var = rng.uniform(0.4, 3.6, n)
+    w_const = np.full(n, 4.0)
+
+    # Poisson: non-unit case weights use normal approximation with Var(w Y) = w^2 mu
+    y_pois = rng.poisson(np.exp(0.7 + 0.4 * x)).astype(float)
+    pois = SuperGLM(family="poisson", terms=["x"], weight_semantics="case")
+    _quiet(pois.fit, X, y_pois, sample_weight=w_var)
+
+    ae_1 = actual_expected_table(pois, X, y_pois, X["band"], sample_weight=w_var, name="band")
+    ae_4 = actual_expected_table(pois, X, y_pois, X["band"], sample_weight=4.0 * w_var, name="band")
+    assert ae_1.interval == "normal_approximation"
+    assert ae_4.interval == "normal_approximation"
+    np.testing.assert_allclose(ae_1.ratio, ae_4.ratio, rtol=1e-12)
+    np.testing.assert_allclose(ae_1.lower, ae_4.lower, rtol=1e-12)
+    np.testing.assert_allclose(ae_1.upper, ae_4.upper, rtol=1e-12)
+
+    # Constant weight 4.0 matches analytic 2*z*sqrt(sum w^2 mu)/sum(w mu) = 2*z*sqrt(sum mu)/sum(mu)
+    ae_c = actual_expected_table(pois, X, y_pois, X["band"], sample_weight=w_const, name="band")
+    mu_p = pois.predict(X)
+    for idx, label in enumerate(ae_c.label):
+        mask = X["band"].to_numpy() == label
+        expected_half = (
+            ae_c.z
+            * np.sqrt(np.sum((w_const[mask] ** 2) * mu_p[mask]))
+            / np.sum(w_const[mask] * mu_p[mask])
+        )
+        assert (ae_c.upper[idx] - ae_c.lower[idx]) / 2.0 == pytest.approx(expected_half, rel=1e-12)
+
+    # Gamma: non-Poisson GLM under case weights is also 100% scale-invariant
+    y_gam = rng.gamma(shape=5.0, scale=np.exp(1.2 + 0.3 * x) / 5.0)
+    gam = SuperGLM(family="gamma", terms=["x"], weight_semantics="case")
+    _quiet(gam.fit, X, y_gam, sample_weight=w_var)
+    g_1 = actual_expected_table(gam, X, y_gam, X["band"], sample_weight=w_var, name="band")
+    g_4 = actual_expected_table(gam, X, y_gam, X["band"], sample_weight=4.0 * w_var, name="band")
+    np.testing.assert_allclose(g_1.ratio, g_4.ratio, rtol=1e-12)
+    np.testing.assert_allclose(g_1.lower, g_4.lower, rtol=1e-12)
+    np.testing.assert_allclose(g_1.upper, g_4.upper, rtol=1e-12)
+
+
+def test_glm_null_replicates_integer_case_weights_scale_one_unit_draw():
+    """glm_null_replicates multiplies one unit-law draw by w even when case weights are integers > 1."""
+    from superglm.inference.checks import (
+        actual_expected_table,
+        glm_null_replicates,
+        glm_residual_rows,
+    )
+
+    rng = np.random.default_rng(504)
+    n = 60
+    x = rng.uniform(-0.5, 0.5, n)
+    X = pd.DataFrame({"x": x, "band": np.where(x < 0.0, "lo", "hi")})
+    y = rng.poisson(3.1 * np.exp(0.2 * x)).astype(float)
+    w = np.full(n, 4.0)
+    w[0] = 0.0
+
+    model = SuperGLM(family="poisson", terms=["x"], weight_semantics="case")
+    _quiet(model.fit, X, y, sample_weight=w)
+
+    rows = glm_residual_rows(model, X, y, sample_weight=w, seed=17)
+    assert rows.n_rows == n - 1
+    assert rows.expanded is False
+
+    reps = glm_null_replicates(model, X, rows, n_draws=400, parameter_uncertainty=False, seed=17)
+    # Zero-weight row contributes 0; every positive-weight row's total is 4 * integer Poisson draw
+    assert np.all(reps.totals[:, 0] == 0.0)
+    pos_totals = reps.totals[:, 1:]
+    np.testing.assert_array_equal(pos_totals % 4.0, 0.0)
+    # Empirical variance is w^2 * mu = 16 * mu, not w * mu = 4 * mu
+    mu_pos = model.predict(X)[1:]
+    emp_var = np.var(pos_totals, axis=0, ddof=1)
+    assert float(np.mean(emp_var / mu_pos)) > 12.0
+
+    # Replicate-calibrated A/E table matches under w and 4*w scaling
+    rows_16 = glm_residual_rows(model, X, y, sample_weight=4.0 * w, seed=17)
+    reps_16 = glm_null_replicates(
+        model, X, rows_16, n_draws=99, parameter_uncertainty=False, seed=17
+    )
+    reps_4 = glm_null_replicates(model, X, rows, n_draws=99, parameter_uncertainty=False, seed=17)
+    ae_4 = actual_expected_table(
+        model, X, y, X["band"], sample_weight=w, replicates=reps_4, name="band"
+    )
+    ae_16 = actual_expected_table(
+        model, X, y, X["band"], sample_weight=4.0 * w, replicates=reps_16, name="band"
+    )
+    np.testing.assert_allclose(ae_4.lower, ae_16.lower, rtol=1e-12)
+    np.testing.assert_allclose(ae_4.upper, ae_16.upper, rtol=1e-12)
+
+
+def test_lss_offset_check_case_weights_is_scale_invariant():
+    """SuperLSS offset_check() under case weights retains w^2 score meat so slope_se is scale-invariant."""
+    from superglm.offset_diagnostics import offset_check
+
+    rng = np.random.default_rng(505)
+    n = 300
+    x = rng.uniform(-1.0, 1.0, n)
+    off = rng.normal(0.0, 0.35, n)
+    X = pd.DataFrame({"x": x, "off": off})
+    w = rng.uniform(0.3, 2.7, n)
+    w[::30] = 0.0
+    y = rng.gamma(shape=4.0, scale=np.exp(2.0 + 0.4 * x + 1.0 * off) / 4.0)
+
+    fam = GammaLS()
+    model = SuperLSS(fam, fam.mean("x", offset="off"), fam.scale(), weight_semantics="case")
+    _quiet(model.fit, X, y, w)
+
+    chk_1 = offset_check(model, X, y, sample_weight=w)
+    chk_4 = offset_check(model, X, y, sample_weight=4.0 * w)
+    assert chk_1.slope == pytest.approx(chk_4.slope, rel=1e-11)
+    assert chk_1.slope_se == pytest.approx(chk_4.slope_se, rel=1e-11)
+    assert chk_1.z == pytest.approx(chk_4.z, rel=1e-11)
+    np.testing.assert_allclose(chk_1.bands["lower"], chk_4.bands["lower"], rtol=1e-11)
+    np.testing.assert_allclose(chk_1.bands["upper"], chk_4.bands["upper"], rtol=1e-11)

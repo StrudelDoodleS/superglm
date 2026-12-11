@@ -586,8 +586,8 @@ def _lss_recalibration(
     and Hessian ``H`` give ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. A trial
     outside the family's support has no likelihood; an unsettled recalibration has no slope.
     The bread inverts the negated observed Hessian; the meat sums each row's squared score
-    times ``meat_factor`` (1 for prior weights, ``1 / w`` for frequency weights, which the
-    family already weights).
+    times ``meat_factor`` (1 for prior and case weights, ``1 / w`` for frequency weights,
+    which the family already weights).
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
     from superglm.distributional.solver.packing import packed_pairs
@@ -859,7 +859,9 @@ def _lss_check(
         n_observations=len(as_eager_frame(X)),
         contract=fitted.fit_state.weight_contract,
     )
-    meat_factor = np.ones_like(rows.weights) if rows.semantics == "prior" else 1.0 / rows.weights
+    meat_factor = (
+        1.0 / rows.weights if rows.semantics == "frequency" else np.ones_like(rows.weights)
+    )
     slope = _lss_recalibration(
         fitted, rows.response, theta, eta, index, o, resolved, meat_factor, rows.weights
     )

@@ -98,7 +98,12 @@ from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
 from superglm.offset_input import offset_frame
-from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, PRIOR_WEIGHTS, model_weight_semantics
+from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
+    FREQUENCY_WEIGHTS,
+    PRIOR_WEIGHTS,
+    model_weight_semantics,
+)
 from superglm.stats.bands import (
     _LOG_BELOW,
     _beta_tail_levels,
@@ -1064,13 +1069,14 @@ def glm_null_replicates(
 
     weights = rows._input_weights
     prior = rows.weight_semantics == PRIOR_WEIGHTS
+    frequency = rows.weight_semantics == FREQUENCY_WEIGHTS
     row_scale = _row_scale(scale, rows.weights, prior=prior)
     # Row by row, a whole frequency weight is that many copies of the unit law: each of the
     # row's literal rows in ``rows`` is one, and the copies ``rows`` does not hold (a capped
     # expansion's, or a weighted row's others) are drawn by the reproductive law. A fractional
     # frequency weight's total is ``w`` times its one response, an approximation; a prior
-    # weight's is ``w y`` exactly.
-    whole = (weights == np.rint(weights)) & (not prior)
+    # weight's is ``w y`` and a case weight's is ``w`` times one unit-law draw, both exact.
+    whole = (weights == np.rint(weights)) & frequency
     left = np.where(whole, np.rint(weights) - np.bincount(rows.index, minlength=len(weights)), 0.0)
     extra = np.flatnonzero(left > 0.0)
     extra_scale = _row_scale(scale, left[extra], prior=True)
@@ -2134,10 +2140,15 @@ def _table(
     if exact:
         log_levels = _exact_log_levels(actual, expected)
     else:
+        # Under prior weights Var(w Y) = w^2 (phi / w) V(mu) = w phi V(mu); under frequency
+        # weights w copies of the unit law also sum to variance w phi V(mu). Under case weights
+        # one unit-law row scaled by w has variance w^2 phi V(mu).
         # A group's roots are divided by the power of two at its largest before squaring, an
         # exact scaling that keeps every square in range whatever the weights' unit, and the
         # group's standard deviation is scaled back after its square root.
-        root = w * dispersion_standard_deviation(w, density_scale)
+        root = w * dispersion_standard_deviation(
+            np.ones_like(w) if weight_semantics == CASE_WEIGHTS else w, density_scale
+        )
         largest = np.zeros(count)
         np.maximum.at(largest, codes, root)
         power = np.frexp(largest)[1]
