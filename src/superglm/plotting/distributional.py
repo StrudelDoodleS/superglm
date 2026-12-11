@@ -38,6 +38,7 @@ from superglm.distributional.residuals import ResidualSet, _sample_residuals
 from superglm.distributional.row_law import DistributionCurve, blank_curve_note
 from superglm.distributional.surfaces import DensityFan, Histogram, Portfolio, RiskCurves, Spread
 from superglm.distributional.terms import ParameterTermEffect
+from superglm.plotting.common import parted_at_jumps
 from superglm.plotting.editor_style import (
     CHART,
     LABEL_PT,
@@ -734,12 +735,13 @@ def _draw_term_effect(ax: Axes, effect: ParameterTermEffect, exposure: NDArray |
     values = np.asarray(effect.effect, dtype=np.float64)
     if effect.x is not None:
         positions = np.asarray(effect.x, dtype=np.float64)
-        ax.fill_between(positions, effect.lower, effect.upper, **_fill(CHART["ci"]))
-        if effect.lower_simultaneous is not None and effect.upper_simultaneous is not None:
-            ax.plot(positions, effect.lower_simultaneous, **_line(CHART["ci_whisker"]))
-            ax.plot(positions, effect.upper_simultaneous, **_line(CHART["ci_whisker"]))
+        drawn = parted_at_jumps(effect)
+        ax.fill_between(drawn.x, drawn.lower, drawn.upper, **_fill(CHART["ci"]))
+        if drawn.lower_simultaneous is not None and drawn.upper_simultaneous is not None:
+            ax.plot(drawn.x, drawn.lower_simultaneous, **_line(CHART["ci_whisker"]))
+            ax.plot(drawn.x, drawn.upper_simultaneous, **_line(CHART["ci_whisker"]))
         ax.axhline(0.0, **_line(CHART["zero"]))
-        ax.plot(positions, values, **_line(CHART["edited"]))
+        ax.plot(drawn.x, drawn.effect, **_line(CHART["edited"]))
     elif effect.levels is not None:
         positions = np.arange(len(effect.levels), dtype=np.float64)
         ax.axhline(0.0, **_line(CHART["zero"]))

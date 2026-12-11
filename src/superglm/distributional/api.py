@@ -131,8 +131,8 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
+from superglm.features._change_point_rows import change_points_of
 from superglm.features.change_point import ChangePoint, FoundChangePoint
-from superglm.features.constraint import rules_of
 from superglm.links import Link, resolve_link
 from superglm.reml.identified import (
     SmoothingIdentificationWarning,
@@ -2255,7 +2255,7 @@ class SuperLSS:
         Parameters
         ----------
         point : ChangePoint
-            The :func:`~superglm.change_point` a term's rules were given.
+            The :func:`~superglm.change_point` a term was given.
 
         Returns
         -------
@@ -2271,7 +2271,7 @@ class SuperLSS:
             If the model is not fitted.
         """
         declared = (
-            rules_of(spec).change_points
+            change_points_of(spec)
             for predictor in self._predictors
             for spec in predictor.features.values()
         )

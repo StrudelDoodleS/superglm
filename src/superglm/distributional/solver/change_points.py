@@ -1,8 +1,8 @@
 """Where a SuperLSS fit puts its change points: the fits its search compares, and the one it keeps.
 
 A fit is compared on minus twice its penalised log-likelihood, at the smoothing chosen without
-the rules that end at change points. Each is the fit the same rules typed would have
-(``refit_with_shape_rules``).
+the jumps and kinks to find and the rules that end at change points. Each is the fit the same
+places typed would have.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from superglm._frame import EagerFrame
 from superglm.distributional.layout import StackedLayout, build_stacked_layout
 from superglm.distributional.predictor import CompiledPredictor, terms_of
 from superglm.distributional.results.shape import ShapeFit
@@ -29,8 +30,9 @@ from superglm.distributional.solver.solver import (
 )
 from superglm.features._change_point_rows import Positions, rows_at, without_always_level
 from superglm.features.change_point import Measure, Placements
-from superglm.features.constraint import rules_of
-from superglm.model.change_point_ops import on_wider_basis, place
+from superglm.features.constraint import declared_rules
+from superglm.features.points import to_find
+from superglm.model.change_point_ops import on_wider_basis, place, with_found_columns
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.solvers.change_point_search import Refit
@@ -59,17 +61,20 @@ def search(
     base: Ended,
     *,
     smoothed: bool,
+    frame: EagerFrame,
     data: tuple,
     **settings: Any,
 ) -> Ended:
     """The fit at the change points found, or ``base`` where no position could be fitted.
 
     ``free`` is the fit the smoothing was chosen on, and ``base`` the fit under every rule that
-    ends at no change point. The compiled groups are left with the rows of the fit returned.
-    ``data`` is the family, the response and the likelihood plan, ``settings`` what ``free`` was
-    solved with, and ``smoothed`` whether the fit chose its smoothing.
+    ends at no change point, also returned where a jump or a kink is found: its design has no
+    column for one. The compiled groups are left with the rows of the fit returned. ``frame`` is
+    the rows fitted, ``data`` the family, the response and the likelihood plan, ``settings`` what
+    ``free`` was solved with, and ``smoothed`` whether the fit chose its smoothing.
     """
-    refits = _Refits(layout, compiled, lambdas, free, base.result, data, settings)
+    refits = _Refits(layout, compiled, lambdas, free, base.result, frame, data, settings)
+    specs = {name: spec for name, (_, _, spec) in terms_of(compiled).items()}
     chosen = {
         f"{state.name}:{state.groups[component.group_index].feature_name}"
         for state in layout.predictors
@@ -78,27 +83,30 @@ def search(
     }
     ended = place(
         placements,
-        {name: spec for name, (_, _, spec) in terms_of(compiled).items()},
+        specs,
         refits,
         scale=1.0,
         tolerance=(settings["config"] or DenseSolverConfig()).tolerance,
         smoothed=chosen,
     )
-    if ended is None:
+    if ended is None or any(map(to_find, specs.values())):
         refits.put({})
         ended = base
-    if ended.shape is None:
-        return ended
+    return ended
+
+
+def as_read(
+    shape: ShapeFit, placements: Placements, compiled: Sequence[CompiledPredictor]
+) -> ShapeFit:
+    """``shape`` with the rules that end at change points as the fit holds and prints them."""
     read = {
         f"{built.name}:{group.name}": placements.read(rules).describe()
         for built in compiled
         for group in built.compiled.groups
-        if (rules := rules_of(built.compiled.specs.get(group.feature_name))).change_points
+        if (rules := declared_rules(built.compiled.specs.get(group.feature_name))).change_points
     }
-    terms = tuple(
-        replace(term, rules=read.get(term.term, term.rules)) for term in ended.shape.terms
-    )
-    return Ended(ended.result, replace(ended.shape, terms=terms))
+    terms = tuple(replace(term, rules=read.get(term.term, term.rules)) for term in shape.terms)
+    return replace(shape, terms=terms)
 
 
 @dataclass
@@ -111,6 +119,7 @@ class _Refits:
     # None where a wider design's could not be fitted, so none of these can be.
     free: DenseSolverResult | None
     base: DenseSolverResult
+    frame: EagerFrame
     data: tuple
     settings: dict[str, Any]
     # One of the compared fits' design, so their rows are read once.
@@ -127,40 +136,55 @@ class _Refits:
 
     def at(self, positions: Positions) -> Refit:
         """The fit at ``positions``, without its fitted rows: a search holds many."""
-        if self.free is None:
-            return Refit("failed")
         try:
-            self.put(positions)
-            rows = shape_rows(self.layout, self.compiled)
+            fits = self if self.free is None else self.with_points(positions)
+            if fits.free is None:
+                return Refit("failed")
+            fits.put(positions)
+            rows = shape_rows(fits.layout, fits.compiled)
             if rows is None:
-                ended = Ended(self.free, None)
+                result, shape = fits.free, None
             else:
                 family, y, plan = self.data
                 result, shape = refit_with_shape_rules(
                     family,
-                    self.layout,
+                    fits.layout,
                     y,
                     plan,
-                    self.free.penalty,
-                    self.free,
+                    fits.free.penalty,
+                    fits.free,
                     rows,
-                    lambdas=self.lambdas,
-                    session=self.session,
+                    lambdas=fits.lambdas,
+                    session=fits.session,
                     **self.settings,
                 )
-                if result is not self.free:
-                    result = replace(result, eta=None, theta=None)
-                ended = Ended(result, shape)
+            if result is not self.free:
+                result = replace(result, eta=None, theta=None)
         except (ValueError, DenseSolverError) as why:
             logger.info("no fit with change points at %s: %s", list(positions.values()), why)
             return Refit("failed")
-        result, shape = ended
         if shape is not None and (
             shape.unruled or (not shape.converged and shape.max_violation > _OUTSIDE)
         ):
             return Refit("failed")
         rise = 2.0 * (result.objective - self.base.objective)
-        return Refit("converged" if result.converged else "not_converged", rise, ended)
+        return Refit(
+            "converged" if result.converged else "not_converged", rise, Ended(result, shape)
+        )
+
+    def with_points(self, positions: Positions) -> _Refits:
+        """These fits with a column for every jump and kink that ``positions`` places."""
+        compiled, start = [], []
+        for state, built in zip(self.layout.predictors, self.compiled, strict=True):
+            own = built.compiled
+            dm, groups = with_found_columns(
+                own.design, own.groups, own.specs, positions, self.frame
+            )
+            compiled.append(replace(built, compiled=replace(own, design=dm, groups=tuple(groups))))
+            beta = self.free.coefficients[state.coefficient_slice]
+            start.append(np.pad(beta, (0, dm.p - own.design.p)))
+        moved = np.concatenate(start)
+        return self if len(moved) == self.layout.n_coefficients else self._on(compiled, moved)
 
     def unheld(self, name: str) -> _Refits:
         """These fits with the curve of ``name`` level only where a rule holds it at a position."""
@@ -182,11 +206,14 @@ class _Refits:
         )
         compiled = [*self.compiled]
         compiled[i] = replace(built, compiled=wide, penalties=tuple(components))
-        layout = build_stacked_layout(compiled)
-
         beta, at = self.free.coefficients, state.coefficient_slice
         first = at.start + int(state.intercept_index is not None)
         start = np.concatenate([beta[:first], moved(beta[first : at.stop]), beta[at.stop :]])
+        return self._on(compiled, start)
+
+    def _on(self, compiled: Sequence[CompiledPredictor], start: np.ndarray) -> _Refits:
+        """These fits on the designs ``compiled``, with the rule-free one found from ``start``."""
+        layout = build_stacked_layout(compiled)
         face = self.free.coefficient_face
         faces = () if face is None else face.component_names
         family, y, plan = self.data
@@ -203,15 +230,21 @@ class _Refits:
             )
         except (ValueError, DenseSolverError):
             free = None
-        return _Refits(layout, compiled, self.lambdas, free, self.base, self.data, self.settings)
+        session = _DenseObservedReuseSession()
+        return replace(self, layout=layout, compiled=compiled, free=free, session=session)
 
     def result(self, refit: Refit) -> Ended:
         return refit.fit
 
     def publish(self, positions: Positions, refit: Refit) -> Ended:
-        """The fit that ended at ``refit``, with its fitted rows."""
-        self.put(positions)
+        """The fit that ended at ``refit``, with its fitted rows.
+
+        One with a jump or a kink to find is fitted again with it typed, and needs none.
+        """
         result, shape = refit.fit
+        if len(result.coefficients) != self.layout.n_coefficients:
+            return refit.fit
+        self.put(positions)
         if result.eta is None:
             eta, theta = materialize_terminal_predictions(
                 self.layout,
@@ -235,4 +268,4 @@ class _Refits:
         )
 
 
-__all__ = ["Ended", "search"]
+__all__ = ["Ended", "as_read", "search"]

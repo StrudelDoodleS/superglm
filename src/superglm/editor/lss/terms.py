@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from superglm.distributional.terms import ParameterTermEffect
 from superglm.editor._types import EditableTerm
 from superglm.editor.terms import term_from_inference, term_type_from_spec, term_weights_from_data
+from superglm.features.points import TermPoint
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
 from superglm.inference._term_types import SplineMetadata, _safe_exp
@@ -48,7 +49,7 @@ class LSSTermInference:
     ci_lower_log_effect: NDArray[np.float64] | None = None
     ci_upper_log_effect: NDArray[np.float64] | None = None
     smooth_curve: None = None
-    points: tuple[()] = ()
+    points: tuple[TermPoint, ...] = ()
 
 
 def _smoothing_lambda(lambdas: Mapping[str, float]) -> float | dict[str, float] | None:
@@ -99,6 +100,7 @@ def lss_term_inference(
         smoothing_lambda=_smoothing_lambda(effect.lambdas),
         monotone=None,
         spline=_build_spline_metadata(spec) if isinstance(spec, _SplineBase) else None,
+        points=effect.points,
     )
 
 

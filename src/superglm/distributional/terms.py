@@ -80,7 +80,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -110,9 +110,16 @@ from superglm.features._interaction_rules import rules_outcome
 from superglm.features._stretch import stretch_texts
 from superglm.features.categorical import Categorical
 from superglm.features.change_point import FoundChangePoint
-from superglm.features.constraint import held_with, rule_reach, rules_of, together_with
+from superglm.features.constraint import (
+    declared_rules,
+    held_with,
+    rule_reach,
+    rules_of,
+    together_with,
+)
 from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
+from superglm.features.points import Point, TermPoint, points_of, with_points_on
 from superglm.links import _is_shifted_log_link
 from superglm.stats.wood_pvalue import term_test_basis, wood_test_smooth
 from superglm.terms import resolve_label
@@ -138,8 +145,8 @@ _SUMMARY_COLUMNS = (
 )
 #: Row label the summary gives a predictor's intercept.
 _INTERCEPT = "(intercept)"
-#: Suffix of the qualified term holding a level term's free (special) block.
-_SPECIAL_SUFFIX = ":special"
+#: The groups that hold the rest of a term: its free levels, or its jumps and kinks.
+_BESIDE = ("special", "points")
 #: An EDF at or below this counts as "this term has no estimable direction".
 _ABSORBED_EDF = 1.0e-10
 #: What a term repaired after the fit reports in place of its inference.
@@ -167,7 +174,7 @@ class ParameterTermEffect:
     fitted effects are shown with blank standard errors and intervals.
 
     ``change_points`` is what the fit found for each change point the term's
-    rules end at.
+    rules end at, and ``points`` a spline's jumps and kinks with their sizes.
     """
 
     parameter: str
@@ -192,6 +199,7 @@ class ParameterTermEffect:
     schema_version: int = field(default=_SCHEMA_VERSION)
     separated: tuple[bool, ...] | None = None
     change_points: tuple[FoundChangePoint, ...] = ()
+    points: tuple[TermPoint, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "lambdas", MappingProxyType(dict(self.lambdas)))
@@ -226,6 +234,8 @@ class ParameterTermEffect:
             payload["separated"] = list(self.separated)
         if self.change_points:
             payload["change_points"] = [found.to_dict() for found in self.change_points]
+        if self.points:
+            payload["points"] = [asdict(point) for point in self.points]
         return payload
 
 
@@ -287,6 +297,7 @@ class _PreparedTermEffect:
     seed: int | None
     withheld: bool = False
     separated: NDArray[np.bool_] | None = None
+    points: tuple[TermPoint, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "lambdas", MappingProxyType(dict(self.lambdas)))
@@ -312,6 +323,8 @@ class _PreparedTermTest:
     separation_note: str = ""
     unrecorded_note: str = ""
     stretch_note: str = ""
+    # The jumps and kinks that the block's coefficients are the sizes of.
+    points: tuple[Point, ...] = ()
 
 
 def _level_domain(spec: Any) -> tuple[Any, ...] | None:
@@ -451,25 +464,29 @@ def _compiled_spec(fitted: Any, parameter: str, term: Hashable) -> Any:
 
 
 def _free_level_parent(fitted: Any, parameter: str, term: Hashable) -> str | None:
-    """A free block's owning feature, as declared by the compiler.
+    """The feature that owns the block ``term`` (``_BESIDE``), or None for any other term.
 
     Main columns and interactions can also end in ``:special``. Their names
-    alone do not make them a free-level block of another term.
+    alone do not make them a block of another term.
     """
-    if not isinstance(term, str) or not term.endswith(_SPECIAL_SUFFIX):
-        return None
     for group in _compiled_predictor(fitted, parameter).compiled.groups:
-        if group.name == term and group.subgroup_type == "special":
+        if group.name == term and group.subgroup_type in _BESIDE:
             return str(group.feature_name)
     return None
 
 
+def _block_beside(fitted: Any, parameter: str, term: Hashable) -> str | None:
+    """The qualified name of the block that holds the rest of ``term`` (``_BESIDE``), if any."""
+    for group in _compiled_predictor(fitted, parameter).compiled.groups:
+        if group.subgroup_type in _BESIDE and str(group.feature_name) == str(term):
+            return f"{parameter}:{group.name}"
+    return None
+
+
 def _free_level_slice(fitted: Any, parameter: str, term: Hashable) -> slice | None:
-    """The free-level block belonging to ``term``, if the compiler declared one."""
-    special = f"{term}{_SPECIAL_SUFFIX}"
-    if _free_level_parent(fitted, parameter, special) != str(term):
-        return None
-    return fitted.layout.term_slices.get(f"{parameter}:{special}")
+    """The coefficients of the block that holds the rest of ``term``, if any."""
+    block = _block_beside(fitted, parameter, term)
+    return None if block is None else fitted.layout.term_slices[block]
 
 
 def _interaction_on(fitted: Any, parameter: str, feature: Hashable) -> str | None:
@@ -724,7 +741,7 @@ def _sweep(
         grid = None
         names = tuple(str(level) for level in levels)
     else:
-        grid = _numeric_range(frame, column, n_points)
+        grid = with_points_on(_numeric_range(frame, column, n_points), spec)
         swept = grid
         names = None
 
@@ -977,11 +994,11 @@ def _prepare_term_effect(
     qualified, state, term_slice = _resolve_term(fitted, parameter, term)
     frame = as_eager_frame(X_train)
     evaluation, grid, levels = _sweep(fitted, frame, parameter, term, points)
-    special_name = f"{qualified}{_SPECIAL_SUFFIX}"
-    special_slice = _free_level_slice(fitted, parameter, term)
-    blocks = (term_slice,) if special_slice is None else (term_slice, special_slice)
-    names = (qualified,) if special_slice is None else (qualified, special_name)
     spec = _compiled_spec(fitted, parameter, term)
+    declared = points_of(spec)
+    beside = _block_beside(fitted, parameter, term)
+    names = (qualified,) if beside is None else (qualified, beside)
+    blocks = tuple(fitted.layout.term_slices[name] for name in names)
     design = _term_design(fitted, evaluation, state, *blocks)
     if _term_kind(spec) == "numeric":
         anchor = _numeric_anchor(fitted, frame, parameter, term, state, *blocks)
@@ -1000,9 +1017,9 @@ def _prepare_term_effect(
         resolved_seed = int(seed)
 
     special: tuple[bool, ...] | None = None
-    if special_slice is not None:
+    if levels is not None and beside is not None:
         marked = set(_special_domain(spec))
-        special = tuple(str(level) in marked for level in levels or ())
+        special = tuple(str(level) in marked for level in levels)
     from superglm.model.separated_levels import level_flags, separated_labels
 
     separated = None
@@ -1039,6 +1056,12 @@ def _prepare_term_effect(
         seed=resolved_seed,
         withheld=withheld,
         separated=separated,
+        points=tuple(
+            TermPoint(**vars(point), size=float(size), se=None)
+            for point, size in zip(
+                declared, beta[columns[len(columns) - len(declared) :]], strict=True
+            )
+        ),
     )
 
 
@@ -1113,6 +1136,12 @@ def _term_effect_from_covariance(
             for found in found_change_points(fitted)
             if f"{prepared.parameter}:{prepared.term}" in found.terms
         ),
+        points=tuple(
+            replace(point, se=math.sqrt(max(matrix[at, at], 0.0)))
+            for point, at in zip(
+                prepared.points, columns[len(columns) - len(prepared.points) :], strict=True
+            )
+        ),
     )
 
 
@@ -1184,7 +1213,9 @@ def _prepare_term_test(
 
     parent = _free_level_parent(fitted, parameter, term)
     spec = _compiled_spec(fitted, parameter, term if parent is None else parent)
-    level_term = spec is not None and _level_domain(spec) is not None
+    tested = () if parent is None else points_of(spec)
+    # A jump or a kink is tested as a level is.
+    level_term = bool(tested) or (spec is not None and _level_domain(spec) is not None)
     identified = None
     separation_note = ""
     from superglm.model.separated_levels import separated_labels
@@ -1240,6 +1271,7 @@ def _prepare_term_test(
         separation_note=separation_note,
         unrecorded_note=unrecorded_note,
         stretch_note=_stretch_note(fitted, parameter, term),
+        points=tested,
     )
 
 
@@ -1260,7 +1292,8 @@ def _term_test_from_covariance(
         prepared.stretch_note, prepared.separation_note, prepared.unrecorded_note, note
     )
     identified = prepared.identified
-    if prepared.withheld or (prepared.separation_note and identified is None):
+    found = any(point.found for point in prepared.points)  # a place chosen on these data
+    if prepared.withheld or found or (prepared.separation_note and identified is None):
         return TermTest(
             parameter=prepared.parameter,
             term=str(prepared.term),
@@ -1326,6 +1359,34 @@ def _intercept_row(
         "se": se,
         "note": "",
     }
+
+
+def _each_point(fitted: Any, prepared: _PreparedTermTest) -> list[_PreparedTermTest]:
+    """A block of jumps and kinks as a term each; any other term as it is."""
+    if not prepared.points:
+        return [prepared]
+    parent = _free_level_parent(fitted, prepared.parameter, prepared.term)
+    edf = np.diag(fitted.inference.influence)[prepared.term_slice]
+    return [
+        replace(
+            prepared,
+            term=f"{parent}[{point}]",
+            points=(point,),
+            term_slice=slice(prepared.term_slice.start + i, prepared.term_slice.start + i + 1),
+            beta=prepared.beta[[i]],
+            edf=float(edf[i]),
+        )
+        for i, point in enumerate(prepared.points)
+    ]
+
+
+def _size_note(prepared: _PreparedTermTest, state: Any, beta: NDArray[np.float64]) -> str:
+    """A jump's or a kink's size in words; ``""`` for any other term."""
+    if not prepared.points:
+        return ""
+    size = float(beta[prepared.term_slice.start])
+    point = TermPoint(**vars(prepared.points[0]), size=size, se=None)
+    return point.sentence(_is_shifted_log_link(state.link), state.name)
 
 
 def _separated_intercept_note(fitted: Any, parameter: str) -> str:
@@ -1425,8 +1486,8 @@ def _change_point_notes(fitted: Any) -> dict[str, str]:
         for group in predictor.compiled.groups:
             on = f"{predictor.name}:{group.feature_name}"
             said = [" ".join(point.sentences) for point in found if on in point.terms]
-            if said and group.monotone_engine == "qp":
-                declared = rules_of(predictor.compiled.specs[group.feature_name])
+            if said and group.subgroup_type not in _BESIDE:
+                declared = declared_rules(predictor.compiled.specs[group.feature_name])
                 rules = fitted.fit_state.change_points.read(declared).describe()
                 notes[f"{predictor.name}:{group.name}"] = " ".join(
                     [f"{rules}."] * bool(rules) + said
@@ -1497,7 +1558,8 @@ def summary_table(
     all in ``term_effect(...).lambdas``.
 
     A term's free level block reads as ``"<term> (special level)"`` rather than
-    under its raw ``:special`` suffix, and ``note`` carries what a row cannot
+    under its raw ``:special`` suffix, a jump or a kink has a row of its own, as
+    in ``"age[jump at 25]"``, with its size in words, and ``note`` carries what a row cannot
     state in numbers: ``"absorbed by <interaction>"`` where a level term has no
     estimable direction left because an interaction on the same feature spans
     it; where an interaction on a stretch applies and where it is 1.0, as in
@@ -1532,7 +1594,7 @@ def summary_table(
     fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
     frame = as_eager_frame(X_train)
     convergence_note = _convergence_note(fitted)
-    prepared_tests: dict[str, _PreparedTermTest] = {}
+    prepared_tests: dict[str, list[_PreparedTermTest]] = {}
     has_intercept = False
     for state in fitted.layout.predictors:
         has_intercept = has_intercept or state.intercept_index is not None
@@ -1547,7 +1609,7 @@ def summary_table(
                 term,
                 n_points=200,
             )
-            prepared_tests[prepared.qualified] = prepared
+            prepared_tests.setdefault(state.name, []).extend(_each_point(fitted, prepared))
 
     if not has_intercept and not prepared_tests:
         return pd.DataFrame(columns=list(_SUMMARY_COLUMNS))
@@ -1586,11 +1648,8 @@ def summary_table(
                 row["note"], separation_note, convergence_note, covariance_note
             )
             rows.append(row)
-        for qualified, term_slice in fitted.layout.term_slices.items():
-            namespace, _, term = qualified.partition(":")
-            if namespace != state.name:
-                continue
-            prepared = prepared_tests[qualified]
+        for prepared in prepared_tests.get(state.name, ()):
+            qualified, term, term_slice = prepared.qualified, prepared.term, prepared.term_slice
             outcome = _term_test_from_covariance(prepared, matrix)
             lambdas = _term_lambdas(fitted, qualified)
             width = term_slice.stop - term_slice.start
@@ -1615,6 +1674,7 @@ def summary_table(
                         else float("nan")
                     ),
                     "note": _join_notes(
+                        _size_note(prepared, state, beta),
                         reach_notes.get(qualified, ""),
                         outcome.note,
                         left_out.get(qualified, ""),

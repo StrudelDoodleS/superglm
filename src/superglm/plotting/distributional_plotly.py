@@ -18,7 +18,12 @@ from typing import Any
 import numpy as np
 
 from superglm._utils import bin_rows, score_bins
-from superglm.plotting.common import _CHANGE_POINT_COLOR, change_point_marks
+from superglm.plotting.common import (
+    _CHANGE_POINT_COLOR,
+    band_outline,
+    change_point_marks,
+    parted_at_jumps,
+)
 from superglm.plotting.editor_style import (
     BODY_PT,
     CHART,
@@ -274,9 +279,9 @@ def _band_trace(
     """``.ci``: a filled band with no stroke, closed around ``x``."""
     grid = np.asarray(x, dtype=np.float64)
     return go.Scatter(
-        x=np.concatenate([grid, grid[::-1]]),
-        y=np.concatenate(
-            [np.asarray(upper, dtype=np.float64), np.asarray(lower, dtype=np.float64)[::-1]]
+        x=band_outline(grid, grid, grid),
+        y=band_outline(
+            grid, np.asarray(upper, dtype=np.float64), np.asarray(lower, dtype=np.float64)
         ),
         fill="toself",
         fillcolor=BAND_FILL,
@@ -1161,6 +1166,7 @@ def _effect_traces(
     col: int | None = None,
     showlegend: bool = True,
 ) -> None:
+    effect = parted_at_jumps(effect)
     domain, categorical = _effect_domain(effect)
     value = np.asarray(effect.effect, dtype=np.float64)
     lower = np.asarray(effect.lower, dtype=np.float64)

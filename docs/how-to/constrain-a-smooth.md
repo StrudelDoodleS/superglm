@@ -586,9 +586,9 @@ keeps its effect.
 
 ### A jump or a kink the fit finds
 
-[A jump or a kink](specify-features.md#a-jump-or-a-kink) of a `SuperGLM` spline
-takes a change point too, as in `sg.s("age").jump(at=sg.change_point())`. What
-follows holds for it, with these differences:
+[A jump or a kink](specify-features.md#a-jump-or-a-kink) of a spline takes a
+change point too, as in `sg.s("age").jump(at=sg.change_point())`. What follows
+holds for it, with these differences:
 
 - **A jump is tried at every value of the column but the lowest.** A column of
   more than 256 values is cut into 256 bins, and the lowest value in each is
@@ -751,7 +751,8 @@ This page holds for a `SuperLSS` model too, with these differences:
 - **Standard errors are those of the fit without the rules.** A level stretch
   you type is in that fit too.
 - **A rule its term cannot hold is refused.** Where `SuperLSS` would warn and
-  fit the term without a typed rule, it refuses one that ends at a change point.
+  fit the term without a typed rule, it refuses one that ends at a change point
+  or sits beside a jump or a kink.
 
 ### What is refused
 

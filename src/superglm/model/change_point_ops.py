@@ -168,11 +168,31 @@ def find_points(model, first, X, y) -> None:
         direct_solve=first._direct_solve,
     )
     model._change_points = first._change_points
-    reports = {report.point: report for report in first._change_points.reports}
-    if at := first._change_points.positions:
-        for name, spec in first._specs.items():
+    type_places(first._change_points, first._specs, model._specs)
+
+
+def type_places(placements: Placements, built: Mapping[Any, Any], specs: Mapping[Any, Any]) -> None:
+    """Type the places that ``placements`` found for the terms ``built`` in ``specs``."""
+    reports = {report.point: report for report in placements.reports}
+    if at := placements.positions:
+        for name, spec in built.items():
             if change_points_of(spec):
-                model._specs[name]._found = Found(reports, _binding(spec, rules_of(spec).at(at)))
+                specs[name]._found = Found(reports, _binding(spec, rules_of(spec).at(at)))
+
+
+def with_found_columns(
+    dm: DesignMatrix, groups: Sequence[GroupSlice], specs: Mapping[Any, Any], positions, X
+) -> tuple[DesignMatrix, list[GroupSlice]]:
+    """A design and its groups with a column for each jump and kink ``positions`` places."""
+    matrices, placed, p = list(dm.group_matrices), [replace(group) for group in groups], dm.p
+    for name, spec in specs.items():
+        if n := len(to_find(spec)):
+            found = columns(with_places(spec, positions), X.column_array(name))[:, -n:]
+            block = GroupSlice(f"{name}:found", p, p + n, penalized=False)
+            placed.append(replace(block, feature_name=name, subgroup_type="found"))
+            matrices.append(DenseGroupMatrix(found))
+            p += n
+    return DesignMatrix(matrices, dm.n, p), placed
 
 
 class Fits(Protocol):
@@ -304,7 +324,7 @@ def place(
     if outcome.chosen is None or outcome.reference is None:
         for point, report in _reports(sought, outcome, scale, refits, fits={}).items():
             placements.move(point, Placement("not_found", None, report))
-        _warn_nothing_fitted(terms)
+        warn_nothing_fitted(terms)
         return None
 
     positions = placed[outcome.chosen]
@@ -421,20 +441,13 @@ class _Refits:
 
     def with_points(self, positions: Positions) -> _Refits:
         """These fits with a column for every jump and kink that ``positions`` places."""
-        model, base, dm = copy.copy(self.model), self.base, self.model._dm
-        matrices, p = list(dm.group_matrices), dm.p
-        groups = [replace(group) for group in model._groups]
-        for name, spec in model._specs.items():
-            if n := len(to_find(spec)):
-                found = columns(with_places(spec, positions), self.X.column_array(name))[:, -n:]
-                block = GroupSlice(f"{name}:found", p, p + n, penalized=False)
-                groups.append(replace(block, feature_name=name, subgroup_type="found"))
-                matrices.append(DenseGroupMatrix(found))
-                p += n
-        if p == dm.p:
+        model, base = copy.copy(self.model), self.base
+        if not any(map(to_find, model._specs.values())):
             return self
-        model._dm, model._groups = DesignMatrix(matrices, dm.n, p), groups
-        beta = np.pad(base.beta, (0, p - dm.p))
+        model._dm, model._groups = with_found_columns(
+            model._dm, model._groups, model._specs, positions, self.X
+        )
+        beta = np.pad(base.beta, (0, model._dm.p - len(base.beta)))
         base = replace(base, beta=beta, centred_intercept=None, state_center=None)
         return _Refits(
             model, base, self.base_mu, self.y, self.weights, self.offset, **self.settings
@@ -734,7 +747,7 @@ def _shared_level(spec: Any, point: ChangePoint) -> HeldLevel | None:
     return None
 
 
-def _warn_nothing_fitted(terms: Mapping[Any, Any]) -> None:
+def warn_nothing_fitted(terms: Mapping[Any, Any]) -> None:
     """Say which rules the fit leaves out, no position of their change points having a fit."""
     from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
 

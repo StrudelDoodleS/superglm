@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._warn import quiet_warnings
 from superglm.distributional.family import (
     ChunkPreparedLikelihoodFamily,
     DefaultPredictionFamily,
@@ -102,9 +103,9 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
     without_rows,
 )
-from superglm.features._change_point_rows import check_combinations
+from superglm.features._change_point_rows import change_points_of, check_combinations
 from superglm.features.change_point import Placements
-from superglm.features.constraint import rules_of
+from superglm.features.points import finds_points, support, to_find
 
 
 def _readonly(values: NDArray, missing: NDArray | None = None) -> NDArray[np.float64]:
@@ -1120,15 +1121,20 @@ def _selected_line_prefixes(compiled: Sequence[CompiledPredictor]) -> tuple[str,
     )
 
 
-def _awaited_change_points(compiled: Sequence[CompiledPredictor]) -> Placements | None:
+def _awaited_change_points(
+    compiled: Sequence[CompiledPredictor], frame: EagerFrame, weight: NDArray
+) -> Placements | None:
     """Where each change point of the compiled terms stands, all waiting, or None without one.
 
-    Refuses those that no fit can place.
+    Refuses those that no fit can place. ``frame`` and ``weight`` are the rows fitted.
     """
     terms = terms_of(compiled)
-    points = [point for _, _, spec in terms.values() for point in rules_of(spec).change_points]
+    points = [point for _, _, spec in terms.values() for point in change_points_of(spec)]
     if not points:
         return None
+    for _, column, spec in terms.values():
+        if to_find(spec):
+            spec._support = support(spec, frame.column_array(column), weight)
     check_combinations(
         {name: spec for name, (_, _, spec) in terms.items()},
         {name: column for name, (_, column, _) in terms.items()},
@@ -1137,6 +1143,35 @@ def _awaited_change_points(compiled: Sequence[CompiledPredictor]) -> Placements 
 
 
 def _fit_candidate(
+    frame: EagerFrame, y: NDArray, *, predictor_templates: Sequence[Predictor], **settings: Any
+) -> DistributionalFitState:
+    """The fit of ``predictor_templates``, with the jumps and kinks to find at their places.
+
+    Those are found at the smoothing of a first fit without them, and then typed.
+    """
+    templates = _clone_predictor_templates(predictor_templates)
+    specs = {f"{p.name}:{name}": spec for p in templates for name, spec in p.features.items()}
+    if not any(map(finds_points, specs.values())):
+        return _fit_once(frame, y, predictor_templates=predictor_templates, **settings)
+    for spec in specs.values():
+        if getattr(spec, "_found", None) is not None:
+            spec._found = None
+    with quiet_warnings():
+        # A vector to start from has the columns of the points, which this fit has not.
+        first = _fit_once(frame, y, predictor_templates=templates, **{**settings, "initial": None})
+    from superglm.model.change_point_ops import type_places, warn_nothing_fitted
+
+    terms = terms_of(first.compiled_predictors)
+    built = {name: spec for name, (*_, spec) in terms.items() if change_points_of(spec)}
+    type_places(first.change_points, built, specs)
+    if not first.change_points.positions:
+        warn_nothing_fitted(built)
+    return _fit_once(
+        frame, y, predictor_templates=templates, placements=first.change_points, **settings
+    )
+
+
+def _fit_once(
     frame: EagerFrame,
     y: NDArray,
     *,
@@ -1158,8 +1193,10 @@ def _fit_candidate(
     separation: str = "warn",
     truncation: BoundPair = None,
     censored: CensoredRows = None,
+    placements: Placements | None = None,
     _input_positions: list[NDArray] | None = None,
 ) -> DistributionalFitState:
+    """One fit; ``placements``, given, are where an earlier one put the change points."""
     if not isinstance(weight_contract, WeightContract):
         raise TypeError("weight_contract must be a WeightContract")
     separation_policy = validate_separation_policy(separation)
@@ -1265,7 +1302,10 @@ def _fit_candidate(
             separation_boundaries=curves_read[0],
             separation_response=curves_read[1],
         )
-    placements = _awaited_change_points(compiled)
+    if placements is None:
+        placements = _awaited_change_points(
+            compiled, retained_frame, resolved_weights.geometry_values
+        )
     separation_findings = []
     if separation_boundaries is not None:
         findings = scan_predictor_separation(
@@ -1306,6 +1346,7 @@ def _fit_candidate(
         )
         resolved_weights = without_rows(resolved_weights, left_out)
         retained_y = retained_y[kept]
+        retained_frame = as_eager_frame(retained_frame.take_rows(kept))
         likelihood_plan = bind(retained_y, resolved_weights, observation.take(kept))
     if _input_positions is not None:
         _input_positions.append(resolved_weights.input_positions)
@@ -1399,19 +1440,23 @@ def _fit_candidate(
     if placements is not None:
         from superglm.distributional.solver import change_points
 
-        result, shape_fit = change_points.search(
-            placements,
-            layout,
-            compiled,
-            ordered_lambdas,
-            rule_free,
-            change_points.Ended(result, shape_fit),
-            smoothed=smoothing is not None,
-            data=(family, retained_y, likelihood_plan),
-            config=config,
-            chunk_size=chunk_size,
-            phase_recorder=phase_recorder,
-        )
+        if not placements.reports:
+            result, shape_fit = change_points.search(
+                placements,
+                layout,
+                compiled,
+                ordered_lambdas,
+                rule_free,
+                change_points.Ended(result, shape_fit),
+                smoothed=smoothing is not None,
+                frame=retained_frame,
+                data=(family, retained_y, likelihood_plan),
+                config=config,
+                chunk_size=chunk_size,
+                phase_recorder=phase_recorder,
+            )
+        if shape_fit is not None:
+            shape_fit = change_points.as_read(shape_fit, placements, compiled)
     if result is not rule_free and isinstance(result.coefficient_face, ShapeFace):
         # The rows that bind are estimated, so the fit reports the covariance it had
         # before the rules, not the one conditional on those rows.
