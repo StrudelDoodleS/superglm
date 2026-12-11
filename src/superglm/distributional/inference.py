@@ -235,7 +235,7 @@ def _influence(result: DenseSolverResult) -> Matrix:
     the matrix decomposed. Every other fit takes ``G^+ D``.
     """
     face = result.coefficient_face
-    decomposition = kept(result, "terminal_rank") if face is None else result.terminal_reduced_rank
+    decomposition = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")
     if decomposition is None or not decomposition.row_decided:
         return result.solve_terminal(kept(result, "terminal_data_curvature"))
     # G^+ G_rep = W diag(1/r) W' E diag(r) E' = W E', since W' E = I for the
@@ -302,11 +302,8 @@ def compute_joint_inference(
     slice_total = float(sum(intercept_edf.values()) + sum(term_edf.values()))
     predictor_total = float(sum(predictor_edf.values()))
     source = result.terminal_curvature.actual_source
-    rank = (
-        terminal_rank.rank
-        if result.terminal_reduced_rank is None
-        else result.terminal_reduced_rank.rank
-    )
+    reduced_rank = kept(result, "terminal_reduced_rank")
+    rank = terminal_rank.rank if reduced_rank is None else reduced_rank.rank
     return JointInference(
         covariance=covariance,
         influence=influence,

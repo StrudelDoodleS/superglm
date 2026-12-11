@@ -17,25 +17,41 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import superglm.distributional.fit_state as fit_state
 import superglm.distributional.results.solver as solver_results
 import superglm.distributional.solver._joint_tables as joint_tables
 import superglm.distributional.solver.certificate as certificate
 import superglm.distributional.solver.chunks as chunks
 import superglm.distributional.solver.curvature as curvature
+import superglm.distributional.solver.solver as solver
 import superglm.solvers.rank as rank
 from superglm import Constraint, GammaLS, NegativeBinomialLS, SuperLSS, TweedieLSS, re, s, ti
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._group_matrix_core import RandomEffectGroupMatrix
 from superglm._row_arrays import is_frozen
+from superglm.distributional._score import ScoreUnits
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.model import fit_dense_distributional
 from superglm.distributional.posterior import link_standard_errors, posterior_draws
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
-from superglm.distributional.smoothing import initialization, loop, newton
+from superglm.distributional.smoothing import (
+    authority,
+    endpoint_laml,
+    faces,
+    initialization,
+    loop,
+    newton,
+    objective,
+    penalty_face,
+    proposals,
+)
 from superglm.distributional.smoothing.derivatives import laml_derivatives, laml_pass_inputs
+from superglm.distributional.smoothing.face_efs import projected_component_states
+from superglm.distributional.smoothing.penalty_face import PenaltyFace, build_penalty_face
+from superglm.distributional.smoothing.penalty_geometry import EndpointLaplaceError
 from superglm.distributional.solver.assembly import GroupedGeometryAccumulator
 from superglm.distributional.solver.binned_rows import BinnedRows
 from superglm.distributional.terms import summary_table
@@ -44,7 +60,9 @@ from superglm.features import RandomEffect, Spline
 from superglm.reml.efs_update import EFSComponentState, wood_fasiolo_update
 from superglm.solvers._structured.arrow import (
     Arrow,
+    ArrowBasis,
     ArrowInverse,
+    ArrowProduct,
     ArrowRank,
     ArrowSum,
     _Factor,
@@ -78,6 +96,7 @@ def _book():
     region = [f"r{level % 3}" for level in g]
     noise = np.random.default_rng(5).uniform(size=ROWS)
     columns = {"x": x, "twin": x, "g": names, "h": names[::-1], "region": region, "noise": noise}
+    columns["shuffled"] = np.random.default_rng(5).permutation(names)
     return pd.DataFrame(columns), y
 
 
@@ -119,7 +138,8 @@ def _both_ways(model=_model, **options):
             hand_over = loop._SmoothingSearch._hand_over
 
             def counted(self, handed=handed):
-                handed.append((self.levels, Arrow.conversions, len(self.history)))
+                levels = self.reuse_session.levels
+                handed.append((levels, Arrow.conversions, len(self.history)))
                 hand_over(self)
 
             patched.setattr(loop._SmoothingSearch, "_hand_over", counted)
@@ -377,7 +397,7 @@ def test_an_aliased_column_is_decided_as_on_full_matrices(monkeypatch):
     hand_over = loop._SmoothingSearch._hand_over
 
     def seen(self):
-        if self.levels is not None:
+        if self.reuse_session.levels is not None:
             handed.append(self.state.fit)
         hand_over(self)
 
@@ -514,31 +534,6 @@ def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
     assert at_the_end == after == before + 1
 
 
-def test_a_pressed_cap_is_assessed_on_full_matrices(monkeypatch):
-    """A curve of noise goes to its cap: its face, and the fits after it, are the full matrices'.
-
-    Kills a face built on an arrow.
-    """
-    assessed = []
-    original = loop._try_joint_exact_face
-
-    def seen(*args, **kwargs):
-        assessed.append(type(kwargs["current_fit"].penalty))
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(loop, "_try_joint_exact_face", seen)
-    (full, arrow), (_, (before, handed, after)) = _both_ways(
-        lambda: _model(theta=[s("x", k=5), s("noise", k=6)])
-    )
-    _a, b = _assert_the_same_search(full, arrow)
-    assert b.terminal_fit.coefficient_face.component_names == ("theta:noise#wiggle",)
-    assert assessed == [np.ndarray] * 2
-    (levels, at_the_cap, rows), *later = handed
-    assert levels is not None and at_the_cap == before and rows < len(b.history)
-    assert later and all(again is None for again, _formed, _rows in later)
-    assert before < after <= before + 4
-
-
 def test_a_plain_search_s_slope_reads_the_arrow(monkeypatch):
     """Where no finish is asked for. Kills full matrices formed before the slope is measured."""
     slopes = []
@@ -555,6 +550,130 @@ def test_a_plain_search_s_slope_reads_the_arrow(monkeypatch):
     assert formed == after == before
     assert other.gradient == pytest.approx(dict(one.gradient), rel=1e-6)
     assert other.certificate == pytest.approx(dict(one.certificate), rel=1e-6)
+
+
+# Terms that vanish.
+
+
+def _vanishing(case):
+    theta = [s("x", k=5), s("noise", k=6)] if "theta" in case else None
+    region = [re("region")] if "region" in case else []
+    effect = re("shuffled" if "effect" in case else "g")
+    return _model(mean=[s("x", k=8), effect, *region], theta=theta)
+
+
+@pytest.mark.parametrize(
+    ("case", "vanished"),
+    [
+        ("region", ["mean:region"]),
+        ("theta", ["theta:noise"]),
+        ("region and theta", ["mean:region", "theta:noise"]),
+        ("effect", ["mean:shuffled"]),
+        ("effect and theta", ["mean:shuffled", "theta:noise"]),
+    ],
+)
+def test_a_vanished_term_leaves_the_fit_on_its_arrow(case, vanished, monkeypatch):
+    """A factor of few levels or of many that explains nothing, a curve of noise, or two of them.
+
+    Kills a face that keeps full matrices or a level it should not, a fit on one handed over,
+    and a reader of its result that forms an array.
+    """
+    widths, bases = [], penalty_face._null_space_and_range
+
+    def seen(constraint, expected_rank):
+        widths.append(len(constraint))
+        return bases(constraint, expected_rank)
+
+    monkeypatch.setattr(penalty_face, "_null_space_and_range", seen)
+    models, (_, (before, handed, after)) = _both_ways(lambda: _vanishing(case))
+    full, arrow = models
+    a, b = _assert_the_same_search(full, arrow)
+    half = len(widths) // 2  # each fit asks for the same faces
+    assert min(widths[:half]) > LEVELS > max(widths[half:])
+    face = b.terminal_fit.coefficient_face
+    assert face.component_names == tuple(f"{name}#wiggle" for name in vanished)
+    for event in ("endpoint_components", "activated_face_components", "refused_face_components"):
+        assert [getattr(row, event) for row in a.history] == [
+            getattr(row, event) for row in b.history
+        ]
+    assert tuple(b.terminal_endpoint_directions) == face.component_names
+    for name, direction in a.terminal_endpoint_directions.items():
+        other = b.terminal_endpoint_directions[name]
+        assert other.decision == direction.decision
+        assert other.analytic_derivative == pytest.approx(direction.analytic_derivative, rel=1e-6)
+        assert other.numerical_error == pytest.approx(direction.numerical_error, rel=1e-6)
+    ((levels, at_the_end, rows),) = handed
+    assert levels is not None and rows == len(b.history)
+    assert before == at_the_end == after
+    frame, _y = _book()
+    left, right = full._model.inference, arrow._model.inference
+    np.testing.assert_allclose(right.coefficient_edf, left.coefficient_edf, atol=1e-8)
+    one, other = (link_standard_errors(model._model, frame[:300]) for model in models)
+    np.testing.assert_allclose(other, one, rtol=1e-8)
+    one, other = (model.summary(X_train=frame) for model in models)
+    numbers = one.select_dtypes("number").columns
+    np.testing.assert_allclose(other[numbers], one[numbers], rtol=1e-6, atol=1e-8)
+    moves = posterior_draws(arrow._model, 3).coefficients - b.terminal_fit.coefficients
+    for move in moves:
+        np.testing.assert_allclose(face.project(move), move, atol=1e-12)
+    assert Arrow.conversions == after
+    _same_predictions(arrow, full)
+    held = [[type(fit.penalty) for fit in smoothing.coefficient_fits] for smoothing in (a, b)]
+    assert held[0] == held[1]
+    np.testing.assert_allclose(right.covariance, left.covariance, rtol=1e-6, atol=1e-10)
+    np.testing.assert_allclose(right.influence, left.influence, atol=1e-7)
+    one, other = (model._model.fit_state.solver_result for model in models)
+    conditions = [result.terminal_curvature.condition_estimate for result in (one, other)]
+    assert conditions[1] == pytest.approx(conditions[0], rel=1e-9)
+    np.testing.assert_allclose(
+        other.coefficient_face.projector, one.coefficient_face.projector, atol=1e-11
+    )
+    for name in ("terminal_rank", "terminal_reduced_rank"):
+        ranks = [getattr(result, name) for result in (one, other)]
+        assert all(type(found) is rank.RankDecomposition for found in ranks)
+        assert ranks[0].rank == ranks[1].rank
+        assert ranks[1].log_pdet == pytest.approx(ranks[0].log_pdet, rel=1e-10)
+
+
+@pytest.mark.parametrize("case", ["theta", "effect"])
+def test_a_refused_face_leaves_the_fit_on_its_arrow(case, monkeypatch):
+    """An assessor that cannot support the face. Kills full matrices kept after a refusal."""
+
+    def unavailable(*_args, **_kwargs):
+        raise EndpointLaplaceError("scripted: no endpoint derivative")
+
+    monkeypatch.setattr(faces, "evaluate_endpoint_laplace_derivative", unavailable)
+    (full, arrow), (_, (before, _handed, after)) = _both_ways(lambda: _vanishing(case))
+    _a, b = _assert_the_same_search(full, arrow)
+    assert any(row.refused_face_components for row in b.history)
+    assert before == after
+
+
+def test_a_fit_on_a_face_answers_by_its_blocks(monkeypatch):
+    """What admits an endpoint's polished fit, what its objective may err by and what a family's
+    limits ask. Kills a reading in full."""
+    handed = []
+    hand_over = loop._SmoothingSearch._hand_over
+
+    def seen(self):
+        handed.append(self.state.fit)
+        hand_over(self)
+
+    monkeypatch.setattr(loop._SmoothingSearch, "_hand_over", seen)
+    _both_ways(lambda: _vanishing("theta"))
+    full, arrow = handed
+    before = Arrow.conversions
+    assert authority._endpoint_polish_provenance_matches(
+        arrow, arrow, config=arrow.config, face=arrow.coefficient_face
+    )
+    one, other = (
+        authority._endpoint_objective_accumulation_bound(fit, fit) for fit in (full, arrow)
+    )
+    assert other == pytest.approx(one, rel=1e-9, abs=0.0)
+    one, other = (objective.laplace_objective_rounding(fit) for fit in (full, arrow))
+    assert other == pytest.approx(one, rel=1e-9, abs=0.0)
+    assert fit_state._block_coefficients_estimable(arrow, slice(0, 3))
+    assert Arrow.conversions == before
 
 
 # The choice.
@@ -623,6 +742,44 @@ def test_a_random_effect_alone_keeps_full_matrices(monkeypatch):
             keeps_history=False,
         )
         assert levels == chosen
+
+
+@pytest.mark.parametrize("intercept", [True, False])
+def test_a_face_keeps_an_arrow_s_blocks_while_it_leaves_a_border(intercept, monkeypatch):
+    """With another factor's effect at zero the levels are free, and without an intercept alone.
+
+    Kills an arrow without a border, which has no Cholesky, and the levels' identity formed.
+    """
+    formed, dense_matrix = [], penalty_face.penalty_component_dense_matrix
+
+    def seen(component):
+        formed.append(component.name)
+        return dense_matrix(component)
+
+    monkeypatch.setattr(penalty_face, "penalty_component_dense_matrix", seen)
+    frame, y = _book()
+    terms = {"g": RandomEffect(), "region": RandomEffect()}
+    layout = build_stacked_layout(
+        compile_predictors(
+            as_eager_frame(frame),
+            resolved_prior(np.ones(len(y))),
+            _UnitGaussian().parameters,
+            [Predictor("mean", terms, intercept=intercept)],
+            model_discrete=True,
+        )
+    )
+    levels = layout.term_slices["mean:g"]
+    face = build_penalty_face(layout, ("mean:region#wiggle",), levels)
+    assert isinstance(vars(face)["null_basis"], ArrowBasis) == intercept
+    assert face.reduced_width == LEVELS + intercept
+    (state,) = projected_component_states(
+        layout=layout, lambdas=dict.fromkeys(layout.penalty_names, 1.0), face=face
+    )
+    assert state.name == "mean:g#wiggle" and "penalty" not in vars(state)
+    face = build_penalty_face(layout, ("mean:g#wiggle",), levels)
+    assert isinstance(vars(face)["null_basis"], ArrowBasis)
+    assert face.reduced_width == 3 + intercept
+    assert set(formed) == {"mean:region#wiggle"}
 
 
 # The matrix and its rank.
@@ -853,7 +1010,7 @@ def test_the_inverse_norm_bound_is_a_bound():
 
 @pytest.mark.parametrize("size", [0.2, 0.95, 1.1, 5.0])
 def test_a_stationary_fit_is_proved_as_on_the_full_matrix(size):
-    """The Newton decrement's certificate on either side of its limit."""
+    """The Newton decrement's certificate on either side of its limit, and a step's rounding."""
     matrix = _arrow()
     full = matrix.toarray()
     direction = np.random.default_rng(2).normal(size=len(full))
@@ -871,6 +1028,21 @@ def test_a_stationary_fit_is_proved_as_on_the_full_matrix(size):
         for kept in (matrix, full)
     ]
     assert answers == [size < 1.0] * 2
+    assert type(solver_results._retained_rank(matrix, DenseSolverConfig())) is ArrowRank
+    rows = np.ones((4, 1))
+    layout = SimpleNamespace(predictors=[SimpleNamespace(coefficient_slice=slice(0, len(full)))])
+    state = SimpleNamespace(
+        coefficients=direction,
+        eta=rows,
+        derivatives=SimpleNamespace(optimizing_log_likelihood=rows[:, 0], score_eta=rows),
+    )
+    one, other = (
+        solver._evaluation_error(
+            SimpleNamespace(chunk_size=None, layout=layout, penalty=kept), state
+        )
+        for kept in (matrix, full)
+    )
+    assert one == pytest.approx(other, rel=1e-13, abs=0.0)
     assert Arrow.conversions == before
 
 
@@ -985,3 +1157,185 @@ def test_a_round_reads_an_arrow_s_inverse_by_blocks():
         for key, value in getattr(expected, name).items():
             assert getattr(found, name)[key] == pytest.approx(value, rel=1e-10)
     np.testing.assert_array_equal(components[0].penalty, np.eye(COUNT))
+
+
+# A face of the matrix.
+
+
+def _subspace(whole):
+    """Directions of the border beside all of the levels or none, and their complement.
+
+    The first coefficient is an intercept, which no penalty reaches.
+    """
+    matrix = _arrow()
+    turn = np.eye(BORDER)
+    turn[1:, 1:] = np.linalg.qr(np.random.default_rng(7).normal(size=(BORDER - 1, BORDER - 1)))[0]
+    at = (matrix.small_indices, matrix.structured_indices)
+    held, gone = ArrowBasis(turn[:, :5], *at, whole), ArrowBasis(turn[:, 5:], *at, not whole)
+    return matrix, held, gone
+
+
+def _face(whole):
+    """The face of a subspace, kept by its blocks and as arrays."""
+    matrix, held, gone = _subspace(whole)
+    constraint = Arrow.at(
+        gone.border @ gone.border.T, 0.0 * matrix.C, np.full(COUNT, float(not whole)), FIRST
+    )
+    names = tuple(f"b{i}" for i in range(len(matrix)))
+    return tuple(
+        PenaltyFace(("term",), names, *(read(part) for part in (constraint, held, gone)),
+                    constraint_rank=gone.shape[1])
+        for read in (lambda part: part, lambda part: np.asarray(getattr(part, "full", part)))
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_subspace_of_an_arrow_answers_as_its_array(whole):
+    """Kills a level left in or out of it, a strip not turned with the border, and a draw on the
+    face that does not turn with it."""
+    matrix, held, gone = _subspace(whole)
+    full, rest, array = held.full, gone.full, np.asarray(matrix)
+    np.testing.assert_allclose(
+        np.hstack((full, rest)).T @ full, np.eye(len(matrix))[:, : full.shape[1]], atol=1e-14
+    )
+    rng = np.random.default_rng(1)
+    for columns in ((), (2,)):
+        inner, outer = (
+            rng.normal(size=(full.shape[1], *columns)),
+            rng.normal(size=(len(full), *columns)),
+        )
+        np.testing.assert_allclose(held @ inner, full @ inner, atol=1e-13)
+        np.testing.assert_allclose(held.T @ outer, full.T @ outer, atol=1e-13)
+    np.testing.assert_array_equal(abs(held).full, np.abs(full))
+    reduced = held.congruence(matrix)
+    expected = full.T @ array @ full
+    assert isinstance(reduced, Arrow) == whole
+    np.testing.assert_allclose(np.asarray(reduced), expected, atol=1e-11)
+    np.testing.assert_allclose(held.cross(matrix, gone), full.T @ array @ rest, atol=1e-11)
+    inverse = full @ np.linalg.inv(expected) @ full.T
+    lifted = held.lifted(
+        decompose_arrow(reduced).pseudo_inverse() if whole else np.linalg.inv(expected)
+    )
+    np.testing.assert_allclose(lifted.full, inverse, atol=1e-11)
+    np.testing.assert_allclose(lifted @ outer, inverse @ outer, atol=1e-11)
+    rows = np.hstack(
+        (rng.normal(size=(COUNT, FIRST)), np.eye(COUNT), np.ones((COUNT, BORDER - FIRST)))
+    )
+    np.testing.assert_allclose(
+        quadratic_forms(lifted, rows), quadratic_forms(inverse, rows), rtol=1e-9
+    )
+    root = lifted.draws(np.eye(len(full)))
+    np.testing.assert_allclose(root.T @ root, inverse, atol=1e-11)
+    data = _arrow(level_penalty=0.0)
+    product = ArrowProduct(lifted, data)
+    np.testing.assert_allclose(product.diagonal(), np.diag(inverse @ np.asarray(data)), atol=1e-11)
+    levels = principal_block(lifted, matrix.levels)
+    assert whole or retained_form(levels, np.ones(COUNT), 1e-9) == (0.0, 0)
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_face_of_an_arrow_is_read_as_full_matrices_are(whole, monkeypatch):
+    """The certificate's bound on it, its part of a score and what its endpoint derivative reads.
+
+    Kills a bound, a norm or a Schur complement without the levels, the strip or a block of
+    their columns.
+    """
+    blocks, arrays = _face(whole)
+    matrix = _arrow()
+    array = np.asarray(matrix)
+    penalty = Arrow.at(np.eye(BORDER), 0.0 * matrix.C, np.full(COUNT, 0.4), FIRST)
+    formation = SimpleNamespace(
+        rows=200, chunks=1, inner=4, route="chunked", majorant=np.abs(np.diag(array))
+    )
+    slices = [slice(0, FIRST + COUNT), slice(FIRST + COUNT, len(matrix))]
+    bounds = [
+        certificate.formation_bound(
+            formation, kept, penalised, slices, face=face, reduced=face.reduce_matrix(kept)
+        )
+        for face, kept, penalised in (
+            (blocks, matrix, penalty), (arrays, array, np.asarray(penalty))
+        )
+    ]  # fmt: skip
+    assert bounds[0] == pytest.approx(bounds[1], rel=1e-10, abs=0.0)
+    rng = np.random.default_rng(3)
+    units = ScoreUnits(
+        np.where(np.arange(len(matrix)) == 0, 0.0, rng.uniform(size=len(matrix))),
+        rng.uniform(0.5, 2.0, size=len(matrix)),
+        np.zeros(len(matrix), dtype=np.intp),
+    )
+    score = rng.normal(size=len(matrix))
+    one, other = (units.relative(score, 1.0, face=face) for face in (blocks, arrays))
+    assert one == pytest.approx(other, rel=1e-10) and one > 0.0
+    held, gone = (vars(blocks)[name] for name in ("null_basis", "constraint_basis"))
+    magnitudes = np.abs(held.full).T @ score
+    np.testing.assert_allclose(blocks.reduce_magnitudes(score), magnitudes, atol=1e-13)
+    selected = replace(gone, border=gone.border[:, :0]) if gone.whole else gone
+    reduced = held.congruence(matrix)
+    inverse = decompose_arrow(reduced).pseudo_inverse() if whole else np.linalg.inv(reduced)
+    monkeypatch.setattr(endpoint_laml, "_SCHUR_COLUMNS", 11)
+    found = endpoint_laml._profiled_curvature(matrix, held, selected, inverse)
+    full = held.full, selected.full
+    expected = endpoint_laml._profiled_curvature(array, *full, np.asarray(inverse))
+    for value, reference in zip(found, expected, strict=True):
+        np.testing.assert_allclose(value, reference, rtol=1e-9, atol=1e-11)
+
+
+@pytest.mark.parametrize("share", [0.999, 1.001])
+def test_the_levels_largest_variance_is_judged_as_on_full_matrices(share):
+    """Kills a bound that leaves out the levels' own variances or what the border adds to them."""
+    matrix = _arrow()
+    inverse = decompose_arrow(matrix).pseudo_inverse()
+    block = np.asarray(inverse)[matrix.levels, matrix.levels]
+    assert inverse.levels_within(share * np.linalg.eigvalsh(block)[-1]) == (share > 1.0)
+    assert not inverse.levels_within(0.5 * inverse.pivots.max())
+    data = _arrow(level_penalty=0.0)
+    terms = (np.linalg.inv(np.asarray(matrix)) * np.asarray(data))[matrix.levels]
+    trace, size = inverse.level_trace(data)
+    assert trace == pytest.approx(terms.sum(), rel=1e-10)
+    assert size == pytest.approx(np.abs(terms).sum(), rel=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("curvature", "updated", "falls"),
+    [("up", {"g"}, ("g",)), ("down", set(), ()), ("one level down", {"g"}, ())],
+)
+def test_a_saturated_effect_is_updated_as_on_full_matrices(curvature, updated, falls):
+    """Its smoothing parameter near its largest value, where the data curve its levels up or down.
+
+    Kills an identity of levels by levels, and an effect sent to its bound though the data
+    curve a level of it down.
+    """
+    border, strip, diagonal = _parts(level_penalty=0.0)
+    sign = np.full(COUNT, -1e-3 if curvature == "down" else 1.0)
+    if curvature == "one level down":
+        sign[4] = -10.0
+    data = Arrow.at(border, 1e-3 * strip, sign * diagonal, FIRST)
+    weight = 1e9
+    shift = np.zeros(len(data))
+    shift[data.levels] = weight
+    matrix = raised(data, shift)
+    beta = 1e-9 * np.random.default_rng(5).normal(size=len(matrix))
+    found = []
+    for kept in (matrix, np.asarray(matrix)):
+        effect = EFSComponentState.identity(
+            "g", data.levels, rank=float(COUNT), lambda_value=weight, policy=LambdaPolicy.estimate()
+        )
+        blocks = isinstance(kept, Arrow)
+        decided = decompose_arrow(kept) if blocks else rank.decompose_gram(kept)
+        fit = SimpleNamespace(
+            coefficients=beta, terminal_rank=decided, coefficient_face=None,
+            terminal_penalized_curvature=kept,
+            terminal_data_curvature=data if blocks else np.asarray(data),
+        )  # fmt: skip
+        inverse = decided.pseudo_inverse()
+        update, stable = objective._stable_isolated_gfs_update(
+            (effect,), fit, inverse, wood_fasiolo_update((effect,), beta, inverse),
+            DistributionalEFSConfig(),
+        )  # fmt: skip
+        names = proposals.flat_tail_names(
+            (effect,), (("g", data.levels),), update, inverse, DistributionalEFSConfig()
+        )
+        assert blocks == ("penalty" not in vars(effect))
+        found.append((stable, names, update.raw_log_steps["g"]))
+    assert found[0][:2] == found[1][:2] == (updated, falls)
+    assert found[0][2] == pytest.approx(found[1][2], rel=1e-6)

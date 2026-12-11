@@ -84,8 +84,8 @@ from superglm.reml._compensated import _dot2_quadratic_form, _native_operand
 from superglm.reml._compensated import _nonzero_entries as _penalty_entries
 from superglm.solvers._structured.arrow import (
     Arrow,
-    ArrowRank,
     Matrix,
+    by_blocks,
     decompose_arrow,
     is_finite,
     largest_column_norm,
@@ -143,7 +143,7 @@ class _SolverContext:
     penalty_entries: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]] = field(
         init=False, repr=False, compare=False
     )
-    score_normals: NDArray[np.float64] | None = field(init=False, repr=False, compare=False)
+    score_normals: Matrix | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         penalty = self.penalty
@@ -187,6 +187,8 @@ class _DenseObservedReuseSession:
 
     def __init__(self, *, owns_design: bool = False) -> None:
         self.owns_design = owns_design
+        # The levels of the random effect whose fits keep arrows (``chunks.large_effect``).
+        self.levels: slice | None = None
         self._results: dict[
             int,
             tuple[
@@ -356,16 +358,6 @@ class _DenseObservedReuseSession:
                 score_data=_readonly(score_data),
                 formation=formation,
             )
-
-    def hand_over(self, result: DenseSolverResult) -> DenseSolverResult:
-        """``result``, read in full (``DenseSolverResult.dense``), remembered as it was."""
-        full = result.dense()
-        record = self._chunk_results.get(id(result))
-        if full is not result and record is not None:
-            self._chunk_results[id(full)] = replace(
-                record, source=self._source_reference(full, chunked=True)
-            )
-        return full
 
     def _source_reference(
         self, result: DenseSolverResult, *, chunked: bool
@@ -1089,7 +1081,7 @@ def _evaluation_error(context: _SolverContext, state: _AcceptedState) -> float:
         size += float(np.sum(np.abs(values)))
         spread += float(np.sum((unit * np.abs(score)) * (np.abs(eta) + 1.0)))
     coefficients = np.abs(state.coefficients)
-    size += 0.5 * float(coefficients @ (np.abs(context.penalty) @ coefficients))
+    size += 0.5 * float(coefficients @ (abs(context.penalty) @ coefficients))
     return float(gamma(rows + 4) * size + spread)
 
 
@@ -1841,9 +1833,9 @@ def _certified_terminal_curvature(
 _DESIGN_DEPENDENCY_TOLERANCE = 1e-7
 
 
-def _beside(decomposition: RankDecomposition, matrix: Matrix) -> Matrix:
-    """``matrix`` as a result holds it: an arrow only beside an arrow's rank."""
-    return matrix if isinstance(decomposition, ArrowRank) else np.asarray(matrix, dtype=np.float64)
+def _beside(rank: RankDecomposition, matrix: Matrix) -> Matrix:
+    """``matrix`` as a result holds it: an arrow only beside a rank that its blocks decided."""
+    return matrix if by_blocks(rank) else np.asarray(matrix, dtype=np.float64)
 
 
 def _drops_design_aliases(layout: StackedLayout, null: NDArray) -> bool:
@@ -2473,10 +2465,6 @@ def _fit_dense_fixed_lambda_core(
             decomposition = curvature.decomposition
             if decomposition is None:  # the certificate keeps an accepted decomposition
                 raise RuntimeError("terminal rank certificate lost the accepted decomposition")
-            terminal_data_curvature = _beside(decomposition, accepted_geometry.data_curvature)
-            terminal_penalized_curvature = _beside(
-                decomposition, accepted_geometry.penalized_curvature
-            )
             if decomposition.rank < decomposition.width:
                 null = decomposition.null_basis()
                 if context.coefficient_face is not None:
@@ -2538,6 +2526,8 @@ def _fit_dense_fixed_lambda_core(
             face = context.coefficient_face
             terminal_reduced_rank = decomposition
             terminal_rank = face.lift_rank_decomposition(terminal_reduced_rank)
+        terminal_data_curvature = _beside(terminal_rank, accepted_geometry.data_curvature)
+        terminal_penalized_curvature = _beside(terminal_rank, accepted_geometry.penalized_curvature)
         terminal_score_geometry = observed_geometry
         if converged and _terminal_step_improves_objective(
             context,
@@ -2601,7 +2591,7 @@ def _fit_dense_fixed_lambda_core(
             coefficients=state.coefficients,
             eta=terminal_eta,
             theta=terminal_theta,
-            penalty=_beside(decomposition, context.penalty),
+            penalty=_beside(terminal_rank, context.penalty),
             initial_penalized_optimizing_log_likelihood=initial_optimizing_objective,
             initial_penalized_log_likelihood=initial_reported_objective,
             optimizing_log_likelihood=state.optimizing_log_likelihood,

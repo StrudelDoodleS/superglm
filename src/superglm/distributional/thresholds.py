@@ -704,7 +704,8 @@ def _identified(result: Any, block: slice, gradient: NDArray) -> bool:
     face = result.coefficient_face
     if face is None:
         return bool(kept(result, "terminal_rank").is_estimable(contrast))
-    return bool(result.terminal_reduced_rank.is_estimable(np.asarray(face.null_basis).T @ contrast))
+    reduced = kept(result, "terminal_reduced_rank")
+    return bool(reduced.is_estimable(kept(face, "null_basis").T @ contrast))
 
 
 def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) -> dict[str, Any]:

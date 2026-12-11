@@ -13,10 +13,11 @@ coefficients, where the whole matrix takes ``(L + q)^3 / 3`` (Bates, Alday and K
 arXiv 2610.16671, sec. 3.6).
 
 :class:`Arrow` is the matrix, :class:`ArrowSum` the blocks of one as they are formed,
-:class:`ArrowRank` its decomposition and :class:`ArrowInverse` its inverse. They answer what
-their readers ask of an array: products, slices, the diagonal. A reader that asks for anything
-else has the full array formed (``np.asarray``), which ``conversions`` counts. The functions at the
-end serve an array and an arrow alike.
+:class:`ArrowRank` its decomposition, :class:`ArrowInverse` its inverse and :class:`ArrowBasis` a
+subspace that holds all of the levels or none. They answer what their readers ask of an array:
+products, slices, the diagonal. A reader that asks for anything else has the full array formed
+(``np.asarray``), which ``conversions`` counts. The functions at the end serve an array and an
+arrow alike.
 
 What a fit publishes is an array to whoever reads it. A class :func:`reads_in_full` the fields that
 may hold an arrow, whose array is formed at the first read; :func:`kept` is the arrow itself, for
@@ -84,6 +85,11 @@ class _Kept:
         return {name: value for name, value in vars(self).items() if name != "_full"}
 
 
+def in_full(value: Any) -> Any:
+    """What ``value`` stands for, where it is kept by its blocks."""
+    return value.full if isinstance(value, _Kept) else value
+
+
 class _FieldInFull:
     """A field that reads in full where what it holds is kept by its blocks."""
 
@@ -93,8 +99,7 @@ class _FieldInFull:
     def __get__(self, instance: Any, owner: type | None = None) -> Any:
         if instance is None:
             return self
-        held = kept(instance, self._name)
-        return held.full if isinstance(held, _Kept) else held
+        return in_full(kept(instance, self._name))
 
     def __set__(self, instance: Any, value: Any) -> None:
         vars(instance)[self._name] = value
@@ -321,7 +326,8 @@ class ArrowSum:
 class ArrowInverse(_Blocks):
     """An arrow's inverse: its border, strip and level diagonal; a block of levels when asked.
 
-    The levels' block is ``diag(pivots) + spread spread'``, whose diagonal is ``d``.
+    The levels' block is ``diag(pivots) + spread spread'``, whose diagonal is ``d``, and the
+    border ``root root'``; an arrow's own root is its triangular one, formed when asked.
     """
 
     A: NDArray
@@ -331,6 +337,7 @@ class ArrowInverse(_Blocks):
     structured_indices: NDArray
     pivots: NDArray
     spread: NDArray
+    root: NDArray | None = None
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -358,6 +365,30 @@ class ArrowInverse(_Blocks):
         crossed = self.spread.T @ self.spread
         return float(np.sum(self.pivots * (self.pivots + 2.0 * rows)) + np.sum(crossed * crossed))
 
+    def levels_within(self, bound: float) -> bool:
+        """Whether no eigenvalue of the levels' block reaches ``bound``.
+
+        ``bound I - diag(pivots) - spread spread'`` is definite where an arrow is whose Schur
+        complement it is: the levels' ``bound - pivots`` beside an identity, tied by ``spread``.
+        """
+        count = self.spread.shape[1]
+        return is_positive_definite(
+            Arrow.at(np.eye(count), self.spread, bound - self.pivots, count)
+        )
+
+    def level_trace(self, matrix: Arrow) -> tuple[float, float]:
+        """``tr((M A)_LL)`` at the levels, ``M`` this inverse, and the size of its terms."""
+        terms = (self.C * matrix.C, self.d * matrix.d)
+        return (
+            float(sum(np.sum(part) for part in terms)),
+            float(sum(np.sum(np.abs(part)) for part in terms)),
+        )
+
+    def border_root(self) -> NDArray:
+        if self.root is not None:
+            return self.root
+        return scipy.linalg.cholesky(self.A[::-1, ::-1], lower=True)[::-1, ::-1]
+
     def principal(self, columns: slice) -> Matrix:
         """The block of a run of coefficients: an inverse's again where the levels are in it."""
         within = (self.small_indices >= columns.start) & (self.small_indices < columns.stop)
@@ -368,6 +399,7 @@ class ArrowInverse(_Blocks):
             self,
             A=self.A[np.ix_(within, within)],
             C=self.C[:, within],
+            root=None,
             small_indices=self.small_indices[within] - columns.start,
             structured_indices=self.structured_indices - columns.start,
         )
@@ -387,8 +419,9 @@ class ArrowInverse(_Blocks):
         The others' from their own block ``A = R R'``, then each level's given theirs, whose
         covariance is ``diag(pivots)``.
         """
-        small, large = normals[:, self.small_indices], normals[:, self.levels]
-        root = scipy.linalg.cholesky(self.A[::-1, ::-1], lower=True)[::-1, ::-1]
+        root = self.border_root()
+        small = normals[:, self.small_indices[: root.shape[1]]]
+        large = normals[:, self.levels]
         drawn = np.empty(normals.shape)
         drawn[:, self.small_indices] = small @ root.T
         drawn[:, self.levels] = large * np.sqrt(self.pivots) - small @ self.spread.T
@@ -449,6 +482,121 @@ class ArrowProduct(_Kept):
 
     def _form(self) -> NDArray:
         return frozen(self.inverse @ self.matrix.toarray())
+
+
+@dataclass(frozen=True)
+class _Transpose:
+    basis: ArrowBasis
+
+    def __matmul__(self, values: NDArray) -> NDArray:
+        return self.basis._onto(values)
+
+
+@dataclass(frozen=True, eq=False)
+class ArrowBasis(_Kept):
+    """A basis ``N`` of some directions of an arrow's border beside every one of its levels, or none.
+
+    Its columns are ``border``'s, then the levels' own unit vectors where ``whole``. An arrow in
+    its coordinates, ``N' M N``, is an arrow again, or where it holds no level an array.
+    """
+
+    border: NDArray
+    small_indices: NDArray
+    structured_indices: NDArray
+    whole: bool
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        count = len(self.structured_indices)
+        rows, columns = self.border.shape
+        return rows + count, columns + count * self.whole
+
+    @property
+    def levels(self) -> slice:
+        first = int(self.structured_indices[0])
+        return slice(first, first + len(self.structured_indices))
+
+    @property
+    def T(self) -> _Transpose:
+        return _Transpose(self)
+
+    def __abs__(self) -> ArrowBasis:
+        return replace(self, border=np.abs(self.border))
+
+    def __matmul__(self, values: NDArray) -> NDArray:
+        if len(values) != self.shape[1]:
+            raise ValueError("values do not match the basis")
+        held = self.border.shape[1]
+        product = np.zeros((self.shape[0], *values.shape[1:]))
+        product[self.small_indices] = self.border @ values[:held]
+        if self.whole:
+            product[self.structured_indices] = values[held:]
+        return product
+
+    def _onto(self, values: NDArray) -> NDArray:
+        """``N' values``."""
+        if len(values) != self.shape[0]:
+            raise ValueError("values do not match the basis")
+        parts = [self.border.T @ values[self.small_indices]]
+        if self.whole:
+            parts.append(values[self.structured_indices])
+        return np.concatenate(parts)
+
+    def congruence(self, matrix: Arrow) -> Matrix:
+        """``N' M N``."""
+        border = self.border.T @ matrix.A @ self.border
+        border = _read_only(0.5 * (border + border.T))
+        if not self.whole:
+            return border
+        return Arrow.at(border, matrix.C @ self.border, matrix.d, len(border))
+
+    def cross(self, matrix: Arrow, other: ArrowBasis) -> NDArray:
+        """``N' M O`` for another basis ``O``, the levels in one of the two at most."""
+        block = self.border.T @ matrix.A @ other.border
+        if self.whole:
+            block = np.vstack((block, matrix.C @ other.border))
+        if other.whole:
+            block = np.hstack((block, self.border.T @ matrix.C.T))
+        return block
+
+    def lifted(self, inverse: Matrix) -> ArrowInverse:
+        """``N G N'`` for an inverse ``G`` in these coordinates: an arrow's where they hold the levels."""
+        rows, held = self.border.shape
+        count = len(self.structured_indices)
+        if self.whole:
+            small, root = inverse.A, inverse.border_root()
+            strip, diagonal = inverse.C @ self.border.T, inverse.d
+            pivots, spread = inverse.pivots, inverse.spread
+        else:
+            small = inverse  # of any rank
+            values, vectors = np.linalg.eigh(small)
+            root = vectors * np.sqrt(np.maximum(values, 0.0))
+            strip, diagonal = np.zeros((count, rows)), np.zeros(count)
+            pivots, spread = diagonal, np.zeros((count, held))
+        border = self.border @ small @ self.border.T
+        return ArrowInverse(
+            0.5 * (border + border.T),
+            strip,
+            diagonal,
+            self.small_indices,
+            self.structured_indices,
+            pivots,
+            spread,
+            self.border @ root,
+        )
+
+    def images(self, transform: Callable[[NDArray], NDArray]) -> ArrowBasis:
+        """An orthonormal basis of the columns' images under ``transform``.
+
+        It scales a level by itself and takes the border's columns to others of the border.
+        """
+        columns = np.zeros((self.shape[0], self.border.shape[1]))
+        columns[self.small_indices] = self.border
+        return replace(self, border=np.linalg.qr(transform(columns)[self.small_indices])[0])
+
+    def _form(self) -> NDArray:
+        _Blocks.conversions += self.whole
+        return frozen(self @ np.eye(self.shape[1]))
 
 
 @dataclass(frozen=True, eq=False)
@@ -676,9 +824,14 @@ def is_positive_definite(matrix: Arrow) -> bool:
 # Questions asked of an array or of an arrow.
 
 
+def by_blocks(value: Any) -> bool:
+    """Whether something is kept by its blocks, and reads in full only when asked to."""
+    return isinstance(value, _Kept)
+
+
 def levels_of(matrix: Matrix) -> slice | None:
-    """The levels of an arrow; None for an array."""
-    return matrix.levels if isinstance(matrix, Arrow) else None
+    """The levels of an arrow or of its inverse; None for an array."""
+    return matrix.levels if isinstance(matrix, _Blocks) else None
 
 
 def is_finite(matrix: Matrix) -> bool:
@@ -754,6 +907,13 @@ def principal_block(matrix: Matrix, columns: slice) -> Matrix:
     return np.ascontiguousarray(matrix[columns, columns])
 
 
+def quadratic_form(matrix: Matrix, values: NDArray) -> float:
+    """``values' M values``."""
+    if isinstance(matrix, Arrow):
+        return float(values @ (matrix @ values))
+    return float(values @ matrix @ values)
+
+
 def quadratic_forms(matrix: Matrix, rows: NDArray) -> NDArray:
     """``x' M x`` of each row ``x``."""
     if isinstance(matrix, ArrowInverse):
@@ -764,6 +924,8 @@ def quadratic_forms(matrix: Matrix, rows: NDArray) -> NDArray:
 def retained_form(matrix: Matrix, values: NDArray, tolerance: float) -> tuple[float, int]:
     """``values' M^+ values`` and the rank of ``M^+``: the eigenvalues past ``tolerance`` of the largest."""
     if isinstance(matrix, ArrowInverse):
+        if not np.any(matrix.diagonal()):  # a semidefinite matrix of zeros
+            return 0.0, 0
         form = matrix.definite_form(values, tolerance)
         if form is not None:
             return form, len(values)
@@ -791,14 +953,17 @@ def largest_column_norm(matrix: Matrix) -> float:
 
 __all__ = [
     "Arrow",
+    "ArrowBasis",
     "ArrowInverse",
     "ArrowProduct",
     "ArrowRank",
     "ArrowSum",
     "Matrix",
     "add_block",
+    "by_blocks",
     "decompose_arrow",
     "frobenius_norm",
+    "in_full",
     "is_finite",
     "is_positive_definite",
     "kept",
@@ -806,6 +971,7 @@ __all__ = [
     "levels_of",
     "principal_block",
     "proved_indefinite",
+    "quadratic_form",
     "quadratic_forms",
     "raised",
     "reads_in_full",

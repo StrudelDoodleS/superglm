@@ -637,6 +637,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/smoothing/endpoint_direction.py::_curvature_packed": (
         "test_distributional_gaussian_preparation.py::test_derived_curvature_dispatch_owns_bounded_children_and_refreshes"
     ),
+    "distributional/smoothing/endpoint_laml.py::_profiled_curvature": (
+        "test_lss_large_effect.py::test_a_face_of_an_arrow_is_read_as_full_matrices_are"
+    ),
     "distributional/solver/_joint_tables.py::JointTables.add_rows": (
         "test_distributional_joint_tables.py::test_one_set_of_tables_reads_what_the_group_routes_form"
     ),

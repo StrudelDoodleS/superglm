@@ -527,8 +527,10 @@ def _block_coefficients_estimable(solver_result: DenseSolverResult, block: slice
     if face is None:
         estimable = kept(solver_result, "terminal_rank").coefficient_estimable()
         return bool(estimable[block].all())
-    reduced = solver_result.terminal_reduced_rank
-    return all(reduced.is_estimable(face.null_basis[j]) for j in range(block.start, block.stop))
+    reduced = kept(solver_result, "terminal_reduced_rank")
+    return reduced.rank == reduced.width or all(
+        reduced.is_estimable(face.null_basis[j]) for j in range(block.start, block.stop)
+    )
 
 
 def _limit_row_disclosure(
@@ -652,7 +654,8 @@ def _wall_decision(
     if face is None:
         dropped = rank.null_basis()
     else:
-        dropped = face.null_basis @ solver_result.terminal_reduced_rank.null_basis()
+        reduced = kept(solver_result, "terminal_reduced_rank")
+        dropped = kept(face, "null_basis") @ reduced.null_basis()
     last = np.where(
         rows.upper_side,
         np.nextafter(rows.upper, rows.lower),

@@ -481,9 +481,7 @@ class _SmoothingSearch:
         self.chunk_size = None if chunk_size is None else layout_chunk_size(layout, chunk_size)
         self.phase_recorder = phase_recorder
         self.reuse_session = _DenseObservedReuseSession(owns_design=True)
-        # The levels of the large random effect that the search's fits eliminate first, until
-        # ``_hand_over``; None keeps full matrices throughout.
-        self.levels = large_effect(
+        self.reuse_session.levels = large_effect(
             layout,
             self.reuse_session.pass_factors(),
             chunk_size=chunk_size,
@@ -580,11 +578,10 @@ class _SmoothingSearch:
                 chunk_size=self.chunk_size,
                 reuse_session=self.reuse_session,
                 phase_recorder=self.phase_recorder,
-                levels=self.levels,
             )
             if lambda_units:
                 self.outer_config = replace(self.outer_config, lambda_units=lambda_units)
-            initial_penalty = self.layout.penalty_matrix(current_lambdas, self.levels)
+            initial_penalty = self.layout.penalty_matrix(current_lambdas, self.reuse_session.levels)
         self.initial_lambdas = dict(current_lambdas)
         initial_fit = fit_dense_fixed_lambda(
             self.family,
@@ -696,17 +693,13 @@ class _SmoothingSearch:
         return self._adopt(self._evidence_at(self.state.lambdas, self.state.fit, memo))
 
     def _hand_over(self) -> None:
-        """The accepted fit reads in full, and every fit after it keeps full matrices.
+        """The accepted fit reads in full, at every entry that holds it: a result publishes arrays.
 
-        The caps' assessment reads a fit in more ways than a round or the finish does, and
-        what a result publishes is arrays. The past fits keep no matrices
-        (``compact_coefficient_history``).
+        The past fits keep no matrices (``compact_coefficient_history``).
         """
-        if self.levels is None:
-            return
-        self.levels = None
-        fit = self.reuse_session.hand_over(self.state.fit)
-        self.coefficient_fits[self.state.terminal_fit_index] = fit
+        last = self.state.fit
+        fit = last.dense()
+        self.coefficient_fits[:] = [fit if held is last else held for held in self.coefficient_fits]
         self.state = replace(self.state, fit=fit)
 
     def _append_fits(self, fits: Sequence[DenseSolverResult]) -> tuple[int, ...]:
@@ -842,7 +835,6 @@ class _SmoothingSearch:
         self,
     ) -> tuple[_FacePromotion | None, _FaceDirectionAttempt | _JointFaceDirectionAttempt | None]:
         """Assess the pressed caps jointly, or one by one when the joint assessor has no answer."""
-        self._hand_over()
         for assess in (_try_joint_exact_face, _try_exact_face):
             promotion, attempt = assess(
                 self.family,
@@ -1154,7 +1146,9 @@ class _SmoothingSearch:
                 (
                     name,
                     _optional_penalty_face(
-                        self.layout, tuple(item for item in face.component_names if item != name)
+                        self.layout,
+                        tuple(item for item in face.component_names if item != name),
+                        self.reuse_session,
                     ),
                 )
                 for name in face.component_names
@@ -1564,7 +1558,6 @@ class _SmoothingSearch:
             cap_tolerance=self.outer_config.tolerance,
             endpoint_trial=self._endpoint_names,
             entry=self._take_entry(),
-            levels=self.levels,
         )
 
     def _take_entry(self) -> EntryGradient | None:
@@ -1952,7 +1945,6 @@ class _SmoothingSearch:
                 config=self.inner_config,
                 chunk_size=self.chunk_size,
                 phase_recorder=self.phase_recorder,
-                levels=self.levels,
                 _reuse_session=self.reuse_session,
                 _reuse_source=self.state.fit,
             )

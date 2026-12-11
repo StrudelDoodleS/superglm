@@ -498,11 +498,11 @@ def _admits_penalty_hessian(fit: DenseSolverResult) -> bool:
     if rank is None or rank.rank == 0:
         return rank is not None
     curvature: Matrix = fit.terminal_penalized_curvature + fit.terminal_data_curvature
+    if face is not None:
+        curvature = face.reduce_matrix(curvature)
     if isinstance(curvature, Arrow):  # every direction is retained
         with np.errstate(over="ignore", invalid="ignore"):
             return is_positive_definite(curvature.scaled(rank.column_scale))
-    if face is not None:
-        curvature = face.reduce_matrix(curvature)
     scale = np.asarray(rank.column_scale, dtype=np.float64)
     kept = scale > 0.0
     scale = scale[kept]
@@ -540,7 +540,6 @@ class _TrialFitter:
         chunk_size: ChunkSize | None,
         phase_recorder: FitPhaseRecorder | None,
         reuse_session: _DenseObservedReuseSession,
-        levels: slice | None = None,
     ) -> None:
         self.family = family
         self.layout = layout
@@ -552,7 +551,6 @@ class _TrialFitter:
         self.chunk_size = chunk_size
         self.phase_recorder = phase_recorder
         self.reuse_session = reuse_session
-        self.levels = levels
 
     @property
     def tolerance(self) -> float:
@@ -578,7 +576,6 @@ class _TrialFitter:
                 config=self.config,
                 chunk_size=self.chunk_size,
                 phase_recorder=self.phase_recorder,
-                levels=self.levels,
                 _reuse_session=self.reuse_session,
                 _reuse_source=reuse_source,
             )
@@ -962,7 +959,6 @@ def run_newton_endgame(
     endpoint_trial: Callable[[EndgameState, Mapping[str, float], tuple[str, ...]], tuple[str, ...]]
     | None = None,
     entry: EntryGradient | None = None,
-    levels: slice | None = None,
 ) -> NewtonEndgameOutcome:
     """Damped Newton on the exact LAML gradient from an accepted smoothing state.
 
@@ -1024,8 +1020,7 @@ def run_newton_endgame(
     tolerance, which leaves the sign of its step undetermined.
 
     ``entry`` is a gradient pass already taken at ``state``'s fit; the first
-    iteration uses it in place of its own. ``levels`` are those of the random effect
-    the trial fits eliminate first (``chunks.large_effect``).
+    iteration uses it in place of its own.
     """
     config = efs_config
     stationary = config.outer == "efs+stationary"
@@ -1048,7 +1043,6 @@ def run_newton_endgame(
         chunk_size=chunk_size,
         phase_recorder=phase_recorder,
         reuse_session=reuse_session,
-        levels=levels,
     )
     if entry is not None and entry.fit is not state.fit:
         entry = None

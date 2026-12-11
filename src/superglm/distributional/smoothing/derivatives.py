@@ -102,7 +102,7 @@ from superglm.reml.penalty_algebra import (
     _compute_penalty_logdet_evaluation,
     _PenaltyLogdetEvaluation,
 )
-from superglm.solvers._structured.arrow import ArrowInverse, Matrix, kept
+from superglm.solvers._structured.arrow import Matrix, kept, levels_of
 
 _PackedRows = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
@@ -815,8 +815,7 @@ def _penalty_traces(
     slices = [component.coefficient_slice for component in estimated]
     count = range(len(estimated))
     # An arrow's inverse is not read over its levels, whose penalty is the identity.
-    levels = inverse.levels if isinstance(inverse, ArrowInverse) else None
-    whole = [k for k in count if slices[k] == levels]
+    whole = [k for k in count if slices[k] == levels_of(inverse)]
 
     def penalised(k: int, ell: int) -> NDArray[np.float64]:
         """``(H^-1)_kl S_l``."""
@@ -1593,7 +1592,7 @@ def _endpoint_rows(
             y,
             likelihood_plan,
             fit=fit,
-            inverse=np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64),
+            inverse=fit.terminal_pseudo_inverse(),
             dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
             tables=tables,
             differenced=(UnsupportedLikelihoodContractError,),

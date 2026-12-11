@@ -35,7 +35,14 @@ import superglm.distributional.solver.chunks as chunking
 from superglm.distributional.solver._formation import AbsDesign, CurvatureFormation, gamma
 from superglm.distributional.solver.curvature import CurvatureDecision
 from superglm.distributional.solver.packing import packed_pairs
-from superglm.solvers._structured.arrow import Arrow, ArrowRank, Matrix, row_counts
+from superglm.solvers._structured.arrow import (
+    Arrow,
+    ArrowBasis,
+    ArrowRank,
+    Matrix,
+    kept,
+    row_counts,
+)
 from superglm.solvers.rank import (
     SymmetricGreyProjection,
     decompose_gram,
@@ -72,7 +79,7 @@ def formation_bound(
     blocks: Iterable[slice],
     *,
     face=None,
-    reduced: NDArray | None = None,
+    reduced: Matrix | None = None,
 ) -> float:
     """``>= ||D^-1 (G - H) D^-1||_2``, ``D = diag(sqrt(diag G))``, for the matrix the policy decides.
 
@@ -147,25 +154,34 @@ def formation_bound(
     full = _up(gamma(roundings) * _up(data + penalty_norm) * (1.0 + gamma(2)))
     if face is None:
         return full
-    matrix = np.asarray(penalized, dtype=np.float64)
-    reduced_diagonal = np.diag(np.asarray(reduced, dtype=np.float64))
-    null = np.asarray(face.null_basis, dtype=np.float64)
+    null = kept(face, "null_basis")
+    by_arrow = isinstance(null, ArrowBasis) and isinstance(penalized, Arrow)
+    if not by_arrow:
+        null = np.asarray(face.null_basis, dtype=np.float64)
+    reduced_diagonal = reduced.diagonal()
     # A face direction supported only on columns no row or penalty entry
     # touches is an exactly zero reduced column, inactive as those columns are.
-    reduced_active = np.any(null[active] != 0.0, axis=0)
+    reduced_active = abs(null).T @ active.astype(np.float64) > 0.0
     if np.any(reduced_diagonal[reduced_active] <= 0.0):
         return math.inf
     reduced_reciprocal = np.zeros_like(reduced_diagonal)
     reduced_reciprocal[reduced_active] = 1.0 / np.sqrt(reduced_diagonal[reduced_active])
-    lift = np.abs(np.sqrt(diagonal)[:, None] * null * reduced_reciprocal[None, :])
-    lift_norm = _up(_column_sum_bound(lift) * _column_sum_bound(lift.T) * (1.0 + gamma(8)))
-    weighted = np.abs(null) * reduced_reciprocal[None, :]
-    reduction = weighted.T @ (np.abs(matrix) @ weighted)
-    rounding = _up(
-        gamma(2 * matrix.shape[0] + 2)
-        * _column_sum_bound(reduction)
-        * (1.0 + gamma(2 * matrix.shape[0] + 4))
-    )
+    width = len(diagonal)
+    if by_arrow:
+        # The columns' sums, and the rows', by a product each: at most ``width + 4`` roundings.
+        sides = np.sqrt(diagonal), reduced_reciprocal
+        columns, rows = abs(null).T @ sides[0] * sides[1], abs(null) @ sides[1] * sides[0]
+        lift_norm = _up(float(np.max(columns) * np.max(rows)) * (1.0 + 3.0 * gamma(width + 4)))
+        reduction_norm = _scaled_penalty_bound(
+            abs(null).congruence(abs(penalized)), reduced_reciprocal
+        )
+    else:
+        lift = np.abs(np.sqrt(diagonal)[:, None] * null * reduced_reciprocal[None, :])
+        lift_norm = _up(_column_sum_bound(lift) * _column_sum_bound(lift.T) * (1.0 + gamma(8)))
+        weighted = np.abs(null) * reduced_reciprocal[None, :]
+        matrix = np.asarray(penalized, dtype=np.float64)
+        reduction_norm = _column_sum_bound(weighted.T @ (np.abs(matrix) @ weighted))
+    rounding = _up(gamma(2 * width + 2) * reduction_norm * (1.0 + gamma(2 * width + 4)))
     return _up(_up(full * lift_norm) + rounding)
 
 

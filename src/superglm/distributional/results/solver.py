@@ -26,8 +26,10 @@ from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.solvers._structured.arrow import (
     Arrow,
     ArrowInverse,
+    ArrowProduct,
     ArrowRank,
     Matrix,
+    by_blocks,
     decompose_arrow,
     frobenius_norm,
     is_finite,
@@ -103,8 +105,14 @@ class RetainedCoordinates:
     def constraint_basis(self) -> NDArray[np.float64]:
         return np.eye(self.dropped.size)[:, self.dropped]
 
+    def normals(self, transform) -> NDArray[np.float64]:
+        return np.linalg.qr(transform(self.constraint_basis))[0]
+
     def reduce_vector(self, values: NDArray) -> NDArray[np.float64]:
         return np.asarray(values, dtype=np.float64)[~self.dropped]
+
+    def reduce_magnitudes(self, values: NDArray) -> NDArray[np.float64]:
+        return np.abs(self.null_basis).T @ values
 
     def reduce_matrix(self, values: NDArray) -> NDArray[np.float64]:
         kept = ~self.dropped
@@ -127,7 +135,7 @@ def _score_within_rounding_floor(
     objective: float,
     tolerance: float,
     score_units: ScoreUnits | None = None,
-    score_normals: NDArray | None = None,
+    score_normals: Matrix | None = None,
 ) -> bool:
     """Return whether the retained score is within its rounding floor and moves nothing.
 
@@ -171,7 +179,7 @@ def _score_within_rounding_floor(
         roundings = int(np.max(nonzeros, initial=0)) + 4
         if face is not None:
             reduction = width * unit_roundoff / (1.0 - width * unit_roundoff)
-            floor = np.abs(face.null_basis).T @ (floor + reduction * absolute_score)
+            floor = face.reduce_magnitudes(floor + reduction * absolute_score)
             roundings += width + 2
         # Every term is nonnegative, so the computed floor is at most gamma_m
         # low for the m roundings that formed it; restore it outward.
@@ -584,6 +592,13 @@ def _newton_step_is_within_evaluation_error(
     )
 
 
+def _retained_rank(curvature: Matrix, config: DenseSolverConfig) -> RankDecomposition:
+    """A curvature's decomposition: an arrow's own, or the full matrix's where that does not decide."""
+    tolerance = config.residual_tolerance
+    rank = decompose_arrow(curvature, residual_tol=tolerance) if by_blocks(curvature) else None
+    return decompose_gram(np.asarray(curvature), residual_tol=tolerance) if rank is None else rank
+
+
 def _validate_resolution_limited_stationarity(
     *,
     config: DenseSolverConfig,
@@ -632,10 +647,7 @@ def _validate_resolution_limited_stationarity(
             "resolution-limited stationarity requires the retained score above tolerance"
         )
     try:
-        reconstructed_rank = decompose_gram(
-            retained_curvature,
-            residual_tol=config.residual_tolerance,
-        )
+        reconstructed_rank = _retained_rank(retained_curvature, config)
         stored_correction = retained_rank.solve(retained_score)
         correction = reconstructed_rank.solve(retained_score)
     except (TypeError, ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
@@ -757,14 +769,16 @@ class DenseSolverResult:
 
     def dense(self) -> DenseSolverResult:
         """This fit with its matrices and rank in full, formed when first read."""
-        rank = kept(self, "terminal_rank")
-        if not isinstance(rank, ArrowRank):
+        if not by_blocks(kept(self, "terminal_rank")):
             return self
         full = object.__new__(_FitReadInFull)
         vars(full).update(vars(self))
-        vars(full)["terminal_curvature"] = replace(
-            self.terminal_curvature, condition_estimate=rank.condition_estimate()
-        )
+        face = self.coefficient_face
+        decided = kept(self, "terminal_rank" if face is None else "terminal_reduced_rank")
+        if isinstance(decided, ArrowRank):
+            vars(full)["terminal_curvature"] = replace(
+                self.terminal_curvature, condition_estimate=decided.condition_estimate()
+            )
         return full
 
     @property
@@ -784,23 +798,25 @@ class DenseSolverResult:
             raise ValueError("rhs must match the full coefficient space")
         if self.coefficient_face is None:
             return kept(self, "terminal_rank").solve(values)
-        assert self.terminal_reduced_rank is not None
-        basis = self.coefficient_face.null_basis
-        return basis @ self.terminal_reduced_rank.solve(basis.T @ values)
+        if isinstance(values, Arrow):
+            return ArrowProduct(self.terminal_pseudo_inverse(), values)
+        basis = kept(self.coefficient_face, "null_basis")
+        return basis @ kept(self, "terminal_reduced_rank").solve(basis.T @ values)
 
     def terminal_pseudo_inverse(self) -> Matrix:
         """Return covariance on the fitted face, lifted to full coordinates."""
         if self.coefficient_face is None:
             return kept(self, "terminal_rank").pseudo_inverse()
-        assert self.terminal_reduced_rank is not None
-        reduced = self.terminal_reduced_rank.pseudo_inverse()
-        basis = self.coefficient_face.null_basis
-        inverse = basis @ reduced @ basis.T
-        return 0.5 * (inverse + inverse.T)
+        reduced = kept(self, "terminal_reduced_rank").pseudo_inverse()
+        return self.coefficient_face.lift_inverse(reduced)
 
 
 @reads_in_full(
-    "penalty", "terminal_data_curvature", "terminal_penalized_curvature", "terminal_rank"
+    "penalty",
+    "terminal_data_curvature",
+    "terminal_penalized_curvature",
+    "terminal_rank",
+    "terminal_reduced_rank",
 )
 class _FitReadInFull(DenseSolverResult):
     """A fit that left its search on arrows: the same fit, read in full."""

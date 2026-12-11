@@ -311,10 +311,10 @@ def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch
     search.aitken = "available"
     search.endgame_stationary = False
     search.newton_budget = 1
-    search.levels = None
 
     rank = SimpleNamespace(width=1, rank=1, parameter_null_basis=None)
     fit = SimpleNamespace(terminal_curvature=None, terminal_rank=rank)
+    fit.dense = lambda: fit
     evidence = loop._FreshRawEvidence((), (_X,), None, 1.0e-6, (), ())
     search.coefficient_fits = [fit, fit]
     search.state = loop.EndgameState(search.initial_lambdas, fit, 20.0, None, evidence, 0)

@@ -11,6 +11,7 @@ import numpy as np
 from superglm._roundoff import UNIT_ROUNDOFF
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.reml.penalty_algebra import _PenaltyLogdetEvaluation, penalty_component_dense_matrix
+from superglm.solvers._structured.arrow import ArrowBasis, kept
 from superglm.types import PenaltyComponent
 
 
@@ -74,7 +75,10 @@ def _finite_penalty_evaluation_from_components(
         _evaluate_penalty_summary,
         _matmul_enclosed,
     )
-    from superglm.reml.penalty_algebra import _context_geometry
+    from superglm.reml.penalty_algebra import (
+        _compute_penalty_logdet_evaluation,
+        _context_geometry,
+    )
     from superglm.reml.penalty_support import (
         PenaltyNumericalError,
         _component_root,
@@ -85,6 +89,15 @@ def _finite_penalty_evaluation_from_components(
         component for component in components if component.name not in face.component_names
     )
     groups = _projected_penalty_group_indices(finite_components)
+    if isinstance(kept(face, "null_basis"), ArrowBasis):
+        # A face's blocks are its own, so its basis only turns the others', whose penalties'
+        # determinants no turn changes.
+        try:
+            return _compute_penalty_logdet_evaluation(dict(resolved), list(finite_components))
+        except PenaltyNumericalError as evidence:
+            raise EndpointLaplaceError(
+                "finite penalty geometry could not be certified on this face"
+            ) from evidence
     if any(
         _context_geometry([finite_components[index] for index in indices]) is not None
         for indices in groups

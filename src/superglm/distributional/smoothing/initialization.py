@@ -120,7 +120,6 @@ def prepare_distributional_initialization(
     chunk_size: ChunkSize | None,
     reuse_session: _DenseObservedReuseSession,
     phase_recorder: FitPhaseRecorder | None,
-    levels: slice | None = None,
 ) -> tuple[dict[str, float], NDArray | None, tuple[tuple[str, float], ...]]:
     """Resolve overrides, then calibrate missing starts at admitted coefficients.
 
@@ -133,9 +132,9 @@ def prepare_distributional_initialization(
     predictor at the starting coefficients, one row at a time. Families without
     expected information have none, and every component then keeps the unit
     box. Estimated starts are clipped to their component's box, and the
-    starting coefficients that pass computes are returned for the first fit. ``levels`` are
-    the search's (``chunks.large_effect``).
+    starting coefficients that pass computes are returned for the first fit.
     """
+    levels = reuse_session.levels
     if config.initial_lambda is not None:
         resolved = initialize_distributional_lambdas(layout, supplied, config)
     else:

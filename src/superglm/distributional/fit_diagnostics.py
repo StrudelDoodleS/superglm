@@ -1730,7 +1730,7 @@ def _analyze_numerics(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding
         width = context.layout.n_coefficients
         coordinate_space = "full"
     else:
-        reduced_rank = fit.terminal_reduced_rank
+        reduced_rank = kept(fit, "terminal_reduced_rank")
         if reduced_rank is None:
             raise ValueError("accepted coefficient face lacks reduced-rank evidence")
         rank = reduced_rank.rank
