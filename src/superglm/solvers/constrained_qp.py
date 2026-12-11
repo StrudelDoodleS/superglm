@@ -411,7 +411,13 @@ def _stationarity_certificate(
     h_action = h_action / objective_scale
     g_action = g_action / objective_scale
     own = np.maximum(h_action, g_action)
-    objective_action = h_action + g_action
+    # ``g`` holds inner products with columns whose norms are the roots of ``H``'s diagonal, so
+    # its rounding goes with those norms (Higham 2002, section 3.1). On a coefficient that no
+    # other moves, that is far more than a rounding of ``H beta`` and ``g`` there.
+    norm = np.sqrt(np.maximum(np.diagonal(H), 0.0))
+    norm = norm / max(_maximum(norm, 0.0), _SQRT_TINY)
+    per_norm = np.divide(own, norm, out=np.zeros_like(own), where=norm > _SQRT_TINY)
+    objective_action = h_action + g_action + norm * _maximum(per_norm, 0.0)
     row_scale = np.maximum.reduce(np.abs(active_matrix), axis=1, initial=0.0)
     rows = np.divide(
         active_matrix,
