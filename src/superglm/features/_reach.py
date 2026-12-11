@@ -41,9 +41,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import pairwise
 from types import MappingProxyType
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -58,10 +59,18 @@ from superglm.features._change_point_rows import (
     change_point_rows,
     change_points_of,
 )
+from superglm.features._spline_ranges import derivative_design
 from superglm.features._spline_subclass_ops import has_natural_ends, placed_pieces, placed_rules
 from superglm.features._stretch import held_taper, stretch_rows
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import CONSTRAINT_KINDS, reaches_interactions, rules_of
+from superglm.features.given_curve import (
+    GivenCurve,
+    _levels,
+    given_slice,
+    refuse_unmeetable,
+    side_by_side,
+)
 from superglm.features.points import columns, points_of
 from superglm.features.spline import (
     BSplineSmooth,
@@ -134,7 +143,8 @@ class Corners:
     corners whose curve is read at a held value of the term, or is on a stretch of
     it. ``within`` is the partner's range the corners span, given where the
     interaction runs on past it, and ``spans`` where on a spline partner's column
-    each corner carries weight.
+    each corner carries weight. ``weights`` reads those weights, after that of the
+    interaction left out, with their knots and degree, unless some level is held.
     """
 
     partner: Hashable
@@ -144,6 +154,7 @@ class Corners:
     held: Mapping[int, Hold] = field(default_factory=dict)
     within: tuple[float, float] | None = None
     spans: Spans | None = None
+    weights: tuple[Callable[[NDArray], NDArray], NDArray, int] | None = None
 
 
 def spline_partner(
@@ -169,6 +180,7 @@ def spline_partner(
     # Past its range a spline reads the range's end.
     start = np.where(knots[:n_basis] <= domain[0], -np.inf, knots[:n_basis])
     stop = np.where(knots[degree + 1 :] >= domain[1], np.inf, knots[degree + 1 :])
+    kept = np.ones(n_basis, dtype=bool)
     if inside is not None:
         # On the stretch the weights are the spline's, non-negative and summing to one. Outside
         # they are zero, and a held curve tapered to the stretch's end has a share of them. They
@@ -176,7 +188,6 @@ def spline_partner(
         # the interaction left out: the rule at the corners holds on both sides of each end.
         # A fade holds the ``degree`` coefficients at its end at zero: that same corner.
         lo, hi, levels = inside
-        kept = np.ones(n_basis, dtype=bool)
         if not levels:
             kept[:degree] = np.isinf(lo)
             kept[n_basis - degree :] &= np.isinf(hi)
@@ -184,11 +195,17 @@ def spline_partner(
         corner = np.append(np.where(kept, np.cumsum(kept), 0), [0, 0])
         start = np.append(np.maximum(start, lo), [-np.inf, hi])
         stop = np.append(np.minimum(stop, hi), [lo, np.inf])
+
+    def weights(z: NDArray) -> NDArray:
+        own = derivative_design(knots, degree, np.clip(z, *domain), 0)[:, kept]
+        return np.column_stack([1.0 - own.sum(axis=1), own])
+
     return reads, dict(
         partner=("spline", column, degree, knots.tobytes(), inside),
         count=len(reads) + (inside is not None),
         absent=inside is not None,
         spans=None if held else Spans(column, corner, start, stop),
+        weights=None if held else (weights, knots, degree),
     )
 
 
@@ -255,6 +272,7 @@ class _SplineRows:
         cap = next((rule for rule in rules if rule.kind == "cap"), None)
         self.cap = None if cap is None else cap._log_bounds
         self.mean = spec._training_basis_mean
+        self.given = spec._given if rules.against else None
         self.monotone = any(
             rule.kind in ("increasing", "decreasing") and rule.stretch == (None, None)
             for rule in rules
@@ -301,7 +319,7 @@ class _SplineRows:
         cap is stated on the whole range, each corner's curve read at its held
         value and measured against its own training mean.
         """
-        if _on_a_stretch(holds) or self.points:
+        if _on_a_stretch(holds) or self.points or self.given is not None:
             return self._together(holds, alone)
         flats = [piece for piece in self.pieces if piece[0] == "flat"]
         still = np.zeros((0, self.n_basis))
@@ -384,7 +402,7 @@ class _SplineRows:
         self, holds: Sequence[Hold], alone: Sequence[bool]
     ) -> tuple[NDArray, list[NDArray], NDArray]:
         """``slice_rows`` with a corner on a stretch of the term, whose curve has its own knots,
-        or with a point on the term, which every slice has.
+        or with a point on the term, which every slice has, or against a given curve.
 
         ``_joint_rows`` states the rows on every curve's coefficients side by side. One that a
         corner ``alone`` at its partner's value does not enter, as outside its stretch, is a
@@ -404,7 +422,8 @@ class _SplineRows:
                     curves.append(stretch_rows(margin, held) * fade[:, None])
             return np.hstack(curves)
 
-        rows = _shape_rule_rows.scaled_rows(*self._joint_rows(read, holds))
+        log = self.given is not None
+        rows = _shape_rule_rows.scaled_rows(*self._joint_rows(read, holds), log)
         widths = [self.n_basis + len(self.points)]
         widths += [(hold.margin or self.spec)._n_basis for hold in holds]
         own, *moved = np.split(rows.A, np.cumsum(widths)[:-1], axis=1)
@@ -442,7 +461,9 @@ class _SplineRows:
         cuts = np.unique(np.concatenate(knots))
         beside = _shape_rule_rows.knot_rounding(self.knots)
         A, b = [], []
-        capped = [read(np.array(self.domain))] if self.monotone or self.points else []
+        capped: list[tuple[NDArray, Any]] = []
+        if self.given is None and (self.monotone or self.points):
+            capped.append((read(np.array(self.domain)), 0.0))
         for s, e in pairwise(sorted(set(ends))):
             inner = cuts[(cuts > s + beside) & (cuts < e - beside)]
             inner = inner[np.diff(inner, prepend=-np.inf) > beside]
@@ -464,15 +485,22 @@ class _SplineRows:
             )
             A.append(rows.A @ to_spline)
             b.append(rows.b)
-            if self.cap is not None and not self.monotone:
+            if self.given is not None:
+                values, given = _shape_rule_rows.rows_beside(
+                    read, cuts, self.degree, s, last, self.given, _REACH_INTERVALS
+                )
+                capped.append((values, given[:, 0] - self.spec._given_mean))
+            elif self.cap is not None and not self.monotone:
                 inside, _ = _shape_rule_rows.inside_coefficients(
                     t, self.degree, s, e, intervals=_REACH_INTERVALS
                 )
-                capped.append(inside @ to_spline)
+                capped.append((inside @ to_spline, 0.0))
         if self.cap is not None:
-            values = np.vstack(capped) - np.concatenate([self.mean, *(h.mean for h in holds)])
+            values = np.vstack([each for each, _ in capped])
+            values -= np.concatenate([self.mean, *(h.mean for h in holds)])
+            middle = np.concatenate([np.full(len(each), at) for each, at in capped])
             A += [values, -values]
-            b += [np.full(len(values), bound) for bound in (self.cap[0], -self.cap[1])]
+            b += [self.cap[0] + middle, -self.cap[1] - middle]
         return np.vstack(A), np.concatenate(b)
 
     def bend_rows(self, hold: Hold) -> NDArray:
@@ -673,9 +701,17 @@ def attach_reaching_rows(
         spec = specs[name]
         if not reaches_interactions(spec):
             continue
-        if not any(name in ispec.parent_names for ispec in interaction_specs.values()):
-            continue
         rules = rules_of(spec).describe()
+        parents = [i.parent_names for i in interaction_specs.values() if name in i.parent_names]
+        others = {other for pair in parents for other in pair} - {name}
+        for other, *_ in spec._given_crossed if rules_of(spec).against else ():
+            if other not in others:
+                raise ValueError(
+                    f"feature {name!r}: {rules} is against a model with an interaction of {name!r} "
+                    f"and {other!r}, and this one has none; add it, or drop .with_interactions"
+                )
+        if not parents:
+            continue
         curve = _curve(spec)
         if isinstance(spec, Categorical):
             rows: Callable[..., Any] = _CapRows
@@ -702,8 +738,84 @@ def attach_reaching_rows(
             ),
             None,
         )
-        if owner is not None:
-            _attach(rows(spec, positions), owner, reached, groups, matrices)
+        if owner is None:
+            continue
+        slices = [spec]
+        if rules_of(spec).against:
+            reached, slices = _beside_the_given(name, spec, specs, others, reached)
+        at_corners = [rows(each, positions) for each in slices]
+        _attach(at_corners, owner, reached, groups, matrices)
+        if warn:
+            refuse_unmeetable(name, spec, cast(Any, groups[owner].constraints))
+
+
+def _beside_the_given(
+    name: str,
+    spec: Any,
+    specs: Mapping[str, Any],
+    others: Iterable[str],
+    reached: list[tuple[str, Corners]],
+) -> tuple[list[tuple[str, Corners]], list[Any]]:
+    """The corners of a term whose cap is against a model, and the term against its slice at each.
+
+    Between cuts of both models' curves along a spline partner, a slice of either is a
+    polynomial in the partner's value. The corners are its Bernstein coefficients there, which
+    weigh the slices of both alike (``rows_beside``).
+    """
+    names, (_, corners) = [iname for iname, _ in reached], reached[0]
+    refuse = partial(_refuse, name, spec, names[0])
+    if len({each.partner for _, each in reached}) > 1:
+        raise refuse(
+            "a cap against a model reaches the interactions with one other term; drop "
+            f"{' or '.join(map(repr, names))}, or drop .with_interactions"
+        )
+    if not spec._given_crossed:
+        return [(i, replace(each, absent=False)) for i, each in reached], [spec] * corners.count
+    _, along, across = zip(*spec._given_crossed)
+    (other,) = others
+    partner = specs[other]
+    curved = partner._term_kind == "spline"
+    if not all(isinstance(part, GivenCurve if curved else dict) for part in across):
+        raise refuse(
+            f"the model it is against crosses {name!r} with {other!r} in another way; declare "
+            "them alike in both models, or drop .with_interactions"
+        )
+    if curved and corners.weights is None:
+        raise refuse(
+            "a level's curve is held past its last response, and a ceiling alone does not say "
+            "how far below it may be; give the cap a floor, or drop .with_interactions"
+        )
+    along, across = side_by_side([spec._given, *along]), side_by_side(across)
+    for column, part in ((name, along), (other, across)):
+        levels = _levels(specs[column]) if isinstance(part, dict) else ()
+        lacks = [each for each in levels if np.isnan(part.get(each, np.nan)).any()]
+        if lacks:
+            raise refuse(
+                f"the model it is against has no estimate of it for {lacks} of {column!r}; give "
+                "both models the same levels, or drop .with_interactions"
+            )
+    if curved:
+        read, knots, degree = cast(Any, corners.weights)
+        lo, hi = partner.fitted_boundary
+        moved, weights = _shape_rule_rows.rows_beside(read, knots, degree, lo, hi, across, 1)
+    else:
+        weights = np.array([across[level] for level in _levels(partner)])
+        moved = np.eye(corners.count)[-len(weights) :]
+    if curved or len(weights) < corners.count:  # a corner may stand for none of them
+        reached = [(iname, _moved(each, moved[:, -each.count :])) for iname, each in reached]
+    reached = [(iname, replace(each, absent=False)) for iname, each in reached]
+    return reached, [given_slice(spec, along, [1.0, *row]) for row in weights]
+
+
+def _moved(corners: Corners, moved: NDArray) -> Corners:
+    """The corners that are the weighted averages ``moved`` of ``corners``."""
+
+    def maps(group: GroupSlice) -> tuple[NDArray, NDArray]:
+        bears, to_gamma = cast(Any, corners.maps(group))
+        return np.arange(len(moved)), np.tensordot(moved[:, bears], to_gamma, 1)
+
+    held = {at: hold for hold in corners.held.values() for at in range(len(moved))}
+    return replace(corners, count=len(moved), maps=maps, held=held)
 
 
 class _Part(NamedTuple):
@@ -735,16 +847,19 @@ def _read_together(corners: Sequence[Corners], grid: NDArray) -> NDArray:
 
 
 def _attach(
-    rule: Any,
+    at_corners: Sequence[Any],
     owner: int,
     reached: Sequence[tuple[str, Corners]],
     groups: Sequence[GroupSlice],
     matrices: Sequence[Any],
 ) -> None:
-    """Stack ``rule`` at every combination of the reached interactions' corners onto its owner.
+    """Stack a rule at every combination of the reached interactions' corners onto its owner.
 
-    ``rule`` is the owner's rows: ``_SplineRows``, ``_OrderedRows`` or ``_CapRows``.
+    ``at_corners`` are the owner's rows: one ``_SplineRows``, ``_OrderedRows`` or ``_CapRows``,
+    or one for each corner, against a model's slice there. Those hold the term's own curve too,
+    as a slice or an average of them, and its own rows, against another, are dropped.
     """
+    rule, against = at_corners[0], len(at_corners) > 1
     partners = list(dict.fromkeys(corners.partner for _, corners in reached))
     axes = [partners.index(corners.partner) for _, corners in reached]
     weighed = [reached[axes.index(axis)][1] for axis in range(len(partners))]
@@ -763,6 +878,9 @@ def _attach(
 
     own_rows = groups[owner].constraints
     assert own_rows is not None
+    if against:
+        none = tuple((block, part[:0]) for block, part in own_rows.linked)
+        own_rows = replace(own_rows, A=own_rows.A[:0], b=own_rows.b[:0], linked=none)
     own_map, size = _solver_map(matrices[owner]), groups[owner].size
     # The term's points, in every slice alike, sit beside its own columns.
     entries: list[tuple[str, slice]] = []
@@ -813,7 +931,7 @@ def _attach(
     }
     # A held corner that is the only one read at its partner's value, and can be left out.
     alone = [corners.absent and axes.count(axis) == 1 for (_, corners), axis in zip(reached, axes)]
-    is_held = np.zeros(grid.shape[1], dtype=bool)
+    is_held = np.full(grid.shape[1], against)
     for at, corner in holds:
         is_held |= grid[axes[at]] == corner
     blocks = [stack(grid[:, ~is_held], rule.raw.A, {})]
@@ -821,11 +939,11 @@ def _attach(
     stated: dict[tuple, Any] = {}  # combinations that differ elsewhere share their rows
     for combo in grid[:, is_held].T:
         now = tuple(pair for pair in enumerate(combo[axes]) if pair in holds)
-        if now not in stated:
-            stated[now] = rule.slice_rows(
-                [holds[pair] for pair in now], [alone[at] for at, _ in now]
-            )
-        own, moved, bound = stated[now]
+        here, key = (at_corners[combo[0]], combo[0]) if against else (rule, now)
+        if key not in stated:
+            held = [holds[pair] for pair in now], [alone[at] for at, _ in now]
+            stated[key] = here.slice_rows(*held) if now else (here.raw.A, [], here.raw.b)
+        own, moved, bound = stated[key]
         parts_moved = {at: part for (at, _), part in zip(now, moved, strict=True)}
         blocks.append(stack(combo[:, None], own, parts_moved))
         bounds.append(bound)

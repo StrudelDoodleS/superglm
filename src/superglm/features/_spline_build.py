@@ -210,6 +210,10 @@ def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | N
     if spec._given is not None:
         given = spec._given(np.asarray(x, dtype=np.float64))
         spec._given_mean = float(np.average(given, weights=sample_weight))
+        spec._given_crossed = [
+            (other, along and along.less_average(x, sample_weight), across)
+            for other, along, across in spec._given_crossed
+        ]
 
 
 def _is_unpenalised(omega: NDArray) -> bool:

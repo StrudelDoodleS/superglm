@@ -593,10 +593,15 @@ def rule_rows(
     )
 
 
-def scaled_rows(A: NDArray, b: NDArray) -> LinearConstraintSet:
-    """The rows ``A @ c >= b``, each scaled by its largest entry, without those that bound nothing."""
+def scaled_rows(A: NDArray, b: NDArray, log: bool = False) -> LinearConstraintSet:
+    """The rows ``A @ c >= b`` without those that bound nothing.
+
+    Each is scaled by its largest entry, or with ``log`` left on the log scale, on which a
+    refusal says by how much they miss (``given_curve.refuse_unmeetable``).
+    """
     scale = np.max(np.abs(A), axis=1)
     keep = (scale > 0.0) & (b > -np.inf)
+    scale = np.ones_like(scale) if log else scale
     return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
 
 
@@ -624,8 +629,7 @@ def spline_cap_rows(
     columns on this basis, which go after its own in ``A`` and in ``m``.
 
     ``against`` is a curve and its mean over the training rows, and the printed curve is
-    then held around that curve, centred (:func:`rows_beside`). Those rows keep the log
-    scale, on which a refusal says by how much they miss (``given_curve.refuse_unmeetable``).
+    then held around that curve, centred (:func:`rows_beside`), on the log scale.
     """
     knots = np.asarray(knots, dtype=np.float64)
     given = 0.0
@@ -646,10 +650,7 @@ def spline_cap_rows(
     log_lo, log_hi = log_bounds
     n = len(shifted)
     b = np.concatenate([np.full(n, log_lo) + given, np.full(n, -log_hi) - given])
-    if against is None:
-        return scaled_rows(A, b)
-    keep = np.any(A, axis=1) & (b > -np.inf)
-    return LinearConstraintSet(A=A[keep], b=b[keep])
+    return scaled_rows(A, b, log=against is not None)
 
 
 __all__ = [

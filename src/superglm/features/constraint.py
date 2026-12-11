@@ -97,9 +97,10 @@ class ConstraintSpec:
                 f"{_REACH} is fit-time only: write it with Constraint.fit. Constraint.postfit "
                 "repairs a main-effect curve after the fit and cannot move an interaction"
             )
-        if self.against is not None:
+        if self.against is not None and self.against.label == "table":
             raise ValueError(
-                f"{self._text()}: a cap against a given curve holds the term alone; drop {_REACH}"
+                f"{self._text()}: a table does not say what the curve is at each value of the "
+                f"other inputs; give against= a fitted model, or drop {_REACH}"
             )
         return replace(self, interactions=True)
 
@@ -609,11 +610,14 @@ class RuleReach(NamedTuple):
 
     @property
     def held_from_below(self) -> set[str]:
-        """The interactions whose relativities a reaching rule stops running to zero."""
+        """The interactions whose relativities a reaching rule stops running to zero.
+
+        A cap against a model may leave a level free.
+        """
         return {
             name
             for name, owners in self.held.items()
-            if any(rules.hold_from_below for _, rules in owners)
+            if any(rules.hold_from_below and not rules.against for _, rules in owners)
         }
 
 

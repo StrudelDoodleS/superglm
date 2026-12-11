@@ -254,8 +254,9 @@ The band is 10% either side of last year's curve.
   level with no relativity given is left free, with a warning.
 
 A cap that no curve meets is refused before the fit, with how far the closest one
-misses, and so is a term last year's model does not have. `against=` holds the
-term alone, so `.with_interactions` refuses it.
+misses, and so is a term last year's model does not have. The cap holds the curve
+alone; `.with_interactions` holds it
+[in every slice](#a-cap-against-last-year-in-every-slice).
 
 ### A cap against last year's interaction
 
@@ -299,6 +300,57 @@ now, then = (m.reconstruct_feature("age:power")["relativity"] for m in (model, l
 - For two factors, `against=` also takes a table by pairs of levels, in the order
   of the two terms, such as `{("North", "diesel"): 1.15, ("South", "diesel"): 0.9}`.
   A pair with a base level is 1.0.
+
+### A cap against last year in every slice
+
+The two caps above hold the curve and the interaction one at a time. Add
+`.with_interactions` to hold them together. Here the relativity of age in each
+area stays within 10% of last year's in that area:
+
+```python
+import superglm as sg
+
+rng = np.random.default_rng(10)
+drivers = pd.DataFrame(
+    {"age": rng.uniform(18.0, 80.0, 20_000), "area": rng.choice(["A", "B"], 20_000)}
+)
+young = np.exp(-(drivers["age"] - 18.0) / 10.0)
+in_b = drivers["area"] == "B"
+y_last = rng.poisson(np.exp(-0.5 + young * np.where(in_b, 0.3, 0.8)))
+y_this = rng.poisson(np.exp(-0.5 + young * np.where(in_b, 1.0, 0.8)))
+
+age, area = sg.s("age"), sg.cat("area")
+terms = [age, area, sg.interaction(age, area)]
+last_year = sg.SuperGLM(family="poisson", terms=terms).fit_reml(drivers, y_last)
+
+age = sg.s("age", constraint=C.cap(0.9, 1.1, against=last_year).with_interactions)
+terms = [age, area, sg.interaction(age, area)]
+model = sg.SuperGLM(family="poisson", terms=terms).fit_reml(drivers, y_this)
+
+rows = pd.DataFrame({"age": np.linspace(18.0, 80.0, 100), "area": "B"})
+ratio = model.predict(rows) / last_year.predict(rows)
+ratio.max() / ratio.min()  # at most 1.1 / 0.9
+```
+
+- Last year's relativity in a slice is its curve and its interaction together,
+  or its curve alone if it had no interaction there. Knots and base levels may
+  differ from this year's.
+- In each slice, a spline is measured from its average over the rows being
+  fitted and levels from the base level. So the cap holds the shape of age in
+  each area, and the areas' own relativities may move.
+- The capped term and the other input may each be a spline, an ordered term or a
+  factor. The interaction may be on part of the term.
+
+The fit refuses, and says what to change, where it cannot follow last year:
+
+- a term with interactions with two other inputs;
+- an interaction of the term that last year's model has and this one does not, or
+  one that last year was of another kind, such as a factor smooth;
+- a level, or a pair of two factors' levels, that last year's interaction has no
+  estimate for;
+- `against=` a table, which has one curve for every slice;
+- a ceiling alone on a factor crossed with a spline, where a level has no
+  responses past some value. Give it a floor too.
 
 ### A limit on the slope
 
@@ -974,7 +1026,10 @@ its own.
   the cap relative to its usual reference (the base level for a categorical or
   ordered categorical, the training average for a spline). With
   `C.cap(0.8, 1.25).with_interactions` on `Area`, every area stays between 0.8
-  and 1.25 times the base area at every value of the other inputs.
+  and 1.25 times the base area at every value of the other inputs. With
+  `against=`, each slice is held around
+  [last year's slice](#a-cap-against-last-year-in-every-slice) instead, and the
+  term's own curve is one of the slices or their average.
 - For `max_step` on an ordered categorical, adjacent levels stay within the
   step limit at every value of the partners. With `per=` on a curve, every
   slice keeps to the slope limit.
@@ -1063,6 +1118,8 @@ The fit refuses combinations that its rows cannot guarantee, raising a
   `Spline(kind="cr")`, `"ps"` or `"bs"`, or drop `.with_interactions`.
 - **A flat stretch that leaves an interaction on part of the term nothing to
   fit.** Raise `k` on the term, or narrow the flat stretch.
+- **A cap `against=` a model it cannot follow in every slice.** The cases are
+  [listed with the cap](#a-cap-against-last-year-in-every-slice).
 
 If the ruled column also feeds the model's offset, the rule holds with the
 offset fixed, not across changes to the offset.

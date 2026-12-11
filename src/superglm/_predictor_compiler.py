@@ -817,10 +817,11 @@ def _place_stretches(
 def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     """What a spline-by-factor build needs to hold its levels' separated curves, or None.
 
-    A floor against another interaction holds them where a flat curve could not follow it.
+    A floor against another model's curves holds them where a flat curve could not follow them.
     """
-    rules = rules_of(ispec)
-    floored = rules.against and rules.hold_from_below
+    parents = (rules_of(build.specs.get(name)) for name in ispec.parent_names)
+    rules = [rules_of(ispec), *(each for each in parents if each.reaches_interactions)]
+    floored = any(each.against and each.hold_from_below for each in rules)
     if floored or not (build.scan_curves and isinstance(ispec, SplineCategorical)):
         return None
     spline = build.specs.get(ispec.spline_name)
