@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support
+from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller
 from superglm.features._interaction_rules import attach_interaction_rows
@@ -486,7 +487,7 @@ def _binned_spline_infos(build: _Build, term: _MainEffect) -> tuple[list[GroupIn
     # A bin is read on the basis the unbinned build and prediction read
     # their rows on, under the extrapolation policy.
     B_unique = spec._basis_matrix(bin_centers).toarray()
-    exposure_agg = np.bincount(bin_idx, weights=build.sample_weight, minlength=len(bin_centers))
+    exposure_agg = _bincount_levels(bin_idx, build.sample_weight, len(bin_centers))
     binned = BinnedRows(B_unique, bin_idx, exposure_agg)
     if getattr(spec, "select", False):
         info = build_select_group_info(spec, None, projection)

@@ -17,6 +17,7 @@ import numpy.random
 from numba import njit
 from numpy.typing import NDArray
 
+from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.family import NaturalLikelihoodEvaluation
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.solver.packing import packed_pairs
@@ -347,26 +348,29 @@ def transform_natural_information(
     if information.shape != expected_shape or not np.all(np.isfinite(information)):
         raise ValueError(f"information_packed must be finite with shape {expected_shape}")
 
-    first = np.empty((n_observations, k_parameters), dtype=np.float64)
-    for parameter_index, link in enumerate(link_tuple):
-        if not isinstance(link, Link):
-            raise TypeError(f"link {parameter_index} does not implement Link")
-        derivative = np.asarray(
-            link.deriv_inverse(eta_array[:, parameter_index]),
-            dtype=np.float64,
-        )
-        if derivative.shape != (n_observations,) or not np.all(np.isfinite(derivative)):
-            raise ValueError(
-                f"link {parameter_index} deriv_inverse must return a finite row vector"
+    transformed = row_array(*expected_shape)
+    for rows in row_blocks(n_observations):
+        first = np.empty((rows.stop - rows.start, k_parameters), dtype=np.float64)
+        for parameter_index, link in enumerate(link_tuple):
+            if not isinstance(link, Link):
+                raise TypeError(f"link {parameter_index} does not implement Link")
+            derivative = np.asarray(
+                link.deriv_inverse(eta_array[rows, parameter_index]),
+                dtype=np.float64,
             )
-        first[:, parameter_index] = derivative
-
-    transformed = np.empty_like(information)
-    for packed_index, (left, right) in enumerate(packed_pairs(k_parameters)):
-        transformed[:, packed_index] = _scaled_triple_product(
-            information[:, packed_index], first[:, left], first[:, right]
-        )
-    return _readonly_float_array(transformed, name="predictor_information_packed")
+            if derivative.shape != (len(first),) or not np.all(np.isfinite(derivative)):
+                raise ValueError(
+                    f"link {parameter_index} deriv_inverse must return a finite row vector"
+                )
+            first[:, parameter_index] = derivative
+        for packed_index, (left, right) in enumerate(packed_pairs(k_parameters)):
+            transformed[rows, packed_index] = _scaled_triple_product(
+                information[rows, packed_index], first[:, left], first[:, right]
+            )
+    if not np.all(np.isfinite(transformed)):
+        raise ValueError("predictor_information_packed must contain only finite values")
+    transformed.setflags(write=False)
+    return transformed
 
 
 def nearest_semidefinite_curvature(curvature_packed: NDArray) -> NDArray[np.float64]:

@@ -542,6 +542,7 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_lookup_tables.py::table_rmatvec": (
         "test_reml_leverage_tables.py::test_hand_built_dense_columns_match_the_materialised_design"
     ),
+    "_row_arrays.py::row_blocks": "test_row_arrays.py::test_row_blocks_cover_every_row_once",
     "_nb2_deviance.py::unit_deviance": (
         "test_chunk_boundaries.py::test_a_reml_fit_reads_the_same_across_chunk_boundaries"
     ),

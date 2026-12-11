@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from scipy import special
 
 from superglm._count_lattice import _not_a_whole_number
+from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.families._base import (
     array_digest,
     immutable,
@@ -207,6 +208,13 @@ def _typed_plan(plan: object, n_observations: int) -> NegativeBinomialLikelihood
 
 
 def _certified_count_mapping(response, weights, semantics) -> NDArray[np.float64]:
+    count = row_array(len(response))
+    for rows in row_blocks(len(response)):
+        count[rows] = _certified_count_rows(response[rows], weights[rows], semantics)
+    return count
+
+
+def _certified_count_rows(response, weights, semantics) -> NDArray[np.float64]:
     if semantics == "frequency":
         if np.any(_not_a_whole_number(response)):
             raise UnsupportedLikelihoodContractError("frequency NB2 responses must be counts")
@@ -238,12 +246,14 @@ def _certified_count_mapping(response, weights, semantics) -> NDArray[np.float64
 
 
 def _factorial_carrier(count, weights, semantics) -> NDArray[np.float64]:
-    multiplier = np.ones_like(weights) if semantics == "prior" else weights
-    with np.errstate(over="ignore", invalid="ignore"):
-        carrier = -multiplier * special.gammaln(count + 1.0)
+    carrier = row_array(len(count))
+    for rows in row_blocks(len(count)):
+        multiplier = 1.0 if semantics == "prior" else weights[rows]
+        with np.errstate(over="ignore", invalid="ignore"):
+            carrier[rows] = -multiplier * special.gammaln(count[rows] + 1.0)
     if not np.all(np.isfinite(carrier)):
         raise UnsupportedLikelihoodContractError("NB2 factorial carrier is not representable")
-    return np.asarray(carrier, dtype=_FLOAT)
+    return carrier
 
 
 def _count_sets(response, count, observation, prior):
@@ -371,8 +381,13 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
         )
         semantics = weights.provenance.contract.semantics
         exact = np.ones(n, dtype=bool) if bounds is None else bounds.side == 0
-        count = np.zeros(n)
-        count[exact] = _certified_count_mapping(response[exact], weights.values[exact], semantics)
+        if bounds is None:
+            count = _certified_count_mapping(response, weights.values, semantics)
+        else:
+            count = np.zeros(n)
+            count[exact] = _certified_count_mapping(
+                response[exact], weights.values[exact], semantics
+            )
         if bounds is None:
             carrier = _factorial_carrier(count, weights.values, semantics)
         else:

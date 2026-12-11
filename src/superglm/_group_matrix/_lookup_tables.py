@@ -1220,13 +1220,14 @@ def gather_jobs(
     out: NDArray,
     beside: Callable[[int, int], None] | None = None,
 ) -> list[Callable[[], None]]:
-    """Jobs adding :func:`_gather_channels`'s and then :func:`_gather_dots`'s sums into ``out``.
+    """Jobs writing :func:`_gather_channels`'s and then :func:`_gather_dots`'s sums to ``out``.
 
-    One job per block of rows, writing only those rows, each row's pairs in the order they
-    are given; the caller runs them on the fit's crew. Every block reads every pair's table,
-    so there is one block per thread of a section (``section_threads``), of whole runs of
-    ``_GATHER_ROWS`` rows. ``dots`` with no rows dots nothing. ``beside(start, stop)`` adds
-    the caller's own sums to a run's rows, the same runs whatever the threads.
+    One job per block of rows, writing only those rows, which it zeroes first, each row's
+    pairs in the order they are given; the caller runs them on the fit's crew. Every block
+    reads every pair's table, so there is one block per thread of a section
+    (``section_threads``), of whole runs of ``_GATHER_ROWS`` rows. ``dots`` with no rows dots
+    nothing. ``beside(start, stop)`` adds the caller's own sums to a run's rows, the same runs
+    whatever the threads.
     """
     from superglm._parallel import section_threads
 
@@ -1237,6 +1238,7 @@ def gather_jobs(
         stop = min(start + rows, n)
 
         def run() -> None:
+            out[start:stop] = 0.0
             _gather_channels(start, stop, codes, pairs, tables, out)
             if len(dots):
                 _gather_dots(start, stop, codes, dots, Q, A, out)
@@ -1247,21 +1249,6 @@ def gather_jobs(
         return run
 
     return [job(start) for start in range(0, n, rows)]
-
-
-@njit(cache=True)
-def _uninitialised(size):  # pragma: no cover - compiled
-    return np.empty(size)
-
-
-def row_array(*shape: int) -> NDArray[np.float64]:
-    """An uninitialised array, as long as the rows, for a pooled section to fill.
-
-    NumPy asks Linux to back an array of 4 MB or more by huge pages, and where memory is
-    fragmented every first write to one then waits for the kernel to look for a page, far
-    longer than the section takes to fill it. Compiled code's allocator does not ask.
-    """
-    return _uninitialised(math.prod(shape)).reshape(shape)
 
 
 @njit(cache=True, nogil=True)
@@ -1931,7 +1918,6 @@ def _warmup_lookup_tables() -> None:
     _acc_columns(i32, i32, f64_2d, f64_2d, np.zeros((0, 0, 0), dtype=np.float64))
     f64_3d = np.zeros((0, 0, 0), dtype=np.float64)
     _gather_sums(0, 0, codes, i64, i64, f64_2d, f64_2d)
-    _uninitialised(0)
     _row_dots(f64_2d, f64_2d, f64)
     _add_direction_forms(0, 0, f64_3d, 0, f64_2d, False, f64_2d)
     one_set = np.zeros((0, 1), dtype=np.float64)

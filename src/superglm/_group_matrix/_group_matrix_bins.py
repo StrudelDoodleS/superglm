@@ -5,6 +5,9 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._group_matrix._group_matrix_support import unique_inverse
+from superglm._row_arrays import row_take
+
 # A bin holding more than this many times its fair share (1 / n_bins) of the
 # rows is crowded: the rows inside it would all be read at one value.
 _CROWDED_SHARE = 8
@@ -85,9 +88,9 @@ def discretize_column(
     if n_bins < 1:
         raise ValueError(f"n_bins must be >= 1, got {n_bins}")
 
-    unique_vals, inverse = np.unique(x, return_inverse=True)
+    unique_vals, inverse = unique_inverse(x)
     if len(unique_vals) <= n_bins:
-        return unique_vals.astype(np.float64), inverse.astype(np.intp)
+        return unique_vals, inverse
 
     lo, hi = float(x.min()), float(x.max())
     if lo == hi:
@@ -100,11 +103,10 @@ def discretize_column(
         else 2.0 * np.linspace(0.5 * lo, 0.5 * hi, n_bins + 1)
     )
     bin_of_value = np.clip(np.searchsorted(edges, unique_vals, side="right") - 1, 0, n_bins - 1)
-    bin_idx = bin_of_value[inverse]
     # Halved before the sum, which cannot then overflow; halving is exact.
     bin_centers = 0.5 * edges[:-1] + 0.5 * edges[1:]
     if knots is None or n_bins < _MIN_CELLS:
-        return bin_centers, bin_idx
+        return bin_centers, row_take(bin_of_value, inverse)
 
     mass = _value_mass(inverse, unique_vals.size, weights, x.size)
     total = float(mass.sum())
@@ -117,12 +119,12 @@ def discretize_column(
     crowded = bin_mass.max() * n_bins > _CROWDED_SHARE * total
     # With a span holding rows for every bin, no grid gives each one a cell.
     if (resolves and not crowded) or int(occupied.sum()) >= n_bins:
-        return bin_centers, bin_idx
+        return bin_centers, row_take(bin_of_value, inverse)
     support, cell_of_value = _adaptive_bins(mass, total, unique_vals, span_edges, occupied, n_bins)
     n_held = np.unique(cell_of_value).size
     if n_held < _MIN_CELLS and n_held < np.unique(bin_of_value).size:
-        return bin_centers, bin_idx
-    return support, cell_of_value[inverse].astype(np.intp)
+        return bin_centers, row_take(bin_of_value, inverse)
+    return support, row_take(cell_of_value.astype(np.intp, copy=False), inverse)
 
 
 def discretize_positive_support(

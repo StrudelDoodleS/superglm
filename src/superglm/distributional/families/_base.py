@@ -8,6 +8,7 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._row_arrays import row_array
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -109,13 +110,14 @@ def validated_observation_response(
     mask = np.zeros(n_rows, dtype=bool) if censored is None else np.asarray(censored)
     if mask.shape != (n_rows,) or mask.dtype != np.bool_:
         raise ValueError("censored must be a boolean mask with one entry per response row")
-    result = np.empty(n_rows, dtype=FLOAT)
+    result = row_array(n_rows)
 
     def validate_subset(rows, validator):
         if len(rows) == 0:
             return
+        whole = len(rows) == n_rows
         try:
-            values = validator(source[rows])
+            values = validator(source if whole else source[rows])
         except (ValueError, TypeError, OverflowError, FloatingPointError) as exc:
             # Only on failure: recover the first offending source position
             # without adding per-row work to successful validation.
@@ -128,7 +130,7 @@ def validated_observation_response(
         values = np.asarray(values, dtype=FLOAT)
         if values.shape != (len(rows),) or not np.all(np.isfinite(values)):
             raise ValueError("response validator must return one finite value per selected row")
-        result[rows] = values
+        result[slice(None) if whole else rows] = values
 
     def validate_limits(limits):
         message = "censoring limits must be finite real numbers (not bool or complex)"
@@ -143,8 +145,11 @@ def validated_observation_response(
         with np.errstate(over="raise", invalid="raise"):
             return validated_float_response(limits, message=message)
 
-    validate_subset(np.flatnonzero(~mask), exact_validator)
-    validate_subset(np.flatnonzero(mask), validate_limits)
+    if not np.any(mask):
+        validate_subset(range(n_rows), exact_validator)
+    else:
+        validate_subset(np.flatnonzero(~mask), exact_validator)
+        validate_subset(np.flatnonzero(mask), validate_limits)
     return result
 
 

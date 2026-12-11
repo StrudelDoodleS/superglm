@@ -34,6 +34,9 @@ import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
+from superglm._group_matrix._group_matrix_kernels import _native
+from superglm._row_arrays import row_array, row_blocks
+
 # Require a real win before paying the bookkeeping and the (n_support, p_b)
 # dense buffer that the compressed gram allocates each iteration.
 DEFAULT_MIN_SPEEDUP = 1.5
@@ -59,6 +62,65 @@ _COMPRESSED_GRAM_BLOCKS = 3
 _MIN_CALIBRATED_ROWS = 1_000
 
 
+# Most distinct values :func:`unique_inverse` numbers by their hash rather than by sorting the rows.
+_HASHED_VALUES = 1 << 14
+
+
+@njit(cache=True, nogil=True)
+def _numbered_values(x, bits, index, values):  # pragma: no cover - compiled
+    """Number ``x``'s distinct values as they first appear: each row's number in ``index``, and
+    the values in ``values``; how many, or -1 at a NaN, at a negative zero, past ``values``, or
+    past a collision a row, which a column of evenly spaced values may meet.
+
+    ``bits`` is ``x``'s bit patterns, which find a value's number by linear probing from its
+    multiplicative hash's top 16 bits (Knuth, *TAOCP* 3, sec. 6.4).
+    """
+    slots = np.full(1 << 16, -1, dtype=np.int32)
+    found = collisions = 0
+    for r in range(x.shape[0]):
+        value = x[r]
+        if value != value or bits[r] == np.uint64(0x8000000000000000):
+            return -1
+        slot = np.int64((bits[r] * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(48))
+        number = slots[slot]
+        while number >= 0 and values[number] != value:
+            slot = (slot + 1) & 0xFFFF
+            number = slots[slot]
+            collisions += 1
+            if collisions > x.shape[0]:
+                return -1
+        if number < 0:
+            if found == values.shape[0]:
+                return -1
+            number = slots[slot] = found
+            values[found] = value
+            found += 1
+        index[r] = number
+    return found
+
+
+def unique_inverse(x: NDArray) -> tuple[NDArray[np.float64], NDArray[np.intp]]:
+    """``np.unique(x, return_inverse=True)`` of a float64 vector, without sorting its rows.
+
+    A column of few values holds no array as long as the rows but the index it returns;
+    any other is NumPy's.
+    """
+    x = np.asarray(x, dtype=np.float64).ravel()
+    index = row_array(x.size, dtype=np.intp)
+    values = np.empty(min(x.size, _HASHED_VALUES))
+    rows = _native(x)
+    found = _numbered_values(rows, rows.view(np.uint64), index, values)
+    if found < 0:
+        values, inverse = np.unique(x, return_inverse=True)
+        return values, np.asarray(inverse, dtype=np.intp).ravel()
+    order = np.argsort(values[:found])
+    number = np.empty(found, dtype=np.intp)
+    number[order] = np.arange(found)
+    for block in row_blocks(x.size):
+        index[block] = number[index[block]]
+    return values[order], index
+
+
 def distinct_values(x: NDArray) -> tuple[NDArray, NDArray] | None:
     """The distinct values of ``x`` in increasing order and each row's index into them.
 
@@ -70,13 +132,13 @@ def distinct_values(x: NDArray) -> tuple[NDArray, NDArray] | None:
     hold distinct values, where evaluating every row costs no more.
     """
     x = np.asarray(x, dtype=np.float64).ravel()
-    values, index = np.unique(x, return_inverse=True)
+    values, index = unique_inverse(x)
     if 2 * values.size > x.size or (values.size and np.isnan(values[-1])):
         return None
     zero_signs = np.signbit(x[x == 0.0])
     if zero_signs.any() and not zero_signs.all():
         return None
-    return values, np.asarray(index, dtype=np.intp).ravel()
+    return values, index
 
 
 def gather_index_dtype(n_rows: int, max_row_entries: int) -> type:
@@ -220,7 +282,7 @@ def _csr_rows_match(indptr, indices, data, row_index, rep_bits):  # pragma: no c
     return True
 
 
-_POOLED_SUPPORT_KERNELS = (_csr_row_hashes, _csr_rows_match)
+_POOLED_SUPPORT_KERNELS = (_csr_row_hashes, _csr_rows_match, _numbered_values)
 """The kernels a support scan runs on an interaction build's pool worker: ``nogil``, never
 ``prange``, writing only the arrays the call allocates."""
 
@@ -230,6 +292,7 @@ def _warmup_support_scans() -> None:
     indptr = np.zeros(1, dtype=np.int32)
     indices, data = np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.float64)
     hashes = np.zeros(0, dtype=np.uint64)
+    unique_inverse(data)
     _csr_row_hashes(indptr, indices, data, hashes, hashes)
     _csr_rows_match(indptr, indices, data, np.zeros(0, dtype=np.int64), np.zeros((0, 0), np.uint64))
 

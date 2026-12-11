@@ -31,6 +31,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._roundoff import UNIT_ROUNDOFF, gamma
+from superglm._row_arrays import row_array, row_blocks
 from superglm._warn import _PACKAGE_PREFIX, warn_caller
 from superglm.distributions import Gaussian
 
@@ -317,7 +318,8 @@ def _level_codes(
     """
     levels = list(spec._levels)
     if codes is not None:
-        codes = codes.astype(np.intp, copy=False)
+        source, codes = codes, row_array(len(codes), dtype=np.intp)
+        codes[:] = source
     else:
         from superglm.features.categorical import _codes_against
         from superglm.features.interaction import _categorical_build_labels
@@ -348,12 +350,13 @@ def _separated_flags(
     positive-weight row off the boundary.  Zero-weight rows contribute no
     likelihood, so they neither occupy nor anchor a cell.
     """
-    valid = (codes >= 0) & (sample_weight > 0)
-    exposure = np.bincount(codes[valid], weights=sample_weight[valid], minlength=n_cells)
-    off_boundary = (y > 0) if boundary == "zero" else (y < UPPER_BOUNDARIES[boundary])
-    anchor = valid & off_boundary
-    anchored = np.bincount(codes[anchor], weights=sample_weight[anchor], minlength=n_cells) > 0
-    occupied = exposure > 0
+    limit = None if boundary == "zero" else UPPER_BOUNDARIES[boundary]
+    occupied, anchored = np.zeros((2, n_cells), dtype=bool)
+    for rows in row_blocks(len(codes)):
+        cell, valid = codes[rows], (codes[rows] >= 0) & (sample_weight[rows] > 0)
+        off_boundary = (y[rows] > 0) if limit is None else (y[rows] < limit)
+        occupied[cell[valid]] = True
+        anchored[cell[valid & off_boundary]] = True
     return occupied & ~anchored, int(np.count_nonzero(occupied))
 
 

@@ -16,6 +16,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
+from superglm._row_arrays import row_array
 
 
 @dataclass(frozen=True, eq=False)
@@ -154,7 +155,8 @@ def sum_offset_sources(
     """Sum finite retained sources with fixed coefficient one, in declared order."""
     result = {}
     for name, sources in shaped.items():
-        total = np.zeros(len(positions), dtype=np.float64)
+        total = row_array(len(positions))
+        total[:] = 0.0
         with np.errstate(over="ignore", invalid="ignore"):
             for source in sources:
                 total += _numeric(source, name, positions)

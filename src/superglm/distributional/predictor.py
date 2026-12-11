@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._predictor_compiler import CompiledPredictorDesign, compile_predictor_design
+from superglm._row_arrays import row_array
 from superglm._warn import FeatureBuildError
 from superglm.distributional.family import ParameterSpec
 from superglm.distributional.offsets import normalize_offset, shape_fit_offsets, sum_offset_sources
@@ -633,19 +634,21 @@ def _resolve_offsets(
     resolved: dict[str, NDArray[np.float64]] = {}
     for name in predictor_names:
         if name not in supplied:
-            offset = np.zeros(n_observations, dtype=np.float64)
+            offset = row_array(n_observations)
+            offset[:] = 0.0
         else:
             try:
-                offset = np.asarray(supplied[name], dtype=np.float64)
+                values = np.asarray(supplied[name], dtype=np.float64)
             except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f"offset for {name!r} must contain finite numeric values") from exc
-            if offset.ndim != 1 or len(offset) != n_observations:
+            if values.ndim != 1 or len(values) != n_observations:
                 raise ValueError(
                     f"offset for {name!r} must be one-dimensional with length {n_observations}"
                 )
-            if not np.all(np.isfinite(offset)):
+            if not np.all(np.isfinite(values)):
                 raise ValueError(f"offset for {name!r} must contain only finite values")
-            offset = np.array(offset, dtype=np.float64, copy=True)
+            offset = row_array(n_observations)
+            offset[:] = values
         offset.setflags(write=False)
         resolved[name] = offset
     return resolved

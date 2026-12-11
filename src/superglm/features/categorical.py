@@ -640,7 +640,9 @@ class Categorical:
         # and is treated exactly like a level with no rows at all.
         if sample_weight is not None:
             # O(n) bincount instead of O(n * levels) dict comprehension
-            effective = np.bincount(codes, weights=sample_weight, minlength=len(self._levels))
+            from superglm._group_matrix._group_matrix_core import _bincount_levels
+
+            effective = _bincount_levels(codes, sample_weight, len(self._levels))
         else:
             effective = np.bincount(codes, minlength=len(self._levels)).astype(np.float64)
         observed = effective > 0.0
@@ -679,7 +681,9 @@ class Categorical:
         n_levels = len(self._non_base)
         remap = np.full(len(self._levels), -1, dtype=np.intp)
         remap[emitted] = np.arange(n_levels, dtype=np.intp)
-        cat_codes = remap[codes]
+        from superglm._row_arrays import row_take
+
+        cat_codes = row_take(remap, codes)
 
         if not self._constraint_rules:
             return GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes), codes

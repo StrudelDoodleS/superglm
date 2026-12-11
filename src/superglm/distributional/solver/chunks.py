@@ -32,6 +32,7 @@ from superglm._group_matrix._group_matrix_discretized import (
 )
 from superglm._group_matrix._group_matrix_range import group_range_matvec, group_row_range
 from superglm._parallel import parallel_config, pooled_for, pooled_row_blocks
+from superglm._row_arrays import frozen, row_array, row_blocks
 from superglm.distributional.family import (
     DistributionalFamily,
     ExpectedInformationFamily,
@@ -156,6 +157,16 @@ def _immutable_response(response: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.frombuffer(array.tobytes(order="C"), dtype=np.float64).reshape(array.shape)
 
 
+def _takes_every_row(take_map: NDArray, n_rows: int) -> bool:
+    """Whether ``take_map`` is ``0 .. n_rows - 1``, read a block of rows at a time."""
+    if np.shape(take_map) != (n_rows,):
+        return False
+    return all(
+        np.array_equal(take_map[rows], np.arange(rows.start, rows.stop))
+        for rows in row_blocks(n_rows)
+    )
+
+
 def _validate_bound_likelihood(
     family: DistributionalFamily,
     plan: FamilyLikelihoodPlan,
@@ -176,9 +187,8 @@ def _validate_bound_likelihood(
             "family likelihood plans require a non-empty identifier"
         )
     n_rows = len(plan.weights.values)
-    if plan.weights.digest != plan.weights.root_digest or not np.array_equal(
-        plan.weights.root_take_map,
-        np.arange(n_rows, dtype=np.intp),
+    if plan.weights.digest != plan.weights.root_digest or not _takes_every_row(
+        plan.weights.root_take_map, n_rows
     ):
         raise UnsupportedLikelihoodContractError(
             "a fixed fit requires the complete prepared likelihood, not a row subset"
@@ -1255,7 +1265,7 @@ def _compiled_geometry(rows, joint, joint_tables, tables, constants) -> float | 
 def _compiled_one_table_set(rows, joint, joint_tables, tables, constants) -> float | None:
     """:func:`_compiled_geometry` where the tables leave one set: morsels, then a task per table."""
     n_rows = joint.index.shape[1]
-    stack = np.empty((joint.stack_rows, min(joint.block_rows, n_rows)))
+    stack = row_array(joint.stack_rows, min(joint.block_rows, n_rows))
     total = 0.0
     for start in range(0, n_rows, joint.block_rows):
         count = min(joint.block_rows, n_rows - start)
@@ -1631,12 +1641,12 @@ def materialize_terminal_predictions(
     chunk_size: ChunkSize,
     pass_factors=None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Build required terminal ``n x K`` predictions in one final bounded pass."""
+    """Build required terminal ``n x K`` predictions in one final bounded pass, frozen."""
     coefficient_values = _validated_coefficients(layout, coefficients)
     n_observations = layout.predictors[0].design.n
     k_parameters = len(layout.predictors)
-    eta = np.empty((n_observations, k_parameters), dtype=np.float64)
-    theta = np.empty_like(eta)
+    eta = row_array(n_observations, k_parameters)
+    theta = row_array(n_observations, k_parameters)
     chunk_rows = layout_chunk_size(layout, chunk_size)
     joint = None if pass_factors is None else _joint_plan(layout, pass_factors)
     if joint is not None:
@@ -1661,9 +1671,7 @@ def materialize_terminal_predictions(
             theta_chunk = _theta_chunk(layout, eta_chunk)
             eta[rows.start : rows.stop] = eta_chunk
             theta[rows.start : rows.stop] = theta_chunk
-    eta.setflags(write=False)
-    theta.setflags(write=False)
-    return eta, theta
+    return frozen(eta), frozen(theta)
 
 
 def predictions_are(

@@ -517,7 +517,7 @@ class GroupedGeometryAccumulator:
         self._finished = False
         self._factors: PassFactors | None = PassFactors() if factors is None else factors
         self._tables = tables
-        self._joint = None if joint is None else JointTables(joint)
+        self._joint = None if joint is None else JointTables(joint, factors)
         # A predictor with a panel (``predictor_panels``) is accumulated in its
         # packed column order, the panel's columns first, and ``finish``
         # permutes the result back: ``order[c]`` is packed column c's coefficient.
@@ -732,6 +732,7 @@ class GroupedGeometryAccumulator:
             None,
             dispatch_bound=True,
         )
+        joint.release()
 
     def _place_channel(self, channel_index: int, block: NDArray) -> None:
         left_index, right_index = self._pairs[channel_index]
