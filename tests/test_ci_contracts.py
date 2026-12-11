@@ -258,7 +258,7 @@ def test_compatibility_shards_collect_all_failures_with_a_hang_limit() -> None:
     workflow = (_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     job = yaml.safe_load(workflow)["jobs"]["test-compatibility"]
     for runtime in job["strategy"]["matrix"]["runtime"]:
-        assert 0 < _shard_hang_limit(job, runtime, push=False) <= 20
+        assert 0 < _shard_hang_limit(job, runtime, push=False) <= 30
     assert job["strategy"].get("fail-fast", True) is False
     suite_commands = [
         shlex.split(step["run"])
@@ -313,32 +313,32 @@ def test_coverage_shards_get_a_longer_limit_than_the_uninstrumented_ones() -> No
     (linux_312,) = [r for r in runtimes if r["python-version"] == "3.12"]
     plain = _shard_hang_limit(job, linux_312, push=False)
     covered = _shard_hang_limit(job, linux_312, push=True)
-    # A coverage shard measured 869 s in pytest alone and was cancelled at 15 minutes.
-    assert plain <= 15 < covered <= 2 * plain
+    assert plain < covered <= 2 * plain
     for runtime in runtimes:
         if runtime is not linux_312:
             on_push = _shard_hang_limit(job, runtime, push=True)
             assert on_push == _shard_hang_limit(job, runtime, push=False)
 
 
-# The slowest shard of each runtime, in job seconds, over the 15 CI runs from
-# 42640955169 to 42937426038 (2026-11-09 to 11, four of them master pushes),
+# The slowest shard of each runtime, in job seconds, over the 12 CI runs from
+# 48745047399 to 48770425153 (2026-12-11, pull requests),
 # keyed by the job name's suffix and whether it ran under coverage. These are
 # measured snapshots: the headroom test fails when a limit is lowered below a
 # runtime's measured worst case, or when a runtime has no figure, but it cannot
 # notice a shard growing slower. The coverage figure is the slowest completed
 # shard (run 42690868368).
 _SLOWEST_SHARD_SECONDS = {
-    ("3.12", "", False): 671,
+    ("3.12", "", False): 852,
     ("3.12", "", True): 897,
-    ("3.14", "", False): 634,
-    ("3.13", " · Windows", False): 850,
-    ("3.13", " · macOS ARM64", False): 670,
-    ("3.13", " · Linux ARM64", False): 452,
+    ("3.14", "", False): 781,
+    ("3.13", " · Windows", False): 1137,
+    ("3.13", " · macOS ARM64", False): 882,
+    ("3.13", " · Linux ARM64", False): 465,
 }
 # Lower bounds from shards cancelled at their limit, whose real time is unknown:
-# run 42839237921's coverage shard B was cancelled at the old 15 minutes.
-_CANCELLED_SHARD_SECONDS = {("3.12", "", True): 916}
+# run 42839237921's coverage shard B and run 48754152710's macOS shard A were cancelled
+# at the old 15 minutes.
+_CANCELLED_SHARD_SECONDS = {("3.12", "", True): 916, ("3.13", " · macOS ARM64", False): 935}
 
 _MEASURE_A_SHARD = (
     "Measure one from a recent CI run, `gh run view <run id> --json jobs -q '.jobs[] | "
@@ -371,7 +371,7 @@ def _headroom_shortfalls(job: dict, slowest: dict, cancelled: dict) -> list[str]
             shortfalls.append(f"{shard}: slowest shard {seconds} s is over 80% of {limit} minutes")
         if cancelled.get(key, 0) >= 60 * limit:
             shortfalls.append(f"{shard}: a shard was cancelled after {cancelled[key]} s")
-        if limit > 20:
+        if limit > 30:
             shortfalls.append(f"{shard}: {limit} minutes is a budget, not a hang limit")
     unmatched = sorted((slowest.keys() | cancelled.keys()) - {key for key, _ in shards})
     shortfalls += [f"{key} matches no shard of the matrix" for key in unmatched]
@@ -406,9 +406,9 @@ def test_a_runtime_without_a_measured_shard_says_how_to_measure_one() -> None:
     ]
     assert "gh run view <run id> --json jobs" in _MEASURE_A_SHARD
 
-    lowered = {**_CANCELLED_SHARD_SECONDS, ("3.12", "", True): 1200}
+    lowered = {**_CANCELLED_SHARD_SECONDS, ("3.12", "", True): 1800}
     assert _headroom_shortfalls(_compatibility_job(), _SLOWEST_SHARD_SECONDS, lowered) == [
-        "Python 3.12 under coverage (push): a shard was cancelled after 1200 s"
+        "Python 3.12 under coverage (push): a shard was cancelled after 1800 s"
     ]
 
 
