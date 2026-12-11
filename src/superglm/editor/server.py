@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import uvicorn
 from fastapi import Body, FastAPI, Request
@@ -468,7 +469,7 @@ def _guarded_export_download(factory: Callable[[], Any], *, log_message: str) ->
         "X-SuperGLM-Model-Revision": str(result.model_revision),
     }
     if result.validation_scope is not None:
-        headers["X-SuperGLM-Validation"] = result.validation_scope
+        headers["X-SuperGLM-Validation"] = quote(result.validation_scope, safe="+")
     return Response(
         content=result.data,
         media_type=result.media_type,
@@ -479,7 +480,6 @@ def _guarded_export_download(factory: Callable[[], Any], *, log_message: str) ->
 def _attachment_content_disposition(filename: str) -> str:
     """Build an ASCII header with a UTF-8 RFC 5987 filename parameter."""
     import unicodedata
-    from urllib.parse import quote
 
     ascii_name = unicodedata.normalize("NFKD", filename).encode("ascii", "ignore").decode()
     fallback = "".join("_" if character in {'"', "\\"} else character for character in ascii_name)

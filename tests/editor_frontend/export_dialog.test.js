@@ -421,5 +421,16 @@ test("Structure (JSON) downloads and saves the structure file with its own defau
     payload: { format: "structure", directory: ".", filename: "superglm_structure.json" },
   });
   assert.equal(fixture.status.textContent, "Saved ./superglm_structure.json");
+
+  // What the file leaves out is said beside where it went.
+  fixture.client.requestBlob = async () => blobResponse({ validation: "Leaves%20out%20%C3%A9." });
+  await fixture.download.emit("click");
+  assert.equal(
+    fixture.status.textContent,
+    "Downloaded superglm_structure.json. Leaves out é.",
+  );
+  fixture.client.postJSON = async () => ({ path: "s.json", validation_scope: "Leaves out é." });
+  await fixture.saveToKernel.emit("click");
+  assert.equal(fixture.status.textContent, "Saved s.json. Leaves out é.");
   binding.destroy();
 });

@@ -92,7 +92,9 @@ function hasValidationScope(value) {
 
 /** @param {string} message @param {ExportFormat} format @param {string|null} validation */
 function successMessage(message, format, validation) {
-  if (format === "xlsx" || format === "structure") return message;
+  if (format === "xlsx") return message;
+  // What a structure file leaves out.
+  if (format === "structure") return validation ? `${message}. ${validation}` : message;
   if (validation === "artifact+predictions") {
     return `${message} Round-trip validated; predictions validated.`;
   }
@@ -222,7 +224,7 @@ export function bindExportDialog({
       nodes.status.textContent = successMessage(
         message,
         format,
-        response.headers.get("x-superglm-validation"),
+        decodeURIComponent(response.headers.get("x-superglm-validation") ?? ""),
       );
     });
   }
