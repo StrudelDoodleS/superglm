@@ -46,6 +46,7 @@ from superglm.editor.knots import (
 from superglm.editor.lss.availability import require_available
 from superglm.editor.lss.refit import lss_probe_build
 from superglm.editor.lss.view import is_lss, predictor_of
+from superglm.editor.rules import rules_feature_spec
 from superglm.editor.shapes import shaped_feature_spec
 from superglm.editor.specials import special_feature_spec
 from superglm.editor.unseen import require_group_kept
@@ -120,6 +121,8 @@ _STAGED_SENTENCES = {
     "shape": _SHAPE_SENTENCES,
     "special": _SPECIAL_SENTENCES,
     "on_curve": _SPECIAL_SENTENCES,
+    # The library's own.
+    "rules": ((ValueError, str), (NotImplementedError, str)),
 }
 # A waiting change's operation, and the operation its step carries when a
 # legacy call refits it at once (``replace_with_*``).
@@ -132,6 +135,7 @@ _REFIT_AT_ONCE = {
     "on_curve": "on_curve_levels",
     "knots": "set_knots",
     "basis": "set_basis",
+    "rules": "set_rules",
 }
 # The operations a SuperLSS refuses, by the tool whose sentence says why.
 _LSS_TOOL = {"special": "special", "on_curve": "special"}
@@ -165,7 +169,8 @@ def _range_refusal(exc: BaseException, sentences) -> str | None:
 
 
 def _sentence_for(exc: BaseException, sentences) -> str | None:
-    return next((sentence for kind, sentence in sentences if isinstance(exc, kind)), None)
+    said = next((said for kind, said in sentences if isinstance(exc, kind)), None)
+    return said(exc) if callable(said) else said
 
 
 def _causes(exc: BaseException | None):
@@ -207,11 +212,22 @@ def stage_structural(
     (``levels``, taken off an ordered term's curve), ``"on_curve"``
     (``levels``, put back on it), ``"knots"`` (``count`` and ``strategy``
     with an optional ``alpha``, ``positions`` in chart coordinates, or
-    ``reset``) or ``"basis"`` (``kind``, or ``select``); levels are display
+    ``reset``), ``"basis"`` (``kind``, or ``select``) or ``"rules"``
+    (``rules`` and ``points``, all the term is to have); levels are display
     labels. A change its builder refuses is refused now. Nothing is fitted:
     the model, curves and model revision stay as they are. ``X``,
     ``sample_weight`` and ``offset`` are the rows, weights and offset the refit
     will read (default: the session's refit data).
+
+    Each of ``rules`` has a ``kind`` (``"increasing"``, ``"decreasing"``,
+    ``"convex"``, ``"concave"``, ``"flat"``, ``"cap"`` or ``"max_step"``), read
+    on the curve the chart draws; the ends of its stretch, ``lo`` and ``hi``,
+    None where it is open; the two ``bounds`` of a cap or a step, with a step's
+    ``per``; and ``interactions``, true where it reaches them. Each of
+    ``points`` has a ``kind``, ``"jump"`` or ``"kink"``, and a place ``at``. An
+    end or a place is a number, a level, or ``{"find": None | [lo, hi]}`` for
+    the fit to find, whole or between two; those with one ``"name"`` are one
+    place. A term's ``marks`` say what it ``declared`` in this form.
     """
     editable = session._require_term(term)
     if operation not in _REFIT_AT_ONCE:
@@ -239,7 +255,7 @@ def stage_structural(
         )
     except EditorClientError:
         raise
-    except ValueError as exc:
+    except (ValueError, NotImplementedError) as exc:
         sentence = _range_refusal(exc, _STAGED_SENTENCES.get(operation, ()))
         if sentence is None:
             raise
@@ -278,7 +294,7 @@ def refit_pending(
         return _apply_pending(session, method=method, **refit_kwargs)
     except EditorClientError:
         raise
-    except ValueError as exc:
+    except (ValueError, NotImplementedError) as exc:
         raise EditorValueError(_refit_refusal(session, refit_kwargs) or _REFIT_REFUSED) from exc
 
 
@@ -595,10 +611,11 @@ def _require_fits(session, operation, term, replacement, metadata, X, sample_wei
             raise EditorValueError(refusal)
     try:
         probe = lss_probe_build if is_lss(session.model) else probe_build
-        probe(session.model, term, replacement, X, sample_weight)
+        held = {"rules_must_hold": True} if operation == "rules" else {}
+        probe(session.model, term, replacement, X, sample_weight, **held)
     except EditorClientError:
         raise
-    except ValueError as exc:
+    except (ValueError, NotImplementedError) as exc:
         sentence = _range_refusal(exc, _STAGED_SENTENCES.get(operation, ())) or _range_refusal(
             exc, _SHAPE_SENTENCES
         )
@@ -693,6 +710,8 @@ def _draft_for(
             reference_model=session.reference_model,
             levels_waiting=bool(LEVEL_OPERATIONS.intersection(waiting)),
         )
+    if operation == "rules":
+        return rules_feature_spec(session.model, editable, params, X=X, draft_spec=draft)
     if operation in {"special", "on_curve"}:
         levels = _param(params, "levels")
         if not isinstance(levels, list | tuple):
@@ -755,6 +774,8 @@ def _label_params(operation: str, metadata: dict[str, Any]) -> dict[str, Any]:
         }
     if operation == "basis":
         return {"kind": metadata["kind"], "select": metadata["select"]}
+    if operation == "rules":
+        return {name: metadata[name] for name in ("rules", "points", "python")}
     return {name: metadata[name] for name in ("lo", "hi", "degree", "join")}
 
 

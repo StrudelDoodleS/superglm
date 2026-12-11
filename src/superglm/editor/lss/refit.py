@@ -16,6 +16,7 @@ from superglm._frame import as_eager_frame
 from superglm._warn import quiet_warnings
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.layout import _qualify_local_component
+from superglm.distributional.model import _awaited_change_points
 from superglm.distributional.predictor import compile_predictors
 from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
 from superglm.editor.errors import EditorValueError
@@ -102,14 +103,23 @@ def _refuse_changed_penalties(lss: SuperLSS, key: str, compiled: Any) -> None:
         raise EditorValueError(FIXED_STRENGTHS_COVER_NO_NEW_PENALTY.format(term=key))
 
 
-def lss_probe_build(view: LSSModelView, key: str, replacement, X, sample_weight) -> None:
+def lss_probe_build(
+    view: LSSModelView,
+    key: str,
+    replacement,
+    X,
+    sample_weight,
+    *,
+    rules_must_hold: bool = False,
+) -> None:
     """Build ``replacement`` for ``key`` on the refit's rows, as the fit's own compile does.
 
     The draft is the one term of a one-term predictor of the term's parameter,
     compiled by ``compile_predictors`` with the model's weight contract and
     binning. A spline's knots are placed and its shaped ranges certified, so a
     draft the fit would refuse is refused when it is staged. A build the library
-    refuses raises its own error.
+    refuses raises its own error. With ``rules_must_hold``, so does a rule the
+    fit would ignore.
     """
     parameter, column = split_key(key)
     lss = view.lss
@@ -142,5 +152,8 @@ def lss_probe_build(view: LSSModelView, key: str, replacement, X, sample_weight)
             (one_term,),
             model_discrete=lss._discrete,
             n_bins_config=lss._n_bins_config(),
+            rules_must_hold=rules_must_hold,
         )
+    if rules_must_hold:
+        _awaited_change_points((compiled,), frame, resolved.geometry_values)
     _refuse_changed_penalties(lss, key, compiled)

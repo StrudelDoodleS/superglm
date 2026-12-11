@@ -113,9 +113,25 @@
  * @property {boolean} kept
  */
 /**
+ * A place the next Refit finds, between two ends or anywhere on the curve.
+ * @typedef {{find:[number|string, number|string]|null, name:string}} SoughtPlace
+ */
+/**
  * One rule's bracket: the rule as the chip has it, that without its stretch, and the ends of the
- * stretch, x values or levels, null where it is open.
- * @typedef {{text:string, label:string, lo:number|string|null, hi:number|string|null}} RuleMark
+ * stretch, x values or levels, null where it is open. One ``waiting`` for a Refit may end at a
+ * place to find.
+ * @typedef {{text:string, label:string, lo:number|string|SoughtPlace|null,
+ *   hi:number|string|SoughtPlace|null, waiting?:true}} RuleMark
+ */
+/**
+ * A jump or a kink, with its size as a label and in words; one ``waiting`` for a Refit has none.
+ * @typedef {{kind:string, at:number, title:string, label:string, sentence:string, waiting?:undefined}
+ *   |{kind:string, at:number|SoughtPlace, waiting:true}} PointMark
+ */
+/**
+ * ``declared`` is the rules and points as a "rules" change takes them.
+ * @typedef {{rules:RuleMark[], held:boolean|null, found:FoundMark[],
+ *   declared:{rules:object[], points:object[]}}} TermMarks
  */
 /**
  * The search for a change point, with a place (Python's `FoundChangePoint.to_dict()`). Each
@@ -163,7 +179,7 @@
  * @property {("tangent"|"kink")[]} [joins] the joins the term can take
  * @property {string|null} [join_reason] why a join is missing from ``joins``
  */
-/** @typedef {"collapse"|"ungroup"|"set_reference"|"shape"|"special"|"on_curve"|"knots"|"basis"} StagedOperation */
+/** @typedef {"collapse"|"ungroup"|"set_reference"|"shape"|"special"|"on_curve"|"knots"|"basis"|"rules"} StagedOperation */
 /**
  * How a spline's knots are placed: a rule, or "explicit" positions (set in
  * code, or by hand in the editor).
@@ -306,6 +322,9 @@
  *   changes apply, while a knot change waits
  * @property {PendingBasis|null} [basis] the term's kind and shrinkage once its
  *   waiting changes apply, while they differ from the ones in force
+ * @property {TermMarks} [marks] the term's ``marks`` once its waiting changes apply, while a
+ *   change to its rules waits
+ * @property {PointMark[]} [points] its jumps and kinks then
  */
 /**
  * An ordered term's levels fitted free beside its curve (/free_levels): for
@@ -377,11 +396,10 @@
  * @property {boolean} [edited] whether the term carries hand edits
  *   (Python's `EditorSession.edited_terms()`)
  * @property {SplineView|null} [spline_view]
- * @property {{rules:RuleMark[], held:boolean|null, found:FoundMark[]}} [marks] the rules and the
+ * @property {TermMarks} [marks] the rules and the
  *   change points the chart draws; ``held`` says whether the fit holds the curve to the rules
  *   anywhere, null where it keeps no record
- * @property {Array<{kind:string, at:number, title:string, label:string, sentence:string}>} [points]
- *   the jumps and kinks in the curve, with their size as a label and in words
+ * @property {PointMark[]} [points] the jumps and kinks in the curve
  * @property {TermUnseen|null} [unseen] the New levels choice; null except on a plain categorical
  * @property {TermKnots|null} [knots] the term's knots and the Knots tool's state
  * @property {boolean} [unsmoothed] whether the term has smoothing the Unsmoothed

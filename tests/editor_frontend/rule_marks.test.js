@@ -13,6 +13,7 @@ import {
   spanRows,
   stripHeight,
   termPlaces,
+  withWaitingRules,
 } from "../../src/superglm/editor/app/chart/rule_marks.js";
 
 const rule = (label, lo = null, hi = null) => ({ text: label, label, lo, hi });
@@ -95,4 +96,26 @@ test("the band covers each run of positions that fit about as well, and the stri
   const { cutoff, tried } = searchDepths({ ...search, positions });
   assert.equal(cutoff, 0.25);
   assert.deepEqual(tried.map(({ depth }) => depth), [2 / 16, 9 / 16, 1 / 16, 0, 1]);
+});
+
+test("a waiting change's rules and places are drawn in place of those in force, each end to find in the middle of its search", () => {
+  const sought = { find: [30, 50], name: "turn" };
+  const waiting = { ...rule("decreasing", null, sought), waiting: true };
+  const points = [{ kind: "jump", at: { find: null, name: "reform" }, waiting: true }, { kind: "kink", at: 60, waiting: true }];
+  const term = withWaitingRules({
+    marks: marks([rule("increasing")], true), points: [],
+    pending: { marks: marks([rule("cap(0.5, 2)"), waiting, { ...rule("increasing", sought), waiting: true }], true), points },
+  });
+  const brackets = ruleBrackets(term, numeric);
+  assert.deepEqual(brackets.map(({ rule: { label }, span }) => [label, span]), [
+    ["cap(0.5, 2)", [18, 90]], ["decreasing", [18, 40]], ["increasing", [40, 90]],
+  ]);
+  assert.match(ruleHelp(waiting, term), /from rising here\. It applies at the next Refit\.$/);
+  assert.deepEqual(termPlaces(term).map(({ title, label, body }) => [title, label, body]), [
+    ["jump · waiting for refit", "jump", "The next Refit finds its place."],
+    ["kink · waiting for refit", "kink", "It applies at the next Refit."],
+    ["change point · waiting for refit", "", "The next Refit finds its place from 30 to 50."],
+  ]);
+  // A waiting change to anything else leaves the rules in force.
+  assert.equal(withWaitingRules({ ...term, pending: { groups: null } }).marks.rules.length, 3);
 });

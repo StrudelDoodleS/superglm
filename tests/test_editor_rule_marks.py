@@ -6,6 +6,8 @@ import pytest
 
 import superglm as sg
 from superglm.editor import EditorSession
+from superglm.editor.lss.display import INVERSE_THETA
+from superglm.editor.lss.rules import point_payload
 from superglm.editor.payloads import session_payload
 from tests._lss_editor_fixtures import FitCase, open_case
 
@@ -78,6 +80,14 @@ def test_a_jump_on_log_odds_is_labelled_as_the_odds_it_is_drawn_on():
     (jump,) = session_payload(EditorSession.from_model(model))["z"]["points"]
     (point,) = model.term_inference("z").points
     assert jump["label"] == f"jump ×{np.exp(point.size):.3g}"
+
+
+@pytest.mark.parametrize(
+    ("kind", "label"), [("jump", "jump ×0.819"), ("kink", "kink -0.2 per unit")]
+)
+def test_a_place_on_an_overdispersion_has_the_size_it_is_drawn_with(kind, label):
+    point = sg.TermPoint(kind, 4.0, 0.2, None)
+    assert point_payload(point, INVERSE_THETA)["label"] == label
 
 
 @pytest.mark.parametrize("lss", [False, True])

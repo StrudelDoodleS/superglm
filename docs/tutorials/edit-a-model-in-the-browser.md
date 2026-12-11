@@ -701,7 +701,9 @@ holds:
 - where new levels go;
 - which levels of an ordered term are special;
 - the knots chosen with the **Knots** tool, where there are any;
-- the kind of spline and its shrinkage, where chosen with **Kind** and **Shrink**.
+- the kind of spline and its shrinkage, where chosen with **Kind** and **Shrink**;
+- a term's rules, jumps and kinks, where the editor changed them, with a place the fit finds
+  recorded as one to find again on the new data.
 
 Knots are recorded only where the editor chose them. Knots declared in code are not recorded. A
 spline with editor knots has a `knots` entry. Knots moved by hand are recorded with
@@ -770,6 +772,7 @@ estimated is not carried over, so fit the copy with `fit_reml` to estimate it ag
 - A `basis` the declared spline cannot take, such as a natural spline on a term with a shape
   constraint, is refused, naming the feature.
 - A file with a `basis` entry needs superglm 0.40 or later. Older releases refuse it.
+- A file with a `rules` entry needs superglm 0.46 or later. Older releases refuse it.
 - A feature the model does not have is refused, by name.
 - A feature that is another kind of term in the model is refused, by name.
 - A level the file makes special is taken off the model's curve.

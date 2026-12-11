@@ -3,9 +3,9 @@
 A structure records, per feature, the decisions that shape a term rather than
 its fitted values: how a categorical's levels are grouped, which level or
 group is the reference, where levels unseen at fit go, which levels of an
-ordered term are fitted off its curve, the polynomial ranges of a spline, and
-the knots and the basis (kind and shrinkage) of a spline whose knots or basis
-were chosen in the editor.
+ordered term are fitted off its curve, the polynomial ranges of a spline, the
+knots and the basis (kind and shrinkage) of a spline whose knots or basis were
+chosen in the editor, and a term's rules, jumps and kinks set there.
 :meth:`Structure.apply` builds those decisions into another model's features,
 ready to fit on new data.
 
@@ -50,11 +50,14 @@ import numpy as np
 
 from superglm._warn import quiet_warnings
 from superglm.features._spline_ranges import SHAPE_NAMES, PolynomialRange, RangeError
+from superglm.features.constraint import declared_rules, read_rules, rules_data
 from superglm.features.grouping import native_by_text
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
+from superglm.features.points import with_point
 from superglm.features.rebuild import (
     EDITOR_BASIS_ATTRIBUTE,
     EDITOR_KNOTS_ATTRIBUTE,
+    EDITOR_RULES_ATTRIBUTE,
     accepted_levels,
     band_edges,
     clone_with_replaced_features,
@@ -80,7 +83,7 @@ KINDS = ("categorical", "ordered", "spline")
 _POLICIES = ("error", "base")
 # The fields each kind of entry holds, besides "kind".
 _FIELDS = {
-    "categorical": ("groups", "levels", "reference", "unseen"),
+    "categorical": ("groups", "levels", "reference", "rules", "unseen"),
     "ordered": (
         "basis",
         "groups",
@@ -88,10 +91,11 @@ _FIELDS = {
         "levels",
         "ranges",
         "reference",
+        "rules",
         "specials",
         "unseen",
     ),
-    "spline": ("basis", "knots", "ranges"),
+    "spline": ("basis", "knots", "ranges", "rules"),
 }
 _RANGE_FIELDS = ("degree", "hi", "join", "lo")
 _KNOT_FIELDS = ("knot_alpha", "n_knots", "positions", "strategy")
@@ -117,6 +121,10 @@ _KNOTS = (
 _BASIS = (
     "The basis recorded for {feature!r} does not fit its declared spline; "
     "export the structure from a model with the same declaration."
+)
+_AGAINST = (
+    "The structure file leaves out {rule} of {feature!r}: a cap against another curve is set "
+    "in code, so add it to the model the file is applied to."
 )
 _MEMBER = (
     "Group {group!r} of {feature!r} holds {member!r}, which is not one of its levels; add it "
@@ -256,6 +264,11 @@ class FeatureStructure:
         Applying it rebuilds the declared spline as that kind, keeping its
         other settings, before the knots and ranges. None, as in a file that
         names none, keeps the declared basis.
+    rules : dict or None
+        The shape rules, jumps and kinks set on the term in the editor:
+        ``rules`` and ``points``, all the term is to have, where an end or a
+        place the fit finds is ``{"find": None | [lo, hi], "name": ...}``.
+        None, as in a file that names none, keeps those declared.
     """
 
     kind: str
@@ -267,6 +280,7 @@ class FeatureStructure:
     specials: list | None = None
     knots: dict | None = None
     basis: dict | None = None
+    rules: dict | None = None
 
 
 @dataclass
@@ -364,6 +378,7 @@ class Structure:
                 )
             else:
                 features[text] = _level_structure(name, spec, kind, frame)
+            features[text].rules = _rules_entry(text, spec)
         if not fitted:
             # A model with no categorical or ordered term to name says so here.
             raise StructureError(_MODEL_UNFITTED)
@@ -695,6 +710,7 @@ def _rebuilt_categorical_term(name: str, spec, entry: FeatureStructure, column):
     base = entry.reference if grouping is None else str(entry.reference)
     # The reference is a level or group, whatever its name: one named "first"
     # is that level, not the policy.
+    rules = None if entry.rules is None else read_rules(entry.rules)[0]
     return rebuilt_categorical(
         spec,
         spec,
@@ -704,6 +720,7 @@ def _rebuilt_categorical_term(name: str, spec, entry: FeatureStructure, column):
         unseen=entry.unseen,
         levels=universe,
         level=True,
+        rules=rules,
     )
 
 
@@ -796,10 +813,11 @@ def _rebuilt_ordered(model, name: str, spec, entry: FeatureStructure, column):
     base = entry.reference if grouping is None else str(entry.reference)
     data = np.asarray(entry.levels, dtype=object)
     declared_basis = pristine_basis(spec)
-    if entry.basis is not None:
-        declared_basis = _rebased(name, declared_basis, entry.basis)
+    rebased = entry.basis is not None or entry.rules is not None
+    if rebased:
+        declared_basis = _rebased(name, declared_basis, entry)
     knotted = None if entry.knots is None else _knotted(name, declared_basis, entry.knots)
-    if knotted is None and entry.basis is not None:
+    if knotted is None and rebased:
         knotted = declared_basis
     # A model that declares these ranges keeps its spline, unless X needs it
     # fitted out to hold them.
@@ -808,7 +826,7 @@ def _rebuilt_ordered(model, name: str, spec, entry: FeatureStructure, column):
         return rebuilt_ordered_spec(
             spec, grouping=grouping, base=base, data=data, basis=knotted, level=True, **changes
         )
-    _require_shapes(model, name, entry, knotted if entry.basis is not None else None)
+    _require_shapes(model, name, entry, knotted if rebased else None)
     source = pristine_basis(spec) if knotted is None else knotted
     knots = source._named_knots or source._explicit_knots
     boundary = source._explicit_boundary
@@ -857,8 +875,9 @@ def _rebuilt_spline(model, name: str, spec, entry: FeatureStructure, column):
     from superglm.dm_builder import resolve_discrete_n_bins, should_discretize
     from superglm.features._spline_ranges import validate_ranges
 
-    if entry.basis is not None:
-        spec = _rebased(name, spec, entry.basis)
+    rebased = entry.basis is not None or entry.rules is not None
+    if rebased:
+        spec = _rebased(name, spec, entry)
     if entry.knots is not None:
         spec = _knotted(name, spec, entry.knots)
 
@@ -867,7 +886,7 @@ def _rebuilt_spline(model, name: str, spec, entry: FeatureStructure, column):
     same = _same_ranges(entry.ranges, current_ranges(spec))
     if same and (column is None or not entry.ranges):
         return spec
-    _require_shapes(model, name, entry, spec if entry.basis is not None else None)
+    _require_shapes(model, name, entry, spec if rebased else None)
     ranges: list[PolynomialRange] = []
     for r in entry.ranges:
         try:
@@ -1044,14 +1063,34 @@ def _is_basis(value) -> bool:
     return value["kind"] in _BASIS_KINDS and isinstance(value["select"], bool)
 
 
-def _rebased(name: str, source, basis: dict):
-    """``source``, a declared spline, rebuilt with the basis a structure entry records."""
+def _rebased(name: str, source, entry: FeatureStructure):
+    """``source``, a declared spline, rebuilt with the basis and rules a structure entry records."""
+    basis = entry.basis or {"kind": _spline_kind_name(source), "select": source.select}
+    rules, points = (None, ()) if entry.rules is None else read_rules(entry.rules)
     try:
-        spline = rebased_spline(source, kind=basis["kind"], select=basis["select"])
+        spline = rebased_spline(source, kind=basis["kind"], select=basis["select"], rules=rules)
     except (ValueError, NotImplementedError) as exc:
-        raise StructureError(_BASIS.format(feature=name)) from exc
-    setattr(spline, EDITOR_BASIS_ATTRIBUTE, True)
+        sentence = _NOT_APPLIED if entry.basis is None else _BASIS
+        raise StructureError(sentence.format(feature=name)) from exc
+    if entry.basis is not None:
+        setattr(spline, EDITOR_BASIS_ATTRIBUTE, True)
+    if rules is not None:
+        spline._points = ()
+    for kind, at in points:
+        spline = with_point(spline, kind, at, column=name, term=repr(name))
     return spline
+
+
+def _rules_entry(name: str, spec) -> dict | None:
+    """The rules, jumps and kinks of a term they were set on in the editor, or None."""
+    if not getattr(source_spline(spec) or spec, EDITOR_RULES_ATTRIBUTE, False):
+        return None
+    data = rules_data(spec, lambda end: _plain(end, name))
+    for rule in declared_rules(spec):
+        if rule.against is not None:
+            warnings.warn(_AGAINST.format(rule=rule.describe(), feature=name), stacklevel=3)
+    data["rules"] = [rule for rule in data["rules"] if "against" not in rule]
+    return data
 
 
 def _knots_json(knots: dict) -> dict[str, Any]:
@@ -1125,6 +1164,8 @@ def _entry_json(name: str, entry: FeatureStructure) -> dict[str, Any]:
     extra = {} if knots is None else {"knots": knots}
     if entry.basis is not None:
         extra["basis"] = {"kind": entry.basis["kind"], "select": entry.basis["select"]}
+    if entry.rules is not None:
+        extra["rules"] = entry.rules
     if entry.kind == "spline":
         return {"kind": "spline", "ranges": ranges, **extra}
     payload = {
@@ -1141,8 +1182,7 @@ def _entry_json(name: str, entry: FeatureStructure) -> dict[str, Any]:
         payload["ranges"] = ranges
         if entry.specials is not None:
             payload["specials"] = [_plain(level, name) for level in entry.specials]
-        payload.update(extra)
-    return payload
+    return payload | extra
 
 
 def _entry_from_json(name: str, entry) -> FeatureStructure:
@@ -1165,8 +1205,9 @@ def _entry_from_json(name: str, entry) -> FeatureStructure:
     basis = entry.get("basis")
     if basis is not None:
         basis = dict(basis) if isinstance(basis, Mapping) else basis
+    rules = entry.get("rules")
     if kind == "spline":
-        return FeatureStructure(kind=kind, ranges=parsed, knots=knots, basis=basis)
+        return FeatureStructure(kind=kind, ranges=parsed, knots=knots, basis=basis, rules=rules)
     groups = entry.get("groups", {})
     if not isinstance(groups, Mapping) or not all(isinstance(m, list) for m in groups.values()):
         raise StructureError(_MALFORMED.format(feature=name, field="groups"))
@@ -1182,6 +1223,7 @@ def _entry_from_json(name: str, entry) -> FeatureStructure:
         specials=list(specials) if isinstance(specials, list) else specials,
         knots=knots,
         basis=basis,
+        rules=rules,
     )
 
 

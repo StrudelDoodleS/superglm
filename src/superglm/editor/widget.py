@@ -1352,9 +1352,11 @@ class EditorWidget:
             revision = self.session.model_revision
         if canonical_format == "structure":
             # No fit and no rows to score: built under the lock, on one revision.
-            with self._lock:
+            with self._lock, warnings.catch_warnings(record=True) as left_out:
+                warnings.simplefilter("always")
                 revision = self.session.model_revision
                 data = self.session.export_structure().encode("utf-8")
+            validation_scope = " ".join(str(said.message) for said in left_out) or None
         elif canonical_format in {"joblib", "final"}:
             model, _source = (
                 self._final_fit_for_export()

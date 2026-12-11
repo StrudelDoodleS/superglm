@@ -11,7 +11,7 @@ from typing import Any, Literal, NamedTuple, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.features.change_point import ChangePoint
+from superglm.features.change_point import ChangePoint, change_point
 
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
@@ -531,6 +531,76 @@ def declared_rules(spec: Any) -> ConstraintRules:
         return ConstraintRules(())
     mode = getattr(spec, "constraint_mode", getattr(spec, "monotone_mode", "postfit"))
     return ConstraintRules((ConstraintSpec(mode, kind),))
+
+
+def end_data(x: Any, plain: Callable[[Any], Any]) -> Any:
+    """A stretch's end or a point's place as plain data, where ``plain`` writes a typed one."""
+    if isinstance(x, ChangePoint):
+        return {"find": x.within and [plain(side) for side in x.within], "name": x._key}
+    return None if x is None else plain(x)
+
+
+def rules_data(
+    spec: Any, plain: Callable[[Any], Any], drawn: Callable[[Any], Any] = lambda rule: rule
+) -> dict[str, list[dict[str, Any]]]:
+    """The rules, as ``drawn`` gives each, and the points a spec declares, as plain data."""
+    rules = []
+    for rule in map(drawn, declared_rules(spec)):
+        data = {"kind": rule.kind, "lo": end_data(rule.lo, plain), "hi": end_data(rule.hi, plain)}
+        extra = {
+            "bounds": rule.bounds and list(rule.bounds),
+            "per": rule.per,
+            "interactions": rule.interactions,
+            "against": rule.against and rule.against.label,
+        }
+        rules.append(data | {key: value for key, value in extra.items() if value})
+    points = getattr(spec, "_points", ())
+    return {
+        "rules": rules,
+        "points": [{"kind": point.kind, "at": end_data(point.at, plain)} for point in points],
+    }
+
+
+def place_key(end: Any) -> tuple:
+    """What tells a place to find from a term's others, in plain data."""
+    return end.get("name"), end["find"] and tuple(end["find"])
+
+
+def read_end(end: Any, places: dict[tuple, ChangePoint]) -> Any:
+    """What ``end_data`` wrote; the change points of one name are one, held in ``places``."""
+    if not isinstance(end, Mapping):
+        return end
+    name, within = key = place_key(end)
+    found = change_point(within)
+    return found if name is None else places.setdefault(key, found)
+
+
+def read_rule(
+    places: dict[tuple, ChangePoint],
+    kind: Any,
+    lo: Any = None,
+    hi: Any = None,
+    bounds: Any = (),
+    per: Any = None,
+    interactions: bool = False,
+) -> ConstraintSpec:
+    """A fit-time rule from its plain data."""
+    if kind == "cap":
+        made = Constraint.fit.cap(*bounds)
+    elif kind == "max_step":
+        made = Constraint.fit.max_step(*bounds, per=per)
+    else:
+        made = ConstraintSpec("fit", kind)
+    if lo is not None or hi is not None:
+        made = made.within(read_end(lo, places), read_end(hi, places))
+    return made.with_interactions if interactions else made
+
+
+def read_rules(data: Any) -> tuple[ConstraintRules, list[tuple[str, Any]]]:
+    """The rules, and the kind and place of each point, that ``rules_data`` wrote."""
+    places: dict[tuple, ChangePoint] = {}
+    rules = ConstraintRules(tuple(read_rule(places, **rule) for rule in data["rules"]))
+    return rules, [(point["kind"], read_end(point["at"], places)) for point in data["points"]]
 
 
 def reaches_interactions(spec: Any) -> bool:
