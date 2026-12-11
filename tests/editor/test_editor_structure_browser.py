@@ -713,6 +713,26 @@ def test_a_waiting_range_is_a_dashed_box_until_refit_pins_it(open_editor_page):
         assert page.locator("#chart .shape-range").count() == 1
 
 
+def test_a_waiting_rule_is_a_dashed_bracket_until_refit_holds_it(open_editor_page):
+    with open_editor_page() as (page, session):
+        turn = {"find": [2.0, 8.0], "name": "turn"}
+        rules = [{"kind": "decreasing", "hi": turn}, {"kind": "increasing", "lo": turn}]
+        session.stage_structural("rules", "curve", {"rules": rules, "points": []})
+        _reload_editor(page, "curve")
+        waiting = page.locator("#chart .rule.is-waiting")
+        assert waiting.locator(".rule-label").all_text_contents() == ["decreasing", "increasing"]
+        dash = "line => getComputedStyle(line).strokeDasharray"
+        assert waiting.locator(".rule-line").first.evaluate(dash) != "none"
+        assert page.locator("#chart .place.is-waiting .place-mark").count() == 1
+
+        page.wait_for_function("() => !document.querySelector('#refitPendingAction').disabled")
+        with page.expect_response(_posted("/refit_pending")):
+            page.keyboard.press("r")
+        _settled_after_refit(page)
+        assert waiting.count() == 0
+        assert page.locator("#chart .rule").count() == 2
+
+
 def test_a_range_painted_over_one_in_force_waits_with_the_part_it_keeps(open_editor_page):
     with open_editor_page() as (page, session):
         session.replace_with_shaped_range("curve", lo=2.0, hi=6.0, degree=1, method="fit")

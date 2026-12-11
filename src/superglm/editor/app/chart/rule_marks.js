@@ -1,7 +1,8 @@
 // @ts-check
 // A term's shape rules and its places on the chart. Each rule is a bracket in a strip above the
 // plot, over the stretch it holds on. A place the fit found, a jump and a kink are a diamond on
-// the axis. The stylesheet shows what a hover adds: a rule's tint, a search's strip.
+// the axis. The stylesheet shows what a hover adds: a rule's tint, a search's strip. Those that
+// wait for a Refit are dashed, and a place it will find is drawn in the middle of its search.
 
 import { RULE_HELP } from "../views/help_content.js";
 import { isAdditive } from "./display.js";
@@ -10,6 +11,7 @@ import { el, line, measureLabel, text } from "./svg.js";
 /** @typedef {import('../api/contracts.js').TermPayload} TermPayload */
 /** @typedef {import('../api/contracts.js').RuleMark} RuleMark */
 /** @typedef {import('../api/contracts.js').FoundMark} FoundMark */
+/** @typedef {import('../api/contracts.js').SoughtPlace} SoughtPlace */
 /**
  * The axis drawn: the x range a full bracket takes, and where each source level is.
  * @typedef {{x:number[], x_domain?:number[], displayToSourceIndices:number[][]}} RuleAxis
@@ -27,12 +29,43 @@ const DIAMOND = 7;
 const HIT = 11;
 const SEARCH = { width: 144, height: 58, inset: 8, title: 22, lift: 14 };
 
+/** The term as its waiting changes leave its rules and points. @param {TermPayload} term */
+export function withWaitingRules(term) {
+  const { marks, points } = term.pending ?? {};
+  return marks ? { ...term, marks, points } : term;
+}
+
+/**
+ * The stretch of the axis drawn that an open rule has: up to the last level on the curve.
+ * @param {TermPayload} term @param {RuleAxis} view @returns {Span}
+ */
+function wholeSpan(term, view) {
+  const [min, max] = view.x_domain ?? [view.x[0], view.x[view.x.length - 1]];
+  const special = view.displayToSourceIndices.findIndex(([source]) =>
+    term.levels && term.shape.specials.includes(term.levels[source]));
+  return [min, special > 0 ? view.x[special - 1] : max];
+}
+
+/**
+ * Where the next Refit looks for a place.
+ * @param {TermPayload} term @param {RuleAxis} view @param {SoughtPlace} place @returns {Span}
+ */
+function soughtSpan(term, view, { find }) {
+  if (!find) return wholeSpan(term, view);
+  return [Number(axisX(term, view, find[0])), Number(axisX(term, view, find[1], -1))];
+}
+
 /**
  * Where a rule's end or a place is on the axis drawn: an x value, or a level's slot, which for a
  * group of levels is its first one's or its last's. Null for a level the axis does not show.
- * @param {TermPayload} term @param {RuleAxis} view @param {number|string} end @param {0|-1} side
+ * @param {TermPayload} term @param {RuleAxis} view @param {number|string|SoughtPlace} end
+ * @param {0|-1} side @returns {number|null}
  */
 function axisX(term, view, end, side = 0) {
+  if (typeof end === "object") {
+    const [lo, hi] = soughtSpan(term, view, end);
+    return (lo + hi) / 2;
+  }
   if (!term.levels) return Number(end);
   const group = term.level_groups?.find(({ label }) => label === end);
   const source = group ? group.indices.at(side) : term.levels.indexOf(String(end));
@@ -66,10 +99,7 @@ export function spanRows(spans) {
  * @param {TermPayload} term @param {RuleAxis} view @returns {Bracket[]}
  */
 export function ruleBrackets(term, view) {
-  const [min, max] = view.x_domain ?? [view.x[0], view.x[view.x.length - 1]];
-  const special = view.displayToSourceIndices.findIndex(([source]) =>
-    term.levels && term.shape.specials.includes(term.levels[source]));
-  const last = special > 0 ? view.x[special - 1] : max;
+  const [min, last] = wholeSpan(term, view);
   const placed = (term.marks?.rules ?? []).flatMap((rule) => {
     const lo = rule.lo === null ? min : axisX(term, view, rule.lo);
     const hi = rule.hi === null ? last : axisX(term, view, rule.hi, -1);
@@ -101,11 +131,12 @@ export function fittedLabel(label, room, measure) {
  * What a rule's popover says: what it asks of the curve, and whether the fit holds it there.
  * @param {RuleMark} rule @param {TermPayload} term
  */
-export function ruleHelp({ label }, { marks, display }) {
+export function ruleHelp({ label, waiting }, { marks, display }) {
   const { rules, held = null } = marks ?? { rules: [] };
   const kind = ruleKind(label);
   // A bend is one on the log scale, where the curve is not itself an amount added.
   const asks = isAdditive(display) ? RULE_HELP[kind].replace(", on the log scale", "") : RULE_HELP[kind];
+  if (waiting) return `${asks} It applies at the next Refit.`;
   // A level stretch is level everywhere.
   if (held === null || kind === "flat") return asks;
   if (!held) return `${asks} The curve keeps to the rule without being held.`;
@@ -118,13 +149,30 @@ function ruleKind(label) {
 }
 
 /**
+ * @typedef {{at:number|string|SoughtPlace, title:string, label:string, body:string,
+ *   found?:FoundMark, waiting?:true}} Place
+ */
+/**
+ * A place that waits for a Refit.
+ * @param {string} name @param {string} label @param {number|SoughtPlace} at @returns {Place}
+ */
+function waitingPlace(name, label, at) {
+  const range = typeof at === "object" && at.find ? ` from ${at.find[0]} to ${at.find[1]}` : "";
+  const body = typeof at === "object" ? `The next Refit finds its place${range}.` : "It applies at the next Refit.";
+  return { at, title: `${name} · waiting for refit`, label, body, waiting: true };
+}
+
+/**
  * The places of a term: its jumps and kinks, with their size for a label, then the other change
- * points its fit found. One the fit found has the search for it.
- * @param {TermPayload} term
+ * points its fit found or will find. One the fit found has the search for it.
+ * @param {TermPayload} term @returns {Place[]}
  */
 export function termPlaces(term) {
   const found = term.marks?.found ?? [];
+  const sought = new Map((term.marks?.rules ?? []).flatMap(({ lo, hi, waiting }) =>
+    [lo, hi].flatMap((end) => waiting && end && typeof end === "object" ? [[end.name, end]] : [])));
   const points = (term.points ?? []).map((point) => {
+    if (point.waiting) return waitingPlace(point.kind, point.kind, point.at);
     const search = found.find(({ position }) => position === point.at);
     const body = [point.sentence, ...(search?.sentences ?? [])].join(" ");
     return { at: point.at, title: point.title, label: point.label, body, found: search };
@@ -133,7 +181,7 @@ export function termPlaces(term) {
   return [...points, ...ends.map((search) => ({
     at: term.levels ? search.label : search.position, title: `change point at ${search.label}`, label: "",
     body: search.sentences.join(" "), found: search
-  }))];
+  })), ...[...sought.values()].map((end) => waitingPlace("change point", "", end))];
 }
 
 /**
@@ -197,9 +245,9 @@ export function drawRules(scene, term, view, brackets, sx, plot) {
   for (const { rule, span, row } of brackets) {
     const [x0, x1] = span.map((x) => inView(sx(x)));
     if (x1 <= x0) continue;
-    const group = layer.appendChild(el("g", { class: "rule", "data-kind": ruleKind(rule.label) }));
+    const group = layer.appendChild(el("g", { class: rule.waiting ? "rule is-waiting" : "rule", "data-kind": ruleKind(rule.label) }));
     const bracket = group.appendChild(el("g", {
-      class: "rule-bracket", tabindex: 0, "data-popover-title": rule.text,
+      class: "rule-bracket", tabindex: 0, "data-popover-title": rule.waiting ? `${rule.text} · waiting for refit` : rule.text,
       "data-popover-body": ruleHelp(rule, term)
     }));
     group.appendChild(el("rect", {
@@ -211,7 +259,7 @@ export function drawRules(scene, term, view, brackets, sx, plot) {
       class: "rule-hit", x: x0, y: top, width: x1 - x0, height: BRACKET_ROW
     }));
     line(bracket, x0, middle, x1, middle, "rule-line");
-    /** @type {[number|string|null, number, number][]} */
+    /** @type {[RuleMark["lo"], number, number][]} */
     const ends = [[rule.lo, sx(span[0]), x0], [rule.hi, sx(span[1]), x1]];
     for (const [end, x, shown] of ends) {
       if (end === null || x !== shown) continue;
@@ -221,12 +269,16 @@ export function drawRules(scene, term, view, brackets, sx, plot) {
     const label = fittedLabel(rule.label, x1 - x0 - 8, labelWidth);
     if (label) tag(bracket, (x0 + x1) / 2, top, label);
   }
-  for (const { found } of termPlaces(term)) {
+  const band = (/** @type {number[]} */ [x0, x1], /** @type {string} */ name) =>
+    layer.appendChild(el("rect", {
+      class: name, x: x0, y: plot.top, width: x1 - x0, height: plot.bottom - plot.top
+    }));
+  for (const { found, at } of termPlaces(term)) {
     for (const run of nearRuns(found?.positions ?? [])) {
-      const [x0, x1] = run.map((p, i) => inView(positionPx(term, view, sx, p) + (i ? 3 : -3)));
-      layer.appendChild(el("rect", {
-        class: "place-band", x: x0, y: plot.top, width: x1 - x0, height: plot.bottom - plot.top
-      }));
+      band(run.map((p, i) => inView(positionPx(term, view, sx, p) + (i ? 3 : -3))), "place-band");
+    }
+    if (typeof at === "object") {
+      band(soughtSpan(term, view, at).map((x) => inView(sx(x))), "place-band is-waiting");
     }
   }
 }
@@ -252,8 +304,8 @@ export function drawPlaces(scene, term, view, sx, plot) {
     });
   const layer = scene.appendChild(el("g", { class: "place-layer" }));
   const rows = spanRows(shown.map(({ middle, half }) => [middle - half, middle + half]));
-  shown.forEach(({ x, middle, title, label, body, found }, i) => {
-    const group = layer.appendChild(el("g", { class: "place" }));
+  shown.forEach(({ x, middle, title, label, body, found, waiting }, i) => {
+    const group = layer.appendChild(el("g", { class: waiting ? "place is-waiting" : "place" }));
     const help = { "data-popover-title": title, "data-popover-body": body };
     guide(group, plot, x);
     // The tag and the diamond each hold their popover beside them.
