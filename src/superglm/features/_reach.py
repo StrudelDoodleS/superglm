@@ -225,7 +225,7 @@ class _SplineRows:
             self.pieces, self.limits = placed_rules(spec)
         rules = rules_of(spec)
         cap = next((rule for rule in rules if rule.kind == "cap"), None)
-        self.cap = None if cap is None else cap.bounds
+        self.cap = None if cap is None else cap._log_bounds
         self.mean = spec._training_basis_mean
         self.monotone = any(
             rule.kind in ("increasing", "decreasing") and rule.stretch == (None, None)
@@ -336,7 +336,7 @@ class _SplineRows:
                 ]
                 cells.append((values, reads))
         assert self.cap is not None
-        log_lo, log_hi = np.log(self.cap[0]), np.log(self.cap[1])
+        log_lo, log_hi = self.cap
         blocks = []
         for values, reads in cells:
             own = values - self.mean
@@ -344,7 +344,8 @@ class _SplineRows:
             parts = [own, *(read - hold.mean for read, hold in zip(reads, holds, strict=True))]
             signed = [np.vstack([part, -part]) / np.vstack([scale, scale]) for part in parts]
             bound = np.repeat([log_lo, -log_hi], len(own)) / np.tile(scale[:, 0], 2)
-            blocks.append((signed[0], signed[1:], bound))
+            own, *moved = (part[bound > -np.inf] for part in signed)
+            blocks.append((own, moved, bound[bound > -np.inf]))
         return blocks
 
     def bend_rows(self, hold: Hold) -> NDArray:

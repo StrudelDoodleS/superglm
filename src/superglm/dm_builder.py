@@ -1067,8 +1067,9 @@ def _scan_separation(
         )
 
     # A crossed cell or a level's slope takes one rule, a cap on its factor that
-    # reaches it: each level then stays within the cap of the base level there.
-    capped = rule_reach(compiled.specs, compiled.interaction_specs).held if caps_enforced else {}
+    # reaches it: each level then stays above the cap's floor of the base level there.
+    reach = rule_reach(compiled.specs, compiled.interaction_specs)
+    capped = reach.held_from_below if caps_enforced else set()
     findings = []
     curves = []
     level_curves = []
@@ -1114,11 +1115,11 @@ def _scan_separation(
             set_value = getattr(selection_penalty, "lambda1", None) != "auto"
             bounded = (
                 bool(
-                    (caps_enforced and spec1_i._capped_levels().all())
+                    (caps_enforced and spec1_i._floored_levels().all())
                     or (set_value and _penalised(p1_i))
                 ),
                 bool(
-                    (caps_enforced and spec2_i._capped_levels().all())
+                    (caps_enforced and spec2_i._floored_levels().all())
                     or (set_value and _penalised(p2_i))
                 ),
                 name_i in capped or (set_value and _penalised(name_i)),

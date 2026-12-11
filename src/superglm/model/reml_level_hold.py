@@ -99,18 +99,41 @@ def _bounded_columns(model) -> np.ndarray:
     """``(p,)`` bool: the columns a fit-time rule holds, on its own term or one it reaches.
 
     A cap or shape bounds every direction through such a column, so the constrained
-    fit has a finite optimum along it: no direction of recession, nothing to hold.
+    fit has a finite optimum along it: no direction of recession, nothing to hold. A
+    level or cell recorded as separated is one its cap has no floor for.
     """
     mask = np.zeros(model._dm.p, dtype=bool)
-    reached = rule_reach(model._specs, model._interaction_specs).held
+    reach = rule_reach(model._specs, model._interaction_specs)
     for group in model._groups:
-        spec = model._specs.get(
-            group.feature_name, model._interaction_specs.get(group.feature_name)
-        )
-        if group.feature_name in reached or any(rule.mode == "fit" for rule in rules_of(spec)):
-            levels = getattr(spec, "_capped_levels", None)
-            mask[group.start : group.end] = True if levels is None else levels()
+        name = group.feature_name
+        spec = model._specs.get(name, model._interaction_specs.get(name))
+        if name in reach.held or any(rule.mode == "fit" for rule in rules_of(spec)):
+            bounded = np.ones(group.size, dtype=bool)
+            if levels := getattr(spec, "_capped_levels", None):
+                loose = separated_labels(spec)
+                bounded = levels() & [own not in loose for own in spec._non_base]
+            elif hasattr(spec, "_pairs") and name in set(reach.held) - reach.held_from_below:
+                loose = _cells_below(model, spec, [owner for owner, _ in reach.held[name]])
+                bounded = np.array([pair not in loose for pair in spec._pairs])
+            mask[group.start : group.end] = bounded
     return mask
+
+
+def _cells_below(model, cross, owners) -> set:
+    """The separated cells of ``cross`` that run to zero below a ceiling on its ``owners``.
+
+    A ceiling holds a cell to the one at its owner's base. Where that one is separated too,
+    the ceiling decides between them.
+    """
+    cells = set(separated_labels(cross))
+    loose = set(cells)
+    for i, parent in enumerate(cross.parent_names):
+        if parent not in owners:
+            continue
+        base = model._specs[parent]._base_level
+        gone = separated_labels(model._specs[cross.parent_names[1 - i]])
+        loose -= {c for c in cells if c[1 - i] in gone or (*c[:i], base, *c[i + 1 :]) in cells}
+    return loose
 
 
 def _hold_separated_sets(model, blocks, y, weights, penalties):

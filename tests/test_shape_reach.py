@@ -505,6 +505,15 @@ def test_spline_cap_reaches(with_direction):
     assert held.min() >= lo - 1e-9 and held.max() <= hi + 1e-9
 
 
+def test_a_reaching_cap_with_one_side_open():
+    df, y, _ = _tensor_data()
+    for lo, hi in ((0.8, None), (None, 1.2)):
+        model = _tensor("ps", C.cap(lo, hi).with_interactions).fit(df, y)
+        held = np.exp(_centred_on_training_rows(model, df, B_VALUES))
+        assert held.max() > 1.5 if hi is None else held.max() <= hi * (1 + 1e-9)
+        assert held.min() < 0.8 if lo is None else held.min() >= lo * (1 - 1e-9)
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
     """A cap the slices already stay inside leaves the predictions as they were, across a spline partner.

@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, NamedTuple, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from superglm.features.change_point import ChangePoint
 
@@ -121,6 +122,14 @@ class ConstraintSpec:
         assert self.bounds is not None and self.per is not None
         up, down = self.bounds
         return math.log1p(-down) / self.per, math.log1p(up) / self.per
+
+    @property
+    def _log_bounds(self) -> NDArray[np.float64]:
+        """A cap's floor and ceiling on the log scale, infinite at an open side."""
+        lo, hi = cast(tuple, self.bounds)
+        return np.array(
+            [-np.inf if lo is None else np.log(lo), np.inf if hi is None else np.log(hi)]
+        )
 
     @property
     def change_points(self) -> tuple[ChangePoint, ...]:
@@ -251,6 +260,11 @@ class ConstraintRules:
         """Whether a cap among the rules is against a given curve."""
         return any(rule.against is not None for rule in self.rules)
 
+    @property
+    def hold_from_below(self) -> bool:
+        """Whether a rule stops the term's relativities running to zero: a ceiling alone does not."""
+        return any(r.kind != "cap" or cast(tuple, r.bounds)[0] is not None for r in self.rules)
+
     def at(self, positions: Mapping[ChangePoint, End]) -> ConstraintRules:
         """The rules in the order written, with each change point at its position.
 
@@ -359,11 +373,10 @@ class ConstraintRules:
 
     @staticmethod
     def _validate_one(r: ConstraintSpec) -> None:
-        if r.kind in DIFFERENCES_KINDS or (r.kind == "cap" and None in (r.bounds or ())):
+        if r.kind in DIFFERENCES_KINDS:
             raise ValueError(
                 f"{r.describe()} is a rule for an interaction, not for one term: "
                 f"interaction(a, b, constraint=Constraint.fit.{r._text()})"
-                + ("; on a term, give a cap both sides" if r.kind == "cap" else "")
             )
         if r.mode != "fit" and (r.kind not in CONSTRAINT_KINDS or r.stretch != (None, None)):
             raise ValueError(_FIT_TIME_ONLY.format(what=r.describe()))
@@ -387,11 +400,15 @@ class ConstraintRules:
 def _cap(lo: float | None, hi: float | None, *, against: Any = None) -> ConstraintSpec:
     """Keep the relativity between ``lo`` and ``hi``, or those many times ``against``.
 
+    ``None`` leaves a side open: ``cap(None, 1.5)`` is a ceiling alone.
+
     ``against`` is a fitted ``SuperGLM`` or ``SuperLSS``, whose term of the same name is
     read, or a table (a dict or a pandas Series) from the input's values, bands or levels
     to relativities. Both curves are measured from the same reference on the rows fitted:
     the average of a spline, the base level of a factor.
     """
+    if lo is None and hi is None:
+        raise ValueError("cap(None, None) bounds nothing; give a floor, a ceiling or both")
     if lo is not None and hi is not None and not lo < hi:
         raise ValueError(f"a cap needs lo < hi, got cap({_fmt(lo)}, {_fmt(hi)})")
     if not ((lo is None or 0 < lo <= 1) and (hi is None or 1 <= hi < math.inf)):
@@ -536,6 +553,15 @@ class RuleReach(NamedTuple):
 
     reaches: dict[str, tuple[str, ...]]
     held: dict[str, tuple[tuple[str, ConstraintRules], ...]]
+
+    @property
+    def held_from_below(self) -> set[str]:
+        """The interactions whose relativities a reaching rule stops running to zero."""
+        return {
+            name
+            for name, owners in self.held.items()
+            if any(rules.hold_from_below for _, rules in owners)
+        }
 
 
 def rule_reach(specs: Mapping[str, Any], interaction_specs: Mapping[str, Any]) -> RuleReach:

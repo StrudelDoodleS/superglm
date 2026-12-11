@@ -162,7 +162,6 @@ REFUSED = {
     "a gap's stretch": (lambda: [UP.below(3)], r"put the interaction on one"),
     "a gap on a spline": (lambda: [sg.s("x", constraint=UP)], r"interaction\(a, b, constraint="),
     "a gap on a factor": (lambda: [sg.cat("s", constraint=UP)], r"interaction\(a, b, constraint="),
-    "a floor on a term": (lambda: [sg.cat("s", constraint=C.cap(1, None))], "a cap both sides"),
     "a cap without 1": (lambda: [C.cap(1.2, None)], "must contain 1"),
     "steps without levels": (lambda: [x, g, sg.interaction(x, g, constraint=STEP)], "Declare one"),
     "levels without an order": (lambda: [x, g, sg.interaction(x, g, constraint=UP)], "two levels"),

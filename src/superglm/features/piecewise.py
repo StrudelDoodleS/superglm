@@ -443,7 +443,7 @@ class Piecewise(RuledTerm):
         for rule in self._constraint_rules:
             rows = slopes[self._segments(rule)]
             if rule.kind == "cap":
-                rows, (least, most) = values, np.log(cast(tuple, rule.bounds))
+                rows, (least, most) = values, rule._log_bounds
             elif rule.kind == "max_step":
                 least, most = rule._slope
             else:
