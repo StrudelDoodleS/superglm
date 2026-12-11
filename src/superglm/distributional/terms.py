@@ -119,7 +119,8 @@ from superglm.features.constraint import (
 )
 from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
-from superglm.features.points import Point, TermPoint, points_of, with_points_on
+from superglm.features.piecewise import Piecewise
+from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
 from superglm.links import _is_shifted_log_link
 from superglm.solvers._structured.arrow import (
     Matrix,
@@ -332,6 +333,8 @@ class _PreparedTermTest:
     stretch_note: str = ""
     # The jumps and kinks that the block's coefficients are the sizes of.
     points: tuple[Point, ...] = ()
+    # Whether the block's are the values of a line with a break that its fit found.
+    found: bool = False
 
 
 def _level_domain(spec: Any) -> tuple[Any, ...] | None:
@@ -1272,6 +1275,7 @@ def _prepare_term_test(
         unrecorded_note=unrecorded_note,
         stretch_note=_stretch_note(fitted, parameter, term),
         points=tested,
+        found=isinstance(spec, Piecewise) and bool(found_points(spec)),
     )
 
 
@@ -1292,7 +1296,8 @@ def _term_test_from_covariance(
         prepared.stretch_note, prepared.separation_note, prepared.unrecorded_note, note
     )
     identified = prepared.identified
-    found = any(point.found for point in prepared.points)  # a place chosen on these data
+    # a place chosen on these data
+    found = prepared.found or any(point.found for point in prepared.points)
     if prepared.withheld or found or (prepared.separation_note and identified is None):
         return TermTest(
             parameter=prepared.parameter,

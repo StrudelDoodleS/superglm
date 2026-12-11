@@ -48,22 +48,30 @@ class Point:
         return f"{self.kind} at {self.found or _fmt(self.at)}"
 
 
-def points_of(spec: Any) -> tuple[Point, ...]:
-    """A term's points that have a place: those typed, then those its fit has found."""
-    points = getattr(spec, "_points", ())
+def found_points(spec: Any) -> tuple[Point, ...]:
+    """A term's points whose place its fit has found."""
     at = {} if getattr(spec, "_found", None) is None else spec._found.reports
-    places = [(p, at[p.at]) for p in points if p.at in at]
-    found = [replace(p, at=r.position, found=_fmt(r.shown(r.position))) for p, r in places]
-    return (*(p for p in points if not isinstance(p.at, ChangePoint)), *found)
+    places = [(p, at[p.at]) for p in getattr(spec, "_points", ()) if p.at in at]
+    return tuple(replace(p, at=r.position, found=_fmt(r.shown(r.position))) for p, r in places)
+
+
+def points_of(spec: Any) -> tuple[Point, ...]:
+    """A term's points that have a place: those typed, then those its fit has found.
+
+    A found break of a ``Piecewise`` is a knot of it, and no longer a point.
+    """
+    typed = (p for p in getattr(spec, "_points", ()) if not isinstance(p.at, ChangePoint))
+    found = () if getattr(spec, "_term_kind", None) == "piecewise" else found_points(spec)
+    return (*typed, *found)
 
 
 def finds_points(spec: Any) -> bool:
-    """Whether a term declares a jump or a kink at a place the fit finds."""
+    """Whether a term declares a jump, a kink or a break at a place the fit finds."""
     return any(isinstance(p.at, ChangePoint) for p in getattr(spec, "_points", ()))
 
 
 def to_find(spec: Any) -> tuple[ChangePoint, ...]:
-    """The change points of a term's jumps and kinks that its fit has yet to find."""
+    """The change points of a term's jumps, kinks and breaks that its fit has yet to find."""
     if getattr(spec, "_found", None) is not None:
         return ()
     return tuple(p.at for p in getattr(spec, "_points", ()) if isinstance(p.at, ChangePoint))
@@ -73,6 +81,8 @@ def with_places(spec: Any, positions: Mapping[ChangePoint, Any]) -> Any:
     """A built term with the points of ``positions`` typed, after its own, and no others."""
     if not to_find(spec):
         return spec
+    if spec._term_kind == "piecewise":
+        return spec._with_breaks(positions)
     spec, typed = copy.copy(spec), points_of(spec)
     found = [replace(p, at=positions[p.at]) for p in spec._points if p.at in positions]
     spec._points = (*typed, *found)
@@ -158,11 +168,14 @@ def _opens_down(spec: Any, point: Point) -> bool:
 def columns(spec: Any, x: NDArray) -> NDArray:
     """A spline's points at ``x``, a column each: 1 from a jump up, the distance past a kink.
 
-    The distance is above the kink, or below it where a level stretch lies above. ``x``
-    outside the fitted range is read as the spline's ``extrapolation`` reads it.
+    A found break's is the hat of its knot. The distance is above the kink, or below it where a
+    level stretch lies above. ``x`` outside the fitted range is read as the spline's
+    ``extrapolation`` reads it.
     """
     from superglm.features._spline_runtime import prepare_eval_points
 
+    if spec._term_kind == "piecewise":
+        return spec._raw_basis_matrix(x)[:, np.isin(spec._knots, [p.at for p in spec._points])]
     x, _ = prepare_eval_points(spec, x)
     return np.column_stack(
         [

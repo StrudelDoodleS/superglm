@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
-from superglm.features.points import points_of
+from superglm.features.points import found_points
 from superglm.inference._term_covariance import as_determinacy, feature_se_from_cov
 from superglm.inference._term_helpers import _VALID_CENTERING
 from superglm.inference._term_types import _safe_exp
@@ -440,7 +440,7 @@ def drop1(
             if exponent and scale_is_known(model._distribution):
                 stat = float(np.ldexp(stat, -exponent))
             p_value = float(chi2.sf(stat, delta_df))
-        if any(point.found for point in points_of(model._specs[name])):
+        if found_points(model._specs[name]):
             p_value = np.nan  # its place was chosen on these data
 
         rows.append(
