@@ -256,22 +256,26 @@ def _placed(case):
         return SuperLSS(family, family.mu(curve, effect), family.phi(), family.p(), discrete=True)
     if case == "surface":
         return _model(mean=[curve, s("noise", k=5), effect, ti("x", "noise", n_knots=(2, 2))])
+    means = {"first": [effect, curve], "second parameter": [curve], "two": [curve, effect, re("h")]}
     return _model(
-        mean={"first": [effect, curve], "second parameter": [curve]}.get(case, [curve, effect]),
+        mean=means.get(case, [curve, effect]),
         theta=[s("x", k=5), effect] if case == "second parameter" else None,
     )
 
 
 @pytest.mark.parametrize(
-    "case", ["one parameter", "first", "last", "second parameter", "three parameters", "surface"]
+    "case",
+    ["one parameter", "first", "last", "second parameter", "three parameters", "surface", "two"],
 )
 def test_a_fit_is_read_as_full_matrices_are(case):
     """Its EDF, standard errors and tests from the arrow, and the array that is read in full.
 
     Kills a block of the inverse left out of a row's standard error, the strip's share out of an
-    EDF, a predictor's block taken at another's coefficients, and a reader that forms an array.
+    EDF, a predictor's block taken at another's coefficients, a second effect's levels taken for
+    the first's, and a reader that forms an array.
     """
     models, (_, (before, _handed, after)) = _both_ways(lambda: _placed(case), max_reml_iter=4)
+    _assert_the_same_search(*models)
     full, arrow = (model._model for model in models)
     left, right = full.inference, arrow.inference
     assert isinstance(vars(right)["covariance"], ArrowInverse)
@@ -705,8 +709,9 @@ SHAPED = [s("x", k=8, constraint=Constraint.fit.increasing), re("g")]
      "history", "other penalty", "many levels"],
 )  # fmt: skip
 def test_the_layout_decides_which_matrices_a_search_keeps(case, monkeypatch):
-    """Kills an arrow for any layout or fit that the choice leaves to full matrices."""
-    threshold = LEVELS + 1 if case == "fewer" else LEVELS
+    """The largest effect's levels. Kills another's, and an arrow for any layout or fit that the
+    choice leaves to full matrices."""
+    threshold = {"fewer": LEVELS + 1, "two": 3}.get(case, LEVELS)
     monkeypatch.setattr(chunks, "LARGE_EFFECT_LEVELS", threshold)
     chosen = []
     original = loop.large_effect
@@ -724,7 +729,7 @@ def test_the_layout_decides_which_matrices_a_search_keeps(case, monkeypatch):
 
     monkeypatch.setattr(loop, "large_effect", choosing)
     model = {
-        "two": lambda: _model(mean=[s("x", k=8), re("g"), re("h")]),
+        "two": lambda: _model(mean=[s("x", k=8), re("region"), re("g")]),
         "both parameters": lambda: _model(theta=[re("g")]),
         "shape rule": lambda: _model(mean=SHAPED),
     }.get(case, _model)()
@@ -736,7 +741,8 @@ def test_the_layout_decides_which_matrices_a_search_keeps(case, monkeypatch):
     with pytest.raises(InterruptedError):
         _fit(model, **({"retain_history_rows": True} if case == "history" else {}))
     (levels, effect) = chosen[0]
-    assert levels == (effect if case in ("chosen", "many levels") else None)
+    arrows = ("chosen", "two", "both parameters", "many levels")
+    assert levels == (effect if case in arrows else None)
 
 
 def test_a_random_effect_alone_keeps_full_matrices(monkeypatch):

@@ -1192,11 +1192,11 @@ def large_effect(
 ) -> slice | None:
     """The levels a smoothing search keeps as an :class:`Arrow`'s; None where it keeps full matrices.
 
-    They are a random effect's of ``LARGE_EFFECT_LEVELS`` or more, with its one identity penalty,
-    beside other coefficients. A second such effect, the same factor in another predictor
-    included, would leave a wide border, and a shape rule needs the whole matrix. The joint tables
-    must serve the layout, since the rows of any other route form full blocks. A Fisher step
-    has a decomposition of its own, and a history that keeps its fits publishes their matrices.
+    They are the largest random effect's, of ``LARGE_EFFECT_LEVELS`` or more, with its one identity
+    penalty, beside other coefficients: another effect's levels are among those. A shape rule
+    needs the whole matrix. The joint tables must serve the layout, since the rows of any other
+    route form full blocks. A Fisher step has a decomposition of its own, and a history that
+    keeps its fits publishes their matrices.
     """
     if chunk_size is None or solver_config.coefficient_curvature != "observed" or keeps_history:
         return None
@@ -1208,12 +1208,13 @@ def large_effect(
         for group, matrix in zip(state.groups, state.design.group_matrices, strict=True):
             if type(matrix) is RandomEffectGroupMatrix and group.size >= LARGE_EFFECT_LEVELS:
                 effects.append(slice(slopes + group.start, slopes + group.end))
-    if len(effects) != 1 or effects[0].stop - effects[0].start == layout.n_coefficients:
+    largest = max(effects, key=lambda effect: effect.stop - effect.start, default=None)
+    if largest is None or largest.stop - largest.start == layout.n_coefficients:
         return None
-    penalties = [part.penalty_kind for part in layout.penalties if part.group_sl == effects[0]]
+    penalties = [part.penalty_kind for part in layout.penalties if part.group_sl == largest]
     if penalties != ["identity"]:
         return None
-    return None if _joint_plan(layout, pass_factors) is None else effects[0]
+    return None if _joint_plan(layout, pass_factors) is None else largest
 
 
 def _compiled_rows(family, layout, y, likelihood_plan, joint, factors):
