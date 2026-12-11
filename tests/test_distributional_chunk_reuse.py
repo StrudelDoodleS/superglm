@@ -57,6 +57,12 @@ def _problem(n=96):
     return family, layout, y, plan, penalty, config
 
 
+@pytest.fixture(autouse=True)
+def natural_rows(monkeypatch):
+    """Gaussian rows down the natural route, where a refresh of an endpoint shows."""
+    monkeypatch.setattr(GaussianLS, "predictor_rows", lambda *args: None)
+
+
 def _fit(problem, *, session=None, source=None, **kwargs):
     family, layout, y, plan, penalty, config = problem
     return fit_dense_fixed_lambda(

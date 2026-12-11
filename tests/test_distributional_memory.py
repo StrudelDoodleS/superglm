@@ -93,6 +93,8 @@ def test_discrete_chunked_fit_never_allocates_full_design_and_bounds_curvature_c
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     family, layout, response, weights, penalty = _discrete_problem()
+    # The natural route's chunks and buffer are under test; compiled rows form neither.
+    monkeypatch.setattr(type(family), "predictor_rows", lambda *args: None)
     config = DenseSolverConfig(
         max_iterations=30,
         terminal_retry_iterations=5,

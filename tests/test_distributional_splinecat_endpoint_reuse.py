@@ -84,6 +84,12 @@ def _fit(problem, *, session=None, source=None, initial=None):
     )
 
 
+@pytest.fixture(autouse=True)
+def natural_rows(monkeypatch):
+    """Gaussian rows down the natural route, where a refresh of an endpoint shows."""
+    monkeypatch.setattr(GaussianLS, "predictor_rows", lambda *args: None)
+
+
 def _context(problem):
     return solver._validated_context(
         *problem[:5], coefficient_curvature="observed", chunk_size=19, coefficient_face=None

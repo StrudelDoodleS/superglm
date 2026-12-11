@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import superglm._group_matrix._group_matrix_algebra as algebra
+from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.solver import solver
 
 from .test_distributional_support_predictions import _support_problem
@@ -63,6 +64,12 @@ def test_contexts_share_preparation_only_within_their_fit_session():
     assert first.pass_factors is second.pass_factors is session.pass_factors()
     assert _context(problem).pass_factors is not first.pass_factors
     assert _context(problem, session=session, chunk_size=None).pass_factors is None
+
+
+@pytest.fixture(autouse=True)
+def natural_rows(monkeypatch):
+    """Gaussian rows down the natural route, which reads the cache."""
+    monkeypatch.setattr(GaussianLS, "predictor_rows", lambda *args: None)
 
 
 @pytest.mark.parametrize("derived_root", [False, True])

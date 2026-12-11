@@ -512,6 +512,8 @@ def test_public_shared_penalty_row_order_and_chunk_boundaries(kind, monkeypatch)
     reference = _public_fit(kind, True)
     expected = _independent_mode(reference, kind)
     frame, y, family, predictors = _public_data(kind)
+    # The natural route reads the rows in the chunks under test, compiled rows in their own.
+    monkeypatch.setattr(type(family), "predictor_rows", lambda *args: None)
     order = np.random.default_rng(924).permutation(len(y))
     real_selector = chunks._resolve_fitting_chunk_size
     observed_bounds = []

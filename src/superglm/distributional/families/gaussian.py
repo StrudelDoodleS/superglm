@@ -13,6 +13,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy import special
 
+from superglm._row_arrays import row_blocks
 from superglm.distributional.families._base import (
     array_digest,
     contract_second_direction,
@@ -599,7 +600,10 @@ class GaussianLS(CompiledRows, LocationPredictor, ScalePredictor):
         weights = gaussian_plan.weights.values
         semantics = gaussian_plan.weights.provenance.contract.semantics
         root, multiplier = _row_law(weights, semantics)
-        carrier = float(np.sum(_carrier_block(weights, semantics)))
+        carrier = 0.0  # ``_carrier_block``'s total
+        if semantics == "prior":
+            for rows in row_blocks(len(weights)):
+                carrier += 0.5 * float(np.sum(np.log(weights[rows])))
         constant = -multiplier * (0.5 * np.log(2.0 * np.pi))  # the kernel leaves it out
         return LawRows("normal", y, carrier, (root,), multiplier, constant)
 

@@ -41,6 +41,12 @@ from .test_distributional_chunk_execution import _family_problem as _rows_proble
 from .test_distributional_chunk_execution import _problem
 
 
+@pytest.fixture(autouse=True)
+def natural_rows(monkeypatch):
+    """Gaussian rows down the natural route, whose passes these tests count."""
+    monkeypatch.setattr(GaussianLS, "predictor_rows", lambda *args: None)
+
+
 def _context(problem=None, *, source="observed"):
     family, layout, y, plan, coefficients = _problem() if problem is None else problem
     context = solver_api._validated_context(
