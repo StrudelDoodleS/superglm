@@ -513,11 +513,10 @@ def _stable_isolated_gfs_update(
             continue
 
         try:
-            # An identity over an arrow's levels is not formed: every direction is its own.
-            whole = levels_of(inverse) == block
-            values, vectors = (
-                (component.diagonal, None) if whole else np.linalg.eigh(component.penalty)
-            )
+            if levels_of(inverse) == block:  # an identity's, not formed: each direction is its own
+                values, vectors = cast(NDArray, component.diagonal), None
+            else:
+                values, vectors = np.linalg.eigh(cast(NDArray, component.penalty))
         except np.linalg.LinAlgError:
             continue
         penalty_scale = float(np.max(np.abs(values), initial=0.0))
@@ -539,7 +538,7 @@ def _stable_isolated_gfs_update(
         if numerical_rank == 0 or abs(component.rank - numerical_rank) > rank_tolerance:
             continue
         range_basis = None if vectors is None else vectors[:, active]
-        if grey is None:
+        if grey is None or range_basis is None:
             resolved = _formed_numerator(component, fit, inverse, range_basis)
         elif reduced is not None:
             resolved = _retained_numerator(component, rank, range_basis, values[active])

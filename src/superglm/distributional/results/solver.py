@@ -112,7 +112,7 @@ class RetainedCoordinates:
         return np.asarray(values, dtype=np.float64)[~self.dropped]
 
     def reduce_magnitudes(self, values: NDArray) -> NDArray[np.float64]:
-        return np.abs(self.null_basis).T @ values
+        return self.reduce_vector(values)
 
     def reduce_matrix(self, values: NDArray) -> NDArray[np.float64]:
         kept = ~self.dropped

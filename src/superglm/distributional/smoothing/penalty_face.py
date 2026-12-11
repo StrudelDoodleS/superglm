@@ -167,10 +167,7 @@ def _expanded_components(
         # Normalize blocks independently so arbitrary positive penalty units do
         # not enter the later global rank certificate.
         expected_rank += _declared_rank(component, block_width)
-        if isinstance(constraint, ArrowSum):
-            constraint.add(block, block, normalized)
-        else:
-            constraint[block, block] = normalized
+        add_block(constraint, block, block, normalized)
 
     if isinstance(constraint, ArrowSum):
         return constraint.arrow(), expected_rank
@@ -256,9 +253,11 @@ class PenaltyFace:
         coefficient_names = tuple(self.coefficient_names)
         held = ("constraint_matrix", "null_basis", "constraint_basis")
         constraint, basis, constraint_basis = (kept(self, name) for name in held)
-        if not isinstance(basis, ArrowBasis):
-            constraint, basis, constraint_basis = map(
-                _readonly, (constraint, basis, constraint_basis)
+        if isinstance(basis, ArrowBasis):
+            dense = constraint.A, basis.border, constraint_basis.border
+        else:
+            dense = constraint, basis, constraint_basis = tuple(
+                map(_readonly, (constraint, basis, constraint_basis))
             )
         width = len(coefficient_names)
         if (not component_names and not self.unnamed_ok) or len(set(component_names)) != len(
@@ -273,11 +272,7 @@ class PenaltyFace:
             raise PenaltyFaceError("penalty face null basis has the wrong certified dimension")
         if constraint_basis.shape != (width, self.constraint_rank):
             raise PenaltyFaceError("penalty face constraint basis has the wrong dimension")
-        rank_resolution, null_residual_bound, orthogonality_bound = _certified_bounds(
-            *(constraint.A, basis.border, constraint_basis.border)
-            if isinstance(basis, ArrowBasis)
-            else (constraint, basis, constraint_basis)
-        )
+        rank_resolution, null_residual_bound, orthogonality_bound = _certified_bounds(*dense)
         object.__setattr__(self, "component_names", component_names)
         object.__setattr__(self, "coefficient_names", coefficient_names)
         object.__setattr__(self, "constraint_matrix", constraint)
@@ -545,24 +540,26 @@ def build_penalty_face(
         raise PenaltyFaceError("selected penalty components impose no resolved constraint")
     if isinstance(constraint, Arrow):
         held = bool(np.any(constraint.d))
-        bases = _null_space_and_range(constraint.A, expected_rank - held * len(constraint.d))
+        bases: tuple[Any, ...] = _null_space_and_range(
+            constraint.A, expected_rank - held * len(constraint.d)
+        )
         if not held and not bases[0].shape[1]:  # no border is left to tie the levels to
             return build_penalty_face(layout, names)
-        null_basis, constraint_basis = (
+        bases = tuple(
             ArrowBasis(
                 _readonly(border), constraint.small_indices, constraint.structured_indices, whole
             )
             for border, whole in zip(bases, (not held, held), strict=True)
         )
     else:
-        null_basis, constraint_basis = _null_space_and_range(constraint, expected_rank)
+        bases = _null_space_and_range(constraint, expected_rank)
 
     return PenaltyFace(
         component_names=names,
         coefficient_names=tuple(layout.coefficient_names),
         constraint_matrix=constraint,
-        null_basis=null_basis,
-        constraint_basis=constraint_basis,
+        null_basis=bases[0],
+        constraint_basis=bases[1],
         constraint_rank=expected_rank,
     )
 

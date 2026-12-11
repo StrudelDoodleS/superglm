@@ -154,6 +154,7 @@ def formation_bound(
     full = _up(gamma(roundings) * _up(data + penalty_norm) * (1.0 + gamma(2)))
     if face is None:
         return full
+    assert reduced is not None
     null = kept(face, "null_basis")
     by_arrow = isinstance(null, ArrowBasis) and isinstance(penalized, Arrow)
     if not by_arrow:
