@@ -12,13 +12,18 @@ from superglm._frame import as_eager_frame
 from superglm.distributional import family as family_api
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.two_piece import TwoPieceNormalLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
-from superglm.distributional.kernels._common import _NumericalEvaluationError
+from superglm.distributional.kernels._common import (
+    UnrepresentableLawError,
+    _NumericalEvaluationError,
+)
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.solver import chunks
 from superglm.distributional.solver import solver as solver_api
+from superglm.distributional.solver._likelihood_cache import _BUILTIN_FAMILIES
 from superglm.distributional.weights import UnsupportedLikelihoodContractError
 from superglm.features import Numeric, Spline
 from superglm.group_matrix import (
@@ -32,6 +37,7 @@ from superglm.group_matrix import (
 
 from ._exact_reference import exact_matmul, exact_weighted_gram
 from ._gaussian_lss_oracles import gamma, gaussian_row_oracle
+from .test_distributional_chunk_execution import _family_problem as _rows_problem
 from .test_distributional_chunk_execution import _problem
 
 
@@ -323,14 +329,37 @@ def test_live_layout_link_replacement_refuses_fused_admission():
     assert not solver_api._fused_first_trial_eligible(replace(context, layout=layout))
 
 
+@pytest.mark.parametrize(
+    "family_type",
+    [family for family in _BUILTIN_FAMILIES if not hasattr(family, "predictor_rows")],
+    ids=lambda family: family.__name__,
+)
+def test_a_trial_s_one_pass_gives_the_value_pass_s_likelihood_to_the_bit(family_type):
+    """Of the families' own rows; one sits on the two-piece normal's kink. Mutation check: a trial that reads its rows
+    once in the Gaussian and the Gamma alone."""
+    family, layout, y, plan, coefficients = _rows_problem(family_type)
+    if family_type is TwoPieceNormalLSS:
+        coefficients[layout.predictors[0].coefficient_slice] = 0.0
+        y = y - y[3]
+        plan = family.bind_likelihood(y, plan.weights, COMPLETE_OBSERVATION)
+    context, _ = _context((family, layout, y, plan, coefficients))
+    assert solver_api._fused_first_trial_eligible(context)
+    trial = solver_api._evaluate_fused_trial(context, coefficients, "observed", None)
+    assert trial is not None
+    value = solver_api._evaluate_state(context, coefficients, derivative_order=0)
+    assert trial[0].penalized_optimizing_log_likelihood == value.penalized_optimizing_log_likelihood
+
+
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("family_type", [GaussianLS, GammaLS])
 def test_fused_admission_keeps_exact_builtin_scope_with_other_replay_contracts(
     monkeypatch, family_type
 ):
+    """Pins that a family from outside the package keeps its value pass."""
     context, _ = _context(_family_problem(family_type))
     assert solver_api._fused_first_trial_eligible(context)
     contract = family_api._likelihood_reuse_contract(context.family)
-    assert contract is not None and contract.deterministic_chunk_replay
+    assert contract is not None
 
     class CustomFamily(family_type):
         pass
@@ -358,11 +387,12 @@ def test_nonfinite_completed_likelihood_sums_refuse_only_the_fused_trial(monkeyp
     assert solver_api._evaluate_fused_trial(context, coefficients, "observed", None) is None
 
 
-def test_a_numerical_failure_of_the_assembly_refuses_only_the_fused_trial(monkeypatch):
+@pytest.mark.parametrize("error", [FloatingPointError, UnrepresentableLawError])
+def test_a_numerical_failure_of_the_assembly_refuses_only_the_fused_trial(monkeypatch, error):
     context, coefficients = _context()
 
     def overflow(*_args, **_kwargs):
-        raise FloatingPointError("a curvature outside the numerical range")
+        raise error("a curvature outside the numerical range")
 
     monkeypatch.setattr(chunks, "assemble_chunked_geometry", overflow)
     assert solver_api._evaluate_fused_trial(context, coefficients, "observed", None) is None

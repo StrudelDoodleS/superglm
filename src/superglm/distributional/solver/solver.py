@@ -24,7 +24,10 @@ from superglm.distributional.family import (
     _likelihood_reuse_contract,
     expected_information_provider,
 )
-from superglm.distributional.kernels._common import _NumericalEvaluationError
+from superglm.distributional.kernels._common import (
+    UnrepresentableLawError,
+    _NumericalEvaluationError,
+)
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import PredictorExecutionPlan
 from superglm.distributional.response import unvalidated_response
@@ -49,7 +52,7 @@ from superglm.distributional.results.solver import (
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.solver._formation import CurvatureFormation
 from superglm.distributional.solver._likelihood_cache import (
-    _is_builtin_gaussian_gamma,
+    _BUILTIN_FAMILIES,
     _LikelihoodCache,
     build_likelihood_cache,
 )
@@ -710,18 +713,10 @@ def _fused_first_trial_eligible(context: _SolverContext) -> bool:
     contract = _likelihood_reuse_contract(context.family)
     return bool(
         context.chunk_size is not None
-        and (
-            _is_builtin_gaussian_gamma(context.family)
-            or chunking.compiled_rows_serve(
-                context.family,
-                context.layout,
-                context.response,
-                context.likelihood_plan,
-                context.pass_factors,
-            )
-        )
+        # A built-in family's order-two rows give its order-zero likelihood: to the bit, or to
+        # rounding where a censored or truncated row's probability depends on the order.
+        and type(context.family) in _BUILTIN_FAMILIES
         and contract is not None
-        and contract.deterministic_chunk_replay
         and type(context.likelihood_plan) is contract.plan_type
         and type(context.likelihood_plan.weights) is ResolvedLikelihoodWeights
         and len(context.links) == len(context.layout.predictors)
@@ -764,6 +759,7 @@ def _evaluate_fused_trial(
         FloatingPointError,
         OverflowError,
         np.linalg.LinAlgError,
+        UnrepresentableLawError,
     ):
         return None
     penalty_value = _half_penalty_quadratic(context.penalty, values, context.penalty_entries)
@@ -2214,18 +2210,22 @@ def _fit_dense_fixed_lambda_core(
             )
         )
         if reused is None:
-            initial_state = _evaluate_state(
-                context,
-                initial_coefficients,
-                phase_recorder=phase_recorder,
-            )
-            if initial_state is None:
-                raise ValueError(
-                    "initial coefficients do not define a finite valid likelihood state"
+            reused = (
+                _evaluate_fused_trial(
+                    context,
+                    initial_coefficients,
+                    solver_config.coefficient_curvature,
+                    phase_recorder,
                 )
-            initial_geometry = None
-        else:
-            initial_state, initial_geometry = reused
+                if _fused_first_trial_eligible(context)
+                else None
+            )
+        initial_state, initial_geometry = reused or (
+            _evaluate_state(context, initial_coefficients, phase_recorder=phase_recorder),
+            None,
+        )
+        if initial_state is None:
+            raise ValueError("initial coefficients do not define a finite valid likelihood state")
     initial_optimizing_objective = initial_state.penalized_optimizing_log_likelihood
     initial_reported_objective = initial_state.penalized_log_likelihood
 

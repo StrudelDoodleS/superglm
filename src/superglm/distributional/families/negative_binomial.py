@@ -806,5 +806,4 @@ _register_likelihood_reuse_contract(
     NegativeBinomialLS,
     NegativeBinomialLikelihoodPlan,
     prepared_array_fields=("exact_response", "exact_count", "parameter_independent_carrier"),
-    deterministic_chunk_replay=True,
 )

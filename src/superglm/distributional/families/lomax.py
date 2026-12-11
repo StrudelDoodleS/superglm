@@ -130,5 +130,4 @@ _register_likelihood_reuse_contract(
     LomaxLSS,
     DeclaredScalarPlan,
     prepared_array_fields=("exact_response", "parameter_independent_carrier"),
-    deterministic_chunk_replay=True,
 )

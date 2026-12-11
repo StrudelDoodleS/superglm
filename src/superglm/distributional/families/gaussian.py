@@ -906,7 +906,6 @@ _register_likelihood_reuse_contract(
     GaussianLikelihoodPlan,
     prepared_array_fields=("parameter_independent_carrier",),
     link_types=(LowerBoundedLogLink,),
-    deterministic_chunk_replay=True,
     derived_prepared_fields=(
         ("parameter_independent_carrier", "carrier_preparation", _DERIVED_CARRIER),
     ),

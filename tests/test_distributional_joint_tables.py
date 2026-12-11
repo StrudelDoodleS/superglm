@@ -1403,43 +1403,6 @@ def test_a_link_with_walls_past_the_familys_keeps_the_natural_route():
     assert rows(1.3, 1.6 + 1e-10) is None
 
 
-@pytest.mark.pins_behaviour
-def test_the_first_trial_owns_its_geometry_only_where_compiled_rows_serve():
-    """Pins that an unbinned Tweedie spline, and weights the rows do not take, keep their value pass.
-    Mutation check: read whether the hook exists, not whether its rows serve this fit."""
-
-    def eligible(problem):
-        family, layout, response, plan, _coefficients = problem
-        context = solver_api._validated_context(
-            family, layout, response, plan, np.eye(layout.n_coefficients) * 0.1,
-            coefficient_curvature="observed", chunk_size="auto", coefficient_face=None,
-        )  # fmt: skip
-        return solver_api._fused_first_trial_eligible(context)
-
-    problem = _problem(TweedieLSS())
-    assert eligible(problem)
-    family, layout, response, _plan, coefficients = problem
-    weights = np.ones(N)
-    weights[::7] = 1e-50
-    past = family.bind_likelihood(response, resolved_prior(weights), COMPLETE_OBSERVATION)
-    assert not eligible((family, layout, response, past, coefficients))
-    frame = as_eager_frame(pd.DataFrame({"x": np.random.default_rng(3).normal(size=N)}))
-    unbinned = build_stacked_layout(
-        compile_predictors(
-            frame,
-            resolved_prior(np.ones(N)),
-            family.parameters,
-            tuple(
-                Predictor(spec.name, {"x": Spline(kind="cr", n_knots=5)} if index == 0 else {})
-                for index, spec in enumerate(family.parameters)
-            ),
-            model_discrete=False,
-        )
-    )
-    plain = family.bind_likelihood(response, resolved_prior(np.ones(N)), COMPLETE_OBSERVATION)
-    assert not eligible((family, unbinned, response, plain, np.zeros(unbinned.n_coefficients)))
-
-
 def test_a_subclass_with_its_own_likelihood_reads_its_own_numbers():
     """The compiled rows evaluate ``TweedieLSS``'s law, which a subclass may have changed.
     Mutation check: serve any family that has the hook, and the score keeps its parent's."""
@@ -1574,7 +1537,7 @@ def test_a_step_that_its_tables_bound_is_taken_whole_without_the_rows(monkeypatc
 
 def test_a_search_reads_its_rows_no_more_than_its_steps_need(monkeypatch):
     """Counted over a fit of several rounds. Mutation checks: a response validated by each
-    coefficient fit, a value pass before each trial's geometry, a step's change read from the rows
+    coefficient fit, a value pass before a start's or a trial's geometry, a step's change read from the rows
     whatever its size, and a fit's predictions formed again for the next to start from."""
     rng = np.random.default_rng(17)
     frame = pd.DataFrame({"x": rng.uniform(-1, 1, N), "h": rng.choice(["u", "v"], N)})
@@ -1604,10 +1567,10 @@ def test_a_search_reads_its_rows_no_more_than_its_steps_need(monkeypatch):
     ).fit_reml(frame, y)
     smoothing = model._model.smoothing
     assert len(smoothing.coefficient_fits) > 3
-    # The search and the null model: each validates once, and evaluates the rows where it starts.
+    # The search and the null model: each validates once.
     assert calls == {
         "_validate_bound_likelihood": 2,
-        "evaluate_chunked_log_likelihood": 2,
+        "evaluate_chunked_log_likelihood": 0,
         "maximum_chunked_predictor_change": 0,
         "predictions_are": 0,
     }
