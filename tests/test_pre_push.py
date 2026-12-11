@@ -160,7 +160,41 @@ def _quiet_gate(monkeypatch):
     for name in ("_run", "_ty"):
         monkeypatch.setattr(pre_push, name, lambda *a, **k: None)
     monkeypatch.setattr(pre_push, "_changed_tests", lambda: [])
-    monkeypatch.setattr(pre_push, "_quick_suite", lambda full, start: "the whole quick suite")
+    monkeypatch.setattr(pre_push, "_quick_suite", lambda *a: "the whole quick suite")
+    monkeypatch.setattr(pre_push.shutil, "which", lambda name: None)
+
+
+def test_the_tests_wait_for_the_machine_once_and_stamp_only_what_was_checked(tmp_path, monkeypatch):
+    """With benchboard there, the tests are one job of it, run on the commit the checks passed."""
+    monkeypatch.setattr(pre_push, "ROOT", _repo(tmp_path))
+    _quiet_gate(monkeypatch)
+    monkeypatch.setattr(pre_push.shutil, "which", lambda name: name)
+    monkeypatch.delenv("BENCHBOARD_TASK_ID", raising=False)
+    chosen = pre_push._test_map().Selection(files={"tests/test_a.py": "changed"})
+    monkeypatch.setattr(pre_push, "_selection", lambda full: chosen)
+    ran, plans = [], []
+    suite = lambda full, start, chosen: ran.append(chosen and chosen.files) or "some"  # noqa: E731
+    monkeypatch.setattr(pre_push, "_quick_suite", suite)
+
+    def queue(label, command, **kwargs):
+        if command[0] == "benchboard":
+            plans.append(Path(command[-1].removeprefix("--tests=")).read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(pre_push, "_run", queue)
+    head = pre_push._git("rev-parse", "HEAD")
+    pre_push.main([])
+    assert len(plans) == 1 and ran == []
+    assert not pre_push._stamp(head).exists()
+    plan = tmp_path / "plan.json"
+    plan.write_text(plans[0].replace(head, "0" * 40), encoding="utf-8")
+    pre_push.main([f"--tests={plan}"])  # the tree moved while the job waited
+    assert not pre_push._stamp(head).exists()
+    plan.write_text(plans[0], encoding="utf-8")
+    pre_push.main([f"--tests={plan}"])
+    assert pre_push._stamp(head).exists() and ran == [chosen.files] * 2
+    monkeypatch.setenv("BENCHBOARD_TASK_ID", "already in a job")
+    pre_push.main([])  # which would wait for itself
+    assert len(plans) == 1 and len(ran) == 3
 
 
 def test_a_passing_gate_stamps_a_clean_head_and_only_a_clean_one(tmp_path, monkeypatch):
@@ -223,7 +257,7 @@ def test_git_push_through_the_hook_waits_for_a_stamp(tmp_path, monkeypatch):
 def test_the_stamp_says_which_suite_passed_and_the_hook_repeats_it(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pre_push, "ROOT", _repo(tmp_path))
     _quiet_gate(monkeypatch)
-    monkeypatch.setattr(pre_push, "_quick_suite", lambda full, start: "a selection of 7 tests")
+    monkeypatch.setattr(pre_push, "_quick_suite", lambda *a: "a selection of 7 tests")
     pre_push.main([])
     head = pre_push._git("rev-parse", "HEAD")
     assert pre_push._stamp_fields(pre_push._stamp(head))["passed"] == "a selection of 7 tests"

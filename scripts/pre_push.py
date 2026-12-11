@@ -19,10 +19,11 @@ The checks, in order, stopping at the first failure:
    execute is skipped; with neither (ARM64), the tests run once as dispatched.
 5. The quick suite, ``scripts/run_test_suite.py -m "not slow and not browser
    and not docs"``: the test files the change reaches, by the test map
-   ``scripts/test_map.py`` keeps (its docstring gives every rule), or the whole
-   quick suite when there is no map, when a file that configures every test
-   changed, when the selection would take most of the suite's time anyway, or
-   with ``--full``. A whole-suite run on a clean tree records a new map.
+   ``scripts/test_map.py`` keeps (its docstring gives every rule), the closest
+   to the change first and a few minutes of them at most; or the whole
+   quick suite when there is no map or with ``--full``. A whole-suite run on a
+   clean tree records a new map. GitHub runs every test before a merge, so a
+   failure left out here costs a CI round, not a bad merge.
 
 When every check passes on a clean tree, the commit is stamped as passed, with
 which suite passed (a selection of N of the map's M tests, or the whole quick
@@ -36,16 +37,17 @@ the checks again. The hook takes a moment: git opens its connection to the
 remote before running the hook, and a remote drops a connection left idle for
 the length of the checks. ``git push --no-verify`` skips the hook.
 
-On a machine with ``benchboard`` on the path, every pytest run goes through
-it. Native Windows, macOS and ARM64 behaviour still needs CI's runners; no
+On a machine with ``benchboard`` on the path, the tests run as one job of it,
+which waits its turn once. Native Windows, macOS and ARM64 behaviour still needs CI's runners; no
 local check stands in for them.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib.util
-import math
+import json
 import os
 import re
 import shutil
@@ -62,7 +64,8 @@ QUICK = "not slow and not browser and not docs"
 # them. A forced kernel the host cannot execute crashes, so it is skipped.
 KERNELS = {"Haswell": ("AVX2", "FMA3"), "SkylakeX": ("AVX512_SKX",)}
 NO_TESTS_COLLECTED = 5
-SELECTION_SECONDS_PER_WORKER = 30
+# Half the machine, so a push need not wait for all of it, and two can run at once.
+WORKERS = 8
 TY_EXTRAS = ("dev", "bench", "plotting")
 # Git runs the hook from the top of the worktree being pushed. A branch from
 # before the gate has no script, and one from before the stamps has a script
@@ -86,31 +89,6 @@ def _run(
     result = subprocess.run(command, cwd=ROOT, env=env)
     if result.returncode not in passing:
         sys.exit(f"pre-push: {label} failed (exit {result.returncode})")
-
-
-def _pytest(label: str, arguments: list[str], cores: int | None = None) -> list[str]:
-    """``arguments`` run through benchboard where it is installed."""
-    if shutil.which("benchboard") is None:
-        return arguments
-    core_option = [] if cores is None else ["--cores", str(cores)]
-    return ["benchboard", "heavy", f"pre-push-{label}", *core_option, "--", *arguments]
-
-
-def _with_variables(
-    command: list[str], variables: dict[str, str]
-) -> tuple[list[str], dict[str, str] | None]:
-    """``command`` and the environment that sets ``variables`` for the suite alone.
-
-    Under benchboard they go after its ``--`` through ``env``, so benchboard's own Python does
-    not see them (the map recorder would start in it).
-    """
-    if not variables:
-        return command, None
-    if command[0] != "benchboard":
-        return command, {**os.environ, **variables}
-    split = command.index("--") + 1
-    setting = [f"{name}={value}" for name, value in variables.items()]
-    return [*command[:split], "env", *setting, *command[split:]], None
 
 
 def _ty_backlog() -> int:
@@ -330,16 +308,21 @@ def _test_map():
     return module
 
 
+def _selection(full: bool):
+    test_map = _test_map()
+    return test_map.Selection(full="--full") if full else test_map.choose(ROOT)
+
+
 def _junit_tests(report: Path) -> int:
     """The tests a run's junit reports list: stage 1's and, beside it, stage 2's."""
     reports = [report, report.with_name(f"{report.stem}-threads{report.suffix}")]
     return sum(sum(1 for _ in ET.parse(path).iter("testcase")) for path in reports if path.exists())
 
 
-def _quick_suite(full: bool, start: str | None) -> str:
+def _quick_suite(full: bool, start: str | None, selection=None) -> str:
     """Run the quick suite, or the test map's selection of it; what passed, for the stamp."""
     test_map = _test_map()
-    selection = test_map.Selection(full="--full") if full else test_map.choose(ROOT)
+    selection = selection or _selection(full)
     with tempfile.TemporaryDirectory() as scratch:
         junit = Path(scratch) / "quick-suite.xml"
         suite = [
@@ -347,22 +330,15 @@ def _quick_suite(full: bool, start: str | None) -> str:
             *["-m", QUICK, "-q", f"--junitxml={junit}"],
         ]
         variables: dict[str, str] = {}
-        label, cores = "quick-suite", None
         if selection.full is None:
             listed = Path(scratch) / "selected.txt"
             listed.write_text("\n".join(sorted(selection.files)) + "\n", encoding="utf-8")
-            # A worker per SELECTION_SECONDS_PER_WORKER of recorded test time, so a small
-            # selection leaves the rest of a shared machine free.
-            cores = min(
-                os.cpu_count() or 1,
-                max(2, math.ceil(selection.seconds / SELECTION_SECONDS_PER_WORKER)),
-            )
-            suite += ["--files-from", str(listed), "-n", str(cores)]
-            label = "quick-selection"
+            suite += ["--files-from", str(listed), "-n", str(WORKERS)]
             print(
                 f"pre-push: the test map selects {len(selection.files)} test files, "
                 f"{selection.seconds:.0f} of the quick suite's {selection.total_seconds:.0f} "
-                "recorded seconds (`uv run python scripts/test_map.py select` says why)"
+                f"recorded seconds, and leaves {selection.left} files to GitHub "
+                "(`uv run python scripts/test_map.py select` says why)"
             )
         else:
             print(f"pre-push: the whole quick suite: {selection.full}")
@@ -370,10 +346,9 @@ def _quick_suite(full: bool, start: str | None) -> str:
                 out = Path(scratch) / "map"
                 variables = test_map.recording_environment(out, ROOT)
                 suite += list(test_map.RECORDING_ARGUMENTS)
-        command, env = _with_variables(_pytest(label, suite, cores), variables)
         # Exit 5, nothing collected, is no pass: a selection always holds the contract tests, so
         # an empty run means a filter (a stale ``-k`` in ``PYTEST_ADDOPTS``) dropped everything.
-        _run("quick suite", command, env=env)
+        _run("quick suite", suite, env={**os.environ, **variables})
         tests = _junit_tests(junit)
         if variables and _clean_head() != start:
             # The run read whatever the checkout held as it changed: no map of ``start`` from it.
@@ -394,6 +369,8 @@ def _quick_suite(full: bool, start: str | None) -> str:
 def main(argv: list[str] | None = None) -> None:
     for name in GIT_REPOSITORY_ENV:
         os.environ.pop(name, None)
+    # benchboard would otherwise store every fit the tests make.
+    os.environ["SUPERGLM_FIT_RECORD"] = "0"
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--install", action="store_true", help="install the git pre-push hook")
     parser.add_argument("--no-suite", action="store_true", help="skip the quick test suite")
@@ -407,12 +384,19 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="the hook: refuse commits the checks have not passed",
     )
+    # What this script's own benchboard job runs.
+    parser.add_argument("--tests", metavar="PLAN", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     if options.install:
         _install()
         return
     if options.verify_push:
         _verify_push(sys.stdin)
+        return
+    if options.tests is not None:
+        plan = json.loads(Path(options.tests).read_text(encoding="utf-8"))
+        chosen = plan["selection"]
+        _tests(options, plan["start"], chosen and _test_map().Selection(**chosen))
         return
     start = _clean_head()
 
@@ -424,6 +408,28 @@ def main(argv: list[str] | None = None) -> None:
     _run("ruff format", ["uv", "run", "--no-sync", "ruff", "format", "--check", "src", "tests"])
     _run("ruff check", ["uv", "run", "--no-sync", "ruff", "check", "src", "tests"])
     _ty()
+    if shutil.which("benchboard") is None or "BENCHBOARD_TASK_ID" in os.environ:
+        _tests(options, start)
+        return
+    if options.no_suite and not _changed_tests():
+        print("pre-push: every check passed")
+        return
+    # The selection takes up to a minute of one core: made before the job holds its cores.
+    selection = None if options.no_suite else _selection(options.full)
+    label, cores = "pre-push-quick-selection", WORKERS
+    if selection is not None and selection.full is not None:  # a worker for every core
+        label, cores = "pre-push-quick-suite", max(WORKERS, (os.cpu_count() or 1) - 2)
+    with tempfile.TemporaryDirectory() as scratch:
+        plan = Path(scratch) / "plan.json"
+        chosen = selection and dataclasses.asdict(selection)
+        plan.write_text(json.dumps({"start": start, "selection": chosen}), encoding="utf-8")
+        job = [sys.executable, __file__, *(sys.argv[1:] if argv is None else argv)]
+        queue = ["benchboard", "heavy", label, "--cores", str(cores), "--"]
+        _run("the tests", [*queue, *job, f"--tests={plan}"])
+
+
+def _tests(options: argparse.Namespace, start: str | None, selection=None) -> None:
+    """Run the tests on the tree, and stamp ``start`` if it is still what is checked out."""
     pytest = ["uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-p", "no:randomly"]
     changed = _changed_tests()
     for kernel in _runnable_kernels() if changed else ():
@@ -431,16 +437,14 @@ def main(argv: list[str] | None = None) -> None:
         # Every selected test skipping (an optional dependency missing) collects nothing.
         _run(
             f"changed tests on OpenBLAS {kernel or 'native dispatch'}",
-            _pytest(
-                f"kernel-{kernel or 'native'}".lower(), [*pytest, "-n", "4", *changed], cores=4
-            ),
+            [*pytest, "-n", str(WORKERS), *changed],
             env=env,
             passing=frozenset({0, NO_TESTS_COLLECTED}),
         )
     if options.no_suite:
         print("pre-push: every check passed")
         return
-    passed = _quick_suite(options.full, start)
+    passed = _quick_suite(options.full, start, selection)
     print("pre-push: every check passed")
     if start is None or _clean_head() != start:
         print("pre-push: the tree had uncommitted changes, so no commit is stamped as passed")
