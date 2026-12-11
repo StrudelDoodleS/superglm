@@ -212,7 +212,15 @@ While changes wait:
 - the status line under the chart starts with the count, for example "2 changes waiting for
   refit".
 
-Choose **Refit**, or press R, to apply them. The refit is one step in the history:
+Choose **Refit**, or press R, to apply them. The refit runs in the background, so you can keep
+reading every term and tab while it does:
+
+- A pill beside Refit shows how long it has run. Where the fit searches for a place, such as a turn
+  or a jump, it counts the places tried: "Refit · place 15 of 28".
+- The ✕ on the pill stops it, and leaves the model and the waiting changes as they were.
+- A change made while it runs is not taken, and the status line says to try again.
+
+Once it ends, the refit is one step in the history:
 
 - Hand edits on terms whose structure did not change are put back on the refitted model. Putting
   them back is one more history entry, "Hand edits carried over: DrivAge, VehAge", and Undo of that
