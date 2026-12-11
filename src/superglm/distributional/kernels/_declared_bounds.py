@@ -59,10 +59,10 @@ from superglm.distributional.kernels.generalized_gamma import (
     location_rows,
     location_third_fourth,
     log_tail_cdf,
-    log_tail_quantile,
     mean_exists,
     mean_location_map,
     series_e1,
+    standard_quantile,
 )
 
 _HALF_LOG_TWO_PI = 0.5 * np.log(2.0 * np.pi)
@@ -488,31 +488,31 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
 
 
 def gamma_quantile(p: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.float64]:
-    """``GammaLS``'s ``p``-quantile, by the same two routes as :func:`gamma_cdf`.
+    """``GammaLS``'s ``p``-quantile: the generalized gamma's of ``sigma = Q = cv / sqrt(weight)``.
 
-    A standardised root below the smallest normal float64 is read from its leading term
-    (:func:`small_gamma_log_inverse`).  Where the scale ``mean cv^2 / weight`` overflows, it
-    is formed on the mean scaled by ``2^-e`` and the quantile scaled back
-    (:func:`_scale_exponent`).
+    From ``Q = 2`` it inverts the incomplete gamma, and a standardised root below the smallest
+    normal float64 is read from its leading term (:func:`small_gamma_log_inverse`).  Where the
+    scale ``mean cv^2 / weight`` overflows, it is formed on the mean scaled by ``2^-e`` and the
+    quantile scaled back (:func:`_scale_exponent`).
     """
     mean, cv = parameters[:, 0], parameters[:, 1]
     cv2 = cv * cv
+    out = np.empty_like(mean)
     with np.errstate(divide="ignore", over="ignore"):
         shape = weight / cv2
-    large = shape > LARGE_GAMMA_SHAPE
-    rest = ~large
-    out = np.empty_like(shape)
-    with np.errstate(over="ignore"):
-        exponent = _scale_exponent(mean, mean * cv2 / weight)
-        scale = np.ldexp(mean, -exponent) * cv2 / weight
-        unit = scale[rest] * special.gammaincinv(shape[rest], p[rest])
-        out[rest] = np.ldexp(unit, exponent[rest])
-    rows = np.flatnonzero(rest)
-    small, log_root = small_gamma_log_inverse(shape[rows], np.log(p[rows]))
-    rows = rows[small]
-    out[rows] = np.exp(np.log(scale[rows]) + exponent[rows] * _LOG_TWO + log_root)
-    q = cv[large] / np.sqrt(weight[large])
-    out[large] = mean[large] * np.exp(q * log_tail_quantile(p[large], q))
+        q = cv / np.sqrt(weight)
+        large = shape > 0.25
+        # e^(Q w) can lie below float64's normals where the quantile does not, its root cannot.
+        root = np.exp(0.5 * (q[large] * standard_quantile(p[large], q[large])))
+        out[large] = mean[large] * root * root
+        rows = np.flatnonzero(~large)
+        if rows.size:
+            exponent = _scale_exponent(mean[rows], mean[rows] * cv2[rows] / weight[rows])
+            scale = np.ldexp(mean[rows], -exponent) * cv2[rows] / weight[rows]
+            out[rows] = np.ldexp(scale * special.gammaincinv(shape[rows], p[rows]), exponent)
+            small, log_root = small_gamma_log_inverse(shape[rows], np.log(p[rows]))
+            log_scale = np.log(scale[small]) + exponent[small] * _LOG_TWO
+            out[rows[small]] = np.exp(log_scale + log_root)
     return out
 
 

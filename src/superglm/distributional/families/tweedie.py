@@ -826,6 +826,7 @@ class TweedieLSS(TweediePredictors):
         )
 
     default_prediction_parameters: ClassVar[tuple[str, ...]] = ("mean",)
+    mean_parameter: ClassVar[str] = "mean"
 
     @property
     def default_prediction_name(self) -> str:

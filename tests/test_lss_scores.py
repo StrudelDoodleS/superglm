@@ -53,6 +53,7 @@ from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     resolve_likelihood_weights,
 )
+from tests._generalized_gamma_lss_oracles import mp_log_mean_loading, mp_size_biased_tails
 from tests._negative_binomial_crps_oracle import nb2_crps, nb2_crps_by_quadrature
 from tests._oracle_store import OracleStore
 from tests.bound_predictor_fixtures import model_from_templates
@@ -741,6 +742,87 @@ def test_numeric_crps_matches_the_log_normal_closed_form(parametrisation: str) -
         float(stats.lognorm.ppf(1 - 1e-16, sigma[row], scale=np.exp(mu[row]))),
     )
     assert abs(closed[row] - brute) / brute < 1e-9
+
+
+def test_generalized_gamma_closed_form_crps_is_the_integral_it_states() -> None:
+    """``integral F^2`` below ``y`` plus ``integral S^2`` above, by mpmath, over a book's range,
+    toward the log-normal and the infinite-mean wall, and far out in either tail."""
+    rows = [
+        (3.0, 4.4, 0.52, 0.454),
+        (60.0, 4.4, 0.52, 0.454),
+        (0.05, 4.4, 0.52, 0.454),
+        (5.0, 4.4, 0.02, 0.3),
+        (5.0, 4.4, 0.3, 0.05),
+        (5.0, 4.4, 0.1, 1.5),
+        (5.0, 4.4, 1.2, -0.8),
+    ]
+    with mp.workdps(30):
+        for y, mean, sigma, q in rows:
+            mu = mp.log(mean) - mp_log_mean_loading(sigma, q)
+            w = (mp.log(y) - mu) / sigma
+
+            def law(side, at, mu=mu, sigma=sigma, q=q):
+                tails = mp_size_biased_tails(mp.exp(mu + sigma * at), mu, sigma, q, dps=30)
+                return tails[side] ** 2 * sigma * mp.exp(mu + sigma * at)
+
+            steps = [0, 1, 3, 6, 12, 25, 60, 200]
+            expected = mp.quad(lambda at: law(0, at), [w - s for s in steps[::-1]])
+            expected += mp.quad(lambda at: law(1, at), [w + s for s in steps])
+            theta = np.array([[mean, sigma, q]])
+            closed = crps_closed_form(GeneralizedGammaLSS(scale_floor=1e-6), y, theta)
+            np.testing.assert_allclose(closed, float(expected), rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("shape", [0.0, 1e-9, -1e-5, 1.9e-3, 2.1e-3])
+def test_generalized_gamma_closed_form_crps_meets_its_limits(shape) -> None:
+    """At ``Q = sigma`` the gamma's score, and near ``Q = 0`` the log-normal's to first order in
+    ``Q``, on both sides of the shape the weighted excess changes form at."""
+    rng = np.random.default_rng(15)
+    mean, sigma = rng.uniform(0.5, 20.0, _GRID), rng.uniform(0.05, 1.2, _GRID)
+    y = mean * np.exp(sigma * rng.standard_normal(_GRID))
+    family, theta = GeneralizedGammaLSS(), np.column_stack((mean, sigma))
+    gamma = crps_closed_form(GammaLS(), y, theta)
+    assert _relative(crps_closed_form(family, y, np.column_stack((theta, sigma))), gamma) < 1e-11
+
+    scores = [
+        crps_closed_form(family, y, np.column_stack((theta, np.full(_GRID, q))))
+        for q in (-shape, shape)
+    ]
+    log_normal = crps_closed_form(LogNormalLS(), y, theta)
+    assert _relative(sum(scores) / 2, log_normal) < 1e-11 + 20.0 * shape**2
+
+
+def test_generalized_gamma_crps_integrates_the_rows_without_a_mean_or_of_extreme_shape(
+    monkeypatch,
+) -> None:
+    family = GeneralizedGammaLSS(parametrisation="location")
+    theta = np.array(
+        [[0.0, 0.5, -1.0], [0.0, 1.5, -1.0], [0.0, 0.5, 0.4], [0.0, 2.5, -1.0], [0.0, 0.05, 20.0]]
+    )
+    y = np.array([1.0, 2.0, 0.0, 1.0, 0.5])
+    numeric = crps_numeric(family, y, theta)
+    integrated = []
+    monkeypatch.setattr(
+        scores_module,
+        "crps_numeric",
+        lambda law, response, at, **options: (
+            integrated.append(at) or crps_numeric(law, response, at, **options)
+        ),
+    )
+    np.testing.assert_allclose(crps_closed_form(family, y, theta), numeric, rtol=2e-8, atol=0)
+    assert np.array_equal(integrated[0], theta[[1, 3, 4]])
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_numeric_crps_integrated_in_blocks_of_rows_changes_no_bit(monkeypatch, weighted) -> None:
+    rng = np.random.default_rng(16)
+    theta = np.column_stack((rng.normal(size=43), rng.uniform(0.5, 2.0, 43)))
+    family, y = GaussianLS(), rng.normal(size=43)
+    if weighted:
+        family = scores_module._PriorWeightedRowLaw(family, rng.uniform(0.5, 2.0, 43))
+    whole = crps_numeric(family, y, theta)
+    monkeypatch.setattr(scores_module, "_PANEL_ROWS", 7)
+    assert np.array_equal(crps_numeric(family, y, theta), whole)
 
 
 def test_closed_form_and_numeric_routes_are_selectable_on_a_fit(fit_case) -> None:

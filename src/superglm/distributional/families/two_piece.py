@@ -699,6 +699,10 @@ class TwoPieceLogNormalLSS(
         return "conditional_mean"
 
     @property
+    def mean_parameter(self) -> str | None:
+        return "mean" if self.parametrisation == "mean" else None
+
+    @property
     def capabilities(self) -> FamilyCapabilities:
         return _CAPABILITIES
 

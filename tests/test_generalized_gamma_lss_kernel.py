@@ -8,7 +8,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from scipy import stats
+from scipy import special, stats
 
 from superglm.distributional.kernels import _generalized_gamma_numba as compiled
 from superglm.distributional.kernels import generalized_gamma as gg
@@ -74,6 +74,84 @@ def test_variance_rounded_boundary_does_not_mislabel_finite_moment_as_infinite()
         gg.generalized_gamma_variance(
             np.array([1.0]), np.array([sigma]), np.array([q]), parametrisation="mean"
         )
+
+
+def test_the_variance_of_many_rows_is_each_rows_own_from_two_loadings(monkeypatch):
+    """``m^2 (E[Y^2]/E[Y]^2 - 1)``, ``E[Y^j] = e^(j mu) C(j sigma, Q)``, on every route at once:
+    the log-normal, the gamma, the series, the loadings' difference, and no second moment.
+
+    Work count: the rows' mean loadings are read together, twice, not row by row.
+    """
+    mp = pytest.importorskip("mpmath")
+    sigma = np.array([0.5, 0.45, 0.02, 0.6, 0.6, 0.6, 1e-3, 1.1])
+    q = np.array([0.0, 0.45, 0.4, 0.45, -0.7, -0.9, 1.5, 1e-6])
+    mean = np.linspace(0.5, 4.0, len(q))
+
+    def increment(s, r):
+        if r == 0.0:
+            return mp.mpf(s) ** 2
+        return mp_log_mean_loading(2 * s, r) - 2 * mp_log_mean_loading(s, r)
+
+    with mp.workdps(60):
+        expected = [
+            float(mp.mpf(m) ** 2 * mp.expm1(increment(s, r))) if s * -r < 0.5 else np.inf
+            for m, s, r in zip(mean, sigma, q, strict=True)
+        ]
+    rows = np.tile(np.arange(len(q)), 100)
+    loading, read = gg.log_mean_loading, []
+    monkeypatch.setattr(gg, "log_mean_loading", lambda *a: read.append(len(a[0])) or loading(*a))
+    variance = gg.generalized_gamma_variance(
+        mean[rows], sigma[rows], q[rows], parametrisation="mean"
+    )
+    np.testing.assert_allclose(variance, np.array(expected)[rows], rtol=1e-11, atol=0)
+    assert len(read) <= 2
+
+
+def test_the_standardised_quantile_is_read_from_a_table_beside_mpmath(monkeypatch):
+    """``F(w_p) = p`` by the regularised incomplete gamma, over the table's panels and at its ends,
+    both tails from the smaller side, through ``Q = 0`` and past the table (``|Q| >= 2``).
+
+    A row reads the same bits alone as among 4,000, which invert no incomplete gamma once the
+    table holds their panels.
+    """
+    mp = pytest.importorskip("mpmath")
+    rng = np.random.default_rng(8)
+    z = np.concatenate([rng.uniform(-7.5, 4.0, 4000), [-7.5, -0.5, 0.0, 0.5, 3.999, -9.0]])
+    q = np.concatenate([rng.uniform(0.3, 1.99, 4000), [0.02, -1.999, 0.125, -0.125, 1.0, 0.5]])
+    q[:2000] *= -1.0
+    q[2000:2010] = [1e-12, -1e-9, 1e-7, -1e-5, 1e-3, -1e-3, 0.03, 0.2499, -0.2501, 2.4]
+    p = special.ndtr(z)
+    inverted = []
+    for name in ("gammaincinv", "gammainccinv"):
+        original = getattr(special, name)
+        monkeypatch.setattr(
+            gg.special, name, lambda a, b, f=original: inverted.append(np.size(a)) or f(a, b)
+        )
+    w = gg.standard_quantile(p, q)
+    inverted.clear()
+    assert np.array_equal(gg.standard_quantile(p, q), w)
+    assert sum(inverted) == 2 * 2  # both inverses at the two rows past the table
+    checked = np.r_[rng.integers(0, 4000, 25), np.arange(2000, 2010), np.arange(4000, 4006)]
+    alone = [gg.standard_quantile(p[i : i + 1], q[i : i + 1])[0] for i in checked]
+    assert np.array_equal(alone, w[checked])
+    with mp.workdps(40):
+        for i in checked:
+            shape, value = mp.mpf(q[i]), mp.mpf(w[i])
+            if abs(q[i]) < 1e-2:
+                # Phi(w) + Q phi(w) (w^2 + 2)/6 to first order; the log tail's own tests reach it.
+                expansion = float(z[i]) - float(q[i]) * (float(z[i]) ** 2 + 2) / 6
+                assert w[i] == pytest.approx(expansion, abs=20 * q[i] ** 2 + 1e-13)
+                continue
+            k = 1 / shape**2
+            x = k * mp.exp(shape * value)
+            lower = mp.gammainc(k, 0, x, regularized=True)
+            below = lower if shape > 0 else 1 - lower
+            density = k ** (k - mp.mpf(1) / 2) * mp.exp(k * (shape * value - mp.exp(shape * value)))
+            density /= mp.gamma(k)
+            # Newton's step from w to the root is the error in w.
+            step = float((below - mp.mpf(p[i])) / density)
+            noise = np.spacing(p[i]) / float(density)  # what p's own rounding moves w by
+            assert abs(step) <= 1e-12 * max(1.0, abs(w[i])) + 2 * noise
 
 
 @pytest.mark.parametrize("x", [0.3, 1.0, 2.5, 7.9, 8.0, 8.1, 25.0, 400.0, 1.0e6])

@@ -323,6 +323,8 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
             ),
         )
 
+    mean_parameter: ClassVar[str] = "mean"
+
     @property
     def default_prediction_name(self) -> str:
         return "conditional_mean"

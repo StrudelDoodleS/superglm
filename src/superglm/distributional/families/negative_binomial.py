@@ -297,6 +297,7 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
 
     default_prediction_name = "conditional_mean"
     default_prediction_parameters: ClassVar[tuple[str, ...]] = ("mean",)
+    mean_parameter: ClassVar[str] = "mean"
     capabilities = _CAPABILITIES
     # The expected information is only the terminal curvature fallback; starting
     # penalties stay at the 0.1 start, which converges where a scaled start may not.

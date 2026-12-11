@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import threading
 import warnings
 from types import SimpleNamespace
 
@@ -20,10 +21,13 @@ from superglm import (
     TweedieLSS,
     TwoPieceNormalLSS,
 )
+from superglm import _blas_threads as blas_threads
 from superglm._frame import as_eager_frame
+from superglm._parallel import parallel_config
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional import Predictor
 from superglm.distributional import posterior as posterior_module
+from superglm.distributional import prediction_design as design_module
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.model import DenseDistributionalModel
@@ -476,6 +480,197 @@ def test_draws_of_an_unwalled_parameter_go_through_its_inverse_link(fit_case) ->
         np.testing.assert_allclose(theta[:, :, index], state.link.inverse(eta), rtol=1e-12)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("quantity", [("parameter", None), ("quantile", 0.9)])
+@pytest.mark.parametrize("parameter", ["shape", "power", "skew"])
+def test_bounds_read_the_draws_of_a_parameter_at_its_wall_that_stay_there(
+    parameter, quantity
+) -> None:
+    """Pins that a parameter between two walls is drawn for its bounds as ``posterior_parameters``
+    draws it, at rows whose offsets differ. Mutation check: drawn about another row's fitted
+    predictor."""
+    family, predictors, y = _wall_case(parameter)
+    fitted, rows = _fitted_alone(family, predictors, y), pd.DataFrame(index=range(3))
+    quantity = (quantity[0], quantity[1] or parameter)
+    drawn, offsets = posterior_draws(fitted, 50, seed=3), {parameter: np.array([-1.0, 0.0, 1.0])}
+    _, theta = next(iter(posterior_parameters(fitted, rows, drawn, offsets=offsets)))
+    want = resolve_quantity(fitted.family, quantity)(theta.reshape(150, -1)).reshape(50, 3)
+    _, read = posterior_bounds(
+        fitted, rows, quantity, draws=drawn, offsets=offsets, return_draws=True
+    )
+    np.testing.assert_allclose(read, want, rtol=1e-12)
+
+
+def _blocks_of_rows(monkeypatch, design_rows: int, cells: int) -> None:
+    """Form designs ``design_rows`` rows at a time and summaries ``cells`` draws at a time."""
+    monkeypatch.setattr(design_module, "DESIGN_BLOCK_ROWS", design_rows)
+    monkeypatch.setattr(posterior_module, "DESIGN_BLOCK_ROWS", design_rows, raising=False)
+    monkeypatch.setattr(posterior_module, "_PIECE_CELLS", cells, raising=False)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("chunk_rows", [None, 23])
+@pytest.mark.parametrize(
+    "quantity",
+    [
+        "mean",
+        ("parameter", "scale"),
+        ("quantile", 0.9),
+        ("cdf", 2.0),
+        ("expected_shortfall", 0.9),
+        lambda theta: theta[:, 0] * theta[:, 1],
+    ],
+)
+def test_posterior_bounds_summarise_each_rows_own_draws(
+    weighted_gamma_case, monkeypatch, quantity, chunk_rows
+) -> None:
+    """Pins what the bounds are: each row's mean, sd and quantiles of the quantity at its draws.
+
+    The plain definition reads every draw of one row at a time, with the row's offset and prior
+    weight. The frame is several blocks of rows and several pieces of each, and the numbers are
+    the same bits on one worker or four. Mutation checks: an offset or a weight read from the
+    head of the frame on every piece, or ``ddof=0``, fails.
+    """
+    from superglm._parallel import parallel_config
+
+    fitted, X, weights = weighted_gamma_case
+    head, w = X.iloc[:60], weights[:60]
+    drawn = posterior_draws(fitted, 50, seed=4)
+    offsets = {"mean": np.linspace(-0.4, 0.4, len(head))}
+    theta = np.concatenate(
+        [block for _, block in posterior_parameters(fitted, head, drawn, offsets=offsets)], axis=1
+    )
+    want = np.array(
+        [
+            resolve_quantity(fitted.family, quantity, weights=np.full(50, w[row]))(theta[:, row])
+            for row in range(len(head))
+        ]
+    )
+    _blocks_of_rows(monkeypatch, 16, 5 * 50 + 1)
+    bounds = []
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            bounds.append(
+                posterior_bounds(
+                    fitted,
+                    head,
+                    quantity,
+                    level=0.8,
+                    draws=drawn,
+                    offsets=offsets,
+                    weights=w,
+                    chunk_rows=chunk_rows,
+                    return_draws=True,
+                )
+            )
+    for frame, draws in bounds:
+        np.testing.assert_allclose(draws, want.T, rtol=1e-12)
+        np.testing.assert_allclose(frame["mean"], want.mean(axis=1), rtol=1e-12)
+        np.testing.assert_allclose(frame["sd"], want.std(axis=1, ddof=1), rtol=1e-10)
+        np.testing.assert_allclose(
+            frame[["lower", "upper"]].to_numpy().T,
+            np.quantile(want, [0.1, 0.9], axis=1),
+            rtol=1e-12,
+        )
+        assert np.array_equal(frame.to_numpy(), bounds[0][0].to_numpy())
+
+
+@pytest.mark.parametrize("quantity", ["mean", ("parameter", "location")])
+def test_bounds_of_one_parameter_push_the_draws_through_that_one_alone(
+    fit_case, monkeypatch, quantity
+) -> None:
+    """Work count: a quantity that is the location takes no draw of the scale; a quantile of the
+    response takes both."""
+    fitted, X, _ = fit_case
+    head, n_draws = X.iloc[:40], 64
+    cells = np.zeros(2, dtype=int)
+    inverse = DenseDistributionalModel.inverse_on_domain
+
+    def counted(self, column, index):
+        cells[index] += column.size
+        return inverse(self, column, index)
+
+    monkeypatch.setattr(DenseDistributionalModel, "inverse_on_domain", counted)
+    posterior_bounds(fitted, head, quantity, n_draws=n_draws)
+    # The fit's own parameters take one cell a row of each.
+    assert cells.tolist() == [(n_draws + 1) * len(head), len(head)]
+    cells[:] = 0
+    posterior_bounds(fitted, head, ("quantile", 0.5), n_draws=n_draws)
+    assert cells.tolist() == [(n_draws + 1) * len(head)] * 2
+
+
+@pytest.mark.pins_behaviour
+def test_bounds_of_an_overridden_mean_read_what_it_reads(fit_case) -> None:
+    """Pins the mean of a subclass that says its own: it inherits its base's ``mean_parameter``,
+    which is not its mean. Mutation check: with the name read off the family as it stands the
+    bounds are the location's."""
+
+    class _ShiftedMean(GaussianLS):
+        def default_prediction(self, theta):
+            return np.asarray(theta)[:, 0] + np.asarray(theta)[:, 1]
+
+    fitted, X, _ = fit_case
+    family = fitted.family
+    shifted = DenseDistributionalModel(
+        family=_ShiftedMean(
+            **{f.name: getattr(family, f.name) for f in dataclasses.fields(family)}
+        ),
+        _fit_state=fitted.fit_state,
+    )
+    drawn = posterior_draws(fitted, 16, seed=2)
+    pushed = posterior_bounds(shifted, X.iloc[:9], "mean", draws=drawn)
+    summed = posterior_bounds(shifted, X.iloc[:9], lambda t: t[:, 0] + t[:, 1], draws=drawn)
+    np.testing.assert_allclose(pushed.to_numpy(), summed.to_numpy(), rtol=1e-12)
+
+
+def test_bounds_of_one_parameter_do_not_read_the_draws_of_another(fit_case) -> None:
+    """A draw that puts the scale outside its support refuses the scale's bounds, not the
+    location's."""
+    fitted, X, _ = fit_case
+    head = X.iloc[:12]
+    drawn = posterior_draws(fitted, 8, seed=3)
+    coefficients = np.array(drawn.coefficients)
+    coefficients[3, fitted.layout.predictors[1].coefficient_slice.start] = 1000.0
+    astray = dataclasses.replace(drawn, coefficients=coefficients)
+    with pytest.raises(ValueError, match="scale.*supported"):
+        posterior_bounds(fitted, head, ("parameter", "scale"), draws=astray)
+    pd.testing.assert_frame_equal(
+        posterior_bounds(fitted, head, ("parameter", "location"), draws=astray),
+        posterior_bounds(fitted, head, ("parameter", "location"), draws=drawn),
+    )
+
+
+def test_bounds_of_one_parameter_keep_a_row_without_a_value_of_another() -> None:
+    """Two draws take the mean's predictor at ``x = 1`` below zero, under ``PowerLink(-1)``: the
+    mean's summary there is NaN, and the scale's is not."""
+    from superglm.links import PowerLink
+
+    x = np.linspace(0.0, 1.0, 40)
+    y = np.where(x < 0.5, 1.0, 4.0) * np.tile([0.4, 1.6], 20)
+    fitted = (
+        model_from_templates(
+            family=GammaLS(),
+            predictors=[
+                Predictor("mean", {"x": Numeric()}, link=PowerLink(-1.0)),
+                Predictor("scale", {}),
+            ],
+        )
+        .fit(pd.DataFrame({"x": x}), y)
+        ._require_fitted()
+    )
+    names = tuple(fitted.layout.coefficient_names)
+    beta = np.asarray(fitted.coefficients)
+    coefficients = np.tile(beta, (8, 1))
+    coefficients[:2, names.index("mean:x")] = -0.01 - beta[names.index("mean:(intercept)")]
+    drawn = PosteriorDraws(coefficients, "fixed", 0, names)
+    head = pd.DataFrame({"x": [0.0, 1.0]})
+    with pytest.warns(UserWarning, match="posterior summaries are NaN"):
+        mean = posterior_bounds(fitted, head, "mean", draws=drawn)
+    assert np.isfinite(mean.iloc[0]).all() and mean.iloc[1].drop("estimate").isna().all()
+    scale = posterior_bounds(fitted, head, ("parameter", "scale"), draws=drawn)
+    assert np.isfinite(scale.to_numpy()).all()
+
+
 def test_parameter_bounds_bracket_the_plug_in_estimate(fit_case) -> None:
     fitted, X, _ = fit_case
     head = X.iloc[:200]
@@ -582,6 +777,55 @@ def test_named_posterior_bounds_refuse_non_finite_functional_draws(fit_case) -> 
             ("expected_shortfall", 0.9),
             draws=posterior_draws(fitted, 4, seed=13),
         )
+
+
+class _MeetingGaussian(GaussianLS):
+    """A Gaussian whose quantile calls wait for each other, two at a time."""
+
+    meeting = threading.Barrier(2)
+
+    def quantile(self, p, theta):
+        self.meeting.wait(timeout=30.0)
+        return super().quantile(p, theta)
+
+
+def test_predictive_quantiles_run_on_the_worker_pool_and_keep_a_seeds_draws(
+    fit_case, monkeypatch
+) -> None:
+    """Two blocks of one chunk are read at once, which one thread cannot do, and the draws are
+    the quantiles of one draw-major matrix of uniforms whatever the blocks and the workers."""
+    fitted, X, _ = fit_case
+    frame = X.iloc[:40]
+    monkeypatch.setattr(posterior_module, "_QUANTILE_CELLS", 16 * 10)
+    plain = posterior_predictive(fitted, frame, 16, seed=5)
+    uniforms = np.random.default_rng(np.random.SeedSequence(5).spawn(2)[1]).uniform(
+        posterior_module._PROBABILITY_MARGIN,
+        1.0 - posterior_module._PROBABILITY_MARGIN,
+        size=(16, 40),
+    )
+    draws = posterior_draws(fitted, 16, seed=5)
+    ((_, theta),) = posterior_parameters(fitted, frame, draws)
+    expected = fitted.family.quantile(uniforms.reshape(-1), theta.reshape(-1, 2))
+    assert np.array_equal(plain, expected.reshape(16, 40))
+
+    meeting = DenseDistributionalModel(_MeetingGaussian(), fitted.fit_state)
+    with parallel_config(n_jobs=2):
+        assert np.array_equal(posterior_predictive(meeting, frame, 16, seed=5), plain)
+
+
+def test_a_posterior_is_drawn_on_one_blas_thread(fit_case, monkeypatch) -> None:
+    """The draws' eigensolver runs inside the one-thread scope: at 90 coefficients and 16 BLAS
+    threads it took 70 ms a call, and 2 on one."""
+    fitted, _, _ = fit_case
+    held, solver = [], np.linalg.eigh
+
+    def watched(matrix):
+        held.append(blas_threads._pooled_sections)
+        return solver(matrix)
+
+    monkeypatch.setattr(np.linalg, "eigh", watched)
+    posterior_draws(fitted, 4)
+    assert held == [1]
 
 
 def test_predictive_draws_simulate_the_response(fit_case) -> None:

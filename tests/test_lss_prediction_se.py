@@ -536,11 +536,14 @@ def test_a_single_block_call_takes_its_products_on_one_blas_thread_from_a_few_do
     model.predict_link(_frame(rows - 1, 31)[0], se_fit=True)
     model.predict_link(_frame(1, 32)[0], se_fit=True)
     assert entered == []
-    # the scope was measured for the standard errors' product alone: a draw pushforward is a
-    # different product, and a single block of it keeps BLAS's own threads (mutation check:
-    # ``blas_one_thread=True`` made the default enters it here)
+    # The bounds' draws are pushed a few rows at a time, on one thread too; the parameters
+    # themselves are a different product, and a single block of it keeps BLAS's own threads
+    # (mutation check: ``blas_one_thread=True`` made the default enters it there).
     model.posterior_bounds(_frame(1000, 33)[0], ("parameter", "location"), n_draws=8)
-    assert entered == []
+    assert len(entered) == 1
+    fitted = model._require_fitted()
+    list(posterior_parameters(fitted, _frame(1000, 34)[0], posterior_draws(fitted, 8)))
+    assert len(entered) == 1
 
 
 def test_a_pooled_prediction_adds_each_predictors_offset_and_intercept(monkeypatch):

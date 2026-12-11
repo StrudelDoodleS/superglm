@@ -4,7 +4,8 @@ The **log score** ``-log f(y | theta_hat)`` is the local proper score the fit
 optimises; the **CRPS** (Gneiting and Raftery 2007, *JASA* 102(477)) is the
 global one, in response units. Closed forms follow Jordan, Krueger and Lerch
 (2019), *J. Stat. Softw.* 90(12) (Gaussian: Gneiting and Raftery 2007; gamma:
-Scheuerer and Moeller 2015; log-normal: Baran and Lerch 2015; Tweedie: the
+Scheuerer and Moeller 2015; log-normal: Baran and Lerch 2015; generalized gamma:
+theirs in their common form; Tweedie: the
 kernel form of Gneiting and Raftery 2007, eq. 21, on the compound Poisson-gamma
 series; negative binomial: Wei and Held 2014, with its mean absolute difference
 by quadrature); the general route is the quantile-score integral of Laio and Tamea (2007),
@@ -30,6 +31,7 @@ from numpy.typing import NDArray
 from scipy import special
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._parallel import parallel_config, pooled_row_blocks
 from superglm.distributional._common import row_index
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
@@ -52,6 +54,10 @@ from superglm.distributional.family import (
 from superglm.distributional.kernels._common import pooled_rows
 from superglm.distributional.kernels._negative_binomial_crps import negative_binomial_crps_rows
 from superglm.distributional.kernels._negative_binomial_windows import _pmf_log_jet
+from superglm.distributional.kernels.generalized_gamma import (
+    generalized_gamma_cdf,
+    series_l1,
+)
 from superglm.distributional.kernels.generalized_gamma import (
     location_of_mean as generalized_gamma_location_of_mean,
 )
@@ -85,6 +91,8 @@ CrpsMethod = Literal["auto", "closed", "numeric"]
 #: the loss of relative precision in probabilities very close to one.
 _TAIL_LIMIT = 6.0
 _CORRECTED_TAIL_LIMIT = 4.0
+#: Rows a worker integrates at a time.
+_PANEL_ROWS = 1 << 14
 _NUMERIC_RTOL = float(np.sqrt(np.finfo(np.float64).eps))
 #: Probabilities are pulled inside ``(0, 1)`` by this margin before the probit.
 _PROBABILITY_MARGIN = 1.0e-15
@@ -193,6 +201,73 @@ def _log_normal_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.floa
     return response * (2.0 * special.ndtr(z) - 1.0) - 2.0 * np.exp(
         location + 0.5 * sigma * sigma
     ) * (special.ndtr(z - sigma) + special.ndtr(sigma / np.sqrt(2.0)) - 1.0)
+
+
+def _generalized_gamma_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """``(y - m)(2 F(y) - 1) + 2 m (F(y) - G(y)) - m (2 I - 1)``, ``m`` the mean.
+
+    It is ``E|Y - y| - E|Y - Y'|/2`` (Gneiting and Raftery 2007, eq. 21), each expectation read
+    from the law weighted by ``y``, the generalized gamma ``G`` of location ``mu + sigma
+    log(1 + sigma Q)/Q``, its scale and shape over ``sqrt(1 + sigma Q)``: ``I = P(Y' <= Y*)`` for
+    ``Y*`` drawn from ``G``, a ratio of gamma variates, so an incomplete beta function at one
+    half. It is the gamma's and the log-normal's closed form at ``Q = sigma`` and ``Q = 0``.
+
+    A row whose mean is not finite, or nearly so (``1 + sigma Q < 2^-10``, where the terms
+    cancel), is integrated (:func:`crps_numeric`), and one of ``|Q| > 4``, where the gamma
+    variate underflows at a ``y`` the law still reaches.
+    """
+    response, parameters = _validated_scoring_inputs(y, theta)
+    sigma, q = parameters[:, 1], parameters[:, 2]
+    with np.errstate(over="ignore"):
+        one_v = 1.0 + sigma * q
+        mean = np.asarray(family.default_prediction(parameters), dtype=np.float64)
+    closed = np.isfinite(mean) & (one_v >= 2.0**-10) & (np.abs(q) <= 4.0)
+    out = np.empty(len(response))
+    if not np.all(closed):
+        out[~closed] = crps_numeric(family, response[~closed], parameters[~closed])
+        if not np.any(closed):
+            return out
+    response, parameters, mean, one_v = (
+        values[closed] for values in (response, parameters, mean, one_v)
+    )
+    sigma, q = parameters[:, 1], parameters[:, 2]
+    location = (
+        generalized_gamma_location_of_mean(mean, sigma, q)
+        if family.parametrisation == "mean"
+        else parameters[:, 0]
+    )
+    below = np.asarray(family.cdf(response, parameters), dtype=np.float64)
+    root = np.sqrt(one_v)
+    weighted = generalized_gamma_cdf(
+        response, location + sigma * sigma * series_l1(sigma * q), sigma / root, q / root
+    )
+    out[closed] = (
+        (response - mean) * (2.0 * below - 1.0)
+        + 2.0 * mean * (below - weighted)
+        - mean * _generalized_gamma_weighted_excess(sigma, q)
+    )
+    return out
+
+
+def _generalized_gamma_weighted_excess(
+    sigma: NDArray[np.float64], q: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """``2 P(Y' <= Y*) - 1`` for ``Y'`` from the law and ``Y*`` from it weighted by ``y``.
+
+    The gamma variates' shapes are ``k = Q^-2`` and ``k (1 + sigma Q)``.  For ``|Q| < 2e-3``,
+    where their difference would lose its digits, the two leading terms in ``Q`` of the
+    incomplete beta's uniform expansion (DLMF 8.18.9) leave a relative error below ``1e-12``.
+    """
+    v = sigma * q
+    root = np.sqrt(2.0 + v)
+    z = sigma / root * (1.0 + np.square(v / (2.0 + v)) / 12.0)
+    out = special.erf(z / np.sqrt(2.0))
+    out += 5.0 / 6.0 * sigma * np.square(q / root) / root * _standard_normal_pdf(z)
+    beta = np.abs(q) >= 2e-3
+    k = 1.0 / np.square(q[beta])
+    other = k * (1.0 + v[beta])
+    out[beta] = 2.0 * special.betainc(np.minimum(k, other), np.maximum(k, other), 0.5) - 1.0
+    return out
 
 
 def _rows_sharing_value(values: NDArray[np.float64]) -> list[NDArray[np.intp]]:
@@ -391,6 +466,7 @@ _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64
     "GaussianLS": _gaussian_crps,
     "GammaLS": _gamma_crps,
     "LogNormalLS": _log_normal_crps,
+    "GeneralizedGammaLSS": _generalized_gamma_crps,
     "TweedieLSS": _tweedie_crps,
     "NegativeBinomialLS": _negative_binomial_crps,
 }
@@ -557,6 +633,21 @@ def _quantile_panels(
     order: int,
     threshold: float | None,
 ) -> NDArray[np.float64]:
+    """Each row's quantile score over its panels, blocks of rows at a time on the worker pool."""
+    if len(theta) > _PANEL_ROWS:
+
+        def block(start: int, stop: int) -> NDArray[np.float64]:
+            rows = slice(start, stop)
+            law = family
+            if isinstance(family, _PriorWeightedRowLaw):
+                law = _PriorWeightedRowLaw(family._family, family._weights[rows])
+            # Every worker has a block already, so the law's kernels start no threads.
+            with parallel_config(n_jobs=1):
+                return _quantile_panels(
+                    law, response[rows], theta[rows], edges[rows], order, threshold
+                )
+
+        return np.concatenate(pooled_row_blocks(block, len(theta), _PANEL_ROWS))
     nodes, node_weights = np.polynomial.legendre.leggauss(order)
     total = np.zeros(len(theta), dtype=np.float64)
     for panel in range(edges.shape[1] - 1):

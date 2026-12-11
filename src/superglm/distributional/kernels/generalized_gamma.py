@@ -12,6 +12,7 @@ library and sibling primitive helpers.
 
 from __future__ import annotations
 
+import functools
 import math
 import warnings
 from collections.abc import Callable
@@ -20,7 +21,7 @@ from typing import Literal
 
 import numpy as np
 import scipy.linalg
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy import optimize, special
 
 import superglm.distributional.kernels._generalized_gamma_numba as _compiled
@@ -71,6 +72,10 @@ _QUANTILE_NEWTON_STEPS = 40
 _QUANTILE_NEWTON_STEP_RTOL = 2.0**-40
 _TAIL_INVERSE_RTOL = 64.0 * math.sqrt(_EPS)
 _SHIFT_INCREMENT_RTOL = 16.0 * _EPS
+# The quantile table: |z| and |Q| below these, a polynomial a panel, its nodes each way.
+_TABLE_Z, _TABLE_Q = 8.0, 2.0
+_PANELS_PER_Z, _PANELS_PER_Q = _compiled.PANELS_PER_Z, _compiled.PANELS_PER_Q
+_PANEL_NODES = _compiled.PANEL_NODES
 
 
 class GeneralizedGammaDomainError(ValueError):
@@ -523,6 +528,8 @@ def _warmup_generalized_gamma() -> None:
         np.zeros(0, dtype=np.bool_),
     )  # fmt: skip
     _compiled.distinct_pairs(values, values, 0)
+    _compiled.log_mean_loading_rows(values, values)
+    _compiled.tabulated_rows(values, values, np.zeros((0, 0, 0, 0)), 0, 0.0)
     _compiled.mean_direction_rows(
         values, values, np.zeros((0, 6)), np.zeros((0, 9)), np.zeros((1, 0, 3)),
         np.zeros((1, 0, 6)), 0, 0, np.zeros((1, 0, 6)),
@@ -872,6 +879,19 @@ def log_mean_loading(sigma: NDArray, shape: NDArray) -> tuple[NDArray[np.float64
     return values
 
 
+def _log_mean_loading_value(sigma: NDArray, shape: NDArray) -> NDArray[np.float64]:
+    """:func:`log_mean_loading`'s ``log C`` alone, by the compiled rows."""
+    sigma_values = _positive_vector(sigma, name="sigma")
+    q = _vector(shape, name="shape")
+    if sigma_values.shape != q.shape:
+        raise GeneralizedGammaDomainError("generalized gamma row arrays must have the same shape")
+    if not np.all(mean_exists(sigma_values, q)):
+        raise GeneralizedGammaMeanDomainError("generalized gamma mean does not exist for every row")
+    logc = _compiled.log_mean_loading_rows(np.array(sigma_values), np.array(q))
+    _finite_or_raise("mean loading", logc)
+    return readonly(logc)
+
+
 def _log_mean_loading_and_stirling(
     sigma: NDArray,
     shape: NDArray,
@@ -943,88 +963,95 @@ def _log_mean_loading_and_stirling(
     return tuple(readonly(value) for value in values), (s0k_all, s1k_all, s2k_all)
 
 
-def _log_variance_loading(sigma: float, q: float) -> float:
-    """Log of ``expm1(L(2 sigma)-2 L(sigma))`` on the second-moment domain.
+def _log_variance_loading(sigma: ArrayLike, shape: ArrayLike) -> NDArray[np.float64]:
+    """Log of ``expm1(L(2 sigma) - 2 L(sigma))`` per row, on the second-moment domain.
 
     At small relative increment, center at x=k+h, h=sigma/Q. The positive
     series D=sum(h**(2j)*zeta(2j,x)/j) has relative remainder bounded by
     r**(2J)/((J+1)*(1-r*r)), r=abs(h)/x. Log scaling retains tiny D even
     when sigma squared underflows. Unresolved special-function range refuses.
     """
-    refusal = "generalized gamma variance is unresolved in the numerical range"
-    if q == 0.0:
-        logd = 2.0 * math.log(sigma)
-    elif q == sigma:
-        # Gamma recurrence: expm1(D) = sigma squared, including tiny sigma.
-        return 2.0 * math.log(sigma)
-    else:
-        v = sigma * q
-        q2 = q * q
-        if not math.isfinite(v) or not math.isfinite(q2) or q2 == 0.0:
-            raise GeneralizedGammaRangeError(refusal)
-        x = (1.0 + v) / q2
-        r = abs(v) / (1.0 + v)
-        if not math.isfinite(x) or x <= 0.0 or not 0.0 <= r < 1.0:
-            raise GeneralizedGammaRangeError(refusal)
-        if r <= 0.125:
-            z2 = float(special.zeta(2, x))
-            if not math.isfinite(z2) or z2 <= 0.0:
-                raise GeneralizedGammaRangeError(refusal)
-            logh = math.log(sigma) - math.log(abs(q))
-            logfirst = 2.0 * logh + math.log(z2)
-            correction = 1.0
-            for j in range(1, 10):
-                if r ** (2 * j) / ((j + 1) * (1.0 - r * r)) <= _EPS / 8:
-                    break
-                z = float(special.zeta(2 * (j + 1), x))
-                if not math.isfinite(z) or z <= 0.0:
-                    raise GeneralizedGammaRangeError(refusal)
-                correction += math.exp(
-                    2 * (j + 1) * logh + math.log(z) - math.log(j + 1) - logfirst
-                )
-            logd = logfirst + math.log(correction)
-        else:
-            # Ordinary loading subtraction is accepted only with a small
-            # propagated error, including its unreduced Stirling terms.
-            scales = np.array([sigma, 2.0 * sigma])
-            shapes = np.full(2, q)
-            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-                loading = log_mean_loading(scales, shapes)[0]
-                vs = scales * q
-                arguments = (1.0 + vs) / q2
-                budget = (
-                    scales**2 * (np.abs(series_l2(vs)) + np.abs(series_l1(vs)))
-                    + 0.5 * np.abs(np.log1p(vs))
-                    + np.abs(stirling_remainder(arguments))
-                    + abs(float(stirling_remainder(np.array([1.0 / q2]))[0]))
-                )
-                # Construction of 1+v becomes ill-conditioned near the
-                # second-moment pole. Include its log/Stirling sensitivity.
-                budget += (
-                    np.abs(vs)
-                    / (1.0 + vs)
-                    * (0.5 + np.abs(arguments * stirling_remainder_d1(arguments)))
-                )
-            d = float(loading[1] - 2.0 * loading[0])
-            error = 128 * _EPS * float(budget[1] + 2.0 * budget[0])
-            if not math.isfinite(d) or d <= 0.0 or not math.isfinite(error):
-                raise GeneralizedGammaRangeError(refusal)
-            if error / -math.expm1(-d) > 1e-10:
-                raise GeneralizedGammaRangeError(refusal)
-            logd = math.log(d)
-    if logd < math.log(_EPS):
-        return logd  # expm1(D)/D differs from one by less than epsilon.
-    if logd > math.log(np.finfo(_FLOAT).max):
-        raise GeneralizedGammaRangeError(refusal)
-    d = math.exp(logd)
-    # An O(eps) log-D error is amplified by D/(1-exp(-D)) in
-    # log(expm1(D)). Include the log-scaled inputs, not just the final D.
-    log_error_scale = 1.0 + abs(logd) + abs(math.log(sigma))
-    if q != 0.0:
-        log_error_scale += abs(math.log(abs(q)))
-    if 128 * _EPS * log_error_scale * (d / -math.expm1(-d)) > 1e-10:
-        raise GeneralizedGammaRangeError(refusal)
-    return d + math.log(-math.expm1(-d))
+    sigma_values, q = np.broadcast_arrays(
+        np.asarray(sigma, dtype=_FLOAT), np.asarray(shape, dtype=_FLOAT)
+    )
+    with np.errstate(divide="ignore", over="ignore", under="ignore", invalid="ignore"):
+        log_sigma, log_q = np.log(sigma_values), np.log(np.abs(q))
+        # Gamma recurrence: expm1(D) = sigma squared at Q = sigma, including tiny sigma; it is
+        # the limit of D at Q = 0.
+        result = np.array(2.0 * log_sigma)
+        general = (q != 0.0) & (q != sigma_values)
+        v, q2 = sigma_values * q, q * q
+        x, r = (1.0 + v) / q2, np.abs(v) / (1.0 + v)
+        resolved = (x > 0.0) & (x < np.inf) & (r >= 0.0) & (r < 1.0)
+        _require_resolved_variance((resolved & np.isfinite(v) & np.isfinite(q2))[general])
+        near = general & (r <= 0.125)
+        if np.any(near):
+            result[near] = _log_increment_series(
+                log_sigma[near] - log_q[near], x[near], np.square(r[near])
+            )
+        far = general & ~near
+        if np.any(far):
+            result[far] = _log_increment_difference(sigma_values[far], q[far])
+        large = (q != sigma_values) & (result >= math.log(_EPS))  # expm1(D) is D below, to epsilon
+        log_d, d = result[large], np.exp(result[large])
+        tail = -np.expm1(-d)
+        # An O(eps) log-D error is amplified by D/(1-exp(-D)) in
+        # log(expm1(D)). Include the log-scaled inputs, not just the final D.
+        log_error_scale = 1.0 + np.abs(log_d) + np.abs(log_sigma[large])
+        log_error_scale += np.where(q[large] == 0.0, 0.0, np.abs(log_q[large]))
+        _require_resolved_variance(128 * _EPS * log_error_scale * (d / tail) <= 1e-10)
+        result[large] = d + np.log(tail)
+    return result
+
+
+def _require_resolved_variance(resolved: NDArray[np.bool_]) -> None:
+    if not np.all(resolved):
+        raise GeneralizedGammaRangeError(
+            "generalized gamma variance is unresolved in the numerical range"
+        )
+
+
+def _log_increment_series(
+    log_h: NDArray[np.float64], x: NDArray[np.float64], r2: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """``log D`` by :func:`_log_variance_loading`'s series, each row to its own last term."""
+    z2 = special.zeta(2, x)
+    _require_resolved_variance(np.isfinite(z2) & (z2 > 0.0))
+    log_first = 2.0 * log_h + np.log(z2)
+    correction = np.ones_like(x)
+    rows = np.arange(len(x))
+    for j in range(1, 10):
+        rows = rows[r2[rows] ** j / ((j + 1) * (1.0 - r2[rows])) > _EPS / 8]
+        if not len(rows):
+            break
+        z = special.zeta(2 * (j + 1), x[rows])
+        _require_resolved_variance(np.isfinite(z) & (z > 0.0))
+        correction[rows] += np.exp(
+            2 * (j + 1) * log_h[rows] + np.log(z) - math.log(j + 1) - log_first[rows]
+        )
+    return log_first + np.log(correction)
+
+
+def _log_increment_difference(
+    sigma: NDArray[np.float64], q: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """``log D`` by the loadings' own difference, refused where its propagated error is not small."""
+    stirling_k = np.abs(stirling_remainder(1.0 / (q * q)))
+    loadings, budgets = [], []
+    for scale in (sigma, 2.0 * sigma):
+        loadings.append(log_mean_loading(scale, q)[0])
+        v = scale * q
+        x = (1.0 + v) / (q * q)
+        budget = scale**2 * (np.abs(series_l2(v)) + np.abs(series_l1(v)))
+        budget += 0.5 * np.abs(np.log1p(v)) + np.abs(stirling_remainder(x)) + stirling_k
+        # Construction of 1+v becomes ill-conditioned near the
+        # second-moment pole. Include its log/Stirling sensitivity.
+        budget += np.abs(v) / (1.0 + v) * (0.5 + np.abs(x * stirling_remainder_d1(x)))
+        budgets.append(budget)
+    d = loadings[1] - 2.0 * loadings[0]
+    error = 128 * _EPS * (budgets[1] + 2.0 * budgets[0])
+    _require_resolved_variance(np.isfinite(d) & (d > 0.0) & (error <= -1e-10 * np.expm1(-d)))
+    return np.log(d)
 
 
 def generalized_gamma_variance(
@@ -1046,49 +1073,44 @@ def generalized_gamma_variance(
         qn, qd = float(-shapes[i]).as_integer_ratio()
         finite[i] = 2 * sn * qn < sd * qd
     result = np.full(len(scales), np.inf)
-    for i in np.flatnonzero(finite):
-        s, q = float(scales[i]), float(shapes[i])
-        logfactor = _log_variance_loading(s, q)
-        assembly_scale = abs(logfactor)
+    head, s, q = first_values[finite], scales[finite], shapes[finite]
+    log_factor = _log_variance_loading(s, q)
+    assembly_scale = np.abs(log_factor)
+    with np.errstate(divide="ignore", over="ignore", under="ignore", invalid="ignore"):
         if parametrisation == "mean":
-            logmean = math.log(float(first_values[i]))
+            log_mean = np.log(head)
         else:
-            loading = (
-                0.0
-                if q == s
-                else float(log_mean_loading(scales[i : i + 1], shapes[i : i + 1])[0][0])
-            )
-            logmean = float(first_values[i]) + loading
+            # The gamma at Q = sigma has exactly zero loading.
+            general = q != s
+            loading, loading_scale = np.zeros_like(s), np.zeros_like(s)
+            if np.any(general):
+                loading[general] = log_mean_loading(s[general], q[general])[0]
             # On the second-moment domain, v > -1/2: the unreduced mean
-            # loading terms are controlled by sigma², log1p(v), and log|Q|.
-            # The Gamma shortcut has exactly zero loading.
-            loading_scale = 0.0
-            if q != s:
-                loading_scale = abs(loading) + s * s + abs(math.log1p(s * q))
-                if q != 0.0:
-                    loading_scale += abs(math.log(abs(q)))
-            assembly_scale += 2.0 * (abs(float(first_values[i])) + loading_scale)
-        assembly_scale += 2.0 * abs(logmean)
+            # loading terms are controlled by sigma squared, log1p(v), and log|Q|.
+            log_q = np.where(q == 0.0, 0.0, np.abs(np.log(np.abs(q))))
+            loading_scale[general] = (np.abs(loading) + s * s + np.abs(np.log1p(s * q)) + log_q)[
+                general
+            ]
+            log_mean = head + loading
+            assembly_scale += 2.0 * (np.abs(head) + loading_scale)
+        assembly_scale += 2.0 * np.abs(log_mean)
         # Absolute error in log variance becomes relative variance error.
         # This conservative estimate is a refusal policy, not a universal
         # special-function certificate; finite cancellation alone is unsafe.
-        if not math.isfinite(assembly_scale) or 128 * _EPS * assembly_scale > 1e-10:
-            raise GeneralizedGammaRangeError(
-                "generalized gamma variance is unresolved in the numerical range"
-            )
-        with np.errstate(over="ignore", under="ignore"):
-            result[i] = np.exp(2.0 * logmean + logfactor)
-        if not np.isfinite(result[i]) or result[i] <= 0.0:
-            raise GeneralizedGammaRangeError(
-                "generalized gamma finite variance is outside representable range"
-            )
+        _require_resolved_variance(128 * _EPS * assembly_scale <= 1e-10)
+        variance = np.exp(2.0 * log_mean + log_factor)
+    if not np.all(np.isfinite(variance) & (variance > 0.0)):
+        raise GeneralizedGammaRangeError(
+            "generalized gamma finite variance is outside representable range"
+        )
+    result[finite] = variance
     return readonly(result)
 
 
 def location_of_mean(mean: NDArray, sigma: NDArray, shape: NDArray) -> NDArray[np.float64]:
     """``mu = log m - log C(sigma, Q)``."""
     m = _positive_vector(mean, name="mean")
-    logc = log_mean_loading(sigma, shape)[0]
+    logc = _log_mean_loading_value(sigma, shape)
     return readonly(np.log(m) - logc)
 
 
@@ -1719,12 +1741,17 @@ def log_tail_quantile(p: NDArray, shape: NDArray) -> NDArray[np.float64]:
     order in ``Q``; monotone after one step by log-concavity.  Unresolved rows
     are NaN.
     """
-    if p.size == 0:  # no call with zero rows: the first call compiles the kernel
-        return np.empty(0)
-    z = special.ndtri(p)
-    w = z - shape * (z * z + 2.0) / 6.0
     upper = p > 0.5
-    target = np.where(upper, np.log1p(-p), np.log(p))
+    return _log_tail_root(special.ndtri(p), shape, upper, np.where(upper, np.log1p(-p), np.log(p)))
+
+
+def _log_tail_root(
+    z: NDArray, shape: NDArray, upper: NDArray, target: NDArray
+) -> NDArray[np.float64]:
+    """:func:`log_tail_quantile` from ``z`` and the log of the tail, upper or lower, beyond it."""
+    if z.size == 0:  # no call with zero rows: the first call compiles the kernel
+        return np.empty(0)
+    w = z - shape * (z * z + 2.0) / 6.0
     converged = np.zeros(w.shape, dtype=np.bool_)
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         for _ in range(_QUANTILE_NEWTON_STEPS):
@@ -1767,9 +1794,11 @@ def generalized_gamma_cdf(
         k = 1.0 / (q_inside * q_inside)
         with np.errstate(over="ignore", invalid="ignore"):
             argument = k * np.exp(q_inside * w)
-            lower = special.gammainc(k, argument)
-            upper = special.gammaincc(k, argument)
-        inside_cdf[~large] = np.where(q_inside > 0.0, lower, upper)
+            # Not by ``where``, which corrupts memory at NumPy 2.3.0 and SciPy 1.15.0.
+            tail, rising = np.empty_like(w), q_inside > 0.0
+            tail[rising] = special.gammainc(k[rising], argument[rising])
+            tail[~rising] = special.gammaincc(k[~rising], argument[~rising])
+        inside_cdf[~large] = tail
         out[interior] = inside_cdf
     _finite_or_raise("cdf", out)
     return readonly(out)
@@ -1780,7 +1809,8 @@ def generalized_gamma_quantile(
 ) -> NDArray[np.float64]:
     """Quantile function in location coordinates for ``p`` strictly inside ``(0, 1)``.
 
-    Below ``|Q| = 1e-8`` it is ``w = z - Q (z^2 + 2)/6``, ``z = Phi^-1(p)``, from
+    :func:`standard_quantile` reads the standardised quantile ``w`` from its table where that
+    reaches. Beyond it, below ``|Q| = 1e-8`` it is ``w = z - Q (z^2 + 2)/6``, ``z = Phi^-1(p)``, from
     ``dF/dQ = phi(w) (w^2 + 2)/6`` at ``Q = 0``; the ``O(Q^2)`` remainder is below rounding.
     From there to gamma shape :data:`LARGE_GAMMA_SHAPE` it inverts the log tail
     (:func:`log_tail_quantile`), and beyond it the incomplete gamma, whose root below the
@@ -1806,9 +1836,69 @@ def generalized_gamma_quantile(
 def standard_quantile(p: NDArray[np.float64], shape: NDArray[np.float64]) -> NDArray[np.float64]:
     """``w_p`` of the standardised law for ``p`` strictly inside ``(0, 1)``.
 
-    The routes are :func:`generalized_gamma_quantile`'s; a row no route resolves is NaN or
-    infinite.
+    For ``|Q| < 2`` and ``|z| < 8``, ``z = Phi^-1(p)``, it is read from a table of ``w`` as a
+    function of ``(z, Q)`` (:func:`_quantile_panels`), smooth there through ``Q = 0``; a row's
+    value depends on its own ``(p, Q)`` alone. Elsewhere the routes are
+    :func:`generalized_gamma_quantile`'s; a row no route resolves is NaN or infinite.
     """
+    z = special.ndtri(p)
+    near = (np.abs(z) < _TABLE_Z) & (np.abs(shape) < _TABLE_Q)
+    if np.all(near):
+        return _tabulated_quantile(z, shape)
+    out = np.empty_like(z)
+    out[near] = _tabulated_quantile(z[near], shape[near])
+    out[~near] = _inverted_quantile(p[~near], shape[~near])
+    return out
+
+
+def _tabulated_quantile(z: NDArray[np.float64], shape: NDArray) -> NDArray[np.float64]:
+    if not z.size:
+        return z
+    first = math.floor(_PANELS_PER_Q * shape.min())
+    last = math.floor(_PANELS_PER_Q * shape.max())
+    panels = np.stack([_quantile_panels(column) for column in range(first, last + 1)])
+    return _compiled.tabulated_rows(z, np.array(shape, dtype=_FLOAT), panels, first, _TABLE_Z)
+
+
+@functools.cache
+def _quantile_panels(column: int) -> NDArray[np.float64]:
+    """The table's polynomials of ``w(z, Q)`` for ``Q`` in ``[column, column + 1] / 8``.
+
+    One panel a half unit of ``z`` from -8 to 8, each interpolating the inverse at 11 by 11
+    Chebyshev points, its coefficients in powers of ``Q`` then ``z``, both scaled to
+    ``[-1, 1]``. The inverse is taken from the smaller tail, as ``p`` near one cannot hold the
+    upper. Agreement with it is 3e-13 in ``w`` at worst, beyond ``|z| = 7``, and rounding for
+    ``|z| < 4``. The change of variable to the normal deviate is Shaw, Luu and Brickman's
+    ("Quantile mechanics II", arXiv:0901.0638).
+
+    It depends on nothing but ``column``, one of 32, and each holds 31 KiB for the process.
+    """
+    angles = np.pi * (np.arange(_PANEL_NODES) + 0.5) / _PANEL_NODES
+    nodes = np.cos(angles)
+    panels = int(2 * _TABLE_Z * _PANELS_PER_Z)
+    z_panel = (np.arange(panels)[:, None] + 0.5 * (nodes + 1.0)) / _PANELS_PER_Z - _TABLE_Z
+    q, z = np.meshgrid((column + 0.5 * (nodes + 1.0)) / _PANELS_PER_Q, z_panel.ravel())
+    q, z = q.ravel(), z.ravel()
+    if np.max(np.abs(q)) < 2.0 / _PANELS_PER_Q:
+        w = _log_tail_root(z, q, z > 0.0, special.log_ndtr(-np.abs(z)))
+    else:
+        tail, k = special.ndtr(-np.abs(z)), 1.0 / (q * q)
+        # The gamma's lower tail is the law's for Q > 0 and its upper for Q < 0.
+        lower = (z > 0.0) == (q < 0.0)
+        gamma = np.where(lower, special.gammaincinv(k, tail), special.gammainccinv(k, tail))
+        w = np.log(gamma / k) / q
+    values = w.reshape(panels, _PANEL_NODES, _PANEL_NODES)  # panel, z node, Q node
+    chebyshev = 2.0 / _PANEL_NODES * np.cos(np.outer(np.arange(_PANEL_NODES), angles))
+    chebyshev[0] *= 0.5
+    series = np.einsum("iq,jz,pzq->pij", chebyshev, chebyshev, values)
+    powers = np.zeros((_PANEL_NODES, _PANEL_NODES))
+    for degree, unit in enumerate(np.eye(_PANEL_NODES)):
+        powers[: degree + 1, degree] = np.polynomial.chebyshev.cheb2poly(unit)[: degree + 1]
+    return readonly(np.einsum("ia,jb,pab->pij", powers, powers, series))
+
+
+def _inverted_quantile(p: NDArray[np.float64], shape: NDArray) -> NDArray[np.float64]:
+    """:func:`standard_quantile` by :func:`generalized_gamma_quantile`'s routes, row by row."""
     q = shape
     zero = np.abs(q) < _ZERO_SHAPE
     z = special.ndtri(p)
