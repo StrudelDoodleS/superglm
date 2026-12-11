@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import warnings
 from fractions import Fraction
 
@@ -139,8 +140,9 @@ def test_public_fit_reml_accepts_updates_and_publishes_observed_inference() -> N
 def test_poisson_like_fit_finishes_and_discloses_the_boundary(dropped_rows: int) -> None:
     """Poisson-like theta non-identification is disclosed, not refused (it used to raise).
 
-    The fit returns, its final curvature records the fallback it took, and the
-    family's Poisson-boundary diagnosis is warned and kept in result_.warnings.
+    The fit returns, and one of the family's two Poisson disclosures is warned and kept
+    in result_.warnings. Theta runs off to infinity, so rounding decides whether the fit
+    stops on a curvature fallback or with every row at the Poisson limit.
     Zero-weight rows are dropped before fitting; the diagnosis still reads the
     retained rows at their input positions.
     """
@@ -152,16 +154,13 @@ def test_poisson_like_fit_finishes_and_discloses_the_boundary(dropped_rows: int)
         response = np.r_[np.full(dropped_rows, 40.0), response]
         weights = np.r_[np.zeros(dropped_rows), np.ones(len(response) - dropped_rows)]
 
-    with pytest.warns(ConvergenceWarning, match="Poisson-like at the diagnostic boundary"):
+    disclosures = "Poisson-like at the diagnostic boundary|rows have a size at the Poisson limit"
+    with pytest.warns(ConvergenceWarning, match=disclosures):
         model = _fit_reml(_model(), frame, response, weights)
 
     telemetry = model._require_fitted().fit_state.solver_result.terminal_curvature
     assert telemetry.requested_source == "observed"
-    assert telemetry.fallback_count >= 1
-    assert telemetry.actual_source in ("fisher", "nearest_semidefinite")
-    assert any(
-        "could not establish a stable finite theta" in message for message in model.result_.warnings
-    )
+    assert any(re.search(disclosures, message) for message in model.result_.warnings)
     assert np.all(np.isfinite(model.covariance_))
 
 
