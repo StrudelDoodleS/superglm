@@ -172,6 +172,17 @@ class EagerFrame:
         values = self._arrays[name]
         return values if dtype is None else np.asarray(values, dtype=dtype)
 
+    def column_labels(self, name: object) -> Any:
+        """One column's labels to be coded: pandas' Arrow strings as they are, else its array.
+
+        pandas codes Arrow strings where they lie, with no Python string for each row.
+        """
+        if self.backend == "pandas":
+            labels = cast(pd.DataFrame, self.native)[cast(Any, name)].array
+            if isinstance(labels, pd.arrays.ArrowStringArray):
+                return labels
+        return self.column_array(name)
+
     def take_rows(self, indices: NDArray[np.integer]) -> FrameLike:
         """Return a positional native row selection in the same backend."""
         row_indices = np.asarray(indices)

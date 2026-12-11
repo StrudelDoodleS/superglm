@@ -110,7 +110,7 @@ from superglm.distributional.smoothing.proposals import (
     endpoint_trial_names,
     resolved_flat_tails,
 )
-from superglm.distributional.solver.chunks import ChunkSize
+from superglm.distributional.solver.chunks import ChunkSize, layout_chunk_size
 from superglm.distributional.solver.solver import _DenseObservedReuseSession, fit_dense_fixed_lambda
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
 from superglm.reml.efs_update import EFSUpdateResult
@@ -331,7 +331,6 @@ class _Round:
     objective_change: float = 0.0
     max_accepted_step: float = 0.0
     ordinary_step: float = 0.0  # the largest step of the components not taken to a bound
-    parameter_change: float = math.inf
     kept_subspace: bool = True  # the accepted fit retains the subspace of the one before
 
     def accept_as_proposed(self, trial: _Trial, names: tuple[str, ...]) -> None:
@@ -478,9 +477,10 @@ class _SmoothingSearch:
         self.outer_config = replace(
             outer_config, observations=float(likelihood_plan.weights.likelihood_count)
         )
-        self.chunk_size = chunk_size
+        # Resolved once, as the rule reads every design of the layout.
+        self.chunk_size = None if chunk_size is None else layout_chunk_size(layout, chunk_size)
         self.phase_recorder = phase_recorder
-        self.reuse_session = _DenseObservedReuseSession()
+        self.reuse_session = _DenseObservedReuseSession(owns_design=True)
         self.penalty_memo = _PenaltyEvaluationMemo()
         self.endpoint_derivatives = _EndpointDerivativeMemo()
         # ``fit_start`` sets the start (``initial_lambdas``, ``initial_objective``) and the
@@ -1662,8 +1662,9 @@ class _SmoothingSearch:
         trial = round_.accepted
         if trial is None:
             return self._rejected_round(round_)
+        before = self.state.fit
         self._adopt_round(round_, trial)
-        self._count_plateau(round_)
+        self._count_plateau(round_, before)
         return self._stop_or_hand_off(round_)
 
     def _propose(self) -> _Round:
@@ -2006,11 +2007,6 @@ class _SmoothingSearch:
                 default=0.0,
             )
         )
-        round_.parameter_change = (
-            _maximum_relative_natural_parameter_change(self.state.fit.theta, trial.fit.theta)
-            if self.outer_config.practical_convergence
-            else math.inf
-        )
         round_.kept_subspace = same_retained_subspace(self.state.fit, trial.fit)
         self.history.append(round_.row(self.state))
         self.unearned = False  # a rejected round's verdict lasts until a round is accepted
@@ -2032,8 +2028,8 @@ class _SmoothingSearch:
         if self.state.evidence.estimated_names != self.estimated_names:
             raise RuntimeError("estimated smoothing names changed inside one EFS fit")
 
-    def _count_plateau(self, round_: _Round) -> None:
-        """Count the accepted round in the plateau windows."""
+    def _count_plateau(self, round_: _Round, before: DenseSolverResult) -> None:
+        """Count the accepted round, which left the fit ``before``, in the plateau windows."""
         config, windows = self.outer_config, self.windows
         # The step test alone is first-order on a harmonic tail, so require both
         # a flat objective and a contracting step before nominating a plateau.
@@ -2068,9 +2064,11 @@ class _SmoothingSearch:
             windows.practical_run = (
                 windows.practical_run + 1
                 if comparable_flat_step
-                and round_.parameter_change <= config.practical_parameter_tolerance
                 and round_.max_accepted_step <= windows.previous_accepted_step
                 and not lower_pressure
+                # Last, as it alone reads the rows.
+                and _maximum_relative_natural_parameter_change(before.theta, self.state.fit.theta)
+                <= config.practical_parameter_tolerance
                 else 0
             )
         windows.previous_accepted_step = (

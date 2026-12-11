@@ -75,6 +75,25 @@ def test_nb2_start_check_reads_one_row_per_count_when_weights_are_equal(
     assert theta.shape == (400, 2)
 
 
+def test_nb2_start_rounds_its_exact_sums_once() -> None:
+    """Kills a running sum of numbers that are not whole, or that add up past 2**53, and one
+    product of a size that is not the number of rows."""
+    rng = np.random.default_rng(3)
+    for values in (
+        rng.integers(0, 9, 5000).astype(np.float64),
+        rng.random(5000),
+        np.array([2.0**53, 1.0, 1.0]),
+        np.array([2.0**53, 1.0, 1.0, -(2.0**53)]),
+    ):
+        assert nb_kernel._exact_sum(values) == math.fsum(values)
+    mean = 0.1 + rng.random()
+    response = rng.poisson(0.3, 5000) / rng.uniform(0.2, 1.0, 5000)
+    weights = rng.uniform(0.2, 1.0, 5000)
+    terms = weights * (response - mean) * (response - mean) - mean
+    expected = math.fsum([mean * mean] * 5000) / math.fsum(terms)
+    assert nb_kernel._moment_theta_candidate(response, weights, "prior", mean) == expected
+
+
 def test_nb2_start_falls_back_when_the_check_refuses_its_first_candidate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

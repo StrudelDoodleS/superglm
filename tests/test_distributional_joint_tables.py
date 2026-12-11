@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import threading
+import types
 from dataclasses import replace
 
 import numpy as np
@@ -636,15 +638,111 @@ def test_the_shards_tables_take_at_most_half_the_allowance(monkeypatch):
     monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
     layout = _problem(GaussianLS(scale_floor=0.02))[1]
     roomy = joint_table_plan(layout, 1 << 26)
-    assert roomy.n_shards == np.ceil(N / 257)
+    assert roomy.n_shards == _joint_tables._SHARD_COUNTS[0] == 16
     assert not roomy.one_table_set
-    exact = joint_table_plan(layout, 16 * roomy.table_bytes)
-    assert not exact.one_table_set
-    assert (exact.n_shards, exact.shard_rows) == (8, np.ceil(N / 8))
+    for allowed, shards in ((16, 16), (15, 12), (11, 8), (8, 8)):
+        exact = joint_table_plan(layout, 2 * allowed * roomy.table_bytes)
+        assert not exact.one_table_set
+        assert (exact.n_shards, exact.shard_rows) == (shards, np.ceil(N / shards))
     for budget in (14 * roomy.table_bytes, roomy.table_bytes):
         tight = joint_table_plan(layout, budget)
         assert tight.one_table_set
         assert (tight.n_shards, tight.shard_rows) == (1, N)
+
+
+@pytest.mark.parametrize("shards", (16, 12, 8))
+def test_a_pass_is_cut_into_items_the_usual_workers_share_evenly(monkeypatch, shards):
+    """Counted, at every number of shards: none of 4, 6, 8, 12 or 16 workers is left to run an
+    item after the rest, and each forms one worker's numbers. Mutation checks: an item per shard
+    whatever the workers, and blocks of a fixed size."""
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
+    problem = _problem(TweedieLSS())
+    budget = 2 * shards * joint_table_plan(problem[1], 1 << 26).table_bytes
+    monkeypatch.setattr(
+        chunking,
+        "joint_table_plan",
+        lambda layout, _budget, make=joint_table_plan: make(layout, budget),
+    )
+    items = []
+    pooled = chunking.pooled_for
+
+    def counted(fn, work, *args, **kwargs):
+        items.append(len(work))
+        return pooled(fn, work, *args, **kwargs)
+
+    monkeypatch.setattr(chunking, "pooled_for", counted)
+    formed = []
+    for workers in (1, 4, 6, 8, 12, 16):
+        items.clear()
+        sums = [0.0, 0.0]
+        with parallel_config(n_jobs=workers):
+            geometry = _geometry(problem, sums=sums)
+        items += [math.ceil(n / chunking._item_rows(n, n)) for n in (400_000, 542_406, 1_500_000)]
+        assert [count % workers for count in items] == [0] * 4
+        formed.append((geometry.score_data, geometry.data_curvature, sums))
+    for geometry in formed[1:]:
+        for values, one_worker in zip(geometry, formed[0], strict=True):
+            np.testing.assert_array_equal(values, one_worker)
+
+
+def test_a_shards_rows_reach_its_tables_in_their_order(monkeypatch):
+    """The shard's first rows are held back while another worker has its next ones ready.
+    Mutation check: rows added without waiting for the stretch before them."""
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
+    problem = _problem(TweedieLSS())
+    plan = joint_table_plan(problem[1], 1 << 26)
+    next_start = math.ceil(plan.shard_rows / 3)
+    next_added = threading.Event()
+    evaluate = tweedie_kernels.TweediePredictorRows.evaluate
+    add_block = _joint_tables.JointTables.add_block
+    added = []
+
+    def held_back(self, row_start, *args):
+        out = evaluate(self, row_start, *args)
+        if row_start == 0:
+            next_added.wait(0.5)
+        return out
+
+    def recorded(self, shard, stack, first, last, row_start, checked):
+        added.append(row_start)
+        if row_start == next_start:
+            next_added.set()
+        return add_block(self, shard, stack, first, last, row_start, checked)
+
+    monkeypatch.setattr(tweedie_kernels.TweediePredictorRows, "evaluate", held_back)
+    monkeypatch.setattr(_joint_tables.JointTables, "add_block", recorded)
+    with parallel_config(n_jobs=3):
+        _geometry(problem)
+    assert len(added) == 48
+    assert added.index(0) < added.index(next_start)
+
+
+def test_a_stretch_that_finds_no_memory_frees_the_one_that_waits_for_it(monkeypatch):
+    """Mutation check: a stretch's stack made where its failure leaves the next one waiting."""
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
+    problem = _problem(TweedieLSS())
+    waiting, freed, stacks = threading.Event(), [], []
+
+    class Patient(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            freed.append(super().wait(5.0))
+            return freed[-1]
+
+    def empty(*args, **kwargs):
+        stacks.append(args)
+        if len(stacks) == 1:
+            waiting.wait(5.0)
+            raise MemoryError
+        return np.empty(*args, **kwargs)
+
+    monkeypatch.setattr(
+        chunking, "threading", types.SimpleNamespace(**{**vars(threading), "Event": Patient})
+    )
+    monkeypatch.setattr(chunking, "np", types.SimpleNamespace(**{**vars(np), "empty": empty}))
+    with parallel_config(n_jobs=3), pytest.raises(MemoryError):
+        _geometry(problem)
+    assert freed and all(freed)
 
 
 def test_a_one_set_pass_buffers_what_its_tables_leave(monkeypatch):
@@ -1436,3 +1534,80 @@ def test_predictor_passes_read_what_the_chunks_read():
     assert not chunking.predictions_are(
         layout, coefficients, moved, theta, chunk_size="auto", pass_factors=factors
     )
+
+
+def test_a_step_that_its_tables_bound_is_taken_whole_without_the_rows(monkeypatch):
+    """Mutation checks: a bound that leaves out a term, an intercept, or the typical sizes."""
+    family, layout, response, plan, step = _problem(TweedieLSS(), offsets=True)
+    context = solver_api._validated_context(
+        family, layout, response, plan, np.eye(layout.n_coefficients) * 0.1,
+        coefficient_curvature="observed", chunk_size="auto", coefficient_face=None,
+    )  # fmt: skip
+    joint = chunking._joint_plan(layout, context.pass_factors)
+    intercept = np.zeros_like(step)
+    intercept[layout.predictors[0].intercept_index] = -0.7
+    assert joint.predictor_reach(intercept) == 0.7
+    reach = joint.predictor_reach(step)
+    moved = [
+        np.abs(chunking._predictor_values(layout, step, rows, include_offsets=False))
+        for rows in chunking.iter_row_chunks(N, N)
+    ]
+    assert np.max(moved) <= reach <= 3.0 * np.max(moved)
+    passes = []
+    read = chunking.maximum_chunked_predictor_change
+    monkeypatch.setattr(
+        chunking,
+        "maximum_chunked_predictor_change",
+        lambda *args, **kwargs: passes.append(1) or read(*args, **kwargs),
+    )
+    whole, scale = solver_api._cap_predictor_step(context, None, step, 1.01 * reach)
+    assert (scale, passes) == (1.0, [])
+    np.testing.assert_array_equal(whole, step)
+    _cut, scale = solver_api._cap_predictor_step(context, None, step, 0.5 * np.max(moved))
+    assert passes == [1]
+    assert scale == pytest.approx(0.5)
+    # The cap counts a predictor's typical sizes.
+    small = replace(context, score_units=replace(context.score_units, size=0.1))
+    _cut, scale = solver_api._cap_predictor_step(small, None, step, 1.01 * reach)
+    assert scale == pytest.approx(1.01 * reach / (10.0 * np.max(moved)))
+
+
+def test_a_search_reads_its_rows_no_more_than_its_steps_need(monkeypatch):
+    """Counted over a fit of several rounds. Mutation checks: a response validated by each
+    coefficient fit, a value pass before each trial's geometry, a step's change read from the rows
+    whatever its size, and a fit's predictions formed again for the next to start from."""
+    rng = np.random.default_rng(17)
+    frame = pd.DataFrame({"x": rng.uniform(-1, 1, N), "h": rng.choice(["u", "v"], N)})
+    y = rng.poisson(0.1 * np.exp(0.5 * np.sin(3.0 * frame["x"].to_numpy())))
+    names = (
+        "_validate_bound_likelihood",
+        "evaluate_chunked_log_likelihood",
+        "maximum_chunked_predictor_change",
+        "predictions_are",
+    )
+    calls = dict.fromkeys(names, 0)
+
+    def count(name):
+        original = getattr(chunking, name)
+
+        def counted(*args, **kwargs):
+            calls[name] += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(chunking, name, counted)
+
+    for name in names:
+        count(name)
+    family = NegativeBinomialLS()
+    model = SuperLSS(
+        family, family.mean(s("x", kind="cr", k=8), cat("h")), family.theta(), discrete=True
+    ).fit_reml(frame, y)
+    smoothing = model._model.smoothing
+    assert len(smoothing.coefficient_fits) > 3
+    # The search and the null model: each validates once, and evaluates the rows where it starts.
+    assert calls == {
+        "_validate_bound_likelihood": 2,
+        "evaluate_chunked_log_likelihood": 2,
+        "maximum_chunked_predictor_change": 0,
+        "predictions_are": 0,
+    }

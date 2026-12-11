@@ -360,7 +360,9 @@ class DirichletLSS:
         # Fisher information is response-independent. A remote supplied row
         # can have an unrepresentable density at an otherwise admissible theta.
         mean = normalized_mean(parameters)
-        result = evaluate_dirichlet_rows(mean, parameters, plan.weights.values, derivative_order=2)
+        # The kernel is compiled for writable parameters here (``warmup``).
+        writable = np.array(parameters)
+        result = evaluate_dirichlet_rows(mean, writable, plan.weights.values, derivative_order=2)
         if not result.valid.all():
             raise UnsupportedLikelihoodContractError(
                 "Dirichlet Fisher information has nonrepresentable natural channels"

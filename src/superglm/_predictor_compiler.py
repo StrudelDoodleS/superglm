@@ -454,7 +454,8 @@ def _main_effect(build: _Build, name: str) -> _MainEffect:
         spec._inner_geometry_physical_rows = build.physical_rows
     if isinstance(spec, _SplineBase):
         spec._weighted_centre = build.weighted_centre
-    x_col = build.X.column_array(name)
+    codes_labels = getattr(spec.build, "__func__", None) is _CATEGORICAL_BUILD
+    x_col = build.X.column_labels(name) if codes_labels else build.X.column_array(name)
     scan = bool(build.separation_boundaries) and isinstance(spec, Categorical)
     _adopt_level_universe(build, name, spec)
     weight = build.weight(spec)
@@ -617,7 +618,9 @@ def _place_main_effect(
     if term.scan:
         # Scanned after the loops, once the spec has learned its levels
         # and the GroupSlices exist for the penalty exemption.
-        assembly.separation_records.append(("cat", name, spec, term.x_col))
+        # A scan that holds the build's codes reads no column.
+        column = None if name in assembly.scan_codes else term.x_col
+        assembly.separation_records.append(("cat", name, spec, column))
     _resolve_lambda_policies(spec, infos)
     if term.points is not None:
         infos = [*infos, term.points]

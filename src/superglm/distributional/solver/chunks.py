@@ -31,7 +31,14 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_range import group_range_matvec, group_row_range
-from superglm._parallel import parallel_config, pooled_for, pooled_row_blocks
+from superglm._parallel import (
+    EVEN_ITEMS,
+    even_rows,
+    parallel_config,
+    pooled_for,
+    pooled_row_blocks,
+    section_threads,
+)
 from superglm._row_arrays import frozen, row_array, row_blocks
 from superglm.distributional.family import (
     DistributionalFamily,
@@ -793,7 +800,7 @@ def evaluate_chunked_log_likelihood(
         compiled = _compiled_rows(family, layout, y, likelihood_plan, joint, pass_factors)
         if compiled is not None:
             tables, constants = joint.predictor_tables(coefficient_values)
-            row_block = min(_COMPILED_ROW_BLOCK, layout_chunk_size(layout, chunk_size))
+            row_block = _item_rows(len(response), layout_chunk_size(layout, chunk_size))
             total = _compiled_likelihood(
                 compiled, joint, tables, constants, len(response), row_block
             )
@@ -1169,9 +1176,9 @@ def _joint_plan(layout: StackedLayout, factors) -> JointTablePlan | None:
     return entry[1]
 
 
-# Rows one pool task evaluates. Fixed, so the partition and the summed likelihood's
-# rounding do not depend on the workers.
-_COMPILED_ROW_BLOCK = 2**15
+def _item_rows(n_rows: int, chunk_rows: int) -> int:
+    """Rows that one pool item of a row pass evaluates, within the fit's chunk."""
+    return min(chunk_rows, even_rows(n_rows, 2**13, 2**15))
 
 
 def _compiled_rows(family, layout, y, likelihood_plan, joint, factors):
@@ -1189,7 +1196,7 @@ def _compiled_rows(family, layout, y, likelihood_plan, joint, factors):
         return None
     links = tuple(state.link for state in layout.predictors)
     # ``joint`` answers whether one power serves every row. Every context of a session
-    # holds the session's one response (``canonical_response``), so one entry serves them.
+    # holds the session's one response (``validated_response``), so one entry serves them.
     key = ("rows", id(family), id(y), id(likelihood_plan), id(joint), *map(id, links))
     entry = factors.joint_plans.get(key)
     if entry is None:
@@ -1230,36 +1237,54 @@ def _compiled_likelihood(rows, joint, tables, constants, count, block_rows) -> f
 def _compiled_geometry(rows, joint, joint_tables, tables, constants) -> float | None:
     """Every row through the compiled route into the tables; the rows' likelihood, or None.
 
-    None where a row needs the natural route, and shards not yet started are skipped. One
-    task per shard, its stack held to a block of rows, so memory and the bits depend on
-    the shards alone.
+    None where a row needs the natural route, and items not yet started are skipped. A shard's rows
+    are evaluated a stretch at a time, which its tables take in order, so the bits depend on the
+    rows alone. An item is a shard, or a stretch where the workers do not share the shards evenly.
     """
     if joint.one_table_set:
         return _compiled_one_table_set(rows, joint, joint_tables, tables, constants)
-    n_rows = joint.index.shape[1]
-    size = joint.shard_rows
+    n_rows, shards = joint.index.shape[1], range(joint.n_shards)
+    stretches = range(EVEN_ITEMS // joint.n_shards)
+    size = math.ceil(joint.shard_rows / len(stretches))
+    added = {(shard, turn): threading.Event() for shard in shards for turn in stretches}
+    values = np.zeros((len(shards), len(stretches)))
     declined = [False]
 
-    def task(shard: int) -> float:
-        begin, end = shard * size, min((shard + 1) * size, n_rows)
-        stack = np.empty((joint.stack_rows, min(STACK_BLOCK_ROWS, end - begin)))
-        total = 0.0
+    def add_stretch(shard: int, turn: int, stack: NDArray) -> None:
+        begin = shard * joint.shard_rows + turn * size
+        end = min(begin + size, (shard + 1) * joint.shard_rows, n_rows)
         for start in range(begin, end, STACK_BLOCK_ROWS):
             if declined[0]:
-                break
+                return
             count = min(STACK_BLOCK_ROWS, end - start)
             joint.fill_predictors(stack, 0, count, start, tables, constants)
             completed, value = rows.evaluate(start, 0, count, stack, 2)
+            if turn:
+                added[shard, turn - 1].wait()
             if not completed or not joint_tables.add_block(
                 shard, stack, 0, count, start, joint.n_inputs
             ):
                 declined[0] = True
-                break
-            total += value
-        return total
+                return
+            values[shard, turn] += value
 
-    totals = pooled_for(task, list(range(joint.n_shards)), 8 * joint.stack_rows * STACK_BLOCK_ROWS)
-    return None if declined[0] else sum(totals)
+    def task(item) -> None:
+        try:
+            stack = np.empty((joint.stack_rows, min(STACK_BLOCK_ROWS, size)))
+            for at in item:
+                add_stretch(*at, stack)
+                added[at].set()
+        finally:  # after a failure too, or a stretch that waits would wait for ever
+            for at in item:
+                added[at].set()
+
+    if joint.n_shards % section_threads():
+        # Every shard's first stretch, then its second: one that waits, waits for an item started.
+        items = [[(shard, turn)] for turn in stretches for shard in shards]
+    else:
+        items = [[(shard, turn) for turn in stretches] for shard in shards]
+    pooled_for(task, items, 8 * joint.stack_rows * STACK_BLOCK_ROWS, long_items=True)
+    return None if declined[0] else float(np.sum(values))
 
 
 def _compiled_one_table_set(rows, joint, joint_tables, tables, constants) -> float | None:
@@ -1546,6 +1571,19 @@ def _joint_predictor_rows(joint, values, row_block, read, *, offsets: bool) -> l
     return pooled_row_blocks(task, joint.index.shape[1], row_block)
 
 
+def predictor_change_within(
+    layout: StackedLayout, coefficient_step: NDArray, limit: float, pass_factors
+) -> bool:
+    """Whether the step's tables alone show that it moves no predictor by more than ``limit``.
+
+    The rows' rounded sums are below the tables' bound by far less than the margin here.
+    """
+    joint = None if pass_factors is None else _joint_plan(layout, pass_factors)
+    if joint is None:
+        return False
+    return joint.predictor_reach(_validated_coefficients(layout, coefficient_step)) < 0.999 * limit
+
+
 def maximum_chunked_predictor_change(
     layout: StackedLayout,
     coefficient_step: NDArray,
@@ -1566,7 +1604,7 @@ def maximum_chunked_predictor_change(
         maximum = float(
             np.max(
                 _joint_predictor_rows(
-                    joint, step, min(_COMPILED_ROW_BLOCK, chunk_rows), largest, offsets=False
+                    joint, step, _item_rows(n_observations, chunk_rows), largest, offsets=False
                 )
             )
         )
@@ -1656,7 +1694,7 @@ def materialize_terminal_predictions(
             theta[first:last] = _theta_chunk(layout, eta[first:last])
 
         _joint_predictor_rows(
-            joint, coefficient_values, min(_COMPILED_ROW_BLOCK, chunk_rows), place, offsets=True
+            joint, coefficient_values, _item_rows(n_observations, chunk_rows), place, offsets=True
         )
     else:
         support_predictions = _SupportPredictions()
@@ -1697,7 +1735,7 @@ def predictions_are(
 
         return all(
             _joint_predictor_rows(
-                joint, coefficients, min(_COMPILED_ROW_BLOCK, chunk_rows), same, offsets=True
+                joint, coefficients, _item_rows(n_observations, chunk_rows), same, offsets=True
             )
         )
     support_predictions = _SupportPredictions()
@@ -1730,6 +1768,7 @@ __all__ = [
     "materialize_terminal_predictions",
     "maximum_chunked_predictor_change",
     "layout_chunk_size",
+    "predictor_change_within",
     "resolve_chunk_size",
     "subspace_row_curvature",
 ]

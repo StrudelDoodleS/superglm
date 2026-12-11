@@ -675,6 +675,16 @@ def pooled_for(
         return results
 
 
+# Items a long pass is cut into: 4, 6, 8, 12, 16 and 24 workers share them evenly, and 10 nearly,
+# so none works on alone after the rest. Fixed, as a sum's rounding follows the cut.
+EVEN_ITEMS = 48
+
+
+def even_rows(n_rows: int, least: int, most: int) -> int:
+    """The rows a block takes for a pass to be :data:`EVEN_ITEMS` blocks, from ``least`` to ``most``."""
+    return min(most, max(least, math.ceil(n_rows / EVEN_ITEMS)))
+
+
 def pooled_row_blocks(
     fn: Callable[[int, int], object], n_rows: int, block_rows: int, *, kernels: tuple = ()
 ) -> list:

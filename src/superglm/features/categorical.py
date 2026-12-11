@@ -582,9 +582,12 @@ class Categorical(RuledTerm):
         """
         import pandas as pd
 
-        x = _resolve_categorical_labels(x, self._grouping, at_fit=True)
-
         universe = self._working_universe()
+        names_levels = universe is None and self._grouping is None
+        # Arrow strings that name the levels themselves are coded where they lie.
+        if not (names_levels and isinstance(x, pd.arrays.ArrowStringArray)):
+            x = _resolve_categorical_labels(x, self._grouping, at_fit=True)
+
         if universe is None:
             # Single-pass O(n) factorize — avoids O(n log n) sort + O(n * levels) loop
             try:

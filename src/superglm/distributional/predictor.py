@@ -361,6 +361,7 @@ class PredictorExecutionPlan:
             include_xtw=self.intercept,
             signed=True,
             _factors=_factors,
+            row_visits=True,
         )
         return self._diagonal_block(weights, moments.gram, moments.xtw)
 

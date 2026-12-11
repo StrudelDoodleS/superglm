@@ -18,7 +18,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 import superglm.distributional.kernels._negative_binomial_numba as _compiled
-from superglm._parallel import pooled_row_blocks
+from superglm._parallel import even_rows, parallel_config, pooled_row_blocks
 from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import SMALLEST_SUBNORMAL as _SUBNORMAL
 from superglm._roundoff import gamma
@@ -329,18 +329,26 @@ def _moment_theta_candidate(
     try:
         mean_square = mean * mean
         residual = response - mean
-        # Elementwise float64 terms, summed exactly with fsum.
+        # Elementwise float64 terms, their exact sum rounded once.
         if semantics == "frequency":
             numerator = math.fsum((weights * mean_square).tolist())
             terms = weights * (residual * residual - mean)
         else:
-            numerator = math.fsum([mean_square] * len(response))
+            numerator = len(response) * mean_square
             terms = weights * residual * residual - mean
         denominator = math.fsum(terms.tolist())
         candidate = numerator / denominator
     except (FloatingPointError, OverflowError, ZeroDivisionError):
         return None
     return candidate if math.isfinite(candidate) and candidate > 0.0 else None
+
+
+def _exact_sum(values: NDArray[np.float64]) -> float:
+    """``math.fsum(values)``. Whole counts that add up below 2**53 do so without rounding."""
+    total = float(np.sum(values))
+    if total < _MAX_EXACT_INTEGER and np.all(values >= 0.0) and np.all(values == np.floor(values)):
+        return total
+    return math.fsum(values.tolist())
 
 
 def _initial_mean(
@@ -350,9 +358,7 @@ def _initial_mean(
 ) -> float:
     weighted_counts = exact_count if semantics == "prior" else weights * exact_count
     try:
-        mean = math.fsum(np.asarray(weighted_counts, dtype=_FLOAT).tolist()) / float(
-            np.sum(weights)
-        )
+        mean = _exact_sum(np.asarray(weighted_counts, dtype=_FLOAT)) / float(np.sum(weights))
     except (OverflowError, ZeroDivisionError) as exc:
         raise NegativeBinomialInitializationError("NB2 initial mean is not representable") from exc
     if not math.isfinite(mean) or mean <= 0.0:
@@ -1280,12 +1286,18 @@ def negative_binomial_expected_information(
     mean_values, theta_values, weight_values = (
         np.asarray(values, dtype=_FLOAT) for values in (mean, theta, weights)
     )
-    information = row_array(len(mean_values), 3)
-    try:
-        for rows in row_blocks(len(information)):
+    n_rows = len(mean_values)
+    information = row_array(n_rows, 3)
+
+    def form(start: int, stop: int) -> None:
+        rows = slice(start, stop)
+        with parallel_config(n_jobs=1):  # one level of parallelism: the rows' own
             information[rows] = _expected_information_rows(
                 mean_values[rows], theta_values[rows], weight_values[rows], semantics
             )
+
+    try:
+        pooled_row_blocks(form, n_rows, even_rows(n_rows, _compiled._PARALLEL_BLOCK, 2**16))
     except NegativeBinomialNumericalDomainError:
         # Every row at once, whose refusal names its row among them all.
         _expected_information_rows(mean_values, theta_values, weight_values, semantics)

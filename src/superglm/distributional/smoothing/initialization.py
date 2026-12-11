@@ -9,7 +9,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._lambda_box import information_unit, relative_bounds
-from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
@@ -20,7 +19,11 @@ from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.smoothing.objective import initialize_distributional_lambdas
 from superglm.distributional.solver.assembly import _evaluate_predictors_from_matrices
-from superglm.distributional.solver.chunks import ChunkSize, _predictor_values, iter_row_chunks
+from superglm.distributional.solver.chunks import (
+    ChunkSize,
+    _theta_chunk,
+    materialize_terminal_predictions,
+)
 from superglm.distributional.solver.derivatives import transform_natural_information
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.solver.solver import (
@@ -190,18 +193,14 @@ def prepare_distributional_initialization(
     if context.chunk_size is None:
         assert context.dense_matrices is not None
         eta = _evaluate_predictors_from_matrices(layout, coefficients, context.dense_matrices)
+        theta = _theta_chunk(layout, eta)
     else:
-        eta = row_array(len(context.response), len(layout.predictors))
-        for rows in iter_row_chunks(len(context.response), context.chunk_size):
-            eta[rows.start : rows.stop] = _predictor_values(
-                layout, coefficients, rows, include_offsets=True
-            )
-    theta = row_array(*eta.shape)
-    for state in layout.predictors:
-        for rows in row_blocks(len(eta)):
-            theta[rows, state.parameter_index] = state.link.inverse(
-                eta[rows, state.parameter_index]
-            )
+        eta, theta = materialize_terminal_predictions(
+            layout,
+            coefficients,
+            chunk_size=context.chunk_size,
+            pass_factors=context.pass_factors,
+        )
     information = transform_natural_information(
         provider.expected_information_natural(theta, context.likelihood_plan), eta, context.links
     )

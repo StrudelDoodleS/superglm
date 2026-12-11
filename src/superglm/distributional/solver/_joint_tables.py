@@ -102,13 +102,14 @@ _SUPPORTS = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
 _LEVELS = (CategoricalGroupMatrix, RandomEffectGroupMatrix)
 _CURVES = (DiscretizedSplineCategoricalGroupMatrix, SupportCompressedSplineCategoricalGroupMatrix)
 _TENSORS = (DiscretizedTensorGroupMatrix,)
-# Rows a table shard aims to hold: enough shards for the workers to balance positive rows.
+# A book of fewer rows than the fewest shards of this many keeps one set of tables.
 _SHARD_ROWS = 2**15
 # Rows one shard task holds in its row stack at a time.
 STACK_BLOCK_ROWS = 2**14
-# Fewer shards than this cannot fill a pool's workers, so the pass keeps one set of tables.
-# Fixed, as the bits must not depend on the workers.
-_MIN_SHARDS = 8
+# The shards a pass may have, the most that the allowance admits. Each divides ``EVEN_ITEMS``, the
+# stretches that their rows are evaluated in. Fewer cannot fill a pool's workers, so the pass keeps
+# one set of tables. Fixed, as the bits must not depend on the workers.
+_SHARD_COUNTS = (16, 12, 8)
 # One-set pass. A morsel is one pool item, small enough that a buffer gives a pool's workers
 # many, and its rows outweigh claiming it. A buffer holds the channels until the table tasks read
 # them: short enough to stay in a shared cache, long enough that a table's lines are worth
@@ -745,6 +746,7 @@ class JointTablePlan:
         "fills",
         "group_columns",
         "group_owners",
+        "group_sizes",
         "held",
         "held_rows",
         "index",
@@ -805,6 +807,13 @@ class JointTablePlan:
             dtype=np.intp,
         )
         self.group_owners = np.array([k for (k, _term), *_ in self.fills], dtype=np.intp)
+        # What a row multiplies its table's entry by is at most this: a dense column's largest value.
+        self.group_sizes = np.array(
+            [
+                1.0 if at >= 0 else np.max(np.abs(self.dense[~at]), initial=0.0)
+                for at in self.group_columns
+            ]
+        )
         self.offsets = tuple(
             (k, state.offset) for k, state in enumerate(layout.predictors) if np.any(state.offset)
         )
@@ -968,10 +977,12 @@ class JointTablePlan:
         self.table_bytes = 8 * int(starts[-1])
         # Several shards' tables take at most half the allowance, and the rows' stacks share
         # the rest. One set of tables may take more, and its buffer what they leave.
-        wanted = max(1, math.ceil(rows / _SHARD_ROWS))
-        self.n_shards = min(wanted, max(1, budget // 2 // max(self.table_bytes, 1)))
+        allowed = budget // 2 // max(self.table_bytes, 1)
+        if math.ceil(rows / _SHARD_ROWS) < _SHARD_COUNTS[-1]:
+            allowed = 1
+        self.n_shards = next((count for count in _SHARD_COUNTS if count <= allowed), 1)
         # Shards run at once, so only one set of tables hands a block's held rows over in order.
-        self.one_table_set = self.n_shards < _MIN_SHARDS or self.held_rows < rows
+        self.one_table_set = self.n_shards == 1 or self.held_rows < rows
         if self.one_table_set:
             self.n_shards = 1
         self.shard_rows = max(1, math.ceil(rows / self.n_shards))
@@ -1005,6 +1016,13 @@ class JointTablePlan:
             [0.0 if at is None else coefficients[at] for at in self.intercepts], dtype=np.float64
         )
         return tables, constants
+
+    def predictor_reach(self, coefficients: NDArray) -> float:
+        """A size that no row's predictors exceed, offsets aside: each term at its largest level."""
+        tables, constants = self.predictor_tables(coefficients)
+        reach = np.abs(constants)
+        np.add.at(reach, self.group_owners, np.max(np.abs(tables), axis=1) * self.group_sizes)
+        return float(np.max(reach))
 
     def fill_predictors(
         self, stack, first, last, row_start, tables, constants, *, offsets: bool = True
@@ -1436,7 +1454,8 @@ class JointTables:
             last = min(stop, (shard + 1) * size) - start
             self.add_block(shard, stack, first, last, start, 0)
 
-        pooled_for(task, list(range(start // size, (stop - 1) // size + 1)), 1 << 12)
+        shards = list(range(start // size, (stop - 1) // size + 1))
+        pooled_for(task, shards, 1 << 12, long_items=True)
 
     def merge(self) -> None:
         """Add the shards in order; what the blocks read from here on. One shard is the sum."""
