@@ -54,12 +54,15 @@ class CompiledRows:
             return None
         return predictor_rows(known, self._law_rows(np.asarray(y, dtype=np.float64), plan))
 
+
+class CompiledThirdRows(CompiledRows):
+    """:class:`CompiledRows` whose law's kernel has third derivatives too."""
+
     def predictor_third_rows(
         self: _Host, y: NDArray, plan: FamilyLikelihoodPlan, links: Sequence[Link]
     ) -> PredictorRows | None:
-        """:meth:`predictor_rows` for a gradient pass, where the kernel has third derivatives."""
-        rows = CompiledRows.predictor_rows(self, y, plan, links, shared_last=False)
-        return rows if rows is not None and rows.third_derivatives else None
+        """:meth:`predictor_rows` for a gradient pass."""
+        return CompiledRows.predictor_rows(self, y, plan, links, shared_last=False)
 
 
 def multiplied_rows(law: str, response: NDArray[np.float64], plan) -> LawRows:
@@ -68,4 +71,4 @@ def multiplied_rows(law: str, response: NDArray[np.float64], plan) -> LawRows:
     return LawRows(law, response, carrier, multiplier=plan.multiplier)
 
 
-__all__ = ["CompiledRows", "LawRows", "multiplied_rows"]
+__all__ = ["CompiledRows", "CompiledThirdRows", "LawRows", "multiplied_rows"]

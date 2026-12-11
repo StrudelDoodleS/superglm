@@ -24,7 +24,7 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
-from superglm.distributional.families._compiled_rows import CompiledRows, LawRows
+from superglm.distributional.families._compiled_rows import CompiledThirdRows, LawRows
 from superglm.distributional.families._links import ROW_LINKS
 from superglm.distributional.families._predictors import (
     LocationPredictor,
@@ -434,7 +434,7 @@ def _validated_response(y: NDArray, observation=None, weights=None) -> NDArray[n
 
 
 @dataclass(frozen=True)
-class GaussianLS(CompiledRows, LocationPredictor, ScalePredictor):
+class GaussianLS(CompiledThirdRows, LocationPredictor, ScalePredictor):
     """Gaussian responses with separate mean and standard-deviation predictors.
 
     Declare ``family.location(...)`` for the conditional mean and

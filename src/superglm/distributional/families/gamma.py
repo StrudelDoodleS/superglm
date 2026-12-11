@@ -20,7 +20,7 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
-from superglm.distributional.families._compiled_rows import CompiledRows, LawRows
+from superglm.distributional.families._compiled_rows import CompiledThirdRows, LawRows
 from superglm.distributional.families._predictors import (
     MeanPredictor,
     ScalePredictor,
@@ -277,7 +277,7 @@ def _bounded_predictor_share(
 
 
 @dataclass(frozen=True)
-class GammaLS(CompiledRows, MeanPredictor, ScalePredictor):
+class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
     """Positive responses with mean and coefficient-of-variation predictors.
 
     Declare ``family.mean(...)`` and ``family.scale(...)``. Both use log

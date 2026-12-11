@@ -5,7 +5,7 @@ from typing import ClassVar
 
 import numpy as np
 
-from superglm.distributional.families._compiled_rows import CompiledRows, multiplied_rows
+from superglm.distributional.families._compiled_rows import CompiledThirdRows, multiplied_rows
 from superglm.distributional.families._declared import (
     DeclaredDirectionsMixin,
     DeclaredDistributionMixin,
@@ -78,7 +78,7 @@ def initialize_parameters(y, plan):
 
 @dataclass(frozen=True)
 class LomaxLSS(
-    CompiledRows,
+    CompiledThirdRows,
     DeclaredDistributionMixin,
     DeclaredPredictionMixin,
     DeclaredInformationMixin,

@@ -22,7 +22,7 @@ from superglm.distributional.families._base import (
     validated_observation_response,
 )
 from superglm.distributional.families._compiled_rows import (
-    CompiledRows,
+    CompiledThirdRows,
     LawRows,
     multiplied_rows,
 )
@@ -256,7 +256,7 @@ class LogNormalLikelihoodPlan:
 
 
 @dataclass(frozen=True)
-class LogNormalLS(CompiledRows, MeanPredictor, LocationPredictor, ScalePredictor):
+class LogNormalLS(CompiledThirdRows, MeanPredictor, LocationPredictor, ScalePredictor):
     """Log-normal with natural parameters ``(mean | location, scale)``.
 
     ``log Y ~ N(mu, sigma^2)`` on ``y > 0``.  The default mean form puts

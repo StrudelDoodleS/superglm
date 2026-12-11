@@ -306,7 +306,6 @@ def test_a_binned_superlss_fit_builds_each_stage_once_and_makes_two_moment_passe
 
 @pytest.mark.pins_behaviour
 @pytest.mark.usefixtures("no_endpoint_trial")
-@pytest.mark.pins_behaviour
 def test_a_binned_superlss_fit_evaluates_the_whole_likelihood_at_most_every_other_solve():
     """Pins that an ordinary solve adds no evaluation of the whole likelihood of its own.
 

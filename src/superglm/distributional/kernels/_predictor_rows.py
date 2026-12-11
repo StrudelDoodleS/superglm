@@ -21,8 +21,12 @@ from numba import njit
 from numpy.typing import NDArray
 
 import superglm.distributional.kernels._declared as _declared
-from superglm._row_arrays import row_blocks
-from superglm.distributional.kernels._declared import _MAX_INPUT, _MIN_INPUT
+from superglm.distributional.kernels._declared import (
+    _MAX_INPUT,
+    _MIN_INPUT,
+    _column,
+    _within_range,
+)
 
 # Rows evaluated at a time: their scratch stays in a core's own cache.
 BLOCK_ROWS = 2**11
@@ -160,7 +164,7 @@ _POOLED_ROW_KERNELS = (_link_rows, _chain_rows, _third_chain_rows)
 
 
 class _Law(NamedTuple):
-    """A law's natural kernel, over ``columns`` (response, data, multiplier), to at most ``order``.
+    """A law's natural kernel, over ``columns`` (response, data, multiplier).
 
     ``evaluate(count, columns, parameters, order, jets)`` is whether it served every row.
     """
@@ -168,7 +172,6 @@ class _Law(NamedTuple):
     evaluate: Callable[..., bool]
     kernel: object
     parameters: int
-    order: int
 
 
 def _declared_law(name: str) -> _Law:
@@ -181,7 +184,7 @@ def _declared_law(name: str) -> _Law:
         )
         return True
 
-    return _Law(evaluate, module.density, len(module.PARAMETERS), module.MAX_ORDER)
+    return _Law(evaluate, module.density, len(module.PARAMETERS))
 
 
 def _generalized_gamma_law(mean_form: bool) -> _Law:
@@ -198,7 +201,7 @@ def _generalized_gamma_law(mean_form: bool) -> _Law:
         )  # fmt: skip
         return status == kernels.KERNEL_OK and bool(valid.all())
 
-    return _Law(evaluate, kernels._evaluate_rows, 3, 2)
+    return _Law(evaluate, kernels._evaluate_rows, 3)
 
 
 class _Block(threading.local):
@@ -315,20 +318,6 @@ class PredictorRows:
 
         return evaluate
 
-    @property
-    def third_derivatives(self) -> bool:
-        return self._law.order >= 3
-
-
-def _plain(column: NDArray[np.float64] | float) -> bool:
-    """Every entry is zero or inside the compiled densities' range."""
-    column = np.atleast_1d(column)
-    for rows in row_blocks(len(column)):
-        size = np.abs(column[rows])
-        if not np.all((size == 0.0) | ((size >= _MIN_INPUT) & (size <= _MAX_INPUT))):
-            return False
-    return True
-
 
 def _shared(column: NDArray[np.float64] | float) -> NDArray[np.float64] | float:
     """``column``, or the one value it holds on every row."""
@@ -342,7 +331,8 @@ def predictor_rows(links: Sequence[tuple], rows: LawRows) -> PredictorRows | Non
 
     ``links`` gives each predictor's ``(kind, low, high)``; see ``_link_rows``.
     """
-    if not all(map(_plain, (rows.response, *rows.data, rows.multiplier))):
+    read = map(np.atleast_1d, (rows.response, *rows.data, rows.multiplier))
+    if not _within_range(tuple(_column(column, np.size(column)) for column in read)):
         return None
     rows = rows._replace(
         data=tuple(map(_shared, rows.data)),

@@ -177,8 +177,8 @@ def test_a_row_past_the_compiled_range_is_the_natural_routes(name, parameter, pr
         for stop, completed in ((N - 5, True), (N, False)):
             stack[: eta.shape[1]] = eta.T
             assert rows.evaluate(0, 0, stop, stack, order)[0] is completed
-    third = family.predictor_third_rows(y, plan, links)
-    if third is not None:
+    if name in THIRD:
+        third = family.predictor_third_rows(y, plan, links)
         channels = eta.shape[1] * (eta.shape[1] + 1) // 2
         blocks = third.blocks(eta, np.empty((eta.shape[1], N, channels)))
         assert blocks(0, N - 5) and not blocks(0, N)
@@ -195,7 +195,7 @@ def test_other_links_weights_and_observations_keep_the_natural_route(name):
     family, y, _eta, _rng = _book(name)
     plan, links = _plan(family, y), _links(family)
     assert family.predictor_rows(y, plan, links, False) is not None
-    assert (family.predictor_third_rows(y, plan, links) is not None) == (name in THIRD)
+    assert hasattr(family, "predictor_third_rows") == (name in THIRD)
     others = [OwnLog()] if name.startswith("generalized_gamma") else [OwnLog(), IdentityLink()]
     for last in others:  # the generalized gamma's shape is any number, which identity keeps
         assert family.predictor_rows(y, plan, (*links[:-1], last), False) is None
@@ -205,4 +205,5 @@ def test_other_links_weights_and_observations_keep_the_natural_route(name):
     bounds = ResponseBounds.from_arrays(np.full(N, -np.inf), np.full(N, 1e4), np.zeros(N))
     plan = _plan(family, y, observation=bounded_observation(bounds))
     assert family.predictor_rows(y, plan, links, False) is None
-    assert family.predictor_third_rows(y, plan, links) is None
+    if name in THIRD:
+        assert family.predictor_third_rows(y, plan, links) is None

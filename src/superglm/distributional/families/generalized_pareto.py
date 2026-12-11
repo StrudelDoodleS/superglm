@@ -29,7 +29,7 @@ from superglm.distributional.families._base import (
     validated_observation_response,
 )
 from superglm.distributional.families._compiled_rows import (
-    CompiledRows,
+    CompiledThirdRows,
     LawRows,
     multiplied_rows,
 )
@@ -214,7 +214,7 @@ def _window_jets(theta: NDArray):
 
 
 @dataclass(frozen=True)
-class GeneralizedParetoLSS(CompiledRows, ScalePredictor, ShapePredictor):
+class GeneralizedParetoLSS(CompiledThirdRows, ScalePredictor, ShapePredictor):
     """Threshold excesses with generalized Pareto scale and shape predictors.
 
     Choose the threshold before fitting and supply the nonnegative excesses
