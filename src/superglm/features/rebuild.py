@@ -49,11 +49,19 @@ EDITOR_KNOTS_ATTRIBUTE = "_editor_chosen_knots"
 # editor, read by structure.py: a structure file records the basis of a spline
 # carrying it, and no others.
 EDITOR_BASIS_ATTRIBUTE = "_editor_chosen_basis"
+# Set on a spline, or on a set of levels, whose rules, jumps and kinks were set in the editor,
+# read by structure.py: a structure file records those of a term carrying it, and no others.
+EDITOR_RULES_ATTRIBUTE = "_editor_set_rules"
 # Set on a spline whose knots a shape froze from a rule's placement, read by knots.py: the
 # spline states them as positions, but they are the rule's, and the value is that rule.
 SHAPE_FROZEN_ATTRIBUTE = "_editor_shape_frozen_rule"
 # The editor's marks, which a spline rebuilt from a marked one keeps.
-EDITOR_MARKS = (EDITOR_KNOTS_ATTRIBUTE, EDITOR_BASIS_ATTRIBUTE, SHAPE_FROZEN_ATTRIBUTE)
+EDITOR_MARKS = (
+    EDITOR_KNOTS_ATTRIBUTE,
+    EDITOR_BASIS_ATTRIBUTE,
+    EDITOR_RULES_ATTRIBUTE,
+    SHAPE_FROZEN_ATTRIBUTE,
+)
 # The kinds that are cubic whatever spline they are rebuilt from.
 CUBIC_KINDS = frozenset({"cr", "cr_cardinal", "ns"})
 
@@ -157,6 +165,8 @@ def rebuilt_categorical(
         constraint=(rules_of(spec) if rules is None else rules) or None,
     )
     rebuilt._base_is_level = named and str(base) in SYMBOLIC_BASE_POLICIES
+    if rules is not None or getattr(spec, EDITOR_RULES_ATTRIBUTE, False):
+        setattr(rebuilt, EDITOR_RULES_ATTRIBUTE, True)
     return rebuilt
 
 
@@ -677,14 +687,15 @@ def rebased_spline(
     extrapolation, binning and smoothing policy carry over, and so do the
     editor's marks. A ``ps`` or ``bs`` spline takes ``degree``, by default
     ``source``'s; the ``cr``, ``cr_cardinal`` and ``ns`` kinds are cubic.
-    ``rules`` take the place of ``source``'s.
+    ``rules``, the editor's, take the place of ``source``'s.
     The spline is built from these settings, never from a fitted copy, so the
     fit places everything again. A combination ``kind`` cannot take, such as
     a constraint on ``ns`` or ranges on ``ps``, is refused by the library
     with its own error.
     """
     stated = source._named_knots if source._named_knots is not None else source._explicit_knots
-    rules = declared_rules(source) if rules is None else rules
+    given = rules is not None
+    rules = rules if given else declared_rules(source)
     constraint = rules.rules[0] if len(rules) == 1 else rules or None
     orders = tuple(source._m_orders)
     spline = Spline(
@@ -706,6 +717,8 @@ def rebased_spline(
         polynomial_ranges=source.polynomial_ranges or None,
     )
     _carry_marks(source, spline)
+    if given:
+        setattr(spline, EDITOR_RULES_ATTRIBUTE, True)
     return spline
 
 

@@ -2,6 +2,7 @@
 
 import functools
 import json
+from urllib.parse import unquote
 
 import numpy as np
 import pandas as pd
@@ -11,7 +12,7 @@ import superglm as sg
 from superglm.editor import EditorSession
 from superglm.editor.errors import EditorValueError
 from superglm.editor.payloads import pending_payload, session_payload
-from superglm.editor.server import _stage_params
+from superglm.editor.server import _guarded_export_download, _stage_params
 from superglm.features.constraint import ConstraintRules, rules_of
 from tests._lss_editor_fixtures import FitCase, open_case
 
@@ -147,6 +148,7 @@ def test_a_rules_change_joins_another_whichever_comes_first(
     session.refit_pending()
     spec = session.model._specs[term]
     assert keeps(spec)
+    assert "rules" in json.loads(session.export_structure())["features"][term]
     assert [rule.kind for rule in rules_of(spec)] == [rule["kind"] for rule in rules]
     assert [point.at for point in getattr(spec, "_points", ())] == [4.0] * len(points)
 
@@ -192,6 +194,55 @@ def test_a_rule_taken_off_leaves_the_others_as_they_are():
     session.stage_structural("rules", "z", _change())
     session.refit_pending()
     assert not rules_of(session.model._specs["x"]) and not session.model._specs["z"]._points
+
+
+def test_a_structure_file_builds_the_rules_jumps_and_kinks_set_in_the_editor():
+    X, y = _rows()
+    declared = _model(area=sg.cat("area", constraint=C.cap(0.8, 1.25)))
+    session = _open(declared.clone_unfitted().fit(X, y))
+    jump, kink = {"kind": "jump", "at": {"find": [3.5, 4.5]}}, {"kind": "kink", "at": 7}
+    for term, change in {
+        "x": _change(*FALLS_THEN_RISES),
+        "z": _change({"kind": "increasing"}, points=[jump, kink]),
+        "band": _change({"kind": "increasing", "lo": "B", "hi": "D"}),
+        "area": _change(),
+    }.items():
+        session.stage_structural("rules", term, change)
+    session.refit_pending()
+
+    applied = sg.read_structure(json.loads(session.export_structure())).apply(declared)
+    # A place to find is still one to find, and one typed is still typed.
+    assert len(rules_of(applied._specs["x"]).change_points) == 1
+    assert [str(p) for p in applied._specs["z"]._points] == [
+        "jump at change_point(within=(3.5, 4.5))",
+        "kink at 7",
+    ]
+    assert not rules_of(applied._specs["area"])
+    expected = session.model.predict(X)
+    np.testing.assert_allclose(applied.fit(X, y).predict(X), expected, rtol=1e-6)
+
+
+def test_a_structure_file_says_which_rule_it_leaves_out():
+    X, y = _rows()
+    against = C.cap(0.5, 2.0, against=_fit())
+    terms = {"x": sg.s("x", k=8, constraint=against), "z": sg.s("z", k=8).jump(at=4)}
+    session = _open(_model(**terms).fit(X, y))
+    change = session_payload(session)["x"]["marks"]["declared"]
+    change["rules"].append({"kind": "max_step", "bounds": [0.5, 0.5], "per": 1.0})
+    session.stage_structural("rules", "x", change)
+    session.refit_pending()
+
+    said = r"The structure file leaves out cap\(0.5, 2, against=SuperGLM\) of 'x'"
+    with pytest.warns(UserWarning, match=said):
+        features = json.loads(session.export_structure())["features"]
+    assert [rule["kind"] for rule in features["x"]["rules"]["rules"]] == ["max_step"]
+    assert "rules" not in features["z"]  # its jump is the declaration's
+    widget = session.widget()
+    try:
+        reply = _guarded_export_download(lambda: widget._export_bytes("structure"), log_message="")
+    finally:
+        widget.close()
+    assert "leaves out cap" in unquote(reply.headers["x-superglm-validation"])
 
 
 def test_a_rule_holds_on_the_curve_a_theta_term_draws():
