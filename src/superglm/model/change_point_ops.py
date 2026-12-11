@@ -300,7 +300,7 @@ def _sought(specs: Mapping[Any, Any]) -> _Sought:
         kinds,
         {
             point: "free"
-            if kinds[point] & {"jump", "kink"}
+            if kinds[point] & {"jump", "kink", "break"}
             else nesting([ended_rules(x) for x in specs.values()], point)
             for point, specs in on.items()
         },
