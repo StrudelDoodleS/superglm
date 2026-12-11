@@ -297,7 +297,7 @@ def test_chunked_fisher_fit_and_dense_observed_fit_have_the_same_stationary_targ
     np.testing.assert_allclose(
         fisher.predict_parameters(X), observed.predict_parameters(X), rtol=3e-6
     )
-    assert build_likelihood_cache(fam, bind(fam, y)) is None
+    assert build_likelihood_cache(fam, bind(fam, y)) is not None
 
 
 def test_canonical_family_response_cannot_hide_invalid_supplied_values():

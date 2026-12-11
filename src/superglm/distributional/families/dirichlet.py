@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -13,7 +12,14 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.families._base import array_digest, immutable
+from superglm.distributional.families._base import (
+    array_digest,
+    immutable,
+    natural_curvature_direction,
+    natural_curvature_second_direction,
+)
+from superglm.distributional.families._compiled_rows import CompiledThirdRows, LawRows
+from superglm.distributional.families._response_bounds import contract_third
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
     FamilyCapabilities,
@@ -23,11 +29,12 @@ from superglm.distributional.family import (
     ObservationContract,
     ParameterSpec,
     ParameterSupport,
+    _register_likelihood_reuse_contract,
     _validated_parameter_matrix,
 )
 from superglm.distributional.kernels.dirichlet import (
     NORMALIZATION_POLICY,
-    dirichlet_curvature_direction,
+    dirichlet_natural_derivatives,
     evaluate_dirichlet_rows,
     normalized_mean,
     prepare_log_shares,
@@ -41,7 +48,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import Link, LogLink, _own_deriv4_inverse
+from superglm.links import Link, LogLink
 from superglm.terms import TermInput
 
 if TYPE_CHECKING:
@@ -103,7 +110,7 @@ class DirichletLikelihoodPlan:
 
 
 @dataclass(frozen=True)
-class DirichletLSS:
+class DirichletLSS(CompiledThirdRows):
     """Dirichlet model for positive interior compositions with one concentration per component.
 
     Declare one predictor per component with ``family.alpha(component, ...)``.
@@ -288,10 +295,7 @@ class DirichletLSS:
     ) -> NDArray[np.float64]:
         plan = self._plan(plan, len(y))
         response = self._response(y, len(plan.weights.values))
-        if (
-            not np.array_equal(response, plan.exact_response)
-            or array_digest(b"DirichletLSS/response/v1\0", response) != plan.response_digest
-        ):
+        if not np.array_equal(response, plan.exact_response):
             raise UnsupportedLikelihoodContractError(
                 "Dirichlet response identity differs from the bound plan"
             )
@@ -302,16 +306,9 @@ class DirichletLSS:
         # Validation above checks the concrete plan and its response identity.
         plan = cast(DirichletLikelihoodPlan, plan)
         composition = np.exp(plan.log_shares)
-        weight = plan.weights.values / math.fsum(plan.weights.values)
-        mean = np.array(
-            [math.fsum(weight * composition[:, j]) for j in range(len(self.components))]
-        )
-        variance = np.array(
-            [
-                math.fsum(weight * (composition[:, j] - mean[j]) ** 2)
-                for j in range(len(self.components))
-            ]
-        )
+        weight = plan.weights.values / np.sum(plan.weights.values)
+        mean = np.array([np.sum(weight * share) for share in composition.T])
+        variance = np.array([np.sum(weight * share) for share in ((composition - mean) ** 2).T])
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             candidates = mean * (1 - mean) / variance - 1
         candidates = candidates[(candidates > 0) & np.isfinite(candidates)]
@@ -321,33 +318,27 @@ class DirichletLSS:
         )
         if np.all(composition == composition[0]):
             concentration = float(len(self.components))
-        theta = np.broadcast_to(mean * concentration, response.shape).copy()
-        core = self.evaluate_natural(response, theta, plan)
-        if not np.all(core.valid):
-            raise ValueError(
-                "Dirichlet moment start has nonrepresentable natural channels; supply a valid initial state"
-            )
-        return InitialParameterState(theta)
+        return InitialParameterState(np.broadcast_to(mean * concentration, response.shape).copy())
+
+    def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows:
+        plan = self._plan(plan, len(y))
+        mass, logs = plan.weights.values, plan.log_shares
+        return LawRows("dirichlet", logs.T, 0.0, multiplier=mass, constant=-mass * logs.sum(axis=1))
 
     def evaluate_natural(
         self, y: NDArray, theta: NDArray, plan: FamilyLikelihoodPlan, *, derivative_order: int = 2
     ) -> NaturalLikelihoodEvaluation:
-        response = self.validate_likelihood_plan(y, plan)
+        self.validate_likelihood_plan(y, plan)
         plan = cast(DirichletLikelihoodPlan, plan)
-        parameters = np.asarray(theta, dtype=np.float64)
-        result = evaluate_dirichlet_rows(
-            response,
-            parameters,
-            plan.weights.values,
-            derivative_order=derivative_order,
-            log_shares=plan.log_shares,
+        rows = evaluate_dirichlet_rows(
+            plan.log_shares, theta, plan.weights.values, derivative_order=derivative_order
         )
         return NaturalLikelihoodEvaluation(
-            result.optimizing_log_likelihood,
-            result.parameter_independent_carrier,
-            result.score,
-            result.hessian_packed,
-            result.valid,
+            rows.optimizing_log_likelihood,
+            np.zeros(len(plan.log_shares)),
+            rows.score,
+            rows.hessian_packed,
+            rows.valid,
         )
 
     def expected_information_natural(
@@ -357,78 +348,14 @@ class DirichletLSS:
             theta, n_observations=None, parameters=self.parameters, family_name="DirichletLSS"
         )
         plan = self._plan(plan, len(parameters))
-        # Fisher information is response-independent. A remote supplied row
-        # can have an unrepresentable density at an otherwise admissible theta.
-        mean = normalized_mean(parameters)
-        # The kernel is compiled for writable parameters here (``warmup``).
-        writable = np.array(parameters)
-        result = evaluate_dirichlet_rows(mean, writable, plan.weights.values, derivative_order=2)
+        # The Hessian reads no response.
+        result = evaluate_dirichlet_rows(np.zeros_like(parameters), parameters, plan.weights.values)
         if not result.valid.all():
             raise UnsupportedLikelihoodContractError(
                 "Dirichlet Fisher information has nonrepresentable natural channels"
             )
+        assert result.hessian_packed is not None
         return immutable(-result.hessian_packed)
-
-    def _direction(self, y, eta, first, second, links, plan):
-        response = self.validate_likelihood_plan(y, plan)
-        predictors = np.asarray(eta, dtype=float)
-        if (
-            predictors.shape != response.shape
-            or not np.isfinite(predictors).all()
-            or len(links) != len(self.components)
-        ):
-            raise ValueError("Dirichlet predictors, links and response must have matching shape")
-        first = np.asarray(first, dtype=float)
-        single = first.ndim == 2
-        first = first[None] if single else first
-        if first.ndim != 3 or first.shape[1:] != response.shape or not np.isfinite(first).all():
-            raise ValueError("Dirichlet directions must have shape (n, K) or (m, n, K)")
-        if second is not None:
-            second = np.asarray(second, dtype=float)
-            second = second[None] if single else second
-            if second.shape != first.shape or not np.isfinite(second).all():
-                raise ValueError("Dirichlet second directions must match the first directions")
-        derivatives = [np.empty_like(predictors) for _ in range(4)]
-        theta = np.empty_like(predictors)
-        for j, link in enumerate(links):
-            methods = (
-                getattr(link, "deriv_inverse", None),
-                getattr(link, "deriv2_inverse", None),
-                getattr(link, "deriv3_inverse", None),
-                _own_deriv4_inverse(link),
-            )
-            if any(not callable(method) for method in methods[: 3 if second is None else 4]):
-                raise UnsupportedLikelihoodContractError(
-                    "Dirichlet optional curvature directions need inverse-link derivatives through order four"
-                )
-            theta[:, j] = link.inverse(predictors[:, j])
-            for d, method in enumerate(methods):
-                derivatives[d][:, j] = 0 if method is None else method(predictors[:, j])
-        if not np.all(self.evaluate_natural(response, theta, plan).valid):
-            raise UnsupportedLikelihoodContractError(
-                "Dirichlet optional direction has an invalid core state"
-            )
-        try:
-            with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
-                result = np.stack(
-                    [
-                        dirichlet_curvature_direction(
-                            response,
-                            theta,
-                            plan.weights.values,
-                            derivatives,
-                            a,
-                            None if second is None else second[i],
-                            log_shares=plan.log_shares,
-                        )
-                        for i, a in enumerate(first)
-                    ]
-                )
-        except (ValueError, OverflowError, FloatingPointError) as exc:
-            raise UnsupportedLikelihoodContractError(
-                f"Dirichlet optional curvature direction unavailable: {exc}"
-            ) from exc
-        return immutable(result[0] if single else result)
 
     def predictor_curvature_directional_derivative(
         self,
@@ -438,7 +365,15 @@ class DirichletLSS:
         links: Sequence[Link],
         plan: FamilyLikelihoodPlan,
     ) -> NDArray[np.float64]:
-        return self._direction(y, eta, eta_direction, None, links, plan)
+        response = self.validate_likelihood_plan(y, plan)
+
+        def hessian_direction(theta, natural):
+            third = dirichlet_natural_derivatives(theta, plan.weights.values, 3)
+            return contract_third(third, natural)
+
+        return natural_curvature_direction(
+            self, response, eta, eta_direction, links, plan, hessian_direction
+        )
 
     def predictor_curvature_second_directional_derivative(
         self,
@@ -449,7 +384,18 @@ class DirichletLSS:
         links: Sequence[Link],
         plan: FamilyLikelihoodPlan,
     ) -> NDArray[np.float64]:
-        return self._direction(y, eta, direction_a, direction_b, links, plan)
+        response = self.validate_likelihood_plan(y, plan)
+
+        def natural_derivatives(theta, natural_a, natural_b):
+            del natural_a, natural_b
+            return (
+                dirichlet_natural_derivatives(theta, plan.weights.values, 3),
+                dirichlet_natural_derivatives(theta, plan.weights.values, 4),
+            )
+
+        return natural_curvature_second_direction(
+            self, response, eta, direction_a, direction_b, links, plan, natural_derivatives
+        )
 
     def default_prediction(self, theta: NDArray) -> NDArray[np.float64]:
         parameters = _validated_parameter_matrix(
@@ -462,14 +408,12 @@ class DirichletLSS:
             theta, n_observations=None, parameters=self.parameters, family_name="DirichletLSS"
         )
         mean = normalized_mean(parameters)
-        covariance = np.empty((len(mean), len(self.components), len(self.components)))
-        for i, (a, mu) in enumerate(zip(parameters, mean, strict=True)):
-            total = math.fsum(a)
-            inverse = (1.0 / total) / (1 + 1.0 / total) if total > 1 else 1.0 / (total + 1)
-            covariance[i] = -(mu[:, None] * mu[None, :]) * inverse
-            for j in range(len(mu)):
-                covariance[i, j, j] = mu[j] * (math.fsum(np.delete(a, j)) / total) * inverse
-        return immutable(covariance)
+        total = parameters.sum(axis=1)
+        covariance = -mean[:, :, None] * mean[:, None, :]
+        for j in range(len(self.components)):
+            others = np.delete(parameters, j, axis=1).sum(axis=1)
+            covariance[:, j, j] = mean[:, j] * (others / total)
+        return immutable(covariance / (total + 1)[:, None, None])
 
     def diagnose_repeated_curvature_failure(self, y, weights):
         retained = self._response(np.asarray(y)[weights.input_positions], len(weights.values))
@@ -479,3 +423,10 @@ class DirichletLSS:
                 "Constant Dirichlet compositions have an unbounded concentration likelihood; the accepted finite state is not a finite-concentration MLE"
             )
         return None
+
+
+_register_likelihood_reuse_contract(
+    DirichletLSS,
+    DirichletLikelihoodPlan,
+    prepared_array_fields=("exact_response", "log_shares"),
+)

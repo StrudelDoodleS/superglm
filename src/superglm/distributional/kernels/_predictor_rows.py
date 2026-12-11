@@ -204,15 +204,31 @@ def _generalized_gamma_law(mean_form: bool) -> _Law:
     return _Law(evaluate, kernels._evaluate_rows, 3)
 
 
+def _dirichlet_law(components: int) -> _Law:
+    import superglm.distributional.kernels._dirichlet_numba as kernels
+
+    def evaluate(count, columns, parameters, order, jets) -> bool:
+        log_shares, multiplier = columns
+        value, score, hessian, third = jets[:4]
+        kernels._rows(
+            log_shares, multiplier, parameters, 0, count, order, value, score, hessian, third
+        )
+        return True
+
+    return _Law(evaluate, kernels._rows, components)
+
+
 class _Block(threading.local):
     """One thread's scratch for a block of rows, its columns of one value filled."""
 
     def __init__(self, parameters: int, columns: Sequence) -> None:
         self.eta = np.empty((parameters, BLOCK_ROWS))
         self.links = np.empty((4, parameters, BLOCK_ROWS))
-        self.theta = tuple(self.links[0])
+        self.theta = self.links[0]
         self.columns = [
-            np.empty(BLOCK_ROWS) if isinstance(column, np.ndarray) else np.full(BLOCK_ROWS, column)
+            np.empty((*column.shape[:-1], BLOCK_ROWS))
+            if isinstance(column, np.ndarray)
+            else np.full(BLOCK_ROWS, column)
             for column in columns
         ]
         # A level past ``_TOP_ORDER`` is never read: no rows keep the kernels' one signature.
@@ -227,9 +243,10 @@ class _Block(threading.local):
 class LawRows(NamedTuple):
     """A fit's rows of one law: each column an array of its rows, or the one value they share.
 
-    ``law`` names a module of ``kernels._declared``, or the generalized gamma's mean or location
-    form; ``data`` and ``multiplier`` are that kernel's. ``constant`` is added to each row's
-    value, and ``carrier`` is the total of what no parameter moves.
+    ``law`` names a module of ``kernels._declared``, the Dirichlet, or the generalized gamma's mean
+    or location form; ``data`` and ``multiplier`` are that kernel's. ``constant`` is added to each
+    row's value, and ``carrier`` is the total of what no parameter moves. The Dirichlet's
+    ``response`` is ``(K, n)``, a column to each component.
     """
 
     law: str
@@ -271,7 +288,7 @@ class PredictorRows:
         count = last - first
         for held, column in zip(block.columns, self._columns, strict=True):
             if isinstance(column, np.ndarray):
-                held[:count] = column[row : row + count]
+                held[..., :count] = column[..., row : row + count]
         return _link_rows(
             eta, first, last, self._kinds, self._walls, block.links
         ) and self._law.evaluate(count, block.columns[:-1], block.theta, order, block.jets)
@@ -331,7 +348,7 @@ def predictor_rows(links: Sequence[tuple], rows: LawRows) -> PredictorRows | Non
 
     ``links`` gives each predictor's ``(kind, low, high)``; see ``_link_rows``.
     """
-    read = map(np.atleast_1d, (rows.response, *rows.data, rows.multiplier))
+    read = (np.ravel(column, order="K") for column in (rows.response, *rows.data, rows.multiplier))
     if not _within_range(tuple(_column(column, np.size(column)) for column in read)):
         return None
     rows = rows._replace(
@@ -340,7 +357,10 @@ def predictor_rows(links: Sequence[tuple], rows: LawRows) -> PredictorRows | Non
         constant=_shared(rows.constant),
     )
     form = rows.law.removeprefix("generalized_gamma_")
-    law = _declared_law(form) if form == rows.law else _generalized_gamma_law(form == "mean")
+    if form != rows.law:
+        law = _generalized_gamma_law(form == "mean")
+    else:
+        law = _dirichlet_law(len(links)) if form == "dirichlet" else _declared_law(form)
     return PredictorRows(law, links, rows)
 
 

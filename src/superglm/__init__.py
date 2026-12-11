@@ -520,41 +520,6 @@ def _warmup_scalar_observations(*families: str) -> None:
         )
 
 
-def _warmup_dirichlet() -> None:
-    """Warm the complete-composition row and contracted curvature routes."""
-    import numpy as np
-
-    from superglm.distributional.families.dirichlet import DirichletLSS
-    from superglm.distributional.family import COMPLETE_OBSERVATION
-    from superglm.distributional.kernels._dirichlet_numba import _fsum
-    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
-    from superglm.links import LogLink
-
-    family = DirichletLSS(("a", "b", "c"))
-    response = np.array([[0.2, 0.3, 0.5], [0.6, 0.1, 0.3]])
-    weights = resolve_likelihood_weights(
-        np.ones(2), n_observations=2, contract=WeightContract(semantics="frequency")
-    )
-    plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)
-    alpha = np.array([[0.2, 2.0, 4.0], [20.0, 1.0, 0.7]])
-    # Fisher initialization computes writable log shares at the mean rather
-    # than reading the immutable response logs in the bound plan.
-    family.expected_information_natural(alpha, plan)
-    for readonly in (False, True):
-        alpha.setflags(write=not readonly)
-        for order in (0, 1, 2):
-            family.evaluate_natural(response, alpha, plan, derivative_order=order)
-    eta, direction = np.log(alpha), np.full_like(alpha, 0.2)
-    links = [LogLink()] * 3
-    family.predictor_curvature_directional_derivative(response, eta, direction, links, plan)
-    family.predictor_curvature_second_directional_derivative(
-        response, eta, direction, direction, links, plan
-    )
-    # Cached batches need no recompilation, but their Python callee dispatcher
-    # can remain empty. Warm the standalone reduction for the import census.
-    _fsum(np.array([1.0, 2.0**-53, 2.0**-100]))
-
-
 def warmup() -> None:
     """Compile superglm's model-fitting kernels ahead of the first fit.
 

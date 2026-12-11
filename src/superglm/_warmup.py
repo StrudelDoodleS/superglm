@@ -83,6 +83,7 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
         "_warmup_predictor_rows",
         (),
     ),
+    ("declared_rows", "superglm.distributional.kernels.dirichlet", "_warmup_dirichlet", ()),
     (
         "negative_binomial",
         "superglm.distributional.kernels.negative_binomial",
@@ -100,7 +101,6 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
         (f"scalar_{family}", "superglm", "_warmup_scalar_observations", (family,))
         for family in ("negative_binomial", "tweedie")
     ),
-    ("dirichlet", "superglm", "_warmup_dirichlet", ()),
     (
         "generalized_gamma",
         "superglm.distributional.kernels.generalized_gamma",
@@ -122,7 +122,6 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
 # units in, longest first, which keeps the longest unit from starting last.
 _UNIT_SECONDS = {
     "scalar_negative_binomial": 26.3,
-    "dirichlet": 23.7,
     "declared_generalized_gamma": 22.8,
     "scalar_tweedie": 20.9,
     "declared_gamma": 14.9,
