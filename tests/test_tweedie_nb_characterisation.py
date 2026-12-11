@@ -559,16 +559,15 @@ def _nb_log_density_50_digits(mpmath, y: float, mu: float, theta: float) -> floa
 def test_nb_nll_matches_the_50_digit_density_at_large_theta(theta):
     """Near the Poisson limit the log-gamma pair cancels to O(y log theta) from O(theta log theta).
 
-    The float64 density adds at most six formed terms: betaln(theta, y) or its
-    log1p recurrence, log y, y log1p(theta / mu), theta log1p(mu / theta),
-    log Gamma(y + 1), y log mu and y log1p(mu / theta). With theta >= mu and
-    theta >= y, every one is at most S = y (|log theta| + |log mu| + 2) +
-    log Gamma(y + 1) + mu + 1 in size and within 4 eps of S (a rounded ratio,
-    log1p or a log-gamma routine, and one product), and each of the five
-    additions rounds a partial sum of at most 6 S by eps / 2: 24 + 15 < 64 eps S
-    per row. The recurrence's own sum is of terms below y^2 / theta <= y.
+    The float64 density adds at most six formed terms: log y, theta log1p(mu / theta),
+    betaln(theta, y) and y log1p(theta / mu), or the saddle-point form's remainders and
+    half deviances. With theta >= mu and theta >= y, every one is at most
+    S = y (|log theta| + |log mu| + 2) + log Gamma(y + 1) + mu + 1 in size and within
+    4 eps of S (a rounded ratio, log1p or a log-gamma routine, and one product), and each
+    of the five additions rounds a partial sum of at most 6 S by eps / 2: 24 + 15 < 64 eps S
+    per row.
 
-    Below the recurrence (theta < eps^-1/2) SciPy's betaln can itself form
+    Below the saddle-point form (theta + y < 1e4) SciPy's betaln can itself form
     log Gamma(theta) + log Gamma(y) - log Gamma(theta + y), two log-gamma values
     within eps of log Gamma(theta + y) each: 4 eps log Gamma(theta + y) more.
     The weighted mean adds n eps of sum(w |log f|) for its summation. A density
@@ -588,7 +587,7 @@ def test_nb_nll_matches_the_50_digit_density_at_large_theta(theta):
         )
     exact = -np.sum(w * exact_rows) / w.sum()
     size = y * (abs(math.log(theta)) + np.abs(np.log(mu)) + 2.0) + gammaln(y + 1.0) + mu + 1.0
-    betaln_rows = (y > 0.0) & (theta < 1.0 / math.sqrt(EPS))
+    betaln_rows = (y > 0.0) & (theta + y < 1e4)
     row_error = 64.0 * EPS * size + np.where(betaln_rows, 4.0 * EPS * gammaln(theta + y), 0.0)
     bound = np.sum(w * row_error) + y.size * EPS * np.sum(w * np.abs(exact_rows))
     bound /= w.sum()

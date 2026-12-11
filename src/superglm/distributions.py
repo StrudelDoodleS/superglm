@@ -23,6 +23,7 @@ _POSITIVE_MU_MIN = 1e-50  # clip_mu lower bound (log → eta ≈ -115)
 _POSITIVE_MU_MAX = 1e50  # clip_mu upper bound (log → eta ≈ +115)
 _VARIANCE_FLOOR = 1e-100  # V(mu) floor for IRLS working weights
 _FLOAT64_MIN_NORMAL = np.finfo(np.float64).tiny
+_FLOAT64_SMALLEST = np.finfo(np.float64).smallest_subnormal
 
 
 def _zero_dispersion_floor(phi: float) -> float:
@@ -97,8 +98,18 @@ def _poisson_log_mass(y: NDArray, mu: NDArray) -> NDArray:
 
 
 def _binomial_log_mass(x: NDArray, n: NDArray, p: NDArray, q: NDArray) -> NDArray:
-    """``log C(n, x) p^x q^(n - x)``, with ``q = 1 - p`` formed by the caller, in Loader's (2000)
-    saddle-point form ``s(x) + s(n - x) - s(n) - D(x, n p) - D(n - x, n q)``.
+    """``log C(n, x) p^x q^(n - x)``, with ``q = 1 - p`` formed by the caller."""
+    count, trials, chance, other = np.broadcast_arrays(
+        *(np.asarray(value, dtype=np.float64) for value in (x, n, p, q))
+    )
+    return _saddle_point_log_mass(count, trials - count, trials, trials * chance, trials * other)
+
+
+def _saddle_point_log_mass(
+    count: NDArray, rest: NDArray, trials: NDArray, count_mean: NDArray, rest_mean: NDArray
+) -> NDArray:
+    """The log mass of ``count`` of ``trials`` and ``rest`` left over, of the means given, in
+    Loader's (2000) saddle-point form ``s(x) + s(n - x) - s(n) - D(x, n p) - D(n - x, n q)``.
 
     ``s(y) = log(y^y e^-y / y!) = -log sqrt(2 pi y) - delta(y)``, 0 at ``y = 0``, carries the
     factorials and ``D(y, m) = y log(y / m) - y + m`` the likelihood, small near the mode, so
@@ -107,11 +118,6 @@ def _binomial_log_mass(x: NDArray, n: NDArray, p: NDArray, q: NDArray) -> NDArra
     ``x = n`` they cancel exactly and the mass keeps its digits however near 1 it is.
     """
     from superglm.distributional.kernels.gamma import _gamma_log_normalizer
-
-    count, trials, chance, other = np.broadcast_arrays(
-        *(np.asarray(value, dtype=np.float64) for value in (x, n, p, q))
-    )
-    rest = trials - count
 
     def remainder(y: NDArray) -> NDArray:
         out = np.zeros(y.shape)
@@ -125,8 +131,8 @@ def _binomial_log_mass(x: NDArray, n: NDArray, p: NDArray, q: NDArray) -> NDArra
             remainder(count)
             + remainder(rest)
             - remainder(trials)
-            - _poisson_half_deviance(count, trials * chance)
-            - _poisson_half_deviance(rest, trials * other)
+            - _poisson_half_deviance(count, count_mean)
+            - _poisson_half_deviance(rest, rest_mean)
         )
 
 
@@ -134,15 +140,24 @@ def _negative_binomial_log_mass(k: NDArray, mean: NDArray, size: NDArray) -> NDA
     """NB2 log mass at count ``k``, mean ``mean`` and size ``size``, in Loader's (2000) form.
 
     ``Gamma(k + r) / (Gamma(r) k!) = r / (k + r) C(k + r, k)``, so the mass is ``r / (k + r)``
-    times the binomial mass of ``k`` in ``k + r`` trials at chance ``mean / (r + mean)``, read
-    by :func:`_binomial_log_mass`; the two chances are each formed directly, so the one near 0
-    keeps its digits. It holds for a count or size that is not whole, as the log-gamma does.
+    times the binomial mass of ``k`` in ``k + r`` trials at chance ``mean / (r + mean)``. The
+    trials left over are the size itself, not ``(k + r) - k``, which rounds a small size away
+    beside a large count. It holds for a count or size that is not whole, as the log-gamma does.
     """
-    total = k + size
-    with np.errstate(divide="ignore", invalid="ignore"):
-        failure = mean / (size + mean)
-        success = size / (size + mean)
-        return np.log(size / total) + _binomial_log_mass(k, total, failure, success)
+    count, location, shape = np.broadcast_arrays(
+        *(np.asarray(value, dtype=np.float64) for value in (k, mean, size))
+    )
+    trials = count + shape
+    with np.errstate(divide="ignore", over="ignore", under="ignore", invalid="ignore"):
+        scale = 1.0 / (shape / trials + location / trials)
+        # Where the mean left over underflows, the size is so small that its deviance rounds
+        # away at any positive mean.
+        rest_mean = np.maximum(shape * scale, _FLOAT64_SMALLEST)
+        return (
+            np.log(shape)
+            - np.log(trials)
+            + _saddle_point_log_mass(count, shape, trials, location * scale, rest_mean)
+        )
 
 
 def _gamma_log_density(y: NDArray, mu: NDArray, shape: NDArray | float) -> NDArray:
@@ -516,12 +531,11 @@ def _log1p_ratio(numerator: NDArray, denominator: NDArray) -> NDArray:
 def _negative_binomial_log_density(y: NDArray, mu: NDArray, theta: NDArray | float) -> NDArray:
     """Finite-theta NB density, including the existing fractional-count extension.
 
-    The beta-function identity avoids subtracting two large log Gamma values.
-    Near the Poisson limit, bounded integer counts and mu <= theta use the
-    Gamma recurrence as a finite sum of log1p(j/theta). This removes the
-    cancelling y*log(theta) terms before rounding. The size/count gates
-    select the numerical algorithm, not support or the probability law;
-    ordinary sizes retain the vector beta-function evaluation.
+    The beta-function identity avoids subtracting two large log Gamma values. Its own terms
+    are of order ``(y + theta) log(y + theta)`` and cancel as that grows, so a positive count
+    with ``y + theta`` from 1e4 on reads the saddle-point form, costlier by a factor of two or
+    three, which keeps its digits at any size and through the Poisson limit. At the gate the
+    two agree to about 1e-10.
     """
     count, mean, size = np.broadcast_arrays(
         np.asarray(y, dtype=np.float64),
@@ -529,7 +543,6 @@ def _negative_binomial_log_density(y: NDArray, mu: NDArray, theta: NDArray | flo
         np.asarray(theta, dtype=np.float64),
     )
     mean_is_smaller = mean <= size
-    log_mean = np.log(mean)
     log_mean_ratio = _log1p_ratio(mean, size)
     log_count_probability = -_log1p_ratio(size, mean)
     density = np.empty_like(mean)
@@ -546,33 +559,16 @@ def _negative_binomial_log_density(y: NDArray, mu: NDArray, theta: NDArray | flo
     density[~mean_is_smaller] = -size[~mean_is_smaller] * log_mean_ratio[~mean_is_smaller]
 
     positive = count > 0.0
-    recurrence = (
-        positive
-        & mean_is_smaller
-        & (size >= 1.0 / np.sqrt(np.finfo(np.float64).eps))
-        & (count <= 64.0)
-        & (count == np.rint(count))
-    )
-    ordinary = positive & ~recurrence
+    large = positive & (count + size >= 1e4)
+    ordinary = positive & ~large
     if np.any(ordinary):
         density[ordinary] += (
             -betaln(size[ordinary], count[ordinary])
             - np.log(count[ordinary])
             + count[ordinary] * log_count_probability[ordinary]
         )
-    if np.any(recurrence):
-        counts = count[recurrence]
-        sizes = size[recurrence]
-        rising = np.zeros_like(counts)
-        for step in range(1, int(np.max(counts))):
-            active = counts > step
-            rising[active] += _log1p_ratio(np.full(np.count_nonzero(active), step), sizes[active])
-        density[recurrence] += (
-            rising
-            - gammaln(counts + 1.0)
-            + counts * log_mean[recurrence]
-            - counts * log_mean_ratio[recurrence]
-        )
+    if np.any(large):
+        density[large] = _negative_binomial_log_mass(count[large], mean[large], size[large])
     return density
 
 
@@ -945,13 +941,11 @@ def prior_weight_log_density(
         # and frequency forms coincide.
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
         wy = w * y
-        contribution = (
-            gammaln(w + 1.0)
-            - gammaln(wy + 1.0)
-            - gammaln(w - wy + 1.0)
-            + wy * np.log(mu_safe)
-            + (w - wy) * np.log(1 - mu_safe)
-        )
+        contribution = wy * np.log(mu_safe) + (w - wy) * np.log1p(-mu_safe)
+        shared = (w > 0.0) & (wy != 0.0) & (wy != w)
+        if np.any(shared):
+            chance = mu_safe[shared]
+            contribution[shared] = _binomial_log_mass(wy[shared], w[shared], chance, 1 - chance)
         return np.where(w > 0.0, contribution, 0.0)
     if isinstance(family, Tweedie):
         # Already the prior form: the compound-Poisson density evaluator takes
