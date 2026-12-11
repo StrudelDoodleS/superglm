@@ -53,7 +53,11 @@ from superglm.distributional.likelihood_identity import rebound_plan_mismatch
 # fit and every prediction path already share; restating its rules here is how
 # an offset contract drifts between two entry points that must agree.
 from superglm.distributional.offsets import prediction_offsets
-from superglm.distributional.prediction_design import DESIGN_BLOCK_ROWS, map_design_blocks
+from superglm.distributional.prediction_design import (
+    DESIGN_BLOCK_ROWS,
+    DesignRows,
+    map_design_blocks,
+)
 from superglm.distributional.response import require_scalar_response
 from superglm.distributional.revision import CORRECTED_COVARIANCE_NEEDS_THE_FIT
 from superglm.distributional.smoothing.derivatives import LamlDerivatives, laml_derivatives
@@ -68,14 +72,15 @@ from superglm.reml.multi_penalty import (
     _positive_product,
     _upper,
 )
-from superglm.reml.penalty_algebra import penalty_component_dense_matrix
+from superglm.reml.penalty_algebra import penalty_component_matvec
 from superglm.reml.penalty_support import PenaltyNumericalError
 from superglm.solvers._structured.arrow import (
     ArrowInverse,
     Matrix,
+    is_finite,
     kept,
     principal_block,
-    quadratic_forms,
+    row_forms,
 )
 
 CovarianceKind = Literal["fixed", "corrected"]
@@ -90,6 +95,8 @@ _QUANTILE_CELLS = 1 << 16
 #: A row summary reads at most this many cells at a time, a row's draws together: one
 #: mebibyte, which a core's cache holds, and work enough for threads not to queue for Python.
 _PIECE_CELLS = 1 << 17
+#: A simultaneous band reads its draws at this many points of the grid at a time.
+_GRID_POINTS = 1024
 #: A worker pushes about this many predictor draws forward at a time.
 _PUSHED_CELLS = 1 << 19
 #: Errors a replay of the fit's own derivatives may legitimately raise; a
@@ -654,7 +661,9 @@ def _resolved_posterior_covariance(
             ConvergenceWarning,
             stacklevel=3,
         )
-    return _posterior_symmetric_matrix(corrected), "corrected"
+    if not isinstance(corrected, ArrowInverse):
+        corrected = _posterior_symmetric_matrix(corrected)
+    return corrected, "corrected"
 
 
 def _conditional_covariance(covariance: Matrix, cause: str) -> tuple[Matrix, CovarianceKind]:
@@ -669,7 +678,7 @@ def _conditional_covariance(covariance: Matrix, cause: str) -> tuple[Matrix, Cov
 
 def _smoothing_corrected_covariance(
     fitted: Any, smoothing: Any, covariance: Matrix
-) -> tuple[NDArray[np.float64] | None, str | None, str | None]:
+) -> tuple[Matrix | None, str | None, str | None]:
     """Form ``V + J V_rho J'``; ``None`` when no smoothing parameter was estimated."""
     names, rho_hessian, open_stop = _correction_inputs(fitted, smoothing)
     substitute = _substitute_curvature(fitted.result)
@@ -682,10 +691,11 @@ def _smoothing_corrected_covariance(
     columns = []
     for name in names:
         component = components[name]
-        omega = np.asarray(penalty_component_dense_matrix(component), dtype=np.float64)
         rhs = np.zeros_like(beta)
         block = component.group_sl
-        rhs[block] = float(smoothing.lambdas[name]) * (omega @ beta[block])
+        rhs[block] = float(smoothing.lambdas[name]) * penalty_component_matvec(
+            component, beta[block]
+        )
         columns.append(-np.asarray(fitted.result.solve_terminal(rhs), dtype=np.float64))
     if not columns:
         return None, None, None
@@ -704,8 +714,12 @@ def _smoothing_corrected_covariance(
         correction_root = linalg.solve_triangular(
             factor, scaled_jacobian, lower=True, check_finite=False
         ).T
-        corrected = _add_covariance_correction(np.asarray(covariance), correction_root)
-        if not np.all(np.isfinite(corrected)):
+        corrected = (
+            covariance.plus(correction_root)
+            if isinstance(covariance, ArrowInverse)
+            else _add_covariance_correction(covariance, correction_root)
+        )
+        if not is_finite(corrected):
             raise ValueError("the corrected posterior covariance is nonfinite")
     except (ValueError, np.linalg.LinAlgError) as exc:
         raise RuntimeError("the corrected posterior covariance could not be represented") from exc
@@ -809,7 +823,8 @@ def _posterior_draws_from_covariance(
     if matrix.shape != (len(beta), len(beta)):
         raise ValueError("the posterior covariance does not match the fitted coefficients")
 
-    normals = np.random.default_rng(seed).standard_normal((count, len(beta)))
+    width = matrix.draw_width if isinstance(matrix, ArrowInverse) else len(beta)
+    normals = np.random.default_rng(seed).standard_normal((count, width))
     if isinstance(matrix, ArrowInverse):
         moves = matrix.draws(normals)
     else:
@@ -1025,16 +1040,16 @@ def _posterior_blocks(
         if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
             raise ValueError("shift must be finite, one value per row and parameter")
 
-    def predictors(coefficients: NDArray, rows: slice, design: NDArray, index: int) -> NDArray:
+    def predictors(coefficients: NDArray, rows: slice, design: DesignRows, index: int) -> NDArray:
         state = layout.predictors[index]
-        eta = coefficients[:, state.coefficient_slice] @ design.T
+        eta = design.predictors(coefficients[:, state.coefficient_slice])
         eta += resolved_offsets[state.name][rows][None, :]
         if shift is not None:
             eta += shift[rows, index][None, :]
         return eta
 
     def pushforward(
-        rows: slice, local: dict[str, NDArray], first: int, block: NDArray, outside: NDArray
+        rows: slice, local: dict[str, DesignRows], first: int, block: NDArray, outside: NDArray
     ) -> None:
         cells = slice(rows.start - first, rows.stop - first)
         for index, state in enumerate(layout.predictors):
@@ -1317,17 +1332,17 @@ def _map_named_quantity(
             block_rows, _resolved_chunk_rows(chunk_rows, n_draws=n_draws, n_parameters=1)
         )
 
-    def predictors(coefficients: NDArray, rows: slice, design: NDArray, name: str) -> NDArray:
+    def predictors(coefficients: NDArray, rows: slice, design: DesignRows, name: str) -> NDArray:
         eta = design @ coefficients
         eta += resolved_offsets[name][rows, None]
         return eta
 
-    def predictors_at_fit(rows: slice, design: NDArray, index: int) -> NDArray:
+    def predictors_at_fit(rows: slice, design: DesignRows, index: int) -> NDArray:
         state = layout.predictors[index]
         beta = fitted.prediction_coefficients[state.coefficient_slice, None]
         return predictors(beta, rows, design, state.name)
 
-    def push(rows: slice, local: dict[str, NDArray]) -> NDArray[np.bool_]:
+    def push(rows: slice, local: dict[str, DesignRows]) -> NDArray[np.bool_]:
         lost_parameters = np.zeros(len(layout.predictors), dtype=bool)
         for start in range(rows.start, rows.stop, step):
             piece = slice(start, min(start + step, rows.stop))
@@ -1359,7 +1374,7 @@ def _map_named_quantity(
             keep(piece, values, lost)
         return lost_parameters
 
-    def push_alone(rows: slice, local: dict[str, NDArray]) -> NDArray[np.bool_]:
+    def push_alone(rows: slice, local: dict[str, DesignRows]) -> NDArray[np.bool_]:
         # Every worker has a block of rows already, so the family's kernels start no threads.
         with parallel_config(n_jobs=1):
             return push(rows, local)
@@ -1546,17 +1561,19 @@ def link_standard_errors(
     layout = fitted.layout
     frame = as_eager_frame(X)
     blocks = [principal_block(matrix, state.coefficient_slice) for state in layout.predictors]
+    forms = [row_forms(block) for block in blocks]
     errors = np.empty((len(frame), len(blocks)), dtype=np.float64)
 
-    def standard_errors(rows: slice, local: dict[str, NDArray]) -> None:
+    def standard_errors(rows: slice, local: dict[str, DesignRows]) -> None:
         for index, state in enumerate(layout.predictors):
             design = local[state.name]
-            variance = quadratic_forms(blocks[index], design)
+            variance = forms[index](design)
             root = np.sqrt(np.maximum(variance, 0.0))
             # one comparison of the extremes: the rows out of range are the rare case
             if not (variance.min() >= _NORMAL_MIN and variance.max() <= _FLOAT_MAX):
                 outside = ~((variance >= _NORMAL_MIN) & (variance <= _FLOAT_MAX))
-                root[outside] = _scaled_roots(design[outside], np.asarray(blocks[index]))
+                beyond = np.asarray(design[outside])
+                root[outside] = _scaled_roots(beyond, np.asarray(blocks[index]))
             errors[rows, index] = root
 
     map_design_blocks(
@@ -1899,7 +1916,7 @@ def _predictive_variance(
 
 
 def simultaneous_critical_value(
-    grid_design: NDArray,
+    grid_design: NDArray | DesignRows,
     coefficient_slice: slice | NDArray[np.intp],
     draws: PosteriorDraws | NDArray,
     beta_hat: NDArray,
@@ -1923,9 +1940,11 @@ def simultaneous_critical_value(
     )
     if coefficients.ndim != 2:
         raise ValueError("draws must be a (draws, coefficients) matrix")
-    grid = np.asarray(grid_design, dtype=np.float64)
-    if grid.ndim != 2:
-        raise ValueError("grid_design must be a (grid points, coefficients) matrix")
+    grid = grid_design
+    if not isinstance(grid, DesignRows):
+        grid = np.asarray(grid, dtype=np.float64)
+        if grid.ndim != 2:
+            raise ValueError("grid_design must be a (grid points, coefficients) matrix")
     errors = np.asarray(se, dtype=np.float64)
     if errors.shape != (grid.shape[0],):
         raise ValueError("se must give one standard error per grid point")
@@ -1941,8 +1960,14 @@ def simultaneous_critical_value(
     )
     if centred.shape[1] != grid.shape[1]:
         raise ValueError("grid_design columns must match the sliced coefficients")
-    deviation = np.abs(centred @ grid.T) / np.maximum(errors, _MINIMUM_STANDARD_ERROR)
-    simulated = float(np.quantile(deviation.max(axis=1), 1.0 - probability))
+    errors = np.maximum(errors, _MINIMUM_STANDARD_ERROR)
+    centred = np.array(centred.T, order="C")
+    largest = np.zeros(centred.shape[1])
+    for start in range(0, len(errors), _GRID_POINTS):
+        points = slice(start, start + _GRID_POINTS)
+        deviation = np.abs(grid[points] @ centred) / errors[points, None]
+        np.maximum(largest, deviation.max(axis=0), out=largest)
+    simulated = float(np.quantile(largest, 1.0 - probability))
     pointwise = float(stats.norm.isf(0.5 * probability))
     return float(np.maximum(simulated, pointwise))
 

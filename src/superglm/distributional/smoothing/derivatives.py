@@ -438,7 +438,7 @@ def _binned_crosses(
     slices: tuple[slice, ...],
     beside: Callable[..., object] | None = None,
     stacked: NDArray[np.float64] | None = None,
-    levels: slice | None = None,
+    levels: tuple[slice, ...] = (),
 ) -> tuple[NDArray[np.float64] | list[Matrix], NDArray[np.float64] | None, object]:
     """``X' V_k X`` as ``(m, P, P)``, ``V_k = sum_q (X_q beta_k) D1_q``, all directions per sweep.
 
@@ -450,7 +450,7 @@ def _binned_crosses(
     loop, and the value of ``beside(section)``, the family's evaluation, which runs the first
     set's jobs beside its own (``_beside``), or alone without ``section`` where no set has
     jobs. ``stacked`` is ``first`` as one C-ordered ``(K, n, c)`` float64 array where the caller
-    holds one. With a large effect's ``levels``, each Gram is an arrow, formed by itself.
+    holds one. With large effects' ``levels``, each Gram is an arrow, formed by itself.
     """
     width = layout.n_coefficients
     count = directions.shape[1]
@@ -469,7 +469,7 @@ def _binned_crosses(
             raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
         return weights
 
-    if levels is not None:
+    if levels:
         arrows = [joint_curvature(layout, row_weights(k), levels, factors) for k in range(count)]
         if all(arrow is not None for arrow in arrows):
             kept = tables.direction_rows(directions, slices) if batch == count else None
@@ -837,8 +837,10 @@ def _penalty_traces(
     """``tr(H^-1 S_k)`` of each component, and ``tr(H^-1 S_l H^-1 S_k)`` of each pair."""
     slices = [component.coefficient_slice for component in estimated]
     count = range(len(estimated))
-    # An arrow's inverse is not read over its levels, whose penalty is the identity.
-    whole = [k for k in count if slices[k] == levels_of(inverse)]
+    # An arrow's inverse is not read over its levels, whose penalties are identities: the
+    # components that are theirs, and which effect's each is.
+    levels = levels_of(inverse)
+    whole = {k: levels.index(at) for k, at in enumerate(slices) if at in levels}
 
     def penalised(k: int, ell: int) -> NDArray[np.float64]:
         """``(H^-1)_kl S_l``."""
@@ -849,12 +851,12 @@ def _penalty_traces(
     blocks = {
         pair: penalised(*pair)
         for pair in itertools.product(count, count)
-        if not (pair[0] == pair[1] and pair[0] in whole)
+        if not (pair[0] in whole and pair[1] in whole)
     }
 
     def product_trace(k: int, ell: int) -> float:
         if (k, ell) not in blocks:
-            return inverse.level_squares()
+            return inverse.level_squares(whole[k], whole[ell])
         return float(np.sum(blocks[k, ell] * blocks[ell, k].T, dtype=np.float64))
 
     traces = [

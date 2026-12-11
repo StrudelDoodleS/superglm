@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -75,6 +75,107 @@ class JointPredictionDesign:
         if len(row_counts) != 1:
             raise ValueError("prediction designs must share a row count")
         object.__setattr__(self, "local", MappingProxyType(owned))
+
+
+def _run(columns: NDArray[np.intp]) -> slice | NDArray[np.intp]:
+    """``columns`` as a slice where they are a run, which takes a view of an array."""
+    if len(columns) and columns[-1] - columns[0] + 1 == len(columns):
+        return slice(int(columns[0]), int(columns[-1]) + 1)
+    return columns
+
+
+@dataclass(frozen=True)
+class DesignRows:
+    """Rows of one predictor's design, ``width`` columns wide, of which a large term's are codes.
+
+    ``dense`` holds the columns ``columns``. A term whose columns are its levels has a one in each
+    row at its level and zeros beside it, so ``levels`` holds that column's place for each row,
+    ``-1`` where it has none, and one such array a term. ``np.asarray`` forms the whole matrix.
+    """
+
+    dense: NDArray[np.float64]
+    columns: NDArray[np.intp]
+    levels: tuple[NDArray[np.intp], ...]
+    width: int
+
+    # An array's own operators leave these rows to theirs, which never form the matrix.
+    __array_ufunc__ = None
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return len(self.dense), self.width
+
+    def __array__(self, dtype=None, copy=None) -> NDArray:
+        matrix = np.zeros(self.shape, dtype=np.float64 if dtype is None else dtype)
+        matrix[:, self.columns] = self.dense
+        for level in self.levels:
+            present = np.flatnonzero(level >= 0)
+            matrix[present, level[present]] = 1.0
+        return matrix
+
+    def __getitem__(self, rows: slice | NDArray[np.bool_]) -> DesignRows:
+        return replace(self, dense=self.dense[rows], levels=tuple(c[rows] for c in self.levels))
+
+    def __matmul__(self, values: NDArray) -> NDArray[np.float64]:
+        product = self.dense @ values[_run(self.columns)]
+        for level in self.levels:
+            present = np.flatnonzero(level >= 0)
+            if len(present) == len(level):
+                product += values[level]
+            else:
+                product[present] += values[level[present]]
+        return product
+
+    def predictors(self, draws: NDArray) -> NDArray[np.float64]:
+        """Each row's predictor at each draw of the coefficients, a draw to a row of both."""
+        product = draws[:, _run(self.columns)] @ self.dense.T
+        for level in self.levels:
+            present = np.flatnonzero(level >= 0)
+            if len(present) == len(level):
+                product += draws[:, level]
+            else:
+                product[:, present] += draws[:, level[present]]
+        return product
+
+    def squares(self) -> DesignRows:
+        """The squares of the entries."""
+        return replace(self, dense=self.dense * self.dense)
+
+    def part(self, *blocks: slice) -> DesignRows:
+        """The columns of ``blocks``, side by side."""
+        place = np.full(self.width + 1, -1, dtype=np.intp)
+        taken = np.concatenate([np.arange(block.start, block.stop) for block in blocks])
+        place[taken] = np.arange(len(taken))
+        own = place[self.columns] >= 0
+        levels = [place[level] for level in self.levels]
+        return DesignRows(
+            self.dense[:, own],
+            place[self.columns[own]],
+            tuple(level for level in levels if np.any(level >= 0)),
+            len(taken),
+        )
+
+    def less(self, row: NDArray) -> DesignRows:
+        """These rows less ``row``, a row of the matrix."""
+        if not np.any(row):
+            return self
+        return DesignRows(np.asarray(self) - row, np.arange(self.width), (), self.width)
+
+    def quadratic_forms(self, matrix: NDArray) -> NDArray[np.float64]:
+        """``x' M x`` of each row ``x``, ``M`` symmetric and read only where ``x`` is not zero."""
+        dense, columns, run = self.dense, self.columns, _run(self.columns)
+        forms = np.einsum("ij,ij->i", dense @ matrix[run][:, run], dense)
+        for at, level in enumerate(self.levels):
+            present = np.flatnonzero(level >= 0)
+            own = level[present]
+            forms[present] += matrix[own, own]
+            forms[present] += 2.0 * np.einsum(
+                "ij,ij->i", matrix[np.ix_(own, columns)], dense[present]
+            )
+            for other in self.levels[:at]:
+                both = np.flatnonzero((level >= 0) & (other >= 0))
+                forms[both] += 2.0 * matrix[level[both], other[both]]
+        return forms
 
 
 def _term_indices(groups: tuple[GroupSlice, ...], feature_name: str) -> NDArray[np.intp]:
@@ -265,19 +366,20 @@ def _add_group_term_columns(
     right: NDArray,
     *,
     width: int,
-    intercept_width: int,
+    place: NDArray[np.intp],
 ) -> None:
     """Add an sz term's dependence on a redundant group term's coefficients to that term's columns.
 
     The rule reads the group term's per-level values into each level's line
     (``constants``, ``_group_term_constants``), so the sz contribution is linear in the group
     term's coefficients too: one column of it per coefficient, at zero sz
-    coefficients, added onto the group term's own design.
+    coefficients, added onto the group term's own design. ``place`` is each term column's in
+    ``matrix``.
     """
-    group_indices = _term_indices(predictor.compiled.groups, interaction.group)
+    group_indices = place[_term_indices(predictor.compiled.groups, interaction.group)]
     zeros = np.zeros(width, dtype=np.float64)
     for index, values in zip(group_indices, constants, strict=True):
-        matrix[:, index + intercept_width] += _score_interaction(
+        matrix[:, index] += _score_interaction(
             interaction, left, right, zeros, level_constants=values
         )
 
@@ -330,6 +432,10 @@ DESIGN_BLOCK_ROWS = 8192
 #: product is large enough for BLAS to start its threads and too small to gain from them; below it
 #: BLAS runs the product on one thread anyway, and a quote does not pay for the scope.
 BLAS_ONE_THREAD_ROWS = 64
+
+#: Levels from which a term's columns are read by each row's level: a product with a thousand draws
+#: takes a narrower term's in full as quickly.
+CODED_LEVELS = 64
 
 #: Terms whose ``score`` is ``transform(...) @ beta`` row for row, so one ``transform`` gives every
 #: design column at once. Any other term (a custom spec, an ``sz`` term with levels at the population
@@ -498,6 +604,29 @@ def _interaction_rows(
     )
 
 
+def _coded_terms(
+    predictor: CompiledPredictor,
+    labels: Mapping[tuple[str, str], NDArray],
+    folded: Mapping[tuple[str, str], Sequence[NDArray[np.float64]]],
+) -> list[Any]:
+    """The terms a ``DesignRows`` reads by each row's level: those of ``CODED_LEVELS`` or more.
+
+    Not one that an ``sz`` term folds, whose columns the ``sz`` term adds to.
+    """
+    taken = {
+        predictor.compiled.interaction_specs[name].group
+        for parameter, name in folded
+        if parameter == predictor.name
+    }
+    return [
+        name
+        for name in predictor.compiled.feature_order
+        if (predictor.name, name) in labels
+        and name not in taken
+        and len(_term_indices(predictor.compiled.groups, name)) >= CODED_LEVELS
+    ]
+
+
 def _predictor_rows(
     predictor: CompiledPredictor,
     state: Any,
@@ -506,29 +635,40 @@ def _predictor_rows(
     folded: Mapping[tuple[str, str], Sequence[NDArray[np.float64]]],
     rows: slice,
     named: list[str] | None,
-) -> NDArray[np.float64]:
+) -> DesignRows:
     """One predictor's local design for the frame rows ``rows``.
 
     ``columns`` holds each covariate's column by its name, whatever the name is, and ``labels``
     the level columns of ``label_columns`` by ``(predictor, term)``: two mappings, because a
     tuple-valued column name could equal a ``(predictor, term)`` key. ``folded`` is
-    ``_group_term_constants``."""
+    ``_group_term_constants``: a term it adds to has columns that are not its levels alone."""
     n_rows = rows.stop - rows.start
     width = state.coefficient_slice.stop - state.coefficient_slice.start
     intercept_width = int(state.intercept_index is not None)
     if predictor.intercept != bool(intercept_width):
         raise ValueError("compiled predictor and layout intercept state disagree")
-    matrix = np.zeros((n_rows, width), dtype=np.float64)
-    assigned = np.zeros(width, dtype=np.bool_)
+    coded = _coded_terms(predictor, labels, folded)
+    dense = np.ones(width, dtype=np.bool_)
+    for name in coded:
+        dense[_term_indices(predictor.compiled.groups, name) + intercept_width] = False
+    # ``matrix`` holds the dense columns alone: ``place`` is where it holds a term's own.
+    place = (np.cumsum(dense) - 1)[intercept_width:]
+    matrix = np.zeros((n_rows, np.count_nonzero(dense)), dtype=np.float64)
+    assigned = np.zeros(matrix.shape[1], dtype=np.bool_)
     if intercept_width:
         matrix[:, 0] = 1.0
         assigned[0] = True
 
+    levels = []
     for name in predictor.compiled.feature_order:
         slope_indices = _term_indices(predictor.compiled.groups, name)
-        coded = labels.get((predictor.name, name))
-        if coded is not None:
-            hot = coded[rows]
+        hot = labels.get((predictor.name, name))
+        if hot is not None:
+            hot = hot[rows]
+            if name in coded:
+                own = np.append(slope_indices + intercept_width, -1)  # the last is no level's
+                levels.append(own[hot])
+                continue
             values = np.zeros((n_rows, len(slope_indices)), dtype=np.float64)
             present = np.flatnonzero(hot >= 0)
             values[present, hot[present]] = 1.0
@@ -539,7 +679,7 @@ def _predictor_rows(
                 width=len(slope_indices),
                 term_name=name,
             )
-        _assign_term(matrix, assigned, slope_indices + intercept_width, values, term_name=name)
+        _assign_term(matrix, assigned, place[slope_indices], values, term_name=name)
 
     for name in predictor.compiled.interaction_order:
         interaction = predictor.compiled.interaction_specs[name]
@@ -548,7 +688,7 @@ def _predictor_rows(
         left, right = interaction_parent_columns(
             predictor, interaction, columns[left_name][rows], columns[right_name][rows]
         )
-        levels: list = []
+        at_population: list = []
         values = _interaction_rows(
             predictor,
             interaction,
@@ -556,12 +696,12 @@ def _predictor_rows(
             right,
             width=len(slope_indices),
             term_name=name,
-            named=levels,
+            named=at_population,
         )
-        if levels and named is not None:
-            listed = ", ".join(dict.fromkeys(map(str, levels)))
+        if at_population and named is not None:
+            listed = ", ".join(dict.fromkeys(map(str, at_population)))
             named.append(f"{predictor.name} term {name!r} levels {listed}")
-        _assign_term(matrix, assigned, slope_indices + intercept_width, values, term_name=name)
+        _assign_term(matrix, assigned, place[slope_indices], values, term_name=name)
         constants = folded.get((predictor.name, name))
         if constants is not None:
             _add_group_term_columns(
@@ -572,13 +712,13 @@ def _predictor_rows(
                 left,
                 right,
                 width=len(slope_indices),
-                intercept_width=intercept_width,
+                place=place,
             )
 
     if not np.all(assigned):
-        missing = np.flatnonzero(~assigned).tolist()
+        missing = np.flatnonzero(dense)[~assigned].tolist()
         raise RuntimeError(f"prediction plan did not assign local coefficient columns {missing}")
-    return matrix
+    return DesignRows(matrix, np.flatnonzero(dense), tuple(levels), width)
 
 
 def _validated_predictors(
@@ -613,6 +753,8 @@ def map_design_blocks(
     blas_one_thread: bool = False,
 ) -> list:
     """``[fn(rows, {predictor: local design}), ...]`` over blocks of rows, in row order.
+
+    A local design is a ``DesignRows``.
 
     The blocks do not depend on the worker count, so the list is the same at any ``n_jobs``.
     More than one block runs on ``superglm``'s own pool (``_parallel.pooled_for``, BLAS held at
@@ -657,9 +799,15 @@ def map_design_blocks(
                 return [run(rows) for rows in spans]
         from superglm._parallel import pooled_for
 
+        # the widest dense part: its terms' columns that are not read by their levels
         widest = max(
-            state.coefficient_slice.stop - state.coefficient_slice.start
-            for state in layout.predictors
+            state.coefficient_slice.stop
+            - state.coefficient_slice.start
+            - sum(
+                len(_term_indices(predictor.compiled.groups, name))
+                for name in _coded_terms(predictor, labels, folded)
+            )
+            for predictor, state in zip(predictors, layout.predictors, strict=True)
         )
         # a block's design, its product with a covariance block and a copy, 8 bytes each
         return pooled_for(run, spans, step * widest * 8 * 3)
@@ -667,7 +815,7 @@ def map_design_blocks(
 
 def build_predictor_design(
     X: FrameLike | EagerFrame, predictor: CompiledPredictor, state: Any
-) -> NDArray[np.float64]:
+) -> DesignRows:
     """One predictor's local design, reading each column only as its own terms read it.
 
     A column one parameter reads as a number and another as levels is read here only as
@@ -677,7 +825,8 @@ def build_predictor_design(
     predictors = (predictor,)
     frame.require_columns(_required_columns(predictors))
     if not len(frame):
-        return np.zeros((0, state.coefficient_slice.stop - state.coefficient_slice.start))
+        width = state.coefficient_slice.stop - state.coefficient_slice.start
+        return DesignRows(np.zeros((0, width)), np.arange(width), (), width)
     columns: dict[Any, NDArray] = {
         name: frame.column_array(name) for name in _required_columns(predictors)
     }
@@ -733,7 +882,9 @@ def build_joint_prediction_design(
     folded = _group_term_constants(predictors)
     rows = slice(0, len(frame))
     local = {
-        state.name: _predictor_rows(predictor, state, columns, labels, folded, rows, named)
+        state.name: np.asarray(
+            _predictor_rows(predictor, state, columns, labels, folded, rows, named)
+        )
         if len(frame)
         else np.zeros((0, state.coefficient_slice.stop - state.coefficient_slice.start))
         for predictor, state in zip(predictors, layout.predictors, strict=True)

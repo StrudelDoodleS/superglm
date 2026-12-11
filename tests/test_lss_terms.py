@@ -28,6 +28,7 @@ from superglm.distributional import Predictor
 from superglm.distributional import terms as terms_module
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.model import DenseDistributionalModel
+from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.solver import chunks
 from superglm.distributional.terms import (
     ParameterTermEffect,
@@ -652,7 +653,7 @@ def test_helper_guards_hold_their_edges(fit_case, absorbed_case, specials_case) 
     with pytest.raises(KeyError, match="unknown predictor"):
         module._compiled_spec(fitted, "nope", "x")
     with pytest.raises(ValueError, match="materially negative"):
-        module._band_variance(np.eye(2), -np.eye(2))
+        module._band_variance(DesignRows(np.eye(2), np.arange(2), (), 2), -np.eye(2))
     assert module._block_wald(np.zeros(2), np.zeros((2, 2)), 1e-6) == (0.0, 0.0, 1.0)
     assert module.json_number(float("nan")) is None
     assert module._json_array(None) is None

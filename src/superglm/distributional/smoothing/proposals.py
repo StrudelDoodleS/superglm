@@ -184,8 +184,8 @@ def flat_tail_names(
         if not flat_tail_certified(edf, lam * update.quadratic_forms[name])[0]:
             continue
         limit = 1.0 + math.sqrt(UNIT_ROUNDOFF)
-        if levels_of(inverse) == block:  # an identity over an arrow's levels
-            within = inverse.levels_within(limit / lam)
+        if block in (levels := levels_of(inverse)):  # an identity over an arrow's levels
+            within = inverse.levels_within(levels.index(block), limit / lam)
         else:
             values, vectors = np.linalg.eigh(component.penalty)
             retained = values > 64.0 * len(values) * EPS * values[-1]

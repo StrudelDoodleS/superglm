@@ -224,7 +224,7 @@ def prepare_distributional_initialization(
                 resolved[component.name] = float(np.clip(resolved[component.name], *bounds))
             if not calibrate or component.name not in automatic:
                 continue
-            if levels is not None and component.penalty_kind == "identity":
+            if levels and component.penalty_kind == "identity":
                 # A level's rows are its own, so its information is their sum: the Gram is
                 # diagonal, and its largest entry is the calibration's eigenvalue.
                 effect = state.design.group_matrices[component.group_index]

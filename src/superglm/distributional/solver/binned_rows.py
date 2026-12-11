@@ -60,6 +60,7 @@ from superglm.distributional.layout import PredictorState, StackedLayout
 from superglm.distributional.solver._joint_tables import curve_columns
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DesignMatrix
+from superglm.solvers._structured.arrow import tied_entries
 
 _SUPPORTS = (
     DiscretizedSSPGroupMatrix,
@@ -429,9 +430,9 @@ class BinnedRows:
             q, term_t = terms[t]
             r, term_u = terms[u]
             at, beside = _shifted(term_t.columns, slices[q]), _shifted(term_u.columns, slices[r])
-            # A one-hot term's own pair reads the diagonal alone (``_diagonal_table``).
-            own = t == u and term_t.one_hot
-            local = inverse.diagonal()[at] if own else inverse[at, beside]
+            # One-hot terms on the same rows read the diagonal alone (``_diagonal_table``).
+            tied = form == "diagonal" and term_t.one_hot
+            local = tied_entries(inverse, at, beside) if tied else inverse[at, beside]
             scale = 2.0 if q == r and t != u else 1.0
             if form == "dot":
                 term_x, term_y = terms[x][1], terms[y][1]
@@ -1015,11 +1016,11 @@ def _joined(parts: list) -> NDArray[np.float64]:
 def _diagonal_table(term_t: _Term, term_u: _Term, local: NDArray) -> NDArray[np.float64]:
     """``(T_t V T_u')[a, a]`` for every table row ``a``: what a pair reading the same rows reads.
 
-    Two one-hot terms read ``V``'s diagonal (zero at the base level, which reads a zero row);
-    ``local`` may be that diagonal.
+    Two one-hot terms read ``V``'s diagonal, which ``local`` then is (zero at the base level,
+    which reads a zero row).
     """
     if term_t.one_hot:
-        return np.append(local if local.ndim == 1 else np.diagonal(local), 0.0)
+        return np.append(local, 0.0)
     return np.einsum("ij,ij->i", cast(NDArray, term_t.table) @ local, cast(NDArray, term_u.table))
 
 

@@ -116,10 +116,12 @@ class StackedLayout:
                 return state
         raise KeyError(f"unknown predictor {name!r}")
 
-    def penalty_matrix(self, lambdas: Mapping[str, float], levels: slice | None = None) -> Matrix:
+    def penalty_matrix(
+        self, lambdas: Mapping[str, float], levels: tuple[slice, ...] = ()
+    ) -> Matrix:
         """Embed weighted component penalties without cross-predictor terms.
 
-        ``levels`` are the coefficients of a random effect that the result keeps as an
+        ``levels`` are the coefficients of each random effect that the result keeps as an
         :class:`Arrow`'s, whose one penalty is the identity.
         """
         expected = set(self.penalty_names)
@@ -132,7 +134,7 @@ class StackedLayout:
 
         result: Matrix = (
             np.zeros((self.n_coefficients, self.n_coefficients), dtype=np.float64)
-            if levels is None
+            if not levels
             else ArrowSum(self.n_coefficients, levels)
         )
         for component in self.penalties:
@@ -145,8 +147,8 @@ class StackedLayout:
             # reaches here without one is malformed and must fail loudly rather than
             # be lifted from ``omega_raw`` against a matrix looked up by index.
             width = component.group_sl.stop - component.group_sl.start
-            if levels is not None and component.group_sl == levels:
-                add_block(result, levels, levels, np.full(width, lam))
+            if component.group_sl in levels:
+                add_block(result, component.group_sl, component.group_sl, np.full(width, lam))
                 continue
             omega = penalty_component_dense_matrix(component)
             if omega.shape != (width, width):

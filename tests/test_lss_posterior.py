@@ -1038,6 +1038,19 @@ def test_simultaneous_critical_value_exceeds_the_pointwise_one() -> None:
     )
 
 
+def test_a_simultaneous_band_reads_every_block_of_its_grid(monkeypatch) -> None:
+    """Kills a block of points left out: the largest deviation is in the last, a ragged one."""
+    rng = np.random.default_rng(12)
+    coefficients = rng.standard_normal((200, 3))
+    grid = rng.uniform(-1.0, 1.0, size=(23, 3)) * np.linspace(0.1, 4.0, 23)[:, None]
+    arguments = (grid, slice(0, 3), coefficients, np.zeros(3), np.ones(23))
+    largest = np.max(np.abs(coefficients @ grid.T), axis=1)
+    monkeypatch.setattr(posterior_module, "_GRID_POINTS", 5)
+    assert simultaneous_critical_value(*arguments) == pytest.approx(
+        np.quantile(largest, 0.95), rel=1e-12
+    )
+
+
 def test_simultaneous_critical_value_floors_a_two_draw_undershoot() -> None:
     coefficients = np.array([[-0.25], [0.25]])
     critical = simultaneous_critical_value(

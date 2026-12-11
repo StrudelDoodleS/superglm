@@ -2991,6 +2991,7 @@ def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term) -> 
     its columns left out of the joint design.
     """
     import superglm as sg
+    from superglm.distributional import prediction_design
     from superglm.distributional.prediction_design import build_joint_prediction_design
 
     frame, y, _ = _trigger_shaped("tweedie")
@@ -3045,6 +3046,11 @@ def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term) -> 
     count = len(local) + len(spec._levels) * spec.k
     magnitude = np.abs(design.local["mean"]) @ np.abs(local)
     assert np.all(np.abs(from_design - eta) <= _gamma(count) * (magnitude + np.abs(eta)))
+    # Where the label terms are read by each row's level, not one that the sz term adds to.
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(prediction_design, "CODED_LEVELS", 1)
+        coded = build_joint_prediction_design(probe, fitted.compiled_predictors, fitted.layout)
+    assert np.array_equal(coded.local["mean"], design.local["mean"])
 
 
 def test_superlss_folds_a_redundant_group_term_once_for_two_sz_terms() -> None:

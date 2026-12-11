@@ -29,11 +29,14 @@ from superglm.distributional.posterior import (
     posterior_covariance,
     posterior_draws,
     posterior_parameters,
+    simultaneous_critical_value,
 )
 from superglm.distributional.prediction_design import (
+    DesignRows,
     build_joint_prediction_design,
     map_design_blocks,
 )
+from superglm.distributional.solver import chunks
 from superglm.features import (
     Categorical,
     FactorSmooth,
@@ -58,6 +61,7 @@ from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import CubicRegressionSpline
+from superglm.solvers._structured.arrow import Arrow, ArrowInverse, kept
 from tests.bound_predictor_fixtures import model_from_templates
 
 U = np.finfo(np.float64).eps / 2
@@ -143,8 +147,8 @@ def _terms() -> dict[str, tuple[dict, dict]]:
 
 
 @cache
-def _fit(case: str, *, discrete: bool) -> SuperLSS:
-    """The fit of ``case``, made once per process and shared.
+def _fit(case: str, *, discrete: bool, spread: float = 0.0) -> SuperLSS:
+    """The fit of ``case``, made once per process and shared; ``spread`` sets the levels of ``r`` apart.
 
     Every caller only predicts from it (standard errors, draws, blocks, work
     counts of the prediction path); none edits, refits or repairs it, so a
@@ -152,6 +156,7 @@ def _fit(case: str, *, discrete: bool) -> SuperLSS:
     """
     features, interactions = _terms()[case]
     frame, y = _frame(500, 1)
+    y = y + spread * frame["r"].str[1:].astype(int).to_numpy()
     model = model_from_templates(
         family=GaussianLS(),
         predictors=(
@@ -325,6 +330,114 @@ def test_a_frame_is_priced_in_blocks_and_each_term_is_read_once_per_block(monkey
     coded = len(design_module.label_columns(as_eager_frame(frame), fitted.compiled_predictors))
     assert coded == 2  # the categorical `g` and the random effect `r` are read from codes
     assert (calls["transform"], calls["column"]) == (4 * (n_terms - coded), 0)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("case", ["spline cat re tensor", "spline by level", "level pairs", "sz"])
+def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch):
+    """A term read by each row's level, not by its columns, beside every kind that shares a factor with it.
+
+    Rows at a base level and, of a random effect, at levels it never saw; offsets. Kills, of a
+    row's variance, a level's own, its product with the dense columns or with another term's
+    level; a level read at another term's column; and an unseen level read as the last one.
+    """
+    model = _fit(case, discrete=discrete, spread=0.2)
+    fitted = model._require_fitted()
+    frame, _ = _frame(120, 2, wide=True)
+    frame.loc[:9, "r"] = "unseen"
+    offsets = {"location": np.linspace(-1.0, 1.0, len(frame))}
+    draws = posterior_draws(fitted, 50, seed=3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        designs, variance, scale = _dense(model, frame)
+        monkeypatch.setattr(design_module, "CODED_LEVELS", 1)
+        monkeypatch.setattr(design_module, "DESIGN_BLOCK_ROWS", 50)
+        local = map_design_blocks(
+            frame, fitted.compiled_predictors, fitted.layout, lambda rows, local: local
+        )
+        _, se = model.predict_link(frame, se_fit=True)
+        # blocks with a row that has no level and without one
+        parts = posterior_parameters(fitted, frame, draws, offsets=offsets, chunk_rows=50)
+        drawn = np.concatenate([block for _, block in parts], axis=1)
+    coded = sum(
+        type(spec) in (Categorical, RandomEffect)
+        for spec in fitted.compiled_predictors[0].compiled.specs.values()
+    )
+    for block in local:
+        assert len(block["location"].levels) == coded
+    for state, dense in zip(fitted.layout.predictors, designs, strict=True):
+        built = np.concatenate([np.asarray(block[state.name]) for block in local])
+        tolerance = 64 * U * max(1.0, float(np.abs(dense).max()))
+        np.testing.assert_allclose(built, dense, rtol=0.0, atol=tolerance)
+    _assert_se_equals_dense(se, variance, scale, max(d.shape[1] for d in designs))
+    location = draws.coefficients[:, fitted.layout.predictors[0].coefficient_slice] @ designs[0].T
+    np.testing.assert_allclose(drawn[:, :, 0], location + offsets["location"], atol=1e-11)
+
+
+def test_a_large_effects_rows_are_never_written_out(monkeypatch):
+    """Work counts: no design as wide as the levels, and no array of levels by levels.
+
+    The answers at each level are its coefficient's own. Kills a block that holds a column a
+    level, a reader that asks the rows for their matrix and a band that forms the levels' block.
+    """
+    count = 90
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"x": rng.uniform(size=3000), "g": rng.integers(count, size=3000)})
+    frame["g"] = [f"g{level:02d}" for level in frame["g"]]
+    effects = rng.normal(size=count)
+    y = effects[frame["g"].str[1:].astype(int)] + np.sin(3 * frame["x"]) + rng.normal(size=3000)
+    family = sg.GaussianLS()
+    model = SuperLSS(
+        family, family.location(sg.s("x", k=6), sg.re("g")), family.scale(), discrete=True
+    )
+    monkeypatch.setattr(chunks, "LARGE_EFFECT_LEVELS", count)
+    model.fit_reml(frame, y.to_numpy())
+    fitted = model._require_fitted()
+    covariance = kept(fitted.inference, "covariance")
+    assert isinstance(covariance, ArrowInverse)
+    expected = np.sqrt(covariance.diagonal()[covariance.levels])
+    formed, widths, original = Arrow.conversions, [], design_module._predictor_rows
+
+    def sized(*args):
+        rows = original(*args)
+        widths.append(rows.dense.shape[1])
+        return rows
+
+    def refused(rows, dtype=None, copy=None):
+        raise AssertionError("rows of a large effect were written out")
+
+    monkeypatch.setattr(design_module, "_predictor_rows", sized)
+    monkeypatch.setattr(DesignRows, "__array__", refused)
+    model.predict_link(frame, se_fit=True)
+    for quantity in ("mean", ("quantile", 0.9)):
+        model.posterior_bounds(frame, quantity, n_draws=20)
+    model.posterior_predictive(frame, 20, reduce="sum")
+    model.portfolio(frame, n_draws=20)
+    term = model.term_inference("location", "g", n_sim=200)
+    assert widths and max(widths) < 10
+    assert Arrow.conversions == formed
+    np.testing.assert_allclose(term.se, expected, rtol=1e-12)
+    np.testing.assert_array_equal(
+        term.effect, np.asarray(fitted.prediction_coefficients)[covariance.levels]
+    )
+
+
+def test_a_band_over_levels_is_the_one_their_columns_give(monkeypatch):
+    """Kills a band that reads the first points of the grid alone."""
+    monkeypatch.setattr(posterior_module, "_GRID_POINTS", 2)
+    rng = np.random.default_rng(2)
+    draws, beta = rng.normal(size=(40, 6)), rng.normal(size=6)
+    levels = np.array([3, 5, 2, -1, 4])
+    rows = DesignRows(rng.normal(size=(5, 2)), np.arange(2), (levels,), 6)
+    errors = np.array([9.0, 9.0, 9.0, 9.0, 1.0])
+    (coded, dense) = (
+        simultaneous_critical_value(grid, slice(0, 6), draws, beta, errors)
+        for grid in (rows, np.asarray(rows))
+    )
+    deviation = np.abs((draws - beta) @ np.asarray(rows).T) / errors
+    expected = np.quantile(deviation.max(axis=1), 0.95)
+    assert coded == pytest.approx(expected, rel=1e-12)
+    assert dense == pytest.approx(expected, rel=1e-12)
 
 
 def test_terms_read_only_by_score_still_give_the_dense_se():

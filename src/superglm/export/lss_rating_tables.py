@@ -226,7 +226,9 @@ def _categorical_block(
         marked = [
             str(level)
             for level, flag in zip(
-                levels, prepared.separated & np.any(prepared.design != 0, axis=1), strict=True
+                levels,
+                prepared.separated & np.any(np.asarray(prepared.design) != 0, axis=1),
+                strict=True,
             )
             if flag
         ]

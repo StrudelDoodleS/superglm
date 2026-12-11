@@ -1189,31 +1189,38 @@ LARGE_EFFECT_LEVELS = 500
 
 def large_effect(
     layout: StackedLayout, pass_factors, *, chunk_size, solver_config, keeps_history: bool
-) -> slice | None:
-    """The levels a smoothing search keeps as an :class:`Arrow`'s; None where it keeps full matrices.
+) -> tuple[slice, ...]:
+    """The levels a smoothing search keeps as an :class:`Arrow`'s; none where it keeps full matrices.
 
-    They are a random effect's of ``LARGE_EFFECT_LEVELS`` or more, with its one identity penalty,
-    beside other coefficients. A second such effect, the same factor in another predictor
-    included, would leave a wide border, and a shape rule needs the whole matrix. The joint tables
-    must serve the layout, since the rows of any other route form full blocks. A Fisher step
-    has a decomposition of its own, and a history that keeps its fits publishes their matrices.
+    They are those of the factor with the largest random effect, of ``LARGE_EFFECT_LEVELS`` or
+    more: its effect in each predictor that has one, with its one identity penalty, beside other
+    coefficients, another factor's levels among them. A shape rule needs the whole matrix. The
+    joint tables must serve the layout, since the rows of any other route form full blocks. A
+    Fisher step has a decomposition of its own, and a history that keeps its fits publishes
+    their matrices.
     """
     if chunk_size is None or solver_config.coefficient_curvature != "observed" or keeps_history:
-        return None
+        return ()
     effects = []
-    for state in layout.predictors:
+    for k, state in enumerate(layout.predictors):
         if any(group.constraints is not None for group in state.groups):
-            return None
+            return ()
         slopes = state.coefficient_slice.start + int(state.intercept_index is not None)
         for group, matrix in zip(state.groups, state.design.group_matrices, strict=True):
             if type(matrix) is RandomEffectGroupMatrix and group.size >= LARGE_EFFECT_LEVELS:
-                effects.append(slice(slopes + group.start, slopes + group.end))
-    if len(effects) != 1 or effects[0].stop - effects[0].start == layout.n_coefficients:
-        return None
-    penalties = [part.penalty_kind for part in layout.penalties if part.group_sl == effects[0]]
-    if penalties != ["identity"]:
-        return None
-    return None if _joint_plan(layout, pass_factors) is None else effects[0]
+                effects.append((k, group.size, slopes + group.start, matrix.codes))
+    if not effects:
+        return ()
+    _, size, _, codes = max(effects, key=lambda effect: effect[1])
+    by_predictor: dict[int, slice] = {}
+    for k, own_size, first, own in effects:
+        if own_size == size and np.array_equal(own, codes):
+            by_predictor.setdefault(k, slice(first, first + size))
+    levels = tuple(by_predictor.values())
+    penalties = [part.penalty_kind for part in layout.penalties if part.group_sl in levels]
+    if size * len(levels) == layout.n_coefficients or penalties != ["identity"] * len(levels):
+        return ()
+    return () if _joint_plan(layout, pass_factors) is None else levels
 
 
 def _compiled_rows(family, layout, y, likelihood_plan, joint, factors):
@@ -1627,7 +1634,7 @@ def joint_least_squares(
 
 
 def joint_curvature(
-    layout: StackedLayout, channels: NDArray, levels: slice, pass_factors
+    layout: StackedLayout, channels: NDArray, levels: tuple[slice, ...], pass_factors
 ) -> Arrow | None:
     """``X' W X`` for the rows' packed ``channels``, an arrow; None where the tables do not take them.
 

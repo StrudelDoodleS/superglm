@@ -513,7 +513,7 @@ def _stable_isolated_gfs_update(
             continue
 
         try:
-            if levels_of(inverse) == block:  # an identity's, not formed: each direction is its own
+            if block in levels_of(inverse):  # an identity's, not formed: each direction is its own
                 values, vectors = cast(NDArray, component.diagonal), None
             else:
                 values, vectors = np.linalg.eigh(cast(NDArray, component.penalty))
@@ -661,7 +661,7 @@ def _formed_numerator(
     def projected_trace(curvature: Matrix) -> tuple[float, float]:
         """``tr(P H⁻¹ C)`` and the size of its terms."""
         if projector is None:
-            return inverse.level_trace(curvature)
+            return inverse.level_trace(curvature, inverse.levels.index(block))
         trace = float(np.trace(projector @ (inverse[block, :] @ curvature[:, block])))
         absolute = np.abs(inverse[block, :]) @ np.abs(curvature[:, block])
         return trace, float(np.sum(np.abs(projector) * absolute.T))

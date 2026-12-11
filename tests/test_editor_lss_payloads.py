@@ -208,7 +208,7 @@ def test_a_linear_term_reads_its_own_column_alone_for_its_anchor(monkeypatch):
         family.scale(term("b", Numeric())),
     ).fit_reml(X, y)
 
-    counts = dict.fromkeys(("_reference_value", "_term_design", "_sweep"), 0)
+    counts = dict.fromkeys(("_reference_value", "_term_rows", "_sweep"), 0)
     for name in counts:
         original = getattr(terms_module, name)
 
@@ -228,10 +228,10 @@ def test_a_linear_term_reads_its_own_column_alone_for_its_anchor(monkeypatch):
     # 0.43.0; each linear term then reads its own column once for its curve's anchor
     # and once for the anchor the editor carries through a Refit.
     opened = measured(lambda: session_payload(edit(model, train_data=(X, y))))
-    assert opened == {"_reference_value": 3 * 2 + 2 * 2, "_term_design": 3, "_sweep": 3}
+    assert opened == {"_reference_value": 3 * 2 + 2 * 2, "_term_rows": 3, "_sweep": 3}
     # The tables add the categorical term's base row, and read each anchor once.
     tables = measured(lambda: model.rating_table_payload(X))
-    assert tables == {"_reference_value": 4 * 2 + 2, "_term_design": 4, "_sweep": 4}
+    assert tables == {"_reference_value": 4 * 2 + 2, "_term_rows": 4, "_sweep": 4}
 
 
 def test_nb_theta_is_the_relativity_of_the_overdispersion():

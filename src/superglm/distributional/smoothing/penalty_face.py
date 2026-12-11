@@ -94,7 +94,7 @@ def _declared_rank(component: PenaltyComponent, block_width: int) -> int:
 def _expanded_components(
     layout: StackedLayout,
     component_names: tuple[str, ...],
-    levels: slice | None = None,
+    levels: tuple[slice, ...] = (),
 ) -> tuple[Matrix, int]:
     """The normalized constraint of every component and its rank: an arrow's of ``levels``, if any."""
     width = layout.n_coefficients
@@ -105,7 +105,7 @@ def _expanded_components(
 
     occupied = np.zeros(width, dtype=bool)
     constraint: NDArray | ArrowSum = (
-        np.zeros((width, width), dtype=np.float64) if levels is None else ArrowSum(width, levels)
+        ArrowSum(width, levels) if levels else np.zeros((width, width), dtype=np.float64)
     )
     expected_rank = 0
     eps = np.finfo(np.float64).eps
@@ -127,7 +127,7 @@ def _expanded_components(
                 "shared and multi-penalty blocks are not supported"
             )
         occupied[block] = True
-        if block == levels:  # the identity, as ``StackedLayout.penalty_matrix`` takes it
+        if block in levels:  # the identity, as ``StackedLayout.penalty_matrix`` takes it
             add_block(constraint, block, block, np.ones(block.stop - block.start))
             expected_rank += block.stop - block.start
             continue
@@ -232,8 +232,8 @@ class PenaltyFace:
     """Immutable certified null space of disjoint penalty components.
 
     In a search that keeps its matrices as arrows (``solver.chunks.large_effect``) so does it:
-    the levels are all free of it or all held at zero, and its bases are those of their border
-    (:class:`ArrowBasis`). Each reads in full.
+    an effect's levels are all free of it or all held at zero, and its bases are those of the
+    border (:class:`ArrowBasis`). Each reads in full.
     """
 
     # A face of another kind (``results.shape.ShapeFace``) may name no penalty component.
@@ -331,7 +331,9 @@ class PenaltyFace:
     def lift_inverse(self, reduced: Matrix) -> Matrix:
         """``N G N'`` for the inverse ``G`` of a curvature reduced to the face."""
         basis = kept(self, "null_basis")
-        if isinstance(basis, ArrowBasis) and isinstance(reduced, ArrowInverse) == basis.whole:
+        if isinstance(basis, ArrowBasis) and isinstance(reduced, ArrowInverse) == bool(
+            basis.effects
+        ):
             return basis.lifted(reduced)
         basis = self.null_basis
         inverse = basis @ reduced @ basis.T
@@ -383,7 +385,7 @@ class PenaltyFace:
         if (
             isinstance(basis, ArrowBasis)
             and reduced.rank == reduced.width
-            and isinstance(reduced, ArrowRank) == basis.whole
+            and isinstance(reduced, ArrowRank) == bool(basis.effects)
             and not reduced.row_decided
         ):
             return _FaceRank.of(self, reduced)
@@ -517,11 +519,11 @@ def _null_space_and_range(
 def build_penalty_face(
     layout: StackedLayout,
     component_names: tuple[str, ...] | list[str],
-    levels: slice | None = None,
+    levels: tuple[slice, ...] = (),
 ) -> PenaltyFace:
     """Build the certified global null basis for disjoint penalty components.
 
-    ``levels`` are those of the random effect whose fits keep an arrow
+    ``levels`` are those of the random effects whose fits keep an arrow
     (``solver.chunks.large_effect``), and so will the face.
     """
     if not isinstance(layout, StackedLayout):
@@ -539,17 +541,19 @@ def build_penalty_face(
     if expected_rank < 1:
         raise PenaltyFaceError("selected penalty components impose no resolved constraint")
     if isinstance(constraint, Arrow):
-        held = bool(np.any(constraint.d))
+        effects, count, _ = constraint.d.shape
+        held = tuple(a for a in range(effects) if np.any(constraint.d[a]))
+        free = tuple(a for a in range(effects) if a not in held)
         bases: tuple[Any, ...] = _null_space_and_range(
-            constraint.A, expected_rank - held * len(constraint.d)
+            constraint.A, expected_rank - len(held) * count
         )
-        if not held and not bases[0].shape[1]:  # no border is left to tie the levels to
+        if free and not bases[0].shape[1]:  # no border is left to tie the levels to
             return build_penalty_face(layout, names)
         bases = tuple(
             ArrowBasis(
-                _readonly(border), constraint.small_indices, constraint.structured_indices, whole
+                _readonly(border), constraint.small_indices, constraint.structured_indices, of
             )
-            for border, whole in zip(bases, (not held, held), strict=True)
+            for border, of in zip(bases, (free, held), strict=True)
         )
     else:
         bases = _null_space_and_range(constraint, expected_rank)

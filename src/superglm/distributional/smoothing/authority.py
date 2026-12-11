@@ -54,7 +54,7 @@ def _fit_fixed_state(
     _reuse_source: DenseSolverResult | None = None,
 ) -> DenseSolverResult:
     """The fit at ``lambdas``, on an arrow of the session's ``levels`` where it has any."""
-    levels = None if _reuse_session is None else _reuse_session.levels
+    levels = () if _reuse_session is None else _reuse_session.levels
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
         penalty = layout.penalty_matrix(_penalty_lambdas(lambdas, face), levels)
     fit_solver = _fit_dense_fixed_lambda_score_only if score_only else fit_dense_fixed_lambda
@@ -98,7 +98,7 @@ def _optional_penalty_face(
         return None
     selected = frozenset(component_names)
     ordered = tuple(name for name in layout.penalty_names if name in selected)
-    return build_penalty_face(layout, ordered, None if session is None else session.levels)
+    return build_penalty_face(layout, ordered, () if session is None else session.levels)
 
 
 def _is_sole_cap_outside_face(
