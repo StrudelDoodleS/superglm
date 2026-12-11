@@ -1296,7 +1296,8 @@ class _CoefTable:
         # statistic then converges to a supremum of a nonstandard Gaussian process even though df
         # stays nominally J+1; quantile placement ``breaks=int`` looks only at x and is milder; kinks
         # read off a fitted Spline and refit on the same data are the offender); (4) the term is
-        # unconstrained (an active monotone constraint makes df the data-dependent size of the face).
+        # unconstrained (an active monotone constraint makes df the data-dependent size of the face);
+        # like every other term's, a ruled term's are printed all the same.
         active = g.name in self.selected
         shrunk = g.name in (self.selection_shrunk_group_names or ())
         knots = spec._knots
@@ -1312,7 +1313,8 @@ class _CoefTable:
             test = _GroupTest(None, None, None) if shrunk else self.group_wald_test(g)
         # ``subgroup_type`` names the row for what it is in both renderers, which
         # otherwise label every group-test row "spline".
-        rows.append(self.group_row(g, test, subgroup_type="piecewise", edf=edf))
+        fields = self.rule_fields(spec, g)
+        rows.append(self.group_row(g, test, subgroup_type="piecewise", edf=edf, **fields))
         return rows
 
     def default_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:

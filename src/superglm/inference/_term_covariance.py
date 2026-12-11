@@ -571,9 +571,7 @@ def knot_map(spec) -> NDArray:
     identity with a zero row at the base knot, so the base knot's error is 0 without a
     special case.
     """
-    return np.asarray(
-        spec._raw_basis_matrix(spec._knots)[:, spec._non_base_indices], dtype=np.float64
-    )
+    return spec._columns_of(spec._raw_basis_matrix(spec._knots))
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -923,7 +921,7 @@ def piecewise_knot_covariance(
         return None
     indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs])
     Cov_g = Cov_active[np.ix_(indices, indices)]
-    M = spec._raw_basis_matrix(spec._knots)[:, spec._non_base_indices]
+    M = knot_map(spec)
     return cast(NDArray, M @ Cov_g @ M.T)
 
 

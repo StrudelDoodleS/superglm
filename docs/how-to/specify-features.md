@@ -469,6 +469,34 @@ workbook-alone contract, so a numeric-axis `degrees=` other than all-1 refuses
 loudly. Higher-degree shapes on a numeric axis belong to `Spline`, which can
 carry [a jump or a kink](#a-jump-or-a-kink) as well.
 
+### Rules on the pieces
+
+`constraint=` takes the [shape rules](constrain-a-smooth.md) a spline takes, joined with
+`&`. This line never falls, climbs at most 4% a point past 60, and is level from 100 up:
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+C = sg.Constraint.fit
+rng = np.random.default_rng(1)
+df = pd.DataFrame({"BonusMalus": rng.integers(50, 151, 4_000)})
+claims = rng.poisson(0.1 * np.exp(0.02 * (df["BonusMalus"] - 50)))
+
+rules = C.increasing & C.max_step(0.04, per=1).above(60) & C.flat.above(100)
+bonus = sg.term("BonusMalus", sg.Piecewise(breaks=[60, 80, 100], constraint=rules))
+model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[bonus]).fit(df, claims)
+print(model.summary())
+```
+
+A line is its values at its knots, so every rule holds exactly, at every value between
+them. Past the end knots, a line that runs on (`extrapolation="extend"`) keeps its rule; a
+clipped one is level there, where a `convex` or `concave` rule stops. A stretch must end
+at knots. A `cap` is measured from the base knot and needs a clipped line, and `max_step`
+needs `per=`. Refused: `degrees=` other than 1, `.with_interactions`, a change point,
+a cap `against=` a curve, `Constraint.postfit`, and a rule on the `basis=` of an ordered term.
+
 ## Categorical
 
 Categoricals are one-hot encoded with a reference level. The entire factor is

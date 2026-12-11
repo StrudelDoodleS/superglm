@@ -21,10 +21,10 @@ from superglm.distributional.family import ParameterSpec
 from superglm.distributional.offsets import normalize_offset, shape_fit_offsets, sum_offset_sources
 from superglm.distributional.weights import ResolvedLikelihoodWeights
 from superglm.features._spline_config import clear_shape_rules, set_shape_rules
-from superglm.features.categorical import Categorical
-from superglm.features.constraint import ConstraintRules, rules_of
+from superglm.features.constraint import ConstraintRules, RuledTerm, rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.piecewise import Piecewise
 from superglm.features.random_effect import validate_declared_nesting
 from superglm.features.spline import _SplineBase
 from superglm.group_matrix import (
@@ -83,7 +83,7 @@ def _without_rules(predictor: Predictor, drop: Callable[[str, str], bool]) -> Pr
             for basis in bases:
                 if isinstance(basis, _SplineBase):
                     clear_shape_rules(basis)
-                elif isinstance(basis, Categorical):
+                elif isinstance(basis, RuledTerm):
                     basis._constraint_rules = ConstraintRules(())
         features[name] = spec
     return replace(predictor, features=features)
@@ -150,7 +150,7 @@ def _relativity_rules_on_log_links_only(
             for basis in bases:
                 if isinstance(basis, _SplineBase):
                     set_shape_rules(basis, kept if kept.rules else None)
-                elif isinstance(basis, Categorical):
+                elif isinstance(basis, RuledTerm):
                     basis._constraint_rules = kept
         features[name] = spec
     return replace(predictor, features=features)
@@ -808,8 +808,10 @@ def compile_predictors(
                 )
                 if refused is None:
                     raise
-                rules = rules_of(predictor.features[refused[0]])
-                if rules.change_points or rules.against:
+                spec = predictor.features[refused[0]]
+                rules = rules_of(spec)
+                # A rule on a Piecewise term is as new as a change point, and refused as one.
+                if rules.change_points or rules.against or isinstance(spec, Piecewise):
                     raise
                 reaches = rules.reaches_interactions
                 warnings.warn(

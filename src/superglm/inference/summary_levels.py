@@ -144,7 +144,8 @@ def _with_piecewise_reference_rows(
         ]
         if not positions:
             continue
-        insert_at = positions[base_index] if base_index < len(positions) else positions[-1] + 1
+        below = sum(int(index) < base_index for index in spec._non_base_indices)
+        insert_at = positions[below] if below < len(positions) else positions[-1] + 1
         # Mirror the whole-term row's active state rather than hardcode True:
         # when selection drops the group, coef_tables emits the term row with
         # active=False, and a display row still claiming active would be the

@@ -133,12 +133,12 @@ nitpick_ignore_regex = [
     # (fit-report records and their JSON alias), and ``ResponseBounds``
     # (the bounded-row record a family's ``censored_recession`` reads), and
     # ``ShapeConstraintCertificate`` (the span-wise certificate a shape repair
-    # takes and returns).
+    # takes and returns), and ``RuledTerm`` (base of ``Categorical`` and ``Piecewise``).
     (
         "py:class",
         r"superglm\.(diagnostics\.fit_report\.(DiagnosticFinding|FitWorkProfile"
         r"|JsonValue)|distributional\.observation\.ResponseBounds"
-        r"|constraints\.ShapeConstraintCertificate"
+        r"|constraints\.ShapeConstraintCertificate|features\.constraint\.RuledTerm"
         r"|distributions\.Distribution|features\.points\.Point|links\.Link"
         r"|penalties\.base\.Penalty|solvers\.pirls\.PIRLSResult"
         r"|types\.FeatureSpec)",

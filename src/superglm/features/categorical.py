@@ -17,7 +17,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._warn import quiet_warnings, warn_feature
-from superglm.features.constraint import DIFFERENCES_KINDS, ConstraintRules, ConstraintSpec
+from superglm.features.constraint import (
+    DIFFERENCES_KINDS,
+    ConstraintRules,
+    ConstraintSpec,
+    RuledTerm,
+)
 from superglm.features.given_curve import cap_shifts
 from superglm.types import GroupInfo, LinearConstraintSet
 
@@ -324,7 +329,7 @@ def _categorical_rules(constraint: ConstraintSpec | ConstraintRules | None) -> C
     return rules
 
 
-class Categorical:
+class Categorical(RuledTerm):
     """One-hot encoded categorical feature.
 
     Parameters
@@ -381,8 +386,6 @@ class Categorical:
     # Levels with exposure but only boundary responses at fit (the build's
     # separation scan); ``predict`` names them when it meets them.
     _separated_levels_at_fit: tuple = ()
-    # The fit-time cap, if any; a spec pickled before caps existed has none.
-    _constraint_rules: ConstraintRules = ConstraintRules(())
     # The log relativities its cap is against, read at each fit (``given_curve.read_given``).
     _given: dict | None = None
 
@@ -454,21 +457,6 @@ class Categorical:
         self._base_fallback: tuple | None = None
         self._pinned_base: Any | None = None
         self._base_is_level: bool = False
-
-    @property
-    def constraint_rules(self) -> ConstraintRules:
-        """The fit-time rules this term carries: a cap, or none."""
-        return self._constraint_rules
-
-    @property
-    def constraint_kind(self) -> str | None:
-        """The rules' description, or None without a cap."""
-        return self._constraint_rules.describe() if self._constraint_rules else None
-
-    @property
-    def constraint_mode(self) -> str:
-        """``"fit"`` with a cap; ``"postfit"``, the unconstrained default, without."""
-        return "fit" if self._constraint_rules else "postfit"
 
     def _build_monotone_constraints_raw(self) -> LinearConstraintSet:
         """Rows ``A @ beta >= b`` holding the cap on every emitted level.

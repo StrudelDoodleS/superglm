@@ -476,6 +476,28 @@ class _ConstraintNamespace:
 Constraint = _ConstraintNamespace()
 
 
+class RuledTerm:
+    """A term that states its own fit-time rules: a ``Categorical`` or a ``Piecewise``."""
+
+    # A spec pickled before its class took rules has none.
+    _constraint_rules: ConstraintRules = ConstraintRules(())
+
+    @property
+    def constraint_rules(self) -> ConstraintRules:
+        """The fit-time rules this term carries, or none."""
+        return self._constraint_rules
+
+    @property
+    def constraint_kind(self) -> str | None:
+        """The rules' description, or None without one."""
+        return self._constraint_rules.describe() if self._constraint_rules else None
+
+    @property
+    def constraint_mode(self) -> str:
+        """``"fit"`` with a rule; ``"postfit"``, the unconstrained default, without."""
+        return "fit" if self._constraint_rules else "postfit"
+
+
 def rules_of(spec: Any) -> ConstraintRules:
     """The rules a spline spec carries: those declared, or where its fit typed their ends, those."""
     found = getattr(spec, "_found", None)

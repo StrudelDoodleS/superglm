@@ -16,8 +16,7 @@ from superglm.diagnostics.convergence import (
     reml_nonconvergence_message,
     search_nonconvergence_message,
 )
-from superglm.features.categorical import Categorical
-from superglm.features.constraint import rules_of
+from superglm.features.constraint import RuledTerm, rules_of
 from superglm.model import fit_method
 from superglm.model.fit_state import edited_statistics_unavailable
 
@@ -375,8 +374,8 @@ def _feature_spec_payload(spec) -> dict[str, Any]:
     ):
         if hasattr(spec, attr):
             payload["config"][attr] = getattr(spec, attr)
-    # A categorical states its constraint fields only when it holds a rule (a cap).
-    if not isinstance(spec, Categorical) or rules_of(spec):
+    # A categorical or a piecewise term states its constraint fields only when it holds a rule.
+    if not isinstance(spec, RuledTerm) or rules_of(spec):
         for attr in ("constraint_kind", "constraint_mode"):
             if hasattr(spec, attr):
                 payload["config"][attr] = getattr(spec, attr)
