@@ -146,7 +146,10 @@ RAMP, STEP = sg.term("x", sg.Numeric()), C.max_step(0.1)
 REFUSED = {
     "one input's rule": (lambda: [x, g, sg.interaction(x, g, constraint=C.convex)], "on that term"),
     "reach": (lambda: [x, g, sg.interaction(x, g, constraint=CAP.with_interactions)], "takes inc"),
-    "a distance": (lambda: [sg.interaction(x, z, constraint=C.max_step(0.1, per=5))], "nothing af"),
+    "a distance between factors": (
+        lambda: [g, s, sg.interaction(g, s, constraint=C.max_step(0.1, per=5))],
+        "per=1",
+    ),
     "after the fit": (
         lambda: [sg.interaction(x, g, constraint=sg.Constraint.postfit.increasing)],
         "takes increasing_differences, decreasing_differences, cap",
@@ -315,6 +318,41 @@ def test_a_rule_holds_on_a_held_levels_curve_as_it_is_scored(counts):
     table = _relativities(free, "z:s", at)
     met = fitted(C.cap(table.min() / 1.1, table.max() * 1.1))
     np.testing.assert_allclose(met.predict(at), free.predict(at), rtol=1e-7)
+
+
+# ── A limit per distance ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "terms, along", [(_tensor, "xz"), (_by_level, "x"), (lambda rule: _by_band(rule, "x"), "x")]
+)
+def test_a_limit_per_distance_holds_along_each_spline(counts, terms, along):
+    """Up 5% and down 3% each half unit; an ordered term steps by as much from level to level."""
+    data = _zigzag(counts, lambda df: np.sin(df.x)) if terms(None)[0].column == "o" else counts
+    at = {
+        "x": np.linspace(0, 10, 201),
+        "z": np.linspace(1, 5, 201),
+        "o": np.array(BANDS, dtype=object),
+        "g": np.array(list("ABC"), dtype=object),
+    }
+
+    def steps(rule):
+        model = _fitted(terms(rule), data, discrete=True)
+        ((name, spec),) = model._interaction_specs.items()
+        frame = _grid(**{column: at[column] for column in spec.parent_names})
+        table = np.log(_relativities(model, name, frame))
+        table = table.reshape([at[column].size for column in spec.parent_names])
+        return [
+            np.diff(table, axis=axis) / (2 * np.diff(at[column][:2]) if column in "xz" else 1)
+            for axis, column in enumerate(spec.parent_names)
+            if column != "g"
+        ]
+
+    low, high = np.log([0.97, 1.05])
+    free, held = steps(None), steps(C.max_step(0.05, 0.03, per=0.5))
+    assert all(each.min() < 2 * low and each.max() > 1.2 * high for each in free)
+    assert all(low - TOL <= each.min() and each.max() <= high + TOL for each in held)
+    assert max(max(each.min() / low, each.max() / high) for each in held) > 0.95
 
 
 # ── A stretch ─────────────────────────────────────────────────────────────────

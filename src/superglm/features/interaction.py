@@ -1392,7 +1392,10 @@ class SplineCategorical:
                 refusal = partner_refusal(self.spline_name, self._spline_spec)
                 if refusal is not None:
                     raise UnreachableError(refusal)
-                read = partial(self._moving_rows, intervals=intervals)
+
+                def read(clip: tuple[float, float]) -> NDArray:
+                    return self._moving_rows(clip, intervals)[0]
+
                 reads, fields = spline_partner(
                     self.spline_name,
                     self._knots,
@@ -1428,16 +1431,18 @@ class SplineCategorical:
             },
         )
 
-    def _moving_rows(self, clip: tuple[float, float], intervals: int = 1) -> NDArray:
+    def _moving_rows(
+        self, clip: tuple[float, float], intervals: int = 1
+    ) -> tuple[NDArray, NDArray]:
         """Rows reading a curve held at the values ``clip`` as B-spline coefficients where it moves.
 
         It takes the values it has there and no other: held beside the range or at one value,
-        it has one value.
+        it has one value. Also returns the coefficients' knots.
         """
         lo, hi = max(clip[0], self._spline_spec._lo), min(clip[1], self._spline_spec._hi)
         if lo < hi:
             return spline_coefficients(self._spline_spec, lo, hi, intervals)
-        return self._raw_rows(np.clip([self._spline_spec._lo], *clip))
+        return self._raw_rows(np.clip([self._spline_spec._lo], *clip)), np.zeros(0)
 
     def _rule_sides(self, level: Hashable, specs: Mapping) -> tuple[Side, Side]:
         """The table of ``level``'s curve against the base, for this term's own rules."""
