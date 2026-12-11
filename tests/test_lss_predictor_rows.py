@@ -38,6 +38,7 @@ FAMILIES = {
     "lomax": LomaxLSS(),
     "two_piece_normal": TwoPieceNormalLSS(),
     "two_piece_log_normal": TwoPieceLogNormalLSS(),
+    "two_piece_log_normal_wide": TwoPieceLogNormalLSS(skew_bound=0.999),
     "two_piece_log_normal_location": TwoPieceLogNormalLSS(parametrisation="location"),
     "generalized_gamma": GeneralizedGammaLSS(),
     "generalized_gamma_location": GeneralizedGammaLSS(parametrisation="location"),
@@ -161,6 +162,7 @@ def test_a_gradient_pass_takes_the_compiled_third_rows(monkeypatch, name, semant
         ("log_logistic", 0, np.inf),
         ("two_piece_normal", 2, -np.inf),
         ("two_piece_log_normal", 1, -60.0),
+        ("two_piece_log_normal_wide", 2, 8.0),  # a skew past the kernel's limit
         ("generalized_gamma", 2, -9.0),  # a mean that does not exist
     ],
 )

@@ -192,8 +192,8 @@ def test_joint_tables_read_what_the_group_routes_form(monkeypatch, make, offsets
     ),
 )
 def test_the_compiled_rows_read_what_the_natural_route_forms(monkeypatch, make):
-    """A family without prior weights of its own takes frequencies. Mutation check: without the
-    family's hook, or with it off the list of families the package made, the natural route is asked."""
+    """A family without prior weights of its own takes frequencies. Mutation check: without its
+    hook, or off the list of the package's own families, its natural route is asked."""
     problem = _problem(
         make(), offsets=True, frequency=make not in (TweedieLSS, GaussianLS, GammaLS)
     )

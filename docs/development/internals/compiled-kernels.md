@@ -266,6 +266,11 @@ endpoint. Examples:
   from each severity law's declaration (density, log survival, log CDF);
   their generated modules say not to edit them by hand. See
   [distributional family development](distributional-family-development.md).
+- `_predictor_rows.py`: the links and the chain rule around a law's own
+  kernel, so that a block of rows goes from predictors to score and
+  curvature without the GIL. A binned fit of every family but the Dirichlet
+  runs its rows this way, or through the negative binomial's and Tweedie's
+  own predictor rows.
 - `_severity_primitives.py`: shared scalar pieces (polygamma functions,
   $\log\Phi$ and its derivatives, stable `softplus` and `log1mexp`).
 

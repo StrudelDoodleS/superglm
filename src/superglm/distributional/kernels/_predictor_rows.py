@@ -83,8 +83,8 @@ def _chain_rows(stack, first, last, order, value, constant, score, hessian, link
 
     At order 2 the leading rows take the packed curvature, the negated predictor Hessian
     ``H[l, r] g'_l g'_r + (l == r) s_l g''_l``, and the rows after them the scores
-    ``s_k g'_k``. Not served where a channel or the sum is not finite. The rows' values, each plus
-    its ``constant``, are added by compensated summation (Ogita, Rump and Oishi's Sum2).
+    ``s_k g'_k``. Not served where a channel or the sum is not finite. The rows' values, each
+    plus its ``constant``, are added by compensated summation (Ogita, Rump and Oishi's Sum2).
     """
     parameters = links.shape[1]
     total = 0.0
@@ -160,8 +160,10 @@ _POOLED_ROW_KERNELS = (_link_rows, _chain_rows, _third_chain_rows)
 
 
 class _Law(NamedTuple):
-    """A law's natural kernel: ``evaluate(count, columns, parameters, order, jets)``, whether every row
-    was served, over ``columns`` (response, data, multiplier), to at most ``order``."""
+    """A law's natural kernel, over ``columns`` (response, data, multiplier), to at most ``order``.
+
+    ``evaluate(count, columns, parameters, order, jets)`` is whether it served every row.
+    """
 
     evaluate: Callable[..., bool]
     kernel: object
@@ -200,7 +202,7 @@ def _generalized_gamma_law(mean_form: bool) -> _Law:
 
 
 class _Block(threading.local):
-    """One thread's scratch for a block of rows, the columns that hold one value for every row filled."""
+    """One thread's scratch for a block of rows, its columns of one value filled."""
 
     def __init__(self, parameters: int, columns: Sequence) -> None:
         self.eta = np.empty((parameters, BLOCK_ROWS))
@@ -223,8 +225,8 @@ class LawRows(NamedTuple):
     """A fit's rows of one law: each column an array of its rows, or the one value they share.
 
     ``law`` names a module of ``kernels._declared``, or the generalized gamma's mean or location
-    form; ``data`` and ``multiplier`` are that kernel's. ``constant`` is added to each row's value, and
-    ``carrier`` is the total of what no parameter moves.
+    form; ``data`` and ``multiplier`` are that kernel's. ``constant`` is added to each row's
+    value, and ``carrier`` is the total of what no parameter moves.
     """
 
     law: str
@@ -238,10 +240,10 @@ class LawRows(NamedTuple):
 class PredictorRows:
     """A fit's rows of one law in predictor coordinates.
 
-    Owner: the fit session (``PassFactors``), or the gradient pass for its third derivatives. It holds the rows'
-    response and weights, which no later pass changes, the links' walls, and each thread's
-    scratch for one block. :meth:`evaluate` and the blocks of :meth:`blocks` decline with False
-    where any row needs the natural route.
+    Owner: the fit session (``PassFactors``), or the gradient pass for its third derivatives. It
+    holds the rows' response and weights, which no later pass changes, the links' walls, and
+    each thread's scratch for one block. :meth:`evaluate` and the blocks of :meth:`blocks`
+    decline with False where any row needs the natural route.
     """
 
     certified = None  # no entry carries an error bound
@@ -262,7 +264,7 @@ class PredictorRows:
         self.kernels = (_link_rows, law.kernel, _third_chain_rows)
 
     def _jets(self, block, row: int, eta, first: int, last: int, order: int) -> bool:
-        """``block`` takes the links and natural derivatives of the rows from ``row``; all served."""
+        """The links and natural derivatives of the rows from ``row``, into ``block``; all served."""
         count = last - first
         for held, column in zip(block.columns, self._columns, strict=True):
             if isinstance(column, np.ndarray):
@@ -284,19 +286,19 @@ class PredictorRows:
             if not self._jets(block, row_start + start, stack, start, stop, derivative_order):
                 return False, 0.0
             value, score, hessian = block.jets[:3]
-            served, sum_ = _chain_rows(
+            served, part = _chain_rows(
                 stack, start, stop, derivative_order, value, block.columns[-1], score, hessian,
                 block.links,
             )  # fmt: skip
             if not served:
                 return False, 0.0
-            total += sum_
+            total += part
         return True, total
 
     def blocks(self, eta, values, error=None) -> Callable[[int, int], bool]:
-        """``evaluate(first, last)`` writing rows ``first..last`` of ``eta`` ``(n, K)``, their
-        third derivatives, into ``values`` ``(K, n, C)``; False where it declines. ``error`` is not
-        written (``certified``). See ``_third_chain_rows``.
+        """``evaluate(first, last)`` writing the third derivatives of rows ``first..last`` of
+        ``eta`` ``(n, K)`` into ``values`` ``(K, n, C)``; False where it declines. ``error`` is
+        not written (``certified``). See ``_third_chain_rows``.
         """
 
         def evaluate(first: int, last: int) -> bool:
@@ -328,7 +330,7 @@ def _plain(column: NDArray[np.float64] | float) -> bool:
     return True
 
 
-def _held(column: NDArray[np.float64] | float) -> NDArray[np.float64] | float:
+def _shared(column: NDArray[np.float64] | float) -> NDArray[np.float64] | float:
     """``column``, or the one value it holds on every row."""
     if isinstance(column, np.ndarray) and np.all(column == column[0]):
         return float(column[0])
@@ -343,9 +345,9 @@ def predictor_rows(links: Sequence[tuple], rows: LawRows) -> PredictorRows | Non
     if not all(map(_plain, (rows.response, *rows.data, rows.multiplier))):
         return None
     rows = rows._replace(
-        data=tuple(map(_held, rows.data)),
-        multiplier=_held(rows.multiplier),
-        constant=_held(rows.constant),
+        data=tuple(map(_shared, rows.data)),
+        multiplier=_shared(rows.multiplier),
+        constant=_shared(rows.constant),
     )
     form = rows.law.removeprefix("generalized_gamma_")
     law = _declared_law(form) if form == rows.law else _generalized_gamma_law(form == "mean")

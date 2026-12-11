@@ -33,7 +33,7 @@ def _row_link(link: Link, support: ParameterSupport) -> tuple[str, float, float]
 
 
 class CompiledRows:
-    """``predictor_rows`` and ``predictor_third_rows`` of a family whose ``_law_rows`` names its kernel."""
+    """Compiled rows for a family whose ``_law_rows`` names its law's kernel."""
 
     def predictor_rows(
         self: _Host,
