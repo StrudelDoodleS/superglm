@@ -145,7 +145,12 @@ Limits:
 within `[lo, hi]` times last year's interaction of the same two terms.
 
 ```python
+import numpy as np
+import pandas as pd
+
 import superglm as sg
+
+C = sg.Constraint.fit
 
 rng = np.random.default_rng(9)
 cars = pd.DataFrame(
@@ -338,7 +343,12 @@ relativity of the term and its interaction stays within `[lo, hi]` of last
 year's slice at every value or level of the partner.
 
 ```python
+import numpy as np
+import pandas as pd
+
 import superglm as sg
+
+C = sg.Constraint.fit
 
 rng = np.random.default_rng(10)
 drivers = pd.DataFrame(

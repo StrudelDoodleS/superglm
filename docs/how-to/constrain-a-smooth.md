@@ -950,10 +950,10 @@ all-zeros "not selected" sentinel. Point estimates remain a weak $L_p$
 improvement (Chernozhukov, Fernández-Val and Galichon, *Biometrika* 96(3),
 2009, Proposition 1). If you need tests or intervals, use `Constraint.fit.*`.
 
-### Constraints on an `OrderedCategorical` bind on the whole level axis
+## Constraints on an `OrderedCategorical` bind on the whole level axis
 
 An `OrderedCategorical` maps its $L$ levels to $L$ positions and fits a spline
-through them. **Both shape engines constrain the continuous curve over the
+through them. **Shape rules bind the continuous curve over the
 whole interval**, rather than only at the $L$ level positions. This is
 deliberately conservative and guarantees level-wise feasibility, though it is
 stronger than level-only ordinal constraints (Rufibach 2010; Barlow et al.
