@@ -102,6 +102,30 @@ body {
   background: var(--surface);
   color: var(--danger);
 }
+/* The one beside Refit, with the button that stops it. */
+#refitPill {
+  margin: 0 8px 0 0;
+  padding-right: 2px;
+  cursor: default;
+}
+.app-actions .job-pill-stop {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+}
+.app-actions .job-pill-stop:hover {
+  background: var(--blue);
+  color: var(--surface);
+}
+.job-pill-stop .toolbar-icon {
+  width: 100%;
+  height: 100%;
+}
 .job-pill-ticks {
   display: flex;
   gap: 2px;
@@ -407,7 +431,8 @@ body {
 }
 
 @media (max-width: 640px) {
-  .refit-action-label {
+  .refit-action-label,
+  #refitPill [data-pill-text] {
     display: none;
   }
 }

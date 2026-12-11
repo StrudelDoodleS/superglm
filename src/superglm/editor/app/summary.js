@@ -254,14 +254,15 @@ export function stageBasis(term, params) {
 
 /**
  * Refit: every waiting change in one fit, and one step on the timeline.
- * @param {number} count how many changes wait, for the busy overlay
- * @returns {{name:string, path:string, payload:EmptyStructuralRequest}}
+ * @param {number} count how many changes wait, for an alert
+ * @param {{job_id?:string}} [payload] names one already running, to wait for its end
  */
-export function refitPendingTransition(count) {
+export function refitPendingTransition(count, payload = {}) {
   return {
     name: `refit ${count} waiting ${count === 1 ? "change" : "changes"}`,
     path: "/refit_pending",
-    payload: {}
+    payload,
+    blocking: false
   };
 }
 

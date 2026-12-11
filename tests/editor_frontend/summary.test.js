@@ -217,7 +217,8 @@ test("structural changes are staged through one route, levels by label", () => {
   assert.deepEqual(refitPendingTransition(1), {
     name: "refit 1 waiting change",
     path: "/refit_pending",
-    payload: {}
+    payload: {},
+    blocking: false
   });
   assert.equal(refitPendingTransition(3).name, "refit 3 waiting changes");
   assert.deepEqual(revertTransition(), {

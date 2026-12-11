@@ -1,11 +1,11 @@
 """Cancellable background jobs for the editor app.
 
-Run CV and Final fit take one fit per fold, or one fit on every row, so they
+Run CV, Final fit and Refit take one fit or many, so they
 run off the request thread, each on its own daemon thread, and the browser
 polls them by id. A job never holds the widget lock while it works: ``work``
 runs on state captured beforehand, and ``publish`` takes the lock itself and
 stores the result only if that state is still current. A cancel is a flag
-the work checks between steps (between folds for Run CV); once the work has
+the work checks between steps (folds, or a Refit's places); once the work has
 returned, publication can no longer be cancelled, so a cancelled job never
 publishes anything. A job that ends without publishing, cancelled or failed,
 calls its ``unpublished`` step before its status turns terminal. A finished job evicts the finished jobs of its kind
@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,8 +27,20 @@ from superglm.editor.io import jsonable
 _LOGGER = logging.getLogger(__name__)
 
 _ALREADY_RUNNING = "That job is already running. Wait for it, or cancel it first."
+_STILL_ENDING = "The jobs you stopped are still ending. Try again in a moment."
 _UNKNOWN_JOB = "Unknown job. It may have finished and been replaced by a newer one."
-_INTERNAL_ERROR = "internal editor error"
+INTERNAL_ERROR = "internal editor error"
+
+# The states a job moves to from each. ``stopping`` is a cancel its work has not met yet, and a
+# job ``publishing`` is past one; to the page both are ``"running"``.
+JOB_MOVES: Mapping[str, tuple[str, ...]] = {
+    "running": ("stopping", "publishing", "failed"),
+    "stopping": ("cancelled", "failed"),
+    "publishing": ("done", "failed"),
+    "done": (),
+    "failed": (),
+    "cancelled": (),
+}
 
 
 class JobCancelledError(Exception):
@@ -75,15 +87,21 @@ class JobRunner:
         """Run ``work`` on a new thread, then ``publish`` its value; return the job id.
 
         ``unpublished`` runs instead of a publication that never happened, on a cancel or a
-        failure, before the job's status says so.
+        failure, before the job's status says so. One job asked to stop keeps no other waiting;
+        two do, since each still holds its memory until it ends.
         """
         with self._condition:
             if self._closed:
                 raise RuntimeError("The job runner is closed.")
-            if any(
-                job["kind"] == kind and job["status"] == "running" for job in self._jobs.values()
-            ):
+            going = [
+                job["status"]
+                for job_id, job in self._jobs.items()
+                if job["kind"] == kind and not self._ended(job_id)
+            ]
+            if going.count("stopping") < len(going):
                 raise EditorValueError(_ALREADY_RUNNING)
+            if len(going) > 1:
+                raise EditorValueError(_STILL_ENDING)
             self._counter += 1
             job_id = f"{kind}-{self._counter}"
             flag = threading.Event()
@@ -95,8 +113,6 @@ class JobRunner:
                 "progress": [],
                 "result": None,
                 "error": None,
-                "cancel_requested": False,
-                "publishing": False,
                 "started_at": time.time(),
                 "finished_at": None,
             }
@@ -108,14 +124,16 @@ class JobRunner:
         ).start()
         return job_id
 
-    def status(self, job_id: str, *, wait: bool = False) -> dict[str, Any]:
+    def status(
+        self, job_id: str, *, wait: bool = False, timeout: float | None = None
+    ) -> dict[str, Any]:
         """Return a job's status; with ``wait``, first wait until it stops running."""
         with self._condition:
             self._require(job_id)
             if wait:
                 self._condition.wait_for(
-                    lambda: self._jobs.get(job_id, {}).get("status") != "running",
-                    timeout=self._wait_timeout,
+                    lambda: job_id not in self._jobs or self._ended(job_id),
+                    timeout=self._wait_timeout if timeout is None else timeout,
                 )
             return self._snapshot(self._require(job_id))
 
@@ -123,15 +141,10 @@ class JobRunner:
         """Ask a running job to stop at its next check; a finished job is left as it is."""
         with self._condition:
             job = self._require(job_id)
-            if job["status"] == "running" and not job["publishing"]:
+            if self._move(job_id, "stopping"):
                 self._flags[job_id].set()
-                job["cancel_requested"] = True
-                self._condition.notify_all()
-            return {
-                "job_id": job_id,
-                "status": job["status"],
-                "cancel_requested": job["cancel_requested"],
-            }
+            told = self._snapshot(job)
+            return {key: told[key] for key in ("job_id", "status", "cancel_requested")}
 
     def latest(self, kind: str) -> dict[str, Any] | None:
         """The most recently started job of ``kind``, or None."""
@@ -143,18 +156,28 @@ class JobRunner:
         """Ask every running job to stop; refuse new ones."""
         with self._condition:
             self._closed = True
-            for flag in self._flags.values():
-                flag.set()
+            for job_id in self._jobs:
+                self.cancel(job_id)
+
+    def _move(self, job_id: str, state: str) -> bool:
+        """Move a job to ``state``, the one way its status changes; False where it cannot."""
+        with self._condition:
+            job = self._jobs[job_id]
+            if state not in JOB_MOVES[job["status"]]:
+                return False
+            job["status"] = state
             self._condition.notify_all()
+            return True
+
+    def _ended(self, job_id: str) -> bool:
+        return not JOB_MOVES[self._jobs[job_id]["status"]]
 
     def _run(self, job_id, work, publish, flag: threading.Event, unpublished=None) -> None:
         context = JobContext(job_id, flag, lambda entry: self._append(job_id, entry))
         try:
             value = work(context)
-            with self._condition:
-                if flag.is_set():
-                    raise JobCancelledError
-                self._jobs[job_id]["publishing"] = True
+            if not self._move(job_id, "publishing"):
+                raise JobCancelledError
             result = publish(value)
         except JobCancelledError:
             self._finish_unpublished(job_id, unpublished, "cancelled")
@@ -162,7 +185,7 @@ class JobRunner:
             self._finish_unpublished(job_id, unpublished, "failed", error=exc.public_message)
         except Exception:
             _LOGGER.exception("Unhandled SuperGLM editor job error.")
-            self._finish_unpublished(job_id, unpublished, "failed", error=_INTERNAL_ERROR)
+            self._finish_unpublished(job_id, unpublished, "failed", error=INTERNAL_ERROR)
         else:
             self._finish(job_id, "done", result=result)
 
@@ -182,24 +205,12 @@ class JobRunner:
     def _finish(self, job_id: str, status: str, *, result=None, error: str | None = None) -> None:
         with self._condition:
             job = self._jobs[job_id]
-            job.update(
-                status=status,
-                result=jsonable(result),
-                error=error,
-                publishing=False,
-                finished_at=time.time(),
-            )
+            job.update(result=jsonable(result), error=error, finished_at=time.time())
+            self._move(job_id, status)
             self._flags.pop(job_id, None)
-            evicted = [
-                other_id
-                for other_id, other in self._jobs.items()
-                if other_id != job_id
-                and other["kind"] == job["kind"]
-                and other["status"] != "running"
-            ]
-            for other_id in evicted:
-                del self._jobs[other_id]
-            self._condition.notify_all()
+            kind = [other for other, its in self._jobs.items() if its["kind"] == job["kind"]]
+            for evicted in [other for other in kind if self._ended(other)][:-1]:
+                del self._jobs[evicted]
 
     def _require(self, job_id: str) -> dict[str, Any]:
         job = self._jobs.get(str(job_id))
@@ -209,8 +220,13 @@ class JobRunner:
 
     @staticmethod
     def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
-        snapshot = {key: value for key, value in job.items() if key != "publishing"}
-        snapshot["progress"] = list(job["progress"])
+        status = job["status"]
+        snapshot = {
+            **job,
+            "status": "running" if JOB_MOVES[status] else status,
+            "cancel_requested": status in ("stopping", "cancelled"),
+            "progress": list(job["progress"]),
+        }
         # The browser's clock may differ from this machine's, so it is told how long.
         snapshot["elapsed_s"] = (job["finished_at"] or time.time()) - job["started_at"]
         return jsonable(snapshot)

@@ -320,7 +320,7 @@ waiting), and re-applies hand edits on the terms it did not restructure as one m
 | Route | Body | Returns |
 |---|---|---|
 | `POST /stage` | `{operation, term, params, keep_reference, level_display}` | the structural envelope, without a fit |
-| `POST /refit_pending` | `{level_display}` | the structural envelope of the one fit |
+| `POST /refit_pending` | `{level_display, job_id?}` | the structural envelope of the one fit, or `{job}` while it runs |
 | `POST /note` | `{id, note}` | `{ok: true, state}` |
 | `POST /set_unseen` | `{term, unseen}` | the state snapshot |
 
@@ -430,12 +430,12 @@ unchanged.
 
 ## Background Jobs and Cross-validation
 
-Run CV and Final fit take one fit per fold, or one fit on every row, so they run as background
+Run CV, Final fit and Refit take one fit or many, so they run as background
 jobs (`jobs.py`), polled by id:
 
 | Route | Body | Returns |
 |---|---|---|
-| `POST /job_start` | `{kind}`, with `kind` either `"cv"` or `"final_fit"` | the job's status |
+| `POST /job_start` | `{kind}`, one of `"cv"`, `"final_fit"` and `"refit"` | the job's status |
 | `POST /job_status` | `{job_id, wait}` | `{job_id, kind, status, progress, result, error, cancel_requested, started_at, finished_at}` |
 | `POST /job_cancel` | `{job_id}` | `{job_id, status, cancel_requested}` |
 
@@ -444,6 +444,17 @@ while it works: its work runs on state captured when it starts, and its publish 
 lock and keeps the result only if the model revision is still the one it started from. A cancel
 is a flag the work checks between folds, so a cancelled job publishes nothing. A finished job
 evicts the finished jobs of its kind before it, so the runner keeps the last of each kind.
+`JOB_MOVES` is the table of a job's states, two of which the page reads as `"running"`:
+`"stopping"`, which also sets `cancel_requested`, and `"publishing"`.
+
+The page starts a Refit with `/refit_pending`, which waits half a second for the fit, so a quick
+one is a single request. A longer one answers `{job}`, and the page asks again
+with its `job_id` until the answer is the envelope, the refusal (HTTP 400) or a job asked to stop.
+Until then the editor's hold is `running` without the overlay, and `mutation.job` is what the pill
+beside Refit draws. A search tells `solvers/change_point_search.py`'s `on_refit` each place it
+comes to; that is where a job reports it and a cancel ends it. A page whose snapshot lists a
+running Refit (`jobs_running`) follows it the same way. `apply` in `staging.begin_refit` refuses a
+fit whose model or waiting changes have moved on.
 
 Cross-validation is an Assess entry (`cv`) rendered in `#reportPanel` inside `#assessView`.
 `report_payload` has a `"cv"` kind beside `"validation"`, `"final"` and `"diagnose"`; each report

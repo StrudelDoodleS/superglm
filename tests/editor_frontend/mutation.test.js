@@ -10,6 +10,9 @@ import { MUTATION, isHeld, moveMutation } from "../../src/superglm/editor/app/st
 
 const retry = { name: "drag", path: "/drag", payload: { term: "age" } };
 
+/** @type {import('../../src/superglm/editor/app/api/contracts.js').RefitJob} */
+const refitJob = { job_id: "refit-1", kind: "refit", status: "running", progress: [], result: null };
+
 /** @type {Record<MutationRequestState['status'], MutationRequestState>} */
 const MUTATIONS = {
   idle: { status: "idle", operation: null, error: null },
@@ -20,6 +23,7 @@ const MUTATIONS = {
 /** @type {Record<MutationEvent['type'], MutationEvent>} */
 const EVENTS = {
   hold: { type: "hold", operation: "collapse levels", blocking: false },
+  job: { type: "job", job: refitJob },
   pass: { type: "pass" },
   settle: { type: "settle" },
   fail: { type: "fail", operation: "drag", error: "network down", message: "network down", retry },
@@ -77,6 +81,7 @@ test("each state carries only what belongs to it", () => {
       } else if (mutation.status === "running") {
         assert.equal(typeof mutation.operation, "string");
         assert.equal(mutation.error, null);
+        assert.equal(mutation.job, type === "job" ? refitJob : undefined);
       } else {
         assert.equal(typeof mutation.operation, "string");
         assert.equal(typeof mutation.error, "string");

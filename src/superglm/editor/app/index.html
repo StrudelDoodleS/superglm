@@ -83,6 +83,17 @@
       </button>
     </div>
     <div class="app-actions" aria-label="Edit actions" data-popover-group>
+      <div id="refitPill" class="job-pill" data-ticks="" hidden>
+        <span data-pill-text role="status"></span>
+        <span class="job-pill-time" data-pill-time></span>
+        <button id="refitStop" class="job-pill-stop" type="button" aria-label="Stop the refit"
+          data-popover-title="Stop the refit"
+          data-popover-body="The model and the waiting changes stay as they are.">
+          <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18"></path>
+          </svg>
+        </button>
+      </div>
       <button id="refitPendingAction" class="refit-action" type="button"
         aria-label="Refit, nothing waiting" aria-keyshortcuts="R" data-popover-title="Refit"
         data-popover-body="Nothing is waiting. Collapse, Ungroup, Set reference, Make special, Back on the curve, the shapes and knots wait here for one refit."

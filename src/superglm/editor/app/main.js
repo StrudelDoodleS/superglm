@@ -149,7 +149,7 @@ import {
   renderJoinToggle,
   storeShapeJoin
 } from "./views/join_toggle.js";
-import { jobPillState, pillJob, renderJobPill } from "./views/job_pill.js";
+import { jobPillState, pillJob, refitPillState, renderJobPill } from "./views/job_pill.js";
 import { bindPopovers } from "./views/popover.js";
 import {
   bindSettingsPane,
@@ -222,6 +222,7 @@ const revertAction = document.getElementById("revertAction");
 const refreshAction = document.getElementById("refreshAction");
 const refitPendingAction = document.getElementById("refitPendingAction");
 const refitPendingCount = document.getElementById("refitPendingCount");
+const refitPill = document.getElementById("refitPill");
 const appShell = document.querySelector(".app-shell");
 const appBusyOverlay = document.getElementById("appBusyOverlay");
 const appBusyAnnouncement = document.getElementById("appBusyAnnouncement");
@@ -464,7 +465,8 @@ store.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(c
 const actions = createEditorActions({
   store,
   client: editorClient,
-  scheduleVisibleEvidence
+  scheduleVisibleEvidence,
+  onHeld: sayHeld
 });
 followGraphChoice(window, (value) => actions.takeGraphChoice(value));
 const evidenceTiming = createEvidenceTimingTracker({
@@ -1189,11 +1191,17 @@ async function runStructuralChange(descriptor) {
   return result.ok ? result.envelope : null;
 }
 
-// Whether a change is running and the editor must wait for it. An error from
-// an earlier change does not hold it: the state was read back from Python
-// when it failed, and the next change clears its banner.
+// Whether a change is running and the one asked for must wait for it, which the
+// status line says. An error from an earlier change does not hold the editor: the
+// state was read back from Python when it failed, and the next change clears its banner.
 function editorOccupied() {
-  return appBusyActive || store.getState().request.mutation.status === "running";
+  const occupied = appBusyActive || store.getState().request.mutation.status === "running";
+  if (occupied) sayHeld();
+  return occupied;
+}
+
+function sayHeld() {
+  statusNode.textContent = CHANGE_RUNNING;
 }
 
 // The Refit button and its R shortcut come here.
@@ -1203,12 +1211,24 @@ async function refitPending() {
   return runStructuralRefit(refitPendingTransition(count));
 }
 
+// A Refit running when the page loads, or that another page started: this one waits for it
+// too. The Assess window, which changes nothing, only re-reads its end.
+function followRefit(job) {
+  if (assessWindow || job.cancel_requested || store.getState().request.mutation.job?.job_id === job.job_id) return;
+  const count = selectPendingSteps(store.getState()).length;
+  void runStructuralRefit(refitPendingTransition(count, { job_id: job.job_id }));
+}
+
+document.getElementById("refitStop").addEventListener("click", () => {
+  const { job } = store.getState().request.mutation;
+  if (job) editorClient.jobCancel(job.job_id).catch((error) => actions.showNotice(error.message));
+});
+
 // A structural step loses nothing: Undo puts back the state before it, edits
 // included, so it runs without asking.
 async function runStructuralRefit(descriptor) {
   if (editorOccupied()) return { ok: false, skipped: true };
   stopContributionBuild();
-  summarySource.value = "selected";
   const operationStart = performance.now();
   const requestStart = performance.now();
   const milestones = {
@@ -1228,6 +1248,7 @@ async function runStructuralRefit(descriptor) {
       milestones.requestEnd = performance.now();
     },
     onPrimaryCommitted: () => {
+      summarySource.value = "selected";
       milestones.commitEnd = performance.now();
     },
     onPaintSettled: () => {
@@ -2159,8 +2180,9 @@ function selectAppBarRenderState(state) {
     redoLabel: snapshot?.undo_redo.redo ?? null,
     canRevert: Boolean(snapshot && revertAvailable(snapshot)),
     busy: state.request.mutation.status === "running",
-    // A blocking mutation is a fit: Refit, a structural step or a re-profile.
-    refitting: state.request.mutation.status === "running" && state.request.mutation.blocking === true,
+    // A blocking mutation is a fit, and so is a job: Refit, a structural step or a re-profile.
+    refitting: state.request.mutation.status === "running" &&
+      (state.request.mutation.blocking === true || state.request.mutation.job !== undefined),
     pendingCount: selectPendingSteps(state).length,
     refitReason: snapshot?.unavailable?.refit ?? null
   };
@@ -2292,6 +2314,13 @@ function sameSelectionState(next, previous) {
 function renderMutationBusy(mutation) {
   const active = mutation.status === "running" && mutation.blocking === true;
   setAppBusy(active, mutation.operation || "Working...", mutation.detail || "Starting...");
+  // What waited for the change may be tried again.
+  if (mutation.status !== "running" && statusNode.textContent === CHANGE_RUNNING) {
+    knotGestures?.say(null);
+    renderSelectionState(selectSelectionState(store.getState()));
+  }
+  renderJobPill(refitPill, refitPillState(mutation.job));
+  if (mutation.job) void peer?.sawJob({ id: mutation.job.job_id, phase: "started" });
 }
 
 function renderInteractionPreview(preview) {
@@ -2931,6 +2960,7 @@ const interactions = bindInteractions({
   svg,
   mode: interactionMode,
   wheelActive: () => chartFocus.isActive(svg),
+  changeHeld: editorOccupied,
   selectedTerm,
   currentTerm,
   currentSelection,
@@ -3247,6 +3277,7 @@ handleCount.addEventListener("change", async () => {
     term: selectedTerm(),
     count: Number(handleCount.value)
   });
+  updateHandleCount(currentTerm());  // a refused count is taken back
 });
 
 for (const button of document.querySelectorAll("button[data-op]")) {
@@ -3378,7 +3409,7 @@ jobPill?.addEventListener("click", () => {
 store.subscribe(
   (state) => state.remote.snapshot?.jobs_running ?? [],
   (jobs) => {
-    for (const job of jobs) cvTab.watch(job);
+    for (const job of jobs) job.kind === "refit" ? followRefit(job) : cvTab.watch(job);
   },
   (left, right) => left.map((job) => job.job_id).join() === right.map((job) => job.job_id).join()
 );

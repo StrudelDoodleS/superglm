@@ -2294,6 +2294,49 @@ test("a refused structural request shows Python's fixed sentence, not an uncerta
   assert.equal(store.getState().remote.snapshot?.model_revision, 4);
 });
 
+test("a Refit still running is asked after, with every other change held, until it lands or is stopped", async () => {
+  /** @param {number} place @param {Record<string, unknown>} [its] */
+  const at = (place, its = {}) => ({
+    job: { job_id: "refit-1", kind: "refit", status: "running", progress: [{ place, places: 28 }], ...its }
+  });
+  for (const [last, revision] of /** @type {const} */ ([[transitionEnvelope(), 7], [at(2, { cancel_requested: true }), 4]])) {
+    const answers = [at(1), new TypeError("Failed to fetch"), at(2), last];
+    /** @type {unknown[]} */
+    const asked = [];
+    let held = 0;
+    const store = createEditorStore(createInitialEditorState(snapshot(4)));
+    const actions = createEditorActions({
+      store,
+      client: {
+        postJSON: async (_path, payload) => {
+          asked.push([payload.job_id, store.getState().request.mutation.job?.progress[0].place]);
+          await actions.executeStateMutation({ name: "undo", path: "/op", payload: {} });
+          const answer = answers.shift();
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+        getState: async () => snapshot(4)
+      },
+      onHeld: () => { held += 1; },
+      setTimer: (callback) => { callback(); },
+      waitForPaint: async () => {}
+    });
+
+    const result = await actions.executeStructuralMutation({
+      name: "refit 1 waiting change", path: "/refit_pending", payload: {}, blocking: false
+    });
+
+    assert.equal(result.ok, revision === 7);
+    // The network lost the second, which was asked again.
+    assert.deepEqual(asked, [[undefined, undefined], ["refit-1", 1], ["refit-1", 1], ["refit-1", 2]]);
+    assert.equal(held, 4, "no Undo was sent, and the page said so");
+    const { remote, request } = store.getState();
+    assert.equal(remote.snapshot?.model_revision, revision);
+    assert.deepEqual(request.mutation, { status: "idle", operation: null, error: null });
+    assert.equal(request.recovery, null);
+  }
+});
+
 test("a Run CV result a note's answer brings first is asked for, never left at the old score", async () => {
   // Python's state and its Cross-validation score, which a finished Run CV moves.
   const python = { results: 0, score: 10 };

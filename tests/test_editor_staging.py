@@ -18,6 +18,7 @@ from superglm import Categorical, Spline, SuperGLM, collapse_levels
 from superglm.editor import EditorSession
 from superglm.editor import session as session_module
 from superglm.editor import staging as staging_module
+from superglm.editor import widget as widget_module
 from superglm.editor._types import new_step_id
 from superglm.editor.collapse import (
     clone_with_replaced_features,
@@ -1257,6 +1258,7 @@ def test_widget_http_refit_pending_applies_every_waiting_change_in_one_step(book
     model, _, _ = book
     session = _session(model)
     fits = _count_fits(monkeypatch)
+    monkeypatch.setattr(widget_module, "_REFIT_ANSWER_S", 60.0)
     widget = session.widget()
     try:
         _post_json(
@@ -1347,9 +1349,10 @@ def test_widget_http_refit_pending_answers_a_refusal_with_the_fixed_sentence(boo
     model, _, _ = book
     session = _session(model)
     widget = session.widget()
+    errors = [RuntimeError("not a refusal"), ValueError("solver failed")]
 
     def refused(*args, **kwargs):
-        raise ValueError("solver failed")
+        raise errors.pop()
 
     try:
         _post_json(
@@ -1357,9 +1360,12 @@ def test_widget_http_refit_pending_answers_a_refusal_with_the_fixed_sentence(boo
             {"operation": "collapse", "term": "brand", "params": {"levels": ["B10", "B11"]}},
         )
         monkeypatch.setattr(session_module, "fit_refit_model", refused)
+        monkeypatch.setattr(widget_module, "_REFIT_ANSWER_S", 60.0)
         assert _refused(f"{widget.url}/refit_pending", {}) == (
             "The refit was refused. Undo the last waiting change and try again."
         )
+        with pytest.raises(urllib.error.HTTPError, match="500"):
+            _post_json(f"{widget.url}/refit_pending", {})
     finally:
         widget.close()
     assert len(session.pending) == 1 and session.model is model

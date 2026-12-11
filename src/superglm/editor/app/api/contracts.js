@@ -927,8 +927,8 @@
  * @property {Record<string, unknown>} payload
  */
 /**
- * ``blocking`` is false for a change that fits nothing, such as a stage: no
- * busy overlay, and nothing goes inert.
+ * ``blocking`` is false for a change that fits nothing, such as a stage, and for Refit, which
+ * runs in the background: no busy overlay, and nothing goes inert.
  * @typedef {MutationDescriptor & {
  *   blocking?:boolean,
  *   onRequestSettled?:()=>void|Promise<void>,
@@ -993,10 +993,10 @@
 /**
  * The editor's hold, moved only by state/mutation.js: nothing running; a change that holds the
  * editor until it is answered, under the busy overlay (titled `operation`, with `detail`
- * beneath) when `blocking`; or a change that failed.
- * @typedef {{status:'idle', operation:null, error:null, blocking?:undefined, detail?:undefined}
- *   |{status:'running', operation:string, error:null, blocking?:boolean, detail?:string}
- *   |{status:'error', operation:string, error:string, blocking?:undefined, detail?:undefined}
+ * beneath) when `blocking`, with its `job` once a Refit has run for a while; or a change that failed.
+ * @typedef {{status:'idle', operation:null, error:null, blocking?:undefined, detail?:undefined, job?:undefined}
+ *   |{status:'running', operation:string, error:null, blocking?:boolean, detail?:string, job?:RefitJob}
+ *   |{status:'error', operation:string, error:string, blocking?:undefined, detail?:undefined, job?:undefined}
  * } MutationRequestState
  */
 /**
@@ -1033,6 +1033,11 @@
  * @property {boolean} [cancel_requested]
  * @property {number} [started_at]
  * @property {number} [elapsed_s]
+ */
+/**
+ * A Refit's status, in the answer to a /refit_pending that came before its end. ``progress`` holds
+ * the last place a search has come to, ``{place, places}``, if any.
+ * @typedef {Omit<JobStatus, 'kind'> & {kind:'refit'}} RefitJob
  */
 /**
  * @typedef {Object} CVFoldRow
