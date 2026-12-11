@@ -785,3 +785,117 @@ def test_the_payload_words_every_finding_with_labels(monkeypatch):
     assert payload["fits"][0]["findings"][0]["headline"] == (
         "Smoothing of 'mean:age shown' moved most."
     )
+
+
+def test_diagnose_keeps_three_parameter_groups_contiguous_in_predictor_order():
+    """A fold carrying an extra Dispersion term must not repeat the Dispersion heading after Power."""
+    from functools import partial
+
+    from superglm import TweedieLSS
+    from superglm.editor.display import fold_chart_display
+    from tests._lss_editor_fixtures import tweedie_case
+
+    case = tweedie_case()
+    family = TweedieLSS()
+    model = SuperLSS(
+        family,
+        family.mu(s("age", k=5)),
+        family.phi(s("age", k=4)),
+        family.p(s("age", k=4)),
+    ).fit(
+        case.X,
+        case.y,
+        lambdas={"mean:age#wiggle": 10.0, "dispersion:age#wiggle": 10.0, "power:age#wiggle": 10.0},
+    )
+    fold = fit_trace(model, fit_id="fold-1", label="Fold 1")
+    fold["terms"]["dispersion:extra"] = {
+        "edf": 1.5,
+        "lambda": 1.0,
+        "shape": "curve",
+        "at_limit": False,
+    }
+    payload = diagnose_tab_payload(
+        model,
+        folds=[fold],
+        source="",
+        display=partial(fold_chart_display, model=model),
+        model_revision=1,
+    )
+    assert [term["name"] for term in payload["terms"]] == [
+        "mean:age",
+        "dispersion:age",
+        "dispersion:extra",
+        "power:age",
+    ]
+    assert [term["group"] for term in payload["terms"]] == [
+        "Mean",
+        "Dispersion",
+        "Dispersion",
+        "Power",
+    ]
+    assert [term["group_key"] for term in payload["terms"]] == [
+        "mean",
+        "dispersion",
+        "dispersion",
+        "power",
+    ]
+
+
+def test_diagnose_distinct_predictors_with_shared_label_keep_separate_group_keys():
+    """Distinct predictors sharing a display label stay separated by group_key in Diagnose."""
+    import dataclasses
+    from functools import partial
+
+    from superglm import TweedieLSS
+    from superglm.editor.display import fold_chart_display
+    from tests._lss_editor_fixtures import tweedie_case
+
+    class _SharedLabelTweedie(TweedieLSS):
+        @property
+        def parameters(self):
+            mean, dispersion, power = super().parameters
+            return (
+                dataclasses.replace(dispersion, label="Scale"),
+                mean,
+                dataclasses.replace(power, label="Scale"),
+            )
+
+    case = tweedie_case()
+    family = _SharedLabelTweedie()
+    model = SuperLSS(
+        family,
+        family.phi(s("age", k=4)),
+        family.mu(s("age", k=5)),
+        family.p(s("age", k=4)),
+    ).fit(
+        case.X,
+        case.y,
+        lambdas={"mean:age#wiggle": 10.0, "dispersion:age#wiggle": 10.0, "power:age#wiggle": 10.0},
+    )
+    fold = fit_trace(model, fit_id="fold-1", label="Fold 1")
+    fold["terms"]["dispersion:extra"] = {
+        "edf": 1.5,
+        "lambda": 1.0,
+        "shape": "curve",
+        "at_limit": False,
+    }
+    payload = diagnose_tab_payload(
+        model,
+        folds=[fold],
+        source="",
+        display=partial(fold_chart_display, model=model),
+        model_revision=1,
+    )
+    assert [term["name"] for term in payload["terms"]] == [
+        "mean:age",
+        "dispersion:age",
+        "dispersion:extra",
+        "power:age",
+    ]
+    assert [term["group"] for term in payload["terms"]] == ["Mean", "Scale", "Scale", "Scale"]
+    assert [term["group_key"] for term in payload["terms"]] == [
+        "mean",
+        "dispersion",
+        "dispersion",
+        "power",
+    ]

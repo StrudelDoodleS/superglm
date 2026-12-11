@@ -1080,6 +1080,7 @@
  * @property {string} [label] how the tab names the term; its name when absent
  * @property {string} [short] its name within its group's list
  * @property {string|null} [group] the heading it is listed under; a SuperGLM term has none
+ * @property {string|null} [group_key] stable group identity; distinct predictors sharing a label keep separate headings
  * @property {'average'|'spread'|null} [role]
  * @property {'levels'|'continuous'} kind
  * @property {number[]|null} x

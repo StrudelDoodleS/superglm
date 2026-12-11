@@ -121,9 +121,13 @@ def _shown(view: SpliceModelView, key: str) -> Any:
     """How a splice term is named in the tab: as its piece shows it, with the piece named,
     since two pieces can hold a term on one column."""
     shown = fold_chart_display(key, view)
-    piece = PIECE_LABELS[view.piece_of(key)]
+    piece_id = view.piece_of(key)
+    piece = PIECE_LABELS[piece_id]
     group = piece if shown.group is None else f"{piece} · {shown.group}"
-    return replace(shown, label=f"{view.column_of(key)} · {group}", group=group)
+    group_key = piece_id if shown.group_key is None else f"{piece_id}:{shown.group_key}"
+    return replace(
+        shown, label=f"{view.column_of(key)} · {group}", group=group, group_key=group_key
+    )
 
 
 def splice_diagnose_payload(
@@ -146,6 +150,7 @@ def splice_diagnose_payload(
             "label": item.label,
             "short": item.short,
             "group": item.group,
+            "group_key": item.group_key,
             "role": item.role,
         }
         for key, item in sorted(shown.items(), key=lambda pair: pair[1].role == "spread")

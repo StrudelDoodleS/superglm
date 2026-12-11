@@ -49,7 +49,7 @@ import { clockText, foldColour } from "./cv_tab.js";
  * @property {string} title
  * @property {string} note
  * @property {DiagnoseFit[]} fits
- * @property {{name:string, label:string, short:string, group:string|null, role:string|null}[]} terms
+ * @property {{name:string, label:string, short:string, group:string|null, group_key?:string|null, role:string|null}[]} terms
  * @property {string} cost_label
  */
 
@@ -262,12 +262,13 @@ export function termMatrixMarkup(payload, selected) {
   const columns = payload.fits.map((fit) => `<th data-selected="${pressed(fit, selected)}">${escapeHTML(fit.label)}</th>`).join("");
   const span = payload.fits.length + 1;
   /** @type {string|null} */
-  let group = null;
+  let groupKey = null;
   const rows = payload.terms.map((term) => {
-    const heading = term.group && term.group !== group
+    const nextKey = term.group_key ?? term.group ?? null;
+    const heading = term.group && nextKey !== groupKey
       ? `<tr class="diagnose-group"><th colspan="${span}" data-role="${term.role ?? ""}">${escapeHTML(term.group)}</th></tr>`
       : "";
-    group = term.group;
+    groupKey = nextKey;
     const cells = payload.fits.map((fit) => cellMarkup(fit.terms[term.name])).join("");
     return `${heading}<tr><th scope="row" class="diagnose-term">${escapeHTML(term.short)}</th>${cells}</tr>`;
   }).join("");

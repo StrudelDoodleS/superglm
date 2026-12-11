@@ -561,15 +561,32 @@ def diagnose_tab_payload(
         for found in fit["findings"]:
             for field in ("headline", "observed", "question"):
                 found[field] = _name_terms(found[field], label_of)
+    seen_groups: dict[str | None, int] = {}
+    group_key_of = {key: getattr(shown[key], "group_key", None) for key in keys}
+    group_seen = {
+        key: seen_groups.setdefault(
+            group_key_of[key] if group_key_of[key] is not None else shown[key].group,
+            len(seen_groups),
+        )
+        for key in keys
+    }
     terms = [
         {
             "name": key,
             "label": shown[key].label,
             "short": shown[key].short,
             "group": shown[key].group,
+            "group_key": group_key_of[key],
             "role": shown[key].role,
         }
-        for key in sorted(keys, key=lambda key: shown[key].role == "spread")
+        for key in sorted(
+            keys,
+            key=lambda key: (
+                shown[key].role == "spread",
+                getattr(shown[key], "group_order", 0),
+                group_seen[key],
+            ),
+        )
     ]
     payload = {
         "report": "diagnose",

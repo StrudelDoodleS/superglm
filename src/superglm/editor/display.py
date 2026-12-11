@@ -392,8 +392,11 @@ class FoldTermDisplay:
 
     ``label`` names it anywhere and ``short`` within its ``group``'s list;
     ``transform`` turns its link-scale effect into the curve drawn, as the Editor
-    tab draws it, and ``value`` says what the curve shows. A term of a SuperGLM
-    has no group.
+    tab draws it, and ``value`` says what the curve shows. ``group_key`` identifies
+    the predictor group independently of its display label ``group``, so distinct
+    predictors that share a label stay separate; ``group_order`` is the parameter's
+    position in the model's family order (0 for an ungrouped SuperGLM term). A term
+    of a SuperGLM has no group.
     """
 
     label: str
@@ -402,6 +405,8 @@ class FoldTermDisplay:
     group: str | None = None
     role: Role | None = None
     value: str = "relativity"
+    group_order: int = 0
+    group_key: str | None = None
 
 
 def fold_chart_display(key: str, model: Any) -> FoldTermDisplay:
@@ -422,6 +427,9 @@ def fold_chart_display(key: str, model: Any) -> FoldTermDisplay:
         )
     parameter, column = _split(key)
     shown = parameter_display_for(lss, parameter)
+    order = next(
+        index for index, spec in enumerate(lss.family.parameters) if spec.name == parameter
+    )
     return FoldTermDisplay(
         label=f"{column} · {shown.label}",
         short=column,
@@ -429,6 +437,8 @@ def fold_chart_display(key: str, model: Any) -> FoldTermDisplay:
         group=shown.label,
         role=shown.role,
         value=term_y_label(lss, key),
+        group_order=order,
+        group_key=parameter,
     )
 
 

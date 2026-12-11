@@ -2,7 +2,8 @@
 
 ``edit(model, cv=result)`` hands the editor a :class:`CrossValidationResult`.
 The tab shows its fold scores and, when it kept its fold models, each
-term's relativities by fold, least stable first. Run CV replays the
+term's relativities by fold, grouped by predictor and least stable first
+within each. Run CV replays the
 result's own folds on the in-force structure with the hand edits put back
 on every fold: :class:`StoredFolds` feeds ``cross_validate`` the
 recorded indices, and its per-fold hook is where progress is reported and a
@@ -692,8 +693,9 @@ def fold_term_items(
     held: Collection[str] = (),
     display: Callable[[str], FoldTermDisplay] = _plain_display,
 ) -> list[dict[str, Any]]:
-    """One chart entry per term: the mean terms before the CV and overdispersion terms, and
-    within those the least stable first, then the terms ``held``.
+    """One chart entry per term: grouped in predictor order (the average parameter first,
+    then the remaining parameters in family order), and within each group the least stable
+    first, then those without a fold gap, then the terms ``held``.
 
     The in-force curve ("fit", and "edited" when edited) is drawn exactly as the
     Editor tab draws the term, a relativity (``display``'s transform), and each
@@ -711,7 +713,8 @@ def fold_term_items(
 
     ``display`` says how each term is shown (:class:`FoldTermDisplay`).
     """
-    items = []
+    entries: list[tuple[int, int, dict[str, Any]]] = []
+    seen_groups: dict[str | None, int] = {}
     for name, term in terms.items():
         grid = _term_grid(term)
         curves = {
@@ -720,25 +723,40 @@ def fold_term_items(
             if name in by_term
         }
         if grid is not None and curves:
-            items.append(_term_item(name, term, grid, curves, held=name in held, display=display))
-    items.sort(key=_least_stable_first)
-    return items
+            shown = display(name)
+            group_order = getattr(shown, "group_order", 0)
+            group_key = getattr(shown, "group_key", None)
+            group_id = group_key if group_key is not None else shown.group
+            group_seen = seen_groups.setdefault(group_id, len(seen_groups))
+            item = _term_item(name, term, grid, curves, held=name in held, shown=shown)
+            entries.append((group_order, group_seen, item))
+    entries.sort(
+        key=lambda entry: _least_stable_first(entry[2], group_order=entry[0], group_seen=entry[1])
+    )
+    return [item for _order, _seen, item in entries]
 
 
-def _least_stable_first(item: dict[str, Any]) -> tuple[bool, int, float, str]:
-    """CV and overdispersion terms after the rest; then measured terms by falling fold gap, those
+def _least_stable_first(
+    item: dict[str, Any],
+    *,
+    group_order: int = 0,
+    group_seen: int = 0,
+) -> tuple[bool, int, int, str, int, float, str]:
+    """Keep each predictor group contiguous in predictor order (average first, then the remaining
+    parameters in family order); within each group, measured terms by falling fold gap, those
     without one, and the held terms.
 
     By name within each. A fold gap is unavailable (NaN) where no fold shares
     a point with another, and NaN does not order against a number.
     """
     after_average = item["role"] == "spread"
+    group = item.get("group_key") or item.get("group") or ""
     if item["held"]:
-        return (after_average, 2, 0.0, item["name"])
+        return (after_average, group_order, group_seen, group, 2, 0.0, item["name"])
     fold_gap = item["fold_gap"]
     if fold_gap is None or not np.isfinite(fold_gap):
-        return (after_average, 1, 0.0, item["name"])
-    return (after_average, 0, -fold_gap, item["name"])
+        return (after_average, group_order, group_seen, group, 1, 0.0, item["name"])
+    return (after_average, group_order, group_seen, group, 0, -fold_gap, item["name"])
 
 
 def _term_item(
@@ -748,9 +766,8 @@ def _term_item(
     curves,
     *,
     held: bool,
-    display: Callable[[str], FoldTermDisplay],
+    shown: FoldTermDisplay,
 ) -> dict[str, Any]:
-    shown = display(name)
     weights = (
         np.ones(grid.order.size, dtype=np.float64)
         if term.weights is None
@@ -806,6 +823,7 @@ def _term_item(
         "label": shown.label,
         "short": shown.short,
         "group": shown.group,
+        "group_key": getattr(shown, "group_key", None),
         "role": shown.role,
         "value_label": shown.value,
         "display": shown.transform.to_payload(),

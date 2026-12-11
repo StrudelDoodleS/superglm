@@ -14,6 +14,7 @@ from superglm import (
     OrderedCategorical,
     Spline,
     SuperLSS,
+    TweedieLSS,
     cat,
     cross_validate,
     s,
@@ -41,6 +42,7 @@ from tests._lss_editor_fixtures import (
     lognormal_case,
     nb_case,
     open_case,
+    scalar_family_case,
     tweedie_case,
 )
 
@@ -219,6 +221,192 @@ def test_mean_terms_stay_first_even_when_a_theta_term_moves_most(nb_cv):
     plain = fold_term_items(terms, curves)
     assert [item["name"] for item in plain] == ["theta:age", "mean:age"]
     assert {item["group"] for item in plain} == {None}
+
+
+def test_three_parameter_tweedie_groups_stay_contiguous_in_predictor_order():
+    """Power and Dispersion both have role='spread'; interleaving fold_gaps must not repeat headings."""
+    case = tweedie_case()
+    family = TweedieLSS()
+    model = SuperLSS(
+        family,
+        family.mu(s("age", k=5), cat("region")),
+        family.phi(s("age", k=4), cat("region"), s("power", k=4)),
+        family.p(s("age", k=4), cat("region"), s("power", k=4)),
+    ).fit(
+        case.X,
+        case.y,
+        lambdas={
+            "mean:age#wiggle": 10.0,
+            "dispersion:age#wiggle": 10.0,
+            "dispersion:power#wiggle": 10.0,
+            "power:age#wiggle": 10.0,
+            "power:power#wiggle": 10.0,
+        },
+    )
+    session = edit(model, train_data=(case.X, case.y))
+
+    # Amplitudes chosen so Dispersion and Power fold_gaps would interleave under a role-only sort:
+    # dispersion:age (0.60) > power:age (0.35) > dispersion:region (0.10) > power:region (0.05).
+    amplitudes = {
+        "mean:age": 0.05,
+        "mean:region": 0.25,
+        "dispersion:age": 0.60,
+        "dispersion:region": 0.10,
+        "dispersion:power": 0.0,
+        "power:age": 0.35,
+        "power:region": 0.05,
+        "power:power": 0.20,
+    }
+    curves = {}
+    for fold in range(3):
+        by_term = {}
+        for key, term_obj in session.terms.items():
+            shape = np.linspace(-1.0, 1.0, term_obj.size)
+            values = term_obj.original_log_effect + amplitudes[key] * (fold - 1) * shape
+            if key == "power:power":
+                # Disjoint fold support gives fold_gap = NaN (unmeasured).
+                values = np.full(term_obj.size, np.nan)
+                values[fold] = 0.0
+            by_term[key] = values
+        curves[fold] = by_term
+
+    display = partial(fold_chart_display, model=session.model)
+    items = fold_term_items(session.terms, curves, held=("dispersion:power",), display=display)
+    by_name = {item["name"]: item for item in items}
+
+    # Confirm the measured fold_gaps across Dispersion and Power truly interleave.
+    assert (
+        by_name["dispersion:age"]["fold_gap"]
+        > by_name["power:age"]["fold_gap"]
+        > by_name["dispersion:region"]["fold_gap"]
+        > by_name["power:region"]["fold_gap"]
+    )
+    assert by_name["dispersion:power"]["held"] is True
+    assert np.isnan(by_name["power:power"]["fold_gap"])
+
+    expected_order = [
+        "mean:region",
+        "mean:age",
+        "dispersion:age",
+        "dispersion:region",
+        "dispersion:power",
+        "power:age",
+        "power:region",
+        "power:power",
+    ]
+    assert [item["name"] for item in items] == expected_order
+    assert [item["group"] for item in items] == [
+        "Mean",
+        "Mean",
+        "Dispersion",
+        "Dispersion",
+        "Dispersion",
+        "Power",
+        "Power",
+        "Power",
+    ]
+    assert [item["group_key"] for item in items] == [
+        "mean",
+        "mean",
+        "dispersion",
+        "dispersion",
+        "dispersion",
+        "power",
+        "power",
+        "power",
+    ]
+
+    # Even if terms are handed in reversed order, groups stay in the model's predictor order.
+    reversed_terms = dict(reversed(list(session.terms.items())))
+    reordered = fold_term_items(reversed_terms, curves, held=("dispersion:power",), display=display)
+    assert [item["name"] for item in reordered] == expected_order
+
+
+def test_distinct_predictors_with_shared_label_keep_separate_group_keys():
+    """Distinct predictors sharing a display label keep separate group keys in family order."""
+
+    class _SharedLabelTweedie(TweedieLSS):
+        @property
+        def parameters(self):
+            mean, dispersion, power = super().parameters
+            return (
+                dataclasses.replace(dispersion, label="Scale"),
+                mean,
+                dataclasses.replace(power, label="Scale"),
+            )
+
+    case = tweedie_case()
+    family = _SharedLabelTweedie()
+    model = SuperLSS(
+        family,
+        family.phi(s("age", k=4), cat("region")),
+        family.mu(s("age", k=5)),
+        family.p(s("age", k=4), cat("region")),
+    ).fit(
+        case.X,
+        case.y,
+        lambdas={
+            "mean:age#wiggle": 10.0,
+            "dispersion:age#wiggle": 10.0,
+            "power:age#wiggle": 10.0,
+        },
+    )
+    session = edit(model, train_data=(case.X, case.y))
+    amplitudes = {
+        "mean:age": 0.05,
+        "dispersion:age": 0.60,
+        "dispersion:region": 0.10,
+        "power:age": 0.35,
+        "power:region": 0.05,
+    }
+    curves = {
+        fold: {
+            key: term_obj.original_log_effect
+            + amplitudes[key] * (fold - 1) * np.linspace(-1.0, 1.0, term_obj.size)
+            for key, term_obj in session.terms.items()
+        }
+        for fold in range(3)
+    }
+    items = fold_term_items(
+        session.terms, curves, display=partial(fold_chart_display, model=session.model)
+    )
+    assert [item["name"] for item in items] == [
+        "mean:age",
+        "dispersion:age",
+        "dispersion:region",
+        "power:age",
+        "power:region",
+    ]
+    assert [item["group"] for item in items] == ["Mean", "Scale", "Scale", "Scale", "Scale"]
+    assert [item["group_key"] for item in items] == [
+        "mean",
+        "dispersion",
+        "dispersion",
+        "power",
+        "power",
+    ]
+
+
+def test_three_parameter_non_alphabetical_groups_follow_family_order():
+    """GeneralizedGammaLSS lists σ before Shape ('Shape' < 'σ' alphabetically)."""
+    case = scalar_family_case("GeneralizedGammaLSS", third=True)
+    session = open_case(case)
+    amplitudes = {"mean:age": 0.05, "scale:age": 0.10, "shape:age": 0.40}
+    curves = {
+        fold: {
+            key: term_obj.original_log_effect
+            + amplitudes[key] * (fold - 1) * np.linspace(-1.0, 1.0, term_obj.size)
+            for key, term_obj in session.terms.items()
+        }
+        for fold in range(3)
+    }
+    items = fold_term_items(
+        session.terms, curves, display=partial(fold_chart_display, model=session.model)
+    )
+    by_name = {item["name"]: item for item in items}
+    assert by_name["shape:age"]["fold_gap"] > by_name["scale:age"]["fold_gap"]
+    assert [item["name"] for item in items] == ["mean:age", "scale:age", "shape:age"]
+    assert [item["group"] for item in items] == ["Mean", "σ", "Shape"]
 
 
 @pytest.mark.parametrize(
