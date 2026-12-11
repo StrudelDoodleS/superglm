@@ -194,7 +194,8 @@ def _by_pair(
 
     A pair with either base, the first of its levels, is at 0.
     """
-    logs = {(a, b): 0.0 for a in first for b in second if a == first[0] or b == second[0]} | logs
+    at_base = {(a, b): 0.0 for a in first for b in second if a == first[0] or b == second[0]}
+    logs = {**at_base, **logs}
     rows = {a: np.array([logs.get((a, b), np.nan) for b in second]) for a in first}
     return rows, dict(zip(second, np.eye(len(second)), strict=True))
 

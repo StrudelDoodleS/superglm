@@ -250,6 +250,7 @@ def _table_rows(
     """
     first, second = sides
     # Along the first input, along the second, and the least their product may be.
+    tables: list[tuple[Any, Any, Any]]
     blocks: list[tuple[Any, Any, Any]] = []
     for rule in rules:
         if rule.kind in DIFFERENCES_KINDS:
