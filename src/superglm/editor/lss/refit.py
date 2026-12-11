@@ -155,5 +155,5 @@ def lss_probe_build(
             rules_must_hold=rules_must_hold,
         )
     if rules_must_hold:
-        _awaited_change_points((compiled,))
+        _awaited_change_points((compiled,), frame, resolved.geometry_values)
     _refuse_changed_penalties(lss, key, compiled)

@@ -250,8 +250,10 @@ def test_a_rule_holds_on_the_curve_a_theta_term_draws():
     step = session.stage_structural("rules", "theta:x", _change({"kind": "increasing"}, CAP))
     assert step.label == "set increasing & cap(0.8, 1.25) in theta:x"
     session.stage_structural("rules", "mean:area", _change(CAP))
+    session.stage_structural("rules", "mean:x", _change(points=[{"kind": "jump", "at": 4}]))
     session.refit_pending()
     payload = session_payload(session)
+    assert [(point["kind"], point["at"]) for point in payload["mean:x"]["points"]] == [("jump", 4)]
     drawn = np.array(payload["theta:x"]["y"])
     assert payload["theta:x"]["rules"]["text"] == "increasing & cap(0.8, 1.25)"
     assert (
@@ -270,7 +272,7 @@ def test_a_rule_holds_on_the_curve_a_theta_term_draws():
         ("area", _change({"kind": "increasing"}), "takes only a cap"),
         ("area", _change({"kind": "cap"}), "Give each rule its kind and numbers"),
         ("mean:x", _change({"kind": "increasing", "lo": 20}), "lies outside the feature's range"),
-        ("mean:x", _change(points=[{"kind": "jump", "at": 4}]), "does not fit a jump or a kink"),
+        ("mean:x", _change(points=[{"kind": "jump", "at": 20}]), "has rows on one side of it only"),
     ],
 )
 def test_what_a_term_cannot_take_is_refused_at_once_in_the_librarys_words(term, change, sentence):
