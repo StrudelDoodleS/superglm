@@ -36,7 +36,6 @@ from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.smoothing.derivatives import (
     LamlDerivativeError,
     LamlDerivatives,
-    _gradient_pass,
 )
 from superglm.distributional.smoothing.derivatives import (
     laml_derivatives as real_laml_derivatives,
@@ -303,69 +302,37 @@ def test_binned_stationary_fit_replays_the_stored_terminal_gradient(monkeypatch)
     assert np.all(np.isfinite(covariance))
 
 
-def test_a_gradient_stored_before_the_score_term_still_authenticates_the_replay(
-    stationary_case,
-) -> None:
-    """A model saved before the gradient kept the penalised score still gets its correction.
-
-    Such a model stored ``fs_gradient + v' beta_k / 2`` as its terminal gradient; the replay
-    adds ``-s' beta_k``, ``s`` the terminal fit's penalised score, which a fit within the inner
-    tolerance leaves nonzero. The stored gradient is rebuilt as that release formed it, and the
-    correction must form, equal to the one the fit's own stored gradient gives. Mutation
-    check: with the agreement held to the certificates alone it falls back to the conditional
-    covariance ("disagree with the stored terminal gradient"), as a 0.45.0 pickle did.
-    """
-    fitted, _ = stationary_case
-    arguments, options = _terminal_derivative_arguments(fitted)
-    gradient_pass = _gradient_pass(*arguments, **options)
-    legacy = gradient_pass.result.fs_gradient + 0.5 * (
-        gradient_pass.third_vector @ gradient_pass.coefficient_directions
-    )
-    assert not np.array_equal(legacy, gradient_pass.result.gradient)
-    assert fitted.smoothing is not None
+def _stored_gradient_moved(fitted, distance):
+    """The fit with its stored terminal gradient ``distance`` of the criterion's size away."""
+    smoothing = fitted.smoothing
+    moved = distance * smoothing.config.scale(smoothing.objective)
     smoothing = dataclasses.replace(
-        fitted.smoothing,
-        terminal_gradient=dict(zip(gradient_pass.result.names, legacy.tolist(), strict=True)),
+        smoothing,
+        terminal_gradient={k: v + moved for k, v in smoothing.terminal_gradient.items()},
     )
     state = dataclasses.replace(fitted.fit_state, smoothing=smoothing)
-    saved = DenseDistributionalModel(family=fitted.family, _fit_state=state)
+    return DenseDistributionalModel(family=fitted.family, _fit_state=state)
+
+
+def test_a_saved_fit_keeps_its_correction_where_its_rows_round_otherwise(stationary_case) -> None:
+    """On another processor or under another release, the replayed gradient differs from the
+    stored one by rounding. Mutation check: an agreement held to the certificates alone."""
+    fitted, _ = stationary_case
+    saved = _stored_gradient_moved(fitted, 1e-12)
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
         covariance = posterior_covariance(saved, kind="corrected")
     np.testing.assert_array_equal(covariance, posterior_covariance(fitted, kind="corrected"))
 
 
-def test_a_stored_gradient_between_the_two_formulas_is_refused(stationary_case) -> None:
-    """The replay accepts a stored gradient that agrees, within the certificates, with its own
-    gradient or with its gradient less the penalised score's term (the formula of releases up to
-    0.45.0), and nothing else.
-
-    A stored gradient halfway between the two matches neither, so the correction is unavailable
-    and the conditional covariance is returned with that cause. Mutation check: with an
-    allowance of ``2 |s|'|J_k|`` for the score term in place of the second comparison, the
-    halfway gradient authenticates and the correction is formed.
-    """
+@pytest.mark.pins_behaviour
+def test_a_stored_gradient_of_another_fit_is_refused(stationary_case) -> None:
+    """Pins that a stored gradient further than rounding from the replayed one leaves the
+    conditional covariance, with the cause."""
     fitted, _ = stationary_case
-    arguments, options = _terminal_derivative_arguments(fitted)
-    gradient_pass = _gradient_pass(*arguments, **options)
-    replayed = gradient_pass.result
-    legacy = replayed.fs_gradient + 0.5 * (
-        gradient_pass.third_vector @ gradient_pass.coefficient_directions
+    _assert_conditional_disclosure(
+        _stored_gradient_moved(fitted, 1e-6), "disagree with the stored terminal gradient"
     )
-    between = 0.5 * (legacy + replayed.gradient)
-    assert fitted.smoothing is not None
-    stored_certificate = fitted.smoothing.terminal_gradient_certificate
-    assert stored_certificate is not None
-    bound = replayed.gradient_certificate + [stored_certificate[name] for name in replayed.names]
-    assert np.any(np.abs(between - replayed.gradient) > bound)
-    assert np.any(np.abs(between - legacy) > bound)
-    smoothing = dataclasses.replace(
-        fitted.smoothing,
-        terminal_gradient=dict(zip(replayed.names, between.tolist(), strict=True)),
-    )
-    state = dataclasses.replace(fitted.fit_state, smoothing=smoothing)
-    saved = DenseDistributionalModel(family=fitted.family, _fit_state=state)
-    _assert_conditional_disclosure(saved, "disagree with the stored terminal gradient")
 
 
 def test_compact_fit_discloses_the_conditional_covariance(stationary_case) -> None:
