@@ -124,6 +124,8 @@ def test_every_reader_shows_the_break():
         "bm": True,
         "other": False,
     }
+    other = lss(point).fit(X, y).summary().set_index(["parameter", "term"])
+    assert np.isnan(other.loc[("mean", "bm"), "p_value"])
     marks = [x for x in model.plot("bm").axes[0].lines if x.get_label() == "Change point"]
     assert [x.get_xdata()[0] for x in marks] == [at]
     assert at in model.term_inference("bm").x
