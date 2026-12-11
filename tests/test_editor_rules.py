@@ -11,6 +11,7 @@ import superglm as sg
 from superglm.editor import EditorSession
 from superglm.editor.errors import EditorValueError
 from superglm.editor.payloads import pending_payload, session_payload
+from superglm.editor.server import _stage_params
 from superglm.features.constraint import ConstraintRules, rules_of
 from tests._lss_editor_fixtures import FitCase, open_case
 
@@ -98,7 +99,8 @@ def test_a_change_waits_and_its_refit_is_the_model_its_python_declares(term, cha
     session = _open()
     session.select_indices(term, [0])
     session.shift(term, 0.1)
-    step = session.stage_structural("rules", term, change)
+    posted = _stage_params({"params": json.loads(json.dumps(change))})
+    step = session.stage_structural("rules", term, posted)
 
     assert step.label == label
     assert _waiting(session, term) == waits

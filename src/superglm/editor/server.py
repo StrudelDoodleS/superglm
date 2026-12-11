@@ -590,8 +590,9 @@ def _stage_params(payload: dict[str, Any]) -> dict[str, Any]:
             parsed[name] = params[name]
     # The knot fields pass through as JSON gave them: the knot builder checks
     # each one and refuses with its fixed sentences.
-    # So do the basis fields, which the basis builder checks.
-    for name in ("count", "strategy", "alpha", "positions", "reset", "kind", "select"):
+    # So do the basis fields, and a term's rules and points, which their builders check.
+    knots = ("count", "strategy", "alpha", "positions", "reset")
+    for name in (*knots, "kind", "select", "rules", "points"):
         if name in params:
             parsed[name] = params[name]
     return parsed
