@@ -8,7 +8,7 @@ column, and {py:func}`~superglm.ti` and {py:func}`~superglm.interaction`
 declare interactions between terms already in that list: `interaction(a, b)`
 takes two declared terms (or a stretch from a term's `below`, `above` or
 `within`) and, as `constraint=`,
-[a rule on the interaction](../../how-to/specify-interactions.md#a-rule-on-an-interaction), and `interaction(spec)` takes an explicit specification. A family helper
+[a rule on the interaction](../../how-to/constrain-interactions.md#a-rule-on-an-interaction), and `interaction(spec)` takes an explicit specification. A family helper
 also takes a `{column: spec}` dict among its terms, one term per entry. The term
 helpers return {py:class}`~superglm.BoundTerm` (whose `below`, `above` and
 `within` return {py:class}`~superglm.TermStretch`, and whose `jump` and `kink` add
