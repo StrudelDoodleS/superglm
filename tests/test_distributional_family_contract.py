@@ -566,6 +566,19 @@ def test_initial_state_validates_shape_finiteness_and_owns_read_only_array() -> 
         InitialParameterState(np.array([[0.0, np.nan]]))
 
 
+def test_an_evaluation_copies_the_arrays_it_could_be_changed_through_and_no_others():
+    """Mutation check: an evaluation that copies every array."""
+    owned, writable = np.zeros(3), np.ones(3)
+    owned.setflags(write=False)
+    view = writable[:]
+    view.setflags(write=False)
+    evaluation = NaturalLikelihoodEvaluation(owned, writable, None, None)
+    assert evaluation.optimizing_log_likelihood is owned
+    assert not np.shares_memory(evaluation.parameter_independent_carrier, writable)
+    behind = NaturalLikelihoodEvaluation(owned, view, None, None).parameter_independent_carrier
+    assert not np.shares_memory(behind, writable)
+
+
 def test_natural_evaluation_owns_validated_raw_signed_hessian_contract() -> None:
     optimizing = np.array([-1.0, -2.0, -3.0])
     carrier = np.array([0.1, 0.2, 0.3])

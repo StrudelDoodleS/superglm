@@ -4,7 +4,7 @@ from math import factorial
 
 import numpy as np
 
-from superglm.distributional.kernels._common import UnrepresentableLawError, readonly
+from superglm.distributional.kernels._common import UnrepresentableLawError, readonly, whole_rows
 from superglm.distributional.kernels._declared import lomax as generated
 from superglm.distributional.kernels._declared_adapter import (
     ScalarJetResult,
@@ -49,16 +49,16 @@ def density_jets(y, theta, multiplier, *, order: int) -> ScalarJetResult:
                 values[zero, 0] = mass * ((-1) ** d * factorial(d - 1)) / s**d
                 values[zero, -1] = mass * ((-1) ** (d - 1) * factorial(d - 1)) / a**d
         valid[zero] = True
-    valid &= np.isfinite(y) & (y >= 0) & np.all(np.isfinite(theta) & (theta > 0), axis=1)
+        for values in result.jets:
+            valid &= np.isfinite(values) if values.ndim == 1 else whole_rows(np.isfinite(values))
+    valid &= np.isfinite(y) & (y >= 0) & whole_rows(np.isfinite(theta) & (theta > 0))
     # Powers through four and their reciprocals remain normal in this
     # admitted parameter range (2**+-800). Unlike a response appearing only
     # inside logratio, an unrestricted parameter can silently overflow an
     # intermediate power and leave a finite, incorrect zero derivative.
     # This is numerical admission, not a mathematical shape restriction.
     if order:
-        valid &= np.all((theta >= 2.0**-200) & (theta <= 2.0**200), axis=1)
-    for values in result.jets:
-        valid &= np.isfinite(values) if values.ndim == 1 else np.all(np.isfinite(values), axis=1)
+        valid &= whole_rows((theta >= 2.0**-200) & (theta <= 2.0**200))
     return ScalarJetResult(result.jets, result.carrier, valid)
 
 

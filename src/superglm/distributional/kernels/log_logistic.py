@@ -6,7 +6,7 @@ import numpy as np
 import scipy.linalg
 from scipy.special import expit
 
-from superglm.distributional.kernels._common import UnrepresentableLawError, readonly
+from superglm.distributional.kernels._common import UnrepresentableLawError, readonly, whole_rows
 from superglm.distributional.kernels._declared import log_logistic as generated
 from superglm.distributional.kernels._declared_adapter import (
     ScalarJetResult,
@@ -31,11 +31,9 @@ def carrier(y, multiplier):
 def density_jets(y, theta, multiplier, *, order):
     y, theta = np.asarray(y, dtype=float), np.asarray(theta, dtype=float)
     result = generated_density(generated, y, theta, multiplier, order=order)
-    valid = (
-        result.valid & np.isfinite(y) & (y > 0) & np.all(np.isfinite(theta) & (theta > 0), axis=1)
-    )
+    valid = result.valid & np.isfinite(y) & (y > 0) & whole_rows(np.isfinite(theta) & (theta > 0))
     if order:
-        valid &= np.all((theta >= 2.0**-200) & (theta <= 2.0**200), axis=1)
+        valid &= whole_rows((theta >= 2.0**-200) & (theta <= 2.0**200))
     return ScalarJetResult(result.jets, result.carrier, valid)
 
 
@@ -158,11 +156,11 @@ def window_jets(lower, upper, theta, *, order):
             )
         for target, source in zip(result, sub, strict=True):
             target[rows] = source
-    valid &= np.all(np.isfinite(theta) & (theta > 0), axis=1)
+    valid &= whole_rows(np.isfinite(theta) & (theta > 0))
     if order:
-        valid &= np.all((theta >= 2.0**-200) & (theta <= 2.0**200), axis=1)
+        valid &= whole_rows((theta >= 2.0**-200) & (theta <= 2.0**200))
     for channel in result:
-        valid &= np.isfinite(channel) if channel.ndim == 1 else np.all(np.isfinite(channel), axis=1)
+        valid &= np.isfinite(channel) if channel.ndim == 1 else whole_rows(np.isfinite(channel))
     return result, valid
 
 

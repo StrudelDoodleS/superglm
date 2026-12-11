@@ -91,6 +91,15 @@ def positive_weights(values: object, weight_semantics: WeightSemantics) -> NDArr
     return weights
 
 
+def whole_rows(mask: NDArray[np.bool_]) -> NDArray[np.bool_] | np.bool_:
+    """The rows of an ``(n, k)`` mask true throughout, or one True for them all.
+
+    The whole-array test costs a fraction of the row reduction it mostly saves.
+    """
+    everywhere = mask.all()
+    return everywhere if everywhere else mask.all(axis=1)
+
+
 def stacked_direction(
     direction: object,
     n_rows: int,
