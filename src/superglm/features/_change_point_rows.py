@@ -509,13 +509,17 @@ def check_combinations(
     total = math.prod(counts.values())
     if max(counts.values(), default=0) <= MAX_COMBINATIONS:
         shares = {name for on in owners.values() if len(on) > 1 for name in on}
-        together = joined(found[name].placeable for name in terms if name in shares)
-        for name, spec in terms.items():
-            with _naming(name):
-                _refuse_few_positions(
-                    spec, found[name], together if name in shares else found[name].placeable
-                )
-        total = len(together) * math.prod(counts[name] for name in counts if name not in shares)
+        groups: dict[Any, list] = {}
+        for name in terms:
+            on = inputs[name] if inputs and name in shares else (name,)
+            groups.setdefault(on, []).append(name)
+        total = 1
+        for names in groups.values():
+            together = joined(found[name].placeable for name in names)
+            total *= len(together)
+            for name in names:
+                with _naming(name):
+                    _refuse_few_positions(terms[name], found[name], together)
     if total > MAX_COMBINATIONS:
         *first, last = map(repr, counts)
         names = f"{', '.join(first)} and {last}" if first else last

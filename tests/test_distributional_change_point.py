@@ -25,6 +25,7 @@ from superglm.distributional.solver import change_points, shape
 from superglm.distributional.weights import WeightContract
 from superglm.editor import EditorSession
 from superglm.editor.lss.rules import rule_payload, term_rows
+from superglm.features import _change_point_rows
 from superglm.features import change_point as declarations
 from superglm.solvers import change_point_search, constrained_qp
 
@@ -648,6 +649,21 @@ def test_what_cannot_be_searched_is_refused(rules, why):
     X, y = gamma_book(n=400)
     with pytest.raises(ValueError, match=why):
         lss(sg.GammaLS(), mean={"x": spline(rules(), n_knots=40)}).fit_reml(X, y)
+
+
+def test_combinations_are_counted_an_input_at_a_time(monkeypatch):
+    X, y = gamma_book(n=400)
+    sizes, real = [], _change_point_rows.joined
+
+    def counted(possible):
+        sizes.append(len(together := real(possible)))
+        return together
+
+    monkeypatch.setattr(_change_point_rows, "joined", counted)
+    both = {name: spline(turn(sg.change_point()), n_knots=30) for name in ("x", "w")}
+    with pytest.raises(ValueError, match="1,024 combinations of positions"):
+        lss(sg.GammaLS(), mean=both, scale=both).fit_reml(X.assign(w=1.0 - X.x), y)
+    assert max(sizes) == 32
 
 
 def test_a_found_rule_the_term_cannot_hold_is_refused_and_not_dropped():
