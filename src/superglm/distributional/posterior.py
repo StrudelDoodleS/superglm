@@ -923,8 +923,9 @@ def posterior_parameters(
 
     A parameter its link keeps between two walls (a generalized Pareto shape, a
     Tweedie power, a two-piece skew) is drawn on its own scale instead, by the
-    delta method: ``g(eta_hat) + g'(eta_hat) (eta - eta_hat)`` clipped to the
-    walls, ``g`` the inverse link and ``eta_hat`` the row's fitted predictor.
+    delta method: ``g(eta_hat) + g'(eta_hat) (eta - eta_hat)``, ``g`` the inverse
+    link and ``eta_hat`` the row's fitted predictor, clipped at the lower wall
+    and reflected at the upper.
     The link only keeps the search inside the walls, and near one it is so flat
     that draws through it land on one wall or the other. On the parameter's own
     scale the likelihood is regular (Smith 1985, *Biometrika* 72, for the

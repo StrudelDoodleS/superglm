@@ -27,6 +27,7 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._links import between_walls
 from superglm.distributional.families._predictors import TweediePredictors
 from superglm.distributional.families._response_bounds import (
     ResponseBounds,
@@ -161,12 +162,9 @@ class BoundedPowerLink:
         return self.lower + (self.upper - self.lower) * probability
 
     def delta_inverse(self, eta: NDArray, eta_hat: NDArray) -> NDArray[np.float64]:
-        """``inverse``'s tangent at ``eta_hat``, read at ``eta`` and clipped inside the walls."""
-        return np.clip(
-            self.inverse(eta_hat) + self.deriv_inverse(eta_hat) * (eta - eta_hat),
-            np.nextafter(self.lower, self.upper),
-            np.nextafter(self.upper, self.lower),
-        )
+        """``inverse``'s tangent at ``eta_hat``, read at ``eta`` and kept between the walls."""
+        tangent = self.inverse(eta_hat) + self.deriv_inverse(eta_hat) * (eta - eta_hat)
+        return between_walls(tangent, self.lower, self.upper)
 
     def deriv(self, mu: NDArray) -> NDArray[np.float64]:
         values = self._interior_values(mu, name="derivative")

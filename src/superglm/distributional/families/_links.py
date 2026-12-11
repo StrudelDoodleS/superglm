@@ -33,6 +33,21 @@ def _finite_wall(value: object, *, name: str) -> float:
     return wall
 
 
+def between_walls(values: NDArray, lower: float, upper: float) -> NDArray[np.float64]:
+    """``values`` clipped at ``lower`` and reflected at ``upper``, strictly inside both.
+
+    Clipping at the upper wall of a generalized Pareto shape would leave many values a rounding
+    below 1, where the mean, ``scale / (1 - shape)``, is past ``1e15`` times the scale.
+    """
+    span = upper - lower
+    reflected = upper - np.abs(np.mod(values - lower, 2.0 * span) - span)
+    return np.clip(
+        np.where(values > upper, reflected, values),
+        np.nextafter(lower, upper),
+        np.nextafter(upper, lower),
+    )
+
+
 @dataclass(frozen=True)
 class BoundedLogitLink:
     """Logit between two configured walls: ``value = lower + (upper - lower) expit(eta)``.
@@ -91,12 +106,9 @@ class BoundedLogitLink:
         )
 
     def delta_inverse(self, eta: NDArray, eta_hat: NDArray) -> NDArray[np.float64]:
-        """``inverse``'s tangent at ``eta_hat``, read at ``eta`` and clipped inside the walls."""
-        return np.clip(
-            self.inverse(eta_hat) + self.deriv_inverse(eta_hat) * (eta - eta_hat),
-            np.nextafter(self.lower, self.upper),
-            np.nextafter(self.upper, self.lower),
-        )
+        """``inverse``'s tangent at ``eta_hat``, read at ``eta`` and kept between the walls."""
+        tangent = self.inverse(eta_hat) + self.deriv_inverse(eta_hat) * (eta - eta_hat)
+        return between_walls(tangent, self.lower, self.upper)
 
     def deriv(self, mu: NDArray) -> NDArray[np.float64]:
         values = self._interior(mu, name="derivative")

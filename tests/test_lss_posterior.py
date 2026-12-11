@@ -421,17 +421,21 @@ def test_draws_of_a_parameter_at_its_wall_stay_there(parameter) -> None:
     assert np.all(np.abs(drawn - estimate) < margin)
 
 
-def test_draws_of_a_tail_shape_near_its_wall_spread_as_the_shapes_own_law() -> None:
-    """Near 0 the shape's estimate has standard error ``(1 + shape) / sqrt(n)`` on its own scale
-    (Smith 1985), clipped at 0. Through the link the top twentieth of the draws passed 0.9."""
+@pytest.mark.parametrize("shape", [0.02, 0.9])
+def test_draws_of_a_tail_shape_near_a_wall_spread_as_the_shapes_own_law(shape) -> None:
+    """The shape's estimate has standard error ``(1 + shape) / sqrt(n)`` on its own scale (Smith
+    1985), clipped at 0 and reflected at 1. Through the link the top twentieth of the draws about
+    0.02 passed 0.9. Draws clipped at 1 have a mean of ``scale / (1 - shape)`` past 1e15."""
     n = 300
     family = GeneralizedParetoLSS()
-    y = 1000.0 * stats.genpareto.ppf((np.arange(n) + 0.5) / n, 0.02)
+    y = 1000.0 * stats.genpareto.ppf((np.arange(n) + 0.5) / n, shape)
     estimate, drawn = _parameter_draws(family, [family.scale(), family.shape()], y, "shape", 2000)
-    assert 0.0 < estimate < 0.03
-    p = [0.05, 0.5, 0.95]
-    law = np.maximum(estimate + stats.norm.ppf(p) * (1.0 + estimate) / np.sqrt(n), 0.0)
+    assert abs(estimate - shape) < 0.01
+    p, quantiles = [0.05, 0.5, 0.95], stats.norm.ppf((np.arange(10_000) + 0.5) / 10_000)
+    law = np.maximum(estimate + quantiles * (1.0 + estimate) / np.sqrt(n), 0.0)
+    law = np.quantile(1.0 - np.abs(1.0 - law), p)
     np.testing.assert_allclose(np.quantile(drawn, p), law, rtol=0.0, atol=0.015)
+    assert np.mean(1.0 / (1.0 - drawn)) < 100.0 / (1.0 - estimate)
 
 
 @pytest.mark.pins_behaviour
