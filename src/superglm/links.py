@@ -50,6 +50,9 @@ class Link(Protocol):
         protection (``stabilize_eta``; a band of plus or minus 20).
         multiplicative — the mean is ``exp(eta)``, so an effect on the predictor
         multiplies it (False).
+        delta_inverse — ``(eta, eta_hat) -> theta``, for a link that keeps a
+        parameter between two walls: what a posterior draw ``eta`` about the
+        fitted ``eta_hat`` becomes (none: the draw goes through ``inverse``).
     Each is read from the link's class (``_utils.declared``), so an object that
     forwards attribute reads to a shipped link takes the defaults.
 
@@ -187,6 +190,21 @@ def eta_domain_text(link: object) -> str:
     if np.isfinite(high):
         return f"below {bound(high)}"
     return "anywhere"
+
+
+def between_walls(values: NDArray, lower: float, upper: float) -> NDArray[np.float64]:
+    """``values`` clipped at ``lower`` and reflected at ``upper``, strictly inside both.
+
+    Clipping at the upper wall of a generalized Pareto shape would leave many values a rounding
+    below 1, where the mean, ``scale / (1 - shape)``, is past ``1e15`` times the scale.
+    """
+    span = upper - lower
+    reflected = upper - np.abs(np.mod(values - lower, 2.0 * span) - span)
+    return np.clip(
+        np.where(values > upper, reflected, values),
+        np.nextafter(lower, upper),
+        np.nextafter(upper, lower),
+    )
 
 
 class LogLink:

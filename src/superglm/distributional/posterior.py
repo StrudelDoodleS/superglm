@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 from scipy import linalg
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._utils import declared
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
     lss_corrected_covariance_nonstationary_message,
@@ -920,6 +921,19 @@ def posterior_parameters(
     that pushes several sets of draws to the same rows: the parameters then
     come as one block of every row, from the same products.
 
+    A parameter its link keeps between two walls (a generalized Pareto shape, a
+    Tweedie power, a two-piece skew) is drawn on its own scale instead, by the
+    delta method: ``g(eta_hat) + g'(eta_hat) (eta - eta_hat)``, ``g`` the inverse
+    link and ``eta_hat`` the row's fitted predictor, clipped at the lower wall
+    and reflected at the upper.
+    The link only keeps the search inside the walls, and near one it is so flat
+    that draws through it land on one wall or the other. On the parameter's own
+    scale the likelihood is regular (Smith 1985, *Biometrika* 72, for the
+    generalized Pareto shape). This is a first-order approximation made row by
+    row. At the wall itself the fit has no curvature on the link scale, so the
+    draws hold the parameter there and do not carry its uncertainty; at
+    covariate values unlike any the fit saw, they can still be too wide.
+
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that
     parameter: that cell is NaN. A splice's reading pushes each piece's draw
@@ -1000,21 +1014,31 @@ def _posterior_blocks(
         # Design blocks leave out the unseen-level and population-level notices, since each would
         # count only its own rows; one whole-frame prediction gives them as a prediction would.
         fitted._predict_eta_resolved(fitted.prediction_coefficients, frame, resolved_offsets)
-    coefficients = draws.coefficients
     parameters = fitted.family.parameters
     if shift is not None:
         shift = np.asarray(shift, dtype=np.float64)
         if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
             raise ValueError("shift must be finite, one value per row and parameter")
 
+    def predictors(coefficients: NDArray, rows: slice, design: NDArray, index: int) -> NDArray:
+        state = layout.predictors[index]
+        eta = coefficients[:, state.coefficient_slice] @ design.T
+        eta += resolved_offsets[state.name][rows][None, :]
+        if shift is not None:
+            eta += shift[rows, index][None, :]
+        return eta
+
     def pushforward(rows: slice, local: dict[str, NDArray]) -> list[tuple[NDArray, NDArray]]:
         pieces = []
         for index, state in enumerate(layout.predictors):
-            eta = coefficients[:, state.coefficient_slice] @ local[state.name].T
-            eta += resolved_offsets[state.name][rows][None, :]
-            if shift is not None:
-                eta += shift[rows, index][None, :]
+            design = local[state.name]
+            eta = predictors(draws.coefficients, rows, design, index)
             values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
+            delta_inverse = cast("Callable | None", declared(state.link, "delta_inverse"))
+            if delta_inverse is not None:
+                # Kept between two walls: drawn on its own scale, about the fitted predictor.
+                fit = predictors(fitted.prediction_coefficients[None, :], rows, design, index)
+                values = delta_inverse(eta, fit)
             if not np.all(parameters[index].support.contains(values)):
                 raise ValueError(f"Posterior draws put {state.name} outside its supported range")
             pieces.append((values.reshape(draws.n_draws, -1), outside.reshape(draws.n_draws, -1)))

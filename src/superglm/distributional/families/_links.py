@@ -18,7 +18,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy.special import expit
 
-from superglm.links import IdentityLink, LogLink
+from superglm.links import IdentityLink, LogLink, between_walls
 
 
 def _finite_wall(value: object, *, name: str) -> float:
@@ -89,6 +89,11 @@ class BoundedLogitLink:
             np.nextafter(self.lower, self.upper),
             np.nextafter(self.upper, self.lower),
         )
+
+    def delta_inverse(self, eta: NDArray, eta_hat: NDArray) -> NDArray[np.float64]:
+        """``inverse``'s tangent at ``eta_hat``, read at ``eta`` and kept between the walls."""
+        tangent = self.inverse(eta_hat) + self.deriv_inverse(eta_hat) * (eta - eta_hat)
+        return between_walls(tangent, self.lower, self.upper)
 
     def deriv(self, mu: NDArray) -> NDArray[np.float64]:
         values = self._interior(mu, name="derivative")

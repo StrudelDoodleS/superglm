@@ -71,7 +71,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import Link, LogLink
+from superglm.links import Link, LogLink, between_walls
 
 
 def _tweedie_variance(
@@ -159,6 +159,11 @@ class BoundedPowerLink:
     def inverse(self, eta: NDArray) -> NDArray[np.float64]:
         probability = expit(np.asarray(eta, dtype=np.float64))
         return self.lower + (self.upper - self.lower) * probability
+
+    def delta_inverse(self, eta: NDArray, eta_hat: NDArray) -> NDArray[np.float64]:
+        """``inverse``'s tangent at ``eta_hat``, read at ``eta`` and kept between the walls."""
+        tangent = self.inverse(eta_hat) + self.deriv_inverse(eta_hat) * (eta - eta_hat)
+        return between_walls(tangent, self.lower, self.upper)
 
     def deriv(self, mu: NDArray) -> NDArray[np.float64]:
         values = self._interior_values(mu, name="derivative")

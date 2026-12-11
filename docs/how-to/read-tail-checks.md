@@ -53,7 +53,7 @@ the same rows, and a band from 99 redraws of the rows from the splice. The split
 Each value above `u` goes on its own row's tail scale, `-log(S(y) / S(u))`, which is standard
 exponential when the tail is right whatever the row's inputs. The points are drawn against exponential
 quantiles. These are the 6,000 held-out rows, so the band's level comes from 99 redraws of the tail's
-coefficients from its posterior: 0.00121 per point, against 0.00161 for known parameters.
+coefficients from its posterior: 0.00116 per point, against 0.00161 for known parameters.
 
 ```{raw} html
 <div class="sg-marked" data-marked-chart>
@@ -66,7 +66,7 @@ coefficients from its posterior: 0.00121 per point, against 0.00161 for known pa
       <li class="sg-marked__item" data-kind="fine" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>On the line, inside the band</strong><span class="sg-marked__tag">fine</span></div><p>The 238 values above 10,000 in the 6,000 held-out rows follow the exponential quantiles: 0 of 238 lie outside the band.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The band is tight at the bottom</strong><span class="sg-marked__tag">note</span></div><p>Many values share the bottom of the line, so the band is narrow there and a bend at this end is the first sign of a wrong shape.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>A run above the line can be luck</strong><span class="sg-marked__tag">note</span></div><p>From about the third exponential quantile the points sit above the dashed line but inside the band: with this few values that far out, a run like this is what a right tail draws now and then.</p></div></li>
-      <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The last few points</strong><span class="sg-marked__tag">ignore</span></div><p>The largest value, 6.37 at the exponential quantile 5.84, has a band from 3.48 to 12.89. One or two points this far out cannot settle the tail.</p></div></li>
+      <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The last few points</strong><span class="sg-marked__tag">ignore</span></div><p>The largest value, 6.37 at the exponential quantile 5.84, has a band from 3.48 to 12.93. One or two points this far out cannot settle the tail.</p></div></li>
     </ol>
   </div>
   <script type="application/json" class="sg-marked__data">
@@ -76,7 +76,7 @@ coefficients from its posterior: 0.00121 per point, against 0.00161 for known pa
   "rings": [
     {"id": 1, "kind": "fine", "cx": 379, "cy": 521, "rx": 117, "ry": 90, "r": 0, "bx": 379, "by": 633},
     {"id": 2, "kind": "note", "cx": 127, "cy": 685, "rx": 28, "ry": 28, "r": 0, "bx": 127, "by": 635},
-    {"id": 3, "kind": "note", "cx": 584, "cy": 359, "rx": 91, "ry": 163, "r": 0, "bx": 469, "by": 359},
+    {"id": 3, "kind": "note", "cx": 584, "cy": 359, "rx": 91, "ry": 164, "r": 0, "bx": 469, "by": 359},
     {"id": 4, "kind": "ignore", "cx": 853, "cy": 172, "rx": 171, "ry": 99, "r": 0, "bx": 853, "by": 293}
   ]
 }
