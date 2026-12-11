@@ -64,6 +64,50 @@ glm = sg.SuperGLM(family="poisson", terms=terms)
 See [An interaction on part of a term](specify-interactions.md#an-interaction-on-part-of-a-term)
 for how stretches work in `SuperGLM` and `SuperLSS`.
 
+To have the fit find where an interaction stops, end its stretch at
+`sg.change_point()`. In this simulated book, area C claims more up to age 40:
+
+```python
+import numpy as np
+import pandas as pd
+
+import superglm as sg
+
+rng = np.random.default_rng(3)
+df = pd.DataFrame({"age": rng.integers(18, 86, 40_000).astype(float)})
+df["area"] = rng.choice(["A", "B", "C"], len(df))
+extra = 0.6 * (df["area"] == "C") * (df["age"] < 40)
+y = rng.poisson(np.exp(-1.2 + extra)).astype(float)
+
+turn = sg.change_point()
+age, area = sg.s("age", k=16), sg.cat("area", base="A")
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[age, area, sg.interaction(age.below(turn), area)],
+)
+model.fit_reml(df, y)
+print(" ".join(model.change_point(turn).sentences))
+```
+
+> Change point on age: 44.8, of the 14 positions searched, from 22.47 to 80.53.
+> 44.8 gives the longest interaction-free stretch within 3.84 of the best.
+> Positions that fit about as well (within 3.84): 44.8, 49.27, 53.73, 58.2,
+> 62.67. Standard errors take the position as given and do not account for the
+> search.
+
+A wider interaction can follow whatever a narrower one does, so the fit takes
+the narrowest that fits about as well as the best. It tries the interior knots of
+the spline, or the levels between an ordered term's first and last, all at the
+smoothing chosen with the interaction at its widest. The model is then fitted as
+if you had typed the place. The interaction fades to 1.0 smoothly, so its end
+lies a little past the last difference; more knots place it more finely.
+
+The same `turn` can also end the term's own rule, as in
+`C.decreasing.below(turn) & C.flat.above(turn)`, or a second interaction. It has
+one place in all of them.
+
 `ti` also joins two smooths by column name, `interaction(spec)` takes any
 explicit interaction class, and a family helper takes a dict and interactions
 together.
