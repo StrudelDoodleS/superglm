@@ -87,7 +87,12 @@ from superglm.solvers.irls_direct._qp import (
     _IRLSDirectQPStep,
     _solve_constrained_qp_with_cold_retry,
 )
-from superglm.solvers.mode_score import centred_data_score, centred_warm_start, linear_predictor
+from superglm.solvers.mode_score import (
+    centred_data_score,
+    centred_matvec,
+    centred_warm_start,
+    linear_predictor,
+)
 from superglm.solvers.working_rows import coefficient_working_rows
 from superglm.types import GroupSlice, stack_group_constraints
 
@@ -515,13 +520,15 @@ class _Refits:
             gain = step @ hessian @ step + shift * rows.sum()
             if not (end.converged and gain < last / 4.0):
                 return None
-            shift -= mean @ step
-            beta, intercept, active = end.beta, intercept + shift, end.active_set
-            if gain <= _SMALL * self.scale:
-                break
-            eta = eta + dm.matvec(step) + shift
+            beta, active = end.beta, end.active_set
+            intercept = intercept + shift - mean @ step
+            ended = gain <= _SMALL * self.scale
+            if outside is not None or not ended:
+                eta = eta + centred_matvec(dm, step, mean) + shift
             if outside is not None and outside(eta, self.weights):
                 return None
+            if ended:
+                break
             mu, weights, residual = self.scored(eta)
             rows = weights * residual
             score = centred_data_score(dm, rows, mean)
