@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -22,6 +23,21 @@ from superglm.distributional.results.endpoint_evidence import (
 )
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.telemetry import CurvatureTelemetry
+from superglm.solvers._structured.arrow import (
+    Arrow,
+    ArrowInverse,
+    ArrowProduct,
+    ArrowRank,
+    Matrix,
+    by_blocks,
+    decompose_arrow,
+    frobenius_norm,
+    is_finite,
+    kept,
+    reads_in_full,
+    row_counts,
+    scaled,
+)
 from superglm.solvers._structured.retired import module_getattr
 from superglm.solvers.rank import RankDecomposition, decompose_gram
 
@@ -89,8 +105,14 @@ class RetainedCoordinates:
     def constraint_basis(self) -> NDArray[np.float64]:
         return np.eye(self.dropped.size)[:, self.dropped]
 
+    def normals(self, transform) -> NDArray[np.float64]:
+        return np.linalg.qr(transform(self.constraint_basis))[0]
+
     def reduce_vector(self, values: NDArray) -> NDArray[np.float64]:
         return np.asarray(values, dtype=np.float64)[~self.dropped]
+
+    def reduce_magnitudes(self, values: NDArray) -> NDArray[np.float64]:
+        return self.reduce_vector(values)
 
     def reduce_matrix(self, values: NDArray) -> NDArray[np.float64]:
         kept = ~self.dropped
@@ -105,15 +127,15 @@ class RetainedCoordinates:
 def _score_within_rounding_floor(
     *,
     config: DenseSolverConfig,
-    penalty: NDArray,
+    penalty: Matrix,
     coefficients: NDArray,
     score: NDArray,
-    penalized_curvature: NDArray,
+    penalized_curvature: Matrix,
     face: PenaltyFace | RetainedCoordinates | None,
     objective: float,
     tolerance: float,
     score_units: ScoreUnits | None = None,
-    score_normals: NDArray | None = None,
+    score_normals: Matrix | None = None,
 ) -> bool:
     """Return whether the retained score is within its rounding floor and moves nothing.
 
@@ -146,19 +168,18 @@ def _score_within_rounding_floor(
     in the equilibrated coordinates the certificate works in.
     """
     unit_roundoff = 0.5 * np.finfo(np.float64).eps
-    penalty = np.asarray(penalty, dtype=np.float64)
     absolute_score = np.abs(np.asarray(score, dtype=np.float64))
-    nonzeros = np.count_nonzero(penalty, axis=1)
+    nonzeros = row_counts(penalty)
     width = absolute_score.size
     retained_score = score if face is None else face.reduce_vector(score)
     with np.errstate(over="ignore", invalid="ignore"):
         row_gamma = nonzeros * unit_roundoff / (1.0 - nonzeros * unit_roundoff)
-        floor = row_gamma * (np.abs(penalty) @ np.abs(np.asarray(coefficients, dtype=np.float64)))
+        floor = row_gamma * (abs(penalty) @ np.abs(np.asarray(coefficients, dtype=np.float64)))
         floor += unit_roundoff / (1.0 - unit_roundoff) * absolute_score
         roundings = int(np.max(nonzeros, initial=0)) + 4
         if face is not None:
             reduction = width * unit_roundoff / (1.0 - width * unit_roundoff)
-            floor = np.abs(face.null_basis).T @ (floor + reduction * absolute_score)
+            floor = face.reduce_magnitudes(floor + reduction * absolute_score)
             roundings += width + 2
         # Every term is nonnegative, so the computed floor is at most gamma_m
         # low for the m roundings that formed it; restore it outward.
@@ -319,16 +340,15 @@ class SolverIteration:
     solve_residual: float
 
 
-def _readonly_finite(values: NDArray, *, name: str) -> NDArray[np.float64]:
+def _readonly_finite(values: Matrix, *, name: str) -> Matrix:
+    if isinstance(values, Arrow | ArrowInverse):
+        if not is_finite(values):
+            raise ValueError(f"{name} must contain only finite values")
+        return values
     result = np.asarray(values, dtype=np.float64)
-    if is_frozen(result) and result.flags.c_contiguous and np.all(np.isfinite(result)):
-        return result
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values")
-    base = result.base
-    while isinstance(base, np.ndarray):
-        base = base.base
-    if isinstance(base, bytes):
+    if is_frozen(result) and result.flags.c_contiguous:
         return result  # published already: nothing can write to its memory
     return np.frombuffer(result.tobytes(order="C"), dtype=result.dtype).reshape(result.shape)
 
@@ -337,7 +357,7 @@ def _newton_decrement_is_certified(
     *,
     config: DenseSolverConfig,
     score: NDArray[np.float64],
-    penalized_curvature: NDArray[np.float64],
+    penalized_curvature: Matrix,
     penalized_objective: float,
     face: PenaltyFace | RetainedCoordinates | None,
     tolerance: float,
@@ -356,13 +376,23 @@ def _newton_decrement_is_certified(
     else:
         optimization_score = face.reduce_vector(score)
         optimization_curvature = face.reduce_matrix(penalized_curvature)
-    try:
-        decomposition = decompose_gram(
-            optimization_curvature,
-            residual_tol=config.residual_tolerance,
+    decomposition = inverse_norm_bound = None
+    if isinstance(optimization_curvature, Arrow):
+        decomposition = decompose_arrow(
+            optimization_curvature, residual_tol=config.residual_tolerance
         )
-    except (TypeError, ValueError, RuntimeError, np.linalg.LinAlgError):
-        return False
+        if decomposition is not None:
+            inverse_norm_bound = decomposition.inverse_norm_bound()
+        if inverse_norm_bound is None:
+            decomposition, optimization_curvature = None, optimization_curvature.toarray()
+    if decomposition is None:
+        try:
+            decomposition = decompose_gram(
+                optimization_curvature,
+                residual_tol=config.residual_tolerance,
+            )
+        except (TypeError, ValueError, RuntimeError, np.linalg.LinAlgError):
+            return False
     if (
         decomposition.rank != len(optimization_score)
         or decomposition.rank_truncated
@@ -382,12 +412,11 @@ def _newton_decrement_is_certified(
     if scales.shape != (dimension,) or not np.all(np.isfinite(scales)) or np.any(scales <= 0.0):
         return False
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        scale_outer = np.outer(scales, scales)
-        equilibrated_curvature = optimization_curvature / scale_outer
+        equilibrated_curvature = scaled(optimization_curvature, scales)
         equilibrated_score = optimization_score / scales
         equilibrated_step = step * scales
     if not (
-        np.all(np.isfinite(equilibrated_curvature))
+        is_finite(equilibrated_curvature)
         and np.all(np.isfinite(equilibrated_score))
         and np.all(np.isfinite(equilibrated_step))
     ):
@@ -400,16 +429,16 @@ def _newton_decrement_is_certified(
             return None
         return count * epsilon / denominator
 
-    def upper_frobenius_norm(values: NDArray[np.float64]) -> float | None:
+    def upper_frobenius_norm(values: Matrix) -> float | None:
         """Return a one-sided floating-point enclosure of a Frobenius norm."""
         with np.errstate(over="ignore", invalid="ignore"):
-            norm = float(np.linalg.norm(values, ord="fro"))
+            norm = frobenius_norm(values)
         if not math.isfinite(norm):
             return None
         # The reduction has one rounded accumulation per entry.  Scale the
         # margin with the actual number of terms rather than using a width-
         # independent ulp allowance for matrices.
-        reduction_gamma = operation_gamma(values.size)
+        reduction_gamma = operation_gamma(math.prod(values.shape))
         if reduction_gamma is None:
             return None
         margin = reduction_gamma * max(norm, np.finfo(np.float64).tiny)
@@ -443,40 +472,41 @@ def _newton_decrement_is_certified(
     ):
         return False
 
-    try:
-        inverse_approximation = np.asarray(decomposition.pseudo_inverse(), dtype=np.float64)
-    except (TypeError, ValueError, RuntimeError, np.linalg.LinAlgError):
-        return False
-    if inverse_approximation.shape != optimization_curvature.shape or not np.all(
-        np.isfinite(inverse_approximation)
-    ):
-        return False
-    with np.errstate(over="ignore", invalid="ignore"):
-        equilibrated_inverse = inverse_approximation * scale_outer
-    if not np.all(np.isfinite(equilibrated_inverse)):
-        return False
-    inverse_norm = upper_frobenius_norm(equilibrated_inverse)
-    if inverse_norm is None:
-        return False
-    # Bound ||H^-1|| from the computed inverse approximation itself.  This
-    # avoids treating a condition estimate or an unverified pseudo-inverse
-    # norm as an upper bound: if ||I - H B|| < 1, Banach's lemma gives
-    # ||H^-1|| <= ||B|| / (1 - ||I - H B||).
-    identity = np.eye(dimension, dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore"):
-        computed_inverse_defect = identity - equilibrated_curvature @ equilibrated_inverse
-    inverse_defect = upper_frobenius_norm(computed_inverse_defect)
-    if inverse_defect is None:
-        return False
-    inverse_product_rounding = arithmetic_gamma * (
-        curvature_norm * inverse_norm + math.sqrt(float(dimension))
-    )
-    inverse_defect = float(np.nextafter(inverse_defect + inverse_product_rounding, math.inf))
-    if not math.isfinite(inverse_defect) or inverse_defect >= 1.0:
-        return False
-    inverse_norm_bound = float(np.nextafter(inverse_norm / (1.0 - inverse_defect), math.inf))
-    if not math.isfinite(inverse_norm_bound):
-        return False
+    if inverse_norm_bound is None:
+        try:
+            inverse_approximation = np.asarray(decomposition.pseudo_inverse(), dtype=np.float64)
+        except (TypeError, ValueError, RuntimeError, np.linalg.LinAlgError):
+            return False
+        if inverse_approximation.shape != optimization_curvature.shape or not np.all(
+            np.isfinite(inverse_approximation)
+        ):
+            return False
+        with np.errstate(over="ignore", invalid="ignore"):
+            equilibrated_inverse = inverse_approximation * np.outer(scales, scales)
+        if not np.all(np.isfinite(equilibrated_inverse)):
+            return False
+        inverse_norm = upper_frobenius_norm(equilibrated_inverse)
+        if inverse_norm is None:
+            return False
+        # Bound ||H^-1|| from the computed inverse approximation itself.  This
+        # avoids treating a condition estimate or an unverified pseudo-inverse
+        # norm as an upper bound: if ||I - H B|| < 1, Banach's lemma gives
+        # ||H^-1|| <= ||B|| / (1 - ||I - H B||).
+        identity = np.eye(dimension, dtype=np.float64)
+        with np.errstate(over="ignore", invalid="ignore"):
+            computed_inverse_defect = identity - equilibrated_curvature @ equilibrated_inverse
+        inverse_defect = upper_frobenius_norm(computed_inverse_defect)
+        if inverse_defect is None:
+            return False
+        inverse_product_rounding = arithmetic_gamma * (
+            curvature_norm * inverse_norm + math.sqrt(float(dimension))
+        )
+        inverse_defect = float(np.nextafter(inverse_defect + inverse_product_rounding, math.inf))
+        if not math.isfinite(inverse_defect) or inverse_defect >= 1.0:
+            return False
+        inverse_norm_bound = float(np.nextafter(inverse_norm / (1.0 - inverse_defect), math.inf))
+        if not math.isfinite(inverse_norm_bound):
+            return False
     solve_error = score_norm * inverse_norm_bound * residual_bound
     if not math.isfinite(solve_error):
         return False
@@ -562,6 +592,13 @@ def _newton_step_is_within_evaluation_error(
     )
 
 
+def _retained_rank(curvature: Matrix, config: DenseSolverConfig) -> RankDecomposition:
+    """A curvature's decomposition: an arrow's own, or the full matrix's where that does not decide."""
+    tolerance = config.residual_tolerance
+    rank = decompose_arrow(curvature, residual_tol=tolerance) if by_blocks(curvature) else None
+    return decompose_gram(np.asarray(curvature), residual_tol=tolerance) if rank is None else rank
+
+
 def _validate_resolution_limited_stationarity(
     *,
     config: DenseSolverConfig,
@@ -610,10 +647,7 @@ def _validate_resolution_limited_stationarity(
             "resolution-limited stationarity requires the retained score above tolerance"
         )
     try:
-        reconstructed_rank = decompose_gram(
-            retained_curvature,
-            residual_tol=config.residual_tolerance,
-        )
+        reconstructed_rank = _retained_rank(retained_curvature, config)
         stored_correction = retained_rank.solve(retained_score)
         correction = reconstructed_rank.solve(retained_score)
     except (TypeError, ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
@@ -651,6 +685,9 @@ def _validate_resolution_limited_stationarity(
 class DenseSolverResult:
     """Defensive publication of one accepted dense fixed-lambda fit.
 
+    Inside a smoothing search its matrices are arrows (:class:`Arrow`) where the search keeps them
+    (``solver.chunks.large_effect``); :meth:`dense` is the fit that leaves the search, whose
+    matrices read in full.
     A past fit of a smoothing search has ``None`` for the rows and the coefficient-square
     matrices the search has released (``smoothing.history.compact_coefficient_history``).
     """
@@ -662,7 +699,7 @@ class DenseSolverResult:
     coefficients: NDArray[np.float64]
     eta: NDArray[np.float64] | None
     theta: NDArray[np.float64] | None
-    penalty: NDArray[np.float64]
+    penalty: Matrix
     initial_penalized_log_likelihood: float
     log_likelihood: float
     penalty_value: float
@@ -676,8 +713,8 @@ class DenseSolverResult:
     iterations: int
     history: tuple[SolverIteration, ...]
     backtracking_steps: int
-    terminal_data_curvature: NDArray[np.float64]
-    terminal_penalized_curvature: NDArray[np.float64]
+    terminal_data_curvature: Matrix
+    terminal_penalized_curvature: Matrix
     terminal_rank: RankDecomposition
     terminal_curvature: CurvatureTelemetry
     optimizing_log_likelihood: float | None = None
@@ -730,36 +767,59 @@ class DenseSolverResult:
             else float(self.initial_penalized_optimizing_log_likelihood),
         )
 
+    def dense(self) -> DenseSolverResult:
+        """This fit with its matrices and rank in full, formed when first read."""
+        if not by_blocks(kept(self, "terminal_rank")):
+            return self
+        full = object.__new__(_FitReadInFull)
+        vars(full).update(vars(self))
+        face = self.coefficient_face
+        decided = kept(self, "terminal_rank" if face is None else "terminal_reduced_rank")
+        if isinstance(decided, ArrowRank):
+            vars(full)["terminal_curvature"] = replace(
+                self.terminal_curvature, condition_estimate=decided.condition_estimate()
+            )
+        return full
+
     @property
     def objective(self) -> float:
         """Minimization-form objective used by independent optimizers."""
         assert self.penalized_optimizing_log_likelihood is not None
         return -self.penalized_optimizing_log_likelihood
 
-    def solve_terminal(self, rhs: NDArray) -> NDArray[np.float64]:
+    def solve_terminal(self, rhs: Matrix) -> Any:
         """Solve terminal curvature in the fitted subspace, for ``rhs`` or each of its columns."""
-        values = np.asarray(rhs, dtype=np.float64)
+        values = rhs if isinstance(rhs, Arrow) else np.asarray(rhs, dtype=np.float64)
         if (
             values.ndim not in (1, 2)
             or values.shape[0] != self.coefficients.size
-            or not np.all(np.isfinite(values))
+            or not is_finite(values)
         ):
             raise ValueError("rhs must match the full coefficient space")
         if self.coefficient_face is None:
-            return self.terminal_rank.solve(values)
-        assert self.terminal_reduced_rank is not None
-        basis = self.coefficient_face.null_basis
-        return basis @ self.terminal_reduced_rank.solve(basis.T @ values)
+            return kept(self, "terminal_rank").solve(values)
+        if isinstance(values, Arrow):
+            return ArrowProduct(self.terminal_pseudo_inverse(), values)
+        basis = kept(self.coefficient_face, "null_basis")
+        return basis @ kept(self, "terminal_reduced_rank").solve(basis.T @ values)
 
-    def terminal_pseudo_inverse(self) -> NDArray[np.float64]:
+    def terminal_pseudo_inverse(self) -> Matrix:
         """Return covariance on the fitted face, lifted to full coordinates."""
         if self.coefficient_face is None:
-            return self.terminal_rank.pseudo_inverse()
-        assert self.terminal_reduced_rank is not None
-        reduced = self.terminal_reduced_rank.pseudo_inverse()
-        basis = self.coefficient_face.null_basis
-        inverse = basis @ reduced @ basis.T
-        return 0.5 * (inverse + inverse.T)
+            return kept(self, "terminal_rank").pseudo_inverse()
+        reduced = kept(self, "terminal_reduced_rank").pseudo_inverse()
+        return self.coefficient_face.lift_inverse(reduced)
+
+
+@reads_in_full(
+    "penalty",
+    "terminal_data_curvature",
+    "terminal_penalized_curvature",
+    "terminal_rank",
+    "terminal_reduced_rank",
+)
+class _FitReadInFull(DenseSolverResult):
+    """A fit that left its search on arrows: the same fit, read in full."""
 
 
 # A v0.41.0 model pickles its smoothing result's assessment context and its

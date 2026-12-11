@@ -60,6 +60,7 @@ from superglm.distributional.weights import (
     without_rows,
 )
 from superglm.features.change_point import Placements
+from superglm.solvers._structured.arrow import kept, levels_of, same_matrix
 
 
 def _positive_integer(value: Any, *, name: str) -> int:
@@ -404,8 +405,9 @@ class DistributionalFitState:
         fitted_penalty_lambdas = dict(lambdas)
         for name in exact_face_components:
             fitted_penalty_lambdas[name] = 0.0
-        expected_terminal_penalty = self.layout.penalty_matrix(fitted_penalty_lambdas)
-        if not np.array_equal(self.solver_result.penalty, expected_terminal_penalty):
+        penalty = kept(self.solver_result, "penalty")
+        expected = self.layout.penalty_matrix(fitted_penalty_lambdas, levels_of(penalty))
+        if not same_matrix(penalty, expected):
             raise ValueError(
                 "terminal penalty must agree with the fitted layout and fitted lambdas"
             )
@@ -448,7 +450,7 @@ class DistributionalFitState:
             raise ValueError("compact and solver exact-face components must agree")
         if not np.array_equal(self.result.coefficients, self.solver_result.coefficients):
             raise ValueError("compact and solver coefficients must agree")
-        if not np.array_equal(self.result.covariance, self.inference.covariance):
+        if not same_matrix(kept(self.result, "covariance"), kept(self.inference, "covariance")):
             raise ValueError("compact and inference covariance must agree")
         if self.result.rank != self.inference.rank:
             raise ValueError("compact and inference rank must agree")
@@ -523,9 +525,12 @@ def _block_coefficients_estimable(solver_result: DenseSolverResult, block: slice
     """
     face = solver_result.coefficient_face
     if face is None:
-        return bool(solver_result.terminal_rank.coefficient_estimable()[block].all())
-    reduced = solver_result.terminal_reduced_rank
-    return all(reduced.is_estimable(face.null_basis[j]) for j in range(block.start, block.stop))
+        estimable = kept(solver_result, "terminal_rank").coefficient_estimable()
+        return bool(estimable[block].all())
+    reduced = kept(solver_result, "terminal_reduced_rank")
+    return reduced.rank == reduced.width or all(
+        reduced.is_estimable(face.null_basis[j]) for j in range(block.start, block.stop)
+    )
 
 
 def _limit_row_disclosure(
@@ -645,10 +650,12 @@ def _wall_decision(
     score = solver_result.terminal_score
     pressed = outward_step(rows, solver_result.solve_terminal(score)) >= PRESSED_STEP
     face = solver_result.coefficient_face
+    rank = kept(solver_result, "terminal_rank")
     if face is None:
-        dropped = solver_result.terminal_rank.null_basis()
+        dropped = rank.null_basis()
     else:
-        dropped = face.null_basis @ solver_result.terminal_reduced_rank.null_basis()
+        reduced = kept(solver_result, "terminal_reduced_rank")
+        dropped = kept(face, "null_basis") @ reduced.null_basis()
     last = np.where(
         rows.upper_side,
         np.nextafter(rows.upper, rows.lower),
@@ -658,7 +665,7 @@ def _wall_decision(
     unresolved = np.zeros_like(clipped)
     resolution = len(score) * UNIT_ROUNDOFF
     threshold = np.sqrt(UNIT_ROUNDOFF)
-    column_scale = solver_result.terminal_rank.column_scale
+    column_scale = rank.column_scale
     column_norms = None
     for direction in dropped.T:
         # the direction in the rank decision's equilibrated coordinates; a column with no
@@ -865,7 +872,7 @@ def prepare_distributional_fit_state(
         parameter_names=parameter_names,
         predictor_coefficients=predictor_coefficients,
         smoothing_parameters=lambdas,
-        covariance=inference.covariance,
+        covariance=kept(inference, "covariance"),
         total_effective_df=inference.total_edf,
         predictor_edf=inference.predictor_edf,
         intercept_edf=inference.intercept_edf,

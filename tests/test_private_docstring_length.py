@@ -86,7 +86,6 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
     "solvers/rank.py::_null_basis": (14, PR577),
     "solvers/rank.py::_principal_block_clears_cutoff": (21, PR577),
     "solvers/rank.py::_selection_amplification": (26, PR577),
-    "solvers/rank.py::_shifted_cholesky_clears": (15, PR577),
     "solvers/rank.py::_tsqr_weighted_factor": (29, PR577),
 }
 

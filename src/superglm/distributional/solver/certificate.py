@@ -35,7 +35,19 @@ import superglm.distributional.solver.chunks as chunking
 from superglm.distributional.solver._formation import AbsDesign, CurvatureFormation, gamma
 from superglm.distributional.solver.curvature import CurvatureDecision
 from superglm.distributional.solver.packing import packed_pairs
-from superglm.solvers.rank import SymmetricGreyProjection, decompose_symmetric_deflated
+from superglm.solvers._structured.arrow import (
+    Arrow,
+    ArrowBasis,
+    ArrowRank,
+    Matrix,
+    kept,
+    row_counts,
+)
+from superglm.solvers.rank import (
+    SymmetricGreyProjection,
+    decompose_gram,
+    decompose_symmetric_deflated,
+)
 
 
 def _up(value: float) -> float:
@@ -50,14 +62,24 @@ def _column_sum_bound(values: NDArray) -> float:
     return _up(float(np.max(np.sum(values, axis=0), initial=0.0)) * (1.0 + gamma(rows + 2)))
 
 
+def _scaled_penalty_bound(penalty: Matrix, reciprocal: NDArray) -> float:
+    """An upper bound on the largest column sum of ``|penalty_ij| reciprocal_i reciprocal_j``."""
+    if isinstance(penalty, Arrow):
+        with np.errstate(divide="ignore"):
+            units = 1.0 / reciprocal
+        totals = abs(penalty).scaled(units).column_totals()
+        return _up(float(np.max(totals)) * (1.0 + gamma(len(reciprocal) + 5)))
+    return _column_sum_bound(reciprocal[:, None] * np.abs(penalty) * reciprocal[None, :])
+
+
 def formation_bound(
     formation: CurvatureFormation,
-    penalized: NDArray,
-    penalty: NDArray,
+    penalized: Matrix,
+    penalty: Matrix,
     blocks: Iterable[slice],
     *,
     face=None,
-    reduced: NDArray | None = None,
+    reduced: Matrix | None = None,
 ) -> float:
     """``>= ||D^-1 (G - H) D^-1||_2``, ``D = diag(sqrt(diag G))``, for the matrix the policy decides.
 
@@ -99,8 +121,7 @@ def formation_bound(
     diagonal or a weight overflowed; the caller then keeps the formed
     decision.
     """
-    matrix = np.asarray(penalized, dtype=np.float64)
-    diagonal = np.diag(matrix)
+    diagonal = penalized.diagonal()
     n_rows = int(formation.rows)
     if formation.route == "dense":
         roundings = n_rows + 8
@@ -118,11 +139,8 @@ def formation_bound(
     )
     if not np.all(np.isfinite(majorant)):
         return math.inf
-    absolute_penalty = np.abs(np.asarray(penalty, dtype=np.float64))
     active = diagonal > 0.0
-    if np.any(diagonal < 0.0) or np.any(
-        ~active & ((majorant > 0.0) | np.any(absolute_penalty != 0.0, axis=0))
-    ):
+    if np.any(diagonal < 0.0) or np.any(~active & ((majorant > 0.0) | (row_counts(penalty) > 0))):
         return math.inf
     traces = []
     for columns in blocks:
@@ -132,29 +150,39 @@ def formation_bound(
     data = max(traces, default=0.0)
     reciprocal = np.zeros_like(diagonal)
     reciprocal[active] = 1.0 / np.sqrt(diagonal[active])
-    scaled_penalty = reciprocal[:, None] * absolute_penalty * reciprocal[None, :]
-    penalty_norm = _up(_column_sum_bound(scaled_penalty) * (1.0 + gamma(4)))
+    penalty_norm = _up(_scaled_penalty_bound(penalty, reciprocal) * (1.0 + gamma(4)))
     full = _up(gamma(roundings) * _up(data + penalty_norm) * (1.0 + gamma(2)))
     if face is None:
         return full
-    reduced_diagonal = np.diag(np.asarray(reduced, dtype=np.float64))
-    null = np.asarray(face.null_basis, dtype=np.float64)
+    assert reduced is not None
+    null = kept(face, "null_basis")
+    by_arrow = isinstance(null, ArrowBasis) and isinstance(penalized, Arrow)
+    if not by_arrow:
+        null = np.asarray(face.null_basis, dtype=np.float64)
+    reduced_diagonal = reduced.diagonal()
     # A face direction supported only on columns no row or penalty entry
     # touches is an exactly zero reduced column, inactive as those columns are.
-    reduced_active = np.any(null[active] != 0.0, axis=0)
+    reduced_active = abs(null).T @ active.astype(np.float64) > 0.0
     if np.any(reduced_diagonal[reduced_active] <= 0.0):
         return math.inf
     reduced_reciprocal = np.zeros_like(reduced_diagonal)
     reduced_reciprocal[reduced_active] = 1.0 / np.sqrt(reduced_diagonal[reduced_active])
-    lift = np.abs(np.sqrt(diagonal)[:, None] * null * reduced_reciprocal[None, :])
-    lift_norm = _up(_column_sum_bound(lift) * _column_sum_bound(lift.T) * (1.0 + gamma(8)))
-    weighted = np.abs(null) * reduced_reciprocal[None, :]
-    reduction = weighted.T @ (np.abs(matrix) @ weighted)
-    rounding = _up(
-        gamma(2 * matrix.shape[0] + 2)
-        * _column_sum_bound(reduction)
-        * (1.0 + gamma(2 * matrix.shape[0] + 4))
-    )
+    width = len(diagonal)
+    if by_arrow:
+        # The columns' sums, and the rows', by a product each: at most ``width + 4`` roundings.
+        sides = np.sqrt(diagonal), reduced_reciprocal
+        columns, rows = abs(null).T @ sides[0] * sides[1], abs(null) @ sides[1] * sides[0]
+        lift_norm = _up(float(np.max(columns) * np.max(rows)) * (1.0 + 3.0 * gamma(width + 4)))
+        reduction_norm = _scaled_penalty_bound(
+            abs(null).congruence(abs(penalized)), reduced_reciprocal
+        )
+    else:
+        lift = np.abs(np.sqrt(diagonal)[:, None] * null * reduced_reciprocal[None, :])
+        lift_norm = _up(_column_sum_bound(lift) * _column_sum_bound(lift.T) * (1.0 + gamma(8)))
+        weighted = np.abs(null) * reduced_reciprocal[None, :]
+        matrix = np.asarray(penalized, dtype=np.float64)
+        reduction_norm = _column_sum_bound(weighted.T @ (np.abs(matrix) @ weighted))
+    rounding = _up(gamma(2 * width + 2) * reduction_norm * (1.0 + gamma(2 * width + 4)))
     return _up(_up(full * lift_norm) + rounding)
 
 
@@ -396,8 +424,8 @@ def certify_terminal_rank(
     formation: CurvatureFormation | None,
     *,
     layout,
-    penalized: NDArray,
-    penalty: NDArray,
+    penalized: Matrix,
+    penalty: Matrix,
     face=None,
     rows: Callable[[], Iterable],
     product_roundings: int,
@@ -438,16 +466,25 @@ def certify_terminal_rank(
             product_roundings=product_roundings,
         )
 
-    certified = decompose_symmetric_deflated(
-        matrix,
-        project,
-        formation_bound=bound,
-        spectrum=decision.spectrum,
-        formed=decision.decomposition,
-    )
+    certified, formed = None, decision.decomposition
+    if isinstance(formed, ArrowRank):
+        certified = formed.certified(bound)
+        if certified is None:
+            # The full matrix decides, and its decision is the one kept.
+            matrix = np.asarray(matrix)
+            formed = decompose_gram(matrix, validated=True)
+            decision = replace(decision, matrix=matrix, decomposition=formed)
+    if certified is None:
+        certified = decompose_symmetric_deflated(
+            matrix,
+            project,
+            formation_bound=bound,
+            spectrum=decision.spectrum,
+            formed=formed,
+        )
     info = dict(certified.grey_subspace or {})
     if info.get("capped") or info.get("projection_failed"):
-        certified = replace(decision.decomposition, grey_subspace=info)
+        certified = replace(formed, grey_subspace=info)
     # A rank-deficient decision reports the condition before truncation, which a
     # formed factorisation that stopped at its first rejected pivot does not measure.
     condition = float(certified.pre_truncation_condition)

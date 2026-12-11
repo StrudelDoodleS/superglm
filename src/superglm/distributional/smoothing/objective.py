@@ -27,6 +27,14 @@ from superglm.reml.penalty_algebra import (
     _PenaltyLogdetEvaluation,
     penalty_component_dense_matrix,
 )
+from superglm.solvers._structured.arrow import (
+    Arrow,
+    Matrix,
+    levels_of,
+    quadratic_form,
+    row_counts,
+    same_matrix,
+)
 from superglm.solvers.rank import RankDecomposition, _eigensolver_relative_bar
 from superglm.types import LambdaPolicy
 
@@ -51,8 +59,7 @@ def joint_laplace_objective(
         raise TypeError("layout must be a StackedLayout")
     if not isinstance(lambdas, Mapping):
         raise TypeError("lambdas must be a mapping")
-    expected_penalty = layout.penalty_matrix(lambdas)
-    if not np.array_equal(result.penalty, expected_penalty):
+    if not same_matrix(result.penalty, layout.penalty_matrix(lambdas, levels_of(result.penalty))):
         raise ValueError("result penalty does not match layout and lambdas")
     penalty_evaluation = _compute_penalty_logdet_evaluation(
         dict(lambdas),
@@ -294,11 +301,15 @@ def laplace_objective_rounding(result: DenseSolverResult) -> float:
     rank = result.terminal_rank if face is None else result.terminal_reduced_rank
     assert rank is not None
     coefficients = np.abs(np.asarray(result.coefficients, dtype=np.float64))
-    penalty = np.abs(np.asarray(result.penalty, dtype=np.float64))
-    retained = penalty if face is None else np.abs(face.reduce_matrix(result.penalty))
-    roundings = int(np.count_nonzero(penalty, axis=1).max(initial=0)) + 2
-    quadratic = float(coefficients @ penalty @ coefficients)
-    log_determinant = float(np.sum(np.abs(rank.pseudo_inverse()) * retained))
+    penalty = abs(result.penalty)
+    roundings = int(row_counts(penalty).max(initial=0)) + 2
+    inverse: Matrix = rank.pseudo_inverse()
+    quadratic = quadratic_form(penalty, coefficients)
+    retained = penalty if face is None else abs(face.reduce_matrix(result.penalty))
+    if isinstance(retained, Arrow):
+        log_determinant = inverse.overlap(retained)
+    else:
+        log_determinant = float(np.sum(np.abs(inverse) * retained))
     return 0.5 * float(gamma(roundings)) * (quadratic + log_determinant)
 
 
@@ -402,6 +413,17 @@ def _component_states(
         policy = component.lambda_policy
         if policy is None:
             policy = LambdaPolicy.estimate()
+        if component.penalty_kind == "identity":
+            states.append(
+                EFSComponentState.identity(
+                    component.name,
+                    component.group_sl,
+                    rank=rank,
+                    lambda_value=lambda_value,
+                    policy=policy,
+                )
+            )
+            continue
         states.append(
             EFSComponentState(
                 name=component.name,
@@ -433,7 +455,7 @@ def _slices_overlap(left: slice, right: slice) -> bool:
 def _stable_isolated_gfs_update(
     components: tuple[EFSComponentState, ...],
     fit: DenseSolverResult,
-    inverse: NDArray[np.float64],
+    inverse: Matrix,
     update: EFSUpdateResult,
     config: DistributionalEFSConfig,
 ) -> tuple[EFSUpdateResult, frozenset[str]]:
@@ -477,8 +499,8 @@ def _stable_isolated_gfs_update(
         block = component.coefficient_slice
         if reduced is not None and np.any(reduced.dropped[block]):
             continue
-        trace_scale = component.absolute_inverse_trace(inverse[block, block])
-        trace_error = (2 * len(component.penalty) + 4) * epsilon
+        trace_scale = component.absolute_inverse_trace(inverse)
+        trace_error = (2 * (block.stop - block.start) + 4) * epsilon
         trace_bound = trace_error * trace_scale / (1.0 - trace_error)
         saturation_bound = component.lambda_value * trace_bound / component.rank
         if saturation + saturation_bound < 1.0 - math.sqrt(epsilon):
@@ -490,9 +512,11 @@ def _stable_isolated_gfs_update(
         ):
             continue
 
-        penalty = component.penalty
         try:
-            values, vectors = np.linalg.eigh(penalty)
+            if levels_of(inverse) == block:  # an identity's, not formed: each direction is its own
+                values, vectors = cast(NDArray, component.diagonal), None
+            else:
+                values, vectors = np.linalg.eigh(cast(NDArray, component.penalty))
         except np.linalg.LinAlgError:
             continue
         penalty_scale = float(np.max(np.abs(values), initial=0.0))
@@ -513,19 +537,20 @@ def _stable_isolated_gfs_update(
         )
         if numerical_rank == 0 or abs(component.rank - numerical_rank) > rank_tolerance:
             continue
-        if grey is None:
-            resolved = _formed_numerator(component, fit, inverse, vectors[:, active])
+        range_basis = None if vectors is None else vectors[:, active]
+        if grey is None or range_basis is None:
+            resolved = _formed_numerator(component, fit, inverse, range_basis)
         elif reduced is not None:
-            resolved = _retained_numerator(component, rank, vectors[:, active], values[active])
+            resolved = _retained_numerator(component, rank, range_basis, values[active])
         else:
-            resolved = _representative_numerator(
-                component, fit, grey, vectors[:, active], values[active]
-            )
+            resolved = _representative_numerator(component, fit, grey, range_basis, values[active])
         if resolved is None:
             continue
         numerator, numerator_bound = resolved
         # Squaring in the penalty range avoids cancellation against its null space.
-        range_beta = vectors[:, active].T @ fit.coefficients[block]
+        range_beta = fit.coefficients[block]
+        if range_basis is not None:
+            range_beta = range_basis.T @ range_beta
         quadratic = float(np.dot(values[active], range_beta * range_beta))
         if (
             not math.isfinite(numerator_bound)
@@ -622,21 +647,29 @@ def _retained_numerator(
 def _formed_numerator(
     component: EFSComponentState,
     fit: DenseSolverResult,
-    inverse: NDArray[np.float64],
-    range_basis: NDArray[np.float64],
+    inverse: Matrix,
+    range_basis: NDArray[np.float64] | None,
 ) -> tuple[float, float] | None:
-    """``tr(P H⁻¹ A)`` from the formed curvatures and its bound; ``None`` if unauthenticated."""
+    """``tr(P H⁻¹ A)`` from the formed curvatures and its bound; ``None`` if unauthenticated.
+
+    ``range_basis`` is ``None`` for an arrow's levels, whose ``P`` is the identity.
+    """
     block = component.coefficient_slice
     margin = 1024.0 * max(len(fit.coefficients), 1) * np.finfo(np.float64).eps
-    projector = range_basis @ range_basis.T
+    projector = None if range_basis is None else range_basis @ range_basis.T
+
+    def projected_trace(curvature: Matrix) -> tuple[float, float]:
+        """``tr(P H⁻¹ C)`` and the size of its terms."""
+        if projector is None:
+            return inverse.level_trace(curvature)
+        trace = float(np.trace(projector @ (inverse[block, :] @ curvature[:, block])))
+        absolute = np.abs(inverse[block, :]) @ np.abs(curvature[:, block])
+        return trace, float(np.sum(np.abs(projector) * absolute.T))
+
     # Authenticate the projector identity before using its non-cancelling
     # form.  A truncated inverse or unresolved solve is not silently
     # promoted into convergence authority.
-    penalized_curvature = fit.terminal_penalized_curvature
-    identity_product = inverse[block, :] @ penalized_curvature[:, block]
-    identity_trace = float(np.trace(projector @ identity_product))
-    absolute_product = np.abs(inverse[block, :]) @ np.abs(penalized_curvature[:, block])
-    identity_scale = float(np.sum(np.abs(projector) * absolute_product.T))
+    identity_trace, identity_scale = projected_trace(fit.terminal_penalized_curvature)
     identity_bound = margin * max(1.0, abs(component.rank), identity_scale)
     if (
         not math.isfinite(identity_trace)
@@ -645,11 +678,7 @@ def _formed_numerator(
     ):
         return None
 
-    data_curvature = fit.terminal_data_curvature
-    residual_product = inverse[block, :] @ data_curvature[:, block]
-    numerator = float(np.trace(projector @ residual_product))
-    absolute_data_product = np.abs(inverse[block, :]) @ np.abs(data_curvature[:, block])
-    numerator_scale = float(np.sum(np.abs(projector) * absolute_data_product.T))
+    numerator, numerator_scale = projected_trace(fit.terminal_data_curvature)
     return numerator, margin * max(numerator_scale, np.finfo(np.float64).tiny)
 
 

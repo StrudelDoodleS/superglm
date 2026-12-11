@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from numbers import Integral, Real
 
 import numpy as np
@@ -38,6 +38,14 @@ from superglm.distributional.smoothing.penalty_geometry import (
     _projected_penalty_group_indices as _projected_penalty_group_indices,
 )
 from superglm.reml.penalty_algebra import _PenaltyLogdetEvaluation, penalty_component_dense_matrix
+from superglm.solvers._structured.arrow import (
+    Arrow,
+    ArrowBasis,
+    Matrix,
+    kept,
+    levels_of,
+    same_matrix,
+)
 
 
 @dataclass(frozen=True)
@@ -262,38 +270,16 @@ def _spectral_norm(matrix: NDArray) -> float:
     return float(np.linalg.norm(values, ord=2))
 
 
-def _selected_whitened_basis(
-    layout: StackedLayout,
-    *,
-    component_name: str,
-    finite_face: PenaltyFace | None,
-    endpoint_face: PenaltyFace,
+def _whitened_range(
+    penalty: NDArray[np.float64], base: NDArray[np.float64], selected_rank: int, width: int
 ) -> NDArray[np.float64]:
-    """Return a selected-range basis R with RᵀSⱼR = I."""
-
-    previous_names = () if finite_face is None else finite_face.component_names
-    expected_names = tuple(
-        name for name in layout.penalty_names if name in {*previous_names, component_name}
-    )
-    if endpoint_face.component_names != expected_names or component_name in previous_names:
-        raise EndpointLaplaceError("endpoint face does not add exactly the selected component")
-    components = {component.name: component for component in layout.penalties}
-    component = components.get(component_name)
-    if component is None:
-        raise EndpointLaplaceError("endpoint component is absent from the fitted layout")
-    local = np.asarray(penalty_component_dense_matrix(component), dtype=np.float64)
-    full = np.zeros((layout.n_coefficients, layout.n_coefficients), dtype=np.float64)
-    full[component.group_sl, component.group_sl] = local
-    base = np.eye(layout.n_coefficients) if finite_face is None else finite_face.null_basis
-    projected = base.T @ full @ base
+    """A basis R, within ``base``'s span, of the range of this rank there, with RᵀSR = I."""
+    projected = base.T @ penalty @ base
     projected = 0.5 * (projected + projected.T)
     try:
         values, vectors = np.linalg.eigh(projected)
     except np.linalg.LinAlgError as exc:
         raise EndpointLaplaceError("endpoint penalty range could not be decomposed") from exc
-    selected_rank = endpoint_face.constraint_rank - (
-        0 if finite_face is None else finite_face.constraint_rank
-    )
     if selected_rank < 1 or selected_rank > len(values):
         raise EndpointLaplaceError("endpoint penalty has an inconsistent constrained rank")
     first = len(values) - selected_rank
@@ -307,11 +293,84 @@ def _selected_whitened_basis(
         raise EndpointLaplaceError("endpoint penalty range is not numerically resolved")
     selected = base @ vectors[:, first:]
     basis = selected * (1.0 / np.sqrt(values[first:]))[None, :]
-    identity_error = _spectral_norm(basis.T @ full @ basis - np.eye(selected_rank))
-    identity_bound = 512.0 * max(layout.n_coefficients, 1) * np.finfo(np.float64).eps
+    identity_error = _spectral_norm(basis.T @ penalty @ basis - np.eye(selected_rank))
+    identity_bound = 512.0 * max(width, 1) * np.finfo(np.float64).eps
     if identity_error > identity_bound:
         raise EndpointLaplaceError("endpoint penalty whitening failed its residual check")
     return basis
+
+
+def _selected_whitened_basis(
+    layout: StackedLayout,
+    *,
+    component_name: str,
+    finite_face: PenaltyFace | None,
+    endpoint_face: PenaltyFace,
+    retained: Matrix | None = None,
+) -> Matrix:
+    """Return a selected-range basis R with RᵀSⱼR = I, as the face's null basis ``retained`` is kept."""
+
+    previous_names = () if finite_face is None else finite_face.component_names
+    expected_names = tuple(
+        name for name in layout.penalty_names if name in {*previous_names, component_name}
+    )
+    if endpoint_face.component_names != expected_names or component_name in previous_names:
+        raise EndpointLaplaceError("endpoint face does not add exactly the selected component")
+    components = {component.name: component for component in layout.penalties}
+    component = components.get(component_name)
+    if component is None:
+        raise EndpointLaplaceError("endpoint component is absent from the fitted layout")
+    selected_rank = endpoint_face.constraint_rank - (
+        0 if finite_face is None else finite_face.constraint_rank
+    )
+    width = layout.n_coefficients
+    if isinstance(retained, ArrowBasis) and component.group_sl == retained.levels:
+        return replace(retained, border=retained.border[:, :0], whole=True)
+    local = np.asarray(penalty_component_dense_matrix(component), dtype=np.float64)
+    if isinstance(retained, ArrowBasis):
+        # No other component shares its coefficients, so its range is its own block's.
+        columns = np.zeros((width, selected_rank))
+        columns[component.group_sl] = _whitened_range(
+            local, np.eye(len(local)), selected_rank, width
+        )
+        return replace(retained, border=columns[retained.small_indices], whole=False)
+    full = np.zeros((width, width), dtype=np.float64)
+    full[component.group_sl, component.group_sl] = local
+    base = np.eye(width) if finite_face is None else finite_face.null_basis
+    return _whitened_range(full, base, selected_rank, width)
+
+
+# The columns of a Schur complement over an arrow's levels formed at a time.
+_SCHUR_COLUMNS = 256
+
+
+def _profiled_curvature(
+    curvature: Matrix, retained: Matrix, selected: Matrix, retained_inverse: Matrix
+) -> tuple[NDArray[np.float64], float, float]:
+    """``N'HR`` and, of the Schur complement ``R'HR - R'HN G N'HR``, its trace and its size.
+
+    The size is the sum of its entries' magnitudes. Over an arrow's levels it is formed a few
+    columns at a time.
+    """
+    if isinstance(curvature, Arrow):
+        cross = retained.cross(curvature, selected)
+        moved = retained_inverse @ cross
+        own, profiled = selected.congruence(curvature), -cross.T
+        trace = size = 0.0
+        for start in range(0, selected.shape[1], _SCHUR_COLUMNS):
+            columns = slice(start, start + _SCHUR_COLUMNS)
+            part = profiled @ moved[:, columns]
+            if isinstance(own, Arrow):
+                part[columns] += np.diag(own.d[columns])
+            else:
+                part += own[:, columns]
+            trace += float(np.trace(part[columns]))
+            size += float(np.sum(np.abs(part)))
+        return cross, trace, size
+    cross = retained.T @ curvature @ selected
+    selected_curvature = selected.T @ curvature @ selected
+    schur = selected_curvature - cross.T @ retained_inverse @ cross
+    return cross, float(np.trace(schur)), float(np.sum(np.abs(schur), dtype=np.float64))
 
 
 def _predictor_direction(
@@ -459,35 +518,42 @@ def evaluate_endpoint_laplace_derivative(
     ):
         raise EndpointLaplaceError("endpoint derivative requires unfallbacked observed curvature")
     _validated_complete_lambdas(layout, lambdas)
+    curvature = endpoint_fit.terminal_penalized_curvature
+    retained_basis = (
+        kept(endpoint_face, "null_basis")
+        if isinstance(curvature, Arrow)
+        else endpoint_face.null_basis
+    )
     selected_basis = _selected_whitened_basis(
         layout,
         component_name=component_name,
         finite_face=finite_face,
         endpoint_face=endpoint_face,
+        retained=retained_basis,
     )
-    retained_basis = endpoint_face.null_basis
     retained_width = endpoint_face.reduced_width
     selected_rank = selected_basis.shape[1]
     retained_rank = endpoint_fit.terminal_reduced_rank
     if retained_rank is None or retained_rank.rank != retained_width:
         raise EndpointLaplaceError("endpoint derivative requires full retained curvature rank")
-    penalty_cross = np.asarray(endpoint_fit.penalty, dtype=np.float64) @ selected_basis
-    penalty_cross_scale = _spectral_norm(endpoint_fit.penalty) * _spectral_norm(selected_basis)
-    penalty_cross_bound = (
-        512.0
-        * max(layout.n_coefficients, 1)
-        * np.finfo(np.float64).eps
-        * max(penalty_cross_scale, np.finfo(np.float64).tiny)
-    )
-    if _spectral_norm(penalty_cross) > penalty_cross_bound:
-        raise EndpointLaplaceError(
-            "endpoint derivative currently requires an isolated penalty component"
+    if not isinstance(curvature, Arrow):  # an arrow's face is of blocks that are their own
+        penalty_cross = np.asarray(endpoint_fit.penalty, dtype=np.float64) @ selected_basis
+        penalty_cross_scale = _spectral_norm(endpoint_fit.penalty) * _spectral_norm(selected_basis)
+        penalty_cross_bound = (
+            512.0
+            * max(layout.n_coefficients, 1)
+            * np.finfo(np.float64).eps
+            * max(penalty_cross_scale, np.finfo(np.float64).tiny)
         )
+        if _spectral_norm(penalty_cross) > penalty_cross_bound:
+            raise EndpointLaplaceError(
+                "endpoint derivative currently requires an isolated penalty component"
+            )
 
-    curvature = np.asarray(endpoint_fit.terminal_penalized_curvature, dtype=np.float64)
-    cross_curvature = retained_basis.T @ curvature @ selected_basis
-    selected_curvature = selected_basis.T @ curvature @ selected_basis
     retained_inverse = retained_rank.pseudo_inverse()
+    cross_curvature, curvature_schur_term, schur_size = _profiled_curvature(
+        curvature, retained_basis, selected_basis, retained_inverse
+    )
     selected_score = selected_basis.T @ endpoint_fit.terminal_score
     profiled_cross = retained_inverse @ (cross_curvature @ selected_score)
     coefficient_direction = selected_basis @ selected_score - retained_basis @ profiled_cross
@@ -507,12 +573,10 @@ def evaluate_endpoint_laplace_derivative(
         raise EndpointLaplaceError("family returned an invalid endpoint curvature direction")
 
     profile_score_term = -float(selected_score @ selected_score)
-    schur = selected_curvature - cross_curvature.T @ retained_inverse @ cross_curvature
-    curvature_schur_term = float(np.trace(schur))
     derivative = 0.5 * (profile_score_term + curvature_schur_term + curvature_drift_term)
     magnitude = max(
         abs(profile_score_term) + abs(curvature_schur_term) + abs(curvature_drift_term),
-        float(np.sum(np.abs(schur), dtype=np.float64)),
+        schur_size,
     )
     operations = max(eta.shape[0], layout.n_coefficients, selected_rank, 1)
     error_scale = 65536.0 * operations * np.finfo(np.float64).eps * magnitude
@@ -576,7 +640,8 @@ def evaluate_endpoint_laplace(
     endpoint_lambdas = dict(_validated_complete_lambdas(layout, lambdas))
     for name in face.component_names:
         endpoint_lambdas[name] = 0.0
-    if not np.array_equal(result.penalty, layout.penalty_matrix(endpoint_lambdas)):
+    expected = layout.penalty_matrix(endpoint_lambdas, levels_of(result.penalty))
+    if not same_matrix(result.penalty, expected):
         raise EndpointLaplaceError("result penalty does not match the endpoint lambdas")
 
     reduced_rank = result.terminal_reduced_rank

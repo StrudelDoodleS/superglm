@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from superglm.distributional._common import frozen_float_mapping
 from superglm.distributional.results.solver import _readonly_finite
 from superglm.distributional.telemetry import CurvatureTelemetry
+from superglm.solvers._structured.arrow import kept, reads_in_full
 
 
 def _frozen_array_mapping(
@@ -58,9 +59,13 @@ class WallDecision:
         return "lower" if lower else "upper" if upper else None
 
 
+@reads_in_full("covariance")
 @dataclass(frozen=True)
 class DistributionalFitResult:
-    """Compact immutable public-scale state for one complete fitted revision."""
+    """Compact immutable public-scale state for one complete fitted revision.
+
+    The covariance of a fit kept as an arrow is formed when first read.
+    """
 
     coefficients: NDArray[np.float64]
     coefficient_names: tuple[str, ...]
@@ -103,7 +108,9 @@ class DistributionalFitResult:
         object.__setattr__(
             self, "coefficients", _readonly_finite(self.coefficients, name="coefficients")
         )
-        object.__setattr__(self, "covariance", _readonly_finite(self.covariance, name="covariance"))
+        object.__setattr__(
+            self, "covariance", _readonly_finite(kept(self, "covariance"), name="covariance")
+        )
         object.__setattr__(self, "coefficient_names", tuple(self.coefficient_names))
         object.__setattr__(self, "parameter_names", tuple(self.parameter_names))
         object.__setattr__(

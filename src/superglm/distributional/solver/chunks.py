@@ -78,6 +78,7 @@ from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
 )
 from superglm.group_matrix import DesignMatrix
+from superglm.solvers._structured.arrow import Arrow
 
 ChunkSize = int | Literal["auto"]
 # ``nearest_semidefinite`` is the terminal policy's last fallback: observed
@@ -1181,6 +1182,40 @@ def _item_rows(n_rows: int, chunk_rows: int) -> int:
     return min(chunk_rows, even_rows(n_rows, 2**13, 2**15))
 
 
+# A random effect of as many levels is eliminated first in a smoothing search. Below it the full
+# matrix is quick, and a fit that never reaches it runs the full matrix's code alone.
+LARGE_EFFECT_LEVELS = 500
+
+
+def large_effect(
+    layout: StackedLayout, pass_factors, *, chunk_size, solver_config, keeps_history: bool
+) -> slice | None:
+    """The levels a smoothing search keeps as an :class:`Arrow`'s; None where it keeps full matrices.
+
+    They are a random effect's of ``LARGE_EFFECT_LEVELS`` or more, with its one identity penalty,
+    beside other coefficients. A second such effect, the same factor in another predictor
+    included, would leave a wide border, and a shape rule needs the whole matrix. The joint tables
+    must serve the layout, since the rows of any other route form full blocks. A Fisher step
+    has a decomposition of its own, and a history that keeps its fits publishes their matrices.
+    """
+    if chunk_size is None or solver_config.coefficient_curvature != "observed" or keeps_history:
+        return None
+    effects = []
+    for state in layout.predictors:
+        if any(group.constraints is not None for group in state.groups):
+            return None
+        slopes = state.coefficient_slice.start + int(state.intercept_index is not None)
+        for group, matrix in zip(state.groups, state.design.group_matrices, strict=True):
+            if type(matrix) is RandomEffectGroupMatrix and group.size >= LARGE_EFFECT_LEVELS:
+                effects.append(slice(slopes + group.start, slopes + group.end))
+    if len(effects) != 1 or effects[0].stop - effects[0].start == layout.n_coefficients:
+        return None
+    penalties = [part.penalty_kind for part in layout.penalties if part.group_sl == effects[0]]
+    if penalties != ["identity"]:
+        return None
+    return None if _joint_plan(layout, pass_factors) is None else effects[0]
+
+
 def _compiled_rows(family, layout, y, likelihood_plan, joint, factors):
     """The family's compiled predictor rows for this fit, once per session; None without them.
 
@@ -1554,6 +1589,34 @@ def assemble_chunked_geometry(
     if block_start < position:
         contract(block_start, position)
     return published()
+
+
+def joint_least_squares(
+    layout: StackedLayout, weights: NDArray, targets, penalty: Arrow, pass_factors
+) -> DenseJointGeometry | None:
+    """Each predictor's penalized weighted least squares in its own target, as one block system.
+
+    ``targets[k]`` is predictor ``k``'s column. None where the joint tables do not take the rows.
+    """
+    joint = _joint_plan(layout, pass_factors)
+    assert joint is not None
+    accumulator = GroupedGeometryAccumulator(
+        layout, penalty=penalty, coefficients=np.zeros(layout.n_coefficients),
+        factors=pass_factors, joint=joint, validated_penalty=True,
+    )  # fmt: skip
+    for start in range(0, len(weights), joint.block_rows):
+        rows = slice(start, min(start + joint.block_rows, len(weights)))
+        stack = np.zeros((joint.stack_rows, rows.stop - start))
+        stack[joint.diagonal] = weights[rows]
+        for k, target in enumerate(targets):
+            stack[joint.n_channels + k] = weights[rows] * target[rows]
+        if not stack_in_range(stack[: joint.n_inputs], rows.stop - start):
+            return None
+        accumulator.add_joint_rows(start, rows.stop, stack)
+    tables = accumulator.joint_tables
+    assert tables is not None
+    tables.merge()
+    return accumulator.finish()
 
 
 def _joint_predictor_rows(joint, values, row_block, read, *, offsets: bool) -> list:

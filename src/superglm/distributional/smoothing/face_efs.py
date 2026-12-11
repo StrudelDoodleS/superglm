@@ -57,6 +57,18 @@ def projected_component_states(
         if component.name in by_name:
             states.append(by_name[component.name].at(rank=rank, lambda_value=lambda_value))
             continue
+        policy = component.lambda_policy or LambdaPolicy.estimate()
+        if component.penalty_kind == "identity":
+            states.append(
+                EFSComponentState.identity(
+                    component.name,
+                    component.group_sl,
+                    rank=rank,
+                    lambda_value=lambda_value,
+                    policy=policy,
+                )
+            )
+            continue
         states.append(
             EFSComponentState(
                 name=component.name,
@@ -64,7 +76,7 @@ def projected_component_states(
                 penalty=penalty_component_dense_matrix(component),
                 rank=rank,
                 lambda_value=lambda_value,
-                policy=component.lambda_policy or LambdaPolicy.estimate(),
+                policy=policy,
             )
         )
     return tuple(states)

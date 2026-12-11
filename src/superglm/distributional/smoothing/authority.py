@@ -30,6 +30,7 @@ from superglm.distributional.solver.solver import (
     fit_dense_fixed_lambda,
 )
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
+from superglm.solvers._structured.arrow import Matrix, quadratic_form, same_matrix
 from superglm.solvers.rank import RankDecomposition
 
 if TYPE_CHECKING:
@@ -52,8 +53,10 @@ def _fit_fixed_state(
     _reuse_session: _DenseObservedReuseSession | None = None,
     _reuse_source: DenseSolverResult | None = None,
 ) -> DenseSolverResult:
+    """The fit at ``lambdas``, on an arrow of the session's ``levels`` where it has any."""
+    levels = None if _reuse_session is None else _reuse_session.levels
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
-        penalty = layout.penalty_matrix(_penalty_lambdas(lambdas, face))
+        penalty = layout.penalty_matrix(_penalty_lambdas(lambdas, face), levels)
     fit_solver = _fit_dense_fixed_lambda_score_only if score_only else fit_dense_fixed_lambda
     # The session's memoised dense predictor matrices serve every dense fit;
     # result reuse still needs an ordinary, face-free fit with a source.
@@ -88,12 +91,14 @@ def _endpoint_shared_provenance(result: DenseSolverResult) -> tuple[object, ...]
 def _optional_penalty_face(
     layout: StackedLayout,
     component_names: tuple[str, ...],
+    session: _DenseObservedReuseSession | None = None,
 ) -> PenaltyFace | None:
+    """The face of these components, as the fits of ``session`` keep their matrices."""
     if not component_names:
         return None
     selected = frozenset(component_names)
     ordered = tuple(name for name in layout.penalty_names if name in selected)
-    return build_penalty_face(layout, ordered)
+    return build_penalty_face(layout, ordered, None if session is None else session.levels)
 
 
 def _is_sole_cap_outside_face(
@@ -136,7 +141,7 @@ def _endpoint_retained_score(result: DenseSolverResult) -> NDArray[np.float64]:
     return result.coefficient_face.reduce_vector(result.terminal_score)
 
 
-def _endpoint_retained_curvature(result: DenseSolverResult) -> NDArray[np.float64]:
+def _endpoint_retained_curvature(result: DenseSolverResult) -> Matrix:
     if result.coefficient_face is None:
         return result.terminal_penalized_curvature
     return result.coefficient_face.reduce_matrix(result.terminal_penalized_curvature)
@@ -193,7 +198,7 @@ def _endpoint_polish_provenance_matches(
         and polished.coefficient_face is face
         and source.coefficients.shape == polished.coefficients.shape
         and source.row_shape == polished.row_shape
-        and np.array_equal(source.penalty, polished.penalty)
+        and same_matrix(source.penalty, polished.penalty)
         and source_rank is not None
         and polished_rank is not None
         and source_rank.rank == retained_width
@@ -272,9 +277,7 @@ def _endpoint_objective_accumulation_bound(
         optimizing = result.optimizing_log_likelihood
         assert objective is not None and optimizing is not None
         with np.errstate(over="ignore", invalid="ignore"):
-            penalty_product = 0.5 * float(
-                np.abs(result.coefficients) @ np.abs(result.penalty) @ np.abs(result.coefficients)
-            )
+            penalty_product = 0.5 * quadratic_form(abs(result.penalty), np.abs(result.coefficients))
         scale = max(1.0, abs(objective), abs(optimizing) + penalty_product)
         if not math.isfinite(scale):
             return None

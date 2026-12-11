@@ -457,10 +457,9 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
         gradient = columns.T @ gradient_rows
         if not np.any(gradient):
             return params, current[0]
+        half = -0.5 * (columns * hessian_rows[:, None]).T @ columns
         try:
-            direction = _solve_direction(
-                -(columns * hessian_rows[:, None]).T @ columns, gradient, config
-            )
+            direction = _solve_direction(half + half.T, gradient, config)
         except DenseSolverError:
             return None
         step = np.asarray(direction.step)

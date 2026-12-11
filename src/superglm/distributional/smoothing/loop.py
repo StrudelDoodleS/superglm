@@ -110,7 +110,7 @@ from superglm.distributional.smoothing.proposals import (
     endpoint_trial_names,
     resolved_flat_tails,
 )
-from superglm.distributional.solver.chunks import ChunkSize, layout_chunk_size
+from superglm.distributional.solver.chunks import ChunkSize, large_effect, layout_chunk_size
 from superglm.distributional.solver.solver import _DenseObservedReuseSession, fit_dense_fixed_lambda
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
 from superglm.reml.efs_update import EFSUpdateResult
@@ -481,6 +481,13 @@ class _SmoothingSearch:
         self.chunk_size = None if chunk_size is None else layout_chunk_size(layout, chunk_size)
         self.phase_recorder = phase_recorder
         self.reuse_session = _DenseObservedReuseSession(owns_design=True)
+        self.reuse_session.levels = large_effect(
+            layout,
+            self.reuse_session.pass_factors(),
+            chunk_size=chunk_size,
+            solver_config=inner_config,
+            keeps_history=outer_config.retain_history_rows,
+        )
         self.penalty_memo = _PenaltyEvaluationMemo()
         self.endpoint_derivatives = _EndpointDerivativeMemo()
         # ``fit_start`` sets the start (``initial_lambdas``, ``initial_objective``) and the
@@ -574,7 +581,7 @@ class _SmoothingSearch:
             )
             if lambda_units:
                 self.outer_config = replace(self.outer_config, lambda_units=lambda_units)
-            initial_penalty = self.layout.penalty_matrix(current_lambdas)
+            initial_penalty = self.layout.penalty_matrix(current_lambdas, self.reuse_session.levels)
         self.initial_lambdas = dict(current_lambdas)
         initial_fit = fit_dense_fixed_lambda(
             self.family,
@@ -685,6 +692,16 @@ class _SmoothingSearch:
         """The evidence at the accepted state, adopted: the caps it holds stay held."""
         return self._adopt(self._evidence_at(self.state.lambdas, self.state.fit, memo))
 
+    def _hand_over(self) -> None:
+        """The accepted fit reads in full, at every entry that holds it: a result publishes arrays.
+
+        The past fits keep no matrices (``compact_coefficient_history``).
+        """
+        last = self.state.fit
+        fit = last.dense()
+        self.coefficient_fits[:] = [fit if held is last else held for held in self.coefficient_fits]
+        self.state = replace(self.state, fit=fit)
+
     def _append_fits(self, fits: Sequence[DenseSolverResult]) -> tuple[int, ...]:
         """Append ``fits`` to the search's coefficient fits and return their indices."""
         first = len(self.coefficient_fits)
@@ -772,6 +789,7 @@ class _SmoothingSearch:
             and getattr(getattr(self.family, "capabilities", None), "continuous_curvature", False)
             else StopSlope()
         )
+        self._hand_over()
         return _efs_result(
             layout=self.layout,
             config=self.outer_config,
@@ -1128,7 +1146,9 @@ class _SmoothingSearch:
                 (
                     name,
                     _optional_penalty_face(
-                        self.layout, tuple(item for item in face.component_names if item != name)
+                        self.layout,
+                        tuple(item for item in face.component_names if item != name),
+                        self.reuse_session,
                     ),
                 )
                 for name in face.component_names

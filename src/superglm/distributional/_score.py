@@ -151,7 +151,7 @@ class ScoreUnits:
 
     def face_normals(self, face):
         """An orthonormal basis of the constraints in the standardised coordinates."""
-        return np.linalg.qr(self.gradient(face.constraint_basis))[0]
+        return face.normals(self.gradient)
 
     def step_relative(self, step, coefficients):
         """Measure both vectors in the coordinates dual to the scaled score."""

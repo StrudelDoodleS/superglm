@@ -68,6 +68,7 @@ from superglm.reml.convergence import (
     freeze_flat_directions,
     project_reml_gradient,
 )
+from superglm.solvers._structured.arrow import Arrow, Matrix, is_positive_definite
 
 #: EFS stop reasons after which the endgame takes over under ``outer="efs+newton"``.
 HANDOFF_REASONS = frozenset(
@@ -496,11 +497,12 @@ def _admits_penalty_hessian(fit: DenseSolverResult) -> bool:
     rank = fit.terminal_rank if face is None else fit.terminal_reduced_rank
     if rank is None or rank.rank == 0:
         return rank is not None
-    curvature = np.asarray(fit.terminal_penalized_curvature, dtype=np.float64) + np.asarray(
-        fit.terminal_data_curvature, dtype=np.float64
-    )
+    curvature: Matrix = fit.terminal_penalized_curvature + fit.terminal_data_curvature
     if face is not None:
         curvature = face.reduce_matrix(curvature)
+    if isinstance(curvature, Arrow):  # every direction is retained
+        with np.errstate(over="ignore", invalid="ignore"):
+            return is_positive_definite(curvature.scaled(rank.column_scale))
     scale = np.asarray(rank.column_scale, dtype=np.float64)
     kept = scale > 0.0
     scale = scale[kept]

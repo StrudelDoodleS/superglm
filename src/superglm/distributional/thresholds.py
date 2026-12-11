@@ -37,6 +37,7 @@ from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.splice import Splice, _aligned, _split_offsets
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
 from superglm.distributional.weights import WeightContract, _weight_values
+from superglm.solvers._structured.arrow import kept
 
 __all__ = [
     "MeanExcessFigure",
@@ -702,8 +703,9 @@ def _identified(result: Any, block: slice, gradient: NDArray) -> bool:
     contrast[block] = gradient
     face = result.coefficient_face
     if face is None:
-        return bool(result.terminal_rank.is_estimable(contrast))
-    return bool(result.terminal_reduced_rank.is_estimable(np.asarray(face.null_basis).T @ contrast))
+        return bool(kept(result, "terminal_rank").is_estimable(contrast))
+    reduced = kept(result, "terminal_reduced_rank")
+    return bool(reduced.is_estimable(kept(face, "null_basis").T @ contrast))
 
 
 def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) -> dict[str, Any]:

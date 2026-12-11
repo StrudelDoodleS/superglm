@@ -55,7 +55,6 @@ from superglm.distributional.smoothing.objective import (
 from superglm.distributional.smoothing.penalty_face import (
     PenaltyFace,
     PenaltyFaceError,
-    build_penalty_face,
 )
 from superglm.distributional.solver.binned_rows import BinnedRows
 from superglm.distributional.solver.chunks import ChunkSize
@@ -581,13 +580,15 @@ def _try_joint_exact_face(
     selected = frozenset((*active_names, *candidate_names))
     joint_names = tuple(name for name in layout.penalty_names if name in selected)
     try:
-        joint_face = build_penalty_face(layout, joint_names)
+        joint_face = _optional_penalty_face(layout, joint_names, _reuse_session)
+        assert joint_face is not None
         finite_faces = tuple(
             (
                 name,
                 _optional_penalty_face(
                     layout,
                     tuple(item for item in joint_face.component_names if item != name),
+                    _reuse_session,
                 ),
             )
             for name in candidate_names
@@ -655,11 +656,11 @@ def _try_exact_face(
     component_name = terminal_evidence.unresolved_upper_bound[0]
     active_names = () if current_face is None else current_face.component_names
     selected_names = frozenset((*active_names, component_name))
-    ordered_names = tuple(name for name in layout.penalty_names if name in selected_names)
     try:
-        face = build_penalty_face(layout, ordered_names)
+        face = _optional_penalty_face(layout, tuple(selected_names), _reuse_session)
     except PenaltyFaceError:
         return None, None
+    assert face is not None
     sole_capped_component = _is_sole_cap_outside_face(
         layout,
         lambdas,
@@ -750,7 +751,7 @@ def _recheck_exact_face(
         remaining_names = tuple(name for name in face.component_names if name != component_name)
         sole_capped_component = False
         try:
-            finite_face = _optional_penalty_face(layout, remaining_names)
+            finite_face = _optional_penalty_face(layout, remaining_names, _reuse_session)
         except PenaltyFaceError:
             attempt = None
         else:

@@ -13,6 +13,7 @@ from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.reml.convergence import flat_tail_certified
 from superglm.reml.efs_update import EFSComponentState, EFSUpdateResult
+from superglm.solvers._structured.arrow import Matrix, levels_of
 
 # The largest step another component may propose in the round of an endpoint trial.
 # The certificate holds the other smoothing parameters fixed, so the trial waits for
@@ -152,7 +153,7 @@ def flat_tail_names(
     components: tuple[EFSComponentState, ...],
     blocks: Sequence[tuple[str, slice]],
     update: EFSUpdateResult,
-    inverse: NDArray[np.float64],
+    inverse: Matrix,
     config: DistributionalEFSConfig,
 ) -> tuple[str, ...]:
     """Estimated penalties whose working problem falls all the way to their upper bound.
@@ -182,11 +183,16 @@ def flat_tail_names(
         edf = component.rank - lam * update.trace_terms[name]
         if not flat_tail_certified(edf, lam * update.quadratic_forms[name])[0]:
             continue
-        values, vectors = np.linalg.eigh(component.penalty)
-        retained = values > 64.0 * len(values) * EPS * values[-1]
-        root = vectors[:, retained] * np.sqrt(values[retained])
-        spectrum = np.linalg.eigvalsh(lam * (root.T @ inverse[block, block] @ root))
-        if np.max(spectrum, initial=0.0) <= 1.0 + math.sqrt(UNIT_ROUNDOFF):
+        limit = 1.0 + math.sqrt(UNIT_ROUNDOFF)
+        if levels_of(inverse) == block:  # an identity over an arrow's levels
+            within = inverse.levels_within(limit / lam)
+        else:
+            values, vectors = np.linalg.eigh(component.penalty)
+            retained = values > 64.0 * len(values) * EPS * values[-1]
+            root = vectors[:, retained] * np.sqrt(values[retained])
+            spectrum = np.linalg.eigvalsh(lam * (root.T @ inverse[block, block] @ root))
+            within = np.max(spectrum, initial=0.0) <= limit
+        if within:
             names.append(name)
     return tuple(names)
 

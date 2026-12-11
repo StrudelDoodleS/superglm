@@ -102,6 +102,7 @@ from superglm.reml.penalty_algebra import (
     _compute_penalty_logdet_evaluation,
     _PenaltyLogdetEvaluation,
 )
+from superglm.solvers._structured.arrow import Matrix, kept, levels_of
 
 _PackedRows = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
@@ -803,8 +804,41 @@ def _penalty_apply(
     """``S_k v`` in full coordinates: the component's block applied to its slice."""
     result = np.zeros_like(vector)
     block = component.coefficient_slice
-    result[block] = component.penalty @ vector[block]
+    result[block] = component.apply(vector[block])
     return result
+
+
+def _penalty_traces(
+    inverse: Matrix, estimated: Sequence[EFSComponentState]
+) -> tuple[list[float], list[list[float]]]:
+    """``tr(H^-1 S_k)`` of each component, and ``tr(H^-1 S_l H^-1 S_k)`` of each pair."""
+    slices = [component.coefficient_slice for component in estimated]
+    count = range(len(estimated))
+    # An arrow's inverse is not read over its levels, whose penalty is the identity.
+    whole = [k for k in count if slices[k] == levels_of(inverse)]
+
+    def penalised(k: int, ell: int) -> NDArray[np.float64]:
+        """``(H^-1)_kl S_l``."""
+        block = inverse[slices[k], slices[ell]]
+        return block if ell in whole else block @ estimated[ell].penalty
+
+    # Every ordered pair's once: the pair (k, l) reads its own and (l, k)'s.
+    blocks = {
+        pair: penalised(*pair)
+        for pair in itertools.product(count, count)
+        if not (pair[0] == pair[1] and pair[0] in whole)
+    }
+
+    def product_trace(k: int, ell: int) -> float:
+        if (k, ell) not in blocks:
+            return inverse.level_squares()
+        return float(np.sum(blocks[k, ell] * blocks[ell, k].T, dtype=np.float64))
+
+    traces = [
+        np.sum(inverse.diagonal()[at] if k in whole else inverse[at, at] * estimated[k].penalty)
+        for k, at in enumerate(slices)
+    ]
+    return list(map(float, traces)), [[product_trace(k, ell) for ell in count] for k in count]
 
 
 _CertifiedRows = tuple[NDArray[np.float64], NDArray[np.float64]]
@@ -1225,7 +1259,7 @@ class _RowPass:
     links: tuple
     matrices: tuple[PredictorMatrix, ...]
     slices: tuple[slice, ...]
-    inverse: NDArray[np.float64]
+    inverse: Matrix
     rows: _PackedRows
     # The rows are a substitute curvature, which no family derivative describes.
     substitute: bool
@@ -1315,7 +1349,7 @@ class LamlPassInputs:
     lambdas: dict[str, float]
     evaluation: _PenaltyLogdetEvaluation
     components: tuple[EFSComponentState, ...]
-    inverse: NDArray[np.float64]
+    inverse: Matrix
 
     def serves(
         self, layout: StackedLayout, fit: DenseSolverResult, lambdas: Mapping[str, float]
@@ -1340,8 +1374,9 @@ def laml_pass_inputs(
         evaluation = _compute_penalty_logdet_evaluation(dict(lambdas), list(layout.penalties))
     except PenaltyNumericalError:
         return None
-    inverse = np.array(fit.terminal_pseudo_inverse(), dtype=np.float64)
-    inverse.setflags(write=False)
+    inverse: Matrix = fit.terminal_pseudo_inverse()
+    if isinstance(inverse, np.ndarray):
+        inverse.setflags(write=False)
     return LamlPassInputs(
         layout,
         fit,
@@ -1395,7 +1430,7 @@ class _RowReading:
     links: tuple
     matrices: tuple[PredictorMatrix, ...]
     slices: tuple[slice, ...]
-    inverse: NDArray[np.float64]
+    inverse: Matrix
     rows: _PackedRows
     substitute: bool
     leverages: NDArray[np.float64]
@@ -1410,7 +1445,7 @@ def _read_rows(
     likelihood_plan: FamilyLikelihoodPlan,
     *,
     fit: DenseSolverResult,
-    inverse: NDArray[np.float64],
+    inverse: Matrix,
     dense_matrices: Sequence[PredictorMatrix],
     tables: BinnedRows | None,
     differenced: tuple[type[Exception], ...] = _REFUSALS,
@@ -1470,7 +1505,7 @@ def _read_rows(
         ),
     )
     if leverages is None:
-        leverages = _leverage_blocks(matrices, slices, inverse)
+        leverages = _leverage_blocks(matrices, slices, np.asarray(inverse))
     return _RowReading(
         layout=layout,
         tables=tables,
@@ -1557,7 +1592,7 @@ def _endpoint_rows(
             y,
             likelihood_plan,
             fit=fit,
-            inverse=np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64),
+            inverse=fit.terminal_pseudo_inverse(),
             dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
             tables=tables,
             differenced=(UnsupportedLikelihoodContractError,),
@@ -1631,11 +1666,7 @@ def _gradient_pass(
     beta = np.asarray(fit.coefficients, dtype=np.float64)
     if beta.shape != (width,):
         raise ValueError("fit coefficients do not match the layout width")
-    inverse = (
-        inputs.inverse
-        if inputs is not None
-        else np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64)
-    )
+    inverse: Matrix = inputs.inverse if inputs is not None else fit.terminal_pseudo_inverse()
     reading = _read_rows(
         family,
         layout,
@@ -1661,18 +1692,8 @@ def _gradient_pass(
             for k, component in enumerate(estimated)
         ]
     )
-    trace = np.array(
-        [
-            lambda_values[k]
-            * float(
-                np.sum(
-                    inverse[component.coefficient_slice, component.coefficient_slice]
-                    * component.penalty
-                )
-            )
-            for k, component in enumerate(estimated)
-        ]
-    )
+    inverse_traces, product_traces = _penalty_traces(inverse, estimated)
+    trace = np.array([lambda_values[k] * inverse_traces[k] for k in range(count)])
     beta_k = [-(inverse @ (lambda_values[k] * penalty_beta[k])) for k in range(count)]
     coefficient_directions = np.column_stack(beta_k)
     # The third-derivative term of g_k is beta_k . v with v = sum_q X_q' P_q, P_q the
@@ -1724,28 +1745,22 @@ def _gradient_pass(
     #   1/2 delta_kl lambda_k (beta'S_k beta + tr(H^-1 S_k)) + lambda_k beta'S_k beta_l
     #   - 1/2 lambda_k lambda_l tr(H^-1 S_l H^-1 S_k) - 1/2 d^2 log|S|_+ / d rho_k d rho_l
     penalty_hessian = np.empty((count, count))
-    # (H^-1)_kl S_l for every ordered pair, once: h_kl reads it and (H^-1)_lk S_k.
-    blocks = [
-        [inverse[k.coefficient_slice, ell.coefficient_slice] @ ell.penalty for ell in estimated]
-        for k in estimated
-    ]
     for k, component_k in enumerate(estimated):
         for ell, component_l in enumerate(estimated):
             same = k == ell
-            left, right = blocks[k][ell], blocks[ell][k]
-            product_trace = float(np.sum(left * right.T, dtype=np.float64))
             penalty_hessian[k, ell] = (
                 (0.5 * quadratic[k] if same else 0.0)
                 + lambda_values[k] * float(penalty_beta[k] @ beta_k[ell])
                 + (0.5 * trace[k] if same else 0.0)
-                - 0.5 * lambda_values[k] * lambda_values[ell] * product_trace
+                - 0.5 * lambda_values[k] * lambda_values[ell] * product_traces[k][ell]
                 - 0.5 * rank_hessian.get((component_k.name, component_l.name), 0.0)
             )
     penalty_hessian = 0.5 * (penalty_hessian + penalty_hessian.T)
 
+    rank = kept(fit, "terminal_rank")
     provenance: tuple[object, ...] = (
-        fit.terminal_rank.method,
-        int(fit.terminal_rank.rank),
+        rank.method,
+        int(rank.rank),
         fit.terminal_curvature.actual_source,
         () if face is None else tuple(face.component_names),
     )
@@ -1841,7 +1856,9 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     n_observations, k_parameters = p.eta.shape
     estimated = p.estimated
     count = len(estimated)
-    matrices, slices, width, inverse, beta = p.matrices, p.slices, p.width, p.inverse, p.beta
+    matrices, slices, width, beta = p.matrices, p.slices, p.width, p.beta
+    # Whole products of it: an arrow's is formed here.
+    inverse = np.asarray(p.inverse)
     lambda_values, penalty_beta, quadratic, trace = (
         p.lambda_values,
         p.penalty_beta,

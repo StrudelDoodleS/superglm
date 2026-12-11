@@ -43,6 +43,7 @@ from numpy.typing import NDArray
 from superglm._lambda_box import LAMBDA_CEILING, LAMBDA_FLOOR, relative_bounds
 from superglm._roundoff import EPS
 from superglm._roundoff import gamma as _gamma
+from superglm.solvers._structured.arrow import ArrowInverse, is_finite
 from superglm.types import LambdaPolicy
 
 EFSProposalKind = Literal[
@@ -72,6 +73,7 @@ class EFSComponentState:
     """One penalty component in a caller-owned coefficient coordinate system.
 
     ``diagonal`` is a diagonal penalty's diagonal, ``None`` for any other penalty.
+    An :meth:`identity` component forms its ``penalty`` when that is first read.
     """
 
     name: str
@@ -128,7 +130,7 @@ class EFSComponentState:
 
     def _validate_weights(self) -> None:
         rank = _finite_float(self.rank, name="rank")
-        if rank < 0.0 or rank > len(self.penalty):
+        if rank < 0.0 or rank > self.coefficient_slice.stop - self.coefficient_slice.start:
             raise ValueError("rank must lie between zero and the component width")
         lambda_value = _finite_float(self.lambda_value, name="lambda_value")
         if not isinstance(self.policy, LambdaPolicy):
@@ -148,6 +150,39 @@ class EFSComponentState:
         object.__setattr__(self, "rank", rank)
         object.__setattr__(self, "lambda_value", lambda_value)
 
+    @classmethod
+    def identity(
+        cls,
+        name: str,
+        coefficient_slice: slice,
+        *,
+        rank: float,
+        lambda_value: float,
+        policy: LambdaPolicy,
+    ) -> EFSComponentState:
+        """A component whose penalty is the identity."""
+        state = object.__new__(cls)
+        ones = np.ones(coefficient_slice.stop - coefficient_slice.start)
+        for key, value in (
+            ("name", name),
+            ("coefficient_slice", coefficient_slice),
+            ("diagonal", ones),
+            ("rank", rank),
+            ("lambda_value", lambda_value),
+            ("policy", policy),
+        ):
+            object.__setattr__(state, key, value)
+        state._validate_weights()
+        return state
+
+    def __getattr__(self, name: str) -> NDArray[np.float64]:
+        if name != "penalty" or "diagonal" not in self.__dict__:
+            raise AttributeError(name)
+        penalty = np.diag(self.__dict__["diagonal"])
+        penalty.setflags(write=False)
+        object.__setattr__(self, "penalty", penalty)
+        return penalty
+
     def at(self, *, rank: float, lambda_value: float) -> EFSComponentState:
         """This component at another rank and smoothing parameter, its penalty as validated here."""
         state = copy(self)
@@ -156,17 +191,31 @@ class EFSComponentState:
         state._validate_weights()
         return state
 
-    def inverse_trace(self, inverse_block: NDArray[np.float64]) -> float:
-        """``tr(inverse_block S)``."""
-        if self.diagonal is not None:
-            return float(np.sum(np.diag(inverse_block) * self.diagonal))
-        return float(np.trace(inverse_block @ self.penalty))
+    def apply(self, local_beta: NDArray[np.float64]) -> NDArray[np.float64]:
+        """``S b`` for the component's own coefficients."""
+        if "penalty" not in self.__dict__:  # an identity's, not formed
+            return local_beta
+        return self.penalty @ local_beta
 
-    def absolute_inverse_trace(self, inverse_block: NDArray[np.float64]) -> float:
-        """``tr(|inverse_block| |S|)``: the size of :meth:`inverse_trace`'s terms."""
+    def quadratic(self, local_beta: NDArray[np.float64]) -> float:
+        """``b' S b`` for the component's own coefficients."""
+        if "penalty" not in self.__dict__:  # an identity's, not formed
+            return float(local_beta @ local_beta)
+        return float(local_beta @ self.penalty @ local_beta)
+
+    def inverse_trace(self, inverse: NDArray[np.float64] | ArrowInverse) -> float:
+        """``tr(H^-1 S)``, from the whole of ``inverse``."""
+        block = self.coefficient_slice
         if self.diagonal is not None:
-            return float(np.sum(np.abs(np.diag(inverse_block) * self.diagonal)))
-        return float(np.sum(np.abs(inverse_block) * np.abs(self.penalty.T)))
+            return float(np.sum(inverse.diagonal()[block] * self.diagonal))
+        return float(np.trace(inverse[block, block] @ self.penalty))
+
+    def absolute_inverse_trace(self, inverse: NDArray[np.float64] | ArrowInverse) -> float:
+        """``tr(|H^-1| |S|)``: the size of :meth:`inverse_trace`'s terms."""
+        block = self.coefficient_slice
+        if self.diagonal is not None:
+            return float(np.sum(np.abs(inverse.diagonal()[block] * self.diagonal)))
+        return float(np.sum(np.abs(inverse[block, block]) * np.abs(self.penalty.T)))
 
 
 def _frozen_mapping(values: Mapping[str, float]) -> Mapping[str, float]:
@@ -287,7 +336,7 @@ class EFSUpdateResult:
 def wood_fasiolo_update(
     components: Sequence[EFSComponentState],
     coefficients: NDArray,
-    penalized_inverse: NDArray,
+    penalized_inverse: NDArray | ArrowInverse,
     *,
     inverse_scale: float = 1.0,
     max_log_step: float | None = 5.0,
@@ -311,22 +360,22 @@ def wood_fasiolo_update(
 
     try:
         beta = np.asarray(coefficients, dtype=np.float64)
-        inverse = np.asarray(penalized_inverse, dtype=np.float64)
+        # An arrow's inverse is symmetric by what it stores.
+        inverse = (
+            penalized_inverse
+            if isinstance(penalized_inverse, ArrowInverse)
+            else np.asarray(penalized_inverse, dtype=np.float64)
+        )
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("coefficients and penalized_inverse must be finite arrays") from exc
     if beta.ndim != 1 or not np.all(np.isfinite(beta)):
         raise ValueError("coefficients must be a finite vector")
-    if inverse.shape != (len(beta), len(beta)) or not np.all(np.isfinite(inverse)):
+    if inverse.shape != (len(beta), len(beta)) or not is_finite(inverse):
         raise ValueError("penalized_inverse must be a finite square coefficient matrix")
-    inverse_tolerance = (
-        32.0
-        * np.finfo(np.float64).eps
-        * max(
-            1.0,
-            float(np.linalg.norm(inverse, ord=np.inf)),
+    if isinstance(inverse, np.ndarray) and not np.array_equal(inverse, inverse.T):
+        inverse_tolerance = (
+            32.0 * np.finfo(np.float64).eps * max(1.0, float(np.linalg.norm(inverse, ord=np.inf)))
         )
-    )
-    if not np.array_equal(inverse, inverse.T):
         if not np.allclose(inverse, inverse.T, rtol=0.0, atol=inverse_tolerance):
             raise ValueError("penalized_inverse must be symmetric")
         inverse = 0.5 * (inverse + inverse.T)
@@ -357,9 +406,8 @@ def wood_fasiolo_update(
     for component in component_tuple:
         name = component.name
         local_beta = beta[component.coefficient_slice]
-        inverse_block = inverse[component.coefficient_slice, component.coefficient_slice]
-        quadratic = float(local_beta @ component.penalty @ local_beta)
-        trace_term = component.inverse_trace(inverse_block)
+        quadratic = component.quadratic(local_beta)
+        trace_term = component.inverse_trace(inverse)
         if not math.isfinite(quadratic) or not math.isfinite(trace_term):
             raise ValueError(f"EFS diagnostics for {name!r} are non-finite")
         if quadratic < 0.0:
