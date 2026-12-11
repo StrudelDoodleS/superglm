@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import product
 from typing import Any, cast
 
 import numpy as np
@@ -168,7 +167,8 @@ def _parts(ispec: Any, specs: Mapping[Hashable, Any], beta: NDArray) -> tuple[An
     if isinstance(ispec, kinds.CategoricalInteraction):
         read = ispec.reconstruct(beta)
         logs = dict(zip(read["pairs"], read["pair_log_relativities"], strict=True))
-        logs = {pair: logs[pair] for pair in logs.keys() - set(separated_labels(ispec))}
+        none = {*separated_labels(ispec), *read["pruned_pairs"]}  # with no rows, or no responses
+        logs = {pair: log for pair, log in logs.items() if pair not in none}
         return _by_pair(logs, read["levels1"], read["levels2"])
     if isinstance(ispec, kinds.SplineCategorical):
         read = partial(ispec.level_log_deviations, beta=beta)
@@ -178,13 +178,12 @@ def _parts(ispec: Any, specs: Mapping[Hashable, Any], beta: NDArray) -> tuple[An
         return curves, dict(zip(levels, np.eye(len(levels))[:, 1:], strict=True))
     if isinstance(ispec, kinds.TensorInteraction):
         left, right = cast(Any, (ispec._marginal1, ispec._marginal2))
-        if left.follows_policy and right.follows_policy:
-            own = beta if ispec._R_inv is None else ispec._R_inv @ beta
-            own = own.reshape(ispec._p1, ispec._p2)
-            rows = ispec._centered_marginal_dense
-            first = left.raw_basis_eval.__self__, lambda x: rows(x, left) @ own
-            second = right.raw_basis_eval.__self__, lambda x: rows(x, right)
-            return part(ispec.feat1_name, *first), part(ispec.feat2_name, *second)
+        own = beta if ispec._R_inv is None else ispec._R_inv @ beta
+        own = own.reshape(ispec._p1, ispec._p2)
+        rows = ispec._centered_marginal_dense
+        first = left.raw_basis_eval.__self__, lambda x: rows(x, left) @ own
+        second = right.raw_basis_eval.__self__, lambda x: rows(x, right)
+        return part(ispec.feat1_name, *first), part(ispec.feat2_name, *second)
     return None
 
 
@@ -200,10 +199,22 @@ def _by_pair(
     return rows, dict(zip(second, np.eye(len(second)), strict=True))
 
 
-def log_of_pair(parts: Sequence[Mapping[Hashable, NDArray]], a: Hashable, b: Hashable) -> float:
-    """The log relativity of a pair of levels; NaN where the given interaction has none."""
-    along, across = parts[0][a], parts[1][b]
-    return along[across != 0.0] @ across[across != 0.0]
+def logs_of_pairs(ispec: Any) -> NDArray:
+    """The given interaction's log relativity at each pair of levels of ``ispec``, NaN for none."""
+    logs = []
+    for a, b in ispec._pairs:
+        along, across = ispec._given[0][a], ispec._given[1][b]
+        logs.append(along[across != 0.0] @ across[across != 0.0])
+    cap = next(rule for rule in rules_of(ispec) if rule.against is not None)
+    says = f"Interaction '{':'.join(ispec.parent_names)}': {cap.describe()} has no relativity for"
+    free = [pair for pair, log in zip(ispec._pairs, logs, strict=True) if np.isnan(log)]
+    if len(free) == len(logs):
+        raise ValueError(
+            f"{says} any of its pairs of levels. Give one as the levels are written, or drop the cap"
+        )
+    if free:
+        warn_feature(f"{says} {free}, which it leaves free", None)
+    return np.array(logs)
 
 
 def _levels(spec: Any) -> list[Hashable]:
@@ -331,20 +342,6 @@ def read_given_crossing(
             counts = np.bincount(np.searchsorted(at, x), weight, len(at))
             rows = rows - counts @ rows / np.sum(counts)
         ispec._given.append(dict(zip(levels, rows, strict=True)))
-    if factors:
-        pairs = [*product(*(levels[1:] for levels in map(_levels, specs)))]
-        free = [pair for pair in pairs if np.isnan(log_of_pair(ispec._given, *pair))]
-        if len(free) == len(pairs):
-            raise ValueError(
-                f"Interaction {name!r}: {cap.describe()} has no relativity for any of its pairs "
-                "of levels. Give one as the levels are written, or drop the cap"
-            )
-        if free:
-            warn_feature(
-                f"Interaction {name!r}: {cap.describe()} has no relativity for {free}, which it "
-                "leaves free",
-                None,
-            )
 
 
 def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:

@@ -351,6 +351,16 @@ def test_a_limit_per_distance_holds_along_each_spline(counts, terms, columns):
     assert max(max(each.min() / low, each.max() / high) for each in held) > 0.95
 
 
+def test_a_loose_limit_leaves_a_curve_that_fades_to_the_end_of_its_stretch(counts):
+    """Level C's, held flat past x = 4, where it has no response."""
+    df, y = counts
+    y = np.where((df.g == "C") & (df.x > 4), 0.0, y)
+    loose, below = C.max_step(50, 0.99, per=1), lambda x: x.below(6)
+    free, held = (_fitted(_by_level(r, within=below), (df, y)) for r in (None, loose))
+    assert free._interaction_specs["x:g"]._level_clip["C"][1] < 4.1
+    np.testing.assert_allclose(held.predict(df), free.predict(df), rtol=1e-6)
+
+
 # ── A stretch ─────────────────────────────────────────────────────────────────
 
 
@@ -584,10 +594,24 @@ def test_it_stays_near_a_table_by_pairs_of_levels(years):
     model = _fitted(_cells(C.cap(0.9, 1.1, against=table)), years[1], "fit")
     pairs = model.term_inference("g:s").pair_relativity
     assert pairs == {("B", "M"): pytest.approx(1.2 * 0.9), ("C", "M"): pytest.approx(0.8 * 1.1)}
-    rule = C.cap(0.9, 1.1, against={("B", "M"): 1.2, ("B", "F"): 1.0})
+
+
+def test_a_pair_that_either_year_lacks_is_left_free(years):
+    """No one was in C by M last year, or has a claim there this year. Then no one is in B by M."""
+    (last, before), (X, y) = years
+    was, now = ((df.g == "C") & (df.s == "M") for df in (last, X))
+    old = _fitted(_cells(), (last[~was], before[~was]), "fit")
     with pytest.warns(UserWarning, match=r"no relativity for \[\('C', 'M'\)\], which it leaves"):
-        pairs = _fitted(_cells(rule), years[1], "fit").term_inference("g:s").pair_relativity
-    assert pairs[("B", "M")] == pytest.approx(1.2 * 0.9) and pairs[("C", "M")] > 2.0
+        rule = C.cap(0.9, 1.1, against=old)
+        model = _fitted(_cells(rule), (X, np.where(now, 0.0, y)), "fit")
+    pairs = model.term_inference("g:s").pair_relativity
+    then = old.term_inference("g:s").pair_relativity[("B", "M")]
+    assert 0.9 - TOL <= pairs[("B", "M")] / then <= 1.1 + TOL
+    assert pairs[("C", "M")] == pytest.approx(0.001)  # as far as it goes
+    some = ~((X.g == "B") & (X.s == "M"))
+    rule = C.cap(0.9, 1.1, against={("B", "M"): 1.5, ("C", "M"): 1.0})
+    model = _fitted(_cells(rule), (X[some], y[some]), "fit")
+    assert model.term_inference("g:s").pair_relativity[("C", "M")] == pytest.approx(1.1)
 
 
 def test_what_it_cannot_follow_is_refused(years):
@@ -597,17 +621,15 @@ def test_what_it_cannot_follow_is_refused(years):
         _fitted(_by_level(factor=factor), (X[rows], y[rows]), "fit")
         for factor, rows in [("s", some), ("g", some | True), ("g", some)]
     )
-    empty = ~((this[0].g == "B") & (this[0].s == "M"))
     for terms, against, message in [
         (_by_level, by_sex, "x:g'.*nothing to follow on the mean. Give against="),
         (FOLLOWED["on a stretch"][0], whole, "on the same stretch"),
         (_by_level, short, r"missing for \['C'\]. Group"),
         (_cells, {("b", "m"): 1.1, ("c", "m"): 1.0}, "for any of its pairs"),
-        (_cells, {("B", "M"): 1.5, ("C", "M"): 1.0}, r"nothing meets .* misses by 35%"),
+        (lambda rule: _cells(rule & CAP), {("B", "M"): 2, ("C", "M"): 1}, "nothing meets"),
     ]:
         with pytest.raises(ValueError, match=message):
-            data = (this[0][empty], this[1][empty]) if "meets" in message else this
-            _fitted(terms(C.cap(0.9, 1.1, against=against)), data)
+            _fitted(terms(C.cap(0.9, 1.1, against=against)), this)
 
 
 def test_a_reload_and_a_fold_stay_near_last_years(years):

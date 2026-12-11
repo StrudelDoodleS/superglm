@@ -35,6 +35,10 @@ from superglm.features.constraint import (
 from superglm.features.given_curve import refuse_unmeetable
 from superglm.types import GroupSlice, LinearConstraintSet
 
+# A pair of levels that the other interaction lacks is free this far from 1.0, on the log scale:
+# one with no response this year has no estimate to stop at.
+_LEFT_FREE = np.log(1000.0)
+
 
 def interaction_rules(
     constraint: ConstraintSpec | ConstraintRules,
@@ -160,6 +164,10 @@ def spline_side(
     rises = np.diff(np.pad(own, (ends, (0, 0))), axis=0)
     p = spline.degree
     spans = np.pad((knots[p + 1 : -1] - knots[1 : -p - 1]) / p, ends)
+    for side, held, end in zip((0, -1), places, stretch or ()):
+        if np.isfinite(held) and np.isfinite(end):
+            # From there the curve fades to 1.0, at most 1.5 times as steep as a line.
+            spans[side] = abs(end - held) / 1.5
     values, beside = coefficients(_REACH_INTERVALS)[0], None
     if given is not None:
         knots = np.concatenate([spline._knots, np.clip(places, spline._lo, spline._hi)])
@@ -258,6 +266,7 @@ def _table_rows(
             blocks += [(a, c, least), (-a, c, -most)]
     A = np.vstack([np.kron(a @ first.to_basis, c @ second.to_basis) for a, c, _ in blocks])
     b = np.concatenate([np.broadcast_to(d, (len(a), len(c))).ravel() for a, c, d in blocks])
+    b = np.where(np.isnan(b), -_LEFT_FREE, b)
     A = A if onto is None else A @ onto
     scale = np.max(np.abs(A), axis=1)
     keep = (scale > SQRT_EPS * np.max(scale, initial=0.0)) | (b > 0.0)

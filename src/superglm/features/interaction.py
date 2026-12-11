@@ -72,7 +72,7 @@ from superglm.features.categorical import (
     _warn_unseen_routed,
 )
 from superglm.features.constraint import ConstraintRules, ConstraintSpec, reaches_interactions
-from superglm.features.given_curve import log_of_pair
+from superglm.features.given_curve import logs_of_pairs
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
     DiscreteTensorBuildResult,
@@ -2322,11 +2322,7 @@ class CategoricalInteraction:
         first = level_side(self._cat1_levels, levels1)._replace(values=cells, to_basis=cells)
         second = level_side(self._cat2_levels, levels2)
         if self._given[0]:
-            # A cell the fit left out is 1.0, and held to the given one all the same.
-            pairs = self._pairs + self._pruned_pairs
-            cells = np.eye(len(pairs), len(self._pairs))
-            given = np.array([[log_of_pair(self._given, a, b)] for a, b in pairs])
-            first = first._replace(values=cells, given=given)
+            first = first._replace(given=logs_of_pairs(self)[:, None])
             second = second._replace(given=np.eye(1))
         return first, second
 
