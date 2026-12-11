@@ -962,7 +962,9 @@ def _random_effect_wald(
     statistic, rank = retained_form(block, beta, count * np.finfo(np.float64).eps)
     if rank == 0 or edf <= _NO_EFFECT_EDF * count:
         return statistic, edf, 1.0
-    squares = block.level_squares() if isinstance(block, ArrowInverse) else np.sum(block * block)
+    squares = (
+        block.level_squares(0, 0) if isinstance(block, ArrowInverse) else np.sum(block * block)
+    )
     shrinkage = (count - edf) / np.sum(block.diagonal())
     # tr(F F), between its values for equal weights and for weights of 0 and 1.
     squares = min(max(2.0 * edf - count + shrinkage**2 * squares, edf**2 / count), edf)

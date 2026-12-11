@@ -308,7 +308,7 @@ def _selected_whitened_basis(
     endpoint_face: PenaltyFace,
     retained: Matrix | None = None,
 ) -> Matrix:
-    """Return a selected-range basis R with RᵀSⱼR = I, as the face's null basis ``retained`` is kept."""
+    """Return a selected-range basis R with RᵀSⱼR = I, kept as ``retained`` is for its levels."""
 
     previous_names = () if finite_face is None else finite_face.component_names
     expected_names = tuple(
@@ -324,8 +324,9 @@ def _selected_whitened_basis(
         0 if finite_face is None else finite_face.constraint_rank
     )
     width = layout.n_coefficients
-    if isinstance(retained, ArrowBasis) and component.group_sl == retained.levels:
-        return replace(retained, border=retained.border[:, :0], whole=True)
+    if isinstance(retained, ArrowBasis) and component.group_sl in (levels := retained.levels):
+        own = levels.index(component.group_sl)
+        return replace(retained, border=retained.border[:, :0], effects=(own,))
     local = np.asarray(penalty_component_dense_matrix(component), dtype=np.float64)
     if isinstance(retained, ArrowBasis):
         # No other component shares its coefficients, so its range is its own block's.
@@ -333,7 +334,7 @@ def _selected_whitened_basis(
         columns[component.group_sl] = _whitened_range(
             local, np.eye(len(local)), selected_rank, width
         )
-        return replace(retained, border=columns[retained.small_indices], whole=False)
+        return columns
     full = np.zeros((width, width), dtype=np.float64)
     full[component.group_sl, component.group_sl] = local
     base = np.eye(width) if finite_face is None else finite_face.null_basis
@@ -346,31 +347,24 @@ _SCHUR_COLUMNS = 256
 
 def _profiled_curvature(
     curvature: Matrix, retained: Matrix, selected: Matrix, retained_inverse: Matrix
-) -> tuple[NDArray[np.float64], float, float]:
-    """``N'HR`` and, of the Schur complement ``R'HR - R'HN G N'HR``, its trace and its size.
+) -> tuple[float, float]:
+    """The trace of the Schur complement ``R'HR - R'HN G N'HR``, and its entries' sizes, summed.
 
-    The size is the sum of its entries' magnitudes. Over an arrow's levels it is formed a few
-    columns at a time.
+    Over an arrow's levels it is ``diag(v) - Y Y'``, formed a few columns at a time.
     """
-    if isinstance(curvature, Arrow):
-        cross = retained.cross(curvature, selected)
-        moved = retained_inverse @ cross
-        own, profiled = selected.congruence(curvature), -cross.T
-        trace = size = 0.0
-        for start in range(0, selected.shape[1], _SCHUR_COLUMNS):
+    if isinstance(selected, ArrowBasis):
+        spare, beside = curvature.profiled(retained.lifted(retained_inverse), *selected.effects)
+        size = 0.0
+        for start in range(0, len(spare), _SCHUR_COLUMNS):
             columns = slice(start, start + _SCHUR_COLUMNS)
-            part = profiled @ moved[:, columns]
-            if isinstance(own, Arrow):
-                part[columns] += np.diag(own.d[columns])
-            else:
-                part += own[:, columns]
-            trace += float(np.trace(part[columns]))
+            part = beside @ beside[columns].T
+            part[columns] -= np.diag(spare[columns])
             size += float(np.sum(np.abs(part)))
-        return cross, trace, size
-    cross = retained.T @ curvature @ selected
-    selected_curvature = selected.T @ curvature @ selected
-    schur = selected_curvature - cross.T @ retained_inverse @ cross
-    return cross, float(np.trace(schur)), float(np.sum(np.abs(schur), dtype=np.float64))
+        return float(np.sum(spare) - np.sum(beside * beside)), size
+    image = curvature @ selected
+    cross = retained.T @ image
+    schur = selected.T @ image - cross.T @ (retained_inverse @ cross)
+    return float(np.trace(schur)), float(np.sum(np.abs(schur), dtype=np.float64))
 
 
 def _predictor_direction(
@@ -551,12 +545,13 @@ def evaluate_endpoint_laplace_derivative(
             )
 
     retained_inverse = retained_rank.pseudo_inverse()
-    cross_curvature, curvature_schur_term, schur_size = _profiled_curvature(
+    curvature_schur_term, schur_size = _profiled_curvature(
         curvature, retained_basis, selected_basis, retained_inverse
     )
     selected_score = selected_basis.T @ endpoint_fit.terminal_score
-    profiled_cross = retained_inverse @ (cross_curvature @ selected_score)
-    coefficient_direction = selected_basis @ selected_score - retained_basis @ profiled_cross
+    direction = selected_basis @ selected_score
+    profiled = retained_inverse @ (retained_basis.T @ (curvature @ direction))
+    coefficient_direction = direction - retained_basis @ profiled
     eta_direction = _predictor_direction(layout, coefficient_direction)
     # tr(R^-1 B' (sum_i X_i' D_i X_i) B) = sum_i <D_i, G_i>_w, D_i the change of row i's
     # curvature along the coefficient direction.

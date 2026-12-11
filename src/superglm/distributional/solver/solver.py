@@ -190,8 +190,8 @@ class _DenseObservedReuseSession:
 
     def __init__(self, *, owns_design: bool = False) -> None:
         self.owns_design = owns_design
-        # The levels of the random effect whose fits keep arrows (``chunks.large_effect``).
-        self.levels: slice | None = None
+        # The levels of the random effects whose fits keep arrows (``chunks.large_effect``).
+        self.levels: tuple[slice, ...] = ()
         self._results: dict[
             int,
             tuple[
