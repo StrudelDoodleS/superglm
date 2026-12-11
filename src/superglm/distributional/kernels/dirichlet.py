@@ -1,205 +1,136 @@
-"""Float64 Dirichlet density and signed natural jets for row-first compositions.
-
-The response is the mathematical normalization of the supplied positive row,
-not a repeatedly rounded division. Close log ratios use compensated cross
-products. Gamma normalizers and scaled digamma residuals remove cancellation
-at high concentration. No parameter-dependent cache or shape wall is used.
-"""
+"""Array-level Dirichlet: the shares' preparation, the natural rows and the mean composition."""
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from itertools import combinations_with_replacement
 
 import numpy as np
+import scipy.linalg
+from numpy.typing import NDArray
+from scipy import special
 
-from superglm.distributional.kernels._common import readonly, validated_derivative_order
-from superglm.distributional.kernels._dirichlet_numba import (
-    _FAST_MAX,
-    _FAST_MIN,
-    _curvature_batch,
-    _curvature_python,
-    _evaluate_batch,
-    _row_state,
-    _scaled_product,
+from superglm.distributional.kernels._common import (
+    blocked_rows,
+    readonly,
+    validated_derivative_order,
+    whole_rows,
 )
+from superglm.distributional.kernels._curvature_direction import packed_tuples
+from superglm.distributional.kernels._dirichlet_numba import _rows
 
 _U = 2.0**-53
+# Part of the identifier a saved model holds.
 NORMALIZATION_POLICY = "positive-shares/compensated-normalization-8gamma/v1"
+_NO_ROWS = np.empty((0, 0))
 
 
-def _sum(values):
-    return math.fsum(map(float, values))
+def prepare_log_shares(response: NDArray) -> NDArray[np.float64]:
+    """The logs of each row's shares, normalized to sum to one.
 
-
-def prepare_log_shares(response):
-    """Validate the simplex and prepare normalized logs once per bound plan.
-
-    For K positive inputs the allowed sum error is 8 gamma_(K+1) times
-    the row magnitude, with unit roundoff u=2^-53. Retain the supplied bytes.
-    The low sum part matters when one component rounds to one.
+    The shares are positive and, of ``K`` components, sum to one within ``8 gamma_(K + 1)``, the
+    rounding of ``K`` shares and their sum.
     """
-    x = np.asarray(response, dtype=np.float64)
-    if x.ndim != 2 or not len(x) or x.shape[1] < 2:
+    shares = np.asarray(response, dtype=np.float64)
+    if shares.ndim != 2 or not len(shares) or shares.shape[1] < 2:
         raise ValueError("Dirichlet response must have shape (n, K), K >= 2")
-    if not np.isfinite(x).all() or np.any(x <= 0):
+    if not np.isfinite(shares).all() or np.any(shares <= 0):
         raise ValueError("Dirichlet shares must be finite and strictly positive")
-    k = x.shape[1]
-    allowance = 8 * ((k + 1) * _U / (1 - (k + 1) * _U))
-    logs = np.empty_like(x)
-    for i, row in enumerate(x):
-        try:
-            total = _sum(row)
-            tail = _sum([*row, -total])
-        except OverflowError as exc:
-            raise ValueError("Dirichlet shares must sum to one") from exc
-        if abs(total - 1.0) > allowance * total:
-            raise ValueError("Dirichlet shares must sum to one within 8 gamma_(K+1)")
-        logtotal = math.log(total) + math.log1p(tail / total)
-        logs[i] = [math.log(float(v)) - logtotal for v in row]
-    return logs
+    terms = shares.shape[1] + 1
+    with np.errstate(over="ignore"):
+        total = shares.sum(axis=1, keepdims=True)
+    if np.any(np.abs(total - 1.0) > 8 * terms * _U / (1 - terms * _U)):
+        raise ValueError("Dirichlet shares must sum to one within 8 gamma_(K+1)")
+    return np.log(shares) - np.log(total)
 
 
 @dataclass(frozen=True)
 class DirichletRows:
-    optimizing_log_likelihood: np.ndarray
-    parameter_independent_carrier: np.ndarray
-    score: np.ndarray | None
-    hessian_packed: np.ndarray | None
-    valid: np.ndarray
-    failure_reasons: tuple[str | None, ...]
-
-    @property
-    def reported_log_likelihood(self):
-        return self.optimizing_log_likelihood
-
-    @property
-    def derivative_order(self):
-        return 0 if self.score is None else (1 if self.hessian_packed is None else 2)
+    optimizing_log_likelihood: NDArray[np.float64]
+    score: NDArray[np.float64] | None
+    hessian_packed: NDArray[np.float64] | None
+    valid: NDArray[np.bool_]
 
 
-def evaluate_dirichlet_rows(response, theta, multiplier, *, derivative_order=2, log_shares=None):
-    """Primitive core result; the family adapter supplies NaturalLikelihoodEvaluation.
+def evaluate_dirichlet_rows(
+    log_shares: NDArray, theta: NDArray, multiplier: NDArray, *, derivative_order: int = 2
+) -> DirichletRows:
+    """Each row's weighted log density and natural derivatives, from ``prepare_log_shares``.
 
-    Invalid requested numerical channels have finite zero placeholders and a
-    false row-validity flag. The scaled log-link reconstruction is an admission
-    check, not a replacement Hessian or a rank decision. Order zero uses exactly
-    the same normalized value as the derivative orders.
+    A row with an entry past float64's range, overflowed or underflowed, is not ``valid`` and
+    holds zeros.
     """
     order = validated_derivative_order(derivative_order)
-    x, alpha, mass = (np.asarray(v, dtype=np.float64) for v in (response, theta, multiplier))
-    if x.ndim != 2 or alpha.shape != x.shape or mass.shape != (len(x),):
+    logs, alpha, mass = (np.asarray(v, dtype=np.float64) for v in (log_shares, theta, multiplier))
+    if logs.ndim != 2 or alpha.shape != logs.shape or mass.shape != (len(logs),):
         raise ValueError("Dirichlet response, parameters and row multiplier must agree")
-    if np.any(~np.isfinite(mass)) or np.any(mass <= 0):
+    if not np.isfinite(logs).all():
+        raise ValueError("prepared log shares must be finite")
+    if not np.isfinite(mass).all() or np.any(mass <= 0):
         raise ValueError("row multiplier must be finite and positive")
-    logs = prepare_log_shares(x) if log_shares is None else np.asarray(log_shares)
-    if logs.shape != x.shape or not np.isfinite(logs).all():
-        raise ValueError("prepared log shares must match the response")
-    n, k = x.shape
-    pairs = tuple(combinations_with_replacement(range(k), 2))
-    values, score_work, hessian_work, valid = _evaluate_batch(x, alpha, mass, order, logs)
-    score = score_work if order else None
-    hessian = hessian_work if order == 2 else None
-    failures = [None] * n
-    # Exceptional rows keep the original numerical exception/failure message.
-    # Ordinary batches perform no Python per-row numerical work.
-    for i in np.flatnonzero(~valid):
-        try:
-            a = alpha[i]
-            if np.any(a <= 0) or not np.isfinite(a).all():
-                raise ValueError("alphas must be finite and positive")
-            with np.errstate(over="raise", divide="raise", invalid="raise", under="ignore"):
-                value, scaled_s, scaled_h, *_ = _row_state(x[i], logs[i], a)
-                value *= mass[i]
-                if not math.isfinite(value):
-                    raise ValueError("nonrepresentable normalized log likelihood")
-                if score is not None:
-                    natural_s = (scaled_s / a) * mass[i]
-                    target = scaled_s * mass[i]
-                    reconstructed = natural_s * a
-                    if not np.isfinite(natural_s).all() or np.any(
-                        np.abs(reconstructed - target) > 128 * _U * np.abs(target)
-                    ):
-                        raise ValueError("nonrepresentable natural score / scaled log-link score")
-                if hessian is not None:
-                    natural_h = np.array(
-                        [
-                            _scaled_product(scaled_h[j, column], mass[i], 1 / a[j], 1 / a[column])
-                            for j, column in pairs
-                        ]
-                    )
-                    target_h = np.array([scaled_h[j, column] * mass[i] for j, column in pairs])
-                    reconstruction = np.array(
-                        [
-                            _scaled_product(h, a[j], a[column])
-                            for h, (j, column) in zip(natural_h, pairs, strict=True)
-                        ]
-                    )
-                    if not np.isfinite(natural_h).all() or np.any(
-                        np.abs(reconstruction - target_h) > 256 * _U * np.abs(target_h)
-                    ):
-                        raise ValueError(
-                            "nonrepresentable natural Hessian / scaled log-link curvature"
-                        )
-                values[i] = value
-                if score is not None:
-                    score[i] = natural_s
-                if hessian is not None:
-                    hessian[i] = natural_h
-            valid[i] = True
-        except (ValueError, OverflowError, FloatingPointError, ZeroDivisionError) as exc:
-            failures[i] = str(exc)
-    return DirichletRows(
-        readonly(values),
-        readonly(np.zeros(n)),
-        None if score is None else readonly(score),
-        None if hessian is None else readonly(hessian),
-        readonly(valid, dtype=bool),
-        tuple(failures),
-    )
+    n, components = logs.shape
+    value = np.empty(n)
+    score = np.empty((n if order else 0, components))
+    hessian = np.empty((n if order == 2 else 0, components * (components + 1) // 2))
+    # One operand form, whatever the caller holds (read-only, strided): one compiled signature.
+    rows, weight, parameters = (np.array(v, order="C") for v in (logs.T, mass, alpha.T))
+
+    def block(start: int, stop: int) -> None:
+        _rows(rows, weight, parameters, start, stop, order, value, score, hessian, _NO_ROWS)
+
+    blocked_rows(block, n)
+    value -= mass * logs.sum(axis=1)
+    valid = np.isfinite(value)
+    if order:
+        valid &= whole_rows(np.isfinite(score))
+    if order == 2:  # no entry of the Hessian is zero but by underflow
+        valid &= whole_rows(np.isfinite(hessian) & (hessian != 0.0))
+    if not valid.all():
+        for channel in (value, score, hessian):
+            channel[~valid[: len(channel)]] = 0.0
+    for channel in (value, score, hessian, valid):
+        channel.setflags(write=False)
+    return DirichletRows(value, score if order else None, hessian if order == 2 else None, valid)
 
 
-def normalized_mean(theta):
-    alpha = np.asarray(theta, dtype=np.float64)
-    out = np.empty_like(alpha)
-    for i, row in enumerate(alpha):
-        try:
-            total = _sum(row)
-        except OverflowError as exc:
-            raise ValueError("Dirichlet concentration sum is outside float64 range") from exc
-        out[i] = row / total
-    if np.any(out <= 0) or not np.isfinite(out).all():
+def dirichlet_natural_derivatives(
+    theta: NDArray[np.float64], multiplier: NDArray[np.float64], order: int
+) -> NDArray[np.float64]:
+    """The rows' packed natural derivatives of ``order`` three or four, which read no response.
+
+    ``psi^(order - 1)(sum a) - (all one component) psi^(order - 1)(a_j)``, times the weight.
+    """
+    packed = packed_tuples(theta.shape[1], order)
+    result = np.empty((len(theta), len(packed)))
+    result[:] = special.polygamma(order - 1, theta.sum(axis=1))[:, None]
+    for column, key in enumerate(packed):
+        if key[0] == key[-1]:
+            result[:, column] -= special.polygamma(order - 1, theta[:, key[0]])
+    return result * multiplier[:, None]
+
+
+def normalized_mean(theta: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Each row's mean shares ``a_j / sum a``."""
+    with np.errstate(over="ignore"):
+        total = theta.sum(axis=1, keepdims=True)
+    if not np.isfinite(total).all():
+        raise ValueError("Dirichlet concentration sum is outside float64 range")
+    mean = theta / total
+    if np.any(mean <= 0):
         raise ValueError("Dirichlet positive mean share is outside float64 range")
-    return readonly(out)
+    return readonly(mean)
 
 
-def dirichlet_curvature_direction(
-    response, theta, multiplier, link_derivatives, first, second=None, *, log_shares
-):
-    """Observed predictor-curvature directions, using separable links to order four."""
-    double = second is not None
-    second = np.zeros_like(first) if second is None else second
-    derivatives = tuple(link_derivatives)
-    in_range = (
-        np.all(theta >= _FAST_MIN)
-        and np.all(theta <= _FAST_MAX)
-        and np.all(multiplier <= _FAST_MAX)
-        and all(np.all(np.abs(v) <= _FAST_MAX) for v in (*link_derivatives, first, second))
-    )
-    result = (
-        _curvature_batch(
-            response, theta, multiplier, derivatives, first, second, double, log_shares
-        )
-        if in_range
-        else None
-    )
-    if result is None or not np.isfinite(result).all():
-        # Retain the Python floating-point exceptions and refusal semantics.
-        with np.errstate(over="raise", divide="raise", invalid="raise", under="ignore"):
-            result = _curvature_python(
-                response, theta, multiplier, derivatives, first, second, double, log_shares
-            )
-        if not np.isfinite(result).all():
-            raise ValueError("Dirichlet optional curvature direction is outside float64 range")
-    return readonly(result)
+def _warmup_dirichlet() -> None:
+    """Compile the row kernel on one row."""
+    logs = np.log(np.full((1, 2), 0.5))
+    evaluate_dirichlet_rows(logs, np.ones((1, 2)), np.ones(1))
+
+
+__all__ = [
+    "NORMALIZATION_POLICY",
+    "DirichletRows",
+    "dirichlet_natural_derivatives",
+    "evaluate_dirichlet_rows",
+    "normalized_mean",
+    "prepare_log_shares",
+]

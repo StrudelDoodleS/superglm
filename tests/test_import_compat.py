@@ -1223,39 +1223,36 @@ print(json.dumps(compiles))
     assert json.loads(loaded.stdout) == [], loaded.stdout
 
 
-def test_dirichlet_warmup_covers_compiled_rows_and_directions(tmp_path):
+def test_dirichlet_warmup_covers_its_rows_for_any_number_of_components(tmp_path):
     code = r"""
 import numpy as np
 import superglm
-from superglm.distributional.kernels import _dirichlet_numba as compiled
 from superglm.distributional.family import COMPLETE_OBSERVATION
+from superglm.distributional.kernels import _dirichlet_numba, _predictor_rows, dirichlet
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.links import LogLink
 
-superglm._warmup_dirichlet()
-names = ("_fsum", "_evaluate_batch", "_curvature_batch")
-before = {name: tuple(getattr(compiled, name).nopython_signatures) for name in names}
-assert all(before.values()), before
-superglm._warmup_dirichlet()
+dirichlet._warmup_dirichlet()
+_predictor_rows._warmup_predictor_rows()
+kernels = (*_dirichlet_numba._POOLED_ROW_KERNELS, *_predictor_rows._POOLED_ROW_KERNELS)
+before = [tuple(kernel.nopython_signatures) for kernel in kernels]
+assert all(before), before
 for k in (2, 5):
     family = superglm.DirichletLSS(tuple(f"c{j}" for j in range(k)))
-    response = np.full((2, k), 1. / k)
+    response, theta, links = np.full((2, k), 1. / k), np.full((2, k), 2.), (LogLink(),) * k
     weights = resolve_likelihood_weights(np.ones(2), n_observations=2,
                                         contract=WeightContract(semantics="frequency"))
     plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)
-    for readonly in (False, True):
-        theta = np.full((2, k), 2.)
-        theta.setflags(write=not readonly)
-        if not readonly:
-            family.expected_information_natural(theta, plan)
-        for order in (0, 1, 2):
-            assert family.evaluate_natural(response, theta, plan, derivative_order=order).valid.all()
-    eta, direction = np.log(theta), np.full_like(theta, .2)
-    links = [LogLink()] * k
-    family.predictor_curvature_directional_derivative(response, eta, direction, links, plan)
-    family.predictor_curvature_second_directional_derivative(response, eta, direction, direction, links, plan)
-after = {name: tuple(getattr(compiled, name).nopython_signatures) for name in names}
-assert before == after, {name: after[name] for name in names if before[name] != after[name]}
+    family.expected_information_natural(theta, plan)
+    for order in (0, 1, 2):
+        assert family.evaluate_natural(response, theta, plan, derivative_order=order).valid.all()
+    rows = family.predictor_rows(response, plan, links, False)
+    channels = k * (k + 1) // 2
+    for order in (0, 2):
+        assert rows.evaluate(0, 0, 2, np.zeros((channels + k, 2)), order)[0]
+    assert rows.blocks(np.zeros((2, k)), np.empty((k, 2, channels)))(0, 2)
+after = [tuple(kernel.nopython_signatures) for kernel in kernels]
+assert before == after, (before, after)
 print("ok")
 """
     completed = subprocess.run(
@@ -1417,7 +1414,6 @@ in_warmup, compiled[:] = compiled[:], []
 # These core observation routes have Python callers with scalar/readonly
 # operands distinct from the complete-row kernels. Census them after warmup.
 superglm._warmup_scalar_observations()
-superglm._warmup_dirichlet()
 
 
 def readonly(*arrays):
@@ -1569,7 +1565,7 @@ model = superglm.SuperLSS(
 )
 model.fit_reml(frame, counts)
 
-# Complete compositions use the warmed row and both directional kernels.
+# Complete compositions, on the binned rows and the natural ones.
 dirichlet = superglm.DirichletLSS(("a", "b", "c"))
 composition = np.array([rng.dirichlet([2., 3., 4.]) for _ in range(120)])
 for discrete in (False, True):

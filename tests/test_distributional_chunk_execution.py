@@ -14,6 +14,7 @@ import pytest
 
 import superglm.distributional.solver.chunks as chunking
 from superglm import (
+    DirichletLSS,
     GammaLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
@@ -235,6 +236,7 @@ _ARRAY_FAMILIES = (
     NegativeBinomialLS,
     TwoPieceNormalLSS,
     TwoPieceLogNormalLSS,
+    DirichletLSS,
 )
 
 
@@ -242,7 +244,7 @@ def _family_problem(family_type):
     n = 400
     x = np.linspace(-0.9, 1.1, n)
     frame = as_eager_frame(pd.DataFrame({"x": x}))
-    family = family_type()
+    family = family_type(("a", "b")) if family_type is DirichletLSS else family_type()
     weights = resolved_prior(np.ones(n))
     layout = build_stacked_layout(
         compile_predictors(
@@ -255,6 +257,8 @@ def _family_problem(family_type):
     response = 0.5 + np.exp(np.sin(3.0 * x))
     if family_type is NegativeBinomialLS:
         response = np.round(response)
+    elif family_type is DirichletLSS:
+        response = np.column_stack((response, np.ones(n))) / (1.0 + response)[:, None]
     plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)
     return family, layout, response, plan, np.full(layout.n_coefficients, 0.05)
 

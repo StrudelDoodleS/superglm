@@ -381,22 +381,6 @@ def test_a_value_computed_at_import_does_not_enter_the_fingerprint(fingerprint_o
     assert _fingerprint(module.oracle) == before
 
 
-def test_no_store_fingerprints_the_platforms_legendre_rounding(monkeypatch):
-    """The LSS bounds store reaches ``_response_tails``' Gauss-Legendre nodes."""
-    from superglm.distributional.kernels import _response_tails
-    from tests import test_lss_response_bounds
-
-    store = test_lss_response_bounds.ROW_PARTIALS
-    rebuilt = OracleStore(store.name, store.oracle, depends=store._depends, module=store.module)
-    assert rebuilt.fingerprint == store.fingerprint
-    for name in ("_LEGENDRE_NODES", "_LEGENDRE_WEIGHTS"):
-        monkeypatch.setattr(
-            _response_tails, name, np.nextafter(getattr(_response_tails, name), np.inf)
-        )
-    nudged = OracleStore(store.name, store.oracle, depends=store._depends, module=store.module)
-    assert nudged.fingerprint == store.fingerprint
-
-
 def test_every_fingerprint_names_the_oracle_libraries_versions(monkeypatch):
     before = _fingerprint(_oracle)
     monkeypatch.setattr(

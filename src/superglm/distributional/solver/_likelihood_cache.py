@@ -15,6 +15,7 @@ from dataclasses import fields
 import numpy as np
 
 from superglm.distributional.families._declared import DeclaredScalarPlan
+from superglm.distributional.families.dirichlet import DirichletLikelihoodPlan, DirichletLSS
 from superglm.distributional.families.gamma import GammaLikelihoodPlan, GammaLS
 from superglm.distributional.families.gaussian import GaussianLikelihoodPlan, GaussianLS
 from superglm.distributional.families.generalized_gamma import (
@@ -51,6 +52,7 @@ from superglm.distributional.weights import (
 )
 
 _BUILTIN_FAMILIES = (
+    DirichletLSS,
     GaussianLS,
     GammaLS,
     GeneralizedGammaLSS,
@@ -66,6 +68,7 @@ _BUILTIN_FAMILIES = (
 _DATACLASSES = (
     *_BUILTIN_FAMILIES,
     DeclaredScalarPlan,
+    DirichletLikelihoodPlan,
     GaussianLikelihoodPlan,
     GammaLikelihoodPlan,
     GeneralizedGammaLikelihoodPlan,
@@ -108,7 +111,7 @@ class _ArrayAuthority:
         value = array
         while type(value) is np.ndarray and len(arrays) < 2:
             if (
-                value.ndim != 1
+                value.ndim > 2
                 or value.dtype not in (np.dtype(np.float64), np.dtype(np.intp))
                 or not value.flags.c_contiguous
                 or value.flags.writeable

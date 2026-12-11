@@ -111,7 +111,11 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
             "kernels._common",
         },
         "lomax.py": {"kernels._declared", "kernels._declared_adapter", "kernels._common"},
-        "_predictor_rows.py": {"kernels._declared", "kernels._generalized_gamma_numba"},
+        "_predictor_rows.py": {
+            "kernels._declared",
+            "kernels._dirichlet_numba",
+            "kernels._generalized_gamma_numba",
+        },
         "_weighted.py": {"kernels.gamma"},
         "_mean_excess.py": {"kernels._common"},
         "_body_functionals.py": {
@@ -153,7 +157,11 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
             "kernels._response_tails",
             "kernels._severity_primitives",
         },
-        "dirichlet.py": {"kernels._common", "kernels._dirichlet_numba"},
+        "dirichlet.py": {
+            "kernels._common",
+            "kernels._curvature_direction",
+            "kernels._dirichlet_numba",
+        },
         "_dirichlet_numba.py": {"kernels._severity_primitives"},
         "_tweedie_numba.py": {"kernels._fourth_generated", "kernels._severity_primitives"},
         "gaussian.py": {"kernels._common", "kernels._weighted", *chain},
@@ -339,6 +347,8 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "family",
             "weights",
             "families._base",
+            "families._compiled_rows",
+            "families._response_bounds",
             "kernels.dirichlet",
         },
         ADAPTERS / "generalized_pareto.py": {
