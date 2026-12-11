@@ -20,13 +20,14 @@ from superglm.editor.knots import _hosted, _numeric_declaration
 from superglm.editor.lss.rules import as_drawn, declared_data, drawn_text, end_data
 from superglm.editor.lss.view import column_of
 from superglm.features.categorical import Categorical
-from superglm.features.change_point import ChangePoint, change_point
+from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import (
-    Constraint,
     ConstraintRules,
-    ConstraintSpec,
     _fmt,
     declared_rules,
+    place_key,
+    read_end,
+    read_rule,
 )
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
 from superglm.features.points import with_point
@@ -111,38 +112,20 @@ def _read(
 ) -> tuple[ConstraintRules, list[tuple[str, Any]]]:
     """The rules and points of ``params``. A rule ``spec`` has already stays the one it is."""
 
-    def key(end: Any) -> tuple:
-        return end.get("name"), end["find"] and tuple(end["find"])
-
-    def place(end: Any) -> Any:
-        if not isinstance(end, Mapping):
-            return end
-        name, within = key(end)
-        found = change_point(within)
-        return found if name is None else places.setdefault((name, within), found)
-
-    def rule(kind, lo=None, hi=None, bounds=(), per=None, interactions=False, against=None):
-        if against is not None:
+    def rule(data):
+        if data.get("against") is not None:
             raise EditorValueError(_AGAINST)
-        if kind == "cap":
-            made = Constraint.fit.cap(*bounds)
-        elif kind == "max_step":
-            made = Constraint.fit.max_step(*bounds, per=per)
-        else:
-            made = ConstraintSpec("fit", kind)
-        if lo is not None or hi is not None:
-            made = made.within(place(lo), place(hi))
-        return as_drawn(model, term.name, made.with_interactions if interactions else made)
+        return as_drawn(model, term.name, read_rule(places, **data))
 
     rules = declared_rules(spec)
     ends = [*rules.change_points, *(point.at for point in getattr(spec, "_points", ()))]
-    places = {key(end_data(end, term)): end for end in ends if isinstance(end, ChangePoint)}
+    places = {place_key(end_data(x, term)): x for x in ends if isinstance(x, ChangePoint)}
     has = list(zip(declared_data(model, term, spec)["rules"], rules, strict=True))
     made = [
-        next((kept for had, kept in has if had == data), None) or rule(**data)
+        next((kept for had, kept in has if had == data), None) or rule(data)
         for data in params["rules"]
     ]
-    points = [(point["kind"], place(point["at"])) for point in params["points"]]
+    points = [(point["kind"], read_end(point["at"], places)) for point in params["points"]]
     return ConstraintRules(tuple(made)), points
 
 

@@ -28,12 +28,13 @@ from superglm.editor.knots import _ordered_axis
 from superglm.editor.lss.display import INVERSE_THETA, display_for
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
 from superglm.editor.terms import _level_texts
-from superglm.features.change_point import ChangePoint
+from superglm.features import constraint
 from superglm.features.constraint import (
     ConstraintRules,
     ConstraintSpec,
     declared_rules,
     reaches_interactions,
+    rules_data,
     rules_of,
 )
 from superglm.features.ordered_categorical import OrderedCategorical
@@ -240,32 +241,16 @@ def _marks(model: Any, term: EditableTerm, rules: Iterable[ConstraintSpec]) -> l
 
 def end_data(x: Any, term: EditableTerm) -> float | str | dict[str, Any] | None:
     """A stretch's end or a point's place as plain data (``staging.stage_structural``)."""
-    if isinstance(x, ChangePoint):
-        within = None if x.within is None else [end_data(side, term) for side in x.within]
-        return {"find": within, "name": x._key}
-    if x is None:
-        return None
-    return float(x) if term.levels is None else str(_level_texts([x], term.levels)[0])
+    if term.levels is None:
+        return constraint.end_data(x, float)
+    return constraint.end_data(x, lambda level: str(_level_texts([level], term.levels)[0]))
 
 
 def declared_data(model: Any, term: EditableTerm, spec: Any) -> dict[str, list[dict[str, Any]]]:
     """The rules and points ``spec`` declares, as a ``"rules"`` change takes them."""
-    rules = []
-    for declared in declared_rules(spec):
-        rule = as_drawn(model, term.name, declared)
-        data = {"kind": rule.kind, "lo": end_data(rule.lo, term), "hi": end_data(rule.hi, term)}
-        extra = {
-            "bounds": rule.bounds and list(rule.bounds),
-            "per": rule.per,
-            "interactions": rule.interactions,
-            "against": rule.against and rule.against.label,
-        }
-        rules.append(data | {key: value for key, value in extra.items() if value})
-    points = getattr(spec, "_points", ())
-    return {
-        "rules": rules,
-        "points": [{"kind": point.kind, "at": end_data(point.at, term)} for point in points],
-    }
+    return rules_data(
+        spec, lambda x: end_data(x, term), lambda rule: as_drawn(model, term.name, rule)
+    )
 
 
 def _held(model: Any, name: str) -> bool | None:
