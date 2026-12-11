@@ -39,7 +39,7 @@ from superglm.features.constraint import (
     RuledTerm,
     rules_of,
 )
-from superglm.features.points import Point, columns
+from superglm.features.points import Point, columns, to_find
 from superglm.types import GroupInfo, LinearConstraintSet
 
 # Placement rules for int-mode ``breaks``, kept as a frozenset so a second rule
@@ -282,10 +282,9 @@ class Piecewise(RuledTerm):
     _editor_wants_all_handles = True
 
     # What the search for a change point reads of any term: the breaks the fit finds, where it
-    # has found them, and that rows count by their weight and no level stretch is in the basis.
+    # has found them, and that no level stretch is in the basis.
     _points: tuple[Point, ...] = ()
     _found: Found | None = None
-    _weighted_centre = True
     _always_level = ConstraintRules(())
     _support: tuple[NDArray, NDArray]
 
@@ -1127,6 +1126,8 @@ class Piecewise(RuledTerm):
         # fraction) rather than a dense (n_unique, J+2) basis: the same information at
         # O(n) with identical arithmetic (`_hat_values` computes `1 - frac` and `frac`).
         seg, frac = self._hat_entries(x_unique)
+        if self._points:
+            self._support = x_unique[w_agg > 0.0], w_agg[w_agg > 0.0]
         self._resolve_base(self._knot_mass(seg, frac, w_agg, signed=True))
         if self._degrees_active:
             self._resolve_segmented_structure()
@@ -1148,7 +1149,7 @@ class Piecewise(RuledTerm):
         columns = self._emit_unique_csr(seg, frac)[inverse]
         rows = self._build_monotone_constraints_raw() if self._constraint_rules else None
         ruled = rows is not None and rows.n_constraints > 0
-        waits = bool(rules_of(self).change_points)  # for a row of a rule at a place to find
+        waits = bool(to_find(self) and self._constraint_rules)  # a break can give a rule its rows
         return GroupInfo(
             columns=columns,
             n_cols=int(columns.shape[1]),

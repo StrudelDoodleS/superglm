@@ -95,8 +95,11 @@ def with_places(spec: Any, positions: Mapping[ChangePoint, Any]) -> Any:
 def support(spec: Any, x: NDArray, sample_weight: NDArray) -> tuple[NDArray, NDArray]:
     """The values of a spline's column on its rows of positive weight, and how much each counts.
 
-    That is a row as one, or as its weight where the curve is centred on the weights.
+    That is a row as one, or as its weight where the curve is centred on the weights. A
+    ``Piecewise`` line has read them at its build.
     """
+    if spec._term_kind == "piecewise":
+        return spec._support
     from superglm.features._spline_runtime import prepare_eval_points
 
     values, _ = prepare_eval_points(spec, x)

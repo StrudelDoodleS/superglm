@@ -74,17 +74,31 @@ def test_the_fit_is_the_one_with_the_break_typed(declare, engine, method, discre
 
 @pytest.mark.parametrize("declare", LINES.values(), ids=LINES)
 def test_each_place_is_compared_on_its_own_fit(declare):
+    """On weights too, which move the knot a cap is measured from."""
     X, y = book()
+    weight = np.where(X.bm > 110, 20.0, 1.0)
     point = sg.change_point(within=(62, 99))
 
     def fitted(at):
         breaks, options = declare(at)
-        return glm(*breaks, **options).fit(X, y)
+        return glm(*breaks, **options).fit(X, y, sample_weight=weight)
 
     report = fitted(point).change_point(point)
     deviance = np.array([fitted(at).result.deviance for at in report.candidates])
     assert report.position == report.candidates[int(np.argmin(deviance))]
     np.testing.assert_allclose(report.criterion, deviance - deviance.min(), atol=2e-3)
+
+
+def test_a_bend_on_the_whole_line_is_kept_at_each_place():
+    """The line without a break has no bend to hold. The data bend down most, at 70."""
+    X, _ = book()
+    eta = 0.05 * np.minimum(X.bm - 50, 20) + 0.02 * np.maximum(X.bm - 110, 0) - 0.5
+    y = np.random.default_rng(2).poisson(np.exp(eta)).astype(float)
+    point = sg.change_point()
+    found = glm(point, constraint=C.convex).fit(X, y)
+    deviance = [glm(at, constraint=C.convex).fit(X, y).result.deviance for at in (70, 80, 90, 100)]
+    assert found.change_point(point).position > 100
+    assert found.result.deviance < min(deviance) - 1.0
 
 
 def test_the_places_are_the_values_between_the_breaks_beside_it():

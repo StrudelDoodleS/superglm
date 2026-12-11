@@ -16,7 +16,7 @@ import numbers
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -132,12 +132,12 @@ def _break_places(spec: Piecewise, whole: bool) -> dict[ChangePoint, tuple]:
     have over ``MAX_COMBINATIONS`` in order, at the most weighted quantiles of them that have not.
     """
     values, weight = spec._support
-    points = to_find(spec)
-    typed = [math.nan if x in points else x for x in (spec._lo, *spec.breaks, spec._hi)]
+    points, breaks = to_find(spec), cast(list[Any], spec.breaks)
+    typed = [math.nan if x in points else x for x in (spec._lo, *breaks, spec._hi)]
     least, most = np.fmax.accumulate(typed), np.fmin.accumulate(typed[::-1])[::-1]
     between = {
         x: (lo < values) & (values < hi) & (whole or _inside(x, values))
-        for x, lo, hi in zip(spec.breaks, least[1:], most[1:])
+        for x, lo, hi in zip(breaks, least[1:], most[1:])
         if x in points
     }
 
