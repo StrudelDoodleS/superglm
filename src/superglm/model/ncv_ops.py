@@ -285,7 +285,7 @@ def _refuse_unsupported_terms(model) -> None:
     finds = [repr(name) for name, spec in model._specs.items() if finds_points(spec)]
     if finds:
         raise ValueError(
-            f"fit_ncv does not find the place of a jump or a kink ({', '.join(finds)}); "
+            f"fit_ncv does not find the place of a jump, a kink or a stretch ({', '.join(finds)}); "
             "type the place, or choose this model's smoothing with fit_reml."
         )
 

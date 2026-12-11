@@ -32,12 +32,20 @@ from superglm.features.constraint import (
 )
 from superglm.features.ordered_categorical import _LEVEL_RULE_KINDS, OrderedCategorical
 from superglm.features.piecewise import Piecewise
-from superglm.features.points import jump_places, of_term, points_of, to_find, with_places
+from superglm.features.points import (
+    jump_places,
+    of_term,
+    points_of,
+    to_find,
+    with_places,
+    yet_to_find,
+)
 from superglm.types import GroupSlice, LinearConstraintSet
 
 # The most combinations of positions one fit refits.
 MAX_COMBINATIONS = 500
 
+type Ends = tuple[Any, Any]
 # A position is a value of the input, or the label of an ordered term's level.
 type Positions = Mapping[ChangePoint, Any]
 type Nesting = Literal["free", "stronger_above", "stronger_below"]
@@ -71,29 +79,70 @@ def _takes_an_end(term: OrderedCategorical, level: Any) -> bool:
 
 
 def change_points_of(spec: Any) -> tuple[ChangePoint, ...]:
-    """The change points a term's rules end at, then those of its jumps and kinks to find."""
-    return tuple(dict.fromkeys((*rules_of(spec).change_points, *to_find(spec))))
+    """The change points a term's rules end at, then its jumps, kinks and interactions to find."""
+    ends = (
+        end for _, ends in stretches_to_find(spec) for end in ends if isinstance(end, ChangePoint)
+    )
+    return tuple(dict.fromkeys((*rules_of(spec).change_points, *to_find(spec), *ends)))
+
+
+def stretches_to_find(spec: Any) -> tuple[tuple[Any, Ends], ...]:
+    """The stretches of a term, by interaction, that end where its fit has yet to find."""
+    return getattr(spec, "_stretches", ()) if yet_to_find(spec) else ()
 
 
 def kinds_at(spec: Any, point: ChangePoint | None) -> tuple[str, ...]:
-    """Whether a term's curve has a jump, or a kink, at ``point``."""
-    return tuple(p.kind for p in getattr(spec, "_points", ()) if p.at == point)
+    """What has a place at ``point``: a term's jump or kink, or a stretch of its interactions."""
+    ends_at = (name for name, ends in stretches_to_find(spec) if point and point in ends)
+    stretches = (f"stretch in {name}" for name in ends_at)
+    return (*(p.kind for p in getattr(spec, "_points", ()) if p.at == point), *stretches)
+
+
+def ended_rules(spec: Any) -> tuple[ConstraintSpec, ...]:
+    """A term's rules, and a level stretch where each interaction with an end to find is 1.0.
+
+    An interaction can do all that it can on a shorter stretch, so the best fit cannot place
+    its end, as it cannot place the end of a level stretch.
+    """
+    ends = [ends for _, ends in stretches_to_find(spec)]
+    above = (ConstraintSpec("fit", "flat", lo=hi) for _, hi in ends if isinstance(hi, ChangePoint))
+    below = (ConstraintSpec("fit", "flat", hi=lo) for lo, _ in ends if isinstance(lo, ChangePoint))
+    return (*rules_of(spec), *above, *below)
+
+
+def stretch_at(spec: Any, ends: Ends, positions: Positions) -> Ends:
+    """A stretch of a built term, its change points at ``positions`` or the widest on offer."""
+
+    def end(x: Any, widest: int) -> Any:
+        if not isinstance(x, ChangePoint):
+            return x
+        if x in positions:
+            return positions[x]
+        tried = candidates(spec, x)
+        if not tried:
+            _refuse_few_positions(spec, Combinations([], []), [])
+        return tried[widest]
+
+    return end(ends[0], 0), end(ends[1], -1)
 
 
 def candidates(spec: Any, point: ChangePoint | None = None, *, whole: bool = False) -> tuple:
     """The positions of a built term that ``point`` may take, or a rule's may, lowest first.
 
     The ends of a spline's range and its interior knots, or the levels of an ordered
-    term that a stretch may end at, inside ``within=`` unless ``whole``. A kink takes no
-    end, a jump has ``points.jump_places``, and a ``Piecewise`` break ``_break_places``.
+    term that a stretch may end at, inside ``within=`` unless ``whole``. A kink and an
+    interaction take no end, a jump has ``points.jump_places``, and a ``Piecewise`` break
+    ``_break_places``.
     """
     if isinstance(spec, Piecewise):
         if point is None:
             return spec._lo, spec._hi
         return _break_places(spec, whole and point.within is not None)[point]
     within = None if point is None or whole else point.within
+    kinds = kinds_at(spec, point)
     if isinstance(spec, OrderedCategorical):
         levels = [level for level in _levels(spec) if _takes_an_end(spec, level)]
+        levels = levels[1:-1] if kinds else levels
         if within is None:
             return tuple(levels)
         lo, hi = map(spec._stretch_end_value, within)
@@ -103,8 +152,7 @@ def candidates(spec: Any, point: ChangePoint | None = None, *, whole: bool = Fal
             )
         return tuple(level for level in levels if lo <= spec._level_to_value[level] <= hi)
     inside = spec._knots[(spec._knots > spec._lo) & (spec._knots < spec._hi)]
-    kinds = kinds_at(spec, point)
-    if "jump" in kinds:
+    if "jump" in kinds and spec._support is not None:  # known once the design is built
         knots = jump_places(spec)
         if point in rules_of(spec).change_points:
             knots = knots[knots < spec._hi]  # where a rule above would hold nowhere
@@ -237,7 +285,7 @@ def rows_at(
     n_found = {g.feature_name: g.size for g in groups if g.subgroup_type == "found"}
     for at, group in enumerate(groups):
         spec = specs.get(group.feature_name)
-        if group.monotone_engine != "qp" or not change_points_of(spec):
+        if group.monotone_engine != "qp" or not (rules_of(spec).change_points or to_find(spec)):
             continue
         rows, name = change_point_rows(spec, positions).rows, group.feature_name
         rows = of_term(rows, name, n_found.get(name, 0))
@@ -328,6 +376,13 @@ def _ends_cross(rules: ConstraintRules, at: Mapping[ChangePoint, float]) -> bool
     return False
 
 
+def _ends_before_it_starts(spec: Any, positions: Positions) -> bool:
+    """Whether a stretch of the term's interactions has no room at ``positions``."""
+    axis = spec._stretch_end_value if isinstance(spec, OrderedCategorical) else float
+    placed = [stretch_at(spec, ends, positions) for _, ends in stretches_to_find(spec)]
+    return any(None not in ends and axis(ends[0]) >= axis(ends[1]) for ends in placed)
+
+
 def searched(terms: Mapping[Any, Any]) -> dict[ChangePoint, tuple]:
     """The positions each change point of the built ``terms`` is tried at, lowest first.
 
@@ -385,7 +440,7 @@ def combinations(spec: Any, tried: Mapping[ChangePoint, tuple] | None = None) ->
     while begun and len(found.placeable) <= MAX_COMBINATIONS:
         positions = begun.pop()
         at = {p: spec._level_to_value[x] if ordered else x for p, x in positions.items()}
-        if _ends_cross(on_axis, at):
+        if _ends_cross(on_axis, at) or _ends_before_it_starts(spec, positions):
             continue
         curve = with_places(spec, positions)
         taken = [p.at for p in points_of(curve)]
@@ -532,7 +587,7 @@ def check_combinations(
 
 
 def _sides(
-    rules: ConstraintRules, point: ChangePoint
+    rules: Iterable[ConstraintSpec], point: ChangePoint
 ) -> tuple[list[ConstraintSpec], list[ConstraintSpec]]:
     """The rules that start at ``point``, then the rules that end at it."""
     return [r for r in rules if r.lo == point], [r for r in rules if r.hi == point]
@@ -544,7 +599,7 @@ def _implies(strong: list[ConstraintSpec], weak: list[ConstraintSpec]) -> bool:
     return bool(kinds) and ("flat" in kinds or kinds.issuperset(rule.kind for rule in weak))
 
 
-def nesting(rules: Sequence[ConstraintRules], point: ChangePoint) -> Nesting:
+def nesting(rules: Sequence[Iterable[ConstraintSpec]], point: ChangePoint) -> Nesting:
     """Which side of ``point`` holds the stronger rule, on every term that uses it.
 
     The stronger rules imply the other side's, so the curves a position allows
@@ -560,7 +615,7 @@ def nesting(rules: Sequence[ConstraintRules], point: ChangePoint) -> Nesting:
 
 
 def _strong_and_weak(
-    rules: ConstraintRules, point: ChangePoint, side: Nesting
+    rules: Iterable[ConstraintSpec], point: ChangePoint, side: Nesting
 ) -> tuple[list[ConstraintSpec], list[ConstraintSpec]]:
     """The rules on the stronger ``side`` of a nested ``point``, then those on the other.
 
@@ -578,7 +633,7 @@ def stretch(spec: Any, point: ChangePoint) -> Callable[[Positions], float]:
     A difference in the term's own units, or on an ordered term the number of
     steps between its levels.
     """
-    rules = rules_of(spec)
+    rules = ended_rules(spec)
     rule = _strong_and_weak(rules, point, nesting([rules], point))[0][0]
     if isinstance(spec, OrderedCategorical):
         values = [spec._level_to_value[level] for level in _levels(spec)]
@@ -601,7 +656,7 @@ def stretch(spec: Any, point: ChangePoint) -> Callable[[Positions], float]:
 
 def where_it_asks_nothing(spec: Any, point: ChangePoint, positions: Positions) -> Any:
     """Where a nested ``point`` leaves its stronger rule no stretch, the others at ``positions``."""
-    rules = rules_of(spec)
+    rules = ended_rules(spec)
     side = nesting([rules], point)
     rule = _strong_and_weak(rules, point, side)[0][0]
     end = rule.hi if side == "stronger_above" else rule.lo
@@ -620,12 +675,15 @@ __all__ = [
     "change_points_of",
     "check_combinations",
     "combinations",
+    "ended_rules",
     "holds_throughout",
     "keeps_typed_rows",
     "kinds_at",
     "nesting",
     "rows_at",
     "stretch",
+    "stretch_at",
+    "stretches_to_find",
     "where_it_asks_nothing",
     "without_always_level",
 ]

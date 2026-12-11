@@ -105,7 +105,7 @@ from superglm.distributional.weights import (
 )
 from superglm.features._change_point_rows import change_points_of, check_combinations
 from superglm.features.change_point import Placements
-from superglm.features.points import finds_points, support, to_find
+from superglm.features.points import finds_points, note_stretches, support, to_find
 
 
 def _readonly(values: NDArray, missing: NDArray | None = None) -> NDArray[np.float64]:
@@ -1145,12 +1145,15 @@ def _awaited_change_points(
 def _fit_candidate(
     frame: EagerFrame, y: NDArray, *, predictor_templates: Sequence[Predictor], **settings: Any
 ) -> DistributionalFitState:
-    """The fit of ``predictor_templates``, with the jumps and kinks to find at their places.
+    """The fit of ``predictor_templates``, with jumps, kinks and interactions to find in place.
 
-    Those are found at the smoothing of a first fit without them, and then typed.
+    Places are found at the smoothing of a first fit, with no jump or kink and each interaction
+    on its widest stretch, and then typed.
     """
     templates = _clone_predictor_templates(predictor_templates)
     specs = {f"{p.name}:{name}": spec for p in templates for name, spec in p.features.items()}
+    for p in templates:
+        note_stretches(p.features, p.interaction_specs)
     if not any(map(finds_points, specs.values())):
         return _fit_once(frame, y, predictor_templates=predictor_templates, **settings)
     for spec in specs.values():
@@ -1339,7 +1342,7 @@ def _fit_once(
         compiled = tuple(
             replace(
                 p,
-                compiled=replace(p.compiled, design=p.compiled.design.row_subset(kept)),
+                compiled=p.compiled.on_rows(kept),
                 offset=p.offset[kept],
             )
             for p in compiled

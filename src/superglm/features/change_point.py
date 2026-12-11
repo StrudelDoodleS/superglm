@@ -36,8 +36,8 @@ class ChangePoint:
     """
     A position the fit finds, made by :func:`~superglm.change_point`.
 
-    It goes where a rule's stretch ends, where a curve has a jump or a kink, or where a
-    ``Piecewise`` line has a break.
+    It goes where a rule's or an interaction's stretch ends, where a curve has a jump or a
+    kink, or where a ``Piecewise`` line has a break.
     Those of one term that hold the same object share one position. It equals its
     own copies and nothing else, and carries no fitted value: the fitted model
     holds the position.
@@ -70,14 +70,16 @@ class ChangePoint:
 
 def change_point(within: tuple[Any, Any] | None = None) -> ChangePoint:
     """
-    A position the fit finds: the end of a shape rule's stretch, a jump, a kink or a break.
+    A position the fit finds: the end of a rule's or an interaction's stretch, a jump, a kink
+    or a break.
 
     The fit tries the term's interior knots and the two ends of its range, or an
     ordered term's levels, and keeps the one it chooses;
-    ``model.change_point(turn)`` reads it. A kink is tried at the interior knots and a
-    jump at the column's values, less the lowest; above 256 values, at the lowest of each
-    of 256 bins. A break of a ``Piecewise`` line is tried at the column's values between
-    the breaks beside it, or at weighted quantiles of them where those are too many.
+    ``model.change_point(turn)`` reads it. A kink and the end of an interaction are tried at
+    the interior knots, or levels, and a jump at the column's values, less the lowest; above
+    256 values, at the lowest of each of 256 bins. A break of a ``Piecewise`` line is tried
+    at the column's values between the breaks beside it, or at weighted quantiles of them
+    where those are too many.
 
     Parameters
     ----------
@@ -185,13 +187,14 @@ class Wording(NamedTuple):
 
     What it asks of the curve, what that makes of its stretch, what the curve
     is allowed there without it, and the shortest stretch searched. No
-    ``requirement`` where one of the positions searched asks nothing, and no
-    ``shortest`` where the fit uses a longer one.
+    ``requirement`` where one of the positions searched asks nothing, no
+    ``shortest`` where the fit uses a longer one, and no ``alternative`` where an
+    interaction ends there too.
     """
 
     requirement: str | None
     kind: str
-    alternative: str
+    alternative: str | None
     shortest: str | None = None
 
 
@@ -218,7 +221,8 @@ class FoundChangePoint:
         Where it landed; ``None`` when no position could be fitted.
     rules : str
         The rules that end at it, at that position; as declared without one. Then
-        ``"a jump"``, ``"a kink"`` or ``"a break"`` where the curve has one at it.
+        ``"a jump"``, ``"a kink"`` or ``"a break"`` where the curve has one at it, or
+        ``"a stretch in"`` the interaction that ends at it.
     chosen_by : {"best_fit", "longest_stretch"} or None
         Why that position. Where the rule on one side implies the rule on the
         other, the best fit cannot place the point, and the longest stretch of

@@ -16,7 +16,7 @@ import numpy as _numpy  # noqa: F401  # Initialize NumPy before importing numpy.
 from numpy.typing import ArrayLike
 
 from superglm.features import Categorical, LevelGrouping, Numeric, RandomEffect, Spline
-from superglm.features._stretch import check_stretch_ends, place_stretch, stretch_words
+from superglm.features._stretch import End, check_stretch_ends, place_stretch, stretch_words
 from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import ConstraintRules, ConstraintSpec
 from superglm.features.factor_smooth import FactorSmooth
@@ -31,7 +31,7 @@ from superglm.features.interaction import (
     interaction_class,
 )
 from superglm.features.ordered_categorical import OrderedCategorical
-from superglm.features.points import with_point
+from superglm.features.points import note_stretches, with_point
 from superglm.features.spline import _SplineBase
 from superglm.types import FeatureSpec, LambdaPolicy
 
@@ -124,21 +124,22 @@ class BoundTerm:
         """Return an independent copy of the feature configuration."""
         return deepcopy(self._spec)
 
-    def below(self, x: float | str) -> TermStretch:
+    def below(self, x: End) -> TermStretch:
         """The stretch of this term below ``x``, for ``interaction``.
 
         ``interaction(age.below(30), area)`` is an interaction that applies below
         30 and is exactly 1.0 from 30 upward. On a spline ``x`` is a value of the
         column and lies outside the stretch. On an ordered term ``x`` is a level
-        and lies inside it, as in a rule's stretch.
+        and lies inside it, as in a rule's stretch. A :func:`~superglm.change_point`
+        in its place is found by the fit.
         """
         return TermStretch(self, None, x)
 
-    def above(self, x: float | str) -> TermStretch:
+    def above(self, x: End) -> TermStretch:
         """The stretch of this term above ``x``, for ``interaction``; see ``below``."""
         return TermStretch(self, x, None)
 
-    def within(self, a: float | str, b: float | str) -> TermStretch:
+    def within(self, a: End, b: End) -> TermStretch:
         """The stretch of this term between ``a`` and ``b``, for ``interaction``; see ``below``."""
         return TermStretch(self, a, b)
 
@@ -194,12 +195,12 @@ class TermStretch:
     Create one with a term's ``below``, ``above`` or ``within``. The interaction
     declared from it applies on the stretch and is exactly 1.0 outside it. ``lo``
     and ``hi`` are the ends, ``None`` for an open one: values of the column on a
-    spline, levels on an ordered term.
+    spline, levels on an ordered term, or change points.
     """
 
     term: BoundTerm
-    lo: float | str | None = None
-    hi: float | str | None = None
+    lo: End = None
+    hi: End = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.term, BoundTerm):
@@ -777,9 +778,7 @@ def _term_text(declared: BoundTerm) -> str:
     return declaration_text(declared.column, declared._spec)
 
 
-def _stretch_declaration(
-    column: Hashable, spec: object, lo: float | str | None, hi: float | str | None
-) -> str:
+def _stretch_declaration(column: Hashable, spec: object, lo: End, hi: End) -> str:
     """How a stretch of the term on ``column`` reads where it is declared, for messages."""
     return f"{declaration_text(column, spec)}.{stretch_words(lo, hi)}"
 
@@ -943,11 +942,14 @@ def normalize_terms(
                 placed = place_stretch(
                     parent, features[parent], *ends, what=f"Interaction {name!r}: {what}"
                 )
+            if any(isinstance(end, ChangePoint) for end in ends or ()):
+                placed = None  # where it lies is not known yet
             on_axes.setdefault(name, []).append(placed)
             parent_spec = features[parent]
             if name in spline_parent_interactions and not isinstance(parent_spec, _SplineBase):
                 raise TypeError(_ti_parent_message(parent, parent_spec, ispec.parent_names))
     _refuse_sibling_stretches(features, interactions, on_axes)
+    note_stretches(features, interactions)
     return NormalizedTerms(features, interactions, tuple(interactions))
 
 

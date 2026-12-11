@@ -1902,6 +1902,8 @@ def model_build_design_matrix(
         configured_penalty(model), result.groups, declared_group_names(model._interaction_specs)
     )
     model._dm = result.dm
+    if result.compiled.again is not None and not model._change_points.reports:
+        model._compiled = result.compiled
     if caps_enforced:
         for name, spec in model._specs.items():
             if to_find(spec):

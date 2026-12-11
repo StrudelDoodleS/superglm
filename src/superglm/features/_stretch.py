@@ -22,7 +22,8 @@ from superglm.features._spline_subclass_ops import has_natural_ends
 from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import _check_end, _fmt, names_level
 
-type Ends = tuple[float | str | None, float | str | None]
+type End = float | str | ChangePoint | None
+type Ends = tuple[End, End]
 
 # Why a term of each kind has no stretch, and what to declare instead. A term of
 # any other kind is named by its class.
@@ -46,7 +47,7 @@ _NO_STRETCH_OTHER = (
 )
 
 
-def stretch_words(lo: float | str | None, hi: float | str | None) -> str:
+def stretch_words(lo: End, hi: End) -> str:
     """A stretch as it is declared: ``below(30)``, ``above(70)`` or ``within(25, 40)``."""
     low, high = (None if end is None else _fmt(end) for end in (lo, hi))
     if low is None:
@@ -62,20 +63,16 @@ def no_stretch(what: str, column: Hashable, kind: str) -> ValueError:
     return ValueError(f"{what} is a stretch of {reason.format(kind=kind, column=column)}")
 
 
-def check_stretch_ends(lo: float | str | None, hi: float | str | None) -> None:
+def check_stretch_ends(lo: End, hi: End) -> None:
     """Refuse ends that cannot bound a stretch, as a rule's stretch refuses them.
 
-    Each end is a finite number, a band label or ``None``. Ends are not compared
-    here beyond equality: a number may be a band label of an ordered term, whose
+    Each end is a finite number, a band label, a change point or ``None``. Ends are not
+    compared here beyond equality: a number may be a band label of an ordered term, whose
     order is its declared one (``place_stretch`` compares them on the term's axis).
     """
-    if isinstance(lo, ChangePoint) or isinstance(hi, ChangePoint):
-        raise ValueError(
-            f"{stretch_words(lo, hi)} is a stretch of a term ending at a change point, which "
-            "is not fitted yet; give the stretch a number"
-        )
-    _check_end(lo)
-    _check_end(hi)
+    for end in (lo, hi):
+        if not isinstance(end, ChangePoint):
+            _check_end(end)
     if lo is None and hi is None:
         raise ValueError(
             "a stretch with no end is the whole term; give below, above or within an end, "
@@ -112,7 +109,7 @@ def checked_stretch(stretch: Any) -> tuple[Ends | None, Ends | None]:
 
 
 def place_stretch(
-    column: Hashable, spec: Any, lo: float | str | None, hi: float | str | None, *, what: str
+    column: Hashable, spec: Any, lo: End, hi: End, *, what: str
 ) -> tuple[float | None, float | None, bool]:
     """Place a stretch of the term on ``column`` on the axis its interaction margin is built on.
 
@@ -122,15 +119,17 @@ def place_stretch(
     where a rule's stretch end is (``OrderedCategorical._stretch_end_value``);
     ``levels`` is True and the stretch holds every level from the first named to
     the last, both included, as a rule's stretch does. A term of any other kind has
-    no stretch. ``what`` names the stretch in a refusal.
+    no stretch. An end at a change point has no place yet, and is left open. ``what``
+    names the stretch in a refusal.
     """
+    lo, hi = (None if isinstance(end, ChangePoint) else end for end in (lo, hi))
     kind = getattr(spec, "_term_kind", None)
     if kind == "ordered":
         try:
             lo, hi = (None if end is None else spec._stretch_end_value(end) for end in (lo, hi))
         except ValueError as error:
             raise ValueError(f"{what}: {error}") from None
-        if lo == hi:
+        if lo is not None and lo == hi:
             raise ValueError(
                 f"{what} starts and ends at one level, which leaves no stretch; end it at a "
                 "later level"
@@ -152,9 +151,7 @@ def place_stretch(
     return lo, hi, kind == "ordered"
 
 
-def _stretch_line(
-    parent: Hashable, lo: float | str | None, hi: float | str | None, levels: bool | None = None
-) -> str:
+def _stretch_line(parent: Hashable, lo: End, hi: End, levels: bool | None = None) -> str:
     """Where one parent's stretch lies, and where the interaction is 1.0 instead.
 
     ``levels`` says whether the stretch is a set of an ordered term's levels. Before
