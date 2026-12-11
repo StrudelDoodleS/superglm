@@ -86,7 +86,7 @@ def test_each_place_is_compared_on_its_own_fit(book, terms, options):
     smoothing = glm(terms(widest), **options).fit_reml(X, y)._reml_lambdas
     each = [glm(terms(x), spline_penalty=smoothing, **options).fit(X, y) for x in places]
     values = np.array([criterion(model) for model in each])
-    np.testing.assert_allclose(report.criterion, values - values.min(), atol=0.02)
+    np.testing.assert_allclose(report.criterion, values - values.min(), atol=1e-3)
     typed = glm(terms(report.position), **options).fit_reml(X, y)
     np.testing.assert_allclose(found.predict(X), typed.predict(X), rtol=1e-8)
     np.testing.assert_allclose(found.result.effective_df, typed.result.effective_df, rtol=1e-6)

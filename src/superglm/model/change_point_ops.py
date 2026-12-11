@@ -231,16 +231,12 @@ def with_found_columns(
         placed.append(replace(group, start=p, end=p + group.size))
         matrices.append(matrix)
         p += group.size
-    if (
-        compiled is not None
-        and again is not None
-        and any(map(reaches_interactions, specs.values()))
-    ):
+    if again is not None and any(map(reaches_interactions, specs.values())):
         design = SimpleNamespace(
             _groups=placed,
             _dm=DesignMatrix(matrices, dm.n, p),
             _specs=specs,
-            _interaction_specs={**compiled.interaction_specs, **again.interaction_specs},
+            _interaction_specs=again.interaction_specs,
         )
         restore_qp_constraints(design, strip_qp_constraints(placed))
     for name, spec in specs.items():
@@ -523,31 +519,36 @@ class _Refits:
         return mu, rows.weights, rows.response - eta
 
     @cached_property
-    def held(self) -> tuple[NDArray, NDArray, NDArray, NDArray, CenteredSystem]:
-        """What a place starts from at ``base``: its predictor, mean, weights, score and system."""
+    def held(self) -> tuple[NDArray, NDArray, NDArray, CenteredSystem]:
+        """What every place starts from at ``base``: predictor, weights, residual and system."""
         dm = self.model._dm
         eta = linear_predictor(dm, self.base, self.offset)
-        mu, w, residual = self.scored(eta)
+        _, w, residual = self.scored(eta)
         system = build_centered_system(dm=dm, W=w, z_off=residual, penalty=self.penalty)
-        return eta, mu, w, w * residual, system
+        return eta, w, residual, system
 
     def stepped(self, shared: _Refits) -> Refit | None:
         """The fit by Newton steps that keep the Hessian of ``shared``, or None where they stall.
 
-        With an interaction to place, they keep their own, at its start. The modified Newton
-        method (Kelley 1995, section 5.4). ``gain`` is a step's square in the Hessian's norm,
-        what it takes off a quadratic criterion. They end at a small one, whose criterion is
-        read off the quadratic, and stall at one over a quarter of the one before.
+        The modified Newton method (Kelley 1995, section 5.4). An interaction's columns are its
+        own at a place, and so is the Hessian, at the weights of ``shared``. ``gain`` is a step's
+        square in the Hessian's norm, what it takes off a quadratic criterion. They end at a small
+        one, whose criterion is read off the quadratic, and stall at one over a quarter of the one
+        before.
         """
         base, model, dm, penalty = self.base, self.model, self.model._dm, self.penalty
         if not base.converged or on_likelihood_rows(base) or base.direct_backend == "structured":
             return None
         outside = pair_of(model._distribution, model._link).predictor_violation
-        if any(map(stretches_to_find, model._specs.values())):
-            shared = self
-        eta, mu, w, rows, system = shared.held
-        n_shared, p = len(shared.model._dm.group_matrices), len(system.mean_x)
+        eta, w, residual, system = shared.held
+        n_shared = len(shared.model._dm.group_matrices)
         new = [z for block in dm.group_matrices[n_shared:] for z in block.M.T]
+        moved = any(map(stretches_to_find, model._specs.values()))
+        if moved:  # the first step is to the working response there, from a predictor not there
+            start, new = linear_predictor(dm, base, self.offset), []
+            eta, residual = start, residual + eta - start
+            system = build_centered_system(dm=dm, W=w, z_off=residual, penalty=penalty)
+        rows, p = w * residual, len(system.mean_x)
         mean = np.append(system.mean_x, [w @ z / system.sum_w for z in new])
         score = np.append(system.rhs, [(z - m) @ rows for z, m in zip(new, mean[p:])])
         gram = np.pad(system.data_gram, (0, len(new)))
@@ -555,7 +556,7 @@ class _Refits:
             gram[j] = gram[:, j] = centred_data_score(dm, w * z, mean)
         hessian = gram + penalty
         qp = _IRLSDirectQPStep(model._groups, dm.p, model._distribution, model._link)
-        beta, intercept, active, gain = base.beta, base.intercept, None, math.inf
+        beta, intercept, mu, active, gain = base.beta, base.intercept, self.base_mu, None, math.inf
         while True:
             try:
                 end = _solve_constrained_qp_with_cold_retry(
@@ -575,7 +576,7 @@ class _Refits:
                 return None
             beta, active = end.beta, end.active_set
             intercept = intercept + shift - mean @ step
-            ended = gain <= _SMALL * self.scale
+            ended = gain <= _SMALL * self.scale and not (moved and last == math.inf)
             if outside is not None or not ended:
                 eta = eta + centred_matvec(dm, step, mean) + shift
             if outside is not None and outside(eta, self.weights):
@@ -736,7 +737,9 @@ def _reports(
     reference = None
     if outcome.reference is not None:
         best = placed[outcome.reference]
-        reference = Reference(best, refits.criterion(best, fits[outcome.reference]))
+        with quiet_warnings():  # its design is compiled again
+            criterion = refits.criterion(best, fits[outcome.reference])
+        reference = Reference(best, criterion)
     named = {point: next(iter(on.items())) for point, on in sought.on.items()}
     figures = {
         point: _figures(spec, point, possible[name]) for point, (name, spec) in named.items()

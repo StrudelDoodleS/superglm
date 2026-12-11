@@ -195,7 +195,7 @@ class CompiledPredictorDesign:
     )
 
     def with_stretches(self, positions: Mapping[Any, Any]) -> CompiledPredictorDesign | None:
-        """The interactions whose ends are to find, by themselves, with those at ``positions``."""
+        """The columns of the interactions whose ends are to find, with those at ``positions``."""
         if self.again is None:
             return None
         specs, typed = dict(self.specs), {}
@@ -205,13 +205,16 @@ class CompiledPredictorDesign:
                 ends and stretch_at(specs[parent], ends, positions)
                 for parent, ends in zip(ispec.parent_names, ispec._stretch)
             )
-        return self.again(
+        placed = self.again(
             specs=specs,
             feature_order=[],
             interaction_specs=typed,
             interaction_order=list(typed),
             pending_interactions=[],
             own_specs=False,
+        )
+        return replace(
+            placed, interaction_specs={**self.interaction_specs, **placed.interaction_specs}
         )
 
     def on_rows(self, kept: NDArray) -> CompiledPredictorDesign:
