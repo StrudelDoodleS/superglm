@@ -89,6 +89,8 @@ class _Gate:
     """The message pattern of an ``ignore`` filter that matches only in a context quieting it."""
 
     __slots__ = ("_pattern",)
+    # scikit-learn sets every filter again by its pattern, in its workers: one that never matches.
+    pattern = "(?!)"
 
     def __init__(self, message: str) -> None:
         self._pattern = re.compile(message, re.I)
