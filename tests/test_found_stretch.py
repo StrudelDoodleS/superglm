@@ -26,6 +26,7 @@ def book():
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"age": rng.integers(18, 60, 4000) * 1.0, "other": rng.uniform(0, 1, 4000)})
     X["area"], X["band"] = rng.choice(list("abc"), 4000), np.take(BANDS, (X.age - 18) // 7)
+    X["bent"] = np.where(X.age < 30, 1 - X.other, X.other)
     mean = np.exp(0.2 + 0.2 * X.other + 0.9 * (X.area == "c") * (X.age < 30))
     return X, rng.negative_binomial(3.0, 3.0 / (3.0 + mean)).astype(float)
 
@@ -36,7 +37,9 @@ def factor(p):
 
 def splines(p):
     """Beside another tensor, and from a typed end."""
-    return [age, other, band, sg.interaction(band, other), sg.interaction(age.within(25, p), other)]
+    bent = sg.s("bent", n_knots=3)
+    pairs = sg.interaction(age, bent), sg.interaction(age.within(25, p), other)
+    return [age, other, bent, *pairs]
 
 
 def levels(p):
@@ -48,8 +51,8 @@ def capped(p):
 
 
 def reached(p):
-    """By a rule of its other term."""
-    rising = sg.s("other", n_knots=3, constraint=C.increasing.with_interactions)
+    """By a rule of its other term, which the counts below 30 do not follow."""
+    rising = sg.s("bent", n_knots=3, constraint=C.increasing.with_interactions)
     return [age, rising, sg.interaction(age.below(p), rising)]
 
 
