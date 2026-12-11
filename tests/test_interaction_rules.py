@@ -584,6 +584,10 @@ def test_it_stays_near_a_table_by_pairs_of_levels(years):
     model = _fitted(_cells(C.cap(0.9, 1.1, against=table)), years[1], "fit")
     pairs = model.term_inference("g:s").pair_relativity
     assert pairs == {("B", "M"): pytest.approx(1.2 * 0.9), ("C", "M"): pytest.approx(0.8 * 1.1)}
+    rule = C.cap(0.9, 1.1, against={("B", "M"): 1.2, ("B", "F"): 1.0})
+    with pytest.warns(UserWarning, match=r"no relativity for \[\('C', 'M'\)\], which it leaves"):
+        pairs = _fitted(_cells(rule), years[1], "fit").term_inference("g:s").pair_relativity
+    assert pairs[("B", "M")] == pytest.approx(1.2 * 0.9) and pairs[("C", "M")] > 2.0
 
 
 def test_what_it_cannot_follow_is_refused(years):
@@ -598,7 +602,7 @@ def test_what_it_cannot_follow_is_refused(years):
         (_by_level, by_sex, "x:g'.*nothing to follow on the mean. Give against="),
         (FOLLOWED["on a stretch"][0], whole, "on the same stretch"),
         (_by_level, short, r"missing for \['C'\]. Group"),
-        (_cells, {("B", "M"): 1.1, ("B", "F"): 1.0}, r"missing for \['C'\]. Group"),
+        (_cells, {("b", "m"): 1.1, ("c", "m"): 1.0}, "for any of its pairs"),
         (_cells, {("B", "M"): 1.5, ("C", "M"): 1.0}, r"nothing meets .* misses by 35%"),
     ]:
         with pytest.raises(ValueError, match=message):

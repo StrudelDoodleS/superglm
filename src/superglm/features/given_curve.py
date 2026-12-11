@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+from itertools import product
 from typing import Any, cast
 
 import numpy as np
@@ -190,14 +191,19 @@ def _parts(ispec: Any, specs: Mapping[Hashable, Any], beta: NDArray) -> tuple[An
 def _by_pair(
     logs: Mapping[Hashable, float], first: Sequence[Hashable], second: Sequence[Hashable]
 ) -> tuple[dict, dict]:
-    """Two factors' parts of log relativities by pair of levels; a level that lacks one has none.
+    """Two factors' parts of log relativities by pair of levels, NaN for a pair that has none.
 
     A pair with either base, the first of its levels, is at 0.
     """
     logs = {(a, b): 0.0 for a in first for b in second if a == first[0] or b == second[0]} | logs
     rows = {a: np.array([logs.get((a, b), np.nan) for b in second]) for a in first}
-    known = {a: row for a, row in rows.items() if not np.isnan(row).any()}
-    return known, dict(zip(second, np.eye(len(second)), strict=True))
+    return rows, dict(zip(second, np.eye(len(second)), strict=True))
+
+
+def log_of_pair(parts: Sequence[Mapping[Hashable, NDArray]], a: Hashable, b: Hashable) -> float:
+    """The log relativity of a pair of levels; NaN where the given interaction has none."""
+    along, across = parts[0][a], parts[1][b]
+    return along[across != 0.0] @ across[across != 0.0]
 
 
 def _levels(spec: Any) -> list[Hashable]:
@@ -293,7 +299,8 @@ def read_given_crossing(
     specs = [spec for spec, _ in parents]
     parts = cap.against.crossed.get((parameter, _crossing(ispec)), {})
     parts = [parts.get(column) for column in ispec.parent_names]
-    if None in cap.against.levels and all(spec._term_kind == "categorical" for spec in specs):
+    factors = all(spec._term_kind == "categorical" for spec in specs)
+    if None in cap.against.levels and factors:
         parts = list(_by_pair(cap.against.levels[None], *map(_levels, specs)))
     kinds = [GivenCurve if spec._term_kind == "spline" else dict for spec in specs]
     if not all(map(isinstance, parts, kinds)):
@@ -310,12 +317,13 @@ def read_given_crossing(
             continue
         levels = _levels(spec)
         lacking = [level for level in levels if level not in part]
-        if lacking:
+        if lacking and not factors:
             raise ValueError(
                 f"Interaction {name!r}: {cap.describe()} has relativities missing for {lacking}. "
                 "Group those levels with others, or drop the cap"
             )
-        rows = np.array([part[level] for level in levels])
+        none = np.full(len(next(iter(part.values()))), np.nan)
+        rows = np.array([part.get(level, none) for level in levels])
         if spec._term_kind == "categorical":
             rows = rows - rows[0]
         elif not end:
@@ -323,6 +331,20 @@ def read_given_crossing(
             counts = np.bincount(np.searchsorted(at, x), weight, len(at))
             rows = rows - counts @ rows / np.sum(counts)
         ispec._given.append(dict(zip(levels, rows, strict=True)))
+    if factors:
+        pairs = [*product(*(levels[1:] for levels in map(_levels, specs)))]
+        free = [pair for pair in pairs if np.isnan(log_of_pair(ispec._given, *pair))]
+        if len(free) == len(pairs):
+            raise ValueError(
+                f"Interaction {name!r}: {cap.describe()} has no relativity for any of its pairs "
+                "of levels. Give one as the levels are written, or drop the cap"
+            )
+        if free:
+            warn_feature(
+                f"Interaction {name!r}: {cap.describe()} has no relativity for {free}, which it "
+                "leaves free",
+                None,
+            )
 
 
 def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:

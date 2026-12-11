@@ -292,8 +292,9 @@ now, then = (m.reconstruct_feature("age:power")["relativity"] for m in (model, l
   over the rows being fitted along a spline or an ordered term, and is 1.0 at a
   factor's base level and outside a stretch.
 - It may have other knots, other base levels, or its two terms in the other
-  order. A pair of terms it does not cross, a stretch it is not on and a level
-  it lacks are refused before the fit.
+  order. A pair of terms it does not cross and a stretch it is not on are refused
+  before the fit, and so is a level of a spline's factor that it lacks. A pair of two
+  factors' levels that it lacks is left free, with a warning that names it.
 - For two factors, `against=` also takes a table by pairs of levels, in the order
   of the two terms, such as `{("North", "diesel"): 1.15, ("South", "diesel"): 0.9}`.
   A pair with a base level is 1.0.
