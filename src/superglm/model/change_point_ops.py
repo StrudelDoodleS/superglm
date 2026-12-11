@@ -576,7 +576,7 @@ class _Refits:
                 return None
             beta, active = end.beta, end.active_set
             intercept = intercept + shift - mean @ step
-            ended = gain <= _SMALL * self.scale and not (moved and last == math.inf)
+            ended = gain <= _SMALL * self.scale
             if outside is not None or not ended:
                 eta = eta + centred_matvec(dm, step, mean) + shift
             if outside is not None and outside(eta, self.weights):

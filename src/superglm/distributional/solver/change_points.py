@@ -220,7 +220,7 @@ class _Refits:
         """These fits on the designs ``compiled``, with the rule-free one found from ``start``."""
         layout = build_stacked_layout(compiled)
         # An interaction on two levels has no penalty.
-        lambdas = {n: self.lambdas[n] for n in layout.penalty_names if n in self.lambdas}
+        lambdas = {n: self.lambdas[n] for n in layout.penalty_names}
         face = self.free.coefficient_face
         faces = () if face is None else [n for n in face.component_names if n in lambdas]
         family, y, plan = self.data
