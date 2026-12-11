@@ -28,11 +28,11 @@ from superglm.distributional.solver.solver import (
     _DenseObservedReuseSession,
     fit_dense_fixed_lambda,
 )
-from superglm.features._change_point_rows import Positions, rows_at, without_always_level
+from superglm.features._change_point_rows import Positions, without_always_level
 from superglm.features.change_point import Measure, Placements
 from superglm.features.constraint import declared_rules
 from superglm.features.points import yet_to_find
-from superglm.model.change_point_ops import on_wider_basis, place, with_found_columns
+from superglm.model.change_point_ops import on_wider_basis, place, put_rows, with_found_columns
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.solvers.change_point_search import Refit
@@ -129,10 +129,8 @@ class _Refits:
     def put(self, positions: Positions) -> None:
         """Give the groups their rows at ``positions``."""
         for built in self.compiled:
-            design = built.compiled
-            held = rows_at(design.specs, design.groups, design.design.group_matrices, positions)
-            for at, constraints in held.items():
-                design.groups[at].constraints = constraints
+            own, matrices = built.compiled, built.compiled.design.group_matrices
+            put_rows(own.specs, own.interaction_specs, own.groups, matrices, positions)
 
     def at(self, positions: Positions) -> Refit:
         """The fit at ``positions``, without its fitted rows: a search holds many."""

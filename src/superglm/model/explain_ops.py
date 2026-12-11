@@ -416,6 +416,7 @@ def term_inference(
         determines=(
             _default_determinacy(model, [name]) if robust_cov is None and with_se else None
         ),
+        placements=getattr(model, "_change_points", None),
     )
     if covariance is not None and hasattr(inference, "covariance_method"):
         inference = dataclasses.replace(

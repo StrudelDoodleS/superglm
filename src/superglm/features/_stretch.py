@@ -12,15 +12,23 @@ from collections.abc import Callable, Hashable, Mapping
 from typing import Any
 
 import numpy as np
+import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._warn import quiet_warnings, warn_caller
+from superglm.features._shape_rule_rows import shape_rows
 from superglm.features._spline_config import SplineOptionWarning
 from superglm.features._spline_knots import knot_geometry_data
-from superglm.features._spline_ranges import derivative_design
+from superglm.features._spline_ranges import constraint_null_space, derivative_design
 from superglm.features._spline_subclass_ops import has_natural_ends
 from superglm.features.change_point import ChangePoint
-from superglm.features.constraint import End, _check_end, _fmt, names_level
+from superglm.features.constraint import (
+    End,
+    _check_end,
+    _fmt,
+    names_level,
+    reaches_interactions,
+)
 
 type Ends = tuple[End | None, End | None]
 
@@ -461,9 +469,56 @@ def stretch_margin(
         np.inf if hi is None else float(hi),
         levels,
     )
+    if reaches_interactions(parent):
+        _take_reaching_rules(margin, parent, x, weight)
     projection = margin._apply_constraints(None, margin._build_penalty(), main_effect=False)[3]
+    if projection is not None and not projection.shape[1]:
+        raise ValueError(
+            f"{name}: the flat stretch of the rule on {column!r} leaves the interaction at 1.0 "
+            f"{_where(lo, hi)} too; raise k on the term of {column!r}, or narrow the flat stretch"
+        )
     margin._interaction_projection = projection
     return margin
+
+
+def _take_reaching_rules(margin: Any, parent: Any, x: NDArray, weight: NDArray | None) -> None:
+    """Give a stretch's margin what its parent's rules, which reach it, ask of a basis.
+
+    Those are the mean a cap measures its curve against, zero outside the stretch, and a flat
+    stretch, held beside the stretch's ends: by its slope, or on levels from each to the next.
+    """
+    from superglm.features._spline_build import training_basis_mean
+
+    margin._host_reaches, margin._weighted_centre = True, parent._weighted_centre
+    if parent._training_basis_mean is not None:
+        if weight is not None and not parent._weighted_centre:
+            x, weight = x[weight > 0.0], None
+        margin._training_basis_mean = training_basis_mean(margin, x, weight)
+    flats = [piece for piece in parent._shape_pieces or () if piece[0] == "flat"]
+    lo, hi, levels = margin._stretch_inside
+    if flats and levels:
+        margin._flats = tuple(piece for piece in flats if piece[1] < lo or piece[2] > hi)
+        at = np.sort([value for value, _ in parent._axis_levels])
+        steps = np.diff(stretch_rows(margin, at), axis=0)
+        flat = np.vstack([steps[(at[:-1] >= a) & (at[1:] <= b)] for _, a, b in flats])
+    else:
+        domain = low, high = margin._lo, margin._hi
+        flats = [(k, max(a, low), min(b, high)) for k, a, b in flats if a < high and b > low]
+        margin._flats = tuple(flats)
+        natural = has_natural_ends(margin)
+        _, flat = shape_rows(
+            margin._knots, margin.degree, flats, domain=domain, natural_ends=natural
+        )
+    flat = flat[np.any(flat, axis=1)]
+    if not len(flat):
+        return
+    rows, own = flat, margin._constraint_rows()
+    if margin._stretch_rows is not None:
+        rows = np.vstack([margin._stretch_rows, flat])
+    # A flat stretch that meets the stretch's end repeats some of the rows there.
+    free = constraint_null_space(own) if len(own) else np.eye(margin._n_basis)
+    rows = rows / np.linalg.norm(rows, axis=1, keepdims=True) @ free
+    margin._stretch_rows = scipy.linalg.orth(rows.T).T @ free.T
 
 
 def margins_on_stretches(
@@ -518,25 +573,33 @@ def stretch_rows(
     return rows
 
 
-def held_taper(x: NDArray, held: tuple[float, float], inside: tuple[float, float, bool]) -> NDArray:
+def held_taper(x: NDArray, held: tuple[float, float], margin: Any) -> NDArray:
     """The factor on a held level's basis row at ``x``: 1, falling to 0 at a stretch end.
 
     ``held`` is the values a level's curve is held at below and above
-    (``SplineCategorical._level_clip``), infinite on a side it is not held, and
-    ``inside`` the margin's stretch. From a held value to a stretch end the factor
+    (``SplineCategorical._level_clip``), infinite on a side it is not held, on the
+    ``margin`` of a stretch. From a held value to a stretch end the factor
     is the cubic that falls from 1 to 0 with no slope at either,
     ``(1 - s)^2 (1 + 2 s)`` at the share ``s`` of the way: the curve keeps its value
     at the held value and meets the 1.0 it has outside the stretch with no step
-    and no corner. An open end is infinitely far, so the share stays 0 and
-    nothing is tapered beside it. A set of levels ends with no fade: the curve
-    is held flat on its levels, and the factor is 0 on every other.
+    and no corner, and stays level on a flat stretch, which is no part of the way.
+    An open end is infinitely far, so the share stays 0 and nothing is tapered
+    beside it. A set of levels ends with no fade: the curve is held flat on its
+    levels, and the factor is 0 on every other and on a flat stretch past its end.
     """
-    if inside[2]:
-        return _inside(x, *inside).astype(np.float64)
+    *ends, levels = margin._stretch_inside
+    if levels:
+        past = [(x >= a) & (x <= b) for _, a, b in margin._flats]
+        return (_inside(x, *margin._stretch_inside) & ~np.any(past, axis=0)).astype(np.float64)
+
+    def along(at: Any) -> Any:
+        return at - sum(np.clip(at, a, b) - a for _, a, b in margin._flats)
+
     factor = np.ones(x.shape)
-    for value, end in zip(held, inside[:2]):
+    for value, end in zip(held, ends):
         if np.isfinite(value):
-            s = np.clip((x - value) / (end - value), 0.0, 1.0)
+            way = along(end) - along(value) or 1.0  # flat all the way, the curve is zero there
+            s = np.clip((along(x) - along(value)) / way, 0.0, 1.0)
             factor *= (1.0 - s) ** 2 * (1.0 + 2.0 * s)
     return factor
 

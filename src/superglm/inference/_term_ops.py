@@ -663,6 +663,7 @@ def term_inference(
     seed: int = 42,
     centering: str = "native",
     determines=None,
+    placements=None,
 ) -> TermInference | InteractionInference:
     """Build a per-term inference object.
 
@@ -710,6 +711,8 @@ def term_inference(
         is a Piecewise term's knot covariance there.  A random effect's levels are
         reported as they are.  A callable, the earlier form, decides each contrast
         itself.  ``None`` reports every one.
+    placements : Placements or None
+        Where the fit put its change points.
 
     Returns
     -------
@@ -723,7 +726,7 @@ def term_inference(
             f"and an interaction. Use the feature or interaction spec "
             f"directly to disambiguate."
         )
-    reach = rule_reach(specs, interaction_specs)
+    reach = rule_reach(specs, interaction_specs, placements)
     if name in interaction_specs:
         report = _interaction_inference(
             name,

@@ -211,9 +211,8 @@ or with every positive-weight row inside it, is refused.
 
 A spline parent with `select=True` is allowed, and so is a parent with a
 fit-time shape rule (`Constraint.fit`): the rule binds that parent's own curve,
-not the interaction. A rule on the other term can reach the interaction too,
-written `.with_interactions`: it then holds inside the stretch and outside it.
-On the term the stretch is of, such a rule is refused. See
+not the interaction. Written `.with_interactions`, a rule on either term reaches
+the interaction too, and holds inside the stretch and outside it. See
 [A rule that reaches the interactions](constrain-a-smooth.md#a-rule-that-reaches-the-interactions).
 
 ### Ordered terms

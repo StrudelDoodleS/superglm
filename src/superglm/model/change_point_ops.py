@@ -55,6 +55,7 @@ from superglm.features._change_point_text import (
     throughout,
     wording,
 )
+from superglm.features._reach import attach_reaching_rows
 from superglm.features._spline_ranges import constraint_null_space
 from superglm.features._spline_subclass_ops import _shown_and_held
 from superglm.features.change_point import (
@@ -201,6 +202,22 @@ def type_places(placements: Placements, built: Mapping[Any, Any], specs: Mapping
         for name, spec in built.items():
             if change_points_of(spec):
                 specs[name]._found = Found(reports, _binding(spec, rules_of(spec).at(at)))
+
+
+def put_rows(
+    specs: Mapping[Any, Any],
+    interaction_specs: Mapping[Any, Any],
+    groups: Sequence[GroupSlice],
+    matrices: Sequence[Any],
+    positions: Positions,
+) -> None:
+    """Give ``groups`` the rows their terms' change points have at ``positions``."""
+    for at, constraints in rows_at(specs, groups, matrices, positions).items():
+        groups[at].constraints = constraints
+    terms = [name for name, spec in specs.items() if change_points_of(spec)]
+    attach_reaching_rows(
+        specs, interaction_specs, groups, matrices, terms=terms, positions=positions, warn=False
+    )
 
 
 def with_found_columns(
@@ -483,9 +500,8 @@ class _Refits:
     def put(self, positions: Positions) -> None:
         """Give the groups their rows at ``positions``."""
         model = self.model
-        held = rows_at(model._specs, model._groups, model._dm.group_matrices, positions)
-        for at, constraints in held.items():
-            model._groups[at].constraints = constraints
+        matrices = model._dm.group_matrices
+        put_rows(model._specs, model._interaction_specs, model._groups, matrices, positions)
 
     def at(self, positions: Positions, *, in_full: bool = False) -> Refit:
         """The fit at ``positions``, by steps or the solver, and what it takes to publish it."""

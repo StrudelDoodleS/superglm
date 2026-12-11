@@ -28,6 +28,8 @@ RULES = {
     "rising": lambda: C.increasing,
     "convex": lambda: C.convex,
     "flat": lambda: C.flat.within(3, 7),
+    "flat levels": lambda: C.flat.above("B4"),
+    "rising, flat": lambda: C.increasing & C.flat.within(5, 6),
     "cap": lambda: C.cap(*CAP),
     "step": lambda: C.max_step(0.1),
     "slope": lambda: C.max_step(0.1, per=1),
@@ -50,8 +52,8 @@ CASES = [
     ("r", "band", "cap"),
 ]
 # Values of each column the stretch can lie on: the first three inside it, the last three
-# outside, and those between on both sides of its end.
-ALONG = {"z": [0.0, 1.0, 2.0, 3.0, 3.5, 3.999, 4.0, 4.001, 6.0, 10.0], "band": BANDS}
+# outside, and those between on both sides of its end. A factor is read at all its levels.
+ALONG = {"z": [0.0, 1.0, 2.0, 3.0, 3.5, 3.999, 4.0, 4.001, 6.0, 10.0], "band": BANDS, "r": "N"}
 GRID = np.arange(101) / 10.0
 
 
@@ -188,8 +190,12 @@ def _breach(model, ruled, partner, rule, df, *, along=None):
         return -np.diff(lines, axis=1).min()
     if rule == "convex":
         return -np.diff(lines, 2, axis=1).min()
-    if rule == "flat":
-        return np.ptp(lines[:, (GRID >= 3.0) & (GRID <= 7.0)], axis=1).max()
+    if rule.startswith("flat"):
+        x = GRID if ruled == "a" else np.array(list(SCORES.values()))
+        inside = (x >= 3.0) & (x <= 7.0) if ruled == "a" else x >= SCORES["B4"]
+        return np.ptp(lines[:, inside], axis=1).max()
+    if rule == "rising, flat":
+        return max(-np.diff(lines, axis=1).min(), np.ptp(lines[:, 50:61], axis=1).max())
     if rule in ("step", "slope"):
         step = np.diff(lines, axis=1) / (1.0 if rule == "step" else np.diff(GRID))
         return max(step.max() - np.log(1.1), np.log(0.9) - step.min())
@@ -299,7 +305,7 @@ def test_a_cap_on_three_interactions_holds_under_superlss(monkeypatch):
     assert _breach(model, "a", "z", "cap", book[0]) <= 1e-9
 
 
-@pytest.mark.parametrize("ruled", ["a", "r"])
+@pytest.mark.parametrize("ruled", ["a", "a below 6", "r"])
 def test_two_stretches_no_value_lies_on_at_once_do_not_tighten_the_rule(ruled):
     """Below 3 and above 7 each take most of the room the rule leaves, and no prediction reads
     both: the rule keeps the plain fit, which already meets it. Held together they would not."""
@@ -308,15 +314,18 @@ def test_two_stretches_no_value_lies_on_at_once_do_not_tighten_the_rule(ruled):
     part = _fade(z, 2.0, 3.0) + 1.0 - _fade(z, 7.0, 8.0)
     if ruled == "a":
         rule, eta = C.increasing, (0.5 - 0.35 * part) * x
+    elif ruled == "a below 6":
+        rule, eta = C.increasing, 1.0 + 0.5 * x + 0.35 * part * _fade(df["a"], 1.0, 6.0)
     else:
         rule, eta = C.cap(*CAP), (df["r"] == "S").to_numpy() * 0.2 * part
     y = rng.poisson(np.exp(0.5 + eta)).astype(float)
 
     def fitted(rule):
-        owner = _declared(ruled, "z", rule)[0]
+        owner = _declared(ruled[0], "z", rule)[0]
         other = sg.s("z", kind="ps", k=7)
-        low = sg.interaction(other.below(3), owner, name="low")
-        high = sg.interaction(other.above(7), owner, name="high")
+        own = owner.below(6) if ruled == "a below 6" else owner
+        low = sg.interaction(other.below(3), own, name="low")
+        high = sg.interaction(other.above(7), own, name="high")
         model = sg.SuperGLM(
             family="poisson",
             selection_penalty=0.0,
@@ -463,28 +472,135 @@ def test_a_saved_model_keeps_the_rule_beside_a_stretch(case):
 
 # ── A stretch of the ruled term itself ────────────────────────────
 
-
-@pytest.mark.parametrize("rule", ["rising", "flat"])
-@pytest.mark.parametrize("engine", ["fit", "reml", "superlss"])
-def test_a_stretch_of_the_ruled_term_is_refused(engine, rule):
-    """Its curve there is on knots of its own, so the rule's rows cannot be stated on the two
-    together. SuperLSS refuses it too, and does not drop the rule with a warning."""
-    a = sg.s("a", kind="ps", k=7, constraint=RULES[rule]().with_interactions)
-    z = sg.s("z", kind="ps", k=7)
-    said = (
-        r"^feature 'a': .*\.with_interactions cannot reach the interaction 'a:z': it is on a "
-        r"stretch of 'a' itself, below\(8\), .*declare the interaction on the whole of 'a', "
-        r"or drop \.with_interactions$"
-    )
-    for other in (z, z.above(6)):
-        with pytest.raises(ValueError, match=said):
-            _fit([a, z, sg.interaction(a.below(8), other)], engine, _book("a", "z", "rising"))
+# The ruled column, the stretch of it an interaction is on, the other column and the rule. The
+# interaction's curve has knots of its own, and fades to nothing at the stretch's end.
+OWN_STRETCHES = [
+    ("a", ("below", 6), "band", "rising"),
+    ("a", ("above", 4), "z", "convex"),
+    ("a", ("below", 9), "r", "flat"),
+    ("a", ("above", 4), "r", "cap"),
+    ("a", ("within", 2, 8), "z", "slope"),
+    ("band", ("below", "B4"), "r", "rising"),
+    ("band", ("above", "B3"), "z", "convex"),
+    ("band", ("within", "B2", "B5"), "r", "flat levels"),
+    ("band", ("below", "B4"), "z", "step"),
+    ("band", ("above", "B3"), "r", "cap"),
+]
 
 
-def test_a_stretch_of_a_ruled_ordered_term_is_refused_by_level_and_tensor():
-    book = _book("band", "z", "rising")
-    owner, other, factor, _, _ = _declared("band", "z", C.increasing.with_interactions)
-    for partner in (other, factor):
-        terms = [owner, other, factor, sg.interaction(owner.above("B4"), partner)]
-        with pytest.raises(ValueError, match=r"on a stretch of 'band' itself, above\('B4'\)"):
-            _fit(terms, "fit", book)
+def _own_stretch(ruled, part, partner, rule, kind="ps"):
+    """The ruled term, the other one, and their interaction on a stretch of the first."""
+    basis = sg.Spline(kind=kind, k=5, constraint=rule if ruled == "band" else None)
+    terms = {
+        "a": sg.s("a", kind=kind, k=13, constraint=rule),
+        "z": sg.s("z", kind=kind, k=6),
+        "band": sg.term("band", sg.OrderedCategorical(values=SCORES, base="B3", basis=basis)),
+        "r": sg.cat("r", base="N"),
+    }
+    owner, other = terms[ruled], terms[partner]
+    part = getattr(owner, part[0])(*part[1:])
+    return [owner, other, sg.interaction(part, other, name="own")]
+
+
+@pytest.mark.parametrize("case", OWN_STRETCHES, ids=lambda case: f"{case[0]}:{case[3]}")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_rule_holds_with_an_interaction_on_a_stretch_of_its_own_term(case, engine):
+    """At every value of the term: inside the stretch, at its end and past it."""
+    ruled, part, partner, rule = case
+    book = _book(ruled, "z", rule)
+
+    def breach(declared):
+        model = _fit(_own_stretch(ruled, part, partner, declared), engine, book)
+        assert (model.result_ if engine == "superlss" else model.result).converged
+        return _breach(model, ruled, partner, rule, book[0])
+
+    assert engine != "fit" or breach(RULES[rule]()) > 1e-4
+    assert breach(RULES[rule]().with_interactions) <= 1e-9
+
+
+@pytest.mark.parametrize("rule", ["rising", "cap"])
+@pytest.mark.parametrize("engine", ["fit", "binned reml", "superlss"])
+@pytest.mark.parametrize("beside", ["a factor", "the same factor", "the same column"])
+def test_a_rule_holds_on_an_interaction_on_its_own_stretch_and_another_together(
+    beside, engine, rule
+):
+    """The whole interaction beside it moves the same slices, inside the stretch and past it."""
+    book = _book("a", "z", rule)
+    partner = "r" if beside == "the same factor" else "z"
+
+    def fitted(rule):
+        owner, other, own = _own_stretch("a", ("below", 6), partner, rule)
+        if beside == "the same column":  # inside two stretches at once, or neither
+            own = sg.interaction(owner.below(6), other.below(4), name="own")
+        whole = sg.cat("r", base="N") if beside == "a factor" else other
+        terms = list(dict.fromkeys([owner, other, whole]))
+        return _fit([*terms, own, sg.interaction(owner, whole)], engine, book)
+
+    def breach(model):
+        return _breach(model, "a", partner, rule, book[0])
+
+    assert breach(fitted(RULES[rule]())) > 1e-3
+    reach = fitted(RULES[rule]().with_interactions)
+    assert breach(reach) <= 1e-9
+    if engine == "fit" and beside == "a factor":
+        said = " ".join(str(reach.summary()).split())
+        assert ".with_interactions together with own and a:r (qp, " in said
+
+
+@pytest.mark.parametrize(
+    "ruled, end, rule",
+    [("a", 8, rule) for rule in ("rising", "convex", "rising, flat", "cap")]
+    + [("band", "B4", "flat levels")],
+)
+@pytest.mark.parametrize("engine", ["fit", "binned reml"])
+def test_a_rule_reaches_a_level_with_no_claim_up_to_the_end_of_its_own_stretch(
+    engine, ruled, end, rule
+):
+    """Level S has no claim from 4 up to the stretch's end: its curve there is the value at 4,
+    brought down to nothing at the end of a stretch of ``a``, and the rule holds on the way."""
+    df, rng = _frame()
+    x, is_s = df["a"].to_numpy(), (df["r"] == "S").to_numpy()
+    if ruled == "band":
+        x = df["band"].map(SCORES).to_numpy()
+    y = rng.poisson(np.exp(0.3 + 0.06 * x + (0.3 * x - 0.9) * is_s)).astype(float)
+    y[is_s & (x > 4.0) & (x < 8.0)] = 0.0
+    kind = "cr" if rule == "convex" else "ps"  # a "cr" curve is straight at its ends
+
+    def breach(declared):
+        with pytest.warns(UserWarning, match=rf"level 'S': {ruled} .* held at its value at"):
+            terms = _own_stretch(ruled, ("below", end), "r", declared, kind)
+            model = _fit(terms, engine, (df, y, None))
+        return _breach(model, ruled, "r", rule, df)
+
+    assert engine != "fit" or breach(RULES[rule]()) > 1e-4
+    assert breach(RULES[rule]().with_interactions) <= 1e-9
+
+
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+@pytest.mark.parametrize("rule", ["rising", "cap"])
+@pytest.mark.parametrize("partner", ["r", "z"])
+def test_a_rule_every_slice_keeps_changes_nothing_on_a_stretch_of_its_own_term(partner, rule, kind):
+    df, _ = _frame()
+    x, part = (df["a"].to_numpy() - 5.0) / 5.0, _fade(df["a"], 1.0, 6.0)
+    part = part * ((df["r"] == "S") if partner == "r" else df["z"] / 10.0).to_numpy()
+    y = np.exp(4.0 + (0.3 * x - 0.15 * part if rule == "rising" else 0.1 * x + 0.3 * part))
+
+    def fitted(rule):
+        terms = _own_stretch("a", ("below", 6), partner, rule.with_interactions, kind)
+        return _fit(terms, "fit", (df, y, None))
+
+    free = fitted(C.cap(1e-3, 1e3))
+    slices = _slices(free, "a", partner)
+    relativity = np.exp(_centred(slices, "a", df))
+    kept = C.cap(0.98 * relativity.min(), 1.02 * relativity.max())
+    if rule == "rising":
+        assert np.diff(slices, axis=1).min() > 5e-4
+        kept = C.increasing
+    np.testing.assert_allclose(fitted(kept).predict(df), free.predict(df), rtol=1e-6)
+
+
+def test_a_flat_stretch_that_leaves_its_interaction_nothing_is_refused():
+    terms = _own_stretch("a", ("above", 4), "r", C.flat.above(3).with_interactions)
+    said = r"^Interaction 'own': the flat stretch of the rule on 'a' leaves .* 1\.0 above 4 too"
+    with pytest.raises(ValueError, match=said):
+        _fit(terms, "fit", _book("a", "z", "rising"))

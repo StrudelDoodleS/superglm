@@ -2625,6 +2625,7 @@ class ModelMetrics:
             self._model._specs,
             self._model._interaction_specs,
             rules_enforced=rules_enforced(self._model),
+            placements=getattr(self._model, "_change_points", None),
         )
         if reach is not None and not getattr(self._model, "_editor_inference_stale", False):
             data["rule_reach"] = reach

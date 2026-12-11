@@ -140,10 +140,13 @@ class _SplineBase:
     _slope_limits: list[tuple[float, float, float, float]] | None = None
     _flat_rows: NDArray | None = None
     # Set on the margin of an interaction on a stretch (``_stretch.stretch_margin``):
-    # the equality rows that bring the curve to zero at each stretch end, and the
-    # stretch as ``(lo, hi, closed)``, outside which its rows are zero.
+    # the equality rows that bring the curve to zero at each stretch end, those of a
+    # flat stretch that reaches it among them, and the stretch as ``(lo, hi, closed)``,
+    # outside which its rows are zero.
     _stretch_rows: NDArray | None = None
     _stretch_inside: tuple[float, float, bool] | None = None
+    # The flat stretches a held level's curve is level on, as shape pieces.
+    _flats: tuple[tuple[str, float, float], ...] = ()
     # Whether that margin is a straight line, which the penalty leaves alone.
     _straight_margin: bool = False
     # The training basis mean a cap's rows are centred by, stored at each build

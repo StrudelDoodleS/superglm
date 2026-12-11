@@ -121,7 +121,6 @@ from superglm.features.constraint import (
     declared_rules,
     held_with,
     rule_reach,
-    rules_of,
     together_with,
 )
 from superglm.features.interaction import declared_group_names
@@ -1536,8 +1535,9 @@ def found_change_points(fitted: Any) -> tuple[FoundChangePoint, ...]:
     return tuple(replace(found, edited_after_fit=True) for found in state.change_points.reports)
 
 
-def _change_point_notes(fitted: Any) -> dict[str, str]:
-    """Each row's rules as the fit placed them, and its change points' paragraphs."""
+def _change_point_notes(fitted: Any, reach_notes: Mapping[str, str]) -> dict[str, str]:
+    """Each row's rules as the fit placed them, unless ``reach_notes`` has them, and its change
+    points' paragraphs."""
     found = found_change_points(fitted)
     notes: dict[str, str] = {}
     for predictor in fitted.compiled_predictors if found else ():
@@ -1547,9 +1547,8 @@ def _change_point_notes(fitted: Any) -> dict[str, str]:
             if said and group.subgroup_type not in _BESIDE:
                 declared = declared_rules(predictor.compiled.specs[group.feature_name])
                 rules = fitted.fit_state.change_points.read(declared).describe()
-                notes[f"{predictor.name}:{group.name}"] = " ".join(
-                    [f"{rules}."] * bool(rules) + said
-                )
+                row = f"{predictor.name}:{group.name}"
+                notes[row] = " ".join([f"{rules}."] * bool(rules and row not in reach_notes) + said)
     return notes
 
 
@@ -1566,10 +1565,11 @@ def _reach_notes(fitted: Any) -> dict[str, str]:
     shape = getattr(fitted.fit_state, "shape_fit", None)
     rows = {} if shape is None else {record.term: record for record in shape.terms}
     unmet = shape is not None and shape.unruled
+    placements = getattr(fitted.fit_state, "change_points", None)
     notes: dict[str, str] = {}
     for predictor in fitted.compiled_predictors:
         compiled = predictor.compiled
-        reach = rule_reach(compiled.specs, compiled.interaction_specs)
+        reach = rule_reach(compiled.specs, compiled.interaction_specs, placements)
         qualified = {f"{predictor.name}:{g.name}": g.feature_name for g in compiled.groups}
         ruled = {name for row, name in qualified.items() if row in rows}
         for row, name in qualified.items():
@@ -1582,7 +1582,7 @@ def _reach_notes(fitted: Any) -> dict[str, str]:
                 )
                 own = f"{held.rules} ({'could not be applied' if unmet else outcome})"
             if name in reach.reaches:
-                rules = rules_of(compiled.specs[name])
+                rules = dict(reach.held[reach.reaches[name][0]])[name]
                 owners = ((name, rules),)
                 text = f"{rules.describe()} {together_with(reach.reaches[name])}"
             elif owners:
@@ -1675,7 +1675,7 @@ def summary_table(
     covariance_note = _covariance_note(covariance, resolved)
 
     reach_notes = _reach_notes(fitted)
-    change_point_notes = _change_point_notes(fitted)
+    change_point_notes = _change_point_notes(fitted, reach_notes)
     left_out = {
         f"{predictor.name}:{term}": note
         for predictor in fitted.compiled_predictors

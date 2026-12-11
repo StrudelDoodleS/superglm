@@ -273,7 +273,10 @@ def _term_changes(
                 n_binding=int(np.count_nonzero((binding & counted)[row_slice])),
                 largest_change=float(np.max(np.abs(centred), initial=0.0)),
                 log_scale=isinstance(state.link, LogLink),
-                reached=tuple(dict.fromkeys(interaction for interaction, _ in reached)),
+                # a term's jumps and kinks are its own
+                reached=tuple(
+                    dict.fromkeys(each for each, _ in reached if f"{state.name}:{each}" != name)
+                ),
             )
         )
     return tuple(records)

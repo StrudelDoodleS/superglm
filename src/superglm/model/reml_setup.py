@@ -275,8 +275,9 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
     # A rule that reaches its term's interactions has rows on their groups as
     # well, rebuilt on every group's current map. A row is restored on every
     # group it sat on or not at all, never as its owner's part alone.
+    matrices = dm.group_matrices
     attach_reaching_rows(
-        model._specs, model._interaction_specs, groups, dm.group_matrices, warn=False
+        model._specs, model._interaction_specs, groups, matrices, positions=positions, warn=False
     )
     attach_interaction_rows(model._specs, model._interaction_specs, groups, dm.group_matrices)
     short = [

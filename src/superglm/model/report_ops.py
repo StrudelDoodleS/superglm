@@ -620,7 +620,11 @@ def summary(
         return summary_obj
 
     reach = rule_reach_record(
-        model._groups, model._specs, model._interaction_specs, rules_enforced=rules_enforced(model)
+        model._groups,
+        model._specs,
+        model._interaction_specs,
+        rules_enforced=rules_enforced(model),
+        placements=getattr(model, "_change_points", None),
     )
     if reach is not None:
         data["rule_reach"] = reach
