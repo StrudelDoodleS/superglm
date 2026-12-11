@@ -68,8 +68,8 @@ Every test file is selected when a file that configures every test changed (``FU
 startup), when a ``conftest.py`` reads a changed name, or when a function registered through
 numba's extension API (``NUMBA_EXTENSIONS``) changed.
 
-A selection stops at ``LIMIT`` recorded seconds. The contract tests and the changed test files come
-first, then the test files closest to the change: a changed function that 5 test files run brings
+A selection stops at ``LIMIT`` recorded seconds. The contract tests come first, then the changed
+test files, then the test files closest to the change: a changed function that 5 test files run brings
 those 5 in ahead of the 300 that run some other one, and of files equally close the quickest come
 first. The rest are left to GitHub. The whole quick suite runs when there is no map. A map is
 recorded only from a run in which every test passed.
@@ -1080,13 +1080,17 @@ class _Selector:
         self.add(ALWAYS, "contract test")
         tests = data["tests"]
         seconds = {name: tests.get(name, (0, 0.0))[1] for name in selection.files}
-        first = {*ALWAYS, *(path for _, path in changed)}
+        edited = {path for _, path in changed}
         others = {}  # how many test files the narrowest change that reaches each one reaches
         for names in self.reached.values():
             for name in names:
                 others[name] = min(others.get(name, len(names)), len(names))
         kept = {}
-        for name in sorted(seconds, key=lambda n: (n not in first, others[n], seconds[n])):
+
+        def order(name: str) -> tuple:
+            return name not in ALWAYS, name not in edited, others[name], seconds[name]
+
+        for name in sorted(seconds, key=order):
             # A deleted test file ran its own code, but pytest refuses a path that is not there.
             if not (self.root / name).exists():
                 continue

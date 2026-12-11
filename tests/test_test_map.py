@@ -312,6 +312,20 @@ def test_a_selection_past_the_limit_keeps_the_test_files_closest_to_the_change(
     assert selection.seconds == 4.0 and selection.left == 1
 
 
+def test_changed_test_files_past_the_limit_leave_the_contract_tests_in(tmp_path, monkeypatch):
+    """Two changed test files fill the limit between them: the contract test takes its time first."""
+    root = _repo(tmp_path)
+    contract, *named = [test_map.ALWAYS[0], "tests/test_caller.py", "tests/test_user.py"]
+    _commit_module(root, dict.fromkeys([contract, *named], "def test_it():\n    pass\n"))
+    tests = {contract: [1, 1.0], **{name: [1, 2.0] for name in named}}
+    monkeypatch.setattr(test_map, "LIMIT", 4.0)
+    for name in named:
+        changed = _change(root, name, "def test_it():\n    assert True\n")
+    selection = test_map.select(_map(root, tests=tests), changed, root)
+    assert contract in selection.files
+    assert selection.seconds == 3.0 and selection.left == 1
+
+
 def test_a_commit_already_on_master_is_not_the_branchs_change(tmp_path, monkeypatch):
     """The map is older than the merge base: what master changed in between selects nothing."""
     root = _repo(tmp_path)
