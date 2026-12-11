@@ -172,6 +172,11 @@ nitpick_ignore_regex = [
         r"(ScalarFamily|DistributionMixin|PredictionMixin|InformationMixin"
         r"|ShortfallMixin|WindowMixin|DirectionsMixin)",
     ),
+    # The private base that gives a ``SuperLSS`` family its compiled rows, the same way.
+    (
+        "py:class",
+        r"superglm\.distributional\.families\._compiled_rows\.Compiled(Third)?Rows",
+    ),
     # NumPy scalar types and the private array-like alias: numpy's inventory
     # carries no page for them, so an annotation can never bind.
     ("py:class", r"numpy\.(float64|int64)"),
