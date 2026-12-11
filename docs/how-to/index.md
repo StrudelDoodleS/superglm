@@ -12,6 +12,7 @@ choose-smoothing-by-holdout
 specify-features
 specify-interactions
 constrain-a-smooth
+constrain-interactions
 compare-models-on-holdout
 read-a-summary-and-plot-effects
 deploy-a-fitted-model

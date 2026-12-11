@@ -39,10 +39,9 @@ features = {c: Spline(k=10) for c in spline_feats} | {c: Categorical() for c in 
 features["BonusMalus"] = Spline(k=12, knot_strategy="quantile_tempered")
 ```
 
-A list holds interactions next to the main effects. Declare each column once
-and pass the two term objects to `sg.interaction(a, b)` to pick the interaction
-class from their kinds, or pass a stretch such as `age.below(30)` to keep the
-interaction on part of a term and 1.0 (0 on the link scale) outside it:
+A list holds interactions beside the main effects. Declare each column once and
+pass the term objects (or stretches such as `age.below(30)`) to
+`sg.interaction(...)`:
 
 ```python
 import superglm as sg
@@ -61,52 +60,10 @@ terms = [
 glm = sg.SuperGLM(family="poisson", terms=terms)
 ```
 
-See [An interaction on part of a term](specify-interactions.md#an-interaction-on-part-of-a-term)
-for how stretches work in `SuperGLM` and `SuperLSS`.
-
-To have the fit find where an interaction stops, end its stretch at
-`sg.change_point()`. In this simulated book, area C claims more up to age 40:
-
-```python
-import numpy as np
-import pandas as pd
-
-import superglm as sg
-
-rng = np.random.default_rng(3)
-df = pd.DataFrame({"age": rng.integers(18, 86, 40_000).astype(float)})
-df["area"] = rng.choice(["A", "B", "C"], len(df))
-extra = 0.6 * (df["area"] == "C") * (df["age"] < 40)
-y = rng.poisson(np.exp(-1.2 + extra)).astype(float)
-
-turn = sg.change_point()
-age, area = sg.s("age", k=16), sg.cat("area", base="A")
-
-model = sg.SuperGLM(
-    family="poisson",
-    selection_penalty=0.0,
-    terms=[age, area, sg.interaction(age.below(turn), area)],
-)
-model.fit_reml(df, y)
-print(" ".join(model.change_point(turn).sentences))
-```
-
-> Change point on age: 44.8, of the 14 positions searched, from 22.47 to 80.53.
-> 44.8 gives the longest interaction-free stretch within 3.84 of the best.
-> Positions that fit about as well (within 3.84): 44.8, 49.27, 53.73, 58.2,
-> 62.67. Standard errors take the position as given and do not account for the
-> search.
-
-A wider interaction can follow whatever a narrower one does, so the fit takes
-the narrowest that fits about as well as the best. It tries the interior knots of
-the spline, or the levels between an ordered term's first and last, all at the
-smoothing chosen with the interaction at its widest. The model is then fitted as
-if you had typed the place. The interaction fades to 1.0 smoothly, so its end
-lies a little past the last difference; more knots place it more finely.
-
-The same `turn` can also end the term's own rule, as in
-`C.decreasing.below(turn) & C.flat.above(turn)`, or a second interaction. It has
-one place in all of them.
+See [Interactions](specify-interactions.md#an-interaction-on-part-of-a-term)
+for stretched interactions and
+[finding where an interaction stops](specify-interactions.md#finding-where-an-interaction-stops)
+with `sg.change_point()`.
 
 `ti` also joins two smooths by column name, `interaction(spec)` takes any
 explicit interaction class, and a family helper takes a dict and interactions
@@ -373,15 +330,9 @@ The editor's shape icons write these ranges for you; see
 
 ### A jump or a kink
 
-A spline is smooth, so it draws a step or a corner as a bend. Where the input
-has one, say so on the term:
-
-- `sg.s("age").jump(at=25)` lets the prediction move in one step at 25. A value
-  of exactly 25 is above the step.
-- `sg.s("age").kink(at=65)` lets the slope change at once at 65.
-
-To have the fit find the place, give it `sg.change_point()`. Here the kink is
-typed and the jump is found, in a simulated book:
+Add `.jump(at=x)` to allow a step at `x` (values equal to `x` sit above the
+step), or `.kink(at=x)` to allow a sudden slope change at `x`. Pass
+`sg.change_point()` to let the fit find the place.
 
 ```python
 import numpy as np
@@ -406,10 +357,10 @@ print(model.summary())
 ```{figure} ../images/points/jump_and_kink.png
 :alt: The fitted relativity of age in a simulated book, as two curves over the observed average at each age. The spline alone slides down across the early twenties and bends up around 65. With the jump and the kink, the curve drops in one step at 25 and turns a corner at 65.
 
-The spline alone spreads the step over the ages beside it.
+The spline alone spreads the step over neighbouring ages.
 ```
 
-The summary has a row and a sentence for each:
+`summary()` prints a coefficient row and an explanatory line for each point:
 
 ```text
   Term                  coef    std err        z    P>|z|    [0.025    0.975]
@@ -425,29 +376,22 @@ Change point on age: 25, the position that fits best of the 16 searched, from 20
 position as given and do not account for the search.
 ```
 
-- **The coefficient** is on the scale of the linear predictor: how far the curve
-  moves at a jump, or how much its slope changes at a kink. The sentence gives a
-  jump as a relativity.
-- **A typed place has a test and an interval. A found one has neither.** The fit
-  put it where the data step most, so a test there would find a step too easily.
-  The error takes the place as given and does not count the search.
-- `model.term_inference("age").points` holds the same numbers.
-
-What else to know:
-
-- A term takes several, each at its own place.
-- A shape rule that runs across a jump holds for it too: `increasing` lets it go
-  up only. To leave the jump free, write the rule on each side, as in
-  `C.increasing.below(25) & C.increasing.above(25)`.
-- An interaction reads the curve without its jumps and kinks.
-- In a rating table, a band starts at each place. In the editor, dragging the
-  curve keeps their size.
-- `SuperLSS` takes one on a term of any parameter. Its sentence is in the `note`
-  column of `summary()`, and `model.term_inference("mean", "age").points` holds
-  its numbers.
-
-[A jump or a kink the fit finds](constrain-a-smooth.md#a-jump-or-a-kink-the-fit-finds)
-says which places are tried, and what that costs.
+- **Reading the numbers:** coefficients are on the linear-predictor scale (step
+  size for a jump, slope change for a kink); the sentence reports a jump as a
+  relativity. Typed places get a Wald test and interval; found places get
+  neither (their SE treats the place as fixed). The same values live on
+  `model.term_inference("age").points`.
+- **Multiple points, rules and interactions:** a term accepts several jumps or
+  kinks at distinct places (not both at the same place). A shape rule crossing
+  a jump applies to it too (`increasing` allows upward jumps only; split the
+  rule with `.below(25) & .above(25)` to leave the jump free). Interactions
+  read the smooth curve without its jumps or kinks.
+- **Rating tables, editor and `SuperLSS`:** rating tables start a band at each
+  jump or kink; dragging the curve in the editor keeps their size. `SuperLSS`
+  accepts jumps and kinks on any parameter (printed in `summary()`'s `note`
+  column and `model.term_inference("mean", "age").points`).
+- **Search details and limits:** see
+  [A jump or a kink the fit finds](constrain-a-smooth.md#a-jump-or-a-kink-the-fit-finds).
 
 ## Monotone Splines
 
@@ -517,9 +461,8 @@ carry [a jump or a kink](#a-jump-or-a-kink) as well.
 
 ### A break the fit finds
 
-Put `sg.change_point()` among the breaks, and the fit tries the column's values between the
-breaks beside it, inside `within=`, and keeps the one that fits best. The rest of the line is as
-you typed it:
+Place `sg.change_point()` inside `breaks=` to let the fit choose the break
+between its neighbouring breaks (inside `within=`).
 
 ```python
 import numpy as np
@@ -537,17 +480,17 @@ model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[bonus]).fit(
 print(model.change_point(knee).position)
 ```
 
-The model is then the one with that break typed: the same predictions, rating table and
-standard errors. The place was chosen on the data, so the summary says which places fit about as
-well, and gives the line no test. A term may find several breaks, which stay in the order
-written. A fit tries every combination of places up to 500, and above that the exposure-weighted
-quantiles of the values that make at most 500; a narrower `within=` tries them all. A rule's
-stretch may end at a found break: `C.increasing.below(knee) & C.flat.above(knee)`.
+The fitted predictions, rating table and standard errors match typing that
+break, while `summary()` omits the Wald test and lists which places fit about
+as well. Several found breaks stay in written order; up to 500 combinations are
+tried directly, and above 500 exposure-weighted quantiles are tried instead
+(narrow `within=` to try every value). A rule's stretch may end at a found
+break (`C.increasing.below(knee) & C.flat.above(knee)`).
 
 ### Rules on the pieces
 
-`constraint=` takes the [shape rules](constrain-a-smooth.md) a spline takes, joined with
-`&`. This line never falls, climbs at most 4% a point past 60, and is level from 100 up:
+Pass `Constraint.fit` rules via `constraint=` (joined with `&`) to constrain a
+piecewise line exactly between its knots:
 
 ```python
 import numpy as np
@@ -565,12 +508,13 @@ model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[bonus]).fit(
 print(model.summary())
 ```
 
-A line is its values at its knots, so every rule holds exactly, at every value between
-them. Past the end knots, a line that runs on (`extrapolation="extend"`) keeps its rule; a
-clipped one is level there, where a `convex` or `concave` rule stops. A stretch must end
-at knots. A `cap` is measured from the base knot and needs a clipped line, and `max_step`
-needs `per=`. Refused: `degrees=` other than 1, `.with_interactions`, a change point that is
-not one of the breaks, a cap `against=` a curve, `Constraint.postfit`, and a rule on the `basis=` of an ordered term.
+Rules hold exactly across every segment (and beyond end knots under
+`extrapolation="extend"`; clipped lines are level past end knots, where
+`convex` and `concave` stop). Limits: stretches must end at knots; `cap` is
+measured from the base knot and requires `extrapolation="clip"`; `max_step`
+requires `per=`. Refused: `degrees=` other than 1, `.with_interactions`, a
+change point not in `breaks=`, `cap(against=)`, `Constraint.postfit`, and rules
+on a `Piecewise` inner basis of an `OrderedCategorical`.
 
 ## Categorical
 
