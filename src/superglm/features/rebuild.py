@@ -27,7 +27,7 @@ from superglm.features._spline_config import (
 )
 from superglm.features._spline_ranges import PolynomialRange
 from superglm.features.categorical import Categorical
-from superglm.features.constraint import declared_rules, rules_of
+from superglm.features.constraint import ConstraintRules, declared_rules, rules_of
 from superglm.features.grouping import LevelGrouping, native_by_text
 from superglm.features.ordered_categorical import (
     _CLAMP_WARNING_PREFIX,
@@ -137,8 +137,9 @@ def rebuilt_categorical(
     unseen: str | None = None,
     levels: list | None = None,
     level: bool = False,
+    rules: ConstraintRules | None = None,
 ) -> Categorical:
-    """A fresh Categorical like ``spec`` with this grouping and base.
+    """A fresh Categorical like ``spec`` with this grouping and base, and its rules or ``rules``.
 
     It keeps ``levels=`` and ``unseen=``. Grouped, the design speaks the
     grouping's text labels; ungrouped, the base goes back to its native value
@@ -153,7 +154,7 @@ def rebuilt_categorical(
         grouping=grouping,
         levels=_declared_universe(spec, grouping) if levels is None else levels,
         unseen=spec.unseen if unseen is None else unseen,
-        constraint=rules_of(spec) or None,
+        constraint=(rules_of(spec) if rules is None else rules) or None,
     )
     rebuilt._base_is_level = named and str(base) in SYMBOLIC_BASE_POLICIES
     return rebuilt
@@ -662,7 +663,12 @@ def edge_text(edge) -> str:
 
 
 def rebased_spline(
-    source: _SplineBase, *, kind: str, select: bool, degree: int | None = None
+    source: _SplineBase,
+    *,
+    kind: str,
+    select: bool,
+    degree: int | None = None,
+    rules: ConstraintRules | None = None,
 ) -> _SplineBase:
     """A fresh spline of ``kind``, with ``select``, every other setting of ``source`` kept.
 
@@ -671,13 +677,14 @@ def rebased_spline(
     extrapolation, binning and smoothing policy carry over, and so do the
     editor's marks. A ``ps`` or ``bs`` spline takes ``degree``, by default
     ``source``'s; the ``cr``, ``cr_cardinal`` and ``ns`` kinds are cubic.
+    ``rules`` take the place of ``source``'s.
     The spline is built from these settings, never from a fitted copy, so the
     fit places everything again. A combination ``kind`` cannot take, such as
     a constraint on ``ns`` or ranges on ``ps``, is refused by the library
     with its own error.
     """
     stated = source._named_knots if source._named_knots is not None else source._explicit_knots
-    rules = declared_rules(source)
+    rules = declared_rules(source) if rules is None else rules
     constraint = rules.rules[0] if len(rules) == 1 else rules or None
     orders = tuple(source._m_orders)
     spline = Spline(

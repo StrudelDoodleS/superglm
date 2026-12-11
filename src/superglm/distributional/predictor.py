@@ -96,12 +96,13 @@ _RELATIVITY_RULES = ("cap", "max_step")
 
 
 def _relativity_rules_on_log_links_only(
-    predictor: Predictor, parameter: ParameterSpec | None
+    predictor: Predictor, parameter: ParameterSpec | None, must_hold: bool = False
 ) -> Predictor:
     """``predictor`` without the caps and step limits it cannot hold on its link, said once each.
 
     On another link a term adds to the parameter instead of multiplying it, so a cap's bounds
-    would bind a sum read as if it were a product; the feature keeps its other rules.
+    would bind a sum read as if it were a product; the feature keeps its other rules. With
+    ``must_hold`` it is refused.
     """
     if parameter is None or _is_shifted_log_link(resolve_predictor_link(parameter, predictor)):
         return predictor
@@ -115,7 +116,7 @@ def _relativity_rules_on_log_links_only(
     for name, spec in predictor.features.items():
         rules = rules_of(spec)
         dropped = tuple(r for r in rules if r.mode == "fit" and r.kind in _RELATIVITY_RULES)
-        if rules.against:
+        if rules.against or (dropped and must_hold):
             raise ValueError(
                 f"Feature {name!r}: {rules.describe()} bounds a relativity, which needs a log "
                 f"link. Drop the cap, or give {predictor.name} a log link"
@@ -699,6 +700,7 @@ def compile_predictors(
     lambda2: float | dict[str, float] = 0.1,
     separation_boundaries: Sequence[tuple[str, ...]] | None = None,
     separation_response: NDArray | None = None,
+    rules_must_hold: bool = False,
 ) -> tuple[CompiledPredictor, ...]:
     """Compile retained predictors under one resolved likelihood-weight root.
 
@@ -714,6 +716,8 @@ def compile_predictors(
     too, each varying-coefficient term holds the levels whose curves
     separate under that predictor's boundaries, as SuperGLM's build does
     (``compile_predictor_design``).
+
+    ``rules_must_hold=True`` refuses a shape rule that a fit ignores with a warning.
     """
     from superglm.model.reml_setup import collect_reml_groups
 
@@ -730,7 +734,7 @@ def compile_predictors(
     predictor_tuple = tuple(_without_postfit_rules(predictor) for predictor in predictor_tuple)
     by_name = {parameter.name: parameter for parameter in parameter_tuple}
     predictor_tuple = tuple(
-        _relativity_rules_on_log_links_only(predictor, by_name.get(predictor.name))
+        _relativity_rules_on_log_links_only(predictor, by_name.get(predictor.name), rules_must_hold)
         for predictor in predictor_tuple
     )
     _validate_predictor_order(parameter_tuple, predictor_tuple)
@@ -818,7 +822,7 @@ def compile_predictors(
                 rules = rules_of(spec)
                 # These are newer than that, so their rules are refused.
                 newer = isinstance(spec, Piecewise) or getattr(spec, "_points", ())
-                if rules.change_points or rules.against or newer:
+                if rules_must_hold or rules.change_points or rules.against or newer:
                     raise
                 reaches = rules.reaches_interactions
                 warnings.warn(
