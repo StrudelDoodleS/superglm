@@ -112,7 +112,7 @@ def _bounded_columns(model) -> np.ndarray:
             if levels := getattr(spec, "_capped_levels", None):
                 loose = separated_labels(spec)
                 bounded = levels() & [own not in loose for own in spec._non_base]
-            elif hasattr(spec, "_pairs") and name not in reach.held_from_below:
+            elif hasattr(spec, "_pairs") and name in set(reach.held) - reach.held_from_below:
                 loose = _cells_below(model, spec, [owner for owner, _ in reach.held[name]])
                 bounded = np.array([pair not in loose for pair in spec._pairs])
             mask[group.start : group.end] = bounded
