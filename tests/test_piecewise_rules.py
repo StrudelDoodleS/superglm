@@ -69,6 +69,7 @@ _HOLDS = {
         np.log(0.9) / 2 - 1e-7 < s.min() and s.max() < np.log(1.2) / 2 + 1e-7
     ),
     C.cap(0.8, 1.25): lambda f, s: abs(f).max() < np.log(1.25) + 1e-7,
+    C.cap(None, 1.25): lambda f, s: f.max() < np.log(1.25) + 1e-7,
 }
 
 
