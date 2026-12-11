@@ -982,3 +982,125 @@ def test_editor_splice_prior_unit_opens_and_refuses_non_unit_validation_weights(
 
     reason = splice_rows_reason(session.model, bad_val)
     assert reason == PRIOR_WEIGHTS.format(split="Validation")
+
+
+def test_superglm_tweedie_case_weights_fit_stats_match_weighted_unit_ll():
+    """SuperGLM(Tweedie, weight_semantics='case') computes stored fit-stat log-likelihoods on the unit law."""
+    from superglm._tweedie import tweedie_logpdf
+    from superglm.distributions import Tweedie, weighted_log_likelihood
+
+    rng = np.random.default_rng(501)
+    n = 120
+    x = rng.uniform(-1.0, 1.0, n)
+    X = pd.DataFrame({"x": x})
+    w = rng.uniform(0.3, 3.2, n)
+    mu_true = np.exp(0.4 + 0.35 * x)
+    n_comp = rng.poisson(1.4 * mu_true**0.5)
+    y = np.array(
+        [rng.gamma(2.0 * k, scale=0.5) if k > 0 else 0.0 for k in n_comp],
+        dtype=np.float64,
+    )
+
+    fam = Tweedie(p=1.5)
+    model = SuperGLM(family=fam, terms=["x"], weight_semantics="case")
+    _quiet(model.fit, X, y, sample_weight=w)
+
+    mu = model.predict(X)
+    phi = float(model.result.phi_likelihood)
+    expected_ll = float(np.sum(w * tweedie_logpdf(y, mu, phi, 1.5, weights=np.ones(n))))
+    prior_ll = float(np.sum(tweedie_logpdf(y, mu, phi, 1.5, weights=w)))
+    assert abs(expected_ll - prior_ll) > 5.0
+
+    assert model._fit_stats.log_likelihood == pytest.approx(expected_ll, rel=1e-11)
+    assert model.metrics(X, y, sample_weight=w).log_likelihood == pytest.approx(
+        expected_ll, rel=1e-11
+    )
+    assert model._fit_stats.log_likelihood == pytest.approx(
+        weighted_log_likelihood(fam, y, mu, w, phi, weight_semantics="case"), rel=1e-12
+    )
+
+    null_mu = np.full(n, float(np.sum(w * y) / np.sum(w)))
+    expected_null_ll = float(np.sum(w * tweedie_logpdf(y, null_mu, phi, 1.5, weights=np.ones(n))))
+    assert model._fit_stats.null_log_likelihood == pytest.approx(expected_null_ll, rel=1e-11)
+
+
+def test_lss_calibration_case_weights_uses_kish_neff_and_w_squared_tail_se():
+    """SuperLSS.calibration() under case weights is scale-invariant and matches Kish n_eff / sum w^2 p(1-p)."""
+    from superglm.export.lss_rating_tables import _family_notes
+
+    rng = np.random.default_rng(502)
+    n = 400
+    x = rng.uniform(-1.0, 1.0, n)
+    X = pd.DataFrame({"x": x})
+    w = rng.uniform(0.2, 3.8, n)
+    w[::25] = 0.0
+    pos = w > 0.0
+    w_pos = w[pos]
+    y_gauss = rng.normal(2.0 + 0.6 * x, np.exp(0.2 + 0.15 * x))
+
+    g_fam = GaussianLS()
+    g_model = SuperLSS(g_fam, g_fam.location("x"), g_fam.scale("x"), weight_semantics="case")
+    _quiet(g_model.fit, X, y_gauss, w)
+
+    cal_1 = g_model.calibration(
+        X, y_gauss, sample_weight=w, thresholds=(2.5,), by_parameter_deciles=True
+    )
+    cal_10 = g_model.calibration(
+        X, y_gauss, sample_weight=10.0 * w, thresholds=(2.5,), by_parameter_deciles=True
+    )
+
+    # Coverage and quantile SEs are 100% scale-invariant and match Kish n_eff = (sum w)^2 / sum w^2
+    np.testing.assert_allclose(cal_1.coverage["realised"], cal_10.coverage["realised"], rtol=1e-12)
+    np.testing.assert_allclose(cal_1.coverage["se"], cal_10.coverage["se"], rtol=1e-12)
+    np.testing.assert_allclose(
+        cal_1.quantiles["realised_exceedance"], cal_10.quantiles["realised_exceedance"], rtol=1e-12
+    )
+    np.testing.assert_allclose(cal_1.quantiles["se"], cal_10.quantiles["se"], rtol=1e-12)
+
+    n_eff_all = float(np.sum(w_pos) ** 2 / np.sum(w_pos**2))
+    cov_all = cal_1.coverage[cal_1.coverage["group"] == "all"]
+    expected_cov_se = np.sqrt(cov_all["realised"] * (1.0 - cov_all["realised"]) / n_eff_all)
+    np.testing.assert_allclose(cov_all["se"], expected_cov_se, rtol=1e-12)
+    expected_q_se = np.sqrt(
+        cal_1.quantiles["realised_exceedance"]
+        * (1.0 - cal_1.quantiles["realised_exceedance"])
+        / n_eff_all
+    )
+    np.testing.assert_allclose(cal_1.quantiles["se"], expected_q_se, rtol=1e-12)
+
+    # Tail total SE uses sqrt(sum w^2 p (1 - p)), scaling linearly with weight scale
+    params = g_model.predict_parameters(X.iloc[pos])
+    p_above = stats.norm.sf(2.5, loc=params["location"], scale=params["scale"])
+    expected_tail_se = float(np.sqrt(np.sum((w_pos**2) * p_above * (1.0 - p_above))))
+    tail_all_1 = cal_1.tails[cal_1.tails["group"] == "all"].iloc[0]
+    tail_all_10 = cal_10.tails[cal_10.tails["group"] == "all"].iloc[0]
+    assert tail_all_1["se"] == pytest.approx(expected_tail_se, rel=1e-11)
+    assert tail_all_10["se"] == pytest.approx(10.0 * tail_all_1["se"], rel=1e-12)
+    assert (tail_all_1["realised"] - tail_all_1["expected"]) / tail_all_1["se"] == pytest.approx(
+        (tail_all_10["realised"] - tail_all_10["expected"]) / tail_all_10["se"], rel=1e-12
+    )
+
+    # Randomised atom family (TweedieLSS) under case weights preserves case weights & Kish SE
+    tw_fam = TweedieLSS()
+    n_comp = rng.poisson(1.1 * np.exp(0.3 * x))
+    y_tw = np.array(
+        [rng.gamma(2.0 * k, scale=0.6) if k > 0 else 0.0 for k in n_comp],
+        dtype=np.float64,
+    )
+    tw_model = SuperLSS(tw_fam, tw_fam.mu("x"), tw_fam.phi(), tw_fam.p(), weight_semantics="case")
+    _quiet(tw_model.fit, X, y_tw, w)
+    tw_cal_1 = tw_model.calibration(
+        X, y_tw, sample_weight=w, thresholds=(1.5,), by_parameter_deciles=False, seed=19
+    )
+    tw_cal_10 = tw_model.calibration(
+        X, y_tw, sample_weight=10.0 * w, thresholds=(1.5,), by_parameter_deciles=False, seed=19
+    )
+    assert tw_cal_1.calibration_law == "randomised_pit"
+    assert tw_cal_1.coverage["weight"].iloc[0] == pytest.approx(float(np.sum(w_pos)), rel=1e-12)
+    np.testing.assert_allclose(tw_cal_1.coverage["se"], tw_cal_10.coverage["se"], rtol=1e-12)
+    np.testing.assert_allclose(tw_cal_1.quantiles["se"], tw_cal_10.quantiles["se"], rtol=1e-12)
+    np.testing.assert_allclose(tw_cal_10.tails["se"], 10.0 * tw_cal_1.tails["se"], rtol=1e-12)
+
+    # Export notes for TweedieLSS under case weights use unit-law rate without w* scaling
+    notes = _family_notes("TweedieLSS", tw_model)
+    assert notes and "w * mean" not in notes[0] and "case weight" in notes[0]

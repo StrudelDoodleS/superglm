@@ -644,19 +644,19 @@ def _compute_fit_stats(
     elif isinstance(distribution, Tweedie):
         from superglm._tweedie import tweedie_logpdf_pair
 
-        # Prior weights enter the compound-Poisson density; frequency weights
-        # count the unit-weight density w times. The Pearson numerator scales
-        # with w under either, so only this pair moves.
-        replication = weight_semantics == "frequency"
+        # Prior weights enter the compound-Poisson density; frequency and case
+        # weights multiply the unit-weight density by w. The Pearson numerator
+        # scales with w under each, so only this pair moves.
+        unit_law = weight_semantics in ("frequency", "case")
         fitted_logpdf, null_logpdf = tweedie_logpdf_pair(
             y,
             mu,
             null_mu,
             _zero_dispersion_floor(phi),
             distribution.p,
-            weights=np.ones_like(weights) if replication else weights,
+            weights=np.ones_like(weights) if unit_law else weights,
         )
-        if replication:
+        if unit_law:
             fitted_logpdf = weights * fitted_logpdf
             null_logpdf = weights * null_logpdf
         ll = float(np.sum(fitted_logpdf))

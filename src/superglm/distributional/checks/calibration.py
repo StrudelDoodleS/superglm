@@ -492,6 +492,22 @@ def _binomial_error(rate: NDArray[np.float64], exposure: NDArray[np.float64]) ->
     return np.sqrt(error)
 
 
+def _effective_exposure(
+    weights: NDArray[np.float64], codes: NDArray[np.intp], width: int
+) -> NDArray[np.float64]:
+    """Kish effective sample size ``(sum w)^2 / sum w^2`` per group, scaled per group."""
+    group_max = np.zeros(width, dtype=np.float64)
+    np.maximum.at(group_max, codes, weights)
+    denom = group_max[codes]
+    scaled = np.zeros_like(weights, dtype=np.float64)
+    np.divide(weights, denom, out=scaled, where=denom > 0.0)
+    sum_w = np.bincount(codes, weights=scaled, minlength=width)
+    sum_w2 = np.bincount(codes, weights=scaled * scaled, minlength=width)
+    out = np.zeros(width, dtype=np.float64)
+    np.divide(sum_w * sum_w, sum_w2, out=out, where=sum_w2 > 0.0)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Actual versus expected
 # --------------------------------------------------------------------------- #
@@ -718,11 +734,18 @@ def calibration_payload(
     law: CalibrationLaw = "randomised_pit" if randomised else "response"
     sample = _sample_residuals(residuals, seed=seed)
     transform = sample.pit if randomised else residuals.pit
-    # Response-only totals use full physical frequency counts. Randomised
-    # coverage and quantiles count independent sampled occurrences instead.
+    # Response-only totals use the row weights. Under frequency weights,
+    # randomised coverage and quantiles count independent sampled occurrences
+    # (weight 1 each); under case weights, each physical row is retained once
+    # with its case weight and SEs use the physical-row variance sum w^2 p(1-p).
     weights = residuals.weights
     n_rows = len(response)
-    calibration_weights = np.ones(len(sample.rows)) if randomised else weights
+    case_weighted = rows.semantics == "case"
+    calibration_weights = (
+        weights[sample.rows]
+        if (randomised and case_weighted)
+        else (np.ones(len(sample.rows)) if randomised else weights)
+    )
     calibration_theta = theta[sample.rows] if randomised else theta
     calibration_n = len(calibration_weights)
 
@@ -750,7 +773,12 @@ def calibration_payload(
                 calibration_weights * covered, calibration_weights, grouping.codes, n_groups=width
             )
             counts = np.bincount(grouping.codes, minlength=width).astype(np.int64)
-            error = _binomial_error(realised, exposure)
+            se_exposure = (
+                _effective_exposure(calibration_weights, grouping.codes, width)
+                if case_weighted
+                else exposure
+            )
+            error = _binomial_error(realised, se_exposure)
             coverage["level"].extend([level] * width)
             coverage["group"].extend(grouping.labels)
             coverage["n"].extend(int(value) for value in counts)
@@ -769,7 +797,8 @@ def calibration_payload(
             family, cdf, threshold, theta, rows.prior_law
         )
         with np.errstate(divide="ignore"):
-            log_variance = np.log(weights) + log_above + log_below
+            log_weight_factor = 2.0 * np.log(weights) if case_weighted else np.log(weights)
+            log_variance = log_weight_factor + log_above + log_below
         event = (response > threshold).astype(np.float64)
         clipped = np.clip(exceedance, _LOG_SCORE_FLOOR, 1.0 - _LOG_SCORE_FLOOR)
         score = -(event * np.log(clipped) + (1.0 - event) * np.log1p(-clipped))
@@ -785,8 +814,9 @@ def calibration_payload(
                 weights * score, weights, grouping.codes, n_groups=width
             )
             counts = np.bincount(grouping.codes, minlength=width).astype(np.int64)
-            # Each row's variance is ``w p q`` from its two tails, summed and rooted in logs,
-            # so an SE float64 holds is not lost to the variance's own underflow.
+            # Each row's variance is ``w^2 p q`` under case weights and ``w p q`` under
+            # frequency weights (unit weights under prior), summed and rooted in logs so
+            # an SE float64 holds is not lost to the variance's own underflow.
             error = np.exp(0.5 * _log_sums(grouping.codes, log_variance, width))
             tails["threshold"].extend([threshold] * width)
             tails["group"].extend(grouping.labels)
@@ -804,6 +834,9 @@ def calibration_payload(
         key: [] for key in ("p", "n", "weight", "expected", "realised_exceedance", "se")
     }
     codes = np.zeros(calibration_n, dtype=np.intp)
+    quantile_se_exposure = (
+        _effective_exposure(calibration_weights, codes, 1) if case_weighted else None
+    )
     for probability in asked_grid:
         if randomised:
             exceeded = (transform > probability).astype(np.float64)
@@ -813,12 +846,13 @@ def calibration_payload(
         _, exposure, realised = grouped_ratio(
             calibration_weights * exceeded, calibration_weights, codes, n_groups=1
         )
+        se_exposure = exposure if quantile_se_exposure is None else quantile_se_exposure
         quantiles["p"].append(probability)
         quantiles["n"].append(calibration_n)
         quantiles["weight"].append(float(exposure[0]))
         quantiles["expected"].append(1.0 - probability)
         quantiles["realised_exceedance"].append(float(realised[0]))
-        quantiles["se"].append(float(_binomial_error(realised, exposure)[0]))
+        quantiles["se"].append(float(_binomial_error(realised, se_exposure)[0]))
 
     return CalibrationPayload(
         coverage=pd.DataFrame(coverage),
