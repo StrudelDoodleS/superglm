@@ -390,6 +390,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
         _generalized_gamma_numba,
         _negative_binomial_crps,
         _negative_binomial_numba,
+        _predictor_rows,
         _tweedie_numba,
     )
     from superglm.distributional.solver import _joint_tables
@@ -416,6 +417,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
         + _generalized_gamma_numba._POOLED_ROW_KERNELS
         + tuple(kernel for module in declared_modules for kernel in module._POOLED_ROW_KERNELS)
         + _declared._POOLED_ROW_KERNELS
+        + _predictor_rows._POOLED_ROW_KERNELS
         + chain_rule._POOLED_ROW_KERNELS
         + _basis_kernels._POOLED_ROW_KERNELS
         + _joint_tables._POOLED_ROW_KERNELS

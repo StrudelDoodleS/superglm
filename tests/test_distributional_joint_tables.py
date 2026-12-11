@@ -21,8 +21,14 @@ from superglm._group_matrix._group_matrix_core import CategoricalGroupMatrix
 from superglm._parallel import parallel_config
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
+from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
+from superglm.distributional.families.log_logistic import LogLogisticLSS
+from superglm.distributional.families.log_normal import LogNormalLS
+from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.families.tweedie import BoundedPowerLink, TweedieLSS
+from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.layout import build_stacked_layout
@@ -170,14 +176,37 @@ def test_joint_tables_read_what_the_group_routes_form(monkeypatch, make, offsets
     np.testing.assert_allclose(major, groups.formed().majorant, rtol=ROUND, atol=0.0)
 
 
-def test_the_compiled_rows_read_what_the_natural_route_forms(monkeypatch):
-    problem = _problem(TweedieLSS(), offsets=True)
+@pytest.mark.parametrize(
+    "make",
+    (
+        TweedieLSS,
+        GaussianLS,
+        GammaLS,
+        LogNormalLS,
+        GeneralizedParetoLSS,
+        LogLogisticLSS,
+        LomaxLSS,
+        TwoPieceNormalLSS,
+        TwoPieceLogNormalLSS,
+        GeneralizedGammaLSS,
+    ),
+)
+def test_the_compiled_rows_read_what_the_natural_route_forms(monkeypatch, make):
+    """A family without prior weights of its own takes frequencies. Mutation check: without the
+    family's hook, or with it off the list of families the package made, the natural route is asked."""
+    problem = _problem(
+        make(), offsets=True, frequency=make not in (TweedieLSS, GaussianLS, GammaLS)
+    )
+    asked = _counted_natural(monkeypatch, make)
     sums = [0.0, 0.0]
     compiled = _geometry(problem, sums=sums)
+    assert asked == []
     natural_sums = [0.0, 0.0]
     natural = _geometry(problem, compiled=False, sums=natural_sums)
+    assert asked
     _assert_same_geometry(natural, compiled)
     assert abs(sums[0] - natural_sums[0]) <= ROUND * abs(natural_sums[0])
+    assert abs(sums[1] - natural_sums[1]) <= ROUND * abs(natural_sums[1])
     np.testing.assert_allclose(compiled.formed().majorant, natural.formed().majorant, rtol=ROUND)
     assert compiled.formed().rows == natural.formed().rows
 

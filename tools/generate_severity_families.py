@@ -503,7 +503,7 @@ LOG_NORMAL_MEAN = Declaration(
     name="log_normal_mean",
     parameters=("mean", "scale"),
     log_density=_log_normal_mean_log_density,
-    max_order=2,
+    max_order=3,
     doc=(
         "``LogNormalLS``'s row law in its mean form ``(mean, scale)``: the normal\n"
         "law of ``log y`` at ``mu = log(mean) - scale^2/2``.  The residual\n"

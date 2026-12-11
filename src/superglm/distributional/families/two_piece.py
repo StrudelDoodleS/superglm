@@ -24,6 +24,11 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import (
+    CompiledRows,
+    LawRows,
+    multiplied_rows,
+)
 from superglm.distributional.families._links import BoundedLogitLink
 from superglm.distributional.families._predictors import (
     LocationPredictor,
@@ -618,7 +623,9 @@ def _scale_and_skew_specs(scale_floor: float, skew_bound: float) -> tuple[Parame
 
 
 @dataclass(frozen=True)
-class TwoPieceLogNormalLSS(MeanPredictor, LocationPredictor, ScalePredictor, SkewPredictor):
+class TwoPieceLogNormalLSS(
+    CompiledRows, MeanPredictor, LocationPredictor, ScalePredictor, SkewPredictor
+):
     """Two-piece log-normal with natural parameters ``(mean | location, scale, skew)``.
 
     ``log Y = mu + sigma W`` with ``W`` epsilon-skew two-piece standard normal;
@@ -813,6 +820,12 @@ class TwoPieceLogNormalLSS(MeanPredictor, LocationPredictor, ScalePredictor, Ske
             parameters=self.parameters,
             family_name="TwoPieceLogNormalLSS",
         )
+
+    def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows:
+        bound = self._plan(plan, len(y))
+        if self.parametrisation == "mean":
+            return multiplied_rows("two_piece_mean", y, bound)
+        return multiplied_rows("two_piece_location", np.log(y), bound)
 
     def evaluate_natural(
         self,
@@ -1053,7 +1066,7 @@ class TwoPieceLogNormalLSS(MeanPredictor, LocationPredictor, ScalePredictor, Ske
 
 
 @dataclass(frozen=True)
-class TwoPieceNormalLSS(LocationPredictor, ScalePredictor, SkewPredictor):
+class TwoPieceNormalLSS(CompiledRows, LocationPredictor, ScalePredictor, SkewPredictor):
     """Epsilon-skew two-piece normal on the real line, ``(location, scale, skew)``.
 
     The same kernel as ``TwoPieceLogNormalLSS`` with the identity variate and
@@ -1224,6 +1237,9 @@ class TwoPieceNormalLSS(LocationPredictor, ScalePredictor, SkewPredictor):
             parameters=self.parameters,
             family_name="TwoPieceNormalLSS",
         )
+
+    def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows:
+        return multiplied_rows("two_piece_location", y, self._plan(plan, len(y)))
 
     def evaluate_natural(
         self,

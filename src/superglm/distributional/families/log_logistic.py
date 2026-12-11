@@ -5,6 +5,7 @@ from typing import ClassVar
 
 import numpy as np
 
+from superglm.distributional.families._compiled_rows import CompiledRows, multiplied_rows
 from superglm.distributional.families._declared import (
     DeclaredDirectionsMixin,
     DeclaredDistributionMixin,
@@ -78,6 +79,7 @@ def initialize_parameters(y, plan):
 
 @dataclass(frozen=True)
 class LogLogisticLSS(
+    CompiledRows,
     DeclaredDistributionMixin,
     DeclaredPredictionMixin,
     DeclaredWindowMixin,
@@ -96,6 +98,9 @@ class LogLogisticLSS(
     """
 
     spec: ClassVar[DeclaredScalarSpec] = _SPEC
+
+    def _law_rows(self, y, plan):
+        return multiplied_rows("log_logistic", y, self._plan(plan, len(y)))
 
     def initialize(self, y, plan):
         return initialize_parameters(self.validate_likelihood_plan(y, plan), plan)

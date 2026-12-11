@@ -21,6 +21,11 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import (
+    CompiledRows,
+    LawRows,
+    multiplied_rows,
+)
 from superglm.distributional.families._predictors import (
     LocationPredictor,
     MeanPredictor,
@@ -251,7 +256,9 @@ class GeneralizedGammaLikelihoodPlan:
 
 
 @dataclass(frozen=True)
-class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, ShapePredictor):
+class GeneralizedGammaLSS(
+    CompiledRows, MeanPredictor, LocationPredictor, ScalePredictor, ShapePredictor
+):
     """Generalized gamma with natural parameters ``(mean | location, scale, shape)``.
 
     Prentice's ``(mu, sigma, Q)`` law on ``y > 0``: ``shape = 0`` is the
@@ -500,6 +507,11 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
             n_observations=n_observations,
             parameters=self.parameters,
             family_name=_FAMILY_NAME,
+        )
+
+    def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows:
+        return multiplied_rows(
+            f"generalized_gamma_{self.parametrisation}", y, self._plan(plan, len(y))
         )
 
     def evaluate_natural(

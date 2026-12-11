@@ -20,6 +20,7 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import CompiledRows, LawRows
 from superglm.distributional.families._predictors import (
     MeanPredictor,
     ScalePredictor,
@@ -276,7 +277,7 @@ def _bounded_predictor_share(
 
 
 @dataclass(frozen=True)
-class GammaLS(MeanPredictor, ScalePredictor):
+class GammaLS(CompiledRows, MeanPredictor, ScalePredictor):
     """Positive responses with mean and coefficient-of-variation predictors.
 
     Declare ``family.mean(...)`` and ``family.scale(...)``. Both use log
@@ -452,6 +453,12 @@ class GammaLS(MeanPredictor, ScalePredictor):
             gamma_plan.weights.provenance.contract.semantics,
         )
         return InitialParameterState(theta=theta)
+
+    def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows:
+        gamma_plan = _validated_plan(plan, n_observations=len(y))
+        prior, multiplier = _row_law(gamma_plan)
+        carrier = float(np.sum(gamma_plan.parameter_independent_carrier))
+        return LawRows("gamma", y, carrier, data=(prior,), multiplier=multiplier)
 
     def evaluate_natural(
         self,
