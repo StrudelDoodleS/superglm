@@ -695,6 +695,62 @@ test("terms of a parameter are listed under one heading, each by its short name"
   assert.match(spread, />Spread</);
 });
 
+test("three-parameter LSS groups render one heading per predictor in order, including when filtered", () => {
+  const term = (name, short, group, role, fold_gap) => ({
+    name, short, group, role, label: `${short} · ${group}`, fold_gap, min_correlation: 0.9
+  });
+  const terms = [
+    term("mean:age", "age", "Mean", "average", 0.18),
+    term("mean:power", "power", "Mean", "average", 0.05),
+    term("dispersion:age", "age", "Dispersion", "spread", 0.40),
+    term("dispersion:region", "region", "Dispersion", "spread", 0.10),
+    term("power:age", "age", "Power", "spread", 0.30),
+    term("power:region", "region", "Power", "spread", 0.06),
+  ];
+  const headings = (markup) =>
+    [...markup.matchAll(/feature-group-title" data-role="(\w+)">([^<]+)</g)].map((m) => [m[1], m[2]]);
+
+  const full = termListMarkup(terms, "mean:age", "");
+  assert.deepEqual(headings(full), [
+    ["average", "Mean"],
+    ["spread", "Dispersion"],
+    ["spread", "Power"],
+  ]);
+
+  const byAge = termListMarkup(filterTerms(terms, "age"), "", "age");
+  assert.deepEqual(headings(byAge), [
+    ["average", "Mean"],
+    ["spread", "Dispersion"],
+    ["spread", "Power"],
+  ]);
+
+  // Searching "power" matches both mean:power and the Power predictor without repeating headings.
+  const byPower = termListMarkup(filterTerms(terms, "power"), "", "power");
+  assert.deepEqual(headings(byPower), [
+    ["average", "Mean"],
+    ["spread", "Power"],
+  ]);
+
+  const byDispersion = termListMarkup(filterTerms(terms, "dispersion"), "", "dispersion");
+  assert.deepEqual(headings(byDispersion), [["spread", "Dispersion"]]);
+});
+
+test("distinct predictors that share a group label render separate headings via group_key", () => {
+  const terms = [
+    { name: "mean:age", short: "age", group: "Mean", group_key: "mean", role: "average", fold_gap: 0.1, min_correlation: 0.9 },
+    { name: "dispersion:age", short: "age", group: "Scale", group_key: "dispersion", role: "spread", fold_gap: 0.4, min_correlation: 0.8 },
+    { name: "dispersion:region", short: "region", group: "Scale", group_key: "dispersion", role: "spread", fold_gap: 0.1, min_correlation: 0.9 },
+    { name: "power:age", short: "age", group: "Scale", group_key: "power", role: "spread", fold_gap: 0.3, min_correlation: 0.85 },
+  ];
+  const html = termListMarkup(terms, "mean:age", "");
+  const headings = [...html.matchAll(/feature-group-title" data-role="(\w+)">([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(headings, [
+    ["average", "Mean"],
+    ["spread", "Scale"],
+    ["spread", "Scale"],
+  ]);
+});
+
 test("a term with no group has no heading", () => {
   const html = termListMarkup([{ name: "age", fold_gap: 0.1, min_correlation: 0.9 }], "age", "");
   assert.doesNotMatch(html, /feature-group-title/);

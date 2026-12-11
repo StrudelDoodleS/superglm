@@ -217,7 +217,7 @@ export function cvSourceLine(payload) {
 
 /**
  * Terms whose name contains ``query``, ignoring case, in the server's
- * order: least stable first.
+ * order: grouped by predictor, least stable first within each.
  * @param {CVTermItem[]} terms @param {string} query
  */
 export function filterTerms(terms, query) {
@@ -661,9 +661,14 @@ function termLabel(term) {
   return term.label ?? term.name;
 }
 
+/** @param {CVTermItem|undefined} term */
+function groupIdentity(term) {
+  return term?.group_key ?? term?.group ?? null;
+}
+
 /** @param {CVTermItem} term @param {CVTermItem|undefined} previous */
 function groupHeading(term, previous) {
-  if (!term.group || term.group === previous?.group) return "";
+  if (!term.group || groupIdentity(term) === groupIdentity(previous)) return "";
   return `<div class="feature-group-title" data-role="${term.role ?? ""}">${escapeHTML(term.group)}</div>`;
 }
 

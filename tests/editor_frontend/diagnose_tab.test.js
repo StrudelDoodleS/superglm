@@ -207,6 +207,30 @@ test("the term matrix tints the fold that went straight and says why on hover", 
   assert.ok(html.indexOf(">Average<") < html.indexOf(">Spread<"));
 });
 
+test("distinct predictors that share a group label render separate headings via group_key", () => {
+  const cell = { edf: 2.0, lambda: 1.0, shape: /** @type {const} */ ("curve"), at_limit: false };
+  const data = {
+    ...payload([
+      fit("model", "All rows", {
+        terms: { "mean:age": cell, "dispersion:age": cell, "dispersion:region": cell, "power:age": cell },
+      }),
+    ]),
+    terms: [
+      { name: "mean:age", label: "age · Mean", short: "age", group: "Mean", group_key: "mean", role: "average" },
+      { name: "dispersion:age", label: "age · Scale", short: "age", group: "Scale", group_key: "dispersion", role: "spread" },
+      { name: "dispersion:region", label: "region · Scale", short: "region", group: "Scale", group_key: "dispersion", role: "spread" },
+      { name: "power:age", label: "age · Scale", short: "age", group: "Scale", group_key: "power", role: "spread" },
+    ],
+  };
+  const html = termMatrixMarkup(data, "model");
+  const headings = [...html.matchAll(/diagnose-group"><th colspan="\d+" data-role="(\w+)">([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(headings, [
+    ["average", "Mean"],
+    ["spread", "Scale"],
+    ["spread", "Scale"],
+  ]);
+});
+
 test("a term whose penalty leaves more than a line says simplest shape, tinted", () => {
   const simplest = fit("fold-1", "Fold 1", { terms: { "theta:age": { edf: 2, lambda: 1e10, shape: "simplest", at_limit: false } } });
   assert.match(termMatrixMarkup(payload([simplest]), "fold-1"), /data-shape="simplest" title="flattened to the simplest shape its penalty allows, smoothing 1\.00e\+10">2\.00/);

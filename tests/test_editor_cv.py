@@ -1132,6 +1132,47 @@ def test_least_stable_first_puts_a_term_without_a_spread_after_the_measured_ones
     assert ordered == ["wavy", "stable", "block", "dropped"]
 
 
+def test_least_stable_first_keeps_spread_groups_contiguous():
+    """Multiple spread groups (such as Dispersion and Power) never interleave."""
+    from superglm.editor.cv import _least_stable_first
+
+    items = [
+        {
+            "name": "dispersion:age",
+            "group": "Dispersion",
+            "role": "spread",
+            "held": False,
+            "fold_gap": 0.4,
+        },
+        {"name": "power:age", "group": "Power", "role": "spread", "held": False, "fold_gap": 0.3},
+        {
+            "name": "dispersion:region",
+            "group": "Dispersion",
+            "role": "spread",
+            "held": False,
+            "fold_gap": 0.1,
+        },
+        {
+            "name": "power:region",
+            "group": "Power",
+            "role": "spread",
+            "held": False,
+            "fold_gap": 0.05,
+        },
+        {"name": "mean:age", "group": "Mean", "role": "average", "held": False, "fold_gap": 0.01},
+    ]
+
+    ordered = [item["name"] for item in sorted(items, key=_least_stable_first)]
+
+    assert ordered == [
+        "mean:age",
+        "dispersion:age",
+        "dispersion:region",
+        "power:age",
+        "power:region",
+    ]
+
+
 def test_min_r_is_unavailable_when_a_fold_curve_is_flat(cv_fit):
     """A fold the selection penalty dropped a term on reads it flat, with no correlation.
 
