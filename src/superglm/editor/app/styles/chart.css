@@ -297,6 +297,41 @@
 .knot-layer.is-even-only .knot-band-hit,
 .knot-layer.is-even-only .knot-hit { cursor: not-allowed; }
 
+/* A term's rules: a bracket each above the plot, in the hue of its kind, and the stretch's tint
+   while the bracket is hovered. Its places: a diamond on the axis, a band over the positions
+   that fit about as well, and the search on hover. */
+.rule { --rule: var(--fold-1); --rule-edge: var(--fold-edge-1); }
+.rule:is([data-kind="convex"], [data-kind="concave"]) { --rule: var(--fold-2); --rule-edge: var(--fold-edge-2); }
+.rule[data-kind="flat"] { --rule: var(--fold-3); --rule-edge: var(--fold-edge-3); }
+.rule:is([data-kind="cap"], [data-kind="max_step"]) { --rule: var(--fold-0); --rule-edge: var(--fold-edge-0); }
+.place { --rule-edge: var(--map-p-edge); }
+.rule-bracket,
+.place { cursor: help; }
+:is(.rule-bracket, .place-foot):focus { outline: none; }
+.rule-hit { fill: transparent; }
+.rule-line { stroke: var(--rule-edge); stroke-width: 1.6; }
+.rule-tag { fill: var(--surface); stroke: var(--rule-edge); }
+.rule-label { fill: var(--text); font-size: var(--font-size-xs); font-weight: 600; pointer-events: none; }
+.rule-guide {
+  stroke: var(--rule-edge);
+  stroke-opacity: 0.4;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+.rule-tint { fill: var(--rule); opacity: 0; pointer-events: none; transition: opacity 120ms; }
+:is(.rule-bracket:hover, .rule-bracket:focus-visible) + .rule-tint { opacity: 0.14; }
+.place-band { fill: var(--map-p2); opacity: 0.28; pointer-events: none; }
+.place-mark { fill: var(--map-p-edge); stroke: var(--surface); stroke-width: 1.2; }
+.place-search { display: none; pointer-events: none; }
+.place:is(:hover, :has(:focus-visible)) .place-search { display: inline; }
+.place-search-box { fill: var(--surface); fill-opacity: 0.88; stroke: var(--map-p-edge); }
+.place-search-title { fill: var(--muted); font-size: var(--font-size-xs); }
+.place-search-line { fill: none; stroke: var(--map-p3); }
+.place-search-cutoff { stroke: var(--muted); stroke-dasharray: 2 3; }
+.place-search-dots { stroke: var(--map-p-edge); stroke-width: 4; stroke-linecap: round; }
+.place-search-dots.is-far { stroke: var(--map-p3); }
+.place-search-dots.is-here { stroke-width: 8; }
+
 /* The basis a knot change reshapes, in a band along the bottom of the plot,
    beneath the curve: the functions it reaches in the basis palette, a pastel
    fill under a line of the same hue; the rest faint, for the tiling. */

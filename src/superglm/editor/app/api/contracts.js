@@ -113,6 +113,21 @@
  * @property {boolean} kept
  */
 /**
+ * One rule's bracket: the rule as the chip has it, that without its stretch, and the ends of the
+ * stretch, x values or levels, null where it is open.
+ * @typedef {{text:string, label:string, lo:number|string|null, hi:number|string|null}} RuleMark
+ */
+/**
+ * The search for a change point, with a place (Python's `FoundChangePoint.to_dict()`). Each
+ * position's ``criterion`` is how much worse it fits than the best; null where none was fitted.
+ * @typedef {Object} FoundMark
+ * @property {number|string} position
+ * @property {string} label
+ * @property {number} cutoff the most ``criterion`` may be to fit about as well
+ * @property {Array<{position:number|string, label:string, criterion:number|null, about_as_well:boolean|null}>} positions
+ * @property {string[]} sentences what the summary says of it
+ */
+/**
  * A range of a term pinned to a polynomial. Edges are x values on a numeric
  * term and band labels on an ordered one; degree 0-3 is Flat, Line,
  * Quadratic or Cubic, which ``label`` names. ``join`` is how the range meets
@@ -362,7 +377,11 @@
  * @property {boolean} [edited] whether the term carries hand edits
  *   (Python's `EditorSession.edited_terms()`)
  * @property {SplineView|null} [spline_view]
- * @property {Array<{kind:string, at:number}>} [points] the jumps and kinks in the curve
+ * @property {{rules:RuleMark[], held:boolean|null, found:FoundMark[]}} [marks] the rules and the
+ *   change points the chart draws; ``held`` says whether the fit holds the curve to the rules
+ *   anywhere, null where it keeps no record
+ * @property {Array<{kind:string, at:number, title:string, label:string, sentence:string}>} [points]
+ *   the jumps and kinks in the curve, with their size as a label and in words
  * @property {TermUnseen|null} [unseen] the New levels choice; null except on a plain categorical
  * @property {TermKnots|null} [knots] the term's knots and the Knots tool's state
  * @property {boolean} [unsmoothed] whether the term has smoothing the Unsmoothed

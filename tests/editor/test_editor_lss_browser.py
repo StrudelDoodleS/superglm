@@ -390,6 +390,23 @@ def test_a_ruled_term_names_its_rule_and_an_edit_keeps_to_it(open_lss_editor_pag
         assert np.diff(heights).max() <= 1e-6
 
 
+def test_hovering_a_rules_bracket_tints_its_stretch_and_says_what_it_does(
+    open_lss_editor_page, choose_feature
+):
+    with open_lss_editor_page(case=ruled_case(), selected_term="mean:power") as (page, _session):
+        bracket = page.locator("#chart .rule-bracket")
+        assert bracket.text_content() == "increasing"
+        tint = "() => getComputedStyle(document.querySelector('#chart .rule-tint')).opacity"
+        assert page.evaluate(tint) == "0"
+        bracket.hover()
+        page.wait_for_function(f"({tint})() > 0")
+        popover = page.locator("#uiPopover")
+        popover.wait_for()
+        assert "keeps the curve from falling here" in popover.inner_text()
+        choose_feature(page, "mean:age")
+        bracket.wait_for(state="detached")
+
+
 def test_an_edit_the_rule_takes_back_leaves_no_history_and_says_why(open_lss_editor_page):
     case = ruled_case()
     with open_lss_editor_page(case=case, selected_term="scale:region") as (page, session):

@@ -179,11 +179,13 @@ export function bindPopovers({ root, popover, splice = () => false }) {
 
     const anchor = target.getBoundingClientRect();
     const box = popover.getBoundingClientRect();
+    // An anchor wider than what the pointer is on names the part its help is centred on.
+    const middle = target.querySelector("[data-popover-middle]")?.getBoundingClientRect() ?? anchor;
     // Tooltips of one row of buttons share an edge, so moving along it only changes the text.
     const group = target.closest("[data-popover-group]");
     const wanted = group
       ? group.getBoundingClientRect().right - box.width
-      : anchor.left + anchor.width / 2 - box.width / 2;
+      : middle.left + middle.width / 2 - box.width / 2;
     const left = Math.max(8, Math.min(window.innerWidth - box.width - 8, wanted));
     const below = anchor.bottom + 8;
     const top =

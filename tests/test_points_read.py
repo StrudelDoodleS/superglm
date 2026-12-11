@@ -145,7 +145,7 @@ def test_an_edit_keeps_the_points(data, fitted):
     X, y, weight = data
     session = EditorSession.from_model(fitted, train_data=(X, y, weight["sample_weight"]))
     shown = session_payload(session)["age"]["points"]
-    assert shown == [{"kind": "jump", "at": JUMP}, {"kind": "kink", "at": KINK}]
+    assert [point["title"] for point in shown] == [f"jump at {JUMP}", f"kink at {KINK}"]
     handle = session.control_points("age")["log_effect"][1]
     edited = session.move_control_point("age", 1, handle + 0.2).to_model()
     assert jump_of(edited.predict) == pytest.approx(jump_of(fitted.predict), abs=1e-9)

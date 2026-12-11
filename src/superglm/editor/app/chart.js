@@ -9,6 +9,7 @@ import {
 } from "./chart/anchor_marks.js";
 import { drawKnotBasis } from "./chart/basis_overlay.js";
 import { NO_KNOT_GESTURE, drawKnotLayer, knotFrame } from "./chart/knot_marks.js";
+import { drawPlaces, drawRules, ruleBrackets, stripHeight } from "./chart/rule_marks.js";
 import { drawShapeOverlay } from "./chart/shape_overlay.js";
 import {
   WAITING_BRACKET_ROW,
@@ -101,11 +102,12 @@ export function drawChart(term, selection, context) {
   // without layout, draws at the fallback size.
   const { width, height } = chartSize(svg.clientWidth, svg.clientHeight);
   setAttributes(svg, { viewBox: `0 0 ${width} ${height}` });
-  const baseMargin = { left: 58, right: 46, top: 28, bottom: 52 };
   const view = resolveDisplayTerm(
     term,
     context.groupDisplayMode ? context.groupDisplayMode() : "expanded"
   );
+  const ruled = ruleBrackets(term, view);
+  const baseMargin = { left: 58, right: 46, top: 28 + stripHeight(ruled), bottom: 52 };
   // A waiting group or ungroup is named on a bracket under the axis labels,
   // which takes a row of its own. The handles view draws neither groups nor
   // brackets.
@@ -263,6 +265,10 @@ export function drawChart(term, selection, context) {
   // shows the basis alone.
   if (!buildActive) drawShapeOverlay(scene, { term, view, sx, margin, innerW, innerH });
   if (!buildActive) drawPendingRanges(scene, { term, view, sx, margin, innerW, innerH });
+  const edges = {
+    left: margin.left, right: margin.left + innerW, top: margin.top, bottom: margin.top + innerH
+  };
+  if (!buildActive) drawRules(scene, term, view, ruled, sx, edges);
   // The basis a knot change reshapes goes here, beneath the curves; the knot
   // layer's frame and gesture fill it once they are known.
   scene.appendChild(el("g", { class: "knot-basis-layer", "clip-path": "url(#plotClip)" }));
@@ -364,6 +370,7 @@ export function drawChart(term, selection, context) {
     sx, sy, x, y, xMin, xMax, margin, innerW, innerH
   });
   applyPlotClip(scene);
+  if (!buildActive) drawPlaces(scene, term, view, sx, edges);
   // The knots: ticks under the axis in every mode, handles in Knots mode. A
   // collapsed display's axis is not the one they sit on.
   svg._knotFrame = view.displayIsCollapsed || buildActive

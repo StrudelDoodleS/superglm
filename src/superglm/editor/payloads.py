@@ -23,7 +23,7 @@ from superglm.editor.knots import knots_payload, pending_knots
 from superglm.editor.lss import is_lss, lss_term_fields
 from superglm.editor.lss.availability import lss_availability
 from superglm.editor.lss.display import lss_history_fields
-from superglm.editor.lss.rules import rule_payload
+from superglm.editor.lss.rules import marks_payload, point_payload, rule_payload
 from superglm.editor.shapes import shape_payload, waiting_ranges
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, term_from_inference
@@ -31,6 +31,7 @@ from superglm.editor.unseen import unseen_payload
 from superglm.editor.unsmoothed import unsmoothed_available
 from superglm.features.categorical import Categorical
 from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.points import TermPoint
 from superglm.features.rebuild import base_names_level
 
 _MAX_INTERACTIVE_HANDLES = 420
@@ -93,6 +94,7 @@ def session_payload(
                 session.model, name, term.metadata.get("shape_support"), _draft(session, name)
             ),
             "rules": rule_payload(session.model, name),
+            "marks": marks_payload(session.model, term),
             "knots": {**knots_payload(session, name, term), **basis_payload(session, name)},
             "pending": _pending_term_payload(session, name),
             "unseen": None if lss else unseen_payload(session, name),
@@ -107,7 +109,9 @@ def session_payload(
             # A relativity is what a term without ``display`` shows.
             term_payload["display"] = display.to_payload()
         if "points" in term.metadata:
-            term_payload["points"] = term.metadata["points"]
+            term_payload["points"] = [
+                point_payload(TermPoint(**point), display) for point in term.metadata["points"]
+            ]
         if lss:
             term_payload.update(lss_term_fields(session.model, name))
             term_payload = lss_availability(term_payload)

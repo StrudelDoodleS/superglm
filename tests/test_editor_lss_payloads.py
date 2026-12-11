@@ -47,7 +47,7 @@ GLM_TERM_KEYS = {
     "spline_view", "ci_lower_y", "ci_upper_y", "weights", "exposure", "handle_indices", "impact",
     "n_points", "levels", "level_groups", "level_order_changed", "reference", "shape", "rules", "knots",
     "pending", "unseen", "unsmoothed", "effective_df", "edited", "x_label", "y_label", "title",
-    "group_display",
+    "group_display", "marks",
 }  # fmt: skip
 LSS_FIELDS = {
     "parameter",

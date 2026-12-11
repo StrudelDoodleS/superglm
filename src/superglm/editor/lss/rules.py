@@ -15,21 +15,29 @@ A SuperGLM term's rules are only named: its hand edits are not held to them.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.terms import _resolve_term
+from superglm.distributional.terms import _resolve_term, found_change_points
+from superglm.editor._types import EditableTerm
+from superglm.editor.display import DisplayTransform
+from superglm.editor.knots import _ordered_axis
 from superglm.editor.lss.display import INVERSE_THETA, display_for
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
+from superglm.editor.terms import _level_texts
 from superglm.features.constraint import (
     ConstraintRules,
     ConstraintSpec,
+    declared_rules,
     reaches_interactions,
     rules_of,
 )
+from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.points import TermPoint
+from superglm.model.change_point_ops import reports
 from superglm.types import LinearConstraintSet
 
 
@@ -59,7 +67,7 @@ def term_rows(view: LSSModelView, key: str) -> TermRows | None:
 
 def _fitted_rules(model: Any, name: str) -> ConstraintRules:
     """The rules of term ``name`` as its fit holds them, each change point where it landed."""
-    rules = rules_of(model._specs[name])
+    rules = declared_rules(model._specs[name])
     if isinstance(model, LSSModelView):
         placements = model._fitted.fit_state.change_points
     else:
@@ -143,6 +151,81 @@ def rule_payload(model: Any, name: str) -> dict[str, Any] | None:
     return payload
 
 
+def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
+    """What the chart draws of a term's rules and of the places its fit found.
+
+    Each of ``rules`` has its ``text``, as the context bar's, the ``label`` of its bracket,
+    which is the text without the stretch, and the stretch's ends, a number or a level and
+    None where it is open. ``held`` says whether the fit holds the curve to them anywhere, None
+    where it keeps no record. ``found`` is the search for each change point with a place. A rule
+    on a stretch is left out where the term's levels are not drawn in its order.
+    """
+    name = term.name
+
+    def end(x: Any) -> float | str | None:
+        if x is None:
+            return None
+        return float(x) if term.levels is None else str(_level_texts([x], term.levels)[0])
+
+    def text(rule: ConstraintSpec) -> str:
+        return _drawn_text(model, name, ConstraintRules((rule,)))
+
+    if isinstance(model, LSSModelView):
+        found = found_change_points(model._fitted)
+    else:
+        found = reports(model)
+    spec = model._specs.get(name)
+    in_order = not isinstance(spec, OrderedCategorical) or _ordered_axis(spec, term) is not None
+    return {
+        "rules": [
+            {
+                "text": text(rule),
+                "label": text(replace(rule, lo=None, hi=None)),
+                "lo": end(rule.lo),
+                "hi": end(rule.hi),
+            }
+            for rule in _fitted_rules(model, name)
+            if not rule.change_points  # a path fit searches for none
+            and (in_order or rule.lo is None is rule.hi)
+        ],
+        "held": _held(model, name),
+        "found": [
+            report.to_dict()
+            for report in found
+            if report.position is not None and name in map(str, report.terms)
+        ],
+    }
+
+
+def _held(model: Any, name: str) -> bool | None:
+    """Whether the fit holds term ``name`` to its rules anywhere, None where it keeps no record."""
+    if isinstance(model, LSSModelView):
+        shape = model._fitted.fit_state.shape_fit
+        held = [] if shape is None else [r.n_binding for r in shape.terms if r.term == name]
+        return shape.applied and any(held) if held else None
+    rows = getattr(model._solver_pirls_result().rank_info, "face_rows", None)
+    groups = [g for g in model._groups if g.feature_name == name and g.constraints is not None]
+    if rows is None or not groups:
+        return None
+    return bool(any(np.any(rows[:, group.sl]) for group in groups))
+
+
+def point_payload(point: TermPoint, display: DisplayTransform) -> dict[str, Any]:
+    """A jump or a kink as the chart draws it: its size in a label and, as the summary has it,
+    in a sentence."""
+    if point.kind == "jump" and display.kind != "additive":
+        size = f"×{float(display.to_display(point.size)):.3g}"
+    else:
+        size = f"{point.size:+.3g}" + (" per unit" if point.kind == "kink" else "")
+    return {
+        "kind": point.kind,
+        "at": point.at,
+        "title": str(point),
+        "label": f"{point.kind} {size}",
+        "sentence": point.sentence(display.link == "log"),
+    }
+
+
 def _held_payload(model: Any, interaction: str) -> dict[str, Any]:
     """The rules that hold ``interaction``: its parents', those that reach it."""
     owners = [
@@ -202,4 +285,4 @@ def _on_overdispersion(rule: ConstraintSpec) -> str:
     return rule.describe()
 
 
-__all__ = ["TermRows", "holds_rules", "rule_payload", "term_rows"]
+__all__ = ["TermRows", "holds_rules", "marks_payload", "point_payload", "rule_payload", "term_rows"]

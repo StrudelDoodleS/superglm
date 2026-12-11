@@ -1,0 +1,303 @@
+// @ts-check
+// A term's shape rules and its places on the chart. Each rule is a bracket in a strip above the
+// plot, over the stretch it holds on. A place the fit found, a jump and a kink are a diamond on
+// the axis. The stylesheet shows what a hover adds: a rule's tint, a search's strip.
+
+import { RULE_HELP } from "../views/help_content.js";
+import { isAdditive } from "./display.js";
+import { el, line, measureLabel, text } from "./svg.js";
+
+/** @typedef {import('../api/contracts.js').TermPayload} TermPayload */
+/** @typedef {import('../api/contracts.js').RuleMark} RuleMark */
+/** @typedef {import('../api/contracts.js').FoundMark} FoundMark */
+/**
+ * The axis drawn: the x range a full bracket takes, and where each source level is.
+ * @typedef {{x:number[], x_domain?:number[], displayToSourceIndices:number[][]}} RuleAxis
+ */
+/** @typedef {[number, number]} Span */
+/** @typedef {{left:number, right:number, top:number, bottom:number}} Plot the plot's edges, in px */
+/** @typedef {(v:number) => number} Scale */
+/** @typedef {{rule:RuleMark, span:Span, row:number}} Bracket */
+
+/** The height of one row of brackets. */
+export const BRACKET_ROW = 22;
+const TAG_HEIGHT = 16;
+const TAG_PADDING = 7;
+const DIAMOND = 7;
+const HIT = 11;
+const SEARCH = { width: 144, height: 58, inset: 8, title: 22, lift: 14 };
+
+/**
+ * Where a rule's end or a place is on the axis drawn: an x value, or a level's slot, which for a
+ * group of levels is its first one's or its last's. Null for a level the axis does not show.
+ * @param {TermPayload} term @param {RuleAxis} view @param {number|string} end @param {0|-1} side
+ */
+function axisX(term, view, end, side = 0) {
+  if (!term.levels) return Number(end);
+  const group = term.level_groups?.find(({ label }) => label === end);
+  const source = group ? group.indices.at(side) : term.levels.indexOf(String(end));
+  const slot = view.displayToSourceIndices.findIndex((indices) => indices.includes(Number(source)));
+  return slot < 0 ? null : view.x[slot];
+}
+
+/**
+ * The row of each span, from the plot up: the narrower take the lower rows, and spans that only
+ * touch share one.
+ * @param {Span[]} spans @returns {number[]}
+ */
+export function spanRows(spans) {
+  /** @type {Span[][]} */
+  const rows = [];
+  /** @type {number[]} */
+  const row = [];
+  const width = (/** @type {number} */ i) => spans[i][1] - spans[i][0];
+  for (const i of spans.map((_, index) => index).sort((a, b) => width(a) - width(b))) {
+    const [lo, hi] = spans[i];
+    const free = rows.findIndex((taken) => taken.every((other) => other[1] <= lo || hi <= other[0]));
+    row[i] = free < 0 ? rows.push([]) - 1 : free;
+    rows[row[i]].push(spans[i]);
+  }
+  return row;
+}
+
+/**
+ * Each rule's stretch on the axis drawn, and its row. An open end is the end of the axis, or the
+ * last level on the curve.
+ * @param {TermPayload} term @param {RuleAxis} view @returns {Bracket[]}
+ */
+export function ruleBrackets(term, view) {
+  const [min, max] = view.x_domain ?? [view.x[0], view.x[view.x.length - 1]];
+  const special = view.displayToSourceIndices.findIndex(([source]) =>
+    term.levels && term.shape.specials.includes(term.levels[source]));
+  const last = special > 0 ? view.x[special - 1] : max;
+  const placed = (term.marks?.rules ?? []).flatMap((rule) => {
+    const lo = rule.lo === null ? min : axisX(term, view, rule.lo);
+    const hi = rule.hi === null ? last : axisX(term, view, rule.hi, -1);
+    return lo === null || hi === null ? [] : [{ rule, span: /** @type {Span} */ ([lo, hi]) }];
+  });
+  const rows = spanRows(placed.map(({ span }) => span));
+  return placed.map((bracket, i) => ({ ...bracket, row: rows[i] }));
+}
+
+/** The strip's height. @param {Bracket[]} brackets */
+export function stripHeight(brackets) {
+  return BRACKET_ROW * (1 + Math.max(-1, ...brackets.map(({ row }) => row)));
+}
+
+/**
+ * What a label has room for: all of it, else its start, else nothing.
+ * @param {string} label @param {number} room @param {(label:string) => number} measure
+ */
+export function fittedLabel(label, room, measure) {
+  if (measure(label) <= room) return label;
+  for (let length = label.length - 1; length > 0; length--) {
+    const start = `${label.slice(0, length)}…`;
+    if (measure(start) <= room) return start;
+  }
+  return "";
+}
+
+/**
+ * What a rule's popover says: what it asks of the curve, and whether the fit holds it there.
+ * @param {RuleMark} rule @param {TermPayload} term
+ */
+export function ruleHelp({ label }, { marks, display }) {
+  const { rules, held = null } = marks ?? { rules: [] };
+  const kind = ruleKind(label);
+  // A bend is one on the log scale, where the curve is not itself an amount added.
+  const asks = isAdditive(display) ? RULE_HELP[kind].replace(", on the log scale", "") : RULE_HELP[kind];
+  // A level stretch is level everywhere.
+  if (held === null || kind === "flat") return asks;
+  if (!held) return `${asks} The curve keeps to the rule without being held.`;
+  return `${asks} ${rules.length > 1 ? "This term's rules hold" : "The rule holds"} the curve in places.`;
+}
+
+/** @param {string} label */
+function ruleKind(label) {
+  return label.split(/\W/, 1)[0];
+}
+
+/**
+ * The places of a term: its jumps and kinks, with their size for a label, then the other change
+ * points its fit found. One the fit found has the search for it.
+ * @param {TermPayload} term
+ */
+export function termPlaces(term) {
+  const found = term.marks?.found ?? [];
+  const points = (term.points ?? []).map((point) => {
+    const search = found.find(({ position }) => position === point.at);
+    const body = [point.sentence, ...(search?.sentences ?? [])].join(" ");
+    return { at: point.at, title: point.title, label: point.label, body, found: search };
+  });
+  const ends = found.filter((search) => !points.some((point) => point.found === search));
+  return [...points, ...ends.map((search) => ({
+    at: term.levels ? search.label : search.position, title: `change point at ${search.label}`, label: "",
+    body: search.sentences.join(" "), found: search
+  }))];
+}
+
+/**
+ * The first and last of each run of neighbouring positions that fit about as well.
+ * @param {FoundMark["positions"]} positions
+ */
+export function nearRuns(positions) {
+  /** @type {[typeof positions[0], typeof positions[0]][]} */
+  const runs = [];
+  positions.forEach((position, i) => {
+    if (!position.about_as_well) return;
+    if (positions[i - 1]?.about_as_well) runs[runs.length - 1][1] = position;
+    else runs.push([position, position]);
+  });
+  return runs;
+}
+
+/**
+ * The search for a place, from the best fit at 0 down to 1: each position tried, and the cut-off.
+ * The scale stops at four times the cut-off, past which a position is drawn at the bottom.
+ * @param {FoundMark} found
+ */
+export function searchDepths({ positions, cutoff }) {
+  const tried = positions.flatMap((position) =>
+    position.criterion === null ? [] : [{ ...position, excess: position.criterion }]);
+  const floor = Math.min(Math.max(1.5 * cutoff, ...tried.map(({ excess }) => excess)), 4 * cutoff);
+  return {
+    cutoff: cutoff / floor,
+    tried: tried.map((position) => ({ ...position, depth: Math.min(position.excess / floor, 1) }))
+  };
+}
+
+/** @param {string} label */
+function labelWidth(label) {
+  return (measureLabel("rule-label", label) || label.length * 6.5) + 2 * TAG_PADDING;
+}
+
+/** @param {SVGElement} parent @param {number} middle @param {number} top @param {string} label */
+function tag(parent, middle, top, label) {
+  const width = labelWidth(label);
+  parent.appendChild(el("rect", {
+    class: "rule-tag", x: middle - width / 2, y: top, width, height: TAG_HEIGHT, rx: 4
+  }));
+  text(parent, middle, top + TAG_HEIGHT - 4.5, label, "rule-label", "middle");
+}
+
+/** @param {SVGElement} parent @param {Plot} plot @param {number} x */
+function guide(parent, { top, bottom }, x) {
+  line(parent, x, top, x, bottom, "rule-guide");
+}
+
+/**
+ * The brackets and, beneath the curves, their guides and tints and the places' bands.
+ * @param {SVGElement} scene @param {TermPayload} term @param {RuleAxis} view
+ * @param {Bracket[]} brackets @param {Scale} sx @param {Plot} plot
+ */
+export function drawRules(scene, term, view, brackets, sx, plot) {
+  // A layer of its own: a bracket a pan takes out of view leaves the curves' nodes in place.
+  const layer = scene.appendChild(el("g", { class: "rule-layer" }));
+  const inView = (/** @type {number} */ x) => Math.min(Math.max(x, plot.left), plot.right);
+  for (const { rule, span, row } of brackets) {
+    const [x0, x1] = span.map((x) => inView(sx(x)));
+    if (x1 <= x0) continue;
+    const group = layer.appendChild(el("g", { class: "rule", "data-kind": ruleKind(rule.label) }));
+    const bracket = group.appendChild(el("g", {
+      class: "rule-bracket", tabindex: 0, "data-popover-title": rule.text,
+      "data-popover-body": ruleHelp(rule, term)
+    }));
+    group.appendChild(el("rect", {
+      class: "rule-tint", x: x0, y: plot.top, width: x1 - x0, height: plot.bottom - plot.top
+    }));
+    const top = plot.top - BRACKET_ROW * (row + 1);
+    const middle = top + TAG_HEIGHT / 2;
+    bracket.appendChild(el("rect", {
+      class: "rule-hit", x: x0, y: top, width: x1 - x0, height: BRACKET_ROW
+    }));
+    line(bracket, x0, middle, x1, middle, "rule-line");
+    /** @type {[number|string|null, number, number][]} */
+    const ends = [[rule.lo, sx(span[0]), x0], [rule.hi, sx(span[1]), x1]];
+    for (const [end, x, shown] of ends) {
+      if (end === null || x !== shown) continue;
+      line(bracket, x, middle, x, top + BRACKET_ROW, "rule-line");
+      guide(group, plot, x);
+    }
+    const label = fittedLabel(rule.label, x1 - x0 - 8, labelWidth);
+    if (label) tag(bracket, (x0 + x1) / 2, top, label);
+  }
+  for (const { found } of termPlaces(term)) {
+    for (const run of nearRuns(found?.positions ?? [])) {
+      const [x0, x1] = run.map((p, i) => inView(positionPx(term, view, sx, p) + (i ? 3 : -3)));
+      layer.appendChild(el("rect", {
+        class: "place-band", x: x0, y: plot.top, width: x1 - x0, height: plot.bottom - plot.top
+      }));
+    }
+  }
+}
+
+/** @param {TermPayload} term @param {RuleAxis} view @param {Scale} sx @param {FoundMark["positions"][0]} position */
+function positionPx(term, view, sx, { position, label }) {
+  return sx(Number(axisX(term, view, term.levels ? label : position)));
+}
+
+/**
+ * The places, over the curves: each a diamond on the axis under its guide, the size of a jump or
+ * a kink at the top of the plot, and the search for a found one.
+ * @param {SVGElement} scene @param {TermPayload} term @param {RuleAxis} view
+ * @param {Scale} sx @param {Plot} plot
+ */
+export function drawPlaces(scene, term, view, sx, plot) {
+  const shown = termPlaces(term)
+    .map((place) => ({ ...place, x: sx(axisX(term, view, place.at) ?? NaN) }))
+    .filter(({ x }) => x >= plot.left - 0.5 && x <= plot.right + 0.5)
+    .map((place) => {
+      const half = labelWidth(place.label) / 2;
+      return { ...place, half, middle: Math.min(Math.max(place.x, plot.left + half), plot.right - half) };
+    });
+  const layer = scene.appendChild(el("g", { class: "place-layer" }));
+  const rows = spanRows(shown.map(({ middle, half }) => [middle - half, middle + half]));
+  shown.forEach(({ x, middle, title, label, body, found }, i) => {
+    const group = layer.appendChild(el("g", { class: "place" }));
+    const help = { "data-popover-title": title, "data-popover-body": body };
+    guide(group, plot, x);
+    // The tag and the diamond each hold their popover beside them.
+    if (label) tag(group.appendChild(el("g", help)), middle, plot.top + 4 + rows[i] * (TAG_HEIGHT + 4), label);
+    const foot = group.appendChild(el("g", { ...help, class: "place-foot", tabindex: 0 }));
+    if (found) drawSearch(foot, found, (position) => positionPx(term, view, sx, position), x, plot);
+    foot.appendChild(el("rect", {
+      class: "rule-hit", x: x - HIT, y: plot.bottom - HIT, width: 2 * HIT, height: 2 * HIT
+    }));
+    foot.appendChild(el("path", {
+      class: "place-mark", "data-popover-middle": "",
+      d: `M ${x} ${plot.bottom - DIAMOND} l ${DIAMOND} ${DIAMOND} l ${-DIAMOND} ${DIAMOND} l ${-DIAMOND} ${-DIAMOND} Z`
+    }));
+  });
+}
+
+/**
+ * How well each position tried fits, the better the higher, over a line at the cut-off.
+ * @param {SVGElement} place @param {FoundMark} found
+ * @param {(position:FoundMark["positions"][0]) => number} px @param {number} x @param {Plot} plot
+ */
+function drawSearch(place, found, px, x, plot) {
+  const { cutoff, tried } = searchDepths(found);
+  const dots = tried.map((position) => ({ ...position, x: px(position) }))
+    .filter((dot) => dot.x >= plot.left && dot.x <= plot.right);
+  const { width, height, inset, title, lift } = SEARCH;
+  const left = Math.max(plot.left, Math.min(x - width / 2, ...dots.map((dot) => dot.x - inset)));
+  const right = Math.min(plot.right, Math.max(x + width / 2, ...dots.map((dot) => dot.x + inset)));
+  const top = plot.bottom - lift - height;
+  const y = (/** @type {number} */ depth) => top + title + depth * (height - title - inset);
+  const group = place.appendChild(el("g", { class: "place-search" }));
+  group.appendChild(el("rect", {
+    class: "place-search-box", x: left, y: top, width: right - left, height, rx: 4
+  }));
+  text(group, left + inset, top + 14, "fit at each place tried", "place-search-title", "start");
+  line(group, left, y(cutoff), right, y(cutoff), "place-search-cutoff");
+  group.appendChild(el("polyline", {
+    class: "place-search-line", points: dots.map((dot) => `${dot.x},${y(dot.depth)}`).join(" ")
+  }));
+  // One path for each kind of dot: a search can try hundreds of positions, and every redraw draws them.
+  const kindOf = (/** @type {FoundMark["positions"][0]} */ { position, about_as_well }) =>
+    position === found.position ? "is-here" : about_as_well ? "is-near" : "is-far";
+  for (const kind of ["is-far", "is-near", "is-here"]) {
+    const d = dots.filter((dot) => kindOf(dot) === kind).map((dot) => `M ${dot.x} ${y(dot.depth)} h 0`);
+    group.appendChild(el("path", { class: `place-search-dots ${kind}`, d: d.join(" ") }));
+  }
+}
