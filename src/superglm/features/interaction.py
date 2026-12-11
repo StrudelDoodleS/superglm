@@ -1359,7 +1359,7 @@ class SplineCategorical:
             slice(at, at + _CENTRING_BLOCK_ROWS)
             for at in range(0, values.size, _CENTRING_BLOCK_ROWS)
         )
-        return sum(counts[at] @ self._raw_rows(np.clip(values[at], *clip)) for at in blocks)
+        return sum(counts[at] @ self._held_rows(values[at], clip) for at in blocks)
 
     def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This term's corners for a rule on either parent that reaches it (``_reach.Corners``).
@@ -1385,6 +1385,7 @@ class SplineCategorical:
 
         del spec
         levels: list[Any] = self._non_base
+        clips, means = getattr(self, "_level_clip", {}), getattr(self, "_held_means", {})
         if parent == self.cat_name:
             if partner._term_kind == "ordered":
 
@@ -1426,14 +1427,18 @@ class SplineCategorical:
                 return fields["absent"] + np.arange(count), to_gamma
 
             return Corners(maps=coefficient_corners, **fields)
+        margin, mean = None, None
+        if self._stretch[0] is not None:
+            margin, mean = self._spline_spec, self._spline_spec._training_basis_mean
+            clips = dict.fromkeys(levels, (-np.inf, np.inf)) | clips
         return Corners(
             partner=("levels", self.cat_name, self._base_level, tuple(levels)),
             count=1 + len(levels),
             absent=True,
             maps=lambda group: (np.array([1 + levels.index(group.level)]), None),
             held={
-                1 + levels.index(level): Hold(lo, hi, getattr(self, "_held_means", {}).get(level))
-                for level, (lo, hi) in getattr(self, "_level_clip", {}).items()
+                1 + levels.index(level): Hold(lo, hi, means.get(level, mean), margin)
+                for level, (lo, hi) in clips.items()
             },
         )
 
@@ -1482,8 +1487,10 @@ class SplineCategorical:
         fitted, tapered toward a stretch end (``held_taper``).
         """
         rows = self._raw_rows(np.clip(x, *clip))
-        stretch = self._spline_spec._stretch_inside
-        return rows if stretch is None else rows * held_taper(x, clip, stretch)[:, None]
+        margin = self._spline_spec
+        if margin._stretch_inside is None:
+            return rows
+        return rows * held_taper(x, clip, margin)[:, None]
 
     def set_reparametrisation(self, R_inv_dict: dict[Hashable, NDArray] | NDArray) -> None:
         if isinstance(R_inv_dict, dict):
@@ -3783,6 +3790,7 @@ class TensorInteraction:
         """
         from superglm.features._reach import (
             Corners,
+            Hold,
             UnreachableError,
             ordered_partner,
             partner_refusal,
@@ -3794,7 +3802,8 @@ class TensorInteraction:
         assert m1 is not None and m2 is not None
         own, other = (m1, m2) if first else (m2, m1)
         other_name = self.feat2_name if first else self.feat1_name
-        if own.degree != spec.degree or not np.array_equal(own.knots, spec._knots):
+        own_knots = own.degree != spec.degree or not np.array_equal(own.knots, spec._knots)
+        if own_knots and own.inside is None:
             raise UnreachableError(
                 f"the interaction gives {parent!r} its own knots, and the rule needs the "
                 f"interaction on the term's knots; drop n_knots for {parent!r} in the "
@@ -3820,9 +3829,21 @@ class TensorInteraction:
         pair = (own.projection, reads @ other.projection)
         weights = np.einsum("ia,jb->jiab" if first else "ib,ja->jiab", *pair)
         to_gamma = weights.reshape(len(reads), own.projection.shape[0], -1)
-        return Corners(
-            maps=lambda group: (fields["absent"] + np.arange(len(to_gamma)), to_gamma), **fields
-        )
+        held = {}
+        if own.inside is not None:
+            # Outside the stretch of ``parent`` it is left out, whatever the partner's value.
+            first, spans = not fields["absent"], fields.get("spans")
+            if spans is not None:
+                at = np.append(spans.corner + first, 0)
+                start, stop = np.append(spans.start, -np.inf), np.append(spans.stop, np.inf)
+                fields["spans"] = spans._replace(corner=at, start=start, stop=stop)
+            fields["count"] += first
+            fields.update(partner=(fields["partner"], parent), absent=True)
+            margin = cast(Any, own.raw_basis_eval).__self__
+            hold = Hold(-np.inf, np.inf, margin._training_basis_mean, margin)
+            held = dict.fromkeys(range(1, 1 + len(reads)), hold)
+        corners = fields["absent"] + np.arange(len(reads))
+        return Corners(maps=lambda group: (corners, to_gamma), held=held, **fields)
 
     def _rule_sides(self, level: None, specs: Mapping) -> tuple[Side, Side]:
         """This tensor's table, for its own rules."""

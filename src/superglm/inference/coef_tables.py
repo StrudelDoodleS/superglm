@@ -424,7 +424,7 @@ class _CoefTable:
         )
         self._group_edf = self.group_edf_map
         self._ordered_done: set[Hashable] = set()
-        self.reach = rule_reach(self.specs, self.interaction_specs)
+        self.reach = rule_reach(self.specs, self.interaction_specs, self.change_points)
 
     def rows(self) -> list[_CoefRow]:
         """The intercept row, then each group's rows from its feature class's producer."""
@@ -1332,7 +1332,12 @@ def _rule_rows(groups: list[GroupSlice], term: Hashable) -> int:
 
 
 def rule_reach_record(
-    groups: list[GroupSlice], specs: dict, interaction_specs: dict, *, rules_enforced: bool = True
+    groups: list[GroupSlice],
+    specs: dict,
+    interaction_specs: dict,
+    *,
+    rules_enforced: bool = True,
+    placements: Any = None,
 ) -> dict[str, Any] | None:
     """What a model's reaching rules hold, for ``ModelSummary.to_dict()``; None when none reaches.
 
@@ -1342,17 +1347,18 @@ def rule_reach_record(
     ``interactions`` gives each of those interactions its parents' rules that
     hold it.
     """
-    reach = rule_reach(specs, interaction_specs)
+    reach = rule_reach(specs, interaction_specs, placements)
     if not reach.reaches:
         return None
     rows = {name: _rule_rows(groups, name) for name in reach.reaches}
+    rules = {name: dict(reach.held[names[0]])[name] for name, names in reach.reaches.items()}
     return {
         "terms": {
             name: {
-                "rules": rules_of(specs[name]).describe(),
+                "rules": rules[name].describe(),
                 "interactions": list(interactions),
                 "checkpoints": rows[name] if rules_enforced else 0,
-                "enforced": rules_enforced or rows[name] == 0,
+                "enforced": rules_enforced or rows[name] == 0 and not rules[name].change_points,
             }
             for name, interactions in reach.reaches.items()
         },

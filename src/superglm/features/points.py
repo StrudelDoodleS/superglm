@@ -216,11 +216,6 @@ def runs_across(rule: ConstraintSpec, point: Point) -> bool:
 def refuse_rules(spec: Any, rules: ConstraintRules) -> None:
     """Refuse a placed rule that cannot hold beside the term's points."""
     for point, rule in itertools.product(points_of(spec), rules):
-        if rule.interactions:
-            raise ValueError(
-                "a rule with .with_interactions cannot sit on a term with a jump or a kink yet; "
-                "drop one"
-            )
         smooth = rule.kind in _CURVATURE_KINDS or rule.per is not None
         if runs_across(rule, point) and (rule.kind == "flat" or smooth and point.kind == "jump"):
             sides = f"{replace(rule, hi=point.at)._text()} & {replace(rule, lo=point.at)._text()}"

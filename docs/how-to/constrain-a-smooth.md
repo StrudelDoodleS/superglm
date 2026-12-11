@@ -824,7 +824,7 @@ This page holds for a `SuperLSS` model too, with these differences:
 | One change point on two inputs | Declare one change point for each |
 | `C.increasing.below(p) & C.increasing.above(p)` | Write `C.increasing` |
 | A jump or a kink to find, with `fit_ncv()` or a selection penalty | Type the place |
-| A change point in a rule with `.with_interactions` | Type the position, or drop `.with_interactions` |
+| A level stretch that ends at a change point, with `.with_interactions` | Type the position, or drop `.with_interactions` |
 | A change point at the end of a `max_step`, as in `C.max_step(0.02, per=1).below(p)` | Type the position, or limit the whole curve |
 | One change point on two `SuperLSS` parameters whose terms share no knot inside the range | Give both terms the same knots, or declare a change point for each |
 
@@ -900,6 +900,67 @@ caps, step limits and rules on a stretch) and is fit-time only;
 `Constraint.postfit` refuses it. A reaching rule on a term with no interaction
 fits as the plain rule does.
 
+An interaction [on part of the term](specify-interactions.md#an-interaction-on-part-of-a-term)
+is held too. Here each area has its own curve below 100 and none from 100 up, and
+every area's prediction rises with `BonusMalus` below 100, at 100 and past it:
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+bonus = sg.s("BonusMalus", constraint=C.increasing.with_interactions)
+area = sg.cat("Area")
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[bonus, area, sg.interaction(bonus.below(100), area)],
+)
+model.fit_reml(df, y)
+```
+
+The rule may end at [a place the fit finds](#a-stretch-end-the-fit-finds). Each
+place is tried with the rule held in every area and at every value of the other
+inputs. Here every area's prediction falls to one age and rises after it, the
+same age in all of them:
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+turn = sg.change_point()
+rules = C.decreasing.below(turn) & C.increasing.above(turn)
+age = sg.s("DrivAge", constraint=rules.with_interactions)
+area = sg.cat("Area")
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[age, area, sg.interaction(age, area)],
+)
+model.fit_reml(df, y)
+model.change_point(turn).position
+```
+
+The term may also have [a jump or a kink](specify-features.md#a-jump-or-a-kink),
+typed or found. An interaction reads the curve without it, so it is the same in
+every area, and the rule holds across it in each:
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+bonus = sg.s("BonusMalus", constraint=C.increasing.with_interactions).jump(at=100)
+area = sg.cat("Area")
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[bonus, area, sg.interaction(bonus, area)],
+)
+model.fit_reml(df, y)
+```
+
 ### What it promises
 
 Holding every other input and any offset fixed, the prediction keeps the rule
@@ -930,10 +991,11 @@ its own.
 ### What changes in the fit
 
 Adding `.with_interactions` draws the term's interactions on the term's own
-basis and knots, and switches a spline partner to a non-negative basis too. For
-a default `cr` spline, that changes the interaction's knots and penalty, so the
-fit can change even where the rule does not bind, and there is no bound on how
-much. A model without `.with_interactions` is unchanged.
+basis and knots (one on a stretch of the term keeps knots of its own), and
+switches a spline partner to a non-negative basis too. For a default `cr`
+spline, that changes the interaction's knots and penalty, so the fit can change
+even where the rule does not bind, and there is no bound on how much. A model
+without `.with_interactions` is unchanged.
 
 Where the partners are categoricals, or numeric inputs with a slope per level,
 the added rows are exact (except where a level's curve is held over a range
@@ -999,12 +1061,8 @@ The fit refuses combinations that its rows cannot guarantee, raising a
 - **A custom spline class on the ruled term or a partner.** Only the package's
   own spline classes are known to share one basis and non-negative weights. Use
   `Spline(kind="cr")`, `"ps"` or `"bs"`, or drop `.with_interactions`.
-- **An interaction limited to a stretch of the ruled term.** Drop the stretch
-  from the interaction, or drop `.with_interactions`. (A rule on a stretch of
-  the term, such as `C.increasing.above(40).with_interactions`, does reach its
-  interactions. An interaction limited to a stretch of the other term, such as
-  `sg.interaction(bonus, age.below(30))`, is not refused: the rule holds inside
-  the stretch, and outside it, where that interaction adds nothing.)
+- **A flat stretch that leaves an interaction on part of the term nothing to
+  fit.** Raise `k` on the term, or narrow the flat stretch.
 
 If the ruled column also feeds the model's offset, the rule holds with the
 offset fixed, not across changes to the offset.
@@ -1466,8 +1524,8 @@ These combinations are intentionally guarded:
 - `Constraint.fit.flat` on a spline of degree 0
 - `polynomial_ranges=` on a term that also has a shape constraint
 - a shape rule other than a cap on a `Categorical`
-- a change point in a rule with `.with_interactions`, or at the end of a
-  `max_step` (see [What is refused](#what-is-refused))
+- a change point at the end of a `max_step`, or of a level stretch with
+  `.with_interactions` (see [What is refused](#what-is-refused))
 
 If you need one of these combinations, treat it as unsupported rather than
 assuming it is a valid workflow.

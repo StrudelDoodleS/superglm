@@ -179,7 +179,8 @@ def training_basis_mean(spec: Any, x: NDArray, weight: NDArray | None = None) ->
     """
     support, index = np.unique(np.asarray(x, dtype=np.float64).ravel(), return_inverse=True)
     counts = np.bincount(index, weights=weight).astype(np.float64)
-    basis = spec._basis_matrix(support)
+    stretch = spec._stretch_inside is not None
+    basis = stretch_rows(spec, support) if stretch else spec._basis_matrix(support)
     total = np.asarray(basis.T @ counts, dtype=np.float64).ravel()
     return total / float(counts.sum())
 

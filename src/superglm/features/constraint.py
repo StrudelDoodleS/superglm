@@ -11,7 +11,7 @@ from typing import Any, Literal, NamedTuple, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.features.change_point import ChangePoint, change_point
+from superglm.features.change_point import ChangePoint, Placements, change_point
 
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
@@ -37,13 +37,6 @@ def _fmt(x: End | None) -> str:
     if not isinstance(x, numbers.Real):  # an open side, a level's label or a change point
         return repr(x)
     return str(int(x)) if float(x).is_integer() else repr(float(x))
-
-
-def _refuse_reach_to_change_point(rule: str) -> ValueError:
-    return ValueError(
-        f"{rule}: a rule that reaches the term's interactions cannot end at a change point yet; "
-        f"type the position, or drop {_REACH}"
-    )
 
 
 def names_level(end: Any) -> bool:
@@ -104,8 +97,6 @@ class ConstraintSpec:
                 f"{_REACH} is fit-time only: write it with Constraint.fit. Constraint.postfit "
                 "repairs a main-effect curve after the fit and cannot move an interaction"
             )
-        if self.change_points:
-            raise _refuse_reach_to_change_point(self._text())
         if self.against is not None:
             raise ValueError(
                 f"{self._text()}: a cap against a given curve holds the term alone; drop {_REACH}"
@@ -162,8 +153,6 @@ class ConstraintSpec:
                 f"{stretched._text()}: a max_step limit cannot end at a change point yet; type "
                 "the position, or drop the stretch to limit the whole curve"
             )
-        if self.interactions and stretched.change_points:
-            raise _refuse_reach_to_change_point(stretched._text())
         return stretched
 
     def below(self, x: End) -> ConstraintSpec:
@@ -335,7 +324,6 @@ class ConstraintRules:
                 raise ValueError(
                     f"give at most one {kind} rule per term; merge them into one{remedy}"
                 )
-        self._refuse_change_points()
         if any(r.interactions for r in self.rules) and not self.reaches_interactions:
             raise ValueError(
                 f"{self.describe()} gives {_REACH} to some of this term's rules and not to "
@@ -364,12 +352,6 @@ class ConstraintRules:
             for i, a in enumerate(members):
                 for b in members[i + 1 :]:
                     self._refuse_overlap(a, b)
-
-    def _refuse_change_points(self) -> None:
-        """Refuse a change point on a rule that reaches, which no fit can place."""
-        ruled = [r for r in self.rules if r.change_points]
-        if ruled and any(r.interactions for r in self.rules):
-            raise _refuse_reach_to_change_point(ruled[0]._text())
 
     @staticmethod
     def _validate_one(r: ConstraintSpec) -> None:
@@ -635,17 +617,21 @@ class RuleReach(NamedTuple):
         }
 
 
-def rule_reach(specs: Mapping[str, Any], interaction_specs: Mapping[str, Any]) -> RuleReach:
+def rule_reach(
+    specs: Mapping[str, Any],
+    interaction_specs: Mapping[str, Any],
+    placements: Placements | None = None,
+) -> RuleReach:
     """The reach of the rules on ``specs``, the terms a fit was compiled from.
 
-    Those are the rules the fit applied. A declaration can differ from them:
-    SuperLSS drops a cap from a term on a link that adds, and the term's
+    Those are the rules the fit applied, as its ``placements`` print them. A declaration can
+    differ from them: SuperLSS drops a cap from a term on a link that adds, and the term's
     template still carries it.
     """
     reaches: dict[str, tuple[str, ...]] = {}
     held: dict[str, tuple[tuple[str, ConstraintRules], ...]] = {}
     for name, spec in specs.items():
-        rules = rules_of(spec)
+        rules = rules_of(spec) if placements is None else placements.read(declared_rules(spec))
         if not rules.reaches_interactions:
             continue
         for iname, ispec in interaction_specs.items():

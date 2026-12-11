@@ -12,7 +12,7 @@ import pytest
 
 import superglm as sg
 from superglm.features.change_point import Placement, Placements
-from superglm.features.constraint import ConstraintRules, ConstraintSpec
+from superglm.features.constraint import ConstraintRules
 
 C = sg.Constraint.fit
 
@@ -99,32 +99,6 @@ def test_the_same_rule_on_both_sides_is_refused_at_the_fit(rules, match):
 def test_a_post_fit_rule_takes_no_change_point():
     with pytest.raises(ValueError, match="a stretch is fit-time only"):
         sg.Constraint.postfit.increasing.below(sg.change_point())
-
-
-@pytest.mark.parametrize(
-    "declare",
-    [
-        lambda t: C.increasing.below(t).with_interactions,
-        lambda t: C.increasing.with_interactions.below(t),
-        lambda t: (C.increasing.below(t) & C.concave).with_interactions,
-        lambda t: sg.s("x", constraint=C.concave.with_interactions & C.increasing.below(t)),
-        lambda t: (C.max_step(0.02, per=1) & C.increasing.below(t)).with_interactions,
-        lambda t: sg.s(
-            "x", constraint=C.max_step(0.02, per=1).with_interactions & C.increasing.below(t)
-        ),
-        lambda t: sg.s(
-            "x", constraint=ConstraintSpec("fit", "increasing", hi=t, interactions=True)
-        ),
-    ],
-)
-def test_a_reaching_rule_refuses_a_change_point_in_every_spelling(declare):
-    with pytest.raises(
-        ValueError,
-        match=r"^increasing\.below\(change_point\(\)\): a rule that reaches the term's "
-        r"interactions cannot end at a change point yet; type the position, or drop "
-        r"\.with_interactions$",
-    ):
-        declare(sg.change_point())
 
 
 @pytest.mark.parametrize(

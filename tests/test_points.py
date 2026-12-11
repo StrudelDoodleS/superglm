@@ -138,6 +138,7 @@ def test_refused_where_it_is_declared(declare, message):
         declare()
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("declare", "message"),
     [
@@ -164,13 +165,10 @@ def test_refused_where_it_is_declared(declare, message):
             lambda: sg.s("age", constraint=C.fit.flat.below(30) & C.fit.flat.above(50)).kink(at=40),
             "cannot place the kink at 40 between two level stretches yet; drop one of the three",
         ),
-        (
-            lambda: sg.s("age", constraint=C.fit.increasing.with_interactions).jump(at=30),
-            "a rule with .with_interactions cannot sit on a term with a jump or a kink yet",
-        ),
     ],
 )
 def test_refused_at_the_fit(declare, message):
+    """Pins what a jump or a kink refuses at the fit."""
     # The row at 70 has no weight, so no row of the fit lies past 60.
     X = pd.DataFrame({"age": np.repeat([20.0, 30.0, 40.0, 50.0, 60.0, 70.0], 5)})
     with pytest.raises(ValueError, match=f"Feature 'age': .*{message}"):

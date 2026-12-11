@@ -958,7 +958,7 @@ class OrderedCategorical:
         return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
 
     def _level_differences(
-        self, held: tuple[float, float] | None = None
+        self, held: tuple[float, float] | None = None, curve: NDArray | None = None
     ) -> tuple[NDArray, NDArray]:
         """The cap and step limits as rows ``D @ c >= b`` on the curve's differences between levels.
 
@@ -969,7 +969,8 @@ class OrderedCategorical:
         limit bounds ``(B(l_{j+1}) - B(l_j)) @ c``, both levels in its stretch, by
         ``log(1 - down)`` and ``log(1 + up)``, times their distance over ``per`` if given.
         ``held`` reads every level at its value held to that range, as a curve on this
-        axis that is held past a range is scored there.
+        axis that is held past a range is scored there. ``curve`` gives the rows ``B``
+        of another curve at the levels in order.
         """
         inner = cast(Any, self._basis_spline)  # ty: the knots are set per instance at the build
         levels = sorted(self._smooth_levels, key=self._level_to_value.__getitem__)
@@ -977,7 +978,7 @@ class OrderedCategorical:
         values = own if held is None else np.clip(own, *held)
         if inner.extrapolation == "error":
             values = np.clip(values, inner._lo, inner._hi)
-        B = inner._basis_matrix(values)
+        B: Any = inner._basis_matrix(values) if curve is None else curve
         B = B.toarray() if sp.issparse(B) else np.asarray(B, dtype=np.float64)
         blocks: list[NDArray] = []
         bounds: list[NDArray] = []
@@ -1000,7 +1001,7 @@ class OrderedCategorical:
                     least, most = np.outer(rule._slope, np.diff(own)[inside])
             blocks += [D, -D]
             bounds += [np.full(len(D), least), np.full(len(D), -most)]
-        A, b = np.vstack(blocks), np.concatenate(bounds)
+        A, b = np.vstack([B[:0], *blocks]), np.concatenate([np.zeros(0), *bounds])
         return A[b > -np.inf], b[b > -np.inf]
 
     def shape_axis(self, x: NDArray) -> tuple[NDArray, NDArray[np.bool_]]:
