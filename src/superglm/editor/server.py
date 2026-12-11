@@ -304,7 +304,11 @@ def create_editor_app(widget: Any) -> FastAPI:
 
     @app.post("/refit_pending")
     def refit_pending(payload: dict[str, Any] = Body(default_factory=dict)) -> Response:
-        return _guarded_json(lambda: widget._refit_pending(level_display=_level_display(payload)))
+        return _guarded_json(
+            lambda: widget._refit_pending(
+                payload.get("job_id"), level_display=_level_display(payload)
+            )
+        )
 
     @app.post("/set_unseen")
     def set_unseen(payload: dict[str, Any] = Body(default_factory=dict)) -> Response:

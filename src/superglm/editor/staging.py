@@ -9,6 +9,8 @@ and Redo take edits, waiting changes and applied steps back in time order.
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -152,6 +154,7 @@ _UNKNOWN_ENTRY = "Unknown history entry."
 _NOTE_LIMIT = 2000
 _REFIT_REFUSED = "The refit was refused. Undo the last waiting change and try again."
 _NOTHING_WAITING = "No changes are waiting for a refit."
+_MOVED_ON = "The model or its waiting changes moved on while the refit ran, so it was not kept. Refit again."
 
 
 def _refit_label(count: int) -> str:
@@ -290,12 +293,38 @@ def refit_pending(
     ``refit_kwargs`` are ``X``, ``y``, ``sample_weight``, ``offset``,
     ``lambda1``, ``lambda2`` and fit keywords.
     """
-    try:
-        return _apply_pending(session, method=method, **refit_kwargs)
-    except EditorClientError:
-        raise
-    except (ValueError, NotImplementedError) as exc:
-        raise EditorValueError(_refit_refusal(session, refit_kwargs) or _REFIT_REFUSED) from exc
+    fit, apply = begin_refit(session, method=method, **refit_kwargs)
+    return apply(fit())
+
+
+def begin_refit(
+    session: EditorSession, **refit_kwargs: Any
+) -> tuple[Callable[[], Any], Callable[[Any], StructuralStep]]:
+    """:func:`refit_pending` in two halves: the fit, and what puts it in force.
+
+    The fit reads the session as it is now. One whose model or waiting changes have moved on by
+    its end refuses it.
+    """
+    if not session.pending:
+        raise EditorValueError(_NOTHING_WAITING)
+    begun = copy.copy(session)
+    begun.pending = list(session.pending)
+
+    def fit():
+        try:
+            return begun._refit_with_drafts(_drafts(begun), **refit_kwargs)
+        except EditorClientError:
+            raise
+        except (ValueError, NotImplementedError) as exc:
+            raise EditorValueError(_refit_refusal(begun, refit_kwargs) or _REFIT_REFUSED) from exc
+
+    def apply(fitted) -> StructuralStep:
+        moved = session.model is not begun.model or session._terms_fit is not begun._terms_fit
+        if moved or session.pending != begun.pending:
+            raise EditorValueError(_MOVED_ON)
+        return _apply_pending(session, fitted)
+
+    return fit, apply
 
 
 def stage_and_refit(
@@ -336,7 +365,8 @@ def stage_and_refit(
             sample_weight=refit_kwargs.get("sample_weight"),
             offset=refit_kwargs.get("offset"),
         )
-        _apply_pending(session, before=before, alone=change, **refit_kwargs)
+        fitted = session._refit_with_drafts(_drafts(session), **refit_kwargs)
+        _apply_pending(session, fitted, before=before, alone=change)
     except BaseException as exc:
         if change is not None and session.pending and session.pending[-1] is change:
             session.pending.pop()
@@ -512,27 +542,26 @@ def editor_history_records(session: EditorSession) -> list[dict[str, Any]]:
     ]
 
 
+def _drafts(session: EditorSession) -> dict[str, Any]:
+    """Each term's draft: a later change on it was built on the earlier ones', so holds them."""
+    return {change.term: change.draft_spec for change in session.pending}
+
+
 def _apply_pending(
     session: EditorSession,
+    fitted: tuple[Any, str],
     *,
     before: SessionState | None = None,
     alone: PendingStep | None = None,
-    **refit_kwargs: Any,
 ) -> StructuralStep:
-    """Fit every waiting change in one refit and put it in force as one structural step.
+    """Put ``fitted``, the fit of every waiting change, in force as one structural step.
 
     ``before`` and ``alone`` come from a change refitted at once: the step
     keeps the state from before that change was staged and, when it is the
     only change, is that change, under its id, operation and label.
-    Nothing changes unless the fit succeeds.
     """
-    if not session.pending:
-        raise EditorValueError(_NOTHING_WAITING)
-    changes = tuple(session.pending)
-    # A later change on a term was built on the earlier ones' draft, so the
-    # last one holds them all.
-    drafts = {change.term: change.draft_spec for change in changes}
-    refit_model, method_used = session._refit_with_drafts(drafts, **refit_kwargs)
+    changes, drafts = tuple(session.pending), _drafts(session)
+    refit_model, method_used = fitted
     if alone is not None and len(changes) == 1 and changes[0] is alone:
         identity = {
             "operation": _REFIT_AT_ONCE[alone.operation],

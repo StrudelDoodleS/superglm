@@ -12,10 +12,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Collection, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
 
 type Combination = tuple[float, ...]
+
+#: Told before each refit how many the search has come to, and of how many; raising ends the search.
+on_refit: ContextVar[Callable[[int, int], None] | None] = ContextVar("on_refit", default=None)
 
 #: Two stretches this close, relative to their length, are the same length: equally spaced
 #: knots differ in the last bit, which must not choose between them.
@@ -89,7 +93,11 @@ def search(
     no stretch, for a cost when that is not among the positions searched. ``scale`` is the
     dispersion.
     """
-    refits = {c: refit(c) for c in sorted(combinations)}
+    tell, refits = on_refit.get(), {}
+    for i, combination in enumerate(sorted(combinations), 1):
+        if tell is not None:
+            tell(i, len(combinations))
+        refits[combination] = refit(combination)
     scaled = scale > 0.0
     unit = scale if scaled else 1.0
     rises = {c: r.rise for c, r in refits.items() if r.state != "failed"}

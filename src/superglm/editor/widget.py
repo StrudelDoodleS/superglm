@@ -113,12 +113,15 @@ from superglm.profiling._reporting import (
     profile_cautioned,
     reported_interval,
 )
+from superglm.solvers import change_point_search
 
 _LIVE_WIDGETS: set[EditorWidget] = set()
 #: Threshold views' bodies a widget keeps (``_threshold_bodies``): about 60 KB each.
 _THRESHOLD_BODIES = 8
 #: Reports answered by one body, the model in force's, with no fitted body beside it.
 _ONE_BODY = frozenset({"check_compare", *THRESHOLD_REPORTS})
+# How long a Refit's route waits for the fit before it answers with the job.
+_REFIT_ANSWER_S = 0.5
 _LOGGER = logging.getLogger(__name__)
 
 _EXPORT_MEDIA_TYPES = {
@@ -256,14 +259,14 @@ class EditorWidget:
         # reports read their outcome but no other part of the state shows it, so a page that
         # missed a job's end sees this move.
         self._results_generation = 0
-        # Run CV and Final fit: one background job of each kind at a time.
+        # Run CV, Final fit and Refit: one background job of each kind at a time.
         # A starter captures a job's inputs under the widget lock and returns
         # its work (run off the lock) and its publish step (which re-takes it).
         self._jobs = JobRunner(name=f"editor-{id(self):x}")
         self._job_starters: dict[
             str,
             Callable[[], tuple[Callable[[JobContext], Any], Callable[[Any], dict[str, Any]]]],
-        ] = {"cv": self._cv_job, "final_fit": self._final_fit_job}
+        ] = {"cv": self._cv_job, "final_fit": self._final_fit_job, "refit": self._refit_job}
         self._rating_preview: RatingPreview | None = None
         # Free-level comparisons and Unsmoothed lines by term, for the fit in
         # force. A hand edit changes neither, so only a new fit, its token,
@@ -1860,6 +1863,25 @@ class EditorWidget:
 
         return (lambda context: run_final_fit(plan, context)), publish
 
+    def _refit_job(self):
+        """Refit every waiting change; the caller holds the lock."""
+        fit, apply = staging.begin_refit(self.session)
+
+        def work(context: JobContext):
+            def tell(place: int, places: int) -> None:
+                context.check()
+                context.progress("place", place=place, places=places)
+
+            change_point_search.on_refit.set(tell)  # for this job's own thread
+            return fit()
+
+        def publish(fitted) -> dict[str, Any]:
+            self._structural_step("refit_pending", lambda _target: apply(fitted))
+            self._notify_changed()
+            return {}
+
+        return work, publish
+
     def _job_status(self, job_id: str, *, wait: bool = False) -> dict[str, Any]:
         return self._jobs.status(job_id, wait=wait)
 
@@ -2004,12 +2026,28 @@ class EditorWidget:
                 level_display=level_display,
             )
 
-    def _refit_pending(self, *, level_display: str = "expanded") -> dict[str, Any]:
-        """Refit every waiting change in one fit and return the transition envelope."""
-        _refuse_for_splice(self.session.model, "refit")
-        return self._structural_step(
+    def _refit_pending(
+        self, job_id: str | None = None, *, level_display: str = "expanded"
+    ) -> dict[str, Any]:
+        """Start the Refit of every waiting change, or ask after the one ``job_id`` names.
+
+        Its transition envelope once it is in force, its refusal raised, or else its job.
+        """
+        asked = job_id or self._job_start("refit")["job_id"]
+        job = self._jobs.status(asked, wait=True, timeout=_REFIT_ANSWER_S)
+        if job["status"] == "failed":
+            raise EditorValueError(job["error"])
+        if job["status"] != "done":
+            if job_id is None:
+                self._notify_changed()  # the notebook's other views wait for it too
+            return {"job": {**job, "progress": job["progress"][-1:]}}
+        end = time.perf_counter()
+        start = end - job["elapsed_s"]
+        return self._structural_transition(
             "refit_pending",
-            lambda _target: self.session.refit_pending(),
+            operation_start=start,
+            fit_start=start,
+            fit_end=end,
             level_display=level_display,
         )
 

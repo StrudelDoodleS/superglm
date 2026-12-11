@@ -358,7 +358,6 @@ def test_the_route_classes_are_pinned():
         "/reorder_levels",
         "/revert_to_original",
         "/stage",
-        "/refit_pending",
         "/set_unseen",
         "/note",
     }
@@ -373,6 +372,7 @@ def test_the_route_classes_are_pinned():
         "/open_directory",
         "/save_directory",
         "/profile_distribution/start",
+        "/refit_pending",
         "/job_start",
         "/job_status",
         "/job_cancel",

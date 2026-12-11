@@ -56,7 +56,6 @@ CHANGE_ROUTES = frozenset(
         "/reorder_levels",
         "/revert_to_original",
         "/stage",
-        "/refit_pending",
         "/set_unseen",
         "/note",
     }
@@ -73,6 +72,7 @@ READ_ROUTES = frozenset(
         "/open_directory",
         "/save_directory",
         "/profile_distribution/start",
+        "/refit_pending",
         "/job_start",
         "/job_status",
         "/job_cancel",
