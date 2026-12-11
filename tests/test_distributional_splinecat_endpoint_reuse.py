@@ -194,7 +194,7 @@ def test_reuse_record_retains_only_coefficient_aggregates_and_expires(kind):
         if isinstance(getattr(record, field.name), np.ndarray)
     ]
     p = problem[1].n_coefficients
-    assert sum(array.nbytes for array in arrays) == 8 * (2 * p + p * p)
+    assert sum(array.nbytes for array in arrays) == 8 * 2 * p
     assert not session._dense
     source_ref = weakref.ref(source)
     del source
