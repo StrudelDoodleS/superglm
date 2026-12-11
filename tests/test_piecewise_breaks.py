@@ -105,7 +105,7 @@ def test_two_breaks_stay_in_order_and_share_the_places_the_search_has_room_for()
     model = glm(low, high).fit(X, y)
     report = model.change_point(low)
     assert report.position < model.change_point(high).position
-    assert report.combinations == 32 * 31 / 2
+    assert report.combinations == 32 * 31 / 2 and not report.left_out
     X["bm"] += np.random.default_rng(2).uniform(0, 1, len(X))
     assert len(glm(low).fit(X, y).change_point(low).candidates) == 500
 

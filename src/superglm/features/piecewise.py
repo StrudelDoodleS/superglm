@@ -472,8 +472,8 @@ class Piecewise(RuledTerm):
     def _rule_rows(self, values: NDArray[np.float64]) -> LinearConstraintSet:
         """The rules' rows on the coefficients that make ``values`` of the knots, a row each."""
         slopes = np.diff(values, axis=0) / np.diff(self._knots)[:, None]
-        A, b, n_equal = [values[:0]], [np.zeros(0)], 0
-        for rule in sorted(self._placed_rules, key=lambda rule: rule.kind != "flat"):
+        A, b = [values[:0]], [np.zeros(0)]
+        for rule in self._placed_rules:
             rows = slopes[self._segments(rule)]
             if rule.kind == "cap":
                 rows, (least, most) = values, rule._log_bounds
@@ -481,14 +481,13 @@ class Piecewise(RuledTerm):
                 least, most = rule._slope
             elif rule.kind == "flat":
                 least, most = 0.0, 0.0
-                n_equal += 2 * np.count_nonzero(rows.any(axis=1))
             else:
                 rows = np.diff(rows, axis=0) if rule.kind in _CURVATURE_KINDS else rows
                 up = rule.kind in ("increasing", "convex")
                 least, most = (0.0, np.inf) if up else (-np.inf, 0.0)
             A += [rows, -rows]
             b += [np.full(len(rows), least), np.full(len(rows), -most)]
-        return replace(scaled_rows(np.vstack(A), np.concatenate(b)), n_equal=n_equal)
+        return scaled_rows(np.vstack(A), np.concatenate(b))
 
     # ── breaks the fit finds ─────────────────────────────────────────
 
