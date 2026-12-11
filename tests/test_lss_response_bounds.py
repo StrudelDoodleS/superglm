@@ -240,9 +240,19 @@ def _rounded(function, x) -> np.ndarray:
 
 def _oracle_case(case: str):
     """Family, plan inputs, natural parameters, predictors and the oracle's terms per row."""
-    mp = pytest.importorskip("mpmath")
     if case == "pareto":
         family = GeneralizedParetoLSS()
+    else:
+        name, form = case.split("-")
+        family = GaussianLS() if name == "gaussian" else LogNormalLS(parametrisation=form)
+    return family, *_oracle_rows(case, getattr(family, "scale_floor", None))
+
+
+def _oracle_rows(case: str, floor: float | None):
+    """The rest of :func:`_oracle_case`: it names no family, so a change to one leaves the stored
+    answers current."""
+    mp = pytest.importorskip("mpmath")
+    if case == "pareto":
         rows = _PARETO_ROWS
         y, lower, upper, side = (np.array([r[k] for r in rows]) for k in range(4))
         theta = np.array([r[4:] for r in rows])
@@ -270,24 +280,23 @@ def _oracle_case(case: str):
                 out.append(lambda psi, xi: -window(lo, hi, psi, xi))
             return out, [first]
 
-        return family, y, (lower, upper, side), weights, "frequency", theta, eta, terms
+        return y, (lower, upper, side), weights, "frequency", theta, eta, terms
     name, form = case.split("-")
     rows = _NORMAL_ROWS
     z, z_lo, z_hi, side = (np.array([r[k] for r in rows]) for k in range(4))
     weights = _ORACLE_WEIGHTS
     if name == "gaussian":
-        family, mu, sigma = GaussianLS(), 0.3, 1.4
+        mu, sigma = 0.3, 1.4
         semantics = form
         root = np.sqrt(weights) if form == "prior" else np.ones_like(weights)
         y, lower, upper = (mu + v * sigma / root for v in (z, z_lo, z_hi))
         theta = np.column_stack((np.full(len(z), mu), np.full(len(z), sigma)))
     else:
-        family, mu, sigma = LogNormalLS(parametrisation=form), 0.4, 0.7
+        mu, sigma = 0.4, 0.7
         semantics, root = "frequency", np.ones_like(weights)
         y, lower, upper = (_rounded(mp.exp, mu + v * sigma) for v in (z, z_lo, z_hi))
         first = _rounded(mp.exp, mu + 0.5 * sigma**2)[()] if form == "mean" else mu
         theta = np.column_stack((np.full(len(z), first), np.full(len(z), sigma)))
-    floor = family.scale_floor
     eta = theta.copy()
     eta[:, 1] = _rounded(mp.log, sigma - floor)
     if form == "mean":
@@ -325,7 +334,7 @@ def _oracle_case(case: str):
             out.append(lambda p0, p1: -window(lo, hi, p0, p1))
         return out, [first]
 
-    return family, y, (lower, upper, side), weights, semantics, theta, eta, terms
+    return y, (lower, upper, side), weights, semantics, theta, eta, terms
 
 
 def _scale_floor(case: str):
@@ -336,8 +345,7 @@ def _scale_floor(case: str):
 def _live_row_partials(case: str, floor, i: int):
     """Row ``i``'s packed partials and term scales, per coordinate system."""
     mp = pytest.importorskip("mpmath")
-    assert floor == _scale_floor(case)
-    *_, theta, eta, terms = _oracle_case(case)
+    *_, theta, eta, terms = _oracle_rows(case, floor)
     row = {}
     with mp.workdps(60):
         systems = (("natural", theta[i]),) + ((("predictor", eta[i]),) if case != "pareto" else ())
@@ -361,7 +369,7 @@ ROW_PARTIALS = OracleStore(
     "lss_response_bounds_row_partials",
     _live_row_partials,
     depends=(
-        _oracle_case,
+        _oracle_rows,
         _rounded,
         _mp_normal_window,
         _NORMAL_ROWS,
