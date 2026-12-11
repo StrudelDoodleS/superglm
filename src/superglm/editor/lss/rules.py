@@ -269,8 +269,10 @@ def _held(model: Any, name: str) -> bool | None:
 def point_payload(point: TermPoint, display: DisplayTransform) -> dict[str, Any]:
     """A jump or a kink as the chart draws it: its size in a label and, as the summary has it,
     in a sentence."""
+    if not display.increasing:  # an overdispersion's curve is its theta's upside down
+        point = replace(point, size=-point.size)
     if point.kind == "jump" and display.kind != "additive":
-        size = f"×{float(display.to_display(point.size)):.3g}"
+        size = f"×{np.exp(point.size):.3g}"
     else:
         size = f"{point.size:+.3g}" + (" per unit" if point.kind == "kink" else "")
     return {
