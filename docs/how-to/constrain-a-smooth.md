@@ -337,17 +337,18 @@ ratio.max() / ratio.min()  # at most 1.1 / 0.9
   differ from this year's.
 - In each slice, a spline is measured from its average over the rows being
   fitted and levels from the base level. So the cap holds the shape of age in
-  each area, and the areas' own relativities may move.
+  each area, inside the ages this year's rows cover, and the areas' own
+  relativities may move.
 - The capped term and the other input may each be a spline, an ordered term or a
-  factor. The interaction may be on part of the term.
+  factor, but not both a factor. The interaction may be on part of the term.
 
 The fit refuses, and says what to change, where it cannot follow last year:
 
 - a term with interactions with two other inputs;
 - an interaction of the term that last year's model has and this one does not, or
   one that last year was of another kind, such as a factor smooth;
-- a level, or a pair of two factors' levels, that last year's interaction has no
-  estimate for;
+- a level that last year's interaction has no estimate for;
+- two factors crossed. Cap the term and the interaction, each against last year;
 - `against=` a table, which has one curve for every slice;
 - a ceiling alone on a factor crossed with a spline, where a level has no
   responses past some value. Give it a floor too.
@@ -1118,8 +1119,6 @@ The fit refuses combinations that its rows cannot guarantee, raising a
   `Spline(kind="cr")`, `"ps"` or `"bs"`, or drop `.with_interactions`.
 - **A flat stretch that leaves an interaction on part of the term nothing to
   fit.** Raise `k` on the term, or narrow the flat stretch.
-- **A cap `against=` a model it cannot follow in every slice.** The cases are
-  [listed with the cap](#a-cap-against-last-year-in-every-slice).
 
 If the ruled column also feeds the model's offset, the rule holds with the
 offset fixed, not across changes to the offset.

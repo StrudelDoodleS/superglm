@@ -32,7 +32,7 @@ from superglm.features._spline_runtime import bin_knots
 from superglm.features._spline_select import build_select_group_info
 from superglm.features._stretch import Ends, margins_on_stretches, placed_stretch, stretch_text
 from superglm.features.categorical import Categorical
-from superglm.features.constraint import rules_of
+from superglm.features.constraint import reaches_interactions, rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.given_curve import (
     read_given,
@@ -620,7 +620,8 @@ def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: 
         raise RuntimeError(
             f"QP constraint width for feature {name!r} does not match its solver-coordinate group"
         )
-    refuse_unmeetable(name, spec, constraints)
+    if not reaches_interactions(spec):
+        refuse_unmeetable(name, spec, constraints)
     waits = not constraints.n_constraints and rules_of(spec).change_points
     return None if waits else constraints
 

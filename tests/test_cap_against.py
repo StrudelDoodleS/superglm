@@ -261,12 +261,28 @@ def test_what_every_slice_refuses():
         (old, lambda a, b, c: [(a, c)], "interaction of 'age' and 'area', and this one has none"),
         (old, lambda a, b, c: [(a.below(60), b)], "nothing meets cap.*closest misses by"),
         (lacking, lambda a, b, c: [(a, b)], r"no estimate of it for \['C'\] of 'area'"),
-        (_counts(smooth, (X, y)), lambda a, b, c: [(a, b)], "'age' with 'area' in another way"),
+        (_counts(smooth, (X, y)), lambda a, b, c: [(a, b)], "'age' crossed alike in both models"),
     ]:
         cap = C.cap(0.9, 1.1, against=against).with_interactions
         terms = _term("age", cap), _term("area"), _term("power")
         with pytest.raises(ValueError, match=message):
             _counts([*terms, *(sg.interaction(*pair) for pair in pairs(*terms))], _year(2))
+    area, sex = sg.cat("area"), sg.cat("band")
+    old = _counts([area, sex, sg.interaction(area, sex)], (X, y))
+    area = sg.cat("area", constraint=C.cap(0.9, 1.1, against=old).with_interactions)
+    with pytest.raises(ValueError, match="two factors crossed; give the cap to 'area' and to the"):
+        _counts([area, sex, sg.interaction(area, sex)], _year(2))
+
+
+def test_a_fit_is_not_refused_for_the_curve_of_a_level_that_is_gone():
+    """Last year's own curve is that of its base level, B, which rises where the rule falls."""
+    X, y = _year(1)
+    up = np.where(X["area"] == "B", 1.0, -1.0) * (X["age"] - 45.0) / 30.0
+    y = np.random.default_rng(1).poisson(np.exp(up)).astype(float)
+    old, kept = _counts(_crossed("age", "area", base="B"), (X, y)), X["area"] != "B"
+    cap = (C.decreasing & C.cap(0.8, 1.25, against=old)).with_interactions
+    model = _counts(_crossed("age", "area", cap), (X[kept], y[kept]))
+    assert model.result.converged
 
 
 # --- levels -------------------------------------------------------------------------------------

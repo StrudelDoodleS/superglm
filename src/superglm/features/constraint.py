@@ -610,14 +610,11 @@ class RuleReach(NamedTuple):
 
     @property
     def held_from_below(self) -> set[str]:
-        """The interactions whose relativities a reaching rule stops running to zero.
-
-        A cap against a model may leave a level free.
-        """
+        """The interactions whose relativities a reaching rule stops running to zero."""
         return {
             name
             for name, owners in self.held.items()
-            if any(rules.hold_from_below and not rules.against for _, rules in owners)
+            if any(rules.hold_from_below for _, rules in owners)
         }
 
 

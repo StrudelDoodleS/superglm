@@ -421,6 +421,9 @@ def closest_miss(A: NDArray, b: NDArray) -> float:
 
     The rows bounded by 0, a shape's, are met: only the limits give.
     """
+    # Halfway between a floor and a ceiling, where the least squares fall, is often in reach.
+    if np.all(A @ np.linalg.lstsq(A, b)[0] >= b):
+        return 0.0
     n = A.shape[1]
     closest = linprog(
         np.append(np.zeros(n), 1.0),

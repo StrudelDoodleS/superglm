@@ -710,7 +710,17 @@ def attach_reaching_rows(
                     f"feature {name!r}: {rules} is against a model with an interaction of {name!r} "
                     f"and {other!r}, and this one has none; add it, or drop .with_interactions"
                 )
+        owner = next(
+            (
+                i
+                for i, group in enumerate(groups)
+                if group.feature_name == name and group.constraints is not None
+            ),
+            None,
+        )
         if not parents:
+            if warn and owner is not None:
+                refuse_unmeetable(name, spec, cast(Any, groups[owner].constraints))
             continue
         curve = _curve(spec)
         if isinstance(spec, Categorical):
@@ -730,14 +740,6 @@ def attach_reaching_rows(
                 f"feature {name!r}: {rules}: a level stretch that reaches the term's interactions "
                 "cannot end at a change point yet; type the position, or drop .with_interactions"
             )
-        owner = next(
-            (
-                i
-                for i, group in enumerate(groups)
-                if group.feature_name == name and group.constraints is not None
-            ),
-            None,
-        )
         if owner is None:
             continue
         slices = [spec]
@@ -766,8 +768,8 @@ def _beside_the_given(
     refuse = partial(_refuse, name, spec, names[0])
     if len({each.partner for _, each in reached}) > 1:
         raise refuse(
-            "a cap against a model reaches the interactions with one other term; drop "
-            f"{' or '.join(map(repr, names))}, or drop .with_interactions"
+            "a cap against a model reaches the interactions with one other term, all of it or one "
+            f"stretch; drop {' or '.join(map(repr, names))}, or drop .with_interactions"
         )
     if not spec._given_crossed:
         return [(i, replace(each, absent=False)) for i, each in reached], [spec] * corners.count
@@ -775,10 +777,15 @@ def _beside_the_given(
     (other,) = others
     partner = specs[other]
     curved = partner._term_kind == "spline"
+    if spec._term_kind == partner._term_kind == "categorical":
+        raise refuse(
+            f"a cap against a model does not reach two factors crossed; give the cap to {name!r} "
+            "and to the interaction, and drop .with_interactions"
+        )
     if not all(isinstance(part, GivenCurve if curved else dict) for part in across):
         raise refuse(
-            f"the model it is against crosses {name!r} with {other!r} in another way; declare "
-            "them alike in both models, or drop .with_interactions"
+            f"it needs {name!r} crossed alike in both models, with a spline, an ordered term or "
+            "a factor; change one, or drop .with_interactions"
         )
     if curved and corners.weights is None:
         raise refuse(
