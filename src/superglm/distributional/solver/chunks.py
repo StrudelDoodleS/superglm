@@ -78,7 +78,7 @@ from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
 )
 from superglm.group_matrix import DesignMatrix
-from superglm.solvers._structured.arrow import Arrow
+from superglm.solvers._structured.arrow import Arrow, ArrowSum
 
 ChunkSize = int | Literal["auto"]
 # ``nearest_semidefinite`` is the terminal policy's last fallback: observed
@@ -1583,25 +1583,24 @@ def assemble_chunked_geometry(
     return published()
 
 
-def joint_least_squares(
-    layout: StackedLayout, weights: NDArray, targets, penalty: Arrow, pass_factors
+def _joint_moments(
+    layout: StackedLayout, n_rows: int, place, penalty: Arrow, pass_factors
 ) -> DenseJointGeometry | None:
-    """Each predictor's penalized weighted least squares in its own target, as one block system.
+    """The geometry of rows whose channels and scores ``place(joint, stack, rows)`` writes.
 
-    ``targets[k]`` is predictor ``k``'s column. None where the joint tables do not take the rows.
+    None where the joint tables do not take them.
     """
     joint = _joint_plan(layout, pass_factors)
-    assert joint is not None
+    if joint is None:
+        return None
     accumulator = GroupedGeometryAccumulator(
         layout, penalty=penalty, coefficients=np.zeros(layout.n_coefficients),
         factors=pass_factors, joint=joint, validated_penalty=True,
     )  # fmt: skip
-    for start in range(0, len(weights), joint.block_rows):
-        rows = slice(start, min(start + joint.block_rows, len(weights)))
+    for start in range(0, n_rows, joint.block_rows):
+        rows = slice(start, min(start + joint.block_rows, n_rows))
         stack = np.zeros((joint.stack_rows, rows.stop - start))
-        stack[joint.diagonal] = weights[rows]
-        for k, target in enumerate(targets):
-            stack[joint.n_channels + k] = weights[rows] * target[rows]
+        place(joint, stack, rows)
         if not stack_in_range(stack[: joint.n_inputs], rows.stop - start):
             return None
         accumulator.add_joint_rows(start, rows.stop, stack)
@@ -1609,6 +1608,39 @@ def joint_least_squares(
     assert tables is not None
     tables.merge()
     return accumulator.finish()
+
+
+def joint_least_squares(
+    layout: StackedLayout, weights: NDArray, targets, penalty: Arrow, pass_factors
+) -> DenseJointGeometry | None:
+    """Each predictor's penalized weighted least squares in its own target, as one block system.
+
+    ``targets[k]`` is predictor ``k``'s column. None where the joint tables do not take the rows.
+    """
+
+    def place(joint, stack, rows) -> None:
+        stack[joint.diagonal] = weights[rows]
+        for k, target in enumerate(targets):
+            stack[joint.n_channels + k] = weights[rows] * target[rows]
+
+    return _joint_moments(layout, len(weights), place, penalty, pass_factors)
+
+
+def joint_curvature(
+    layout: StackedLayout, channels: NDArray, levels: slice, pass_factors
+) -> Arrow | None:
+    """``X' W X`` for the rows' packed ``channels``, an arrow; None where the tables do not take them.
+
+    A weight below the tables' range (:func:`stack_in_range`) is nothing beside a curvature's.
+    """
+
+    def place(joint, stack, rows) -> None:
+        own = channels[:, rows]
+        stack[: joint.n_channels] = np.where(np.abs(own) < 2.0**-128, 0.0, own)
+
+    nothing = ArrowSum(layout.n_coefficients, levels).arrow()
+    geometry = _joint_moments(layout, channels.shape[1], place, nothing, pass_factors)
+    return None if geometry is None else geometry.data_curvature
 
 
 def _joint_predictor_rows(joint, values, row_block, read, *, offsets: bool) -> list:

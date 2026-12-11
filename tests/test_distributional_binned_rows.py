@@ -411,8 +411,9 @@ def test_a_wide_random_effect_reads_its_own_diagonal_not_a_square_table(monkeypa
 
 def test_leverages_read_shared_rows_on_the_diagonal_and_dot_wide_support_pairs(monkeypatch):
     """A term with itself, and the two predictors' splines of one covariate, read a diagonal of
-    one cell per bin; a spline against the tensor's occupied cells (more cells than rows) dots
-    rows instead of forming its table. The leverages still equal the dense rows'."""
+    one cell per bin; a spline or an effect's levels against the tensor's occupied cells (more
+    cells than rows) dots rows instead of forming its table. The leverages still equal the dense
+    rows'."""
     layout, matrices, slices, rng = _layout(2, dense=False)
     inverse = _inverse(layout, rng)
     seen = {}
@@ -434,7 +435,8 @@ def test_leverages_read_shared_rows_on_the_diagonal_and_dot_wide_support_pairs(m
     assert any(t != u and {t, u} <= set(splines) for t, u in diagonal)
     for _, x, y, *_ in seen["dots"]:
         assert sizes[x] * sizes[y] > reader.n
-    assert len(seen["dots"]) >= 1
+        assert terms[y][1].table is not None
+    assert {terms[x][1].one_hot for _, x, *_ in seen["dots"]} == {False, True}
 
 
 def _set_weights(layout, rng, sets: int = 3):

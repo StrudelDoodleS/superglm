@@ -31,7 +31,7 @@ the order of elimination does not change. Anywhere else the caller decides on th
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from copy import copy
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
@@ -155,20 +155,24 @@ class _Blocks(_Kept):
         values[self.structured_indices] = self.d
         return values
 
+    def _places(self, part: slice | NDArray) -> tuple[NDArray, NDArray]:
+        """Whether each of some coefficients is a level, and its place among the levels or the others."""
+        at = np.arange(len(self))[part if isinstance(part, slice) else np.ravel(part)]
+        levels = self.levels
+        own = (levels.start <= at) & (at < levels.stop)
+        return own, np.where(own, at - levels.start, at - len(self.d) * (at >= levels.stop))
+
     def __getitem__(self, key: tuple[slice | NDArray, slice | NDArray]) -> NDArray:
         """The entries at two slices or lists (``np.ix_``) of coefficients, or single ones."""
-        levels = np.zeros(len(self), dtype=bool)
-        levels[self.structured_indices] = True
-        # Each coefficient's position among the levels, or among the others.
-        place = np.where(levels, np.cumsum(levels), np.cumsum(~levels)) - 1
-        parts = (part if isinstance(part, slice) else np.ravel(part) for part in key)
-        (row_is, row_at), (column_is, column_at) = ((levels[part], place[part]) for part in parts)
-        _Blocks.conversions += bool(row_is.any() and column_is.any())
+        (row_is, row_at), (column_is, column_at) = map(self._places, key)
         block = np.empty((len(row_at), len(column_at)))
         block[np.ix_(~row_is, ~column_is)] = self.A[np.ix_(row_at[~row_is], column_at[~column_is])]
         block[np.ix_(row_is, ~column_is)] = self.C[np.ix_(row_at[row_is], column_at[~column_is])]
         block[np.ix_(~row_is, column_is)] = self.C[np.ix_(column_at[column_is], row_at[~row_is])].T
-        block[np.ix_(row_is, column_is)] = self._level_block(row_at[row_is], column_at[column_is])
+        if row_is.any() and column_is.any():
+            _Blocks.conversions += 1
+            levels = self._level_block(row_at[row_is], column_at[column_is])
+            block[np.ix_(row_is, column_is)] = levels
         single = (0 if isinstance(part, int | np.integer) else slice(None) for part in key)
         return block[tuple(single)]
 
@@ -187,11 +191,18 @@ class Arrow(_Blocks, SymmetricBlockOperator):
 
     @classmethod
     def at(cls, border: NDArray, strip: NDArray, diagonal: NDArray, first: int) -> Arrow:
-        """The arrow whose levels are the coefficients from ``first`` on."""
+        """The arrow whose levels are the coefficients from ``first`` on: the blocks are its own to keep."""
         stop = first + len(diagonal)
         width = len(border) + len(diagonal)
+        arrow = object.__new__(cls)
         others = np.concatenate((np.arange(first), np.arange(stop, width)))
-        return cls(border, strip, diagonal, others, np.arange(first, stop))
+        for name, value in (
+            ("small_indices", _read_only(others)),
+            ("structured_indices", _read_only(np.arange(first, stop))),
+            ("shape", (width, width)),
+        ):
+            object.__setattr__(arrow, name, value)
+        return arrow._with(border, strip, diagonal)
 
     def _with(self, border: NDArray, strip: NDArray, diagonal: NDArray) -> Arrow:
         """The arrow of these blocks at the same coefficients: the blocks are its own to keep."""
@@ -249,12 +260,12 @@ class Arrow(_Blocks, SymmetricBlockOperator):
 
     def row_maxima(self) -> NDArray:
         """The largest magnitude in each row."""
-        rows = np.empty(len(self))
+        rows, strip = np.empty(len(self)), np.abs(self.C)
         rows[self.small_indices] = np.maximum(
-            np.max(np.abs(self.A), axis=1, initial=0.0), np.max(np.abs(self.C), axis=0)
+            np.max(np.abs(self.A), axis=1, initial=0.0), np.max(strip, axis=0)
         )
         rows[self.structured_indices] = np.maximum(
-            np.abs(self.d), np.max(np.abs(self.C), axis=1, initial=0.0)
+            np.abs(self.d), np.max(strip, axis=1, initial=0.0)
         )
         return rows
 
@@ -384,6 +395,56 @@ class ArrowInverse(_Blocks):
             float(sum(np.sum(part) for part in terms)),
             float(sum(np.sum(np.abs(part)) for part in terms)),
         )
+
+    def _border_columns(self) -> NDArray:
+        """``W``, where the inverse is ``diag(pivots)`` at the levels and ``W W'``."""
+        root = self.border_root()
+        columns = np.empty((len(self), root.shape[1]))
+        columns[self.small_indices] = root
+        columns[self.structured_indices] = -self.spread
+        return columns
+
+    def product_traces(self, matrices: Sequence[Arrow]) -> NDArray:
+        """``tr(M A_k M A_l)`` for every two of the matrices, ``M`` this inverse.
+
+        With ``M = D + W W'`` it is ``tr(D A_k D A_l) + 2 tr(W' A_k D A_l W) + tr(W' A_k W W' A_l W)``,
+        each an inner product of something of ``A_k``'s and the same of ``A_l``'s.
+        """
+        columns = self._border_columns()
+        roots = np.sqrt(2.0 * self.pivots)[:, None]
+        parts = []
+        for matrix in matrices:
+            image = matrix @ columns
+            inner = columns.T @ image
+            beside = roots * image[self.structured_indices]
+            parts.append(np.concatenate((self.pivots * matrix.d, beside.ravel(), inner.ravel())))
+        held = np.array(parts)
+        return held @ held.T
+
+    def relative_norm(self, matrix: Arrow) -> float:
+        """The largest size of an eigenvalue of ``M A``, ``M`` this inverse, to a part in a thousand.
+
+        Those of ``F' A F`` for ``F F' = M``, by Lanczos; no more than the Frobenius norm's bound.
+        """
+        from scipy.sparse.linalg import ArpackError, eigsh
+
+        columns, roots = self._border_columns(), np.sqrt(self.pivots)
+        count, levels = len(roots), self.structured_indices
+
+        def times(values: NDArray) -> NDArray:
+            moved = columns @ values[count:]
+            moved[levels] += roots * values[:count]
+            image = matrix @ moved
+            return np.concatenate((roots * image[levels], columns.T @ image))
+
+        width = count + columns.shape[1]
+        operator = SimpleNamespace(shape=(width, width), matvec=times, dtype=np.float64)
+        start = np.random.default_rng(0).standard_normal(width)
+        try:
+            largest = eigsh(operator, k=1, v0=start, tol=5e-4, return_eigenvectors=False)
+        except ArpackError:
+            return float(np.sqrt(self.product_traces([matrix])[0, 0]))
+        return 1.001 * float(np.abs(largest[0]))
 
     def border_root(self) -> NDArray:
         if self.root is not None:
@@ -613,13 +674,13 @@ class _Factor:
 
     @classmethod
     def of(cls, matrix: Arrow) -> _Factor | None:
-        """The factor, None where a pivot is not positive."""
-        if not np.all(matrix.d > 0.0):
+        """The factor, None where a pivot is not positive: the border's own are the quicker to try."""
+        potrf = scipy.linalg.get_lapack_funcs("potrf", (matrix.A,))
+        if not np.all(matrix.d > 0.0) or potrf(matrix.A, lower=1)[1]:
             return None
         roots = np.sqrt(matrix.d)
         strip = matrix.C / roots[:, None]
         syrk = scipy.linalg.get_blas_funcs("syrk", (matrix.A,))
-        potrf = scipy.linalg.get_lapack_funcs("potrf", (matrix.A,))
         schur = syrk(-1.0, strip.T, beta=1.0, c=np.asfortranarray(matrix.A), lower=1)
         border, info = potrf(schur, lower=1, clean=1)
         return None if info else cls(matrix, roots, strip, np.asfortranarray(border))
@@ -628,6 +689,14 @@ class _Factor:
     def log_determinant(self) -> float:
         pivots = np.concatenate((self.roots, np.diag(self.border)))
         return 2.0 * float(np.sum(np.log(pivots)))
+
+    def inverse_trace_at_unit_levels(self) -> float:
+        """The inverse's trace, where every entry of ``d`` is one: ``C'C`` is then ``A`` less the
+        border's Schur complement."""
+        levels, small = self.strip.shape
+        border = self.matrix.A + np.eye(small)
+        solved = scipy.linalg.cho_solve((self.border, True), border, check_finite=False)
+        return levels - small + float(np.trace(solved))
 
     def solve(self, rhs: NDArray) -> NDArray:
         small, large = self.matrix.small_indices, self.matrix.structured_indices
@@ -648,15 +717,13 @@ class _Factor:
         if info:
             raise np.linalg.LinAlgError("inverse of a singular Cholesky factor")
         border = np.tril(triangle) + np.tril(triangle, -1).T
-        spread = scipy.linalg.solve_triangular(
-            self.border, self.strip.T, lower=True, check_finite=False
-        )
-        spread = spread.T / self.roots[:, None]
+        root = scipy.linalg.get_lapack_funcs("trtri", (self.border,))(self.border, lower=1)[0].T
+        spread = (self.strip / self.roots[:, None]) @ root
         pivots = 1.0 / self.matrix.d
         return ArrowInverse(
             border,
-            -(self.strip / self.roots[:, None]) @ border,
-            pivots + np.sum(spread * spread, axis=1),
+            -spread @ root.T,
+            pivots + np.einsum("ij,ij->i", spread, spread),
             self.matrix.small_indices,
             self.matrix.structured_indices,
             pivots,
@@ -768,11 +835,11 @@ def proved_indefinite(matrix: Arrow) -> bool:
     (``rank._cholesky_proves_indefinite``).
     """
     diagonal = matrix.diagonal()
-    beside = matrix.raised(-diagonal).row_maxima()
-    if _materially_negative_diagonal(diagonal) or np.any(beside[diagonal <= 0.0] > 0.0):
+    if _materially_negative_diagonal(diagonal):
         return True
     if not np.all(diagonal > 0.0):
-        return False
+        beside = matrix.raised(-diagonal).row_maxima()
+        return bool(np.any(beside[diagonal <= 0.0] > 0.0))
     _scale, equilibrated, norm = _equilibrated(matrix)
     lift = _indefinite_lift(norm, len(matrix))
     return lift < 1.0 and _Factor.of(equilibrated.raised(np.full(len(matrix), lift))) is None
@@ -794,7 +861,7 @@ def decompose_arrow(matrix: Arrow, *, residual_tol: float = 1e-6) -> ArrowRank |
     if factor is None:
         return None
     bar = _eigensolver_relative_bar(width)
-    smallest = 1.0 / float(np.sum(factor.inverse.diagonal()))
+    smallest = 1.0 / factor.inverse_trace_at_unit_levels()
     if not smallest > max(policy.certification_band * policy.gram_rcond, bar) * norm:
         return None
     probe = np.arange(1.0, width + 1.0)
