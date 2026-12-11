@@ -160,11 +160,7 @@ def resolve_likelihood_weights(
         raise UnsupportedLikelihoodContractError(
             "resolved likelihood weights require a finite weight_sum"
         )
-    likelihood_count = (
-        physical_count
-        if contract.semantics == "prior"
-        else sum(int(value) for value in retained_values)
-    )
+    likelihood_count = physical_count if contract.semantics == "prior" else int(weight_sum)
     root_digest = _root_digest(
         contract,
         original_count,
@@ -261,10 +257,20 @@ def _prior_values(source: np.ndarray) -> np.ndarray:
     return values
 
 
-def _frequency_counts(source: np.ndarray) -> list[int]:
+def _frequency_counts(source: np.ndarray) -> np.ndarray | list[int]:
     """Return validated replication counts without first narrowing to float64."""
 
     _validate_real_weight_scalars(source)
+    if source.dtype.kind != "O":
+        if not np.all(np.isfinite(source)) or np.any(source != np.floor(source)):
+            raise LikelihoodWeightError("frequency weights must be exact non-negative integers")
+        if np.any(source < 0):
+            raise LikelihoodWeightError("weights must be finite and non-negative")
+        # A float total within the bound leaves the int64 total, which is exact, no overflow.
+        total = float(np.sum(source, dtype=np.float64))
+        if max(total, int(np.sum(source.astype(np.int64)))) > MAX_EXACT_FREQUENCY_COUNT:
+            raise LikelihoodWeightError("frequency likelihood count exceeds the exact-count bound")
+        return source
     counts: list[int] = []
     exact_count = 0
     for value in source:

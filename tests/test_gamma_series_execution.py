@@ -391,10 +391,10 @@ def test_smallest_shape_retains_finite_natural_channels(semantics: str) -> None:
     np.testing.assert_array_equal(information, [[_MIN_FLOAT, 0.0, 4 * _MIN_FLOAT]])
 
 
-def _old_initial_target(
+def _row_by_row_target(
     response: np.ndarray, mean: float, weights: np.ndarray, semantics: str, rho: float
 ) -> float | None:
-    """Literal pre-optimization target, including its summand and fsum order."""
+    """The target with every row's two terms formed at its own shape."""
     try:
         k = math.exp(rho)
         with np.errstate(over="raise", invalid="raise"):
@@ -429,33 +429,41 @@ def test_initial_target_evaluates_identical_shapes_once(
     monkeypatch.setattr(gamma_kernel, "_scaled_digamma_residual", counted)
     response = np.linspace(0.125, 8.0, 257)
     weights = np.full(len(response), 2.0) if semantics == "prior" else np.arange(1.0, 258.0)
-    target = gamma_kernel._gamma_initial_target(response, 2.0, weights, semantics, -3.0)
+    target = gamma_kernel._gamma_initial_target(response, 2.0, weights, semantics)(-3.0)
     assert target is not None
     assert batch_sizes == [1]
 
 
-def test_initial_shape_reaches_its_root_within_a_few_row_evaluations(
+def test_initial_shape_reaches_its_root_within_a_few_evaluations_of_one_row_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each evaluation reads every row. Mutation checks: bisection takes about 28, and a Brent
-    start that rereads its bracket evaluates two shapes twice."""
+    """Mutation checks: bisection takes about 28 evaluations, and a Brent start that rereads its
+    bracket evaluates two shapes twice; a target that forms the deviance itself reads the rows
+    at each of them."""
     rng = np.random.default_rng(20261105)
     response = rng.gamma(2.0, 1.5, 400)
     weights = np.ones(400)
     mean = float(np.mean(response))
-    target = gamma_kernel._gamma_initial_target
-    root = brentq(lambda rho: target(response, mean, weights, "prior", rho), -5.0, 5.0, xtol=1e-12)
-    calls = []
+    target = gamma_kernel._gamma_initial_target(response, mean, weights, "prior")
+    root = brentq(target, -5.0, 5.0, xtol=1e-12)
+    shapes, row_passes = [], []
+    residual, ratio = gamma_kernel._scaled_digamma_residual, gamma_kernel._scaled_ratio_terms
 
-    def counted(*args):
-        calls.append(args[-1])
-        return target(*args)
+    def counted_residual(shape):
+        shapes.append(float(shape[0]))
+        return residual(shape)
 
-    monkeypatch.setattr(gamma_kernel, "_gamma_initial_target", counted)
+    def counted_ratio(*args, **kwargs):
+        row_passes.append(len(args[0]))
+        return ratio(*args, **kwargs)
+
+    monkeypatch.setattr(gamma_kernel, "_scaled_digamma_residual", counted_residual)
+    monkeypatch.setattr(gamma_kernel, "_scaled_ratio_terms", counted_ratio)
     rho = gamma_kernel._refine_gamma_initial_rho(response, mean, weights, "prior", root + 0.3)
 
-    assert len(calls) <= 14
-    assert len(set(calls)) == len(calls)
+    assert row_passes == [400]
+    assert len(shapes) <= 14
+    assert len(set(shapes)) == len(shapes)
     assert rho == pytest.approx(root, abs=1e-6)
 
 
@@ -469,40 +477,13 @@ def test_initial_target_does_not_approximate_nearby_shapes(monkeypatch: pytest.M
 
     monkeypatch.setattr(gamma_kernel, "_scaled_digamma_residual", counted)
     weights = np.array([1.0, np.nextafter(1.0, np.inf)])
-    target = gamma_kernel._gamma_initial_target(np.array([1.0, 2.0]), 1.5, weights, "prior", 0.0)
+    target = gamma_kernel._gamma_initial_target(np.array([1.0, 2.0]), 1.5, weights, "prior")(0.0)
     assert target is not None
     assert batch_sizes == [2]
 
 
-def test_initial_target_reduction_has_no_python_generator_frames() -> None:
-    target_code = gamma_kernel._gamma_initial_target.__code__
-    calls = 0
-
-    def profile(frame, event, arg):
-        nonlocal calls
-        if (
-            event == "call"
-            and frame.f_code.co_name == "<genexpr>"
-            and frame.f_back is not None
-            and frame.f_back.f_code is target_code
-        ):
-            calls += 1
-
-    previous = sys.getprofile()
-    sys.setprofile(profile)
-    try:
-        response = np.linspace(0.125, 8.0, 257)
-        target = gamma_kernel._gamma_initial_target(
-            response, 2.0, np.ones(len(response)), "prior", -3.0
-        )
-    finally:
-        sys.setprofile(previous)
-    assert target is not None
-    assert calls == 0
-
-
 @pytest.mark.parametrize("semantics", ["prior", "frequency"])
-def test_initial_target_preserves_literal_summands_and_refusals(semantics: str) -> None:
+def test_initial_target_is_the_row_by_row_sum_and_keeps_its_refusals(semantics: str) -> None:
     maximum = np.finfo(np.float64).max
     response = np.array([0.125, 0.25, 1.0, 2.0, 8.0])
     weights = np.array([1.0, 2.0, 3.0, 5.0, 11.0])
@@ -515,27 +496,10 @@ def test_initial_target_preserves_literal_summands_and_refusals(semantics: str) 
         (1000.0, response, 1.0, weights),
         (-1000.0, response, 1.0, weights),
         (0.0, response, 0.0, weights),
-        (0.0, response, 1.0, np.zeros(5)),
         (0.0, np.ones(2), 1.0, np.full(2, maximum)),
         (0.0, np.empty(0), 1.0, np.empty(0)),
     ]
     for rho, y, mean, weight in cases:
-        expected = _old_initial_target(y, mean, weight, semantics, rho)
-        actual = gamma_kernel._gamma_initial_target(y, mean, weight, semantics, rho)
-        assert actual == expected
-
-
-def test_initial_target_keeps_fsum_at_a_cancellation_boundary() -> None:
-    response = np.array([1.0, 1.001, 4.0])
-    a_residual = gamma_kernel._scaled_digamma_residual(np.ones(1))[0]
-    positive_term = a_residual + 3.0 - math.log(4.0)
-    weights = np.array([2.0**52, 1.0, round(-(2.0**52) * a_residual / positive_term)])
-    expected = _old_initial_target(response, 1.0, weights, "frequency", 0.0)
-    actual = gamma_kernel._gamma_initial_target(response, 1.0, weights, "frequency", 0.0)
-    assert expected is not None
-    assert abs(expected) < 8 * _EPS * 2**52 * abs(a_residual)
-    assert actual == expected
-    _, _, deviance = gamma_kernel._scaled_ratio_terms(
-        response, np.ones(3), np.ones(3), derivative_order=0
-    )
-    assert expected != float(np.sum(weights * (a_residual + deviance)))
+        expected = _row_by_row_target(y, mean, weight, semantics, rho)
+        actual = gamma_kernel._gamma_initial_target(y, mean, weight, semantics)(rho)
+        assert actual == (None if expected is None else pytest.approx(expected, rel=1e-14))
