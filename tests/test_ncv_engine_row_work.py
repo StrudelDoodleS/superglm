@@ -759,16 +759,16 @@ def test_mutation_single_rows_without_their_gram_miss_the_dense_gradient(monkeyp
 
 
 def test_single_rows_from_tables_scale_a_gram_whose_weights_overflow_in_their_sum():
-    """Prior weights of 1e152: each row's squared score is finite and their sum is not.
+    """Prior weights of 1e153: each row's squared score is finite and their sum is not.
 
     The cross term's Gram is taken over a power of two and given back through the two
     inverses, so the criterion and its gradient are the dense rows'.
     """
     rng = np.random.default_rng(3)
-    n = 40_000
+    n = 2_000
     x = rng.integers(0, 50, n) / 50
     y = np.sin(6 * x) + rng.normal(size=n)
-    weights = np.full(n, 1e152)
+    weights = np.full(n, 1e153)
     model = SuperGLM(
         features={"x": Spline(kind="ps", n_knots=4)},
         family="gaussian",

@@ -1,6 +1,7 @@
 """Shared pytest fixtures and hooks."""
 
 import os
+import sys
 
 import pytest
 
@@ -60,7 +61,8 @@ def pytest_configure(config):
         # The editor is a subpackage the root does not export, and it defines warnings too.
         # Its body is lazy as well, and every name it exports comes from ``editor.session``.
         importlib.import_module("superglm.editor.session")
-    _register_numba_numpy_overloads()
+    if not getattr(config.option, "collectonly", False):
+        _register_numba_numpy_overloads()
 
 
 def _register_numba_numpy_overloads() -> None:
@@ -237,9 +239,6 @@ def no_uphill_handoff(monkeypatch):
 def _close_matplotlib_figures():
     """Close all matplotlib figures after each test to prevent resource leaks."""
     yield
-    try:
-        import matplotlib.pyplot as plt
-
+    plt = sys.modules.get("matplotlib.pyplot")
+    if plt is not None:
         plt.close("all")
-    except ImportError:
-        pass

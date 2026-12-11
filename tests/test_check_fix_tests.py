@@ -718,7 +718,7 @@ def test_a_run_that_outlives_its_timeout_is_reported_and_leaves_no_process_behin
     pidfile, report = tmp_path / "sleeper.pid", tmp_path / "out.json"
     environment = {**os.environ, "FIX_TESTS_PIDFILE": str(pidfile)}
 
-    done = _run(repo, base, "--timeout", "10", "--json", str(report), env=environment)
+    done = _run(repo, base, "--timeout", "2", "--json", str(report), env=environment)
     verdict = json.loads(report.read_text())["tests"][0]
     sleeper = int(pidfile.read_text())
     for _ in range(50):  # a killed process takes a moment to leave the process table
@@ -727,7 +727,7 @@ def test_a_run_that_outlives_its_timeout_is_reported_and_leaves_no_process_behin
         time.sleep(0.1)
 
     assert done.returncode == 2, done.stdout + done.stderr
-    assert "the run on base timed out after 10 s" in done.stdout  # the report is printed first
+    assert "the run on base timed out after 2 s" in done.stdout  # the report is printed first
     assert "tests/test_hangs.py::test_never_finishes (added)" in done.stdout
     assert "fix-test check could not run: the run on base timed out" in done.stderr
     assert verdict["status"] == "timed_out" and not verdict["flagged"]
