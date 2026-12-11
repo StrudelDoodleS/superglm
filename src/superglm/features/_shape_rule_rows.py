@@ -495,14 +495,21 @@ def inside_coefficients(
 
 
 def rows_beside(
-    knots: NDArray, degree: int, lo: float, hi: float, curve: GivenCurve
+    basis: Callable[[NDArray], NDArray],
+    knots: NDArray,
+    degree: int,
+    lo: float,
+    hi: float,
+    curve: GivenCurve,
+    intervals: int = _CAP_INTERVALS,
 ) -> tuple[NDArray, NDArray]:
     """Rows ``R`` and numbers ``g``: on [lo, hi] the spline less ``curve`` is inside ``R @ c - g``.
 
-    Between neighbouring cuts of the two, each is a polynomial, and so is their difference,
-    which lies between its Bernstein coefficients there. The cuts are refined as
-    :func:`inside_coefficients` refines knots. A curve that steps is read at ``lo`` and ``hi``
-    as well, where its value can be that of a band that ends there.
+    ``basis(x) @ c`` is the spline. Between neighbouring cuts of the two, each is a polynomial,
+    and so is their difference, which lies between its Bernstein coefficients there. The cuts
+    are refined as :func:`inside_coefficients` refines knots. A curve that steps is read at
+    ``lo`` and ``hi`` as well, where its value can be that of a band that ends there. Several
+    curves at once have a column of ``g`` each.
     """
     if degree == 0:
         raise ValueError("a cap against a given curve needs a spline of degree 1 or more")
@@ -511,11 +518,11 @@ def rows_beside(
     cuts = cuts[(cuts > lo + beside) & (cuts < hi - beside)]
     ends = np.concatenate([[lo], cuts[np.diff(cuts, prepend=-np.inf) > beside], [hi]])
     widths = np.diff(ends)[:, None]
-    parts = math.ceil(_CAP_INTERVALS / len(widths))
+    parts = math.ceil(intervals / len(widths))
     edges = np.append(ends[:-1, None] + widths * np.arange(parts) / parts, hi)
 
     def read(x: NDArray) -> NDArray:
-        return np.column_stack([derivative_design(knots, degree, x, 0), curve(x)])
+        return np.column_stack([basis(x), curve(x)])
 
     q = max(degree, curve.degree)
     u = (np.arange(q + 1) + 0.5) / (q + 1)
@@ -526,7 +533,8 @@ def rows_beside(
         rows = np.vstack([rows[0, :1], *rows[:, 1:]])
     else:
         rows = np.vstack([*rows, read(np.array([lo, hi]))])
-    return rows[:, :-1], rows[:, -1]
+    own = rows.shape[1] - math.prod(curve.pieces.shape[2:])
+    return rows[:, :own], rows[:, own:]
 
 
 def slope_rows(
@@ -623,8 +631,10 @@ def spline_cap_rows(
     given = 0.0
     if against is not None:
         curve, average = against
-        values, given = rows_beside(knots, degree, *domain, curve)
-        given = given - average
+        values, given = rows_beside(
+            lambda x: derivative_design(knots, degree, x, 0), knots, degree, *domain, curve
+        )
+        given = given[:, 0] - average
     elif monotone:
         values = derivative_design(knots, degree, np.asarray(domain, dtype=np.float64), 0)
     else:

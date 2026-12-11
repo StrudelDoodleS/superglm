@@ -324,28 +324,24 @@ def test_a_rule_holds_on_a_held_levels_curve_as_it_is_scored(counts):
 
 
 @pytest.mark.parametrize(
-    "terms, along", [(_tensor, "xz"), (_by_level, "x"), (lambda rule: _by_band(rule, "x"), "x")]
+    "terms, columns",
+    [(_tensor, "xz"), (_by_level, "xg"), (lambda rule: _by_band(rule, "x"), "ox")],
 )
-def test_a_limit_per_distance_holds_along_each_spline(counts, terms, along):
+def test_a_limit_per_distance_holds_along_each_spline(counts, terms, columns):
     """Up 5% and down 3% each half unit; an ordered term steps by as much from level to level."""
-    data = _zigzag(counts, lambda df: np.sin(df.x)) if terms(None)[0].column == "o" else counts
-    at = {
-        "x": np.linspace(0, 10, 201),
-        "z": np.linspace(1, 5, 201),
-        "o": np.array(BANDS, dtype=object),
-        "g": np.array(list("ABC"), dtype=object),
-    }
+    data = _zigzag(counts, lambda df: np.sin(df.x)) if "o" in columns else counts
+    levels = {"g": np.array(["B", "C"], dtype=object), "o": np.array(BANDS, dtype=object)}
+    at = {column: ({"x": XS, "z": ZS} | levels)[column] for column in columns}
+    half_units = {"x": 2 * XS[1], "z": 2 * (ZS[1] - ZS[0]), "o": 1}
 
     def steps(rule):
         model = _fitted(terms(rule), data, discrete=True)
-        ((name, spec),) = model._interaction_specs.items()
-        frame = _grid(**{column: at[column] for column in spec.parent_names})
-        table = np.log(_relativities(model, name, frame))
-        table = table.reshape([at[column].size for column in spec.parent_names])
+        table = np.log(_relativities(model, ":".join(columns), _grid(**at)))
+        table = table.reshape([*map(len, at.values())])
         return [
-            np.diff(table, axis=axis) / (2 * np.diff(at[column][:2]) if column in "xz" else 1)
-            for axis, column in enumerate(spec.parent_names)
-            if column != "g"
+            np.diff(table, axis=axis) / half_units[column]
+            for axis, column in enumerate(columns)
+            if column in half_units
         ]
 
     low, high = np.log([0.97, 1.05])
@@ -507,6 +503,119 @@ def test_a_capped_cell_with_no_response(counts):
     frame = _grid(g=np.array(["C"], dtype=object), s=np.array(["M"], dtype=object))
     assert _relativities(model, "g:s", frame)[0] == pytest.approx(0.8, abs=1e-6)
     assert _rule_lines(model)[0].endswith("moved it by more than 1,000%)")
+
+
+# ── A cap against another interaction ─────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def years(counts):
+    """Last year's counts, at low x more often, and this year's, whose interactions have moved."""
+    df, y = counts
+    df = df.assign(x=df.x.round(1), z=df.z.round(1))
+    rows = np.random.default_rng(3).uniform(0, 14, len(df)) > df.x
+    male = df.s == "M"
+    moved = 0.5 * np.sin(df.x + 1) * np.cos(df.z) + 0.4 * (df.g == "B") * np.cos(df.x)
+    moved += male * ((df.g == "C") - 0.5 * (df.g == "B"))
+    moved += (0.4 * male + 0.6 * np.sin(df.x)) * df.o.map(ZIGZAG)
+    now = np.random.default_rng(9).poisson(np.exp(-1 + moved)).astype(float)
+    return (df[rows], y[rows]), (df, now)
+
+
+def _over_last(model, last, X):
+    """The interaction over last year's, read wherever there are rows and both from one place.
+
+    That is a factor's base level, or a curve's average over the rows ``X``; on a stretch, 1.0.
+    """
+    ((name, spec),), (other,) = model._interaction_specs.items(), last._interaction_specs
+    at, shares = {}, []
+    for column, ends in zip(spec.parent_names, getattr(spec, "_stretch", (None, None))):
+        at[column], share = np.unique(X[column], return_counts=True)
+        if model._specs[column]._term_kind == "categorical":
+            share = at[column] == model._specs[column]._base_level
+        shares.append(share / share.sum() * (ends is None))
+    new, old = (
+        np.log(_relativities(each, crossed, _grid(**at))).reshape([*map(len, at.values())])
+        for each, crossed in ((model, name), (last, other))
+    )
+    old = old - shares[0] @ old
+    return np.exp(new - (old - (old @ shares[1])[:, None]))
+
+
+def _swapped(a, b):
+    return [a, b, sg.interaction(b, a)]
+
+
+FOLLOWED = {
+    "cells": (_cells, _swapped(sg.cat("g", base="C"), sg.cat("s", base="M"))),
+    "a curve per level": (_by_level, _by_level(base="C")),
+    "on a stretch": (*[lambda rule=None: _by_level(rule, within=lambda x: x.below(6))] * 2,),
+    "bands by sex": (_by_band, _by_band()),
+    "bands by curve": (lambda rule: _by_band(rule, "x"), _by_band(partner="x")),
+    "two curves": (_tensor, _swapped(sg.s("x", kind="ps", k=10), sg.s("z", kind="bs", k=6))),
+}
+
+
+@pytest.mark.parametrize("method, discrete", [("fit_reml", False), ("fit_reml", True), ("fit", 0)])
+@pytest.mark.parametrize("case", FOLLOWED)
+def test_it_stays_within_ten_percent_of_last_years(years, case, method, discrete):
+    terms, before = FOLLOWED[case]
+    (X, y), old = years[1], _fitted(before() if callable(before) else before, years[0])
+    cap = C.cap(0.9, 1.1, against=old)
+    free, held = (
+        _over_last(_fitted(terms(rule), (X, y), method, discrete=bool(discrete)), old, X)
+        for rule in (None, cap)
+    )
+    assert free.min() < 0.8 and free.max() > 1.2
+    assert 0.9 - TOL <= held.min() < 0.91 and 1.09 < held.max() <= 1.1 + TOL
+
+
+def test_it_stays_near_last_years_where_a_level_has_no_response(years):
+    """Level C's curve would be held flat past x = 7, where last year's falls by a fifth."""
+    (X, y), old = years[1], _fitted(_by_level(), years[0])
+    y = np.where((X.g == "C") & (X.x > 7), 0.0, y)
+    ratio = _over_last(_fitted(_by_level(C.cap(0.95, 1.05, against=old)), (X, y)), old, X)
+    assert 0.95 - TOL <= ratio.min() < 0.96 and 1.04 < ratio.max() <= 1.05 + TOL
+
+
+def test_it_stays_near_a_table_by_pairs_of_levels(years):
+    """A pair with a base level is 1.0, whether or not the table says so."""
+    table = {("B", "M"): 1.2, ("C", "M"): 0.8}
+    model = _fitted(_cells(C.cap(0.9, 1.1, against=table)), years[1], "fit")
+    pairs = model.term_inference("g:s").pair_relativity
+    assert pairs == {("B", "M"): pytest.approx(1.2 * 0.9), ("C", "M"): pytest.approx(0.8 * 1.1)}
+
+
+def test_what_it_cannot_follow_is_refused(years):
+    (X, y), this = years
+    some = X["g"] != "C"
+    by_sex, whole, short = (
+        _fitted(_by_level(factor=factor), (X[rows], y[rows]), "fit")
+        for factor, rows in [("s", some), ("g", some | True), ("g", some)]
+    )
+    empty = ~((this[0].g == "B") & (this[0].s == "M"))
+    for terms, against, message in [
+        (_by_level, by_sex, "x:g'.*nothing to follow on the mean. Give against="),
+        (FOLLOWED["on a stretch"][0], whole, "on the same stretch"),
+        (_by_level, short, r"missing for \['C'\]. Group"),
+        (_cells, {("B", "M"): 1.1, ("B", "F"): 1.0}, r"missing for \['C'\]. Group"),
+        (_cells, {("B", "M"): 1.5, ("C", "M"): 1.0}, r"nothing meets .* misses by 35%"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            data = (this[0][empty], this[1][empty]) if "meets" in message else this
+            _fitted(terms(C.cap(0.9, 1.1, against=against)), data)
+
+
+def test_a_reload_and_a_fold_stay_near_last_years(years):
+    this, old = years[1], _fitted(FOLLOWED["cells"][1], years[0])
+    model = _fitted(_cells(C.cap(0.9, 1.1, against=old)), this, "fit")
+    (line,) = _rule_lines(model)
+    assert line.startswith("cap(0.9, 1.1, against=SuperGLM) (qp, held: ")
+    loaded = pickle.loads(pickle.dumps(model)).clone_unfitted()
+    folds = sg.cross_validate(loaded, *this, cv=KFold(2), return_estimators=True)
+    for each in folds.estimators:
+        ratio = _over_last(each, old, this[0])
+        assert 0.9 - TOL <= ratio.min() < 0.91 and 1.09 < ratio.max() <= 1.1 + TOL
 
 
 # ── Reloads, folds and other rules ────────────────────────────────────────────

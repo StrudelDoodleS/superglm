@@ -443,6 +443,8 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
         "term_inference",
         return_value=results["term"],
     )
+    surface = {"relativity": np.ones((4, 4))}
+    _method_double(monkeypatch, superglm.SuperGLM, "reconstruct_feature", return_value=surface)
     _method_double(
         monkeypatch,
         superglm.SuperGLM,

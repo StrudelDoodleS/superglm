@@ -1,10 +1,11 @@
-"""What a cap is measured against: a curve, or levels, read from a fitted model or a table."""
+"""What a cap is measured against: a term or an interaction of a fitted model, or a table."""
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import partial
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -26,9 +27,9 @@ _MISS = 1e-6
 class GivenCurve:
     """A log relativity that is a polynomial between neighbours in ``ends``, and on past both.
 
-    ``pieces`` has a column of Chebyshev coefficients for each. ``steps`` says that they need
-    not meet, and ``closed_right`` that the value at an end is the piece's below it, as in a
-    band ``(25, 30]``.
+    ``pieces`` has a column of Chebyshev coefficients for each, and for several curves at once a
+    third axis. ``steps`` says that they need not meet, and ``closed_right`` that the value at an
+    end is the piece's below it, as in a band ``(25, 30]``.
     """
 
     ends: NDArray
@@ -46,8 +47,9 @@ class GivenCurve:
         ends = np.concatenate([[cuts[0] - beyond], cuts, [cuts[-1] + beyond]])
         u = chebpts1(degree + 1)
         x = (ends[:-1] + ends[1:] + np.outer(u, np.diff(ends))) / 2
-        values = np.asarray(curve(x.ravel())).reshape(x.shape)
-        return cls(ends, np.linalg.solve(chebvander(u, degree), values), steps, closed_right)
+        values = np.asarray(curve(x.ravel()))
+        pieces = np.linalg.solve(chebvander(u, degree), values.reshape(len(u), -1))
+        return cls(ends, pieces.reshape(*x.shape, *values.shape[1:]), steps, closed_right)
 
     @property
     def cuts(self) -> NDArray:
@@ -57,22 +59,40 @@ class GivenCurve:
     def degree(self) -> int:
         return len(self.pieces) - 1
 
-    def __call__(self, x: NDArray) -> NDArray:
+    def _place(self, x: NDArray) -> tuple[NDArray, NDArray]:
+        """The piece each of ``x`` is on, and where on it, from -1 to 1."""
         at = np.searchsorted(self.cuts, x, side="left" if self.closed_right else "right")
         lo, hi = self.ends[at], self.ends[at + 1]
-        return chebval((2 * x - lo - hi) / (hi - lo), self.pieces[:, at], tensor=False)
+        return at, (2 * x - lo - hi) / (hi - lo)
+
+    def __call__(self, x: NDArray) -> NDArray:
+        at, u = self._place(x)
+        u = u if self.pieces.ndim == 2 else u[:, None]
+        return chebval(u, self.pieces[:, at], tensor=False)
+
+    def less_average(self, x: NDArray, weight: NDArray | None) -> GivenCurve:
+        """Several curves, each less its average over the rows ``x``."""
+        at, u = self._place(np.asarray(x, dtype=np.float64))
+        count = np.ones(len(u)) if weight is None else weight
+        powers = chebvander(u, self.degree).T
+        totals = [np.bincount(at, count * power, self.pieces.shape[1]) for power in powers]
+        pieces = self.pieces.copy()
+        pieces[0] -= np.tensordot(totals, pieces, 2) / np.sum(count)
+        return replace(self, pieces=pieces)
 
 
 @dataclass(frozen=True, eq=False)
 class Given:
     """What ``against=`` read: the curve, or log relativities by level, of each (parameter, term).
 
-    A table's are under None.
+    A table's are under None. ``crossed`` has a model's interactions, each as a part by column,
+    curves or rows by level: the log relativity is the product of the two.
     """
 
     label: str
     curves: Mapping[Hashable, GivenCurve]
     levels: Mapping[Hashable, Mapping[Hashable, float]]
+    crossed: Mapping[Hashable, Mapping[Hashable, Any]]
 
 
 def given(against: Any) -> Given:
@@ -81,7 +101,8 @@ def given(against: Any) -> Given:
     from superglm.model.api import SuperGLM
 
     if isinstance(against, SuperGLM):
-        mean = ("mean", against.result.beta, against._specs, against._groups, against._link)
+        specs = against._specs, against._interaction_specs
+        mean = ("mean", against.result.beta, *specs, against._groups, against._link)
         return _from_terms("SuperGLM", [mean])
     if isinstance(against, SuperLSS):
         fitted = against._require_fitted()
@@ -92,6 +113,7 @@ def given(against: Any) -> Given:
                     each.name,
                     fitted.predictor_coefficients[each.name][int(each.intercept) :],
                     each.compiled.specs,
+                    each.compiled.interaction_specs,
                     each.compiled.groups,
                     each.link,
                 )
@@ -107,30 +129,93 @@ def given(against: Any) -> Given:
 
 
 def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
-    """The splines and the sets of levels of the fitted predictors on a log link."""
+    """The splines, the sets of levels and the interactions of the predictors on a log link."""
     from superglm.features.categorical import Categorical
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.spline import _SplineBase
 
-    curves, levels = {}, {}
-    for parameter, beta, specs, groups, link in predictors:
-        for name, spec in specs.items() if _is_shifted_log_link(link) else ():
+    curves, levels, crossed = {}, {}, {}
+    for parameter, beta, specs, interactions, groups, link in predictors:
+        for name, spec in {**specs, **interactions}.items() if _is_shifted_log_link(link) else ():
             own = np.concatenate([beta[g.sl] for g in groups if g.feature_name == name])
             if isinstance(spec, _SplineBase):
-                curves[parameter, name] = _spline_curve(spec, own)
+                curves[parameter, name] = _spline_curve(spec, partial(spec.score, beta=own))
             elif isinstance(spec, Categorical | OrderedCategorical):
                 levels[parameter, name] = _level_logs(spec, own)
-    return Given(label, curves, levels)
+            elif name in interactions and (parts := _parts(spec, specs, own)):
+                crossed[parameter, _crossing(spec)] = dict(zip(spec.parent_names, parts))
+    return Given(label, curves, levels, crossed)
 
 
-def _spline_curve(spec: Any, beta: NDArray) -> GivenCurve:
-    """A fitted spline as it predicts; flat past a range it refuses to predict past."""
+def _crossing(ispec: Any) -> frozenset:
+    """What an interaction crosses: each column, with the stretch of it."""
+    return frozenset(zip(ispec.parent_names, getattr(ispec, "_stretch", (None, None)), strict=True))
+
+
+def _parts(ispec: Any, specs: Mapping[Hashable, Any], beta: NDArray) -> tuple[Any, Any] | None:
+    """A fitted interaction's two parts (``Given.crossed``); None for a kind that takes no cap."""
+    from superglm.features import interaction as kinds
+    from superglm.features._interaction_rules import level_rows
+    from superglm.model.separated_levels import separated_labels
+
+    def part(column: Hashable, spline: Any, read: Callable[[NDArray], NDArray], *held: Any) -> Any:
+        spec = specs[column]
+        if spec._term_kind == "ordered":
+            return dict(zip(_levels(spec), level_rows(spec, spline, read), strict=True))
+        return _spline_curve(spline, read, np.clip(np.ravel(held), *spline.fitted_boundary))
+
+    if isinstance(ispec, kinds.CategoricalInteraction):
+        read = ispec.reconstruct(beta)
+        logs = dict(zip(read["pairs"], read["pair_log_relativities"], strict=True))
+        logs = {pair: logs[pair] for pair in logs.keys() - set(separated_labels(ispec))}
+        return _by_pair(logs, read["levels1"], read["levels2"])
+    if isinstance(ispec, kinds.SplineCategorical):
+        read = partial(ispec.level_log_deviations, beta=beta)
+        held = getattr(ispec, "_level_clip", {}).values()
+        curves = part(ispec.spline_name, ispec._spline_spec, read, *held)
+        levels = [ispec._base_level, *ispec._non_base]
+        return curves, dict(zip(levels, np.eye(len(levels))[:, 1:], strict=True))
+    if isinstance(ispec, kinds.TensorInteraction):
+        left, right = cast(Any, (ispec._marginal1, ispec._marginal2))
+        if left.follows_policy and right.follows_policy:
+            own = beta if ispec._R_inv is None else ispec._R_inv @ beta
+            own = own.reshape(ispec._p1, ispec._p2)
+            rows = ispec._centered_marginal_dense
+            first = left.raw_basis_eval.__self__, lambda x: rows(x, left) @ own
+            second = right.raw_basis_eval.__self__, lambda x: rows(x, right)
+            return part(ispec.feat1_name, *first), part(ispec.feat2_name, *second)
+    return None
+
+
+def _by_pair(
+    logs: Mapping[Hashable, float], first: Sequence[Hashable], second: Sequence[Hashable]
+) -> tuple[dict, dict]:
+    """Two factors' parts of log relativities by pair of levels; a level that lacks one has none.
+
+    A pair with either base, the first of its levels, is at 0.
+    """
+    logs = {(a, b): 0.0 for a in first for b in second if a == first[0] or b == second[0]} | logs
+    rows = {a: np.array([logs.get((a, b), np.nan) for b in second]) for a in first}
+    known = {a: row for a, row in rows.items() if not np.isnan(row).any()}
+    return known, dict(zip(second, np.eye(len(second)), strict=True))
+
+
+def _levels(spec: Any) -> list[Hashable]:
+    """A factor's levels, its base first, or an ordered term's in order."""
+    if spec._term_kind == "categorical":
+        return [spec._base_level, *spec._non_base]
+    return sorted(spec._smooth_levels, key=spec._level_to_value.__getitem__)
+
+
+def _spline_curve(
+    spec: Any, read: Callable[[NDArray], NDArray], places: Iterable[float] = ()
+) -> GivenCurve:
+    """``read(x)``, which ``spec`` draws; flat past a range it refuses to predict past."""
     ends = spec.fitted_boundary
     held = ends if spec.extrapolation == "error" else (-np.inf, np.inf)
-    places = [point.at for point in points_of(spec)]
     return GivenCurve.read(
-        lambda x: spec.score(np.clip(x, *held), beta),
-        [*ends, *spec.fitted_knots, *places],
+        lambda x: read(np.clip(x, *held)),
+        [*ends, *spec.fitted_knots, *(point.at for point in points_of(spec)), *places],
         spec.degree,
         steps=any(point.kind == "jump" for point in points_of(spec)),
     )
@@ -153,7 +238,8 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
 
 def _from_table(table: pd.Series) -> Given:
     """A table by numbers, straight between them on the log scale, by bands or by levels."""
-    table = pd.Series(table.to_numpy(dtype=np.float64), index=pd.Index(table.index.tolist()))
+    labels = pd.Index(table.index.tolist(), tupleize_cols=False)  # a pair of levels is one label
+    table = pd.Series(table.to_numpy(dtype=np.float64), index=labels)
     bands = isinstance(table.index, pd.IntervalIndex)
     if bands or pd.api.types.is_numeric_dtype(table.index):
         table = table.sort_index()
@@ -174,7 +260,7 @@ def _from_table(table: pd.Series) -> Given:
         )
     elif pd.api.types.is_numeric_dtype(index):
         curves[None] = GivenCurve.read(lambda x: np.interp(x, index, logs), index, 1)
-    return Given("table", curves, {None: dict(zip(index, logs, strict=True))})
+    return Given("table", curves, {None: dict(zip(index, logs, strict=True))}, {})
 
 
 def read_given(spec: Any, name: Hashable, parameter: str) -> None:
@@ -191,6 +277,52 @@ def read_given(spec: Any, name: Hashable, parameter: str) -> None:
             f"{cap.describe()} has no {found} for this term on the {parameter}. Give against= a model that has, "
             f"on a log link, or a table of relativities by {by}"
         )
+
+
+def read_given_crossing(
+    ispec: Any, name: Hashable, parameter: str, parents: Sequence[tuple], weight: NDArray | None
+) -> None:
+    """Give an interaction whose cap is against another that one, before its build.
+
+    ``parents`` has each parent's spec and column. Both interactions are measured from one place:
+    a curve's average over the rows, a factor's base level, or outside a stretch.
+    """
+    cap = next((rule for rule in rules_of(ispec) if rule.against is not None), None)
+    if cap is None:
+        return
+    specs = [spec for spec, _ in parents]
+    parts = cap.against.crossed.get((parameter, _crossing(ispec)), {})
+    parts = [parts.get(column) for column in ispec.parent_names]
+    if None in cap.against.levels and all(spec._term_kind == "categorical" for spec in specs):
+        parts = list(_by_pair(cap.against.levels[None], *map(_levels, specs)))
+    kinds = [GivenCurve if spec._term_kind == "spline" else dict for spec in specs]
+    if not all(map(isinstance, parts, kinds)):
+        raise ValueError(
+            f"Interaction {name!r}: {cap.describe()} has nothing to follow on the {parameter}. "
+            "Give against= a model on a log link that crosses the same two terms, on the same "
+            "stretch, or, for two factors, a table by pairs of levels"
+        )
+    ispec._given = []
+    ends = getattr(ispec, "_stretch", (None, None))
+    for part, (spec, x), end in zip(parts, parents, ends, strict=True):
+        if isinstance(part, GivenCurve):
+            ispec._given.append(part if end else part.less_average(x, weight))
+            continue
+        levels = _levels(spec)
+        lacking = [level for level in levels if level not in part]
+        if lacking:
+            raise ValueError(
+                f"Interaction {name!r}: {cap.describe()} has relativities missing for {lacking}. "
+                "Group those levels with others, or drop the cap"
+            )
+        rows = np.array([part[level] for level in levels])
+        if spec._term_kind == "categorical":
+            rows = rows - rows[0]
+        elif not end:
+            at = [spec._level_to_value[level] for level in levels]
+            counts = np.bincount(np.searchsorted(at, x), weight, len(at))
+            rows = rows - counts @ rows / np.sum(counts)
+        ispec._given.append(dict(zip(levels, rows, strict=True)))
 
 
 def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
