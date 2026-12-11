@@ -6,7 +6,12 @@ import math
 from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from superglm.features._change_point_rows import Nesting, _strong_and_weak, holds_throughout
+from superglm.features._change_point_rows import (
+    Nesting,
+    _strong_and_weak,
+    ended_rules,
+    holds_throughout,
+)
 from superglm.features.change_point import Wording
 from superglm.features.constraint import (
     CONSTRAINT_KINDS,
@@ -92,7 +97,9 @@ def wording(
     rule's there.
     """
     rules = rules_of(spec)
-    strong, weak = _strong_and_weak(rules, point, side)
+    strong, weak = _strong_and_weak(ended_rules(spec), point, side)
+    if strong[0] not in rules:  # the end of an interaction
+        return Wording(None, "interaction-free", None)
     axis = spec._stretch_end_value if isinstance(spec, OrderedCategorical) else float
 
     def span(rule: ConstraintSpec) -> tuple[float, float]:
@@ -188,7 +195,7 @@ def sentences(found: FoundChangePoint) -> Iterator[str]:
         yield f"{tied} fit equally well, to the fit's tolerance; the lowest is used."
     if found.changes_nothing:
         yield "The curve has this shape without the rules, so they change nothing."
-    if words and not found.no_stretch:
+    if words and words.alternative and not found.no_stretch:
         yield _cost(found.cost, words)
     if found.located:
         listed = ", ".join(map(at, found.about_as_well))

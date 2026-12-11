@@ -66,8 +66,26 @@ def points_of(spec: Any) -> tuple[Point, ...]:
 
 
 def finds_points(spec: Any) -> bool:
-    """Whether a term declares a jump, a kink or a break at a place the fit finds."""
-    return any(isinstance(p.at, ChangePoint) for p in getattr(spec, "_points", ()))
+    """Whether a term has a jump, kink, break or interaction's end at a place the fit finds."""
+    found = any(isinstance(p.at, ChangePoint) for p in getattr(spec, "_points", ()))
+    return found or bool(getattr(spec, "_stretches", ()))
+
+
+def yet_to_find(spec: Any) -> bool:
+    """Whether a term's fit has yet to find such a place, which columns of the design move with."""
+    return finds_points(spec) and getattr(spec, "_found", None) is None
+
+
+def note_stretches(specs: Mapping[Any, Any], interactions: Mapping[Any, Any]) -> None:
+    """Give each term its stretches in ``interactions`` that end at a change point."""
+    for spec in specs.values():
+        if getattr(spec, "_stretches", ()):
+            spec._stretches = ()
+    for name, interaction in interactions.items():
+        for parent, ends in zip(interaction.parent_names, getattr(interaction, "_stretch", ())):
+            if any(isinstance(end, ChangePoint) for end in ends or ()):
+                spec = specs[parent]
+                spec._stretches = (*getattr(spec, "_stretches", ()), (name, ends))
 
 
 def to_find(spec: Any) -> tuple[ChangePoint, ...]:

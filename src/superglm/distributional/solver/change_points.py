@@ -31,7 +31,7 @@ from superglm.distributional.solver.solver import (
 from superglm.features._change_point_rows import Positions, rows_at, without_always_level
 from superglm.features.change_point import Measure, Placements
 from superglm.features.constraint import declared_rules
-from superglm.features.points import to_find
+from superglm.features.points import yet_to_find
 from superglm.model.change_point_ops import on_wider_basis, place, with_found_columns
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
@@ -68,8 +68,8 @@ def search(
     """The fit at the change points found, or ``base`` where no position could be fitted.
 
     ``free`` is the fit the smoothing was chosen on, and ``base`` the fit under every rule that
-    ends at no change point, also returned where a jump or a kink is found: its design has no
-    column for one. The compiled groups are left with the rows of the fit returned. ``frame`` is
+    ends at no change point, also returned where a place is found that its design has no
+    column for. The compiled groups are left with the rows of the fit returned. ``frame`` is
     the rows fitted, ``data`` the family, the response and the likelihood plan, ``settings`` what
     ``free`` was solved with, and ``smoothed`` whether the fit chose its smoothing.
     """
@@ -89,7 +89,7 @@ def search(
         tolerance=(settings["config"] or DenseSolverConfig()).tolerance,
         smoothed=chosen,
     )
-    if ended is None or any(map(to_find, specs.values())):
+    if ended is None or any(map(yet_to_find, specs.values())):
         refits.put({})
         ended = base
     return ended
@@ -173,18 +173,27 @@ class _Refits:
         )
 
     def with_points(self, positions: Positions) -> _Refits:
-        """These fits with a column for every jump and kink that ``positions`` places."""
+        """These fits with the columns that ``positions`` places."""
+        if not self.moves:
+            return self
         compiled, start = [], []
         for state, built in zip(self.layout.predictors, self.compiled, strict=True):
             own = built.compiled
-            dm, groups = with_found_columns(
-                own.design, own.groups, own.specs, positions, self.frame
+            dm, groups, came = with_found_columns(
+                own.design, own.groups, own.specs, positions, self.frame, own
             )
-            compiled.append(replace(built, compiled=replace(own, design=dm, groups=tuple(groups))))
+            own = replace(own, design=dm, groups=tuple(groups))
+            placed = replace(built, compiled=own)
+            compiled.append(placed if own.again is None else _with_penalties(placed))
             beta = self.free.coefficients[state.coefficient_slice]
-            start.append(np.pad(beta, (0, dm.p - own.design.p)))
-        moved = np.concatenate(start)
-        return self if len(moved) == self.layout.n_coefficients else self._on(compiled, moved)
+            first = len(beta) - built.compiled.design.p
+            start += [beta[:first], np.append(beta[first:], 0.0)[came]]
+        return self._on(compiled, np.concatenate(start))
+
+    @property
+    def moves(self) -> bool:
+        """Whether the design's columns move with the places to find."""
+        return any(yet_to_find(spec) for *_, spec in terms_of(self.compiled).values())
 
     def unheld(self, name: str) -> _Refits:
         """These fits with the curve of ``name`` level only where a rule holds it at a position."""
@@ -198,14 +207,10 @@ class _Refits:
         )
         spec = without_always_level(spec)
         dm, groups, moved = on_wider_basis(design.design, design.groups, column, spec)
-        matrices = list(dm.group_matrices)
-        penalised: list[tuple[int, object]] = [*collect_reml_groups(groups, matrices)]
-        components = build_penalty_components(matrices, penalised, certified=True)
-        wide = replace(
-            design, design=dm, groups=tuple(groups), specs={**design.specs, column: spec}
-        )
         compiled = [*self.compiled]
-        compiled[i] = replace(built, compiled=wide, penalties=tuple(components))
+        specs = {**design.specs, column: spec}
+        wide = replace(design, design=dm, groups=tuple(groups), specs=specs)
+        compiled[i] = _with_penalties(replace(built, compiled=wide))
         beta, at = self.free.coefficients, state.coefficient_slice
         first = at.start + int(state.intercept_index is not None)
         start = np.concatenate([beta[:first], moved(beta[first : at.stop]), beta[at.stop :]])
@@ -214,8 +219,10 @@ class _Refits:
     def _on(self, compiled: Sequence[CompiledPredictor], start: np.ndarray) -> _Refits:
         """These fits on the designs ``compiled``, with the rule-free one found from ``start``."""
         layout = build_stacked_layout(compiled)
+        # An interaction on two levels has no penalty.
+        lambdas = {n: self.lambdas[n] for n in layout.penalty_names}
         face = self.free.coefficient_face
-        faces = () if face is None else face.component_names
+        faces = () if face is None else [n for n in face.component_names if n in lambdas]
         family, y, plan = self.data
         try:
             free = fit_dense_fixed_lambda(
@@ -223,7 +230,7 @@ class _Refits:
                 layout,
                 y,
                 plan,
-                layout.penalty_matrix({**self.lambdas, **dict.fromkeys(faces, 0.0)}),
+                layout.penalty_matrix({**lambdas, **dict.fromkeys(faces, 0.0)}),
                 initial=start,
                 coefficient_face=build_penalty_face(layout, faces) if faces else None,
                 **self.settings,
@@ -231,7 +238,8 @@ class _Refits:
         except (ValueError, DenseSolverError):
             free = None
         session = _DenseObservedReuseSession()
-        return replace(self, layout=layout, compiled=compiled, free=free, session=session)
+        fits = replace(self, layout=layout, compiled=compiled, lambdas=lambdas)
+        return replace(fits, free=free, session=session)
 
     def result(self, refit: Refit) -> Ended:
         return refit.fit
@@ -239,10 +247,10 @@ class _Refits:
     def publish(self, positions: Positions, refit: Refit) -> Ended:
         """The fit that ended at ``refit``, with its fitted rows.
 
-        One with a jump or a kink to find is fitted again with it typed, and needs none.
+        One with a place to find is fitted again with it typed, and needs none.
         """
         result, shape = refit.fit
-        if len(result.coefficients) != self.layout.n_coefficients:
+        if self.moves:
             return refit.fit
         self.put(positions)
         if result.eta is None:
@@ -257,7 +265,7 @@ class _Refits:
     def deviance(self, ended: Ended) -> float:
         return -2.0 * ended.result.log_likelihood
 
-    def criterion(self, ended: Ended) -> float:
+    def criterion(self, positions: Positions, ended: Ended) -> float:
         return -2.0 * ended.result.penalized_log_likelihood
 
     def changes_nothing(self) -> bool:
@@ -266,6 +274,16 @@ class _Refits:
         return rows is None or _is_feasible(
             rows.A, self.base.coefficients, rows.b, _QP_FEASIBILITY_TOL
         )
+
+
+def _with_penalties(built: CompiledPredictor) -> CompiledPredictor:
+    """A predictor with the penalties of its design."""
+    matrices = list(built.compiled.design.group_matrices)
+    penalised: list[tuple[int, object]] = [
+        *collect_reml_groups(list(built.compiled.groups), matrices)
+    ]
+    components = build_penalty_components(matrices, penalised, certified=True)
+    return replace(built, penalties=tuple(components))
 
 
 __all__ = ["Ended", "as_read", "search"]

@@ -151,6 +151,8 @@ predictor, in the fit and in `predict`, at any covariate value. With a log link
 that is a relativity of exactly 1.0. On a spline, the named end lies outside
 the stretch: `age.below(30)` is exactly 1.0 at 30 and above, `age.above(70)` is
 1.0 up to 70, and `age.within(25, 40)` is 1.0 at 25, at 40 and outside them.
+An end at `sg.change_point()` is
+[found by the fit](specify-features.md#declaring-terms).
 
 ### Worked example and how to read it
 

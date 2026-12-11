@@ -153,23 +153,6 @@ def test_a_slope_limit_refuses_a_change_point(declare, rule):
     sg.s("x", constraint=C.max_step(0.02, per=1).below(30) & C.decreasing.below(turn))
 
 
-@pytest.mark.parametrize(
-    "declare",
-    [
-        lambda t: sg.s("age").below(t),
-        lambda t: sg.s("age").within(20, t),
-        lambda t: sg.TensorInteraction("age", "power", stretch=((None, t), None)),
-    ],
-)
-def test_a_terms_stretch_refuses_a_change_point(declare):
-    with pytest.raises(
-        ValueError,
-        match=r"^(below|within)\(.*change_point\(\)\) is a stretch of a term ending at a change "
-        r"point, which is not fitted yet; give the stretch a number$",
-    ):
-        declare(sg.change_point())
-
-
 def test_one_stretch_takes_two_different_change_points():
     t = sg.change_point()
     with pytest.raises(ValueError, match="starts and ends at the same point"):

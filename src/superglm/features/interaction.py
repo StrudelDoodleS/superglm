@@ -609,6 +609,8 @@ class SplineCategorical:
     # Each parent's stretch, None for a parent the interaction covers whole. The class
     # default is what a term pickled before stretches reads.
     _stretch: tuple[Ends | None, Ends | None] = (None, None)
+    # The stretch as it prints once built, with the ends its fit found.
+    _read_stretch: tuple[Ends | None, Ends | None] | None = None
     # On a stretch, the non-base levels with no row of positive weight outside it: the
     # data do not separate such a level's own effect from its curve on the stretch.
     _levels_inside_only: tuple = ()
@@ -692,7 +694,8 @@ class SplineCategorical:
         Once built, with the ends the fit kept (``kept_stretch``).
         """
         inside = getattr(getattr(self, "_spline_spec", None), "_stretch_inside", None)
-        text = stretch_text(self.parent_names, self._stretch, (inside, None))
+        ends = self._read_stretch or self._stretch
+        text = stretch_text(self.parent_names, ends, (inside, None))
         if text is None:
             return None
         if self._levels_inside_only:
@@ -3017,6 +3020,8 @@ class TensorInteraction:
     # Each parent's stretch, None for a parent the interaction covers whole. The class
     # default is what a term pickled before stretches reads.
     _stretch: tuple[Ends | None, Ends | None] = (None, None)
+    # The stretch as it prints once built, with the ends its fit found.
+    _read_stretch: tuple[Ends | None, Ends | None] | None = None
     # On stretches of both parents, whether no row of positive weight lies on both at once:
     # every column of the term is then zero on the rows, and the data do not determine it.
     _no_row_inside: bool = False
@@ -3069,7 +3074,8 @@ class TensorInteraction:
         Once built, with the ends the fit kept (``kept_stretch``).
         """
         inside = [None if m is None else m.inside for m in (self._marginal1, self._marginal2)]
-        text = stretch_text(self.parent_names, self._stretch, (inside[0], inside[1]))
+        ends = self._read_stretch or self._stretch
+        text = stretch_text(self.parent_names, ends, (inside[0], inside[1]))
         if text is not None and self._no_row_inside:
             text += (
                 ". No row lies on both stretches at once, so the data do not determine this "

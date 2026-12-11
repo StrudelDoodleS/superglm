@@ -9,8 +9,9 @@ adapts those concerns in :mod:`superglm.dm_builder`, which calls
 from __future__ import annotations
 
 import copy
-from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from functools import partial
 from types import MappingProxyType
 from typing import Any, NamedTuple, cast
 
@@ -22,13 +23,14 @@ from superglm._group_matrix._group_matrix_bins import discretize_positive_suppor
 from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller
+from superglm.features._change_point_rows import stretch_at, stretches_to_find
 from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
 from superglm.features._spline_build import finish_penalties, qp_geometry, shape_engine
 from superglm.features._spline_penalties import structural_penalty_ranks
 from superglm.features._spline_runtime import bin_knots
 from superglm.features._spline_select import build_select_group_info
-from superglm.features._stretch import margins_on_stretches, placed_stretch, stretch_text
+from superglm.features._stretch import Ends, margins_on_stretches, placed_stretch, stretch_text
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import rules_of
 from superglm.features.factor_smooth import FactorSmooth
@@ -45,7 +47,7 @@ from superglm.features.ordered_categorical import (
     resolve_interaction_parent_of,
 )
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
-from superglm.features.points import of_term, points_block, points_of
+from superglm.features.points import of_term, points_block, points_of, support
 from superglm.features.spline import _BUILT_IN_SPLINES, _SPLINE_BUILD, _SplineBase
 from superglm.group_matrix import (
     DesignMatrix,
@@ -187,6 +189,38 @@ class CompiledPredictorDesign:
     # that term's scan pops them: scan scratch, left out of pickles, and an init
     # field so ``dataclasses.replace`` carries them.
     scan_codes: dict[str, NDArray] = field(default_factory=dict, repr=False, compare=False)
+    # Compiles the same rows again, for a fit with the end of an interaction to find; scratch too.
+    again: Callable[..., CompiledPredictorDesign] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def with_stretches(self, positions: Mapping[Any, Any]) -> CompiledPredictorDesign | None:
+        """The columns of the interactions whose ends are to find, with those at ``positions``."""
+        if self.again is None:
+            return None
+        specs, typed = dict(self.specs), {}
+        for name in dict.fromkeys(n for s in specs.values() for n, _ in stretches_to_find(s)):
+            ispec = typed[name] = copy.copy(self.interaction_specs[name])
+            ispec._stretch = tuple(
+                ends and stretch_at(specs[parent], ends, positions)
+                for parent, ends in zip(ispec.parent_names, ispec._stretch)
+            )
+        placed = self.again(
+            specs=specs,
+            feature_order=[],
+            interaction_specs=typed,
+            interaction_order=list(typed),
+            pending_interactions=[],
+            own_specs=False,
+        )
+        return replace(
+            placed, interaction_specs={**self.interaction_specs, **placed.interaction_specs}
+        )
+
+    def on_rows(self, kept: NDArray) -> CompiledPredictorDesign:
+        """The design on the rows ``kept``, as it is when compiled again."""
+        again = self.again and (lambda **terms: cast(Any, self.again)(**terms).on_rows(kept))
+        return replace(self, design=self.design.row_subset(kept), again=again)
 
     @property
     def left_out(self) -> list[NDArray[np.intp]]:
@@ -195,7 +229,7 @@ class CompiledPredictorDesign:
         return [rows for record in curves for ranges in record[3:] for rows in ranges]
 
     def __getstate__(self) -> dict[str, Any]:
-        return {k: v for k, v in self.__dict__.items() if k != "scan_codes"}
+        return {k: v for k, v in self.__dict__.items() if k not in ("scan_codes", "again")}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
@@ -741,13 +775,26 @@ def _place_stretches(
             continue
         name = f"Interaction {iname!r}"
         ends: list[_Placed | None] = []
+        read: list[Ends | None] = []
         for parent, declared in zip(ispec.parent_names, stretch):
             if declared is None:
                 ends.append(None)
+                read.append(None)
                 continue
             spec = build.specs[parent]
-            _, x = resolve_interaction_parent_of(ispec, spec, build.X.column_array(parent))
-            ends.append(placed_stretch(parent, spec, x, build.weight(ispec), declared, name=name))
+            column = build.X.column_array(parent)
+            _, x = resolve_interaction_parent_of(ispec, spec, column)
+            if isinstance(spec, _SplineBase) and stretches_to_find(spec):
+                weight = build.weight(ispec)
+                spec._support = support(
+                    spec, column, np.ones(len(column)) if weight is None else weight
+                )
+            found = getattr(spec, "_found", None)
+            reports = [] if found is None else found.reports.values()
+            at = stretch_at(spec, declared, {r.point: r.position for r in reports})
+            read.append(stretch_at(spec, declared, {r.point: r.shown(r.position) for r in reports}))
+            ends.append(placed_stretch(parent, spec, x, build.weight(ispec), at, name=name))
+        ispec._read_stretch = stretch = (read[0], read[1])
         key = (type(ispec), frozenset(zip(ispec.parent_names, ends)))
         if key in owners:
             raise ValueError(
@@ -1092,6 +1139,7 @@ def compile_predictor_design(
     spec graph, as a frozen predictor needs; scalar SuperGLM passes ``False``
     for ``build_design_matrix``'s in-place contract.
     """
+    again = partial(compile_predictor_design, **locals())
     # dm_builder imports this module at module scope, so these stay local:
     # hoisted, they raise a partially-initialized-module ImportError.
     from superglm.dm_builder import (
@@ -1217,6 +1265,7 @@ def compile_predictor_design(
         interaction_specs=MappingProxyType(interaction_specs),
         interaction_order=tuple(interaction_order),
         separation_records=tuple(assembly.separation_records),
+        again=again if any(map(stretches_to_find, specs.values())) else None,
     )
     compiled.scan_codes.update(assembly.scan_codes)
     return compiled

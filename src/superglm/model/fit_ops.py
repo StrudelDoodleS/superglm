@@ -34,10 +34,10 @@ from superglm.distributions import (
     scale_is_known,
     weighted_log_likelihood,
 )
-from superglm.features._change_point_rows import change_points_of
+from superglm.features._change_point_rows import change_points_of, stretches_to_find
 from superglm.features.change_point import Placement, Placements
 from superglm.features.interaction import declared_group_names
-from superglm.features.points import finds_points, to_find
+from superglm.features.points import finds_points, note_stretches, to_find
 from superglm.links import Link, stabilize_eta
 from superglm.model import change_point_ops, path_ops, runtime_canonicalize
 from superglm.model.fit_state import (
@@ -1673,7 +1673,7 @@ def _reject_monotone_fit_conflicts(model, penalty, has_lambda1_targets) -> None:
     selects = penalty.lambda1 is not None and penalty.lambda1 > 0 and has_lambda1_targets
     if selects and any(map(finds_points, model._specs.values())):
         raise NotImplementedError(
-            "the place of a jump or a kink is not found with selection_penalty > 0; set "
+            "the place of a jump, a kink or a stretch is not found with selection_penalty > 0; set "
             "selection_penalty=0, or type the place"
         )
     if selects and constrained:
@@ -1738,9 +1738,11 @@ def _validate_rule_fit_conflicts(model) -> None:
 def _await_change_points(model, X=None, y=None, refit=None) -> None:
     """Set where each change point of this fit stands: all waiting, or None without one.
 
-    Where jumps or kinks have places to find, ``refit`` first fits a copy of the model without
-    them, the places are found at its smoothing, and the model then has them typed.
+    Where jumps, kinks or interactions have places to find, ``refit`` first fits a copy of the
+    model (``find_points``), the places are found at its smoothing, and the model then has them
+    typed.
     """
+    note_stretches(model._specs, model._interaction_specs)
     finds = any(map(finds_points, model._specs.values()))
     if finds and model._change_points is not None:
         return  # this call has looked
@@ -2130,6 +2132,11 @@ def _fit_path_in_workspace(
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _validate_rule_fit_conflicts(model)
     _await_change_points(model)
+    if ends := [repr(n) for spec in model._specs.values() for n, _ in stretches_to_find(spec)]:
+        raise ValueError(
+            f"fit_path() looks for no place, and {', '.join(ends)} ends at one the fit finds; "
+            "type the place, or refit with fit() or fit_reml()"
+        )
     for point in model._change_points or ():
         model._change_points.move(point, Placement("not_searched"))
     for spec in model._specs.values():

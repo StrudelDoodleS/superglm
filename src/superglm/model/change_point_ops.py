@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property, partial
 from operator import attrgetter
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 import numpy as np
@@ -35,6 +36,7 @@ from superglm.features._change_point_rows import (
     change_point_rows,
     change_points_of,
     combinations,
+    interaction_ends,
     joined,
     keeps_typed_rows,
     kinds_at,
@@ -42,6 +44,7 @@ from superglm.features._change_point_rows import (
     rows_at,
     searched,
     stretch,
+    stretches_to_find,
     where_it_asks_nothing,
     without_always_level,
 )
@@ -67,13 +70,17 @@ from superglm.features.change_point import (
     Reference,
     Wording,
 )
-from superglm.features.constraint import ConstraintRules, _fmt, rules_of
+from superglm.features.constraint import ConstraintRules, _fmt, reaches_interactions, rules_of
 from superglm.features.ordered_categorical import OrderedCategorical
-from superglm.features.points import columns, to_find, with_places
+from superglm.features.points import columns, to_find, with_places, yet_to_find
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.links import stabilize_eta
 from superglm.model.fit_state import configured_lambda2
-from superglm.model.reml_setup import collect_reml_groups
+from superglm.model.reml_setup import (
+    collect_reml_groups,
+    restore_qp_constraints,
+    strip_qp_constraints,
+)
 from superglm.reml.penalty_algebra import build_penalty_context, build_penalty_matrix
 from superglm.solvers import change_point_search
 from superglm.solvers.centered_system import CenteredSystem, build_centered_system
@@ -97,6 +104,7 @@ from superglm.solvers.working_rows import coefficient_working_rows
 from superglm.types import GroupSlice, stack_group_constraints
 
 if TYPE_CHECKING:
+    from superglm._predictor_compiler import CompiledPredictorDesign
     from superglm.features.change_point import Placements
     from superglm.solvers.pirls import PIRLSResult
 
@@ -163,9 +171,10 @@ def search(
 
 
 def find_points(model, first, X, y) -> None:
-    """Type the places of a model's jumps and kinks, found from ``first``, its fit without them.
+    """Type the places of a model's jumps, kinks and interactions, found from its fit ``first``.
 
-    Every other change point is found with them, at that fit's smoothing.
+    That has no jump or kink to find, and an interaction with an end to find on the widest
+    stretch on offer. Every other change point is found with them, at that fit's smoothing.
     """
     del first._change_points_wait
     search(
@@ -195,18 +204,50 @@ def type_places(placements: Placements, built: Mapping[Any, Any], specs: Mapping
 
 
 def with_found_columns(
-    dm: DesignMatrix, groups: Sequence[GroupSlice], specs: Mapping[Any, Any], positions, X
-) -> tuple[DesignMatrix, list[GroupSlice]]:
-    """A design and its groups with a column for each jump and kink ``positions`` places."""
-    matrices, placed, p = list(dm.group_matrices), [replace(group) for group in groups], dm.p
+    dm: DesignMatrix,
+    groups: Sequence[GroupSlice],
+    specs: Mapping[Any, Any],
+    positions: Positions,
+    X: Any,
+    compiled: CompiledPredictorDesign | None,
+) -> tuple[DesignMatrix, list[GroupSlice], NDArray]:
+    """A design and its groups with the columns that ``positions`` places.
+
+    Those are one for each jump and kink, and the interactions of ``compiled``, if given, that
+    end at them. Beside them, the column of ``dm`` that each column is, or ``dm.p`` for those.
+    """
+    matrices: list[Any] = []
+    placed, p, came = [], 0, [np.arange(0)]
+    again = None if compiled is None else compiled.with_stretches(positions)
+    moved: dict[str, Any] = {}
+    if again is not None:
+        moved = {g.name: (g, m) for g, m in zip(again.groups, again.design.group_matrices)}
+    for old, held in zip(groups, dm.group_matrices, strict=True):
+        group, matrix = moved.get(old.name, (old, held))
+        if hasattr(held, "tensor_id"):
+            matrix.tensor_id = held.tensor_id
+        kept = matrix is held
+        came.append(np.arange(old.start, old.end) if kept else np.full(group.size, dm.p))
+        placed.append(replace(group, start=p, end=p + group.size))
+        matrices.append(matrix)
+        p += group.size
+    if again is not None and any(map(reaches_interactions, specs.values())):
+        design = SimpleNamespace(
+            _groups=placed,
+            _dm=DesignMatrix(matrices, dm.n, p),
+            _specs=specs,
+            _interaction_specs=again.interaction_specs,
+        )
+        restore_qp_constraints(design, strip_qp_constraints(placed))
     for name, spec in specs.items():
         if n := len(to_find(spec)):
             found = columns(with_places(spec, positions), X.column_array(name))[:, -n:]
             block = GroupSlice(f"{name}:found", p, p + n, penalized=False)
             placed.append(replace(block, feature_name=name, subgroup_type="found"))
             matrices.append(DenseGroupMatrix(found))
+            came.append(np.full(n, dm.p))
             p += n
-    return DesignMatrix(matrices, dm.n, p), placed
+    return DesignMatrix(matrices, dm.n, p), placed, np.concatenate(came)
 
 
 class Fits(Protocol):
@@ -224,7 +265,7 @@ class Fits(Protocol):
     def result(self, refit: Refit) -> Any: ...
     def publish(self, positions: Positions, refit: Refit) -> Any: ...
     def deviance(self, result: Any, /) -> float: ...
-    def criterion(self, result: Any, /) -> float: ...
+    def criterion(self, positions: Positions, result: Any, /) -> float: ...
     def changes_nothing(self) -> bool: ...
 
 
@@ -232,7 +273,7 @@ class _Sought(NamedTuple):
     """The change points of a model's built terms, and the positions a fit tries them at.
 
     ``on`` holds the terms each is on, by name, ``kinds`` what their curves have there, and
-    ``side`` where its stronger rule is; one that moves a column takes the best fit.
+    ``side`` where its stronger rule is; a jump or a kink takes the best fit.
     ``placed`` is keyed by each position's place among its change point's, lowest first.
     """
 
@@ -258,7 +299,17 @@ def _sought(specs: Mapping[Any, Any]) -> _Sought:
         on,
         kinds,
         {
-            point: "free" if kinds[point] else nesting([rules_of(x) for x in specs.values()], point)
+            point: "free"
+            if kinds[point] & {"jump", "kink", "break"}
+            else nesting(
+                [
+                    rules
+                    for x in specs.values()
+                    for rules in (rules_of(x), interaction_ends(x))
+                    if any(point in rule.stretch for rule in rules)
+                ],
+                point,
+            )
             for point, specs in on.items()
         },
         possible,
@@ -294,6 +345,8 @@ def place(
 
     def unasked(combination: Combination, i: int) -> Refit:
         point, on = points[i]
+        if sought.kinds[point]:
+            return Refit("failed")  # no cost is said where an interaction ends too
         positions, fits = placed[combination], refits
         for name in on:
             fits = fits.unheld(name) if held[name] else fits
@@ -436,8 +489,9 @@ class _Refits:
 
     def at(self, positions: Positions, *, in_full: bool = False) -> Refit:
         """The fit at ``positions``, by steps or the solver, and what it takes to publish it."""
-        end, fits = Settled(), self.with_points(positions)
+        end = Settled()
         try:
+            fits = self.with_points(positions)
             fits.put(positions)
             if not in_full and (refit := fits.stepped(self)) is not None:
                 return refit
@@ -474,27 +528,35 @@ class _Refits:
 
     @cached_property
     def held(self) -> tuple[NDArray, NDArray, NDArray, CenteredSystem]:
-        """What every place starts from at ``base``: its predictor, weights, score and system."""
+        """What every place starts from at ``base``: predictor, weights, residual and system."""
         dm = self.model._dm
         eta = linear_predictor(dm, self.base, self.offset)
         _, w, residual = self.scored(eta)
         system = build_centered_system(dm=dm, W=w, z_off=residual, penalty=self.penalty)
-        return eta, w, w * residual, system
+        return eta, w, residual, system
 
     def stepped(self, shared: _Refits) -> Refit | None:
         """The fit by Newton steps that keep the Hessian of ``shared``, or None where they stall.
 
-        The modified Newton method (Kelley 1995, section 5.4). ``gain`` is a step's square in the
-        Hessian's norm, what it takes off a quadratic criterion. They end at a small one, whose
-        criterion is read off the quadratic, and stall at one over a quarter of the one before.
+        The modified Newton method (Kelley 1995, section 5.4). An interaction's columns are its
+        own at a place, and so is the Hessian, at the weights of ``shared``. ``gain`` is a step's
+        square in the Hessian's norm, what it takes off a quadratic criterion. They end at a small
+        one, whose criterion is read off the quadratic, and stall at one over a quarter of the one
+        before.
         """
         base, model, dm, penalty = self.base, self.model, self.model._dm, self.penalty
         if not base.converged or on_likelihood_rows(base) or base.direct_backend == "structured":
             return None
         outside = pair_of(model._distribution, model._link).predictor_violation
-        eta, w, rows, system = shared.held
-        n_shared, p = len(shared.model._dm.group_matrices), len(system.mean_x)
+        eta, w, residual, system = shared.held
+        n_shared = len(shared.model._dm.group_matrices)
         new = [z for block in dm.group_matrices[n_shared:] for z in block.M.T]
+        moved = any(map(stretches_to_find, model._specs.values()))
+        if moved:  # the first step is to the working response there, from a predictor not there
+            start, new = linear_predictor(dm, base, self.offset), []
+            eta, residual = start, residual + eta - start
+            system = build_centered_system(dm=dm, W=w, z_off=residual, penalty=penalty)
+        rows, p = w * residual, len(system.mean_x)
         mean = np.append(system.mean_x, [w @ z / system.sum_w for z in new])
         score = np.append(system.rhs, [(z - m) @ rows for z, m in zip(new, mean[p:])])
         gram = np.pad(system.data_gram, (0, len(new)))
@@ -540,31 +602,32 @@ class _Refits:
         return Refit("converged", float(rise), Settled(result, active, True))
 
     def with_points(self, positions: Positions) -> _Refits:
-        """These fits with a column for every jump and kink that ``positions`` places."""
-        model, base = copy.copy(self.model), self.base
-        if not any(map(to_find, model._specs.values())):
+        """These fits with the columns that ``positions`` places."""
+        model = copy.copy(self.model)
+        if not any(map(yet_to_find, model._specs.values())):
             return self
-        model._dm, model._groups = with_found_columns(
-            model._dm, model._groups, model._specs, positions, self.X
+        dm, groups, compiled = model._dm, model._groups, getattr(model, "_compiled", None)
+        model._dm, model._groups, came = with_found_columns(
+            dm, groups, model._specs, positions, self.X, compiled
         )
-        beta = np.pad(base.beta, (0, model._dm.p - len(base.beta)))
-        base = replace(base, beta=beta, centred_intercept=None, state_center=None)
-        return _Refits(
-            model, base, self.base_mu, self.y, self.weights, self.offset, **self.settings
-        )
+        return self._on(model, np.append(self.base.beta, 0.0)[came])
 
     def unheld(self, name: Any) -> _Refits:
         """These fits with the curve of ``name`` level only where a rule holds it at a position."""
-        model, base = copy.copy(self.model), self.base
+        model = copy.copy(self.model)
         spec = without_always_level(model._specs[name])
         model._specs = {**model._specs, name: spec}
         model._dm, model._groups, moved = on_wider_basis(model._dm, model._groups, name, spec)
+        return self._on(model, moved(self.base.beta))
+
+    def _on(self, model: Any, start: NDArray) -> _Refits:
+        """These fits on the design of ``model``, from ``start``."""
         settings = dict(self.settings)
         if settings["reml_penalties"] is not None:
             matrices = list(model._dm.group_matrices)
             penalised = collect_reml_groups(model._groups, matrices)
             settings["reml_penalties"], *_ = build_penalty_context(matrices, penalised)
-        base = replace(base, beta=moved(base.beta), centred_intercept=None, state_center=None)
+        base = replace(self.base, beta=start, centred_intercept=None, state_center=None)
         return _Refits(model, base, self.base_mu, self.y, self.weights, self.offset, **settings)
 
     def result(self, refit: Refit) -> PIRLSResult:
@@ -573,9 +636,9 @@ class _Refits:
     def publish(self, positions: Positions, refit: Refit) -> PIRLSResult:
         """The solver's fit at ``positions``, with every statistic.
 
-        One with a jump or a kink to find is fitted again (``find_points``), and needs none.
+        One with a place to find is fitted again (``find_points``), and needs none.
         """
-        if any(map(to_find, self.model._specs.values())):
+        if any(map(yet_to_find, self.model._specs.values())):
             return refit.fit.result
         end = self.at(positions, in_full=True).fit or refit.fit
         result, *_ = self.solve(**_start(end.result), _settled=end)
@@ -601,9 +664,9 @@ class _Refits:
     def deviance(self, result: PIRLSResult) -> float:
         return result.deviance
 
-    def criterion(self, result: PIRLSResult) -> float:
-        curve = result.beta[: len(self.penalty)]  # past it, a jump or a kink, with no penalty
-        return float(result.deviance + curve @ self.penalty @ curve)
+    def criterion(self, positions: Positions, result: PIRLSResult) -> float:
+        penalty = self.with_points(positions).penalty
+        return float(result.deviance + result.beta @ penalty @ result.beta)
 
     def changes_nothing(self) -> bool:
         """Whether the base fit meets the rows the groups hold."""
@@ -680,8 +743,10 @@ def _reports(
     found = None if outcome.chosen is None else placed[outcome.chosen]
     reference = None
     if outcome.reference is not None:
-        criterion = refits.criterion(fits[outcome.reference])
-        reference = Reference(placed[outcome.reference], criterion)
+        best = placed[outcome.reference]
+        with quiet_warnings():  # its design is compiled again
+            criterion = refits.criterion(best, fits[outcome.reference])
+        reference = Reference(best, criterion)
     named = {point: next(iter(on.items())) for point, on in sought.on.items()}
     figures = {
         point: _figures(spec, point, possible[name]) for point, (name, spec) in named.items()
@@ -788,12 +853,15 @@ def _words(
 ) -> Wording:
     """The words for a nested ``point`` of the terms ``on`` whose cost is read at ``positions``."""
 
+    ends_too = any(kinds_at(spec, point) for spec in on.values())
+
     def words(spec: Any) -> Wording:
         words = wording(spec, point, side, positions)
         asks_nothing = where_it_asks_nothing(spec, point, positions) in searched
         return words._replace(
             requirement=None if asks_nothing else words.requirement,
-            shortest=_rounded(words.shortest, positions, figures),
+            shortest=words.shortest and _rounded(words.shortest, positions, figures),
+            alternative=None if ends_too else words.alternative,
         )
 
     each = {name: words(spec) for name, spec in on.items()}
