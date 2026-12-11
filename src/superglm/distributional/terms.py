@@ -109,6 +109,7 @@ from superglm.distributional.posterior import (
     simultaneous_critical_value,
 )
 from superglm.distributional.prediction_design import (
+    DesignRows,
     _required_columns,
     build_feature_rows,
     build_predictor_design,
@@ -136,6 +137,7 @@ from superglm.solvers._structured.arrow import (
     kept,
     principal_block,
     retained_form,
+    row_forms,
     square_trace,
 )
 from superglm.stats.wood_pvalue import term_test_basis, wood_test_smooth
@@ -306,7 +308,7 @@ class _PreparedTermEffect:
     x: NDArray[np.float64] | None
     levels: tuple[str, ...] | None
     special: tuple[bool, ...] | None
-    design: NDArray[np.float64]
+    design: DesignRows
     # The term's own columns at its reference, which ``design`` is measured from.
     anchor: NDArray[np.float64]
     columns: NDArray[np.intp]
@@ -783,7 +785,7 @@ def _sweep(
 
 
 def _reference_row(
-    spec: Any, levels: tuple[str, ...] | None, design: NDArray[np.float64]
+    spec: Any, levels: tuple[str, ...] | None, design: DesignRows
 ) -> NDArray[np.float64]:
     """The row of ``design``, one row per level, at the term's reference level; else zeros.
 
@@ -793,7 +795,8 @@ def _reference_row(
     base = getattr(spec, "_base_level", None)
     if levels is None or base is None or str(base) not in levels:
         return np.zeros(design.shape[1], dtype=np.float64)
-    return design[levels.index(str(base))]
+    at = levels.index(str(base))
+    return np.asarray(design[at : at + 1])[0]
 
 
 def _numeric_anchor(
@@ -842,7 +845,7 @@ def _reference_design(
         return zeros
     if reference is None:
         evaluation, _, levels = _sweep(fitted, frame, parameter, term, 2)
-        return _reference_row(spec, levels, _term_design(fitted, evaluation, state, *term_slices))
+        return _reference_row(spec, levels, _term_rows(fitted, evaluation, state, *term_slices))
     base = getattr(spec, "_base_level", None)
     names = [str(level) for level in domain]
     if base is None or str(base) not in names:
@@ -860,12 +863,12 @@ def _reference_design(
     return _term_design(fitted, evaluation, state, *term_slices)[0]
 
 
-def _term_design(
+def _term_rows(
     fitted: Any,
     evaluation_frame: FrameLike | EagerFrame,
     state: Any,
     *term_slices: slice,
-) -> NDArray[np.float64]:
+) -> DesignRows:
     """Return the term's own columns of its predictor's local design.
 
     Several slices are laid side by side in the order given, which is how a
@@ -875,12 +878,17 @@ def _term_design(
     """
     local = build_predictor_design(evaluation_frame, _compiled_predictor(fitted, state.name), state)
     offset = state.coefficient_slice.start
-    return np.hstack(
-        [
-            np.asarray(local[:, block.start - offset : block.stop - offset], dtype=np.float64)
-            for block in term_slices
-        ]
-    )
+    return local.part(*(slice(block.start - offset, block.stop - offset) for block in term_slices))
+
+
+def _term_design(
+    fitted: Any,
+    evaluation_frame: FrameLike | EagerFrame,
+    state: Any,
+    *term_slices: slice,
+) -> NDArray[np.float64]:
+    """``_term_rows`` as a matrix."""
+    return np.asarray(_term_rows(fitted, evaluation_frame, state, *term_slices))
 
 
 def _coefficient_columns(*term_slices: slice) -> NDArray[np.intp]:
@@ -890,8 +898,8 @@ def _coefficient_columns(*term_slices: slice) -> NDArray[np.intp]:
     )
 
 
-def _band_variance(design: NDArray[np.float64], block: NDArray[np.float64]) -> NDArray[np.float64]:
-    variance = np.einsum("ij,jk,ik->i", design, block, design, optimize=True)
+def _band_variance(design: DesignRows, block: Matrix) -> NDArray[np.float64]:
+    variance = row_forms(block)(design)
     tolerance = 64.0 * np.finfo(float).eps * max(1.0, float(np.max(np.abs(variance), initial=0.0)))
     if np.any(variance < -tolerance):
         raise ValueError("a term band variance is materially negative")
@@ -1045,12 +1053,12 @@ def _prepare_term_effect(
     beside = _block_beside(fitted, parameter, term)
     names = (qualified,) if beside is None else (qualified, beside)
     blocks = tuple(fitted.layout.term_slices[name] for name in names)
-    design = _term_design(fitted, evaluation, state, *blocks)
+    design = _term_rows(fitted, evaluation, state, *blocks)
     if _term_kind(spec) == "numeric":
         anchor = _numeric_anchor(fitted, frame, parameter, term, state, *blocks)
     else:
         anchor = _reference_row(spec, levels, design)
-    design = design - anchor
+    design = design.less(anchor)
     columns = _coefficient_columns(*blocks)
     beta = np.asarray(fitted.coefficients, dtype=np.float64)
     effect = design @ beta[columns]
@@ -1125,11 +1133,15 @@ def _term_effect_from_covariance(
     design = prepared.design
     columns = prepared.columns
     effect = prepared.effect
-    se = (
-        np.full(effect.shape, np.nan)
-        if prepared.withheld
-        else np.sqrt(_band_variance(design, matrix[np.ix_(columns, columns)]))
-    )
+    if prepared.withheld:
+        se = np.full(effect.shape, np.nan)
+    else:
+        whole = slice(int(columns[0]), int(columns[-1]) + 1)
+        if whole.stop - whole.start == len(columns):
+            block = principal_block(matrix, whole)
+        else:
+            block = matrix[np.ix_(columns, columns)]
+        se = np.sqrt(_band_variance(design, block))
     separated = prepared.separated
     if separated is not None:
         se[separated] = np.nan

@@ -32,7 +32,7 @@ from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.offsets import prediction_offsets, shape_fit_offsets, sources_of
-from superglm.distributional.prediction_design import map_design_blocks
+from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.splice import Splice, _aligned, _split_offsets
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
@@ -683,8 +683,8 @@ def _book_mean_shape(fitted: Any, state: Any, book: _Book) -> tuple[float, NDArr
     beta = fitted.coefficients[state.coefficient_slice]
     share = book.weights / book.weights.sum()
 
-    def block(rows: slice, local: Mapping[str, NDArray]) -> tuple[Any, ...]:
-        design = local[state.name]
+    def block(rows: slice, local: Mapping[str, DesignRows]) -> tuple[Any, ...]:
+        design = np.asarray(local[state.name])
         eta = design @ beta + offset[rows]
         values = state.link.inverse(eta)
         slope = share[rows] * state.link.deriv_inverse(eta)

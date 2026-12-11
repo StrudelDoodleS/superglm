@@ -461,19 +461,10 @@ class ArrowInverse(_Blocks):
             self,
             A=self.A[np.ix_(within, within)],
             C=self.C[:, within],
-            root=None,
+            root=self.border_root()[within],
             small_indices=self.small_indices[within] - columns.start,
             structured_indices=self.structured_indices - columns.start,
         )
-
-    def quadratic_forms(self, rows: NDArray) -> NDArray:
-        """``x' M x`` of each row ``x``, read at the levels it has: one, of a factor's row."""
-        small, large = rows[:, self.small_indices], rows[:, self.levels]
-        at, level = np.divmod(np.flatnonzero(large != 0.0), len(self.d))
-        large = scipy.sparse.csr_array((large[at, level], (at, level)), shape=large.shape)
-        spread = large @ self.spread
-        beside = np.einsum("ij,ij->i", small @ self.A + 2.0 * (large @ self.C), small)
-        return beside + large.power(2) @ self.pivots + np.einsum("ij,ij->i", spread, spread)
 
     def draws(self, normals: NDArray) -> NDArray:
         """A draw of ``N(0, M)`` from each row of standard normals.
@@ -984,11 +975,21 @@ def quadratic_form(matrix: Matrix, values: NDArray) -> float:
     return float(values @ matrix @ values)
 
 
-def quadratic_forms(matrix: Matrix, rows: NDArray) -> NDArray:
-    """``x' M x`` of each row ``x``."""
-    if isinstance(matrix, ArrowInverse):
-        return matrix.quadratic_forms(rows)
-    return np.einsum("ij,ij->i", rows @ matrix, rows)
+def row_forms(matrix: Matrix) -> Callable[[Any], NDArray]:
+    """``x' M x`` of each row ``x`` of some ``DesignRows``.
+
+    An arrow's inverse is ``D + W W'``, ``D`` its pivots at the levels: ``sum(D x^2) + |x' W|^2``.
+    """
+    if not isinstance(matrix, ArrowInverse):
+        return lambda rows: rows.quadratic_forms(matrix)
+    columns, own = matrix._border_columns(), np.zeros(len(matrix))
+    own[matrix.structured_indices] = matrix.pivots
+
+    def forms(rows: Any) -> NDArray:
+        product = rows @ columns
+        return rows.squares() @ own + np.einsum("ij,ij->i", product, product)
+
+    return forms
 
 
 def retained_form(matrix: Matrix, values: NDArray, tolerance: float) -> tuple[float, int]:
@@ -1042,7 +1043,7 @@ __all__ = [
     "principal_block",
     "proved_indefinite",
     "quadratic_form",
-    "quadratic_forms",
+    "row_forms",
     "raised",
     "reads_in_full",
     "retained_form",

@@ -46,7 +46,7 @@ from superglm.distributional.checks.compare import response_mismatch
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.observation import BoundPair, CensoredRows
 from superglm.distributional.posterior import CovarianceKind, posterior_covariance
-from superglm.distributional.prediction_design import map_design_blocks
+from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.response import response_spec
 from superglm.evaluation._moments import PairedUnits, paired_summary
 from superglm.evaluation.bounded import fitted_model, paired_bounded_scores
@@ -437,10 +437,11 @@ def _link_variances(
     blocks = (matrix[scale, scale], matrix[shape, shape], matrix[shape, scale])
     out = np.empty((3, len(frame)), dtype=np.float64)
 
-    def quadratic_forms(rows: slice, local: dict[str, NDArray]) -> None:
+    def quadratic_forms(rows: slice, local: dict[str, DesignRows]) -> None:
+        designs = np.asarray(local["scale"]), np.asarray(local["shape"])
         # Rows with one design row share its forms, taken once per distinct row of the block.
-        first, inverse, _ = _row_groups([*local["scale"].T, *local["shape"].T])
-        x, z = local["scale"][first], local["shape"][first]
+        first, inverse, _ = _row_groups([*designs[0].T, *designs[1].T])
+        x, z = designs[0][first], designs[1][first]
         out[0, rows] = np.einsum("ij,ij->i", x @ blocks[0], x)[inverse]
         out[1, rows] = np.einsum("ij,ij->i", z @ blocks[1], z)[inverse]
         out[2, rows] = np.einsum("ij,ij->i", z @ blocks[2], x)[inverse]

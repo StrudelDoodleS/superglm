@@ -35,6 +35,7 @@ from superglm.distributional._score import ScoreUnits
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.model import fit_dense_distributional
 from superglm.distributional.posterior import link_standard_errors, posterior_draws
+from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
@@ -72,10 +73,10 @@ from superglm.solvers._structured.arrow import (
     largest_column_norm,
     principal_block,
     proved_indefinite,
-    quadratic_forms,
     raised,
     retained_form,
     row_counts,
+    row_forms,
     row_maxima,
     square_trace,
 )
@@ -806,6 +807,12 @@ def _parts(seed=3, level_penalty=0.4):
     return 0.5 * (border + border.T), strip, diagonal
 
 
+def _rows(others, levels):
+    """Rows of a design beside an arrow: the other columns, and each row's level or ``-1``."""
+    columns = np.delete(np.arange(BORDER + COUNT), np.arange(FIRST, FIRST + COUNT))
+    return DesignRows(others, columns, (np.where(levels < 0, -1, FIRST + levels),), BORDER + COUNT)
+
+
 def _arrow(seed=3, level_penalty=0.4):
     return Arrow.at(*_parts(seed, level_penalty), FIRST)
 
@@ -948,17 +955,15 @@ def test_an_inverse_answers_as_its_array():
     inverse = found.pseudo_inverse()
     full, influence = inverse.full, np.linalg.solve(matrix.toarray(), data.toarray())
     rng = np.random.default_rng(4)
-    rows = rng.normal(size=(40, len(full)))
-    rows[:, matrix.levels] = np.eye(COUNT)[rng.integers(COUNT, size=40)]
-    rows[0, matrix.levels] = rng.normal(size=COUNT)  # a row of several levels
+    rows = _rows(rng.normal(size=(40, BORDER)), rng.integers(-1, COUNT, size=40))
     for columns in (
         slice(0, len(full)), slice(0, FIRST + COUNT), slice(FIRST, len(full)), slice(0, FIRST)
     ):  # fmt: skip
         block, expected = principal_block(inverse, columns), full[columns, columns]
         np.testing.assert_array_equal(np.asarray(block), expected)
         np.testing.assert_allclose(
-            quadratic_forms(block, rows[:, columns]),
-            quadratic_forms(expected, rows[:, columns]),
+            row_forms(block)(rows.part(columns)),
+            row_forms(expected)(rows.part(columns)),
             rtol=1e-12,
         )
     root = inverse.draws(np.eye(len(full)))
@@ -1245,12 +1250,8 @@ def test_a_subspace_of_an_arrow_answers_as_its_array(whole):
     )
     np.testing.assert_allclose(lifted.full, inverse, atol=1e-11)
     np.testing.assert_allclose(lifted @ outer, inverse @ outer, atol=1e-11)
-    rows = np.hstack(
-        (rng.normal(size=(COUNT, FIRST)), np.eye(COUNT), np.ones((COUNT, BORDER - FIRST)))
-    )
-    np.testing.assert_allclose(
-        quadratic_forms(lifted, rows), quadratic_forms(inverse, rows), rtol=1e-9
-    )
+    rows = _rows(rng.normal(size=(COUNT, BORDER)), np.arange(COUNT))
+    np.testing.assert_allclose(row_forms(lifted)(rows), row_forms(inverse)(rows), rtol=1e-9)
     root = lifted.draws(np.eye(len(full)))
     np.testing.assert_allclose(root.T @ root, inverse, atol=1e-11)
     data = _arrow(level_penalty=0.0)
