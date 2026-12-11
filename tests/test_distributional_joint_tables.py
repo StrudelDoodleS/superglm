@@ -401,9 +401,10 @@ def _counted_natural(monkeypatch, family_type):
     return asked
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("frequency", (False, True), ids=("prior", "frequency"))
 def test_negative_binomial_compiled_rows_read_what_the_natural_route_forms(monkeypatch, frequency):
-    """Geometry, likelihood and factorial carrier, with offsets on both predictors and means
+    """Pins the geometry, likelihood and factorial carrier, with offsets on both predictors and means
     near a claim frequency's, and no row read by the natural route. Mutation checks: report no
     carrier, or flip the size score's sign, and this fails; without the family's hook every
     pass asks the natural route for its rows."""
