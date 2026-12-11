@@ -400,6 +400,20 @@ def test_two_interactions_hold_together():
     assert owner.constraints.n_constraints == own * (1 + 7 * 3)
 
 
+@pytest.mark.parametrize("seed", [13, 22, 23, 32])
+def test_a_rule_the_data_run_against_fits_as_well_as_no_curve(seed):
+    """Nearly every row of the rule binds, and no curve at all keeps it."""
+    df, rng = _frame(3000, seed)
+    y = rng.poisson(np.exp(-0.05 * df["a"])).astype(float)
+    a, r = sg.s("a", constraint=C.increasing.with_interactions), sg.cat("r")
+    held, flat = (
+        sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms).fit(df, y)
+        for terms in ([a, r, sg.interaction(a, r)], [r])
+    )
+    assert held.result.converged
+    assert held.result.deviance <= flat.result.deviance + 1e-6
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_convex_reaches(kind):
     """The log prediction bends up along the term at every value of the partner."""

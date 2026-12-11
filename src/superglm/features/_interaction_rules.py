@@ -23,7 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._roundoff import SQRT_EPS
-from superglm.features._reach import _REACH_INTERVALS, _solver_map
+from superglm.features._reach import _CLEARANCE, _REACH_INTERVALS, _solver_map
 from superglm.features._shape_rule_rows import clamped_coefficients, knot_rounding
 from superglm.features._stretch import _inside
 from superglm.features.constraint import (
@@ -33,11 +33,6 @@ from superglm.features.constraint import (
     rules_of,
 )
 from superglm.types import GroupSlice, LinearConstraintSet
-
-# No effect meets every row of a difference, and of a bound at 1.0, and a solver standing where
-# many rows meet may not find its way off. Relaxing each bound by this much gives it room there,
-# as Gill, Murray, Saunders and Wright (1989) do, and by less than a reader of the table sees.
-_CLEARANCE = 1e-11
 
 
 def interaction_rules(

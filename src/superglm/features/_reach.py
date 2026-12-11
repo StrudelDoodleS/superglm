@@ -69,6 +69,11 @@ _PARTNERS = _RULED | {NaturalSpline}
 # at least this many knot intervals: fewer than the term's own rows, since these multiply over
 # the corners and the solver is slow on many rows that nearly depend on each other.
 _REACH_INTERVALS = 12
+# No effect meets every row of a difference, of a direction and of a bound at 1.0, and a solver
+# standing where many rows meet may not find its way off. Relaxing each bound by this much gives
+# it room there, as Gill, Murray, Saunders and Wright (1989) do, and by less than a reader of the
+# table sees.
+_CLEARANCE = 1e-11
 # The derivative a rule is stated on.
 _ORDER = {"increasing": 1, "decreasing": 1, "convex": 2, "concave": 2}
 
@@ -679,10 +684,11 @@ def _attach(
     own_rows = groups[owner].constraints
     assert own_rows is not None
     reaching = np.vstack(blocks)
+    b = np.concatenate([own_rows.b, *bounds])
     before = own_rows.n_constraints
     groups[owner].constraints = LinearConstraintSet(
         A=np.vstack([own_rows.A, reaching[:, own_columns]]),
-        b=np.concatenate([own_rows.b, *bounds]),
+        b=np.where(b > 0.0, b, np.minimum(b, -_CLEARANCE)),
         linked=tuple(
             (
                 groups[part.group].name,
