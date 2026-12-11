@@ -108,6 +108,21 @@ def test_a_coefficient_nothing_sees_leaves_the_rest_their_optimum():
         np.testing.assert_allclose(result.beta[:-1], _reference(H, g, A, b), rtol=0, atol=1e-9)
 
 
+def test_a_coefficient_that_almost_nothing_moves_costs_no_steps():
+    """Its value at the optimum is rounding, which is no reason to look for another optimum."""
+    p, rng = 20, np.random.default_rng(0)
+    root, eye = rng.normal(size=(p + 4, p)), np.eye(p)
+    H, g = root.T @ root, -rng.uniform(1.0, 3.0, p)
+    A = np.vstack([eye, eye + np.roll(eye, 1, axis=1), eye + np.roll(eye, 3, axis=1)])
+    b = np.full(len(A), -1e-11)
+    wide = scipy.linalg.block_diag(H, 1.0)
+    wide[p, :p] = wide[:p, p] = 1e-8 * rng.normal(size=p)
+    alone = qp.solve_constrained_qp(H, g, A, b)
+    beside = qp.solve_constrained_qp(wide, np.append(g, 0.0), np.pad(A, ((0, 0), (0, 1))), b)
+    assert beside.converged
+    assert beside.n_iter < 1.5 * alone.n_iter
+
+
 def test_a_solve_that_does_not_converge_still_meets_its_rows():
     """The last coefficient moves every row and not the fit, which the dual method cannot use."""
     H, g, A, b = _capped_surface(8, 24, 0.02)
