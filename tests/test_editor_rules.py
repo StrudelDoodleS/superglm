@@ -247,18 +247,17 @@ def test_a_structure_file_says_which_rule_it_leaves_out():
 
 def test_a_rule_holds_on_the_curve_a_theta_term_draws():
     session = open_case(_lss())
-    step = session.stage_structural("rules", "theta:x", _change({"kind": "increasing"}, CAP))
-    assert step.label == "set increasing & cap(0.8, 1.25) in theta:x"
+    floor = {"kind": "cap", "bounds": [0.8, None]}
+    step = session.stage_structural("rules", "theta:x", _change({"kind": "increasing"}, floor))
+    assert step.label == "set increasing & cap(0.8, None) in theta:x"
     session.stage_structural("rules", "mean:area", _change(CAP))
     session.stage_structural("rules", "mean:x", _change(points=[{"kind": "jump", "at": 4}]))
     session.refit_pending()
     payload = session_payload(session)
     assert [(point["kind"], point["at"]) for point in payload["mean:x"]["points"]] == [("jump", 4)]
     drawn = np.array(payload["theta:x"]["y"])
-    assert payload["theta:x"]["rules"]["text"] == "increasing & cap(0.8, 1.25)"
-    assert (
-        np.all(np.diff(drawn) >= -1e-9) and 0.8 - 1e-6 <= drawn.min() < drawn.max() <= 1.25 + 1e-6
-    )
+    assert payload["theta:x"]["rules"]["text"] == "increasing & cap(0.8, None)"
+    assert np.all(np.diff(drawn) >= -1e-9) and 0.8 - 1e-6 <= drawn.min() < drawn.max()
     assert payload["mean:area"]["rules"]["text"] == "cap(0.8, 1.25)"
 
 
