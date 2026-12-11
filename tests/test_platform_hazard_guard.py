@@ -8,7 +8,9 @@ only on that platform's native runner. Each use must sit under a test of
 inside a ``try`` that catches the failure. The ``fork`` start method is
 refused outright: it is unavailable on Windows and unsafe with threads on
 macOS. A text file is opened with an explicit encoding: without one, Python
-3.12-3.14 on Windows reads and writes the locale's code page, not UTF-8.
+3.12-3.14 on Windows reads and writes the locale's code page, not UTF-8. A
+``scipy.special`` function takes no ``where``: at the oldest NumPy and SciPy
+supported (2.3.0 and 1.15.0), several corrupt memory with one.
 """
 
 from __future__ import annotations
@@ -124,6 +126,15 @@ def _unencoded_text(node: ast.AST) -> bool:
     return isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" not in mode.value
 
 
+def _masked_special_function(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and any(kw.arg == "where" for kw in node.keywords)
+        and isinstance(node.func, ast.Attribute)
+        and getattr(node.func.value, "attr", getattr(node.func.value, "id", None)) == "special"
+    )
+
+
 def _catches(handler: ast.ExceptHandler) -> bool:
     if handler.type is None:
         return True
@@ -181,6 +192,9 @@ def _offenders(tree: ast.AST, relative: str) -> list[str]:
             continue
         if _unencoded_text(node):
             found.append(f"{relative}:{node.lineno} a text file without an encoding")
+            continue
+        if _masked_special_function(node):
+            found.append(f"{relative}:{node.lineno} a scipy.special function's where")
             continue
         hazard = _hazard(node)
         if hazard is None or _guarded(node, parents):

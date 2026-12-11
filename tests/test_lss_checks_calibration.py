@@ -824,15 +824,15 @@ class _CountedNormalLikeFamily(_WeightedNormalLikeFamily):
         return super().quantile_prior_weighted(p, theta, weights)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("weighted", [False, True])
 def test_a_simulated_row_variance_read_in_blocks_is_the_variance_of_every_draw(
     weighted, monkeypatch
 ):
-    """43 rows read seven at a time, the last block one row wide: every quantile call reads at
-    most seven rows of draws, the draws are the ones drawn whole, and each row's variance is
-    ``np.var`` of every draw less the row's first, bit for bit. Mutation checks: drawing each
-    block's uniforms on its own moves the draws; ``np.var`` of each block moves the one-row
-    block's variance."""
+    """Pins that the blocks move nothing, in whatever order a pool reads them: 43 rows seven at
+    a time, the last block one row wide. Every quantile call reads at most seven rows of draws, the draws are the ones drawn whole, and each row's variance is
+    ``np.var`` of every draw less the row's first, bit for bit. Mutation check: drawing each
+    block's uniforms on its own moves the draws."""
     rng = np.random.default_rng(11)
     rows = 43
     frame = pd.DataFrame({"mu": rng.uniform(2.0, 4.0, rows), "var": rng.uniform(0.5, 1.5, rows)})
@@ -852,7 +852,7 @@ def test_a_simulated_row_variance_read_in_blocks_is_the_variance_of_every_draw(
     )
     variance = posterior._predictive_variance(fitted, frame, 64, **options)
 
-    assert family.cells == 2 * ([7 * 64] * 6 + [64])
+    assert sorted(family.cells) == [64] * 2 + [7 * 64] * 12
     assert np.array_equal(blocked, whole)
     assert np.array_equal(variance, np.var(whole - whole[0], axis=0, ddof=1))
 

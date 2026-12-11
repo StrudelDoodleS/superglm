@@ -553,6 +553,11 @@ class DefaultPredictionFamily(Protocol):
     parameter names used to compute its default prediction. Separation
     warnings for ``predict()`` then check only those predictors. Without the
     declaration, they check all predictors.
+
+    A family whose default prediction is one natural parameter, unchanged, can
+    name it in ``mean_parameter`` (``None`` where it is not); ``posterior_bounds``
+    then draws that parameter alone. It counts only where it is declared at least
+    as far down the class hierarchy as ``default_prediction``.
     """
 
     @property

@@ -488,6 +488,8 @@ class GaussianLS(CompiledThirdRows, LocationPredictor, ScalePredictor):
             ),
         )
 
+    mean_parameter: ClassVar[str] = "location"
+
     @property
     def default_prediction_name(self) -> str:
         return "conditional_mean"

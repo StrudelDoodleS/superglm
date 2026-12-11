@@ -623,8 +623,8 @@ def map_design_blocks(
     not give the unseen-level warning, because it counts only its own rows (the caller's
     whole-frame prediction says it once); that is a context variable set here, so concurrent
     calls share no warning state. ``blas_one_thread`` holds BLAS at one thread for a single
-    block of ``BLAS_ONE_THREAD_ROWS`` rows or more: for a caller whose ``fn`` is the ``x V``
-    product of the standard errors, where BLAS starts threads it cannot use.
+    block of ``BLAS_ONE_THREAD_ROWS`` rows or more: for a caller whose ``fn`` takes products
+    too small for the threads BLAS starts, as the standard errors' ``x V``.
     """
     predictors = _validated_predictors(compiled_predictors, layout)
     frame = as_eager_frame(X)

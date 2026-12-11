@@ -12,7 +12,7 @@ import pytest
 from superglm import _row_arrays
 from superglm._row_arrays import frozen, row_array, row_blocks, row_take
 
-HUGE = 64 << 20  # bytes: past the largest array an allocator takes from memory it holds
+HUGE = 1 << 30  # bytes of address space, never written: past any memory the tests gave back
 
 
 def _asks_for_huge_pages(values: np.ndarray) -> bool:

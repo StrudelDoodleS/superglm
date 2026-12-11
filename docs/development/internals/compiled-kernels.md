@@ -255,7 +255,7 @@ endpoint. Examples:
   limit where the size parameter is large, and `_negative_binomial_crps.py`
   for the CRPS at zero by quadrature.
 - `_generalized_gamma_numba.py`, `_gg_log_tail.py`, `_gg_uniform_tail.py`: the
-  Prentice (1974) generalized gamma and its log tails, with series near its
+  Prentice (1974) generalized gamma, its quantile table and its log tails, with series near its
   log-normal limit.
 - `_incomplete_gamma.py`, `_incomplete_beta.py`, `_pareto_tail.py`: log tail
   probabilities with their partial derivatives, for truncated and censored

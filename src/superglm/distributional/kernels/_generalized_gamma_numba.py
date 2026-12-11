@@ -609,5 +609,77 @@ def mean_direction_rows(
     return KERNEL_OK, np.int64(-1)
 
 
+@njit(cache=True, error_model="numpy")
+def _stirling_remainder(x):
+    """``S(x)`` alone, as :func:`_stirling_triplet`."""
+    if x < _STIRLING_SWITCH:
+        return math.lgamma(x) - (x - 0.5) * math.log(x) + x - _HALF_LOG_TWO_PI
+    inv2 = 1.0 / (x * x)
+    acc = 0.0
+    for j in range(len(_BERNOULLI) - 1, -1, -1):
+        acc = acc * inv2 + _BERNOULLI[j]
+    return acc / x
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def log_mean_loading_rows(sigma, q):
+    """Each row's ``log C``, as :func:`_log_mean_loading`; equal neighbouring shapes share terms."""
+    out = np.empty(sigma.shape[0])
+    shape, zero, k, s0k = np.nan, True, 1.0, 0.0
+    for row in range(sigma.shape[0]):
+        if q[row] != shape:
+            shape = q[row]
+            zero = abs(shape) < _ZERO_SHAPE
+            k = 1.0 if zero else 1.0 / (shape * shape)
+            s0k = 0.0 if zero else _stirling_remainder(k)
+        s = sigma[row]
+        v = s * shape
+        log_one_v = math.log1p(v)
+        if abs(v) < 0.0625:  # L1 + L2, the alternating series of 1/((j + 1)(j + 2))
+            total = 0.0
+            for j in range(14, -1, -1):
+                total = 1.0 / ((j + 1) * (j + 2)) - total * v
+        else:
+            total = ((1.0 + v) * log_one_v - v) / (v * v)
+        s0x = 0.0
+        if v <= -0.5:
+            one_v = _one_plus_product(s, shape)
+            log_one_v = math.log(one_v)
+            s0x = _stirling_remainder(k * one_v)
+        elif not zero:
+            s0x = _stirling_remainder(k + s / shape)
+        out[row] = s * s * total - 0.5 * log_one_v + s0x - s0k
+    return out
+
+
+# ``generalized_gamma._quantile_panels``' layout: panels a unit of ``z`` and of ``Q``, and the
+# coefficients a panel holds each way.
+PANELS_PER_Z = 2
+PANELS_PER_Q = 8
+PANEL_NODES = 11
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def tabulated_rows(z, q, panels, first, reach):
+    """Each row's polynomial of ``panels[column - first, panel]``, by Horner's rule in ``Q``, then ``z``."""
+    out = np.empty(z.shape[0])
+    in_z = np.empty(PANEL_NODES)
+    for row in range(z.shape[0]):
+        along_z = PANELS_PER_Z * (z[row] + reach)
+        along_q = PANELS_PER_Q * q[row]
+        panel, column = math.floor(along_z), math.floor(along_q)
+        s, t = 2.0 * (along_q - column) - 1.0, 2.0 * (along_z - panel) - 1.0
+        block = panels[column - first, panel]
+        in_z[:] = block[PANEL_NODES - 1]
+        for i in range(PANEL_NODES - 2, -1, -1):
+            for j in range(PANEL_NODES):
+                in_z[j] = in_z[j] * s + block[i, j]
+        value = in_z[PANEL_NODES - 1]
+        for j in range(PANEL_NODES - 2, -1, -1):
+            value = value * t + in_z[j]
+        out[row] = value
+    return out
+
+
 # The kernels the worker pool runs (``nogil``, never ``prange``).
-_POOLED_ROW_KERNELS = (_evaluate_rows, mean_direction_rows)
+_POOLED_ROW_KERNELS = (_evaluate_rows, mean_direction_rows, log_mean_loading_rows, tabulated_rows)

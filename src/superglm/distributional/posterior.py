@@ -17,7 +17,9 @@ import hashlib
 import sys
 import warnings
 from collections.abc import Callable, Generator, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -26,7 +28,9 @@ import scipy.spatial
 from numpy.typing import NDArray
 from scipy import linalg
 
+from superglm._blas_threads import pooled_blas_threads
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._parallel import parallel_config, pooled_row_blocks
 from superglm._utils import declared
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
@@ -49,12 +53,13 @@ from superglm.distributional.likelihood_identity import rebound_plan_mismatch
 # fit and every prediction path already share; restating its rules here is how
 # an offset contract drifts between two entry points that must agree.
 from superglm.distributional.offsets import prediction_offsets
-from superglm.distributional.prediction_design import map_design_blocks
+from superglm.distributional.prediction_design import DESIGN_BLOCK_ROWS, map_design_blocks
 from superglm.distributional.response import require_scalar_response
 from superglm.distributional.revision import CORRECTED_COVARIANCE_NEEDS_THE_FIT
 from superglm.distributional.smoothing.derivatives import LamlDerivatives, laml_derivatives
 from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.distributional.solver.binned_rows import binned_layout
+from superglm.links import _declared_with
 from superglm.reml.multi_penalty import (
     _UNIT_ROUNDOFF,
     _gamma,
@@ -82,6 +87,11 @@ _CHUNK_BYTES = 256_000_000
 #: A quantile function is asked at most this many predictive cells at a time; its scratch is
 #: elementwise, so this bounds it whatever the chunk.
 _QUANTILE_CELLS = 1 << 16
+#: A row summary reads at most this many cells at a time, a row's draws together: one
+#: mebibyte, which a core's cache holds, and work enough for threads not to queue for Python.
+_PIECE_CELLS = 1 << 17
+#: A worker pushes about this many predictor draws forward at a time.
+_PUSHED_CELLS = 1 << 19
 #: Errors a replay of the fit's own derivatives may legitimately raise; a
 #: TypeError, AttributeError or LookupError is a defect and propagates.
 _REPLAY_FAILURES = (RuntimeError, ValueError, ArithmeticError)
@@ -803,7 +813,9 @@ def _posterior_draws_from_covariance(
     if isinstance(matrix, ArrowInverse):
         moves = matrix.draws(normals)
     else:
-        moves = normals @ _posterior_covariance_factor(np.asarray(matrix, dtype=np.float64)).T
+        # BLAS's own threads slow the eigensolver: 16 took 11 times as long as one at 1,400.
+        with pooled_blas_threads():
+            moves = normals @ _posterior_covariance_factor(np.asarray(matrix, dtype=np.float64)).T
     return PosteriorDraws(
         coefficients=beta + moves,
         covariance_kind=covariance,
@@ -915,11 +927,11 @@ def posterior_parameters(
     Each predictor's local prediction design multiplies the draw matrix on the
     link scale, the predictor offset is added there, and the fitted inverse link
     maps to the natural parameter. The design is formed in blocks of
-    ``DESIGN_BLOCK_ROWS`` rows, never for the whole frame; changing chunk or
+    at most ``DESIGN_BLOCK_ROWS`` rows, never for the whole frame; changing chunk or
     block sizes may change matrix-product roundoff. ``designs``, the frame's
     blocks as ``_frame_designs`` forms them, is read in their place by a caller
     that pushes several sets of draws to the same rows: the parameters then
-    come as one block of every row, from the same products.
+    come as one block of every row, the same to rounding.
 
     A parameter its link keeps between two walls (a generalized Pareto shape, a
     Tweedie power, a two-piece skew) is drawn on its own scale instead, by the
@@ -966,8 +978,8 @@ def posterior_parameters(
 
 
 def _frame_designs(fitted: Any, X: FrameLike | EagerFrame) -> list[tuple[slice, dict[str, Any]]]:
-    """Every predictor's prediction design on ``X``'s rows, in the ``DESIGN_BLOCK_ROWS``
-    blocks ``posterior_parameters`` forms them in, for its ``designs``. The caller holds a
+    """Every predictor's prediction design on ``X``'s rows, in blocks of
+    ``DESIGN_BLOCK_ROWS``, for ``posterior_parameters``' ``designs``. The caller holds a
     matrix with a row per observation, so it bounds the frame's size."""
     if _spliced(fitted):
         return fitted.frame_designs(X)
@@ -993,14 +1005,8 @@ def _posterior_blocks(
     formed from the block reads every cell; the caller sets the cells, or the
     rows, that have no value to NaN, or refuses them.
     """
-    if not isinstance(draws, PosteriorDraws):
-        raise TypeError("draws must be a PosteriorDraws")
+    _check_draws(fitted, draws)
     layout = fitted.layout
-    if draws.coefficient_names != tuple(layout.coefficient_names):
-        raise ValueError("draw coefficient names do not match the fitted layout")
-    if draws.provenance is not None and draws.provenance != _draw_provenance(fitted):
-        raise ValueError("posterior draws belong to a different fit or revision")
-
     frame = as_eager_frame(X)
     n_observations = len(frame)
     n_parameters = len(layout.predictors)
@@ -1014,7 +1020,6 @@ def _posterior_blocks(
         # Design blocks leave out the unseen-level and population-level notices, since each would
         # count only its own rows; one whole-frame prediction gives them as a prediction would.
         fitted._predict_eta_resolved(fitted.prediction_coefficients, frame, resolved_offsets)
-    parameters = fitted.family.parameters
     if shift is not None:
         shift = np.asarray(shift, dtype=np.float64)
         if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
@@ -1028,54 +1033,79 @@ def _posterior_blocks(
             eta += shift[rows, index][None, :]
         return eta
 
-    def pushforward(rows: slice, local: dict[str, NDArray]) -> list[tuple[NDArray, NDArray]]:
-        pieces = []
+    def pushforward(
+        rows: slice, local: dict[str, NDArray], first: int, block: NDArray, outside: NDArray
+    ) -> None:
+        cells = slice(rows.start - first, rows.stop - first)
         for index, state in enumerate(layout.predictors):
             design = local[state.name]
+            at_fit = partial(
+                predictors, fitted.prediction_coefficients[None, :], rows, design, index
+            )
             eta = predictors(draws.coefficients, rows, design, index)
-            values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
-            delta_inverse = cast("Callable | None", declared(state.link, "delta_inverse"))
-            if delta_inverse is not None:
-                # Kept between two walls: drawn on its own scale, about the fitted predictor.
-                fit = predictors(fitted.prediction_coefficients[None, :], rows, design, index)
-                values = delta_inverse(eta, fit)
-            if not np.all(parameters[index].support.contains(values)):
-                raise ValueError(f"Posterior draws put {state.name} outside its supported range")
-            pieces.append((values.reshape(draws.n_draws, -1), outside.reshape(draws.n_draws, -1)))
-        return pieces
+            values, lost = _drawn_parameter(fitted, eta, index, at_fit)
+            block[:, cells, index] = values
+            outside[:, cells, index] = lost
 
+    # Many draws make a chunk few rows, and its blocks fewer still, so every worker has one.
+    block_rows = min(DESIGN_BLOCK_ROWS, max(1, _PUSHED_CELLS // draws.n_draws))
     for start in range(0, n_observations, rows_per_chunk):
         stop = min(start + rows_per_chunk, n_observations)
         block = np.empty((draws.n_draws, stop - start, n_parameters), dtype=np.float64)
         outside = np.zeros(block.shape, dtype=bool)
-        spans = (
+        push = partial(pushforward, first=start, block=block, outside=outside)
+        if designs is None:
             map_design_blocks(
                 frame,
                 fitted.compiled_predictors,
                 layout,
-                lambda rows, local: (rows, pushforward(rows, local)),
+                push,
                 start=start,
                 stop=stop,
+                block_rows=block_rows,
             )
-            if designs is None
-            else _pushed(designs, pushforward)
-        )
-        for rows, pieces in spans:
-            for index, (values, lost) in enumerate(pieces):
-                block[:, rows.start - start : rows.stop - start, index] = values
-                outside[:, rows.start - start : rows.stop - start, index] = lost
+        else:
+            _pushed(designs, push)
         yield slice(start, stop), block, outside
 
 
-def _pushed(designs: list[tuple[slice, dict[str, Any]]], pushforward: Callable) -> list:
+def _check_draws(fitted: Any, draws: PosteriorDraws) -> None:
+    """Refuse draws of another fit's coefficients."""
+    if not isinstance(draws, PosteriorDraws):
+        raise TypeError("draws must be a PosteriorDraws")
+    if draws.coefficient_names != tuple(fitted.layout.coefficient_names):
+        raise ValueError("draw coefficient names do not match the fitted layout")
+    if draws.provenance is not None and draws.provenance != _draw_provenance(fitted):
+        raise ValueError("posterior draws belong to a different fit or revision")
+
+
+def _drawn_parameter(
+    fitted: Any, eta: NDArray[np.float64], index: int, at_fit: Callable[[], NDArray[np.float64]]
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """One parameter at drawn predictors ``eta``, a stand-in where a draw has no value, and where
+    that is. A draw outside the parameter's support is refused.
+
+    One its link keeps between two walls is drawn on its own scale, about the fitted predictors
+    ``at_fit()``.
+    """
+    values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
+    values = values.reshape(eta.shape)
+    link = fitted.layout.predictors[index].link
+    delta_inverse = cast("Callable | None", declared(link, "delta_inverse"))
+    if delta_inverse is not None:
+        values = delta_inverse(eta, at_fit())
+    parameter = fitted.family.parameters[index]
+    if not np.all(parameter.support.contains(values)):
+        raise ValueError(f"Posterior draws put {parameter.name} outside its supported range")
+    return values, outside.reshape(eta.shape)
+
+
+def _pushed(designs: list[tuple[slice, dict[str, Any]]], pushforward: Callable) -> None:
     """``pushforward`` over held design blocks, with the single-threaded BLAS a pooled run of
-    more than one block gives each block, so held and formed designs give the same products."""
-    from contextlib import nullcontext
-
-    from superglm._blas_threads import pooled_blas_threads
-
+    more than one block gives each block."""
     with pooled_blas_threads() if len(designs) > 1 else nullcontext():
-        return [(rows, pushforward(rows, local)) for rows, local in designs]
+        for rows, local in designs:
+            pushforward(rows, local)
 
 
 def _no_value_error(fitted: Any, rows: NDArray[np.bool_], parameters: NDArray[np.bool_], what: str):
@@ -1236,6 +1266,116 @@ def resolve_quantity(
     raise ValueError(f"unsupported posterior quantity {quantity!r}")
 
 
+def _single_parameter(family: Any, quantity: Quantity) -> int | None:
+    """The parameter a named quantity is, or ``None`` where it may read several."""
+    name, *arguments = (quantity,) if isinstance(quantity, str) else cast("tuple", quantity)
+    if name == "parameter":
+        wanted = arguments[0]
+    elif name == "mean" and _declared_with(family, "mean_parameter", ("default_prediction",)):
+        wanted = getattr(family, "mean_parameter", None)
+    else:
+        return None
+    names = [parameter.name for parameter in family.parameters]
+    return names.index(wanted) if wanted in names else None
+
+
+def _map_named_quantity(
+    fitted: Any,
+    frame: EagerFrame,
+    draws: PosteriorDraws,
+    quantity: Quantity,
+    evaluate: Callable[[NDArray], NDArray],
+    keep: Callable[[slice, NDArray[np.float64], NDArray[np.bool_] | None], None],
+    *,
+    read: int | None,
+    offsets: Mapping[str, NDArray] | None,
+    weights: NDArray[np.float64] | None,
+    chunk_rows: int | None,
+) -> NDArray[np.bool_]:
+    """Pass a named quantity's draws to ``keep(rows, values, lost)``; return the parameters lost.
+
+    ``values`` is ``(rows, draws)``, a row's draws together and ``_PIECE_CELLS`` at a time, and
+    ``lost`` marks the draws with no value of a parameter, ``None`` where all have one. The
+    pieces run on the worker pool, each row in one of them. A quantity that is the one
+    parameter ``read`` pushes that one alone.
+    """
+    _check_draws(fitted, draws)
+    layout = fitted.layout
+    resolved_offsets = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
+    pushed = range(len(layout.predictors)) if read is None else (read,)
+    coefficients = {
+        index: np.array(
+            draws.coefficients[:, layout.predictors[index].coefficient_slice].T, order="C"
+        )
+        for index in pushed
+    }
+    n_draws = draws.n_draws
+    step = max(1, _PIECE_CELLS // n_draws)
+    block_rows = DESIGN_BLOCK_ROWS
+    if chunk_rows is not None:
+        block_rows = min(
+            block_rows, _resolved_chunk_rows(chunk_rows, n_draws=n_draws, n_parameters=1)
+        )
+
+    def predictors(coefficients: NDArray, rows: slice, design: NDArray, name: str) -> NDArray:
+        eta = design @ coefficients
+        eta += resolved_offsets[name][rows, None]
+        return eta
+
+    def predictors_at_fit(rows: slice, design: NDArray, index: int) -> NDArray:
+        state = layout.predictors[index]
+        beta = fitted.prediction_coefficients[state.coefficient_slice, None]
+        return predictors(beta, rows, design, state.name)
+
+    def push(rows: slice, local: dict[str, NDArray]) -> NDArray[np.bool_]:
+        lost_parameters = np.zeros(len(layout.predictors), dtype=bool)
+        for start in range(rows.start, rows.stop, step):
+            piece = slice(start, min(start + step, rows.stop))
+            theta = []
+            lost = None
+            for index in pushed:
+                name = layout.predictors[index].name
+                design = local[name][piece.start - rows.start : piece.stop - rows.start]
+                at_fit = partial(predictors_at_fit, piece, design, index)
+                eta = predictors(coefficients[index], piece, design, name)
+                drawn, outside = _drawn_parameter(fitted, eta, index, at_fit)
+                theta.append(drawn)
+                if outside.any():
+                    lost_parameters[index] = True
+                    lost = outside if lost is None else lost | outside
+            if read is not None:
+                values = theta[0]
+            else:
+                # ``theta`` flattens row by row, and each row's draws keep its weight.
+                law = (
+                    evaluate
+                    if weights is None
+                    else resolve_quantity(
+                        fitted.family, quantity, weights=np.repeat(weights[piece], n_draws)
+                    )
+                )
+                values = law(np.stack(theta, axis=-1).reshape(-1, len(theta)))
+                values = values.reshape(-1, n_draws)
+            keep(piece, values, lost)
+        return lost_parameters
+
+    def push_alone(rows: slice, local: dict[str, NDArray]) -> NDArray[np.bool_]:
+        # Every worker has a block of rows already, so the family's kernels start no threads.
+        with parallel_config(n_jobs=1):
+            return push(rows, local)
+
+    lost = map_design_blocks(
+        frame,
+        fitted.compiled_predictors,
+        layout,
+        push_alone if len(frame) > block_rows else push,
+        block_rows=block_rows,
+        # A piece's product is too small to gain from BLAS's threads.
+        blas_one_thread=True,
+    )
+    return np.any(lost, axis=0)
+
+
 def posterior_bounds(
     fitted: Any,
     X: FrameLike | EagerFrame,
@@ -1278,9 +1418,13 @@ def posterior_bounds(
     if draws.n_draws < 2:
         raise ValueError("posterior bounds need at least 2 draws to estimate variance")
 
-    # A row with no value of a parameter, at the fit or at a draw, has no posterior summary:
-    # it reads NaN, with one warning, and its quantity is evaluated at a stand-in.
+    # A row with no value of a parameter the quantity may read, at the fit or at a draw, has no
+    # posterior summary: it reads NaN, with one warning, and its quantity is evaluated at a
+    # stand-in.
     theta_hat, outside_hat = fitted._predicted_parameters(frame, offsets, warn=False)
+    read = None if callable(quantity) else _single_parameter(fitted.family, quantity)
+    if read is not None:
+        outside_hat = outside_hat & (np.arange(outside_hat.shape[1]) == read)
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
     estimate = np.array(evaluate(theta_hat), dtype=np.float64)
@@ -1302,39 +1446,62 @@ def posterior_bounds(
     quantity_draws = (
         np.empty((draws.n_draws, n_observations), dtype=np.float64) if return_draws else None
     )
-    # The plug-in estimate above already named any population-predicted level.
-    for rows, block, outside in _posterior_blocks(
-        fitted, frame, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=False
-    ):
-        width = block.shape[1]
-        # ``block`` flattens draw-major, so the chunk's own weights tile in the
-        # same order and every simulated row keeps the weight it was given.
-        chunk = (
-            evaluate
-            if row_weights is None
-            else resolve_quantity(
-                fitted.family, quantity, weights=np.tile(row_weights[rows], draws.n_draws)
-            )
-        )
-        values = np.asarray(chunk(block.reshape(-1, block.shape[2])), dtype=np.float64)
-        if values.shape != (draws.n_draws * width,):
-            raise ValueError("a posterior quantity must return one value per row")
-        values = values.reshape(draws.n_draws, width)
-        lost = outside.any(axis=2)
-        if not callable(quantity) and not np.all(np.isfinite(values[~lost])):
-            raise ValueError(
-                f"non-finite draws from named posterior quantity {quantity!r}; "
-                "posterior bounds are undefined"
-            )
-        lost_parameters |= outside.any(axis=(0, 1))
-        summarized[rows] &= ~lost.any(axis=0)
-        summaries["mean"][rows] = values.mean(axis=0)
-        summaries["sd"][rows] = values.std(axis=0, ddof=1)
-        summaries["lower"][rows], summaries["upper"][rows] = np.quantile(
-            values, [tail, 1.0 - tail], axis=0
-        )
+
+    def keep(rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_] | None) -> None:
+        """Summarise ``rows``, whose draws are the rows of ``values``."""
+        if lost is not None:
+            summarized[rows] &= ~lost.any(axis=1)
+        if not callable(quantity):
+            finite = np.isfinite(values)
+            if not np.all(finite if lost is None else finite | lost):
+                raise ValueError(
+                    f"non-finite draws from named posterior quantity {quantity!r}; "
+                    "posterior bounds are undefined"
+                )
         if quantity_draws is not None:
-            quantity_draws[:, rows] = values
+            quantity_draws[:, rows] = values.T
+        mean = values.mean(axis=1, keepdims=True)
+        summaries["mean"][rows] = mean[:, 0]
+        summaries["sd"][rows] = values.std(axis=1, ddof=1, mean=mean)
+        summaries["lower"][rows], summaries["upper"][rows] = np.quantile(
+            values, [tail, 1.0 - tail], axis=1
+        )
+
+    # The plug-in estimate above already named any population-predicted level.
+    if callable(quantity):
+        step = max(1, _PIECE_CELLS // draws.n_draws)
+        for rows, block, outside in _posterior_blocks(
+            fitted, frame, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=False
+        ):
+            width = block.shape[1]
+            values = np.asarray(evaluate(block.reshape(-1, block.shape[2])), dtype=np.float64)
+            if values.shape != (draws.n_draws * width,):
+                raise ValueError("a posterior quantity must return one value per row")
+            values = values.reshape(draws.n_draws, width)
+            lost = outside.any(axis=2) if outside.any() else None
+            lost_parameters |= outside.any(axis=(0, 1))
+
+            def piece(start: int, stop: int) -> None:
+                keep(
+                    slice(rows.start + start, rows.start + stop),
+                    values[:, start:stop].T.copy(),
+                    None if lost is None else lost[:, start:stop].T,
+                )
+
+            pooled_row_blocks(piece, width, step)
+    else:
+        lost_parameters |= _map_named_quantity(
+            fitted,
+            frame,
+            draws,
+            quantity,
+            evaluate,
+            keep,
+            read=read,
+            offsets=offsets,
+            weights=row_weights,
+            chunk_rows=chunk_rows,
+        )
 
     if not np.all(summarized):
         # The posterior of such a row puts mass where it has no value, so no summary of it
@@ -1501,11 +1668,11 @@ def _predictive_blocks(
     seed: int,
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int,
-) -> Generator[tuple[slice, slice, NDArray[np.float64]], None, None]:
-    """Yield ``(chunk, block, responses)``, ``(draws, rows)`` blocks of each chunk of
-    ``_theta_blocks``. A chunk draws its uniforms whole, draw-major, so no response depends
-    on the blocks. Rows with no value are recorded in ``no_value`` and read NaN;
-    ``stop_at_no_value`` skips every chunk from the first one with such a row.
+) -> Generator[tuple[slice, NDArray[np.float64]], None, None]:
+    """Yield ``(chunk, responses)``, the ``(draws, rows)`` responses of each chunk of
+    ``_theta_blocks``. A chunk draws its uniforms whole, draw-major, so no response depends on
+    the blocks its quantiles are read in. Rows with no value are recorded in ``no_value`` and
+    read NaN; ``stop_at_no_value`` skips every chunk from the first one with such a row.
     """
     # The coefficient draws consume ``seed`` directly; the uniforms take an
     # independent child of the same seed, so both are reproducible and neither
@@ -1531,36 +1698,44 @@ def _predictive_blocks(
             _PROBABILITY_MARGIN, 1.0 - _PROBABILITY_MARGIN, size=(count, len(lost))
         )
         weights = None if row_weights is None else row_weights[chunk]
-        for block, simulated in _quantile_blocks(fitted.family, probabilities, theta, weights):
-            if not np.all(np.isfinite(simulated[:, ~lost[block]])):
-                raise ValueError("non-finite predictive draws cannot be represented or reduced")
-            simulated[:, lost[block]] = np.nan
-            yield chunk, slice(chunk.start + block.start, chunk.start + block.stop), simulated
+        _draw_responses(fitted.family, probabilities, theta, weights, lost)
+        yield chunk, probabilities
 
 
-def _quantile_blocks(
+def _draw_responses(
     family: Any,
     probabilities: NDArray[np.float64],
     theta: NDArray[np.float64],
     weights: NDArray[np.float64] | None,
-) -> Generator[tuple[slice, NDArray[np.float64]], None, None]:
-    """Yield ``(columns, responses)`` of one chunk, at most ``_QUANTILE_CELLS`` cells each.
+    lost: NDArray[np.bool_],
+) -> None:
+    """Replace one chunk's uniforms by their quantiles, NaN in the ``lost`` rows' columns.
 
-    Levels, parameters and weights all flatten draw-major, so every simulated row is drawn
-    on its own law.
+    Blocks of at most ``_QUANTILE_CELLS`` cells run on the worker pool. Levels, parameters and
+    weights all flatten draw-major, so every simulated row is drawn on its own law.
     """
     count, width = probabilities.shape
+
     step = max(1, _QUANTILE_CELLS // count)
-    for start in range(0, width, step):
-        columns = slice(start, min(start + step, width))
+
+    def block(start: int, stop: int) -> None:
+        columns = slice(start, stop)
         levels = probabilities[:, columns].reshape(-1)
         flat = theta[:, columns].reshape(-1, theta.shape[2])
-        drawn = (
-            family.quantile(levels, flat)
-            if weights is None
-            else family.quantile_prior_weighted(levels, flat, np.tile(weights[columns], count))
-        )
-        yield columns, np.array(drawn, dtype=np.float64).reshape(count, -1)
+        # Where every worker has a block, the family's kernels start no threads of their own.
+        with parallel_config(n_jobs=1) if width > step else nullcontext():
+            drawn = (
+                family.quantile(levels, flat)
+                if weights is None
+                else family.quantile_prior_weighted(levels, flat, np.tile(weights[columns], count))
+            )
+        simulated = np.array(drawn, dtype=np.float64).reshape(count, -1)
+        if not np.all(np.isfinite(simulated[:, ~lost[columns]])):
+            raise ValueError("non-finite predictive draws cannot be represented or reduced")
+        simulated[:, lost[columns]] = np.nan
+        probabilities[:, columns] = simulated
+
+    pooled_row_blocks(block, width, step)
 
 
 def posterior_predictive(
@@ -1601,8 +1776,7 @@ def posterior_predictive(
         np.zeros(len(frame), dtype=bool), np.zeros(len(fitted.layout.predictors), dtype=bool)
     )
     pieces: list[NDArray[np.float64]] = []
-    held: list[NDArray[np.float64]] = []
-    for chunk, block, simulated in _predictive_blocks(
+    for _, simulated in _predictive_blocks(
         fitted,
         frame,
         count,
@@ -1623,13 +1797,8 @@ def posterior_predictive(
             pieces.append(simulated)
             continue
         # A reduction sees each chunk whole, so its rounding does not depend on the blocks.
-        held.append(simulated)
-        if block.stop < chunk.stop:
-            continue
-        whole = held[0] if len(held) == 1 else np.concatenate(held, axis=1)
-        held = []
         with np.errstate(over="ignore", invalid="ignore"):
-            piece = np.asarray(combine(whole))
+            piece = np.asarray(combine(simulated))
         if piece.ndim not in (1, 2) or piece.shape[0] != count:
             raise ValueError("reduce must return one row per posterior draw")
         if not np.all(np.isfinite(piece)):
@@ -1694,7 +1863,7 @@ def _predictive_variance(
     weights: NDArray | None = None,
 ) -> NDArray[np.float64]:
     """Each row's variance over ``posterior_predictive(..., parameter_uncertainty=False)``'s
-    draws, read block by block, so only one block of draws is held. A row with no value reads
+    draws, read chunk by chunk, so only one chunk of draws is held. A row with no value reads
     NaN, with the same warning.
     """
     frame, row_weights, count = _predictive_inputs(fitted, X, n_draws, weights)
@@ -1702,7 +1871,7 @@ def _predictive_variance(
         np.zeros(len(frame), dtype=bool), np.zeros(len(fitted.layout.predictors), dtype=bool)
     )
     variance = np.empty(len(frame), dtype=np.float64)
-    for _, block, simulated in _predictive_blocks(
+    for chunk, simulated in _predictive_blocks(
         fitted,
         frame,
         count,
@@ -1717,7 +1886,7 @@ def _predictive_variance(
             None, n_draws=count, n_parameters=len(fitted.layout.predictors)
         ),
     ):
-        variance[block] = _draw_order_variance(simulated)
+        variance[chunk] = _draw_order_variance(simulated)
     if np.any(no_value.rows):
         _warn_no_posterior_value(
             fitted,

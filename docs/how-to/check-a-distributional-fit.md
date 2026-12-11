@@ -490,9 +490,9 @@ Pass the result to `superglm.editor.edit(model, cv=folds)` to see it in
 Cross-validation, under Assess, with each term drawn by fold.
 
 The continuous ranked probability score is available in closed form for the
-Gaussian, gamma, log-normal, Tweedie and negative binomial families (the
-catalogue of Jordan, Krüger and Lerch 2019; for the negative binomial, Wei and
-Held 2014) and by quantile-score integration for other supported families.
+Gaussian, gamma, log-normal, generalized gamma, Tweedie and negative binomial
+families (the catalogue of Jordan, Krüger and Lerch 2019; for the negative
+binomial, Wei and Held 2014) and by quantile-score integration for other supported families.
 Numeric integration requires `DistributionFunctionFamily` plus an established
 bound or correction for its omitted tails. Finite `VarianceFamily` values give
 such a bound; prior-weighted rows require the corresponding
