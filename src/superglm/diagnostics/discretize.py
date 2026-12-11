@@ -22,6 +22,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
+from superglm.features.points import points_of
 from superglm.offset_input import offset_frame
 
 if TYPE_CHECKING:
@@ -262,7 +263,8 @@ class StretchEnds(NamedTuple):
 def stretch_ends(model, covariate: str, x: NDArray) -> StretchEnds:
     """The stretch ends that the bands of ``covariate``, whose values are ``x``, keep an edge at.
 
-    The first value inside a stretch is the next whole number where every value is one, so
+    A jump or a kink in the covariate's own curve is an end too: a band starts at it. The
+    first value inside a stretch is the next whole number where every value is one, so
     that a table of ages reads ``[71, 79)``, and otherwise the next double.
     """
     inside = [
@@ -273,6 +275,7 @@ def stretch_ends(model, covariate: str, x: NDArray) -> StretchEnds:
         np.unique([ends[side] for ends in inside if ends is not None and np.isfinite(ends[side])])
         for side in (0, 1)
     )
+    past = np.union1d(past, [point.at for point in points_of(model._specs.get(covariate))])
     whole = bool(before.size and np.all(x == np.floor(x)))
     step = np.spacing(np.maximum(np.abs(before), 1.0))
     return StretchEnds(before, np.floor(before) + 1.0 if whole else before + step, past, whole)

@@ -27,7 +27,7 @@ from superglm.features._spline_config import (
 )
 from superglm.features._spline_ranges import PolynomialRange
 from superglm.features.categorical import Categorical
-from superglm.features.constraint import rules_of
+from superglm.features.constraint import declared_rules, rules_of
 from superglm.features.grouping import LevelGrouping, native_by_text
 from superglm.features.ordered_categorical import (
     _CLAMP_WARNING_PREFIX,
@@ -677,7 +677,7 @@ def rebased_spline(
     with its own error.
     """
     stated = source._named_knots if source._named_knots is not None else source._explicit_knots
-    rules = rules_of(source)
+    rules = declared_rules(source)
     constraint = rules.rules[0] if len(rules) == 1 else rules or None
     orders = tuple(source._m_orders)
     spline = Spline(
@@ -703,7 +703,7 @@ def rebased_spline(
 
 
 def _carry_marks(source: _SplineBase, spline: _SplineBase) -> None:
-    """Mark ``spline`` with the editor's marks ``source`` carries.
+    """Mark ``spline`` with the editor's marks ``source`` carries, and its jumps and kinks.
 
     A P-spline rebuilt from one fitted on SCOP keeps that mark, so its build
     warns that the constraint now fits on the QP.
@@ -711,5 +711,6 @@ def _carry_marks(source: _SplineBase, spline: _SplineBase) -> None:
     for mark in EDITOR_MARKS:
         if getattr(source, mark, False):
             setattr(spline, mark, getattr(source, mark))
+    spline._points = source._points
     if saved_on_scop(source) and isinstance(spline, PSpline):
         spline.shape_engine = None

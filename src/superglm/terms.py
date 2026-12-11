@@ -17,6 +17,7 @@ from numpy.typing import ArrayLike
 
 from superglm.features import Categorical, LevelGrouping, Numeric, RandomEffect, Spline
 from superglm.features._stretch import check_stretch_ends, place_stretch, stretch_words
+from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import ConstraintRules, ConstraintSpec
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import (
@@ -30,6 +31,7 @@ from superglm.features.interaction import (
     interaction_class,
 )
 from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.points import with_point
 from superglm.features.spline import _SplineBase
 from superglm.types import FeatureSpec, LambdaPolicy
 
@@ -139,6 +141,50 @@ class BoundTerm:
     def within(self, a: float | str, b: float | str) -> TermStretch:
         """The stretch of this term between ``a`` and ``b``, for ``interaction``; see ``below``."""
         return TermStretch(self, a, b)
+
+    def jump(self, at: float | ChangePoint) -> BoundTerm:
+        """This term with a jump at ``at``: its curve may move there in one step.
+
+        ``s("age").jump(at=25)`` fits the size of the jump beside the curve. A value equal
+        to ``at`` is on the upper side of it. The result is a new term; give it to the model,
+        and to any ``interaction``, in place of this one. An interaction reads the curve
+        without its jumps and kinks. A shape rule that runs across ``at`` covers the jump:
+        ``increasing`` lets it go up only. A rule on each side of ``at`` leaves it free.
+
+        Parameters
+        ----------
+        at : float or ChangePoint
+            A value of the column, above its lowest and no higher than its highest, or a
+            :func:`~superglm.change_point` for the fit to find.
+
+        Returns
+        -------
+        BoundTerm
+            A new declaration. This one does not change.
+        """
+        return self._with_point("jump", at)
+
+    def kink(self, at: float | ChangePoint) -> BoundTerm:
+        """This term with a kink at ``at``: the slope of its curve may change there at once.
+
+        ``s("age").kink(at=60)`` fits the change of slope beside the curve; see ``jump``.
+
+        Parameters
+        ----------
+        at : float or ChangePoint
+            A value strictly between the column's lowest and highest, or a
+            :func:`~superglm.change_point` for the fit to find.
+
+        Returns
+        -------
+        BoundTerm
+            A new declaration. This one does not change.
+        """
+        return self._with_point("kink", at)
+
+    def _with_point(self, kind: str, at: float | ChangePoint) -> BoundTerm:
+        spec = with_point(self._spec, kind, at, column=self.column, term=_term_text(self))
+        return BoundTerm(self.column, spec)
 
 
 @dataclass(frozen=True)

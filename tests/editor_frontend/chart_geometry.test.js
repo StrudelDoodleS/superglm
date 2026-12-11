@@ -5,8 +5,10 @@ import { fmt, fmtAdded } from "../../src/superglm/editor/app/format.js";
 import {
   FALLBACK_CHART_SIZE,
   axisSpan,
+  bandString,
   categoricalTickIndices,
   chartSize,
+  curveString,
   fitMeasuredLabel,
   paddedYRange,
   planCategoricalAxis,
@@ -448,4 +450,14 @@ test("a value on a curve that adds an amount keeps significant figures below 0.0
   assert.equal(fmtAdded(-1e-7), "-1.00e-7");
   assert.equal(fmtAdded(4.153e-14), "4.15e-14");
   for (const value of [0, 0.25, 12.3, -4, 1234.5]) assert.equal(fmtAdded(value), fmt(value));
+});
+
+test("a curve and its band are drawn in two parts at a jump, and not at a kink", () => {
+  const same = (/** @type {number} */ v) => v;
+  const x = [1, 2, 3], y = [4, 5, 6], points = [{ kind: "jump", at: 2 }, { kind: "kink", at: 3 }];
+  const curve = curveString(x, y, same, same, points);
+  assert.equal(curve, "M 1.00 4.00 M 2.00 5.00 L 3.00 6.00");
+  const band = bandString(x, [3, 4, 5], y, same, same, points);
+  assert.equal(band, "M 1.00 4.00 L 1.00 3.00 Z M 2.00 5.00 L 3.00 6.00 L 3.00 5.00 L 2.00 4.00 Z");
+  assert.equal(curveString(x, y, same, same), "M 1.00 4.00 L 2.00 5.00 L 3.00 6.00");
 });

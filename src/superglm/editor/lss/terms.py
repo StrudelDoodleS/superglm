@@ -48,6 +48,7 @@ class LSSTermInference:
     ci_lower_log_effect: NDArray[np.float64] | None = None
     ci_upper_log_effect: NDArray[np.float64] | None = None
     smooth_curve: None = None
+    points: tuple[()] = ()
 
 
 def _smoothing_lambda(lambdas: Mapping[str, float]) -> float | dict[str, float] | None:

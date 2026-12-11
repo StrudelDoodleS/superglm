@@ -10,11 +10,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.features.constraint import held_with, rule_reach, rules_of
+from superglm.features.points import TermPoint, points_of
 from superglm.inference._term_covariance import (
     as_determinacy,
     feature_se_from_cov,
     piecewise_knot_covariance,
     simultaneous_band_and_critical_value,
+    withhold_undetermined,
     withhold_undetermined_knots,
 )
 from superglm.inference._term_helpers import (
@@ -34,6 +36,7 @@ from superglm.inference._term_types import (
     TermInference,
     _safe_exp,
 )
+from superglm.inference.covariance import covariance_selected_diagonal
 from superglm.solvers.rank import selected_group_name_set
 
 if TYPE_CHECKING:
@@ -397,11 +400,33 @@ class _TermReport:
                 smoothing_lambda=self.lam,
                 spline=_build_spline_metadata(spec),
                 monotone=rules_of(spec).describe() or None,
+                points=self.points(),
                 monotone_repaired=False,  # caller can override if repairs exist
                 alpha=self.alpha,
             ),
             self.centering,
             se_centered=se_centered,
+        )
+
+    def points(self) -> tuple[TermPoint, ...]:
+        """A spline's jumps and kinks, each with its size and the error of that."""
+        declared = points_of(self.spec)
+        if not declared:
+            return ()
+        block = self.feature_groups[-1]
+        sizes, errors = self.beta[block.sl].tolist(), [None] * block.size
+        if self.Cov_active is not None and self.active_groups_cov is not None:
+            active = next(g for g in self.active_groups_cov if g.name == block.name)
+            variance = covariance_selected_diagonal(
+                self.Cov_active, np.arange(active.start, active.end)
+            )
+            columns = np.arange(block.start, block.end)
+            errors = withhold_undetermined(
+                np.sqrt(variance), self.determines, columns, np.eye(block.size)
+            ).tolist()
+        return tuple(
+            TermPoint(**vars(point), size=size, se=se)
+            for point, size, se in zip(declared, sizes, errors, strict=True)
         )
 
     def categorical(self) -> TermInference:

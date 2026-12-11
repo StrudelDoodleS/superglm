@@ -123,6 +123,7 @@ if _typing.TYPE_CHECKING:
     from superglm.features.numeric import Numeric
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.piecewise import Piecewise
+    from superglm.features.points import TermPoint
     from superglm.features.polynomial import Polynomial
     from superglm.features.random_effect import RandomEffect
     from superglm.features.spline import (
@@ -338,6 +339,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.features.numeric": ("Numeric",),
     "superglm.features.ordered_categorical": ("OrderedCategorical",),
     "superglm.features.piecewise": ("Piecewise",),
+    "superglm.features.points": ("TermPoint",),
     "superglm.features.polynomial": ("Polynomial",),
     "superglm.features.random_effect": ("RandomEffect",),
     "superglm.features.spline": (
@@ -688,6 +690,7 @@ __all__ = [
     "ConstraintRules",
     "ChangePoint",
     "FoundChangePoint",
+    "TermPoint",
     "change_point",
     "FactorSmooth",
     "FactorSmoothResult",

@@ -11,7 +11,9 @@ takes two declared terms (or a stretch from a term's `below`, `above` or
 [a rule on the interaction](../../how-to/specify-interactions.md#a-rule-on-an-interaction), and `interaction(spec)` takes an explicit specification. A family helper
 also takes a `{column: spec}` dict among its terms, one term per entry. The term
 helpers return {py:class}`~superglm.BoundTerm` (whose `below`, `above` and
-`within` return {py:class}`~superglm.TermStretch`) and
+`within` return {py:class}`~superglm.TermStretch`, and whose `jump` and `kink` add
+[a jump or a kink](../../how-to/specify-features.md#a-jump-or-a-kink) to a `SuperGLM`
+spline) and
 {py:class}`~superglm.BoundInteraction`; the family helper wraps them in a
 {py:class}`~superglm.BoundPredictor`, which
 {py:func}`~superglm.bind_predictor` also creates by parameter name for custom

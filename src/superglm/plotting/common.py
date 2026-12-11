@@ -198,6 +198,22 @@ def change_point_marks(ti, levels=None) -> tuple[list[float], list[float]]:
     return [place(report, report.position) for report in found], near
 
 
+def parted_at_jumps(ti):
+    """``ti`` as it is drawn: a row of NaN at each jump, where the line and its bands break."""
+    from dataclasses import replace
+
+    jumps = [point.at for point in ti.points if point.kind == "jump"]
+    if not jumps:
+        return ti
+    rows = np.searchsorted(ti.x, jumps)
+    curves = {
+        name: np.insert(value, rows, np.nan)
+        for name, value in vars(ti).items()
+        if isinstance(value, np.ndarray) and value.shape == ti.x.shape
+    }
+    return replace(ti, **curves)
+
+
 def piecewise_display_term(ti, n_points: int = 200):
     """Resample a piecewise ``TermInference`` onto a dense display grid.
 

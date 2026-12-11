@@ -116,6 +116,28 @@ def test_it_joins_with_a_turn_the_fit_finds():
     assert slope[at[1:] <= found].max() <= EPS and slope[at[:-1] >= found].min() >= -EPS
 
 
+@pytest.mark.parametrize("given", ["a model", "bands"])
+def test_it_joins_with_a_jump_where_the_given_curve_has_one(given):
+    """No curve without a jump is near one that jumps by a half at 30."""
+    last = _ages(3, lambda a: 0.4 * (a < 30))
+    this = _ages(4, lambda a: 0.4 * (a < 30) + 0.2 * np.sin(a / 6))
+    if given == "a model":
+        against = sg.SuperGLM(family="poisson", terms=[sg.s("age", k=6).jump(at=30)])
+        read = against.fit_reml(*last).predict
+    else:
+        edges = pd.IntervalIndex.from_breaks([0, 30, 100], closed="left")
+        against = pd.Series([1.5, 1.0], index=edges)
+        read = lambda rows: np.where(rows["age"] < 30, 1.5, 1.0)  # noqa: E731
+    term = sg.s("age", k=12, constraint=C.cap(0.9, 1.1, against=against)).jump(at=30)
+    model = sg.SuperGLM(family="poisson", terms=[term]).fit_reml(*this)
+    ages = this[0]["age"]
+    ratio = _over(
+        model, read, this[0], [*np.linspace(ages.min(), ages.max(), 4001), np.nextafter(30, 0), 30]
+    )
+    _inside(ratio, 0.9, 1.1)
+    assert ratio.max() > 1.09
+
+
 def test_what_no_curve_meets_is_refused_and_says_by_how_much():
     step = lambda r: pd.Series([1, r], index=pd.IntervalIndex.from_breaks([0, 40, 100]))  # noqa: E731
     # The widest step a curve can follow is 1.1 / 0.9.

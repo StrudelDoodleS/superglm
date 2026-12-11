@@ -522,7 +522,7 @@ def rows_beside(
     bernstein = BSpline.design_matrix(u, np.repeat([0.0, 1.0], q + 1), q).toarray()
     inside = read((edges[:-1, None] + np.diff(edges)[:, None] * u).ravel())
     rows = np.linalg.solve(bernstein, inside.reshape(-1, q + 1, inside.shape[1]))
-    if curve.degree:  # a piece starts where the one before it ended
+    if not curve.steps:  # a piece starts where the one before it ended
         rows = np.vstack([rows[0, :1], *rows[:, 1:]])
     else:
         rows = np.vstack([*rows, read(np.array([lo, hi]))])
@@ -594,6 +594,7 @@ def spline_cap_rows(
     domain: tuple[float, float],
     monotone: bool,
     against: tuple[GivenCurve, float] | None = None,
+    lines: NDArray | None = None,
 ) -> LinearConstraintSet:
     """Rows ``A @ c >= b`` holding the printed curve ``(B(x) - m) @ c`` in ``[log lo, log hi]``.
 
@@ -604,7 +605,8 @@ def spline_cap_rows(
     :func:`inside_coefficients`, ``log lo <= (r_j - m) @ c <= log hi``, which is
     sufficient. Both are invariant to adding a constant to ``c``, since ``m`` and
     every ``r_j`` sum to one. Each row is scaled by its largest entry; a zero row
-    bounds nothing and is dropped.
+    bounds nothing and is dropped. ``lines`` are the coefficients of more columns on this
+    basis, which go after its own in ``A`` and in ``m``.
 
     ``against`` is a curve and its mean over the training rows, and the printed curve is
     then held around that curve, centred (:func:`rows_beside`). Those rows keep the log
@@ -620,6 +622,8 @@ def spline_cap_rows(
         values = derivative_design(knots, degree, np.asarray(domain, dtype=np.float64), 0)
     else:
         values, _ = inside_coefficients(knots, degree, *domain, intervals=_CAP_INTERVALS)
+    if lines is not None:
+        values = np.column_stack([values, values @ lines])
     shifted = values - np.asarray(mean_row, dtype=np.float64)[None, :]
     A = np.vstack([shifted, -shifted])
     log_lo, log_hi = np.log(bounds[0]), np.log(bounds[1])

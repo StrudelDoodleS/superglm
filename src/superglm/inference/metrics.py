@@ -25,6 +25,7 @@ from superglm._weight_units import (
     unit_log_likelihood,
 )
 from superglm.diagnostics.separation import left_out_notes
+from superglm.features.points import curve_grid
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import (
     EvaluationDesign,
@@ -2391,13 +2392,13 @@ class ModelMetrics:
                 n_points=n_points,
                 determines=determines,
             )
-            return {"x": np.linspace(spec._lo, spec._hi, n_points), "se_log_relativity": se}
+            return {"x": curve_grid(spec, n_points), "se_log_relativity": se}
         Cov_g = phi * covariance_selected_block(XtWX_inv_aug, aug_indices)
         active_cols = _active_feature_columns(name, groups, active_subs)
         columns = groups[0].start + active_cols
 
         if isinstance(spec, _SplineBase):
-            x_grid = np.linspace(spec._lo, spec._hi, n_points)
+            x_grid = curve_grid(spec, n_points)
             M = np.asarray(spec.transform(x_grid), dtype=np.float64)
             M = M[:, active_cols]
 

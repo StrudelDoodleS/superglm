@@ -10,6 +10,7 @@ import pandas as pd  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from superglm.features.change_point import FoundChangePoint
+from superglm.features.points import TermPoint
 
 # Overflow guard for exp(log_rel ± z * se).  exp(500) ≈ 1.4e217, safely
 # within float64 range; quasi-separated levels get large but finite CIs
@@ -78,7 +79,8 @@ class TermInference:
     When the term carries a reaching shape rule (``.with_interactions``),
     ``monotone_reaches`` names the interactions held with it; it is empty
     for a rule that holds the term alone. ``change_points`` is what the fit
-    found for each change point the term's rules end at.
+    found for each change point the term's rules end at. ``points`` is the term's
+    jumps and kinks.
     """
 
     # Identity
@@ -173,6 +175,9 @@ class TermInference:
 
     # What the fit found of each change point the term's rules end at.
     change_points: tuple[FoundChangePoint, ...] = ()
+
+    # A spline's jumps and kinks with their sizes, in the order declared.
+    points: tuple[TermPoint, ...] = ()
 
     # Piecewise only, on a fit that leaves a knot value open: the knot covariance before it
     # was blanked and the fit's rule over data alone, which the display between knots reads

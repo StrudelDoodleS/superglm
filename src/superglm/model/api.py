@@ -1311,7 +1311,7 @@ class SuperGLM:
         Parameters
         ----------
         point : ChangePoint
-            The :func:`~superglm.change_point` a term's rules were given.
+            The :func:`~superglm.change_point` a term was given.
 
         Returns
         -------

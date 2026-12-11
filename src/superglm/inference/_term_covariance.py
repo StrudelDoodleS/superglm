@@ -13,6 +13,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._roundoff import EPS, SQRT_EPS, TINY
+from superglm.features.points import curve_grid
 from superglm.inference._term_helpers import _spline_se, mean_centered_variance
 from superglm.inference._term_types import _safe_exp
 
@@ -250,7 +251,7 @@ def _population_curve_se(
     The grid and covariance have the same centering. Each row receives the decision
     of ``_population_grid_determined``.
     """
-    x_grid = np.linspace(spline_spec._lo, spline_spec._hi, n_points)
+    x_grid = curve_grid(spline_spec, n_points)
     mapped = _population_curve_map(
         spline_spec,
         name,
@@ -999,7 +1000,7 @@ def simultaneous_band_and_critical_value(
     indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs])
     Cov_g = Cov_active[np.ix_(indices, indices)]
 
-    x_grid = np.linspace(spec._lo, spec._hi, n_points)
+    x_grid = curve_grid(spec, n_points)
     M = np.asarray(spec.transform(x_grid), dtype=np.float64)
     active_cols = _active_subgroup_columns(feature, feature_groups, active_subs)
     M = M[:, active_cols]

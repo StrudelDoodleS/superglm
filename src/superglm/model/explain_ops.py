@@ -432,17 +432,13 @@ def term_inference(
         inference = dataclasses.replace(inference, monotone_repaired=True)
     # A path fits the term without the rows its build made; the rule line says so. An
     # interaction's line is its parents' rules that reach it, so it takes theirs.
-    from superglm.features.constraint import rule_reach, rules_of
+    from superglm.features.constraint import declared_rules, rule_reach, rules_of
     from superglm.model.change_point_ops import reports
 
-    placements = getattr(model, "_change_points", None)
     rules = rules_of(model._specs.get(name))
-    if placements is not None and rules.change_points:
-        inference = dataclasses.replace(
-            inference,
-            monotone=placements.read(rules).describe() or None,
-            change_points=tuple(found for found in reports(model) if name in found.terms),
-        )
+    if found := tuple(report for report in reports(model) if name in report.terms):
+        shown = model._change_points.read(declared_rules(model._specs[name])).describe() or None
+        inference = dataclasses.replace(inference, monotone=shown, change_points=found)
     from superglm.inference.summary import unenforced_owners_tag
     from superglm.model.report_ops import rules_enforced
 

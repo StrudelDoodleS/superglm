@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import logging
 import math
@@ -20,6 +21,7 @@ from numpy.typing import NDArray
 
 from superglm._group_matrix._lookup_tables import release_lookup_plan
 from superglm._utils import _explained_deviance, weighted_row_sum
+from superglm._warn import quiet_warnings, warn_caller
 from superglm.diagnostics.convergence import initial_precision_advisory
 from superglm.diagnostics.separation import refuse_published_separation, refuses_on_publication
 from superglm.distributions import (
@@ -32,8 +34,10 @@ from superglm.distributions import (
     scale_is_known,
     weighted_log_likelihood,
 )
+from superglm.features._change_point_rows import change_points_of
 from superglm.features.change_point import Placement, Placements
 from superglm.features.interaction import declared_group_names
+from superglm.features.points import finds_points, to_find
 from superglm.links import Link, stabilize_eta
 from superglm.model import change_point_ops, path_ops, runtime_canonicalize
 from superglm.model.fit_state import (
@@ -1666,7 +1670,13 @@ def _reject_monotone_fit_conflicts(model, penalty, has_lambda1_targets) -> None:
     constrained = list(
         dict.fromkeys(g.feature_name for g in model._groups if g.monotone_engine is not None)
     )
-    if constrained and penalty.lambda1 is not None and penalty.lambda1 > 0 and has_lambda1_targets:
+    selects = penalty.lambda1 is not None and penalty.lambda1 > 0 and has_lambda1_targets
+    if selects and any(map(finds_points, model._specs.values())):
+        raise NotImplementedError(
+            "the place of a jump or a kink is not found with selection_penalty > 0; set "
+            "selection_penalty=0, or type the place"
+        )
+    if selects and constrained:
         raise NotImplementedError(
             f"Fit-time constraints on {constrained} are not supported with "
             "selection_penalty > 0. Set selection_penalty=0, or drop the constraint "
@@ -1725,12 +1735,24 @@ def _validate_rule_fit_conflicts(model) -> None:
                 )
 
 
-def _await_change_points(model) -> None:
-    """Set where each change point of this fit stands: all waiting, or None without one."""
-    from superglm.features.constraint import rules_of
+def _await_change_points(model, X=None, y=None, refit=None) -> None:
+    """Set where each change point of this fit stands: all waiting, or None without one.
 
-    points = [point for spec in model._specs.values() for point in rules_of(spec).change_points]
+    Where jumps or kinks have places to find, ``refit`` first fits a copy of the model without
+    them, the places are found at its smoothing, and the model then has them typed.
+    """
+    finds = any(map(finds_points, model._specs.values()))
+    if finds and model._change_points is not None:
+        return  # this call has looked
+    points = [point for spec in model._specs.values() for point in change_points_of(spec)]
     model._change_points = Placements(points) if points else None
+    waits = getattr(model, "_change_points_wait", None) is change_point_ops.always_waits
+    if finds and refit is not None and not waits:
+        first = copy.deepcopy(model)
+        first._change_points_wait, first._retain_fit_state = change_point_ops.always_waits, True
+        with quiet_warnings():
+            refit(first)
+        change_point_ops.find_points(model, first, X, y)
 
 
 def _warn_fit_time_rules_ignored_on_path(model) -> None:
@@ -1930,6 +1952,8 @@ def _fit_in_workspace(
     separation finding inside its solve under ``"error"``, before any
     statement about the fit is made.
     """
+    given = dict(locals())
+    del given["model"]
     # Resolve fit controls: explicit kwargs > constructor fallback
     tol = tol if tol is not None else model._tol
     max_iter = max_iter if max_iter is not None else model._max_iter
@@ -1942,7 +1966,7 @@ def _fit_in_workspace(
 
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _validate_rule_fit_conflicts(model)
-    _await_change_points(model)
+    _await_change_points(model, X, y, lambda first: _fit_in_workspace(first, **given))
     _clear_profile_results(model)
 
     _clear_reml_state(model)
@@ -2112,6 +2136,11 @@ def _fit_path_in_workspace(
         if rules_of(spec).change_points:
             spec._always_level = ConstraintRules(())
     _warn_fit_time_rules_ignored_on_path(model)
+    if lost := [repr(name) for name, spec in model._specs.items() if to_find(spec)]:
+        warn_caller(
+            f"fit_path() looks for no place, so it leaves out the jump or kink on "
+            f"{', '.join(lost)}; type the place, or refit with fit() or fit_reml()"
+        )
     # A path sweeps lambda1 over a positive grid on ONE design, so the design
     # has to be the one a positive lambda1 requires, whatever the model was
     # configured with.
@@ -2401,6 +2430,8 @@ def _fit_reml_in_workspace(
     level_anchors=None,
 ):
     """Run the complete REML attempt on private mutable model state."""
+    given = dict(locals())
+    del given["model"]
     from superglm.model.base import (
         model_build_design_matrix,
         model_has_lambda1_targets,
@@ -2418,7 +2449,7 @@ def _fit_reml_in_workspace(
 
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _validate_rule_fit_conflicts(model)
-    _await_change_points(model)
+    _await_change_points(model, X, y, lambda first: _fit_reml_in_workspace(first, **given))
     _maybe_estimate_nb_theta(model, X, y, sample_weight=sample_weight, offset=offset)
     configured_smoothing = configured_lambda2(model)
 

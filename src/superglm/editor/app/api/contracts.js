@@ -362,6 +362,7 @@
  * @property {boolean} [edited] whether the term carries hand edits
  *   (Python's `EditorSession.edited_terms()`)
  * @property {SplineView|null} [spline_view]
+ * @property {Array<{kind:string, at:number}>} [points] the jumps and kinks in the curve
  * @property {TermUnseen|null} [unseen] the New levels choice; null except on a plain categorical
  * @property {TermKnots|null} [knots] the term's knots and the Knots tool's state
  * @property {boolean} [unsmoothed] whether the term has smoothing the Unsmoothed

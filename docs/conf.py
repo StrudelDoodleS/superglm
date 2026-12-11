@@ -126,8 +126,8 @@ nitpick_ignore_regex = [
     # Real classes that ``superglm.__all__`` does not export, so autosummary
     # never makes a page for them and a reference can never bind. Base classes
     # and internal record/alias types, each referenced from a public
-    # docstring's annotations: ``Distribution`` (family base),
-    # ``Link`` (link-function base), ``Penalty`` (penalty base),
+    # docstring's annotations: ``Distribution`` (family base), ``Point`` (base of
+    # ``TermPoint``), ``Link`` (link-function base), ``Penalty`` (penalty base),
     # ``PIRLSResult`` (solver return record), ``FeatureSpec`` (typing alias),
     # ``DiagnosticFinding`` / ``FitWorkProfile`` / ``JsonValue``
     # (fit-report records and their JSON alias), and ``ResponseBounds``
@@ -139,7 +139,7 @@ nitpick_ignore_regex = [
         r"superglm\.(diagnostics\.fit_report\.(DiagnosticFinding|FitWorkProfile"
         r"|JsonValue)|distributional\.observation\.ResponseBounds"
         r"|constraints\.ShapeConstraintCertificate"
-        r"|distributions\.Distribution|links\.Link"
+        r"|distributions\.Distribution|features\.points\.Point|links\.Link"
         r"|penalties\.base\.Penalty|solvers\.pirls\.PIRLSResult"
         r"|types\.FeatureSpec)",
     ),

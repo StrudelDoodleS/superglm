@@ -378,10 +378,16 @@ def _term_rows(model: SuperGLM, source: _CompactSummarySource) -> tuple[SummaryT
         # An OrderedCategorical specials term has two source groups: the penalized spline block and
         # an unpenalized special block that selection never drops. The "smooth+free" row and a
         # smoothed level row take their activity from the spline block alone (via ``spline_groups``,
-        # which fails loudly on a rename); only a level fitted free takes it from the special block.
-        inherits_from_special = kind == "free level"
+        # which fails loudly on a rename); only a level fitted free takes it from the special block,
+        # as a jump or a kink, which selection never drops either, takes it from the points'.
         active_groups = source_groups
-        if not inherits_from_special:
+        if row.point is not None:
+            active_groups = tuple(
+                group
+                for group in model._groups
+                if group.feature_name == row.group and group.subgroup_type == "points"
+            )
+        elif kind != "free level":
             active_groups = tuple(spline_groups(source_groups))
         terms.append(
             SummaryTermRow(
@@ -418,6 +424,7 @@ def _summary_notes(
     notes: list[str] = []
     inference_stale = bool(info.get("editor_inference_stale", False))
     notes.extend(_editor_notes(info))
+    notes.extend(info.get("point_notes") or ())
     notes.extend(info.get("change_point_notes") or ())
     notes.extend(info.get("shared_cell_rows") or ())
     notes.extend(info.get("left_out_rows") or ())

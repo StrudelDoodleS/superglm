@@ -40,6 +40,7 @@ from superglm.plotting.common import (
     _ordered_level_spacing,
     _style_matplotlib_axis,
     change_point_marks,
+    parted_at_jumps,
     piecewise_display_term,
 )
 from superglm.plotting.group_display import (
@@ -80,6 +81,7 @@ def _mark_change_points(ax, ti: TermInference | ParameterTermEffect, levels=None
 
 def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool):
     """Render a spline/polynomial relativity panel."""
+    ti = parted_at_jumps(ti)
     x = ti.x
     rel = ti.relativity
 

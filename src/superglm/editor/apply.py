@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._weight_units import likelihood_scale
+from superglm.editor.controls import raw_control_components
 from superglm.editor.display import display_for, is_edited, transform_for_link, unit_tolerance
 from superglm.editor.errors import EditorValueError, no_quote_message
 from superglm.editor.lss.view import is_lss
@@ -23,6 +24,7 @@ from superglm.features.ordered_categorical import (
     OrderedCategorical,
 )
 from superglm.features.piecewise import Piecewise
+from superglm.features.points import points_of
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
 from superglm.model.fit_state import (
@@ -447,13 +449,21 @@ def _apply_projected_term(
         )
     if shift is not None:
         target = np.asarray(target, dtype=np.float64) - shift
+    sizes = np.zeros(0)
+    if points_of(spec):
+        # A jump or a kink keeps its size in the drawn curve, and the smooth alone is projected.
+        raw = raw_control_components(model, term)
+        assert raw is not None
+        sizes = raw[-1][-len(points_of(spec)) :]
+        target = target - B[:, -sizes.size :] @ sizes
+        B = B[:, : -sizes.size]
     intercept_delta, beta_new = _solve_with_intercept(
         B,
         target,
         weights,
     )
     _adjust_intercept(model, intercept_delta, term)
-    _patch_beta_block(model, groups, beta_new)
+    _patch_beta_block(model, groups, np.concatenate([beta_new, sizes]))
 
 
 def _ordered_spline_base_shift(model, spec: OrderedCategorical, groups: list[GroupSlice]) -> float:

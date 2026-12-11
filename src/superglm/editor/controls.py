@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 from superglm._roundoff import gamma as _gamma
 from superglm.editor._types import EditableTerm
 from superglm.editor.errors import EditorIndexError, EditorTypeError
+from superglm.features.points import columns, points_of
 
 # Term types whose control handles are recovered from a fitted basis, shared by
 # `EditorSession._require_control_term` and `payloads._controls_payload`. An
@@ -143,8 +144,12 @@ def raw_control_components(
         return None
     if basis.ndim != 2 or basis.shape[1] < 3:
         return None
+    drawn = basis
+    if points_of(spec):
+        # A jump or a kink has no handle: it keeps its size in the curve, which moves around it.
+        drawn = np.column_stack([basis, columns(spec, term.x)])
     coeff = np.linalg.lstsq(
-        basis,
+        drawn,
         np.asarray(term.edited_log_effect, dtype=np.float64),
         rcond=None,
     )[0]
@@ -157,7 +162,7 @@ def raw_control_components(
         # `_control_handle_limits` still applies (more than 24 columns subsample).
         n_handles = basis.shape[1]
     basis_indices = _control_basis_indices(basis.shape[1], n_handles=n_handles)
-    return basis, basis_indices, x_ctrl[basis_indices], np.asarray(coeff, dtype=np.float64)
+    return drawn, basis_indices, x_ctrl[basis_indices], np.asarray(coeff, dtype=np.float64)
 
 
 def fallback_control_handle_limits(term: EditableTerm) -> tuple[int, int]:
