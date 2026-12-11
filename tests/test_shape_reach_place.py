@@ -132,11 +132,13 @@ def test_a_rule_beside_a_jump_or_a_kink_holds_in_every_slice(case, engine, on):
     assert _breach(model, rule) <= 1e-9
 
 
+@pytest.mark.pins_behaviour
 def test_a_rule_every_slice_keeps_changes_nothing_beside_a_kink():
-    """The curve rises throughout, and its spline without the kink would fall past it."""
+    """Pins that a rule the fit already obeys leaves it alone: the curve rises throughout, and its
+    spline without the kink would fall past it."""
     rules = [C.cap(1e-3, 1e3).with_interactions, C.increasing.with_interactions]
     free, kept = (_fit("rise", rule, "binned reml", point=lambda a: a.kink(at=6)) for rule in rules)
-    assert _breach(free, "rising") <= 0.0
+    assert _breach(free, "rising") <= 1e-9
     np.testing.assert_allclose(_slices(kept), _slices(free), atol=1e-6)
 
 

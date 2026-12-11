@@ -155,6 +155,136 @@ def test_what_no_curve_meets_is_refused_and_says_by_how_much():
         _ordered(C.cap(0.9, 1.1, against=old), base="C", data=(X[kept], y[kept]))
 
 
+# --- in every slice -----------------------------------------------------------------------------
+
+AT = {"age": np.linspace(17, 90, 147), "power": np.linspace(1, 5, 21)}
+AT |= {"area": list("ABC"), "band": list("pqrs")}
+
+
+@functools.cache
+def _year(phase, n=6000):
+    """Counts whose curve along age differs by area, power and band, and moves with ``phase``."""
+    rng = np.random.default_rng(phase)
+    X = pd.DataFrame({"age": rng.integers(17, 91, n), "power": rng.integers(10, 51, n) / 10})
+    X = X.assign(area=rng.choice(AT["area"], n), band=rng.choice(AT["band"], n))
+    by = X["area"].map({"A": 0, "B": 0.6, "C": -0.3}) + 0.5 * np.cos(X["power"])
+    by += X["band"].map({"p": 0, "q": 0.5, "r": -0.4, "s": 0.2})
+    return X, rng.poisson(np.exp(by * np.sin(X["age"] / 12 + phase) - 0.5)).astype(float)
+
+
+def _term(name, cap=None, k=8, base="A"):
+    if name == "area":
+        return sg.cat("area", base=base, constraint=cap)
+    if name in ("age", "power"):
+        return sg.s(name, k=k, constraint=cap)
+    basis = sg.Spline(kind="cr", k=4, constraint=cap)
+    return sg.term("band", sg.OrderedCategorical(order=AT["band"], basis=basis, base="p"))
+
+
+def _crossed(own, other, cap=None, part=False, **shape):
+    """Two terms and their interaction, or with ``part`` a jump at 40 and parts of both crossed."""
+    own, across = _term(own, cap, **shape), _term(other, **shape)
+    if not part:
+        return [own, across, sg.interaction(own, across)]
+    own = own.jump(at=40)
+    crossed = sg.interaction(own.below(60), across.below(4) if other == "power" else across)
+    return [own, across, crossed]
+
+
+def _counts(terms, data, method="fit_reml", **options):
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms, **options)
+    return getattr(model, method)(*data)
+
+
+def _slices(new, old, own, other):
+    """Predictions along ``own`` over last year's, from its average or first level, by ``other``."""
+
+    def over(values, value):
+        rows = pd.DataFrame({own: values, other: value})
+        return np.log(new.predict(rows)) - np.log(old.predict(rows))
+
+    start = _year(2)[0]["age"] if own == "age" else AT[own][:1]
+    return np.exp([over(AT[own], value) - over(start, value).mean() for value in AT[other]])
+
+
+def _held_in_every_slice(own, other, *, method="fit_reml", discrete=True, last=3, part=False):
+    """Last year on other knots and another base level; ``last`` is how many of its terms."""
+    old = _counts(_crossed(own, other, part=part, k=10, base="B")[:last], _year(1))
+    cap = C.cap(0.9, 1.1, against=old)
+    plain, held = (
+        _slices(_counts(terms, _year(2), method, discrete=discrete), old, own, other)
+        for terms in (_crossed(own, other, rule, part) for rule in (cap, cap.with_interactions))
+    )
+    assert plain.min() < 0.85 and plain.max() > 1.15
+    _inside(held, 0.9, 1.1)
+    assert held.min() < 0.91 and held.max() > 1.09
+
+
+@pytest.mark.parametrize("method, discrete", [("fit", False), ("fit_reml", False), ("fit_reml", 1)])
+@pytest.mark.parametrize("other, last", [("area", 3), ("area", 2), ("power", 3), ("band", 3)])
+def test_every_slice_stays_within_ten_percent_of_last_years(other, last, method, discrete):
+    _held_in_every_slice("age", other, method=method, discrete=bool(discrete), last=last)
+
+
+@pytest.mark.parametrize(
+    "own, other, part",
+    [("age", "area", True), ("age", "power", True), ("area", "age", False), ("band", "age", False)],
+)
+def test_it_does_across_a_jump_and_a_stretch_and_for_levels(own, other, part):
+    _held_in_every_slice(own, other, part=part)
+
+
+@pytest.mark.parametrize("other", ["area", "power", "band"])
+def test_a_fit_within_a_thousandth_of_the_same_model(other):
+    old = _counts(_crossed("age", other, base="B"), _year(2))
+    cap = C.cap(0.999, 1.001, against=old).with_interactions
+    model = _counts(_crossed("age", other, cap), _year(2))
+    _inside(_slices(model, old, "age", other), 0.999, 1.001)
+
+
+def test_a_slice_with_no_responses_past_an_age_stays_near_last_years():
+    """Its curve would be held flat there, and last year's is not flat."""
+    (X, y), old = _year(2), _counts(_crossed("age", "area"), _year(1))
+    cap = C.cap(0.95, 1.05, against=old).with_interactions
+    y = np.where((X["area"] == "B") & (X["age"] > 60), 0.0, y)
+    held = _slices(_counts(_crossed("age", "area", cap), (X, y)), old, "age", "area")
+    _inside(held, 0.95, 1.05)
+
+
+def test_what_every_slice_refuses():
+    X, y = _year(1)
+    some = X["area"] != "C"
+    smooth = [_term("age"), sg.interaction(sg.FactorSmooth("age", group="area"))]
+    old, lacking = (_counts(_crossed("age", "area"), data) for data in ((X, y), (X[some], y[some])))
+    for against, pairs, message in [
+        (old, lambda a, b, c: [(a, b), (a, c)], "drop 'age:area' or 'age:power', or drop"),
+        (old, lambda a, b, c: [(a, c)], "interaction of 'age' and 'area', and this one has none"),
+        (old, lambda a, b, c: [(a.below(60), b)], "nothing meets cap.*closest misses by"),
+        (lacking, lambda a, b, c: [(a, b)], r"no estimate of it for \['C'\] of 'area'"),
+        (_counts(smooth, (X, y)), lambda a, b, c: [(a, b)], "'age' crossed alike in both models"),
+    ]:
+        cap = C.cap(0.9, 1.1, against=against).with_interactions
+        terms = _term("age", cap), _term("area"), _term("power")
+        with pytest.raises(ValueError, match=message):
+            _counts([*terms, *(sg.interaction(*pair) for pair in pairs(*terms))], _year(2))
+    area, sex = sg.cat("area"), sg.cat("band")
+    old = _counts([area, sex, sg.interaction(area, sex)], (X, y))
+    area = sg.cat("area", constraint=C.cap(0.9, 1.1, against=old).with_interactions)
+    with pytest.raises(ValueError, match="two factors crossed; give the cap to 'area' and to the"):
+        _counts([area, sex, sg.interaction(area, sex)], _year(2))
+
+
+def test_a_fit_is_not_refused_for_the_curve_of_a_level_that_is_gone():
+    """Last year's own curve is that of its base level, B, which rises where the rule falls."""
+    X, y = _year(1)
+    up = np.where(X["area"] == "B", 1.0, -1.0) * (X["age"] - 45.0) / 30.0
+    y = np.random.default_rng(1).poisson(np.exp(up)).astype(float)
+    old, kept = _counts(_crossed("age", "area", base="B"), (X, y)), X["area"] != "B"
+    cap = (C.decreasing & C.cap(0.8, 1.25, against=old)).with_interactions
+    model = _counts(_crossed("age", "area", cap), (X[kept], y[kept]))
+    assert model.result.converged
+
+
 # --- levels -------------------------------------------------------------------------------------
 
 EFFECTS = {"A": 0.0, "B": 0.1, "C": 0.6, "D": -0.4, "E": -0.3}
@@ -310,12 +440,12 @@ def _last_years_lss():
     return _lss(shift=0)
 
 
-def _lss_over(new, parameter):
+def _lss_over(new, parameter, area="A", old=None):
     """A parameter over last year's, each from its average over the rows as they count."""
     X, _, count = _claims(8, 8)
     at = np.linspace(X["age"].min(), X["age"].max(), 2001)
-    rows = pd.DataFrame({"age": np.append(at, X["age"]), "area": "A"})
-    new, old = (m.predict_link(rows)[parameter].to_numpy() for m in (new, _last_years_lss()))
+    rows = pd.DataFrame({"age": np.append(at, X["age"]), "area": area})
+    new, old = (m.predict_link(rows)[parameter].to_numpy() for m in (new, old or _last_years_lss()))
     gap = new - old
     return np.exp(gap[:2001] - np.average(gap[2001:], weights=count))
 
@@ -333,6 +463,33 @@ def test_superlss_holds_each_parameter_to_its_own_curve(method, discrete):
         assert held.min() < 0.91 and held.max() > 1.09
     area = [each.term_inference("mean", "area").multiplier for each in (model, old)]
     assert (area[0] / area[1]).max() == pytest.approx(1.1)
+
+
+@pytest.mark.parametrize(
+    "method, discrete", [("fit_reml", False), ("fit_reml", True), ("fit", False)]
+)
+def test_superlss_holds_every_slice_of_each_parameter(method, discrete):
+    family, area = sg.GammaLS(), sg.cat("area", base="A")
+
+    def fit(year, cap=None, method="fit_reml", **options):
+        X, y, count = _claims(year, year)
+        age = sg.s("age", k=10, constraint=cap)
+        terms = [age, area, sg.interaction(age, area)]
+        predictors = family.mean(*terms), family.scale(*terms)
+        model = sg.SuperLSS(family, *predictors, weight_semantics="frequency", **options)
+        curves = [
+            f"{p}:age{by}#wiggle" for p in ("mean", "scale") for by in ("", ":area[B]", ":area[C]")
+        ]
+        extra = {"lambdas": dict.fromkeys(curves, 1.0)} if method == "fit" else {}
+        return getattr(model, method)(X, y, sample_weight=count, **extra)
+
+    old = fit(0)
+    model = fit(8, C.cap(0.9, 1.1, against=old).with_interactions, method, discrete=discrete)
+    assert model.result_.converged
+    for parameter in ("mean", "scale"):
+        held = np.array([_lss_over(model, parameter, level, old) for level in "ABC"])
+        _inside(held, 0.9, 1.1)
+        assert held.min() < 0.91 and held.max() > 1.09
 
 
 def test_superlss_holds_the_cap_where_the_smoothing_chose_a_straight_line():
@@ -401,7 +558,7 @@ def test_what_against_refuses():
         (ValueError, "above 0", lambda: C.cap(0.9, 1.1, against={1: 1.0, 2: 0.0})),
         (ValueError, "that meet", lambda: C.cap(0.9, 1.1, against=gaps)),
         (RuntimeError, "Not fitted", lambda: C.cap(0.9, 1.1, against=sg.SuperGLM())),
-        (ValueError, "drop .with_interactions", lambda: rule.with_interactions),
+        (ValueError, "a table does not say what the curve is", lambda: rule.with_interactions),
         (ValueError, "nothing to follow on the mean", lambda: crossed.fit(*_claims(8, 8)[:2])),
         (ValueError, "at most one cap", lambda: sg.interaction(age, area, constraint=rule & rule)),
         (

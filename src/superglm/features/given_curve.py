@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
@@ -86,7 +87,8 @@ class Given:
     """What ``against=`` read: the curve, or log relativities by level, of each (parameter, term).
 
     A table's are under None. ``crossed`` has a model's interactions, each as a part by column,
-    curves or rows by level: the log relativity is the product of the two.
+    curves or rows by level: the log relativity is the product of the two. None is a part of a
+    kind that takes no cap.
     """
 
     label: str
@@ -142,7 +144,8 @@ def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
                 curves[parameter, name] = _spline_curve(spec, partial(spec.score, beta=own))
             elif isinstance(spec, Categorical | OrderedCategorical):
                 levels[parameter, name] = _level_logs(spec, own)
-            elif name in interactions and (parts := _parts(spec, specs, own)):
+            elif name in interactions:
+                parts = _parts(spec, specs, own) or (None, None)
                 crossed[parameter, _crossing(spec)] = dict(zip(spec.parent_names, parts))
     return Given(label, curves, levels, crossed)
 
@@ -295,6 +298,36 @@ def read_given(spec: Any, name: Hashable, parameter: str) -> None:
             f"{cap.describe()} has no {found} for this term on the {parameter}. Give against= a model that has, "
             f"on a log link, or a table of relativities by {by}"
         )
+    spec._given_crossed = [
+        (other, parts[name], part)
+        for (owner, _), parts in cap.against.crossed.items()
+        if cap.interactions and owner == parameter and name in parts
+        for other, part in parts.items()
+        if other != name
+    ]
+
+
+def side_by_side(parts: Sequence[Any]) -> Any:
+    """Several parts along one column as one: curves, or a row for each level that all have."""
+    if isinstance(parts[0], dict):
+        levels = [level for level in parts[0] if all(level in part for part in parts)]
+        return {level: np.hstack([part[level] for part in parts]) for level in levels}
+    return GivenCurve.read(
+        lambda x: np.column_stack([part(x) for part in parts]),
+        np.concatenate([part.cuts for part in parts]),
+        max(part.degree for part in parts),
+        any(part.steps for part in parts),
+    )
+
+
+def given_slice(spec: Any, given: Any, weights: Any) -> Any:
+    """The term with its cap against the parts ``given``, weighed."""
+    slice_ = copy.copy(spec)
+    if isinstance(given, GivenCurve):
+        slice_._given = replace(given, pieces=given.pieces @ weights)
+    else:
+        slice_._given = {level: logs @ weights for level, logs in given.items()}
+    return slice_
 
 
 def read_given_crossing(
@@ -388,6 +421,9 @@ def closest_miss(A: NDArray, b: NDArray) -> float:
 
     The rows bounded by 0, a shape's, are met: only the limits give.
     """
+    # Halfway between a floor and a ceiling, where the least squares fall, is often in reach.
+    if np.all(A @ np.linalg.lstsq(A, b)[0] >= b):
+        return 0.0
     n = A.shape[1]
     closest = linprog(
         np.append(np.zeros(n), 1.0),
