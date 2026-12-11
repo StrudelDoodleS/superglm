@@ -200,6 +200,37 @@ TENSORS = {
 }
 
 
+# Each has an effect of more levels than the tests' ``_WIDE_LEVELS``.
+WIDE = {
+    "after_every_group": (
+        {"x": _spline(8), "u": Numeric(), "g": Categorical(), "z": _spline(6), "w": RandomEffect()},
+        {"x": _spline(5), "g": Categorical(), "u": Numeric()},
+    ),
+    "before_them": (
+        {"w": RandomEffect(), "x": _spline(8), "g": Categorical()},
+        {"z": _spline(5), "h": Categorical()},
+    ),
+    "in_the_second_alone": (
+        {"x": _spline(8), "g": Categorical()},
+        {"w": Categorical(), "z": _spline(5)},
+    ),
+    "in_both": ({"x": _spline(8), "w": RandomEffect()}, {"w": RandomEffect(), "z": _spline(5)}),
+    "two": ({"r": RandomEffect(), "x": _spline(8), "w": RandomEffect()}, {"x": _spline(5)}),
+    "beside_curves": (
+        _curves(
+            {"x": _spline(8), "z": _spline(5), "g": Categorical(), "w": RandomEffect()},
+            ("x", "g"),
+            ("z", "g"),
+        ),
+        _curves({"x": _spline(4), "h": Categorical()}, ("x", "h")),
+    ),
+    "beside_a_tensor": (
+        _surfaces({"x": _spline(8), "z": _spline(6), "w": RandomEffect()}, ("x", "z")),
+        {"x": _spline(5)},
+    ),
+}
+
+
 def _problem(make, case, *, offsets=False, discrete=True):
     """``(family, layout, response, plan, coefficients)``, weights and all."""
     family = make()
@@ -444,6 +475,59 @@ def test_a_block_the_tables_decline_adds_nothing_to_a_tensors_pass(monkeypatch, 
     seen = _row_passes(monkeypatch)
     _assert_same_geometry(_geometry(problem, monkeypatch, chunk=1000), expected)
     assert seen["natural"] == 5
+
+
+@pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
+@pytest.mark.parametrize("case", WIDE)
+def test_a_wide_column_reads_what_the_group_routes_form(monkeypatch, make, case):
+    """Mutation checks: the rows of another curve added to a curve's columns, a support's columns
+    read at another's, a block that is its own transpose's, and two wide columns' table left out."""
+    problem = _problem(make, WIDE[case])
+    monkeypatch.setattr(_joint_tables, "_WIDE_LEVELS", 8)
+    plan = joint_table_plan(problem[1], BUDGET)
+    wide = {position for position, levels in enumerate(plan.levels) if levels in (10, 300, 301)}
+    onto = [table for table in plan.tables if table.support is not None]
+    assert onto and all(table.left in wide and len(table.picks) == 1 for table in onto)
+    _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
+
+
+def test_a_wide_column_forms_no_table_of_its_levels_by_bins(monkeypatch):
+    """Work, not wall time: its tables are the size of the blocks they give, whatever the bins and
+    the budget, and they are one set beside the shards'. Mutation check: their cells by bins."""
+    layout = _problem(GaussianLS, WIDE["before_them"])[1]
+    narrow = joint_table_plan(layout, BUDGET)
+    monkeypatch.setattr(_joint_tables, "_WIDE_LEVELS", 8)
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
+    # A table of the levels by a spline's bins would be past the most cells one may have.
+    monkeypatch.setattr(_joint_tables, "_MAX_DISC_DISC_HIST_CELLS", 301 * 20 - 1)
+    plan = joint_table_plan(layout, 2**20)
+    widths = [side.width for row in plan.sides for side in row if side.support is not None]
+    one_hot = [
+        plan.levels[side.column] for row in plan.sides for side in row if side.width in (1, 3)
+    ]
+    assert plan.held_bytes == 8 * 301 * (sum(widths) + sum(one_hot))
+    assert plan.table_bytes < narrow.table_bytes / 2 and plan.n_shards == 16
+
+
+@pytest.mark.parametrize("rows", ("held_at_once", "held_in_blocks"))
+@pytest.mark.parametrize("make", (TweedieLSS, GammaLS), ids=("compiled", "natural"))
+def test_a_wide_columns_rows_are_held(monkeypatch, make, rows):
+    """Rows held in one block or in several, the same bits at any worker count. Mutation checks: a
+    held block's rows read at the first's, the last block left out, and one added twice."""
+    problem = _problem(make, WIDE["beside_curves"])
+    expected = _geometry(problem, monkeypatch, joint=False)
+    monkeypatch.setattr(_joint_tables, "_WIDE_LEVELS", 8)
+    monkeypatch.setattr(chunking, "STACK_BLOCK_ROWS", 31)
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
+    if rows == "held_in_blocks":
+        _hold_in_blocks(monkeypatch, problem[1], 1001)
+    assert joint_table_plan(problem[1], BUDGET).one_table_set == (rows == "held_in_blocks")
+    found = []
+    for n_jobs in (1, 4):
+        with parallel_config(n_jobs=n_jobs):
+            found.append(_geometry(problem, monkeypatch, chunk=900))
+    _assert_same_geometry(found[0], expected)
+    np.testing.assert_array_equal(found[0].data_curvature, found[1].data_curvature)
 
 
 @pytest.mark.parametrize("held", ("cell", "bin", "factor", "transform"))

@@ -13,6 +13,13 @@ A categorical's sink level is a table level like any other: rows at the base
 level add to a cell the contraction never reads, and the row pass has no
 branch to mispredict.
 
+A one-hot column of many levels is wide, and a table of its levels by a support's bins would be
+wider still: a row adds its channel times its row of the support onto its level's row of the
+block itself, as mixed-model software forms ``Z'WX`` from a sparse ``Z`` (Bates, Alday and
+Kokandakar, arXiv 2505.11674) and Li and Wood the block of two columns with more cells than
+rows. A wide column's tables are each as large as the block they give, so they are one set, and
+held rows reach them a table at a time, which keeps a table in the cache.
+
 A dense column ``x`` (a straight-line or polynomial term) is a weight and no index: its
 block with a binned group reads the level sums of ``c x``, and with another dense column
 ``z`` the total of ``c x z``. An intercept is the dense column of ones. So the rows gain
@@ -125,6 +132,8 @@ _PIECE_ROWS = 2**16
 _FIBRE_SHARE = 4
 # Entries of a cell's sums that a fibre takes up in the time a row takes to add to one entry.
 _SUMS_PER_ADD = 8
+# A one-hot column of as many levels, its sink beside them, is wide.
+_WIDE_LEVELS = 500
 # The largest size a dense column's values may have: no sum of their products with plain
 # channels and plain factors can overflow. They need no floor, as no route gives a dense
 # column exact arithmetic.
@@ -167,6 +176,21 @@ def _rows_4(table, left, right, n_right, a, b, c, d):
 
 
 _MAX_TABLE_CHANNELS = 4
+
+
+@njit(cache=True)
+def _rows_onto(table, left, right, width, low, high, support, a):
+    """Each row's ``a`` times its row of ``support``, onto the ``width`` columns of its left level.
+
+    Right levels ``low`` to ``high`` are the support's rows, and a row of another adds nothing.
+    """
+    for row in range(left.shape[0]):
+        level = right[row]
+        if low <= level < high:
+            into = left[row] * width
+            read = (level - low) * width
+            for j in range(width):
+                table[into + j] += a[row] * support[read + j]
 
 
 @njit(cache=True, nogil=True)
@@ -284,10 +308,14 @@ def _prepare_rows(
 
 @njit(cache=True, nogil=True)
 def _add_tables(
-    flat, starts, widths, lefts, rights, seconds, picks,
+    flat, starts, widths, lefts, rights, seconds, picks, reads, supports,
     index, stack, first, last, row_start, from_table, to_table,
 ):  # fmt: skip
-    """Add columns ``first..last`` of ``stack``, column ``i`` being row ``row_start + i``, to tables."""
+    """Add columns ``first..last`` of ``stack``, column ``i`` being row ``row_start + i``, to tables.
+
+    ``reads[t]`` is a table on a support's columns' ``low`` and ``high`` (:func:`_rows_onto`) and
+    the support's place in ``supports``; ``high`` is zero for a table of cells.
+    """
     for t in range(from_table, to_table):
         left = index[lefts[t], row_start + first : row_start + last]
         right = index[rights[t], row_start + first : row_start + last]
@@ -295,6 +323,10 @@ def _add_tables(
         second = seconds[t]
         pick = picks[t]
         a = stack[pick[0], first:last]
+        low, high, support = reads[t]
+        if high:
+            _rows_onto(table, left, right, second, low, high, supports[support:], a)
+            continue
         if widths[t] == 1:
             _rows_1(table, left, right, second, a)
             continue
@@ -317,7 +349,7 @@ def _add_totals(totals, stack, first, last):
 
 @njit(cache=True, nogil=True)
 def _joint_rows(
-    flat, totals, starts, widths, lefts, rights, seconds, picks,
+    flat, totals, starts, widths, lefts, rights, seconds, picks, reads, supports,
     index, stack, first, last, row_start, checked,
     diagonal, cross_channel, cross_left, cross_right, base, dense, sources, factors,
 ):  # fmt: skip
@@ -328,7 +360,7 @@ def _joint_rows(
     ):  # fmt: skip
         return False
     _add_tables(
-        flat, starts, widths, lefts, rights, seconds, picks,
+        flat, starts, widths, lefts, rights, seconds, picks, reads, supports,
         index, stack, first, last, row_start, 0, widths.shape[0],
     )  # fmt: skip
     _add_totals(totals, stack, first, last)
@@ -440,6 +472,7 @@ def _warmup_joint_tables() -> None:
     table_layout = (
         np.array([0, 1], dtype=np.intp), np.ones(1, dtype=np.intp),
         position, position, position, np.zeros((1, 4), dtype=np.intp),
+        np.zeros((1, 3), dtype=np.intp), np.zeros(0),
     )  # fmt: skip
     derived = (dense, position, position)
     _prepare_rows(stack, 0, 1, 1, position, position, position, position, 3, 0, *derived)
@@ -532,12 +565,15 @@ class _Table:
     """One row pass: ``picks``, at most four rows of the stack, over one or two index columns.
 
     ``right`` None is a level table. A pair table runs from its smaller column to its larger.
+    With a ``support``, the group whose column is ``right``, it runs from the levels of ``left``
+    to that group's own columns (:func:`_rows_onto`).
     """
 
     left: int
     right: int | None
     picks: tuple[int, ...]
     cells: int
+    support: _Side | None = None
 
 
 @dataclass(frozen=True)
@@ -577,8 +613,22 @@ def _plain_float(array) -> bool:
     return type(array) is np.ndarray and array.dtype == np.float64
 
 
+def _is_wide(side: _Side, levels) -> bool:
+    return side.support is None and levels[side.column] > _WIDE_LEVELS
+
+
+def _onto_columns(left: _Side, right: _Side, levels) -> bool:
+    """Whether one group is wide and the other a support, onto whose columns rows are added."""
+    return any(
+        _is_wide(side, levels) and beside.support is not None
+        for side, beside in ((left, right), (right, left))
+    )
+
+
 def _rows_are_cheaper(left: _Side, right: _Side, levels: list[int], n: int) -> bool:
     """Whether a row-by-row product beats two supports' table, by ``_cross_gram``'s estimate."""
+    if _onto_columns(left, right, levels):
+        return False
     if levels[left.column] * levels[right.column] > _MAX_DISC_DISC_HIST_CELLS:
         return True
     if left.support is None or right.support is None:
@@ -597,6 +647,37 @@ def _split_tables(left, right, channels, cells) -> list[_Table]:
         _Table(left, right, tuple(ordered[at : at + _MAX_TABLE_CHANNELS]), cells)
         for at in range(0, len(ordered), _MAX_TABLE_CHANNELS)
     ]
+
+
+def _table_layout(tables, rows, levels) -> tuple[NDArray, ...]:
+    """The row kernels' operands for ``tables`` (:func:`_add_tables`): ``rows`` are the stack's."""
+    widths = np.array([len(table.picks) for table in tables], dtype=np.intp)
+    cells = np.array([table.cells for table in tables], dtype=np.intp)
+    starts = np.concatenate(([0], np.cumsum(widths * cells))).astype(np.intp)
+    picks = np.zeros((len(tables), _MAX_TABLE_CHANNELS), dtype=np.intp)
+    # Each table's support: the levels of its own, and its place among all of theirs.
+    reads = np.zeros((len(tables), 3), dtype=np.intp)
+    supports = [np.zeros(0)]
+    for position, table in enumerate(tables):
+        picks[position, : len(table.picks)] = [rows.index(row) for row in table.picks]
+        if table.support is not None:
+            own = table.support
+            reads[position] = (own.levels.start, own.levels.stop, sum(map(len, supports)))
+            supports.append(np.ravel(own.support))
+    # A level table is a pair table with no second column: ``index, index, 0`` puts each
+    # row at its own level.
+    lefts, rights, seconds = (
+        np.array(column, dtype=np.intp)
+        for column in (
+            [table.left for table in tables],
+            [table.left if table.right is None else table.right for table in tables],
+            [
+                table.cells // levels[table.left] if table.right is not None else 0
+                for table in tables
+            ],
+        )
+    )
+    return starts, widths, lefts, rights, seconds, picks, reads, np.concatenate(supports)
 
 
 def _tensor_and_partner(left: _Side, right: _Side) -> tuple[_Margins, int | _Margins]:
@@ -749,6 +830,8 @@ class JointTablePlan:
         "group_owners",
         "group_sizes",
         "held",
+        "held_bytes",
+        "held_layout",
         "held_rows",
         "index",
         "intercepts",
@@ -756,6 +839,7 @@ class JointTablePlan:
         "linear",
         "n_channels",
         "n_inputs",
+        "n_sharded",
         "n_shards",
         "offsets",
         "one_table_set",
@@ -851,6 +935,8 @@ class JointTablePlan:
         # Each tensor's pass: the channels of each of its partners, an index column or a tensor.
         passes: dict[_Margins, dict[tuple[int, int | _Margins], None]] = {}
         fibre_needs: list[tuple] = []
+        # The pairs whose rows are added onto a support's columns, each a table of its own.
+        onto: list[tuple] = []
         in_cells: dict[tuple[int, int], NDArray | None] = {}
 
         def wants(left: int, right: int | None, channel: int) -> None:
@@ -881,6 +967,9 @@ class JointTablePlan:
                     elif (of_cell := cells_level(right, left)) is not None:
                         key = (right.column, None)
                     elif left.margins is None and right.margins is None:
+                        if _onto_columns(left, right, levels):
+                            onto.append((channel, (k, other), left, right))
+                            continue
                         key = tuple(sorted((left.column, right.column)))
                     else:
                         tensor, partner = _tensor_and_partner(left, right)
@@ -897,9 +986,20 @@ class JointTablePlan:
             for side in row:
                 wants(side.column, None, self.n_channels + k)
                 wants(side.column, None, self.n_inputs + k)
+        # A wide column's pairs last, whose rows are held.
+        wide = {side.column for row in sides for side in row if _is_wide(side, levels)}
+
+        def order(key: tuple[int, int | None]) -> tuple[bool, int, int]:
+            left, right = key
+            return (
+                right is not None and not wide.isdisjoint(key),
+                left,
+                -1 if right is None else right,
+            )
+
         self.tables = tuple(
             table
-            for key in sorted(pairs, key=lambda key: (key[0], -1 if key[1] is None else key[1]))
+            for key in sorted(pairs, key=order)
             for table in _split_tables(
                 key[0],
                 key[1],
@@ -913,7 +1013,7 @@ class JointTablePlan:
             for index, table in enumerate(self.tables)
             for slot, channel in enumerate(table.picks)
         }
-        self.blocks = tuple(
+        self.blocks: tuple[_Block | _FibreBlock, ...] = tuple(
             _Block(
                 left,
                 right,
@@ -924,6 +1024,14 @@ class JointTablePlan:
             )
             for channel, pair, left, right, key, of_cell in needs
         )
+        for channel, pair, left, right in onto:
+            flipped = right.support is None
+            one_hot, support = (right, left) if flipped else (left, right)
+            self.blocks += (_Block(left, right, pair, len(self.tables), 0, flipped),)
+            cells = levels[one_hot.column] * support.width
+            self.tables += (_Table(one_hot.column, support.column, (channel,), cells, support),)
+        self.n_sharded = sum(not order((table.left, table.right))[0] for table in self.tables)
+        held_tables = self.tables[self.n_sharded :]
         rows = self.index.shape[1]
         self.fibres = tuple(
             _FibrePass(margins, passes[margins], levels)
@@ -941,9 +1049,10 @@ class JointTablePlan:
             )
             for channel, pair, left, right, tensor, partner in fibre_needs
         )
-        # The channels the fibre passes read, the rows of them that a block of rows holds, and
-        # the pieces of each pass's cells.
-        self.held = sorted({channel for fibre in self.fibres for channel in fibre.channels})
+        # The channels the fibre passes and a wide column's tables read, the rows of them that a
+        # block of rows holds, and the pieces of each pass's cells.
+        read = [fibre.channels for fibre in self.fibres] + [table.picks for table in held_tables]
+        self.held = sorted(set(itertools.chain.from_iterable(read)))
         share = budget // _FIBRE_SHARE
         self.held_rows = rows
         if self.held:
@@ -953,29 +1062,12 @@ class JointTablePlan:
         self.fibre_bytes = 8 * len(self.held) * self.held_rows + self.n_pieces * sums_bytes
         self.copy_bytes = sum(fibre.copy_bytes(rows, self.held_rows) for fibre in self.fibres)
         budget -= self.fibre_bytes
-        widths = np.array([len(table.picks) for table in self.tables], dtype=np.intp)
-        cells = np.array([table.cells for table in self.tables], dtype=np.intp)
-        starts = np.concatenate(([0], np.cumsum(widths * cells))).astype(np.intp)
-        picks = np.zeros((len(self.tables), _MAX_TABLE_CHANNELS), dtype=np.intp)
-        for position, table in enumerate(self.tables):
-            picks[position, : len(table.picks)] = table.picks
-        # A level table is a pair table with no second column: ``index, index, 0`` puts each
-        # row at its own level.
-        self.table_layout = (
-            starts,
-            widths,
-            np.array([table.left for table in self.tables], dtype=np.intp),
-            np.array(
-                [table.left if table.right is None else table.right for table in self.tables],
-                dtype=np.intp,
-            ),
-            np.array(
-                [0 if table.right is None else levels[table.right] for table in self.tables],
-                dtype=np.intp,
-            ),
-            picks,
+        every = range(self.stack_rows)
+        self.table_layout = _table_layout(self.tables[: self.n_sharded], every, levels)
+        self.held_layout = _table_layout(held_tables, self.held, levels)
+        self.table_bytes, self.held_bytes = (
+            8 * int(layout[0][-1]) for layout in (self.table_layout, self.held_layout)
         )
-        self.table_bytes = 8 * int(starts[-1])
         # Several shards' tables take at most half the allowance, and the rows' stacks share
         # the rest. One set of tables may take more, and its buffer what they leave.
         allowed = budget // 2 // max(self.table_bytes, 1)
@@ -1132,7 +1224,7 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
 
     None also for a support whose factors need the exact route or dense values past
     ``_MAX_DENSE``, for tables or a block's derived rows over ``budget`` bytes, for dense
-    columns and tensors' partners past a quarter of ``max_memory``, which the plan copies, and
+    columns, tensors' partners and wide columns' tables past a quarter of ``max_memory``, and
     for a pair of supports whose row-by-row product is the cheaper (few rows against many bins).
     """
     n = layout.predictors[0].design.n
@@ -1228,7 +1320,7 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
         if left.column != right.column and left.margins is None and right.margins is None
     ):
         return None
-    if plan.dense.nbytes + plan.copy_bytes > resolve_max_memory() // 4 or any(
+    if plan.dense.nbytes + plan.copy_bytes + plan.held_bytes > resolve_max_memory() // 4 or any(
         fibre.entries > 1 << 16 for fibre in plan.fibres
     ):
         return None
@@ -1340,9 +1432,10 @@ class JointTables:
             )
         self._shard_totals = np.zeros((plan.n_shards, plan.stack_rows))
         self._shard_products = np.zeros((plan.n_shards, plan.stack_rows, len(plan.dense)))
-        # The channels that a block's rows hold for the fibre passes, none for a row not added,
-        # and each pass's sums per piece.
+        # The channels that a block's rows hold, none for a row not added; the tables they are
+        # added to, and each fibre pass's sums per piece.
         self._held = np.zeros((len(plan.held), plan.held_rows))
+        self._held_tables = np.zeros(plan.held_bytes // 8)
         self._held_block: int | None = None
         self._fibres = [
             np.zeros((len(fibre.pieces), fibre.products, fibre.width)) for fibre in plan.fibres
@@ -1365,7 +1458,7 @@ class JointTables:
         )  # fmt: skip
         if plain:
             self._add_products(shard, stack, first, last, row_start)
-            if plan.fibres:
+            if plan.held:
                 self._hold_rows(stack, first, last, row_start)
         return plain
 
@@ -1386,10 +1479,10 @@ class JointTables:
 
     def add_by_table(self, stack, first, last, row_start) -> None:
         """Columns ``first..last``, prepared, into the one set of tables: a task per table and one
-        for the totals. A fibre pass's rows are held after them, as a full block takes the pool."""
+        for the totals. Rows are held after them, as a full block of them takes the pool."""
         plan = self.plan
         flat, totals = self._shards[0], self._shard_totals[0]
-        n_tables = len(plan.tables)
+        n_tables = plan.n_sharded
 
         def task(at: int) -> None:
             if at == n_tables:
@@ -1401,11 +1494,11 @@ class JointTables:
             )
 
         pooled_for(task, list(range(n_tables + 1)), 1 << 12)
-        if plan.fibres:
+        if plan.held:
             self._hold_rows(stack, first, last, row_start)
 
     def _hold_rows(self, stack, first, last, row_start) -> None:
-        """Columns ``first..last`` of ``stack`` for the fibre passes, which take a block once full."""
+        """Columns ``first..last`` of ``stack``, held; a block of rows is added once full."""
         plan = self.plan
         size = plan.held_rows
         at, stop = row_start + first, row_start + last
@@ -1423,16 +1516,26 @@ class JointTables:
             at = end
 
     def _add_held(self, block: int) -> None:
-        """Block ``block``'s held rows through every fibre pass, a task per piece of its cells."""
+        """Block ``block``'s held rows through each wide table, a task each, and every fibre pass, a
+        task per piece of its cells."""
         plan = self.plan
+        start = block * plan.held_rows
+        count = min(plan.held_rows, plan.index.shape[1] - start)
 
-        def task(item: tuple[int, int]) -> None:
+        def task(item: tuple[int | None, int]) -> None:
             number, piece = item
+            if number is None:
+                _add_tables(
+                    self._held_tables, *plan.held_layout, plan.index, self._held, 0, count, start,
+                    piece, piece + 1,
+                )  # fmt: skip
+                return
             fibre = plan.fibres[number]
             reads = np.searchsorted(plan.held, fibre.channels)
             fibre.add_rows(self._fibres[number][piece], piece, self._held, reads, block)
 
-        items = [(at, piece) for at, sums in enumerate(self._fibres) for piece in range(len(sums))]
+        items: list = [(None, table) for table in range(len(plan.tables) - plan.n_sharded)]
+        items += [(at, piece) for at, sums in enumerate(self._fibres) for piece in range(len(sums))]
         pooled_for(task, items, 8 * len(plan.held) * _PIECE_ROWS)
 
     def add_rows(self, start: int, stop: int, stack: NDArray[np.float64]) -> None:
@@ -1460,9 +1563,9 @@ class JointTables:
 
     def merge(self) -> None:
         """Add the shards in order; what the blocks read from here on. One shard is the sum."""
+        if self._held_block is not None:
+            self._add_held(self._held_block)
         if self._fibres:
-            if self._held_block is not None:
-                self._add_held(self._held_block)
             self._fibre_sums = pooled_for(_added_pieces, self._fibres, 1 << 12)
         for tables, zeroed in zip(self._shards, self._zeroed, strict=True):
             if not zeroed:
@@ -1483,14 +1586,18 @@ class JointTables:
         if self._factors is not None:
             self._factors.spare_tables, self._factors = self._shards, None
         self._shards = self._shard_totals = self._shard_products = np.empty((0, 0))
-        self._merged, self._held = np.empty(0), np.empty((0, 0))
+        self._merged = self._held_tables = np.empty(0)
+        self._held = np.empty((0, 0))
         self._fibres = []
 
     def _entries(self, table: int, slot: int) -> NDArray:
         """One channel's entries of a table, in cell order."""
-        starts = self.plan.table_layout[0]
-        width = len(self.plan.tables[table].picks)
-        return self._merged[starts[table] + slot : starts[table + 1] : width]
+        plan = self.plan
+        width = len(plan.tables[table].picks)
+        sums, (starts, *_), at = self._merged, plan.table_layout, table
+        if table >= plan.n_sharded:
+            sums, (starts, *_), at = self._held_tables, plan.held_layout, table - plan.n_sharded
+        return sums[starts[at] + slot : starts[at + 1] : width]
 
     def _pair_table(self, block: _Block) -> NDArray:
         table = self.plan.tables[block.table]
@@ -1518,6 +1625,11 @@ class JointTables:
     def _block_value(self, block: _Block | _FibreBlock) -> NDArray:
         if isinstance(block, _FibreBlock):
             return self._fibre_value(block)
+        support = self.plan.tables[block.table].support
+        if support is not None:
+            one_hot = block.right if block.flipped else block.left
+            value = self._entries(block.table, 0).reshape(-1, support.width)[: one_hot.width]
+            return value.T if block.flipped else value
         if self.plan.tables[block.table].right is not None:
             return _contract(block.left, block.right, self._pair_table(block))
         sums = self._entries(block.table, block.slot)
@@ -1543,13 +1655,13 @@ class JointTables:
             def run(_cache, _profile, block=block):
                 return self._block_value(block)
 
+            cost = block.left.width * block.right.width
             if isinstance(block, _FibreBlock):
-                cells = self._fibre_sums[block.fibre][:, block.entries].size
-            else:
-                cells = block.left.n_levels
+                cost *= self._fibre_sums[block.fibre][:, block.entries].size
+            elif plan.tables[block.table].support is None:
+                cost *= block.left.n_levels
                 if plan.tables[block.table].right is not None:
-                    cells *= block.right.n_levels
-            cost = block.left.width * block.right.width * cells
+                    cost *= block.right.n_levels
 
             def place(value, block=block):
                 add(block, value)

@@ -515,11 +515,14 @@ class BinnedRows:
             for t, u in itertools.combinations_with_replacement(lookups, 2):
                 if self._same_codes(terms, sizes, t, u):
                     form = "diagonal"
-                elif sizes[t] * sizes[u] <= self.n or one_hot[t] or one_hot[u]:
+                elif sizes[t] * sizes[u] <= self.n or (one_hot[t] and one_hot[u]):
                     form = "table"
                 else:
                     form = "dot"
-                x, y = (t, u) if form != "dot" or widths[u] <= widths[t] else (u, t)
+                # The rows of ``y``'s own table, which a categorical has none of.
+                x, y = (t, u)
+                if form == "dot" and (one_hot[u] or (widths[t] < widths[u] and not one_hot[t])):
+                    x, y = (u, t)
                 forms.append((t, u, form, x, y))
                 cells += {
                     "diagonal": sizes[t],

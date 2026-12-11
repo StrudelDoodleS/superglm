@@ -439,13 +439,13 @@ def _handed_to_the_finish(monkeypatch, model):
     return caught
 
 
-@pytest.mark.parametrize(("case", "formed"), [("gradient", 0), ("rows", 1), ("hessian", 1)])
+@pytest.mark.parametrize(("case", "formed"), [("gradient", 0), ("rows", 1), ("hessian", 0)])
 def test_a_finish_differentiates_as_on_full_matrices(case, formed, monkeypatch):
     """The gradient, its certificate and the step's Hessian, beside a straight line's columns.
 
-    The rows read the inverse where the tables decline them, and the exact Hessian multiplies
-    by it: each forms it once. Kills a trace, a leverage or the mode's response that leaves out
-    the strip, the levels' variances or the block between two levels.
+    The rows read the inverse where the tables decline them, which forms it once. Kills a trace, a
+    leverage or the mode's response that leaves out the strip, the levels' variances or the block
+    between two levels, and an exact Hessian that multiplies the inverse out.
     """
     caught = _handed_to_the_finish(
         monkeypatch, _model(mean=[s("x", k=8), "noise", re("g")], theta=[s("x", k=5), "noise"])
@@ -472,15 +472,17 @@ def test_a_finish_differentiates_as_on_full_matrices(case, formed, monkeypatch):
         )  # fmt: skip
     assert Arrow.conversions - before == formed
     (effect,) = [part for part in inputs[0].components if part.name == "mean:g#wiggle"]
-    assert ("penalty" in vars(effect)) == (case == "hessian")  # an identity of levels by levels
+    assert "penalty" not in vars(effect)  # an identity of levels by levels
     found, expected = passes
     for name in ("gradient", "gradient_certificate", "penalty_hessian"):
         np.testing.assert_allclose(getattr(found, name), getattr(expected, name), rtol=1e-9)
     if case == "hessian":
         np.testing.assert_allclose(found.hessian, expected.hessian, rtol=1e-9)
+        # A norm in it is a bound within a part in a thousand.
         np.testing.assert_allclose(
-            found.hessian_certificate, expected.hessian_certificate, rtol=1e-6
+            found.hessian_certificate, expected.hessian_certificate, rtol=2e-3
         )
+        assert np.all(found.hessian_certificate >= expected.hessian_certificate * (1.0 - 1e-9))
 
 
 @pytest.mark.parametrize("share", [0.98, 1.02])
@@ -510,8 +512,7 @@ def test_a_step_is_admitted_as_on_full_matrices(share):
 def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
     """An early finish that stalls on both Hessians, the rounds after it and a second finish.
 
-    The one array is the exact Hessian's inverse. Kills full matrices kept, or formed, once a
-    finish is rewound.
+    Kills full matrices kept, or formed, once a finish is rewound, or for the exact Hessian.
     """
     real, finishes = loop.run_newton_endgame, []
 
@@ -532,7 +533,7 @@ def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
     assert len(finishes[1]) == 3 and min(finishes[1]) > 0 and finishes[0] == finishes[1]
     ((levels, at_the_end, rows),) = handed
     assert levels is not None and rows == len(b.history)
-    assert at_the_end == after == before + 1
+    assert at_the_end == after == before
 
 
 def test_a_plain_search_s_slope_reads_the_arrow(monkeypatch):
@@ -685,7 +686,7 @@ SHAPED = [s("x", k=8, constraint=Constraint.fit.increasing), re("g")]
 @pytest.mark.parametrize(
     "case",
     ["chosen", "fewer", "two", "both parameters", "unbinned", "shape rule", "tables", "fisher",
-     "history", "other penalty"],
+     "history", "other penalty", "many levels"],
 )  # fmt: skip
 def test_the_layout_decides_which_matrices_a_search_keeps(case, monkeypatch):
     """Kills an arrow for any layout or fit that the choice leaves to full matrices."""
@@ -713,10 +714,13 @@ def test_the_layout_decides_which_matrices_a_search_keeps(case, monkeypatch):
     }.get(case, _model)()
     if case == "tables":
         monkeypatch.setattr(chunks, "AUTO_CONTRACTION_MEMORY_BYTES", 2**10)
+    if case == "many levels":  # by the bins of a spline more cells than a table may have
+        monkeypatch.setattr(joint_tables, "_WIDE_LEVELS", LEVELS, raising=False)
+        monkeypatch.setattr(joint_tables, "_MAX_DISC_DISC_HIST_CELLS", 100 * LEVELS)
     with pytest.raises(InterruptedError):
         _fit(model, **({"retain_history_rows": True} if case == "history" else {}))
     (levels, effect) = chosen[0]
-    assert levels == (effect if case == "chosen" else None)
+    assert levels == (effect if case in ("chosen", "many levels") else None)
 
 
 def test_a_random_effect_alone_keeps_full_matrices(monkeypatch):
@@ -1139,6 +1143,25 @@ def test_an_assembly_publishes_the_arrow_of_the_full_curvature(by_the_tables, bo
         np.testing.assert_array_equal(np.asarray(getattr(arrow, name)), getattr(full, name))
 
 
+def test_weights_below_the_tables_range_are_nothing_in_a_curvature(both):
+    """Kills a direction's matrix of levels by levels, formed where the tables decline its rows."""
+    layout = both[0][0]._model.fit_state.layout
+    levels = layout.term_slices["mean:g"]
+    weights = np.random.default_rng(8).normal(size=(3, ROWS))
+    found = chunks.joint_curvature(layout, weights, levels, None)
+    assert isinstance(found, Arrow)
+    plain = np.asarray(found)
+    weights[1, : ROWS // 2] = 0.0
+    zeroed = np.asarray(chunks.joint_curvature(layout, weights, levels, None))
+    weights[1, : ROWS // 2] = 1e-60
+    np.testing.assert_array_equal(
+        np.asarray(chunks.joint_curvature(layout, weights, levels, None)), zeroed
+    )
+    assert not np.array_equal(zeroed, plain)
+    weights[1, 0] = 1e60
+    assert chunks.joint_curvature(layout, weights, levels, None) is None
+
+
 def test_a_round_reads_an_arrow_s_inverse_by_blocks():
     """Kills a trace over the levels that leaves the strip's share out of their variances."""
     matrix = _arrow()
@@ -1194,8 +1217,9 @@ def _face(whole):
 
 @pytest.mark.parametrize("whole", [True, False])
 def test_a_subspace_of_an_arrow_answers_as_its_array(whole):
-    """Kills a level left in or out of it, a strip not turned with the border, and a draw on the
-    face that does not turn with it."""
+    """Kills a level left in or out of it, a strip not turned with the border, a draw on the face
+    that does not turn with it, and a trace or a norm of products that leaves out the levels' own
+    variances or their share of the border's."""
     matrix, held, gone = _subspace(whole)
     full, rest, array = held.full, gone.full, np.asarray(matrix)
     np.testing.assert_allclose(
@@ -1232,6 +1256,14 @@ def test_a_subspace_of_an_arrow_answers_as_its_array(whole):
     data = _arrow(level_penalty=0.0)
     product = ArrowProduct(lifted, data)
     np.testing.assert_allclose(product.diagonal(), np.diag(inverse @ np.asarray(data)), atol=1e-11)
+    # Matrices of any sign, as a curvature's derivatives are.
+    others = [data, data._with(-0.3 * data.A, 2.0 * data.C, -data.d), matrix]
+    times = [inverse @ np.asarray(other) for other in others]
+    traces = [[np.trace(left @ right) for left in times] for right in times]
+    np.testing.assert_allclose(lifted.product_traces(others), traces, rtol=1e-9)
+    for other, product in zip(others, times, strict=True):
+        largest = np.max(np.abs(np.linalg.eigvals(product)))
+        assert largest <= lifted.relative_norm(other) * (1.0 + 1e-12) <= 1.002 * largest
     levels = principal_block(lifted, matrix.levels)
     assert whole or retained_form(levels, np.ones(COUNT), 1e-9) == (0.0, 0)
 

@@ -91,6 +91,7 @@ from superglm.distributional.solver.binned_rows import (
     BinnedRows,
     binned_rows,
 )
+from superglm.distributional.solver.chunks import joint_curvature
 from superglm.distributional.solver.derivatives import (
     nearest_semidefinite_curvature,
     transform_natural_information,
@@ -102,7 +103,14 @@ from superglm.reml.penalty_algebra import (
     _compute_penalty_logdet_evaluation,
     _PenaltyLogdetEvaluation,
 )
-from superglm.solvers._structured.arrow import Matrix, kept, levels_of
+from superglm.solvers._structured.arrow import (
+    Arrow,
+    ArrowSum,
+    Matrix,
+    add_block,
+    kept,
+    levels_of,
+)
 
 _PackedRows = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
@@ -430,7 +438,8 @@ def _binned_crosses(
     slices: tuple[slice, ...],
     beside: Callable[..., object] | None = None,
     stacked: NDArray[np.float64] | None = None,
-) -> tuple[NDArray[np.float64], NDArray[np.float64] | None, object]:
+    levels: slice | None = None,
+) -> tuple[NDArray[np.float64] | list[Matrix], NDArray[np.float64] | None, object]:
     """``X' V_k X`` as ``(m, P, P)``, ``V_k = sum_q (X_q beta_k) D1_q``, all directions per sweep.
 
     ``BinnedRows.cross_jobs`` reads each term pair's index columns once for a set of
@@ -441,19 +450,16 @@ def _binned_crosses(
     loop, and the value of ``beside(section)``, the family's evaluation, which runs the first
     set's jobs beside its own (``_beside``), or alone without ``section`` where no set has
     jobs. ``stacked`` is ``first`` as one C-ordered ``(K, n, c)`` float64 array where the caller
-    holds one.
+    holds one. With a large effect's ``levels``, each Gram is an arrow, formed by itself.
     """
     width = layout.n_coefficients
     count = directions.shape[1]
     n_observations, n_channels = first[0].shape
     batch = max(1, min(count, resolve_max_memory() // 4 // (8 * n_observations * len(first))))
-    crosses = np.empty((count, width, width), dtype=np.float64)
     factors = PassFactors()
-    if stacked is None:
-        stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
 
-    def grouped(k: int) -> NDArray[np.float64]:
-        """Direction ``k``'s ``X' V_k X`` on the group route."""
+    def row_weights(k: int) -> NDArray[np.float64]:
+        """Direction ``k``'s ``V_k``, packed."""
         weights = np.zeros((n_channels, n_observations), dtype=np.float64)
         for q, derivative in enumerate(first):
             rows = tables.row_products(q, directions[slices[q], k : k + 1])
@@ -461,7 +467,20 @@ def _binned_crosses(
                 weights += derivative.T * rows(slice(0, n_observations))[:, 0]
         if not np.all(np.isfinite(weights)):
             raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
-        return grouped_curvature(layout, weights, factors=factors)
+        return weights
+
+    if levels is not None:
+        arrows = [joint_curvature(layout, row_weights(k), levels, factors) for k in range(count)]
+        if all(arrow is not None for arrow in arrows):
+            kept = tables.direction_rows(directions, slices) if batch == count else None
+            return arrows, kept, None if beside is None else beside()
+    crosses = np.empty((count, width, width), dtype=np.float64)
+    if stacked is None:
+        stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
+
+    def grouped(k: int) -> NDArray[np.float64]:
+        """Direction ``k``'s ``X' V_k X`` on the group route."""
+        return grouped_curvature(layout, row_weights(k), factors=factors)
 
     kept, value, pending = None, None, beside
     for start in range(0, count, batch):
@@ -801,6 +820,15 @@ def _penalty_apply(
     block = component.coefficient_slice
     result[block] = component.apply(vector[block])
     return result
+
+
+def _with_penalty(cross: Arrow, component: EFSComponentState) -> Arrow:
+    """``cross + lambda S`` for the component's penalty."""
+    penalty = ArrowSum(len(cross), cross.levels)
+    block = component.coefficient_slice
+    own = component.penalty if component.diagonal is None else component.diagonal
+    add_block(penalty, block, block, component.lambda_value * own)
+    return cross + penalty.arrow()
 
 
 def _penalty_traces(
@@ -1833,6 +1861,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
             p.slices,
             family_second,
             p.stacked_first,
+            levels_of(p.inverse),
         )
     if analytic_second is not None:
         second, second_certificate = analytic_second
@@ -1850,8 +1879,9 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     estimated = p.estimated
     count = len(estimated)
     matrices, slices, width, beta = p.matrices, p.slices, p.width, p.beta
-    # Whole products of it: an arrow's is formed here.
-    inverse = np.asarray(p.inverse)
+    # Each direction's matrix is an arrow, or else the inverse is multiplied out in full.
+    by_blocks = p.tables is not None and isinstance(crosses, list)
+    inverse = p.inverse if by_blocks else np.asarray(p.inverse)
     lambda_values, penalty_beta, quadratic, trace = (
         p.lambda_values,
         p.penalty_beta,
@@ -1941,7 +1971,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     # |tr(H^-1 H_l H^-1 delta H_k)| <= ||H^-1/2 H_l H^-1/2||_2 e_k. Both bounds below
     # scale e, so where e is zero (a closed form's rows) neither norm is formed.
     measured = bool(np.any(hessian_error_norm))
-    if measured:
+    if measured and not by_blocks:
         values, vectors = np.linalg.eigh(inverse)
         root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
 
@@ -1960,10 +1990,25 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         spectrum = np.linalg.eigvalsh(root @ hessian @ root)
         return hessian, inverse @ hessian, float(np.max(np.abs(spectrum), initial=0.0))
 
-    by_direction = pooled_for(direction, list(range(count)), 8 * 5 * width * width, long_items=True)
-    hessians = [hessian for hessian, _, _ in by_direction]
-    products = [product for _, product, _ in by_direction]
-    relative_norm = np.array([norm for _, _, norm in by_direction])
+    if by_blocks:
+        hessians = [
+            _with_penalty(cross, component)
+            for cross, component in zip(crosses, estimated, strict=True)
+        ]
+        product_trace = inverse.product_traces(hessians)
+        relative_norm = np.array(
+            [inverse.relative_norm(hessian) if measured else 0.0 for hessian in hessians]
+        )
+    else:
+        by_direction = pooled_for(
+            direction, list(range(count)), 8 * 5 * width * width, long_items=True
+        )
+        hessians = [hessian for hessian, _, _ in by_direction]
+        products = [product for _, product, _ in by_direction]
+        relative_norm = np.array([norm for _, _, norm in by_direction])
+        flat = np.stack([product.ravel() for product in products])
+        flat_transposed = np.stack([product.T.ravel() for product in products])
+        product_trace = flat_transposed @ flat.T
     # eta_kl drift through H_l's error: ||X_i delta beta_kl|| <= sqrt(tr G_i) e_l
     # ||H^1/2 beta_k||, with ||H^1/2 beta_k||^2 = -lambda_k (S_k beta) . beta_k; the rows'
     # share of it, sum_i sqrt(tr G_i) <|G_i w|, ||D1[i]||>, is ``drift_base``.
@@ -1978,9 +2023,6 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     # Fourth-derivative contractions for every pair at once: sum_i <V_kl[i], G_i>_w
     # = beta_kl . v (v = sum_q X_q' P_q) + sum_qr eta_k Q_qr eta_l, with
     # Q_qr[i] = <D2_qr[i], G_i>_w; the certificate splits the same way in |.|.
-    flat = np.stack([product.ravel() for product in products])
-    flat_transposed = np.stack([product.T.ravel() for product in products])
-    product_trace = flat_transposed @ flat.T
 
     # beta_kl for k <= ell (symmetric in the pair: one solve each, mirrored), then
     # the exact contraction of |eta_kl| against C1 in row chunks.
@@ -2018,7 +2060,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         same = k == ell
         value = (
             (0.5 * quadratic[k] if same else 0.0)
-            + lambda_values[k] * float(beta[block] @ (component.penalty @ beta_k[ell][block]))
+            + lambda_values[k] * float(beta[block] @ component.apply(beta_k[ell][block]))
             + 0.5
             * ((trace[k] if same else 0.0) + float(third_values[index]) + fourth_trace[k, ell])
             - 0.5 * product_trace[ell, k]
