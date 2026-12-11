@@ -212,9 +212,10 @@ def put_rows(
     positions: Positions,
 ) -> None:
     """Give ``groups`` the rows their terms' change points have at ``positions``."""
-    for at, constraints in rows_at(specs, groups, matrices, positions).items():
+    held = rows_at(specs, groups, matrices, positions)
+    for at, constraints in held.items():
         groups[at].constraints = constraints
-    terms = [name for name, spec in specs.items() if change_points_of(spec)]
+    terms = dict.fromkeys(groups[at].feature_name for at in held)
     attach_reaching_rows(
         specs, interaction_specs, groups, matrices, terms=terms, positions=positions, warn=False
     )

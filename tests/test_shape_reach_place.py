@@ -99,6 +99,14 @@ def test_a_rule_ends_at_a_found_place_in_every_slice(engine):
     np.testing.assert_allclose(_slices(model), _slices(typed), rtol=1e-6, atol=1e-6)
 
 
+def test_a_rule_reaches_an_interaction_that_stops_at_a_found_place():
+    df, claims, _ = _book("jump")
+    a, r = sg.s("a", constraint=C.increasing.with_interactions), sg.cat("r", base="N")
+    terms = [a, r, sg.interaction(a.below(sg.change_point((3, 8))), r)]
+    model = sg.SuperGLM(selection_penalty=0.0, terms=terms).fit(df, claims)
+    assert _breach(model, "rising") <= 1e-9
+
+
 def test_every_place_is_compared_under_the_rule_in_every_slice():
     point = sg.change_point()
     found = _fit("turn", _turn(point).with_interactions).change_point(point)
