@@ -254,9 +254,9 @@ The band is 10% either side of last year's curve.
   level with no relativity given is left free, with a warning.
 
 A cap that no curve meets is refused before the fit, with how far the closest one
-misses, and so is a term last year's model does not have. The cap holds the curve
-alone; `.with_interactions` holds it
-[in every slice](#a-cap-against-last-year-in-every-slice).
+misses, and so is a term last year's model does not have. This cap holds the
+main curve alone; add `.with_interactions` to hold it
+[across an interaction](#a-cap-against-last-year-in-every-slice).
 
 ### A cap against last year's interaction
 
@@ -303,9 +303,10 @@ now, then = (m.reconstruct_feature("age:power")["relativity"] for m in (model, l
 
 ### A cap against last year in every slice
 
-The two caps above hold the curve and the interaction one at a time. Add
-`.with_interactions` to hold them together. Here the relativity of age in each
-area stays within 10% of last year's in that area:
+The two caps above hold the main curve and the interaction separately. Add
+`.with_interactions` to hold their combined relativity in every slice (the curve
+at one value of the other input). Here the age relativity in each area stays
+within 10% of last year's age relativity in that area:
 
 ```python
 import superglm as sg
@@ -332,26 +333,35 @@ ratio = model.predict(rows) / last_year.predict(rows)
 ratio.max() / ratio.min()  # at most 1.1 / 0.9
 ```
 
-- Last year's relativity in a slice is its curve and its interaction together,
-  or its curve alone if it had no interaction there. Knots and base levels may
-  differ from this year's.
-- In each slice, a spline is measured from its average over the rows being
-  fitted and levels from the base level. So the cap holds the shape of age in
-  each area, inside the ages this year's rows cover, and the areas' own
-  relativities may move.
-- The capped term and the other input may each be a spline, an ordered term or a
-  factor, but not both a factor. The interaction may be on part of the term.
+- Last year's relativity in each slice is its main curve and its interaction
+  together, or its main curve alone if it had no interaction there. Knots and
+  base levels may differ between the two years.
+- In each slice, a spline is measured from its average over this year's training
+  rows, and a factor or ordered term from its base level. The cap holds the
+  shape of age in each area, inside this year's fitted ranges, while each area's
+  own relativity may move.
+- Each input may be a spline, an ordered term or a factor, except two factors
+  crossed. The interaction may sit on a stretch of either input.
+- Where a level has no responses past some value, a cap with a floor keeps its
+  curve near last year's there instead of holding it flat.
 
-The fit refuses, and says what to change, where it cannot follow last year:
+The fit refuses these cases and names what to change (dropping
+`.with_interactions` is always an option):
 
-- a term with interactions with two other inputs;
-- an interaction of the term that last year's model has and this one does not, or
-  one that last year was of another kind, such as a factor smooth;
-- a level that last year's interaction has no estimate for;
-- two factors crossed. Cap the term and the interaction, each against last year;
-- `against=` a table, which has one curve for every slice;
-- a ceiling alone on a factor crossed with a spline, where a level has no
-  responses past some value. Give it a floor too.
+- **Interactions with two other inputs, or two stretches of one other input.**
+  Drop an interaction.
+- **An interaction last year had that this model lacks.** Add the interaction.
+- **Interactions declared differently in the two models** (such as a factor
+  smooth or a numeric partner). Cross alike with a spline, an ordered term or a
+  factor.
+- **A level last year's interaction has no estimate for.** Give both models the
+  same levels.
+- **Two factors crossed.** Cap the term and the interaction separately against
+  last year.
+- **`against=` a table.** Pass a fitted model; a table gives one curve for every
+  slice.
+- **A ceiling alone on a factor crossed with a spline**, where a level has no
+  responses past some value. Add a floor.
 
 ### A limit on the slope
 
@@ -1018,10 +1028,10 @@ model.fit_reml(df, y)
 
 Holding every other input and any offset fixed, the prediction keeps the rule
 as this term moves, on the linear-predictor scale, at every value of each
-partner and at every level, inside the ranges the model was fitted on. The
-term's own curve keeps the rule too. The guarantee covers the term and all of
-its interactions together; no single interaction is forced to keep the rule on
-its own.
+partner and at every level, inside the ranges the model was fitted on. Except
+for a cap with `against=`, the term's own curve keeps the rule too. The
+guarantee covers the term and all of its interactions together; no single
+interaction is forced to keep the rule on its own.
 
 - For a cap, holding the partners fixed keeps every point of the term inside
   the cap relative to its usual reference (the base level for a categorical or
@@ -1029,8 +1039,10 @@ its own.
   `C.cap(0.8, 1.25).with_interactions` on `Area`, every area stays between 0.8
   and 1.25 times the base area at every value of the other inputs. With
   `against=`, each slice is held around
-  [last year's slice](#a-cap-against-last-year-in-every-slice) instead, and the
-  term's own curve is one of the slices or their average.
+  [last year's slice](#a-cap-against-last-year-in-every-slice) instead. The
+  term's own curve follows last year's curve in this year's base level, or the
+  average across a spline or ordered partner, so last year may use another base
+  level.
 - For `max_step` on an ordered categorical, adjacent levels stay within the
   step limit at every value of the partners. With `per=` on a curve, every
   slice keeps to the slope limit.
@@ -1039,10 +1051,11 @@ its own.
 - The guarantee covers the fitted ranges only. With `extrapolation="extend"` on
   the ruled term or a spline partner, the fit warns that the rule is not held
   past the fitted range; use `extrapolation="clip"` to stay inside it. Under
-  clipping, a direction rule continues into the flat tail while a curvature
-  rule stops at the fitted range. For a capped categorical with a numeric slope
-  per level, the cap holds on the numeric input's training range and the fit
-  warns that each level's line continues past it.
+  clipping, a direction rule continues into the flat tail, while a curvature
+  rule and a cap with `against=` stop at this year's fitted range. For a capped
+  categorical with a numeric slope per level, the cap holds on the numeric
+  input's training range and the fit warns that each level's line continues past
+  it.
 
 ### What changes in the fit
 
