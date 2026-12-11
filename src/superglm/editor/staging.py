@@ -154,7 +154,10 @@ _UNKNOWN_ENTRY = "Unknown history entry."
 _NOTE_LIMIT = 2000
 _REFIT_REFUSED = "The refit was refused. Undo the last waiting change and try again."
 _NOTHING_WAITING = "No changes are waiting for a refit."
-_MOVED_ON = "The model or its waiting changes moved on while the refit ran, so it was not kept. Refit again."
+_MOVED_ON = (
+    "The model or its waiting changes moved on while the refit ran, so it was not kept. "
+    "Refit again if any still wait."
+)
 
 
 def _refit_label(count: int) -> str:

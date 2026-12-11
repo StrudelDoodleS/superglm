@@ -2294,57 +2294,43 @@ test("a refused structural request shows Python's fixed sentence, not an uncerta
   assert.equal(store.getState().remote.snapshot?.model_revision, 4);
 });
 
-/** A page whose /refit_pending answers with `answers` in turn, and what it was asked. @param {unknown[]} answers */
-function refittingPage(answers) {
-  const store = createEditorStore(createInitialEditorState(snapshot(4)));
-  /** @type {Record<string, unknown>[]} */
-  const asked = [];
-  /** @type {unknown[]} */
-  const seen = [];
-  const held = { count: 0 };
-  const actions = createEditorActions({
-    store,
-    client: {
-      postJSON: async (_path, payload) => {
-        asked.push(payload);
-        seen.push(store.getState().request.mutation.job?.progress.at(-1)?.place);
-        await actions.executeStateMutation({ name: "undo", path: "/op", payload: {} });
-        return answers.shift();
+test("a Refit still running is asked after, with every other change held, until it lands or is stopped", async () => {
+  /** @param {number} place @param {Record<string, unknown>} [its] */
+  const at = (place, its = {}) => ({
+    job: { job_id: "refit-1", kind: "refit", status: "running", progress: [{ place, places: 28 }], ...its }
+  });
+  for (const [last, revision] of /** @type {const} */ ([[transitionEnvelope(), 7], [at(2, { cancel_requested: true }), 4]])) {
+    const answers = [at(1), at(2), last];
+    /** @type {unknown[]} */
+    const asked = [];
+    let held = 0;
+    const store = createEditorStore(createInitialEditorState(snapshot(4)));
+    const actions = createEditorActions({
+      store,
+      client: {
+        postJSON: async (_path, payload) => {
+          asked.push([payload.job_id, store.getState().request.mutation.job?.progress[0].place]);
+          await actions.executeStateMutation({ name: "undo", path: "/op", payload: {} });
+          return answers.shift();
+        },
+        getState: async () => snapshot(4)
       },
-      getState: async () => snapshot(4)
-    },
-    onHeld: () => { held.count += 1; },
-    waitForPaint: async () => {}
-  });
-  const refit = () => actions.executeStructuralMutation({
-    name: "refit 1 waiting change", path: "/refit_pending", payload: {}, blocking: false
-  });
-  return { store, asked, seen, held, refit };
-}
+      onHeld: () => { held += 1; },
+      waitForPaint: async () => {}
+    });
 
-/** @param {number} place @param {Record<string, unknown>} [its] */
-const searching = (place, its = {}) => ({
-  job: { job_id: "refit-1", kind: "refit", status: "running", progress: [{ place, places: 28 }], result: null, ...its }
-});
+    const result = await actions.executeStructuralMutation({
+      name: "refit 1 waiting change", path: "/refit_pending", payload: {}, blocking: false
+    });
 
-test("a Refit still running is asked after, holding every other change, until it lands", async () => {
-  const page = refittingPage([searching(1), searching(2), transitionEnvelope()]);
-
-  assert.equal((await page.refit()).ok, true);
-  assert.deepEqual(page.asked.map((payload) => payload.job_id), [undefined, "refit-1", "refit-1"]);
-  assert.deepEqual(page.seen, [undefined, 1, 2]);
-  assert.equal(page.held.count, 3, "an Undo asked for meanwhile is not sent, and the page says so");
-  assert.equal(page.store.getState().remote.snapshot?.model_revision, 7);
-  assert.equal(page.store.getState().request.mutation.status, "idle");
-});
-
-test("a stopped Refit lets the page go as it was, with nothing to say", async () => {
-  const page = refittingPage([searching(1), searching(2, { cancel_requested: true })]);
-
-  assert.equal((await page.refit()).ok, false);
-  assert.equal(page.store.getState().remote.snapshot?.model_revision, 4);
-  assert.deepEqual(page.store.getState().request.mutation, { status: "idle", operation: null, error: null });
-  assert.equal(page.store.getState().request.recovery, null);
+    assert.equal(result.ok, revision === 7);
+    assert.deepEqual(asked, [[undefined, undefined], ["refit-1", 1], ["refit-1", 2]]);
+    assert.equal(held, 3, "no Undo was sent, and the page said so");
+    const { remote, request } = store.getState();
+    assert.equal(remote.snapshot?.model_revision, revision);
+    assert.deepEqual(request.mutation, { status: "idle", operation: null, error: null });
+    assert.equal(request.recovery, null);
+  }
 });
 
 test("a Run CV result a note's answer brings first is asked for, never left at the old score", async () => {

@@ -27,17 +27,17 @@ def _turned(opened, term, other):
 
 @contextlib.contextmanager
 def _refitting(session, monkeypatch):
-    """A widget whose Refit waits: one that searches at its second place, until ``release``."""
+    """A widget whose Refit's search waits at its second place for ``release``."""
     told, held, release = [], threading.Event(), threading.Event()
+    progress = JobContext.progress
 
     def hold(context, phase, **details):
+        progress(context, phase, **details)
         told.append(details["place"])
-        JobContext.progress.__wrapped__(context, phase, **details)
         if len(told) == 2:
             held.set()
             assert release.wait(60)
 
-    hold.__wrapped__ = JobContext.progress
     monkeypatch.setattr(JobContext, "progress", hold)
     monkeypatch.setattr(widget_module, "_REFIT_ANSWER_S", 0.0)
     widget = session.widget()

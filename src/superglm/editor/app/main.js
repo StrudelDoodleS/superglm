@@ -1214,7 +1214,7 @@ async function refitPending() {
 // A Refit running when the page loads, or that another page started: this one waits for it
 // too. The Assess window, which changes nothing, only re-reads its end.
 function followRefit(job) {
-  if (assessWindow || store.getState().request.mutation.job?.job_id === job.job_id) return;
+  if (assessWindow || job.cancel_requested || store.getState().request.mutation.job?.job_id === job.job_id) return;
   const count = selectPendingSteps(store.getState()).length;
   void runStructuralRefit(refitPendingTransition(count, { job_id: job.job_id }));
 }
@@ -2959,6 +2959,7 @@ const interactions = bindInteractions({
   svg,
   mode: interactionMode,
   wheelActive: () => chartFocus.isActive(svg),
+  changeHeld: editorOccupied,
   selectedTerm,
   currentTerm,
   currentSelection,

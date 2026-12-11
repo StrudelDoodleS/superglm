@@ -60,7 +60,7 @@ export function bindInteractions(context) {
       clearBoxZoom(interaction);
       clearOrderDropPreview(interaction);
       interaction.orderDrag = null;
-      if (controlIndex === undefined) return;
+      if (controlIndex === undefined || context.changeHeld?.()) return;
       const preview = structuredClone(activeTerm);
       if (!preview.controls) return;
       const i = Number(controlIndex);
@@ -82,6 +82,7 @@ export function bindInteractions(context) {
       return;
     }
     if (mode === "move" && index !== undefined) {
+      if (context.changeHeld?.()) return;
       interaction.pendingClickIndex = null;
       clearBoxZoom(interaction);
       clearOrderDropPreview(interaction);

@@ -431,7 +431,8 @@ body {
 }
 
 @media (max-width: 640px) {
-  .refit-action-label {
+  .refit-action-label,
+  #refitPill [data-pill-text] {
     display: none;
   }
 }
