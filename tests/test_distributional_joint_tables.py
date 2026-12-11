@@ -417,7 +417,6 @@ def test_negative_binomial_compiled_rows_read_what_the_natural_route_forms(monke
     natural = _geometry(problem, compiled=False, sums=natural_sums)
     asked = _counted_natural(monkeypatch, NegativeBinomialLS)
     factors = PassFactors()
-    assert chunking.compiled_rows_serve(family, layout, response, plan, factors)
     sums = [0.0, 0.0]
     compiled = _geometry(problem, factors=factors, sums=sums)
     value = chunking.evaluate_chunked_log_likelihood(

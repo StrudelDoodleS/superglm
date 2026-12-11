@@ -12,6 +12,8 @@ from superglm._frame import as_eager_frame
 from superglm.distributional import family as family_api
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+from superglm.distributional.families.tweedie import TweedieLSS
 from superglm.distributional.families.two_piece import TwoPieceNormalLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.kernels._common import (
@@ -337,12 +339,13 @@ def test_live_layout_link_replacement_refuses_fused_admission():
 
 @pytest.mark.parametrize(
     "family_type",
-    [family for family in _BUILTIN_FAMILIES if not hasattr(family, "predictor_rows")],
+    [family for family in _BUILTIN_FAMILIES if family not in (NegativeBinomialLS, TweedieLSS)],
     ids=lambda family: family.__name__,
 )
-def test_a_trial_s_one_pass_gives_the_value_pass_s_likelihood_to_the_bit(family_type):
-    """Of the families' own rows; one sits on the two-piece normal's kink. Mutation check: a trial that reads its rows
-    once in the Gaussian and the Gamma alone."""
+def test_a_trial_s_one_pass_gives_the_value_pass_s_likelihood_to_the_bit(monkeypatch, family_type):
+    """Down the natural route; a row sits on the two-piece normal's kink. Mutation check: a trial
+    that reads its rows once in the Gaussian and the Gamma alone."""
+    monkeypatch.setattr(family_type, "predictor_rows", lambda *args: None)
     family, layout, y, plan, coefficients = _rows_problem(family_type)
     if family_type is TwoPieceNormalLSS:
         coefficients[layout.predictors[0].coefficient_slice] = 0.0

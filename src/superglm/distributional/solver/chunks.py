@@ -1242,14 +1242,6 @@ def _compiled_rows(family, layout, y, likelihood_plan, joint, factors):
     return entry[1]
 
 
-def compiled_rows_serve(family, layout, y, likelihood_plan, factors) -> bool:
-    """Whether this fit's passes take the family's compiled rows, row declines aside."""
-    if getattr(family, "predictor_rows", None) is None:
-        return False
-    joint = _joint_plan(layout, factors)
-    return _compiled_rows(family, layout, y, likelihood_plan, joint, factors) is not None
-
-
 def _compiled_likelihood(rows, joint, tables, constants, count, block_rows) -> float | None:
     """Every row's likelihood through the compiled route, each task's total added in row order.
 
