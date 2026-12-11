@@ -110,9 +110,24 @@ def _synthetic_splice_data(n: int = 1200, seed: int = 20261211):
 
 
 def test_splice_from_models_respects_and_validates_weight_semantics():
-    """from_models preserves matching weight_semantics and refuses mismatched pieces."""
+    """from_models defaults all-'prior' pieces to 'frequency', preserves 'case'/'frequency', and validates explicit weight_semantics."""
     X, y, weights, _, _, u = _synthetic_splice_data(n=500, seed=101)
 
+    # Default (all-'prior') pieces without explicit weight_semantics match Splice(...) ('frequency')
+    g_def = GammaLS()
+    gp_def = GeneralizedParetoLSS()
+    b_def = SuperLSS(g_def, g_def.mean("x"), g_def.scale())
+    t_def = SuperLSS(gp_def, gp_def.scale("x"), gp_def.shape())
+    e_def = SuperGLM(family="binomial", terms=["x"])
+    sp_default = Splice.from_models(body=b_def, tail=t_def, exceedance=e_def, threshold=u)
+    assert sp_default.weight_semantics == "frequency"
+    _quiet(sp_default.fit, X, y, np.ceil(weights))
+    assert b_def.weight_semantics == "prior"
+    assert sp_default.body_.weight_semantics == "frequency"
+    assert sp_default.tail_.weight_semantics == "frequency"
+    assert sp_default.exceedance_._weight_semantics == "frequency"
+
+    # Explicit weight_semantics='prior' preserves strict unit-only prior semantics
     for sem in ("prior", "frequency", "case"):
         g = GammaLS()
         gp = GeneralizedParetoLSS()
@@ -120,8 +135,13 @@ def test_splice_from_models_respects_and_validates_weight_semantics():
         tail = SuperLSS(gp, gp.scale("x"), gp.shape(), weight_semantics=sem)
         exc = SuperGLM(family="binomial", terms=["x"], weight_semantics=sem)
 
-        split_splice = Splice.from_models(body=body, tail=tail, exceedance=exc, threshold=u)
-        layer_splice = Splice.from_models(body=body, tail=tail, threshold=u, method="layer")
+        kwargs = {"weight_semantics": "prior"} if sem == "prior" else {}
+        split_splice = Splice.from_models(
+            body=body, tail=tail, exceedance=exc, threshold=u, **kwargs
+        )
+        layer_splice = Splice.from_models(
+            body=body, tail=tail, threshold=u, method="layer", **kwargs
+        )
         assert split_splice.weight_semantics == sem
         assert layer_splice.weight_semantics == sem
 
@@ -133,6 +153,12 @@ def test_splice_from_models_respects_and_validates_weight_semantics():
         assert split_splice.exceedance_._weight_semantics == sem
         assert layer_splice.body_.weight_semantics == sem
         assert layer_splice.tail_.weight_semantics == sem
+
+    # Explicit weight_semantics contradicting piece semantics is refused
+    with pytest.raises(ValueError, match="received weight_semantics='case'.*body='prior'"):
+        Splice.from_models(
+            body=b_def, tail=t_def, exceedance=e_def, threshold=u, weight_semantics="case"
+        )
 
     # Mismatched body vs tail
     g_case = GammaLS()
@@ -152,9 +178,17 @@ def test_splice_from_models_respects_and_validates_weight_semantics():
     with pytest.raises(ValueError, match="share one weight_semantics.*exceedance='prior'"):
         Splice.from_models(body=b_case, tail=t_case, exceedance=e_prior, threshold=u)
 
-    # Invalid weight_semantics on constructor
+    # Invalid weight_semantics on constructor and from_models
     with pytest.raises(UnsupportedLikelihoodContractError, match="unsupported"):
         Splice(GammaLS(), threshold=u, weight_semantics="analytic")  # type: ignore[arg-type]
+    with pytest.raises(UnsupportedLikelihoodContractError, match="unsupported"):
+        Splice.from_models(
+            body=b_def,
+            tail=t_def,
+            exceedance=e_def,
+            threshold=u,
+            weight_semantics="analytic",  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.parametrize("body_cls", [GammaLS, LogNormalLS, GeneralizedGammaLSS])

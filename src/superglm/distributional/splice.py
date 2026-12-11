@@ -73,10 +73,8 @@ _NON_UNIT_PRIOR_MESSAGE = (
     "Splice does not admit non-unit prior weights: reproductive prior weights assume "
     "the observation law is closed under arithmetic averaging (dispersion phi/w), which "
     "fails for GeneralizedParetoLSS, non-reproductive body families, and a fixed scalar "
-    "threshold u. Fit with unit weights, or construct the splice (or its from_models "
-    "pieces, which default to weight_semantics='prior') with weight_semantics='case' "
-    "for fractional observation weights or weight_semantics='frequency' for integer "
-    "replication counts."
+    "threshold u. Fit with unit weights, use weight_semantics='case' for fractional "
+    "observation weights, or use weight_semantics='frequency' for integer replication counts."
 )
 
 type _Body = GammaLS | LogNormalLS | GeneralizedGammaLSS
@@ -633,11 +631,16 @@ def _glm_lambdas(model: SuperGLM, components: list) -> dict[str, float]:
     }
 
 
-def _unfitted_piece[M: (SuperLSS, SuperGLM)](model: M) -> M:
-    """An unfitted copy of a piece, preserving its declared ``weight_semantics``."""
+def _piece_copy[M: (SuperLSS, SuperGLM)](model: M, contract: WeightContract) -> M:
+    """An unfitted copy of a piece configured with ``contract``."""
     if isinstance(model, SuperLSS):
-        return unfitted_clone(model)
-    return model.clone_unfitted()
+        copied = unfitted_clone(model)
+        copied._weight_contract = contract
+        return copied
+    copied = model.clone_unfitted()
+    copied._weight_semantics = contract.semantics
+    copied._config = copied._config.with_value(weight_semantics=contract.semantics)
+    return copied
 
 
 def _censoring(censored: ArrayLike | None, n_rows: int) -> NDArray:
@@ -1053,15 +1056,21 @@ class Splice:
         method: Literal["split", "layer"] = "split",
         exceedance: SuperGLM | None = None,
         exceedance_offset: str | ArrayLike | None = None,
+        weight_semantics: WeightSemantics | None = None,
     ) -> Splice:
         """Build a splice from configured pieces, for settings the constructor does not take.
 
         ``body`` is a :class:`SuperLSS` with a ``GammaLS``, ``LogNormalLS`` or mean-form
         ``GeneralizedGammaLSS`` family, ``tail`` one with ``GeneralizedParetoLSS``, and
         ``exceedance`` a binomial :class:`SuperGLM`, required in the split method and
-        refused in the layer method. All pieces must declare the same
-        ``weight_semantics`` (``"frequency"``, ``"case"``, or ``"prior"``); the splice
-        preserves that contract on unfitted copies and fits the copies. The models
+        refused in the layer method.
+
+        All pieces must declare the same ``weight_semantics``. When ``weight_semantics``
+        is omitted: if every piece carries the default ``"prior"``, the splice copies read
+        weights as integer replication counts (``"frequency"``), matching
+        :class:`Splice`; otherwise the shared ``"frequency"`` or ``"case"`` contract is
+        preserved. Pass ``weight_semantics="prior"`` (or ``"frequency"`` / ``"case"``)
+        explicitly to require and validate that exact contract on every piece. The models
         passed are never fitted or changed, and a fitted model is read as configuration
         only.
         """
@@ -1096,20 +1105,33 @@ class Splice:
                 {"exceedance": model_weight_semantics(exceedance)} if exceedance is not None else {}
             ),
         }
-        if len(set(piece_semantics.values())) != 1:
+        unique_semantics = set(piece_semantics.values())
+        if len(unique_semantics) != 1:
             details = ", ".join(f"{name}={sem!r}" for name, sem in piece_semantics.items())
             raise ValueError(
                 f"from_models requires every piece to share one weight_semantics; got {details}. "
                 "Build all pieces with the same weight_semantics."
             )
+        shared = next(iter(unique_semantics))
+        if weight_semantics is None:
+            target_contract = WeightContract("frequency" if shared == "prior" else shared)
+        else:
+            target_contract = WeightContract(weight_semantics)
+            if shared != target_contract.semantics:
+                details = ", ".join(f"{name}={sem!r}" for name, sem in piece_semantics.items())
+                raise ValueError(
+                    f"from_models received weight_semantics={target_contract.semantics!r}, "
+                    f"but pieces declare {details}. Build all pieces with "
+                    f"weight_semantics={target_contract.semantics!r}."
+                )
         splice = cls.__new__(cls)
         splice._start(
             _Config(
                 method,
                 u,
-                _unfitted_piece(body),
-                _unfitted_piece(tail),
-                None if exceedance is None else _unfitted_piece(exceedance),
+                _piece_copy(body, target_contract),
+                _piece_copy(tail, target_contract),
+                None if exceedance is None else _piece_copy(exceedance, target_contract),
                 _ExceedanceOffset(normalize_offset(exceedance_offset)),
             )
         )

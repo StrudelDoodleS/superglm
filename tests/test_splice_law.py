@@ -85,18 +85,9 @@ def _splice(kind: str, X, y) -> Splice:
     if kind == "probit":
         body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
         model = Splice.from_models(
-            body=sg.SuperLSS(
-                body, body.mean(cat("g"), "age"), body.scale(), weight_semantics="frequency"
-            ),
-            tail=sg.SuperLSS(
-                tail, tail.scale(cat("g")), tail.shape(), weight_semantics="frequency"
-            ),
-            exceedance=sg.SuperGLM(
-                family="binomial",
-                link="probit",
-                terms=[cat("g"), "age"],
-                weight_semantics="frequency",
-            ),
+            body=sg.SuperLSS(body, body.mean(cat("g"), "age"), body.scale()),
+            tail=sg.SuperLSS(tail, tail.scale(cat("g")), tail.shape()),
+            exceedance=sg.SuperGLM(family="binomial", link="probit", terms=[cat("g"), "age"]),
             threshold=THRESHOLD,
         )
     else:

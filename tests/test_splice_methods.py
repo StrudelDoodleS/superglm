@@ -859,9 +859,9 @@ def _lss(family, *terms, **settings):
 
 def test_from_models_copies_and_matches_the_constructor(book):
     X, y, censored, u = book
-    body = _lss(LogNormalLS(), "x", weight_semantics="frequency")
-    tail = _lss(GeneralizedParetoLSS(), "x", weight_semantics="frequency")
-    exceedance = SuperGLM(family="binomial", terms=["x"], weight_semantics="frequency")
+    body = _lss(LogNormalLS(), "x")
+    tail = _lss(GeneralizedParetoLSS(), "x")
+    exceedance = SuperGLM(family="binomial", terms=["x"])
     before = [dict(vars(model)) for model in (body, tail, exceedance)]
     splice = Splice.from_models(body=body, tail=tail, exceedance=exceedance, threshold=u)
     _quiet(splice.fit, X, y, np.full(len(y), 2.0), censored=censored)
@@ -869,8 +869,7 @@ def test_from_models_copies_and_matches_the_constructor(book):
     assert exceedance._fit_revision == 0
     for model, attributes in zip((body, tail, exceedance), before, strict=True):
         assert vars(model).keys() == attributes.keys()
-    assert body.weight_semantics == "frequency" and splice.body_.weight_semantics == "frequency"
-    assert splice.weight_semantics == "frequency"
+    assert body.weight_semantics == "prior" and splice.body_.weight_semantics == "frequency"
     constructed = Splice(LogNormalLS(), threshold=u, terms=["x"])
     _quiet(constructed.fit, X, y, np.full(len(y), 2.0), censored=censored)
     np.testing.assert_array_equal(_answers(splice, u), _answers(constructed, u))

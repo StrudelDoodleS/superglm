@@ -165,13 +165,16 @@ splice = sg.Splice.from_models(
 ```
 
 `from_models` takes keyword-only `body`, `tail`, `threshold`, `method`
-(default `"split"`), `exceedance` and `exceedance_offset`. The split method
-needs `exceedance=`, a binomial `SuperGLM`, and the layer method refuses one.
-All passed pieces must declare the same `weight_semantics` (`"frequency"`,
-`"case"`, or `"prior"`); `from_models` validates that consistency, preserves
-that contract on unfitted copies (never silently overwriting it), and never
-fits or modifies the caller's objects. A fitted model passed in is read as
-configuration and refitted.
+(default `"split"`), `exceedance`, `exceedance_offset`, and optional
+`weight_semantics` (default `None`). The split method needs `exceedance=`, a
+binomial `SuperGLM`, and the layer method refuses one. All passed pieces must
+share one `weight_semantics`: when `weight_semantics` is omitted and all pieces
+carry the default `"prior"`, the splice copies read weights as `"frequency"`
+(matching `Splice`); when all pieces share `"frequency"` or `"case"`, that
+contract is preserved. Pass `weight_semantics="prior"`, `"frequency"`, or
+`"case"` explicitly to require and validate that exact contract on every piece.
+`from_models` fits unfitted copies and never modifies the caller's objects; a
+fitted model passed in is read as configuration and refitted.
 
 ### Fitting, fitted state, and saving
 
