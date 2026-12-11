@@ -439,7 +439,11 @@ def certify_terminal_rank(
         )
 
     certified = decompose_symmetric_deflated(
-        matrix, project, formation_bound=bound, spectrum=decision.spectrum
+        matrix,
+        project,
+        formation_bound=bound,
+        spectrum=decision.spectrum,
+        formed=decision.decomposition,
     )
     info = dict(certified.grey_subspace or {})
     if info.get("capped") or info.get("projection_failed"):

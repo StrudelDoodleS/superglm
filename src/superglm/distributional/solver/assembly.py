@@ -60,6 +60,34 @@ class DenseJointGeometry:
         default=None, compare=False, repr=False
     )
 
+    @classmethod
+    def taking(
+        cls,
+        *,
+        score_data: NDArray[np.float64],
+        score_penalized: NDArray[np.float64],
+        data_curvature: NDArray[np.float64],
+        penalty: NDArray[np.float64],
+        formation: CurvatureFormation | Callable[[], CurvatureFormation] | None = None,
+    ) -> DenseJointGeometry:
+        """A geometry that takes over its assembly's own arrays, neither copied nor checked again.
+
+        The caller has established what the constructor checks: ``data_curvature`` and
+        ``penalty`` are exactly symmetric, and no one else writes to any of the arrays.
+        """
+        geometry = object.__new__(cls)
+        for name, values in (
+            ("score_data", score_data),
+            ("score_penalized", score_penalized),
+            ("data_curvature", data_curvature),
+            ("penalty", penalty),
+            ("penalized_curvature", data_curvature + penalty),
+        ):
+            values.setflags(write=False)
+            object.__setattr__(geometry, name, values)
+        object.__setattr__(geometry, "formation", formation)
+        return geometry
+
     def formed(self) -> CurvatureFormation | None:
         """The formation statistics, formed on first use if the assembly deferred them."""
         if callable(self.formation):
@@ -213,7 +241,7 @@ def _validated_channels(
 
 
 def validated_dense_penalty(penalty: NDArray, width: int) -> NDArray[np.float64]:
-    """Return ``penalty`` as a finite symmetric matrix of the global layout width."""
+    """Return ``penalty`` as a new finite symmetric matrix of the global layout width."""
 
     try:
         values = np.asarray(penalty, dtype=np.float64)
@@ -225,6 +253,8 @@ def validated_dense_penalty(penalty: NDArray, width: int) -> NDArray[np.float64]
         )
     if not np.all(np.isfinite(values)):
         raise ValueError("penalty must contain only finite values")
+    if np.array_equal(values, values.T):
+        return values.copy()  # its own symmetric part
     tolerance = 1.0e-12 * max(1.0, float(np.linalg.norm(values, ord=np.inf)))
     if not np.allclose(values, values.T, rtol=0.0, atol=tolerance):
         raise ValueError("penalty must be symmetric")
@@ -364,15 +394,11 @@ def _assemble_dense_geometry_from_matrices(
         if left_index != right_index:
             data_curvature[right_state.coefficient_slice, left_state.coefficient_slice] = block.T
 
-    data_curvature = _symmetric_part(data_curvature)
-    score_penalized = score_data - penalty_matrix @ coefficient_values
-    penalized_curvature = data_curvature + penalty_matrix
-    return DenseJointGeometry(
+    return DenseJointGeometry.taking(
         score_data=score_data,
-        score_penalized=score_penalized,
-        data_curvature=data_curvature,
+        score_penalized=score_data - penalty_matrix @ coefficient_values,
+        data_curvature=_symmetric_part(data_curvature),
         penalty=penalty_matrix,
-        penalized_curvature=penalized_curvature,
         formation=partial(dense_formation, layout, matrices, curvature),
     )
 
@@ -452,7 +478,8 @@ class GroupedGeometryAccumulator:
     Every moments call of the assembly shares one :class:`PassFactors`, so a
     support is projected once rather than once per row block and channel;
     ``factors`` is the caller's, shared by its assemblies, else the assembly's
-    own, released when the geometry is published. ``tables`` keeps
+    own, released when the geometry is published. ``validated_penalty`` says
+    ``penalty`` is already :func:`validated_dense_penalty`'s output. ``tables`` keeps
     the by-bin aggregates of the blocks it admits across row blocks and
     contracts each once (:meth:`release_tables`); its pairs are admitted here,
     in the serial order, so the blocks of :meth:`add_block` may run on a pool.
@@ -468,11 +495,16 @@ class GroupedGeometryAccumulator:
         panels: tuple[PredictorPanel | None, ...] | None = None,
         factors: PassFactors | None = None,
         joint: JointTablePlan | None = None,
+        validated_penalty: bool = False,
     ) -> None:
         reference_plans = _grouped_predictor_plans(layout)
         self._layout = layout
         self._coefficient_values = _validated_coefficients(coefficients, layout)
-        self._penalty = validated_dense_penalty(penalty, layout.n_coefficients)
+        self._penalty = (
+            penalty
+            if validated_penalty
+            else validated_dense_penalty(penalty, layout.n_coefficients)
+        )
         self._pairs = packed_pairs(len(reference_plans))
         self._expected_widths = tuple(plan.width for plan in reference_plans)
         self._score = np.zeros(layout.n_coefficients, dtype=np.float64)
@@ -762,14 +794,11 @@ class GroupedGeometryAccumulator:
         if not np.array_equal(self._curvature, self._curvature.T):
             raise RuntimeError("grouped data curvature lost exact symmetry")
 
-        score_penalized = self._score - self._penalty @ self._coefficient_values
-        penalized_curvature = self._curvature + self._penalty
-        return DenseJointGeometry(
+        return DenseJointGeometry.taking(
             score_data=self._score,
-            score_penalized=score_penalized,
+            score_penalized=self._score - self._penalty @ self._coefficient_values,
             data_curvature=self._curvature,
             penalty=self._penalty,
-            penalized_curvature=penalized_curvature,
         )
 
 

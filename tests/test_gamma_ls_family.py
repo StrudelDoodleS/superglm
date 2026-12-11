@@ -2101,6 +2101,7 @@ def test_gamma_endpoint_polish_reversal_never_certifies_a_nonstationary_fit(
             maximum_lambda=maximum_lambda,
             # The endpoint-polish refusal is the Fellner--Schall path's contract.
             outer="efs",
+            retain_history_rows=True,
         ),
         retain_rows=True,
     )

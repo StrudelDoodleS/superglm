@@ -14,7 +14,6 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._blas_threads import allow_wide_design
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.family import (
     ChunkPreparedLikelihoodFamily,
@@ -1329,7 +1328,6 @@ def _fit_candidate(
         )
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
         layout = build_stacked_layout(compiled)
-    allow_wide_design(layout.n_coefficients)
     floors = _level_constant_floors(
         family,
         layout,

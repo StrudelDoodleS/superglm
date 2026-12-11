@@ -207,10 +207,6 @@ def _attributed_edf(
     return predictor_edf, intercept_edf, term_edf
 
 
-def _columns(solve, matrix: NDArray) -> NDArray[np.float64]:
-    return np.column_stack(tuple(solve(matrix[:, column]) for column in range(matrix.shape[1])))
-
-
 def _influence(result: DenseSolverResult) -> NDArray[np.float64]:
     """``F = G^+ D`` for the matrix the terminal decomposition inverts.
 
@@ -224,18 +220,18 @@ def _influence(result: DenseSolverResult) -> NDArray[np.float64]:
     face = result.coefficient_face
     decomposition = result.terminal_rank if face is None else result.terminal_reduced_rank
     if decomposition is None or not decomposition.row_decided:
-        return _columns(result.solve_terminal, result.terminal_data_curvature)
+        return result.solve_terminal(result.terminal_data_curvature)
     # G^+ G_rep = W diag(1/r) W' E diag(r) E' = W E', since W' E = I for the
     # solution basis W; formed directly, a solve would divide by small r again.
     solution = np.asarray(decomposition.solution_basis, dtype=np.float64)
     projector = solution @ np.asarray(decomposition.estimable_functional_basis).T
-    influence = -_columns(result.solve_terminal, np.asarray(result.penalty, dtype=np.float64))
+    influence = -result.solve_terminal(result.penalty)
     if face is None:
         return projector + influence
     null = np.asarray(face.null_basis, dtype=np.float64)
     curvature = np.asarray(result.terminal_penalized_curvature, dtype=np.float64)
     outside = curvature - (curvature @ null) @ null.T
-    return null @ projector @ null.T + _columns(result.solve_terminal, outside) + influence
+    return null @ projector @ null.T + result.solve_terminal(outside) + influence
 
 
 def compute_joint_inference(

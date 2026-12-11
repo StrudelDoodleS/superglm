@@ -22,7 +22,6 @@ from superglm.distributional import (
 )
 from superglm.distributional import TweedieLSS as _TweedieLSS
 from superglm.distributional import api as api_module
-from superglm.distributional import model as model_module
 from superglm.distributional.families import TweedieLSS as _FamiliesTweedieLSS
 from superglm.distributional.families.negative_binomial import (
     NegativeBinomialLS as _NegativeBinomialLS,
@@ -990,17 +989,24 @@ def test_superlss_fit_uses_the_shared_solver_blas_scope(
     assert events == ["enter", "exit"]
 
 
-def test_superlss_reports_its_coefficient_dimension_to_the_blas_policy(
+def test_a_wide_superlss_fit_keeps_blas_on_one_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """At any width: the fit's row passes run on its own worker pool, and NumPy's and SciPy's
+    BLAS threads slow each other in its dense kernels."""
+    from superglm import _blas_threads
+
     frame, response, _, _ = _fixture()
     model = _linear_model()
-    dimensions: list[int] = []
+    released: list[None] = []
 
-    monkeypatch.setattr(model_module, "allow_wide_design", dimensions.append)
+    monkeypatch.delenv(_blas_threads._ENV_VAR, raising=False)
+    monkeypatch.setattr(_blas_threads, "_WIDE_DESIGN_THRESHOLD", 1)
+    monkeypatch.setattr(_blas_threads, "_DENSE_WIDE_DESIGN_THRESHOLD", 1)
+    monkeypatch.setattr(_blas_threads, "_release_current_scope", lambda: released.append(None))
     model.fit(frame, response)
 
-    assert dimensions == [model._require_fitted().layout.n_coefficients]
+    assert not released
 
 
 def test_fit_reml_forwards_multisecant_config_and_phase_recorder(

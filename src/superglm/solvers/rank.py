@@ -752,6 +752,13 @@ def _freeze(values: NDArray, *, dtype=float) -> NDArray:
     return result
 
 
+def _frozen_factor(factor: NDArray) -> NDArray:
+    """A read-only, column-major Cholesky factor: the order LAPACK solves with."""
+    result = np.asfortranarray(factor, dtype=float)
+    result.setflags(write=False)
+    return result
+
+
 def _scaled_coordinate_columns(
     values: NDArray, scale: NDArray, *, inverse: bool = True
 ) -> tuple[NDArray, NDArray]:
@@ -993,24 +1000,27 @@ class RankDecomposition:
         return result
 
     def solve(self, rhs: NDArray) -> NDArray:
+        """``M^+ rhs``, for one right-hand side or for each column of a matrix of them."""
         rhs = np.asarray(rhs, dtype=float)
-        if rhs.shape != (self.width,):
+        if rhs.ndim not in (1, 2) or rhs.shape[0] != self.width:
             raise ValueError("rhs width does not match decomposition")
         if self.rank == 0:
             return np.zeros_like(rhs)
         if self.equilibrated_solution_basis is not None:
-            return self._solve_deferred(rhs[:, None])[:, 0]
+            return self._solve_deferred(rhs.reshape(self.width, -1)).reshape(rhs.shape)
+        by_row = (-1,) + (1,) * (rhs.ndim - 1)
         if self.cholesky_factor is not None:
-            active_rhs = rhs[self.active_columns] / self.column_scale[self.active_columns]
+            scale = self.column_scale[self.active_columns].reshape(by_row)
             active_solution = scipy.linalg.cho_solve(
-                (self.cholesky_factor, True), active_rhs, check_finite=False
+                (self.cholesky_factor, True), rhs[self.active_columns] / scale, check_finite=False
             )
-            result = np.zeros(self.width)
-            result[self.active_columns] = active_solution / self.column_scale[self.active_columns]
+            result = np.zeros(rhs.shape)
+            result[self.active_columns] = active_solution / scale
             return result
         if self.solution_basis is None or self.retained_values is None:
             raise RuntimeError("retained spectral basis is unavailable")
-        return self.solution_basis @ ((self.solution_basis.T @ rhs) / self.retained_values)
+        coordinates = (self.solution_basis.T @ rhs) / self.retained_values.reshape(by_row)
+        return self.solution_basis @ coordinates
 
     def solve_factor_rhs(self, transformed_rhs: NDArray) -> NDArray:
         """Solve from a response transformed with the certified factor's QR.
@@ -1069,17 +1079,21 @@ class RankDecomposition:
         if self.equilibrated_solution_basis is not None:
             return _symmetric_part(self._solve_deferred(np.eye(self.width)))
         if self.cholesky_factor is not None:
-            inverse_equilibrated = scipy.linalg.cho_solve(
-                (self.cholesky_factor, True),
-                np.eye(len(self.active_columns)),
-                check_finite=False,
-            )
-            inverse = np.zeros((self.width, self.width))
+            # L^-T L^-1 from the triangle alone, a third of the two solves for the identity.
+            potri = scipy.linalg.get_lapack_funcs("potri", (self.cholesky_factor,))
+            triangle, info = potri(self.cholesky_factor, lower=1)
+            if info != 0:
+                raise np.linalg.LinAlgError("inverse of a singular Cholesky factor")
+            triangle = np.tril(triangle)
+            block = triangle + triangle.T
+            block[np.diag_indices_from(block)] *= 0.5
             scale = self.column_scale[self.active_columns]
-            inverse[np.ix_(self.active_columns, self.active_columns)] = (
-                inverse_equilibrated / np.outer(scale, scale)
-            )
-            return _symmetric_part(inverse)
+            block /= np.outer(scale, scale)
+            if np.array_equal(self.active_columns, np.arange(self.width)):
+                return block
+            inverse = np.zeros((self.width, self.width))
+            inverse[np.ix_(self.active_columns, self.active_columns)] = block
+            return inverse
         if self.solution_basis is None or self.retained_values is None:
             raise RuntimeError("retained spectral basis is unavailable")
         inverse = (self.solution_basis / self.retained_values) @ self.solution_basis.T
@@ -1419,20 +1433,28 @@ def _diagonal_refusal(symmetric: NDArray) -> str | None:
 
 
 def _validated_symmetric(matrix: NDArray) -> NDArray:
-    """The symmetric part of a square, finite ``matrix``."""
+    """The symmetric part of a square, finite ``matrix``: the matrix itself where it is symmetric."""
     values = np.asarray(matrix, dtype=float)
     if values.ndim != 2 or values.shape[0] != values.shape[1]:
         raise ValueError("matrix must be square")
     if not np.all(np.isfinite(values)):
         raise ValueError("matrix must be finite")
-    return _symmetric_part(values)
+    return values if np.array_equal(values, values.T) else _symmetric_part(values)
 
 
 def _equilibrate_gram(
-    matrix: NDArray, *, allow_indefinite: bool = False, none_on_refusal: bool = False
+    matrix: NDArray,
+    *,
+    allow_indefinite: bool = False,
+    none_on_refusal: bool = False,
+    validated: bool = False,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray] | None:
-    """A Gram's equilibration; a refused diagonal raises, or returns ``None`` if ``none_on_refusal``."""
-    symmetric = _validated_symmetric(matrix)
+    """A Gram's equilibration; a refused diagonal raises, or returns ``None`` if ``none_on_refusal``.
+
+    The symmetric matrix it returns last is ``matrix`` itself where that is symmetric, as
+    ``validated`` says it is: read only.
+    """
+    symmetric = matrix if validated else _validated_symmetric(matrix)
     diagonal = np.diag(symmetric)
     if allow_indefinite:
         # With r_i = max_j |A_ij|, symmetry gives |A_ij| <= sqrt(r_i r_j).
@@ -1450,7 +1472,11 @@ def _equilibrate_gram(
     column_scale[active_columns] = np.sqrt(diagonal_scale[active_columns])
     if active_columns.size:
         active_scale = column_scale[active_columns]
-        active_matrix = symmetric[np.ix_(active_columns, active_columns)]
+        active_matrix = (
+            symmetric
+            if active_columns.size == len(diagonal)
+            else symmetric[np.ix_(active_columns, active_columns)]
+        )
         if allow_indefinite:
             # Dividing by the smaller scale first avoids both a rounded
             # subnormal product and premature underflow in one triangle.
@@ -1459,8 +1485,8 @@ def _equilibrate_gram(
             larger_scale = np.maximum(active_scale[:, None], active_scale[None, :])
             equilibrated = (active_matrix / smaller_scale) / larger_scale
         else:
-            equilibrated = active_matrix / np.outer(active_scale, active_scale)
-        equilibrated = 0.5 * (equilibrated + equilibrated.T)
+            equilibrated = np.outer(active_scale, active_scale)
+            np.divide(active_matrix, equilibrated, out=equilibrated)
     else:
         equilibrated = np.zeros((0, 0))
     return equilibrated, column_scale, active_columns, symmetric
@@ -2059,7 +2085,7 @@ def try_decompose_verified_spd_gram(
         used_svd_fallback=False,
         resolution_limited=False,
         log_pdet=log_pdet,
-        cholesky_factor=_freeze(factor),
+        cholesky_factor=_frozen_factor(factor),
         parameter_null_basis=_freeze(null),
         structural_aliases=_freeze(np.zeros(width, dtype=bool), dtype=bool),
     )
@@ -2234,6 +2260,93 @@ def _shifted_cholesky_clears(equilibrated: NDArray, floor: float) -> bool:
     return True
 
 
+def _negative_tolerance(eigenvalues: NDArray) -> float:
+    """How far below zero the eigensolver's rounding puts a semidefinite matrix's eigenvalue."""
+    largest = float(np.max(np.abs(eigenvalues), initial=0.0))
+    return max(100.0 * _EPS, _eigensolver_relative_bar(len(eigenvalues))) * max(largest, 1.0)
+
+
+def _smallest_eigenvalue_bound(factor: NDArray, floor: float) -> float:
+    """A lower bound on ``lambda_min(L L')``: ``1 / ||L^-1||_F^2``, or a smaller one above ``floor``.
+
+    ``|L^-1| <= M^-1``, ``M`` the comparison matrix of ``L`` (its diagonal, less the magnitudes
+    off it), and ``M^-1 >= 0`` (Higham 2002, section 8.3). With ``e`` the ones vector,
+    ``||L^-1||_F`` is then at most ``||M^-1 e||_2`` and ``||M^-T e||_2``: a triangular solve
+    each, and the inverse is formed only where neither clears ``floor``.
+    """
+    comparison = np.abs(factor)
+    np.negative(comparison, out=comparison)
+    np.fill_diagonal(comparison, np.diag(factor))
+    trtrs = scipy.linalg.get_lapack_funcs("trtrs", (comparison,))
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        for transposed in (0, 1):
+            sums, info = trtrs(comparison, np.ones(len(factor)), lower=1, trans=transposed)
+            bound = 1.0 / float(sums @ sums) if info == 0 else 0.0
+            if bound > floor:
+                return bound
+    trtri = scipy.linalg.get_lapack_funcs("trtri", (factor,))
+    inverse, info = trtri(factor, lower=1, unitdiag=0, overwrite_c=0)
+    if info != 0:
+        raise np.linalg.LinAlgError("triangular inverse failed during rank certification")
+    return 1.0 / float(np.linalg.norm(inverse, ord="fro")) ** 2
+
+
+def _cholesky_proves_indefinite(equilibrated: NDArray) -> bool:
+    """Whether a Cholesky that breaks down proves the refused negative eigenvalue is there.
+
+    A Cholesky of ``A`` completes where ``lambda_min`` of ``A`` scaled to unit diagonal exceeds
+    ``n gamma_(n+1) / (1 - gamma_(n+1))`` (Higham 2002, Theorem 10.7), so one of ``E + c I``
+    that breaks down puts ``lambda_min(E)`` at most ``(1 + c)`` times that above ``-c``.
+    ``c`` is twice the refusal's tolerance and that allowance together.
+    """
+    width = equilibrated.shape[0]
+    largest = max(float(np.linalg.norm(equilibrated, ord=1)), 1.0)
+    tolerance = max(100.0 * _EPS, _eigensolver_relative_bar(width)) * largest
+    lift = 2.0 * (tolerance + 2.0 * width * _gamma_up(width + 1))
+    if not lift < 1.0:
+        return False
+    # Symmetric, so the transpose is the same matrix in the order LAPACK factors in place.
+    lifted = np.array(equilibrated, copy=True).T
+    lifted[np.diag_indices(width)] += lift
+    potrf = scipy.linalg.get_lapack_funcs("potrf", (lifted,))
+    return potrf(lifted, lower=1, clean=0, overwrite_a=1)[1] > 0
+
+
+def _certified_full_rank(
+    shortcut: RankDecomposition,
+    equilibrated: NDArray,
+    formation_bound: float,
+    policy: RankPolicy,
+) -> RankDecomposition | None:
+    """``shortcut``, certified against its matrix's formation, or ``None`` where that is unproved.
+
+    The shortcut clears the cut for the matrix as formed; the exact one is up to ``e_mat``
+    away, so only what Rump's shifted Cholesky proves past both is certified.
+    """
+    width = equilibrated.shape[0]
+    matrix_norm = float(np.linalg.norm(equilibrated, ord=1))
+    error = _formed_matrix_error(matrix_norm, width, formation_bound)
+    cut = max(policy.certification_band * policy.gram_rcond, _eigensolver_relative_bar(width))
+    floor = _up(_up(cut * matrix_norm) + error)
+    if not _shifted_cholesky_clears(equilibrated, floor):
+        return None
+    return replace(
+        shortcut,
+        grey_subspace={
+            "certified": 1.0,
+            "k": 0.0,
+            "rows_read": 0.0,
+            "retained": 0.0,
+            "unresolved": 0.0,
+            "indefinite": 0.0,
+            "capped": 0.0,
+            "projection_failed": 0.0,
+            "cut": floor / matrix_norm,
+            "error": error / matrix_norm,
+        },
+    )
+
+
 def _full_rank_cholesky(
     equilibrated: NDArray,
     column_scale: NDArray,
@@ -2282,7 +2395,7 @@ def _full_rank_cholesky(
                 used_svd_fallback=False,
                 resolution_limited=False,
                 log_pdet=log_pdet,
-                cholesky_factor=_freeze(factor),
+                cholesky_factor=_frozen_factor(factor),
                 parameter_null_basis=_freeze(null),
                 structural_aliases=_freeze(structural_aliases, dtype=bool),
                 retained_values=_freeze(eigenvalues),
@@ -2305,13 +2418,14 @@ def _decompose_gram(
     spectrum: dict | None = None,
     formation_bound: float | None = None,
     shortcut_only: bool = False,
+    validated: bool = False,
 ) -> RankDecomposition | None:
     """Equilibrate and decompose a symmetric positive-semidefinite matrix.
 
     ``shortcut_only`` returns ``None`` wherever the Cholesky full-rank
     shortcut does not return, before any eigendecomposition
     (:func:`decompose_symmetric_deflated`'s first step).
-    ``formation_bound``: see :func:`decompose_gram`.
+    ``formation_bound`` and ``validated``: see :func:`decompose_gram`.
 
     ``spectrum``, when given, receives the equilibrated matrix's eigenpairs
     whenever they are computed (``values``, ``vectors`` and the ``active``
@@ -2336,6 +2450,7 @@ def _decompose_gram(
         matrix,
         allow_indefinite=allow_indefinite,
         none_on_refusal=omit_uncertifiable and psd_by_construction,
+        validated=validated,
     )
     if equilibration is None:
         return None
@@ -2360,23 +2475,14 @@ def _decompose_gram(
             retained_values=_freeze(np.array([])),
         )
 
+    factor = None
     if not allow_indefinite:
         try:
-            factor = scipy.linalg.cholesky(equilibrated, lower=True, check_finite=False)
-            matrix_norm = float(np.linalg.norm(equilibrated, ord=1))
-            trtri = scipy.linalg.get_lapack_funcs("trtri", (factor,))
-            inverse_factor, inverse_info = trtri(
-                factor,
-                lower=1,
-                unitdiag=0,
-                overwrite_c=0,
+            # Column-major, so each LAPACK call reads it without a copy of its own.
+            factor = np.asfortranarray(
+                scipy.linalg.cholesky(equilibrated, lower=True, check_finite=False)
             )
-            if inverse_info != 0:
-                raise np.linalg.LinAlgError("triangular inverse failed during rank certification")
-            inverse_factor_frobenius = float(np.linalg.norm(inverse_factor, ord="fro"))
-            min_eigenvalue_lower_bound = 1.0 / inverse_factor_frobenius**2
-            pocon = scipy.linalg.get_lapack_funcs("pocon", (factor,))
-            reciprocal_condition, info = pocon(factor, matrix_norm, uplo="L")
+            matrix_norm = float(np.linalg.norm(equilibrated, ord=1))
             # This shortcut returns *full* rank without running `eigh`, so its
             # threshold has to dominate the cutoff `eigh` would have applied,
             # or the two paths disagree on the same matrix.  `certification_band
@@ -2385,16 +2491,17 @@ def _decompose_gram(
             # at width 32, so the bar is taken here too.  `matrix_norm` is the
             # 1-norm and `||A||_1 >= ||A||_2 = max|w|` for symmetric `A`, so
             # clearing this clears the spectral cutoff a fortiori.
-            safely_full_rank = (
-                np.isfinite(min_eigenvalue_lower_bound)
-                and min_eigenvalue_lower_bound
-                > max(
+            full_rank_floor = (
+                max(
                     policy.certification_band * policy.gram_rcond,
                     _eigensolver_relative_bar(len(active_columns)),
                 )
                 * matrix_norm
             )
-            if safely_full_rank:
+            min_eigenvalue_lower_bound = _smallest_eigenvalue_bound(factor, full_rank_floor)
+            if min_eigenvalue_lower_bound > full_rank_floor:
+                pocon = scipy.linalg.get_lapack_funcs("pocon", (factor,))
+                reciprocal_condition, info = pocon(factor, matrix_norm, uplo="L")
                 probe = np.arange(1.0, len(active_columns) + 1.0)
                 solved = scipy.linalg.cho_solve((factor, True), probe, check_finite=False)
                 residual = np.linalg.norm(equilibrated @ solved - probe) / max(
@@ -2436,49 +2543,32 @@ def _decompose_gram(
                         used_svd_fallback=False,
                         resolution_limited=False,
                         log_pdet=log_pdet,
-                        cholesky_factor=_freeze(factor),
+                        cholesky_factor=_frozen_factor(factor),
                         parameter_null_basis=_freeze(null),
                         structural_aliases=_freeze(structural_aliases, dtype=bool),
                     )
                     if formation_bound is None:
                         return shortcut
-                    # The threshold above clears the cut for the matrix as
-                    # formed; the exact one is up to ``e_mat`` away, so the
-                    # shortcut certifies only what Rump's shifted Cholesky
-                    # proves past both.
-                    error = _formed_matrix_error(
-                        matrix_norm, len(active_columns), float(formation_bound)
+                    certified = _certified_full_rank(
+                        shortcut, equilibrated, float(formation_bound), policy
                     )
-                    floor = _up(
-                        _up(
-                            max(
-                                policy.certification_band * policy.gram_rcond,
-                                _eigensolver_relative_bar(len(active_columns)),
-                            )
-                            * matrix_norm
-                        )
-                        + error
-                    )
-                    if _shifted_cholesky_clears(equilibrated, floor):
-                        return replace(
-                            shortcut,
-                            grey_subspace={
-                                "certified": 1.0,
-                                "k": 0.0,
-                                "rows_read": 0.0,
-                                "retained": 0.0,
-                                "unresolved": 0.0,
-                                "indefinite": 0.0,
-                                "capped": 0.0,
-                                "projection_failed": 0.0,
-                                "cut": floor / matrix_norm,
-                                "error": error / matrix_norm,
-                            },
-                        )
+                    if certified is not None:
+                        return certified
         except (np.linalg.LinAlgError, ValueError):
             pass
     if shortcut_only:
         return None
+    if (
+        factor is None
+        and not allow_indefinite
+        and formation_error is None
+        and _cholesky_proves_indefinite(equilibrated)
+    ):
+        if omit_uncertifiable and psd_by_construction:
+            return None
+        raise ValueError(
+            "matrix is materially indefinite (its equilibrated Cholesky factorization breaks down)"
+        )
 
     eigenvalues, eigenvectors = np.linalg.eigh(equilibrated)
     if spectrum is not None:
@@ -2502,9 +2592,7 @@ def _decompose_gram(
     # `max_abs >= 1` and that factor is just `max_abs`. Every such eigenvalue
     # is therefore at or under the cutoff below and is dropped under either
     # semantics.  Nothing retained as indefinite stops being retained.
-    negative_tolerance = max(100.0 * _EPS, _eigensolver_relative_bar(len(active_columns))) * max(
-        max_abs_eigenvalue, 1.0
-    )
+    negative_tolerance = _negative_tolerance(eigenvalues)
     materially_indefinite = bool(eigenvalues[0] < -negative_tolerance)
     # That bar is the eigensolver's alone.  A caller whose matrix is
     # semidefinite by construction also bounds how far forming it moved it
@@ -2679,7 +2767,7 @@ def _decompose_gram(
                     used_svd_fallback=False,
                     resolution_limited=resolution_limited,
                     log_pdet=log_pdet,
-                    cholesky_factor=_freeze(representative_factor),
+                    cholesky_factor=_frozen_factor(representative_factor),
                     pivots=_freeze(representative_columns, dtype=int),
                     solution_basis=_freeze(representative_basis),
                     parameter_null_basis=_freeze(null),
@@ -2720,6 +2808,7 @@ def decompose_gram(
     allow_indefinite: bool = False,
     formation_error: NDArray | None = None,
     formation_bound: float | None = None,
+    validated: bool = False,
 ) -> RankDecomposition:
     """Equilibrate and decompose a symmetric positive-semidefinite matrix.
 
@@ -2749,6 +2838,9 @@ def decompose_gram(
     eigendecomposition decides, as it does for a matrix the shortcut does not
     take.  Omitted, every result is bit for bit what it was before the
     keyword existed.
+
+    ``validated`` says ``matrix`` is already square, finite, float64 and
+    exactly symmetric, as a caller that formed it knows, and is not checked.
     """
     decomposition = _decompose_gram(
         matrix,
@@ -2758,10 +2850,45 @@ def decompose_gram(
         allow_indefinite=allow_indefinite,
         formation_error=formation_error,
         formation_bound=formation_bound,
+        validated=validated,
     )
     if decomposition is None:  # pragma: no cover - omit_uncertifiable defaults off
         raise RuntimeError("gram decomposition omitted its subspace without being asked to")
     return decomposition
+
+
+def _block_is_semidefinite(block: NDArray) -> bool:
+    """Whether :func:`decompose_gram` takes a symmetric ``block``, without decomposing it."""
+    equilibration = _equilibrate_gram(block, none_on_refusal=True, validated=True)
+    if equilibration is None:
+        return False
+    eigenvalues = np.linalg.eigvalsh(equilibration[0])
+    return bool(eigenvalues[0] >= -_negative_tolerance(eigenvalues))
+
+
+def require_semidefinite_gram(matrix: NDArray) -> None:
+    """Raise the ``ValueError`` :func:`decompose_gram` raises where it refuses a symmetric ``matrix``.
+
+    A block-diagonal matrix is read block by block. A block's refusal is no laxer than the
+    whole's (its order and largest eigenvalue are no larger, and they set the tolerance), so
+    blocks that all pass settle it, and one that does not leaves it to the whole matrix.
+    """
+    width = matrix.shape[0]
+    nonzero = matrix != 0.0
+    last = np.where(nonzero.any(axis=1), width - 1 - np.argmax(nonzero[:, ::-1], axis=1), 0)
+    stops = np.flatnonzero(np.maximum.accumulate(last) <= np.arange(width)) + 1
+    starts = np.concatenate(([0], stops[:-1])).astype(int)
+    single = stops - starts == 1
+    if (
+        len(stops) > 1
+        and np.all(np.diag(matrix)[starts[single]] >= 0.0)
+        and all(
+            _block_is_semidefinite(matrix[start:stop, start:stop])
+            for start, stop in zip(starts[~single], stops[~single], strict=True)
+        )
+    ):
+        return
+    decompose_gram(matrix)
 
 
 def decompose_gram_if_authoritative(
@@ -3171,6 +3298,7 @@ def decompose_symmetric_deflated(
     residual_tol: float = 1e-6,
     max_grey: int = _SYMMETRIC_GREY_CAP,
     spectrum: dict | None = None,
+    formed: RankDecomposition | None = None,
 ) -> RankDecomposition:
     """The rank of the exact matrix a formed symmetric one approximates, reading rows only on its grey subspace.
 
@@ -3288,7 +3416,12 @@ def decompose_symmetric_deflated(
     ``spectrum`` holds the equilibrated matrix's eigenpairs where
     :func:`decompose_gram_if_authoritative` (or ``_decompose_gram``) computed
     them for the same matrix; they are read rather than computed again, and
-    filled when empty.  The same refusals as :func:`decompose_gram` raise
+    filled when empty.  ``formed`` is the decomposition :func:`decompose_gram`
+    gave the same matrix under the same policy, where the caller has it: its
+    Cholesky shortcut is then certified rather than computed again, and one
+    that is not the shortcut says that route does not decide.  The matrix is
+    then not checked again (``validated``, :func:`decompose_gram`).
+    The same refusals as :func:`decompose_gram` raise
     (a diagonal no semidefinite matrix has; a negative eigenvalue past the
     eigensolver's bar plus ``e``).
     """
@@ -3297,18 +3430,26 @@ def decompose_symmetric_deflated(
         raise ValueError("formation_bound must be nonnegative")
     if isinstance(max_grey, bool) or not isinstance(max_grey, int) or max_grey < 0:
         raise ValueError("max_grey must be a nonnegative integer")
-    shortcut = _decompose_gram(
-        matrix,
-        policy=policy,
-        residual_tol=residual_tol,
-        formation_bound=bound,
-        shortcut_only=True,
-    )
-    if shortcut is not None:
-        return shortcut
-    equilibration = _equilibrate_gram(matrix)
-    assert equilibration is not None  # the shortcut raised on any refusal
+    if formed is None:
+        shortcut = _decompose_gram(
+            matrix,
+            policy=policy,
+            residual_tol=residual_tol,
+            formation_bound=bound,
+            shortcut_only=True,
+        )
+        if shortcut is not None:
+            return shortcut
+    equilibration = _equilibrate_gram(matrix, validated=formed is not None)
+    assert equilibration is not None  # the formed decomposition raised on any refusal
     equilibrated, column_scale, active_columns, _ = equilibration
+    if formed is not None and formed.method == "empty":
+        return formed
+    # The eigendecomposition's own full-rank factor carries its eigenvalues.
+    if formed is not None and formed.method == "cholesky" and formed.retained_values is None:
+        shortcut = _certified_full_rank(formed, equilibrated, bound, policy)
+        if shortcut is not None:
+            return shortcut
     width, n_active = int(column_scale.size), int(active_columns.size)
     if spectrum and "active" in spectrum and np.array_equal(spectrum["active"], active_columns):
         values, vectors = spectrum["values"], spectrum["vectors"]
@@ -3746,7 +3887,7 @@ def decompose_factor(
                     used_svd_fallback=True,
                     resolution_limited=bool(np.any((singular_values > 0.0) & ~retained_mask)),
                     log_pdet=log_pdet,
-                    cholesky_factor=_freeze(representative_factor),
+                    cholesky_factor=_frozen_factor(representative_factor),
                     pivots=_freeze(representative_columns, dtype=int),
                     solution_basis=(
                         None if representative_basis is None else _freeze(representative_basis)

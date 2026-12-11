@@ -1,4 +1,4 @@
-"""Release obsolete smoothing rows while preserving complete fit evidence."""
+"""Release the arrays of past smoothing fits that nothing reads again."""
 
 from collections.abc import Sequence
 from copy import copy
@@ -17,24 +17,41 @@ def compact_coefficient_history(
     terminal_fit_index: int,
     config: DistributionalEFSConfig,
 ) -> None:
-    """Keep real rows for terminal/plateau replay, replacing only old entries.
+    """Keep the arrays the terminal fit and the plateau's replay read, replacing only old entries.
 
-    Live solver and endpoint/retry references remain full results. This changes
-    only the history's references, never an object a caller might still use.
+    The terminal fit keeps all of its arrays, at every entry that holds it, and the fits the
+    plateau replays their rows.
+    Any other fit of the search keeps its coefficients, score, ranks and telemetry, and not
+    its rows or coefficient-square matrices. Live solver and endpoint/retry references remain
+    full results: this changes only the history's references, never an object a caller might
+    still use.
     """
     if config.retain_history_rows:
         return
-    retained = {terminal_fit_index}
+    terminal = coefficient_fits[terminal_fit_index]
+    replayed = {terminal_fit_index}
     for item in history[-config.plateau_iterations :]:
-        retained.add(item.source_fit_index)
+        replayed.add(item.source_fit_index)
         if item.accepted_fit_index is not None:
-            retained.add(item.accepted_fit_index)
+            replayed.add(item.accepted_fit_index)
     for index, fit in enumerate(coefficient_fits):
-        if index not in retained and fit.eta is not None:
+        released: dict[str, object] = {}
+        if index not in replayed and fit.eta is not None:
+            released.update(eta=None, theta=None)
+        if fit is not terminal and fit.penalty is not None:
+            released.update(
+                penalty=None,
+                terminal_data_curvature=None,
+                terminal_penalized_curvature=None,
+                terminal_rank=fit.terminal_rank.estimability_only(),
+            )
+            if fit.terminal_reduced_rank is not None:
+                released["terminal_reduced_rank"] = fit.terminal_reduced_rank.estimability_only()
+        if released:
             # The solver already validated this frozen result and published its
             # arrays with immutable byte backing. Only private history references
-            # lose rows; rebuilding would copy geometry and recertify the stop.
+            # lose arrays; rebuilding would copy geometry and recertify the stop.
             compact = copy(fit)
-            object.__setattr__(compact, "eta", None)
-            object.__setattr__(compact, "theta", None)
+            for name, value in released.items():
+                object.__setattr__(compact, name, value)
             coefficient_fits[index] = compact

@@ -673,6 +673,7 @@ class _SmoothingSearch:
                 face=self.state.face,
                 penalty_memo=memo,
                 held=self.cap_held if held is None else held,
+                states=self.state.evidence.components,
             )
 
     def _adopt(self, evidence: _FreshRawEvidence) -> _FreshRawEvidence:
@@ -1006,7 +1007,12 @@ class _SmoothingSearch:
             *((release.tolerance,) * len(release.fits)),
         )
         evidence = _fresh_raw_evidence(
-            self.layout, release.lambdas, release.fit, self.outer_config, face=self.state.face
+            self.layout,
+            release.lambdas,
+            release.fit,
+            self.outer_config,
+            face=self.state.face,
+            states=self.state.evidence.components,
         )
         self.history.append(
             newton_iteration_record(

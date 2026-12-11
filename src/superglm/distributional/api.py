@@ -926,9 +926,9 @@ class SuperLSS:
             ``lambda_change`` and ``objective_plateau`` indicate that residual
             met its tolerance).
         retain_history_rows : bool, default=False
-            If True, keep per-iteration ``eta`` and ``theta`` arrays for
-            debugging instead of only the terminal fit and recent plateau
-            checks.
+            If True, keep per-iteration ``eta`` and ``theta`` arrays and
+            penalty and curvature matrices for debugging instead of only the
+            terminal fit's and the rows of recent plateau checks.
         practical_reml_parameter_tol : float, default=1e-3
             Relative natural-parameter change threshold for practical plateau
             stopping.

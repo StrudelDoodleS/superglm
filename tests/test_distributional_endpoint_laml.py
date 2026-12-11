@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from copy import copy
 from dataclasses import FrozenInstanceError, dataclass, fields, replace
 
 import numpy as np
@@ -574,7 +575,9 @@ def _gamma_isolated_cap_face_problem():
         )
     )
     capped_name, finite_name = layout.penalty_names
-    efs_config = DistributionalEFSConfig(outer="efs", max_iterations=120, tolerance=1.0e-3)
+    efs_config = DistributionalEFSConfig(
+        outer="efs", max_iterations=120, tolerance=1.0e-3, retain_history_rows=True
+    )
     solver_config = DenseSolverConfig(max_iterations=150, tolerance=1.0e-9)
     lambdas = {
         capped_name: efs_config.maximum_lambda,
@@ -2239,7 +2242,8 @@ def test_history_compaction_reuses_the_validated_certificate(monkeypatch) -> Non
     from superglm.distributional.smoothing.history import compact_coefficient_history
 
     source = _single_coefficient_fit()
-    fits = [source, source]
+    terminal = copy(source)
+    fits = [source, terminal]
     decompositions = []
     original = solver_results.decompose_gram
 
@@ -2252,11 +2256,17 @@ def test_history_compaction_reuses_the_validated_certificate(monkeypatch) -> Non
     assert decompositions == []
     compact = fits[0]
     assert compact is not source
-    assert fits[1] is source
+    assert fits[1] is terminal
     assert compact.eta is None and compact.theta is None
     assert source.eta is not None and source.theta is not None
+    released = {"penalty", "terminal_data_curvature", "terminal_penalized_curvature"}
+    for name in released:
+        assert getattr(compact, name) is None and getattr(source, name) is not None
+    assert compact.terminal_rank.rank == source.terminal_rank.rank
+    assert compact.terminal_rank.cholesky_factor is None
+    assert source.terminal_rank.cholesky_factor is not None
     for field in fields(source):
-        if field.name in {"eta", "theta"}:
+        if field.name in {"eta", "theta", "terminal_rank"} | released:
             continue
         value = getattr(source, field.name)
         assert getattr(compact, field.name) is value
@@ -2265,6 +2275,10 @@ def test_history_compaction_reuses_the_validated_certificate(monkeypatch) -> Non
                 value.setflags(write=True)
     compact_coefficient_history(fits, (), terminal_fit_index=1, config=DistributionalEFSConfig())
     assert fits[0] is compact
+    # A fit listed twice is one object, whose matrices another entry's release would not free.
+    twice = [source, source]
+    compact_coefficient_history(twice, (), terminal_fit_index=1, config=DistributionalEFSConfig())
+    assert twice[0].terminal_rank is source.terminal_rank and twice[0].eta is None
 
 
 def _dense_component(
@@ -2380,6 +2394,8 @@ def _independent_penalty_efs_fit(
             initial_lambda=min(0.1, maximum_lambda),
             maximum_lambda=maximum_lambda,
             objective_tolerance=objective_tolerance,
+            # A released rank's identity could be another's.
+            retain_history_rows=True,
         ),
     )
     return layout, smoothing, authority_faces

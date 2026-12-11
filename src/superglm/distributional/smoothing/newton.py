@@ -1152,7 +1152,14 @@ def run_newton_endgame(
         )
         if landed_objective > reference + config.objective_tolerance * score_scale:
             return None
-        return _fresh_raw_evidence(layout, trial_lambdas, trial_fit, config, face=current.face)
+        return _fresh_raw_evidence(
+            layout,
+            trial_lambdas,
+            trial_fit,
+            config,
+            face=current.face,
+            states=current.evidence.components,
+        )
 
     def land_at_convergence(published: LamlDerivatives) -> bool:
         """Before a converged point is returned, land its untried flat tails; true when it moved.
@@ -1730,6 +1737,7 @@ def run_newton_endgame(
                     config,
                     face=current.face,
                     inputs=accepted_inputs,
+                    states=current.evidence.components,
                 )
             else:
                 evidence = current.evidence

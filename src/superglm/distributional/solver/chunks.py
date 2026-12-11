@@ -854,6 +854,7 @@ def _evaluate_chunked_geometry(
     curvature_source,
     likelihood_cache=None,
     pass_factors=None,
+    validated_penalty: bool = False,
 ) -> tuple[DenseJointGeometry, ChunkedLikelihoodSums]:
     """Return owned geometry and scalar likelihood sums from the same stream."""
     sums = [0.0, 0.0]
@@ -868,6 +869,7 @@ def _evaluate_chunked_geometry(
         curvature_source=curvature_source,
         likelihood_cache=likelihood_cache,
         pass_factors=pass_factors,
+        validated_penalty=validated_penalty,
         _likelihood_sums=sums,
     )
     if not all(np.isfinite(value) for value in sums):
@@ -1286,6 +1288,7 @@ def assemble_chunked_geometry(
     curvature_source: CurvatureSource,
     likelihood_cache=None,
     pass_factors=None,
+    validated_penalty: bool = False,
     _likelihood_sums: list[float] | None = None,
     _compiled: bool = True,
 ) -> DenseJointGeometry:
@@ -1297,7 +1300,8 @@ def assemble_chunked_geometry(
     group plans contract each block of chunks once; a block covers every row
     up to the allowance. A pass of several blocks keeps the by-bin and joint
     tables its pass tables admit, each block adding its own, and contracts
-    them once, within the allowance the block leaves.
+    them once, within the allowance the block leaves. ``validated_penalty``
+    says ``penalty`` is already ``validated_dense_penalty``'s output.
     """
     n_observations = layout.predictors[0].design.n
     k_parameters = len(layout.predictors)
@@ -1335,6 +1339,7 @@ def assemble_chunked_geometry(
         panels=panels,
         factors=pass_factors,
         joint=joint,
+        validated_penalty=validated_penalty,
     )
     # The stream evaluates rows in ranges and builds no chunk designs; each
     # block reads its rows from the layout's own designs.
@@ -1366,7 +1371,8 @@ def assemble_chunked_geometry(
                 family, layout, y, likelihood_plan, coefficients, penalty=penalty,
                 chunk_size=chunk_size, curvature_source=curvature_source,
                 likelihood_cache=likelihood_cache, pass_factors=pass_factors,
-                _likelihood_sums=_likelihood_sums, _compiled=False,
+                validated_penalty=validated_penalty, _likelihood_sums=_likelihood_sums,
+                _compiled=False,
             )  # fmt: skip
         accumulator.note_joint_rows()
         joint_rows[0] = n_observations

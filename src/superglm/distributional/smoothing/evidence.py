@@ -47,6 +47,7 @@ def _fresh_raw_evidence(
     penalty_memo: _PenaltyEvaluationMemo | None = None,
     held: frozenset[str] = frozenset(),
     inputs: LamlPassInputs | None = None,
+    states: tuple[EFSComponentState, ...] = (),
 ) -> _FreshRawEvidence:
     """Rebuild the proposal and normalized stationarity residual at one fit.
 
@@ -57,7 +58,8 @@ def _fresh_raw_evidence(
     ``unresolved_upper_bound``, and the caller answers for its cap before it
     returns. A held name whose raw step turns inward is ordinary evidence again.
     ``inputs`` (:func:`laml_pass_inputs` at this fit) supplies the component
-    states and inverse it would form.
+    states and inverse it would form. ``states`` are the search's last evidence's,
+    whose validated penalties the states formed here take.
     """
 
     if inputs is not None and (face is not None or not inputs.serves(layout, fit, lambdas)):
@@ -65,13 +67,14 @@ def _fresh_raw_evidence(
     components = (
         inputs.components
         if inputs is not None
-        else _component_states(layout, lambdas)
+        else _component_states(layout, lambdas, held=states)
         if face is None
         else projected_component_states(
             layout=layout,
             lambdas=lambdas,
             face=face,
             evaluation=None if penalty_memo is None else penalty_memo.get(layout, lambdas, face),
+            held=states,
         )
     )
     estimated_names = _estimated_names(components)

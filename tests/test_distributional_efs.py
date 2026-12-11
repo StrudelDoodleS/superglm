@@ -267,6 +267,8 @@ def _semantic_efs_config(
         objective_tolerance=objective_tolerance,
         plateau_tolerance=0.0,
         plateau_iterations=120,
+        # The certificates read past fits' matrices.
+        retain_history_rows=True,
     )
 
 
@@ -3574,9 +3576,11 @@ def test_positive_raw_pressure_at_the_exact_upper_cap_is_unresolved(
         replace(smoothing, terminal_raw_max_log_step=-1.0)
 
 
+@pytest.mark.pins_behaviour
 def test_each_accepted_lambda_update_refits_and_uses_fresh_observed_geometry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that each update reads the inverse of the observed curvature it starts from."""
     frame, response, predictors = _smooth_fixture(fixed_location=True)
     _decreasing_objective(monkeypatch)
     solver_calls: list[tuple[np.ndarray | None, object | None, object | None, object]] = []
@@ -3622,6 +3626,7 @@ def test_each_accepted_lambda_update_refits_and_uses_fresh_observed_geometry(
             max_iterations=2,
             tolerance=1.0e-12,
             max_log_step=1.0,
+            retain_history_rows=True,
         ),
     )
 
