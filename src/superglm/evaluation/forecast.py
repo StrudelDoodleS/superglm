@@ -34,7 +34,7 @@ from numpy.typing import NDArray
 from superglm.evaluation._bregman import BregmanScore, bregman_score
 
 ForecastKind = Literal["mean", "law", "spliced"]
-WeightReading = Literal["prior", "frequency"]
+WeightReading = Literal["prior", "frequency", "case"]
 #: Where a forecast's redraws come from: the model's own law, a holdout predictive check
 #: (the fit's posterior pushed to the rows, then the law), or a caller's sampler.
 SamplerSource = Literal["model_law", "holdout_predictive", "supplied"]
@@ -166,7 +166,7 @@ class Forecast:
         exposure : array-like of shape (n,), optional
             Each row's exposure. ``mean`` and ``y`` are then read per unit of exposure and
             the exposure joins the weight.
-        weight_semantics : {"prior", "frequency"}, default "prior"
+        weight_semantics : {"prior", "frequency", "case"}, default "prior"
             ``"frequency"`` reads each weight as a count of identical rows.
         sampler : callable, optional
             ``sampler(rng)`` returns one redrawn outcome per input row, on the scale of
@@ -466,8 +466,8 @@ def _vector(name: str, value: Any, n: int | None = None) -> NDArray[np.float64]:
 
 
 def _weights(sample_weight: Any, n: int, semantics: str) -> NDArray[np.float64]:
-    if semantics not in ("prior", "frequency"):
-        raise ValueError("weight_semantics must be 'prior' or 'frequency'")
+    if semantics not in ("prior", "frequency", "case"):
+        raise ValueError("weight_semantics must be 'prior', 'frequency', or 'case'")
     if sample_weight is None:
         return np.ones(n, dtype=np.float64)
     weights = _vector("sample_weight", sample_weight, n)
@@ -537,6 +537,9 @@ def _assemble(
         kept_mean = kept_mean / scale
         response = response / scale
         weight = weight * scale
+    weight_reading: WeightReading = (
+        "frequency" if semantics == "frequency" else ("case" if semantics == "case" else "prior")
+    )
     return Forecast(
         kind=kind,
         mean=kept_mean,
@@ -545,7 +548,7 @@ def _assemble(
         mass=mass,
         positions=positions,
         n_input=n_input,
-        weight_reading="frequency" if semantics == "frequency" else "prior",
+        weight_reading=weight_reading,
         unit=_unit(weighted, exposure is not None),
         default_score=score,
         source=source,
@@ -730,7 +733,9 @@ def _glm_forecast(
     mean = np.full(n, np.nan)
     mean[positions] = kept
     rate = _log_link_rate(model, rows, kept_offset, _kept(exposure_values, positions))
-    precision = weights[positions]
+    precision = (
+        np.ones(len(positions), dtype=np.float64) if semantics == "case" else weights[positions]
+    )
     sampler = note = None
     if (
         isinstance(family, NegativeBinomial)
@@ -872,7 +877,12 @@ def _lss_sampler(
     from superglm.distributional.checks.calibration import _row_law
     from superglm.distributional.family import DistributionFunctionFamily
 
-    draw = _direct_sampler(family, theta, np.asarray(rows.weights, dtype=np.float64))
+    direct_precision = (
+        np.ones(len(rows.positions), dtype=np.float64)
+        if rows.semantics == "case"
+        else np.asarray(rows.weights, dtype=np.float64)
+    )
+    draw = _direct_sampler(family, theta, direct_precision)
     if draw is not None:
         return draw, None
     try:
@@ -1046,19 +1056,28 @@ def _splice_forecast(
     offsets: Mapping[str, Any] | None,
 ) -> Forecast:
     from superglm._frame import as_eager_frame
+    from superglm.distributional.splice import (
+        _kept_offset,
+        _law_quantile,
+        _log_window,
+        _splice_weights,
+    )
 
     frame = as_eager_frame(X)
     n = len(frame)
     response = _vector("y", y, n)
-    weights = _weights(sample_weight, n, "frequency")
+    semantics = splice.weight_semantics
+    if semantics == "prior":
+        weights = _splice_weights(sample_weight, n, splice._weight_contract)
+    else:
+        weights = _weights(sample_weight, n, semantics)
     positions = np.flatnonzero(weights > 0.0)
     kept_frame = as_eager_frame(frame.take_rows(positions))
     kept_offsets = (
         None
         if offsets is None
-        else {key: np.asarray(value)[positions] for key, value in offsets.items()}
+        else {key: _kept_offset(frame, key, value, positions) for key, value in offsets.items()}
     )
-    from superglm.distributional.splice import _law_quantile, _log_window
 
     law = splice._law(kept_frame, kept_offsets)
     family, tail_family, body, tail, q, cut, valid = law
@@ -1084,10 +1103,15 @@ def _splice_forecast(
         return _law_quantile(threshold, uniform, picked, log_norm[rows])
 
     rows_index = np.arange(len(positions), dtype=np.float64)[:, None]
+    sample_mass = (
+        weights[positions]
+        if semantics == "frequency"
+        else np.ones(len(positions), dtype=np.float64)
+    )
     draw = note = None
     try:
         draw = _occurrence_sampler(
-            lambda u, r: quantile(u, r[:, 0].astype(np.intp)), rows_index, weights[positions]
+            lambda u, r: quantile(u, r[:, 0].astype(np.intp)), rows_index, sample_mass
         )
     except ValueError as error:
         note = str(error)
@@ -1097,7 +1121,7 @@ def _splice_forecast(
         response,
         weights,
         exposure_values,
-        "frequency",
+        semantics,
         positions,
         sample_weight is not None,
         BregmanScore(2.0),

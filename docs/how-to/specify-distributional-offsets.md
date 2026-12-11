@@ -129,6 +129,18 @@ For a Dirichlet model, declare each concentration's offset with
 gives its prediction-mapping key. Offsets do not alter component ordering or
 the family's composition-validation policy.
 
+For a `Splice` model, offsets can be declared either on the piece helpers
+(`body.mean(..., offset=...)`, `tail.scale(..., offset=...)`, and
+`exceedance_offset=` in `method="split"`) or via the constructor's `offsets=`
+mapping keyed `"body.<parameter>"`, `"tail.<parameter>"`, and `"exceedance"`.
+`Splice.fit` and `Splice.fit_reml` take no `offsets` argument. Because the
+splice threshold $u$ is fixed on the unscaled response $Y$, a log-link offset
+scales that piece's distribution relative to the fixed scalar $u$ (moving
+$q = 1 - F_{\text{body}}(u)$ in `method="layer"`, but not in `method="split"`).
+If the threshold itself should scale with a known positive index $E_i$, fit on
+the deflated response $Y_i / E_i$ at the fixed threshold $u$ and rescale
+predictions by $E_i$.
+
 To test whether a declared offset scales predictions as assumed — and to add a
 penalised smooth of a single-column offset when it does not — see
 [Read the offset check](read-the-offset-check.md).

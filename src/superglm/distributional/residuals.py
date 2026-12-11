@@ -150,8 +150,8 @@ class ResidualSet:
             if count < 0 or count > n_rows:
                 raise ValueError(f"clipped_rows and randomised_rows must be row counts of {n_rows}")
             object.__setattr__(self, name, count)
-        if self.weight_semantics not in ("prior", "frequency"):
-            raise ValueError("weight_semantics must be 'prior' or 'frequency'")
+        if self.weight_semantics not in ("prior", "frequency", "case"):
+            raise ValueError("weight_semantics must be 'prior', 'frequency', or 'case'")
         if (self.pit_lower is None) != (self.pit_upper is None):
             raise ValueError("pit_lower and pit_upper must be supplied together")
         if self.pit_lower is not None:
@@ -735,6 +735,8 @@ def replication_sample(
 
     weights = residuals.weights
     n_rows = len(weights)
+    if residuals.weight_semantics == "case":
+        return occurrence_rows(np.ones(n_rows, dtype=np.float64), cap, np.random.default_rng(seed))
     counts = np.rint(weights)
     generator = np.random.default_rng(seed)
     if np.array_equal(weights, counts):

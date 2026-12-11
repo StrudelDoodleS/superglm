@@ -252,7 +252,9 @@ class DirichletLSS(CompiledThirdRows):
             )
         if weights.provenance.contract.semantics == "prior" and np.any(weights.values != 1):
             raise UnsupportedLikelihoodContractError(
-                "DirichletLSS has no nonunit prior-weight law; use frequency weights"
+                "DirichletLSS is not closed under arithmetic averaging, so non-unit prior "
+                "weights have no likelihood law; use weight_semantics='case' for fractional "
+                "observation weights or weight_semantics='frequency' for integer replication"
             )
         raw = unvalidated_response(y, family=self, n_rows=len(weights.values))
         try:

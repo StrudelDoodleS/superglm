@@ -85,9 +85,18 @@ def _splice(kind: str, X, y) -> Splice:
     if kind == "probit":
         body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
         model = Splice.from_models(
-            body=sg.SuperLSS(body, body.mean(cat("g"), "age"), body.scale()),
-            tail=sg.SuperLSS(tail, tail.scale(cat("g")), tail.shape()),
-            exceedance=sg.SuperGLM(family="binomial", link="probit", terms=[cat("g"), "age"]),
+            body=sg.SuperLSS(
+                body, body.mean(cat("g"), "age"), body.scale(), weight_semantics="frequency"
+            ),
+            tail=sg.SuperLSS(
+                tail, tail.scale(cat("g")), tail.shape(), weight_semantics="frequency"
+            ),
+            exceedance=sg.SuperGLM(
+                family="binomial",
+                link="probit",
+                terms=[cat("g"), "age"],
+                weight_semantics="frequency",
+            ),
             threshold=THRESHOLD,
         )
     else:
@@ -245,7 +254,7 @@ def test_the_law_against_scipy(case, held):
     )
     assert np.exp(window) == pytest.approx(between, rel=1e-10, abs=0)
     assert np.all(family.log_window_probability(-np.inf, np.inf, theta) == 0.0)
-    with pytest.raises(ValueError, match="counts, not prior weights"):
+    with pytest.raises(ValueError, match="counts or case weights, not prior weights"):
         family.log_window_probability(0.0, np.inf, theta, np.ones(len(X)))
     for p in (0.01, 0.5, 0.9, 0.99, 0.9999):
         level = np.full(len(X), p)

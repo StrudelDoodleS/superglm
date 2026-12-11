@@ -368,7 +368,8 @@ def _row_pass(
             return np.empty((len(rows), 0)), extra
         return squares[0] - squares[1], extra
 
-    moments = one_pass_moments(PairedUnits(mass, mass, clusters), block, columns, width=k)
+    obs_mass = getattr(first, "observation_mass", mass)
+    moments = one_pass_moments(PairedUnits(mass, obs_mass, clusters), block, columns, width=k)
     assert moments.extra is not None
     means = moments.extra
     curves = [means[i * k : (i + 1) * k] for i in range(len(laws))]
@@ -497,10 +498,15 @@ class _Split:
         #: The last threshold's forecast, recalibration and climatology, for the next cell.
         self.previous: tuple[NDArray, NDArray, float] | None = None
         self.totals = np.zeros(3)  # MCB, DSC and UNC integrated over the thresholds
-        whole = np.rint(law.mass)
+        obs_mass = getattr(law, "observation_mass", law.mass)
+        whole = np.rint(obs_mass)
+        self.case_weighted = getattr(law, "weight_reading", None) == "case" and not np.all(
+            law.mass == 1.0
+        )
         self.null: list[NDArray] = []
-        #: Redraws stand for the rows only where each row is a whole count of them.
-        self.redrawn = outcomes is not None or (bool(redraws) and np.array_equal(whole, law.mass))
+        #: Redraws stand for the rows where each row is a whole count of observations (including
+        #: 1 per physical row under case weights, weighted by each row's case weight).
+        self.redrawn = outcomes is not None or (bool(redraws) and np.array_equal(whole, obs_mass))
         self.rng = np.random.default_rng(seed)
         self.uniforms = self.counts = self.hits = self.next = None
         if isinstance(outcomes, _Occurrences):
@@ -560,9 +566,21 @@ class _Split:
                 if self.outcomes is None
                 else self._supplied_events(j, float(z[j]))
             )
-            self.null.append(
-                _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, side, squares, total)
-            )
+            if self.case_weighted:
+                null_mcbs = np.empty(len(outcomes), dtype=np.float64)
+                for b in range(len(outcomes)):
+                    drawn_outcome = native(mass * outcomes[b])
+                    cross_b, fitted_b, _ = observed_fit(
+                        order, sorted_forecast, sorted_mass, drawn_outcome, *side
+                    )
+                    null_mcbs[b] = (squares - 2.0 * cross_b + fitted_b) / total
+                self.null.append(null_mcbs)
+            else:
+                self.null.append(
+                    _redrawn_mcbs(
+                        order, sorted_forecast, sorted_mass, outcomes, side, squares, total
+                    )
+                )
 
     def _supplied_events(self, j: int, level: float) -> NDArray:
         """Each supplied redraw's events at threshold ``j``, ``level``, by rows: an outcome at
@@ -793,8 +811,9 @@ def _drawn(
     for a row of frequency weight ``m``. Rows of one each keep their outcomes, ``(redraws,
     rows)``; rows of several keep only their cells of the thresholds ``z``
     (``_Occurrences``), each piece of outcomes a call returns reduced as it arrives."""
-    whole = np.rint(law.mass)
-    if not np.array_equal(whole, law.mass):
+    obs_mass = law.observation_mass
+    whole = np.rint(obs_mass)
+    if not np.array_equal(whole, obs_mass):
         raise ValueError(
             f"samplers={{'{name}': ...}} draws one outcome per occurrence, and some of model "
             f"{name}'s rows hold frequency weights that are not whole counts, which no number of "

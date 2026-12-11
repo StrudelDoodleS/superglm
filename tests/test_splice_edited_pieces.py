@@ -537,15 +537,19 @@ def _shift_b(model, shift):
     return {"g": term}
 
 
+@pytest.mark.pins_behaviour
 def test_an_exceedance_whose_statistics_are_unavailable_still_gives_the_summary(data):
-    """An edit scored on its rows whose statistics are unavailable for a stated reason:
-    the summary discloses the reason in the exceedance's place and gives the share."""
+    """Pins edited-piece summary disclosure when exceedance statistics are unavailable
+    under ``weight_semantics="frequency"`` (updated to pass explicit frequency semantics to
+    ``Splice.from_models`` rather than relying on silent coercion)."""
     X, y, counts = data
     body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
     opened = sg.Splice.from_models(
-        body=sg.SuperLSS(body, body.mean(sg.cat("g")), body.scale()),
-        tail=sg.SuperLSS(tail, tail.scale(sg.cat("g")), tail.shape()),
-        exceedance=sg.SuperGLM(family="binomial", link="cloglog", terms=[sg.cat("g")]),
+        body=sg.SuperLSS(body, body.mean(sg.cat("g")), body.scale(), weight_semantics="frequency"),
+        tail=sg.SuperLSS(tail, tail.scale(sg.cat("g")), tail.shape(), weight_semantics="frequency"),
+        exceedance=sg.SuperGLM(
+            family="binomial", link="cloglog", terms=[sg.cat("g")], weight_semantics="frequency"
+        ),
         threshold=U,
     ).fit(X, y, counts)
     model = opened.exceedance_

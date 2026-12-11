@@ -99,7 +99,7 @@ class SuperGLM:
         retain_fit_state: bool = True,
         separation: str = "warn",
         group_pricing: Literal["rank", "spanned"] = "rank",
-        weight_semantics: Literal["prior", "frequency"] = "prior",
+        weight_semantics: Literal["prior", "frequency", "case"] = "prior",
         # Threads
         n_jobs: int | Literal["auto"] = "auto",
         max_memory: int | str = "auto",
@@ -272,7 +272,7 @@ class SuperGLM:
             active group penalty, and moves the reported
             ``effective_df``/``phi``/AIC/BIC of any fit whose df falls back
             to the Breheny-Huang allocation.
-        weight_semantics : {"prior", "frequency"}
+        weight_semantics : {"prior", "frequency", "case"}
             What ``sample_weight`` says about a row.  ``"prior"`` (default)
             reads it as an EDM prior weight -- a statement of precision,
             ``Var(Y_i) = phi V(mu_i) / w_i`` -- which is what you have when the

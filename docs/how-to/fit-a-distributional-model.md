@@ -422,9 +422,12 @@ relativities multiply every quantile, and an infinite mean is a legitimate
 fit. `predict()` returns the conditional mean in both forms (`inf` where it
 does not exist).
 
-**Weights.** Frequency weights replicate rows. Non-unit prior weights are
-refused: the family is not reproductive, so there is no averaging law. Fit
-claim-level rows and carry exposure through offsets.
+**Weights.** Frequency weights replicate rows as exact integers, and
+`weight_semantics="case"` supports fractional observation weights on the unit
+row law ($\sum w_i \log f(y_i \mid x_i)$). Non-unit prior weights are refused
+because the generalized gamma family is not closed under arithmetic averaging
+(not a reproductive EDM). Fit observation-level rows, carry scaling covariates
+through offsets, or use `"case"` / `"frequency"`.
 
 **Functionals.** `predict_cdf(X, y)` and `predict_quantile(X, p)` are closed
 form in the regularised incomplete gamma; `predict()` is the mean. Certified
@@ -470,9 +473,12 @@ quantile. Fitting this form on `y` is the same likelihood as fitting
 instead of the location on the log scale, which is the transformation the
 current-limits list warns about doing by hand.
 
-**Weights.** Frequency weights replicate rows. Non-unit prior weights are
-refused: the family is not reproductive, so there is no averaging law. Fit
-claim-level rows and carry exposure through offsets.
+**Weights.** Frequency weights replicate rows as exact integers, and
+`weight_semantics="case"` supports fractional observation weights on the unit
+row law ($\sum w_i \log f(y_i \mid x_i)$). Non-unit prior weights are refused
+because the log-normal family is not closed under arithmetic averaging (not a
+reproductive EDM). Fit observation-level rows, carry scaling covariates through
+offsets, or use `"case"` / `"frequency"`.
 
 **Functionals.** `predict_cdf(X, y)` and `predict_quantile(X, p)` are the
 normal cdf and its inverse on the log scale; `predict()` is the mean. Certified
@@ -640,9 +646,12 @@ one, its mean and expected shortfall are set by that rounding rather than the
 data. Where the fit has pressed the shape there and lost its curvature, the
 warning says its standard errors are not reliable either.
 
-**Weights.** Frequency weights replicate rows. Non-unit prior weights are
-refused: the family is not reproductive, so there is no averaging law. Fit
-claim-level excess rows and carry exposure through offsets.
+**Weights.** Frequency weights replicate rows as exact integers, and
+`weight_semantics="case"` supports fractional observation weights on the unit
+row law ($\sum w_i \log f(y_i \mid x_i)$). Non-unit prior weights are refused
+because the generalized Pareto family is not closed under arithmetic averaging
+(not a reproductive EDM). Fit observation-level excess rows, carry scaling
+covariates through offsets, or use `"case"` / `"frequency"`.
 
 **Functionals.** `predict_cdf(X, y)` and `predict_quantile(X, p)` are closed
 form; `predict()` is the conditional mean of the excess. Certified expected
@@ -853,9 +862,11 @@ When you need piece-specific settings that the constructor does not expose —
 such as binning only the body (`discrete=True`, `n_bins=64`; the constructor's
 `discrete=` bins every piece) or a fixed `spline_penalty` on the exceedance
 GLM — build the pieces directly and hand them to `sg.Splice.from_models`.
-`Splice` fits copies of the models, read with frequency weights, and never fits
-or alters your originals. Here the exceedance model is named nowhere in
-`lambdas=`, so `.fit()` keeps its `spline_penalty=0.5`:
+All passed pieces must declare the same `weight_semantics` (`"frequency"`,
+`"case"`, or `"prior"`); `Splice` validates that consistency, preserves it on
+unfitted copies, and never fits or alters your originals. Here the exceedance
+model is named nowhere in `lambdas=`, so `.fit()` keeps its
+`spline_penalty=0.5`:
 
 ```python
 import superglm as sg
@@ -903,20 +914,56 @@ sit anywhere: limits below $u$ right-censor the body at the limit and do not
 enter the tail, while limits at or above $u$ right-censor the body at $u$ and
 enter the tail as right-censored excesses $\text{limit} - u$.
 
-**Weights.** `sample_weight=` always carries non-negative integer **frequency
-weights** (replication counts stating how many identical claims a row
-represents). Non-integer weights are refused, because a weight here counts
-identical claims. Rows with zero weight are dropped before response checks.
+**Weights.** Choose how `sample_weight=` is interpreted via `weight_semantics=`:
 
-**Offsets.** An **offset** is a fixed known term added on a parameter's link
-scale with coefficient 1. Declare body and tail offsets on their parameter
-helpers (`body.mean(..., offset="log_index")` or an array), and an exceedance
-offset with `exceedance_offset=` (split method only). Column-name offsets are
-read from `X` automatically at both fit and prediction time. Array offsets are
-sliced to each piece's rows during fitting; for prediction on new rows, pass
-their new arrays in one `offsets=` dictionary keyed `"body.<param>"`,
-`"tail.<param>"`, or `"exceedance"` (for example
-`splice.predict(new, offsets={"body.mean": new_index})`).
+- `"frequency"` (default): exact non-negative integer replication counts; a row
+  of weight $w_i$ stands for $w_i$ identical independent observations.
+- `"case"`: non-negative real observation weights entering the weighted
+  log-likelihood $\sum_{i: w_i > 0} w_i \log f_{\text{unit}}(y_i \mid x_i)$ on
+  unit single-observation row laws. Spline/bin geometry follows physical rows,
+  group total variances in `actual_expected` scale as $w_i^2 \operatorname{Var}_{\text{unit}}(Y_i)$,
+  and paired score comparisons use HC1 sandwich standard errors. Model-based
+  Hessian standard errors and REML smoothing read $w_i$ as effective
+  information mass rather than survey variance; `tail_qq` evaluates unweighted
+  physical exceedances, while `chance_above`, `splice_mean_excess`, and
+  `crps_by_threshold` draw one outcome per physical row weighted by $w_i$.
+- `"prior"`: unit weights only ($w_i \in \{0, 1\}$). Non-unit prior weights are
+  refused because reproductive dispersion scaling ($\phi / w$) requires closure
+  under arithmetic averaging, which fails for `GeneralizedParetoLSS`,
+  non-reproductive body families, and a fixed scalar threshold $u$ (see
+  [Families and Dispersion Estimation](../explanation/families-and-weights.md#why-non-reproductive-families-and-splice-refuse-non-unit-prior-weights)).
+
+Rows with zero weight are dropped before response and offset checks under all
+three contracts.
+
+**Offsets and threshold-$u$ interaction.** An **offset** is a fixed known term
+added on a parameter's link scale with coefficient 1. Declare offsets either
+via the ergonomic `offsets=` mapping on `Splice(...)` — keyed
+`"body.<param>"`, `"tail.<param>"`, or `"exceedance"` (split method only) — or
+directly on the parameter helpers (`body.mean(..., offset=...)`,
+`tail.scale(..., offset=...)`) and `exceedance_offset=`. `Splice.fit` and
+`Splice.fit_reml` take no `offsets` argument; column-name offsets are read from
+`X` automatically at fit and prediction time, while array offsets are sliced to
+each piece's rows during fitting and replaced via `offsets=` at prediction and
+scoring time (for example `splice.predict(new, offsets={"body.mean": new_off})`).
+
+Because the splice threshold $u$ is a **fixed scalar on the unscaled response
+$Y$**, a link-scale offset shifts a piece's distribution relative to that fixed
+$u$:
+
+- On a log-linked body mean (or location) predictor, adding an offset $o_i$
+  scales the body distribution by $e^{o_i}$ while $u$ stays fixed. In
+  `method="layer"`, the exceedance probability $q_i = 1 - F_{\text{body}}(u \mid x_i)$
+  moves automatically with $o_i$. In `method="split"`, $q_i$ comes from the
+  separate binomial model, so body offsets do not change $q_i$ unless an offset
+  or covariate is also supplied to the exceedance predictor.
+- On the log-linked tail scale predictor, an offset scales the excess
+  distribution $Y - u \mid Y > u$ while $u$ stays fixed.
+- If the threshold itself should scale multiplicatively with a known positive
+  index $E_i$ (a row-varying threshold $u_i = u E_i$), transform the response
+  before fitting — fit the splice on the deflated response $Y_i / E_i$ (and
+  deflated censoring limits) at the fixed scalar threshold $u$, and rescale
+  predictions back by $E_i$.
 
 #### What each answer means
 
@@ -1328,28 +1375,33 @@ $\sigma-b$ by $\exp(-0.07)$, about `0.932`. It does not directly subtract
 ## Weights and offsets
 
 `weight_semantics` declares what a `sample_weight` entry says about a row, on the
-same contract the scalar path uses. Under `"prior"` — the default — a weight says
-how precisely that row was measured; under `"frequency"` it says how many
-identical rows it stands for. The proper prior-precision action is family
-specific: Gaussian variance and Gamma dispersion are divided by `w`, while an
-NB2 rate row obeys `wY ~ NB2(wμ, wθ)`. Frequency semantics instead repeats the
-complete normalized row law `w` times.
+same contract the scalar path uses. Under `"prior"` — the default on `SuperLSS`
+— a weight enters the row's own distribution as an EDM precision (Gaussian
+variance and Gamma dispersion divide by `w`, while an NB2 rate row obeys
+`wY ~ NB2(wμ, wθ)`). Under `"frequency"` — the default on `Splice` — an exact
+integer weight repeats the complete normalized unit row law `w` times. Under
+`"case"`, a nonnegative real weight enters the weighted log-likelihood
+$\sum w_i \log f_{\text{unit}}(y_i \mid \theta_i)$ on the unit single-observation
+row law without requiring integer counts or reproductive EDM closure.
 
 The declaration decides one thing beyond bookkeeping: whether learned geometry —
 spline knot placement, discretized-bin geometry — follows weight mass or physical
 rows. Frequency weights are replication mass, so geometry follows them. Prior
-weights are not row counts, so under the default geometry follows physical rows
-instead, which is the geometry unweighted rows would have produced. Knot
-strategies that read the weight (`quantile_rows`, `quantile_tempered`) move under
-the declaration; `uniform` and plain `quantile` do not depend on it.
+and case weights each correspond to one physical observation per row, so under
+both contracts geometry follows the positive-weight physical rows instead, which
+is the geometry unweighted rows would have produced. Knot strategies that read
+the weight (`quantile_rows`, `quantile_tempered`) move under the declaration;
+`uniform` and plain `quantile` do not depend on it.
 
 Scores follow the same declaration. Prior weights change each row's predictive
 law, while score comparisons average over retained physical rows. Frequency
 weights leave the row law at unit weight and contribute literal replication
 mass to log score, CRPS, threshold-weighted CRPS, Murphy curves, paired standard
-errors and default Murphy thresholds. Zero-weight rows are omitted. Candidates
-with different declarations may be compared only when every retained weight is
-exactly one.
+errors and default Murphy thresholds. Case weights leave the row law at unit
+weight, weight per-row scores and averages by `w_i`, and compute paired standard
+errors with the scale-invariant HC1 sandwich over the physical rows. Zero-weight
+rows are omitted. Candidates with different declarations may be compared only
+when every retained weight is exactly one.
 
 Declare offsets on the predictor to which they belong. Column names are read
 from the fitting frame; numeric arrays align with its original rows. A list of

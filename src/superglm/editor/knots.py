@@ -705,7 +705,7 @@ def probe_build(
         return
     from superglm._predictor_compiler import compile_predictor_design
     from superglm.model.fit_state import configured_lambda2
-    from superglm.solvers.dispersion import PRIOR_WEIGHTS
+    from superglm.solvers.dispersion import FREQUENCY_WEIGHTS
 
     frame = as_eager_frame(X)
     frame.require_columns((name,))
@@ -732,7 +732,7 @@ def probe_build(
             n_bins_config=model._n_bins,
             lambda2=configured_lambda2(model),
             level_bindings=dict(bindings) if bindings else None,
-            physical_rows=model._weight_semantics == PRIOR_WEIGHTS,
+            physical_rows=model._weight_semantics != FREQUENCY_WEIGHTS,
         )
     if rules_must_hold:
         built: Any = compiled.specs[name]

@@ -1007,11 +1007,11 @@ def weighted_log_likelihood(
     reported rather than silently substituted.  ``report_contract=False``
     leaves that report out, for rows whose fit already gave it.
     """
-    if weight_semantics == "frequency":
+    if weight_semantics in ("frequency", "case"):
         return _frequency_weight_log_likelihood(family, y, mu, weights, phi)
     if weight_semantics != "prior":
         raise ValueError(
-            f"weight_semantics must be 'prior' or 'frequency', got {weight_semantics!r}",
+            f"weight_semantics must be 'prior', 'frequency', or 'case', got {weight_semantics!r}",
         )
     density = prior_weight_log_density(family, y, mu, weights, phi)
     if density is not None:

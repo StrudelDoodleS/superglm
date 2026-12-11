@@ -108,9 +108,16 @@ class RowLaw:
     _crps: Callable[[], NDArray[np.float64]]
 
     @property
+    def observation_mass(self) -> NDArray[np.float64]:
+        """Independent-observation multiplicity per row: ``mass`` under frequency, else ones."""
+        if self.weight_reading == "frequency":
+            return self.mass
+        return np.ones(len(self.mass), dtype=np.float64)
+
+    @property
     def n_rows(self) -> int:
-        """The rows the law stands for: its masses summed."""
-        return int(round(float(np.sum(self.mass))))
+        """The rows the law stands for: its observation multiplicities summed."""
+        return int(round(float(np.sum(self.observation_mass))))
 
     def log_score(self) -> NDArray[np.float64]:
         """``-log f(y)`` per retained row; ``-log P(Y > y)`` for a censored one."""
@@ -196,6 +203,7 @@ def same_rows(a: RowLaw, b: RowLaw) -> None:
     if not (
         np.array_equal(a.positions, b.positions)
         and np.array_equal(a.mass, b.mass)
+        and np.array_equal(a.observation_mass, b.observation_mass)
         and np.array_equal(a.response, b.response)
     ):
         raise ValueError(
@@ -411,14 +419,18 @@ def _splice_law(
         survival = np.exp(_gpd_log_survival(excess, tail[at, 0], tail[at, 1]))
         return mass[at] + q[at] * (1.0 - survival)
 
+    semantics = splice.weight_semantics
+    score_mass = (
+        np.ones(len(rows.positions), dtype=np.float64) if semantics == "prior" else rows.counts
+    )
     return RowLaw(
         kind="spliced",
         source="Splice",
         response=rows.response,
-        mass=rows.counts,
+        mass=score_mass,
         positions=rows.positions,
         n_input=rows.n_rows,
-        weight_reading="frequency",
+        weight_reading=semantics,
         censored=rows.censored,
         lattice=False,
         support_lower=0.0,
@@ -469,7 +481,7 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
             "weight zero"
         )
     precision = weights[positions] if semantics == "prior" else np.ones(len(positions))
-    mass = weights[positions] if semantics == "frequency" else np.ones(len(positions))
+    mass = np.ones(len(positions)) if semantics == "prior" else weights[positions]
     # Each row's dispersion phi / w. An exact fit's 0 is read at the least normal float, as its
     # likelihood is, and the floor holds after the weight, so a gamma's shape stays finite.
     phi = float(likelihood_scale(model.result).phi)

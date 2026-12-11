@@ -74,28 +74,74 @@ features = {"vehicle_age": Spline(n_knots=8), "region": Categorical()}
 # The default: sample_weight is a precision, e.g. exposure beside an average.
 model = SuperGLM(family="gamma", features=features, weight_semantics="prior")
 
-# The alternative: sample_weight counts identical rows.
+# Literal replication counts (exact nonnegative integers).
 model = SuperGLM(family="gamma", features=features, weight_semantics="frequency")
+
+# Fractional observation / case weights on the unit row law.
+model = SuperGLM(family="gamma", features=features, weight_semantics="case")
 ```
 
-- **`"prior"` (default)** — an EDM prior weight, a statement of *precision*:
+- **`"prior"` (default on `SuperGLM` and `SuperLSS`)** — an EDM prior weight, a statement of *precision*:
   `Var(Y_i | x_i) = phi * V(mu_i) / w_i`, contributing
-  `log f(y_i; mu_i, phi / w_i)`. This is what you have when the response is an
-  average: `incurred / exposure` weighted by exposure, or an average severity
-  weighted by claim count. It is what R's `glm` and glum give their single
-  weight argument, and what statsmodels calls `var_weights` and Stata calls
-  `aweight`.
-- **`"frequency"`** — a replication count, contributing
-  `w_i * log f(y_i; mu_i, phi)`. Row `i` stands in for `w_i` identical rows, so
-  an integer weight is exactly equivalent to repeating it. This is
+  `log f(y_i; mu_i, phi / w_i)`. This applies when the response is an arithmetic average of $w_i$
+  unit observations from a reproductive exponential dispersion model. It matches R's `glm` and glum's
+  single weight argument, statsmodels' `var_weights`, and Stata's `aweight`.
+- **`"frequency"` (default on `Splice`)** — a literal replication count $w_i \in \mathbb{Z}_{\ge 0}$,
+  contributing `w_i * log f(y_i; mu_i, phi)`. Row `i` stands in for `w_i` identical independent
+  observations, so an integer weight is exactly equivalent to repeating it. This matches
   statsmodels' `freq_weights`, Stata's `fweight`, and SAS `GENMOD`'s `FREQ`.
+- **`"case"`** — a nonnegative real observation weight $w_i \in [0, \infty)$ entering the weighted
+  log-likelihood (pseudo-log-likelihood) $\sum_{i: w_i > 0} w_i \log f_{\text{unit}}(y_i \mid \theta_i)$
+  on the **unit single-observation law** $f_{\text{unit}}$. Each positive-weight row remains one
+  physical observation (so spline/bin geometry follows physical rows, per-row variance of $w_i Y_i$
+  is $w_i^2 \operatorname{Var}_{\text{unit}}(Y_i)$, and paired score comparisons use scale-invariant
+  HC1 sandwich standard errors). Unlike `"frequency"`, fractional weights are first-class; unlike
+  `"prior"`, $w_i$ never enters the family's dispersion or shape parameter. Because model-based
+  Hessian standard errors and REML smoothing read $w_i$ as effective information mass (rescaling all
+  $w_i$ by $c$ scales model-based SEs by $1/\sqrt{c}$ and shifts REML smoothing), `"case"` is a
+  weighted estimating-equation / pseudo-likelihood contract rather than a survey-variance estimator.
 
-The two agree only at `w == 1`. Integer weights do **not** make them coincide:
-at `w == 2` the likelihood size is `n` under `"prior"` and `2n` under
-`"frequency"`, so the residual degrees of freedom, `phi`, every Wald standard
-error and BIC all differ. Fractional prior weights have a precision
-interpretation; fractional frequency weights no longer count literal row
-replications. Exposure is continuous, which is why `"prior"` is the default.
+The three contracts coincide only at `w == 1`. Integer weights do **not** make `"prior"` and
+`"frequency"` coincide: at `w == 2` the likelihood size is `n` under `"prior"` and `2n` under
+`"frequency"`, so the residual degrees of freedom, `phi`, every Wald standard error and BIC all
+differ. Likewise, `"case"` and `"frequency"` share the same weighted log-likelihood objective
+$\sum w_i \log f_{\text{unit}}(y_i)$, but differ in geometry (physical rows vs replication mass),
+admissible weights (real vs exact integers), and observation-level uncertainty ($w_i^2 \operatorname{Var}$
+and HC1 sandwich on $n$ physical rows vs $w_i \operatorname{Var}$ on $\sum w_i$ literal copies).
+
+### Why non-reproductive families and `Splice` refuse non-unit `"prior"` weights
+
+Under `weight_semantics="prior"`, a weight $w > 0$ changes the **row's own distribution** by moving
+the dispersion from $\phi$ to $\phi / w$. That construction is well-defined because exponential
+dispersion models (EDMs) are **reproductive under arithmetic averaging**: if
+$Y_1, \dots, Y_w \stackrel{\text{iid}}{\sim} \mathrm{EDM}(\mu, \phi)$, then their arithmetic mean
+$\bar Y = \frac{1}{w}\sum_{j=1}^w Y_j$ stays inside the same parametric family with the same mean
+$\mu$ and scaled dispersion $\phi / w$ (for example, Gaussian variance $\sigma^2 \mapsto \sigma^2 / w$,
+or Gamma shape $\alpha = 1/\phi \mapsto w / \phi$ and scale $\mu\phi \mapsto \mu\phi/w$).
+
+That reproductive closure fails for non-EDM distributional families and for spliced models:
+
+- **`LogNormalLS`, `GeneralizedGammaLSS`, and `GeneralizedParetoLSS`:** None of these families is
+  closed under arithmetic averaging. The arithmetic mean $\bar Y = \frac{1}{w}\sum_{j=1}^w Y_j$ of
+  i.i.d. log-normal, generalized gamma, or generalized Pareto random variables does not belong to
+  the log-normal, generalized gamma, or generalized Pareto family (the sum of log-normals has no
+  log-normal density; a GPD average is not GPD; and no dispersion parameter divides by $w$ to yield
+  the distribution of $\bar Y$). Non-unit `"prior"` weights therefore define no valid likelihood law
+  on these families and are refused with `UnsupportedLikelihoodContractError`.
+- **`Splice`:** A spliced law joins a body distribution and a `GeneralizedParetoLSS` tail at a
+  **fixed scalar threshold** $u$ on the unscaled response $Y$. Even when the body family itself is
+  reproductive (`GammaLS`), two independent obstructions prevent non-unit `"prior"` weights:
+  1. The `GeneralizedParetoLSS` tail is not closed under arithmetic averaging.
+  2. A fixed scalar threshold $u$ is not invariant to rescaling or averaging $Y$ by $w$: replacing
+     $Y$ by an average $\bar Y = \frac{1}{w}\sum_{j=1}^w Y_j$ changes concentration around the mean
+     and does not map the truncation/censoring boundary $\{Y \le u\}$ vs $\{Y > u\}$ into a scaled
+     splice at the same scalar $u$.
+
+Accordingly, `LogNormalLS`, `GeneralizedGammaLSS`, `GeneralizedParetoLSS`, and `Splice` accept
+`weight_semantics="prior"` **only** when all positive weights equal `1` (unit weights). Use
+`weight_semantics="case"` for fractional observation weights on the unit row law,
+`weight_semantics="frequency"` for exact integer replication counts, or an **offset** when a known
+covariate should scale a parameter on the link scale.
 
 For scalar Poisson and negative-binomial models, prior-weighted rates may be
 fractional or deliberately adjusted, such as a 20% uplift. No count-integrality
@@ -112,14 +158,16 @@ same mean score equations. This does **not** guarantee identical complete fits:
 estimated NB `theta`, REML smoothing parameters, and learned design geometry
 can differ and change the fitted means. Other affected quantities include:
 
-| quantity | `"prior"` | `"frequency"` |
-|---|---|---|
-| likelihood size | rows carrying positive weight | `sum(sample_weight)` |
-| residual d.f. | `n_positive - edf` | `sum(w) - edf` |
-| `phi`, Wald SEs and intervals | from that d.f. | from that d.f. |
-| effective `n` in AIC/BIC | same size | same size |
-| REML criterion → `lambda` → `edf` | prior-weight saturated likelihood | replicated saturated likelihood |
-| learned spline knots and bins | physical rows | weight mass |
+| quantity | `"prior"` (reproductive EDM) | `"frequency"` (integer counts) | `"case"` (fractional observation weights) |
+|---|---|---|---|
+| row contribution | `log f(y_i; theta_i, phi / w_i)` | `w_i * log f_unit(y_i; theta_i)` | `w_i * log f_unit(y_i; theta_i)` |
+| row predictive law | dispersion scaled by `1 / w_i` | unit single-observation law | unit single-observation law |
+| admissible positive weights | finite real `w_i > 0` (unit-only on non-EDM & `Splice`) | exact integers `w_i >= 1` | finite real `w_i > 0` |
+| learned spline knots & bins | physical rows | weight mass (`w_i`) | physical rows |
+| `Var(sum w_i Y_i)` in A/E | `sum w_i^2 Var(Y_i \| w_i)` | `sum w_i Var_unit(Y_i)` | `sum w_i^2 Var_unit(Y_i)` |
+| paired score comparison SE | HC1 on `n` physical rows | replication SE on `sum w_i` rows | HC1 sandwich on `n` physical rows |
+| `SuperGLM` likelihood size | rows carrying positive weight | `sum(sample_weight)` | `sum(sample_weight)` (effective mass) |
+| `SuperLSS` `likelihood_count` | physical positive-weight rows | `int(sum(sample_weight))` | physical positive-weight rows |
 
 Unweighted fits and fits with `w == 1` are identical under both.
 

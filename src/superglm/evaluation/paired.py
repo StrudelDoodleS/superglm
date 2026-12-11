@@ -677,7 +677,8 @@ def _row_comparison(
     from superglm.distributional.checks.compare import Comparison
 
     cluster_labels = None if clusters is None else _labels("clusters", clusters, X, rows)
-    units = PairedUnits(mass, mass, cluster_labels)
+    obs_mass = rows.observation_mass if hasattr(rows, "observation_mass") else mass
+    units = PairedUnits(mass, obs_mass, cluster_labels)
     summary = paired_summary(d, units)
     segments = None
     if by is not None:
@@ -688,7 +689,7 @@ def _row_comparison(
             inside = codes == code
             part = PairedUnits(
                 mass[inside],
-                mass[inside],
+                obs_mass[inside],
                 None if cluster_labels is None else cluster_labels[inside],
             )
             table.append({"segment": name, **paired_summary(d[inside], part)})

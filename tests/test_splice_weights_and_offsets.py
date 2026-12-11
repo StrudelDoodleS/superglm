@@ -1,0 +1,984 @@
+"""Tests for Splice weight semantics ('case', 'prior', 'frequency'), offsets, and Editor."""
+
+from __future__ import annotations
+
+import copy
+import pickle
+import warnings
+
+import joblib
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+
+from superglm import (
+    FractionalFrequencyWeightWarning,
+    GammaLS,
+    GaussianLS,
+    GeneralizedGammaLSS,
+    GeneralizedParetoLSS,
+    LogNormalLS,
+    NegativeBinomialLS,
+    PriorWeightLatticeWarning,
+    Splice,
+    SuperGLM,
+    SuperLSS,
+    TweedieLSS,
+    cat,
+    chance_above,
+    compare,
+    crps_by_threshold,
+    mean_reliability,
+    s,
+    splice_mean_excess,
+    tail_qq,
+    threshold_stability,
+)
+from superglm.distributional.checks.qq import qq_payload
+from superglm.distributional.residuals import compute_residuals
+from superglm.distributional.splice_law import SplicedFit
+from superglm.distributional.splice_scores import splice_variance
+from superglm.distributional.weights import (
+    LikelihoodWeightError,
+    UnsupportedLikelihoodContractError,
+)
+from superglm.editor import edit
+from superglm.editor.checks import (
+    CHECK_REPORTS,
+    check_body,
+    check_inputs,
+)
+from superglm.editor.evaluation import EvaluationDataset
+from superglm.editor.splice.payloads import splice_session_payload
+from superglm.editor.splice.rows import splice_rows_reason
+from superglm.editor.splice.summary import splice_summary_payload
+from superglm.editor.splice.validation import splice_dataset_scores, splice_paired_metrics
+
+
+def _quiet(fn, *args, **kwargs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return fn(*args, **kwargs)
+
+
+def _synthetic_splice_data(n: int = 1200, seed: int = 20261211):
+    """Synthetic positive spliced data with covariates, fractional case weights, and offsets."""
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(-1.0, 1.0, n)
+    group = pd.Categorical(rng.choice(["A", "B", "C"], size=n), categories=["A", "B", "C"])
+    col_off = rng.normal(0.0, 0.15, n)
+    arr_off = rng.normal(0.0, 0.12, n)
+    exc_off = rng.normal(0.0, 0.2, n)
+    u = 100.0
+
+    # True exceedance probability depends on x and exc_off
+    q = 1.0 / (1.0 + np.exp(-(-1.3 + 0.5 * x + exc_off)))
+    above = rng.random(n) < q
+
+    # Truncated gamma body below u, GPD excess above u
+    body_mean = 45.0 * np.exp(0.25 * x + col_off)
+    shape = 4.0
+    body_cdf_u = stats.gamma.cdf(u, a=shape, scale=body_mean / shape)
+    y_body = stats.gamma.ppf(
+        np.clip(rng.random(n) * body_cdf_u, 1e-9, 1.0 - 1e-9),
+        a=shape,
+        scale=body_mean / shape,
+    )
+    tail_scale = 35.0 * np.exp(0.2 * x + arr_off)
+    y_tail = u + stats.genpareto.rvs(0.2, scale=tail_scale, random_state=rng)
+    y = np.where(above, y_tail, y_body)
+
+    # Fractional observation weights with explicit zero-weight rows
+    weights = rng.uniform(0.25, 2.75, n)
+    weights[::40] = 0.0
+
+    X = pd.DataFrame(
+        {
+            "x": x,
+            "group": group,
+            "col_off": col_off,
+            "exc_col": exc_off,
+        }
+    )
+    return X, y, weights, arr_off, exc_off, u
+
+
+# --------------------------------------------------------------------------- #
+# 1. Weight semantics contract & validation on Splice and SuperLSS / SuperGLM
+# --------------------------------------------------------------------------- #
+
+
+def test_splice_from_models_respects_and_validates_weight_semantics():
+    """from_models preserves matching weight_semantics and refuses mismatched pieces."""
+    X, y, weights, _, _, u = _synthetic_splice_data(n=500, seed=101)
+
+    for sem in ("prior", "frequency", "case"):
+        g = GammaLS()
+        gp = GeneralizedParetoLSS()
+        body = SuperLSS(g, g.mean("x"), g.scale(), weight_semantics=sem)
+        tail = SuperLSS(gp, gp.scale("x"), gp.shape(), weight_semantics=sem)
+        exc = SuperGLM(family="binomial", terms=["x"], weight_semantics=sem)
+
+        split_splice = Splice.from_models(body=body, tail=tail, exceedance=exc, threshold=u)
+        layer_splice = Splice.from_models(body=body, tail=tail, threshold=u, method="layer")
+        assert split_splice.weight_semantics == sem
+        assert layer_splice.weight_semantics == sem
+
+        fit_w = None if sem == "prior" else (np.ceil(weights) if sem == "frequency" else weights)
+        _quiet(split_splice.fit, X, y, fit_w)
+        _quiet(layer_splice.fit, X, y, fit_w)
+        assert split_splice.body_.weight_semantics == sem
+        assert split_splice.tail_.weight_semantics == sem
+        assert split_splice.exceedance_._weight_semantics == sem
+        assert layer_splice.body_.weight_semantics == sem
+        assert layer_splice.tail_.weight_semantics == sem
+
+    # Mismatched body vs tail
+    g_case = GammaLS()
+    b_case = SuperLSS(g_case, g_case.mean(), g_case.scale(), weight_semantics="case")
+    gp_freq = GeneralizedParetoLSS()
+    t_freq = SuperLSS(gp_freq, gp_freq.scale(), gp_freq.shape(), weight_semantics="frequency")
+    e_case = SuperGLM(family="binomial", terms=[], weight_semantics="case")
+    with pytest.raises(
+        ValueError, match="share one weight_semantics.*body='case'.*tail='frequency'"
+    ):
+        Splice.from_models(body=b_case, tail=t_freq, exceedance=e_case, threshold=u)
+
+    # Mismatched exceedance
+    gp_case = GeneralizedParetoLSS()
+    t_case = SuperLSS(gp_case, gp_case.scale(), gp_case.shape(), weight_semantics="case")
+    e_prior = SuperGLM(family="binomial", terms=[], weight_semantics="prior")
+    with pytest.raises(ValueError, match="share one weight_semantics.*exceedance='prior'"):
+        Splice.from_models(body=b_case, tail=t_case, exceedance=e_prior, threshold=u)
+
+    # Invalid weight_semantics on constructor
+    with pytest.raises(UnsupportedLikelihoodContractError, match="unsupported"):
+        Splice(GammaLS(), threshold=u, weight_semantics="analytic")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("body_cls", [GammaLS, LogNormalLS, GeneralizedGammaLSS])
+@pytest.mark.parametrize("method", ["split", "layer"])
+def test_splice_prior_weights_accepts_unit_and_refuses_non_unit(body_cls, method):
+    """weight_semantics='prior' allows unit weights {0, 1} and refuses non-unit weights everywhere."""
+    X, y, _, _, _, u = _synthetic_splice_data(n=600, seed=102)
+    unit_w = np.ones(len(y), dtype=np.float64)
+    unit_w[::25] = 0.0
+    non_unit_int = np.full(len(y), 2.0)
+    non_unit_frac = np.full(len(y), 0.75)
+
+    splice = Splice(body_cls(), threshold=u, terms=["x"], method=method, weight_semantics="prior")
+    assert splice.weight_semantics == "prior"
+
+    for bad_w in (non_unit_int, non_unit_frac):
+        with pytest.raises(
+            UnsupportedLikelihoodContractError,
+            match="arithmetic averaging.*weight_semantics='case'.*weight_semantics='frequency'",
+        ):
+            _quiet(splice.fit, X, y, bad_w)
+
+    # Unit weights {0, 1} fit cleanly
+    _quiet(splice.fit, X, y, unit_w)
+    assert splice.body_.weight_semantics == "prior"
+    assert splice.tail_.weight_semantics == "prior"
+    assert "prior (unit weights only)" in str(_quiet(splice.summary))
+
+    # Scoring, residuals, A/E, forecast, and SplicedFit work on unit weights and refuse non-unit
+    scores = splice.scores(X, y, sample_weight=unit_w)
+    assert np.all(np.isnan(scores["log"].to_numpy()[unit_w == 0.0]))
+    assert np.all(np.isfinite(scores["log"].to_numpy()[unit_w == 1.0]))
+    res = splice.residuals(X, y, sample_weight=unit_w)
+    assert len(res) == int(np.count_nonzero(unit_w > 0.0))
+    ae = splice.actual_expected(X, y, "group", sample_weight=unit_w)
+    assert ae.weight_semantics == "prior"
+    assert np.all(np.isfinite(ae.ratio_se))
+    reading = SplicedFit.of(splice)
+    assert reading.fit_state.weight_contract.semantics == "prior"
+    rset = compute_residuals(reading, X, y, sample_weight=unit_w)
+    assert rset.weight_semantics == "prior"
+
+    for bad_w in (non_unit_int, non_unit_frac):
+        with pytest.raises(UnsupportedLikelihoodContractError, match="arithmetic averaging"):
+            splice.scores(X, y, sample_weight=bad_w)
+        with pytest.raises(UnsupportedLikelihoodContractError, match="arithmetic averaging"):
+            splice.residuals(X, y, sample_weight=bad_w)
+        with pytest.raises(UnsupportedLikelihoodContractError, match="arithmetic averaging"):
+            splice.actual_expected(X, y, "group", sample_weight=bad_w)
+        with pytest.raises(UnsupportedLikelihoodContractError, match="arithmetic averaging"):
+            mean_reliability(splice, X, y, sample_weight=bad_w, n_redraws=5)
+        with pytest.raises(UnsupportedLikelihoodContractError, match="arithmetic averaging"):
+            compute_residuals(reading, X, y, sample_weight=bad_w)
+
+
+def test_lss_families_support_case_weights_and_non_reproductive_refuse_non_unit_prior():
+    """SuperLSS families accept fractional case weights; non-reproductive ones refuse non-unit prior."""
+    rng = np.random.default_rng(103)
+    n = 300
+    X = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, n)})
+    y_pos = np.exp(1.0 + 0.3 * X["x"].to_numpy() + rng.normal(0.0, 0.35, n))
+    y_real = 2.0 + 0.5 * X["x"].to_numpy() + rng.normal(0.0, 0.8, n)
+    y_count = rng.negative_binomial(3.0, 3.0 / (3.0 + np.exp(0.5 + 0.3 * X["x"].to_numpy())))
+    y_tw = np.where(rng.random(n) < 0.25, 0.0, y_pos)
+    w = rng.uniform(0.2, 2.5, n)
+    w[::30] = 0.0
+
+    # Non-reproductive families: refuse non-unit prior, accept fractional case weights
+    for fam, resp in (
+        (LogNormalLS(), y_pos),
+        (GeneralizedGammaLSS(), y_pos),
+        (GeneralizedParetoLSS(), y_pos),
+    ):
+        p0, p1 = fam.parameters[0].name, fam.parameters[1].name
+        preds = [getattr(fam, p0)("x"), getattr(fam, p1)()]
+        if len(fam.parameters) == 3:
+            preds.append(getattr(fam, fam.parameters[2].name)())
+
+        prior_model = SuperLSS(fam, *preds, weight_semantics="prior")
+        with pytest.raises(
+            UnsupportedLikelihoodContractError,
+            match="arithmetic averaging.*weight_semantics='case'",
+        ):
+            _quiet(prior_model.fit, X, resp, w)
+
+        case_model = SuperLSS(fam, *preds, weight_semantics="case")
+        _quiet(case_model.fit, X, resp, w)
+        assert case_model.weight_semantics == "case"
+        assert np.all(np.isfinite(case_model.predict(X)))
+        sc = case_model.scores(X, resp, sample_weight=w)
+        assert np.all(np.isnan(sc["log"].to_numpy()[w == 0.0]))
+        assert np.all(np.isfinite(sc["log"].to_numpy()[w > 0.0]))
+
+    # Reproductive families also support case weights cleanly
+    g_fam = GammaLS()
+    norm_fam = GaussianLS()
+    tw_fam = TweedieLSS()
+    nb_fam = NegativeBinomialLS()
+    for fam, preds, resp in (
+        (g_fam, (g_fam.mean("x"), g_fam.scale()), y_pos),
+        (norm_fam, (norm_fam.location("x"), norm_fam.scale()), y_real),
+        (tw_fam, (tw_fam.mu("x"), tw_fam.phi(), tw_fam.p()), y_tw),
+        (nb_fam, (nb_fam.mean("x"), nb_fam.theta()), y_count.astype(float)),
+    ):
+        model = SuperLSS(fam, *preds, weight_semantics="case")
+        _quiet(model.fit, X, resp, w)
+        assert model.weight_semantics == "case"
+        assert np.all(np.isfinite(model.predict(X)))
+
+
+def test_superglm_binomial_case_weights_fit_quietly_and_match_weighted_ll():
+    """SuperGLM(binomial, weight_semantics='case') accepts fractional weights with no lattice/frequency warnings."""
+    rng = np.random.default_rng(104)
+    n = 400
+    X = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, n)})
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(-(-0.5 + 0.8 * X["x"].to_numpy())))).astype(float)
+    w = rng.uniform(0.15, 2.35, n)
+    w[::20] = 0.0
+
+    model = SuperGLM(family="binomial", terms=["x"], weight_semantics="case")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit(X, y, sample_weight=w)
+    bad_warns = [
+        item
+        for item in caught
+        if issubclass(item.category, (PriorWeightLatticeWarning, FractionalFrequencyWeightWarning))
+    ]
+    assert bad_warns == []
+
+    mu = model.predict(X)
+    expected_ll = float(np.sum(w * (y * np.log(mu) + (1.0 - y) * np.log1p(-mu))))
+    assert model.metrics(X, y, sample_weight=w).log_likelihood == pytest.approx(
+        expected_ll, rel=1e-11
+    )
+
+    # Physical-row knot geometry: spline knots under case match unweighted positive rows
+    spline_case = SuperGLM(
+        family="binomial",
+        terms=[s("x", k=6, knot_strategy="quantile_rows")],
+        weight_semantics="case",
+    )
+    spline_unit = SuperGLM(
+        family="binomial",
+        terms=[s("x", k=6, knot_strategy="quantile_rows")],
+        weight_semantics="prior",
+    )
+    heavy = np.where(w == 0.0, 0.0, np.where(X["x"] > 0, 50.0, 0.1))
+    _quiet(spline_case.fit, X, y, sample_weight=heavy)
+    _quiet(spline_unit.fit, X, y, sample_weight=(heavy > 0.0).astype(float))
+    np.testing.assert_allclose(
+        spline_case._specs["x"]._knots,
+        spline_unit._specs["x"]._knots,
+        rtol=0.0,
+        atol=0.0,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 2. Exact mathematical parity, variance, scores, and checks under 'case'
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("body_cls", [GammaLS, LogNormalLS, GeneralizedGammaLSS])
+@pytest.mark.parametrize("method", ["split", "layer"])
+def test_splice_case_weights_parity_with_manual_pieces_and_persistence(body_cls, method, tmp_path):
+    """Splice(..., weight_semantics='case') matches independently fitted case-weighted pieces and round-trips."""
+    X, y, weights, _, _, u = _synthetic_splice_data(n=700, seed=201)
+    # Put an invalid negative loss at a zero-weight row to prove zero-weight rows are dropped first
+    y_dirty = y.copy()
+    y_dirty[weights == 0.0] = -999.0
+    right = np.zeros(len(y), dtype=bool)
+    # Right-censor a few rows above u
+    above_pos = np.flatnonzero((y > u) & (weights > 0.0))[:8]
+    right[above_pos] = True
+    y_dirty[above_pos] = np.minimum(y_dirty[above_pos], u + 40.0)
+
+    splice = Splice(
+        body_cls(),
+        threshold=u,
+        terms=["x"],
+        method=method,
+        weight_semantics="case",
+    )
+    _quiet(splice.fit, X, y_dirty, sample_weight=weights, censored=right)
+    assert splice.weight_semantics == "case"
+
+    # Fit manual pieces independently with weight_semantics='case'
+    pos = np.flatnonzero(weights > 0.0)
+    X_pos, y_pos, w_pos, r_pos = X.iloc[pos], y_dirty[pos], weights[pos], right[pos]
+    is_tail = (y_pos > u) | r_pos
+
+    bf = body_cls()
+    body_manual = SuperLSS(
+        bf,
+        bf.mean("x"),
+        bf.scale(),
+        *((bf.shape(),) if isinstance(bf, GeneralizedGammaLSS) else ()),
+        weight_semantics="case",
+    )
+    if method == "split":
+        _quiet(
+            body_manual.fit,
+            X_pos.iloc[~is_tail],
+            y_pos[~is_tail],
+            w_pos[~is_tail],
+            truncation=(None, u),
+        )
+        exc_manual = SuperGLM(family="binomial", terms=["x"], weight_semantics="case")
+        _quiet(exc_manual.fit, X_pos, is_tail.astype(float), sample_weight=w_pos)
+    else:
+        _quiet(
+            body_manual.fit,
+            X_pos,
+            np.minimum(y_pos, u),
+            w_pos,
+            censored=is_tail | r_pos,
+        )
+        exc_manual = None
+
+    tf = GeneralizedParetoLSS()
+    tail_manual = SuperLSS(tf, tf.scale("x"), tf.shape(), weight_semantics="case")
+    _quiet(
+        tail_manual.fit,
+        X_pos.iloc[is_tail],
+        y_pos[is_tail] - u,
+        w_pos[is_tail],
+        censored=r_pos[is_tail],
+    )
+
+    X_test = X.iloc[:50]
+    np.testing.assert_allclose(
+        splice.body_.predict_parameters(X_test).to_numpy(),
+        body_manual.predict_parameters(X_test).to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        splice.tail_.predict_parameters(X_test).to_numpy(),
+        tail_manual.predict_parameters(X_test).to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    if exc_manual is not None:
+        np.testing.assert_allclose(
+            splice.exceedance_.predict(X_test),
+            exc_manual.predict(X_test),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+    # Summary discloses case weights
+    report = _quiet(splice.summary)
+    assert report.weight_semantics == "case"
+    assert "Weights: case" in str(report)
+    assert "information mass" in str(report)
+
+    # Pickle, deepcopy, and joblib round-trip preserve weight_semantics='case' and predictions
+    blob = tmp_path / f"splice_{body_cls.__name__}_{method}.joblib"
+    joblib.dump(splice, blob)
+    for restored in (
+        pickle.loads(pickle.dumps(splice)),
+        copy.deepcopy(splice),
+        joblib.load(blob),
+    ):
+        assert restored.weight_semantics == "case"
+        np.testing.assert_array_equal(restored.predict(X_test), splice.predict(X_test))
+        np.testing.assert_array_equal(
+            restored.predict_quantile(X_test, 0.9), splice.predict_quantile(X_test, 0.9)
+        )
+        np.testing.assert_array_equal(
+            restored.predict_layer(X_test, 50.0, 200.0),
+            splice.predict_layer(X_test, 50.0, 200.0),
+        )
+        restored_summary = _quiet(restored.summary, X_train=X)
+        assert restored_summary.weight_semantics == "case"
+
+
+def test_splice_case_actual_expected_uses_w_squared_variance_and_physical_knots():
+    """Case weights use sum(w^2 Var) in actual_expected and physical rows for spline knots."""
+    X, y, _, _, _, u = _synthetic_splice_data(n=800, seed=202)
+    # Integer weights > 1 so we can compare case vs frequency directly on the same weights
+    int_w = np.where(X["x"] > 0.0, 4.0, 1.0)
+
+    sp_case = Splice(
+        GammaLS(),
+        threshold=u,
+        terms=[s("x", k=6, knot_strategy="quantile_rows")],
+        weight_semantics="case",
+    )
+    sp_freq = Splice(
+        GammaLS(),
+        threshold=u,
+        terms=[s("x", k=6, knot_strategy="quantile_rows")],
+        weight_semantics="frequency",
+    )
+    sp_unit = Splice(
+        GammaLS(),
+        threshold=u,
+        terms=[s("x", k=6, knot_strategy="quantile_rows")],
+        weight_semantics="case",
+    )
+    _quiet(sp_case.fit_reml, X, y, int_w)
+    _quiet(sp_freq.fit_reml, X, y, int_w)
+    _quiet(sp_unit.fit_reml, X, y, np.ones(len(y)))
+
+    # Knots under case match unweighted physical rows (not replication-weighted knots)
+    np.testing.assert_allclose(
+        sp_case.body_.predictors_[0].features["x"]._knots,
+        sp_unit.body_.predictors_[0].features["x"]._knots,
+        rtol=0.0,
+        atol=0.0,
+    )
+
+    # Verify exact sum(w^2 * Var_unit) vs sum(w * Var_unit) in actual_expected
+    ae_case = sp_case.actual_expected(X, y, "group", sample_weight=int_w)
+    assert ae_case.weight_semantics == "case"
+    law = sp_case._law(X, None)
+    var_unit = splice_variance(law, u)
+    mean_unit = sp_case._mean(law)
+    for idx, lvl in enumerate(ae_case.levels):
+        mask = X["group"].to_numpy() == lvl
+        expected_se = np.sqrt(np.sum((int_w[mask] ** 2) * var_unit[mask])) / np.sum(
+            int_w[mask] * mean_unit[mask]
+        )
+        assert ae_case.ratio_se[idx] == pytest.approx(expected_se, rel=1e-12)
+
+    ae_freq = sp_freq.actual_expected(X, y, "group", sample_weight=int_w)
+    assert ae_freq.weight_semantics == "frequency"
+    law_f = sp_freq._law(X, None)
+    var_f = splice_variance(law_f, u)
+    mean_f = sp_freq._mean(law_f)
+    for idx, lvl in enumerate(ae_freq.levels):
+        mask = X["group"].to_numpy() == lvl
+        expected_se_f = np.sqrt(np.sum(int_w[mask] * var_f[mask])) / np.sum(
+            int_w[mask] * mean_f[mask]
+        )
+        assert ae_freq.ratio_se[idx] == pytest.approx(expected_se_f, rel=1e-12)
+
+
+def test_splice_case_weights_scores_residuals_compare_crps_and_reliability():
+    """Scores, residuals, QQ, scale-invariant compare, crps_by_threshold, and mean_reliability work for case weights."""
+    X, y, w, _, _, u = _synthetic_splice_data(n=700, seed=203)
+    sp_a = _quiet(Splice(GammaLS(), threshold=u, terms=["x"], weight_semantics="case").fit, X, y, w)
+    sp_b = _quiet(
+        Splice(LogNormalLS(), threshold=u, terms=["x"], weight_semantics="case").fit, X, y, w
+    )
+
+    # Scores: per-row weight * unit score, zero-weight rows NaN
+    sc = sp_a.scores(X, y, sample_weight=w)
+    sc_unit = sp_a.scores(X, y, sample_weight=(w > 0.0).astype(float))
+    pos = w > 0.0
+    np.testing.assert_allclose(
+        sc["log"].to_numpy()[pos], w[pos] * sc_unit["log"].to_numpy()[pos], rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        sc["crps"].to_numpy()[pos], w[pos] * sc_unit["crps"].to_numpy()[pos], rtol=1e-12
+    )
+    assert np.all(np.isnan(sc["log"].to_numpy()[~pos]))
+
+    # Residuals & posterior draws on SplicedFit with case weights (physical rows, no replication)
+    from superglm.distributional.posterior import posterior_draws, posterior_parameters
+
+    reading = SplicedFit.of(sp_a)
+    rset = compute_residuals(reading, X, y, sample_weight=w)
+    assert rset.weight_semantics == "case"
+    assert rset.n_rows == int(np.count_nonzero(pos))
+    draws = posterior_draws(reading, 5, seed=13)
+    blocks = [blk for _, blk in posterior_parameters(reading, X.iloc[pos], draws)]
+    drawn = np.concatenate(blocks, axis=1)
+    assert drawn.shape[0] == 5 and drawn.shape[1] == int(np.count_nonzero(pos))
+    assert np.all(np.isfinite(drawn))
+
+    # QQ envelope and posterior_predictive on a case-weighted SuperLSS piece (physical rows)
+    body_rows = pos & (y <= u)
+    body_rset = compute_residuals(
+        sp_a.body_._require_fitted(), X.iloc[body_rows], y[body_rows], sample_weight=w[body_rows]
+    )
+    assert body_rset.weight_semantics == "case"
+    assert body_rset.n_rows == int(np.count_nonzero(body_rows))
+    qq = qq_payload(sp_a.body_._require_fitted(), body_rset, X=X.iloc[body_rows], n_sim=19)
+    assert qq.n_rows == int(np.count_nonzero(body_rows))
+    assert np.all(np.isfinite(qq.observed))
+    pp = sp_a.body_.posterior_predictive(X.iloc[:20], n_draws=5, seed=13)
+    assert pp.shape == (5, 20)
+    assert np.all(np.isfinite(pp))
+
+    # Paired compare: exact scale invariance when multiplying all case weights by 10.0!
+    for which in ("log", "crps", None):
+        cmp_1 = compare(sp_a, sp_b, X, y, which=which, sample_weight=w)
+        cmp_10 = compare(sp_a, sp_b, X, y, which=which, sample_weight=10.0 * w)
+        assert cmp_1.overall["n"] == int(np.count_nonzero(pos))
+        assert cmp_10.overall["n"] == int(np.count_nonzero(pos))
+        assert cmp_1.overall["mean_diff"] == pytest.approx(cmp_10.overall["mean_diff"], rel=1e-12)
+        assert cmp_1.overall["se"] == pytest.approx(cmp_10.overall["se"], rel=1e-12)
+        assert cmp_1.overall["t"] == pytest.approx(cmp_10.overall["t"], rel=1e-12)
+
+    # Mixing case and frequency splices with non-unit weights is refused
+    sp_freq = _quiet(
+        Splice(GammaLS(), threshold=u, terms=["x"], weight_semantics="frequency").fit, X, y
+    )
+    with pytest.raises((ValueError, LikelihoodWeightError)):
+        compare(sp_a, sp_freq, X, y, which="log", sample_weight=np.full(len(y), 2.0))
+
+    # crps_by_threshold with case weights: weighted curves, exact 1-draw-per-row luck line,
+    # and scale-invariant two-model SE when case weights are scaled by 10.0
+    thresh = crps_by_threshold(sp_a, X, y, sample_weight=w, decompose=True, n_redraws=19, seed=7)
+    assert thresh.weight_reading == "case"
+    assert thresh.n_rows == int(np.count_nonzero(pos))
+    assert thresh.luck_a is not None
+    assert thresh.mcb_a is not None
+    assert np.all(np.isfinite(thresh.mcb_a))
+    assert np.all(np.isfinite(thresh.luck_a))
+    thresh_cmp_1 = crps_by_threshold(sp_a, X, y, b=sp_b, sample_weight=w)
+    thresh_cmp_10 = crps_by_threshold(sp_a, X, y, b=sp_b, sample_weight=10.0 * w)
+    np.testing.assert_allclose(thresh_cmp_1.difference_se, thresh_cmp_10.difference_se, rtol=1e-12)
+
+    # mean_reliability with case weights: exact 1-draw-per-row model_law band
+    rel = mean_reliability(sp_a, X, y, sample_weight=w, n_redraws=19, seed=7)
+    assert rel.weight_reading == "case"
+    assert rel.band_source == "model_law"
+    assert rel.n_rows == int(np.count_nonzero(pos))
+    assert rel.lower is not None and np.all(np.isfinite(rel.lower))
+
+
+def test_splice_case_weights_tail_checks_and_threshold_stability():
+    """tail_qq, chance_above, splice_mean_excess, and threshold_stability work cleanly under case weights."""
+    X, y, w, _, _, u = _synthetic_splice_data(n=800, seed=204)
+    sp = _quiet(Splice(GammaLS(), threshold=u, terms=["x"], weight_semantics="case").fit, X, y, w)
+    pos = w > 0.0
+    n_pos = int(np.count_nonzero(pos))
+    n_above_pos = int(np.count_nonzero(pos & (y > u)))
+
+    # splice_mean_excess: weighted observed curve + exchangeable band, figure=None for non-unit case
+    sme = _quiet(splice_mean_excess, sp, X, y, sample_weight=w, redraws=19, seed=11)
+    assert sme.figure is None
+    assert sme.band_points > 0
+    assert np.all(sme.table["n_above"].to_numpy() <= n_pos)
+
+    # tail_qq: physical exceedances + explicit case-weight disclosure
+    tqq = _quiet(
+        tail_qq, sp, X, y, sample_weight=w, redraws=19, parameter_uncertainty=True, seed=11
+    )
+    assert tqq.n == n_above_pos
+    assert tqq.note is not None
+    assert "Case weights entered the fit" in tqq.note
+    assert "Hessian" in tqq.note
+
+    # chance_above: physical rows, exact weighted shares, explicit case-weight disclosure
+    ca = _quiet(
+        chance_above,
+        sp,
+        X,
+        y,
+        sample_weight=w,
+        steps=5,
+        redraws=19,
+        parameter_uncertainty=True,
+        seed=11,
+    )
+    assert ca.n_rows == n_pos
+    assert ca.n_above == n_above_pos
+    expected_obs_share = float(np.sum(w[pos] * (y[pos] > u)) / np.sum(w[pos]))
+    assert ca.observed_share == pytest.approx(expected_obs_share, rel=1e-12)
+    assert ca.note is not None
+    assert "Case-weighted exceedance shares" in ca.note
+    assert "Hessian" in ca.note
+
+    # threshold_stability accepts fractional case weights on a case-weighted splice
+    stab = _quiet(threshold_stability, X, y, [80.0, 100.0, 120.0], tail=sp, sample_weight=w)
+    assert len(stab.table) >= 1
+    assert stab.table.loc[stab.table["threshold"] == 100.0, "n_above"].iloc[0] == n_above_pos
+
+
+# --------------------------------------------------------------------------- #
+# 3. Ergonomic offsets=, threshold-u interaction, and both bug regressions
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("method", ["split", "layer"])
+def test_splice_constructor_offsets_mapping_matches_explicit_declarations(method):
+    """Splice(..., offsets=...) matches BoundPredictor(..., offset=...) + exceedance_offset= bit for bit."""
+    X, y, w, arr_off, exc_off, u = _synthetic_splice_data(n=600, seed=301)
+
+    off_map: dict[str, object] = {
+        "body.mean": ["col_off", arr_off],
+        "body.scale": "col_off",
+        "tail.scale": arr_off,
+    }
+    if method == "split":
+        off_map["exceedance"] = ["exc_col", exc_off]
+
+    # Via ergonomic offsets= mapping (also mixing a BoundPredictor without offset)
+    bf1, tf1 = GammaLS(), GeneralizedParetoLSS()
+    sp_map = Splice(
+        bf1,
+        bf1.scale(cat("group")),
+        threshold=u,
+        terms=["x"],
+        method=method,
+        tail=tf1,
+        offsets=off_map,
+        weight_semantics="case",
+    )
+
+    # Via explicit BoundPredictor(..., offset=...) + exceedance_offset=
+    bf2, tf2 = GammaLS(), GeneralizedParetoLSS()
+    sp_explicit = Splice(
+        bf2,
+        bf2.mean("x", offset=["col_off", arr_off]),
+        bf2.scale(cat("group"), offset="col_off"),
+        tf2.scale("x", offset=arr_off),
+        threshold=u,
+        terms=["x"],
+        method=method,
+        tail=tf2,
+        exceedance_offset=["exc_col", exc_off] if method == "split" else None,
+        weight_semantics="case",
+    )
+
+    _quiet(sp_map.fit, X, y, w)
+    _quiet(sp_explicit.fit, X, y, w)
+
+    pred_offsets: dict[str, object] = {
+        "body.mean": arr_off,
+        "tail.scale": arr_off,
+    }
+    if method == "split":
+        pred_offsets["exceedance"] = exc_off
+
+    np.testing.assert_array_equal(
+        sp_map.predict(X, offsets=pred_offsets),
+        sp_explicit.predict(X, offsets=pred_offsets),
+    )
+    np.testing.assert_array_equal(
+        sp_map.predict_quantile(X, 0.9, offsets=pred_offsets),
+        sp_explicit.predict_quantile(X, 0.9, offsets=pred_offsets),
+    )
+    pd.testing.assert_frame_equal(
+        sp_map.scores(X, y, sample_weight=w, offsets=pred_offsets),
+        sp_explicit.scores(X, y, sample_weight=w, offsets=pred_offsets),
+    )
+
+    # fit() and fit_reml() stay offset-free (matching SuperLSS)
+    with pytest.raises(TypeError):
+        sp_map.fit(X, y, offsets=pred_offsets)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        sp_map.fit_reml(X, y, offsets=pred_offsets)  # type: ignore[call-arg]
+
+
+def test_splice_constructor_offsets_validation_and_collisions():
+    """Unknown keys, layer exceedance offset, non-mappings, and collisions are refused clearly."""
+    bf, tf = GammaLS(), GeneralizedParetoLSS()
+    with pytest.raises(TypeError, match="offsets must be a mapping"):
+        Splice(bf, threshold=100.0, offsets="col_off")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="unknown offsets keys 'mean'"):
+        Splice(bf, threshold=100.0, offsets={"mean": "col_off"})
+
+    with pytest.raises(ValueError, match="exceedance model belongs to the split method"):
+        Splice(bf, threshold=100.0, method="layer", offsets={"exceedance": "exc_col"})
+
+    with pytest.raises(ValueError, match="both as exceedance_offset= and in offsets"):
+        Splice(
+            bf,
+            threshold=100.0,
+            exceedance_offset="exc_col",
+            offsets={"exceedance": "exc_col"},
+        )
+
+    with pytest.raises(ValueError, match="'body.mean' offset was declared both"):
+        Splice(
+            bf,
+            bf.mean("x", offset="col_off"),
+            threshold=100.0,
+            offsets={"body.mean": "col_off"},
+        )
+
+    with pytest.raises(ValueError, match="'tail.scale' offset was declared both"):
+        Splice(
+            bf,
+            tf.scale("x", offset="col_off"),
+            threshold=100.0,
+            tail=tf,
+            offsets={"tail.scale": "col_off"},
+        )
+
+
+def test_splice_threshold_u_offset_interaction():
+    """A log-link body offset moves q = 1 - F_body(u) in layer mode, not in split mode."""
+    X, y, _, _, _, u = _synthetic_splice_data(n=500, seed=302)
+    off = np.zeros(len(X))
+    sp_layer = _quiet(
+        Splice(GammaLS(), threshold=u, method="layer", offsets={"body.mean": off}).fit, X, y
+    )
+    sp_split = _quiet(
+        Splice(GammaLS(), threshold=u, method="split", offsets={"body.mean": off}).fit, X, y
+    )
+
+    q_layer_0 = sp_layer.predict_survival(X.iloc[:10], u, offsets={"body.mean": np.zeros(10)})
+    q_layer_hi = sp_layer.predict_survival(X.iloc[:10], u, offsets={"body.mean": np.full(10, 0.5)})
+    assert np.all(q_layer_hi > q_layer_0)
+
+    q_split_0 = sp_split.predict_survival(X.iloc[:10], u, offsets={"body.mean": np.zeros(10)})
+    q_split_hi = sp_split.predict_survival(X.iloc[:10], u, offsets={"body.mean": np.full(10, 0.5)})
+    np.testing.assert_array_equal(q_split_0, q_split_hi)
+
+
+def test_regression_splice_forecast_uses_kept_offset():
+    """Bug #1 regression: _splice_forecast checks pandas Series index, strings, and length via _kept_offset."""
+    X, y, w, arr_off, _, u = _synthetic_splice_data(n=400, seed=303)
+    X.index = np.arange(1000, 1000 + len(X))
+    sp = _quiet(
+        Splice(
+            GammaLS(),
+            threshold=u,
+            terms=["x"],
+            offsets={"body.mean": arr_off},
+            weight_semantics="case",
+        ).fit,
+        X,
+        y,
+        w,
+    )
+
+    # Misaligned pandas Series index is refused cleanly
+    bad_series = pd.Series(arr_off, index=X.index[::-1])
+    with pytest.raises(ValueError, match="index must match X"):
+        mean_reliability(sp, X, y, sample_weight=w, offsets={"body.mean": bad_series}, n_redraws=5)
+
+    # Column name string in prediction offsets= is refused with ValueError (not IndexError)
+    with pytest.raises(ValueError, match="replacement"):
+        mean_reliability(sp, X, y, sample_weight=w, offsets={"body.mean": "col_off"}, n_redraws=5)
+
+    # Wrong length is refused with ValueError (not IndexError)
+    with pytest.raises(ValueError, match="length"):
+        mean_reliability(
+            sp, X, y, sample_weight=w, offsets={"body.mean": arr_off[:10]}, n_redraws=5
+        )
+
+    # Aligned Series works cleanly
+    good_series = pd.Series(arr_off, index=X.index)
+    rel = mean_reliability(
+        sp, X, y, sample_weight=w, offsets={"body.mean": good_series}, n_redraws=19
+    )
+    assert rel.band_source == "model_law"
+
+
+def test_regression_layer_fit_object_dtype_offset_with_invalid_zero_weight_row():
+    """Bug #2 regression: layer-method _fit coerces object-dtype array offsets via sum_offset_sources."""
+    X, y, w, arr_off, _, u = _synthetic_splice_data(n=400, seed=304)
+    # Build an object-dtype array offset with an invalid non-numeric value on a zero-weight row
+    zero_row = int(np.flatnonzero(w == 0.0)[0])
+    dirty_arr = np.empty(len(arr_off), dtype=object)
+    dirty_arr[:] = arr_off
+    dirty_arr[zero_row] = "invalid_at_zero_weight"
+
+    sp = Splice(
+        GammaLS(),
+        threshold=u,
+        terms=["x"],
+        method="layer",
+        offsets={"body.mean": dirty_arr},
+        weight_semantics="case",
+    )
+    _quiet(sp.fit, X, y, w)
+
+    # Compare against clean float64 offset on positive rows
+    clean_arr = arr_off.copy()
+    clean_arr[zero_row] = 0.0
+    sp_clean = Splice(
+        GammaLS(),
+        threshold=u,
+        terms=["x"],
+        method="layer",
+        offsets={"body.mean": clean_arr},
+        weight_semantics="case",
+    )
+    _quiet(sp_clean.fit, X, y, w)
+
+    pos = w > 0.0
+    np.testing.assert_allclose(
+        sp.predict(X.iloc[pos], offsets={"body.mean": arr_off[pos]}),
+        sp_clean.predict(X.iloc[pos], offsets={"body.mean": arr_off[pos]}),
+        rtol=1e-12,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 4. Editor integration with case weights, unit prior weights, and offsets
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("method", ["split", "layer"])
+def test_editor_splice_case_weights_and_offsets_end_to_end(method, tmp_path):
+    """EditorSession opens, scores, runs Assess checks, edits, and exports case-weighted splices with offsets."""
+    X, y, w, arr_off, exc_off, u = _synthetic_splice_data(n=700, seed=401)
+    X_tr, y_tr, w_tr = X.iloc[:500].reset_index(drop=True), y[:500], w[:500]
+    X_va, y_va, w_va = X.iloc[500:].reset_index(drop=True), y[500:], w[500:]
+    arr_tr, arr_va = arr_off[:500], arr_off[500:]
+    exc_tr, exc_va = exc_off[:500], exc_off[500:]
+
+    off_decl: dict[str, object] = {"body.mean": ["col_off", arr_tr], "tail.scale": arr_tr}
+    tr_off: dict[str, object] = {"body.mean": arr_tr, "tail.scale": arr_tr}
+    va_off: dict[str, object] = {"body.mean": arr_va, "tail.scale": arr_va}
+    if method == "split":
+        off_decl["exceedance"] = exc_tr
+        tr_off["exceedance"] = exc_tr
+        va_off["exceedance"] = exc_va
+
+    splice = _quiet(
+        Splice(
+            GammaLS(),
+            threshold=u,
+            terms=[cat("group"), s("x", k=5)],
+            method=method,
+            offsets=off_decl,
+            weight_semantics="case",
+        ).fit_reml,
+        X_tr,
+        y_tr,
+        w_tr,
+    )
+
+    session = edit(
+        splice,
+        train_data=(X_tr, y_tr, w_tr, tr_off),
+        validation_data=(X_va, y_va, w_va, va_off),
+        with_se=False,
+    )
+    payload = splice_session_payload(session)
+    assert payload
+    # Case weights label the weight bar 'weight' rather than 'rows'
+    labelled = [
+        term["exposure"]["label"] for term in payload.values() if term.get("exposure") is not None
+    ]
+    assert labelled and all(lbl == "weight" for lbl in labelled)
+
+    # Validation & Summary payloads
+    val_ds = session._evaluation_data["validation"]
+    val_scores = splice_dataset_scores(session.model, val_ds)
+    assert "error" not in val_scores
+    assert all(np.isfinite(val_scores[k]) for k in ("log_score", "crps", "actual_expected"))
+    summary_payload = splice_summary_payload(session.model, session.model)
+    assert summary_payload["available"] is True
+
+    # Assess checks on validation split with fractional case weights
+    inputs = check_inputs(session.model, session.terms)
+    for report in CHECK_REPORTS:
+        body = check_body(report, session.model, val_ds, inputs=inputs)
+        assert body["available"] is True, f"{report} failed: {body}"
+    for report, g_inputs in (
+        ("check_exceedance", (str(int(u)),)),
+        ("check_threshold_calibration", ()),
+    ):
+        body = check_body(report, session.model, val_ds, inputs=inputs, graph_inputs=g_inputs)
+        assert body["available"] is True, f"{report} failed: {body}"
+
+    # Edit a term, compare against reference, and export + joblib round-trip
+    group_key = "body.mean:group"
+    session.select_levels(group_key, ["B"]).shift(group_key, 0.05)
+    edited_splice = session.to_model()
+    assert edited_splice.weight_semantics == "case"
+
+    paired = splice_paired_metrics(edited_splice, splice, val_ds)
+    assert np.isfinite(paired["log_score"]["difference"])
+    assert np.isfinite(paired["crps"]["difference"])
+
+    # Compare Assess check (mean + quantile Murphy modes) on edited vs reference case-weighted splice
+    cmp_body = check_body(
+        "check_compare",
+        edited_splice,
+        val_ds,
+        inputs=inputs,
+        against=session.reference_model,
+    )
+    assert cmp_body["available"] is True
+
+    out_file = tmp_path / f"edited_case_{method}.joblib"
+    joblib.dump(edited_splice, out_file)
+    loaded = joblib.load(out_file)
+    assert loaded.weight_semantics == "case"
+    np.testing.assert_array_equal(
+        loaded.predict(X_va, offsets=va_off),
+        edited_splice.predict(X_va, offsets=va_off),
+    )
+
+
+def test_editor_splice_prior_unit_opens_and_refuses_non_unit_validation_weights():
+    """A unit-prior splice opens in edit() and refuses non-unit weights in a validation split."""
+    X, y, _, _, _, u = _synthetic_splice_data(n=500, seed=402)
+    X_tr, y_tr = X.iloc[:350].reset_index(drop=True), y[:350]
+    X_va, y_va = X.iloc[350:].reset_index(drop=True), y[350:]
+    unit_tr = np.ones(len(y_tr))
+    unit_tr[::25] = 0.0
+
+    splice = _quiet(
+        Splice(
+            GammaLS(),
+            threshold=u,
+            terms=[cat("group")],
+            weight_semantics="prior",
+        ).fit,
+        X_tr,
+        y_tr,
+        unit_tr,
+    )
+    session = edit(
+        splice,
+        train_data=(X_tr, y_tr, unit_tr),
+        validation_data=(X_va, y_va, np.ones(len(y_va))),
+        with_se=False,
+    )
+    val_scores = splice_dataset_scores(session.model, session._evaluation_data["validation"])
+    assert "error" not in val_scores
+
+    bad_val = EvaluationDataset(
+        name="validation",
+        label="Validation",
+        X=X_va,
+        y=y_va,
+        sample_weight=np.full(len(y_va), 2.5),
+    )
+    from superglm.editor.splice.rows import PRIOR_WEIGHTS
+
+    reason = splice_rows_reason(session.model, bad_val)
+    assert reason == PRIOR_WEIGHTS.format(split="Validation")

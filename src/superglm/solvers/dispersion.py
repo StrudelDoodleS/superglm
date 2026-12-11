@@ -34,14 +34,15 @@ from superglm.distributions import Distribution, Tweedie, scale_is_known
 
 PRIOR_WEIGHTS = "prior"
 FREQUENCY_WEIGHTS = "frequency"
-WEIGHT_SEMANTICS = (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS)
+CASE_WEIGHTS = "case"
+WEIGHT_SEMANTICS = (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS, CASE_WEIGHTS)
 
 
 def validate_weight_semantics(value: object) -> str:
-    """Return a recognised weight contract, or raise naming both."""
+    """Return a recognised weight contract, or raise naming all three."""
     if value not in WEIGHT_SEMANTICS:
         raise ValueError(
-            f"weight_semantics must be 'prior' or 'frequency', got {value!r}",
+            f"weight_semantics must be 'prior', 'frequency', or 'case', got {value!r}",
         )
     return str(value)
 

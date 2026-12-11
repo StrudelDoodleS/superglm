@@ -111,6 +111,7 @@ Parametrisation = Literal["mean", "location"]
 LogNormalRowLaw = Literal[
     "unit-prior-explicitly-equals-frequency/v1",
     "log-normal-literal-replication/v1",
+    "log-normal-case-weighted/v1",
 ]
 _FAMILY_NAME = "LogNormalLS"
 _HALF_LOG_TWO_PI = 0.5 * math.log(2.0 * math.pi)
@@ -230,9 +231,7 @@ class LogNormalLikelihoodPlan:
         """The carrier ``-m (log y + 0.5 log 2 pi)`` varies by platform."""
         carrier = self.parameter_independent_carrier
         multiplier = (
-            self.weights.values
-            if self.weights.provenance.contract.semantics == "frequency"
-            else 1.0
+            self.weights.values if self.weights.provenance.contract.semantics != "prior" else 1.0
         )
         scale = carrier_rounding_scale(carrier, multiplier, 2.0 * abs(_HALF_LOG_TWO_PI))
         return CarrierRounding(carrier, scale, LOG_ERROR_UNITS)
@@ -249,8 +248,8 @@ class LogNormalLikelihoodPlan:
 
     @property
     def multiplier(self) -> NDArray[np.float64]:
-        """The replication mass per row: the weights under frequency, ones under unit prior."""
-        if self.row_law == "log-normal-literal-replication/v1":
+        """The log-likelihood multiplier per row: weights under frequency or case, ones under unit prior."""
+        if self.row_law != "unit-prior-explicitly-equals-frequency/v1":
             return self.weights.values
         return np.ones_like(self.weights.values)
 
@@ -410,14 +409,19 @@ class LogNormalLS(CompiledThirdRows, MeanPredictor, LocationPredictor, ScalePred
         if semantics == "prior":
             if not weights.provenance.all_unit:
                 raise UnsupportedLikelihoodContractError(
-                    "LogNormalLS is not a reproductive family, so non-unit prior weights "
-                    "have no likelihood law; fit claim-level rows, carry exposure through "
-                    "offsets, or use weight_semantics='frequency' for integer replication"
+                    "LogNormalLS is not closed under arithmetic averaging (not a reproductive "
+                    "family), so non-unit prior weights have no likelihood law; fit "
+                    "observation-level rows, carry scaling through offsets, use "
+                    "weight_semantics='case' for fractional observation weights, or use "
+                    "weight_semantics='frequency' for integer replication"
                 )
             row_law: LogNormalRowLaw = "unit-prior-explicitly-equals-frequency/v1"
             multiplier = np.ones_like(weights.values)
         elif semantics == "frequency":
             row_law = "log-normal-literal-replication/v1"
+            multiplier = weights.values
+        elif semantics == "case":
+            row_law = "log-normal-case-weighted/v1"
             multiplier = weights.values
         else:  # pragma: no cover - resolved certification owns this branch
             raise UnsupportedLikelihoodContractError(

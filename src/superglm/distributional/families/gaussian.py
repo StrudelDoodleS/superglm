@@ -180,8 +180,8 @@ def _prior_weight_vector(weights: NDArray, n_observations: int) -> NDArray[np.fl
 
 
 def _row_law(weights: NDArray, semantics: str) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Per row, the square root of the prior weight in the law's precision and the replication mass."""
-    if semantics == "frequency":
+    """Per row, the square root of the prior weight in the law's precision and the log-likelihood multiplier."""
+    if semantics != "prior":
         return np.ones_like(weights), weights
     return np.sqrt(weights), np.ones_like(weights)
 
@@ -260,8 +260,13 @@ def _normal_censored_recession(bounds: ResponseBounds) -> NDArray[np.bool_]:
 GaussianRowLaw = Literal[
     "normal-variance-sigma2-over-w/v1",
     "normal-literal-replication/v1",
+    "normal-case-weighted/v1",
 ]
-GaussianInvariant = Literal["conditional-location", "literal-row-replication"]
+GaussianInvariant = Literal[
+    "conditional-location",
+    "literal-row-replication",
+    "case-weighted-unit-law",
+]
 
 
 @dataclass(frozen=True)
@@ -327,7 +332,11 @@ class GaussianLikelihoodPlan:
         expected = (
             ("normal-variance-sigma2-over-w/v1", "conditional-location")
             if semantics == "prior"
-            else ("normal-literal-replication/v1", "literal-row-replication")
+            else (
+                ("normal-literal-replication/v1", "literal-row-replication")
+                if semantics == "frequency"
+                else ("normal-case-weighted/v1", "case-weighted-unit-law")
+            )
         )
         if (self.row_law, self.invariant) != expected:
             raise UnsupportedLikelihoodContractError(
@@ -361,9 +370,9 @@ class GaussianLikelihoodPlan:
             raise UnsupportedLikelihoodContractError(
                 "Gaussian likelihood carrier must be finite and match resolved weights"
             )
-        if semantics == "frequency" and np.any(carrier != 0.0):
+        if semantics != "prior" and np.any(carrier != 0.0):
             raise UnsupportedLikelihoodContractError(
-                "frequency Gaussian likelihood plans require a zero carrier"
+                f"{semantics} Gaussian likelihood plans require a zero carrier"
             )
         object.__setattr__(self, "parameter_independent_carrier", carrier)
         object.__setattr__(self, "carrier_digest", _carrier_digest(carrier))
@@ -577,6 +586,14 @@ class GaussianLS(CompiledThirdRows, LocationPredictor, ScalePredictor):
                 weights=weights,
                 row_law="normal-literal-replication/v1",
                 invariant="literal-row-replication",
+                family_config=("GaussianLS/v1", self.scale_floor),
+                observation=observation,
+            )
+        if weights.provenance.contract.semantics == "case":
+            return factory(
+                weights=weights,
+                row_law="normal-case-weighted/v1",
+                invariant="case-weighted-unit-law",
                 family_config=("GaussianLS/v1", self.scale_floor),
                 observation=observation,
             )

@@ -92,6 +92,7 @@ from superglm.links import LogLink
 GeneralizedParetoRowLaw = Literal[
     "unit-prior-explicitly-equals-frequency/v1",
     "gpd-excess-literal-replication/v1",
+    "gpd-excess-case-weighted/v1",
 ]
 _CAPABILITIES = FamilyCapabilities(
     max_derivative_order=2,
@@ -198,8 +199,8 @@ class GeneralizedParetoLikelihoodPlan:
 
     @property
     def multiplier(self) -> NDArray[np.float64]:
-        """The replication mass per row: the weights under frequency, ones under unit prior."""
-        if self.row_law == "gpd-excess-literal-replication/v1":
+        """The log-likelihood multiplier per row: weights under frequency or case, ones under unit prior."""
+        if self.row_law != "unit-prior-explicitly-equals-frequency/v1":
             return self.weights.values
         return np.ones_like(self.weights.values)
 
@@ -348,13 +349,17 @@ class GeneralizedParetoLSS(CompiledThirdRows, ScalePredictor, ShapePredictor):
         if semantics == "prior":
             if not weights.provenance.all_unit:
                 raise UnsupportedLikelihoodContractError(
-                    "GeneralizedParetoLSS is not a reproductive family, so non-unit prior weights "
-                    "have no likelihood law; fit claim-level excess rows, carry exposure through "
-                    "offsets, or use weight_semantics='frequency' for integer replication"
+                    "GeneralizedParetoLSS is not closed under arithmetic averaging (not a "
+                    "reproductive family), so non-unit prior weights have no likelihood law; "
+                    "fit observation-level excess rows, carry scaling through offsets, use "
+                    "weight_semantics='case' for fractional observation weights, or use "
+                    "weight_semantics='frequency' for integer replication"
                 )
             row_law: GeneralizedParetoRowLaw = "unit-prior-explicitly-equals-frequency/v1"
         elif semantics == "frequency":
             row_law = "gpd-excess-literal-replication/v1"
+        elif semantics == "case":
+            row_law = "gpd-excess-case-weighted/v1"
         else:  # pragma: no cover - resolved certification owns this branch
             raise UnsupportedLikelihoodContractError(
                 "GeneralizedParetoLSS does not support the resolved likelihood-weight contract"

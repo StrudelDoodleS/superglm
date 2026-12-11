@@ -119,6 +119,8 @@ for guidance on choosing between the two methods and worked examples.
 | `tail` | Optional `GeneralizedParetoLSS` instance (defaults to `GeneralizedParetoLSS()`). |
 | `exceedance_terms` | Split method only. Term sequence for the binomial exceedance GLM (defaults to `terms`). Refused when `method="layer"`. |
 | `exceedance_offset` | Split method only. Fixed known addition (offset) on the exceedance linear predictor's link scale, given as a column name in `X` or a row-aligned numeric array. Refused when `method="layer"`. |
+| `offsets` | Optional mapping keyed `"body.<parameter>"`, `"tail.<parameter>"`, or (in the split method) `"exceedance"`. Attaches column or array offsets ergonomically alongside `BoundPredictor(..., offset=...)` and `exceedance_offset=`; duplicate declarations for the same predictor are refused. |
+| `weight_semantics` | `"frequency"` (default, exact nonnegative integer replication counts), `"case"` (nonnegative real observation weights on unit row laws, $\sum w_i \log f_{\text{unit}}(y_i \mid x_i)$), or `"prior"` (unit weights only; non-unit prior weights are refused because neither `GeneralizedParetoLSS`, non-reproductive bodies, nor a fixed scalar threshold $u$ is closed under arithmetic averaging). |
 | `discrete`, `n_bins`, `separation` | Shared engine settings forwarded to every piece (`discrete=False`, `n_bins=256`, `separation="warn"`). |
 
 For piece-specific options not exposed on the main constructor — such as binning
@@ -164,10 +166,12 @@ splice = sg.Splice.from_models(
 
 `from_models` takes keyword-only `body`, `tail`, `threshold`, `method`
 (default `"split"`), `exceedance` and `exceedance_offset`. The split method
-needs `exceedance=`, a binomial `SuperGLM`, and the layer method refuses one. It
-copies the supplied models, sets `weight_semantics="frequency"` on the copies,
-and never fits or modifies the caller's objects; a fitted model passed in is
-read as configuration and refitted.
+needs `exceedance=`, a binomial `SuperGLM`, and the layer method refuses one.
+All passed pieces must declare the same `weight_semantics` (`"frequency"`,
+`"case"`, or `"prior"`); `from_models` validates that consistency, preserves
+that contract on unfitted copies (never silently overwriting it), and never
+fits or modifies the caller's objects. A fitted model passed in is read as
+configuration and refitted.
 
 ### Fitting, fitted state, and saving
 
@@ -178,9 +182,17 @@ read as configuration and refitted.
 
 Both methods share the same data contract:
 
-- **`sample_weight`:** non-negative integer **frequency weights** (replication
-  counts). Non-integer weights are refused; zero-weight rows are dropped before
-  response checks.
+- **`sample_weight`:** interpreted under `splice.weight_semantics`:
+  - `"frequency"` (default): exact non-negative integer replication counts;
+    non-integer values are refused.
+  - `"case"`: non-negative real observation weights entering the weighted
+    log-likelihood $\sum w_i \log f_{\text{unit}}(y_i \mid x_i)$ on unit row
+    laws (model-based SEs and REML treat weights as effective information mass;
+    resampling checks draw one outcome per physical row).
+  - `"prior"`: unit weights only (`w in {0, 1}`). Non-unit prior weights are
+    refused; see
+    [why non-reproductive families and `Splice` refuse non-unit `"prior"` weights](../../explanation/families-and-weights.md#why-non-reproductive-families-and-splice-refuse-non-unit-prior-weights).
+  Zero-weight rows are always dropped before response and offset checks.
 - **`censored`:** boolean flag per row (`True` where `y` records a
   right-censored policy limit, `False` for complete claims). Limits below
   `threshold` are accepted in the layer method and refused in the split method.

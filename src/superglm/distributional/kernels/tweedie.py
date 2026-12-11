@@ -104,8 +104,8 @@ def initialize_tweedie(
         raise ValueError("response must be finite and non-negative")
     if not np.all(np.isfinite(weight_values)) or np.any(weight_values <= 0.0):
         raise ValueError("weights must be finite and strictly positive")
-    if semantics not in ("prior", "frequency"):
-        raise ValueError("semantics must be 'prior' or 'frequency'")
+    if semantics not in ("prior", "frequency", "case"):
+        raise ValueError("semantics must be 'prior', 'frequency', or 'case'")
     if semantics == "frequency" and (
         np.any(weight_values != np.floor(weight_values))
         or np.any(weight_values > _MAX_EXACT_FREQUENCY)
@@ -206,8 +206,8 @@ def _validated_tweedie_inputs(
         raise ValueError("power must be finite and strictly between 1 and 2")
     if not np.all(np.isfinite(weight_values)) or np.any(weight_values <= 0.0):
         raise ValueError("weight must be finite and strictly positive")
-    if semantics not in ("prior", "frequency"):
-        raise ValueError("semantics must be 'prior' or 'frequency'")
+    if semantics not in ("prior", "frequency", "case"):
+        raise ValueError("semantics must be 'prior', 'frequency', or 'case'")
     if semantics == "frequency" and (
         np.any(weight_values != np.floor(weight_values))
         or np.any(weight_values > _MAX_EXACT_FREQUENCY)
@@ -370,7 +370,7 @@ def evaluate_tweedie_rows(
     native_max_terms = min(row_max_terms, _MAX_SAFE_MODE + 1)
     n_rows = len(normalized[0])
     values, scores, hessians, terms, valid = _batch_outputs(n_rows, order)
-    weight_mode = 0 if semantics == "prior" else 1
+    weight_mode = 0 if semantics == "prior" else (1 if semantics == "frequency" else 2)
     status, failing_row = pooled_rows(
         lambda start, stop: _evaluate_tweedie_batch_rows(
             *normalized, weight_mode, order, native_max_terms, cutoff,
@@ -410,7 +410,7 @@ class TweediePredictorRows:
     def __init__(self, y, weight, semantics, power_link, shared_power: bool) -> None:
         self._y = _compiled_operand(y)
         self._weight = _compiled_operand(weight)
-        self._mode = 0 if semantics == "prior" else 1
+        self._mode = 0 if semantics == "prior" else (1 if semantics == "frequency" else 2)
         self._link = power_link
         self._shared_power = shared_power
         # The last shared power with the link's three results, which depend on that power
@@ -449,7 +449,7 @@ def tweedie_predictor_rows(y, weight, semantics, power_link, shared_power):
     values = np.asarray(weight, dtype=np.float64)
     response = np.asarray(y, dtype=np.float64)
     if (
-        semantics not in ("prior", "frequency")
+        semantics not in ("prior", "frequency", "case")
         or not (_MIN_POWER <= power_link.lower and power_link.upper <= _MAX_POWER)
         or not np.all(np.isfinite(response))
         or np.any(response < 0.0)
@@ -481,7 +481,7 @@ class TweedieThirdRows:
     def __init__(self, y, weight, semantics, power_link) -> None:
         self._y = _compiled_operand(y)
         self._weight = _compiled_operand(weight)
-        self._mode = 0 if semantics == "prior" else 1
+        self._mode = 0 if semantics == "prior" else (1 if semantics == "frequency" else 2)
         self._link = power_link
 
     def blocks(self, eta, values, error=None) -> Callable[[int, int], bool]:
@@ -521,7 +521,7 @@ class TweedieThirdRows:
 def tweedie_third_rows(y, weight, semantics, power_link) -> TweedieThirdRows | None:
     """The fit's third-derivative rows, or None where its weights or power walls need the
     natural route; rows are checked as the kernel reads them."""
-    if semantics not in ("prior", "frequency") or not (
+    if semantics not in ("prior", "frequency", "case") or not (
         _MIN_POWER <= power_link.lower and power_link.upper <= _MAX_POWER
     ):
         return None
@@ -578,7 +578,7 @@ def tweedie_hessian_direction(
     n_rows = len(normalized[0])
     result = np.empty((len(natural), n_rows, 6), dtype=np.float64)
     statuses = np.empty(n_rows, dtype=np.int64)
-    weight_mode = 0 if semantics == "prior" else 1
+    weight_mode = 0 if semantics == "prior" else (1 if semantics == "frequency" else 2)
     native_max_terms = min(row_max_terms, _MAX_SAFE_MODE + 1)
     pooled_row_blocks(
         lambda start, stop: cast(_FillKernel, _compiled._tweedie_hessian_direction_rows)(
@@ -632,7 +632,7 @@ def tweedie_natural_fourth(
     n_rows = len(normalized[0])
     result = np.empty((n_rows, 34), dtype=np.float64)
     statuses = np.empty(n_rows, dtype=np.int64)
-    weight_mode = 0 if semantics == "prior" else 1
+    weight_mode = 0 if semantics == "prior" else (1 if semantics == "frequency" else 2)
     native_max_terms = min(row_max_terms, _MAX_SAFE_MODE + 1)
     pooled_row_blocks(
         lambda start, stop: cast(_FillKernel, _compiled._tweedie_fourth_rows)(

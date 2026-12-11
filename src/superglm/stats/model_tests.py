@@ -15,6 +15,7 @@ import scipy.linalg
 
 from superglm._roundoff import UNIT_ROUNDOFF
 from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
     PRIOR_WEIGHTS,
     dispersion_likelihood_size,
     model_weight_semantics,
@@ -763,6 +764,31 @@ def vuong_test(
         mean_m = float(np.mean(d))
         omega = float(np.std(d, ddof=1))
         likelihood_size = float(n)
+    elif contract_a == CASE_WEIGHTS and contract_b == CASE_WEIGHTS:
+        case_weights, total_weight = _frequency_weights(sample_weight, n)
+        evaluated_weights = measure = case_weights
+        ll_a = _per_obs_log_likelihood(
+            model_a, X, y_arr, offset, measure=case_weights, what=_VUONG_A
+        )
+        ll_b = _per_obs_log_likelihood(
+            model_b, X, y_arr, offset, measure=case_weights, what=_VUONG_B
+        )
+        d = ll_a - ll_b
+        carried = case_weights > 0.0
+        n_carried = int(np.count_nonzero(carried))
+        if n_carried <= 1:
+            raise ValueError("Vuong test requires an effective likelihood size greater than one")
+        w_c = case_weights[carried]
+        d_c = d[carried]
+        mean_m = float(np.sum(w_c * d_c) / total_weight)
+        # HC1 variance of the case-weighted mean sum(w d) / sum(w), scaled by sqrt(n_carried)
+        # so v_stat = sqrt(n_carried) * mean_m / omega matches the unweighted Vuong statistic.
+        likelihood_size = float(n_carried)
+        se_mean = float(
+            np.sqrt((n_carried / (n_carried - 1.0)) * np.sum((w_c * (d_c - mean_m)) ** 2))
+            / total_weight
+        )
+        omega = float(np.sqrt(likelihood_size) * se_mean)
     else:
         frequency_weights, likelihood_size = _frequency_weights(sample_weight, n)
         evaluated_weights = measure = frequency_weights

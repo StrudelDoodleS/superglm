@@ -83,10 +83,15 @@ _FAMILY_CONFIGURATION = ("NegativeBinomialLS/v1", "nb2-mean-theta/v1")
 
 
 def _plan_identifier(weights, response, count, observation=COMPLETE_OBSERVATION) -> str:
+    semantics = weights.provenance.contract.semantics
     law = (
         ("nb2-mean-theta-prior-scaled-count/v1", "conditional-mean")
-        if weights.provenance.contract.semantics == "prior"
-        else ("nb2-mean-theta-literal-replication/v1", "literal-row-replication")
+        if semantics == "prior"
+        else (
+            ("nb2-mean-theta-literal-replication/v1", "literal-row-replication")
+            if semantics == "frequency"
+            else ("nb2-mean-theta-case-weighted/v1", "case-weighted-unit-law")
+        )
     )
     identity = ("NegativeBinomialLS/v2", *law, *_FAMILY_CONFIGURATION, "complete", "1")
     digests = (
@@ -137,9 +142,7 @@ class NegativeBinomialLikelihoodPlan:
         """The carrier ``-m log(count!)`` varies by platform."""
         carrier = self.parameter_independent_carrier
         multiplier = (
-            self.weights.values
-            if self.weights.provenance.contract.semantics == "frequency"
-            else 1.0
+            self.weights.values if self.weights.provenance.contract.semantics != "prior" else 1.0
         )
         scale = carrier_rounding_scale(carrier, multiplier, 1.0)
         return CarrierRounding(carrier, scale, LGAMMA_ERROR_UNITS)
@@ -215,9 +218,9 @@ def _certified_count_mapping(response, weights, semantics) -> NDArray[np.float64
 
 
 def _certified_count_rows(response, weights, semantics) -> NDArray[np.float64]:
-    if semantics == "frequency":
+    if semantics in ("frequency", "case"):
         if np.any(_not_a_whole_number(response)):
-            raise UnsupportedLikelihoodContractError("frequency NB2 responses must be counts")
+            raise UnsupportedLikelihoodContractError(f"{semantics} NB2 responses must be counts")
         count = np.rint(response)
     elif semantics == "prior":
         with np.errstate(over="ignore", under="ignore", invalid="ignore"):

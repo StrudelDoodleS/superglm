@@ -18,7 +18,7 @@ from superglm.profiling._reporting import cached_tweedie_profile_ci
 from superglm.profiling._scalar import warn_caller
 from superglm.profiling.tweedie import profile_phi_at
 from superglm.reml.observed_geometry import ObservedModeNotCertifiedError
-from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, model_weight_semantics
+from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 
 logger = logging.getLogger(__name__)
 
@@ -281,11 +281,12 @@ def _refuse_replication_weights(model, weights) -> None:
     counted w times: a different objective, not a rescaled one. The two
     contracts coincide only at unit weights, so those are admitted.
     """
-    if model_weight_semantics(model) == FREQUENCY_WEIGHTS and np.any(weights != 1.0):
+    semantics = model_weight_semantics(model)
+    if semantics != PRIOR_WEIGHTS and np.any(weights != 1.0):
         raise ValueError(
             "estimate_p profiles the Tweedie power against the EDM "
             "prior-weight likelihood, so it cannot honour "
-            'weight_semantics="frequency" with non-unit weights. Fit with '
+            f'weight_semantics="{semantics}" with non-unit weights. Fit with '
             'weight_semantics="prior", or expand the rows the replication '
             "counts stand for and profile with unit weights."
         )

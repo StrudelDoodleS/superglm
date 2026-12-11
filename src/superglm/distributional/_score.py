@@ -108,7 +108,7 @@ class ScoreUnits:
         provenance = weights.provenance
         prior = (
             weights
-            if provenance.contract.semantics == "prior"
+            if provenance.contract.semantics != "frequency"
             and provenance.min_weight != provenance.max_weight
             else None
         )

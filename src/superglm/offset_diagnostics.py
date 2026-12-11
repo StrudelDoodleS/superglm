@@ -680,7 +680,7 @@ def _glm_check(
     from superglm.distributions import Poisson, scale_is_known
     from superglm.model.base import predict_eta_exact, predict_eta_raw_exact, predict_priced
     from superglm.model.input_validation import validate_prediction_offset
-    from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
+    from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, model_weight_semantics
 
     if model._result is None:
         raise RuntimeError("Fit the model before checking its offset")
@@ -718,15 +718,16 @@ def _glm_check(
     actual = np.bincount(codes, weights=weights * response, minlength=count)
     expected = np.bincount(codes, weights=weights * mu, minlength=count)
     band_level = alpha / count
-    if isinstance(distribution, Poisson):
+    if isinstance(distribution, Poisson) and (semantics != CASE_WEIGHTS or np.all(weights == 1.0)):
         low, high = garwood_interval(actual, band_level)
         with np.errstate(divide="ignore", invalid="ignore"):
             lower, upper = low / expected, high / expected
         interval: Literal["garwood", "normal"] = "garwood"
     else:
         phi = 1.0 if scale_is_known(distribution) else float(model.result.phi)
+        var_weight = weights**2 if semantics == CASE_WEIGHTS else weights
         total_variance = phi * np.bincount(
-            codes, weights=weights * distribution.variance(mu), minlength=count
+            codes, weights=var_weight * distribution.variance(mu), minlength=count
         )
         with np.errstate(divide="ignore", invalid="ignore"):
             lower, upper = _normal_limits(
@@ -735,7 +736,7 @@ def _glm_check(
         interval = "normal"
     table = _band_table(codes, o, source, weights, actual, expected, lower, upper)
 
-    meat_factor = weights**2 if semantics == PRIOR_WEIGHTS else weights
+    meat_factor = weights**2 if semantics != FREQUENCY_WEIGHTS else weights
     slope = _glm_recalibration(response, mu, eta, o, weights, meat_factor, distribution, link)
     fitted_rows = _rows_fitted(model, response, o)
     return _payload(

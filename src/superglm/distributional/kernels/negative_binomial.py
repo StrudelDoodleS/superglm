@@ -194,8 +194,8 @@ def _inputs(
     for values, name in zip(continuous, ("mean", "theta", "weights"), strict=True):
         if np.any(~np.isfinite(values)) or np.any(values <= 0.0):
             raise ValueError(f"{name} must be finite and strictly positive")
-    if semantics not in ("prior", "frequency"):
-        raise ValueError("semantics must be 'prior' or 'frequency'")
+    if semantics not in ("prior", "frequency", "case"):
+        raise ValueError("semantics must be 'prior', 'frequency', or 'case'")
     if semantics == "frequency":
         continuous[2] = np.asarray(
             _integers(sources[3], "frequency weights", positive=True),
@@ -251,8 +251,8 @@ def _primitive_initialization_rows(
         raise ValueError("exact_count must be in [0, 2**53)")
     if np.any(~np.isfinite(weights)) or np.any(weights <= 0.0):
         raise ValueError("weights must be finite and strictly positive")
-    if semantics not in ("prior", "frequency"):
-        raise ValueError("semantics must be 'prior' or 'frequency'")
+    if semantics not in ("prior", "frequency", "case"):
+        raise ValueError("semantics must be 'prior', 'frequency', or 'case'")
     return response, exact_count, weights, semantics
 
 
@@ -330,7 +330,7 @@ def _moment_theta_candidate(
         mean_square = mean * mean
         residual = response - mean
         # Elementwise float64 terms, their exact sum rounded once.
-        if semantics == "frequency":
+        if semantics != "prior":
             numerator = math.fsum((weights * mean_square).tolist())
             terms = weights * (residual * residual - mean)
         else:
@@ -418,7 +418,7 @@ def has_resolved_poisson_boundary(
     with np.errstate(over="ignore", invalid="ignore"):
         residual_square = (response_values - mean) ** 2
         square_scale = (np.abs(response_values) + abs(mean)) ** 2
-        if weight_semantics == "frequency":
+        if weight_semantics != "prior":
             moment_terms = weight_values * (residual_square - mean)
             moment_scales = weight_values * (square_scale + abs(mean))
             boundary_terms = weight_values * (residual_square - mean)
@@ -838,7 +838,7 @@ def negative_binomial_predictor_rows(
         count_values.ndim != 1
         or values.shape != count_values.shape
         or not count_values.size
-        or semantics not in ("prior", "frequency")
+        or semantics not in ("prior", "frequency", "case")
         or not np.all(np.isfinite(count_values))
         or np.any(count_values < 0.0)
         or any(

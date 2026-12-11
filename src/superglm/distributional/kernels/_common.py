@@ -16,7 +16,7 @@ from numpy.typing import NDArray
 
 from superglm._parallel import pool_workers, pooled_row_blocks, section_threads
 
-WeightSemantics = Literal["prior", "frequency"]
+WeightSemantics = Literal["prior", "frequency", "case"]
 DerivativeOrder = Literal[0, 1, 2]
 FLOAT = np.float64
 
@@ -64,8 +64,8 @@ def readonly_bool(values: object, *, shape: tuple[int, ...] | None = None) -> ND
 
 
 def validated_semantics(value: object) -> WeightSemantics:
-    if value not in ("prior", "frequency"):
-        raise ValueError("semantics must be 'prior' or 'frequency'")
+    if value not in ("prior", "frequency", "case"):
+        raise ValueError("semantics must be 'prior', 'frequency', or 'case'")
     return cast(WeightSemantics, value)
 
 

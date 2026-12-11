@@ -98,7 +98,7 @@ from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
 from superglm.offset_input import offset_frame
-from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
+from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, PRIOR_WEIGHTS, model_weight_semantics
 from superglm.stats.bands import (
     _LOG_BELOW,
     _beta_tail_levels,
@@ -374,8 +374,8 @@ def _diagnostic_rows(
         return _DiagnosticRows(y, mu, eta, weights, qresid, np.arange(n, dtype=np.intp))
 
     positive = weights > 0.0
-    if weight_semantics == PRIOR_WEIGHTS:
-        # A zero prior weight is an unobserved row; it leaves the plot as it
+    if weight_semantics != FREQUENCY_WEIGHTS:
+        # A zero weight is an unobserved row; it leaves the plot as it
         # leaves the likelihood.
         if np.all(positive):
             return _DiagnosticRows(y, mu, eta, weights, qresid, np.arange(n, dtype=np.intp))
@@ -533,7 +533,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
     )
     # The branch of ``_diagnostic_rows`` that reads integer frequency weights as literal rows.
     expanded = bool(
-        weight_semantics != PRIOR_WEIGHTS
+        weight_semantics == FREQUENCY_WEIGHTS
         and not np.all(weights == 1.0)
         and np.array_equal(weights, np.rint(weights))
     )
@@ -2034,7 +2034,9 @@ def _poisson_counts(family, y: NDArray, w: NDArray, weight_semantics: str) -> bo
     if weight_semantics == PRIOR_WEIGHTS:
         count = w * y
         return bool(np.all(np.abs(count - np.rint(count)) <= 4.0 * _U * np.abs(count)))
-    return bool(np.all(w == np.rint(w)) and np.all(y == np.rint(y)))
+    if weight_semantics == FREQUENCY_WEIGHTS:
+        return bool(np.all(w == np.rint(w)) and np.all(y == np.rint(y)))
+    return bool(np.all(w == 1.0) and np.all(y == np.rint(y)))
 
 
 def _bisect_logs(rises: Callable[[NDArray], NDArray], lo: NDArray, hi: NDArray) -> NDArray:

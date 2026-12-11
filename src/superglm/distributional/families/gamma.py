@@ -117,8 +117,13 @@ _CAPABILITIES = FamilyCapabilities(
 GammaRowLaw = Literal[
     "gamma-mean-cv-prior-dispersion-over-w/v1",
     "gamma-mean-cv-literal-replication/v1",
+    "gamma-mean-cv-case-weighted/v1",
 ]
-GammaInvariant = Literal["conditional-mean", "literal-row-replication"]
+GammaInvariant = Literal[
+    "conditional-mean",
+    "literal-row-replication",
+    "case-weighted-unit-law",
+]
 
 
 def _response_digest(values: NDArray[np.float64]) -> str:
@@ -245,9 +250,9 @@ def _validated_plan(
 
 
 def _row_law(plan: GammaLikelihoodPlan) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Per row, the prior weight in the shape ``w/cv^2`` and the replication mass."""
+    """Per row, the prior weight in the shape ``w/cv^2`` and the log-likelihood multiplier."""
     weights = plan.weights.values
-    if plan.weights.provenance.contract.semantics == "frequency":
+    if plan.weights.provenance.contract.semantics != "prior":
         return np.ones_like(weights), weights
     return weights, np.ones_like(weights)
 
@@ -370,7 +375,7 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
         semantics = weights.provenance.contract.semantics
         with np.errstate(over="ignore", invalid="ignore"):
             carrier = -np.log(_density_response(response, observation))
-            if semantics == "frequency":
+            if semantics != "prior":
                 carrier = weights.values * carrier
         carrier = censored_carrier(carrier, observation.bounds)
         if not np.all(np.isfinite(carrier)):
@@ -383,6 +388,9 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
         elif semantics == "frequency":
             row_law = "gamma-mean-cv-literal-replication/v1"
             invariant = "literal-row-replication"
+        elif semantics == "case":
+            row_law = "gamma-mean-cv-case-weighted/v1"
+            invariant = "case-weighted-unit-law"
         else:  # pragma: no cover - resolved certification owns this branch
             raise UnsupportedLikelihoodContractError(
                 "GammaLS does not support the resolved likelihood-weight contract"
@@ -410,7 +418,11 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
         expected_law = (
             ("gamma-mean-cv-prior-dispersion-over-w/v1", "conditional-mean")
             if semantics == "prior"
-            else ("gamma-mean-cv-literal-replication/v1", "literal-row-replication")
+            else (
+                ("gamma-mean-cv-literal-replication/v1", "literal-row-replication")
+                if semantics == "frequency"
+                else ("gamma-mean-cv-case-weighted/v1", "case-weighted-unit-law")
+            )
         )
         if (candidate.row_law, candidate.invariant) != expected_law:
             raise UnsupportedLikelihoodContractError(

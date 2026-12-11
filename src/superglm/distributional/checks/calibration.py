@@ -611,7 +611,7 @@ def _actual_expected(
         )
     with np.errstate(over="ignore", invalid="ignore"):
         weighted_variance = weights * row_variance
-        if rows.semantics == "prior":
+        if rows.semantics != "frequency":
             weighted_variance = weights * weighted_variance
         total_variance = np.bincount(binning.codes, weights=weighted_variance, minlength=width)
     if not np.all(np.isfinite(total_variance)):

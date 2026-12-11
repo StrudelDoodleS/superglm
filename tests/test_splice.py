@@ -22,7 +22,7 @@ from superglm import (
 from superglm.distributional.weights import LikelihoodWeightError
 
 
-def _components(family=None, *, frequency=False):
+def _components(family=None, *, frequency=True):
     family = GammaLS() if family is None else family
     tail = GeneralizedParetoLSS()
     semantics = "frequency" if frequency else "prior"
@@ -491,8 +491,10 @@ def test_ambiguous_censoring_and_fractional_counts_are_refused():
         _fit(X, y, u, sample_weight=np.full(len(y), 1.5))
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("component", ["body", "tail"])
 def test_split_slices_declared_offsets(component):
+    """Pins split-method declared offset slicing under explicit frequency piece semantics."""
     X, y, u = _sample(800)
     X["fixed"] = 0.15 * np.sin(y)
     X["array"] = 0.10 * np.cos(y)
@@ -502,10 +504,20 @@ def test_split_slices_declared_offsets(component):
         body, binary, tail = _components()
         if component == "body":
             family = body.family
-            body = SuperLSS(family, family.mean(offset=sources), family.scale())
+            body = SuperLSS(
+                family,
+                family.mean(offset=sources),
+                family.scale(),
+                weight_semantics=body.weight_semantics,
+            )
         else:
             family = tail.family
-            tail = SuperLSS(family, family.scale(offset=sources), family.shape())
+            tail = SuperLSS(
+                family,
+                family.scale(offset=sources),
+                family.shape(),
+                weight_semantics=tail.weight_semantics,
+            )
         return body, binary, tail
 
     array = X["array"].to_numpy()

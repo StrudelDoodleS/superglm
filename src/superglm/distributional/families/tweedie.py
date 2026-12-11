@@ -988,7 +988,7 @@ class TweedieLSS(TweediePredictors):
         weights = plan.weights.values
         semantics = plan.weights.provenance.contract.semantics
         prior = weights if semantics == "prior" else np.ones(n)
-        mass = weights if semantics == "frequency" else np.ones(n)
+        mass = weights if semantics != "prior" else np.ones(n)
         value = np.zeros(n)
         score = None if order == 0 else np.zeros((n, 3))
         hessian = None if order < 2 else np.zeros((n, 6))
