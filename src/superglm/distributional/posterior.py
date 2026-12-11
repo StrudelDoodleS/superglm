@@ -475,10 +475,10 @@ def _replayed_smoothing_hessian(
         raise RuntimeError("stationary terminal gradient evidence is not numerically certified")
     disagreement = np.abs(derivatives.gradient - gradient)
     agreement_bound = derivatives.gradient_certificate + gradient_certificate
-    # Releases up to 0.45.0 stored the gradient without the penalised score's term, which
-    # the pass adds last: such a gradient plus that term is the replayed one, to the bit.
-    legacy_disagreement = np.abs(derivatives.gradient - (gradient + derivatives.score_term))
-    if np.any(disagreement > agreement_bound) and np.any(legacy_disagreement > agreement_bound):
+    # Another processor, or another release, rounds a saved fit's rows otherwise: that moves a
+    # slope by far less than the square root of a rounding of the criterion's size.
+    rounding = np.finfo(np.float64).eps ** 0.5 * smoothing.config.scale(smoothing.objective)
+    if np.any(disagreement > agreement_bound + rounding):
         raise RuntimeError(
             "replayed smoothing derivatives disagree with the stored terminal gradient"
         )
