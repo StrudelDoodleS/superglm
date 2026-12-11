@@ -14,7 +14,7 @@ A SuperGLM term's rules are only named: its hand edits are not held to them.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -28,6 +28,7 @@ from superglm.editor.knots import _ordered_axis
 from superglm.editor.lss.display import INVERSE_THETA, display_for
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
 from superglm.editor.terms import _level_texts
+from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import (
     ConstraintRules,
     ConstraintSpec,
@@ -67,7 +68,10 @@ def term_rows(view: LSSModelView, key: str) -> TermRows | None:
 
 def _fitted_rules(model: Any, name: str) -> ConstraintRules:
     """The rules of term ``name`` as its fit holds them, each change point where it landed."""
-    rules = declared_rules(model._specs[name])
+    return _placed(model, declared_rules(model._specs[name]))
+
+
+def _placed(model: Any, rules: ConstraintRules) -> ConstraintRules:
     if isinstance(model, LSSModelView):
         placements = model._fitted.fit_state.change_points
     else:
@@ -141,7 +145,7 @@ def rule_payload(model: Any, name: str) -> dict[str, Any] | None:
     if not rules:
         return None
     payload: dict[str, Any] = {
-        "text": _drawn_text(model, name, rules),
+        "text": drawn_text(model, name, rules),
         "fit": all(rule.mode == "fit" for rule in rules),
         "kept": holds_rules(model, name),
     }
@@ -154,46 +158,113 @@ def rule_payload(model: Any, name: str) -> dict[str, Any] | None:
 def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
     """What the chart draws of a term's rules and of the places its fit found.
 
-    Each of ``rules`` has its ``text``, as the context bar's, the ``label`` of its bracket,
-    which is the text without the stretch, and the stretch's ends, a number or a level and
-    None where it is open. ``held`` says whether the fit holds the curve to them anywhere, None
-    where it keeps no record. ``found`` is the search for each change point with a place. A rule
-    on a stretch is left out where the term's levels are not drawn in its order.
+    Each of ``rules`` is a ``_marks`` entry. ``held`` says whether the fit holds the curve to
+    them anywhere, None where it keeps no record. ``found`` is the search for each change point
+    with a place. ``declared`` is the rules and points as a ``"rules"`` change takes them.
     """
     name = term.name
-
-    def end(x: Any) -> float | str | None:
-        if x is None:
-            return None
-        return float(x) if term.levels is None else str(_level_texts([x], term.levels)[0])
-
-    def text(rule: ConstraintSpec) -> str:
-        return _drawn_text(model, name, ConstraintRules((rule,)))
-
     if isinstance(model, LSSModelView):
         found = found_change_points(model._fitted)
     else:
         found = reports(model)
-    spec = model._specs.get(name)
-    in_order = not isinstance(spec, OrderedCategorical) or _ordered_axis(spec, term) is not None
     return {
-        "rules": [
-            {
-                "text": text(rule),
-                "label": text(replace(rule, lo=None, hi=None)),
-                "lo": end(rule.lo),
-                "hi": end(rule.hi),
-            }
-            for rule in _fitted_rules(model, name)
-            if not rule.change_points  # a path fit searches for none
-            and (in_order or rule.lo is None is rule.hi)
-        ],
+        # A path fit searches for no change point.
+        "rules": _marks(
+            model, term, (r for r in _fitted_rules(model, name) if not r.change_points)
+        ),
         "held": _held(model, name),
         "found": [
             report.to_dict()
             for report in found
             if report.position is not None and name in map(str, report.terms)
         ],
+        "declared": declared_data(model, term, model._specs[name]),
+    }
+
+
+def waiting_marks(
+    model: Any, term: EditableTerm, draft: Any, shown: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The ``marks`` and ``points`` of ``shown``, the term's payload, as ``draft`` changes them.
+
+    A rule or a point that is not in force is ``waiting``, and its place may be one to find.
+    Empty where the draft changes none.
+    """
+    marks = shown["marks"]
+    in_force, asked = marks["declared"], declared_data(model, term, draft)
+    if asked == in_force:
+        return {}
+    rules: list[dict[str, Any]] = []
+    for rule, data in zip(declared_rules(draft), asked["rules"], strict=True):
+        alone = ConstraintRules((rule,))
+        if data in in_force["rules"]:
+            rules += _marks(model, term, _placed(model, alone))
+        else:
+            rules += ({**mark, "waiting": True} for mark in _marks(model, term, alone))
+    landed = {search["key"]: search["position"] for search in marks["found"]}
+    drawn = {(point["kind"], point["at"]): point for point in shown.get("points", ())}
+    points = []
+    for data in asked["points"]:
+        at = data["at"]
+        kept = drawn.get((data["kind"], landed.get(at["name"]) if isinstance(at, dict) else at))
+        points.append(kept if kept and data in in_force["points"] else {**data, "waiting": True})
+    ends = [end for item in (*asked["rules"], *asked["points"]) for end in item.values()]
+    names = {end["name"] for end in ends if isinstance(end, dict)}
+    found = [search for search in marks["found"] if search["key"] in names]
+    return {"marks": {**marks, "rules": rules, "found": found, "declared": asked}, "points": points}
+
+
+def _marks(model: Any, term: EditableTerm, rules: Iterable[ConstraintSpec]) -> list[dict[str, Any]]:
+    """Each rule's bracket: its ``text``, as the context bar's, the ``label``, which is the text
+    without the stretch, and the stretch's ends (``end_data``).
+
+    A rule on a stretch is left out where the term's levels are not drawn in its order.
+    """
+
+    def text(rule: ConstraintSpec) -> str:
+        return drawn_text(model, term.name, ConstraintRules((rule,)))
+
+    spec = model._specs.get(term.name)
+    in_order = not isinstance(spec, OrderedCategorical) or _ordered_axis(spec, term) is not None
+    return [
+        {
+            "text": text(rule),
+            "label": text(replace(rule, lo=None, hi=None)),
+            "lo": end_data(rule.lo, term),
+            "hi": end_data(rule.hi, term),
+        }
+        for rule in rules
+        if in_order or rule.lo is None is rule.hi
+    ]
+
+
+def end_data(x: Any, term: EditableTerm) -> float | str | dict[str, Any] | None:
+    """A stretch's end or a point's place as plain data (``staging.stage_structural``)."""
+    if isinstance(x, ChangePoint):
+        within = None if x.within is None else [end_data(side, term) for side in x.within]
+        return {"find": within, "name": x._key}
+    if x is None:
+        return None
+    return float(x) if term.levels is None else str(_level_texts([x], term.levels)[0])
+
+
+def declared_data(model: Any, term: EditableTerm, spec: Any) -> dict[str, list[dict[str, Any]]]:
+    """The rules and points ``spec`` declares, as a ``"rules"`` change takes them."""
+    rules = []
+    for declared in declared_rules(spec):
+        rule = as_drawn(model, term.name, declared)
+        data = {"kind": rule.kind, "lo": end_data(rule.lo, term), "hi": end_data(rule.hi, term)}
+        extra = {
+            "bounds": rule.bounds and list(rule.bounds),
+            "per": rule.per,
+            "interactions": rule.interactions,
+            "against": rule.against and rule.against.label,
+        }
+        rules.append(data | {key: value for key, value in extra.items() if value})
+    points = getattr(spec, "_points", ())
+    return {
+        "rules": rules,
+        "points": [{"kind": point.kind, "at": end_data(point.at, term)} for point in points],
     }
 
 
@@ -235,7 +306,7 @@ def _held_payload(model: Any, interaction: str) -> dict[str, Any]:
     ]
     clauses = [
         f"held with {column_of(model, name)}: "
-        + _drawn_text(model, name, rules_of(model._specs[name])._alone())
+        + drawn_text(model, name, rules_of(model._specs[name])._alone())
         for name in owners
     ]
     return {
@@ -246,11 +317,16 @@ def _held_payload(model: Any, interaction: str) -> dict[str, Any]:
     }
 
 
-def _drawn_text(model: Any, name: str, rules: ConstraintRules) -> str:
+def drawn_text(model: Any, name: str, rules: ConstraintRules) -> str:
     """``rules`` as they read on the curve term ``name`` draws."""
     if display_for(model, name) is not INVERSE_THETA:
         return rules.describe()
     return " & ".join(_on_overdispersion(rule) for rule in rules)
+
+
+def as_drawn(model: Any, name: str, rule: ConstraintSpec) -> ConstraintSpec:
+    """A rule of term ``name`` on the curve it draws; or, of one on that curve, the term's own."""
+    return _inverted(rule) if display_for(model, name) is INVERSE_THETA else rule
 
 
 _MIRRORED = {
@@ -262,7 +338,14 @@ _MIRRORED = {
 
 
 def _on_overdispersion(rule: ConstraintSpec) -> str:
-    """A rule on θ as it reads on the curve a theta term draws, the overdispersion 1/θ.
+    """A rule on θ as it reads on the curve a theta term draws, the overdispersion 1/θ."""
+    rule = _inverted(rule)
+    rounded = rule.bounds and tuple(x and float(f"{x:.3g}") for x in rule.bounds)
+    return replace(rule, bounds=rounded).describe()
+
+
+def _inverted(rule: ConstraintSpec) -> ConstraintSpec:
+    """The rule on 1/θ that one on θ is, or the other way.
 
     A rule holds on the linear predictor, log θ, and log(1/θ) = -log θ. So a
     direction swaps, and so does a curvature, as it reads on the log scale the
@@ -271,20 +354,13 @@ def _on_overdispersion(rule: ConstraintSpec) -> str:
     1/θ ratios in [1/(1 + up), 1/(1 - down)]. A step's distance and stretch, and
     a rule's reach, read the same on either curve.
     """
-    reach = ".with_interactions" if rule.interactions else ""
-    if rule.kind in _MIRRORED:
-        return rule.describe().replace(rule.kind, _MIRRORED[rule.kind], 1)
-    if rule.kind == "cap" and rule.bounds is not None:
-        floor, ceiling = (
-            side if side is None else f"{1.0 / side:.3g}" for side in rule.bounds[::-1]
-        )
-        return f"cap({floor}, {ceiling}{rule._against_text()}){reach}"
-    if rule.kind == "max_step" and rule.bounds is not None:
-        up, down = rule.bounds
-        rise, fall = down / (1.0 - down), up / (1.0 + up)
-        per, stretch = rule._per_text(), rule._stretch_text()
-        return f"max_step({rise:.3g}, {fall:.3g}{per}){stretch}{reach}"
-    return rule.describe()
+    bounds = rule.bounds
+    if rule.kind == "cap" and bounds is not None:
+        bounds = tuple(side and 1.0 / side for side in bounds[::-1])
+    if rule.kind == "max_step" and bounds is not None:
+        up, down = bounds
+        bounds = down / (1.0 - down), up / (1.0 + up)
+    return replace(rule, kind=_MIRRORED.get(rule.kind, rule.kind), bounds=bounds)
 
 
 __all__ = ["TermRows", "holds_rules", "marks_payload", "point_payload", "rule_payload", "term_rows"]

@@ -1,0 +1,242 @@
+"""A change to a term's rules, jumps and kinks: it waits, is refitted and is taken back."""
+
+import functools
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import superglm as sg
+from superglm.editor import EditorSession
+from superglm.editor.errors import EditorValueError
+from superglm.editor.payloads import pending_payload, session_payload
+from superglm.features.constraint import ConstraintRules, rules_of
+from tests._lss_editor_fixtures import FitCase, open_case
+
+C = sg.Constraint.fit
+TURN = {"find": [2, 8], "name": "turn"}
+FALLS_THEN_RISES = [{"kind": "decreasing", "hi": TURN}, {"kind": "increasing", "lo": TURN}]
+CAP = {"kind": "cap", "bounds": [0.8, 1.25]}
+
+
+def _change(*rules, points=()):
+    return {"rules": list(rules), "points": list(points)}
+
+
+@functools.cache
+def _rows(n=1500):
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame({"x": rng.uniform(0, 10, n), "z": rng.uniform(0, 10, n)})
+    X["band"], X["area"] = rng.choice(list("ABCDE"), n), rng.choice(list("PQR"), n)
+    mean = np.exp(0.05 * (X.x - 5) ** 2 + 0.6 * (X.z >= 4) + 0.5 * (X.area == "R"))
+    return X, rng.gamma(4.0, mean / 4.0)
+
+
+def _model(**declared):
+    band = sg.OrderedCategorical(order=list("ABCDE"), basis=sg.Spline(kind="ps", k=6))
+    terms = {"x": sg.s("x", k=8), "z": sg.s("z", k=8), "area": sg.cat("area")}
+    terms = terms | {"band": sg.term("band", band)} | declared
+    return sg.SuperGLM(family="gamma", spline_penalty=1.0, terms=list(terms.values()))
+
+
+@functools.cache
+def _fit():
+    return _model().fit(*_rows())
+
+
+def _open(model=None):
+    return EditorSession.from_model(model or _fit(), train_data=_rows())
+
+
+@functools.cache
+def _lss():
+    X, y = _rows()
+    family, y = sg.NegativeBinomialLS(), np.round(y)
+    model = sg.SuperLSS(
+        family, family.mean(sg.s("x", k=6), sg.cat("area")), family.theta(sg.s("x", k=6))
+    ).fit_reml(X, y)
+    return FitCase(model, X, y, None, None)
+
+
+def _waiting(session, term):
+    pending = session_payload(session)[term]["pending"]
+    rules = [(rule["label"], rule.get("waiting", False)) for rule in pending["marks"]["rules"]]
+    return rules + [(point["kind"], point.get("waiting", False)) for point in pending["points"]]
+
+
+@pytest.mark.parametrize(
+    ("term", "change", "label", "waits"),
+    [
+        (
+            "x",
+            _change(*FALLS_THEN_RISES),
+            "set decreasing.below(change_point(within=(2, 8))) & "
+            "increasing.above(change_point(within=(2, 8))) in x",
+            [("decreasing", True), ("increasing", True)],
+        ),
+        (
+            "z",
+            _change(
+                {"kind": "increasing"},
+                points=[{"kind": "jump", "at": {"find": None}}, {"kind": "kink", "at": 7}],
+            ),
+            "set increasing & jump at change_point() & kink at 7 in z",
+            [("increasing", True), ("jump", True), ("kink", True)],
+        ),
+        (
+            "band",
+            _change({"kind": "increasing", "lo": "B", "hi": "D"}),
+            "set increasing.within('B', 'D') in band",
+            [("increasing", True)],
+        ),
+        ("area", _change(CAP), "set cap(0.8, 1.25) in area", [("cap(0.8, 1.25)", True)]),
+    ],
+)
+def test_a_change_waits_and_its_refit_is_the_model_its_python_declares(term, change, label, waits):
+    X, y = _rows()
+    session = _open()
+    session.select_indices(term, [0])
+    session.shift(term, 0.1)
+    step = session.stage_structural("rules", term, change)
+
+    assert step.label == label
+    assert _waiting(session, term) == waits
+    (waiting,) = json.loads(json.dumps(pending_payload(session)))
+    declared = eval(waiting["params"]["python"], {"sg": sg})
+
+    session.refit_pending()
+    expected = _model(**{term: declared}).fit(X, y)
+    np.testing.assert_allclose(session.model.predict(X), expected.predict(X), rtol=1e-6)
+    payload = session_payload(session)[term]
+    assert payload["marks"]["rules"] or payload["points"]
+    assert len(payload["marks"]["found"]) == ("find" in str(change))
+    # The refit restructured the term, so its hand edit is gone until it is undone.
+    assert session.edited_terms() == [] and "marks" not in payload["pending"]
+    session.undo()
+    assert session.edited_terms() == [term] and _waiting(session, term) == waits
+    session.undo()
+    assert session.pending == []
+    session.redo()
+    session.redo()
+    assert session_payload(session)[term]["rules"] == payload["rules"]
+    assert [item["message"] for item in session.editor_history_records()][1] == label
+
+
+@pytest.mark.parametrize("rules_first", [False, True])
+@pytest.mark.parametrize(
+    ("operation", "term", "params", "keeps"),
+    [
+        ("knots", "x", {"count": 9, "strategy": "uniform"}, lambda spec: spec.n_knots == 9),
+        ("basis", "x", {"kind": "ps"}, lambda spec: isinstance(spec, sg.PSpline)),
+        ("special", "band", {"levels": ["A"]}, lambda spec: spec._special_display == ["A"]),
+        ("collapse", "area", {"levels": ["P", "Q"]}, lambda spec: "P+Q" in spec._levels),
+    ],
+)
+def test_a_rules_change_joins_another_whichever_comes_first(
+    operation, term, params, keeps, rules_first
+):
+    rules = {"x": FALLS_THEN_RISES, "band": [{"kind": "increasing"}], "area": [CAP]}[term]
+    points = [{"kind": "jump", "at": 4}] if term == "x" else []
+    session = _open()
+    changes = [(operation, params), ("rules", _change(*rules, points=points))]
+    for name, change in reversed(changes) if rules_first else changes:
+        session.stage_structural(name, term, change)
+    session.refit_pending()
+    spec = session.model._specs[term]
+    assert keeps(spec)
+    assert [rule.kind for rule in rules_of(spec)] == [rule["kind"] for rule in rules]
+    assert [point.at for point in getattr(spec, "_points", ())] == [4.0] * len(points)
+
+
+def test_shaped_ranges_and_rules_refuse_each_other_and_say_what_to_do():
+    shape = "shape", "x", {"lo": 6, "hi": 8, "degree": 0}
+    rule = "rules", "x", _change({"kind": "flat", "lo": 6, "hi": 8})
+    for first, second, sentence in [
+        (shape, rule, "'x' has shaped ranges, which take no rule, jump or kink; undo the ranges"),
+        (rule, shape, "Remove the term's shape constraint to add shaped ranges."),
+    ]:
+        session = _open()
+        session.stage_structural(*first)
+        with pytest.raises(EditorValueError, match=sentence):
+            session.stage_structural(*second)
+
+
+def test_a_rule_taken_off_leaves_the_others_as_they_are():
+    X, y = _rows()
+    turn = sg.change_point()
+    rules = C.decreasing.below(turn) & C.increasing.above(turn)
+    against = C.cap(0.5, 2.0, against=_fit()) & C.max_step(0.5, per=1)
+    terms = {"x": sg.s("x", k=8, constraint=rules & against), "z": sg.s("z", k=8).jump(at=4)}
+    session = _open(_model(**terms).fit(X, y))
+    marks = session_payload(session)["x"]["marks"]
+    change = json.loads(json.dumps(marks["declared"]))
+    assert change["rules"].pop()["kind"] == "max_step"
+
+    step = session.stage_structural("rules", "x", change)
+    assert step.label == "take off max_step(0.5, per=1) in x"
+    pending = session_payload(session)["x"]["pending"]
+    # The turn is drawn where the fit put it, and the cap is the one it was.
+    assert pending["marks"]["rules"] == marks["rules"][:-1]
+    assert pending["marks"]["found"] == marks["found"]
+    kept = ConstraintRules((rules & against).rules[:-1])
+    assert rules_of(step.draft_spec).describe() == kept.describe()
+    changed = change["rules"][2] | {"bounds": [0.9, 1.1]}
+    with pytest.raises(EditorValueError, match="A cap against another curve is set in code"):
+        session.stage_structural("rules", "x", _change(changed))
+
+    session.stage_structural("rules", "x", _change())
+    assert session_payload(session)["x"]["pending"]["marks"]["found"] == []
+    session.stage_structural("rules", "z", _change())
+    session.refit_pending()
+    assert not rules_of(session.model._specs["x"]) and not session.model._specs["z"]._points
+
+
+def test_a_rule_holds_on_the_curve_a_theta_term_draws():
+    session = open_case(_lss())
+    step = session.stage_structural("rules", "theta:x", _change({"kind": "increasing"}, CAP))
+    assert step.label == "set increasing & cap(0.8, 1.25) in theta:x"
+    session.stage_structural("rules", "mean:area", _change(CAP))
+    session.refit_pending()
+    payload = session_payload(session)
+    drawn = np.array(payload["theta:x"]["y"])
+    assert payload["theta:x"]["rules"]["text"] == "increasing & cap(0.8, 1.25)"
+    assert (
+        np.all(np.diff(drawn) >= -1e-9) and 0.8 - 1e-6 <= drawn.min() < drawn.max() <= 1.25 + 1e-6
+    )
+    assert payload["mean:area"]["rules"]["text"] == "cap(0.8, 1.25)"
+
+
+@pytest.mark.parametrize(
+    ("term", "change", "sentence"),
+    [
+        ("x", _change({"kind": "increasing", "lo": 20}), "lies outside the feature's range"),
+        ("x", _change({"kind": "increasing", "hi": {"find": [5, 5.01]}}), "0 positions to search"),
+        ("x", _change(points=[{"kind": "jump", "at": 20}]), "has rows on one side of it only"),
+        ("band", _change(points=[{"kind": "jump", "at": "B"}]), "only a spline on a number"),
+        ("area", _change({"kind": "increasing"}), "takes only a cap"),
+        ("area", _change({"kind": "cap"}), "Give each rule its kind and numbers"),
+        ("mean:x", _change({"kind": "increasing", "lo": 20}), "lies outside the feature's range"),
+        ("mean:x", _change(points=[{"kind": "jump", "at": 4}]), "does not fit a jump or a kink"),
+    ],
+)
+def test_what_a_term_cannot_take_is_refused_at_once_in_the_librarys_words(term, change, sentence):
+    session = open_case(_lss()) if ":" in term else _open()
+    with pytest.raises(EditorValueError, match=sentence):
+        session.stage_structural("rules", term, change)
+    assert session.pending == []
+
+
+@pytest.mark.parametrize("term", ["x", "area", "power:x"])
+def test_a_cap_is_refused_where_the_curve_is_not_a_relativity(term):
+    X, y = _rows()
+    family = sg.TweedieLSS()
+    if ":" in term:
+        y = np.where(y < 1, 0, y)
+        model = sg.SuperLSS(family, family.mu(), family.phi(), family.p(sg.s("x", k=4)))
+        session = open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
+    else:
+        terms = [sg.s("x", k=6), sg.cat("area")]
+        session = _open(sg.SuperGLM(family="gaussian", terms=terms).fit(X, y))
+    with pytest.raises(EditorValueError, match="needs? a log link"):
+        session.stage_structural("rules", term, _change(CAP))

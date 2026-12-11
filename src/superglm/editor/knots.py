@@ -27,13 +27,16 @@ from superglm.editor._types import EditableTerm
 from superglm.editor.collapse import _require_not_interaction_parent
 from superglm.editor.errors import EditorValueError
 from superglm.editor.lss.view import column_of, interaction_users
+from superglm.features._change_point_rows import check_combinations
 from superglm.features._spline_penalties import difference_penalty_kind
 from superglm.features._spline_ranges import RangeError
 from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.points import support, to_find
 from superglm.features.rebuild import (
     EDITOR_KNOTS_ATTRIBUTE,
     SHAPE_FROZEN_ATTRIBUTE,
     base_names_level,
+    clone_with_replaced_features,
     declared_spline,
     pristine_basis,
     rebuilt_ordered_spec,
@@ -48,6 +51,7 @@ from superglm.features.spline import (
     _BSplineBase,
     _SplineBase,
 )
+from superglm.model.fit_ops import _validate_rule_fit_conflicts
 
 STRATEGIES = ("uniform", "quantile", "quantile_rows", "quantile_tempered")
 _RULE_TEXT = {
@@ -679,7 +683,9 @@ def _placed_spline(model, name: str, replacement, X, sample_weight, *, raw: bool
     return built
 
 
-def probe_build(model, name: str, replacement, X, sample_weight) -> None:
+def probe_build(
+    model, name: str, replacement, X, sample_weight, *, rules_must_hold: bool = False
+) -> None:
     """Build ``replacement`` on the refit's data as the fit's design compile does, alone.
 
     A spline term, or an ordered term on a spline basis, is compiled as the
@@ -687,8 +693,11 @@ def probe_build(model, name: str, replacement, X, sample_weight) -> None:
     smoothing and weight settings: its knots placed, its shaped ranges
     certified, its penalty, shrinkage and smoothing policy built. So a change
     the fit would refuse is refused when it is staged. Other terms have
-    nothing to place. A build the library refuses raises its own error.
+    nothing to place. A build the library refuses raises its own error. With
+    ``rules_must_hold``, so does a rule the link or the knots cannot hold.
     """
+    if rules_must_hold:
+        _validate_rule_fit_conflicts(clone_with_replaced_features(model, {name: replacement}))
     if not (
         isinstance(replacement, _SplineBase)
         or (isinstance(replacement, OrderedCategorical) and source_spline(replacement) is not None)
@@ -709,7 +718,7 @@ def probe_build(model, name: str, replacement, X, sample_weight) -> None:
     _require_weights_shape(weights, n)
     bindings = getattr(model, "_level_bindings", None)
     with quiet_warnings():
-        compile_predictor_design(
+        compiled = compile_predictor_design(
             frame,
             weights,
             geometry_weight=knot_geometry_weight(weights, model._weight_semantics),
@@ -725,6 +734,11 @@ def probe_build(model, name: str, replacement, X, sample_weight) -> None:
             level_bindings=dict(bindings) if bindings else None,
             physical_rows=model._weight_semantics == PRIOR_WEIGHTS,
         )
+    if rules_must_hold:
+        built: Any = compiled.specs[name]
+        if to_find(built):
+            built._support = support(built, frame.column_array(name), weights)
+        check_combinations({name: built})
 
 
 def _strategy(spline: _SplineBase) -> str:
