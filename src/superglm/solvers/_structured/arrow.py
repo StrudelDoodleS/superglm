@@ -568,9 +568,11 @@ class ArrowBasis(_Kept):
             strip, diagonal = inverse.C @ self.border.T, inverse.d
             pivots, spread = inverse.pivots, inverse.spread
         else:
-            small = inverse  # of any rank
-            values, vectors = np.linalg.eigh(small)
-            root = vectors * np.sqrt(np.maximum(values, 0.0))
+            small = inverse  # of any rank, its root's rounding each coefficient's own
+            size = np.sqrt(np.diagonal(small))
+            size = np.where(size > 0.0, size, 1.0)
+            values, vectors = np.linalg.eigh(small / np.outer(size, size))
+            root = size[:, None] * vectors * np.sqrt(np.maximum(values, 0.0))
             strip, diagonal = np.zeros((count, rows)), np.zeros(count)
             pivots, spread = diagonal, np.zeros((count, held))
         border = self.border @ small @ self.border.T

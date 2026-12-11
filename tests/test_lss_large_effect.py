@@ -1233,6 +1233,16 @@ def test_a_subspace_of_an_arrow_answers_as_its_array(whole):
     assert whole or retained_form(levels, np.ones(COUNT), 1e-9) == (0.0, 0)
 
 
+def test_a_draw_on_a_face_keeps_a_small_variance():
+    """Kills the root of an unscaled covariance, whose rounding a term in large units would draw."""
+    _, held, _ = _subspace(False)
+    others = held.small_indices
+    sizes = np.geomspace(1e-12, 1.0, len(others))
+    small = (np.eye(len(others)) + 0.5) * np.outer(sizes, sizes)
+    root = replace(held, border=np.eye(len(others))).lifted(small).draws(np.eye(held.shape[0]))
+    np.testing.assert_allclose((root.T @ root)[np.ix_(others, others)], small, rtol=1e-12)
+
+
 @pytest.mark.parametrize("whole", [True, False])
 def test_a_face_of_an_arrow_is_read_as_full_matrices_are(whole, monkeypatch):
     """The certificate's bound on it, its part of a score and what its endpoint derivative reads.
