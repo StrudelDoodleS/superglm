@@ -405,7 +405,8 @@ def _cap(lo: float | None, hi: float | None, *, against: Any = None) -> Constrai
     ``against`` is a fitted ``SuperGLM`` or ``SuperLSS``, whose term of the same name is
     read, or a table (a dict or a pandas Series) from the input's values, bands or levels
     to relativities. Both curves are measured from the same reference on the rows fitted:
-    the average of a spline, the base level of a factor.
+    the average of a spline, the base level of a factor. On an interaction it is a model with an
+    interaction of the same two terms or, for two factors, a table by pairs of levels.
     """
     if lo is None and hi is None:
         raise ValueError("cap(None, None) bounds nothing; give a floor, a ceiling or both")

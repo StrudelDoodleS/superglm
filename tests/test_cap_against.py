@@ -389,9 +389,12 @@ def test_superlss_refuses_rather_than_drops_the_cap():
 
 
 def test_what_against_refuses():
-    rule = C.cap(0.9, 1.1, against={"B": 1.1, "C": 1.2})
+    rule, up = (C.cap(*ends, against={"B": 1.1, "C": 1.2}) for ends in [(0.9, 1.1), (1, None)])
     by_area = sg.SuperGLM(family="gaussian", terms=[sg.cat("area")]).fit(*_areas(2, EFFECTS))
     gaps = pd.Series([1, 2], index=pd.IntervalIndex.from_tuples([(0, 1), (2, 3)]))
+    age, area = sg.s("age"), sg.cat("area")
+    terms = [age, area, sg.interaction(age, area, constraint=rule)]
+    crossed = sg.SuperGLM(family="gamma", link="log", terms=terms)
     for error, message, write in [
         (TypeError, "got 'last year'", lambda: C.cap(0.9, 1.1, against="last year")),
         (ValueError, "two or more", lambda: C.cap(0.9, 1.1, against={})),
@@ -399,10 +402,12 @@ def test_what_against_refuses():
         (ValueError, "that meet", lambda: C.cap(0.9, 1.1, against=gaps)),
         (RuntimeError, "Not fitted", lambda: C.cap(0.9, 1.1, against=sg.SuperGLM())),
         (ValueError, "drop .with_interactions", lambda: rule.with_interactions),
+        (ValueError, "nothing to follow on the mean", lambda: crossed.fit(*_claims(8, 8)[:2])),
+        (ValueError, "at most one cap", lambda: sg.interaction(age, area, constraint=rule & rule)),
         (
             ValueError,
-            "nothing after",
-            lambda: sg.interaction(sg.s("a"), sg.cat("b"), constraint=rule),
+            "only be what it is against",
+            lambda: sg.interaction(age, area, constraint=up),
         ),
         (ValueError, "has no curve for this term", lambda: _fit(rule)),
         (ValueError, "needs a relativity for the base level, 'A'", lambda: _levels(rule)),

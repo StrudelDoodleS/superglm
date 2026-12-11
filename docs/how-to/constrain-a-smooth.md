@@ -255,7 +255,50 @@ The band is 10% either side of last year's curve.
 
 A cap that no curve meets is refused before the fit, with how far the closest one
 misses, and so is a term last year's model does not have. `against=` holds the
-term alone, so `.with_interactions` and a rule on an interaction refuse it.
+term alone, so `.with_interactions` refuses it.
+
+### A cap against last year's interaction
+
+An interaction takes the same cap, and follows last year's interaction of the
+same two terms. Here the extra the model predicts for the young in powerful cars
+may not move more than 10% from last year's:
+
+```python
+import superglm as sg
+
+rng = np.random.default_rng(9)
+cars = pd.DataFrame(
+    {"age": rng.uniform(18.0, 80.0, 20_000), "power": rng.uniform(4.0, 12.0, 20_000)}
+)
+young = np.exp(-(cars["age"] - 18.0) / 10.0)
+y_last = rng.poisson(np.exp(-0.5 + 0.3 * young * (cars["power"] - 8.0) / 4.0))
+y_this = rng.poisson(np.exp(-0.5 + 1.0 * young * (cars["power"] - 8.0) / 4.0))
+
+age, power = sg.s("age"), sg.s("power")
+terms = [age, power, sg.interaction(age, power)]
+last_year = sg.SuperGLM(family="poisson", terms=terms).fit_reml(cars, y_last)
+
+rule = C.cap(0.9, 1.1, against=last_year)
+terms = [age, power, sg.interaction(age, power, constraint=rule)]
+model = sg.SuperGLM(family="poisson", terms=terms).fit_reml(cars, y_this)
+
+now, then = (m.reconstruct_feature("age:power")["relativity"] for m in (model, last_year))
+(now / then).min(), (now / then).max()  # inside 0.9 and 1.1
+```
+
+- The cap is on the interaction alone, whatever the two terms' own relativities
+  do, and holds at every pair of values inside the fitted range.
+- Last year's interaction is measured as this year's is printed: it averages 1.0
+  over the rows being fitted along a spline or an ordered term, and is 1.0 at a
+  factor's base level and outside a stretch.
+- It may have other knots, other base levels, or its two terms in the other
+  order. A pair of terms it does not cross and a stretch it is not on are refused
+  before the fit, and so is a level of a spline's factor that it lacks. A pair of two
+  factors' levels that it has no estimate for is left free, with a warning that names it.
+- A level or a pair with no rows being fitted is 1.0, whatever last year's says.
+- For two factors, `against=` also takes a table by pairs of levels, in the order
+  of the two terms, such as `{("North", "diesel"): 1.15, ("South", "diesel"): 0.9}`.
+  A pair with a base level is 1.0.
 
 ### A limit on the slope
 

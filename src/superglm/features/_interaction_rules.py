@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 
 from superglm._roundoff import SQRT_EPS
 from superglm.features._reach import _CLEARANCE, _REACH_INTERVALS, _solver_map
-from superglm.features._shape_rule_rows import clamped_coefficients, knot_rounding
+from superglm.features._shape_rule_rows import clamped_coefficients, knot_rounding, rows_beside
 from superglm.features._stretch import _inside
 from superglm.features.constraint import (
     DIFFERENCES_KINDS,
@@ -32,7 +32,12 @@ from superglm.features.constraint import (
     ConstraintSpec,
     rules_of,
 )
+from superglm.features.given_curve import refuse_unmeetable
 from superglm.types import GroupSlice, LinearConstraintSet
+
+# A pair of levels that the other interaction lacks is free this far from 1.0, on the log scale:
+# one with no response this year has no estimate to stop at.
+_LEFT_FREE = np.log(1000.0)
 
 
 def interaction_rules(
@@ -46,8 +51,10 @@ def interaction_rules(
     """
     rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
     on = f"interaction '{parents[0]}:{parents[1]}'"
+    if sum(rule.against is not None for rule in rules) > 1:
+        raise ValueError(f"give at most one cap with against= on {on}")
     for rule in rules:
-        whole = rule.stretch == (None, None) and not (rule.per or rule.against or rule.interactions)
+        whole = rule.stretch == (None, None) and not rule.interactions
         if not whole or rule.kind not in (*DIFFERENCES_KINDS, "cap", "max_step"):
             raise ValueError(
                 f"{rule!r} is on {on}, which takes increasing_differences, "
@@ -57,9 +64,10 @@ def interaction_rules(
             )
         for parent, stretch in stretches.items():
             if stretch is None and rule.kind == "cap" and 1.0 in (rule.bounds or ()):
+                only = "1.0" if rule.against is None else "what it is against"
                 raise ValueError(
                     f"{rule.describe()} on {on} has a bound at 1.0, and the interaction averages "
-                    f"1.0 along {parent!r}, so it could only be 1.0 everywhere. Put {parent!r} on "
+                    f"1.0 along {parent!r}, so it could only be {only} everywhere. Put {parent!r} on "
                     "a stretch, as in interaction(age.below(30), other, constraint=...), which "
                     "makes the interaction 1.0 outside it, or move the bound away from 1.0"
                 )
@@ -108,39 +116,68 @@ class Side(NamedTuple):
     rises: NDArray | None  # each such number less the one before it; None: the input has no order
     to_basis: NDArray  # the interaction's own coefficients along the input to that basis
     levels: bool = False  # an ordered term, whose rises are its steps from level to level
+    spans: NDArray | None = None  # along a curve, how far along the input each rise takes
+    given: NDArray | None = None  # beside ``values``, the other interaction a cap is against
+
+    def limits(self, rule: ConstraintSpec) -> NDArray | None:
+        """The least and the most a ``max_step`` lets each rise be; None where it limits none."""
+        if self.levels:
+            up, down = cast(Any, rule.bounds)
+            return np.array([[np.log(1.0 - down)], [np.log(1.0 + up)]])
+        return None if rule.per is None or self.spans is None else np.outer(rule._slope, self.spans)
 
 
-def spline_coefficients(spline: Any, lo: float, hi: float, intervals: int = 1) -> NDArray:
+def spline_coefficients(
+    spline: Any, lo: float, hi: float, intervals: int = 1
+) -> tuple[NDArray, NDArray]:
     """Rows on ``spline``'s raw basis: its curve's B-spline coefficients on knots inside [lo, hi].
 
-    Each interval is cut until there are ``intervals``.
+    Each interval is cut until there are ``intervals``. Also returns the knots.
     """
     beside = knot_rounding(spline._knots)
     inner = spline._knots[(spline._knots > lo + beside) & (spline._knots < hi - beside)]
     parts = math.ceil(intervals / (inner.size + 1))
     ends = np.concatenate([[lo], inner, [hi]])
-    return clamped_coefficients(spline._raw_basis_matrix, ends, spline.degree, parts)[0]
+    return clamped_coefficients(spline._raw_basis_matrix, ends, spline.degree, parts)
 
 
 def spline_side(
     spec: Any,
     spline: Any,
     to_basis: NDArray,
-    coefficients: Callable[[int], NDArray],
+    coefficients: Callable[[int], tuple[NDArray, NDArray]],
     scored: Callable[[NDArray], NDArray],
+    given: Any = None,
+    places: Any = (),
 ) -> Side:
     """The side of a term read through ``spline``: its curve, or an ordered term's levels.
 
-    ``coefficients(intervals)`` reads the curve's B-spline coefficients and ``scored(x)`` its
-    values. Past a stretch's end the table is 1.0, so the step to it is among the rises.
+    ``coefficients(intervals)`` reads the curve's B-spline coefficients, with their knots, and
+    ``scored(x)`` its values. Past a stretch's end the table is 1.0, so the step to it is among
+    the rises. The curve's slope is a spline on the same knots, and its coefficients are the rises
+    over the knots each spans, by the degree (de Boor, *A Practical Guide to Splines*, ch. X).
     """
     if spec._term_kind == "ordered":
         values = level_rows(spec, spline, scored)
-        return Side(values, np.diff(values, axis=0), to_basis, levels=True)
+        beside = None if given is None else np.array([*given.values()])
+        return Side(values, np.diff(values, axis=0), to_basis, levels=True, given=beside)
     stretch = spline._stretch_inside
     ends = (0, 0) if stretch is None else tuple(map(int, np.isfinite(stretch[:2])))
-    rises = np.diff(np.pad(coefficients(1), (ends, (0, 0))), axis=0)
-    return Side(coefficients(_REACH_INTERVALS), rises, to_basis)
+    own, knots = coefficients(1)
+    rises = np.diff(np.pad(own, (ends, (0, 0))), axis=0)
+    p = spline.degree
+    spans = np.pad((knots[p + 1 : -1] - knots[1 : -p - 1]) / p, ends)
+    for side, held, end in zip((0, -1), places, stretch or ()):
+        if np.isfinite(held) and np.isfinite(end):
+            # From there the curve fades to 1.0, at most 1.5 times as steep as a line.
+            spans[side] = abs(end - held) / 1.5
+    values, beside = coefficients(_REACH_INTERVALS)[0], None
+    if given is not None:
+        knots = np.concatenate([spline._knots, np.clip(places, spline._lo, spline._hi)])
+        values, beside = rows_beside(
+            scored, knots, spline.degree, spline._lo, spline._hi, given, _REACH_INTERVALS
+        )
+    return Side(values, rises, to_basis, spans=spans, given=beside)
 
 
 def level_rows(spec: Any, spline: Any, scored: Callable[[NDArray], NDArray]) -> NDArray:
@@ -153,13 +190,13 @@ def level_rows(spec: Any, spline: Any, scored: Callable[[NDArray], NDArray]) -> 
     return rows if stretch is None else rows * _inside(at, *stretch)[:, None]
 
 
-def level_side(levels: Sequence[Hashable], level: Hashable) -> Side:
+def level_side(levels: Sequence[Hashable], level: Hashable, given: Any = None) -> Side:
     """A categorical's side of the table of one of its ``levels``, the base's being 1.0.
 
     Two levels are in the order they are listed in, whichever is the base.
     """
     rises = np.array([[1.0 if level == levels[1] else -1.0]]) if len(levels) == 2 else None
-    return Side(np.eye(1), rises, np.eye(1))
+    return Side(np.eye(1), rises, np.eye(1), given=None if given is None else given[level][None, :])
 
 
 def attach_interaction_rows(
@@ -177,6 +214,7 @@ def attach_interaction_rows(
         sides = ispec._rule_sides(group.level, specs)
         _refuse_unordered(group.feature_name, rules, ispec.parent_names, sides)
         rows = _table_rows(rules, sides, _solver_map(matrix))
+        refuse_unmeetable(group.name, ispec, rows)
         if rows.n_constraints:
             group.monotone_engine, group.constraints = "qp", rows
 
@@ -186,11 +224,12 @@ def _refuse_unordered(
 ) -> None:
     """Refuse a rule that needs an order the interaction's inputs do not have."""
     for rule in rules:
-        if rule.kind == "max_step" and not any(side.levels for side in sides):
+        if rule.kind == "max_step" and all(side.limits(rule) is None for side in sides):
             raise ValueError(
                 f"Interaction {name!r}: {rule.describe()} limits the step between adjacent levels "
                 "of an ordered term, and neither input is one. Declare one with "
-                "OrderedCategorical, or use cap"
+                "OrderedCategorical, give the distance along a spline that the limit is for, as "
+                "in max_step(0.1, per=1), or use cap"
             )
         for parent, side in zip(parents, sides, strict=True):
             if rule.kind in DIFFERENCES_KINDS and side.rises is None:
@@ -211,27 +250,32 @@ def _table_rows(
     """
     first, second = sides
     # Along the first input, along the second, and the least their product may be.
-    blocks: list[tuple[Any, Any, float]] = []
+    tables: list[tuple[Any, Any, Any]]
+    blocks: list[tuple[Any, Any, Any]] = []
     for rule in rules:
         if rule.kind in DIFFERENCES_KINDS:
             sign = 1.0 if rule.kind == "increasing_differences" else -1.0
             blocks.append((sign * cast(NDArray, first.rises), second.rises, 0.0))
             continue
-        low, high = cast(Any, rule.bounds)
-        tables: list[tuple[Any, Any]] = [(first.values, second.values)]
-        if rule.kind == "max_step":
-            low, high = 1.0 - high, 1.0 + low
-            steps = (first.rises, second.values), (first.values, second.rises)
-            tables = [pair for side, pair in zip(sides, steps, strict=True) if side.levels]
-        for along, across in tables:
-            if low is not None:
-                blocks.append((along, across, np.log(low)))
-            if high is not None:
-                blocks.append((-along, across, -np.log(high)))
+        if rule.kind == "cap":
+            shift: Any = 0.0
+            if rule.against is not None:
+                shift = cast(NDArray, first.given) @ cast(NDArray, second.given).T
+            tables = [(first.values, second.values, rule._log_bounds[:, None, None] + shift)]
+        else:
+            along, across = first.limits(rule), second.limits(rule)
+            tables = [] if along is None else [(first.rises, second.values, along[:, :, None])]
+            tables += [] if across is None else [(first.values, second.rises, across)]
+        for a, c, (least, most) in tables:
+            blocks += [(a, c, least), (-a, c, -most)]
     A = np.vstack([np.kron(a @ first.to_basis, c @ second.to_basis) for a, c, _ in blocks])
-    b = np.repeat([least for *_, least in blocks], [len(a) * len(c) for a, c, _ in blocks])
+    b = np.concatenate([np.broadcast_to(d, (len(a), len(c))).ravel() for a, c, d in blocks])
+    b = np.where(np.isnan(b), -_LEFT_FREE, b)
     A = A if onto is None else A @ onto
     scale = np.max(np.abs(A), axis=1)
-    keep = scale > SQRT_EPS * np.max(scale, initial=0.0)
-    A, b, scale = A[keep], b[keep], scale[keep]
-    return LinearConstraintSet(A / scale[:, None], np.minimum(b, -_CLEARANCE) / scale)
+    keep = (scale > SQRT_EPS * np.max(scale, initial=0.0)) | (b > 0.0)
+    keep &= b > -np.inf
+    # Rows against another interaction keep the log scale, as ``spline_cap_rows`` does.
+    A, b, scale = A[keep], b[keep], np.ones_like(scale[keep]) if rules.against else scale[keep]
+    b = np.where(b > 0.0, b, np.minimum(b, -_CLEARANCE))
+    return LinearConstraintSet(A / scale[:, None], b / scale)

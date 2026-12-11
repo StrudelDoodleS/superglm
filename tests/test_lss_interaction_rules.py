@@ -61,6 +61,28 @@ def test_a_rule_holds_on_a_parameter(book, parameter, discrete):
     assert 0.09 < gap <= np.log(1.05 / 0.95) + TOL
 
 
+@pytest.mark.parametrize("parameter, discrete", [("mean", False), ("scale", True)])
+def test_a_cap_follows_the_same_parameters_interaction(book, parameter, discrete):
+    """Last year's sexes are this year's the other way round; a curve averages 1.0 over the rows."""
+    df, y = book
+    last = df.assign(s=df.s.map({"F": "M", "M": "F"}))
+    old = _model(parameter, None, None).fit_reml(last, y)
+
+    def over_last(rule):
+        model = _model(parameter, None, rule, discrete=discrete).fit_reml(df, y)
+        gaps = []
+        for each in (model, old):
+            rows = pd.DataFrame({"x": np.append(XS, df.x), "z": 3.0})
+            female, male = (each.predict_link(rows.assign(s=sex))[parameter] for sex in "FM")
+            gap = male.to_numpy() - female.to_numpy()
+            gaps.append(gap[:61] - gap[61:].mean())
+        return np.exp(gaps[0] - gaps[1])
+
+    assert np.ptp(over_last(None)) > 0.5
+    held = over_last(C.cap(0.9, 1.1, against=old))
+    assert 0.9 * (1 - TOL) <= held.min() < 0.91 and 1.09 < held.max() <= 1.1 * (1 + TOL)
+
+
 def test_the_summary_says_what_each_rule_did(book):
     df, y = book
     loose = C.cap(0.01, 100)

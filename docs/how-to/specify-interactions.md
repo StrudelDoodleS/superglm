@@ -496,7 +496,7 @@ model = sg.SuperGLM(
 model.fit_reml(df, y)
 ```
 
-There are four rules, which join with `&`:
+The rules join with `&`:
 
 | Rule | What it says | It needs |
 |---|---|---|
@@ -504,6 +504,7 @@ There are four rules, which join with `&`:
 | `C.increasing_differences` | The ratio only rises | The same |
 | `C.cap(lo, hi)` | No cell of the interaction is below `lo` or above `hi`; `None` leaves a side open | A log link |
 | `C.max_step(up, down)` | No step of the interaction between neighbouring bands is more than `up` up or `down` down | A log link, and an ordered term |
+| `C.max_step(up, down, per=d)` | The same, and along a spline no more than that for each distance `d` | A log link, and a spline or an ordered term |
 
 A rule goes on an interaction of splines, ordered terms and factors, on the
 whole of them or on a stretch, and on any parameter of a `SuperLSS` model. For a
@@ -573,7 +574,9 @@ The interaction's own relativity in Corsica, by the driver's age. The dashed lin
 ```
 
 A cap bounds the interaction's own relativities. The main effects multiply on
-top, so it does not cap a prediction.
+top, so it does not cap a prediction. With `against=` it is measured from
+[last year's interaction](constrain-a-smooth.md#a-cap-against-last-years-interaction)
+instead of 1.0.
 
 A bound of exactly 1.0, as in `C.cap(1, None)`, says the interaction only ever
 loads. It needs a value where the interaction *is* 1.0. Along a whole spline or
@@ -595,6 +598,18 @@ With age in eight bands, Corsica's prediction against region `R24`'s drops by
 31% from 21-25 to 26-30. With `max_step(0.1)` no step between neighbouring bands
 is more than 10% up or down. The deviance goes from 162,325 to 162,333. Like a
 cap, it is about the interaction: the main effect of the bands steps on top.
+
+Along a spline, say the distance the limit is for:
+
+```python
+sg.interaction(age, region, constraint=C.max_step(0.02, per=1))
+```
+
+In every region, the interaction changes by no more than 2% for each year of
+age, at any age. Where both inputs are splines, the limit holds along each, and
+`per=` counts in that input's own units: on age by vehicle power, 2% for each
+year and 2% for each unit of power. An ordered term's steps are still from each
+level to the next, whatever `per=` is.
 
 ### What the summary says of a rule
 

@@ -34,7 +34,12 @@ from superglm.features._stretch import Ends, margins_on_stretches, placed_stretc
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import rules_of
 from superglm.features.factor_smooth import FactorSmooth
-from superglm.features.given_curve import read_given, refuse_unmeetable, say_free_levels
+from superglm.features.given_curve import (
+    read_given,
+    read_given_crossing,
+    refuse_unmeetable,
+    say_free_levels,
+)
 from superglm.features.interaction import (
     CategoricalInteraction,
     NumericCategorical,
@@ -422,6 +427,7 @@ class _Build:
     centre_held_as_scored: bool = False
     weighted_centre: bool = False
     separation_offset: NDArray | None = None
+    parameter: str = "mean"
 
     @property
     def scan_curves(self) -> bool:
@@ -809,8 +815,13 @@ def _place_stretches(
 
 
 def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
-    """What a spline-by-factor build needs to hold its levels' separated curves, or None."""
-    if not (build.scan_curves and isinstance(ispec, SplineCategorical)):
+    """What a spline-by-factor build needs to hold its levels' separated curves, or None.
+
+    A floor against another interaction holds them where a flat curve could not follow it.
+    """
+    rules = rules_of(ispec)
+    floored = rules.against and rules.hold_from_below
+    if floored or not (build.scan_curves and isinstance(ispec, SplineCategorical)):
         return None
     spline = build.specs.get(ispec.spline_name)
     return (
@@ -949,6 +960,8 @@ def _build_interaction(
     p1, p2 = ispec.parent_names
     spec1, x1 = resolve_interaction_parent_of(ispec, specs.get(p1), build.X.column_array(p1))
     spec2, x2 = resolve_interaction_parent_of(ispec, specs.get(p2), build.X.column_array(p2))
+    declared = (specs.get(p1), x1), (specs.get(p2), x2)
+    read_given_crossing(ispec, iname, build.parameter, declared, weight)
     records: list[tuple] = []
     if build.separation_boundaries and isinstance(ispec, CategoricalInteraction):
         records.append(("inter", iname, spec1, spec2, x1, x2, p1, p2))
@@ -1193,6 +1206,7 @@ def compile_predictor_design(
         centre_held_as_scored=centre_held_as_scored,
         weighted_centre=weighted_centre,
         separation_offset=separation_offset,
+        parameter=parameter,
     )
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}

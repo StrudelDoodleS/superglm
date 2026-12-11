@@ -72,6 +72,7 @@ from superglm.features.categorical import (
     _warn_unseen_routed,
 )
 from superglm.features.constraint import ConstraintRules, ConstraintSpec, reaches_interactions
+from superglm.features.given_curve import logs_of_pairs
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
     DiscreteTensorBuildResult,
@@ -617,6 +618,8 @@ class SplineCategorical:
     # On a stretch, whether the base level has no row of positive weight inside it: the data
     # do not separate the levels' curves there from the spline's own.
     _base_outside_only: bool = False
+    # The interaction its cap is against (``given_curve.read_given_crossing``).
+    _given: Any = (None, None)
 
     # level -> raw directions of its curve that its fitted rows and the penalty do not see
     # (``_declare_curve``).
@@ -1395,7 +1398,10 @@ class SplineCategorical:
                 refusal = partner_refusal(self.spline_name, self._spline_spec)
                 if refusal is not None:
                     raise UnreachableError(refusal)
-                read = partial(self._moving_rows, intervals=intervals)
+
+                def read(clip: tuple[float, float]) -> NDArray:
+                    return self._moving_rows(clip, intervals)[0]
+
                 reads, fields = spline_partner(
                     self.spline_name,
                     self._knots,
@@ -1431,16 +1437,18 @@ class SplineCategorical:
             },
         )
 
-    def _moving_rows(self, clip: tuple[float, float], intervals: int = 1) -> NDArray:
+    def _moving_rows(
+        self, clip: tuple[float, float], intervals: int = 1
+    ) -> tuple[NDArray, NDArray]:
         """Rows reading a curve held at the values ``clip`` as B-spline coefficients where it moves.
 
         It takes the values it has there and no other: held beside the range or at one value,
-        it has one value.
+        it has one value. Also returns the coefficients' knots.
         """
         lo, hi = max(clip[0], self._spline_spec._lo), min(clip[1], self._spline_spec._hi)
         if lo < hi:
             return spline_coefficients(self._spline_spec, lo, hi, intervals)
-        return self._raw_rows(np.clip([self._spline_spec._lo], *clip))
+        return self._raw_rows(np.clip([self._spline_spec._lo], *clip)), np.zeros(0)
 
     def _rule_sides(self, level: Hashable, specs: Mapping) -> tuple[Side, Side]:
         """The table of ``level``'s curve against the base, for this term's own rules."""
@@ -1451,8 +1459,10 @@ class SplineCategorical:
             np.eye(self._n_basis),
             partial(self._moving_rows, clip),
             partial(self._held_rows, clip=clip),
+            self._given[0],
+            clip,
         )
-        return curve, level_side(self._cat_levels, level)
+        return curve, level_side(self._cat_levels, level, self._given[1])
 
     def _raw_rows(self, x: NDArray) -> Any:
         """The spline's raw basis at ``x``: its own basis, policy included, where the curves follow it.
@@ -2120,6 +2130,8 @@ class CategoricalInteraction:
     # (pin_a, pin_b, pin_c) recorded by the build-time scan; unpickled models
     # saved before this field existed keep the unconstrained default.
     _bounded_groups_at_fit: tuple[bool, bool, bool] = (False, False, False)
+    # The interaction its cap is against (``given_curve.read_given_crossing``).
+    _given: Any = (None, None)
 
     def __init__(
         self,
@@ -2311,7 +2323,11 @@ class CategoricalInteraction:
         levels1, levels2 = self._pairs[0]
         cells = np.eye(len(self._pairs))
         first = level_side(self._cat1_levels, levels1)._replace(values=cells, to_basis=cells)
-        return first, level_side(self._cat2_levels, levels2)
+        second = level_side(self._cat2_levels, levels2)
+        if self._given[0]:
+            first = first._replace(given=logs_of_pairs(self)[:, None])
+            second = second._replace(given=np.eye(1))
+        return first, second
 
     def _pruned_codes(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
         """Row codes in EMITTED column space; ``-1`` off-grid or pruned.
@@ -3025,6 +3041,8 @@ class TensorInteraction:
     # On stretches of both parents, whether no row of positive weight lies on both at once:
     # every column of the term is then zero on the rows, and the data do not determine it.
     _no_row_inside: bool = False
+    # The interaction its cap is against (``given_curve.read_given_crossing``).
+    _given: Any = (None, None)
 
     def __init__(
         self,
@@ -3810,7 +3828,7 @@ class TensorInteraction:
         """This tensor's table, for its own rules."""
         del level
 
-        def side(name: str, margin: TensorMarginalInfo) -> Side:
+        def side(axis: int, name: str, margin: TensorMarginalInfo) -> Side:
             spline = cast(Any, margin.raw_basis_eval).__self__
             return spline_side(
                 specs[name],
@@ -3818,10 +3836,11 @@ class TensorInteraction:
                 margin.projection,
                 partial(spline_coefficients, spline, margin.lo, margin.hi),
                 partial(_margin_rows, margin, kernels=False),
+                self._given[axis],
             )
 
         assert self._marginal1 is not None and self._marginal2 is not None
-        return side(self.feat1_name, self._marginal1), side(self.feat2_name, self._marginal2)
+        return side(0, self.feat1_name, self._marginal1), side(1, self.feat2_name, self._marginal2)
 
     def set_reparametrisation(self, R_inv: NDArray) -> None:
         self._R_inv = R_inv
