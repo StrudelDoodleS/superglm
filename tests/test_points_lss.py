@@ -134,8 +134,11 @@ def test_places_are_compared_by_the_log_likelihood_at_one_smoothing(data, rule):
 
     scores = np.array([score(at) for at in report.candidates])
     np.testing.assert_allclose(report.criterion, scores - scores.min(), atol=1e-4)
-    # A refit looks again.
-    again = refit_dense_distributional(model._require_fitted(), X.assign(age=X.age + 1), y)
+    # A refit looks again, from where the fit ended.
+    fitted = model._require_fitted()
+    again = refit_dense_distributional(
+        fitted, X.assign(age=X.age + 1), y, initial=np.array(fitted.coefficients)
+    )
     assert again.fit_state.change_points.positions == {point: 26.0}
 
 

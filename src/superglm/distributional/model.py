@@ -1157,7 +1157,8 @@ def _fit_candidate(
         if getattr(spec, "_found", None) is not None:
             spec._found = None
     with quiet_warnings():
-        first = _fit_once(frame, y, predictor_templates=templates, **settings)
+        # A vector to start from has the columns of the points, which this fit has not.
+        first = _fit_once(frame, y, predictor_templates=templates, **{**settings, "initial": None})
     from superglm.model.change_point_ops import type_places, warn_nothing_fitted
 
     terms = terms_of(first.compiled_predictors)
