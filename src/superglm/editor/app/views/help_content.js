@@ -177,7 +177,7 @@ export const OPERATION_HELP = Object.freeze({
 export const STRUCTURE_HELP = Object.freeze({
   refit_pending: Object.freeze({
     title: "Refit",
-    body: "Apply every waiting change in one fit. Hand edits on terms whose structure did not change are kept. Undo brings the changes back as waiting.",
+    body: "Apply every waiting change in one fit. It runs in the background, with a pill that stops it. Hand edits on terms whose structure did not change are kept. Undo brings the changes back as waiting.",
     shortcut: "R",
   }),
   revert_to_original: Object.freeze({

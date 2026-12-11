@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { jobPillState, pillJob } from "../../src/superglm/editor/app/views/job_pill.js";
+import { jobPillState, pillJob, refitPillState } from "../../src/superglm/editor/app/views/job_pill.js";
 
 function job(overrides = {}) {
   return {
@@ -74,4 +74,13 @@ test("the pill follows the running job, else the one that started last", () => {
   assert.equal(pillJob({ cv, final_fit: final }), final);
   assert.equal(pillJob({ cv, final_fit: { ...final, status: "done" } }), cv);
   assert.equal(pillJob({ cv: null, final_fit: null }), null);
+});
+
+test("the pill beside Refit counts the places a search has tried, and only a search's", () => {
+  const refit = job({ kind: "refit", job_id: "refit-1", progress: [] });
+  assert.equal(refitPillState(refit).text, "Refit · fitting");
+  assert.equal(refitPillState(refit).time, "1:02");
+  const searching = { ...refit, progress: [{ phase: "place", place: 15, places: 28 }] };
+  assert.equal(refitPillState(searching).text, "Refit · place 15 of 28");
+  assert.equal(refitPillState(undefined), null);
 });

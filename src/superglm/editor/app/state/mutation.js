@@ -4,14 +4,16 @@ import { defineMachine } from "./machine.js";
 /** @typedef {import('../api/contracts.js').EditorRequestState} EditorRequestState */
 /** @typedef {import('../api/contracts.js').MutationDescriptor} MutationDescriptor */
 /** @typedef {import('../api/contracts.js').MutationStatus} MutationStatus */
+/** @typedef {import('../api/contracts.js').RefitJob} RefitJob */
 /**
  * What happens to the editor's hold. `hold` starts a change that holds the editor, with the
- * busy overlay over the page when `blocking`; `pass` starts one that does not, a History note's
- * save; `settle` is a change answered, with a `notice` for the alert when it leaves something
- * to say; `fail` is a change that did not happen, with the alert's `message` and what Retry
+ * busy overlay over the page when `blocking`; `job` is news of a Refit still running; `pass`
+ * starts one that does not, a History note's save; `settle` is a change answered, with a
+ * `notice` for the alert when it leaves something to say; `fail` is a change that did not happen, with the alert's `message` and what Retry
  * would send again; `dismiss` closes the alert; `notice` puts a sentence in the alert and moves
  * nothing else.
  * @typedef {{type:'hold', operation:string, blocking:boolean, detail?:string}
+ *   |{type:'job', job:RefitJob}
  *   |{type:'pass'}
  *   |{type:'settle', notice?:string}
  *   |{type:'fail', operation:string, error:string, message:string, retry:MutationDescriptor|null}
@@ -32,7 +34,7 @@ export const MUTATION = defineMachine({
     idle: {
       hold: "running", pass: "idle", settle: "idle", fail: "error", dismiss: "idle", notice: "idle"
     },
-    running: { settle: "idle", fail: "error", dismiss: "running", notice: "running" },
+    running: { job: "running", settle: "idle", fail: "error", dismiss: "running", notice: "running" },
     error: { hold: "running", pass: "idle", dismiss: "idle", notice: "error" }
   }
 });
@@ -53,7 +55,8 @@ export function isHeld(request) {
  *   the event changes nothing
  */
 export function moveMutation(request, event) {
-  if (MUTATION.next(request.mutation.status, event.type) === null) return request;
+  const { mutation } = request;
+  if (MUTATION.next(mutation.status, event.type) === null) return request;
   switch (event.type) {
     case "hold":
       return {
@@ -67,6 +70,8 @@ export function moveMutation(request, event) {
         },
         recovery: null
       };
+    case "job":
+      return mutation.status === "running" ? { ...request, mutation: { ...mutation, job: event.job } } : request;
     case "pass":
       return { ...request, mutation: { status: "idle", operation: null, error: null }, recovery: null };
     case "settle":

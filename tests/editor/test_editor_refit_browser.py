@@ -36,7 +36,8 @@ def _wait_for_editor_idle(page) -> None:
             const summary = document.querySelector('#summaryFrame');
             return metrics?.getAttribute('aria-busy') === 'false'
                 && summary?.getAttribute('aria-busy') === 'false'
-                && document.querySelector('#appBusyOverlay')?.hidden;
+                && document.querySelector('#appBusyOverlay')?.hidden
+                && !document.querySelector('#refreshAction')?.disabled;
         }"""
     )
 
@@ -207,9 +208,6 @@ def test_structural_refit_commits_atomically_before_held_metrics(open_editor_pag
                     )
                 ) as refit_info:
                     page.locator("#refitPendingAction").click()
-                    page.locator("#appBusyOverlay").wait_for(state="visible")
-                    assert page.locator("#editorView").get_attribute("inert") == ""
-                    assert page.evaluate("document.activeElement?.id") == "appBusyAnnouncement"
 
             assert refit_info.value.status == 200
             page.wait_for_function(

@@ -3,6 +3,7 @@
 import { clockText, foldColour, foldProgress } from "./cv_tab.js";
 
 /** @typedef {import('../api/contracts.js').JobStatus} JobStatus */
+/** @typedef {import('../api/contracts.js').RefitJob} RefitJob */
 /** @typedef {{fill:"done"|"now"|"waiting", colour:string}} PillTick */
 /**
  * @typedef {object} PillState
@@ -10,7 +11,7 @@ import { clockText, foldColour, foldProgress } from "./cv_tab.js";
  * @property {string} time
  * @property {"running"|"finished"|"failed"} tone
  * @property {PillTick[]} ticks
- * @property {"cv"|"final"} view the tab a click opens
+ * @property {"cv"|"final"} [view] the tab a click opens
  */
 
 // Past this many folds the ticks stop being countable, and the text says it all.
@@ -64,6 +65,17 @@ export function jobPillState(job, seen) {
 }
 
 /**
+ * What the pill beside Refit shows: the place a running Refit's search has come to, or that it fits.
+ * @param {RefitJob|undefined} job @returns {PillState|null}
+ */
+export function refitPillState(job) {
+  if (!job) return null;
+  const { place, places } = job.progress.at(-1) ?? {};
+  const text = place ? `Refit · place ${place} of ${places}` : "Refit · fitting";
+  return { text, time: clockText(job.elapsed_s), tone: "running", ticks: [] };
+}
+
+/**
  * The job the pill follows: a running one first, Run CV before Final fit, else
  * the one that started last.
  * @param {Record<string, JobStatus|null>} jobs
@@ -88,7 +100,7 @@ export function renderJobPill(pill, state) {
   pill.hidden = state === null;
   if (state === null) return;
   pill.dataset.tone = state.tone;
-  pill.dataset.view = state.view;
+  if (state.view) pill.dataset.view = state.view;
   const signature = state.ticks.map((tick) => tick.fill).join();
   if (pill.dataset.ticks !== signature) {
     pill.dataset.ticks = signature;

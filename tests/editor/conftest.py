@@ -11,6 +11,7 @@ from tests.editor._chart_layout import wait_for_chart_to_fit
 
 from superglm import Categorical, OrderedCategorical, Spline, SuperGLM
 from superglm.editor import EditorSession
+from superglm.editor import widget as widget_module
 
 
 def _browser_rows():
@@ -96,6 +97,12 @@ def editor_identity_model() -> SuperGLM:
     rng, frame, eta, age_band_levels = _browser_rows()
     y = 1000.0 * eta + rng.normal(0.0, 20.0, len(frame))
     return _browser_model("gaussian", frame, y, age_band_levels)
+
+
+@pytest.fixture(autouse=True)
+def _a_refit_answers_once(monkeypatch):
+    """A Refit's first answer is its last however slow the machine, but in a test that says not."""
+    monkeypatch.setattr(widget_module, "_REFIT_ANSWER_S", 60.0)
 
 
 @pytest.fixture(scope="session")

@@ -10,6 +10,7 @@ from tests.editor._editor_waits import hold_requests
 from tests.test_editor_structure import EPS, _line_residual, _pinning_tolerance
 
 from superglm import read_structure
+from superglm.editor import widget as widget_module
 from superglm.editor.payloads import session_payload, timeline_payload
 from superglm.editor.shapes import _numeric_edges
 
@@ -52,7 +53,7 @@ def _settled_after_refit(page) -> None:
     """Wait until a structural refit has handed the page back to the analyst."""
     page.wait_for_function(
         "() => document.querySelector('#appBusyOverlay')?.hidden"
-        " && !document.querySelector('#editorView')?.hasAttribute('inert')"
+        " && !document.querySelector('#refreshAction')?.disabled"
     )
 
 
@@ -192,38 +193,86 @@ def test_line_icon_pins_a_run_of_points_and_undo_and_redo_step_across_it(open_ed
         assert _drawn_y(page) == drawn["y"]
 
 
-def test_refit_turns_its_arrow_while_the_fit_runs(open_editor_page, monkeypatch):
+@pytest.fixture
+def held_refit(monkeypatch):
+    """``hold(session)`` makes its Refit's fit wait for the event it returns; it answers at once."""
+    releases = []
+
+    def hold(session):
+        release, fit = threading.Event(), session._refit_with_drafts
+        releases.append(release)
+        monkeypatch.setattr(widget_module, "_REFIT_ANSWER_S", 0.1)
+        monkeypatch.setattr(
+            session, "_refit_with_drafts", lambda *a, **k: release.wait(60) and fit(*a, **k)
+        )
+        return release
+
+    yield hold
+    for release in releases:
+        release.set()
+
+
+def _stage_a_line(page) -> None:
+    _box_select_x(page, 3.0, 5.0)
+    page.locator("#shapeLine").wait_for(state="visible")
+    with page.expect_response(_posted("/stage")):
+        page.locator("#shapeLine").click()
+    page.wait_for_function("() => !document.querySelector('#refitPendingAction').disabled")
+
+
+def test_the_page_stays_in_use_while_a_refit_runs(open_editor_page, choose_feature, held_refit):
     with open_editor_page() as (page, session):
-        release = threading.Event()
-        refit = session.refit_pending
+        release = held_refit(session)
+        _stage_a_line(page)
+        refit = page.locator("#refitPendingAction")
+        refit.click()
+        page.locator("#refitPill", has_text="Refit · fitting").wait_for()
+        turning = refit.locator(".toolbar-icon").evaluate("i => getComputedStyle(i).animationName")
+        assert turning == "refit-turn" and refit.get_attribute("aria-busy") == "true"
+        assert page.locator("#appBusyOverlay").is_hidden()
 
-        def held_refit(*args, **kwargs):
-            release.wait(timeout=60)
-            return refit(*args, **kwargs)
+        # Every term shows; a change waits, and the status line says so.
+        choose_feature(page, "territory")
+        page.locator("#chart .point[data-index]").nth(1).click()
+        sent: list[str] = []
+        page.on("request", lambda request: sent.append(urlsplit(request.url).path))
+        page.get_by_role("button", name="Increase selection", exact=True).click()
+        page.keyboard.press("Control+z")
+        assert page.locator("#status").text_content() == (
+            "Another change is still running; try again once it has finished."
+        )
+        assert "/op" not in sent
 
-        monkeypatch.setattr(session, "refit_pending", held_refit)
-        _box_select_x(page, 3.0, 5.0)
-        line = page.locator("#shapeLine")
-        line.wait_for(state="visible")
-        with page.expect_response(_posted("/stage")):
-            line.click()
-        refit_button = page.locator("#refitPendingAction")
-        page.wait_for_function("() => !document.querySelector('#refitPendingAction').disabled")
-        try:
-            refit_button.click()
-            page.wait_for_function(
-                "() => document.querySelector('#refitPendingAction').classList.contains('is-refitting')"
-            )
-            turning = refit_button.locator(".toolbar-icon").evaluate(
-                "icon => getComputedStyle(icon).animationName"
-            )
-            assert turning == "refit-turn"
-            assert refit_button.get_attribute("aria-busy") == "true"
-        finally:
-            release.set()
+        release.set()
+        page.locator("#refitPill").wait_for(state="hidden")
         _settled_after_refit(page)
-        assert "is-refitting" not in (refit_button.get_attribute("class") or "")
-        assert refit_button.get_attribute("aria-busy") == "false"
+        page.wait_for_function("() => document.querySelector('#status').textContent[0] === '1'")
+        assert page.locator("#status").get_attribute("data-term") == "territory"
+        assert [step.label for step in session.structure_history] == ["Refit · 1 change"]
+        assert session.pending == []
+        assert refit.get_attribute("aria-busy") == "false"
+
+
+def test_a_page_that_loads_follows_the_refit_and_its_pill_stops_it(open_editor_page, held_refit):
+    with open_editor_page() as (page, session):
+        release, model = held_refit(session), session.model
+        _stage_a_line(page)
+        page.keyboard.press("r")
+        pill = page.locator("#refitPill")
+        pill.wait_for()
+        _reload_editor(page, "curve")
+        pill.wait_for()
+        page.locator("#refitStop").click()
+        pill.wait_for(state="hidden")
+        page.wait_for_function("() => !document.querySelector('#refitPendingAction').disabled")
+        assert session.model is model and len(session.pending) == 1
+
+        # The stopped fit still runs, and the next Refit does not wait for it.
+        release.set()
+        with page.expect_response(_posted("/refit_pending")):
+            page.keyboard.press("r")
+        page.locator("#chart .shape-range").wait_for()
+        assert [step.label for step in session.structure_history] == ["Refit · 1 change"]
 
 
 def test_a_numeric_run_holding_too_few_values_disables_the_higher_shapes(open_editor_page):

@@ -25,6 +25,7 @@ import {
   evidenceAt,
   selectModelRevision,
   selectReportNeedsAsk,
+  selectSummaryLevelDisplay,
   selectVisibleEvidencePanels
 } from "./selectors.js";
 
@@ -39,6 +40,7 @@ import {
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../api/contracts.js').EvidencePanel} EvidencePanel */
 /** @typedef {import('../api/contracts.js').MutationDescriptor} MutationDescriptor */
+/** @typedef {import('../api/contracts.js').RefitJob} RefitJob */
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
 /** @typedef {import('../api/contracts.js').EvidenceKey} EvidenceKey */
 /**
@@ -73,6 +75,7 @@ import {
  * @property {ActionClient} client
  * @property {(revision:number, options?:{immediate?:boolean, summaryCommitted?:boolean, onlyStale?:boolean})=>void|Promise<void>} [scheduleVisibleEvidence]
  * @property {()=>void|Promise<void>} [waitForPaint]
+ * @property {()=>void} [onHeld] a change was asked for while another runs, and is not sent
  * @property {(callback:()=>void, delay:number)=>any} [setTimer]
  * @property {(timer:any)=>void} [clearTimer]
  */
@@ -175,6 +178,14 @@ function structuralEnvelope(value) {
 }
 
 /**
+ * The Refit a structural request's answer says is still running, or was stopped, if it does.
+ * @param {unknown} response @returns {RefitJob|null}
+ */
+function refitJob(response) {
+  return isRecord(response) && isRecord(response.job) ? /** @type {any} */ (response.job) : null;
+}
+
+/**
  * A state mutation answers with the snapshot itself, or, as /note does, with
  * `{ok: true, state}`.
  * @param {unknown} response
@@ -255,6 +266,7 @@ export function createEditorActions({
   client,
   scheduleVisibleEvidence = () => {},
   waitForPaint = nextPaint,
+  onHeld = () => {},
   setTimer = globalThis.setTimeout.bind(globalThis),
   clearTimer = globalThis.clearTimeout.bind(globalThis)
 }) {
@@ -276,6 +288,12 @@ export function createEditorActions({
 
   /** @returns {boolean} whether a change is running and the next must wait for it */
   const held = () => isHeld(store.getState().request);
+
+  /** A change that finds another running is not sent, and the page says so. */
+  function heldMutation() {
+    onHeld();
+    return skippedMutation(ALREADY_RUNNING);
+  }
 
   /**
    * One move of the editor's hold and its alert (state/mutation.js).
@@ -607,7 +625,7 @@ export function createEditorActions({
    * @returns {Promise<ActionResult>}
    */
   async function runStateMutation({ name, path, payload }, holdsEditor) {
-    if (held()) return skippedMutation(ALREADY_RUNNING);
+    if (held()) return heldMutation();
 
     const previousSnapshot = store.getState().remote.snapshot;
     const previousRevision = previousSnapshot?.model_revision ?? -1;
@@ -658,7 +676,7 @@ export function createEditorActions({
    */
   async function holdEditor({ name, detail }, work) {
     if (noteSave && !(await afterNoteSave())) return skippedMutation(NOTE_NOT_SAVED);
-    if (held()) return skippedMutation(ALREADY_RUNNING);
+    if (held()) return heldMutation();
     /** @type {{ok:true, value:T}|{ok:false, error:Error}} */
     let result;
     try {
@@ -689,7 +707,7 @@ export function createEditorActions({
     onPaintSettled = () => {}
   }) {
     if (noteSave && !(await afterNoteSave())) return skippedMutation(NOTE_NOT_SAVED);
-    if (held()) return skippedMutation(ALREADY_RUNNING);
+    if (held()) return heldMutation();
 
     const previousRevision = store.getState().remote.snapshot?.model_revision ?? -1;
     const requestPayload = snapshotPayload(payload);
@@ -707,11 +725,21 @@ export function createEditorActions({
     let response;
     try {
       response = await client.postJSON(path, requestPayload);
+      for (let job = refitJob(response); job?.status === "running" && !job.cancel_requested; job = refitJob(response)) {
+        const news = job;
+        store.update((state) => moved(state, { type: "job", job: news }));
+        const level_display = selectSummaryLevelDisplay(store.getState());
+        response = await client.postJSON(path, { ...requestPayload, level_display, job_id: job.job_id });
+      }
     } catch (value) {
       await notifyTimingHook(onRequestSettled);
       return recoverMutation(value, name, null, isRefusal(value));
     }
     await notifyTimingHook(onRequestSettled);
+    if (refitJob(response)) {
+      finishStructuralMutation(null);
+      return skippedMutation("The refit was stopped.");
+    }
     try {
       envelope = structuralEnvelope(response);
     } catch (value) {
