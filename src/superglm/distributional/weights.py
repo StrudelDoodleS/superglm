@@ -268,7 +268,10 @@ def _frequency_counts(source: np.ndarray) -> np.ndarray | list[int]:
             raise LikelihoodWeightError("weights must be finite and non-negative")
         # A float total within the bound leaves the int64 total, which is exact, no overflow.
         total = float(np.sum(source, dtype=np.float64))
-        if max(total, int(np.sum(source.astype(np.int64)))) > MAX_EXACT_FREQUENCY_COUNT:
+        if (
+            total > MAX_EXACT_FREQUENCY_COUNT
+            or int(np.sum(source.astype(np.int64))) > MAX_EXACT_FREQUENCY_COUNT
+        ):
             raise LikelihoodWeightError("frequency likelihood count exceeds the exact-count bound")
         return source
     counts: list[int] = []

@@ -126,8 +126,8 @@ def reference_thirds(y, eta, weight, prior, bits=96, log_cutoff=LOG_CUTOFF):
     if y > 0.0:
         rho = effective_rho(eta[1], weight, prior)
         window = series_window(y, rho, float(LINK.inverse(np.array([eta[2]]))[0]), log_cutoff)
-    law = _law(y, weight, prior, window, eta[2])
-    with mp.workprec(4 * bits):
+    with mp.workprec(4 * bits):  # whatever precision the tests before it left behind
+        law = _law(y, weight, prior, window, eta[2])
         h = mp.ldexp(mp.mpf(1), -bits)
         start = [mp.mpf(float(value)) for value in eta]
         cache: dict[tuple[int, int, int], mp.mpf] = {}
