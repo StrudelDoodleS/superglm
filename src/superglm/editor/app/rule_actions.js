@@ -110,6 +110,8 @@ export function ruleChange(term, selection, kind) {
   else if (kind === "cap") declared.rules.push({ kind, bounds: defaults.cap ?? [] });
   else if (kind === "max_step") declared.rules.push({ kind, lo, hi, ...defaults.max_step });
   else declared.rules.push({ kind, lo, hi });
+  // A term's rules reach its interactions together or not at all.
+  if (reaches(term)) for (const rule of declared.rules) rule.interactions = true;
   return declared;
 }
 

@@ -306,8 +306,8 @@ def _curves(n=2400):
 
 
 def _defaults_case(case):
-    """A fitted session, the terms to stage the palette's defaults on, a jump's place, and what
-    it predicts."""
+    """A fitted session, the terms to stage the palette's defaults on, the stretches a step limit
+    is staged on, and what it predicts."""
     X, rng = _curves(), np.random.default_rng(6)
     if case == "theta":
         theta = np.exp(0.1 - 0.04 * X.x + 0.55 * np.maximum(X.x - 5, 0))
@@ -320,7 +320,7 @@ def _defaults_case(case):
         return (
             session,
             ["mean:x", "theta:x"],
-            None,
+            [(None, None)],
             lambda: session.model._fitted.predict_parameters(X),
         )
     if case == "steep":
@@ -328,16 +328,22 @@ def _defaults_case(case):
         y = y * np.exp(1.2 / (1 + np.exp(-(X.x - 6) / 0.08)))
         model = _model(1e-12, x=sg.s("x", k=20)).fit(X, y)
         session = EditorSession.from_model(model, train_data=(X, y))
-        return session, ["x", "band", "area"], None, lambda: session.model.predict(X)
+        return session, ["x", "band", "area"], [(None, None)], lambda: session.model.predict(X)
     grouped = sg.collapse_levels(X.b, groups={"BC": ["B", "C"]})
     ordered = sg.OrderedCategorical(
         values={level: 10 * (i + 1) for i, level in enumerate("ABCDEF")},
         basis=sg.Spline(kind="ps", k=6),
         grouping=grouped,
     )
+    x, b = sg.s("x", k=7, constraint=C.increasing.with_interactions), sg.cat("b")
     term, log_mean, opened = {
         "kink": (sg.s("x", k=7).kink(at=5), 0.6 * np.maximum(X.x - 5, 0) - 0.05 * X.x, {}),
         "jump": (sg.s("x", k=16).jump(at=5), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= 5), {}),
+        "reach": (
+            (x, b, sg.interaction(x, b)),
+            0.12 * X.x + 0.04 * X.x * (X.b == "B"),
+            {},
+        ),
         "quantile": (
             sg.s("q", kind="ps", k=12, knot_strategy="quantile"),
             0.6 * np.sin(5 * X.q),
@@ -348,33 +354,39 @@ def _defaults_case(case):
         "categorical": (sg.cat("b", base="first"), 0.22 * X.b.map(ord), {"centering": "mean"}),
     }[case]
     y = rng.gamma(8, np.exp(log_mean) / 8)
-    model = sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=1e-12, terms=[term]).fit(X, y)
+    terms = list(term) if isinstance(term, tuple) else [term]
+    model = sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms).fit(X, y)
     session = EditorSession.from_model(model, train_data=(X, y), **opened)
-    jump = 5.0 if case == "jump" else None
-    return session, list(model._specs), jump, lambda: session.model.predict(X)
+    sides = {"jump": [(None, 5.0), (5.0, None)]}.get(case, [(None, None)])
+    return session, list(model._specs), sides, lambda: session.model.predict(X)
 
 
 @pytest.mark.parametrize(
-    "case", ["steep", "kink", "jump", "quantile", "mean", "grouped", "categorical", "theta"]
+    "case",
+    ["steep", "kink", "jump", "quantile", "mean", "grouped", "categorical", "theta", "reach"],
 )
 def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(case):
     """The defaults the Rules row stages for a cap and a step limit do not bind.
 
     They are read off the library's own rows at the fitted coefficients: a short steep rise, a
-    kink or a jump, quantile knots on a skewed column, effects shown mean-centred, grouped bands
-    and a theta term. A step limit on a curve with a jump is set on each side of it. Fitted to
+    kink or a jump, quantile knots on a skewed column, effects shown mean-centred, grouped bands,
+    a theta term, and rules that reach an interaction, which new rules reach too. A step limit on
+    a curve with a jump is set on each side of it. Fitted to
     1e-12: at the default tolerance a fit held to a cap that never binds still lands about 1e-5
     from one without it.
     """
-    session, terms, jump, predicted = _defaults_case(case)
+    session, terms, sides, predicted = _defaults_case(case)
     before, staged = predicted(), {}
     for term in terms:
         payload = session_payload(session)[term]
-        defaults, declared = payload["rule_tools"]["defaults"], payload["marks"]["declared"]
-        sides = [(None, None)] if jump is None else [(None, jump), (jump, None)]
-        steps = [{"lo": lo, "hi": hi, **defaults.get("max_step", {})} for lo, hi in sides]
-        rules = [{"kind": "cap", "bounds": defaults["cap"]}]
-        rules += [{"kind": "max_step", **step} for step in steps] if "max_step" in defaults else []
+        tools, declared = payload["rule_tools"], payload["marks"]["declared"]
+        reach = (
+            {"interactions": True} if any(r.get("interactions") for r in declared["rules"]) else {}
+        )
+        rules = [*declared["rules"], {"kind": "cap", "bounds": tools["defaults"]["cap"], **reach}]
+        if "max_step" in tools["kinds"]:
+            step = {"kind": "max_step", **tools["defaults"]["max_step"], **reach}
+            rules += [{**step, "lo": lo, "hi": hi} for lo, hi in sides]
         session.stage_structural("rules", term, _change(*rules, points=declared["points"]))
         staged[term] = [rule["kind"] for rule in rules]
     session.refit_pending()

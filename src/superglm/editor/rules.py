@@ -21,12 +21,14 @@ from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
 from superglm._warn import quiet_warnings
+from superglm.distributional.terms import _compiled_predictor
 from superglm.editor._types import EditableTerm
 from superglm.editor.display import display_for
 from superglm.editor.errors import EditorValueError
 from superglm.editor.knots import _hosted, _numeric_declaration
 from superglm.editor.lss.rules import as_drawn, declared_data, drawn_text, end_data
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
+from superglm.features._reach import attach_reaching_rows
 from superglm.features._spline_config import _normalize_constraint
 from superglm.features._spline_subclass_ops import prepare_shape_rules
 from superglm.features.categorical import Categorical
@@ -174,7 +176,8 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         defaults = {"cap": None}
         refused = dict.fromkeys(("cap", "max_step"), off.format(term=name, link=link))
     else:
-        defaults, refused = _kept_defaults(model, term, fitted, stretch)
+        reach = rules_of(spec).reaches_interactions
+        defaults, refused = _kept_defaults(model, term, fitted, stretch, reach)
     return {
         "available": True,
         "kinds": [*(_STRETCH_KINDS if stretch else ()), "cap", *(("max_step",) if stretch else ())],
@@ -213,8 +216,8 @@ _SAY = {
 _DEFAULTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
-def _kept_defaults(model, term, spec, stretch):
-    """``_defaults`` for the fit in force, worked out once per fit object and term."""
+def _kept_defaults(model, term, spec, stretch, reach):
+    """``_defaults`` for the fit in force, worked out once per fit object, term and reach."""
     from superglm.editor.cv import _fit_in_force
 
     fit = _fit_in_force(model)
@@ -222,13 +225,13 @@ def _kept_defaults(model, term, spec, stretch):
     if held is None or held[0] is not fit:
         held = _DEFAULTS[model] = (fit, {})
     kept = held[1]
-    if (term.name, stretch) not in kept:
-        kept[term.name, stretch] = _defaults(model, term, spec, stretch)
-    return copy.deepcopy(kept[term.name, stretch])
+    if (term.name, stretch, reach) not in kept:
+        kept[term.name, stretch, reach] = _defaults(model, term, spec, stretch, reach)
+    return copy.deepcopy(kept[term.name, stretch, reach])
 
 
 def _defaults(
-    model, term: EditableTerm, spec, stretch: bool
+    model, term: EditableTerm, spec, stretch: bool, reach: bool
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """The tightest cap and step limit the fit in force meets, rounded outward, on the curve drawn.
 
@@ -236,12 +239,18 @@ def _defaults(
     (``_reach``). A cap side the curve never leaves 1 on is open. A spline's step limit holds on
     each side of its jumps, as the library holds one, with ``per`` one unit of the input, shorter
     where the curve rises tenfold in one; an ordered term's is between neighbouring levels. A step
-    the curve never takes is 0.01. Also returns the sentence for a rule the term refuses.
+    the curve never takes is 0.01. With ``reach`` both hold with the term's interactions, as its
+    rules do once its waiting changes are made, and are read on every slice those rows hold.
+    Also returns the sentence for a rule the term refuses.
     """
     data: dict[str, Any] = {"cap": None}
 
+    def held(*rules):
+        made = ConstraintRules(rules)
+        return made.with_interactions if reach else made
+
     def cap(t):
-        return ConstraintRules((Constraint.fit.cap(*np.exp(t)),))
+        return held(Constraint.fit.cap(*np.exp(t)))
 
     try:
         floor, ceiling = _reach(model, term.name, spec, cap)
@@ -260,9 +269,9 @@ def _defaults(
     def steps(t):
         step = Constraint.fit.max_step(np.expm1(t[1]), -np.expm1(t[0]), per=per)
         if not jumps:
-            return ConstraintRules((step,))
+            return held(step)
         inside = (step.within(a, b) for a, b in pairwise(jumps))
-        return ConstraintRules((step.below(jumps[0]), *inside, step.above(jumps[-1])))
+        return held(step.below(jumps[0]), *inside, step.above(jumps[-1]))
 
     try:
         falls, rises = _reach(model, term.name, spec, steps)
@@ -314,19 +323,33 @@ def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]
 
     The rows are the built term's own (``_ruled``), taken to the fit's coefficients as the
     design compiler takes them: through the term's ``R_inv``, onto its points' blocks by name.
+    Rules that reach add the library's rows at every corner of the term's interactions.
     """
     if isinstance(model, LSSModelView):
         parameter, label = split_key(name)
         state = model._fitted.layout.predictor(parameter)
         groups, beta = state.groups, np.asarray(model._fitted.coefficients, dtype=np.float64)
         start = state.coefficient_slice.start + int(state.intercept_index is not None)
+        built = _compiled_predictor(model._fitted, parameter).compiled
+        specs, interactions, design = built.specs, built.interaction_specs, state.design
+        placements = model._fitted.fit_state.change_points
     else:
         label, groups, beta, start = name, model._groups, np.asarray(model.result.beta), 0
+        specs, interactions, design = model._specs, model._interaction_specs, model._dm
+        placements = getattr(model, "_change_points", None)
     found = sum(g.size for g in groups if g.feature_name == label and g.subgroup_type == "found")
-    rows = of_term(_ruled(spec, rules)._build_monotone_constraints_raw(), label, found)
+    probe = _ruled(spec, rules)
+    rows = of_term(probe._build_monotone_constraints_raw(), label, found)
     r_inv = getattr(getattr(spec, "_basis_spline", spec), "_R_inv", None)
     rows = rows if r_inv is None else rows.compose(r_inv)
     held = [replace(g, constraints=rows if g.name == str(label) else None) for g in groups]
+    if rules.reaches_interactions:
+        positions = {} if placements is None else placements.positions
+        matrices = design.group_matrices
+        specs = {**specs, label: probe}
+        attach_reaching_rows(
+            specs, interactions, held, matrices, terms=[label], positions=positions, warn=False
+        )
     A, b, _ = stack_group_constraints(held, beta.size, offset=start)
     return A, b, beta
 
@@ -359,8 +382,9 @@ def _ruled(spec, rules: ConstraintRules):
 
 
 def _hold(spec, rules: ConstraintRules) -> None:
-    """Give a copied spline ``rules`` in place of its rules of their kinds."""
-    kept = rules_of(spec)._split(frozenset(rule.kind for rule in rules))[1]
+    """Give a copied spline ``rules`` in place of its rules of their kinds, and their reach."""
+    kept = rules_of(spec)._split(frozenset(rule.kind for rule in rules))[1]._alone()
+    kept = kept.with_interactions if rules.reaches_interactions else kept
     rules, kind, mode = _normalize_constraint(kept & rules)
     spec.constraint_rules, spec.constraint_kind, spec.constraint_mode = rules, kind, mode
     spec.monotone, spec.monotone_mode = kind, mode

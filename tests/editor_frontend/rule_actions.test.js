@@ -97,7 +97,7 @@ test("Pinned puts a place where the last fit put it, or in the middle of its sea
   assert.equal(foundOrPinned(term(declared), { list: "rules", index: 1, side: "lo" }).rules[0].hi, 4.5);
 });
 
-test("Take off, the numbers and the reach switch change their item and leave the others as declared", () => {
+test("Take off, the numbers and the reach switch change their item and leave the others as declared; a new rule takes the reach", () => {
   const declared = { rules: [{ kind: "increasing", lo: 2, hi: 5 }, { kind: "cap", bounds: [0.5, 2] }], points: [{ kind: "kink", at: 7 }] };
   assert.deepEqual(withoutPick(term(declared), { list: "rules", index: 0, side: null }), { rules: [declared.rules[1]], points: declared.points });
   assert.deepEqual(withoutPick(term(declared), { list: "points", index: 0, side: "at" }).points, []);
@@ -105,6 +105,7 @@ test("Take off, the numbers and the reach switch change their item and leave the
   const reached = withReach(term(declared), true);
   assert.deepEqual(reached.rules.map((rule) => rule.interactions), [true, true]);
   assert.deepEqual(withReach(term(reached), false), declared);
+  assert.deepEqual(ruleChange(term(reached), range(20, 50), "max_step").rules.map((rule) => rule.interactions), [true, true, true]);
 });
 
 test("the subject table: a pick and a point selection replace each other, and clear leaves nothing", () => {
