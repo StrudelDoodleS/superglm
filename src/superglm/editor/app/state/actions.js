@@ -18,7 +18,7 @@ import {
 import { CHECK_UNANSWERED } from "./assess.js";
 import { holdsGraph, withGraphChoice } from "./graph_choice.js";
 import { isHeld, moveMutation } from "./mutation.js";
-import { withSubject } from "./subject.js";
+import { followSnapshot, withSubject } from "./subject.js";
 import {
   isAddedGraphKey, isCheckReport, isGraphEvidenceKey, isOnOpenKey, isReportName, parseFacetKey, parseGraphKey
 } from "../api/contracts.js";
@@ -457,18 +457,15 @@ export function createEditorActions({
       indices: latestView.indices.filter((index) => index < size)
     };
     holdUnsentView(latestView);
-    return commitLocalView(state, latestView.term, latestView.indices);
+    return followSnapshot(commitLocalView(state, latestView.term, latestView.indices), state);
   }
 
   /** @param {string} term @param {number[]} indices */
   function setSelection(term, indices) {
-    const before = store.getState();
+    const before = store.getState().remote.snapshot;
     const selection = normalizeSelectionIndices(indices);
-    store.update((state) => {
-      const next = commitLocalView(state, term, selection);
-      return next === state ? state : withSubject(next, { type: selection.length ? "select" : "clear" });
-    });
-    if (store.getState() === before) return;
+    store.update((state) => withSubject(commitLocalView(state, term, selection), { type: selection.length ? "select" : "clear" }));
+    if (store.getState().remote.snapshot === before) return;
     latestView = { term, indices: selection };
     viewsMade += 1;
     holdUnsentView(latestView);

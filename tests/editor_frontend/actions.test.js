@@ -3264,4 +3264,23 @@ test("a pick clears the point selection, and a point selection clears the pick",
   assert.deepEqual(store.getState().view.subject, { kind: "rule", term: "age", index: 1 });
   actions.setSelection("age", [0]);
   assert.deepEqual(store.getState().view.subject, { kind: "points" });
+  actions.moveSubject({ type: "pick", term: "age", index: 1 });
+  actions.setSelection("age", []);
+  assert.deepEqual(store.getState().view.subject, { kind: "none" });
+});
+
+test("each snapshot moves the pick: a selection it brings selects, and new declared rules clear it", () => {
+  const { actions, store } = viewHarness(twoTermSnapshot());
+  const arrive = (/** @type {(value: any) => void} */ change) => {
+    const value = structuredClone(store.getState().remote.snapshot);
+    change(value);
+    store.update((state) => commitRemote(state, value));
+    return store.getState().view.subject.kind;
+  };
+  actions.moveSubject({ type: "pick", term: "age", index: 0 });
+  assert.equal(arrive(() => {}), "rule");
+  assert.equal(arrive((value) => { value.selection.age = [1, 2]; }), "points");
+  actions.moveSubject({ type: "pick", term: "age", index: 0 });
+  const declared = { rules: [{ kind: "cap", bounds: [0.5, 2] }], points: [] };
+  assert.equal(arrive((value) => { value.terms.age.marks = { declared }; }), "none");
 });

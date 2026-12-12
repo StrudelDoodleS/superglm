@@ -4,7 +4,9 @@
  * a jump or kink picked by its diamond. One tagged value in `view.subject`, moved through
  * `SUBJECT` by `withSubject` alone. A pick holds no point selection: a point selection moves it to
  * `points`, and a pick is made with the selection cleared. It clears on Escape, on another term
- * and on any change to the term's declared rules, since an index may then name another rule.
+ * and on any change to the term's declared rules, since an index may then name another rule: a
+ * selection the page makes moves it (`actions.setSelection`), and so does every snapshot that
+ * arrives (`followSnapshot`).
  */
 
 import { defineMachine } from "./machine.js";
@@ -42,6 +44,24 @@ export function withSubject(state, event) {
   const subject = /** @type {Subject} */ (kind === "rule" || kind === "end" ? { kind, ...data } : { kind });
   if (JSON.stringify(subject) === JSON.stringify(state.view.subject)) return state;
   return { ...state, view: { ...state.view, subject } };
+}
+
+/**
+ * The editor's state with its subject following the snapshot it holds now, ``before`` the state it
+ * replaced: the points while the active term has a selection; a pick while it names the active term
+ * and that term declares the rules it did, since an index may otherwise name another rule; else none.
+ * @param {EditorState} state @param {EditorState} before @returns {EditorState}
+ */
+export function followSnapshot(state, before) {
+  const term = state.view.activeTerm ?? "";
+  if ((state.remote.snapshot?.selection[term] ?? []).length) return withSubject(state, { type: "select" });
+  const declared = (/** @type {EditorState} */ { remote }) => {
+    const payload = remote.snapshot?.terms[term];
+    return JSON.stringify((payload?.pending?.marks ?? payload?.marks)?.declared ?? null);
+  };
+  const subject = state.view.subject;
+  const kept = "term" in subject && subject.term === term && declared(state) === declared(before);
+  return kept ? state : withSubject(state, { type: "clear" });
 }
 
 /**

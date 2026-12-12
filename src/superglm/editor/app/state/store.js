@@ -3,7 +3,7 @@ import {
   EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isGraphEvidenceKey
 } from "../api/contracts.js";
 import { initialCompareView } from "./compare_view.js";
-import { NO_SUBJECT } from "./subject.js";
+import { NO_SUBJECT, followSnapshot } from "./subject.js";
 import { holdsGraph, initialGraphView } from "./graph_choice.js";
 import { defineMachine } from "./machine.js";
 import { createRiskProfiles } from "./risk.js";
@@ -388,10 +388,10 @@ export function commitRemote(state, snapshot) {
     view: { ...state.view, preview: null, selectionAnchor },
     request
   };
-  return {
+  return followSnapshot({
     ...candidate,
     view: { ...candidate.view, activeTerm: selectActiveTermName(candidate) }
-  };
+  }, state);
 }
 
 /** @param {EditorState} state @param {StructuralTransitionEnvelope} envelope */

@@ -3496,10 +3496,11 @@ async function copyPython() {
   statusNode.textContent = copied ? `Copied the Python for ${selectedTerm()}.` : tools.say.copy;
   if (!copied) window.getSelection()?.selectAllChildren(rulePython);
 }
-// With a rule picked, Escape clears the pick, Delete takes it off and Ctrl or Cmd+C copies the Python.
+// With a rule picked in the palette, Escape clears the pick, Delete takes it off and Ctrl or Cmd+C
+// copies the Python.
 document.addEventListener("keydown", (event) => {
   const target = event.target;
-  if (!picked() || target.closest?.("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
+  if (!picked() || selectionMenu.hidden || target.closest?.("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
   const copy = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c" && !String(window.getSelection());
   if (event.key === "Escape") actions.moveSubject({ type: "clear" });
   else if (event.key === "Delete" || event.key === "Backspace") pickButtons.off.click();
@@ -3512,17 +3513,6 @@ store.subscribe((state) => state.view.subject, (subject, was) => {
   const term = currentTerm();
   if (term) updateRuleActions(term, currentSelection());
   if (pickOf(subject) || pickOf(was)) redrawRulePick(chartContext);
-});
-// A change to the term's declared rules may give an index to another rule: the pick clears.
-const declaredRules = (state) => {
-  const term = selectSnapshot(state)?.terms[selectActiveTermName(state)];
-  return (term?.pending?.marks ?? term?.marks)?.declared;
-};
-let declaredSeen = JSON.stringify(declaredRules(store.getState()) ?? null);
-store.subscribe(declaredRules, (declared) => {
-  const seen = JSON.stringify(declared ?? null);
-  if (seen !== declaredSeen && picked()) actions.moveSubject({ type: "clear" });
-  declaredSeen = seen;
 });
 
 jobPill?.addEventListener("click", () => {
