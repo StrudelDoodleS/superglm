@@ -21,6 +21,7 @@ import { bindDragWatch } from "./chart/anchor_marks.js";
 import { chartSize } from "./chart/geometry.js";
 import { drawKnotBasis } from "./chart/basis_overlay.js";
 import { NO_KNOT_GESTURE, drawKnotLayer } from "./chart/knot_marks.js";
+import { drawRuleLayers } from "./chart/rule_marks.js";
 import { bindKnotGestures } from "./knot_gestures.js";
 import { ZOOMING_GRAPHS } from "./chart/check_plots.js";
 import { CHANGE_RUNNING, knotToolState } from "./knots.js";
@@ -3032,7 +3033,14 @@ const interactions = bindInteractions({
   setZoom,
   clearZoom,
   actions,
+  stageRules: stageRuleChange,
+  drawRuleDrag: (frame, moved) => drawRuleLayers(svg, frame, moved),
+  say: (sentence) => { statusNode.textContent = sentence; },
 });
+// Escape stops a drag of a rule's end before any other key handler sees it.
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && interactions.cancelDrag()) event.stopImmediatePropagation();
+}, true);
 knotGestures = bindKnotGestures({
   svg,
   active: () => knotsModeOn(),

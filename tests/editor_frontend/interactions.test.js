@@ -547,6 +547,7 @@ test("the gesture table: a press starts a gesture only from idle, and release or
     press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
     grab_point: "dragging_point", grab_control: "dragging_control",
     grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking",
+    grab_end: "dragging_end",
   };
   const slops = { shift_pressing: "panning", level_pressed: "ordering" };
   assert.deepEqual(
@@ -596,4 +597,55 @@ test("a wheel that comes to rest during a pan leaves the pan drawing light until
 
   await chart.send("pointerup", { x: from.x + 30, y: from.y }, { shiftKey: true });
   assert.equal(chart.svg._gesture, false);
+});
+
+test("a drag of a rule's end writes nothing until it is dropped, then stages one change; a click picks, and Escape, a cancel or a lost pointer stage nothing", async () => {
+  const listeners = new Map();
+  const declared = { rules: [{ kind: "decreasing", lo: null, hi: 30 }, { kind: "increasing", lo: 50, hi: null }], points: [] };
+  const term = { x: [0, 100], levels: null, marks: { rules: [], found: [], declared } };
+  const sx = (x) => 100 + 2 * x;
+  const svg = {
+    _ruleFrame: { term, view: {}, sx, plot: { left: 100, right: 300, top: 0, bottom: 100 }, xMin: 0, xMax: 100, xStep: 20 },
+    viewBox: { baseVal: { x: 0, y: 0, width: 400, height: 100 } },
+    addEventListener(name, listener) { listeners.set(name, listener); },
+    removeEventListener() {},
+    setPointerCapture() {},
+    getScreenCTM() { return null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 100 }; },
+  };
+  const calls = [];
+  const drawn = [];
+  const staged = [];
+  // Every action is a store write; the drag may make none before it is dropped.
+  const actions = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) });
+  const chart = bindInteractions({
+    svg, actions, currentTerm: () => term, mode: () => "move", selectedTerm: () => "age",
+    say: (sentence) => calls.push(["say", sentence]),
+    drawRuleDrag: (_frame, moved) => drawn.push(moved),
+    stageRules: async (change) => staged.push(change),
+  });
+  const end = { closest: () => ({ dataset: { ruleIndex: "0", ruleEnd: "hi" } }) };
+  const send = (type, x) => listeners.get(type)({ type, button: 0, pointerId: 1, clientX: sx(x), clientY: 50, target: end, preventDefault() {} });
+
+  await send("pointerdown", 30);
+  for (let i = 1; i <= 30; i++) send("pointermove", 30 + i);
+  await send("pointerup", 60);
+  // The end stops at 50, where the next rule of its group starts, and the status line says why.
+  assert.deepEqual(calls, [["say", "That end cannot move past the rule beside it."]]);
+  assert.equal(drawn.length, 30);
+  assert.deepEqual(staged, [{ ...declared, rules: [{ kind: "decreasing", lo: null, hi: 50 }, declared.rules[1]] }]);
+
+  for (const stop of [() => listeners.get("pointercancel")(), () => send("lostpointercapture"), () => chart.cancelDrag()]) {
+    await send("pointerdown", 30);
+    send("pointermove", 40);
+    stop();
+    await send("pointerup", 40);
+    assert.equal(drawn.at(-1), null);
+  }
+  assert.equal(staged.length, 1);
+  assert.equal(chart.cancelDrag(), false);
+
+  await send("pointerdown", 30);
+  await send("pointerup", 30);
+  assert.deepEqual(calls.at(-1), ["moveSubject", { type: "pick_end", term: "age", index: 0, list: "rules", side: "hi" }]);
 });

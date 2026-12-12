@@ -2,6 +2,7 @@ import { fromDisplay, reachableDisplay, shiftDisplay } from "./chart/display.js"
 import { axisSpan } from "./chart/geometry.js";
 import { el } from "./chart/svg.js";
 import { shiftedCurve } from "./chart/ordered_spline.js";
+import { BESIDE, dragTo, droppedChange, grabMark } from "./rule_drag.js";
 import { defineMachine } from "./state/machine.js";
 
 // How long after its last tick a wheel counts as at rest.
@@ -21,8 +22,10 @@ const CURVE_SNAP_DISTANCE = 12;
  * pointer pressed during a gesture starts nothing. A gesture ends on its own pointer's release,
  * or on `cancel`: a pointer cancelled or the capture lost. `shift_pressing` and `level_pressed`
  * wait on their slop, and become their drags on `slop`. `picking` is a press on a rule's bracket,
- * on its end or on a place, which a release inside the click slop picks. `clicking` is a press on
- * empty plot in the Move tool, which a release inside the click slop makes a click there.
+ * which a release inside the click slop picks. `dragging_end` is a press on a rule's end, a place or
+ * a picked cap's bound: a drag that stages one change on release, and a pick if released inside
+ * the click slop. `clicking` is a press on empty plot in the Move tool, which a release inside the
+ * click slop makes a click there.
  */
 export const GESTURE = defineMachine({
   name: "gesture",
@@ -31,9 +34,11 @@ export const GESTURE = defineMachine({
     idle: {
       press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
       grab_point: "dragging_point", grab_control: "dragging_control",
-      grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking"
+      grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking",
+      grab_end: "dragging_end"
     },
     picking: { release: "idle", cancel: "idle" },
+    dragging_end: { release: "idle", cancel: "idle" },
     clicking: { release: "idle", cancel: "idle" },
     brushing: { release: "idle", cancel: "idle" },
     shift_pressing: { slop: "panning", release: "idle", cancel: "idle" },
@@ -70,6 +75,7 @@ export function bindInteractions(context) {
     if (event === "cancel" && (was.kind === "dragging_point" || was.kind === "dragging_control")) {
       context.clearPreviewTerm();
     }
+    if (event === "cancel" && was.kind === "dragging_end") context.drawRuleDrag(was.frame, null);
     syncGestureFlag();
   }
 
@@ -99,7 +105,10 @@ export function bindInteractions(context) {
     if (event.shiftKey && svg._scale) return { event: "shift_press", data: { start, index }, prevent: true };
     const mark = event.target?.closest?.("[data-rule-index]");
     // Prevented, so the press does not focus the mark and open its popover over the palette.
-    if (mark && (mode === "select" || mode === "move")) return { event: "grab_rule", data: { start, mark: mark.dataset }, prevent: true };
+    if (mark && (mode === "select" || mode === "move")) {
+      const drag = grabMark(svg._ruleFrame, mark.dataset, start);
+      return { event: drag ? "grab_end" : "grab_rule", data: { start, mark: mark.dataset, ...drag }, prevent: true };
+    }
     if (mode === "handles") {
       if (target.controlIndex === undefined || context.changeHeld()) return null;
       return controlGrab(context, term, Number(target.controlIndex));
@@ -188,6 +197,13 @@ export function bindInteractions(context) {
       case "ordering":
         orderTo(point);
         return;
+      case "dragging_end": {
+        const { moved, beside } = dragTo(drag, point);
+        if (beside && !drag.beside) context.say(BESIDE);
+        Object.assign(drag, { moved, beside });
+        context.drawRuleDrag(drag.frame, moved);
+        return;
+      }
       case "picking":
       case "clicking":
         return;
@@ -254,11 +270,14 @@ export function bindInteractions(context) {
       case "clicking":
         if (!movedPast(done.start, point)) letGo(context);
         return;
-      case "picking": {
-        if (movedPast(done.start, point)) return;
-        const { ruleIndex, ruleList = "rules", ruleEnd } = done.mark;
-        const pick = { term: context.selectedTerm(), index: Number(ruleIndex) };
-        context.actions.moveSubject(ruleEnd ? { type: "pick_end", ...pick, list: ruleList, side: ruleEnd } : { type: "pick", ...pick });
+      case "picking":
+        if (!movedPast(done.start, point)) pickMark(context, done.mark);
+        return;
+      case "dragging_end": {
+        if (!movedPast(done.start, point)) return pickMark(context, done.mark);
+        const change = droppedChange(done);
+        // The chart redraws from the change staged; otherwise the marks go back.
+        if (!change || !(await context.stageRules(change))) context.drawRuleDrag(done.frame, null);
         return;
       }
       case "brushing": {
@@ -314,6 +333,12 @@ export function bindInteractions(context) {
 
   return {
     resetZoomView: () => context.clearZoom(context.selectedTerm()),
+    /** Escape: a drag of a rule's end stops, staging nothing. Whether one did. */
+    cancelDrag() {
+      if (gesture.kind !== "dragging_end") return false;
+      cancel();
+      return true;
+    },
     destroy() {
       svg.removeEventListener("pointerdown", onPointerDown);
       svg.removeEventListener("pointermove", onPointerMove);
@@ -414,6 +439,12 @@ function isToggleClick(event) {
 
 function movedPast(start, point, slop = CLICK_SLOP) {
   return Math.abs(point.x - start.x) > slop || Math.abs(point.y - start.y) > slop;
+}
+
+// A click on a rule's bracket picks the rule; on its end, a place or a cap's bound, that.
+function pickMark(context, { ruleIndex, ruleList = "rules", ruleEnd }) {
+  const pick = { term: context.selectedTerm(), index: Number(ruleIndex) };
+  context.actions.moveSubject(ruleEnd ? { type: "pick_end", ...pick, list: ruleList, side: ruleEnd } : { type: "pick", ...pick });
 }
 
 // A click on empty plot keeps a point selection, and lets go of a picked rule.
