@@ -45,6 +45,7 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
+from superglm.evaluation._law import _refuse_lss_outside_support
 
 # The Murphy diagram lives with the other mean tools; these names stay importable from here.
 from superglm.evaluation._moments import PairedUnits, paired_summary
@@ -397,6 +398,14 @@ def compare_models(
     aggregation_mass = rows[0].aggregation_mass
     if not np.array_equal(aggregation_mass, rows[1].aggregation_mass):  # pragma: no cover
         raise RuntimeError("candidate weight resolution assigned different aggregation mass")
+
+    for fitted, fitted_rows in zip((a_fitted, b_fitted), rows, strict=True):
+        if not response_spec(fitted.family).shape:
+            _refuse_lss_outside_support(
+                fitted.family,
+                fitted_rows.response,
+                np.asarray(fitted_rows.positions, dtype=np.intp),
+            )
 
     scores = [
         _row_scores(fitted, fitted_rows, which, n_nodes)

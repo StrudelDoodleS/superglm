@@ -1294,3 +1294,229 @@ def test_the_law_routes_read_a_zero_outcome_where_the_support_holds_it(name) -> 
         assert np.isfinite(sg.compare(model, tweedie, X, y, which=which).overall["mean_diff"])
     chart = sg.crps_by_threshold(model, X, y, b=tweedie, decompose=True)
     assert np.isfinite(chart.totals["a"]["crps"]) and np.isfinite(chart.totals["b"]["mcb"])
+
+
+def test_compare_models_refuses_below_support_outcomes_across_lss_families() -> None:
+    """Two SuperLSS models compared via ``sg.compare``, ``SuperLSS.compare`` or
+    ``compare_models``, and direct SuperLSS CRPS routes (``scores.crps``,
+    ``threshold_weighted_crps``, ``score_table``, ``SuperLSS.scores``), refuse any retained
+    outcome below a law's support before scoring, with #837's exact sentence naming the rows
+    and support; zero-weight rows are omitted, ``y = 0`` follows each family's support, and
+    full-real-line families (``GaussianLS``, ``TwoPieceNormalLSS``) keep scoring negative
+    outcomes.
+    """
+    from superglm.distributional.checks.compare import compare_models
+    from superglm.distributional.checks.scores import (
+        crps,
+        score_table,
+        threshold_weighted_crps,
+    )
+    from superglm.distributional.families import (
+        GaussianLS,
+        GeneralizedGammaLSS,
+        GeneralizedParetoLSS,
+        LogLogisticLSS,
+        LogNormalLS,
+        LomaxLSS,
+        NegativeBinomialLS,
+        TweedieLSS,
+        TwoPieceLogNormalLSS,
+        TwoPieceNormalLSS,
+    )
+
+    rng = np.random.default_rng(841)
+    n = 80
+    X = pd.DataFrame({"g": rng.choice(["a", "b"], n)})
+    X_eval = X.iloc[:4].reset_index(drop=True)
+    y_pos = rng.gamma(2.5, 1.5, n)
+    y_count = rng.negative_binomial(3, 0.5, n).astype(float)
+    y_tw = np.where(rng.random(n) < 0.3, 0.0, rng.gamma(2.0, 2.0, n))
+    y_real = rng.normal(0.5, 1.2, n)
+
+    positive_specs = (
+        (
+            "GammaLS",
+            GammaLS(),
+            lambda f: (f.mean(cat("g")), f.scale()),
+            lambda f: (f.mean(), f.scale()),
+            y_pos,
+            True,
+            False,
+        ),
+        (
+            "LogNormalLS",
+            LogNormalLS(),
+            lambda f: (f.mean(cat("g")), f.scale()),
+            lambda f: (f.mean(), f.scale()),
+            y_pos,
+            True,
+            False,
+        ),
+        (
+            "GeneralizedGammaLSS",
+            GeneralizedGammaLSS(),
+            lambda f: (f.mean(cat("g")), f.scale(), f.shape()),
+            lambda f: (f.mean(), f.scale(), f.shape()),
+            y_pos,
+            True,
+            False,
+        ),
+        (
+            "LogLogisticLSS",
+            LogLogisticLSS(),
+            lambda f: (f.scale(cat("g")), f.shape()),
+            lambda f: (f.scale(), f.shape()),
+            y_pos,
+            True,
+            False,
+        ),
+        (
+            "TwoPieceLogNormalLSS",
+            TwoPieceLogNormalLSS(),
+            lambda f: (f.mean(cat("g")), f.scale(), f.skew()),
+            lambda f: (f.mean(), f.scale(), f.skew()),
+            y_pos,
+            False,
+            False,
+        ),
+        (
+            "GeneralizedParetoLSS",
+            GeneralizedParetoLSS(),
+            lambda f: (f.scale(cat("g")), f.shape()),
+            lambda f: (f.scale(), f.shape()),
+            y_pos,
+            True,
+            True,
+        ),
+        (
+            "LomaxLSS",
+            LomaxLSS(),
+            lambda f: (f.scale(cat("g")), f.shape()),
+            lambda f: (f.scale(), f.shape()),
+            y_pos,
+            True,
+            True,
+        ),
+        (
+            "NegativeBinomialLS",
+            NegativeBinomialLS(),
+            lambda f: (f.mean(cat("g")), f.theta()),
+            lambda f: (f.mean(), f.theta()),
+            y_count,
+            True,
+            True,
+        ),
+        (
+            "TweedieLSS",
+            TweedieLSS(),
+            lambda f: (f.mu(cat("g")), f.phi(), f.p()),
+            lambda f: (f.mu(), f.phi(), f.p()),
+            y_tw,
+            True,
+            True,
+        ),
+    )
+
+    fitted_gamma = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for name, fam, pa, pb, y_fit, has_crps, zero_in_log in positive_specs:
+            a = SuperLSS(fam, *pa(fam)).fit(X, y_fit)
+            b = SuperLSS(fam, *pb(fam)).fit(X, y_fit)
+            if name == "GammaLS":
+                fitted_gamma = a
+            y_eval = np.array([2.0, -1.0, 3.0, 4.0])
+            refusal = (
+                rf"^1 of 4 rows have an outcome below 0, where a {name} law gives no probability "
+                r"\(rows \[1\]\), so neither its log score nor its CRPS is defined there\. "
+                r"Check those outcomes, or give those rows weight zero\.$"
+            )
+            for which in ("crps", "log"):
+                with pytest.raises(ValueError, match=refusal):
+                    sg.compare(a, b, X_eval, y_eval, which=which)
+                with pytest.raises(ValueError, match=refusal):
+                    a.compare(b, X_eval, y_eval, which=which)
+                with pytest.raises(ValueError, match=refusal):
+                    compare_models(
+                        a._require_fitted(), b._require_fitted(), X_eval, y_eval, which=which
+                    )
+            # Direct SuperLSS CRPS scoring routes also refuse below-support rows before scoring.
+            a_fit = a._require_fitted()
+            with pytest.raises(ValueError, match=refusal):
+                crps(a_fit, X_eval, y_eval)
+            with pytest.raises(ValueError, match=refusal):
+                threshold_weighted_crps(a_fit, X_eval, y_eval, 1.0)
+            with pytest.raises(ValueError, match=refusal):
+                score_table(a_fit, X_eval, y_eval, which=("crps",))
+            with pytest.raises(ValueError, match=refusal):
+                a.scores(X_eval, y_eval, which=("crps",))
+            # Giving the out-of-support row weight zero omits it before scoring.
+            w = np.array([1.0, 0.0, 1.0, 1.0])
+            assert np.isfinite(
+                sg.compare(a, b, X_eval, y_eval, which="log", sample_weight=w).overall["mean_diff"]
+            )
+            if has_crps:
+                assert np.isfinite(
+                    sg.compare(a, b, X_eval, y_eval, which="crps", sample_weight=w).overall[
+                        "mean_diff"
+                    ]
+                )
+                assert np.all(np.isfinite(crps(a_fit, X_eval, y_eval, sample_weight=w)[[0, 2, 3]]))
+                assert np.all(
+                    np.isfinite(
+                        a.scores(X_eval, y_eval, which=("crps",), sample_weight=w)[
+                            "crps"
+                        ].to_numpy()[[0, 2, 3]]
+                    )
+                )
+            # y = 0: non-negative families allow log and CRPS; strictly-positive allow CRPS
+            # (matching #837's _lss_law) and refuse log via the family's own likelihood check.
+            y_zero = np.array([2.0, 0.0, 3.0, 4.0])
+            if has_crps:
+                assert np.isfinite(
+                    sg.compare(a, b, X_eval, y_zero, which="crps").overall["mean_diff"]
+                )
+            if zero_in_log:
+                assert np.isfinite(
+                    sg.compare(a, b, X_eval, y_zero, which="log").overall["mean_diff"]
+                )
+            else:
+                with pytest.raises(ValueError):
+                    sg.compare(a, b, X_eval, y_zero, which="log")
+
+        # Full-real-line families keep scoring negative outcomes.
+        gauss = GaussianLS()
+        g_a = SuperLSS(gauss, gauss.location(cat("g")), gauss.scale()).fit(X, y_real)
+        g_b = SuperLSS(gauss, gauss.location(), gauss.scale()).fit(X, y_real)
+        y_neg_real = np.array([-5.0, -1.0, 0.0, 3.0])
+        for which in ("crps", "log"):
+            assert np.isfinite(
+                sg.compare(g_a, g_b, X_eval, y_neg_real, which=which).overall["mean_diff"]
+            )
+            assert np.isfinite(
+                compare_models(
+                    g_a._require_fitted(), g_b._require_fitted(), X_eval, y_neg_real, which=which
+                ).overall["mean_diff"]
+            )
+        g_fit = g_a._require_fitted()
+        assert np.all(np.isfinite(crps(g_fit, X_eval, y_neg_real)))
+        assert np.all(np.isfinite(threshold_weighted_crps(g_fit, X_eval, y_neg_real, 0.0)))
+        assert np.all(np.isfinite(score_table(g_fit, X_eval, y_neg_real, which=("crps",))["crps"]))
+        assert np.all(np.isfinite(g_a.scores(X_eval, y_neg_real, which=("crps",))["crps"]))
+
+        tpn = TwoPieceNormalLSS()
+        t_a = SuperLSS(tpn, tpn.location(cat("g")), tpn.scale(), tpn.skew()).fit(X, y_real)
+        t_b = SuperLSS(tpn, tpn.location(), tpn.scale(), tpn.skew()).fit(X, y_real)
+        assert np.isfinite(
+            sg.compare(t_a, t_b, X_eval, y_neg_real, which="log").overall["mean_diff"]
+        )
+
+        # Mixed pair (real-line a vs positive b): refuses naming b's family and the bad row.
+        assert fitted_gamma is not None
+        mixed_refusal = (
+            r"^1 of 4 rows have an outcome below 0, where a GammaLS law gives no probability "
+            r"\(rows \[1\]\)"
+        )
+        for which in ("crps", "log"):
+            with pytest.raises(ValueError, match=mixed_refusal):
+                sg.compare(g_a, fitted_gamma, X_eval, np.array([2.0, -1.0, 3.0, 4.0]), which=which)

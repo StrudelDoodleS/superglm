@@ -1059,6 +1059,11 @@ def _retained_crps(
             "censored, and only the log score supports them (use which=('log',) in "
             "score_table)"
         )
+    from superglm.evaluation._law import _refuse_lss_outside_support
+
+    _refuse_lss_outside_support(
+        fitted.family, rows.response, np.asarray(rows.positions, dtype=np.intp)
+    )
     if theta is None:
         theta = np.asarray(
             fitted._predict_parameters_resolved(rows.frame, rows.offsets), dtype=np.float64
