@@ -604,15 +604,16 @@ test("a wheel that comes to rest during a pan leaves the pan drawing light until
   assert.equal(chart.svg._gesture, false);
 });
 
-test("a drag of a rule's end writes nothing until it is dropped, then stages one change and picks the rule again; a click picks, and Escape, its own pointer's cancel or lost capture, or a change to the chart under it stage nothing", async () => {
+test("a drag of a rule's end writes nothing until it is dropped, then stages one change and picks the rule again; a click picks, and Escape, its own pointer's cancel or lost capture, or a change of feature or of the chart under it stage nothing", async () => {
   const declared = { rules: [{ kind: "decreasing", lo: null, hi: 6 }, { kind: "increasing", lo: 10, hi: null }], points: [] };
   const term = { x: [0, 20], levels: null, marks: { rules: [], found: [], declared } };
   const frame = { term, view: {}, sx: (x) => 100 + 10 * x, plot: { left: 100, right: 300, top: 0, bottom: 300 }, xMin: 0, xMax: 20, xStep: 2, pick: { list: "rules", index: 0, side: null } };
   const calls = [];
   const drawn = [];
   const staged = [];
+  let selected = "age";
   const chart = gestureHarness({
-    mode: "move", ruleFrame: frame,
+    mode: "move", ruleFrame: frame, selectedTerm: () => selected,
     // Every action is a store write; the drag may make none before it is dropped.
     actions: new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) }),
     say: (sentence) => calls.push(["say", sentence]),
@@ -639,7 +640,7 @@ test("a drag of a rule's end writes nothing until it is dropped, then stages one
   assert.deepEqual(staged, [{ ...declared, rules: [{ kind: "decreasing", lo: null, hi: 9 }, declared.rules[1]] }]);
 
   const later = { ...frame, xMax: 15 };
-  const stops = [() => chart.send("pointercancel", at(8)), () => chart.send("lostpointercapture", at(8)), () => chart.cancelDrag(), () => { chart.svg._ruleFrame = later; }];
+  const stops = [() => chart.send("pointercancel", at(8)), () => chart.send("lostpointercapture", at(8)), () => chart.cancelDrag(), () => { chart.svg._ruleFrame = later; }, () => { selected = "other"; }];
   for (const stop of stops) {
     await chart.send("pointerdown", at(6), end);
     chart.send("pointermove", at(12));
@@ -651,6 +652,7 @@ test("a drag of a rule's end writes nothing until it is dropped, then stages one
   }
   assert.equal(staged.length, 1);
   assert.equal(chart.cancelDrag(), false);
+  selected = "age";
 
   // A press that stays inside the click slop draws nothing and picks the end.
   const before = drawn.length;

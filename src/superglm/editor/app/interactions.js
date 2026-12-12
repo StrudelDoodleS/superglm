@@ -92,8 +92,10 @@ export function bindInteractions(context) {
   }
 
   const holds = (event) => gesture.kind !== "idle" && event.pointerId === gesture.pointerId;
-  // An Undo or a zoom redrew the chart under a drag of a rule's end with other rules or scales.
-  const stale = ({ frame }) => frame !== svg._ruleFrame && ruleKey(frame) !== ruleKey(svg._ruleFrame);
+  // Another feature was chosen, or an Undo or a zoom redrew the chart under a drag of a rule's end
+  // with other rules or scales.
+  const stale = ({ frame, owner }) =>
+    owner !== context.selectedTerm() || (frame !== svg._ruleFrame && ruleKey(frame) !== ruleKey(svg._ruleFrame));
 
   // What a press starts: the event that starts it and the data it carries, or null for a
   // press that starts nothing. It changes nothing itself.
@@ -114,7 +116,8 @@ export function bindInteractions(context) {
     // Prevented, so the press does not focus the mark and open its popover over the palette.
     if (mark && (mode === "select" || mode === "move")) {
       const drag = grabMark(svg._ruleFrame, mark.dataset);
-      return { event: drag ? "grab_end" : "grab_rule", data: { start, mark: mark.dataset, inverse, ...drag }, prevent: true };
+      const owner = context.selectedTerm();
+      return { event: drag ? "grab_end" : "grab_rule", data: { start, mark: mark.dataset, inverse, owner, ...drag }, prevent: true };
     }
     if (mode === "handles") {
       if (target.controlIndex === undefined || context.changeHeld()) return null;
