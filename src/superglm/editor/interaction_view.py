@@ -52,12 +52,12 @@ _KINDS = {
 
 class Axis(NamedTuple):
     """An input's places: where each is drawn, what its column holds there as ``predict`` scores
-    it, its levels' labels (None for a number) and the rows' weight at each."""
+    it, its levels' labels (None for a number) and the weight at each (one for each level)."""
 
     x: NDArray
     values: NDArray
     levels: list[str] | None
-    weights: NDArray | None
+    weights: NDArray
 
 
 class Bands(NamedTuple):
@@ -172,7 +172,12 @@ def _axis(session: Any, key: str, column: str) -> Axis | None:
         members = getattr(getattr(spec, "_grouping", None), "group_to_originals", {})
         values = [members[str(level)][0] if str(level) in members else level for level in levels]
         x = np.arange(len(levels), dtype=float)
-        return Axis(x, np.array(values, dtype=object), [str(level) for level in levels], None)
+        return Axis(
+            x,
+            np.array(values, dtype=object),
+            [str(level) for level in levels],
+            np.ones(len(levels)),
+        )
     if term is not None and term.x is not None:
         return Axis(term.x, term.x, None, term.weights)
     read = _column(session, column)
