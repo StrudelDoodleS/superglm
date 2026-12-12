@@ -83,3 +83,39 @@ def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page
         labels = [step.metadata["label"] for step in session.pending]
         assert len(labels) == 2 and labels[-1].startswith("take off decreasing")
         assert errors == []
+
+
+def test_a_rule_end_dragged_waits_where_it_was_dropped(open_editor_page):
+    with open_editor_page() as (page, session):
+        _box_select_x(page, 3.0, 5.0)
+        _stage(page, page.locator('button[data-rule="increasing"]'))
+        _press(page, page.locator("#chart .rule-bracket"))
+        end = page.locator('#chart .rule-end[data-rule-end="hi"]')
+        box = end.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        to = page.evaluate(
+            "() => { const svg = document.querySelector('#chart'); const p = svg.createSVGPoint();"
+            " p.x = svg._scale.sx(7); return p.matrixTransform(svg.getScreenCTM()).x; }"
+        )
+        stages = []
+        page.on("request", lambda request: stages.append(1) if "/stage" in request.url else None)
+
+        # Escape during a drag stages nothing and puts the end back.
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(to, y, steps=5)
+        assert page.locator("#chart .drag-tag").text_content() == "7"
+        page.keyboard.press("Escape")
+        page.mouse.up()
+        assert stages == [] and end.bounding_box() == box
+
+        with page.expect_response(_posted("/stage")):
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(to, y, steps=5)
+            page.mouse.up()
+        assert [step.params["rules"][0]["hi"] for step in session.pending][1:] == [7.0]
+        page.locator("#chart .rule.is-waiting").wait_for()
+        with page.expect_response(lambda response: response.request.method == "POST"):
+            page.locator("#undoAction").click()
+        assert len(session.pending) == 1 and session.pending[0].params["rules"][0]["hi"] < 7
