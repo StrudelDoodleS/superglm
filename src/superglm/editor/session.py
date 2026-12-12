@@ -425,6 +425,8 @@ class EditorSession:
         self.centering = centering
         self.with_se = bool(with_se)
         self._evaluation_data = dict(evaluation_data or {})
+        # Numeric inputs without a term grid, read once per model revision (interaction_view._column).
+        self._interaction_grids: dict[str, tuple | None] = {}
         # Every SuperLSS view reads its training split here, the one store the follow writes.
         for view in (self.model, self.reference_model):
             if isinstance(view, LSSModelView):
@@ -865,6 +867,7 @@ class EditorSession:
 
     def _advance_model_revision(self) -> None:
         self._model_revision += 1
+        self._interaction_grids.clear()  # A refit can change both the rows and their weights.
         self._edit_epoch += 1
         self._materialized_edit_model = None
         self._materialized_edit_epoch = None

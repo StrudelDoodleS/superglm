@@ -12,6 +12,7 @@ import { NO_KNOT_GESTURE, drawKnotLayer, knotFrame } from "./chart/knot_marks.js
 import { drawPlaces, drawRules, ruleBrackets, stripHeight, withWaitingRules } from "./chart/rule_marks.js";
 import { NO_SUBJECT, pickOf } from "./state/subject.js";
 import { drawShapeOverlay } from "./chart/shape_overlay.js";
+import { drawReached, extremes, reachedKeyLayout, readoutAt } from "./chart/interaction_chart.js";
 import {
   WAITING_BRACKET_ROW,
   drawPendingGroupBrackets,
@@ -110,7 +111,10 @@ export function drawChart(term, selection, context) {
   );
   const marked = withWaitingRules(term);
   const ruled = ruleBrackets(marked, view);
-  const baseMargin = { left: 58, right: 46, top: 28 + stripHeight(ruled), bottom: 52 };
+  // The slices a reaching rule holds sit on the term's own grid, which a collapsed display leaves.
+  const reached = view.displayIsCollapsed ? [] : (term.reached ?? []);
+  const reachedKey = reachedKeyLayout(reached, 58, width - 10);
+  const baseMargin = { left: 58, right: 46, top: 28 + stripHeight(ruled) + 14 * reachedKey.rows, bottom: 52 };
   // A waiting group or ungroup is named on a bracket under the axis labels,
   // which takes a row of its own. The handles view draws neither groups nor
   // brackets.
@@ -173,7 +177,9 @@ export function drawChart(term, selection, context) {
   // A grouped display never carries a spline: the tools are off for groups.
   const spline = view.displayIsCollapsed ? null : splineCurves(term);
   const splineValues = spline ? [...(spline.y || []), ...(spline.originalY || [])] : [];
+  const reachedValues = buildActive || !reached.length ? [] : extremes(reached.flatMap((slices) => slices.series));
   const curveMin = Math.min(
+    ...reachedValues,
     ...y,
     ...original,
     ...previousValues,
@@ -183,6 +189,7 @@ export function drawChart(term, selection, context) {
     ...splineValues
   );
   const curveMax = Math.max(
+    ...reachedValues,
     ...y,
     ...original,
     ...previousValues,
@@ -310,6 +317,7 @@ export function drawChart(term, selection, context) {
       sx, sy, yMin, yMax, intervals: context.showCi(), fmtY
     });
   }
+  if (reachedValues.length) drawReached(scene, reached, x, sx, sy, reachedKey);
   if (!buildActive) drawTermLines(scene, { x, y, original, previous, spline, sx, sy, scaleKey, points: term.points });
   if (unsmoothed && unsmoothedLine) drawUnsmoothed(scene, unsmoothed, unsmoothedLine, sx, sy);
   const displaySelected = displaySelection(view, selection);
@@ -526,9 +534,10 @@ function placeChartAnchorMarks(nodes, view, selection, context, scale) {
  * A dense curve shows the points near the pointer: a lens that follows it
  * across the chart, so the handles are there when reached for and the line
  * stays clean otherwise. Bound once; the drawn circles change underneath.
- * @param {SVGSVGElement} svg
+ * An interaction's chart (`shownInteraction`) has no points.
+ * @param {SVGSVGElement} svg @param {() => import("./api/contracts.js").InteractionView|null} [shownInteraction]
  */
-export function bindPointLens(svg) {
+export function bindPointLens(svg, shownInteraction = () => null) {
   const reveal = (pointerX) => {
     const layer = svg.querySelector(".point-layer[data-dense='true']");
     if (!layer) return;
@@ -545,18 +554,24 @@ export function bindPointLens(svg) {
   };
   // A press owns the pointer: the lens waits, rather than measure a chart the drag just redrew.
   svg.addEventListener("pointermove", (event) => {
-    if (!event.buttons) follow(svgPointerX(svg, event));
+    if (!event.buttons && !shownInteraction()) follow(svgPointerX(svg, event));
   });
   svg.addEventListener("pointerleave", () => follow(null));
 }
 
 /**
- * The tooltip of the point under the pointer. Bound once; the drawn circles
- * change underneath, and a redraw takes the tooltip away until the next move.
- * @param {SVGSVGElement} svg
+ * The tooltip of the point under the pointer, or on the interaction the chart shows
+ * (`shownInteraction`, read from the view value) its readout at the pointer. Bound once; the
+ * drawn circles change underneath, and a redraw takes the tooltip away until the next move.
+ * @param {SVGSVGElement & Record<string, any>} svg @param {() => import("./api/contracts.js").InteractionView|null} [shownInteraction]
  */
-export function bindPointTooltip(svg) {
+export function bindPointTooltip(svg, shownInteraction = () => null) {
   svg.addEventListener("pointermove", (event) => {
+    const interaction = shownInteraction();
+    if (interaction) {
+      showReadout(svg, event.buttons ? null : readoutAt(interaction, svg._scale, svgPointerX(svg, event)));
+      return;
+    }
     const point = event.target.closest?.("circle.point[data-index]");
     const view = svg._selectionView?.view;
     if (!point || !view) {
@@ -568,6 +583,21 @@ export function bindPointTooltip(svg) {
     showPointTooltip(svg, point, pointTooltipLines(view, Number(point.dataset.index)));
   });
   svg.addEventListener("pointerleave", () => hidePointTooltip(svg));
+}
+
+/**
+ * An interaction's readout (`readoutAt`): a guide at its point, and its lines beside the guide,
+ * on the side with room. Kept while the pointer stays nearest one point.
+ * @param {SVGSVGElement} svg @param {ReturnType<typeof readoutAt>} at
+ */
+function showReadout(svg, at) {
+  if (!at) return hidePointTooltip(svg);
+  if (svg.querySelector(":scope > .point-tooltip")?.getAttribute("data-for-point") === String(at.i)) return;
+  const width = Math.min(Math.max(...at.lines.map((line) => line.length)) * 7 + 18, 300);
+  const cx = at.x + 14 + width < svg.viewBox.baseVal.width - 8 ? at.x + 2 : at.x - 26 - width;
+  const group = drawTooltip(svg, cx, at.top + 28 + at.lines.length * 16, at.lines, String(at.i), width);
+  group.classList.add("interaction-readout");
+  group.prepend(el("line", { x1: at.x, y1: at.top, x2: at.x, y2: at.bottom, class: "interaction-guide" }));
 }
 
 function svgPointerX(svg, event) {
@@ -739,15 +769,17 @@ function pointLabel(term, i) {
 }
 
 function showPointTooltip(svg, target, lines) {
+  drawTooltip(svg, Number(target.getAttribute("cx") || 0), Number(target.getAttribute("cy") || 0), lines, target.dataset.index);
+}
+
+/** A tooltip of `lines`, `width` wide, beside (`cx`, `cy`), inside the chart, for point `forPoint`. */
+function drawTooltip(svg, cx, cy, lines, forPoint, width = tooltipWidth(lines)) {
   hidePointTooltip(svg);
-  const cx = Number(target.getAttribute("cx") || 0);
-  const cy = Number(target.getAttribute("cy") || 0);
-  const width = tooltipWidth(lines);
   const height = 12 + lines.length * 16;
   const { width: svgWidth, height: svgHeight } = svg.viewBox.baseVal;
   const x = Math.max(8, Math.min(svgWidth - width - 8, cx + 12));
   const y = Math.max(8, Math.min(svgHeight - height - 8, cy - height - 12));
-  const group = el("g", { class: "point-tooltip", "data-for-point": target.dataset.index });
+  const group = el("g", { class: "point-tooltip", "data-for-point": forPoint });
   group.appendChild(el("rect", { x, y, width, height, rx: 4, ry: 4 }));
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     const node = text(
@@ -761,6 +793,7 @@ function showPointTooltip(svg, target, lines) {
     if (lineIndex === 0) node.setAttribute("font-weight", "600");
   }
   svg.appendChild(group);
+  return group;
 }
 
 function hidePointTooltip(svg) {

@@ -24,7 +24,7 @@ from superglm._frame import EagerFrame, as_eager_frame
 from superglm._warn import quiet_warnings
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.offsets import offset_columns, prediction_offsets
-from superglm.distributional.prediction_design import _required_columns
+from superglm.distributional.prediction_design import _required_columns, _term_indices
 from superglm.distributional.response import require_scalar_response
 from superglm.distributional.revision import ShapeRepairedWarning
 from superglm.distributional.terms import (
@@ -394,8 +394,18 @@ class LSSModelView:
         )
 
     def term_coefficients(self, key: str) -> NDArray[np.float64]:
-        """The fitted coefficients of the term ``key`` names, as its spec scores them."""
+        """The fitted coefficients of the term ``key`` names, as its spec scores them.
+
+        An interaction's coefficients are its groups' (one per level of a factor) in its
+        predictor's block, in the order its spec scores them.
+        """
         parameter, term = split_key(key)
+        if key in self._interaction_specs:
+            state = self._fitted.layout.predictor(parameter)
+            groups = _compiled_predictor(self._fitted, parameter).compiled.groups
+            columns = _term_indices(groups, term) + int(state.intercept_index is not None)
+            local = np.asarray(self._fitted.coefficients, dtype=np.float64)[state.coefficient_slice]
+            return local[columns]
         _, _state, term_slice = _resolve_term(self._fitted, parameter, term)
         special = _free_level_slice(self._fitted, parameter, term)
         blocks = (term_slice,) if special is None else (term_slice, special)

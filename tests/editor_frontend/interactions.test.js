@@ -44,6 +44,8 @@ function selectionHarness({ displayIsCollapsed, displayToSourceIndices = undefin
     setSelectionAnchor() {},
     mode: () => "select",
     selectedTerm: () => "feature",
+    feature: () => ({ kind: "term", name: "feature" }),
+    zoomKey: () => "feature",
     actions: {
       setSelection(term, indices) {
         mutations.push({ term, indices });
@@ -111,6 +113,8 @@ function moveHarness({ mutationResult, held = false, levelGroups = [], mode = "m
     mode: () => mode,
     changeHeld: () => held,
     selectedTerm: () => "feature",
+    feature: () => ({ kind: "term", name: "feature" }),
+    zoomKey: () => "feature",
     setPreviewTerm(_term, preview, selection) {
       previews.push({ preview, selection });
     },
@@ -290,6 +294,8 @@ function gestureHarness({
     setSelectionSpan(next) { state.span = next; },
     mode: () => mode,
     selectedTerm: () => "age",
+    feature: () => ({ kind: "term", name: "age" }),
+    zoomKey: () => "age",
     setZoom(_term, range) { zooms.push(range); },
     clearZoom() {},
     setPreviewTerm() {},

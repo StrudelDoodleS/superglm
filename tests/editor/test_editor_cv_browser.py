@@ -81,12 +81,18 @@ def test_cv_tab_renders_a_supplied_result(cv_widget, chromium_browser):
         page.close()
 
 
+def _run_cv(page):
+    page.locator('#reportFrame [data-cv-start="cv"]').click()
+    # Live cards appear as soon as the first fold starts.
+    cards = page.locator('#reportFrame .cv-card-row[data-origin="run"]:not([data-live])')
+    cards.first.wait_for()
+    return cards
+
+
 def test_run_cv_from_the_tab_adds_the_current_model(cv_widget, chromium_browser):
     page = _open_cv_tab(chromium_browser, cv_widget)
     try:
-        page.locator('#reportFrame [data-cv-start="cv"]').click()
-        page.locator('#reportFrame .cv-card-row[data-origin="run"]').first.wait_for()
-        assert page.locator('#reportFrame .cv-card-row[data-origin="run"]').count() == 3
+        assert _run_cv(page).count() == 3
         assert page.locator('#reportFrame .cv-job[data-cv-job="cv"]').text_content() == (
             "Run CV finished. Its folds are shown beside the supplied ones."
         )
@@ -223,8 +229,7 @@ def test_a_hand_edited_term_reads_held_after_run_cv_and_sorts_last(cv_widget, ch
         cv_widget.session.shift("region", 0.1)
     page = _open_cv_tab(chromium_browser, cv_widget, width=1600)
     try:
-        page.locator('#reportFrame [data-cv-start="cv"]').click()
-        page.locator('#reportFrame .cv-card-row[data-origin="run"]').first.wait_for()
+        _run_cv(page)
         rows = page.locator("#reportFrame .cv-term")
         assert rows.locator(".cv-term-name").all_text_contents() == ["age", "region"]
         held = rows.nth(1).locator(".cv-term-held")

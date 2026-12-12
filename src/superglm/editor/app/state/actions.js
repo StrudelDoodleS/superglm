@@ -16,6 +16,7 @@ import {
   waitingListChanged
 } from "./store.js";
 import { CHECK_UNANSWERED } from "./assess.js";
+import { showFeature } from "./feature_view.js";
 import { holdsGraph, withGraphChoice } from "./graph_choice.js";
 import { isHeld, moveMutation } from "./mutation.js";
 import { followSnapshot, withSubject } from "./subject.js";
@@ -457,7 +458,9 @@ export function createEditorActions({
       indices: latestView.indices.filter((index) => index < size)
     };
     holdUnsentView(latestView);
-    return followSnapshot(commitLocalView(state, latestView.term, latestView.indices), state);
+    // The view replayed is the term's selection; an interaction chosen since stays shown.
+    const replayed = showFeature(commitLocalView(state, latestView.term, latestView.indices), state.view.feature);
+    return followSnapshot(replayed, state);
   }
 
   /** @param {string} term @param {number[]} indices */

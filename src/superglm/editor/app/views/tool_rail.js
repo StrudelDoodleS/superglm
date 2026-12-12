@@ -11,8 +11,8 @@ const SHORTCUT_MODES = Object.freeze({
   k: "knots",
 });
 
-/** The tools that can be off for a term, and the title their popover gives the reason under. */
-const EXPLAINED_TOOLS = Object.freeze({ handles: "Handles", knots: "Knots" });
+/** The tools that can be off, and the title their popover gives the reason under. */
+const EXPLAINED_TOOLS = Object.freeze({ move: "Move", handles: "Handles", knots: "Knots" });
 
 const ROVING_KEYS = new Set([
   "ArrowUp",
@@ -115,25 +115,27 @@ export function bindToolRail({ root, onMode, onHelp, shortcutRoot = document }) 
 }
 
 /**
- * Handles and Knots with a reason stay focusable and hoverable, marked
- * aria-disabled, so their popover can say why they are off; without one they
- * are plainly disabled. A mode whose tool is off shows as Select.
+ * Move, Handles and Knots with a reason stay focusable and hoverable, marked aria-disabled, so
+ * their popover can say why they are off; without one they are plainly disabled. A mode whose
+ * tool is off shows as Select. Move is off only where nothing is edited by hand.
  *
  * @param {HTMLElement} root
  * @param {{mode:ToolMode, handlesAvailable:boolean, handlesReason?:string|null,
- *   knotsAvailable?:boolean, knotsReason?:string|null}} state
+ *   knotsAvailable?:boolean, knotsReason?:string|null, moveReason?:string|null}} state
  */
 export function renderToolRail(
   root,
-  { mode, handlesAvailable, handlesReason = null, knotsAvailable = false, knotsReason = null },
+  { mode, handlesAvailable, handlesReason = null, knotsAvailable = false, knotsReason = null, moveReason = null },
 ) {
-  const available = { handles: handlesAvailable, knots: knotsAvailable };
-  const reasons = { handles: handlesReason, knots: knotsReason };
-  const effectiveMode = (mode === "handles" || mode === "knots") && !available[mode] ? "select" : mode;
+  /** @type {Record<string, boolean>} */
+  const available = { move: moveReason === null, handles: handlesAvailable, knots: knotsAvailable };
+  /** @type {Record<string, string|null>} */
+  const reasons = { move: moveReason, handles: handlesReason, knots: knotsReason };
+  const effectiveMode = mode in available && !available[mode] ? "select" : mode;
   for (const element of root.querySelectorAll('[role="radio"]')) {
     if (!(element instanceof HTMLButtonElement)) continue;
     const tool = element.dataset.tool;
-    if (tool === "handles" || tool === "knots") {
+    if (tool === "move" || tool === "handles" || tool === "knots") {
       renderAvailability(element, EXPLAINED_TOOLS[tool], available[tool], reasons[tool]);
     }
     const active = element.dataset.tool === effectiveMode;

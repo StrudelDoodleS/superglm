@@ -5,6 +5,7 @@ import * as actionsModule from "../../src/superglm/editor/app/state/actions.js";
 import { CHECK_REPORTS, facetKey, graphKey } from "../../src/superglm/editor/app/api/contracts.js";
 import { CHECK_UNANSWERED } from "../../src/superglm/editor/app/state/assess.js";
 import { withCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
+import { showFeature } from "../../src/superglm/editor/app/state/feature_view.js";
 import { withGraphChoice } from "../../src/superglm/editor/app/state/graph_choice.js";
 import {
   beginEvidence,
@@ -2892,6 +2893,19 @@ test("a selection made during an edit survives its reply and is sent again", asy
     requests.filter(({ path }) => path === "/select").map(({ payload }) => payload.indices),
     [[5], [5]]
   );
+});
+
+test("an interaction shown during an edit stays shown when the reply replays the term's selection", async () => {
+  const reply = deferred();
+  const viewed = (/** @type {number} */ revision) => /** @type {any} */ ({ ...twoTermSnapshot(revision), interactions: { "age:region": {} } });
+  const { actions, store } = viewHarness(viewed(2), (path) => (path === "/op" ? reply.promise : { ok: true }));
+  const edit = actions.executeStateMutation({ name: "shift", path: "/op", payload: {} });
+  await settled();
+  actions.setSelection("age", [5]);
+  store.update((state) => showFeature(state, { kind: "interaction", name: "age:region" }));
+  reply.resolve(viewed(3));
+  await edit;
+  assert.deepEqual(store.getState().view.feature, { kind: "interaction", name: "age:region" });
 });
 
 test("a selection made during an edit keeps only the points the term still has", async () => {

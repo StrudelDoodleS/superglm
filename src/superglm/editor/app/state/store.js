@@ -7,7 +7,8 @@ import { NO_SUBJECT, followSnapshot } from "./subject.js";
 import { holdsGraph, initialGraphView } from "./graph_choice.js";
 import { defineMachine } from "./machine.js";
 import { createRiskProfiles } from "./risk.js";
-import { evidenceAt, selectActiveTermName } from "./selectors.js";
+import { followFeature, showFeature } from "./feature_view.js";
+import { evidenceAt } from "./selectors.js";
 
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
@@ -25,7 +26,7 @@ export function createInitialEditorState(snapshot = null) {
   return {
     remote: { snapshot, summary: null, chartEpoch: 0 },
     view: {
-      activeTerm: snapshot?.selected_term || "",
+      feature: { kind: "term", name: snapshot?.selected_term || "" },
       activeView: "editor",
       mode: "select",
       termView: "chart",
@@ -198,12 +199,12 @@ export function commitLocalView(state, term, indices) {
   const selection = normalizeSelectionIndices(indices);
   if (
     snapshot.selected_term === term &&
-    state.view.activeTerm === term &&
+    state.view.feature.kind === "term" && state.view.feature.name === term &&
     selectionIndicesEqual(snapshot.selection[term] ?? [], selection)
   ) {
     return state;
   }
-  return {
+  return showFeature({
     ...state,
     remote: {
       ...state.remote,
@@ -213,9 +214,8 @@ export function commitLocalView(state, term, indices) {
         selection: { ...snapshot.selection, [term]: selection },
         terms: { ...snapshot.terms, [term]: withSelectedShare(payload, selection) }
       }
-    },
-    view: { ...state.view, activeTerm: term }
-  };
+    }
+  }, { kind: "term", name: term });
 }
 
 /** @param {EditorSnapshot|null} current @param {EditorSnapshot} incoming */
@@ -388,10 +388,7 @@ export function commitRemote(state, snapshot) {
     view: { ...state.view, preview: null, selectionAnchor },
     request
   };
-  return followSnapshot({
-    ...candidate,
-    view: { ...candidate.view, activeTerm: selectActiveTermName(candidate) }
-  }, state);
+  return followSnapshot(followFeature(candidate), state);
 }
 
 /** @param {EditorState} state @param {StructuralTransitionEnvelope} envelope */

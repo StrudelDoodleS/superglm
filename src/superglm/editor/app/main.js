@@ -16,7 +16,7 @@ import { copyText } from "./views/clipboard.js";
 import {
   declaredOf, foundOrPinned, reaches, ruleChange, ruleIconState, withNumbers, withReach, withoutPick
 } from "./rule_actions.js";
-import { pickOf } from "./state/subject.js";
+import { pickOf, withSubject } from "./state/subject.js";
 import { bindDragWatch } from "./chart/anchor_marks.js";
 import { chartSize } from "./chart/geometry.js";
 import { drawKnotBasis } from "./chart/basis_overlay.js";
@@ -121,7 +121,8 @@ import {
 import {
   placeTermViewToggle,
   renderContextBar,
-  renderNewLevelsControl
+  renderNewLevelsControl,
+  renderRuleChip
 } from "./views/context_bar.js";
 import { createCVTab } from "./views/cv_tab.js";
 import { createDiagnoseTab } from "./views/diagnose_tab.js";
@@ -132,7 +133,9 @@ import {
   renderFeatureList,
   storeFeatureListOpen
 } from "./views/feature_list.js";
-import { hasParameters, parameterGroups, pieceGroups } from "./views/feature_groups.js";
+import { hasParameters, parameterGroups, pieceGroups, withInteractions } from "./views/feature_groups.js";
+import { bandText, drawInteractionChart } from "./chart/interaction_chart.js";
+import { showFeature, zoomKey } from "./state/feature_view.js";
 import { thresholdCard, thresholdCardMarkup } from "./views/threshold_card.js";
 import { offeredKnotTool as sessionKnotTool, renderStructuralOff } from "./views/refit_tools.js";
 import { fillHelpDrawer, renderHelpDrawer } from "./views/help_drawer.js";
@@ -1618,6 +1621,12 @@ function renderChartWorkspace() {
   const snapshot = editorState.remote.snapshot;
   if (!snapshot) return;
   const view = editorState.view;
+  // The controls that act on a term are hidden while an interaction is shown (shell.css).
+  plotColumn.dataset.feature = view.feature.kind;
+  if (view.feature.kind === "interaction") {
+    renderInteractionWorkspace(snapshot.interactions[view.feature.name], view.mode);
+    return;
+  }
   ciToggle.setAttribute("aria-pressed", String(view.showCi));
   renderFreeLevelsToggle(snapshot);
   renderUnsmoothedToggle(snapshot);
@@ -1674,6 +1683,46 @@ function renderChartWorkspace() {
   renderKnotStatusLine();
   placeTermViewToggleOnChange();
   renderDistribution();
+}
+
+// An interaction is looked at, never edited: the tools that edit are off with this sentence.
+const NOT_EDITED = "An interaction is not edited by hand. Its rules are set from the palette.";
+
+// An interaction's view: its chart, the tool rail with nothing that edits, and the context bar
+// naming it, its kind, its reference band and its rules.
+function renderInteractionWorkspace(shown, mode) {
+  // Leaving a term ends what ran on it, as moving to another term does.
+  if (renderedTerm !== null) {
+    renderedTerm = null;
+    stopContributionBuild();
+    knotGestures?.reset();
+  }
+  renderToolRail(toolRail, {
+    mode, handlesAvailable: false, handlesReason: NOT_EDITED, knotsReason: NOT_EDITED, moveReason: NOT_EDITED
+  });
+  renderTermView("chart");
+  drawInteraction(shown);
+  termNameNode.textContent = shown.title;
+  termKind.textContent = shown.kind;
+  termReference.hidden = false;
+  termReference.textContent = `reference ${shown.band_label} ${bandText(shown.reference)}`;
+  renderRuleChip(termRule, shown);
+  statusNode.classList.remove("is-error");
+  statusNode.textContent = `${shown.bands.length} bands of ${shown.band_label}`;
+  placeTermViewToggleOnChange();
+}
+
+function drawInteraction(shown) {
+  const state = store.getState();
+  drawInteractionChart(shown, {
+    svg, selectionMenu, zoom: state.view.zoomByTerm[zoomKey(state.view.feature)] ?? null
+  });
+}
+
+// The interaction the chart shows, read from the view value; null while a term is shown.
+function shownInteraction() {
+  const { view, remote } = store.getState();
+  return view.feature.kind === "interaction" ? remote.snapshot?.interactions?.[view.feature.name] ?? null : null;
 }
 
 // The switch's place depends on what the toolbar holds, and its own observer follows its width.
@@ -1848,9 +1897,11 @@ function sameDistributionRequest(next, previous) {
 // feature in view.
 async function refreshDistribution(request) {
   const { lss, term, revision } = request;
-  plotColumn.classList.toggle("has-distribution", lss);
-  distributionPanel.hidden = !lss;
-  if (!lss || !term || revision < 0) return;
+  // An interaction shown names no term, and has no distribution of its own.
+  const shown = lss && Boolean(term);
+  plotColumn.classList.toggle("has-distribution", shown);
+  distributionPanel.hidden = !shown;
+  if (!shown || revision < 0) return;
   const sequence = ++distributionSequence;
   const repliesFor = `${request.generation}:${revision}`;
   if (repliesFor !== distributionRepliesFor) {
@@ -2077,6 +2128,10 @@ function renderDistribution() {
 
 function renderChartOnly() {
   const state = store.getState();
+  if (shownInteraction()) {
+    drawInteraction(shownInteraction());
+    return;
+  }
   const term = currentTerm();
   if (!state.remote.snapshot || !term || state.view.termView === "table") return;
   const selection = state.view.preview && state.view.preview.term === selectedTerm()
@@ -2087,17 +2142,17 @@ function renderChartOnly() {
 
 // A splice groups its features by piece, then by parameter; another
 // distributional model by family parameter.
-function featureGroups(terms, splice) {
+function featureGroups(terms, splice, interactions = {}) {
   if (splice) return pieceGroups(terms, splice);
-  return hasParameters(terms)
+  return withInteractions(hasParameters(terms)
     ? parameterGroups(terms).map((group) => [group.label, group.terms, group.role])
-    : groupedTerms(terms);
+    : groupedTerms(terms), interactions);
 }
 
 // Every row's mini curve follows every edit, so the key carries the chart generation.
 // A splice's locked shape row changes only with the fit, which the revision keys.
-function termCatalogueKey(terms, chartGeneration, splice) {
-  const groups = featureGroups(terms, splice).map(
+function termCatalogueKey(terms, chartGeneration, splice, interactions) {
+  const groups = featureGroups(terms, splice, interactions).map(
     ([group, names]) => `${group}\u0000${names.join("\u0000")}`
   ).join("\u0001");
   return `${groups}\u0002${chartGeneration ?? 0}`;
@@ -2109,9 +2164,12 @@ function selectFeatureListRenderState(state) {
   const snapshot = selectSnapshot(state);
   return {
     ready: snapshot !== null,
-    catalogueKey: snapshot ? termCatalogueKey(snapshot.terms || {}, snapshot.chart_generation, snapshot.splice) : "",
+    catalogueKey: snapshot
+      ? termCatalogueKey(snapshot.terms || {}, snapshot.chart_generation, snapshot.splice, snapshot.interactions)
+      : "",
     revision: selectModelRevision(state),
     activeTerm: selectActiveTermName(state),
+    feature: state.view.feature,
     waiting: selectWaitingTerms(state).join("\u0000")
   };
 }
@@ -2121,6 +2179,7 @@ function sameFeatureListRenderState(next, previous) {
     next.catalogueKey === previous.catalogueKey &&
     next.revision === previous.revision &&
     next.activeTerm === previous.activeTerm &&
+    next.feature === previous.feature &&
     next.waiting === previous.waiting;
 }
 
@@ -2128,10 +2187,12 @@ function renderFeatureListState() {
   const state = store.getState();
   const snapshot = selectSnapshot(state);
   const terms = snapshot?.terms ?? {};
+  const interactions = snapshot?.interactions ?? {};
   renderFeatureList(featureListNodes, {
-    groups: featureGroups(terms, snapshot?.splice),
+    groups: featureGroups(terms, snapshot?.splice, interactions),
     terms,
-    activeTerm: selectActiveTermName(state),
+    activeTerm: selectActiveTermName(state) || state.view.feature.name,
+    interactions,
     query: featureQuery,
     open: featureListOpen,
     waiting: new Set(selectWaitingTerms(state))
@@ -2145,6 +2206,7 @@ function selectChartRenderState(state) {
     ready: state.remote.snapshot !== null,
     chartEpoch: state.remote.chartEpoch,
     activeTerm,
+    feature: view.feature,
     mode: view.mode,
     termView: view.termView,
     showCi: view.showCi,
@@ -2163,6 +2225,7 @@ function sameChartRenderState(next, previous) {
   return next.ready === previous.ready &&
     next.chartEpoch === previous.chartEpoch &&
     next.activeTerm === previous.activeTerm &&
+    next.feature === previous.feature &&
     next.mode === previous.mode &&
     next.termView === previous.termView &&
     next.showCi === previous.showCi &&
@@ -3033,6 +3096,8 @@ const interactions = bindInteractions({
   redrawChart: renderChartOnly,
   setZoom,
   clearZoom,
+  feature: () => store.getState().view.feature,
+  zoomKey: () => zoomKey(store.getState().view.feature),
   actions,
   stageRules: stageRuleChange,
   drawRuleDrag: (frame, moved) => drawRuleLayers(svg, frame, moved),
@@ -3067,8 +3132,8 @@ bindKnotBar(knotBarNodes, {
     if (term) renderKnotBar(knotBarNodes, term, knotsModeOn(term));
   }
 });
-bindPointLens(svg);
-bindPointTooltip(svg);
+bindPointLens(svg, shownInteraction);
+bindPointTooltip(svg, shownInteraction);
 // The anchor's tags step aside while the pointer drags on the chart.
 bindDragWatch(svg, document.querySelector(".chart-shell"), CLICK_SLOP);
 
@@ -3076,8 +3141,15 @@ function selectFeature(term) {
   if (term !== selectedTerm()) actions.setActiveTerm(term);
 }
 
+// Showing an interaction is the page's own view: Python is told nothing, and the palette, which
+// acts on a term, lets go of what it held.
+function showInteraction(name) {
+  store.update((state) => withSubject(showFeature(state, { kind: "interaction", name }), { type: "clear" }));
+}
+
 bindFeatureList(featureListNodes, {
   onSelect: selectFeature,
+  onInteraction: showInteraction,
   onQuery: (query) => {
     featureQuery = query;
     renderFeatureListState();
@@ -3539,8 +3611,10 @@ store.subscribe(
   (left, right) => left.map((job) => job.job_id).join() === right.map((job) => job.job_id).join()
 );
 store.subscribe(selectChartRenderState, () => renderChartWorkspace(), sameChartRenderState);
+// A gesture, and the preview it drew, belong to the view it began on.
+store.subscribe((state) => state.view.feature, () => interactions.cancel());
 // A zoom moves nothing outside the plot.
-store.subscribe((state) => state.view.zoomByTerm[selectActiveTermName(state)] || null, renderChartOnly);
+store.subscribe((state) => state.view.zoomByTerm[zoomKey(state.view.feature)] || null, renderChartOnly);
 store.subscribe(selectUnsmoothedNeed, requestUnsmoothed, sameUnsmoothedNeed);
 store.subscribe(selectRatingTableRequest, refreshRatingTable, sameRatingTableRequest);
 store.subscribe(selectDistributionRequest, refreshDistribution, sameDistributionRequest);

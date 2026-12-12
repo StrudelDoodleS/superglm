@@ -10,6 +10,7 @@
  */
 
 import { defineMachine } from "./machine.js";
+import { selectActiveTermName } from "./selectors.js";
 
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../api/contracts.js').Subject} Subject */
@@ -53,7 +54,7 @@ export function withSubject(state, event) {
  * @param {EditorState} state @param {EditorState} before @returns {EditorState}
  */
 export function followSnapshot(state, before) {
-  const term = state.view.activeTerm ?? "";
+  const term = selectActiveTermName(state);
   if ((state.remote.snapshot?.selection[term] ?? []).length) return withSubject(state, { type: "select" });
   const declared = (/** @type {EditorState} */ { remote }) => {
     const payload = remote.snapshot?.terms[term];

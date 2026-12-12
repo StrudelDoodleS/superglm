@@ -137,12 +137,21 @@ export function bindInteractions(context) {
     return { event: "press", data: { start, pressed: index, toggle, node: boxNode("brush", start) }, prevent: toggle };
   }
 
+  // An interaction is looked at, never edited: a press there pans (middle or Shift) or, in the
+  // Zoom tool, boxes a zoom, and starts nothing else.
+  function viewPress(event) {
+    if (!svg._scale) return null;
+    const start = svgPoint(context, event);
+    if (event.button === 1 || event.shiftKey) return { event: "middle_press", data: panFrom(svg._scale, start), prevent: true };
+    return context.mode() === "zoom" ? { event: "zoom_press", data: { start, node: boxNode("brush box-zoom", start) } } : null;
+  }
+
   function onPointerDown(event) {
     // A press by the pointer that holds the gesture means that gesture's release was lost.
     if (event.pointerId === gesture.pointerId) moveGesture("cancel");
-    const term = context.currentTerm();
-    if (!term) return;
-    const press = pressFor(event, term);
+    const kind = context.feature().kind;
+    const term = kind === "term" ? context.currentTerm() : null;
+    const press = kind === "interaction" ? viewPress(event) : term && pressFor(event, term);
     if (!press || GESTURE.next(gesture.kind, press.event) === null) return;
     if (press.prevent) event.preventDefault();
     moveGesture(press.event, { ...press.data, pointerId: event.pointerId });
@@ -327,7 +336,7 @@ export function bindInteractions(context) {
   let wheelPoint = null;
 
   function onWheel(event) {
-    if (!context.currentTerm() || !svg._scale || !wheelZooms(context, event)) return;
+    if (!svg._scale || !wheelZooms(context, event)) return;
     event.preventDefault();
     clearTimeout(wheelRest);
     wheelRest = setTimeout(() => {
@@ -358,7 +367,8 @@ export function bindInteractions(context) {
   svg.addEventListener("wheel", onWheel, wheelOptions);
 
   return {
-    resetZoomView: () => context.clearZoom(context.selectedTerm()),
+    resetZoomView: () => context.clearZoom(context.zoomKey()),
+    cancel,
     /** Escape: a press or drag of a rule's end stops, staging nothing. Whether one did. */
     cancelDrag() {
       if (gesture.kind !== "end_pressed" && gesture.kind !== "dragging_end") return false;
@@ -818,7 +828,7 @@ function zoomAround(context, point, factor) {
   if (factor > 1 &&
       xRange >= scale.baseXMax - scale.baseXMin &&
       yRange >= scale.baseYMax - scale.baseYMin) {
-    context.clearZoom(context.selectedTerm());
+    context.clearZoom(context.zoomKey());
     return;
   }
   xMin = Math.max(scale.baseXMin, xMin);
@@ -826,7 +836,7 @@ function zoomAround(context, point, factor) {
   yMin = Math.max(scale.baseYMin, yMin);
   yMax = Math.min(scale.baseYMax, yMax);
   if (xMax <= xMin || yMax <= yMin) return;
-  context.setZoom(context.selectedTerm(), { xMin, xMax, yMin, yMax });
+  context.setZoom(context.zoomKey(), { xMin, xMax, yMin, yMax });
 }
 
 function applyBoxZoom(context, start, end) {
@@ -844,7 +854,7 @@ function applyBoxZoom(context, start, end) {
   const yMin = Math.max(scale.baseYMin, Math.min(lo.y, hi.y));
   const yMax = Math.min(scale.baseYMax, Math.max(lo.y, hi.y));
   if (xMax <= xMin || yMax <= yMin) return;
-  context.setZoom(context.selectedTerm(), { xMin, xMax, yMin, yMax });
+  context.setZoom(context.zoomKey(), { xMin, xMax, yMin, yMax });
 }
 
 function panFrom(scale, start) {
@@ -877,7 +887,7 @@ function panZoomView(context, panDrag, point) {
   let yMax = panDrag.yMax + dy;
   [xMin, xMax] = clampPanRange(xMin, xMax, panDrag.baseXMin, panDrag.baseXMax);
   [yMin, yMax] = clampPanRange(yMin, yMax, panDrag.baseYMin, panDrag.baseYMax);
-  context.setZoom(context.selectedTerm(), { xMin, xMax, yMin, yMax });
+  context.setZoom(context.zoomKey(), { xMin, xMax, yMin, yMax });
 }
 
 function clampPanRange(min, max, baseMin, baseMax) {

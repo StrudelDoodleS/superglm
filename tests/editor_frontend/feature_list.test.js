@@ -11,7 +11,7 @@ import {
   storeFeatureListOpen,
   stripLabel,
 } from "../../src/superglm/editor/app/views/feature_list.js";
-import { pieceGroups } from "../../src/superglm/editor/app/views/feature_groups.js";
+import { pieceGroups, withInteractions } from "../../src/superglm/editor/app/views/feature_groups.js";
 import { layerTerms, spliceBannedWords, spliceState, splitTerms } from "./splice_payloads.js";
 
 // A small DOM: enough tree, selectors and focus bookkeeping for the list.
@@ -80,10 +80,10 @@ class FakeElement {
   }
 
   matches(selector) {
+    const row = this.dataset.term !== undefined || this.dataset.interaction !== undefined;
     if (selector === "[data-term]") return this.dataset.term !== undefined;
-    if (selector === '[data-term][tabindex="0"]') {
-      return this.dataset.term !== undefined && this.tabIndex === 0;
-    }
+    if (selector === "[data-term], [data-interaction]") return row;
+    if (selector === ':is([data-term], [data-interaction])[tabindex="0"]') return row && this.tabIndex === 0;
     if (selector === '[aria-current="true"]') return this.getAttribute("aria-current") === "true";
     throw new Error(`fake DOM cannot match ${selector}`);
   }
@@ -449,6 +449,29 @@ test("parameter groups head their rows with their label and role; rows show the 
   const heights = barRow.children.find((part) => part.tagName === "SVG").children
     .map((node) => Number(node.getAttribute("height")));
   assert.ok(heights.every((height) => height > 0), String(heights));
+});
+
+test("an interactions group follows its parameter's terms and names it, and a click on its row shows the interaction", () => {
+  const { nodes, render, rows } = fixture();
+  const shown = [];
+  const binding = bindFeatureList(nodes, {
+    onSelect: () => {}, onQuery: () => {}, onToggle: () => {}, onInteraction: (key) => shown.push(key),
+  });
+  const view = { title: "age × region", kind: "curve per level", x: [0, 1, 2], series: [[1, 1, 1], [0.8, 1, 1.3]], bands: ["N", "S"], display: { kind: "relativity" } };
+  const interactions = { "scale:age:region": { ...view, parameter_label: "CV", parameter_role: "spread" } };
+  render({ groups: withInteractions(LSS_GROUPS, interactions), terms: LSS_TERMS, activeTerm: "scale:age:region", interactions });
+  assert.deepEqual(nodes.rows.children.map((section) => [section.children[0].textContent, section.dataset.role]), [
+    ["Mean", "average"], ["CV", "spread"], ["CV interactions", "spread"],
+  ]);
+  const row = nodes.rows.children[2].children[1];
+  assert.deepEqual(textParts(row).map((part) => part.textContent), ["age × region", "curve per level", "2 bands"]);
+  assert.deepEqual([row.getAttribute("aria-current"), row.tabIndex, nodes.strip.textContent], ["true", 0, "age × region · CV"]);
+  assert.ok(rows().every((term) => term.getAttribute("aria-current") === null && term.tabIndex === -1));
+  row.emit("click");
+  assert.deepEqual(shown, ["scale:age:region"]);
+  render({ groups: withInteractions(GROUPS, { "age:region": view }), terms: TERMS, interactions: { "age:region": view }, query: "region" });
+  assert.deepEqual(nodes.rows.children.map((section) => section.children[0].textContent), ["categorical", "Interactions"]);
+  binding.destroy();
 });
 
 test("the search matches the bare feature name, not the parameter prefix of its key", () => {

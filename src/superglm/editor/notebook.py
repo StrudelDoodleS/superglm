@@ -93,6 +93,7 @@ _SPECIFIER = re.compile(r"""(\b(?:from|import)\s*)(["'])(\.\.?/[^"']+)\2""")
 _STYLESHEET = re.compile(r"""<link\s+rel="stylesheet"\s+href="/assets/([^"]+)">""")
 _SCRIPT = re.compile(r"<script\b[^>]*>.*?</script\b[^>]*>\s*", re.S | re.I)
 _HEAD = re.compile(r"<head\b[^>]*>", re.I)
+_JSDOC = re.compile(r"\s*/\*(?=\*).*?\*/", re.S)
 
 
 def pack_modules(sources: Mapping[str, str], entry: str = ENTRY_MODULE) -> list[dict[str, str]]:
@@ -164,6 +165,21 @@ def page_html(index_html: str, read: Callable[[str], str]) -> str:
     return page
 
 
+def _runtime_source(source: str) -> str:
+    """Omit leading JSDoc type declarations, retaining line numbers for the debugger.
+
+    The editor's contracts alone carry over a thousand lines of types. Stop at
+    the first other token so comment-like text in a template stays intact.
+    """
+    check = "// @ts-check\n"
+    start = end = len(check) if source.startswith(check) else 0
+    while (doc := _JSDOC.match(source, end)) and "@typedef" in doc[0]:
+        end = doc.end()
+    if start == end:
+        return source
+    return source[:start] + "\n" * source.count("\n", start, end) + source[end:]
+
+
 def app_bundle() -> dict[str, Any]:
     """The editor page and its modules, as the notebook loader receives them."""
 
@@ -178,7 +194,7 @@ def app_bundle() -> dict[str, Any]:
         if path in sources:
             continue
         try:
-            sources[path] = read(path)
+            sources[path] = _runtime_source(read(path))
         except FileNotFoundError:
             continue  # pack_modules names the importer of a missing module
         for match in _SPECIFIER.finditer(sources[path]):

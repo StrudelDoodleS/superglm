@@ -1083,3 +1083,19 @@
   border-top-left-radius: var(--radius-sm);
   border-bottom-left-radius: var(--radius-sm);
 }
+
+/* An interaction's bands, and the slices a reaching rule holds: the fold colours, solid, then dashed. */
+[data-band="0"] { --band: var(--fold-0); --band-edge: var(--fold-edge-0); }
+[data-band="1"] { --band: var(--fold-1); --band-edge: var(--fold-edge-1); }
+[data-band="2"] { --band: var(--fold-2); --band-edge: var(--fold-edge-2); }
+[data-band="3"] { --band: var(--fold-3); --band-edge: var(--fold-edge-3); }
+[data-band="4"] { --band: var(--fold-4); --band-edge: var(--fold-edge-4); }
+.band-line, .reached-line { fill: none; stroke: var(--band-edge); stroke-linejoin: round; stroke-linecap: round; }
+.band-line { stroke-width: 2; }
+.band-line[data-band-dash="1"], .reached-line[data-band-dash="1"] { stroke-dasharray: 6 3; }
+.band-dot { fill: var(--band); stroke: var(--band-edge); stroke-width: 1.2; }
+.reached-line { stroke-width: 1.1; stroke-opacity: 0.7; }
+/* Nothing is pressed on these lines; leaving them out of hit testing keeps a redraw cheap. */
+:is(.reached-layer, .interaction-curves, .interaction-gaps) { pointer-events: none; }
+.interaction-guide { stroke: var(--muted); stroke-dasharray: 3 3; }
+.interaction-strip-title { font-size: var(--font-size-xs); }

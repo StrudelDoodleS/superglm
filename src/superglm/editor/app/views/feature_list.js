@@ -19,13 +19,19 @@ import { fmtEdf } from "../format.js";
  * @typedef {[string, string[]]|[string, string[], "average"|"spread"]|
  *   [string, string[], "average"|"spread"|undefined, FeaturePiece, LockedRow|null]} FeatureGroup
  */
-/** @typedef {{terms:Record<string, TermPayload>, activeTerm:string, tabStop:string|undefined, waiting:ReadonlySet<string>}} RowState */
+/** @typedef {import('../api/contracts.js').InteractionView} InteractionView */
+/**
+ * @typedef {{terms:Record<string, TermPayload>, interactions:Record<string, InteractionView>,
+ *   activeTerm:string, tabStop:string|undefined, waiting:ReadonlySet<string>}} RowState
+ */
 
 const STORAGE_KEY = "superglm.editor.featureList";
 const STEP_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MINI_CURVE = { width: 96, height: 16 };
 const LOCK_PATH = "M5 7V5a3 3 0 0 1 6 0v2M4 7h8v6H4z";
+// A row the list steps through: a term's or an interaction's.
+const ROW = "[data-term], [data-interaction]";
 
 /**
  * Keep the features whose displayed name contains the query, ignoring case; a
@@ -60,14 +66,22 @@ export function filterFeatures(groups, query, label = (name) => name) {
  * in the search box enters the list, and Enter there opens the first match.
  *
  * @param {{search:HTMLInputElement, rows:HTMLElement, toggle:HTMLButtonElement}} nodes
- * @param {{onSelect:(name:string)=>unknown, onQuery:(query:string)=>unknown, onToggle:()=>unknown}} handlers
+ * @param {{onSelect:(name:string)=>unknown, onQuery:(query:string)=>unknown, onToggle:()=>unknown,
+ *   onInteraction?:(key:string)=>unknown}} handlers `onSelect` takes a term's row, `onInteraction`
+ *   an interaction's
  * @returns {{destroy:()=>void}}
  */
-export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, onToggle }) {
+export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, onToggle, onInteraction = () => {} }) {
+  /** @param {HTMLElement} row */
+  function choose(row) {
+    if (row.dataset.interaction) onInteraction(row.dataset.interaction);
+    else onSelect(/** @type {string} */ (row.dataset.term));
+  }
+
   /** @param {Event} event */
   function onRowsClick(event) {
     const row = rowOf(event.target);
-    if (row) onSelect(termOf(row));
+    if (row) choose(row);
   }
 
   /** @param {KeyboardEvent} event */
@@ -92,7 +106,7 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
   /** @param {KeyboardEvent} event */
   function onSearchKeyDown(event) {
     if (event.key === "ArrowDown") {
-      const stop = rows.querySelector('[data-term][tabindex="0"]');
+      const stop = rows.querySelector(`:is(${ROW})[tabindex="0"]`);
       if (!(stop instanceof HTMLElement)) return;
       event.preventDefault();
       stop.focus();
@@ -100,7 +114,7 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
       const first = visibleRows(rows)[0];
       if (!first || !search.value.trim()) return;
       event.preventDefault();
-      onSelect(termOf(first));
+      choose(first);
     } else if (event.key === "Escape" && search.value) {
       event.preventDefault();
       search.value = "";
@@ -135,28 +149,31 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
  * into view, and the collapsed strip naming it. A row that had focus keeps it.
  *
  * @param {{root:HTMLElement, rows:HTMLElement, toggle:HTMLButtonElement, strip:HTMLElement}} nodes
- * @param {{groups:FeatureGroup[], terms:Record<string, TermPayload>, activeTerm:string, query:string, open:boolean, waiting?:ReadonlySet<string>}} state
+ * @param {{groups:FeatureGroup[], terms:Record<string, TermPayload>, activeTerm:string, query:string, open:boolean,
+ *   waiting?:ReadonlySet<string>, interactions?:Record<string, InteractionView>}} state `groups` may hold
+ *   interactions' keys (`withInteractions`), and `activeTerm` names the term or interaction shown
  */
 export function renderFeatureList(
   { root, rows, toggle, strip },
-  { groups, terms, activeTerm, query, open, waiting = new Set() },
+  { groups, terms, activeTerm, query, open, waiting = new Set(), interactions = {} },
 ) {
   root.dataset.open = String(open);
   toggle.setAttribute("aria-expanded", String(open));
-  strip.textContent = stripLabel(terms[activeTerm], activeTerm);
+  const shown = interactions[activeTerm];
+  strip.textContent = shown
+    ? [shown.title, shown.parameter_label].filter(Boolean).join(" · ")
+    : stripLabel(terms[activeTerm], activeTerm);
 
   const doc = root.ownerDocument;
-  const visible = filterFeatures(groups, query, (name) => terms[name]?.term_label ?? name);
+  const visible = filterFeatures(groups, query, (name) => terms[name]?.term_label ?? interactions[name]?.title ?? name);
   const names = visible.flatMap(([, groupNames]) => groupNames);
   const hasLocked = visible.some((group) => group.length > 3 && group[4]);
   const tabStop = names.includes(activeTerm) ? activeTerm : names[0];
   const focused = doc.activeElement;
-  const focusedTerm = focused instanceof HTMLElement && rows.contains(focused)
-    ? focused.dataset.term
-    : undefined;
+  const focusedName = focused instanceof HTMLElement && rows.contains(focused) ? nameOf(focused) : undefined;
 
   /** @type {RowState} */
-  const rowState = { terms, activeTerm, tabStop, waiting };
+  const rowState = { terms, interactions, activeTerm, tabStop, waiting };
   rows.replaceChildren(...groupNodes(doc, visible, rowState));
   if (query.trim() && names.length === 0 && !hasLocked) {
     const notice = doc.createElement("p");
@@ -167,7 +184,7 @@ export function renderFeatureList(
 
   const active = rows.querySelector('[aria-current="true"]');
   if (active instanceof HTMLElement) active.scrollIntoView({ block: "nearest" });
-  const refocus = visibleRows(rows).find((row) => row.dataset.term === focusedTerm);
+  const refocus = visibleRows(rows).find((row) => nameOf(row) === focusedName);
   if (refocus) refocus.focus();
 }
 
@@ -290,21 +307,26 @@ function lockIcon(doc) {
   return svg;
 }
 
-/** @param {Document} doc @param {string} name @param {RowState} rowState */
-function featureRow(doc, name, { terms, activeTerm, tabStop, waiting }) {
+/**
+ * A term's row: its name, its curve drawn small, its kind and EDF; or an interaction's: its name,
+ * its kind and its bands.
+ * @param {Document} doc @param {string} name @param {RowState} rowState
+ */
+function featureRow(doc, name, { terms, interactions, activeTerm, tabStop, waiting }) {
   const term = terms[name];
+  const view = term ? null : interactions[name];
   const row = doc.createElement("button");
   row.type = "button";
   row.className = "feature-row";
-  row.dataset.term = name;
+  row.dataset[view ? "interaction" : "term"] = name;
   row.tabIndex = name === tabStop ? 0 : -1;
   if (name === activeTerm) row.setAttribute("aria-current", "true");
-  row.append(span(doc, "feature-row-name", term.term_label ?? name));
+  row.append(span(doc, "feature-row-name", view ? view.title : term.term_label ?? name));
   if (waiting.has(name)) row.append(waitingDot(doc));
-  row.append(miniCurve(doc, term));
+  if (!view) row.append(miniCurve(doc, term));
   row.append(
-    span(doc, "feature-row-kind", term.term_type || term.kind || "term"),
-    span(doc, "feature-row-edf", edfLabel(term.effective_df)),
+    span(doc, "feature-row-kind", view ? view.kind : term.term_type || term.kind || "term"),
+    span(doc, "feature-row-edf", view ? `${view.bands.length} bands` : edfLabel(term.effective_df)),
   );
   return row;
 }
@@ -391,16 +413,16 @@ function edfLabel(edf) {
 
 /** @param {HTMLElement} rows @returns {HTMLElement[]} */
 function visibleRows(rows) {
-  return /** @type {HTMLElement[]} */ ([...rows.querySelectorAll("[data-term]")]);
+  return /** @type {HTMLElement[]} */ ([...rows.querySelectorAll(ROW)]);
+}
+
+/** A row's term or interaction. @param {HTMLElement} row */
+function nameOf(row) {
+  return row.dataset.term ?? row.dataset.interaction;
 }
 
 /** @param {EventTarget|null} target @returns {HTMLElement|null} */
 function rowOf(target) {
-  const row = target instanceof Element ? target.closest("[data-term]") : null;
+  const row = target instanceof Element ? target.closest(ROW) : null;
   return row instanceof HTMLElement ? row : null;
-}
-
-/** @param {HTMLElement} row */
-function termOf(row) {
-  return /** @type {string} */ (row.dataset.term);
 }
