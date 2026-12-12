@@ -137,7 +137,8 @@ def _grid(session: Any, key: str, column: str) -> tuple[NDArray, NDArray, list[s
     """
     term = session.terms.get(_term_key(session.model, key, column))
     if term is None:
-        values = np.linspace(*session.model._interaction_specs[key]._spline.fitted_boundary, _GRID)
+        spline = session.model._interaction_specs[key]._spline
+        values = np.linspace(spline._lo, spline._hi, _GRID)
         return values, values, None
     if term.levels is None:
         return term.x, term.x, None
