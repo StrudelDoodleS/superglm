@@ -3015,6 +3015,7 @@ const chartFocus = bindChartFocus(document);
 chartFocus.register(svg, [resetZoom]);
 chartFocus.register(checkFrame, [checkHome]);
 
+let saidBefore = null;
 const interactions = bindInteractions({
   svg,
   mode: interactionMode,
@@ -3035,7 +3036,12 @@ const interactions = bindInteractions({
   actions,
   stageRules: stageRuleChange,
   drawRuleDrag: (frame, moved) => drawRuleLayers(svg, frame, moved),
-  say: (sentence) => { statusNode.textContent = sentence; },
+  // The status line says why a dragged end stopped, and what it said before once it moves on.
+  say: (sentence) => {
+    saidBefore ??= statusNode.textContent;
+    statusNode.textContent = sentence ?? saidBefore;
+    if (sentence === null) saidBefore = null;
+  },
 });
 // Escape stops a drag of a rule's end before any other key handler sees it.
 document.addEventListener("keydown", (event) => {

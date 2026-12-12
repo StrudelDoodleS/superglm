@@ -115,6 +115,8 @@ BUDGET_MS = 16.7
 VIEWPORT = {"width": 1278, "height": 860}
 DRAG_TERM = "region"
 DRAG_LEVEL = 2
+# The pointer id Chromium gives the mouse: a cancel ends only the gesture its own pointer holds.
+MOUSE = 1
 MISSING = "—"
 SCENARIOS = (
     ("drag", "Point drag, Editor chart (Move tool)", "ms/move"),
@@ -641,10 +643,7 @@ def measure_switch(page, cdp) -> tuple[float, int]:
 
 
 def measure_drag(page, cdp) -> tuple[float, int]:
-    """ms per move of a held Move-tool drag, and the ``/drag`` requests it sent.
-
-    The drag is cancelled, not released, so the session keeps its curve for the next run.
-    """
+    """ms per move of a held Move-tool drag, and the ``/drag`` requests it sent."""
     page.locator("#editorTab").click()
     page.locator("#chart path.edited").first.wait_for()
     page.get_by_role("radiogroup", name="Chart tools").get_by_role(
@@ -653,21 +652,40 @@ def measure_drag(page, cdp) -> tuple[float, int]:
     wait_for_chart_to_fit(page)
     point = page.locator(f'#chart circle.point[data-index="{DRAG_LEVEL}"]')
     x, y = centre(point.bounding_box())
+    return held_drag(page, cdp, (x, y), [(x, y - 40), (x, y + 40)], "drag")
+
+
+def held_drag(page, cdp, start, moves, route: str) -> tuple[float, int]:
+    """ms per move of a drag held from ``start`` through ``moves``, and the ``route`` requests
+    it sent. The drag is cancelled, not released, so the session keeps its state for the next run.
+    """
     sent = []
 
     def count(request) -> None:
-        if request.method == "POST" and request.url.split("?", 1)[0].endswith("/drag"):
+        if _api(request) == route:
             sent.append(request.url)
 
     page.on("request", count)
-    page.mouse.move(x, y)
+    page.mouse.move(*start)
     page.mouse.down()
-    cost = hover_cost(page, cdp, [(x, y - 40), (x, y + 40)])
-    page.dispatch_event("#chart", "pointercancel")
+    cost = hover_cost(page, cdp, moves)
+    page.dispatch_event("#chart", "pointercancel", {"pointerId": MOUSE})
     page.mouse.up()
     settle(page)
     page.remove_listener("request", count)
     return cost, len(sent)
+
+
+def plot_box(page) -> dict[str, float]:
+    """The plot's box in client pixels."""
+    return page.evaluate(
+        """() => {
+            const svg = document.querySelector('#chart');
+            const box = svg.getBoundingClientRect();
+            const { margin, innerW, innerH } = svg._scale;
+            return { x: box.left + margin.left, y: box.top + margin.top, width: innerW, height: innerH };
+        }"""
+    )
 
 
 def measure_brush(page, cdp) -> float:
@@ -679,21 +697,14 @@ def measure_brush(page, cdp) -> float:
         "radio", name="Select", exact=True
     ).click()
     wait_for_chart_to_fit(page)
-    plot = page.evaluate(
-        """() => {
-            const svg = document.querySelector('#chart');
-            const box = svg.getBoundingClientRect();
-            const { margin, innerW, innerH } = svg._scale;
-            return { x: box.left + margin.left, y: box.top + margin.top, width: innerW, height: innerH };
-        }"""
-    )
+    plot = plot_box(page)
     x, y = plot["x"] + 4, plot["y"] + 4
     page.mouse.move(x, y)
     page.mouse.down()
     cost = hover_cost(
         page, cdp, [(x + 20, y + 20), (x + plot["width"] - 8, y + plot["height"] - 8)]
     )
-    page.dispatch_event("#chart", "pointercancel")
+    page.dispatch_event("#chart", "pointercancel", {"pointerId": MOUSE})
     page.mouse.up()
     settle(page)
     return cost
@@ -708,14 +719,7 @@ def measure_rule_drag(page, cdp) -> tuple[float, int]:
     page.wait_for_function("() => document.querySelector('#status')?.dataset.term === 'age'")
     wait_for_chart_to_fit(page)
     if page.locator("#chart .rule-bracket").count() == 0:
-        box = page.evaluate(
-            """() => {
-                const svg = document.querySelector('#chart');
-                const box = svg.getBoundingClientRect();
-                const { margin, innerW, innerH } = svg._scale;
-                return { x: box.left + margin.left, y: box.top + margin.top, width: innerW, height: innerH };
-            }"""
-        )
+        box = plot_box(page)
         page.mouse.move(box["x"] + 0.35 * box["width"], box["y"] + 2)
         page.mouse.down()
         page.mouse.move(box["x"] + 0.65 * box["width"], box["y"] + box["height"] - 2, steps=4)
@@ -724,21 +728,7 @@ def measure_rule_drag(page, cdp) -> tuple[float, int]:
     page.locator("#chart .rule-bracket").click()
     end = page.locator('#chart .rule-end[data-rule-end="hi"]')
     x, y = centre(end.bounding_box())
-    sent = []
-
-    def count(request) -> None:
-        if _api(request) == "stage":
-            sent.append(request.url)
-
-    page.on("request", count)
-    page.mouse.move(x, y)
-    page.mouse.down()
-    cost = hover_cost(page, cdp, [(x - 150, y), (x + 150, y)])
-    page.dispatch_event("#chart", "pointercancel")
-    page.mouse.up()
-    settle(page)
-    page.remove_listener("request", count)
-    return cost, len(sent)
+    return held_drag(page, cdp, (x, y), [(x - 150, y), (x + 150, y)], "stage")
 
 
 def _api(request) -> str | None:
@@ -790,7 +780,7 @@ def measure_term_drag(page, cdp, *, panel: bool = False) -> tuple[float, list[st
     page.on("request", count)
     cost = hover_cost(page, cdp, [(x, y - 40), (x, y + 40)])
     page.remove_listener("request", count)
-    page.dispatch_event("#chart", "pointercancel")
+    page.dispatch_event("#chart", "pointercancel", {"pointerId": MOUSE})
     page.mouse.up()
     settle(page)
     return cost, sent

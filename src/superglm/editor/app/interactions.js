@@ -20,12 +20,11 @@ const CURVE_SNAP_DISTANCE = 12;
 /**
  * The plot's pointer gesture. A press starts one from `idle` and only from there, so a second
  * pointer pressed during a gesture starts nothing. A gesture ends on its own pointer's release,
- * or on `cancel`: a pointer cancelled or the capture lost. `shift_pressing` and `level_pressed`
- * wait on their slop, and become their drags on `slop`. `picking` is a press on a rule's bracket,
- * which a release inside the click slop picks. `dragging_end` is a press on a rule's end, a place or
- * a picked cap's bound: a drag that stages one change on release, and a pick if released inside
- * the click slop. `clicking` is a press on empty plot in the Move tool, which a release inside the
- * click slop makes a click there.
+ * or on `cancel`: its pointer cancelled or its capture lost. `shift_pressing`, `level_pressed` and
+ * `end_pressed` wait on their slop, and become their drags on `slop`. `picking` is a press on a
+ * rule's bracket, and `end_pressed` one on a rule's end, a place or a picked cap's bound, which a
+ * release inside the click slop picks; `dragging_end` stages one change on release. `clicking` is
+ * a press on empty plot in the Move tool, which a release inside the click slop makes a click there.
  */
 export const GESTURE = defineMachine({
   name: "gesture",
@@ -35,9 +34,10 @@ export const GESTURE = defineMachine({
       press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
       grab_point: "dragging_point", grab_control: "dragging_control",
       grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking",
-      grab_end: "dragging_end"
+      grab_end: "end_pressed"
     },
     picking: { release: "idle", cancel: "idle" },
+    end_pressed: { slop: "dragging_end", release: "idle", cancel: "idle" },
     dragging_end: { release: "idle", cancel: "idle" },
     clicking: { release: "idle", cancel: "idle" },
     brushing: { release: "idle", cancel: "idle" },
@@ -75,7 +75,10 @@ export function bindInteractions(context) {
     if (event === "cancel" && (was.kind === "dragging_point" || was.kind === "dragging_control")) {
       context.clearPreviewTerm();
     }
-    if (event === "cancel" && was.kind === "dragging_end") context.drawRuleDrag(was.frame, null);
+    // A drag of a rule's end cancelled draws the marks as the chart now has them; the status line
+    // says again what it said before the end stopped beside another rule.
+    if (was.kind === "dragging_end" && event === "cancel" && svg._ruleFrame) context.drawRuleDrag(svg._ruleFrame, null);
+    if (was.kind === "dragging_end" && was.beside) context.say(null);
     syncGestureFlag();
   }
 
@@ -89,13 +92,17 @@ export function bindInteractions(context) {
   }
 
   const holds = (event) => gesture.kind !== "idle" && event.pointerId === gesture.pointerId;
+  // An Undo or a zoom redrew the chart under a drag of a rule's end with other rules or scales.
+  const stale = ({ frame }) => frame !== svg._ruleFrame && ruleKey(frame) !== ruleKey(svg._ruleFrame);
 
   // What a press starts: the event that starts it and the data it carries, or null for a
   // press that starts nothing. It changes nothing itself.
   function pressFor(event, term) {
     const target = event.target && event.target.dataset ? event.target.dataset : {};
     const index = target.index === undefined ? null : Number(target.index);
-    const start = svgPoint(context, event);
+    // A rule's end is dragged with the screen's transform as it was at the press.
+    const inverse = svg.getScreenCTM()?.inverse();
+    const start = svgPoint(context, event, inverse);
     const mode = context.mode();
     // A middle press pans at once. A Shift press waits: once it moves past the
     // click slop it pans, and released inside it, it is a Shift-click.
@@ -106,8 +113,8 @@ export function bindInteractions(context) {
     const mark = event.target?.closest?.("[data-rule-index]");
     // Prevented, so the press does not focus the mark and open its popover over the palette.
     if (mark && (mode === "select" || mode === "move")) {
-      const drag = grabMark(svg._ruleFrame, mark.dataset, start);
-      return { event: drag ? "grab_end" : "grab_rule", data: { start, mark: mark.dataset, ...drag }, prevent: true };
+      const drag = grabMark(svg._ruleFrame, mark.dataset);
+      return { event: drag ? "grab_end" : "grab_rule", data: { start, mark: mark.dataset, inverse, ...drag }, prevent: true };
     }
     if (mode === "handles") {
       if (target.controlIndex === undefined || context.changeHeld()) return null;
@@ -150,9 +157,18 @@ export function bindInteractions(context) {
     if (gesture.kind === "ordering") drawOrderDropPreview(context, gesture);
   }
 
+  // An end, a place or a cap's bound follows the pointer and nothing is written until the drop.
+  function dragEnd(drag, point) {
+    if (stale(drag)) return cancel();
+    const { moved, beside } = dragTo(drag, point);
+    if (beside !== drag.beside) context.say(beside ? BESIDE : null);
+    Object.assign(drag, { moved, beside });
+    context.drawRuleDrag(drag.frame, moved);
+  }
+
   function onPointerMove(event) {
     if (!holds(event)) return;
-    const point = svgPoint(context, event);
+    const point = svgPoint(context, event, gesture.inverse);
     const drag = gesture;
     switch (drag.kind) {
       case "panning":
@@ -197,13 +213,13 @@ export function bindInteractions(context) {
       case "ordering":
         orderTo(point);
         return;
-      case "dragging_end": {
-        const { moved, beside } = dragTo(drag, point);
-        if (beside && !drag.beside) context.say(BESIDE);
-        Object.assign(drag, { moved, beside });
-        context.drawRuleDrag(drag.frame, moved);
+      case "end_pressed":
+        if (movedPast(drag.start, point)) moveGesture("slop", drag);
+        if (gesture.kind === "dragging_end") dragEnd(gesture, point);
         return;
-      }
+      case "dragging_end":
+        dragEnd(drag, point);
+        return;
       case "picking":
       case "clicking":
         return;
@@ -214,7 +230,7 @@ export function bindInteractions(context) {
 
   async function onPointerUp(event) {
     if (!holds(event)) return;
-    const point = svgPoint(context, event);
+    const point = svgPoint(context, event, gesture.inverse);
     if (gesture.kind === "level_pressed" || gesture.kind === "ordering") orderTo(point);
     const done = gesture;
     moveGesture("release");
@@ -273,11 +289,17 @@ export function bindInteractions(context) {
       case "picking":
         if (!movedPast(done.start, point)) pickMark(context, done.mark);
         return;
+      case "end_pressed":
+        pickMark(context, done.mark);
+        return;
       case "dragging_end": {
-        if (!movedPast(done.start, point)) return pickMark(context, done.mark);
-        const change = droppedChange(done);
-        // The chart redraws from the change staged; otherwise the marks go back.
-        if (!change || !(await context.stageRules(change))) context.drawRuleDrag(done.frame, null);
+        const change = !stale(done) && droppedChange(done);
+        const { pick } = done.frame;
+        // The chart redraws from the change staged, and the drop keeps every rule at its index, so
+        // a rule picked before it is picked again. Otherwise the marks go back.
+        if (change && (await context.stageRules(change))) {
+          if (pick) pickMark(context, { ruleIndex: pick.index, ruleList: pick.list, ruleEnd: pick.side });
+        } else if (svg._ruleFrame) context.drawRuleDrag(svg._ruleFrame, null);
         return;
       }
       case "brushing": {
@@ -321,13 +343,14 @@ export function bindInteractions(context) {
   }
 
   const cancel = () => moveGesture("cancel");
-  // Touch pointers are captured implicitly, so a refused second pointer loses its own capture.
+  // A gesture ends on its own pointer's cancel or lost capture. Touch pointers are captured
+  // implicitly, so a refused second pointer loses its own capture.
   const lost = (event) => { if (holds(event)) cancel(); };
 
   svg.addEventListener("pointerdown", onPointerDown);
   svg.addEventListener("pointermove", onPointerMove);
   svg.addEventListener("pointerup", onPointerUp);
-  svg.addEventListener("pointercancel", cancel);
+  svg.addEventListener("pointercancel", lost);
   svg.addEventListener("lostpointercapture", lost);
   svg.addEventListener("wheel", onWheel, wheelOptions);
 
@@ -343,7 +366,7 @@ export function bindInteractions(context) {
       svg.removeEventListener("pointerdown", onPointerDown);
       svg.removeEventListener("pointermove", onPointerMove);
       svg.removeEventListener("pointerup", onPointerUp);
-      svg.removeEventListener("pointercancel", cancel);
+      svg.removeEventListener("pointercancel", lost);
       svg.removeEventListener("lostpointercapture", lost);
       svg.removeEventListener("wheel", onWheel, wheelOptions);
       cancelAnimationFrame(wheelFrame);
@@ -436,6 +459,9 @@ function levelGrab(context, term, index, start) {
 function isToggleClick(event) {
   return Boolean(event.ctrlKey || event.metaKey);
 }
+
+// What a drag of a rule's end reads off the chart: its declared rules and its scales.
+const ruleKey = (frame) => frame && JSON.stringify([frame.term.marks?.declared, frame.xMin, frame.xMax, frame.yMin, frame.yMax, frame.plot]);
 
 function movedPast(start, point, slop = CLICK_SLOP) {
   return Math.abs(point.x - start.x) > slop || Math.abs(point.y - start.y) > slop;
@@ -730,15 +756,14 @@ function categoricalDataStep(term) {
   return diffs.length ? Math.min(...diffs) : 1;
 }
 
-function svgPoint(context, event) {
+function svgPoint(context, event, inverse = context.svg.getScreenCTM()?.inverse()) {
   // Pointer events arrive in browser client coordinates. Use the SVG matrix
   // when available so selection boxes and handles stay aligned after resizing.
-  const matrix = context.svg.getScreenCTM();
-  if (matrix) {
+  if (inverse) {
     const point = context.svg.createSVGPoint();
     point.x = event.clientX;
     point.y = event.clientY;
-    const svgPoint = point.matrixTransform(matrix.inverse());
+    const svgPoint = point.matrixTransform(inverse);
     return { x: svgPoint.x, y: svgPoint.y };
   }
   const box = context.svg.getBoundingClientRect();

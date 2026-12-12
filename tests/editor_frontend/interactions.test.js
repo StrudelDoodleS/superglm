@@ -249,6 +249,8 @@ function gestureHarness({
   anchor = null,
   displayToSourceIndices = null,
   mode = "select",
+  ruleFrame = null,
+  ...more
 }) {
   const listeners = new Map();
   const mutations = [];
@@ -269,6 +271,7 @@ function gestureHarness({
   };
   const svg = {
     _scale: scale,
+    _ruleFrame: ruleFrame,
     viewBox: { baseVal: { x: 0, y: 0, width: 400, height: 400 } },
     addEventListener(name, listener) { listeners.set(name, listener); },
     removeEventListener() {},
@@ -297,8 +300,9 @@ function gestureHarness({
         state.selection = new Set(indices);
       },
     },
+    ...more,
   };
-  bindInteractions(context);
+  const bound = bindInteractions(context);
 
   const pointAt = (i) => ({ x: scale.sx(x[i]), y: scale.sy(y[i]) });
   // One event of pointer 1 at `at`, on point `index` when one is given.
@@ -308,10 +312,10 @@ function gestureHarness({
     shiftKey: false,
     ctrlKey: false,
     metaKey: false,
+    target: { dataset: index === null ? {} : { index: String(index) } },
     ...keys,
     clientX: at.x,
     clientY: at.y,
-    target: { dataset: index === null ? {} : { index: String(index) } },
     preventDefault() {},
   });
   // Press, move once, release: on a point when `index` is given, else on
@@ -323,6 +327,7 @@ function gestureHarness({
   }
 
   return {
+    ...bound,
     svg,
     send,
     mutations,
@@ -547,12 +552,12 @@ test("the gesture table: a press starts a gesture only from idle, and release or
     press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
     grab_point: "dragging_point", grab_control: "dragging_control",
     grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking",
-    grab_end: "dragging_end",
+    grab_end: "end_pressed",
   };
-  const slops = { shift_pressing: "panning", level_pressed: "ordering" };
+  const slops = { shift_pressing: "panning", level_pressed: "ordering", end_pressed: "dragging_end" };
   assert.deepEqual(
     [...GESTURE.states].sort(),
-    ["idle", ...Object.values(presses), "ordering"].sort(),
+    ["idle", ...Object.values(presses), "ordering", "dragging_end"].sort(),
   );
   assert.deepEqual([...GESTURE.events].sort(), [...Object.keys(presses), "slop", "release", "cancel"].sort());
   for (const state of GESTURE.states) {
@@ -599,53 +604,58 @@ test("a wheel that comes to rest during a pan leaves the pan drawing light until
   assert.equal(chart.svg._gesture, false);
 });
 
-test("a drag of a rule's end writes nothing until it is dropped, then stages one change; a click picks, and Escape, a cancel or a lost pointer stage nothing", async () => {
-  const listeners = new Map();
-  const declared = { rules: [{ kind: "decreasing", lo: null, hi: 30 }, { kind: "increasing", lo: 50, hi: null }], points: [] };
-  const term = { x: [0, 100], levels: null, marks: { rules: [], found: [], declared } };
-  const sx = (x) => 100 + 2 * x;
-  const svg = {
-    _ruleFrame: { term, view: {}, sx, plot: { left: 100, right: 300, top: 0, bottom: 100 }, xMin: 0, xMax: 100, xStep: 20 },
-    viewBox: { baseVal: { x: 0, y: 0, width: 400, height: 100 } },
-    addEventListener(name, listener) { listeners.set(name, listener); },
-    removeEventListener() {},
-    setPointerCapture() {},
-    getScreenCTM() { return null; },
-    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 100 }; },
-  };
+test("a drag of a rule's end writes nothing until it is dropped, then stages one change and picks the rule again; a click picks, and Escape, its own pointer's cancel or lost capture, or a change to the chart under it stage nothing", async () => {
+  const declared = { rules: [{ kind: "decreasing", lo: null, hi: 6 }, { kind: "increasing", lo: 10, hi: null }], points: [] };
+  const term = { x: [0, 20], levels: null, marks: { rules: [], found: [], declared } };
+  const frame = { term, view: {}, sx: (x) => 100 + 10 * x, plot: { left: 100, right: 300, top: 0, bottom: 300 }, xMin: 0, xMax: 20, xStep: 2, pick: { list: "rules", index: 0, side: null } };
   const calls = [];
   const drawn = [];
   const staged = [];
-  // Every action is a store write; the drag may make none before it is dropped.
-  const actions = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) });
-  const chart = bindInteractions({
-    svg, actions, currentTerm: () => term, mode: () => "move", selectedTerm: () => "age",
+  const chart = gestureHarness({
+    mode: "move", ruleFrame: frame,
+    // Every action is a store write; the drag may make none before it is dropped.
+    actions: new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) }),
     say: (sentence) => calls.push(["say", sentence]),
-    drawRuleDrag: (_frame, moved) => drawn.push(moved),
+    drawRuleDrag: (drawnFrame, moved) => drawn.push(moved ?? drawnFrame),
     stageRules: async (change) => staged.push(change),
   });
-  const end = { closest: () => ({ dataset: { ruleIndex: "0", ruleEnd: "hi" } }) };
-  const send = (type, x) => listeners.get(type)({ type, button: 0, pointerId: 1, clientX: sx(x), clientY: 50, target: end, preventDefault() {} });
+  let reads = 0;
+  // The screen's transform, an identity here, read once at the press.
+  chart.svg.getScreenCTM = () => (reads++, { inverse: () => ({}) });
+  chart.svg.createSVGPoint = () => ({ matrixTransform() { return { x: this.x, y: this.y }; } });
+  const end = { target: { closest: () => ({ dataset: { ruleIndex: "0", ruleEnd: "hi" } }) } };
+  const at = (x) => ({ x: 100 + 10 * x, y: 300 });
 
-  await send("pointerdown", 30);
-  for (let i = 1; i <= 30; i++) send("pointermove", 30 + i);
-  await send("pointerup", 60);
-  // The end stops at 50, where the next rule of its group starts, and the status line says why.
-  assert.deepEqual(calls, [["say", "That end cannot move past the rule beside it."]]);
-  assert.equal(drawn.length, 30);
-  assert.deepEqual(staged, [{ ...declared, rules: [{ kind: "decreasing", lo: null, hi: 50 }, declared.rules[1]] }]);
+  await chart.send("pointerdown", at(6), end);
+  for (let i = 1; i <= 30; i++) chart.send("pointermove", { x: 160 + 2 * i, y: 300 });
+  // A second pointer's cancel leaves the drag to its own.
+  chart.send("pointercancel", at(12), { pointerId: 2 });
+  chart.send("pointermove", at(9));
+  await chart.send("pointerup", at(12));
+  // It stops at 10, where the next rule of its group starts; the status line says why until it
+  // moves off, and the rule is picked again once the change is staged.
+  assert.deepEqual(calls, [["say", "That end cannot move past the rule beside it."], ["say", null], ["moveSubject", { type: "pick", term: "age", index: 0 }]]);
+  assert.deepEqual([drawn.length, reads], [30, 1]);
+  assert.deepEqual(staged, [{ ...declared, rules: [{ kind: "decreasing", lo: null, hi: 9 }, declared.rules[1]] }]);
 
-  for (const stop of [() => listeners.get("pointercancel")(), () => send("lostpointercapture"), () => chart.cancelDrag()]) {
-    await send("pointerdown", 30);
-    send("pointermove", 40);
+  const later = { ...frame, xMax: 15 };
+  const stops = [() => chart.send("pointercancel", at(8)), () => chart.send("lostpointercapture", at(8)), () => chart.cancelDrag(), () => { chart.svg._ruleFrame = later; }];
+  for (const stop of stops) {
+    await chart.send("pointerdown", at(6), end);
+    chart.send("pointermove", at(8));
     stop();
-    await send("pointerup", 40);
-    assert.equal(drawn.at(-1), null);
+    chart.send("pointermove", at(8.5));
+    await chart.send("pointerup", at(8.5));
+    // The marks are drawn back from the chart as it is now.
+    assert.equal(drawn.at(-1), chart.svg._ruleFrame);
   }
   assert.equal(staged.length, 1);
   assert.equal(chart.cancelDrag(), false);
 
-  await send("pointerdown", 30);
-  await send("pointerup", 30);
-  assert.deepEqual(calls.at(-1), ["moveSubject", { type: "pick_end", term: "age", index: 0, list: "rules", side: "hi" }]);
+  // A press that stays inside the click slop draws nothing and picks the end.
+  const before = drawn.length;
+  await chart.send("pointerdown", at(6), end);
+  chart.send("pointermove", { x: 161, y: 300 });
+  await chart.send("pointerup", { x: 161, y: 300 });
+  assert.deepEqual([calls.at(-1), drawn.length], [["moveSubject", { type: "pick_end", term: "age", index: 0, list: "rules", side: "hi" }], before]);
 });

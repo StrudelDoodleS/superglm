@@ -115,7 +115,8 @@ def test_a_rule_end_dragged_waits_where_it_was_dropped(open_editor_page):
             page.mouse.move(to, y, steps=5)
             page.mouse.up()
         assert [step.params["rules"][0]["hi"] for step in session.pending][1:] == [7.0]
-        page.locator("#chart .rule.is-waiting").wait_for()
+        # The drop keeps the rule picked.
+        page.locator("#chart .rule.is-waiting.is-picked").wait_for()
         with page.expect_response(lambda response: response.request.method == "POST"):
             page.locator("#undoAction").click()
         assert len(session.pending) == 1 and session.pending[0].params["rules"][0]["hi"] < 7

@@ -168,7 +168,7 @@ def test_a_cancelled_drag_puts_the_panel_back(open_lss_editor_page):
 
         _press_and_drag(page, 2, -60)
         page.wait_for_function(_READOUTS_DIFFER, arg=before)
-        page.dispatch_event("#chart", "pointercancel")
+        page.dispatch_event("#chart", "pointercancel", {"pointerId": 1})
         page.wait_for_function(_READOUTS_EQUAL, arg=before)
         page.mouse.up()
         wait_for_editor_idle(page)
@@ -193,7 +193,7 @@ def test_a_drag_during_the_refetch_keeps_the_last_drawing(open_lss_editor_page):
         _press_and_drag(page, 4, 60)
         page.evaluate(_TWO_FRAMES)
         assert _readouts(page) == first
-        page.dispatch_event("#chart", "pointercancel")
+        page.dispatch_event("#chart", "pointercancel", {"pointerId": 1})
         page.mouse.up()
         for route in held:
             route.continue_()
