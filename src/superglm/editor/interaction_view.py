@@ -28,12 +28,13 @@ from superglm.editor.apply import _apply_term_edit
 from superglm.editor.controls import _term_coefficients, point_sizes
 from superglm.editor.display import display_for, is_edited, term_y_label
 from superglm.editor.lss import is_lss, lss_term_fields
-from superglm.editor.lss.apply import _term_block
+from superglm.editor.lss.apply import _native_levels, _term_block
 from superglm.editor.lss.rules import _held_payload, drawn_text
 from superglm.editor.lss.view import column_of, interaction_users, lss_key, split_key
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, native_log_effect_values
 from superglm.features.constraint import reaches_interactions, rules_of
+from superglm.features.factor_smooth import FactorSmooth, group_term_level_values
 from superglm.features.interaction import SplineCategorical
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.features.points import points_of
@@ -96,9 +97,12 @@ def reached_payload(session: Any, name: str) -> list[dict[str, Any]] | None:
     if not keys:
         return None
     term, column = session.terms[name], column_of(model, name)
-    own = term.metadata.get("native_levels", term.levels)
-    along = term.x if own is None else np.array(own, object)
-    mean = getattr(model._specs[name], "_training_basis_mean", None)
+    spec, along = model._specs[name], term.x
+    if term.levels is not None:
+        # Level effects follow the user's display order. Keep the original value of each label.
+        native = _native_levels(spec)
+        along = np.array([native.get(label, label) for label in term.levels], object)
+    mean = getattr(spec, "_training_basis_mean", None)
     partners: dict[str, tuple[Bands, NDArray]] = {}
     for key in keys:
         partner = next(str(p) for p in model._interaction_specs[key].parent_names if p != column)
@@ -109,8 +113,7 @@ def reached_payload(session: Any, name: str) -> list[dict[str, Any]] | None:
         partners[partner] = (bands, table + partners[partner][1] if partner in partners else table)
     held = native_log_effect_values(term)
     held = held + sum(table[bands.reference] for bands, table in partners.values())
-    base = str(getattr(model._specs[name], "_base_level", None))
-    at = term.levels.index(base) if term.levels and base in term.levels else None
+    at = _base_index(spec, along) if term.levels else None
     display = display_for(model, name)
 
     def read(curve: NDArray) -> list[float]:
@@ -133,8 +136,9 @@ def _view(session: Any, key: str) -> dict[str, Any] | None:
     axis, bands = _axis(session, key, along), _bands(session, key, across)
     if axis is None or bands is None:
         return None
-    table = _table(model, key, along, axis.values, across, bands)
     main = _main(session, key, across, bands)
+    constants = main if getattr(spec, "_folds_group_term", False) else None
+    table = _table(model, key, along, axis.values, across, bands, level_constants=constants)
     r, display = bands.reference, display_for(model, key)
     gap = table - table[r] + (main - main[r])[:, None]
     rules = rules_of(spec)
@@ -172,8 +176,9 @@ def _axis(session: Any, key: str, column: str) -> Axis | None:
     spec, term = model._specs.get(name), session.terms.get(name)
     levels = getattr(spec, "_levels", None) or getattr(spec, "_smooth_levels", None)
     ispec = model._interaction_specs[key]
-    if spec is None and column == getattr(ispec, "group", None):  # a factor smooth's group
-        levels = ispec._levels
+    if isinstance(ispec, FactorSmooth) and column == ispec.group:
+        # FactorSmooth reads the raw labels even when the main effect groups them.
+        levels, spec = ispec._levels, None
     if levels is not None:
         members = getattr(getattr(spec, "_grouping", None), "group_to_originals", {})
         values = [members[str(level)][0] if str(level) in members else level for level in levels]
@@ -211,6 +216,13 @@ def _column(session: Any, column: str) -> tuple[NDArray, NDArray] | None:
     return grids[column]
 
 
+def _base_index(spec: Any, values: NDArray) -> int | None:
+    """Where the fitted base occurs among the raw values, in the order drawn."""
+    base = getattr(spec, "_base_level", None)
+    group = getattr(getattr(spec, "_grouping", None), "original_to_group", {})
+    return next((i for i, v in enumerate(values) if group.get(v, v) == base), None)
+
+
 def _bands(session: Any, key: str, column: str) -> Bands | None:
     """``column``'s bands across an interaction: its levels in their listed order, else the
     weighted percentiles of its rows (``SLICES``), read from its weights on its grid."""
@@ -219,9 +231,8 @@ def _bands(session: Any, key: str, column: str) -> Bands | None:
         return None
     if axis.levels is not None:
         spec = session.model._specs.get(_term_key(session.model, key, column))
-        base = getattr(spec, "_base_level", None)
-        first = base is None or len(axis.levels) == 2 or spec._term_kind == "ordered"
-        return Bands(axis.levels, axis.values, 0 if first else spec._levels.index(base))
+        first = len(axis.levels) == 2 or getattr(spec, "_term_kind", None) == "ordered"
+        return Bands(axis.levels, axis.values, 0 if first else _base_index(spec, axis.values) or 0)
     share = np.cumsum(axis.weights) / np.sum(axis.weights)
     at = np.unique(axis.x[np.minimum(np.searchsorted(share, SLICES), axis.x.size - 1)])
     return Bands([float(value) for value in at], at, 0)
@@ -235,6 +246,8 @@ def _table(
     across: str,
     bands: Bands,
     mean: NDArray | None = None,
+    *,
+    level_constants: NDArray | None = None,
 ) -> NDArray:
     """``f`` on the link scale at every ``x`` of ``along`` and band of ``across``: a row per band.
 
@@ -249,7 +262,9 @@ def _table(
         for p in map(str, spec.parent_names)
     )
     beta = _term_coefficients(model, key)
-    table = _score_interaction(spec, left, right, beta).reshape(m, n)
+    table = _score_interaction(spec, left, right, beta, level_constants=level_constants).reshape(
+        m, n
+    )
     if mean is not None:
         values = right if along == spec.parent_names[0] else left
         table -= _slice_means(spec, beta, along, values[::n], mean)[:, None]
@@ -304,6 +319,10 @@ def _main(session: Any, key: str, column: str, bands: Bands) -> NDArray:
         revision = FittedStateRevision.start(model).model
         _apply_term_edit(revision, term)
         beta = _term_coefficients(revision, name)
+    if isinstance(model._interaction_specs[key], FactorSmooth):
+        return group_term_level_values(
+            lambda labels: _score_feature(spec, labels, beta), bands.values
+        )
     return _score_feature(spec, bands.values, beta)
 
 

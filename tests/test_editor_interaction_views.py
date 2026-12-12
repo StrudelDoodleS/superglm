@@ -71,10 +71,24 @@ def _model(name):
     elif name == "numeric":
         xn, zn = sg.term("x", sg.Numeric()), sg.term("z", sg.Numeric())
         terms = [xn, band, zn, sg.interaction(xn, band), sg.interaction(xn, zn)]
-    elif name == "grouped":
+    elif name in ("grouped", "grouped_fs"):
         groups = sg.collapse_levels(X.band, groups={"G": ["A", "B"]})
         grouped = sg.cat("band", base="D", grouping=groups)
+        if name == "grouped_fs":
+            fs = sg.interaction(FactorSmooth("x", group="band", basis="fs", k=5))
+            normal = sg.GaussianLS()
+            y = eta + X.x * (X.band == "B") + rng.normal(0, 0.3, len(X))
+            lss = sg.SuperLSS(normal, normal.location(x, grouped, fs), normal.scale())
+            return lss.fit_reml(X, y), X, (X, y)
         terms = [x, grouped, sg.interaction(x, grouped)]
+    elif name == "separated":
+        # A redundant main term contributes to the level line that prediction replaces for A.
+        order = sg.OrderedCategorical(order=list("ABCDE"), basis=sg.Polynomial(degree=2))
+        sz = sg.interaction(FactorSmooth("x", group="band", basis="sz", k=5))
+        terms = [x, sg.term("band", order), sz]
+        family, fit = "poisson", "fit_reml"
+        y = rng.poisson(np.exp(-1 + 0.12 * X.x)).astype(float)
+        y[X.band == "A"] = 0
     elif name == "integers":
         # The fitted integer level 20 equals its base 20.0, though the labels differ.
         number, c2 = sg.cat("n", base=20.0), sg.cat("c2")
@@ -117,7 +131,9 @@ def _column(model, X, column, values):
     return pd.Series([members.get(v, [v])[0] for v in values]).astype(X[column].dtype).to_numpy()
 
 
-KINDS = "gamma poly logit identity lss numeric grouped integers sparse released".split()
+KINDS = (
+    "gamma poly logit identity lss numeric grouped integers sparse released grouped_fs separated"
+).split()
 # One parent left out of the editor, and a band's main term edited before Refit.
 OUT = [("identity", ["x"]), ("identity", ["band"]), ("lss", ["x"])]
 EDITED = [("identity", "edit"), ("lss", "edit")] + [
@@ -150,6 +166,8 @@ def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how)
     assert views
     for key, view in views.items():
         along, across = view["x_label"], view["band_label"]
+        if name == "grouped_fs":
+            assert set(view["bands"]) == set(X.band) and view["reference"] == "D"
         rows = X.iloc[np.zeros(len(view["x"]), dtype=int)].reset_index(drop=True)
         rows[along] = _column(model, X, along, view["levels"] or view["x"])
         at = {}
@@ -214,6 +232,7 @@ def test_the_gap_rises_where_the_rule_says_it_rises_and_a_theta_gap_is_its_own()
         ("frequency", "native", ["band", "z"]),
         ("held", "native", ["two"]),
         ("tensor", "native", ["z"]),
+        ("reordered", "native", ["band"]),
     ],
 )
 def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partners):
@@ -235,6 +254,10 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
         ord_ = sg.term("ord", sg.OrderedCategorical(order=list("abcde"), base="c", basis=basis))
         terms = [ord_, band, sg.interaction(ord_, band)]
         y = rng.gamma(4.0, np.exp(1 + 0.3 * (X.band == "E") * rise) / 4.0)
+    elif case == "reordered":
+        name = "n"
+        n = sg.cat(name, base=20.0, constraint=C.cap(*cap).with_interactions)
+        terms = [n, band, sg.interaction(n, band)]
     elif case == "stretches":
         two = sg.cat("two", base="F")
         young = sg.interaction(x.below(4.5), two, name="young")
@@ -252,6 +275,8 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
         family=family, terms=terms, weight_semantics="frequency" if weighted else "prior"
     ).fit(X, y, sample_weight=np.where(X.x > 5, 50.0, 1.0) if weighted else None)
     session = EditorSession.from_model(model, centering=centering)
+    if case == "reordered":
+        session.select_indices(name, [2]).reorder_levels(name, target_index=0)
     payload = session_payload(session)[name]
     assert [r["partner"] for r in payload["reached"]] == partners
     assert all("reached" not in payload[p] for p in partners if p in payload)
@@ -259,7 +284,7 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
     references = {v["band_label"]: v["reference"] for v in views if v["band_label"] != name}
     along = payload["levels"] or payload["x"]
     rows = X.iloc[np.zeros(len(along), dtype=int)].reset_index(drop=True)
-    rows = rows.assign(**{name: along})
+    rows = rows.assign(**{name: _column(model, X, name, along)})
     for piece in payload["reached"]:
         for band, curve in zip(piece["bands"], piece["series"], strict=True):
             held = {**references, piece["partner"]: band}
@@ -267,8 +292,8 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
             # A SuperGLM spline's cap counts each positive-weight row once, with every
             # partner fixed at the same value throughout the slice.
             origin = (
-                eta_rows[along.index("c")]
-                if case == "ordered"
+                eta_rows[along.index("c" if case == "ordered" else "20")]
+                if case in ("ordered", "reordered")
                 else np.log(model.predict(X.assign(**held))).mean()
             )
             np.testing.assert_allclose(np.log(curve), eta_rows - origin, atol=1e-8)
