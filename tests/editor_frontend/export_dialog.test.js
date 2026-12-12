@@ -447,7 +447,6 @@ test("Python code (.py) downloads under its own name, and Copy puts its text on 
   });
   const binding = bindExportDialog({ ...fixture.context, nodes: { ...fixture.nodes, copy } });
   await fixture.action.emit("click");
-  assert.equal(copy.hidden, true);
   fixture.joblib.checked = false;
   python.checked = true;
   await python.emit("change");

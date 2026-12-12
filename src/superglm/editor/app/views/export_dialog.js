@@ -32,7 +32,7 @@ const EXPORTS = Object.freeze({
     validationDescription: "Structure (JSON)",
     accept: Object.freeze({ "application/json": Object.freeze([".json"]) }),
   }),
-  // The model as code that refits it, for model.to_python's readers.
+  // The model as code that refits it (model.to_python).
   python: Object.freeze({
     filename: "superglm_model.py",
     description: "Python code (.py)",
@@ -193,7 +193,6 @@ export function bindExportDialog({
 
   async function openDialog() {
     syncFinalFit();
-    normaliseFilename();
     nodes.status.textContent = "";
     if (nodes.pendingNote) {
       const note = pendingExportNote(pendingCount());

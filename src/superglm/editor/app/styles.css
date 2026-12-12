@@ -751,6 +751,7 @@ input[type="number"] {
   padding: 0;
 }
 .history-item {
+  min-width: 0; /* an open Python block scrolls inside the pane, never widens it */
   padding: 8px 9px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
