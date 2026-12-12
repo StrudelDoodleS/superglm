@@ -384,11 +384,16 @@ def interior_start_intercept(
         top = float(np.max(carried))
         if not (math.isfinite(bottom) and math.isfinite(top)):
             return float(intercept)
-        candidates = [float(level) - bottom, float(level) - top]
         bounds = pair.bounded_eta_range
         if bounds is not None:
-            candidates.append(0.5 * (bounds[0] + bounds[1]) - 0.5 * (bottom + top))
+            # Two-sided bounded domain: align bottom with level, or centre
+            # symmetrically in (low, high) so a wide offset never crowds a wall.
+            candidates = [
+                float(level) - bottom,
+                0.5 * (bounds[0] + bounds[1]) - 0.5 * (bottom + top),
+            ]
         else:
+            candidates = [float(level) - bottom, float(level) - top]
             with np.errstate(all="ignore"):
                 mid = float(link.link(np.array([0.5]))[0])
             if math.isfinite(mid):
