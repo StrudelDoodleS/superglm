@@ -10,7 +10,7 @@ import pytest
 
 import superglm as sg
 from superglm.editor import EditorSession
-from superglm.editor.payloads import pending_payload
+from superglm.editor.payloads import pending_payload, timeline_payload
 from superglm.editor.persistence import edited_model_for_export
 from tests._lss_editor_fixtures import FitCase, open_case
 from tests._splice_editor_cases import split_case
@@ -430,3 +430,7 @@ def test_history_shows_each_structural_change_as_its_term_python():
     for block, step in zip(blocks, session.pending, strict=True):
         exec(block, run := {"sg": sg})
         assert type(run[step.term]._spec) is type(step.draft_spec)
+    session = _open()
+    session.replace_with_knots("x", {"count": 6, "strategy": "uniform"})  # refitted at once
+    (step,) = [step for step in timeline_payload(session) if step["kind"] == "structural"]
+    assert step["params"]["python"] == "x = sg.s('x', kind='cr', n_knots=6)"
