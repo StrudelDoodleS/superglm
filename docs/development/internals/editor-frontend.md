@@ -113,7 +113,9 @@ Do not add a second state store in DOM classes, select values, or module globals
 expose state for accessibility or testing, but the store or Python session remains authoritative.
 
 Pointer drag, brush, and pan details stay in `interactions.js`, and Knots mode's in
-`knot_gestures.js`. They update too frequently to belong in durable state; only the finished
+`knot_gestures.js`. The plot's gesture is one value moved through the `GESTURE` table by
+`moveGesture` alone: a press starts a gesture only from `idle`, only its own pointer moves or
+releases it, and the node a state draws lives on the state, so a cancel removes it. They update too frequently to belong in durable state; only the finished
 operation is sent to Python.
 
 ### Assess Graphs: `GRAPH_ARGUMENTS`, the Compare Group, and `COMPARE_VIEW`

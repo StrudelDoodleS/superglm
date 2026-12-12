@@ -3,12 +3,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const interactionsModulePath = "../../src/superglm/editor/app/interactions.js";
-const { bindInteractions } = await import(interactionsModulePath);
+const { GESTURE, bindInteractions } = await import(interactionsModulePath);
 
-// A press draws a brush rectangle; the gestures only need it to exist.
+// A press draws a brush rectangle; a node keeps its attributes and whether it was removed.
 globalThis.document = {
-  createElementNS: () => ({ setAttribute() {}, remove() {} })
+  createElementNS: () => ({
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    remove() { this.removed = true; },
+  })
 };
+// The wheel's zoom waits for a frame that never comes here.
+globalThis.requestAnimationFrame = () => 1;
 
 function selectionHarness({ displayIsCollapsed, displayToSourceIndices = undefined }) {
   const listeners = new Map();
@@ -72,6 +78,7 @@ function moveHarness({ mutationResult, held = false, levelGroups = [], mode = "m
   const previews = [];
   const mutations = [];
   const frames = [];
+  const drawn = [];
   let clears = 0;
   const svg = {
     _scale: {
@@ -85,6 +92,7 @@ function moveHarness({ mutationResult, held = false, levelGroups = [], mode = "m
     addEventListener(name, listener) { listeners.set(name, listener); },
     removeEventListener() {},
     setPointerCapture() {},
+    appendChild(node) { drawn.push(node); },
     getScreenCTM() { return null; },
     getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; },
   };
@@ -123,7 +131,16 @@ function moveHarness({ mutationResult, held = false, levelGroups = [], mode = "m
     previews,
     mutations,
     frames,
+    drawn,
     get clears() { return clears; },
+    // One pointer event from `pointerId`, on point `index` when one is given.
+    send(type, pointerId, index = null, clientY = 40) {
+      return listeners.get(type)({
+        type, button: 0, shiftKey: false, pointerId, clientX: 25, clientY,
+        target: { dataset: index === null ? {} : { index: String(index) } },
+        preventDefault() {},
+      });
+    },
     async drag(displayIndex, clientY = 40) {
       const event = {
         button: 0,
@@ -282,25 +299,30 @@ function gestureHarness({
   bindInteractions(context);
 
   const pointAt = (i) => ({ x: scale.sx(x[i]), y: scale.sy(y[i]) });
+  // One event of pointer 1 at `at`, on point `index` when one is given.
+  const send = (type, at, keys = {}, index = null) => listeners.get(type)({
+    button: 0,
+    pointerId: 1,
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    ...keys,
+    clientX: at.x,
+    clientY: at.y,
+    target: { dataset: index === null ? {} : { index: String(index) } },
+    preventDefault() {},
+  });
   // Press, move once, release: on a point when `index` is given, else on
   // whatever lies under `at` (the curve, or empty plot).
   async function gesture({ index = null, at, to = at, keys = {} }) {
-    const base = {
-      button: 0,
-      pointerId: 1,
-      shiftKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      ...keys,
-      target: { dataset: index === null ? {} : { index: String(index) } },
-      preventDefault() {},
-    };
-    await listeners.get("pointerdown")({ ...base, clientX: at.x, clientY: at.y });
-    listeners.get("pointermove")({ ...base, clientX: to.x, clientY: to.y });
-    await listeners.get("pointerup")({ ...base, clientX: to.x, clientY: to.y });
+    await send("pointerdown", at, keys, index);
+    send("pointermove", to, keys, index);
+    await send("pointerup", to, keys, index);
   }
 
   return {
+    svg,
+    send,
     mutations,
     zooms,
     state,
@@ -507,4 +529,60 @@ test("additive drag keeps negative values", async () => {
   // The handle moved by -5 on the effect scale, so each level moves by its basis weight times -5.
   assert.deepEqual(preview.y, [2 - 5, 2 - 2.5, 4, 5]);
   assert.equal(handle.mutations.at(-1).payload.value, -3);
+});
+
+test("the gesture table: a press starts a gesture only from idle, and release or cancel ends any", () => {
+  const presses = {
+    press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
+    grab_point: "dragging_point", grab_control: "dragging_control",
+    grab_level: "level_pressed", zoom_press: "boxing",
+  };
+  const slops = { shift_pressing: "panning", level_pressed: "ordering" };
+  assert.deepEqual(
+    [...GESTURE.states].sort(),
+    ["idle", ...Object.values(presses), "ordering"].sort(),
+  );
+  assert.deepEqual([...GESTURE.events].sort(), [...Object.keys(presses), "slop", "release", "cancel"].sort());
+  for (const state of GESTURE.states) {
+    for (const event of GESTURE.events) {
+      const expected = state === "idle" ? presses[event] ?? null
+        : event === "release" || event === "cancel" ? "idle"
+          : event === "slop" ? slops[state] ?? null : null;
+      assert.equal(GESTURE.next(state, event), expected, `${state} --${event}-->`);
+    }
+  }
+});
+
+test("a second pointer pressed during a gesture starts nothing, and only the first pointer ends it", async () => {
+  const chart = moveHarness({ mutationResult: { ok: true } });
+  await chart.send("pointerdown", 1, 0);
+  await chart.send("pointerdown", 2, 2);
+  chart.send("pointermove", 2, null, 90);
+  await chart.send("pointerup", 2, null, 90);
+  // A touch pointer is captured implicitly, so the refused one loses its own capture.
+  chart.send("lostpointercapture", 2);
+  chart.send("pointermove", 1, null, 60);
+  await chart.send("pointerup", 1, null, 60);
+  // Pointer 1 dragged point 0 to y = 60, which reads 4 on a plot from 0 to 10.
+  assert.deepEqual(chart.mutations.map(({ payload }) => [payload.indices, payload.values]), [[[0], [4]]]);
+
+  const brush = moveHarness({ mode: "select" });
+  await brush.send("pointerdown", 1);
+  await brush.send("pointerdown", 2);
+  await brush.send("pointerup", 1);
+  assert.deepEqual(brush.drawn.filter((node) => !node.removed), []);
+});
+
+test("a wheel that comes to rest during a pan leaves the pan drawing light until it ends", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const chart = gestureHarness({});
+  const from = chart.pointAt(4);
+  await chart.send("pointerdown", from, { shiftKey: true });
+  chart.send("pointermove", { x: from.x + 30, y: from.y }, { shiftKey: true });
+  chart.send("wheel", from, { ctrlKey: true, deltaY: -100 });
+  t.mock.timers.tick(200);
+  assert.equal(chart.svg._gesture, true);
+
+  await chart.send("pointerup", { x: from.x + 30, y: from.y }, { shiftKey: true });
+  assert.equal(chart.svg._gesture, false);
 });

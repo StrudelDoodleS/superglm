@@ -1,325 +1,258 @@
 import { fromDisplay, reachableDisplay, shiftDisplay } from "./chart/display.js";
 import { axisSpan } from "./chart/geometry.js";
+import { el } from "./chart/svg.js";
 import { shiftedCurve } from "./chart/ordered_spline.js";
+import { defineMachine } from "./state/machine.js";
 
+// How long after its last tick a wheel counts as at rest.
+const WHEEL_REST_MS = 160;
 // A press that moves no further than this many SVG units in x and in y is a
 // click; past it, a drag. The chart draws at its own CSS-pixel size, so an SVG
 // unit is a pixel.
-// How long after its last tick a wheel counts as at rest.
-const WHEEL_REST_MS = 160;
 export const CLICK_SLOP = 3;
+// A pressed level becomes a reorder once it moves further than this.
+const ORDER_SLOP = 4;
 // A click this close to the drawn curve, between its points, picks the point
 // nearest by x.
 const CURVE_SNAP_DISTANCE = 12;
 
+/**
+ * The plot's pointer gesture. A press starts one from `idle` and only from there, so a second
+ * pointer pressed during a gesture starts nothing. A gesture ends on its own pointer's release,
+ * or on `cancel`: a pointer cancelled or the capture lost. `shift_pressing` and `level_pressed`
+ * wait on their slop, and become their drags on `slop`.
+ */
+export const GESTURE = defineMachine({
+  name: "gesture",
+  initial: "idle",
+  moves: {
+    idle: {
+      press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
+      grab_point: "dragging_point", grab_control: "dragging_control",
+      grab_level: "level_pressed", zoom_press: "boxing"
+    },
+    brushing: { release: "idle", cancel: "idle" },
+    shift_pressing: { slop: "panning", release: "idle", cancel: "idle" },
+    panning: { release: "idle", cancel: "idle" },
+    dragging_point: { release: "idle", cancel: "idle" },
+    dragging_control: { release: "idle", cancel: "idle" },
+    level_pressed: { slop: "ordering", release: "idle", cancel: "idle" },
+    ordering: { release: "idle", cancel: "idle" },
+    boxing: { release: "idle", cancel: "idle" }
+  }
+});
+
 export function bindInteractions(context) {
-  // One active interaction at a time. Drag previews are private payload clones;
-  // only the action controller may replace the confirmed remote snapshot.
-  const interaction = {
-    dragStart: null,
-    brush: null,
-    pointDrag: null,
-    controlDrag: null,
-    panDrag: null,
-    zoomBox: null,
-    orderDrag: null,
-    pendingClickIndex: null,
-    toggleClick: false,
-    shiftPress: null
-  };
   const { svg } = context;
   const wheelOptions = { passive: false };
+  // The gesture under way: its `kind`, the `pointerId` that holds it, and its own data, with
+  // the node it draws on the plot (the brush, the zoom box, the order-drop marker) as `node`.
+  // Drag previews are private payload clones; only the action controller may replace the
+  // confirmed remote snapshot.
+  let gesture = { kind: "idle" };
+  // The wheel's rest timer; 0 while the wheel is at rest.
+  let wheelRest = 0;
 
-  async function onPointerDown(event) {
-    const activeTerm = context.currentTerm();
-    if (!activeTerm) return;
-    const index = event.target && event.target.dataset ? event.target.dataset.index : undefined;
+  // The one writer of the gesture. Leaving a state takes its node off the plot, and a
+  // cancelled drag drops its preview. An event the state does not take changes nothing.
+  function moveGesture(event, data = {}) {
+    const next = GESTURE.next(gesture.kind, event);
+    if (next === null) return;
+    const was = gesture;
+    was.node?.remove();
+    gesture = next === "idle" ? { kind: next } : { pointerId: was.pointerId, ...data, kind: next };
+    if (gesture.node) svg.appendChild(gesture.node);
+    if (was.kind === "idle") svg.setPointerCapture(gesture.pointerId);
+    if (event === "cancel" && (was.kind === "dragging_point" || was.kind === "dragging_control")) {
+      context.clearPreviewTerm();
+    }
+    syncGestureFlag();
+  }
+
+  // `svg._gesture` has the chart draw without its hidden points while a pan runs or the wheel
+  // turns, and draw them again once neither does. Only this function writes it.
+  function syncGestureFlag() {
+    const busy = gesture.kind === "panning" || wheelRest !== 0;
+    if (busy === Boolean(svg._gesture)) return;
+    svg._gesture = busy;
+    if (!busy) context.redrawChart?.();
+  }
+
+  const holds = (event) => gesture.kind !== "idle" && event.pointerId === gesture.pointerId;
+
+  // What a press starts: the event that starts it and the data it carries, or null for a
+  // press that starts nothing. It changes nothing itself.
+  function pressFor(event, term) {
+    const target = event.target && event.target.dataset ? event.target.dataset : {};
+    const index = target.index === undefined ? null : Number(target.index);
+    const start = svgPoint(context, event);
+    const mode = context.mode();
     // A middle press pans at once. A Shift press waits: once it moves past the
     // click slop it pans, and released inside it, it is a Shift-click.
-    if (event.button === 1 && beginPan(context, interaction, svgPoint(context, event))) {
-      event.preventDefault();
-      resetPress(interaction);
-      svg.setPointerCapture(event.pointerId);
-      return;
+    if (event.button === 1 && svg._scale) {
+      return { event: "middle_press", data: panFrom(svg._scale, start), prevent: true };
     }
-    if (event.shiftKey && svg._scale) {
-      event.preventDefault();
-      resetPress(interaction);
-      interaction.shiftPress = {
-        start: svgPoint(context, event),
-        index: index !== undefined ? Number(index) : null
-      };
-      svg.setPointerCapture(event.pointerId);
-      return;
-    }
-    const controlIndex = event.target && event.target.dataset ? event.target.dataset.controlIndex : undefined;
-    const mode = context.mode();
+    if (event.shiftKey && svg._scale) return { event: "shift_press", data: { start, index }, prevent: true };
     if (mode === "handles") {
-      interaction.pendingClickIndex = null;
-      interaction.dragStart = null;
-      clearBoxZoom(interaction);
-      clearOrderDropPreview(interaction);
-      interaction.orderDrag = null;
-      if (controlIndex === undefined || context.changeHeld()) return;
-      const preview = structuredClone(activeTerm);
-      if (!preview.controls) return;
-      const i = Number(controlIndex);
-      interaction.controlDrag = {
-        term: context.selectedTerm(),
-        preview,
-        index: i,
-        startValue: preview.controls.y[i],
-        value: preview.controls.y[i],
-        baseY: preview.y.slice(),
-        basis: preview.controls.basis ? preview.controls.basis[i] : null,
-        // An ordered spline also moves its drawn curve, sampled on its grid.
-        gridBasis: splineGridRow(preview.controls, i),
-        baseCurve: preview.spline_view && Array.isArray(preview.spline_view.y)
-          ? preview.spline_view.y.slice()
-          : null
-      };
-      svg.setPointerCapture(event.pointerId);
-      return;
+      if (target.controlIndex === undefined || context.changeHeld()) return null;
+      return controlGrab(context, term, Number(target.controlIndex));
     }
-    if (mode === "move" && index !== undefined) {
-      if (context.changeHeld()) return;
-      interaction.pendingClickIndex = null;
-      clearBoxZoom(interaction);
-      clearOrderDropPreview(interaction);
-      interaction.orderDrag = null;
-      const selection = context.currentSelection();
-      const displayIndex = Number(index);
-      const sourceForPoint = sourceIndicesForDisplayIndex(context, displayIndex);
-      const selectionTouchesPoint = sourceForPoint.some((sourceIndex) => selection.has(sourceIndex));
-      const indices = selectionTouchesPoint
-        ? Array.from(selection).sort((a, b) => a - b)
-        : sourceForPoint;
-      const affectedIndices = structuralEditSourceIndices(activeTerm, indices);
-      const preview = structuredClone(activeTerm);
-      // A dragged level leaves the spline until Python redraws it: join the dots.
-      if (preview.spline_view) preview.spline_view = { ...preview.spline_view, fits_levels: false };
-      interaction.pointDrag = {
-        term: context.selectedTerm(),
-        preview,
-        selection: selectionTouchesPoint ? selection : new Set(sourceForPoint),
-        displayIndex,
-        sourceForPoint,
-        startValue: displayedTermValue(preview, displayIndex, context),
-        indices,
-        values: indices.map((j) => preview.y[j]),
-        affectedIndices,
-        affectedValues: affectedIndices.map((j) => preview.y[j]),
-        delta: 0
-      };
-      if (!selectionTouchesPoint) {
-        context.setPreviewTerm(
-          interaction.pointDrag.term,
-          preview,
-          Array.from(interaction.pointDrag.selection),
-        );
-      }
-      svg.setPointerCapture(event.pointerId);
-      return;
-    }
+    if (mode === "move") return index === null || context.changeHeld() ? null : pointGrab(context, term, index);
     if (mode === "zoom") {
-      interaction.pendingClickIndex = null;
-      interaction.dragStart = null;
-      clearOrderDropPreview(interaction);
-      interaction.orderDrag = null;
-      beginBoxZoom(context, interaction, event);
-      svg.setPointerCapture(event.pointerId);
-      return;
+      return svg._scale ? { event: "zoom_press", data: { start, node: boxNode("brush box-zoom", start) } } : null;
     }
-    if (mode !== "select") {
-      interaction.pendingClickIndex = null;
-      clearBoxZoom(interaction);
-      clearOrderDropPreview(interaction);
-      interaction.orderDrag = null;
-      return;
-    }
+    if (mode !== "select") return null;
     // Ctrl/Cmd marks the press a toggle; it is decided as a click or a box on
     // release, like any other press.
     const toggle = isToggleClick(event);
-    if (toggle) event.preventDefault();
-    if (!toggle && index !== undefined && beginOrderDrag(context, interaction, event, Number(index))) {
-      event.preventDefault();
-      interaction.pendingClickIndex = null;
-      interaction.dragStart = null;
-      interaction.brush = null;
-      clearBoxZoom(interaction);
-      svg.setPointerCapture(event.pointerId);
-      return;
+    const level = !toggle && index !== null ? levelGrab(context, term, index, start) : null;
+    if (level) return { event: "grab_level", data: level, prevent: true };
+    return { event: "press", data: { start, pressed: index, toggle, node: boxNode("brush", start) }, prevent: toggle };
+  }
+
+  function onPointerDown(event) {
+    // A press by the pointer that holds the gesture means that gesture's release was lost.
+    if (event.pointerId === gesture.pointerId) moveGesture("cancel");
+    const term = context.currentTerm();
+    if (!term) return;
+    const press = pressFor(event, term);
+    if (!press || GESTURE.next(gesture.kind, press.event) === null) return;
+    if (press.prevent) event.preventDefault();
+    moveGesture(press.event, { ...press.data, pointerId: event.pointerId });
+    if (gesture.kind === "dragging_point" && gesture.selectsPoint) {
+      context.setPreviewTerm(gesture.term, gesture.preview, Array.from(gesture.selection));
     }
-    interaction.pendingClickIndex = index !== undefined ? Number(index) : null;
-    interaction.toggleClick = toggle;
-    interaction.dragStart = svgPoint(context, event);
-    interaction.brush = svgRect({
-      class: "brush",
-      x: interaction.dragStart.x,
-      y: interaction.dragStart.y,
-      width: 0,
-      height: 0
-    });
-    svg.appendChild(interaction.brush);
-    svg.setPointerCapture(event.pointerId);
+  }
+
+  // A pressed level becomes a reorder past ORDER_SLOP; the drop marker follows the pointer.
+  function orderTo(point) {
+    if (gesture.kind === "level_pressed" && movedPast(gesture.start, point, ORDER_SLOP)) {
+      moveGesture("slop", gesture);
+    }
+    gesture.targetIndex = targetIndexFromPoint(context, point);
+    if (gesture.kind === "ordering") drawOrderDropPreview(context, gesture);
   }
 
   function onPointerMove(event) {
-    if (interaction.panDrag) {
-      panZoomView(context, interaction, svgPoint(context, event));
-      return;
-    }
-    if (interaction.shiftPress) {
-      const press = interaction.shiftPress;
-      const point = svgPoint(context, event);
-      if (!movedPastClickSlop(press.start, point)) return;
-      interaction.shiftPress = null;
-      if (beginPan(context, interaction, press.start)) panZoomView(context, interaction, point);
-      return;
-    }
-    if (interaction.controlDrag) {
-      const drag = interaction.controlDrag;
-      const term = drag.preview;
-      const value = yFromPoint(context, svgPoint(context, event));
-      drag.value = value;
-      if (term.controls && term.controls.y) {
-        term.controls.y[drag.index] = value;
-      }
-      if (term.controls && term.controls.log_effect) {
-        const logValue = fromDisplay(term.display, value);
-        term.controls.log_effect[drag.index] = logValue;
-        if (term.controls.build_log_effect && term.controls.basis_index) {
-          const buildIndex = term.controls.basis_index[drag.index];
-          term.controls.build_log_effect[buildIndex] = logValue;
-        }
-      }
-      previewControlCurve(term, drag, value);
-      context.setPreviewTerm(drag.term, term, Array.from(context.currentSelection()));
-      context.onDragFrame(drag.term, drag.preview);
-      return;
-    }
-    if (interaction.pointDrag) {
-      const drag = interaction.pointDrag;
-      const term = drag.preview;
-      const value = yFromPoint(context, svgPoint(context, event));
-      drag.delta = value - drag.startValue;
-      updateDraggedSourceValues(term, drag, context);
-      context.setPreviewTerm(drag.term, term, Array.from(drag.selection));
-      context.onDragFrame(drag.term, drag.preview);
-      return;
-    }
-    if (interaction.orderDrag) {
-      updateOrderDrag(context, interaction, svgPoint(context, event));
-      return;
-    }
-    if (interaction.zoomBox) {
-      updateBoxZoom(interaction, svgPoint(context, event));
-      return;
-    }
-    if (!interaction.dragStart || !interaction.brush) return;
+    if (!holds(event)) return;
     const point = svgPoint(context, event);
-    interaction.brush.setAttribute("x", Math.min(interaction.dragStart.x, point.x));
-    interaction.brush.setAttribute("y", Math.min(interaction.dragStart.y, point.y));
-    interaction.brush.setAttribute("width", Math.abs(point.x - interaction.dragStart.x));
-    interaction.brush.setAttribute("height", Math.abs(point.y - interaction.dragStart.y));
+    const drag = gesture;
+    switch (drag.kind) {
+      case "panning":
+        panZoomView(context, drag, point);
+        return;
+      case "shift_pressing":
+        if (!movedPast(drag.start, point)) return;
+        if (!svg._scale) return moveGesture("cancel");
+        moveGesture("slop", panFrom(svg._scale, drag.start));
+        panZoomView(context, gesture, point);
+        return;
+      case "dragging_control": {
+        const term = drag.preview;
+        const value = yFromPoint(context, point);
+        drag.value = value;
+        if (term.controls && term.controls.y) {
+          term.controls.y[drag.index] = value;
+        }
+        if (term.controls && term.controls.log_effect) {
+          const logValue = fromDisplay(term.display, value);
+          term.controls.log_effect[drag.index] = logValue;
+          if (term.controls.build_log_effect && term.controls.basis_index) {
+            const buildIndex = term.controls.basis_index[drag.index];
+            term.controls.build_log_effect[buildIndex] = logValue;
+          }
+        }
+        previewControlCurve(term, drag, value);
+        context.setPreviewTerm(drag.term, term, Array.from(context.currentSelection()));
+        context.onDragFrame(drag.term, drag.preview);
+        return;
+      }
+      case "dragging_point": {
+        const term = drag.preview;
+        const value = yFromPoint(context, point);
+        drag.delta = value - drag.startValue;
+        updateDraggedSourceValues(term, drag, context);
+        context.setPreviewTerm(drag.term, term, Array.from(drag.selection));
+        context.onDragFrame(drag.term, drag.preview);
+        return;
+      }
+      case "level_pressed":
+      case "ordering":
+        orderTo(point);
+        return;
+      default:
+        drawBox(drag.node, drag.start, point);
+    }
   }
 
   async function onPointerUp(event) {
-    if (interaction.panDrag) {
-      interaction.panDrag = null;
-      endGesture(context);
-      return;
-    }
-    if (interaction.shiftPress) {
-      const press = interaction.shiftPress;
-      interaction.shiftPress = null;
-      if (context.mode() !== "select") return;
-      const target = press.index ?? curveIndexNear(context, press.start);
-      if (target !== null) await shiftClickPoint(context, target);
-      return;
-    }
-    if (interaction.controlDrag) {
-      const drag = interaction.controlDrag;
-      const term = drag.preview;
-      const payload = {
-        term: drag.term,
-        handle_index: drag.index,
-        value: drag.value,
-        handle_count: term.controls ? term.controls.count : undefined
-      };
-      interaction.controlDrag = null;
-      const result = await context.actions.executeStateMutation({
-        name: "control", path: "/control", payload
-      });
-      if (!result || !result.ok) context.clearPreviewTerm();
-      return;
-    }
-    if (interaction.pointDrag) {
-      const drag = interaction.pointDrag;
-      const term = drag.preview;
-      const displayValue = displayedTermValue(term, drag.displayIndex, context);
-      const payload = {
-        term: drag.term,
-        indices: drag.indices,
-        values: valuesForSourceIndices(
-          term,
-          drag.indices,
-          drag.sourceForPoint,
-          displayValue
-        )
-      };
-      interaction.pointDrag = null;
-      const result = await context.actions.executeStateMutation({
-        name: "drag", path: "/drag", payload
-      });
-      if (!result || !result.ok) context.clearPreviewTerm();
-      return;
-    }
-    if (interaction.orderDrag) {
-      const drag = interaction.orderDrag;
-      updateOrderDrag(context, interaction, svgPoint(context, event));
-      clearOrderDropPreview(interaction);
-      interaction.orderDrag = null;
-      if (drag.active && drag.targetIndex !== null) {
+    if (!holds(event)) return;
+    const point = svgPoint(context, event);
+    if (gesture.kind === "level_pressed" || gesture.kind === "ordering") orderTo(point);
+    const done = gesture;
+    moveGesture("release");
+    switch (done.kind) {
+      case "shift_pressing": {
+        if (context.mode() !== "select") return;
+        const target = done.index ?? curveIndexNear(context, done.start);
+        if (target !== null) await shiftClickPoint(context, target);
+        return;
+      }
+      case "dragging_control": {
+        const payload = {
+          term: done.term,
+          handle_index: done.index,
+          value: done.value,
+          handle_count: done.preview.controls ? done.preview.controls.count : undefined
+        };
+        const result = await context.actions.executeStateMutation({
+          name: "control", path: "/control", payload
+        });
+        if (!result || !result.ok) context.clearPreviewTerm();
+        return;
+      }
+      case "dragging_point": {
+        const term = done.preview;
+        const displayValue = displayedTermValue(term, done.displayIndex, context);
+        const payload = {
+          term: done.term,
+          indices: done.indices,
+          values: valuesForSourceIndices(term, done.indices, done.sourceForPoint, displayValue)
+        };
+        const result = await context.actions.executeStateMutation({
+          name: "drag", path: "/drag", payload
+        });
+        if (!result || !result.ok) context.clearPreviewTerm();
+        return;
+      }
+      case "ordering":
         await context.actions.executeStateMutation({
           name: "reorder_levels",
           path: "/reorder_levels",
-          payload: { term: context.selectedTerm(), target_index: drag.targetIndex }
+          payload: { term: context.selectedTerm(), target_index: done.targetIndex }
         });
-      } else if (!drag.active) {
+        return;
+      case "level_pressed":
         // A click on a selected level keeps the selection for dragging and
         // anchors the next Shift-click there.
-        context.setSelectionAnchor({ term: context.selectedTerm(), index: drag.pressed });
+        context.setSelectionAnchor({ term: context.selectedTerm(), index: done.pressed });
+        return;
+      case "boxing":
+        applyBoxZoom(context, done.start, point);
+        return;
+      case "brushing": {
+        if (movedPast(done.start, point)) {
+          context.actions.setSelection(
+            context.selectedTerm(),
+            sourceIndicesForDisplayIndices(context, indicesInBox(context, done.start, point))
+          );
+          return;
+        }
+        // A click on empty space changes nothing.
+        const target = done.pressed ?? curveIndexNear(context, done.start);
+        if (target !== null) clickPoint(context, target, done.toggle);
       }
-      return;
     }
-    if (interaction.zoomBox) {
-      const zoomBox = interaction.zoomBox;
-      const point = svgPoint(context, event);
-      clearBoxZoom(interaction);
-      applyBoxZoom(context, zoomBox.start, point);
-      return;
-    }
-    if (!interaction.dragStart) return;
-    const start = interaction.dragStart;
-    const point = svgPoint(context, event);
-    const pressed = interaction.pendingClickIndex;
-    const toggle = interaction.toggleClick;
-    if (interaction.brush) interaction.brush.remove();
-    interaction.brush = null;
-    interaction.dragStart = null;
-    interaction.pendingClickIndex = null;
-    interaction.toggleClick = false;
-    if (movedPastClickSlop(start, point)) {
-      context.actions.setSelection(
-        context.selectedTerm(),
-        sourceIndicesForDisplayIndices(context, indicesInBox(context, start, point))
-      );
-      return;
-    }
-    // A click on empty space changes nothing.
-    const target = pressed ?? curveIndexNear(context, start);
-    if (target !== null) clickPoint(context, target, toggle);
   }
 
   // A wheel can tick faster than the chart draws: the ticks of a frame make one zoom.
@@ -327,15 +260,15 @@ export function bindInteractions(context) {
   let wheelFactor = 1;
   let wheelPoint = null;
 
-  // A zoom draws without the chart's hidden points, until the wheel rests.
-  let wheelRest = 0;
-
   function onWheel(event) {
     if (!context.currentTerm() || !svg._scale || !wheelZooms(context, event)) return;
     event.preventDefault();
-    svg._gesture = true;
     clearTimeout(wheelRest);
-    wheelRest = setTimeout(() => endGesture(context), WHEEL_REST_MS);
+    wheelRest = setTimeout(() => {
+      wheelRest = 0;
+      syncGestureFlag();
+    }, WHEEL_REST_MS);
+    syncGestureFlag();
     wheelFactor *= event.deltaY < 0 ? 0.82 : 1.22;
     wheelPoint = svgPoint(context, event);
     if (wheelFrame) return;
@@ -347,21 +280,15 @@ export function bindInteractions(context) {
     });
   }
 
-  function onPointerCancel() {
-    cancelActiveInteraction(context, interaction);
-  }
-
-  function onLostPointerCapture() {
-    if (hasActiveInteraction(interaction)) {
-      cancelActiveInteraction(context, interaction);
-    }
-  }
+  const cancel = () => moveGesture("cancel");
+  // Touch pointers are captured implicitly, so a refused second pointer loses its own capture.
+  const lost = (event) => { if (holds(event)) cancel(); };
 
   svg.addEventListener("pointerdown", onPointerDown);
   svg.addEventListener("pointermove", onPointerMove);
   svg.addEventListener("pointerup", onPointerUp);
-  svg.addEventListener("pointercancel", onPointerCancel);
-  svg.addEventListener("lostpointercapture", onLostPointerCapture);
+  svg.addEventListener("pointercancel", cancel);
+  svg.addEventListener("lostpointercapture", lost);
   svg.addEventListener("wheel", onWheel, wheelOptions);
 
   return {
@@ -370,12 +297,14 @@ export function bindInteractions(context) {
       svg.removeEventListener("pointerdown", onPointerDown);
       svg.removeEventListener("pointermove", onPointerMove);
       svg.removeEventListener("pointerup", onPointerUp);
-      svg.removeEventListener("pointercancel", onPointerCancel);
-      svg.removeEventListener("lostpointercapture", onLostPointerCapture);
+      svg.removeEventListener("pointercancel", cancel);
+      svg.removeEventListener("lostpointercapture", lost);
       svg.removeEventListener("wheel", onWheel, wheelOptions);
       cancelAnimationFrame(wheelFrame);
       wheelFrame = 0;
-      cancelActiveInteraction(context, interaction);
+      clearTimeout(wheelRest);
+      wheelRest = 0;
+      cancel();
     }
   };
 }
@@ -388,49 +317,73 @@ function wheelZooms(context, event) {
   return Boolean(event.ctrlKey || event.metaKey || context.mode() === "zoom" || context.wheelActive?.());
 }
 
-function hasActiveInteraction(interaction) {
-  return Boolean(
-    interaction.dragStart ||
-    interaction.brush ||
-    interaction.pointDrag ||
-    interaction.controlDrag ||
-    interaction.panDrag ||
-    interaction.zoomBox ||
-    interaction.orderDrag ||
-    interaction.shiftPress ||
-    interaction.pendingClickIndex !== null
-  );
+// A press on a point in the Move tool drags it, with the selection when the selection
+// holds it.
+function pointGrab(context, activeTerm, displayIndex) {
+  const selection = context.currentSelection();
+  const sourceForPoint = sourceIndicesForDisplayIndex(context, displayIndex);
+  const selectionTouchesPoint = sourceForPoint.some((sourceIndex) => selection.has(sourceIndex));
+  const indices = selectionTouchesPoint
+    ? Array.from(selection).sort((a, b) => a - b)
+    : sourceForPoint;
+  const affectedIndices = structuralEditSourceIndices(activeTerm, indices);
+  const preview = structuredClone(activeTerm);
+  // A dragged level leaves the spline until Python redraws it: join the dots.
+  if (preview.spline_view) preview.spline_view = { ...preview.spline_view, fits_levels: false };
+  return {
+    event: "grab_point",
+    data: {
+      term: context.selectedTerm(),
+      preview,
+      selection: selectionTouchesPoint ? selection : new Set(sourceForPoint),
+      // A press outside the selection selects the point, so its preview shows at once.
+      selectsPoint: !selectionTouchesPoint,
+      displayIndex,
+      sourceForPoint,
+      startValue: displayedTermValue(preview, displayIndex, context),
+      indices,
+      affectedIndices,
+      affectedValues: affectedIndices.map((j) => preview.y[j]),
+      delta: 0
+    }
+  };
 }
 
-function cancelActiveInteraction(context, interaction) {
-  const hadPreview = Boolean(interaction.pointDrag || interaction.controlDrag);
-  if (interaction.panDrag) endGesture(context);
-  if (interaction.brush) interaction.brush.remove();
-  clearBoxZoom(interaction);
-  clearOrderDropPreview(interaction);
-  interaction.dragStart = null;
-  interaction.brush = null;
-  interaction.pointDrag = null;
-  interaction.controlDrag = null;
-  interaction.panDrag = null;
-  interaction.orderDrag = null;
-  interaction.pendingClickIndex = null;
-  interaction.toggleClick = false;
-  interaction.shiftPress = null;
-  if (hadPreview) context.clearPreviewTerm();
+function controlGrab(context, activeTerm, i) {
+  const preview = structuredClone(activeTerm);
+  if (!preview.controls) return null;
+  return {
+    event: "grab_control",
+    data: {
+      term: context.selectedTerm(),
+      preview,
+      index: i,
+      startValue: preview.controls.y[i],
+      value: preview.controls.y[i],
+      baseY: preview.y.slice(),
+      basis: preview.controls.basis ? preview.controls.basis[i] : null,
+      // An ordered spline also moves its drawn curve, sampled on its grid.
+      gridBasis: splineGridRow(preview.controls, i),
+      baseCurve: preview.spline_view && Array.isArray(preview.spline_view.y)
+        ? preview.spline_view.y.slice()
+        : null
+    }
+  };
 }
 
-// Forget a press in progress before a pan or a Shift press takes over.
-function resetPress(interaction) {
-  interaction.pendingClickIndex = null;
-  interaction.toggleClick = false;
-  interaction.shiftPress = null;
-  interaction.dragStart = null;
-  interaction.pointDrag = null;
-  interaction.controlDrag = null;
-  clearBoxZoom(interaction);
-  clearOrderDropPreview(interaction);
-  interaction.orderDrag = null;
+// A press on a selected level of a categorical term drawn expanded may reorder the selection.
+function levelGrab(context, term, index, start) {
+  const selection = context.currentSelection();
+  if ((context.svg._scale || {}).displayIsCollapsed) return null;
+  if (!Array.isArray(term.levels) || !term.levels.length) return null;
+  if ((term.term_type || term.kind || "") !== "categorical" || !selection.has(index)) return null;
+  return {
+    start,
+    pressed: index,
+    indices: Array.from(selection).sort((a, b) => a - b),
+    targetIndex: index,
+    node: null
+  };
 }
 
 // Ctrl or Cmd adds or removes one point, on any term.
@@ -438,8 +391,8 @@ function isToggleClick(event) {
   return Boolean(event.ctrlKey || event.metaKey);
 }
 
-function movedPastClickSlop(start, point) {
-  return Math.abs(point.x - start.x) > CLICK_SLOP || Math.abs(point.y - start.y) > CLICK_SLOP;
+function movedPast(start, point, slop = CLICK_SLOP) {
+  return Math.abs(point.x - start.x) > slop || Math.abs(point.y - start.y) > slop;
 }
 
 // A click on one display point selects it alone, or with Ctrl/Cmd toggles it,
@@ -540,13 +493,6 @@ function segmentDistance(point, x0, y0, x1, y1) {
   return Math.hypot(point.x - (x0 + t * dx), point.y - (y0 + t * dy));
 }
 
-function togglePointSelection(selection, index) {
-  const next = new Set(selection);
-  if (next.has(index)) next.delete(index);
-  else next.add(index);
-  return Array.from(next).sort((a, b) => a - b);
-}
-
 function toggleSourceSelection(selection, sourceIndices) {
   const next = new Set(selection);
   const allSelected = sourceIndices.every((index) => next.has(index));
@@ -635,64 +581,15 @@ function valuesForSourceIndices(term, sourceIndices, sourceForMovedDisplayPoint,
   ));
 }
 
-function beginBoxZoom(context, interaction, event) {
-  if (!context.svg._scale) return;
-  const start = svgPoint(context, event);
-  const brush = svgRect({
-    class: "brush box-zoom",
-    x: start.x,
-    y: start.y,
-    width: 0,
-    height: 0
-  });
-  context.svg.appendChild(brush);
-  interaction.zoomBox = { start, brush };
+function boxNode(className, start) {
+  return el("rect", { class: className, x: start.x, y: start.y, width: 0, height: 0 });
 }
 
-function updateBoxZoom(interaction, point) {
-  const zoomBox = interaction.zoomBox;
-  if (!zoomBox || !zoomBox.brush) return;
-  zoomBox.brush.setAttribute("x", Math.min(zoomBox.start.x, point.x));
-  zoomBox.brush.setAttribute("y", Math.min(zoomBox.start.y, point.y));
-  zoomBox.brush.setAttribute("width", Math.abs(point.x - zoomBox.start.x));
-  zoomBox.brush.setAttribute("height", Math.abs(point.y - zoomBox.start.y));
-}
-
-function clearBoxZoom(interaction) {
-  if (interaction.zoomBox && interaction.zoomBox.brush) {
-    interaction.zoomBox.brush.remove();
-  }
-  interaction.zoomBox = null;
-}
-
-function beginOrderDrag(context, interaction, event, index) {
-  const term = context.currentTerm();
-  const scale = context.svg._scale || {};
-  if (scale.displayIsCollapsed) return false;
-  if (!term || !Array.isArray(term.levels) || !term.levels.length) return false;
-  if ((term.term_type || term.kind || "") !== "categorical") return false;
-  const selection = context.currentSelection();
-  if (!selection.has(index)) return false;
-  clearOrderDropPreview(interaction);
-  interaction.orderDrag = {
-    start: svgPoint(context, event),
-    pressed: index,
-    indices: Array.from(selection).sort((a, b) => a - b),
-    targetIndex: index,
-    active: false,
-    preview: null
-  };
-  return true;
-}
-
-function updateOrderDrag(context, interaction, point) {
-  const drag = interaction.orderDrag;
-  if (!drag) return;
-  const moved = Math.abs(point.x - drag.start.x) > 4 || Math.abs(point.y - drag.start.y) > 4;
-  drag.active = drag.active || moved;
-  drag.targetIndex = targetIndexFromPoint(context, point);
-  if (drag.active) drawOrderDropPreview(context, drag);
-  else clearOrderDropPreview(interaction);
+function drawBox(node, start, point) {
+  node.setAttribute("x", Math.min(start.x, point.x));
+  node.setAttribute("y", Math.min(start.y, point.y));
+  node.setAttribute("width", Math.abs(point.x - start.x));
+  node.setAttribute("height", Math.abs(point.y - start.y));
 }
 
 function targetIndexFromPoint(context, point) {
@@ -707,14 +604,15 @@ function drawOrderDropPreview(context, drag) {
   const term = context.currentTerm();
   const scale = context.svg._scale;
   if (!term || !Array.isArray(term.levels) || !scale) return;
-  clearOrderDropPreview({ orderDrag: drag });
+  drag.node?.remove();
+  drag.node = null;
   const geometry = orderDropGeometry(term, scale, drag);
   if (!geometry) return;
-  const group = svgNode("g", {
+  const group = el("g", {
     class: "order-drop-preview",
     "data-target-index": drag.targetIndex
   });
-  group.appendChild(svgNode("rect", {
+  group.appendChild(el("rect", {
     class: "order-drop-ghost",
     x: geometry.ghostX,
     y: scale.margin.top,
@@ -723,14 +621,14 @@ function drawOrderDropPreview(context, drag) {
     rx: 5,
     ry: 5
   }));
-  group.appendChild(svgNode("line", {
+  group.appendChild(el("line", {
     class: "order-drop-rail",
     x1: geometry.railX,
     y1: scale.margin.top,
     x2: geometry.railX,
     y2: scale.margin.top + scale.innerH
   }));
-  group.appendChild(svgNode("path", {
+  group.appendChild(el("path", {
     class: "order-drop-arrow",
     d: [
       `M ${geometry.railX - 5} ${scale.margin.top + 8}`,
@@ -739,15 +637,7 @@ function drawOrderDropPreview(context, drag) {
     ].join(" ")
   }));
   context.svg.appendChild(group);
-  drag.preview = group;
-}
-
-function clearOrderDropPreview(interaction) {
-  const drag = interaction.orderDrag;
-  if (drag && drag.preview) {
-    drag.preview.remove();
-    drag.preview = null;
-  }
+  drag.node = group;
 }
 
 function orderDropGeometry(term, scale, drag) {
@@ -818,11 +708,6 @@ function dataFromPoint(context, point) {
   return { x, y };
 }
 
-function endGesture(context) {
-  context.svg._gesture = false;
-  context.redrawChart?.();
-}
-
 function zoomAround(context, point, factor) {
   // Zoom is stored per term. The base ranges come from the current payload and
   // act as hard bounds so users can always get home.
@@ -875,14 +760,11 @@ function applyBoxZoom(context, start, end) {
   context.setZoom(context.selectedTerm(), { xMin, xMax, yMin, yMax });
 }
 
-function beginPan(context, interaction, start) {
+function panFrom(scale, start) {
   // Panning is intentionally chorded behind Shift or middle click so ordinary
   // drag-select remains the default interaction. `start` is where the press
   // began, so a Shift press that turns into a pan keeps the ground it covered.
-  if (!context.svg._scale) return false;
-  const scale = context.svg._scale;
-  context.svg._gesture = true;
-  interaction.panDrag = {
+  return {
     start,
     xMin: scale.xMin,
     xMax: scale.xMax,
@@ -895,12 +777,9 @@ function beginPan(context, interaction, start) {
     innerW: scale.innerW,
     innerH: scale.innerH
   };
-  return true;
 }
 
-function panZoomView(context, interaction, point) {
-  const panDrag = interaction.panDrag;
-  if (!panDrag) return;
+function panZoomView(context, panDrag, point) {
   const xRange = panDrag.xMax - panDrag.xMin;
   const yRange = panDrag.yMax - panDrag.yMin;
   const dx = (point.x - panDrag.start.x) / Math.max(panDrag.innerW, 1e-12) * xRange;
@@ -967,12 +846,3 @@ function indicesInBox(context, a, b) {
   return indices;
 }
 
-function svgRect(attrs) {
-  return svgNode("rect", attrs);
-}
-
-function svgNode(tag, attrs) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-  return node;
-}

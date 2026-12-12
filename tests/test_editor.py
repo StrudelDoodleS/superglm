@@ -6657,7 +6657,7 @@ def test_editor_group_display_change_resets_zoom_and_blocks_collapsed_reorder():
 
     assert "delete zoomByTerm[term]" in main_js
     assert "scale.displayIsCollapsed" in interactions_js
-    assert "if (scale.displayIsCollapsed) return false" in interactions_js
+    assert "if ((context.svg._scale || {}).displayIsCollapsed) return null" in interactions_js
 
 
 def test_editor_chart_renders_previous_edit_line():
