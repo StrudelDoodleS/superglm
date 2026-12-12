@@ -167,8 +167,9 @@ def page_html(index_html: str, read: Callable[[str], str]) -> str:
 def app_bundle() -> dict[str, Any]:
     """The editor page and its modules, as the notebook loader receives them."""
 
+    # One line ending, so a checkout that writes CRLF sends the same bundle as any other.
     def read(path: str) -> str:
-        return read_app_asset(path).decode("utf-8")
+        return read_app_asset(path).decode("utf-8").replace("\r\n", "\n")
 
     sources: dict[str, str] = {}
     pending = [ENTRY_MODULE]

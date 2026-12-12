@@ -128,6 +128,18 @@ def test_the_page_carries_its_styles_inline_and_runs_no_script_of_its_own():
     assert len(json.dumps(app_bundle())) < 2 * 2**20
 
 
+def test_the_bundle_is_the_same_whatever_line_endings_the_checkout_wrote(monkeypatch):
+    """A Windows checkout writes CRLF; the bundle a notebook receives is the same bytes."""
+    real = notebook.read_app_asset
+    lf = app_bundle()
+    monkeypatch.setattr(
+        notebook,
+        "read_app_asset",
+        lambda path: real(path).replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"),
+    )
+    assert app_bundle() == lf
+
+
 def test_the_module_marker_never_occurs_in_the_app_itself():
     for module in app_bundle()["modules"]:
         assert MODULE_PREFIX not in notebook.read_app_asset(module["path"]).decode()
