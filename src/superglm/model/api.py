@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as _numpy  # noqa: F401  # Initialize NumPy before importing numpy.typing.
 import pandas as pd
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from superglm._blas_threads import solver_blas_threads
 from superglm._fit_gate import fit_record
@@ -1837,7 +1837,7 @@ class SuperGLM:
         X: FrameLike,
         y: NDArray,
         sample_weight: NDArray | None = None,
-        offset: NDArray | None = None,
+        offset: ArrayLike | None = None,
     ) -> ModelMetrics:
         """Compute comprehensive diagnostics for the fitted model.
 
