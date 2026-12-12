@@ -594,6 +594,63 @@ def test_a_reaching_direction_rule_every_slice_keeps_changes_nothing(kind):
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
+def _weighted_rise(n=2400):
+    """A gamma response rising in ``a`` more steeply as ``b`` grows, the rows above a = 5 weighted 50.
+
+    The weights press the fit onto the direction rows at the partner's corners, where a looser
+    set of rows would show in the predictions.
+    """
+    rng = np.random.default_rng(349)
+    df = pd.DataFrame({"a": rng.uniform(0, 10, n), "b": rng.uniform(0, 10, n)})
+    mean = np.exp(0.12 * df["a"] + 0.04 * df["a"] * df["b"])
+    y = np.random.default_rng(11).gamma(8, mean / 8)
+    return df, y, np.where(df["a"] > 5, 50.0, 1.0)
+
+
+RISE_TOL = 1e-12
+
+
+def _rising_tensor(bound=None):
+    rule = (C.increasing if bound is None else C.increasing & bound).with_interactions
+    terms = [_spline("a", "ps", rule, k=7), _spline("b", "ps", k=6), sg.ti("a", "b")]
+    return sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=RISE_TOL, terms=terms)
+
+
+@pytest.mark.parametrize("bound", ["cap", "max_step"])
+def test_a_cap_or_step_limit_that_holds_nothing_moves_no_reaching_prediction(bound):
+    """A cap or a step limit no slice comes near adds rows and leaves every prediction as it was.
+
+    The direction rows stay on the partner's own coefficients whatever else the term carries;
+    only the cap's and the step limit's rows read the partner on finer corners, where direction
+    rows would hold more loosely. The fit stops when its objective changes by less than ``tol``,
+    relative, and the objective is quadratic near its optimum, so predictions settle to about
+    ``sqrt(tol)``.
+    """
+    df, y, weight = _weighted_rise()
+    extra = C.cap(0.01, 100.0) if bound == "cap" else C.max_step(100.0, 0.999, per=1)
+    plain = _rising_tensor().fit(df, y, sample_weight=weight)
+    bounded = _rising_tensor(extra).fit(df, y, sample_weight=weight)
+    assert plain.result.converged and bounded.result.converged
+    np.testing.assert_allclose(bounded.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
+
+
+@pytest.mark.pins_behaviour
+def test_a_reaching_direction_rule_without_a_bound_keeps_its_rows_and_predictions():
+    """Pins a reaching direction rule without a cap or a step limit: its rows and predictions.
+
+    The rows are the term's own six and the same six at each of the partner's six coefficients.
+    The predictions are those the fit gave before a cap's rows were given corners of their own,
+    to the fit's settled accuracy, about ``sqrt(tol)``.
+    """
+    df, y, weight = _weighted_rise()
+    model = _rising_tensor().fit(df, y, sample_weight=weight)
+    owner = next(group for group in model._groups if group.name == "a")
+    assert owner.constraints.n_constraints == 6 + 6 * 6
+    grid = pd.DataFrame({"a": [0.5, 3.0, 5.5, 8.0, 9.5], "b": [9.0, 1.0, 5.0, 7.5, 2.5]})
+    before = [1.427548092708, 1.634449288613, 5.331583524833, 28.034539587745, 7.463625303654]
+    np.testing.assert_allclose(model.predict(grid), before, rtol=10 * np.sqrt(RISE_TOL))
+
+
 def test_a_reaching_caps_rows_read_fewer_knot_intervals_than_the_terms_own():
     """The rows multiply over the corners, so each input is cut to 12 knot intervals, the term's own to 32."""
     df, y, _ = _tensor_data()
