@@ -1,5 +1,8 @@
 """What the editor's chart is told of a term's rules, change points, jumps and kinks."""
 
+import copy
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -130,14 +133,25 @@ def test_each_mark_names_its_rule_and_each_term_says_which_rules_it_takes():
     tools = {name: term["rule_tools"] for name, term in payload.items()}
     assert tools["area"]["kinds"] == ["cap"] and "max_step" in tools["band"]["kinds"]
     assert (tools["band"]["points"], tools["z"]["points"]) == (False, True)
-    assert tools["z"]["python"].endswith(".kink(at=7)")
+    assert (tools["band"]["axis"], tools["z"]["axis"]) == (["E+D", "C", "B", "A"], None)
+    assert tools["z"]["python"].endswith(".kink(at=7.0)")
 
-    flat = session.terms["area"].copy()
-    flat.original_log_effect = np.zeros(3)
+    flat = copy.deepcopy(session.model)
+    beta = flat.result.beta.copy()
+    beta[next(g.sl for g in flat._groups if g.feature_name == "area")] = 0.0
+    flat._result = dataclasses.replace(flat.result, beta=beta)
     said = "The curve is flat at 1; a cap would hold nothing."
-    assert rule_tools(session.model, flat)["refused"] == {"cap": said}
+    assert rule_tools(flat, session.terms["area"])["refused"] == {"cap": said}
     session.stage_structural("shape", "x", {"lo": 3, "hi": 5, "degree": 0})
-    assert "has shaped ranges" in session_payload(session)["x"]["rule_tools"]["reason"]
-    added = sg.SuperGLM(family="gaussian", terms=[sg.s("x", k=6)]).fit(X, y)
-    refused = session_payload(EditorSession.from_model(added))["x"]["rule_tools"]["refused"]
-    assert set(refused) == {"cap", "max_step"} and "adds to the prediction" in refused["cap"]
+    ranged = session_payload(session)["x"]["rule_tools"]
+    assert "has shaped ranges" in ranged["reason"] and (ranged["points"], ranged["reaches"]) == (
+        True,
+        False,
+    )
+    for family, said in [
+        ("gaussian", "adds to the prediction"),
+        ("binomial", "fitted on a logit link"),
+    ]:
+        added = sg.SuperGLM(family=family, terms=[sg.s("x", k=6)]).fit(X, (y > np.median(y)) * 1.0)
+        refused = session_payload(EditorSession.from_model(added))["x"]["rule_tools"]["refused"]
+        assert set(refused) == {"cap", "max_step"} and said in refused["cap"]

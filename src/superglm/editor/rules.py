@@ -63,6 +63,10 @@ _ADDS = (
     "{term!r} adds to the prediction rather than multiplying it, so a cap or step limit has no "
     "relativity to hold; fit the model with a log link to set one."
 )
+_NOT_LOG = (
+    "A cap or step limit holds relativities, which need a log link, and {term!r} is fitted on a "
+    "{link} link; fit the model with a log link to set one."
+)
 _KIND = "{term!r} is a {kind} spline, which takes no rule, jump or kink; choose another Kind in the Knots tool first."
 # The spline kinds a fit-time rule is not built for.
 _NO_RULES = ("ns", "cr_cardinal")
@@ -141,28 +145,39 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     if source is None and not isinstance(spec, Categorical):
         return None
     kind = source and _spline_kind_name(source)
+    stretch, fitted = not isinstance(spec, Categorical), model._specs[name]
+    shown = {
+        "points": stretch and term.levels is None,
+        "reaches": bool(interaction_users(model, name)),
+        # An ordered term's levels in its own order as a stretch end names them: a group by its
+        # label, and none of the special levels, which are off its curve.
+        "axis": [
+            str(level) for level in sorted(fitted._smooth_levels, key=fitted._level_to_value.get)
+        ]
+        if isinstance(fitted, OrderedCategorical)
+        else None,
+    }
     if source is not None and (source.polynomial_ranges or source.select or kind in _NO_RULES):
         said = _RANGES if source.polynomial_ranges else _SHRUNK if source.select else _KIND
-        return {"available": False, "reason": said.format(term=name, kind=kind)}
-    stretch, fitted = not isinstance(spec, Categorical), model._specs[name]
+        return {"available": False, "reason": said.format(term=name, kind=kind), **shown}
     # The defaults are read off the fit in force, on its own basis.
     was = source_spline(fitted)
     unruled = was is not None and (
         was.select or was.polynomial_ranges or _spline_kind_name(was) in _NO_RULES
     )
-    off = _ADDS if display_for(model, name).link not in ("log", "floored_log") else None
+    link = display_for(model, name).link
+    off = None if link in ("log", "floored_log") else _ADDS if link == "identity" else _NOT_LOG
     off = off or (_REFIT if unruled else None)
     if off:
         defaults = {"cap": None}
-        refused = dict.fromkeys(("cap", "max_step"), off.format(term=name))
+        refused = dict.fromkeys(("cap", "max_step"), off.format(term=name, link=link))
     else:
         defaults, refused = _defaults(model, term, fitted, stretch)
     return {
         "available": True,
         "kinds": [*(_STRETCH_KINDS if stretch else ()), "cap", *(("max_step",) if stretch else ())],
         "refused": refused,
-        "points": stretch and term.levels is None,
-        "reaches": bool(interaction_users(model, name)),
+        **shown,
         "defaults": defaults,
         "say": _SAY,
         "python": term_block(column_of(model, name), spec),
@@ -185,6 +200,8 @@ _SAY = {
     "found": _found_refusal(),
     "reach": "Set a rule first; this switch makes all of the term's rules hold with its interactions.",
     "copy": "Copying was blocked here; select the text in the popover and copy it.",
+    "order": "The chart shows these levels out of the term's own order, so a stretch here is not "
+    "one on the term; set this rule in code.",
 }
 
 

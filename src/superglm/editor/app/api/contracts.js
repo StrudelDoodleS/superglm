@@ -132,13 +132,15 @@
  */
 /**
  * What the palette's Rules row offers on a term (Python's `rule_tools`): the rules it takes, the
- * sentence why one is off, whether it takes a jump or a kink and is used by an interaction, the
- * cap and step limit its fit already meets, the sentences for a selection an icon cannot use, and
- * the term's Python. Only ``reason`` where it takes none as its waiting changes leave it.
- * @typedef {{available:true, kinds:string[], refused:Record<string, string>, points:boolean,
- *   reaches:boolean, defaults:{cap:(number|null)[]|null, max_step?:{bounds:number[], per:number|null}},
- *   say:{flat:string, found:string, reach:string, copy:string}, python:string}
- *   |{available:false, reason:string}} RuleTools
+ * sentence why one is off, whether it takes a jump or a kink and is used by an interaction, an
+ * ordered term's levels in its own order as stretch ends name them (``axis``), the cap and step
+ * limit its fit already meets, the sentences for a selection an icon cannot use, and the term's
+ * Python. A ``reason`` in place of the rest where it takes none as its waiting changes leave it.
+ * @typedef {{points:boolean, reaches:boolean, axis:string[]|null}} RuleReach
+ * @typedef {RuleReach & ({available:true, kinds:string[], refused:Record<string, string>,
+ *   defaults:{cap:(number|null)[]|null, max_step?:{bounds:number[], per:number|null}},
+ *   say:{flat:string, found:string, reach:string, copy:string, order:string}, python:string}
+ *   |{available:false, reason:string})} RuleTools
  */
 /**
  * What the palette acts on: the selected points, a rule picked by its bracket, or a rule's end

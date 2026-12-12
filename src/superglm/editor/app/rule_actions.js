@@ -29,17 +29,47 @@ export function declaredOf(term) {
 }
 
 /**
- * The selection's first and last points, and the stretch they make: open at an end of the axis.
- * A number is rounded to a hundredth of the axis's order of magnitude, so the Python reads.
+ * A term's levels in its own order as a stretch end names them, without an ordered term's special
+ * levels (Python's `rule_tools.axis`); null on a numeric axis. @param {TermPayload} term
+ */
+function axisOf(term) {
+  return term.levels ? (term.rule_tools?.axis ?? term.levels) : null;
+}
+
+/** The end a shown level gives: its group's label, if it is grouped. @param {TermPayload} term @param {number} i */
+function levelEnd(term, i) {
+  return (term.level_groups ?? []).find(({ indices }) => indices.includes(i))?.label ?? term.levels?.[i];
+}
+
+/**
+ * The selection's first and last points on the term's axis, and the stretch they make: open at an
+ * end of the axis. A number is rounded to a hundredth of the axis's order of magnitude, so the
+ * Python reads, and finer where two selected points would round to one. On an ordered term a
+ * special level is off the axis, and a selection with no level on it is no stretch.
  * @param {TermPayload} term @param {Set<number>} selection
  */
 export function stretchOf(term, selection) {
+  const axis = axisOf(term);
+  if (axis) {
+    const ranks = [...selection].map((i) => axis.indexOf(String(levelEnd(term, i)))).filter((rank) => rank >= 0);
+    const [first, last] = ranks.length ? [Math.min(...ranks), Math.max(...ranks)] : [0, 0];
+    return { lo: first === 0 ? null : axis[first], hi: last === axis.length - 1 ? null : axis[last], within: [axis[first], axis[last]], one: first === last };
+  }
   const first = Math.min(...selection);
   const last = Math.max(...selection);
-  const step = 10 ** (Math.floor(Math.log10(term.x[term.x.length - 1] - term.x[0])) - 2);
-  const at = (/** @type {number} */ i) =>
-    (term.levels ? term.levels[i] : Number((Math.round(term.x[i] / step) * step).toPrecision(12)));
+  const span = term.x[term.x.length - 1] - term.x[0];
+  let step = span > 0 ? 10 ** (Math.floor(Math.log10(span)) - 2) : 0;
+  const at = (/** @type {number} */ i) => (step ? Number((Math.round(term.x[i] / step) * step).toPrecision(12)) : term.x[i]);
+  for (let finer = 0; finer < 12 && at(first) === at(last) && first !== last; finer += 1) step /= 10;
   return { lo: first === 0 ? null : at(first), hi: last === term.x.length - 1 ? null : at(last), within: [at(first), at(last)], one: first === last };
+}
+
+/** Whether the chart shows an ordered term's levels in the term's own order. @param {TermPayload} term */
+function inOrder(term) {
+  const axis = axisOf(term);
+  if (!axis) return true;
+  const shown = term.levels?.map((_, i) => String(levelEnd(term, i))).filter((end, i, all) => axis.includes(end) && end !== all[i - 1]);
+  return JSON.stringify(shown) === JSON.stringify(axis);
 }
 
 /**
@@ -50,15 +80,16 @@ export function stretchOf(term, selection) {
 export function ruleIconState(term, selection, kind) {
   const tools = term.rule_tools;
   if (!tools) return { visible: false, reason: null };
-  if (!tools.available) return { visible: true, reason: tools.reason };
   const offered = kind === "reach" ? tools.reaches
     : kind === "jump" || kind === "kink" ? tools.points
-      : tools.kinds.includes(PAIRS[kind]?.[0] ?? kind);
-  if (!offered) return { visible: false, reason: null };
+      : !tools.available || tools.kinds.includes(PAIRS[kind]?.[0] ?? kind);
+  const stretched = STRETCHED.includes(kind);
   const { lo, hi, one } = stretchOf(term, selection);
+  if (!offered || (one && stretched)) return { visible: false, reason: null };
+  if (!tools.available) return { visible: true, reason: tools.reason };
   if (tools.refused[kind]) return { visible: true, reason: tools.refused[kind] };
   if (kind === "reach" && !declaredOf(term).rules.length) return { visible: true, reason: tools.say.reach };
-  if (one && STRETCHED.includes(kind)) return { visible: false, reason: null };
+  if (stretched && !inOrder(term)) return { visible: true, reason: tools.say.order };
   return { visible: true, reason: kind === "flat" && lo === null && hi === null ? tools.say.flat : null };
 }
 
@@ -90,27 +121,29 @@ function ends(declared) {
 
 /** Where an end is on the axis, for comparing ends. @param {TermPayload} term @param {End} end */
 function position(term, end) {
-  return term.levels ? term.levels.indexOf(String(end)) : Number(end);
+  const axis = axisOf(term);
+  return axis ? axis.indexOf(String(end)) : Number(end);
 }
 
 /**
  * The picked end handed to the fit, or pinned. A typed end becomes a place found between the ends
- * beside it, or the axis ends; a place becomes where the last fit put it, as it prints, or the
- * middle of its search while it waits. Every end at the same position, or the same place, goes with it.
+ * beside it, or the axis ends; a place becomes where the last fit put it, or the middle of its
+ * search while it waits. Every end at the same position, or the same place, goes with it.
  * @param {TermPayload} term @param {Pick} pick @returns {Declared}
  */
 export function foundOrPinned(term, pick) {
   const declared = declaredOf(term);
   const picked = /** @type {End} */ (declared[pick.list][pick.index][/** @type {"lo"|"hi"|"at"} */ (pick.side)]);
   const same = JSON.stringify(picked);
-  const axis = term.levels ?? term.x;
+  const levels = axisOf(term);
+  const axis = levels ?? term.x;
   /** @type {End} */
   let to;
   if (picked !== null && typeof picked === "object") {
     const search = (term.marks?.found ?? []).find(({ key }) => key === picked.name);
     const [a, b] = (picked.find ?? [axis[0], axis[axis.length - 1]]).map((end) => position(term, end));
-    const landed = search && (term.levels ? search.label : Number(search.label) || search.position);
-    to = landed ?? (term.levels ? term.levels[Math.round((a + b) / 2)] : (a + b) / 2);
+    const landed = search && (levels ? search.label : search.position);
+    to = landed ?? (levels ? levels[Math.round((a + b) / 2)] : (a + b) / 2);
   } else {
     const at = position(term, picked);
     const typed = /** @type {(number|string)[]} */ (ends(declared).map(({ item, side }) => item[side]).filter((end) => typeof end !== "object"));

@@ -8,10 +8,10 @@ import {
 import { SUBJECT, pickOf, withSubject } from "../../src/superglm/editor/app/state/subject.js";
 import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
 
-const SAY = { flat: "Select the stretch to hold flat.", found: "No.", reach: "Set a rule first.", copy: "" };
+const SAY = { flat: "Select the stretch to hold flat.", found: "No.", reach: "Set a rule first.", copy: "", order: "Out of order." };
 const TOOLS = {
   available: true, kinds: ["increasing", "decreasing", "convex", "concave", "flat", "cap", "max_step"],
-  refused: {}, points: true, reaches: false, say: SAY, python: "sg.s('x')",
+  refused: {}, points: true, reaches: false, axis: null, say: SAY, python: "sg.s('x')",
   defaults: { cap: [0.6, 1.9], max_step: { bounds: [0.2, 0.15], per: 1 } }
 };
 
@@ -28,6 +28,25 @@ test("a rule on a stretch ends at its points, rounded, and is open where it reac
   assert.deepEqual(ruleChange(term(), range(0, 100), "convex").rules, [{ kind: "convex", lo: null, hi: null }]);
   assert.deepEqual(ruleChange(term(), range(20, 50), "max_step").rules, [{ kind: "max_step", lo: 2, hi: 5, bounds: [0.2, 0.15], per: 1 }]);
   assert.deepEqual(ruleChange(term(), range(20, 50), "cap").rules, [{ kind: "cap", bounds: [0.6, 1.9] }]);
+  const fine = { ...term(), x: Array.from({ length: 200 }, (_, i) => (10 * i) / 199) };
+  assert.deepEqual(ruleChange(fine, range(101, 102), "increasing").rules, [{ kind: "increasing", lo: 5.08, hi: 5.13 }]);
+  assert.deepEqual(ruleChange({ ...term(), x: [3, 3, 3] }, range(1, 1), "jump").points, [{ kind: "jump", at: 3 }]);
+});
+
+test("an ordered term's stretch ends on its own axis: a group by its label, a special level off it", () => {
+  const levels = ["A", "B", "C", "D", "E", "F", "MISS"];
+  const tools = { ...TOOLS, points: false, axis: ["A", "BC", "D", "E", "F"] };
+  const bands = { ...term(undefined, tools), x: null, levels, level_groups: [{ label: "BC", indices: [1, 2], levels: ["B", "C"] }] };
+  assert.deepEqual(ruleChange(bands, range(1, 4), "decreasing").rules, [{ kind: "decreasing", lo: "BC", hi: "E" }]);
+  assert.deepEqual(ruleChange(bands, range(3, 6), "increasing").rules, [{ kind: "increasing", lo: "D", hi: null }]);
+  assert.equal(ruleIconState(bands, range(0, 5), "flat").reason, SAY.flat);
+  assert.equal(ruleIconState(bands, range(6, 6), "increasing").visible, false);
+  const declared = { rules: [{ kind: "increasing", lo: "BC", hi: "E" }], points: [] };
+  const found = foundOrPinned({ ...bands, marks: { ...bands.marks, declared } }, { list: "rules", index: 0, side: "hi" });
+  assert.deepEqual(found.rules[0].hi, { find: ["BC", "F"], name: "new" });
+  const reversed = { ...bands, level_groups: [], rule_tools: { ...tools, axis: ["F", "E", "D", "C", "B", "A"] } };
+  assert.equal(ruleIconState(reversed, range(0, 2), "increasing").reason, SAY.order);
+  assert.equal(ruleIconState(reversed, range(0, 2), "cap").reason, null);
 });
 
 test("a turn is two rules that share one place found within the selection, and a point a jump at its value", () => {
@@ -51,7 +70,10 @@ test("an icon says why a selection gives it nothing, in Python's sentences, and 
   const levels = term(undefined, { ...TOOLS, kinds: ["cap"], points: false, reaches: true });
   assert.deepEqual(["increasing", "falls_rises", "jump", "cap"].map((kind) => ruleIconState(levels, one, kind).visible), [false, false, false, true]);
   assert.equal(ruleIconState(levels, one, "reach").reason, SAY.reach);
-  assert.deepEqual(ruleIconState({ ...term(), rule_tools: { available: false, reason: "Shrunk." } }, one, "cap"), { visible: true, reason: "Shrunk." });
+  const shrunk = { ...term(), rule_tools: { available: false, reason: "Shrunk.", points: true, reaches: false, axis: null } };
+  assert.deepEqual(ruleIconState(shrunk, one, "cap"), { visible: true, reason: "Shrunk." });
+  const shown = ["increasing", "falls_rises", "max_step", "jump", "kink", "cap", "reach"].map((kind) => ruleIconState(shrunk, one, kind).visible);
+  assert.deepEqual(shown, [false, false, false, true, true, true, false]);
   assert.equal(ruleIconState({ ...term(), rule_tools: null }, one, "cap").visible, false);
 });
 
@@ -66,12 +88,12 @@ test("Found makes every end at the picked position one place, found between the 
   assert.deepEqual(foundOrPinned(term(declared), { list: "points", index: 0, side: "at" }).points[0].at, { find: [0.0004, 2], name: "new" });
 });
 
-test("Pinned puts a place where the last fit printed it, or in the middle of its search", () => {
+test("Pinned puts a place where the last fit put it, or in the middle of its search", () => {
   const place = { find: [3, 6], name: "a1" };
   const declared = { rules: [{ kind: "decreasing", hi: place }, { kind: "increasing", lo: place }], points: [] };
   const found = [{ key: "a1", position: 4.0312, label: "4.03" }];
   const pinned = foundOrPinned(term(declared, TOOLS, found), { list: "rules", index: 0, side: "hi" });
-  assert.deepEqual([pinned.rules[0].hi, pinned.rules[1].lo], [4.03, 4.03]);
+  assert.deepEqual([pinned.rules[0].hi, pinned.rules[1].lo], [4.0312, 4.0312]);
   assert.equal(foundOrPinned(term(declared), { list: "rules", index: 1, side: "lo" }).rules[0].hi, 4.5);
 });
 
