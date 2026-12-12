@@ -31,6 +31,7 @@ from superglm import (
     SuperGLM,
     collapse_levels,
     read_structure,
+    s,
 )
 from superglm.editor import EditorSession
 from superglm.editor import session as session_module
@@ -1183,6 +1184,10 @@ UNAVAILABLE = [
     (
         {"x": Spline(n_knots=6, select=True)},
         "Remove select=True from the term to add shaped ranges.",
+    ),
+    (
+        {"x": s("x", n_knots=6).jump(at=5.0).spec},
+        "'x' has a jump or a kink, which takes no shaped range; take it off first.",
     ),
     (
         # A degree-1 P-spline keeps its second-order difference penalty, which

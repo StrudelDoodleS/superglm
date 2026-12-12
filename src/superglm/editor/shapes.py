@@ -42,6 +42,7 @@ EDITOR_CHOSEN_SHAPE_ATTRIBUTE = "_editor_chosen_shape"
 
 
 _NO_RANGE = "Every value of this term's column is the same, so it has no range to shape."
+_POINTED = "{term!r} has a jump or a kink, which takes no shaped range; take it off first."
 _SELECT_WAITING = (
     "Shrinkage cannot be combined with shaped ranges, and a waiting change turns it on for "
     "{term!r}; turn Shrink off first."
@@ -68,6 +69,8 @@ def shape_refusal(model, name: str, draft=None) -> str | None:
     if isinstance(fitted, _SplineBase) and boundary is not None and not boundary[1] > boundary[0]:
         return _NO_RANGE
     waiting = None if draft is None else source_spline(draft)
+    if getattr(source_spline(spec) if waiting is None else waiting, "_points", ()):
+        return _POINTED.format(term=name)
     reason = shape_unavailable_reason(model, name, waiting)
     if reason is None and interaction_users(model, name):
         # The library's own check reads a SuperGLM's names; a SuperLSS key looks in its predictor.

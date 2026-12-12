@@ -70,6 +70,10 @@ _DETECTED = (
     "The model finds its terms in the rows when it is fitted (splines=), so this text declares "
     "none. Fit the model first, then call to_python()."
 )
+_POINTS_DROPPED = (
+    "The jump or kink of {term!r} is not in this text: a declared spline with shaped ranges "
+    "takes none. Declare the point, then add the ranges with sg.Structure.apply, to keep both."
+)
 _HAND_EDITS = (
     "Hand edits to {terms} are not in this text: they change the fitted curves, not the "
     "declaration. Save the edited model to keep them."
@@ -334,6 +338,8 @@ class _Text:
             settings.pop("select")  # offset_smooth always selects
             return self.call("sg.offset_smooth", superglm.Spline, **settings)
         if ranges := settings.pop("polynomial_ranges"):
+            if points:
+                self.head.append(_POINTS_DROPPED.format(term=column))
             spline = self.call("sg.Spline", superglm.Spline, **settings, polynomial_ranges=ranges)
             return f"sg.term({col}, {spline})"
         return self.call("sg.s", s, col, **settings) + said

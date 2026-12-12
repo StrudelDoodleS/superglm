@@ -331,6 +331,11 @@ def _labels():
     return _hand_edit(_opened(model.fit(X, y), X, y), terms=(7, "driver\nage"))
 
 
+def _ranges_after_a_jump():
+    shape = sg.FeatureStructure(kind="spline", ranges=[sg.PolynomialRange(2, 4, degree=0)])
+    model = sg.SuperGLM(family="gamma", terms=[sg.s("x", k=7).jump(at=6.5)])
+    return _Direct(sg.Structure({"x": shape}).apply(model))
+
 
 def _waiting():
     session = _open()
@@ -354,6 +359,7 @@ def _splice():
             "Hand edits to 'mean:x' are not in this text",
             False,
         ),
+        (_ranges_after_a_jump, "The jump or kink of 'x' is not in this text", False),
         (
             _waiting,
             "1 change waiting for Refit is not in this text. Refit first to include it.",
