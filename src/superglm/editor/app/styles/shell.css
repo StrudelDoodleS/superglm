@@ -604,6 +604,13 @@ body {
   display: none !important;
 }
 
+/* An interaction's view is looked at, never edited: what acts on a term steps aside. */
+.plot-column[data-feature="interaction"] :is(#termEdf, #termKnots, #termViewToggle, #groupDisplayWrap,
+  #newLevelsWrap, #handleCountWrap, #contribTools, #knotBar, #ciToggle, #freeLevelsToggle,
+  #unsmoothedToggle, #resetOrder, [data-op="select_all"], [data-op="reset"], #selectionMenu) {
+  display: none !important;
+}
+
 @media (max-width: 1085px) {
   .editor-workspace {
     grid-template-columns: auto minmax(0, 1fr);

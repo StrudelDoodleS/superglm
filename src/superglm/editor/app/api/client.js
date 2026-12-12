@@ -5,6 +5,8 @@
 
 const KNOWN_STATE_HEADER = "X-SuperGLM-Editor-Known-State";
 const NO_KNOWN_STATE = "none";
+// The state fields a reply cuts by object, each with the field naming its objects' versions.
+const CUT_FIELDS = /** @type {const} */ ([["terms", "term_versions"], ["interactions", "interaction_versions"]]);
 
 /**
  * @typedef {Object} CutState a state reply that names each term's version and may leave
@@ -12,6 +14,8 @@ const NO_KNOWN_STATE = "none";
  * @property {number} state_generation
  * @property {Record<string, unknown>} terms
  * @property {Record<string, string>} term_versions
+ * @property {Record<string, unknown>} [interactions]
+ * @property {Record<string, string>} [interaction_versions]
  */
 
 /** @param {unknown} value @returns {value is CutState} */
@@ -95,30 +99,39 @@ export function createEditorClient({
     return response.json();
   }
 
-  // The page's copy of every term, as of the newest state reply it has merged. A
-  // reply leaves out the terms unchanged since the reply this names, so an unchanged
-  // term keeps its object from one snapshot to the next. Terms are never written to
-  // in place: a drag edits a clone.
-  /** @type {{generation:number, terms:Record<string, unknown>, versions:Record<string, string>}|null} */
+  // The page's copy of every term and interaction view, as of the newest state reply it has
+  // merged. A reply leaves out those unchanged since the reply this names, so an unchanged one
+  // keeps its object from one snapshot to the next. None is written to in place: a drag edits a
+  // clone.
+  /** @type {{generation:number, held:Record<string, Record<string, unknown>>, versions:Record<string, Record<string, string>>}|null} */
   let replica = null;
 
   /**
    * @param {CutState} state
-   * @returns {CutState|null} the state with every term, or null where the copy holds
-   *   another version of a term the reply left out
+   * @returns {CutState|null} the state with every term and view, or null where the copy holds
+   *   another version of one the reply left out
    */
   function mergedState(state) {
-    /** @type {Record<string, unknown>} */
-    const terms = {};
-    for (const [name, version] of Object.entries(state.term_versions)) {
-      if (name in state.terms) terms[name] = state.terms[name];
-      else if (replica?.versions[name] === version) terms[name] = replica.terms[name];
-      else return null;
+    /** @type {Record<string, Record<string, unknown>>} */
+    const held = {};
+    /** @type {Record<string, Record<string, string>>} */
+    const versions = {};
+    for (const [field, versionField] of CUT_FIELDS) {
+      const named = /** @type {Record<string, string>|undefined} */ (state[versionField]);
+      if (!named) continue;
+      const sent = /** @type {Record<string, unknown>} */ (state[field]);
+      held[field] = {};
+      versions[field] = named;
+      for (const [name, version] of Object.entries(named)) {
+        if (name in sent) held[field][name] = sent[name];
+        else if (replica?.versions[field]?.[name] === version) held[field][name] = replica.held[field][name];
+        else return null;
+      }
     }
     if (!replica || state.state_generation >= replica.generation) {
-      replica = { generation: state.state_generation, terms, versions: state.term_versions };
+      replica = { generation: state.state_generation, held, versions };
     }
-    return { ...state, terms };
+    return { ...state, ...held };
   }
 
   /** @param {CutState} state a copy that cannot complete it asks for every term */

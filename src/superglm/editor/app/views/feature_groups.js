@@ -5,6 +5,8 @@
 /** @typedef {import('../api/contracts.js').SpliceTailShape} SpliceTailShape */
 /** @typedef {import('./feature_list.js').FeatureGroup} FeatureGroup */
 /** @typedef {import('./feature_list.js').LockedRow} LockedRow */
+/** @typedef {import('./feature_list.js').InteractionGroup} InteractionGroup */
+/** @typedef {import('../api/contracts.js').InteractionView} InteractionView */
 /** @typedef {{key:string, label:string, role:"average"|"spread", terms:string[]}} ParameterGroup */
 
 /**
@@ -37,6 +39,24 @@ export function parameterGroups(terms) {
       groups.set(parameter, group);
     }
     group.terms.push(name);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * The interactions as the list groups them: one group last, or for a distributional model one
+ * per parameter, after that parameter's terms, in its colour.
+ * @param {Record<string, InteractionView>} interactions
+ * @returns {InteractionGroup[]}
+ */
+export function interactionGroups(interactions) {
+  /** @type {Map<string, InteractionGroup>} */
+  const groups = new Map();
+  for (const [key, view] of Object.entries(interactions)) {
+    const after = view.parameter_label ?? null;
+    const group = groups.get(after ?? "") ?? { after, keys: [], role: view.parameter_role };
+    group.keys.push(key);
+    groups.set(after ?? "", group);
   }
   return [...groups.values()];
 }

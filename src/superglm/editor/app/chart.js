@@ -12,6 +12,7 @@ import { NO_KNOT_GESTURE, drawKnotLayer, knotFrame } from "./chart/knot_marks.js
 import { drawPlaces, drawRules, ruleBrackets, stripHeight, withWaitingRules } from "./chart/rule_marks.js";
 import { NO_SUBJECT, pickOf } from "./state/subject.js";
 import { drawShapeOverlay } from "./chart/shape_overlay.js";
+import { drawReached, reachedRows } from "./chart/interaction_chart.js";
 import {
   WAITING_BRACKET_ROW,
   drawPendingGroupBrackets,
@@ -110,7 +111,9 @@ export function drawChart(term, selection, context) {
   );
   const marked = withWaitingRules(term);
   const ruled = ruleBrackets(marked, view);
-  const baseMargin = { left: 58, right: 46, top: 28 + stripHeight(ruled), bottom: 52 };
+  // The slices a reaching rule holds sit on the term's own grid, which a collapsed display leaves.
+  const reached = view.displayIsCollapsed ? [] : (term.reached ?? []);
+  const baseMargin = { left: 58, right: 46, top: 28 + stripHeight(ruled) + reachedRows(reached), bottom: 52 };
   // A waiting group or ungroup is named on a bracket under the axis labels,
   // which takes a row of its own. The handles view draws neither groups nor
   // brackets.
@@ -173,7 +176,9 @@ export function drawChart(term, selection, context) {
   // A grouped display never carries a spline: the tools are off for groups.
   const spline = view.displayIsCollapsed ? null : splineCurves(term);
   const splineValues = spline ? [...(spline.y || []), ...(spline.originalY || [])] : [];
+  const reachedValues = buildActive ? [] : reached.flatMap((slices) => slices.series.flat());
   const curveMin = Math.min(
+    ...reachedValues,
     ...y,
     ...original,
     ...previousValues,
@@ -183,6 +188,7 @@ export function drawChart(term, selection, context) {
     ...splineValues
   );
   const curveMax = Math.max(
+    ...reachedValues,
     ...y,
     ...original,
     ...previousValues,
@@ -310,6 +316,7 @@ export function drawChart(term, selection, context) {
       sx, sy, yMin, yMax, intervals: context.showCi(), fmtY
     });
   }
+  if (reachedValues.length) drawReached(scene, reached, x, sx, sy, { right: width - 10, top: 27 });
   if (!buildActive) drawTermLines(scene, { x, y, original, previous, spline, sx, sy, scaleKey, points: term.points });
   if (unsmoothed && unsmoothedLine) drawUnsmoothed(scene, unsmoothed, unsmoothedLine, sx, sy);
   const displaySelected = displaySelection(view, selection);

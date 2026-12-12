@@ -424,6 +424,7 @@
  *   anywhere, null where it keeps no record
  * @property {PointMark[]} [points] the jumps and kinks in the curve
  * @property {RuleTools|null} [rule_tools] null on a term that takes no rule
+ * @property {ReachedSlices[]} [reached] the slices its reaching rules hold, one entry per interaction
  * @property {TermUnseen|null} [unseen] the New levels choice; null except on a plain categorical
  * @property {TermKnots|null} [knots] the term's knots and the Knots tool's state
  * @property {boolean} [unsmoothed] whether the term has smoothing the Unsmoothed
@@ -905,6 +906,10 @@
  *   API client completes a reply that leaves out the terms it already holds
  * @property {string} selected_term
  * @property {Record<string, TermPayload>} terms
+ * @property {Record<string, InteractionView>} [interactions] each interaction, drawn beside the
+ *   terms and never edited, keyed as the model keys it
+ * @property {Record<string, string>} [interaction_versions] each interaction's version, as
+ *   `term_versions` names each term's
  * @property {Record<string, number[]>} selection
  * @property {UndoRedo} undo_redo
  * @property {TimelineEntry[]} timeline
@@ -972,8 +977,36 @@
  * @property {{path:string, payload:Record<string, unknown>}|null} retry
  */
 /**
+ * @typedef {{kind:"term"|"interaction", name:string}} FeatureView what the chart shows
+ *   (state/feature_view.js)
+ */
+/**
+ * @typedef {Object} InteractionView an interaction's own curves, one per band of its second
+ *   input, and the gap of each band against the reference band (`editor/interaction_view.py`)
+ * @property {string} title
+ * @property {string} kind
+ * @property {number[]} x
+ * @property {string[]|null} levels the first input's levels, where `x` is their positions
+ * @property {string} x_label
+ * @property {string} y_label
+ * @property {(string|number)[]} bands a number's slices are numbers
+ * @property {string} band_label
+ * @property {string|number} reference
+ * @property {number[][]} series the interaction alone, one row per band, on the display scale
+ * @property {(number[]|null)[]} gap each band against the reference, null at the reference
+ * @property {{text:string, fit:boolean, kept:boolean}|null} rules
+ * @property {DisplaySpec} display
+ * @property {string} [parameter]
+ * @property {string} [parameter_label]
+ * @property {"average"|"spread"} [parameter_role]
+ */
+/**
+ * @typedef {{interaction:string, partner:string, bands:(string|number)[], series:number[][]}} ReachedSlices
+ *   the slices a term's reaching rules hold across one interaction, on the term's display
+ */
+/**
  * @typedef {Object} EditorViewState
- * @property {string} activeTerm
+ * @property {FeatureView} feature
  * @property {AppView} activeView the view on screen; 'assess' is the Assess tab's overview
  * @property {EditorMode} mode
  * @property {TermView} termView

@@ -238,3 +238,17 @@ test("Knots takes K, and off for a term it stays hoverable with the term's reaso
   assert.equal(knots.dataset.popoverBody, undefined);
   binding.destroy();
 });
+
+test("on an interaction, Move, Handles and Knots are off and say why, and the Move mode shows as Select", () => {
+  const buttons = ["select", "move", "zoom", "handles", "knots"].map((tool) => new FakeButton(tool));
+  const said = "An interaction is not edited by hand. Its rules are set from the palette.";
+  renderToolRail(new FakeEventHub(buttons), {
+    mode: "move", handlesAvailable: false, handlesReason: said, knotsReason: said, moveReason: said,
+  });
+  const [select, move, , handles, knots] = buttons;
+  for (const off of [move, handles, knots]) {
+    assert.deepEqual([off.getAttribute("aria-disabled"), off.dataset.popoverBody], ["true", said]);
+  }
+  assert.deepEqual([select.getAttribute("aria-checked"), move.getAttribute("aria-checked")], ["true", "false"]);
+  assert.equal(move.dataset.popoverTitle, "Move");
+});

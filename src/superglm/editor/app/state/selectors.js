@@ -4,6 +4,7 @@ import {
   parseGraphKey
 } from "../api/contracts.js";
 import { overviewReports } from "./assess.js";
+import { fallbackTerm } from "./feature_view.js";
 import { shownGraphs } from "./graph_choice.js";
 
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
@@ -26,13 +27,15 @@ export const selectSnapshot = (state) => state.remote.snapshot;
 /** @param {EditorState} state */
 export const selectModelRevision = (state) => state.remote.snapshot?.model_revision ?? -1;
 
-/** @param {EditorState} state */
+/**
+ * The term the chart shows, which the term tools, the selection, the summary's follow, the rating
+ * table and the distribution panel act on; "" while an interaction is shown, when they act on none.
+ * @param {EditorState} state
+ */
 export function selectActiveTermName(state) {
   const snapshot = selectSnapshot(state);
-  if (!snapshot) return "";
-  if (snapshot.terms[state.view.activeTerm]) return state.view.activeTerm;
-  if (snapshot.terms[snapshot.selected_term]) return snapshot.selected_term;
-  return Object.keys(snapshot.terms)[0] || "";
+  const { kind, name } = state.view.feature;
+  return !snapshot || kind === "interaction" ? "" : fallbackTerm(snapshot, name);
 }
 
 /** @param {EditorState} state */

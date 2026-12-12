@@ -19,13 +19,25 @@ import { fmtEdf } from "../format.js";
  * @typedef {[string, string[]]|[string, string[], "average"|"spread"]|
  *   [string, string[], "average"|"spread"|undefined, FeaturePiece, LockedRow|null]} FeatureGroup
  */
-/** @typedef {{terms:Record<string, TermPayload>, activeTerm:string, tabStop:string|undefined, waiting:ReadonlySet<string>}} RowState */
+/**
+ * A model's interactions in the list: one group, or a SuperLSS's one per parameter, which follows
+ * the group headed `after`, that parameter's terms; null puts it last.
+ * @typedef {{after:string|null, keys:string[], role:"average"|"spread"|undefined}} InteractionGroup
+ */
+/** @typedef {import('../api/contracts.js').InteractionView} InteractionView */
+/** @typedef {import('../api/contracts.js').FeatureView} FeatureView */
+/**
+ * @typedef {{terms:Record<string, TermPayload>, activeTerm:string, tabStop:FeatureView|undefined,
+ *   waiting:ReadonlySet<string>, interactions:Record<string, InteractionView>, activeInteraction:string}} RowState
+ */
 
 const STORAGE_KEY = "superglm.editor.featureList";
 const STEP_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MINI_CURVE = { width: 96, height: 16 };
 const LOCK_PATH = "M5 7V5a3 3 0 0 1 6 0v2M4 7h8v6H4z";
+// A row the list steps through: a term's or an interaction's.
+const ROW = "[data-term], [data-interaction]";
 
 /**
  * Keep the features whose displayed name contains the query, ignoring case; a
@@ -60,14 +72,22 @@ export function filterFeatures(groups, query, label = (name) => name) {
  * in the search box enters the list, and Enter there opens the first match.
  *
  * @param {{search:HTMLInputElement, rows:HTMLElement, toggle:HTMLButtonElement}} nodes
- * @param {{onSelect:(name:string)=>unknown, onQuery:(query:string)=>unknown, onToggle:()=>unknown}} handlers
+ * @param {{onSelect:(name:string)=>unknown, onQuery:(query:string)=>unknown, onToggle:()=>unknown,
+ *   onInteraction?:(key:string)=>unknown}} handlers `onSelect` takes a term's row, `onInteraction`
+ *   an interaction's
  * @returns {{destroy:()=>void}}
  */
-export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, onToggle }) {
+export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, onToggle, onInteraction = () => {} }) {
+  /** @param {HTMLElement} row */
+  function choose(row) {
+    if (row.dataset.interaction) onInteraction(row.dataset.interaction);
+    else onSelect(/** @type {string} */ (row.dataset.term));
+  }
+
   /** @param {Event} event */
   function onRowsClick(event) {
     const row = rowOf(event.target);
-    if (row) onSelect(termOf(row));
+    if (row) choose(row);
   }
 
   /** @param {KeyboardEvent} event */
@@ -92,7 +112,7 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
   /** @param {KeyboardEvent} event */
   function onSearchKeyDown(event) {
     if (event.key === "ArrowDown") {
-      const stop = rows.querySelector('[data-term][tabindex="0"]');
+      const stop = rows.querySelector(`:is(${ROW})[tabindex="0"]`);
       if (!(stop instanceof HTMLElement)) return;
       event.preventDefault();
       stop.focus();
@@ -100,7 +120,7 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
       const first = visibleRows(rows)[0];
       if (!first || !search.value.trim()) return;
       event.preventDefault();
-      onSelect(termOf(first));
+      choose(first);
     } else if (event.key === "Escape" && search.value) {
       event.preventDefault();
       search.value = "";
@@ -135,30 +155,46 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
  * into view, and the collapsed strip naming it. A row that had focus keeps it.
  *
  * @param {{root:HTMLElement, rows:HTMLElement, toggle:HTMLButtonElement, strip:HTMLElement}} nodes
- * @param {{groups:FeatureGroup[], terms:Record<string, TermPayload>, activeTerm:string, query:string, open:boolean, waiting?:ReadonlySet<string>}} state
+ * @param {{groups:FeatureGroup[], terms:Record<string, TermPayload>, activeTerm:string, query:string, open:boolean,
+ *   waiting?:ReadonlySet<string>, interactionGroups?:InteractionGroup[], interactions?:Record<string, InteractionView>,
+ *   activeInteraction?:string}} state `activeTerm` names the term shown and `activeInteraction` the
+ *   interaction shown, one of them "" (state/feature_view.js)
  */
 export function renderFeatureList(
   { root, rows, toggle, strip },
-  { groups, terms, activeTerm, query, open, waiting = new Set() },
+  { groups, terms, activeTerm, query, open, waiting = new Set(), interactionGroups = [], interactions = {}, activeInteraction = "" },
 ) {
   root.dataset.open = String(open);
   toggle.setAttribute("aria-expanded", String(open));
-  strip.textContent = stripLabel(terms[activeTerm], activeTerm);
+  strip.textContent = activeInteraction ? interactions[activeInteraction].title : stripLabel(terms[activeTerm], activeTerm);
 
   const doc = root.ownerDocument;
   const visible = filterFeatures(groups, query, (name) => terms[name]?.term_label ?? name);
+  const needle = query.trim().toLowerCase();
+  const shown = interactionGroups
+    .map((group) => ({ ...group, keys: group.keys.filter((key) => interactions[key].title.toLowerCase().includes(needle)) }))
+    .filter((group) => group.keys.length);
   const names = visible.flatMap(([, groupNames]) => groupNames);
+  const keys = shown.flatMap((group) => group.keys);
   const hasLocked = visible.some((group) => group.length > 3 && group[4]);
-  const tabStop = names.includes(activeTerm) ? activeTerm : names[0];
+  /** @type {FeatureView|undefined} */
+  const tabStop = keys.includes(activeInteraction)
+    ? { kind: "interaction", name: activeInteraction }
+    : names.includes(activeTerm) || !keys.length ? { kind: "term", name: names.includes(activeTerm) ? activeTerm : names[0] }
+      : { kind: "interaction", name: keys[0] };
   const focused = doc.activeElement;
-  const focusedTerm = focused instanceof HTMLElement && rows.contains(focused)
-    ? focused.dataset.term
-    : undefined;
+  const refocusOn = focused instanceof HTMLElement && rows.contains(focused) ? focused : null;
 
   /** @type {RowState} */
-  const rowState = { terms, activeTerm, tabStop, waiting };
-  rows.replaceChildren(...groupNodes(doc, visible, rowState));
-  if (query.trim() && names.length === 0 && !hasLocked) {
+  const rowState = { terms, activeTerm, tabStop, waiting, interactions, activeInteraction };
+  const nodes = groupNodes(doc, visible, rowState);
+  const anchors = shown.map((group) => nodes[visible.findIndex(([heading]) => heading === group.after)] ?? null);
+  shown.forEach((group, i) => {
+    const at = anchors[i] ? nodes.indexOf(anchors[i]) + 1 : nodes.length;
+    nodes.splice(at, 0, interactionGroupNode(doc, group, rowState));
+  });
+  rows.replaceChildren(...nodes);
+  if (query.trim() && names.length === 0 && keys.length === 0 && !hasLocked) {
     const notice = doc.createElement("p");
     notice.className = "feature-empty";
     notice.textContent = "No features match.";
@@ -167,7 +203,8 @@ export function renderFeatureList(
 
   const active = rows.querySelector('[aria-current="true"]');
   if (active instanceof HTMLElement) active.scrollIntoView({ block: "nearest" });
-  const refocus = visibleRows(rows).find((row) => row.dataset.term === focusedTerm);
+  const refocus = visibleRows(rows).find((row) => refocusOn !== null &&
+    row.dataset.term === refocusOn.dataset.term && row.dataset.interaction === refocusOn.dataset.interaction);
   if (refocus) refocus.focus();
 }
 
@@ -297,7 +334,7 @@ function featureRow(doc, name, { terms, activeTerm, tabStop, waiting }) {
   row.type = "button";
   row.className = "feature-row";
   row.dataset.term = name;
-  row.tabIndex = name === tabStop ? 0 : -1;
+  row.tabIndex = tabStop?.kind === "term" && name === tabStop.name ? 0 : -1;
   if (name === activeTerm) row.setAttribute("aria-current", "true");
   row.append(span(doc, "feature-row-name", term.term_label ?? name));
   if (waiting.has(name)) row.append(waitingDot(doc));
@@ -305,6 +342,46 @@ function featureRow(doc, name, { terms, activeTerm, tabStop, waiting }) {
   row.append(
     span(doc, "feature-row-kind", term.term_type || term.kind || "term"),
     span(doc, "feature-row-edf", edfLabel(term.effective_df)),
+  );
+  return row;
+}
+
+/**
+ * An interactions group: its heading, in its parameter's colour, and a row for each.
+ * @param {Document} doc @param {InteractionGroup} group @param {RowState} rowState
+ */
+function interactionGroupNode(doc, { keys, role }, rowState) {
+  const section = doc.createElement("section");
+  section.className = "feature-group feature-group-interactions";
+  if (role) section.dataset.role = role;
+  const title = doc.createElement("h3");
+  title.className = "feature-group-title";
+  title.textContent = "Interactions";
+  if (role) title.dataset.role = role;
+  section.append(title, ...keys.map((key) => interactionRow(doc, key, rowState)));
+  return section;
+}
+
+/**
+ * An interaction's row: its name, its band of widest swing drawn small, its kind and its bands.
+ * @param {Document} doc @param {string} key @param {RowState} rowState
+ */
+function interactionRow(doc, key, { interactions, activeInteraction, tabStop }) {
+  const view = interactions[key];
+  const row = doc.createElement("button");
+  row.type = "button";
+  row.className = "feature-row";
+  row.dataset.interaction = key;
+  row.tabIndex = tabStop?.kind === "interaction" && key === tabStop.name ? 0 : -1;
+  if (key === activeInteraction) row.setAttribute("aria-current", "true");
+  const swing = (/** @type {number[]} */ y) => Math.max(...y) - Math.min(...y);
+  const widest = view.series.reduce((most, y) => (swing(y) > swing(most) ? y : most));
+  const curve = /** @type {TermPayload} */ (/** @type {unknown} */ ({ x: view.x, y: widest, levels: null, display: view.display }));
+  row.append(
+    span(doc, "feature-row-name", view.title),
+    miniCurve(doc, curve),
+    span(doc, "feature-row-kind", view.kind),
+    span(doc, "feature-row-edf", `${view.bands.length} bands`),
   );
   return row;
 }
@@ -391,16 +468,12 @@ function edfLabel(edf) {
 
 /** @param {HTMLElement} rows @returns {HTMLElement[]} */
 function visibleRows(rows) {
-  return /** @type {HTMLElement[]} */ ([...rows.querySelectorAll("[data-term]")]);
+  return /** @type {HTMLElement[]} */ ([...rows.querySelectorAll(ROW)]);
 }
 
 /** @param {EventTarget|null} target @returns {HTMLElement|null} */
 function rowOf(target) {
-  const row = target instanceof Element ? target.closest("[data-term]") : null;
+  const row = target instanceof Element ? target.closest(ROW) : null;
   return row instanceof HTMLElement ? row : null;
 }
 
-/** @param {HTMLElement} row */
-function termOf(row) {
-  return /** @type {string} */ (row.dataset.term);
-}

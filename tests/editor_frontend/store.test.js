@@ -124,7 +124,7 @@ test("summary level display defaults expanded and patches view state only", () =
 
 test("structural transition commits snapshot and summary atomically without ending the mutation", () => {
   const envelope = transitionEnvelope();
-  let initial = patchView(createInitialEditorState(snapshot(1)), { activeTerm: "removed" });
+  let initial = patchView(createInitialEditorState(snapshot(1)), { feature: { kind: "term", name: "removed" } });
   initial = {
     ...initial,
     request: {
@@ -159,7 +159,7 @@ test("structural transition commits snapshot and summary atomically without endi
   assert.strictEqual(committed.remote.snapshot, envelope.state);
   assert.strictEqual(committed.remote.summary, envelope.summary);
   assert.equal(committed.remote.chartEpoch, 1);
-  assert.equal(committed.view.activeTerm, "age");
+  assert.equal(committed.view.feature.name, "age");
   assert.equal(committed.request.mutation.status, "running");
   assert.equal(committed.request.mutation.operation, "collapse");
 });
@@ -601,7 +601,7 @@ test("selector subscriptions ignore unrelated state changes", () => {
   store.subscribe(selectActiveTermName, () => { calls += 1; });
   store.update((state) => patchView(state, { showCi: true }));
   assert.equal(calls, 0);
-  store.update((state) => patchView(state, { activeTerm: "missing" }));
+  store.update((state) => patchView(state, { feature: { kind: "term", name: "missing" } }));
   assert.equal(calls, 0);
 });
 
@@ -778,7 +778,7 @@ test("listener errors do not starve later subscribers and rethrow after notifica
 });
 
 test("remote commit falls back to the selected term when the active term disappears", () => {
-  const initial = patchView(createInitialEditorState(snapshot()), { activeTerm: "missing" });
+  const initial = patchView(createInitialEditorState(snapshot()), { feature: { kind: "term", name: "missing" } });
   const nextSnapshot = {
     ...snapshot(2),
     selected_term: "weight",
@@ -791,12 +791,12 @@ test("remote commit falls back to the selected term when the active term disappe
 
   const next = commitRemote(initial, nextSnapshot);
 
-  assert.equal(next.view.activeTerm, "weight");
+  assert.equal(next.view.feature.name, "weight");
   assert.equal(selectCurrentTerm(next)?.y[0], 2);
 });
 
 test("remote commit falls back to the first term when selected term is empty", () => {
-  const initial = patchView(createInitialEditorState(snapshot()), { activeTerm: "missing" });
+  const initial = patchView(createInitialEditorState(snapshot()), { feature: { kind: "term", name: "missing" } });
   const nextSnapshot = {
     ...snapshot(3),
     selected_term: "",
@@ -807,7 +807,7 @@ test("remote commit falls back to the first term when selected term is empty", (
     selection: { height: [3], weight: [2] }
   };
 
-  assert.equal(commitRemote(initial, nextSnapshot).view.activeTerm, "height");
+  assert.equal(commitRemote(initial, nextSnapshot).view.feature.name, "height");
 });
 
 test("term resolution ignores a stale selected term", () => {
@@ -815,12 +815,12 @@ test("term resolution ignores a stale selected term", () => {
   staleSelection.selected_term = "removed";
   const initial = createInitialEditorState(staleSelection);
 
-  assert.equal(initial.view.activeTerm, "removed");
+  assert.equal(initial.view.feature.name, "removed");
   assert.equal(selectActiveTermName(initial), "age");
 });
 
 test("remote commit ignores a stale selected term when the active term disappeared", () => {
-  const initial = patchView(createInitialEditorState(snapshot()), { activeTerm: "missing" });
+  const initial = patchView(createInitialEditorState(snapshot()), { feature: { kind: "term", name: "missing" } });
   const nextSnapshot = {
     ...snapshot(5),
     selected_term: "removed",
@@ -831,7 +831,7 @@ test("remote commit ignores a stale selected term when the active term disappear
     selection: { height: [3], weight: [2] }
   };
 
-  assert.equal(commitRemote(initial, nextSnapshot).view.activeTerm, "height");
+  assert.equal(commitRemote(initial, nextSnapshot).view.feature.name, "height");
 });
 
 test("selectors expose confirmed state defaults and per-term display overrides", () => {
