@@ -6,13 +6,11 @@ const EXPORTS = Object.freeze({
   joblib: Object.freeze({
     filename: "superglm_edited_model.joblib",
     description: "Python model",
-    validationDescription: "Validated Python model",
     accept: Object.freeze({ "application/octet-stream": Object.freeze([".joblib"]) }),
   }),
   xlsx: Object.freeze({
     filename: "superglm_rating_tables.xlsx",
     description: "Excel rating workbook",
-    validationDescription: "Excel rating workbook",
     accept: Object.freeze({
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": Object.freeze([
         ".xlsx",
@@ -22,21 +20,18 @@ const EXPORTS = Object.freeze({
   final: Object.freeze({
     filename: "superglm_final_model.joblib",
     description: "Final fit model",
-    validationDescription: "Validated final fit model",
     accept: Object.freeze({ "application/octet-stream": Object.freeze([".joblib"]) }),
   }),
   // The structural decisions alone, for superglm.read_structure (spec S1, S2).
   structure: Object.freeze({
     filename: "superglm_structure.json",
     description: "Structure (JSON)",
-    validationDescription: "Structure (JSON)",
     accept: Object.freeze({ "application/json": Object.freeze([".json"]) }),
   }),
   // The model as code that refits it (model.to_python).
   python: Object.freeze({
     filename: "superglm_model.py",
     description: "Python code (.py)",
-    validationDescription: "Python code (.py)",
     accept: Object.freeze({ "text/x-python": Object.freeze([".py"]) }),
   }),
 });

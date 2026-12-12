@@ -139,13 +139,6 @@ _EXPORT_DEFAULT_FILENAMES = {
     "structure": "superglm_structure.json",
     "python": "superglm_model.py",
 }
-_EXPORT_SUFFIXES = {
-    "joblib": ".joblib",
-    "xlsx": ".xlsx",
-    "final": ".joblib",
-    "structure": ".json",
-    "python": ".py",
-}
 _EXCEL_NEEDS_TRAINING_DATA = (
     "Excel export requires train_data or retained fit data; "
     "validation/test data are not substituted."
@@ -187,7 +180,7 @@ def _safe_export_filename(format: str, filename: str | None) -> str:
     if any(ord(character) < 32 or ord(character) == 127 for character in name):
         raise EditorValueError("filename must not contain control characters")
     suffix = Path(name).suffix.lower()
-    expected = _EXPORT_SUFFIXES[format]
+    expected = Path(_EXPORT_DEFAULT_FILENAMES[format]).suffix
     if suffix and suffix != expected:
         raise EditorValueError(f"filename extension must be {expected} for {format} exports")
     if not suffix:
