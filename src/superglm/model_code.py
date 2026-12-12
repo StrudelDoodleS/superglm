@@ -143,7 +143,7 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
     if method == "fit":  # a fit_reml refit searches its smoothing again
         settings["spline_penalty"] = configured_lambda2(clone)
     settings["terms"] = _Code(f"[{', '.join(terms)}]")
-    lines += ["", "model = " + text.call("sg.SuperGLM", superglm.SuperGLM, wrap=True, **settings)]
+    lines += ["", _wrapped("model = sg.SuperGLM", text.arguments(superglm.SuperGLM, **settings))]
     fit = getattr(superglm.SuperGLM, method)
     return lines, text.call(f"model.{method}", fit, "X", "y", **data)
 
@@ -175,8 +175,10 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         "separation": model._separation,
         "coefficient_curvature": model._coefficient_curvature,
     }
-    lss = text.call("sg.SuperLSS", superglm.SuperLSS, "family", *calls, wrap=True, **built)
-    lines = [f"family = {text.object(family)}", *lines, "", f"model = {lss}"]
+    lss = _wrapped(
+        "model = sg.SuperLSS", text.arguments(superglm.SuperLSS, "family", *calls, **built)
+    )
+    lines = [f"family = {text.object(family)}", *lines, "", lss]
     fit = getattr(superglm.SuperLSS, method)
     return lines, text.call(f"model.{method}", fit, "X", "y", **data, **settings)
 
@@ -423,15 +425,19 @@ class _Text:
             settings[p.name] = known[p.name] if p.name in known else held[0]
         return self.call(callee, function, *given, **settings)
 
-    def call(self, callee: str, function: Any, *given: str, wrap: bool = False, **settings) -> str:
-        """A call of ``callee``: ``given``, then each setting ``function`` does not default to."""
+    def call(self, callee: str, function: Any, *given: str, **settings: Any) -> str:
+        """A call of ``callee`` on one line; see ``arguments``."""
+        return f"{callee}({', '.join(self.arguments(function, *given, **settings))})"
+
+    def arguments(self, function: Any, *given: str, **settings: Any) -> list[str]:
+        """``given``, then each setting ``function`` does not take by default."""
         default = inspect.signature(function).parameters
-        said = [
-            f"{k}={self.lit(x)}" for k, x in settings.items() if _changed(x, default[k].default)
-        ]
-        if not wrap:
-            return f"{callee}({', '.join([*given, *said])})"
-        return f"{callee}(\n" + "".join(f"    {part},\n" for part in [*given, *said]) + ")"
+        changed = [(k, x) for k, x in settings.items() if _changed(x, default[k].default)]
+        return [*given, *(f"{k}={self.lit(x)}" for k, x in changed)]
+
+
+def _wrapped(call: str, arguments: list[str]) -> str:
+    return f"{call}(\n" + "".join(f"    {argument},\n" for argument in arguments) + ")"
 
 
 def _changed(value: Any, default: Any) -> bool:

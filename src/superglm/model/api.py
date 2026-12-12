@@ -489,8 +489,10 @@ class SuperGLM:
         """
         from superglm.model_code import python_text
 
-        weighted = self._fit_sample_weight_ref is not None
-        return python_text(self, weighted=weighted, offset=self._fit_offset_ref is not None)
+        weighted = getattr(self, "_fit_sample_weight_ref", None) is not None
+        return python_text(
+            self, weighted=weighted, offset=getattr(self, "_fit_offset_ref", None) is not None
+        )
 
     def bind_levels(
         self,
