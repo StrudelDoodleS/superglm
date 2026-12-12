@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -194,8 +194,9 @@ def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
         )
         slopes, per = np.diff([h for _, h in smooth]), None
     else:
-        basis = np.asarray(spec._raw_basis_matrix(term.x))
-        drawn = np.column_stack([basis, columns(spec, term.x)]) if points_of(spec) else basis
+        x = np.asarray(term.x, dtype=np.float64)
+        basis = np.asarray(spec._raw_basis_matrix(x))
+        drawn = np.column_stack([basis, columns(spec, x)]) if points_of(spec) else basis
         c = np.linalg.lstsq(drawn, curve, rcond=None)[0][: basis.shape[1]]
         ends = spec._knots, spec.degree, spec._lo, spec._hi
         heights = np.append(inside_coefficients(*ends, intervals=_CAP_INTERVALS)[0] @ c, curve)
@@ -209,18 +210,21 @@ def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
         steep = float(np.max(np.abs(slopes)))
         per = 1.0 if steep <= math.log(10) else _outward(math.log(10) / steep, up=False)
     sides = [None if abs(side) <= _FLAT else math.exp(side) for side in _extremes(heights)]
-    cap = None if sides == [None, None] else as_drawn(model, term.name, Constraint.fit.cap(*sides))
-    data = {
-        "cap": cap and [side and _outward(side, up=i == 1) for i, side in enumerate(cap.bounds)]
-    }
+    cap = None if sides == [None, None] else _drawn_bounds(model, term, Constraint.fit.cap(*sides))
+    data = {"cap": cap and [side and _outward(side, up=i == 1) for i, side in enumerate(cap)]}
     if stretch:
         bottom, top = (side * (per or 1.0) for side in _extremes(slopes))
         rule = Constraint.fit.max_step(
             np.expm1(top) if top > 0 else 0.01, -np.expm1(bottom) if bottom < 0 else 0.01, per=per
         )
-        up, down = as_drawn(model, term.name, rule).bounds
+        up, down = _drawn_bounds(model, term, rule)
         data["max_step"] = {"bounds": [_outward(up, up=True), _below_one(down)], "per": per}
     return data
+
+
+def _drawn_bounds(model, term: EditableTerm, rule) -> tuple[Any, Any]:
+    """A cap's or a step limit's two numbers on the curve ``term`` draws."""
+    return cast(tuple, as_drawn(model, term.name, rule).bounds)
 
 
 def _extremes(values) -> tuple[float, float]:
