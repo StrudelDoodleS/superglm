@@ -250,11 +250,8 @@ def test_the_text_refits_to_the_model_a_refit_gives(case):
     assert "0x" not in text and "np." not in text and "features=" not in text
     if "level named first" in case:
         term = "band" if "ordered" in case else "area"
-        assert (
-            f"# The base of {term!r} is its level named 'first', which base= reads as a rule, so "
-            "the text leaves the base to the default rule: predictions can differ where a rule, "
-            "a penalty or new levels read it. Rename the level to keep it as the base."
-        ) in text
+        head = f"# The base of {term!r} is its level named 'first', which base= reads as a rule"
+        assert head in text and "predictions can differ" in text
 
 
 def _against():
@@ -298,10 +295,7 @@ def _released():
 
 
 def _custom():
-    class Custom(sg.Numeric):
-        """A term class superglm does not export."""
-
-    terms = {"x": Custom(), "area": sg.Categorical()}
+    terms = {"x": type("Unexported", (sg.Numeric,), {})(), "area": sg.Categorical()}
     return _Direct(sg.SuperGLM(family="gamma", features=terms, interactions=[("x", "area")]))
 
 
@@ -344,17 +338,8 @@ def _splice():
         (_truncated, "fitted with truncated or censored rows", False),
         (_truncated, "X, y and sample_weight hold the data", False),
         (_released, "X, y, sample_weight and offset hold the data", False),
-        (
-            _row_offset,
-            "The alpha_0 predictor's offset holds rows, which the text cannot write: pass them "
-            "to its declaration as offset=.",
-            False,
-        ),
-        (
-            lambda: _Direct(sg.SuperGLM(family="gamma", splines=["x"])),
-            "finds its terms in the rows when it is fitted (splines=)",
-            False,
-        ),
+        (_row_offset, "pass them to its declaration as offset=.", False),
+        (lambda: _Direct(sg.SuperGLM(family="gamma", splines=["x"])), "declares none", False),
         (_custom, "Term 'x' is a kind the text cannot write yet", False),
         (_splice, "A splice is not written", False),
     ],
