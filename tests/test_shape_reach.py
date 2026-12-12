@@ -594,6 +594,126 @@ def test_a_reaching_direction_rule_every_slice_keeps_changes_nothing(kind):
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
+def _weighted_rise(n=2400):
+    """A gamma response rising in ``a`` more steeply as ``b`` grows, the rows above a = 5 weighted 50.
+
+    The weights press the fit onto the direction rows at the partner's corners, where a looser
+    set of rows would show in the predictions.
+    """
+    rng = np.random.default_rng(349)
+    df = pd.DataFrame({"a": rng.uniform(0, 10, n), "b": rng.uniform(0, 10, n)})
+    mean = np.exp(0.12 * df["a"] + 0.04 * df["a"] * df["b"])
+    y = np.random.default_rng(11).gamma(8, mean / 8)
+    return df, y, np.where(df["a"] > 5, 50.0, 1.0)
+
+
+RISE_TOL = 1e-12
+
+
+def _rising_tensor(bound=None, rule=C.increasing, cross=True, point=None):
+    if rule is not None:
+        rule = (rule if bound is None else rule & bound).with_interactions
+    terms = [_spline("a", "ps", rule, k=7), _spline("b", "ps", k=6)]
+    if point:
+        terms[0] = getattr(terms[0], point)(at=5.0)
+    terms += [sg.ti("a", "b")] if cross else []
+    return sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=RISE_TOL, terms=terms)
+
+
+@pytest.mark.parametrize(
+    "bound", ["cap", "max_step", "cap_against_main_effects", "cap_against_the_fit_without_it"]
+)
+def test_a_cap_or_step_limit_that_holds_nothing_moves_no_reaching_prediction(bound):
+    """A cap or a step limit no slice comes near adds rows and leaves every prediction as it was.
+
+    The direction rows stay on the partner's own coefficients whatever else the term carries;
+    only the cap's and the step limit's rows read the partner on finer corners, where direction
+    rows would hold more loosely. A cap against a model is measured from a fit of the main
+    effects alone, or from the fit without the cap. The fit stops when its objective changes by
+    less than ``tol``, relative, and the objective is quadratic near its optimum, so predictions
+    settle to about ``sqrt(tol)``.
+    """
+    df, y, weight = _weighted_rise()
+    plain = _rising_tensor().fit(df, y, sample_weight=weight)
+    if bound == "cap":
+        extra = C.cap(0.01, 100.0)
+    elif bound == "max_step":
+        extra = C.max_step(100.0, 0.999, per=1)
+    elif bound == "cap_against_main_effects":
+        main = _rising_tensor(rule=None, cross=False).fit(df, y, sample_weight=weight)
+        extra = C.cap(0.01, 100.0, against=main)
+    else:
+        extra = C.cap(0.01, 100.0, against=plain)
+    bounded = _rising_tensor(extra).fit(df, y, sample_weight=weight)
+    assert plain.result.converged and bounded.result.converged
+    np.testing.assert_allclose(bounded.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
+
+
+@pytest.mark.pins_behaviour
+def test_a_slack_step_limit_keeps_the_chosen_turn_at_the_boundary():
+    """Pin the turn selected when one candidate puts a direction stretch over the whole range.
+
+    The stretch still needs the same rows it took as a stretch, even at that candidate.
+    """
+    rng = np.random.default_rng(349)
+    df = pd.DataFrame({"a": rng.uniform(0, 10, 1800), "r": rng.choice(["A", "B"], 1800)})
+    u = np.minimum(df.a, 7.5)
+    y = np.exp(np.where(df.r == "B", 0.02 * u**2, 0.15 * u) - 0.08818 * (df.a - u))
+    turn = sg.change_point()
+    shape = C.increasing.below(turn) & C.decreasing.above(turn)
+
+    def fit(rule):
+        a = _spline("a", "ps", rule.with_interactions, k=7)
+        r = sg.cat("r", base="A")
+        return sg.SuperGLM(
+            family="gamma", spline_penalty=0.1, tol=RISE_TOL, terms=[a, r, sg.interaction(a, r)]
+        ).fit(df, y)
+
+    plain, limited = fit(shape), fit(shape & C.max_step(100, 0.999, per=1))
+    assert limited.change_point(turn).position == plain.change_point(turn).position
+    np.testing.assert_allclose(limited.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
+
+
+@pytest.mark.parametrize("case", ["max_step", "jump", "kink"])
+def test_a_cap_against_a_model_preserves_other_reaching_rules(case):
+    """A slack cap must keep a binding step limit and the signs of jumps and kinks."""
+    df, _, weight = _weighted_rise()
+    rule, point = C.increasing, None
+    if case == "max_step":
+        rule = rule & C.max_step(0.46, 0.999, per=1)
+        eta = df.a * (0.12 + 0.35 * np.sin(1.3 * df.b) ** 2)
+    else:
+        point = case
+        rule = C.increasing if case == "jump" else C.convex
+        down = 0.6 * (df.a >= 5) if case == "jump" else 0.3 * np.maximum(0, df.a - 5)
+        eta = 0.12 * df.a + 0.01 * df.a * df.b - down
+    y = np.random.default_rng(11).gamma(8, np.exp(eta) / 8)
+    plain = _rising_tensor(rule=rule, point=point).fit(df, y, sample_weight=weight)
+    given = plain if point is None else _rising_tensor(rule=None).fit(df, y, sample_weight=weight)
+    bounded = _rising_tensor(C.cap(0.01, 100, against=given), rule, point=point).fit(
+        df, y, sample_weight=weight
+    )
+    assert plain.result.converged and bounded.result.converged
+    np.testing.assert_allclose(bounded.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
+
+
+@pytest.mark.pins_behaviour
+def test_a_reaching_direction_rule_without_a_bound_keeps_its_rows_and_predictions():
+    """Pins a reaching direction rule without a cap or a step limit: its rows and predictions.
+
+    The rows are the term's own six and the same six at each of the partner's six coefficients.
+    The predictions are those the fit gave before a cap's rows were given corners of their own,
+    to the fit's settled accuracy, about ``sqrt(tol)``.
+    """
+    df, y, weight = _weighted_rise()
+    model = _rising_tensor().fit(df, y, sample_weight=weight)
+    owner = next(group for group in model._groups if group.name == "a")
+    assert owner.constraints.n_constraints == 6 + 6 * 6
+    grid = pd.DataFrame({"a": [0.5, 3.0, 5.5, 8.0, 9.5], "b": [9.0, 1.0, 5.0, 7.5, 2.5]})
+    before = [1.427548092708, 1.634449288613, 5.331583524833, 28.034539587745, 7.463625303654]
+    np.testing.assert_allclose(model.predict(grid), before, rtol=10 * np.sqrt(RISE_TOL))
+
+
 def test_a_reaching_caps_rows_read_fewer_knot_intervals_than_the_terms_own():
     """The rows multiply over the corners, so each input is cut to 12 knot intervals, the term's own to 32."""
     df, y, _ = _tensor_data()
@@ -1198,6 +1318,26 @@ def test_ordered_cap_reaches(kind):
     assert lo < steps.min() and steps.max() < hi
     reach, _ = against_base(C.cap(0.8, 1.25).with_interactions)
     assert reach.min() >= lo - 1e-9 and reach.max() <= hi + 1e-9
+
+
+def test_an_ordered_cap_reports_the_same_miss_on_a_whole_or_partial_interaction():
+    """The flat forces B/A to 1. The reference gives 2, so the floor of 1.90 misses by 90%."""
+    levels = dict(A=0, B=1, C=2.5, D=4, E=7, F=10)
+    df = pd.DataFrame(
+        {"band": np.repeat(list(levels), 61), "b": np.tile(np.linspace(0, 10, 61), 6)}
+    )
+    y = np.where(df.band == "B", 2.0, 1.0)
+    old = sg.SuperGLM(family="gamma", spline_penalty=0, terms=[sg.cat("band", base="A")]).fit(df, y)
+    rule = C.flat.below("B") & C.increasing.above("C") & C.cap(0.95, 1.05, against=old)
+    basis = sg.Spline(
+        kind="ps", knots=[2.5, 7.0], boundary=(0, 10), constraint=rule.with_interactions
+    )
+    band = sg.term("band", sg.OrderedCategorical(values=levels, base="A", basis=basis))
+    b = sg.s("b", kind="ps", k=5)
+    for margin in (band, band.above("B")):
+        terms = [band, b, sg.interaction(margin, b)]
+        with pytest.raises(ValueError, match="The closest misses by 90%"):
+            sg.SuperGLM(family="gamma", spline_penalty=0.01, terms=terms).fit(df, y)
 
 
 @pytest.mark.pins_behaviour

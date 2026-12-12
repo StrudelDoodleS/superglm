@@ -601,7 +601,11 @@ def scaled_rows(A: NDArray, b: NDArray, log: bool = False) -> LinearConstraintSe
     """
     scale = np.max(np.abs(A), axis=1)
     keep = (scale > 0.0) & (b > -np.inf)
-    scale = np.ones_like(scale) if log else scale
+    if log:
+        # A reference can require two levels held at the same value to differ.
+        # Such a row says 0 >= b with b positive. It determines the closest miss.
+        keep |= b > 0.0
+        scale = np.ones_like(scale)
     return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
 
 
