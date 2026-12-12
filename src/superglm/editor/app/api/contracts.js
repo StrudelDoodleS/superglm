@@ -424,7 +424,7 @@
  *   anywhere, null where it keeps no record
  * @property {PointMark[]} [points] the jumps and kinks in the curve
  * @property {RuleTools|null} [rule_tools] null on a term that takes no rule
- * @property {ReachedSlices[]} [reached] the slices its reaching rules hold, one entry per interaction
+ * @property {ReachedSlices[]} [reached] the slices its reaching rules hold, one entry per partner
  * @property {TermUnseen|null} [unseen] the New levels choice; null except on a plain categorical
  * @property {TermKnots|null} [knots] the term's knots and the Knots tool's state
  * @property {boolean} [unsmoothed] whether the term has smoothing the Unsmoothed
@@ -1001,8 +1001,8 @@
  * @property {"average"|"spread"} [parameter_role]
  */
 /**
- * @typedef {{interaction:string, partner:string, bands:(string|number)[], series:number[][]}} ReachedSlices
- *   the slices a term's reaching rules hold across one interaction, on the term's display
+ * @typedef {{partner:string, bands:(string|number)[], series:number[][]}} ReachedSlices
+ *   the slices across all interactions with one partner, on the term's display
  */
 /**
  * @typedef {Object} EditorViewState

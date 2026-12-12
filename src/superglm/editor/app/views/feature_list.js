@@ -426,4 +426,3 @@ function rowOf(target) {
   const row = target instanceof Element ? target.closest(ROW) : null;
   return row instanceof HTMLElement ? row : null;
 }
-
