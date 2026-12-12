@@ -148,6 +148,12 @@ def test_each_mark_names_its_rule_and_each_term_says_which_rules_it_takes():
         True,
         False,
     )
+    special = sg.OrderedCategorical(order=list("ABCD"), specials=["E"], basis=sg.Spline(k=4))
+    terms = [sg.s("x", kind="ps", degree=0, k=7), sg.term("band", special)]
+    payload = session_payload(EditorSession.from_model(sg.SuperGLM(terms=terms).fit(X, y)))
+    stepped, specials = payload["x"]["rule_tools"], payload["band"]["rule_tools"]
+    assert stepped["defaults"]["cap"] and stepped["refused"]["max_step"].startswith("A shape rule")
+    assert specials["refused"]["cap"].startswith("A cap binds the relativities of the ordered")
     for family, said in [
         ("gaussian", "adds to the prediction"),
         ("binomial", "fitted on a logit link"),

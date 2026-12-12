@@ -217,12 +217,14 @@ def _defaults(
     the curve never takes is 0.01. Also returns the sentence for a rule the term refuses.
     """
     data: dict[str, Any] = {"cap": None}
+
+    def cap(t):
+        return ConstraintRules((Constraint.fit.cap(*np.exp(t)),))
+
     try:
-        floor, ceiling = _reach(
-            model, term.name, spec, lambda t: ConstraintRules((Constraint.fit.cap(*np.exp(t)),))
-        )
+        floor, ceiling = _reach(model, term.name, spec, cap)
     except ValueError as exc:
-        return data, dict.fromkeys(("cap", "max_step"), str(exc))
+        return data, dict.fromkeys(("cap", "max_step"), _refusal(exc, cap, "a cap"))
     sides = [None if abs(s) <= _FLAT else math.exp(s) for s in (min(floor, 0), max(ceiling, 0))]
     if sides != [None, None]:
         cap = _drawn_bounds(model, term, Constraint.fit.cap(*sides))
@@ -241,7 +243,7 @@ def _defaults(
     try:
         falls, rises = _reach(model, term.name, spec, steps)
     except ValueError as exc:
-        return data, {**refused, "max_step": str(exc)}
+        return data, {**refused, "max_step": _refusal(exc, steps, "a step limit")}
     if per is not None:
         steep = max(rises, -falls)
         per = 1.0 if steep <= math.log(10) else _outward(math.log(10) / steep, up=False)
@@ -272,6 +274,14 @@ def _reach(model, name: str, spec, make) -> tuple[float, float]:
     return float(np.min(reach[rising], initial=np.inf)), float(
         np.max(reach[~rising], initial=-np.inf)
     )
+
+
+def _refusal(exc: ValueError, make, kind: str) -> str:
+    """The library's refusal of a probe rule, which names it by ``kind`` and not its numbers."""
+    said = str(exc)
+    for rule in make(_PROBE):
+        said = said.replace(rule.describe(), kind)
+    return said[:1].upper() + said[1:]
 
 
 def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]:
