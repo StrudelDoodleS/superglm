@@ -1532,6 +1532,7 @@ test("action module exposes only the controller factory, paint helper, and exact
     "holdEditor",
     "initialize",
     "lapseReports",
+    "moveSubject",
     "patchView",
     "refreshEvidence",
     "refreshFromPython",
@@ -3253,4 +3254,14 @@ test("the drain sends a body asked on open and moves on: a check queued after it
   await answer(1, 0);
   assert.equal(store.getState().request.evidence.check_qq.status, "current");
   assert.equal(store.getState().request.graphEvidence[CARD]?.status, "updating");
+});
+
+test("a pick clears the point selection, and a point selection clears the pick", () => {
+  const { actions, store } = viewHarness(twoTermSnapshot());
+  actions.setSelection("age", [2, 3]);
+  actions.moveSubject({ type: "pick", term: "age", index: 1 });
+  assert.deepEqual(selectCurrentSelection(store.getState()), []);
+  assert.deepEqual(store.getState().view.subject, { kind: "rule", term: "age", index: 1 });
+  actions.setSelection("age", [0]);
+  assert.deepEqual(store.getState().view.subject, { kind: "points" });
 });

@@ -535,7 +535,7 @@ test("the gesture table: a press starts a gesture only from idle, and release or
   const presses = {
     press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
     grab_point: "dragging_point", grab_control: "dragging_control",
-    grab_level: "level_pressed", zoom_press: "boxing",
+    grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking",
   };
   const slops = { shift_pressing: "panning", level_pressed: "ordering" };
   assert.deepEqual(

@@ -18,6 +18,7 @@ import {
 import { CHECK_UNANSWERED } from "./assess.js";
 import { holdsGraph, withGraphChoice } from "./graph_choice.js";
 import { isHeld, moveMutation } from "./mutation.js";
+import { withSubject } from "./subject.js";
 import {
   isAddedGraphKey, isCheckReport, isGraphEvidenceKey, isOnOpenKey, isReportName, parseFacetKey, parseGraphKey
 } from "../api/contracts.js";
@@ -463,7 +464,10 @@ export function createEditorActions({
   function setSelection(term, indices) {
     const before = store.getState();
     const selection = normalizeSelectionIndices(indices);
-    store.update((state) => commitLocalView(state, term, selection));
+    store.update((state) => {
+      const next = commitLocalView(state, term, selection);
+      return next === state ? state : withSubject(next, { type: selection.length ? "select" : "clear" });
+    });
     if (store.getState() === before) return;
     latestView = { term, indices: selection };
     viewsMade += 1;
@@ -1315,6 +1319,16 @@ export function createEditorActions({
     store.update((state) => moved(state, { type: "notice", message }));
   }
 
+  /**
+   * Picks a rule or an end with the point selection cleared, or clears the pick.
+   * @param {import('./subject.js').SubjectEvent} event @returns {void}
+   */
+  function moveSubject(event) {
+    const term = "term" in event ? event.term : null;
+    if (term !== null) setSelection(term, []);
+    store.update((state) => withSubject(state, event));
+  }
+
   /** @param {Partial<EditorState['view']>} patch @returns {void} */
   function patchView(patch) {
     store.update((state) => patchViewState(state, patch));
@@ -1325,6 +1339,7 @@ export function createEditorActions({
     refreshFromPython,
     refreshFromPythonWhenIdle,
     setSelection,
+    moveSubject,
     setActiveTerm,
     settleJob,
     executeStateMutation,

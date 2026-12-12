@@ -20,7 +20,8 @@ const CURVE_SNAP_DISTANCE = 12;
  * The plot's pointer gesture. A press starts one from `idle` and only from there, so a second
  * pointer pressed during a gesture starts nothing. A gesture ends on its own pointer's release,
  * or on `cancel`: a pointer cancelled or the capture lost. `shift_pressing` and `level_pressed`
- * wait on their slop, and become their drags on `slop`.
+ * wait on their slop, and become their drags on `slop`. `picking` is a press on a rule's bracket,
+ * on its end or on a place, which a release inside the click slop picks.
  */
 export const GESTURE = defineMachine({
   name: "gesture",
@@ -29,8 +30,9 @@ export const GESTURE = defineMachine({
     idle: {
       press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
       grab_point: "dragging_point", grab_control: "dragging_control",
-      grab_level: "level_pressed", zoom_press: "boxing"
+      grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking"
     },
+    picking: { release: "idle", cancel: "idle" },
     brushing: { release: "idle", cancel: "idle" },
     shift_pressing: { slop: "panning", release: "idle", cancel: "idle" },
     panning: { release: "idle", cancel: "idle" },
@@ -93,6 +95,9 @@ export function bindInteractions(context) {
       return { event: "middle_press", data: panFrom(svg._scale, start), prevent: true };
     }
     if (event.shiftKey && svg._scale) return { event: "shift_press", data: { start, index }, prevent: true };
+    const mark = event.target?.closest?.("[data-rule-index]");
+    // Prevented, so the press does not focus the mark and open its popover over the palette.
+    if (mark && (mode === "select" || mode === "move")) return { event: "grab_rule", data: { start, mark: mark.dataset }, prevent: true };
     if (mode === "handles") {
       if (target.controlIndex === undefined || context.changeHeld()) return null;
       return controlGrab(context, term, Number(target.controlIndex));
@@ -240,6 +245,13 @@ export function bindInteractions(context) {
       case "boxing":
         applyBoxZoom(context, done.start, point);
         return;
+      case "picking": {
+        if (movedPast(done.start, point)) return;
+        const { ruleIndex, ruleList = "rules", ruleEnd } = done.mark;
+        const pick = { term: context.selectedTerm(), index: Number(ruleIndex) };
+        context.actions.moveSubject(ruleEnd ? { type: "pick_end", ...pick, list: ruleList, side: ruleEnd } : { type: "pick", ...pick });
+        return;
+      }
       case "brushing": {
         if (movedPast(done.start, point)) {
           context.actions.setSelection(

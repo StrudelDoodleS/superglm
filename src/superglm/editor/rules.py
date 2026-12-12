@@ -63,6 +63,8 @@ _ADDS = (
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
 _STRETCH = "Select a stretch of at least two points."
 _FLAT_STRETCH = "Select the stretch to hold flat."
+_REACH = "Set a rule first; this switch makes all of the term's rules hold with its interactions."
+_COPY = "Copying was blocked here; select the text in the popover and copy it."
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
 # A log relativity this close to 0 is a relativity of 1 but for rounding.
 _FLAT = 1e-9
@@ -119,23 +121,22 @@ def rules_feature_spec(
     }
 
 
-def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any]:
+def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | None:
     """What the palette's Rules row offers on ``term`` as its waiting changes leave it.
 
-    ``kinds`` are the rules it takes and ``refused`` why one of them is off; ``points`` whether
-    it takes a jump or a kink; ``reaches`` whether an interaction uses it. ``defaults`` are a
-    cap and a step limit its fit already meets (``_defaults``), ``say`` the sentences for a
-    selection an icon cannot use, and ``python`` the term's declaration.
+    None for a term that takes no rule. ``kinds`` are the rules it takes and ``refused`` why
+    one of them is off; ``points`` whether it takes a jump or a kink; ``reaches`` whether an
+    interaction uses it. ``defaults`` are a cap and a step limit its fit already meets
+    (``_defaults``), ``say`` the sentences for a selection an icon cannot use, and ``python``
+    the term's declaration.
     """
     name, spec = term.name, model._specs[term.name] if draft_spec is None else draft_spec
     source = None if isinstance(spec, Categorical) else source_spline(spec)
-    reason = None if source is not None or isinstance(spec, Categorical) else _NOT_RULED
-    if source is not None and source.polynomial_ranges:
-        reason = _RANGES.format(term=name)
-    elif source is not None and source.select:
-        reason = _SHRUNK.format(term=name)
-    if reason is not None:
-        return {"available": False, "reason": reason}
+    if source is None and not isinstance(spec, Categorical):
+        return None
+    if source is not None and (source.polynomial_ranges or source.select):
+        said = _RANGES if source.polynomial_ranges else _SHRUNK
+        return {"available": False, "reason": said.format(term=name)}
     stretch = not isinstance(spec, Categorical)
     defaults = _defaults(model, term, model._specs[name], stretch)
     refused = {} if defaults["cap"] else {"cap": _FLAT_AT_ONE}
@@ -148,7 +149,13 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any]:
         "points": stretch and term.levels is None,
         "reaches": bool(interaction_users(model, name)),
         "defaults": defaults,
-        "say": {"stretch": _STRETCH, "flat": _FLAT_STRETCH, "found": _found_refusal()},
+        "say": {
+            "stretch": _STRETCH,
+            "flat": _FLAT_STRETCH,
+            "found": _found_refusal(),
+            "reach": _REACH,
+            "copy": _COPY,
+        },
         "python": term_block(column_of(model, name), spec),
     }
 
@@ -193,7 +200,9 @@ def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
         per = 1.0 if steep <= math.log(10) else _outward(math.log(10) / steep, up=False)
     sides = [None if abs(side) <= _FLAT else math.exp(side) for side in _extremes(heights)]
     cap = None if sides == [None, None] else as_drawn(model, term.name, Constraint.fit.cap(*sides))
-    data = {"cap": cap and [side and _outward(side, up=i == 1) for i, side in enumerate(cap.bounds)]}
+    data = {
+        "cap": cap and [side and _outward(side, up=i == 1) for i, side in enumerate(cap.bounds)]
+    }
     if stretch:
         bottom, top = (side * (per or 1.0) for side in _extremes(slopes))
         rule = Constraint.fit.max_step(
