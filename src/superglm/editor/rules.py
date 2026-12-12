@@ -12,6 +12,7 @@ import copy
 import math
 from collections.abc import Mapping
 from dataclasses import replace
+from itertools import pairwise
 from typing import Any, cast
 
 import numpy as np
@@ -227,8 +228,8 @@ def _defaults(
         return data, dict.fromkeys(("cap", "max_step"), _refusal(exc, cap, "a cap"))
     sides = [None if abs(s) <= _FLAT else math.exp(s) for s in (min(floor, 0), max(ceiling, 0))]
     if sides != [None, None]:
-        cap = _drawn_bounds(model, term, Constraint.fit.cap(*sides))
-        data["cap"] = [side and _outward(side, up=i == 1) for i, side in enumerate(cap)]
+        drawn = _drawn_bounds(model, term, Constraint.fit.cap(*sides))
+        data["cap"] = [side and _outward(side, up=i == 1) for i, side in enumerate(drawn)]
     refused = {} if data["cap"] else {"cap": _FLAT_AT_ONE}
     if not stretch:
         return data, refused
@@ -237,8 +238,10 @@ def _defaults(
 
     def steps(t):
         step = Constraint.fit.max_step(np.expm1(t[1]), -np.expm1(t[0]), per=per)
-        ends = [None, *jumps, None]
-        return ConstraintRules(tuple(map(step.within, ends[:-1], ends[1:])))
+        if not jumps:
+            return ConstraintRules((step,))
+        inside = (step.within(a, b) for a, b in pairwise(jumps))
+        return ConstraintRules((step.below(jumps[0]), *inside, step.above(jumps[-1])))
 
     try:
         falls, rises = _reach(model, term.name, spec, steps)
