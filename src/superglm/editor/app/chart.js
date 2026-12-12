@@ -595,9 +595,9 @@ export function bindPointTooltip(svg, shownInteraction = () => null) {
 function showReadout(svg, at) {
   if (!at) return hidePointTooltip(svg);
   if (svg.querySelector(":scope > .point-tooltip")?.getAttribute("data-for-point") === String(at.i)) return;
-  const width = tooltipWidth(at.lines);
+  const width = Math.min(Math.max(...at.lines.map((line) => line.length)) * 7 + 18, 300);
   const cx = at.x + 14 + width < svg.viewBox.baseVal.width - 8 ? at.x + 2 : at.x - 26 - width;
-  const group = showPointTooltip(svg, cx, at.top + 28 + at.lines.length * 16, at.lines, String(at.i));
+  const group = showPointTooltip(svg, cx, at.top + 28 + at.lines.length * 16, at.lines, String(at.i), width);
   group.classList.add("interaction-readout");
   group.prepend(el("line", { x1: at.x, y1: at.top, x2: at.x, y2: at.bottom, class: "interaction-guide" }));
 }
@@ -770,10 +770,9 @@ function pointLabel(term, i) {
   return `${label}: ${fmt(term.x[i])}`;
 }
 
-/** A tooltip of `lines` beside (`cx`, `cy`), inside the chart, for point `forPoint`. */
-function showPointTooltip(svg, cx, cy, lines, forPoint) {
+/** A tooltip of `lines`, `width` wide, beside (`cx`, `cy`), inside the chart, for point `forPoint`. */
+function showPointTooltip(svg, cx, cy, lines, forPoint, width = tooltipWidth(lines)) {
   hidePointTooltip(svg);
-  const width = tooltipWidth(lines);
   const height = 12 + lines.length * 16;
   const { width: svgWidth, height: svgHeight } = svg.viewBox.baseVal;
   const x = Math.max(8, Math.min(svgWidth - width - 8, cx + 12));
