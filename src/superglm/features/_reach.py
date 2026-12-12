@@ -286,10 +286,9 @@ class _SplineRows:
         self.n_basis = len(self.knots) - self.degree - 1
         self.domain = (float(spec._lo), float(spec._hi))
         self.natural = has_natural_ends(spec)
-        rows = term._build_monotone_constraints_raw()
         kind = spec.constraint_kind
-        if change_points_of(term):
-            rows = change_point_rows(term, positions).rows
+        has_change_points = bool(change_points_of(term))
+        if has_change_points:
             self.pieces, self.limits = placed_pieces(spec, placed), spec._slope_limits or []
         elif kind in CONSTRAINT_KINDS:
             self.pieces, self.limits = [(kind, *self.domain)], []
@@ -309,10 +308,15 @@ class _SplineRows:
         elif part == "bounds":
             # A flat stretch stays: where the curve is held level a step limit bounds nothing.
             self.pieces = [piece for piece in self.pieces if piece[0] == "flat"]
-        A, b = np.hstack([rows.A, *(part for _, part in rows.linked)]), rows.b
-        if self.cap is not None or self.part != "all":
-            own, _, bound = self.slice_rows([], [])
-            A, b = own, bound
+        if self.cap is not None or part != "all":
+            A, _, b = self.slice_rows([], [])
+        else:
+            rows = (
+                change_point_rows(term, positions).rows
+                if has_change_points
+                else term._build_monotone_constraints_raw()
+            )
+            A, b = np.hstack([rows.A, *(block for _, block in rows.linked)]), rows.b
         self.raw = LinearConstraintSet(A, b)
 
     def _values(self, x: Any) -> NDArray:
@@ -787,7 +791,7 @@ def attach_reaching_rows(
             continue
         stages: list[tuple[list[Any], list[tuple[str, Corners]]]] = []
         part = "all"
-        if kinds & _BOUNDS and kinds & set(CONSTRAINT_KINDS):
+        if kinds & _BOUNDS and not kinds.isdisjoint(CONSTRAINT_KINDS):
             # Direction and curvature rows at the partner's own coefficients, the cap's and the
             # step limit's at finer corners. Each finer corner is an average of the coarser ones
             # (knot insertion), so direction rows there would hold the slices more loosely, and a
