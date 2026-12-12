@@ -1560,6 +1560,15 @@ class EditorSession:
     def save_model(self, path: str | Path) -> Path:
         return persistence.save_model(self, path)
 
+    def export_python(self, path: str | Path | None = None) -> str:
+        """The in-force model as Python, written to ``path`` too when given.
+
+        Run on the session's refit rows, the text fits the model a Refit with no changes
+        gives (``SuperGLM.to_python``). Its head names what it leaves out: hand edits,
+        changes waiting for a Refit, and a splice, which is not written yet.
+        """
+        return persistence.export_python(self, path)
+
     def export_structure(self, path: str | Path | None = None) -> str:
         """The in-force model's structural decisions as JSON, written to ``path`` too when given.
 

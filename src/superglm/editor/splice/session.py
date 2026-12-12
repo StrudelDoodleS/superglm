@@ -139,6 +139,7 @@ SPLICE_ROUTES: Mapping[str, str] = MappingProxyType(
                 "publish_materialized_model",
                 # Notes are the composite's own, on its timeline's ids.
                 "set_step_note",
+                "export_python",
                 "widget",
                 "from_model",
             ),

@@ -2293,6 +2293,26 @@ class SuperLSS:
         """What the fit found for every change point, in order of declaration."""
         return () if self._model is None else found_change_points(self._model)
 
+    def to_python(self) -> str:
+        """The model as Python that, run on the rows it was fitted on, fits this model again.
+
+        The text imports superglm, declares the family, each term once as a variable and
+        each place a fit finds as ``place1``, ``place2`` and so on, then the predictors and
+        the model, and replays the recorded fit call. It reads ``X`` and ``y`` and, when
+        the fit was weighted, ``sample_weight``. Whatever the text cannot carry is a ``#``
+        line at its head. A model never fitted prints its declaration, fitted with
+        ``fit_reml``.
+
+        Returns
+        -------
+        str
+            Python source.
+        """
+        from superglm.model_code import python_text
+
+        weighted = self._model is not None and not self._model.fit_state.weight_provenance.all_unit
+        return python_text(self, weighted=weighted, offset=False)
+
     def summary(
         self,
         *,

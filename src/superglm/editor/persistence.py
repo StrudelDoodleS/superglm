@@ -301,6 +301,49 @@ def export_structure(session, path: str | Path | None = None) -> str:
     return structure.to_json(path)
 
 
+_HAND_EDITS = (
+    "Hand edits to {terms} are not in this text: they change the fitted curves, not the "
+    "declaration. Save the edited model to keep them."
+)
+_WAITING = "{count} waiting for Refit {verb} not in this text. Refit first to include {them}."
+_SPLICE_TEXT = "# A splice is not written as Python yet. Save the model to keep it.\n"
+
+
+def export_python(session, path: str | Path | None = None) -> str:
+    """The in-force model as Python, as ``to_python`` writes it, written to ``path`` too when given.
+
+    It fits on the rows, weights and offset a Refit reads. Its head names the hand edits and
+    the changes waiting for Refit, which it leaves out; a splice is not written yet.
+    """
+    model = session.model
+    if is_splice(model):
+        text = _SPLICE_TEXT
+    else:
+        from superglm.model_code import python_text
+
+        edited, waiting = session.edited_terms(), len(session.pending)
+        head = [_HAND_EDITS.format(terms=_listed(edited))] if edited else []
+        if waiting:
+            changes = f"{waiting} {'change' if waiting == 1 else 'changes'}"
+            one = waiting == 1
+            head.append(
+                _WAITING.format(
+                    count=changes, verb="is" if one else "are", them="it" if one else "them"
+                )
+            )
+        _X, _y, weights, offset = session._resolve_refit_data(None, None, None, None)
+        lss = isinstance(model, LSSModelView)
+        given = {"weighted": weights is not None, "offset": offset is not None}
+        text = python_text(model.lss if lss else model, **given, head=head)
+    if path is not None:
+        Path(path).write_text(text, encoding="utf-8")
+    return text
+
+
+def _listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 _LEFT_OUT = (
     "The edit file holds curve edits only, so these changes were not restored: {changes}. "
     "Pass the model they produced to load, or make them again."
