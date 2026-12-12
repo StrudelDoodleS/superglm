@@ -368,6 +368,7 @@ export function bindInteractions(context) {
 
   return {
     resetZoomView: () => context.clearZoom(context.zoomKey()),
+    cancel,
     /** Escape: a press or drag of a rule's end stops, staging nothing. Whether one did. */
     cancelDrag() {
       if (gesture.kind !== "end_pressed" && gesture.kind !== "dragging_end") return false;

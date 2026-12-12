@@ -3,7 +3,8 @@
  * An interaction's view: its own curves, one per band, and under them the gap strip, each band
  * against the reference band, on one x axis. It is looked at, never edited: the chart's gestures
  * pan and zoom it through `svg._scale`, which describes the curves' panel, and nothing selects
- * on it. Also the slices a term's reaching rules hold, drawn thin behind the term's curve.
+ * on it; the readout follows the pointer (`readoutAt`, drawn by chart.js's tooltip). Also the
+ * slices a term's reaching rules hold, drawn thin behind the term's curve.
  */
 
 import { fmt, fmtAdded } from "../format.js";
@@ -33,30 +34,43 @@ function bandMark(index) {
 }
 
 /**
- * Where everything goes: the curves' panel above, the strip below, both over one x range, a
+ * The lowest and highest of `rows`, a row at a time: one spread of a large grid's every value
+ * overflows the stack.
+ * @param {number[][]} rows @returns {[number, number]}
+ */
+export function extremes(rows) {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const row of rows) {
+    low = Math.min(low, ...row);
+    high = Math.max(high, ...row);
+  }
+  return [low, high];
+}
+
+/**
+ * Where everything goes: the curves' panel from `top`, the strip below, both over one x range, a
  * zoom moving x and the curves' y.
  * @param {InteractionView} view @param {{width:number, height:number}} size @param {Zoom|null} zoom
+ * @param {number} top
  */
-export function interactionLayout(view, { width, height }, zoom) {
+function interactionLayout(view, { width, height }, zoom, top) {
   const positive = !isAdditive(view.display);
   const innerW = width - MARGIN.left - MARGIN.right;
-  const plotH = height - MARGIN.top - MARGIN.bottom - GUTTER;
+  const plotH = height - top - MARGIN.bottom - GUTTER;
   const curvesH = Math.round(plotH * CURVES_SHARE);
-  const [baseXMin, baseXMax] = view.levels
-    ? [-0.5, view.levels.length - 0.5]
-    : [Math.min(...view.x), Math.max(...view.x)];
-  const [baseYMin, baseYMax] = paddedYRange(Math.min(...view.series.flat()), Math.max(...view.series.flat()), positive);
-  const gaps = view.gap.flatMap((row) => row ?? []);
+  const [baseXMin, baseXMax] = view.levels ? [-0.5, view.levels.length - 0.5] : extremes([view.x]);
+  const [baseYMin, baseYMax] = paddedYRange(...extremes(view.series), positive);
   const [gapMin, gapMax] = paddedYRange(
-    Math.min(noEffect(view.display), ...gaps), Math.max(noEffect(view.display), ...gaps), positive
+    ...extremes([[noEffect(view.display)], ...view.gap.flatMap((row) => (row ? [row] : []))]), positive
   );
   return {
     innerW,
     xMin: zoom ? zoom.xMin : baseXMin,
     xMax: zoom ? zoom.xMax : baseXMax,
     baseXMin, baseXMax, baseYMin, baseYMax,
-    curves: { top: MARGIN.top, height: curvesH, yMin: zoom ? zoom.yMin : baseYMin, yMax: zoom ? zoom.yMax : baseYMax },
-    strip: { top: MARGIN.top + curvesH + GUTTER, height: plotH - curvesH, yMin: gapMin, yMax: gapMax }
+    curves: { top, height: curvesH, yMin: zoom ? zoom.yMin : baseYMin, yMax: zoom ? zoom.yMax : baseYMax },
+    strip: { top: top + curvesH + GUTTER, height: plotH - curvesH, yMin: gapMin, yMax: gapMax }
   };
 }
 
@@ -65,7 +79,7 @@ export function interactionLayout(view, { width, height }, zoom) {
  * and its gap against the reference band.
  * @param {InteractionView} view @param {number} i
  */
-export function readoutLines(view, i) {
+function readoutLines(view, i) {
   const format = isAdditive(view.display) ? fmtAdded : fmt;
   const at = view.levels ? view.levels[i] : `${view.x_label} ${fmt(view.x[i])}`;
   return [at, ...view.bands.map((band, b) => {
@@ -83,7 +97,9 @@ export function readoutLines(view, i) {
 export function drawInteractionChart(view, { svg, selectionMenu = null, zoom }) {
   const { width, height } = chartSize(svg.clientWidth, svg.clientHeight);
   setAttributes(svg, { viewBox: `0 0 ${width} ${height}` });
-  const layout = interactionLayout(view, { width, height }, zoom);
+  const labels = view.bands.map((band) => (band === view.reference ? `${bandText(band)} (reference)` : bandText(band)));
+  const key = keyItems(view.band_label, labels, MARGIN.left, width - MARGIN.right);
+  const layout = interactionLayout(view, { width, height }, zoom, MARGIN.top + 14 * key[key.length - 1].row);
   const { innerW, xMin, xMax, curves, strip } = layout;
   const sx = (/** @type {number} */ v) => MARGIN.left + ((v - xMin) / axisSpan(xMin, xMax)) * innerW;
   /** @param {{top:number, height:number, yMin:number, yMax:number}} panel */
@@ -120,15 +136,14 @@ export function drawInteractionChart(view, { svg, selectionMenu = null, zoom }) 
   const stripLayer = scene.appendChild(el("g", { class: "interaction-gaps", "clip-path": "url(#stripClip)" }));
   view.series.forEach((row, b) => drawBand(curvesLayer, view, row, b, sx, syCurves));
   view.gap.forEach((row, b) => { if (row) drawBand(stripLayer, view, row, b, sx, syStrip); });
-  drawBandKey(scene, view.band_label, view.bands, view.reference, width - MARGIN.right, 14);
+  drawBandKey(scene, key, 14);
   patchChildren(svg, scene);
   svg._knotFrame = null;
   svg._selectionView = null;
-  svg._interactionView = { view, sx, sy: syCurves, top: curves.top, bottom: axisY };
   svg._scale = {
     sx, sy: syCurves, xMin, xMax, yMin: curves.yMin, yMax: curves.yMax,
     baseXMin: layout.baseXMin, baseXMax: layout.baseXMax, baseYMin: layout.baseYMin, baseYMax: layout.baseYMax,
-    margin: { ...MARGIN, top: curves.top }, innerW, innerH: curves.height
+    margin: { ...MARGIN, top: curves.top }, innerW, innerH: curves.height, bottom: axisY
   };
   if (selectionMenu) selectionMenu.hidden = true;
 }
@@ -165,83 +180,80 @@ function drawXTicks(scene, view, sx, xMin, xMax, innerW, axisY) {
 }
 
 /**
- * A key ending at `right`: what it is keyed by, then each band's mark and label, the marks
- * counted from `first`.
- * @param {Element} scene @param {string} said @param {(string|number)[]} bands
- * @param {string|number|null} reference @param {number} right @param {number} y @param {number} [first]
+ * A key's places, wrapped onto rows between `left` and `right`: what it is keyed by, then each
+ * band's mark and label.
+ * @param {string} said @param {string[]} labels @param {number} left @param {number} right
  */
-function drawBandKey(scene, said, bands, reference, right, y, first = 0) {
-  const labels = bands.map((band) => (band === reference ? `${bandText(band)} (reference)` : bandText(band)));
-  const widths = labels.map((label) => 30 + label.length * 5.6);
-  let x = right - widths.reduce((total, w) => total + w, 0) - said.length * 5.6;
-  text(scene, x, y + 4, said, "legend", "start");
-  x += said.length * 5.6 + 8;
-  labels.forEach((label, b) => {
-    scene.appendChild(el("line", { x1: x, y1: y, x2: x + 16, y2: y, class: "band-line", ...bandMark(first + b) }));
-    text(scene, x + 20, y + 4, label, "legend", "start");
-    x += widths[b];
+function keyItems(said, labels, left, right) {
+  /** @type {{label:string, x:number, row:number}[]} */
+  const items = [];
+  let [x, row] = [left, 0];
+  [said, ...labels].forEach((label, n) => {
+    const width = (n ? 30 : 8) + label.length * 5.6;
+    if (x + width > right && x > left) [x, row] = [left, row + 1];
+    items.push({ label, x, row });
+    x += width;
+  });
+  return items;
+}
+
+/**
+ * Draw a key's places (`keyItems`), its first row at `y`, the bands' marks counted from `first`.
+ * @param {Element} scene @param {{label:string, x:number, row:number}[]} items @param {number} y
+ * @param {number} [first]
+ */
+function drawBandKey(scene, items, y, first = 0) {
+  items.forEach(({ label, x, row }, n) => {
+    const at = y + 14 * row;
+    if (n) scene.appendChild(el("line", { x1: x, y1: at, x2: x + 16, y2: at, class: "band-line", ...bandMark(first + n - 1) }));
+    text(scene, n ? x + 20 : x, at + 4, label, "legend", "start");
   });
 }
 
 /**
- * The readout follows the pointer along the axis: a guide at the nearest point and the values
- * there. Bound once; it reads the view the chart drew last, and a term's chart has none.
- * @param {SVGSVGElement & Record<string, any>} svg
+ * What the readout shows at `pointerX`: a guide at the nearest point and the values there, as
+ * many as the plot's height holds; null outside the plot, where no point is drawn.
+ * @param {InteractionView} view @param {Record<string, any>} scale the chart's `svg._scale`
+ * @param {number|null} pointerX
  */
-export function bindInteractionReadout(svg) {
-  svg.addEventListener("pointermove", (event) => {
-    const drawn = svg._interactionView;
-    if (!drawn || event.buttons) return hideReadout(svg);
-    const matrix = svg.getScreenCTM();
-    if (!matrix) return;
-    const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-    const { view, sx } = drawn;
-    let i = 0;
-    for (let j = 1; j < view.x.length; j++) if (Math.abs(sx(view.x[j]) - at.x) < Math.abs(sx(view.x[i]) - at.x)) i = j;
-    if (svg.querySelector(":scope > .interaction-readout")?.getAttribute("data-index") === String(i)) return;
-    showReadout(svg, drawn, i);
-  });
-  svg.addEventListener("pointerleave", () => hideReadout(svg));
+export function readoutAt(view, scale, pointerX) {
+  const { sx, margin, innerW, bottom } = scale;
+  const inside = (/** @type {number} */ v) => v >= margin.left && v <= margin.left + innerW;
+  if (pointerX === null || !inside(pointerX)) return null;
+  let i = 0;
+  for (let j = 1; j < view.x.length; j++) if (Math.abs(sx(view.x[j]) - pointerX) < Math.abs(sx(view.x[i]) - pointerX)) i = j;
+  const lines = readoutLines(view, i);
+  const room = Math.max(2, Math.floor((bottom - margin.top - 20) / 16));
+  const kept = lines.length > room ? [...lines.slice(0, room - 1), `${lines.length - room + 1} more bands`] : lines;
+  return inside(sx(view.x[i])) ? { i, x: sx(view.x[i]), top: margin.top, bottom, lines: kept } : null;
 }
 
-/** @param {SVGSVGElement & Record<string, any>} svg @param {any} drawn @param {number} i */
-function showReadout(svg, drawn, i) {
-  hideReadout(svg);
-  const lines = readoutLines(drawn.view, i);
-  const guideX = drawn.sx(drawn.view.x[i]);
-  const width = Math.min(Math.max(...lines.map((l) => l.length)) * 6.6 + 18, 300);
-  const height = 12 + lines.length * 16;
-  const { width: svgWidth } = svg.viewBox.baseVal;
-  const x = guideX + 14 + width < svgWidth - 8 ? guideX + 14 : guideX - 14 - width;
-  const group = el("g", { class: "interaction-readout point-tooltip", "data-index": String(i) });
-  line(group, guideX, drawn.top, guideX, drawn.bottom, "interaction-guide");
-  group.appendChild(el("rect", { x, y: drawn.top + 4, width, height, rx: 4, ry: 4 }));
-  lines.forEach((value, n) => {
-    text(group, x + 8, drawn.top + 22 + n * 16, value, n ? "point-tooltip-value" : "point-tooltip-label", "start");
-  });
-  svg.appendChild(group);
+/** The key's text for each partner's slices. @param {ReachedSlices[]} reached @param {number} left @param {number} right */
+function reachedKeys(reached, left, right) {
+  return reached.map(({ partner, bands }) => keyItems(`With ${partner}:`, bands.map(bandText), left, right));
 }
 
-/** @param {SVGSVGElement} svg */
-function hideReadout(svg) {
-  svg.querySelector(":scope > .interaction-readout")?.remove();
+/** The rows the slices' keys take between `left` and `right`. @param {ReachedSlices[]} reached @param {number} left @param {number} right */
+export function reachedKeyRows(reached, left, right) {
+  return reachedKeys(reached, left, right).reduce((rows, items) => rows + items[items.length - 1].row + 1, 0);
 }
 
 /**
- * The slices a term's reaching rules hold, thin behind its curve, and one key line per
- * interaction above the plot: "With Area:", then each band beside its slice's mark. The marks run
- * on across the interactions, so no two slices share one until ten are drawn.
+ * The slices a term's reaching rules hold, thin behind its curve, and a key per partner above
+ * the plot: "With Area:", then each band beside its slice's mark, wrapped to the width. The marks
+ * run on across the partners, so no two slices share one until ten are drawn.
  * @param {Element} scene @param {ReachedSlices[]} reached @param {number[]} x
- * @param {(v:number)=>number} sx @param {(v:number)=>number} sy @param {{right:number, top:number}} key
+ * @param {(v:number)=>number} sx @param {(v:number)=>number} sy @param {{left:number, right:number, top:number}} key
  */
 export function drawReached(scene, reached, x, sx, sy, key) {
   const layer = scene.appendChild(el("g", { class: "reached-layer", "clip-path": "url(#plotClip)" }));
-  let first = 0;
-  reached.forEach(({ partner, bands, series }, n) => {
-    for (let b = 0; b < series.length; b++) {
-      layer.appendChild(el("path", { d: curveString(x, series[b], sx, sy), class: "reached-line", ...bandMark(first + b) }));
-    }
-    drawBandKey(scene, `With ${partner}:`, bands, null, key.right, key.top + 14 * n, first);
-    first += bands.length;
+  let [first, row] = [0, 0];
+  reachedKeys(reached, key.left, key.right).forEach((items, n) => {
+    reached[n].series.forEach((values, b) => {
+      layer.appendChild(el("path", { d: curveString(x, values, sx, sy), class: "reached-line", ...bandMark(first + b) }));
+    });
+    drawBandKey(scene, items, key.top + 14 * row, first);
+    first += reached[n].bands.length;
+    row += items[items.length - 1].row + 1;
   });
 }

@@ -173,10 +173,10 @@ function cutState(generation, terms, versions) {
   return { state_generation: generation, selected_term: "a", terms, term_versions: versions };
 }
 
-test("a state reply that leaves a term out takes it from the client's copy, the same object", async () => {
+test("a state reply that leaves a term or interaction view out takes it from the client's copy, the same object", async () => {
   const { client, sent } = replyingClient([
-    cutState(1, { a: { y: [1] }, b: { y: [2] } }, { a: "a1", b: "b1" }),
-    cutState(2, { b: { y: [3] } }, { a: "a1", b: "b2" })
+    { ...cutState(1, { a: { y: [1] }, b: { y: [2] } }, { a: "a1", b: "b1" }), interactions: { "a:b": {} }, interaction_versions: { "a:b": "i1" } },
+    { ...cutState(2, { b: { y: [3] } }, { a: "a1", b: "b2" }), interactions: {}, interaction_versions: { "a:b": "i1" } }
   ]);
 
   const first = /** @type {any} */ (await client.getState());
@@ -186,21 +186,7 @@ test("a state reply that leaves a term out takes it from the client's copy, the 
   assert.strictEqual(second.terms.a, first.terms.a);
   assert.deepEqual(second.terms.b, { y: [3] });
   assert.deepEqual(Object.keys(second.terms), ["a", "b"]);
-});
-
-test("a reply that leaves an interaction view out takes it from the client's copy, as a term", async () => {
-  /** @param {Record<string, unknown>} interactions @param {Record<string, string>} interaction_versions */
-  const views = (interactions, interaction_versions) => ({ interactions, interaction_versions });
-  const { client } = replyingClient([
-    { ...cutState(1, { a: { y: [1] } }, { a: "a1" }), ...views({ "a:b": { series: [[1]] } }, { "a:b": "i1" }) },
-    { ...cutState(2, {}, { a: "a1" }), ...views({}, { "a:b": "i1" }) }
-  ]);
-
-  const first = /** @type {any} */ (await client.getState());
-  const second = /** @type {any} */ (await client.getState());
-
   assert.strictEqual(second.interactions["a:b"], first.interactions["a:b"]);
-  assert.deepEqual(Object.keys(second.interactions), ["a:b"]);
 });
 
 test("a state inside a reply merges the same way and the rest of the reply is kept", async () => {

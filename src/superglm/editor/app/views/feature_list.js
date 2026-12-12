@@ -19,16 +19,10 @@ import { fmtEdf } from "../format.js";
  * @typedef {[string, string[]]|[string, string[], "average"|"spread"]|
  *   [string, string[], "average"|"spread"|undefined, FeaturePiece, LockedRow|null]} FeatureGroup
  */
-/**
- * A model's interactions in the list: one group, or a SuperLSS's one per parameter, which follows
- * the group headed `after`, that parameter's terms; null puts it last.
- * @typedef {{after:string|null, keys:string[], role:"average"|"spread"|undefined}} InteractionGroup
- */
 /** @typedef {import('../api/contracts.js').InteractionView} InteractionView */
-/** @typedef {import('../api/contracts.js').FeatureView} FeatureView */
 /**
- * @typedef {{terms:Record<string, TermPayload>, activeTerm:string, tabStop:FeatureView|undefined,
- *   waiting:ReadonlySet<string>, interactions:Record<string, InteractionView>, activeInteraction:string}} RowState
+ * @typedef {{terms:Record<string, TermPayload>, interactions:Record<string, InteractionView>,
+ *   activeTerm:string, tabStop:string|undefined, waiting:ReadonlySet<string>}} RowState
  */
 
 const STORAGE_KEY = "superglm.editor.featureList";
@@ -156,44 +150,32 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
  *
  * @param {{root:HTMLElement, rows:HTMLElement, toggle:HTMLButtonElement, strip:HTMLElement}} nodes
  * @param {{groups:FeatureGroup[], terms:Record<string, TermPayload>, activeTerm:string, query:string, open:boolean,
- *   waiting?:ReadonlySet<string>, interactionGroups?:InteractionGroup[], interactions?:Record<string, InteractionView>,
- *   activeInteraction?:string}} state `activeTerm` names the term shown and `activeInteraction` the
- *   interaction shown, one of them "" (state/feature_view.js)
+ *   waiting?:ReadonlySet<string>, interactions?:Record<string, InteractionView>}} state `groups` may hold
+ *   interactions' keys (`withInteractions`), and `activeTerm` names the term or interaction shown
  */
 export function renderFeatureList(
   { root, rows, toggle, strip },
-  { groups, terms, activeTerm, query, open, waiting = new Set(), interactionGroups = [], interactions = {}, activeInteraction = "" },
+  { groups, terms, activeTerm, query, open, waiting = new Set(), interactions = {} },
 ) {
   root.dataset.open = String(open);
   toggle.setAttribute("aria-expanded", String(open));
-  strip.textContent = activeInteraction ? interactions[activeInteraction].title : stripLabel(terms[activeTerm], activeTerm);
+  const shown = interactions[activeTerm];
+  strip.textContent = shown
+    ? [shown.title, shown.parameter_label].filter(Boolean).join(" · ")
+    : stripLabel(terms[activeTerm], activeTerm);
 
   const doc = root.ownerDocument;
-  const visible = filterFeatures(groups, query, (name) => terms[name]?.term_label ?? name);
-  const needle = query.trim().toLowerCase();
-  const shown = interactionGroups
-    .map((group) => ({ ...group, keys: group.keys.filter((key) => interactions[key].title.toLowerCase().includes(needle)) }))
-    .filter((group) => group.keys.length);
+  const visible = filterFeatures(groups, query, (name) => terms[name]?.term_label ?? interactions[name]?.title ?? name);
   const names = visible.flatMap(([, groupNames]) => groupNames);
-  const keys = shown.flatMap((group) => group.keys);
   const hasLocked = visible.some((group) => group.length > 3 && group[4]);
-  /** @type {FeatureView|undefined} */
-  const tabStop = keys.includes(activeInteraction) ? { kind: "interaction", name: activeInteraction }
-    : names.includes(activeTerm) ? { kind: "term", name: activeTerm }
-      : names.length ? { kind: "term", name: names[0] } : keys.length ? { kind: "interaction", name: keys[0] } : undefined;
+  const tabStop = names.includes(activeTerm) ? activeTerm : names[0];
   const focused = doc.activeElement;
-  const refocusOn = focused instanceof HTMLElement && rows.contains(focused) ? focused : null;
+  const focusedName = focused instanceof HTMLElement && rows.contains(focused) ? nameOf(focused) : undefined;
 
   /** @type {RowState} */
-  const rowState = { terms, activeTerm, tabStop, waiting, interactions, activeInteraction };
-  const nodes = groupNodes(doc, visible, rowState);
-  const anchors = shown.map((group) => nodes[visible.findIndex(([heading]) => heading === group.after)] ?? null);
-  shown.forEach((group, i) => {
-    const at = anchors[i] ? nodes.indexOf(anchors[i]) + 1 : nodes.length;
-    nodes.splice(at, 0, interactionGroupNode(doc, group, rowState));
-  });
-  rows.replaceChildren(...nodes);
-  if (query.trim() && names.length === 0 && keys.length === 0 && !hasLocked) {
+  const rowState = { terms, interactions, activeTerm, tabStop, waiting };
+  rows.replaceChildren(...groupNodes(doc, visible, rowState));
+  if (query.trim() && names.length === 0 && !hasLocked) {
     const notice = doc.createElement("p");
     notice.className = "feature-empty";
     notice.textContent = "No features match.";
@@ -202,8 +184,7 @@ export function renderFeatureList(
 
   const active = rows.querySelector('[aria-current="true"]');
   if (active instanceof HTMLElement) active.scrollIntoView({ block: "nearest" });
-  const refocus = visibleRows(rows).find((row) => refocusOn !== null &&
-    row.dataset.term === refocusOn.dataset.term && row.dataset.interaction === refocusOn.dataset.interaction);
+  const refocus = visibleRows(rows).find((row) => nameOf(row) === focusedName);
   if (refocus) refocus.focus();
 }
 
@@ -326,61 +307,26 @@ function lockIcon(doc) {
   return svg;
 }
 
-/** @param {Document} doc @param {string} name @param {RowState} rowState */
-function featureRow(doc, name, { terms, activeTerm, tabStop, waiting }) {
+/**
+ * A term's row: its name, its curve drawn small, its kind and EDF; or an interaction's: its name,
+ * its kind and its bands.
+ * @param {Document} doc @param {string} name @param {RowState} rowState
+ */
+function featureRow(doc, name, { terms, interactions, activeTerm, tabStop, waiting }) {
   const term = terms[name];
+  const view = term ? null : interactions[name];
   const row = doc.createElement("button");
   row.type = "button";
   row.className = "feature-row";
-  row.dataset.term = name;
-  row.tabIndex = tabStop?.kind === "term" && name === tabStop.name ? 0 : -1;
+  row.dataset[view ? "interaction" : "term"] = name;
+  row.tabIndex = name === tabStop ? 0 : -1;
   if (name === activeTerm) row.setAttribute("aria-current", "true");
-  row.append(span(doc, "feature-row-name", term.term_label ?? name));
+  row.append(span(doc, "feature-row-name", view ? view.title : term.term_label ?? name));
   if (waiting.has(name)) row.append(waitingDot(doc));
-  row.append(miniCurve(doc, term));
+  if (!view) row.append(miniCurve(doc, term));
   row.append(
-    span(doc, "feature-row-kind", term.term_type || term.kind || "term"),
-    span(doc, "feature-row-edf", edfLabel(term.effective_df)),
-  );
-  return row;
-}
-
-/**
- * An interactions group: its heading, in its parameter's colour, and a row for each.
- * @param {Document} doc @param {InteractionGroup} group @param {RowState} rowState
- */
-function interactionGroupNode(doc, { keys, role }, rowState) {
-  const section = doc.createElement("section");
-  section.className = "feature-group";
-  if (role) section.dataset.role = role;
-  const title = doc.createElement("h3");
-  title.className = "feature-group-title";
-  title.textContent = "Interactions";
-  if (role) title.dataset.role = role;
-  section.append(title, ...keys.map((key) => interactionRow(doc, key, rowState)));
-  return section;
-}
-
-/**
- * An interaction's row: its name, its band of widest swing drawn small, its kind and its bands.
- * @param {Document} doc @param {string} key @param {RowState} rowState
- */
-function interactionRow(doc, key, { interactions, activeInteraction, tabStop }) {
-  const view = interactions[key];
-  const row = doc.createElement("button");
-  row.type = "button";
-  row.className = "feature-row";
-  row.dataset.interaction = key;
-  row.tabIndex = tabStop?.kind === "interaction" && key === tabStop.name ? 0 : -1;
-  if (key === activeInteraction) row.setAttribute("aria-current", "true");
-  const swing = (/** @type {number[]} */ y) => Math.max(...y) - Math.min(...y);
-  const widest = view.series.reduce((most, y) => (swing(y) > swing(most) ? y : most));
-  const curve = /** @type {TermPayload} */ (/** @type {unknown} */ ({ x: view.x, y: widest, levels: null, display: view.display }));
-  row.append(
-    span(doc, "feature-row-name", view.title),
-    miniCurve(doc, curve),
-    span(doc, "feature-row-kind", view.kind),
-    span(doc, "feature-row-edf", `${view.bands.length} bands`),
+    span(doc, "feature-row-kind", view ? view.kind : term.term_type || term.kind || "term"),
+    span(doc, "feature-row-edf", view ? `${view.bands.length} bands` : edfLabel(term.effective_df)),
   );
   return row;
 }
@@ -468,6 +414,11 @@ function edfLabel(edf) {
 /** @param {HTMLElement} rows @returns {HTMLElement[]} */
 function visibleRows(rows) {
   return /** @type {HTMLElement[]} */ ([...rows.querySelectorAll(ROW)]);
+}
+
+/** A row's term or interaction. @param {HTMLElement} row */
+function nameOf(row) {
+  return row.dataset.term ?? row.dataset.interaction;
 }
 
 /** @param {EventTarget|null} target @returns {HTMLElement|null} */
