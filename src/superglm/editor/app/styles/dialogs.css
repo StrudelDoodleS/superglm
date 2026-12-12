@@ -194,11 +194,12 @@
   min-width: 0;
 }
 
-/* The four format cards stay two by two at every width: one card alone on
+/* The five format cards stay three and two at every width: one card alone on
    a row would read as apart from the others. */
 @media (max-width: 620px) {
   .export-fields,
   .export-actions {
+    grid-auto-flow: row;
     grid-template-columns: minmax(0, 1fr);
   }
 }
