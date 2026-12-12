@@ -9733,6 +9733,7 @@
     "tests/test_editor_interaction_views.py::test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own[poly-smooth]": 0.02,
     "tests/test_editor_interaction_views.py::test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own[released-None]": 0.09,
     "tests/test_editor_interaction_views.py::test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own[sparse-None]": 0.09,
+    "tests/test_editor_interaction_views.py::test_numeric_interaction_follows_both_inputs_when_the_model_is_refitted_in_place": 0.07,
     "tests/test_editor_interaction_views.py::test_the_gap_rises_where_the_rule_says_it_rises_and_a_theta_gap_is_its_own": 0.03,
     "tests/test_editor_knots.py::test_a_cardinal_spline_has_no_basis_to_draw": 0.046,
     "tests/test_editor_knots.py::test_a_change_the_fit_would_refuse_is_refused_when_staged": 0.02,

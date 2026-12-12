@@ -170,6 +170,20 @@ def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how)
         assert len(view["series"]) == len(view["bands"]) and len(view["series"][0]) == len(rows)
 
 
+def test_numeric_interaction_follows_both_inputs_when_the_model_is_refitted_in_place():
+    """A refit with different rows updates the horizontal range and the partner percentiles."""
+    X, y = _rows(600)
+    x, z = sg.term("x", sg.Numeric()), sg.term("z", sg.Numeric())
+    model = sg.SuperGLM(family="gaussian", terms=[x, z, sg.cat("band"), sg.interaction(x, z)])
+    session = EditorSession.from_model(model.fit(X, y))
+    (before,) = interaction_views(session).values()
+    model.fit(X.assign(x=X.x - 7, z=X.z + 20), y)
+    session_payload(session)  # The editor follows the fit before drawing the interactions.
+    (after,) = interaction_views(session).values()
+    np.testing.assert_allclose(after["x"], np.asarray(before["x"]) - 7)
+    np.testing.assert_allclose(after["bands"], np.asarray(before["bands"]) + 20)
+
+
 def test_the_gap_rises_where_the_rule_says_it_rises_and_a_theta_gap_is_its_own():
     """``increasing_differences`` on a two-level factor whose base is its second level: the gap
     is M over F, as the rule reads it, and it does not fall. A theta interaction's gap is of
