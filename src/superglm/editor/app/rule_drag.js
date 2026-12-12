@@ -11,10 +11,11 @@ import { axisOf, declaredOf, levelEnd, movedTo, withNumbers } from "./rule_actio
 /** @typedef {import('./rule_actions.js').Declared} Declared */
 /** @typedef {{at:number, beside:boolean}} Limit how far an end goes, and whether another rule stops it */
 /**
- * A drag in progress: a rule's end or a place, ``end`` as the term declares it, between its
- * limits; or a picked cap's floor (0) or ceiling (1), from the ``bounds`` it had.
+ * A drag in progress: a rule's end or a place, ``end`` as the term declares it and drawn in its
+ * rule's hue (``kind``), between its limits; or a picked cap's floor (0) or ceiling (1), from the
+ * ``bounds`` it had.
  * @typedef {{frame:RuleFrame, pick:Pick, moved:Moved|null, beside:boolean}
- *   & ({end:unknown, limits:{min:Limit, max:Limit}}|{bound:0|1, bounds:(number|null)[], reach:boolean})} RuleDrag
+ *   & ({end:unknown, kind?:string, limits:{min:Limit, max:Limit}}|{bound:0|1, bounds:(number|null)[]})} RuleDrag
  */
 
 export const BESIDE = "That end cannot move past the rule beside it.";
@@ -24,25 +25,26 @@ const GROUP = { increasing: "direction", decreasing: "direction", convex: "bend"
 
 /** @param {number} x @param {number} lo @param {number} hi */
 const clamp = (x, lo, hi) => Math.min(Math.max(x, lo), hi);
+/** ``x`` without the binary noise a sum of steps leaves, as a tick label shows it. @param {number} x */
+const clean = (x) => Number(x.toPrecision(12));
 
 /**
  * What a press on a mark drags: a rule's end or a place (`data-rule-end`), or a picked cap's bound
  * (`data-cap-bound`); null for a bracket, which a press picks.
- * @param {RuleFrame|null|undefined} frame @param {DOMStringMap} mark @param {{x:number}} start
+ * @param {RuleFrame|null|undefined} frame @param {DOMStringMap} mark
  * @returns {RuleDrag|null}
  */
-export function grabMark(frame, mark, start) {
+export function grabMark(frame, mark) {
   if (!frame || !(mark.ruleEnd || mark.capBound)) return null;
   const declared = declaredOf(frame.term);
   const index = Number(mark.ruleIndex);
   if (mark.capBound) {
-    const { bounds = [], interactions = false } = declared.rules[index];
     const pick = /** @type {Pick} */ ({ list: "rules", index, side: null });
-    return { frame, pick, bound: mark.capBound === "floor" ? 0 : 1, bounds, reach: interactions, moved: null, beside: false };
+    return { frame, pick, bound: mark.capBound === "floor" ? 0 : 1, bounds: declared.rules[index].bounds ?? [], moved: null, beside: false };
   }
   const pick = /** @type {Pick} */ ({ list: mark.ruleList ?? "rules", index, side: mark.ruleEnd });
   const end = declared[pick.list][index][/** @type {"lo"|"hi"|"at"} */ (pick.side)];
-  return { frame, pick, end, limits: limits(frame, declared, end, snapped(frame, start.x)), moved: null, beside: false };
+  return { frame, pick, end, kind: mark.kind, limits: limits(frame, declared, end), moved: null, beside: false };
 }
 
 /**
@@ -58,17 +60,16 @@ export function dragTo(drag, { x, y }) {
     const share = (clamp(y, plot.top, plot.bottom) - plot.top) / (plot.bottom - plot.top);
     // Rounded inward at the plot's edges, so a bound dragged there stays drawn.
     const value = clamp(Math.round(100 * (yMax - share * (yMax - yMin))) / 100, Math.ceil(100 * yMin) / 100, Math.floor(100 * yMax) / 100);
-    // A cap holds 0 < floor <= 1 <= ceiling; one that holds with interactions keeps off 1, where
-    // the library refuses it.
-    const off = drag.reach ? 0.01 : 0;
-    const to = drag.bound === 0 ? clamp(value, 0.01, 1 - off) : Math.max(value, 1 + off);
+    // A cap holds 0 < floor <= 1 <= ceiling and floor < ceiling: a bound stops a step short of the other.
+    const other = drag.bounds[1 - drag.bound];
+    const to = drag.bound === 0 ? clamp(value, 0.01, Math.min(1, clean((other ?? 2) - 0.01))) : Math.max(value, 1, clean((other ?? 0) + 0.01));
     return { moved: { bound: drag.bound, to }, beside: false };
   }
   const { min, max } = drag.limits;
   const at = snapped(frame, x);
   const kept = clamp(at, min.at, max.at);
   const side = /** @type {"lo"|"hi"|"at"} */ (drag.pick.side);
-  return { moved: { end: drag.end, side, to: axisOf(frame.term)?.[kept] ?? kept }, beside: (at < min.at && min.beside) || (at > max.at && max.beside) };
+  return { moved: { end: drag.end, side, to: axisOf(frame.term)?.[kept] ?? kept, kind: drag.kind }, beside: (at < min.at && min.beside) || (at > max.at && max.beside) };
 }
 
 /**
@@ -88,8 +89,9 @@ export function droppedChange(drag) {
 }
 
 /**
- * The axis position under ``px``: on a numeric axis an x snapped to a tenth of the tick step
- * drawn, on levels the rank of the nearest shown level, or its group, on the term's own axis.
+ * The axis position under ``px``, inside the range shown: on a numeric axis an x snapped to a
+ * tenth of the tick step drawn, on levels the rank of the nearest level shown, or its group, on
+ * the term's own axis.
  * @param {RuleFrame} frame @param {number} px
  */
 function snapped({ term, view, sx, plot, xMin, xMax, xStep }, px) {
@@ -97,43 +99,58 @@ function snapped({ term, view, sx, plot, xMin, xMax, xStep }, px) {
   if (!axis) {
     const step = xStep / 10;
     const x = xMin + ((px - plot.left) / (plot.right - plot.left)) * (xMax - xMin);
-    return Number((Math.round(x / step) * step).toPrecision(12));
+    return clean(clamp(Math.round(x / step), Math.ceil(xMin / step), Math.floor(xMax / step)) * step);
   }
   let best = { far: Infinity, rank: 0 };
   view.displayToSourceIndices.forEach(([source], slot) => {
     const rank = axis.indexOf(String(levelEnd(term, source)));
-    const far = Math.abs(sx(view.x[slot]) - px);
-    if (rank >= 0 && far < best.far) best = { far, rank };
+    const at = sx(view.x[slot]);
+    const far = Math.abs(at - px);
+    if (rank >= 0 && far < best.far && at >= plot.left - 0.5 && at <= plot.right + 0.5) best = { far, rank };
   });
   return best.rank;
 }
 
 /**
- * How far ``end``, now at ``from``, may go: inside the axis, short of the other end of each rule it
- * ends, and not past the nearest end of another rule of the same group, which it may meet.
- * @param {RuleFrame} frame @param {Declared} declared @param {unknown} end @param {number} from
+ * How far ``end`` may go from where it is drawn, as the library places it: strictly inside the
+ * axis on an open side of each rule it ends, and on both for a jump or a kink; strictly past each
+ * such rule's other end; up to, not past, the nearest end of another rule of the same group
+ * (``beside``). A place to find counts as its whole search, and no limit lies past the end's place.
+ * @param {RuleFrame} frame @param {Declared} declared @param {unknown} end
  * @returns {{min:Limit, max:Limit}}
  */
-function limits({ term, xStep }, declared, end, from) {
+function limits({ term, xStep }, declared, end) {
   const axis = axisOf(term);
   const held = JSON.stringify(end);
-  /** @param {unknown} e the end's position, NaN for an open end, a place or a level off the axis */
-  const at = (e) => (e === null || typeof e === "object" ? NaN : !axis ? Number(e) : axis.includes(String(e)) ? axis.indexOf(String(e)) : NaN);
   const unit = axis ? 1 : xStep / 10;
-  let min = { at: axis ? 0 : term.x[0], beside: false };
-  let max = { at: axis ? axis.length - 1 : term.x[term.x.length - 1], beside: false };
+  const [first, last] = axis ? [0, axis.length - 1] : [term.x[0], term.x[term.x.length - 1]];
+  /** @param {unknown} e */
+  const pos = (e) => (!axis ? Number(e) : axis.includes(String(e)) ? axis.indexOf(String(e)) : NaN);
+  /** @param {unknown} e where an end is: none open, a position, or a place's search @returns {number[]} */
+  const at = (e) => (e == null ? [] : typeof e !== "object" ? [pos(e)] : /** @type {any} */ (e).find?.map(pos) ?? [first, last]);
+  const found = term.marks?.found?.find(({ key }) => key === /** @type {any} */ (end)?.name);
+  const spots = found ? [pos(axis ? found.label : found.position)] : at(end);
+  const from = (Math.min(...spots) + Math.max(...spots)) / 2;
+  /** The next snap past ``p`` the way ``dir`` points. @param {number} p @param {1|-1} dir */
+  const past = (p, dir) => clean((dir > 0 ? Math.floor(clean(p / unit)) + 1 : Math.ceil(clean(p / unit)) - 1) * unit);
+  let min = { at: first, beside: false };
+  let max = { at: last, beside: false };
   /** @param {number} p @param {boolean} beside */
-  const below = (p, beside) => { if (p > min.at) min = { at: p, beside }; };
+  const below = (p, beside) => { if (p > min.at) min = { at: Math.min(p, from), beside }; };
   /** @param {number} p @param {boolean} beside */
-  const above = (p, beside) => { if (p < max.at) max = { at: p, beside }; };
+  const above = (p, beside) => { if (p < max.at) max = { at: Math.max(p, from), beside }; };
+  if (declared.points.some((point) => JSON.stringify(point.at) === held)) {
+    below(past(first, 1), false);
+    above(past(last, -1), false);
+  }
   const ends = (/** @type {Declared["rules"][0]} */ rule) => [rule.lo, rule.hi].map((e) => JSON.stringify(e) === held);
   const groups = new Set(declared.rules.filter((rule) => ends(rule).some(Boolean)).map(({ kind }) => GROUP[kind] ?? kind));
   for (const rule of declared.rules) {
     const [lo, hi] = ends(rule);
-    if (lo) above(at(rule.hi) - unit, false);
-    if (hi) below(at(rule.lo) + unit, false);
+    if (lo) above(past(Math.min(...(rule.hi == null ? [last] : at(rule.hi))), -1), false);
+    if (hi) below(past(Math.max(...(rule.lo == null ? [first] : at(rule.lo))), 1), false);
     if (lo || hi || !groups.has(GROUP[rule.kind] ?? rule.kind)) continue;
-    for (const p of [at(rule.lo), at(rule.hi)]) (p <= from ? below : above)(p, true);
+    for (const p of [...at(rule.lo), ...at(rule.hi)]) (p <= from ? below : above)(p, true);
   }
   return { min, max };
 }
