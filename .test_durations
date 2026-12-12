@@ -9716,6 +9716,7 @@
     "tests/test_editor_interaction_views.py::test_a_reaching_rule_draws_each_slice_inside_its_cap[reordered-native-partners7]": 0.054,
     "tests/test_editor_interaction_views.py::test_a_reaching_rule_draws_each_slice_inside_its_cap[stretches-native-partners3]": 1.573,
     "tests/test_editor_interaction_views.py::test_a_reaching_rule_draws_each_slice_inside_its_cap[tensor-native-partners6]": 0.522,
+    "tests/test_editor_interaction_views.py::test_a_tensor_on_one_column_draws_its_two_margins_independently": 0.513,
     "tests/test_editor_interaction_views.py::test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own[gamma-None]": 2.523,
     "tests/test_editor_interaction_views.py::test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own[gamma-smooth]": 2.71,
     "tests/test_editor_interaction_views.py::test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own[grouped-None]": 0.079,

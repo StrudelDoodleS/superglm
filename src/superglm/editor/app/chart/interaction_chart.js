@@ -22,6 +22,8 @@ const CURVES_SHARE = 0.64;
 const GUTTER = 34;
 // Five colours, each solid and then dashed, before a band's mark repeats.
 const BAND_COLOURS = 5;
+// Leave space for both panels even on a short chart with hundreds of levels.
+const MAX_KEY_ROWS = 4;
 
 /** A band as a legend reads it: a number's slice to its figures, a level as it is. @param {string|number} band */
 export function bandText(band) {
@@ -189,12 +191,17 @@ function keyItems(said, labels, left, right) {
   /** @type {{label:string, x:number, row:number}[]} */
   const items = [];
   let [x, row] = [left, 0];
-  [said, ...labels].forEach((label, n) => {
+  for (const [n, label] of [said, ...labels].entries()) {
     const width = (n ? 30 : 8) + label.length * 5.6;
     if (x + width > right && x > left) [x, row] = [left, row + 1];
+    if (row === MAX_KEY_ROWS) {
+      const count = labels.length - n + 1;
+      items.push({ label: `${count} more band${count === 1 ? "" : "s"}`, x: left, row });
+      break;
+    }
     items.push({ label, x, row });
     x += width;
-  });
+  }
   return items;
 }
 
@@ -206,8 +213,9 @@ function keyItems(said, labels, left, right) {
 function drawBandKey(scene, items, y, first = 0) {
   items.forEach(({ label, x, row }, n) => {
     const at = y + 14 * row;
-    if (n) scene.appendChild(el("line", { x1: x, y1: at, x2: x + 16, y2: at, class: "band-line", ...bandMark(first + n - 1) }));
-    text(scene, n ? x + 20 : x, at + 4, label, "legend", "start");
+    const mark = n > 0 && row < MAX_KEY_ROWS;
+    if (mark) scene.appendChild(el("line", { x1: x, y1: at, x2: x + 16, y2: at, class: "band-line", ...bandMark(first + n - 1) }));
+    text(scene, mark ? x + 20 : x, at + 4, label, "legend", "start");
   });
 }
 

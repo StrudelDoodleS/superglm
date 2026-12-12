@@ -188,6 +188,27 @@ def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how)
         assert len(view["series"]) == len(view["bands"]) and len(view["series"][0]) == len(rows)
 
 
+def test_a_tensor_on_one_column_draws_its_two_margins_independently():
+    """Holding the second margin at a band still lets the first range over the grid."""
+    X, _ = _rows()
+    model = sg.SuperGLM(
+        family="gaussian", terms=[sg.s("x", k=6), sg.ti("x", "x")], spline_penalty=0.1
+    ).fit(X, (X.x - 4) ** 2)
+    session = EditorSession.from_model(model)
+    ((key, view),) = interaction_views(session).items()
+    spec = model._interaction_specs[key]
+    beta = np.concatenate([model.result.beta[g.sl] for g in model._groups if g.feature_name == key])
+    x, bands = np.asarray(view["x"]), np.asarray(view["bands"])
+    # Off the diagonal the model cannot take two different values of x in one row.
+    # Use the interaction's design for each slice and predict on the diagonal for the main term.
+    grid = np.stack([spec.transform(x, np.full_like(x, b)) @ beta for b in bands])
+    main = model.predict(pd.DataFrame({"x": bands})) - spec.transform(bands, bands) @ beta
+    assert np.ptp(grid[0]) > 1
+    np.testing.assert_allclose(view["series"], grid, atol=1e-8)
+    expected = grid + main[:, None]
+    np.testing.assert_allclose(view["gap"][1:], expected[1:] - expected[0], atol=1e-8)
+
+
 def test_numeric_interaction_follows_both_inputs_when_the_model_is_refitted_in_place():
     """A refit with different rows updates the horizontal range and the partner percentiles."""
     X, y = _rows(600)

@@ -109,7 +109,7 @@ def reached_payload(session: Any, name: str) -> list[dict[str, Any]] | None:
         bands = partners[partner][0] if partner in partners else _bands(session, key, partner)
         if bands is None:
             return None
-        table = _table(model, key, column, along, partner, bands, mean)
+        table = _table(model, key, column, along, bands, mean)
         partners[partner] = (bands, table + partners[partner][1] if partner in partners else table)
     held = native_log_effect_values(term)
     held = held + sum(table[bands.reference] for bands, table in partners.values())
@@ -138,7 +138,7 @@ def _view(session: Any, key: str) -> dict[str, Any] | None:
         return None
     main = _main(session, key, across, bands)
     constants = main if getattr(spec, "_folds_group_term", False) else None
-    table = _table(model, key, along, axis.values, across, bands, level_constants=constants)
+    table = _table(model, key, along, axis.values, bands, level_constants=constants)
     r, display = bands.reference, display_for(model, key)
     gap = table - table[r] + (main - main[r])[:, None]
     rules = rules_of(spec)
@@ -243,23 +243,25 @@ def _table(
     key: str,
     along: str,
     x: NDArray,
-    across: str,
     bands: Bands,
     mean: NDArray | None = None,
     *,
     level_constants: NDArray | None = None,
 ) -> NDArray:
-    """``f`` on the link scale at every ``x`` of ``along`` and band of ``across``: a row per band.
+    """``f`` on the link scale at every ``x`` of ``along``, one row per partner band.
 
     Each column enters as the fit read it (``resolve_interaction_parent_of``) and is scored as
     ``predict`` scores it, an ``sz`` term's thin levels included.
     """
     spec = model._interaction_specs[key]
     n, m = len(x), len(bands.values)
-    at = {along: np.tile(x, m), across: np.repeat(bands.values, n)}
+    # A tensor can use the same column twice. Its two margins still vary independently.
+    columns = (np.tile(x, m), np.repeat(bands.values, n))
+    if along != str(spec.parent_names[0]):
+        columns = columns[::-1]
     left, right = (
-        resolve_interaction_parent_of(spec, model._specs.get(_term_key(model, key, p)), at[p])[1]
-        for p in map(str, spec.parent_names)
+        resolve_interaction_parent_of(spec, model._specs.get(_term_key(model, key, p)), values)[1]
+        for p, values in zip(map(str, spec.parent_names), columns, strict=True)
     )
     beta = _term_coefficients(model, key)
     table = _score_interaction(spec, left, right, beta, level_constants=level_constants).reshape(

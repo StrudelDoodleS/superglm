@@ -34,7 +34,9 @@ def _session(case):
         model = sg.SuperLSS(family, family.mean(*parts[0]), family.scale(*parts[1]))
         return EditorSession.from_model(model.fit_reml(frame, y), train_data=(frame, y))
     if case == "bands":
-        r = rng.choice([f"b{i:02}" for i in range(40)], 1800)
+        r = rng.choice(
+            [f"Territory {i:02} for private passenger vehicles" for i in range(40)], 1800
+        )
         X, x, band = (
             pd.DataFrame({"x": rng.uniform(0, 10, 1800), "r": r}),
             sg.s("x", k=5),
@@ -67,6 +69,8 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
         opened = {"viewport": VIEWPORT, "first_term": first, "selected_term": first}
         page = _open_session_page(stack, chromium_browser, session, prepare=prepare, **opened)
         chart = page.locator("#chart")
+        if case == "bands":
+            chart.evaluate("s => {s.style.width = '540px'; s.style.height = '360px'}")
         box = chart.bounding_box()
         middle = (box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.35)
         key = next(iter(session.model._interaction_specs))
@@ -82,6 +86,10 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
         elif case == "bands":
             row.click()
             assert chart.locator(".interaction-curves .band-line").count() == 40
+            assert chart.locator(".interaction-gaps .band-line").count() == 39
+            for clip in ("plotClip", "stripClip"):
+                assert float(chart.locator(f"#{clip} rect").get_attribute("height")) > 50
+            assert chart.locator(".legend", has_text="more bands").count() == 1
             edges = chart.locator(".legend").evaluate_all("ns => ns.map((n) => n.getBBox().x)")
             ends = chart.locator(".legend").evaluate_all("ns => ns.map((n) => n.getBBox().width)")
             assert min(edges) >= 0 and max(map(sum, zip(edges, ends))) <= box["width"]
