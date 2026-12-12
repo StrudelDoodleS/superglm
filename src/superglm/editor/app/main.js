@@ -1691,7 +1691,12 @@ const NOT_EDITED = "An interaction is not edited by hand. Its rules are set from
 // An interaction's view: its chart, the tool rail with nothing that edits, and the context bar
 // naming it, its kind, its reference band and its rules.
 function renderInteractionWorkspace(shown, mode) {
-  renderedTerm = null;
+  // Leaving a term ends what ran on it, as moving to another term does.
+  if (renderedTerm !== null) {
+    renderedTerm = null;
+    stopContributionBuild();
+    knotGestures?.reset();
+  }
   renderToolRail(toolRail, {
     mode, handlesAvailable: false, handlesReason: NOT_EDITED, knotsReason: NOT_EDITED, moveReason: NOT_EDITED
   });
