@@ -87,27 +87,9 @@ def _mirror_workflows(root: Path, *, dev_ci: str, compatibility: str) -> None:
 
 
 def _collect_non_browser_nodeids() -> set[str]:
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "tests/",
-            "--collect-only",
-            "-qq",
-            "--no-cov",
-            "-m",
-            "not browser",
-        ],
-        cwd=_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    return {
-        line for line in completed.stdout.splitlines() if line.startswith("tests/") and "::" in line
-    }
+    from scripts.update_test_durations import collect_non_browser_nodeids
+
+    return collect_non_browser_nodeids(_ROOT)
 
 
 def _duration_shortfall(collected: set[str], recorded: dict[str, float]) -> str | None:
@@ -117,12 +99,14 @@ def _duration_shortfall(collected: set[str], recorded: dict[str, float]) -> str 
     whatever it really takes. At 95% the 1,132 tests added by #611 and #612 went
     unrecorded, 4-12% of a CI shard's measured time.
     """
-    missing = sorted(collected - recorded.keys())
-    if len(collected) - len(missing) >= 0.99 * len(collected):
+    from scripts.update_test_durations import duration_coverage
+
+    report = duration_coverage(collected, recorded)
+    if report.meets(0.99):
         return None
     return (
-        f"{len(missing)} of {len(collected)} collected tests have no entry in .test_durations "
-        f"(at most 1% may), for example {', '.join(missing[:3])}. Refresh it from this pull "
+        f"{len(report.missing)} of {report.collected} collected tests have no entry in .test_durations "
+        f"(at most 1% may), for example {', '.join(report.missing[:3])}. Refresh it from this pull "
         "request's own CI run, whose shards upload their per-test times even when they fail: "
         "`uv run python scripts/update_test_durations.py --run <run id>`, then commit "
         ".test_durations. The run id is the number after /actions/runs/ in the link of any of "
@@ -1428,3 +1412,59 @@ def test_the_rerun_filter_reads_either_sign_of_a_starved_job(
     notes = _recorded("annotations_starved.json") if annotated else []
     calls = _rerun_calls(tmp_path, _STARVED_RUN, jobs, {_STARVED_JOB: notes})
     assert any(call[:2] == ["run", "rerun"] for call in calls) == reran
+
+
+_REFRESH_WORKFLOW = _ROOT / ".github/workflows/refresh-test-durations.yml"
+
+
+def test_refresh_durations_workflow_contract_and_safety() -> None:
+    """The auto-refresh workflow fires only after green master push CI (or manual dispatch),
+    uses minimal scoped permissions, checks out master, and never interpolates expressions
+    into shell commands."""
+    from scripts.update_test_durations import DEFAULT_MIN_COVERAGE
+
+    workflow = yaml.safe_load(_REFRESH_WORKFLOW.read_text(encoding="utf-8"))
+    ci = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    triggers = workflow[True]
+    assert triggers["workflow_run"] == {"workflows": [ci["name"]], "types": ["completed"]}
+    assert "workflow_dispatch" in triggers
+    default_min = float(triggers["workflow_dispatch"]["inputs"]["min-coverage"]["default"])
+    assert default_min == DEFAULT_MIN_COVERAGE
+    assert 0.99 < default_min < 1.0
+
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["concurrency"]["cancel-in-progress"] is False
+
+    (job,) = workflow["jobs"].values()
+    assert job["permissions"] == {
+        "actions": "read",
+        "contents": "write",
+        "pull-requests": "write",
+    }
+    for guard in (
+        "github.event_name == 'workflow_dispatch'",
+        "github.event.workflow_run.event == 'push'",
+        "github.event.workflow_run.head_branch == 'master'",
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+    ):
+        assert guard in job["if"]
+
+    checkout = next(step for step in job["steps"] if "actions/checkout@" in step.get("uses", ""))
+    assert checkout["with"]["ref"] == "master"
+    assert checkout["with"]["token"] == "${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}"
+
+    setup_uv = next(step for step in job["steps"] if "astral-sh/setup-uv@" in step.get("uses", ""))
+    assert setup_uv["with"]["enable-cache"] is False
+
+    for step in job["steps"]:
+        if "run" in step:
+            assert "${{" not in step["run"], f"untrusted interpolation in step {step.get('name')!r}"
+
+    refresh_step = next(
+        step for step in job["steps"] if "update_test_durations.py" in step.get("run", "")
+    )
+    assert {"GH_TOKEN", "GH_REPO", "RUN_ID", "MIN_COVERAGE", "DRY_RUN"} <= set(refresh_step["env"])
+    assert (
+        refresh_step["env"]["GH_TOKEN"] == "${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}"
+    )

@@ -1,0 +1,97 @@
+name: Refresh test durations
+
+# CI splits the test suite into four shards using .test_durations, and
+# tests/test_ci_contracts.py fails every branch once .test_durations covers
+# under 99% of collected non-browser tests. After each successful push CI run
+# on master, this workflow checks master's .test_durations coverage against the
+# collected suite using the exact same helper as tests/test_ci_contracts.py.
+# When coverage falls below 99.5% (giving headroom before 99% breaks open
+# branches), it refreshes .test_durations from that green CI run's shard junit
+# artifacts and opens or updates a single pull request on
+# ci/refresh-test-durations. When coverage is already >= 99.5%, it exits
+# without downloading artifacts or touching any branch or pull request.
+#
+# Pull requests opened with GITHUB_TOKEN do not trigger pull_request CI runs
+# automatically (GitHub's loop guard); close/reopen or push to run checks if
+# needed, or review and merge once verified.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: Optional green master CI run id (defaults to the latest green master CI push run)
+        type: string
+      min-coverage:
+        description: Refresh when .test_durations covers less than this fraction of tests (default 0.995)
+        type: string
+        default: "0.995"
+      dry-run:
+        description: Check coverage and compute the refresh without writing or opening a PR
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-test-durations
+  cancel-in-progress: false
+
+jobs:
+  refresh-durations:
+    name: Refresh .test_durations when coverage drops below threshold
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: master
+          token: ${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          enable-cache: false
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install test collection environment
+        run: uv sync --locked --python 3.13 --extra dev --extra bench --extra plotting
+
+      - name: Refresh .test_durations and sync PR if below coverage threshold
+        env:
+          GH_TOKEN: ${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run-id || github.event.workflow_run.id }}
+          MIN_COVERAGE: ${{ inputs.min-coverage || '0.995' }}
+          DRY_RUN: ${{ inputs.dry-run || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            --repo "$GH_REPO"
+            --if-coverage-below "$MIN_COVERAGE"
+            --open-pr
+          )
+          if [[ -n "$RUN_ID" ]]; then
+            args+=(--run "$RUN_ID")
+          else
+            args+=(--latest-master-run)
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          uv run python scripts/update_test_durations.py "${args[@]}"
