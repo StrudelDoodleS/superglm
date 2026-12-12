@@ -152,13 +152,9 @@ def _reads(model) -> tuple[bool, bool]:
         weights = model._model.fit_state.weight_provenance
         return not weights.all_unit or weights.dropped_count > 0, False
     # A Refit reads the retained inputs; the fit's own record only once its rows are released.
-    if model._fit_X_ref is not None:
-        weighted, offset = (
-            model._fit_sample_weight_ref is not None,
-            model._fit_offset_ref is not None,
-        )
-    else:
-        weighted, offset = model._fit_used_weights, model._fit_used_offset
+    retained = model._fit_X_ref is not None
+    weighted = model._fit_sample_weight_ref is not None if retained else model._fit_used_weights
+    offset = model._fit_offset_ref is not None if retained else model._fit_used_offset
     # A smooth of the offset reads one even before the model is fitted.
     return weighted, offset or OFFSET in model._specs
 
