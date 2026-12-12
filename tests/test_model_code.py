@@ -123,7 +123,9 @@ def _lss_settings():
     X, y = _counts()
     family, x = sg.NegativeBinomialLS(), sg.s("x", k=6)
     model = sg.SuperLSS(family, family.mean(x, sg.cat("area")), family.theta(x, intercept=False))
-    return open_case(FitCase(model.fit_reml(X, y, outer="efs", reml_tol=1e-7), X, y, None, None))
+    # A setting recorded as given, a numpy number included.
+    fitted = model.fit_reml(X, y, outer="efs", reml_tol=np.float64(1e-7))
+    return open_case(FitCase(fitted, X, y, None, None))
 
 
 INCREASING = {"kind": "increasing"}
