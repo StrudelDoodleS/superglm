@@ -465,8 +465,7 @@ class _SplineRows:
                     curves.append(stretch_rows(margin, held) * fade[:, None])
             return np.hstack(curves)
 
-        log = self.given is not None
-        rows = _shape_rule_rows.scaled_rows(*self._joint_rows(read, holds), log)
+        rows = self._joint_rows(read, holds)
         widths = [self.n_basis + len(self.points)]
         widths += [(hold.margin or self.spec)._n_basis for hold in holds]
         own, *moved = np.split(rows.A, np.cumsum(widths)[:-1], axis=1)
@@ -481,8 +480,8 @@ class _SplineRows:
 
     def _joint_rows(
         self, read: Callable[[NDArray], NDArray], holds: Sequence[Hold]
-    ) -> tuple[NDArray, NDArray]:
-        """The rules on the curve ``read(x)`` draws: rows ``A >= b`` on its coefficients.
+    ) -> LinearConstraintSet:
+        """The rules on the curve ``read(x)`` draws: rows ``A @ c >= b`` on its coefficients.
 
         Each curve is a spline on the knots of them all, since one on a stretch reaches zero at
         its end as smoothly as at a knot (``_stretch._contact_orders``). So is their sum, whose
@@ -544,7 +543,9 @@ class _SplineRows:
             middle = np.concatenate([np.full(len(each), at) for each, at in capped])
             A += [values, -values]
             b += [self.cap[0] + middle, -self.cap[1] - middle]
-        return np.vstack(A), np.concatenate(b)
+        return _shape_rule_rows.scaled_rows(
+            np.vstack(A), np.concatenate(b), log=self.given is not None
+        )
 
     def bend_rows(self, hold: Hold) -> NDArray:
         """Rows ``W @ Gamma >= 0`` keeping a curvature rule across a held corner's two bends.
@@ -600,18 +601,19 @@ class _OrderedRows(_SplineRows):
             return own, moved, bound
         level, at = self.term._level_differences()
         reads = [self.term._level_differences((hold.lo, hold.hi))[0] for hold in holds]
-        scale = np.max(np.abs([level, *reads]), axis=(0, 2))
-        keep = scale > 0.0
-        level, *reads = (part[keep] / scale[keep, None] for part in (level, *reads))
+        rows = _shape_rule_rows.scaled_rows(
+            np.hstack([level, *reads]), at, log=self.term._level_rules.against
+        )
+        level, *reads = np.hsplit(rows.A, 1 + len(holds))
         return (
             np.vstack([own, level]),
             [np.vstack(pair) for pair in zip(moved, reads, strict=True)],
-            np.concatenate([bound, at[keep] / scale[keep]]),
+            np.concatenate([bound, rows.b]),
         )
 
     def _joint_rows(
         self, read: Callable[[NDArray], NDArray], holds: Sequence[Hold]
-    ) -> tuple[NDArray, NDArray]:
+    ) -> LinearConstraintSet:
         """The same rules at the levels, the only places these slices are read.
 
         A stretch is a set of levels, and its curve steps to zero past the last of them.
@@ -629,7 +631,11 @@ class _OrderedRows(_SplineRows):
                 A.append(rows[(at[:-order] >= first) & (at[order:] <= last)])
         shape = np.vstack(A)
         level, bound = self.term._level_differences(curve=values)
-        return np.vstack([shape, level]), np.concatenate([np.zeros(len(shape)), bound])
+        return _shape_rule_rows.scaled_rows(
+            np.vstack([shape, level]),
+            np.concatenate([np.zeros(len(shape)), bound]),
+            log=self.term._level_rules.against,
+        )
 
 
 class _CapRows:

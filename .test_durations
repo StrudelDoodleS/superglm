@@ -28962,6 +28962,7 @@
     "tests/test_shape_reach.py::test_an_interaction_of_a_column_with_itself_is_refused": 0.027,
     "tests/test_shape_reach.py::test_an_interaction_on_its_own_knots_is_refused": 0.022,
     "tests/test_shape_reach.py::test_an_ordered_cap_reaches_a_held_level_as_it_is_scored": 0.145,
+    "tests/test_shape_reach.py::test_an_ordered_cap_reports_the_same_miss_on_a_whole_or_partial_interaction": 0.092,
     "tests/test_shape_reach.py::test_an_ordered_partner_weighs_the_rule_by_its_levels": 0.22,
     "tests/test_shape_reach.py::test_an_ordered_slope_limit_reaches_at_the_levels_own_distances": 0.214,
     "tests/test_shape_reach.py::test_an_ordered_terms_stretch_and_flat_rules_reach": 0.256,

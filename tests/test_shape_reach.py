@@ -1320,6 +1320,26 @@ def test_ordered_cap_reaches(kind):
     assert reach.min() >= lo - 1e-9 and reach.max() <= hi + 1e-9
 
 
+def test_an_ordered_cap_reports_the_same_miss_on_a_whole_or_partial_interaction():
+    """The flat forces B/A to 1. The reference gives 2, so the floor of 1.90 misses by 90%."""
+    levels = dict(A=0, B=1, C=2.5, D=4, E=7, F=10)
+    df = pd.DataFrame(
+        {"band": np.repeat(list(levels), 61), "b": np.tile(np.linspace(0, 10, 61), 6)}
+    )
+    y = np.where(df.band == "B", 2.0, 1.0)
+    old = sg.SuperGLM(family="gamma", spline_penalty=0, terms=[sg.cat("band", base="A")]).fit(df, y)
+    rule = C.flat.below("B") & C.increasing.above("C") & C.cap(0.95, 1.05, against=old)
+    basis = sg.Spline(
+        kind="ps", knots=[2.5, 7.0], boundary=(0, 10), constraint=rule.with_interactions
+    )
+    band = sg.term("band", sg.OrderedCategorical(values=levels, base="A", basis=basis))
+    b = sg.s("b", kind="ps", k=5)
+    for margin in (band, band.above("B")):
+        terms = [band, b, sg.interaction(margin, b)]
+        with pytest.raises(ValueError, match="The closest misses by 90%"):
+            sg.SuperGLM(family="gamma", spline_penalty=0.01, terms=terms).fit(df, y)
+
+
 @pytest.mark.pins_behaviour
 def test_an_ordered_cap_reaches_a_held_level_as_it_is_scored():
     """Pins that a level held past its range is capped on the bands it is scored at.
