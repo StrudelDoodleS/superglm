@@ -377,6 +377,8 @@ def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(cas
     for term in terms:
         payload = session_payload(session)[term]
         tools, declared = payload["rule_tools"], payload["marks"]["declared"]
+        # A cap's bounds are dragged on the chart only where the curve is drawn on its scale.
+        assert tools["cap_handles"] is (case not in ("mean", "categorical"))
         reach = (
             {"interactions": True} if any(r.get("interactions") for r in declared["rules"]) else {}
         )

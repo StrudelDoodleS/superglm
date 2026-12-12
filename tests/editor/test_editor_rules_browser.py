@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-import pytest
-from tests.editor.test_editor_structure_browser import _box_select_x, _posted, _settled_after_refit
+from contextlib import ExitStack
 
+import pytest
+from tests.editor.conftest import _open_session_page
+from tests.editor.test_editor_structure_browser import _box_select_x, _posted, _settled_after_refit
+from tests.test_editor_rules import CAP, C, _change, _defaults_case, _fit, _model, _open, _rows
+
+import superglm as sg
 from superglm.features.constraint import rules_of
 
 pytest.importorskip("playwright.sync_api")
@@ -120,3 +125,49 @@ def test_a_rule_end_dragged_waits_where_it_was_dropped(open_editor_page):
         with page.expect_response(lambda response: response.request.method == "POST"):
             page.locator("#undoAction").click()
         assert len(session.pending) == 1 and session.pending[0].params["rules"][0]["hi"] < 7
+
+
+@pytest.mark.parametrize("case", ["ends", "bounds", "mean", "against"])
+def test_a_picked_rules_marks_take_the_nearer_press_and_a_cap_off_its_scale_has_none(
+    chromium_browser, case
+):
+    """A rule's ends 10 px apart, or a cap's floor and ceiling, split the room around them at the
+    midpoint, and are drawn in the rule's hue. A cap on a curve shown mean-centred, or against
+    another curve, has no handles to drag."""
+    against = case == "against" and sg.s("x", k=8, constraint=C.cap(0.7, 1.4, against=_fit()))
+    term, session = "x", _open(against and _model(x=against).fit(*_rows()))
+    if case == "mean":
+        session, (term,), *_ = _defaults_case("categorical")
+    ends = {"kind": "increasing", "lo": 4.3, "hi": 4.44}
+    rule = {"ends": ends, "bounds": {"kind": "cap", "bounds": [0.98, 1.02]}, "mean": CAP}.get(case)
+    if rule:
+        session.stage_structural("rules", term, _change(rule))
+    if case == "ends":  # a rule in force, in its kind's hue; the cap waits, in the waiting hue
+        session.refit_pending()
+    with ExitStack() as stack:
+        page = _open_session_page(
+            stack,
+            chromium_browser,
+            session,
+            viewport=None,
+            prepare=None,
+            first_term=term,
+            selected_term=term,
+        )
+        page.locator("#chart .rule-bracket").click()
+        page.locator("#chart .rule.is-picked").wait_for()
+        # Each mark, the one a press at its centre takes, and whether it is in the rule's hue.
+        taken = page.evaluate(
+            """() => {
+                const hue = (node) => getComputedStyle(node).getPropertyValue('--rule-edge');
+                const edge = hue(document.querySelector('#chart .rule.is-picked'));
+                const side = ({ dataset: d }) => d.ruleEnd ?? d.capBound;
+                return [...document.querySelectorAll('#chart .rule-end .place-mark')].map((m) => {
+                    const box = m.getBoundingClientRect();
+                    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+                    return [side(m.parentNode), side(hit.closest('[data-rule-index]')), hue(m) === edge];
+                });
+            }"""
+        )
+        sides = {"ends": ("lo", "hi"), "bounds": ("floor", "ceiling")}.get(case, ())
+        assert taken == [[side, side, True] for side in sides]

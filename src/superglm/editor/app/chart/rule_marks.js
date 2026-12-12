@@ -22,19 +22,20 @@ import { el, line, measureLabel, patchNode, text } from "./svg.js";
 /** @typedef {{rule:RuleMark, span:Span, row:number, moved?:boolean}} Bracket */
 /** @typedef {{list:"rules"|"points", index:number, side:"lo"|"hi"|"at"|null}} Pick */
 /** @typedef {{x:number, y:number, width:number, height:number}} Bounds */
-/** @typedef {{x:number, side:"lo"|"hi", index:number}} RuleEnd a picked rule's typed end, in px */
+/** @typedef {{x:number, side:"lo"|"hi", rule:RuleMark}} RuleEnd a picked rule's typed end, in px */
 /**
  * Where a drag has taken a rule's end or a place, ``end`` as the term declares it and ``side`` as
- * it was picked; or a picked cap's floor (0) or ceiling (1).
- * @typedef {{end:unknown, side:"lo"|"hi"|"at", to:number|string}|{bound:0|1, to:number}} Moved
+ * it was picked and ``kind`` its rule's; or a picked cap's floor (0) or ceiling (1).
+ * @typedef {{end:unknown, side:"lo"|"hi"|"at", to:number|string, kind?:string}|{bound:0|1, to:number}} Moved
  */
 /**
  * What the rule and place layers are drawn from, which chart.js keeps on the svg as `_ruleFrame`:
  * the term as its waiting changes leave its rules, the axis drawn and its scales and ranges, the
- * x tick step, the plot's edges, the brackets in their rows, the pick and a drag's mark.
+ * x tick step, the plot's edges, the brackets in their rows, the pick, a drag's mark and the width
+ * of a digit in its tag.
  * @typedef {{term:TermPayload, view:RuleAxis, brackets:Bracket[], sx:Scale, sy:Scale, plot:Plot,
  *   pick:Pick|null, xMin:number, xMax:number, yMin:number, yMax:number, xStep:number,
- *   moved?:Moved}} RuleFrame
+ *   digit?:number, moved?:Moved}} RuleFrame
  */
 
 /** The height of one row of brackets. */
@@ -316,7 +317,7 @@ export function drawRules(scene, { term, view, brackets, sx, plot, pick }) {
     picked = { x: x0, y: top, width: x1 - x0, height: BRACKET_ROW };
     // An end the fit finds is a place, which the place layer draws already.
     for (const [end, x, side] of /** @type {const} */ ([[rule.lo, ends[0][1], "lo"], [rule.hi, ends[1][1], "hi"]])) {
-      if (end !== null && typeof end !== "object" && x >= plot.left && x <= plot.right) typed.push({ x, side, index: rule.index });
+      if (end !== null && typeof end !== "object" && x >= plot.left && x <= plot.right) typed.push({ x, side, rule });
     }
   }
   const band = (/** @type {number[]} */ [x0, x1], /** @type {string} */ name) =>
@@ -334,9 +335,19 @@ export function drawRules(scene, { term, view, brackets, sx, plot, pick }) {
   return { bounds: picked, ends: typed };
 }
 
-/** A diamond at (x, y) with room around it for the pointer. @param {SVGElement} parent @param {number} x @param {number} y */
-function diamond(parent, x, y) {
-  parent.appendChild(el("rect", { class: "rule-hit", x: x - HIT, y: y - HIT, width: 2 * HIT, height: 2 * HIT }));
+/**
+ * How far along its line a mark at ``c`` takes a press: HIT either side, and up to the midpoint
+ * with any of ``others`` nearer than that, so a press takes the nearer mark.
+ * @param {number} c @param {number[]} others
+ */
+function reach(c, others) {
+  const half = others.map((o) => (o + c) / 2);
+  return [Math.max(c - HIT, ...half.filter((h) => h < c)), Math.min(c + HIT, ...half.filter((h) => h > c))];
+}
+
+/** A diamond at (x, y), and the room ``[x0, x1, y0, y1]`` a press on it takes. @param {SVGElement} parent @param {number} x @param {number} y @param {number[]} [hit] */
+function diamond(parent, x, y, [x0, x1, y0, y1] = [x - HIT, x + HIT, y - HIT, y + HIT]) {
+  parent.appendChild(el("rect", { class: "rule-hit", x: x0, y: y0, width: x1 - x0, height: y1 - y0 }));
   parent.appendChild(el("path", {
     class: "place-mark", "data-popover-middle": "",
     d: `M ${x} ${y - DIAMOND} l ${DIAMOND} ${DIAMOND} l ${-DIAMOND} ${DIAMOND} l ${-DIAMOND} ${-DIAMOND} Z`
@@ -367,6 +378,8 @@ export function drawPlaces(scene, frame, ends = []) {
     });
   const layer = scene.appendChild(el("g", { class: "place-layer" }));
   const rows = spanRows(shown.map(({ middle, half }) => [middle - half, middle + half]));
+  const feet = [...shown, ...ends].map(({ x }) => x);
+  const onAxis = (/** @type {number} */ x) => [...reach(x, feet), plot.bottom - HIT, plot.bottom + HIT];
   /** @type {Bounds|null} */
   let bounds = null;
   shown.forEach(({ x, middle, title, label, body, found, waiting, pick }, i) => {
@@ -381,18 +394,20 @@ export function drawPlaces(scene, frame, ends = []) {
     const picks = pick ? { "data-rule-index": pick.index, "data-rule-list": pick.list, "data-rule-end": String(pick.side) } : {};
     const foot = group.appendChild(el("g", { ...help, ...picks, class: "place-foot", tabindex: 0 }));
     if (found) drawSearch(foot, found, (position) => positionPx(term, view, sx, position), x, plot);
-    diamond(foot, x, plot.bottom);
+    diamond(foot, x, plot.bottom, onAxis(x));
     if (isPicked && pick?.list === "points") bounds = { x: x - 2 * HIT, y: plot.bottom - 2 * HIT, width: 4 * HIT, height: 2 * HIT };
   });
-  for (const { x, side, index } of ends) {
-    const end = layer.appendChild(el("g", { class: `rule-end${picked?.side === side ? " is-picked" : ""}`, "data-rule-index": index, "data-rule-end": side }));
-    diamond(end, x, plot.bottom);
+  for (const { x, side, rule } of ends) {
+    const state = `${rule.waiting ? " is-waiting" : ""}${picked?.side === side ? " is-picked" : ""}`;
+    const end = layer.appendChild(el("g", { class: `rule-end${state}`, "data-kind": ruleKind(rule.label), "data-rule-index": rule.index, "data-rule-end": side }));
+    diamond(end, x, plot.bottom, onAxis(x));
   }
   capBounds(layer, frame);
   if (moved && "end" in moved) {
     const x = sx(Number(axisX(term, view, moved.to, moved.side === "hi" ? -1 : 0)));
-    diamond(layer.appendChild(el("g", { class: "rule-end is-dragging" })), x, plot.bottom);
-    valueTag(layer, x, plot.bottom - VALUE.lift, String(moved.to));
+    // In the hue of what it moves: a rule's end, or a place.
+    diamond(layer.appendChild(el("g", moved.kind ? { class: "rule-end is-dragging", "data-kind": moved.kind } : { class: "is-dragging" })), x, plot.bottom);
+    valueTag(layer, x, plot.bottom - VALUE.lift, String(moved.to), frame);
   }
   return bounds;
 }
@@ -400,35 +415,41 @@ export function drawPlaces(scene, frame, ends = []) {
 /**
  * A picked cap's floor and ceiling: each a diamond on the y-axis, its level dashed across the
  * plot, and the one dragged with its value beside it. One beyond the range drawn is a hollow
- * diamond at the plot's edge, from where it can be dragged in.
+ * diamond at the plot's edge, from where it can be dragged in. None where the curve is not drawn
+ * on the scale the cap holds on (``rule_tools.cap_handles``), or for a cap against another curve,
+ * which is set in code.
  * @param {SVGElement} layer @param {RuleFrame} frame
  */
-function capBounds(layer, { term, sy, plot, pick, moved }) {
-  const cap = pick?.side === null ? /** @type {{kind:string, bounds?:(number|null)[]}[]} */ (term.marks?.declared.rules ?? [])[pick.index] : null;
-  if (cap?.kind !== "cap") return;
-  (cap.bounds ?? []).forEach((bound, i) => {
-    const dragged = moved && "bound" in moved && moved.bound === i ? moved.to : null;
-    const value = dragged ?? bound;
+function capBounds(layer, frame) {
+  const { term, sy, plot, pick, moved } = frame;
+  const cap = pick?.side === null ? /** @type {{kind:string, bounds?:(number|null)[], against?:string}[]} */ (term.marks?.declared.rules ?? [])[pick.index] : null;
+  if (cap?.kind !== "cap" || cap.against || !term.rule_tools?.cap_handles) return;
+  const dragged = moved && "bound" in moved ? moved : null;
+  const values = (cap.bounds ?? []).map((bound, i) => (dragged?.bound === i ? dragged.to : bound));
+  const ys = values.map((value) => (value === null ? NaN : Math.min(Math.max(sy(value), plot.top), plot.bottom)));
+  const waiting = term.marks?.rules.find(({ index }) => index === pick?.index)?.waiting ? " is-waiting" : "";
+  values.forEach((value, i) => {
     if (value === null) return;
-    const y = Math.min(Math.max(sy(value), plot.top), plot.bottom);
-    const beyond = y !== sy(value);
+    const beyond = ys[i] !== sy(value);
     const group = layer.appendChild(el("g", {
-      class: `rule-end cap-bound${beyond ? " is-beyond" : ""}`, "data-rule-index": /** @type {Pick} */ (pick).index, "data-cap-bound": i ? "ceiling" : "floor"
+      class: `rule-end cap-bound${waiting}${beyond ? " is-beyond" : ""}`, "data-kind": "cap", "data-rule-index": /** @type {Pick} */ (pick).index, "data-cap-bound": i ? "ceiling" : "floor"
     }));
-    if (!beyond) line(group, plot.left, y, plot.right, y, "rule-guide");
-    diamond(group, plot.left, y);
-    if (dragged !== null) valueTag(layer, plot.left + 14, y - VALUE.height / 2, dragged.toFixed(2), true);
+    if (!beyond) line(group, plot.left, ys[i], plot.right, ys[i], "rule-guide");
+    diamond(group, plot.left, ys[i], [plot.left - HIT, plot.left + HIT, ...reach(ys[i], ys)]);
+    if (dragged?.bound === i) valueTag(layer, plot.left + 14, ys[i] - VALUE.height / 2, value.toFixed(2), frame, true);
   });
 }
 
 /**
- * A drag's dark tag, centred on ``x`` or, ``fromLeft``, starting there. Its type is monospace, so
- * its width comes from its length with no text measured as it changes.
- * @param {SVGElement} parent @param {number} x @param {number} top @param {string} value @param {boolean} [fromLeft]
+ * A drag's dark tag, centred on ``x`` and kept inside the plot or, ``fromLeft``, starting there.
+ * Its type is monospace, so its width comes from its length and the width of a digit the chart
+ * measured when it drew, with no text measured as it changes.
+ * @param {SVGElement} parent @param {number} x @param {number} top @param {string} value
+ * @param {RuleFrame} frame @param {boolean} [fromLeft]
  */
-function valueTag(parent, x, top, value, fromLeft = false) {
-  const width = value.length * (measureLabel("drag-tag-label", "0000000000") / 10 || 7) + 2 * TAG_PADDING;
-  const left = fromLeft ? x : x - width / 2;
+function valueTag(parent, x, top, value, { plot, digit = 7 }, fromLeft = false) {
+  const width = value.length * digit + 2 * TAG_PADDING;
+  const left = fromLeft ? x : Math.min(Math.max(x - width / 2, plot.left), plot.right - width);
   const group = parent.appendChild(el("g", { class: "drag-tag" }));
   group.appendChild(el("rect", { class: "drag-tag-box", x: left, y: top, width, height: VALUE.height, rx: 3 }));
   text(group, left + width / 2, top + VALUE.height - 5, value, "drag-tag-label", "middle");
