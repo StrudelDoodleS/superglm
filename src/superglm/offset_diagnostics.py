@@ -498,16 +498,13 @@ def _glm_recalibration(
 ) -> _Slope:
     """Maximum likelihood of ``eta = eta_hat + a + gamma * o`` under the GLM's family and link.
 
-    The steps are ``_ascend``'s on ``-deviance / 2``. A pair with tail rows reads each row's
-    log-likelihood, score and observed information at its unclipped ``eta`` (``eta_hat`` too),
-    as the solver does (``clip_rows.tail_rows``), and binomial/log uses its exact unclipped
-    log-likelihood and score; any other reads the clipped mean. A trial leaving what the
-    family and link allow or entering a finite binomial boundary cap on a weighted row
-    (``FamilyLinkPair.boundary_violation``), or whose likelihood float64 cannot hold, has none.
-    The bread is the Jacobian of the score solved (Stefanski and Boos 2002, *Am. Stat.* 56,
-    29-38): ``sum w h z z'``, ``h`` the observed curvature (``_observed_score_and_curvature``),
-    else ``(dmu/deta)^2 / V(mu)``. The meat sums each row's squared score times
-    ``meat_factor`` (``w^2`` prior, ``w`` frequency weights).
+    ``_ascend`` maximizes ``-deviance / 2``. Pairs with ``tail_rows`` or binomial/log read exact
+    unclipped log-likelihood, score and observed information; others read clipped means. Trials
+    failing ``FamilyLinkPair.boundary_violation`` (domain or finite binomial boundary cap on a
+    weighted row) or overflowing float64 have no likelihood. The bread is the score Jacobian
+    (Stefanski and Boos 2002, *Am. Stat.* 56, 29-38): ``sum w h z z'`` with observed curvature
+    ``h`` (``_observed_score_and_curvature``), else ``(dmu/deta)^2 / V(mu)``. The meat sums
+    each row's squared score times ``meat_factor`` (``w^2`` prior, ``w`` frequency weights).
     """
     from superglm._family_link import pair_of
     from superglm.distributions import clip_mu
