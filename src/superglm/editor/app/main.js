@@ -13,7 +13,7 @@ import {
   selectionSpanRange,
   updateChartSelection
 } from "./chart.js";
-import { copyText } from "./clipboard.js";
+import { copyText } from "./views/clipboard.js";
 import {
   declaredOf, foundOrPinned, reaches, ruleChange, ruleIconState, withNumbers, withReach, withoutPick
 } from "./rule_actions.js";
