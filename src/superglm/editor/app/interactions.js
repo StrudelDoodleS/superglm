@@ -1,5 +1,6 @@
 import { fromDisplay, reachableDisplay, shiftDisplay } from "./chart/display.js";
 import { axisSpan } from "./chart/geometry.js";
+import { el } from "./chart/svg.js";
 import { shiftedCurve } from "./chart/ordered_spline.js";
 import { defineMachine } from "./state/machine.js";
 
@@ -110,10 +111,10 @@ export function bindInteractions(context) {
   }
 
   function onPointerDown(event) {
-    const term = context.currentTerm();
-    if (!term) return;
     // A press by the pointer that holds the gesture means that gesture's release was lost.
     if (event.pointerId === gesture.pointerId) moveGesture("cancel");
+    const term = context.currentTerm();
+    if (!term) return;
     const press = pressFor(event, term);
     if (!press || GESTURE.next(gesture.kind, press.event) === null) return;
     if (press.prevent) event.preventDefault();
@@ -142,6 +143,7 @@ export function bindInteractions(context) {
         return;
       case "shift_pressing":
         if (!movedPast(drag.start, point)) return;
+        if (!svg._scale) return moveGesture("cancel");
         moveGesture("slop", panFrom(svg._scale, drag.start));
         panZoomView(context, gesture, point);
         return;
@@ -279,12 +281,14 @@ export function bindInteractions(context) {
   }
 
   const cancel = () => moveGesture("cancel");
+  // Touch pointers are captured implicitly, so a refused second pointer loses its own capture.
+  const lost = (event) => { if (holds(event)) cancel(); };
 
   svg.addEventListener("pointerdown", onPointerDown);
   svg.addEventListener("pointermove", onPointerMove);
   svg.addEventListener("pointerup", onPointerUp);
   svg.addEventListener("pointercancel", cancel);
-  svg.addEventListener("lostpointercapture", cancel);
+  svg.addEventListener("lostpointercapture", lost);
   svg.addEventListener("wheel", onWheel, wheelOptions);
 
   return {
@@ -294,10 +298,12 @@ export function bindInteractions(context) {
       svg.removeEventListener("pointermove", onPointerMove);
       svg.removeEventListener("pointerup", onPointerUp);
       svg.removeEventListener("pointercancel", cancel);
-      svg.removeEventListener("lostpointercapture", cancel);
+      svg.removeEventListener("lostpointercapture", lost);
       svg.removeEventListener("wheel", onWheel, wheelOptions);
       cancelAnimationFrame(wheelFrame);
       wheelFrame = 0;
+      clearTimeout(wheelRest);
+      wheelRest = 0;
       cancel();
     }
   };
@@ -336,7 +342,6 @@ function pointGrab(context, activeTerm, displayIndex) {
       sourceForPoint,
       startValue: displayedTermValue(preview, displayIndex, context),
       indices,
-      values: indices.map((j) => preview.y[j]),
       affectedIndices,
       affectedValues: affectedIndices.map((j) => preview.y[j]),
       delta: 0
@@ -488,13 +493,6 @@ function segmentDistance(point, x0, y0, x1, y1) {
   return Math.hypot(point.x - (x0 + t * dx), point.y - (y0 + t * dy));
 }
 
-function togglePointSelection(selection, index) {
-  const next = new Set(selection);
-  if (next.has(index)) next.delete(index);
-  else next.add(index);
-  return Array.from(next).sort((a, b) => a - b);
-}
-
 function toggleSourceSelection(selection, sourceIndices) {
   const next = new Set(selection);
   const allSelected = sourceIndices.every((index) => next.has(index));
@@ -584,7 +582,7 @@ function valuesForSourceIndices(term, sourceIndices, sourceForMovedDisplayPoint,
 }
 
 function boxNode(className, start) {
-  return svgRect({ class: className, x: start.x, y: start.y, width: 0, height: 0 });
+  return el("rect", { class: className, x: start.x, y: start.y, width: 0, height: 0 });
 }
 
 function drawBox(node, start, point) {
@@ -610,11 +608,11 @@ function drawOrderDropPreview(context, drag) {
   drag.node = null;
   const geometry = orderDropGeometry(term, scale, drag);
   if (!geometry) return;
-  const group = svgNode("g", {
+  const group = el("g", {
     class: "order-drop-preview",
     "data-target-index": drag.targetIndex
   });
-  group.appendChild(svgNode("rect", {
+  group.appendChild(el("rect", {
     class: "order-drop-ghost",
     x: geometry.ghostX,
     y: scale.margin.top,
@@ -623,14 +621,14 @@ function drawOrderDropPreview(context, drag) {
     rx: 5,
     ry: 5
   }));
-  group.appendChild(svgNode("line", {
+  group.appendChild(el("line", {
     class: "order-drop-rail",
     x1: geometry.railX,
     y1: scale.margin.top,
     x2: geometry.railX,
     y2: scale.margin.top + scale.innerH
   }));
-  group.appendChild(svgNode("path", {
+  group.appendChild(el("path", {
     class: "order-drop-arrow",
     d: [
       `M ${geometry.railX - 5} ${scale.margin.top + 8}`,
@@ -848,12 +846,3 @@ function indicesInBox(context, a, b) {
   return indices;
 }
 
-function svgRect(attrs) {
-  return svgNode("rect", attrs);
-}
-
-function svgNode(tag, attrs) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-  return node;
-}

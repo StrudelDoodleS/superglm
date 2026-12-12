@@ -559,6 +559,8 @@ test("a second pointer pressed during a gesture starts nothing, and only the fir
   await chart.send("pointerdown", 2, 2);
   chart.send("pointermove", 2, null, 90);
   await chart.send("pointerup", 2, null, 90);
+  // A touch pointer is captured implicitly, so the refused one loses its own capture.
+  chart.send("lostpointercapture", 2);
   chart.send("pointermove", 1, null, 60);
   await chart.send("pointerup", 1, null, 60);
   // Pointer 1 dragged point 0 to y = 60, which reads 4 on a plot from 0 to 10.
