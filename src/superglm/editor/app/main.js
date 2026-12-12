@@ -370,6 +370,7 @@ const exportDialog = document.getElementById("exportDialog");
 const exportDialogClose = document.getElementById("exportDialogClose");
 const exportDirectory = document.getElementById("exportDirectory");
 const exportOpenDirectory = document.getElementById("exportOpenDirectory");
+const exportCopy = document.getElementById("exportCopy");
 const exportFilename = document.getElementById("exportFilename");
 const exportSave = document.getElementById("exportSave");
 const exportDownload = document.getElementById("exportDownload");
@@ -1025,7 +1026,8 @@ bindExportDialog({
       ? exportOpenDirectory
       : null,
     status: exportStatus,
-    pendingNote: exportPendingNote instanceof HTMLElement ? exportPendingNote : null
+    pendingNote: exportPendingNote instanceof HTMLElement ? exportPendingNote : null,
+    copy: exportCopy instanceof HTMLButtonElement ? exportCopy : null
   },
   saveBlobToFile,
   pendingCount: () => selectPendingSteps(store.getState()).length,

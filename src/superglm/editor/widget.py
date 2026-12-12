@@ -10,6 +10,7 @@ import atexit
 import hashlib
 import html
 import io
+import itertools
 import logging
 import math
 import os
@@ -129,14 +130,22 @@ _EXPORT_MEDIA_TYPES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "final": "application/octet-stream",
     "structure": "application/json",
+    "python": "text/x-python",
 }
 _EXPORT_DEFAULT_FILENAMES = {
     "joblib": "superglm_edited_model.joblib",
     "xlsx": "superglm_rating_tables.xlsx",
     "final": "superglm_final_model.joblib",
     "structure": "superglm_structure.json",
+    "python": "superglm_model.py",
 }
-_EXPORT_SUFFIXES = {"joblib": ".joblib", "xlsx": ".xlsx", "final": ".joblib", "structure": ".json"}
+_EXPORT_SUFFIXES = {
+    "joblib": ".joblib",
+    "xlsx": ".xlsx",
+    "final": ".joblib",
+    "structure": ".json",
+    "python": ".py",
+}
 _EXCEL_NEEDS_TRAINING_DATA = (
     "Excel export requires train_data or retained fit data; "
     "validation/test data are not substituted."
@@ -165,6 +174,8 @@ def _normalise_export_format(format: str) -> str:
         return "final"
     if normalized in {"structure", "json"}:
         return "structure"
+    if normalized in {"python", "py"}:
+        return "python"
     raise EditorValueError(f"Unsupported export format: {format!r}")
 
 
@@ -1360,6 +1371,14 @@ class EditorWidget:
                 revision = self.session.model_revision
                 data = self.session.export_structure().encode("utf-8")
             validation_scope = " ".join(str(said.message) for said in left_out) or None
+        elif canonical_format == "python":
+            with self._lock:
+                revision = self.session.model_revision
+                text = self.session.export_python()
+            data = text.encode("utf-8")
+            # What the text leaves out: its head lines after the first.
+            head = itertools.takewhile(lambda line: line.startswith("# "), text.splitlines()[1:])
+            validation_scope = " ".join(line[2:] for line in head) or None
         elif canonical_format in {"joblib", "final"}:
             model, _source = (
                 self._final_fit_for_export()

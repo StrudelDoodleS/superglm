@@ -907,7 +907,7 @@
     <div class="profile-dialog-head">
       <div>
         <h2 id="exportDialogTitle">Export</h2>
-        <p>Choose a validated Python model, an Excel rating workbook or the model's structure.</p>
+        <p>Choose a validated Python model, an Excel rating workbook, the model's structure or its Python code.</p>
       </div>
       <button id="exportDialogClose" type="button" aria-label="Close export dialog">Close</button>
     </div>
@@ -947,6 +947,14 @@
             <small>Groupings, references, shaped ranges and new levels; no coefficients</small>
           </span>
         </label>
+        <label class="export-format-card">
+          <input type="radio" name="exportFormat" value="python"
+            aria-label="Python code (.py)">
+          <span>
+            <strong>Python code (.py)</strong>
+            <small>The model as code that refits it; no hand edits</small>
+          </span>
+        </label>
       </div>
     </fieldset>
     <div class="export-fields">
@@ -961,6 +969,7 @@
       <button id="exportDownload" class="profile-run" type="button">Download</button>
       <button id="exportSave" class="profile-run" type="button">Save to Kernel Path</button>
       <button id="exportOpenDirectory" type="button">Open Folder</button>
+      <button id="exportCopy" type="button" hidden>Copy</button>
     </div>
     <div id="exportStatus" class="export-status" role="status" aria-live="polite"></div>
   </dialog>

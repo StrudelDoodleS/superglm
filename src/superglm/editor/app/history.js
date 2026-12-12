@@ -7,6 +7,7 @@
 
 import { escapeHTML, fmt } from "./format.js";
 import { SHAPE_NAMES } from "./shapes.js";
+import { copyText } from "./views/clipboard.js";
 import { OPERATION_HELP } from "./views/help_content.js";
 
 /** @typedef {import('./api/contracts.js').TimelineEntry} TimelineEntry */
@@ -132,6 +133,11 @@ export function renderHistory(timeline, node) {
 export function bindHistory(node, { onNote }) {
   /** @param {MouseEvent} event */
   function onClick(event) {
+    const copy = event.target instanceof Element ? event.target.closest(".history-python-copy") : null;
+    if (copy instanceof HTMLElement && node.contains(copy)) {
+      void copyPython(copy);
+      return;
+    }
     const button = event.target instanceof Element
       ? event.target.closest(".history-note-edit")
       : null;
@@ -237,7 +243,25 @@ function historyItem(entry, takesUndo) {
     + `<div class="history-body"><div class="history-label">${escapeHTML(entryMessage(entry, status))}</div>`
     + `<div class="history-meta">${parameterChip(entry)}${escapeHTML(entryMeta(entry, status))}</div></div>`
     + `${chip}<div class="history-stamp">${stamp}</div>${id ? noteButton(note) : ""}</div>`
-    + `${noteHTML}</li>`;
+    + `${noteHTML}${pythonBlock(entry)}</li>`;
+}
+
+/**
+ * A structural change's term as Python, closed, with a copy button.
+ * @param {TimelineEntry} entry
+ */
+function pythonBlock(entry) {
+  const python = entry.params?.python;
+  if (typeof python !== "string" || !python) return "";
+  return `<details class="history-python"><summary>Python</summary>`
+    + `<pre>${escapeHTML(python)}</pre>`
+    + `<button class="history-python-copy" type="button">Copy</button></details>`;
+}
+
+/** Copy a History entry's Python, and say on its button whether it was copied. @param {HTMLElement} button */
+async function copyPython(button) {
+  const python = button.closest(".history-python")?.querySelector("pre")?.textContent ?? "";
+  button.textContent = await copyText(python) ? "Copied" : "Copying was blocked; select the text";
 }
 
 /**

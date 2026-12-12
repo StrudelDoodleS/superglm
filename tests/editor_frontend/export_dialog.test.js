@@ -434,3 +434,42 @@ test("Structure (JSON) downloads and saves the structure file with its own defau
   assert.equal(fixture.status.textContent, "Saved s.json. Leaves out é.");
   binding.destroy();
 });
+
+test("Python code (.py) downloads under its own name, and Copy puts its text on the clipboard", async () => {
+  const fixture = exportFixture();
+  const python = new FakeElement("python");
+  const copy = new FakeElement();
+  fixture.nodes.formatInputs.push(python);
+  const copied = [];
+  Object.defineProperty(globalThis.navigator, "clipboard", {
+    configurable: true,
+    value: { async writeText(text) { copied.push(text); } },
+  });
+  const binding = bindExportDialog({ ...fixture.context, nodes: { ...fixture.nodes, copy } });
+  await fixture.action.emit("click");
+  assert.equal(copy.hidden, true);
+  fixture.joblib.checked = false;
+  python.checked = true;
+  await python.emit("change");
+  assert.equal(copy.hidden, false);
+  assert.equal(fixture.filename.value, "superglm_model.py");
+
+  await fixture.download.emit("click");
+  assert.deepEqual(fixture.blobPaths, ["/download_export?format=python&filename=superglm_model.py"]);
+  assert.equal(fixture.saved[0].metadata.description, "Python code (.py)");
+
+  // What the text leaves out is said beside the copy, as beside a download.
+  fixture.client.requestBlob = async (path) => ({
+    ...blobResponse({ validation: "Hand%20edits%20to%20x." }),
+    async text() { return `${path}: the text`; },
+  });
+  await copy.emit("click");
+  assert.deepEqual(copied, ["/download_export?format=python: the text"]);
+  assert.equal(fixture.status.textContent, "Copied the Python code. Hand edits to x.");
+  globalThis.navigator.clipboard.writeText = async () => { throw new Error("denied"); };
+  await copy.emit("click");
+  assert.equal(fixture.status.textContent, "Copying was blocked here; download the file instead.");
+  delete globalThis.navigator.clipboard;
+  binding.destroy();
+  assert.equal(copy.listenerCount("click"), 0);
+});

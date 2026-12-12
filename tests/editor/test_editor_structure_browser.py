@@ -528,6 +528,39 @@ def test_history_lists_waiting_changes_above_applied_ones_with_ids_and_notes(ope
         assert note in page.locator("#historyFrame .history-section.applied").text_content()
 
 
+# Records what the page copies, in place of the clipboard the test browser does not give.
+RECORD_COPIES = """(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async text => { window.__copied.push(text); } },
+    });
+})()"""
+
+
+def test_export_python_copies_the_text_and_history_copies_a_change(open_editor_page):
+    with open_editor_page() as (page, session):
+        session.stage_structural("shape", "curve", {"lo": 6.0, "hi": 8.0, "degree": 1})
+        _reload_editor(page, "curve")
+        page.evaluate(RECORD_COPIES)
+        page.locator("#historyTab").click()
+        block = page.locator("#historyFrame .history-python")
+        block.wait_for()
+        assert block.get_attribute("open") is None
+        block.locator("summary").click()
+        block.get_by_role("button", name="Copy").click()
+        block.get_by_role("button", name="Copied").wait_for()
+        assert page.evaluate("() => window.__copied") == [session.pending[0].params["python"]]
+
+        page.locator("#exportAction").click()
+        page.get_by_role("radio", name="Python code (.py)").check()
+        page.locator("#exportCopy").click()
+        page.wait_for_function("() => window.__copied.length === 2")
+        assert page.evaluate("() => window.__copied[1]") == session.export_python()
+        status = page.locator("#exportStatus").text_content()
+        assert status.startswith("Copied the Python code. 1 change waiting for Refit is not")
+
+
 # Holds each /note request in the page until the test releases it, so a click
 # provably lands while a History note is still saving.
 HOLD_NOTES = """(() => {
@@ -917,7 +950,7 @@ def test_new_levels_goes_into_the_structure_file_and_undo_takes_it_back(
         cards = page.locator(".export-format-card")
         cards.last.wait_for(state="visible")
         rows = Counter(round(card.bounding_box()["y"]) for card in cards.all())
-        assert sorted(rows.values()) == [2, 2], "four cards on two rows, none alone"
+        assert sorted(rows.values()) == [2, 3], "five cards on two rows, none alone"
         page.get_by_role("radio", name="Structure (JSON)").check()
         assert page.locator("#exportFilename").input_value() == "superglm_structure.json"
         page.locator("#exportDirectory").fill(str(tmp_path))
