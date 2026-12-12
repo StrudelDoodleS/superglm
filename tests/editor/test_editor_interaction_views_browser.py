@@ -11,7 +11,7 @@ import pytest
 from tests.editor.conftest import _browser_rows, _open_session_page
 
 import superglm as sg
-from superglm.editor import EditorSession
+from superglm.editor import EditorSession, payloads
 
 pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.browser
@@ -50,6 +50,29 @@ def _session(case):
     terms = [curve, territory, sg.term("age_band", order), long, sg.interaction(curve, territory)]
     model = sg.SuperGLM(family="poisson", terms=terms)
     return EditorSession.from_model(model.fit(frame, rng.poisson(np.exp(eta)).astype(float)))
+
+
+def test_partner_keys_leave_the_ruled_term_room_to_draw(chromium_browser, monkeypatch):
+    """All slices stay visible when the keys together would cover a short chart."""
+    session = _session("looked at")
+    # Exercise the renderer without fitting the Cartesian product of six large factors.
+    curves = payloads.reached_payload(session, "curve")[0]["series"] * 4
+    labels = [f"territory_with_long_name_{i}" for i in range(len(curves))]
+    many = [{"partner": f"area{i}", "bands": labels, "series": curves} for i in range(6)]
+    monkeypatch.setattr(
+        payloads, "reached_payload", lambda _, name: many if name == "curve" else None
+    )
+    with ExitStack() as stack:
+        opened = {"viewport": VIEWPORT, "first_term": "curve", "selected_term": "curve"}
+        page = _open_session_page(stack, chromium_browser, session, prepare=None, **opened)
+        chart = page.locator("#chart")
+        chart.evaluate("s => {s.style.width = '540px'; s.style.height = '360px'}")
+        page.wait_for_function(
+            "() => document.querySelector('#chart').viewBox.baseVal.height === 360"
+        )
+        assert chart.locator(".reached-line").count() == 240
+        assert float(chart.locator("#plotClip rect").get_attribute("height")) > 100
+        assert chart.locator(".legend", has_text="2 more partners").count() == 1
 
 
 @pytest.mark.parametrize("case", ["looked at", "lss", "bands"])

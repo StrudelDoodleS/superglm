@@ -238,14 +238,27 @@ export function readoutAt(view, scale, pointerX) {
   return { i, x, top: margin.top, bottom, lines: kept };
 }
 
-/** The key's text for each partner's slices. @param {ReachedSlices[]} reached @param {number} left @param {number} right */
-function reachedKeys(reached, left, right) {
-  return reached.map(({ partner, bands }) => keyItems(`With ${partner}:`, bands.map(bandText), left, right));
-}
-
-/** The rows the slices' keys take between `left` and `right`. @param {ReachedSlices[]} reached @param {number} left @param {number} right */
-export function reachedKeyRows(reached, left, right) {
-  return reachedKeys(reached, left, right).reduce((rows, items) => rows + items[items.length - 1].row + 1, 0);
+/**
+ * All partners share the same space. When their keys together would overflow,
+ * show a count per partner and use the final row to count any remaining partners.
+ * @param {ReachedSlices[]} reached @param {number} left @param {number} right
+ */
+export function reachedKeyLayout(reached, left, right) {
+  const keys = [];
+  let rows = 0;
+  for (const { partner, bands } of reached) {
+    const items = keyItems(`With ${partner}:`, bands.map(bandText), left, right);
+    rows += items[items.length - 1].row + 1;
+    if (rows > MAX_KEY_ROWS + 1) {
+      const labels = reached.slice(0, MAX_KEY_ROWS).map(({ partner, bands }) =>
+        `With ${partner}: ${bands.length} band${bands.length === 1 ? "" : "s"}`);
+      const rest = reached.length - labels.length;
+      if (rest) labels.push(`${rest} more partner${rest === 1 ? "" : "s"}`);
+      return { rows: labels.length, keys: labels.map(label => [{ label, x: left, row: 0 }]) };
+    }
+    keys.push(items);
+  }
+  return { rows, keys };
 }
 
 /**
@@ -253,17 +266,20 @@ export function reachedKeyRows(reached, left, right) {
  * the plot: "With Area:", then each band beside its slice's mark, wrapped to the width. The marks
  * run on across the partners, so no two slices share one until ten are drawn.
  * @param {Element} scene @param {ReachedSlices[]} reached @param {number[]} x
- * @param {(v:number)=>number} sx @param {(v:number)=>number} sy @param {{left:number, right:number, top:number}} key
+ * @param {(v:number)=>number} sx @param {(v:number)=>number} sy @param {ReturnType<typeof reachedKeyLayout>} key
  */
 export function drawReached(scene, reached, x, sx, sy, key) {
   const layer = scene.appendChild(el("g", { class: "reached-layer", "clip-path": "url(#plotClip)" }));
   let [first, row] = [0, 0];
-  reachedKeys(reached, key.left, key.right).forEach((items, n) => {
-    reached[n].series.forEach((values, b) => {
+  reached.forEach(({ bands, series }, n) => {
+    series.forEach((values, b) => {
       layer.appendChild(el("path", { d: curveString(x, values, sx, sy), class: "reached-line", ...bandMark(first + b) }));
     });
-    drawBandKey(scene, items, key.top + 14 * row, first);
-    first += reached[n].bands.length;
-    row += items[items.length - 1].row + 1;
+    const items = key.keys[n];
+    if (items) {
+      drawBandKey(scene, items, 27 + 14 * row, first);
+      row += items[items.length - 1].row + 1;
+    }
+    first += bands.length;
   });
 }
