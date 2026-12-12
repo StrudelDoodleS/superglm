@@ -8,18 +8,28 @@ cannot take.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
+import numpy as np
+
 from superglm._frame import as_eager_frame
 from superglm.editor._types import EditableTerm
+from superglm.editor.display import display_for
 from superglm.editor.errors import EditorValueError
 from superglm.editor.knots import _hosted, _numeric_declaration
 from superglm.editor.lss.rules import as_drawn, declared_data, drawn_text, end_data
-from superglm.editor.lss.view import column_of
+from superglm.editor.lss.view import column_of, interaction_users
+from superglm.features._shape_rule_rows import (
+    _CAP_INTERVALS,
+    inside_coefficients,
+    refined_derivative_rows,
+)
 from superglm.features.categorical import Categorical
-from superglm.features.change_point import ChangePoint
+from superglm.features.change_point import ChangePoint, change_point
 from superglm.features.constraint import (
+    Constraint,
     ConstraintRules,
     declared_rules,
     place_key,
@@ -27,7 +37,7 @@ from superglm.features.constraint import (
     read_rule,
 )
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
-from superglm.features.points import with_point
+from superglm.features.points import columns, points_of, with_point
 from superglm.features.rebuild import (
     base_names_level,
     pristine_basis,
@@ -35,6 +45,7 @@ from superglm.features.rebuild import (
     rebuilt_categorical,
     source_spline,
 )
+from superglm.model_code import term_block
 from superglm.terms import declaration_text
 
 _NOT_RULED = (
@@ -44,6 +55,17 @@ _NOT_RULED = (
 _FORM = "Give each rule its kind and numbers, and each jump or kink its place."
 _AGAINST = "A cap against another curve is set in code."
 _RANGES = "{term!r} has shaped ranges, which take no rule, jump or kink; undo the ranges first."
+_SHRUNK = "{term!r} shrinks (Shrink, in the Knots tool), which takes no rule, jump or kink; turn Shrink off first."
+_ADDS = (
+    "{term!r} adds to the prediction rather than multiplying it, so a cap or step limit has no "
+    "relativity to hold; fit the model with a log link to set one."
+)
+_FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
+_STRETCH = "Select a stretch of at least two points."
+_FLAT_STRETCH = "Select the stretch to hold flat."
+_STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
+# A log relativity this close to 0 is a relativity of 1 but for rounding.
+_FLAT = 1e-9
 
 
 def rules_feature_spec(
@@ -95,6 +117,108 @@ def rules_feature_spec(
         "label": f"{'; '.join(said) or 'the same rules'} in {name}",
         "message": f"The rules of {name} were changed in the editor and the full model was refit.",
     }
+
+
+def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any]:
+    """What the palette's Rules row offers on ``term`` as its waiting changes leave it.
+
+    ``kinds`` are the rules it takes and ``refused`` why one of them is off; ``points`` whether
+    it takes a jump or a kink; ``reaches`` whether an interaction uses it. ``defaults`` are a
+    cap and a step limit its fit already meets (``_defaults``), ``say`` the sentences for a
+    selection an icon cannot use, and ``python`` the term's declaration.
+    """
+    name, spec = term.name, model._specs[term.name] if draft_spec is None else draft_spec
+    source = None if isinstance(spec, Categorical) else source_spline(spec)
+    reason = None if source is not None or isinstance(spec, Categorical) else _NOT_RULED
+    if source is not None and source.polynomial_ranges:
+        reason = _RANGES.format(term=name)
+    elif source is not None and source.select:
+        reason = _SHRUNK.format(term=name)
+    if reason is not None:
+        return {"available": False, "reason": reason}
+    stretch = not isinstance(spec, Categorical)
+    defaults = _defaults(model, term, model._specs[name], stretch)
+    refused = {} if defaults["cap"] else {"cap": _FLAT_AT_ONE}
+    if display_for(model, name).link not in ("log", "floored_log"):
+        refused = dict.fromkeys(("cap", "max_step"), _ADDS.format(term=name))
+    return {
+        "available": True,
+        "kinds": [*(_STRETCH_KINDS if stretch else ()), "cap", *(("max_step",) if stretch else ())],
+        "refused": refused,
+        "points": stretch and term.levels is None,
+        "reaches": bool(interaction_users(model, name)),
+        "defaults": defaults,
+        "say": {"stretch": _STRETCH, "flat": _FLAT_STRETCH, "found": _found_refusal()},
+        "python": term_block(column_of(model, name), spec),
+    }
+
+
+def _found_refusal() -> str:
+    """The library's sentence for a step limit that ends at a place the fit finds."""
+    try:
+        Constraint.fit.max_step(0.1, per=1).below(change_point())
+    except ValueError as exc:
+        said = str(exc).split(": ", 1)[-1]
+        return said[0].upper() + said[1:] + "."
+    raise AssertionError("the library takes a step limit that ends at a change point")
+
+
+def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
+    """The tightest cap and step limit the fit meets, rounded outward, on the curve drawn.
+
+    Each is measured by the rows the library holds it with: a spline's on its coefficients
+    (``inside_coefficients`` for a cap, ``refined_derivative_rows`` for a step, the curve
+    itself beside them), a level's on its relativity, which is 1 at the base, an ordered term's
+    step on neighbouring bands. A side the curve never leaves 1 on is open, and a step it never takes
+    is 0.01; ``per`` is one unit of the input, shorter where the curve rises tenfold in one.
+    """
+    curve = np.asarray(term.original_log_effect, dtype=np.float64)
+    if term.levels is not None:
+        heights, order = curve, getattr(spec, "_level_to_value", {})
+        specials = set(getattr(spec, "_special_raw", None) or ())
+        smooth = sorted(
+            (order.get(level, i), height)
+            for i, (level, height) in enumerate(zip(term.levels, heights, strict=True))
+            if level not in specials
+        )
+        slopes, per = np.diff([h for _, h in smooth]), None
+    else:
+        basis = np.asarray(spec._raw_basis_matrix(term.x))
+        drawn = np.column_stack([basis, columns(spec, term.x)]) if points_of(spec) else basis
+        c = np.linalg.lstsq(drawn, curve, rcond=None)[0][: basis.shape[1]]
+        ends = spec._knots, spec.degree, spec._lo, spec._hi
+        heights = np.append(inside_coefficients(*ends, intervals=_CAP_INTERVALS)[0] @ c, curve)
+        slopes = refined_derivative_rows(*ends[:2], 1, *ends[2:]) @ c
+        steep = float(np.max(np.abs(slopes)))
+        per = 1.0 if steep <= math.log(10) else _outward(math.log(10) / steep, up=False)
+    sides = [None if abs(side) <= _FLAT else math.exp(side) for side in _extremes(heights)]
+    cap = None if sides == [None, None] else as_drawn(model, term.name, Constraint.fit.cap(*sides))
+    data = {"cap": cap and [side and _outward(side, up=i == 1) for i, side in enumerate(cap.bounds)]}
+    if stretch:
+        bottom, top = (side * (per or 1.0) for side in _extremes(slopes))
+        rule = Constraint.fit.max_step(
+            np.expm1(top) if top > 0 else 0.01, -np.expm1(bottom) if bottom < 0 else 0.01, per=per
+        )
+        up, down = as_drawn(model, term.name, rule).bounds
+        data["max_step"] = {"bounds": [_outward(up, up=True), _below_one(down)], "per": per}
+    return data
+
+
+def _extremes(values) -> tuple[float, float]:
+    """The least and greatest of ``values`` and 0."""
+    return float(np.min(values, initial=0.0)), float(np.max(values, initial=0.0))
+
+
+def _outward(x: float, *, up: bool) -> float:
+    """``x``, positive, to two significant figures, rounded up or down."""
+    step = 10.0 ** (math.floor(math.log10(x)) - 1)
+    return float(f"{(math.ceil if up else math.floor)(x / step) * step:.2g}")
+
+
+def _below_one(down: float) -> float:
+    """A fall ``down`` < 1 rounded up and kept below 1: ``1 - down`` to two figures, down."""
+    kept = _outward(1.0 - down, up=False)
+    return round(1.0 - kept, 1 - math.floor(math.log10(kept)))
 
 
 def _texts(model, name: str, spec) -> list[str]:

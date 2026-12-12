@@ -9,6 +9,7 @@ from superglm.editor import EditorSession
 from superglm.editor.lss.display import INVERSE_THETA
 from superglm.editor.lss.rules import point_payload
 from superglm.editor.payloads import session_payload
+from superglm.editor.rules import rule_tools
 from tests._lss_editor_fixtures import FitCase, open_case
 
 C = sg.Constraint.fit
@@ -107,3 +108,36 @@ def test_a_term_says_whether_the_fit_holds_its_curve_to_its_rules(lss):
     # y falls and then rises in x, and rises throughout in z.
     held = {name.removeprefix("mean:"): term["marks"]["held"] for name, term in payload.items()}
     assert held == {"x": True, "z": False}
+
+
+def test_each_mark_names_its_rule_and_each_term_says_which_rules_it_takes():
+    """A bracket and a diamond name their item among those declared, which the drawn order is not.
+
+    The band's stretch rule is not drawn on levels out of its order, and the found jump is drawn
+    after the typed kink.
+    """
+    X, y = _rows()
+    X["area"] = np.random.default_rng(5).choice(list("PQR"), len(X))
+    basis = sg.Spline(kind="cr", k=4, constraint=C.increasing.within("C", "B") & C.cap(0.5, 2.0))
+    grouping = sg.collapse_levels(X.band, groups={"E+D": ["E", "D"]})
+    band = sg.OrderedCategorical(order=list("EDCBA"), basis=basis, grouping=grouping)
+    z = sg.s("z", k=6).jump(at=sg.change_point(within=(3, 5))).kink(at=7)
+    terms = [sg.term("band", band), z, sg.s("x", k=6), sg.cat("area")]
+    session = EditorSession.from_model(sg.SuperGLM(family="gamma", terms=terms).fit(X, y))
+    payload = session_payload(session)
+    assert [rule["index"] for rule in payload["band"]["marks"]["rules"]] == [1]
+    assert [point["index"] for point in payload["z"]["points"]] == [1, 0]
+    tools = {name: term["rule_tools"] for name, term in payload.items()}
+    assert tools["area"]["kinds"] == ["cap"] and "max_step" in tools["band"]["kinds"]
+    assert (tools["band"]["points"], tools["z"]["points"]) == (False, True)
+    assert tools["z"]["python"].endswith(".kink(at=7)")
+
+    flat = session.terms["area"].copy()
+    flat.original_log_effect = np.zeros(3)
+    said = "The curve is flat at 1; a cap would hold nothing."
+    assert rule_tools(session.model, flat)["refused"] == {"cap": said}
+    session.stage_structural("shape", "x", {"lo": 3, "hi": 5, "degree": 0})
+    assert "has shaped ranges" in session_payload(session)["x"]["rule_tools"]["reason"]
+    added = sg.SuperGLM(family="gaussian", terms=[sg.s("x", k=6)]).fit(X, y)
+    refused = session_payload(EditorSession.from_model(added))["x"]["rule_tools"]["refused"]
+    assert set(refused) == {"cap", "max_step"} and "adds to the prediction" in refused["cap"]

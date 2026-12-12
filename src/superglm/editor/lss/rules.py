@@ -168,11 +168,14 @@ def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
         found = found_change_points(model._fitted)
     else:
         found = reports(model)
+    placed = [
+        (i, rule)
+        for i, declared in enumerate(declared_rules(model._specs[name]))
+        for rule in _placed(model, ConstraintRules((declared,)))
+    ]
     return {
         # A path fit searches for no change point.
-        "rules": _marks(
-            model, term, (r for r in _fitted_rules(model, name) if not r.change_points)
-        ),
+        "rules": _marks(model, term, ((i, r) for i, r in placed if not r.change_points)),
         "held": _held(model, name),
         "found": [
             report.to_dict()
@@ -196,28 +199,31 @@ def waiting_marks(
     if asked == in_force:
         return {}
     rules: list[dict[str, Any]] = []
-    for rule, data in zip(declared_rules(draft), asked["rules"], strict=True):
-        alone = ConstraintRules((rule,))
+    for i, (rule, data) in enumerate(zip(declared_rules(draft), asked["rules"], strict=True)):
         if data in in_force["rules"]:
-            rules += _marks(model, term, _placed(model, alone))
+            rules += _marks(model, term, ((i, r) for r in _placed(model, ConstraintRules((rule,)))))
         else:
-            rules += ({**mark, "waiting": True} for mark in _marks(model, term, alone))
+            rules += ({**mark, "waiting": True} for mark in _marks(model, term, [(i, rule)]))
     landed = {search["key"]: search["position"] for search in marks["found"]}
     drawn = {(point["kind"], point["at"]): point for point in shown.get("points", ())}
     points = []
-    for data in asked["points"]:
+    for i, data in enumerate(asked["points"]):
         at = data["at"]
         kept = drawn.get((data["kind"], landed.get(at["name"]) if isinstance(at, dict) else at))
-        points.append(kept if kept and data in in_force["points"] else {**data, "waiting": True})
+        mark = kept if kept and data in in_force["points"] else {**data, "waiting": True}
+        points.append({**mark, "index": i})
     ends = [end for item in (*asked["rules"], *asked["points"]) for end in item.values()]
     names = {end["name"] for end in ends if isinstance(end, dict)}
     found = [search for search in marks["found"] if search["key"] in names]
     return {"marks": {**marks, "rules": rules, "found": found, "declared": asked}, "points": points}
 
 
-def _marks(model: Any, term: EditableTerm, rules: Iterable[ConstraintSpec]) -> list[dict[str, Any]]:
+def _marks(
+    model: Any, term: EditableTerm, rules: Iterable[tuple[int, ConstraintSpec]]
+) -> list[dict[str, Any]]:
     """Each rule's bracket: its ``text``, as the context bar's, the ``label``, which is the text
-    without the stretch, and the stretch's ends (``end_data``).
+    without the stretch, the stretch's ends (``end_data``) and the ``index`` of the rule it
+    draws among those the term declares.
 
     A rule on a stretch is left out where the term's levels are not drawn in its order.
     """
@@ -233,10 +239,24 @@ def _marks(model: Any, term: EditableTerm, rules: Iterable[ConstraintSpec]) -> l
             "label": text(replace(rule, lo=None, hi=None)),
             "lo": end_data(rule.lo, term),
             "hi": end_data(rule.hi, term),
+            "index": index,
         }
-        for rule in rules
+        for index, rule in rules
         if in_order or rule.lo is None is rule.hi
     ]
+
+
+def point_index(marks: Mapping[str, Any], kind: str, at: Any) -> int | None:
+    """Which of the points ``marks`` declares the fit placed as a ``kind`` at ``at``."""
+    landed = {search["key"]: search["position"] for search in marks["found"]}
+    for i, point in enumerate(marks["declared"]["points"]):
+        end = point["at"]
+        if (
+            point["kind"] == kind
+            and (landed.get(end["name"]) if isinstance(end, dict) else end) == at
+        ):
+            return i
+    return None
 
 
 def end_data(x: Any, term: EditableTerm) -> float | str | dict[str, Any] | None:

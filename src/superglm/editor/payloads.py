@@ -23,7 +23,14 @@ from superglm.editor.knots import knots_payload, pending_knots
 from superglm.editor.lss import is_lss, lss_term_fields
 from superglm.editor.lss.availability import lss_availability
 from superglm.editor.lss.display import lss_history_fields
-from superglm.editor.lss.rules import marks_payload, point_payload, rule_payload, waiting_marks
+from superglm.editor.lss.rules import (
+    marks_payload,
+    point_index,
+    point_payload,
+    rule_payload,
+    waiting_marks,
+)
+from superglm.editor.rules import rule_tools
 from superglm.editor.shapes import shape_payload, waiting_ranges
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, term_from_inference
@@ -110,9 +117,14 @@ def session_payload(
             term_payload["display"] = display.to_payload()
         if "points" in term.metadata:
             term_payload["points"] = [
-                point_payload(TermPoint(**point), display) for point in term.metadata["points"]
+                {
+                    **point_payload(TermPoint(**point), display),
+                    "index": point_index(term_payload["marks"], point["kind"], point["at"]),
+                }
+                for point in term.metadata["points"]
             ]
         draft = _draft(session, name)
+        term_payload["rule_tools"] = rule_tools(session.model, term, draft)
         if draft is not None:
             waiting = waiting_marks(session.model, term, draft, term_payload)
             term_payload["pending"].update(waiting)

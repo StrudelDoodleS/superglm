@@ -35,11 +35,11 @@ def _rows(n=1500):
     return X, rng.gamma(4.0, mean / 4.0)
 
 
-def _model(**declared):
+def _model(tol=1e-6, **declared):
     band = sg.OrderedCategorical(order=list("ABCDE"), basis=sg.Spline(kind="ps", k=6))
     terms = {"x": sg.s("x", k=8), "z": sg.s("z", k=8), "area": sg.cat("area")}
     terms = terms | {"band": sg.term("band", band)} | declared
-    return sg.SuperGLM(family="gamma", spline_penalty=1.0, terms=list(terms.values()))
+    return sg.SuperGLM(family="gamma", spline_penalty=1.0, tol=tol, terms=list(terms.values()))
 
 
 @functools.cache
@@ -295,3 +295,36 @@ def test_a_cap_is_refused_where_the_curve_is_not_a_relativity(term):
         session = _open(sg.SuperGLM(family="gaussian", terms=terms).fit(X, y))
     with pytest.raises(EditorValueError, match="needs? a log link"):
         session.stage_structural("rules", term, _change(CAP))
+
+
+@pytest.mark.parametrize("lss", [False, True])
+def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(lss):
+    """The defaults the Rules row stages for a cap and a step limit do not bind.
+
+    The curve rises steeply over a short stretch, where the library's rows bound a step more
+    tightly than the drawn curve's slope. Fitted to 1e-12: at the default tolerance a fit held to
+    a cap that never binds still lands about 1e-5 from one without it.
+    """
+    if lss:
+        case, terms = _lss(), ["mean:x", "theta:x", "mean:area"]
+        X, session = case.X, open_case(case)
+    else:
+        X, y = _rows(3000)
+        y = y * np.exp(1.2 / (1 + np.exp(-(X.x - 6) / 0.08)))
+        model = _model(1e-12, x=sg.s("x", k=20)).fit(X, y)
+        terms, session = ["x", "band", "area"], EditorSession.from_model(model, train_data=(X, y))
+
+    def predicted():
+        model = session.model
+        return model.predict(X) if not lss else model._fitted.predict_parameters(X)
+
+    before = predicted()
+    for term in terms:
+        defaults = session_payload(session)[term]["rule_tools"]["defaults"]
+        step = defaults.get("max_step")
+        rules = [{"kind": "cap", "bounds": defaults["cap"]}]
+        rules += [{"kind": "max_step", **step}] if step else []
+        session.stage_structural("rules", term, _change(*rules))
+    session.refit_pending()
+    assert [r.kind for r in rules_of(session.model._specs[terms[0]])] == ["cap", "max_step"]
+    np.testing.assert_allclose(predicted(), before, rtol=1e-6)
