@@ -31,6 +31,7 @@ from superglm.editor.lss.view import column_of, interaction_users, lss_key, spli
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, native_log_effect_values, term_offset_values
 from superglm.features.constraint import reaches_interactions, rules_of
+from superglm.features.interaction import SplineCategorical
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.plotting.comparison import _feature_beta
 
@@ -93,13 +94,14 @@ def reached_payload(session: Any, name: str) -> list[dict[str, Any]] | None:
     term, column = session.terms[name], column_of(model, name)
     own = term.metadata.get("native_levels", term.levels)
     along = term.x if own is None else np.array(own, object)
+    mean = getattr(model._specs[name], "_training_basis_mean", None)
     partners: dict[str, tuple[Bands, NDArray]] = {}
     for key in keys:
         partner = next(str(p) for p in model._interaction_specs[key].parent_names if p != column)
         bands = partners[partner][0] if partner in partners else _bands(session, key, partner)
         if bands is None:
             return None
-        table = _table(model, key, column, along, partner, bands)
+        table = _table(model, key, column, along, partner, bands, mean)
         partners[partner] = (bands, table + partners[partner][1] if partner in partners else table)
     held = native_log_effect_values(term)
     held = held + sum(table[bands.reference] for bands, table in partners.values())
@@ -217,7 +219,15 @@ def _bands(session: Any, key: str, column: str) -> Bands | None:
     return Bands([float(value) for value in at], at, 0)
 
 
-def _table(model: Any, key: str, along: str, x: NDArray, across: str, bands: Bands) -> NDArray:
+def _table(
+    model: Any,
+    key: str,
+    along: str,
+    x: NDArray,
+    across: str,
+    bands: Bands,
+    mean: NDArray | None = None,
+) -> NDArray:
     """``f`` on the link scale at every ``x`` of ``along`` and band of ``across``: a row per band.
 
     Each column enters as the fit read it (``resolve_interaction_parent_of``) and is scored as
@@ -230,7 +240,39 @@ def _table(model: Any, key: str, along: str, x: NDArray, across: str, bands: Ban
         resolve_interaction_parent_of(spec, model._specs.get(_term_key(model, key, p)), at[p])[1]
         for p in map(str, spec.parent_names)
     )
-    return _score_interaction(spec, left, right, _coefficients(model, key)).reshape(m, n)
+    beta = _coefficients(model, key)
+    table = _score_interaction(spec, left, right, beta).reshape(m, n)
+    if mean is not None:
+        values = right if along == spec.parent_names[0] else left
+        table -= _slice_means(spec, beta, along, values[::n], mean)[:, None]
+    return table
+
+
+def _slice_means(spec: Any, beta: NDArray, along: str, values: NDArray, mean: NDArray) -> NDArray:
+    """A spline cap measures each slice against its own training average. The main curve is
+    already centred. The interaction can have a nonzero average on the cap's rows, especially
+    on a stretch. Use the same raw basis means as the fit, including a held level's own mean.
+    """
+    if isinstance(spec, SplineCategorical):
+        if spec._stretch[0] is not None:
+            mean = spec._spline_spec._training_basis_mean
+        held = getattr(spec, "_held_means", {})
+        averages = [
+            held.get(level, mean)[: raw.size] @ raw
+            for level, raw in spec._level_raw_coefficients(beta)
+        ]
+        return np.array([*averages, 0.0])[spec.level_index(values)]  # base is -1
+
+    # A tensor slice averages one margin and evaluates the other at the band's value.
+    own, other = spec._marginal1, spec._marginal2
+    coefficients = beta if spec._R_inv is None else spec._R_inv @ beta
+    surface = coefficients.reshape(spec._p1, spec._p2)
+    if along == spec.feat2_name:
+        own, other, surface = other, own, surface.T
+    if own.inside is not None:
+        mean = own.raw_basis_eval.__self__._training_basis_mean
+    average = mean[: own.projection.shape[0]] @ own.projection @ surface
+    return spec._centered_marginal_dense(values, other) @ average
 
 
 def _main(session: Any, key: str, column: str, bands: Bands) -> NDArray:

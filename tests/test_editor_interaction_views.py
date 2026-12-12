@@ -185,6 +185,9 @@ def test_the_gap_rises_where_the_rule_says_it_rises_and_a_theta_gap_is_its_own()
         ("partners", "mean", ["band", "z"]),
         ("ordered", "native", ["band"]),
         ("stretches", "native", ["two"]),
+        ("frequency", "native", ["band", "z"]),
+        ("held", "native", ["two"]),
+        ("tensor", "native", ["z"]),
     ],
 )
 def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partners):
@@ -195,7 +198,7 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
     the cap whatever the display's centring."""
     X, eta = _rows()
     rng = np.random.default_rng(6)
-    name, cap = "x", (0.8, 1.25)
+    name, cap, family = "x", (0.8, 1.25), "gamma"
     x = sg.s("x", k=6, constraint=C.cap(*cap).with_interactions)
     band, z = sg.cat("band"), sg.s("z", k=5)
     terms = [x, band, z, sg.interaction(x, band), sg.interaction(x, z)]
@@ -211,20 +214,36 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
         young = sg.interaction(x.below(4.5), two, name="young")
         terms = [x, two, young, sg.interaction(x.above(5.5), two, name="old")]
         y = rng.gamma(15, np.exp(0.1 * X.x + (X.two == "M") * 0.18 * abs(X.x - 5)) / 15)
-    model = sg.SuperGLM(family="gamma", terms=terms).fit(X, y)
+    elif case == "held":
+        family, two = "poisson", sg.cat("two", base="F")
+        terms = [x, two, sg.interaction(x, two)]
+        y = rng.poisson(np.exp(-1 + 0.12 * X.x)).astype(float)
+        y[(X.two == "M") & (X.x > 7)] = 0
+    elif case == "tensor":
+        terms = [x, z, sg.interaction(z, x.above(4))]
+    weighted = case in ("frequency", "held", "tensor")
+    model = sg.SuperGLM(
+        family=family, terms=terms, weight_semantics="frequency" if weighted else "prior"
+    ).fit(X, y, sample_weight=np.where(X.x > 5, 50.0, 1.0) if weighted else None)
     session = EditorSession.from_model(model, centering=centering)
     payload = session_payload(session)[name]
     assert [r["partner"] for r in payload["reached"]] == partners
     assert all("reached" not in payload[p] for p in partners if p in payload)
     views = interaction_views(session).values()
-    references = {view["band_label"]: view["reference"] for view in views}
+    references = {v["band_label"]: v["reference"] for v in views if v["band_label"] != name}
     along = payload["levels"] or payload["x"]
     rows = X.iloc[np.zeros(len(along), dtype=int)].reset_index(drop=True)
-    rows = rows.assign(**{name: along}, **references)
+    rows = rows.assign(**{name: along})
     for piece in payload["reached"]:
         for band, curve in zip(piece["bands"], piece["series"], strict=True):
-            if case != "stretches":  # two stretches' slice: its level is not read against the cap
-                assert cap[0] - 1e-6 <= min(curve) and max(curve) <= cap[1] + 1e-6
-            eta_rows = np.log(model.predict(rows.assign(**{piece["partner"]: band})))
-            step = np.log(curve) - np.log(curve[0])
-            np.testing.assert_allclose(step, eta_rows - eta_rows[0], atol=1e-8)
+            held = {**references, piece["partner"]: band}
+            eta_rows = np.log(model.predict(rows.assign(**held)))
+            # A SuperGLM spline's cap counts each positive-weight row once, with every
+            # partner fixed at the same value throughout the slice.
+            origin = (
+                eta_rows[along.index("c")]
+                if case == "ordered"
+                else np.log(model.predict(X.assign(**held))).mean()
+            )
+            np.testing.assert_allclose(np.log(curve), eta_rows - origin, atol=1e-8)
+            assert cap[0] - 1e-6 <= min(curve) and max(curve) <= cap[1] + 1e-6
