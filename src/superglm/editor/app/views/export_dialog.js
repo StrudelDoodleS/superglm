@@ -1,16 +1,16 @@
 // @ts-check
 
+import { copyText } from "./clipboard.js";
+
 const EXPORTS = Object.freeze({
   joblib: Object.freeze({
     filename: "superglm_edited_model.joblib",
     description: "Python model",
-    validationDescription: "Validated Python model",
     accept: Object.freeze({ "application/octet-stream": Object.freeze([".joblib"]) }),
   }),
   xlsx: Object.freeze({
     filename: "superglm_rating_tables.xlsx",
     description: "Excel rating workbook",
-    validationDescription: "Excel rating workbook",
     accept: Object.freeze({
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": Object.freeze([
         ".xlsx",
@@ -20,15 +20,19 @@ const EXPORTS = Object.freeze({
   final: Object.freeze({
     filename: "superglm_final_model.joblib",
     description: "Final fit model",
-    validationDescription: "Validated final fit model",
     accept: Object.freeze({ "application/octet-stream": Object.freeze([".joblib"]) }),
   }),
   // The structural decisions alone, for superglm.read_structure (spec S1, S2).
   structure: Object.freeze({
     filename: "superglm_structure.json",
     description: "Structure (JSON)",
-    validationDescription: "Structure (JSON)",
     accept: Object.freeze({ "application/json": Object.freeze([".json"]) }),
+  }),
+  // The model as code that refits it (model.to_python).
+  python: Object.freeze({
+    filename: "superglm_model.py",
+    description: "Python code (.py)",
+    accept: Object.freeze({ "text/x-python": Object.freeze([".py"]) }),
   }),
 });
 
@@ -47,6 +51,7 @@ const EXPORTS = Object.freeze({
  * @property {HTMLButtonElement|null} [openDirectory]
  * @property {HTMLElement} status
  * @property {HTMLElement|null} [pendingNote] says how many waiting changes the export leaves out
+ * @property {HTMLButtonElement|null} [copy] copies the Python code; shown while it is chosen
  */
 
 /**
@@ -93,8 +98,10 @@ function hasValidationScope(value) {
 /** @param {string} message @param {ExportFormat} format @param {string|null} validation */
 function successMessage(message, format, validation) {
   if (format === "xlsx") return message;
-  // What a structure file leaves out.
-  if (format === "structure") return validation ? `${message}. ${validation}` : message;
+  // What a structure file or the Python code leaves out.
+  if (format === "structure" || format === "python") {
+    return validation ? `${message}. ${validation}` : message;
+  }
   if (validation === "artifact+predictions") {
     return `${message} Round-trip validated; predictions validated.`;
   }
@@ -113,7 +120,7 @@ export function pendingExportNote(count) {
 
 /**
  * Bind the self-contained export dialog: the Python model, the Excel rating
- * workbook, the Final fit model and the structure file.
+ * workbook, the Final fit model, the structure file and the Python code.
  *
  * @param {ExportDialogContext} context
  */
@@ -125,7 +132,8 @@ export function bindExportDialog({
   /** @returns {ExportFormat} */
   function selectedFormat() {
     const value = nodes.formatInputs.find((input) => input.checked)?.value;
-    return value === "xlsx" || value === "final" || value === "structure" ? value : "joblib";
+    return value === "xlsx" || value === "final" || value === "structure" || value === "python"
+      ? value : "joblib";
   }
 
   // Export offers the Final fit model only while one is current (D6).
@@ -142,6 +150,7 @@ export function bindExportDialog({
 
   function normaliseFilename() {
     const format = selectedFormat();
+    if (nodes.copy) nodes.copy.hidden = format !== "python";
     const current = nodes.filename.value.trim();
     const wasDefault = Object.values(EXPORTS).some((entry) => entry.filename === current);
     if (!current || wasDefault) nodes.filename.value = EXPORTS[format].filename;
@@ -160,6 +169,7 @@ export function bindExportDialog({
     pending = value;
     nodes.download.disabled = value;
     nodes.saveToKernel.disabled = value;
+    if (nodes.copy) nodes.copy.disabled = value;
     if (nodes.openDirectory) nodes.openDirectory.disabled = value;
   }
 
@@ -229,6 +239,18 @@ export function bindExportDialog({
     });
   }
 
+  async function copyExport() {
+    await run(async () => {
+      nodes.status.textContent = "Preparing the Python code...";
+      const response = await client.requestBlob("/download_export?format=python");
+      const copied = await copyText(await response.text());
+      const left = decodeURIComponent(response.headers.get("x-superglm-validation") ?? "");
+      nodes.status.textContent = copied
+        ? successMessage("Copied the Python code", "python", left)
+        : "Copying was blocked here; download the file instead.";
+    });
+  }
+
   async function saveExport() {
     await run(async () => {
       const format = selectedFormat();
@@ -265,6 +287,7 @@ export function bindExportDialog({
     [nodes.saveToKernel, "click", saveExport],
   ];
   if (nodes.openDirectory) listeners.push([nodes.openDirectory, "click", openDirectory]);
+  if (nodes.copy) listeners.push([nodes.copy, "click", copyExport]);
   for (const input of nodes.formatInputs) listeners.push([input, "change", normaliseFilename]);
   for (const [node, event, listener] of listeners) node.addEventListener(event, listener);
 

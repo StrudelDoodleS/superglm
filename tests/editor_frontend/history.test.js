@@ -366,3 +366,15 @@ test("a splice entry's chip names its piece, then its parameter; the chance abov
     '<span class="parameter-chip" data-role="spread">CV</span> ');
   assert.equal(parameterChip({ term: "age" }), "");
 });
+
+test("a structural change shows its term's Python, closed and escaped, with a copy button", () => {
+  const node = { innerHTML: "" };
+  const python = "C = sg.Constraint.fit\nbrand = sg.cat('VehBrand', base='<B1>')";
+  renderHistory([{ ...BACKEND[1], params: { ...BACKEND[1].params, python } }, BACKEND[0],
+    { kind: "marker" }], node);
+  assert.match(row(node, "a000002"), new RegExp(
+    '<details class="history-python"><summary>Python</summary><pre>C = sg.Constraint.fit\\n'
+    + "brand = sg.cat\\('VehBrand', base='&lt;B1&gt;'\\)</pre>"
+    + '<button class="history-python-copy" type="button">Copy</button></details>'));
+  assert.doesNotMatch(row(node, "a000001"), /history-python/);
+});

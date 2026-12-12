@@ -751,6 +751,7 @@ input[type="number"] {
   padding: 0;
 }
 .history-item {
+  min-width: 0; /* an open Python block scrolls inside the pane, never widens it */
   padding: 8px 9px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
@@ -866,6 +867,29 @@ input[type="number"] {
 }
 .history-note-input:focus-visible {
   outline: none;
+}
+.history-python {
+  margin-top: 5px;
+  font-size: var(--font-size-sm);
+}
+.history-python summary {
+  width: max-content;
+  color: var(--muted);
+  cursor: pointer;
+}
+.history-python pre {
+  margin: 4px 0;
+  padding: 6px 8px;
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+}
+.history-python-copy {
+  height: var(--control-height-sm);
+  font-size: var(--font-size-sm);
 }
 .history-foot {
   margin: 8px 2px 0;

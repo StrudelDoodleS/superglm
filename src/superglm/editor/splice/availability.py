@@ -29,6 +29,7 @@ SPLICE_UNAVAILABLE: Mapping[str, str] = MappingProxyType(
             "A splice fits its pieces' distribution parameters in the fit itself."
         ),
         "export_structure": _JOBLIB,
+        "export_python": "A splice is not written as Python yet. " + _JOBLIB,
         "export_xlsx": _JOBLIB,
         "export_final": _FINAL_FIT,
         "save_session": "Session files hold SuperGLM models. Export the edited splice as joblib.",

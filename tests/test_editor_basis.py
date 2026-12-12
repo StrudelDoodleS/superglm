@@ -22,6 +22,7 @@ from superglm.editor.errors import EditorValueError
 from superglm.editor.payloads import session_payload
 from superglm.features._spline_penalties import _general_difference_penalty
 from superglm.features.ordered_categorical import _spline_kind_name
+from superglm.model_code import term_block
 from tests.test_editor import _post_json, _post_refit_at_once
 from tests.test_editor_knots import _book, _declared, _knots
 
@@ -73,7 +74,8 @@ def test_a_kind_change_waits_refits_and_undo_puts_back_the_original_fit(book, te
 
     step = session.stage_structural("basis", term, {"kind": kind})
     assert step.label == f"kind {kind} in {term}"
-    assert step.params == {"kind": kind, "select": False}
+    python = term_block(term, step.draft_spec)
+    assert step.params == {"kind": kind, "select": False, "python": python}
     payload = session_payload(session)[term]
     assert payload["pending"]["basis"] == {"kind": kind, "select": False}
     assert payload["knots"]["kind"] == declared[0]

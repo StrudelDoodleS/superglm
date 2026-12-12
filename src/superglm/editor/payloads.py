@@ -189,11 +189,14 @@ def _history_fields(model):
 
 def _timeline_entry(item, parent_hash: str | None, *, redo: bool) -> dict[str, Any]:
     if isinstance(item, StructuralStep):
+        # A change refitted at once is the step itself, and shows its term's Python.
+        own = [c.params.get("python") for c in item.changes if c.step_id == item.step_id]
         return {
             "kind": "structural",
             "operation": item.operation,
             "term": item.term,
             "label": item.label,
+            **({"params": {"python": own[0]}} if own else {}),
             "redo": redo,
         }
     if isinstance(item, PendingStep):

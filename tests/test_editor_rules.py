@@ -106,7 +106,8 @@ def test_a_change_waits_and_its_refit_is_the_model_its_python_declares(term, cha
     assert step.label == label
     assert _waiting(session, term) == waits
     (waiting,) = json.loads(json.dumps(pending_payload(session)))
-    declared = eval(waiting["params"]["python"], {"sg": sg})
+    exec(waiting["params"]["python"], block := {"sg": sg})
+    declared = block[term]
 
     session.refit_pending()
     expected = _model(**{term: declared}).fit(X, y)

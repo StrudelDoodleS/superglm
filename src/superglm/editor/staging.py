@@ -47,7 +47,7 @@ from superglm.editor.knots import (
 )
 from superglm.editor.lss.availability import require_available
 from superglm.editor.lss.refit import lss_probe_build
-from superglm.editor.lss.view import is_lss, predictor_of
+from superglm.editor.lss.view import column_of, is_lss, predictor_of
 from superglm.editor.rules import rules_feature_spec
 from superglm.editor.shapes import shaped_feature_spec
 from superglm.editor.specials import special_feature_spec
@@ -60,6 +60,7 @@ from superglm.features._spline_ranges import (
     UndeterminedStretchError,
 )
 from superglm.features.ordered_categorical import GroupNamedAsSpecialError
+from superglm.model_code import term_block
 from superglm.offset_input import OFFSET, offset_frame
 
 if TYPE_CHECKING:
@@ -267,12 +268,13 @@ def stage_structural(
             raise
         raise EditorValueError(sentence) from exc
     require_group_kept(term, replacement)
+    metadata["python"] = term_block(column_of(session.model, term), replacement)
     _require_fits(session, operation, term, replacement, metadata, X_ref, weights)
     step = PendingStep(
         operation=operation,
         term=term,
         label=str(metadata["label"]),
-        params=_label_params(operation, metadata),
+        params={**_label_params(operation, metadata), "python": metadata["python"]},
         draft_spec=replacement,
         history_position=len(session.history),
         metadata=dict(metadata),
@@ -807,7 +809,7 @@ def _label_params(operation: str, metadata: dict[str, Any]) -> dict[str, Any]:
     if operation == "basis":
         return {"kind": metadata["kind"], "select": metadata["select"]}
     if operation == "rules":
-        return {name: metadata[name] for name in ("rules", "points", "python")}
+        return {name: metadata[name] for name in ("rules", "points")}
     return {name: metadata[name] for name in ("lo", "hi", "degree", "join")}
 
 

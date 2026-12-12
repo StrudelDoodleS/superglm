@@ -301,6 +301,36 @@ def export_structure(session, path: str | Path | None = None) -> str:
     return structure.to_json(path)
 
 
+_WAITING = "{count} changes waiting for Refit are not in this text. Refit first to include them."
+_ONE_WAITING = "1 change waiting for Refit is not in this text. Refit first to include it."
+_SPLICE_TEXT = "# A splice is not written as Python yet. Save the model to keep it.\n"
+
+
+def export_python(session, path: str | Path | None = None) -> str:
+    """The in-force model as Python, as ``to_python`` writes it, written to ``path`` too when given.
+
+    It fits on the rows, weights and offset a Refit reads. Its head names the hand edits and
+    the changes waiting for Refit, which it leaves out; a splice is not written yet.
+    """
+    model = session.model
+    if is_splice(model):
+        text = _SPLICE_TEXT
+    else:
+        from superglm.model_code import python_text
+
+        waiting = len(session.pending)
+        head = [_ONE_WAITING if waiting == 1 else _WAITING.format(count=waiting)] if waiting else []
+        # A Refit reads the session's rows where it has them, else the model's own fit's.
+        train = session._evaluation_data.get("train")
+        reads = train and (train.sample_weight is not None, train.offset is not None)
+        lss = isinstance(model, LSSModelView)
+        source = model.lss if lss else model
+        text = python_text(source, reads=reads, edited=session.edited_terms(), head=head)
+    if path is not None:
+        Path(path).write_text(text, encoding="utf-8")
+    return text
+
+
 _LEFT_OUT = (
     "The edit file holds curve edits only, so these changes were not restored: {changes}. "
     "Pass the model they produced to load, or make them again."

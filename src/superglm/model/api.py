@@ -472,6 +472,17 @@ class SuperGLM:
         cloned._config = type(self._config).capture(cloned)
         return cloned
 
+    def to_python(self) -> str:
+        """The model as Python that, run on the rows it was fitted on, fits this model again.
+
+        Each term is one variable, places are ``sg.change_point`` objects, and the fit call
+        is the one a refit replays. Anything the text cannot carry, such as hand edits, is a
+        ``#`` line at its head.
+        """
+        from superglm.model_code import python_text
+
+        return python_text(self)
+
     def bind_levels(
         self,
         X: FrameLike,

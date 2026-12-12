@@ -31,6 +31,7 @@ from superglm.editor.payloads import timeline_payload, undo_redo_payload
 from superglm.editor.refit import fit_refit_model
 from superglm.editor.shapes import shaped_feature_spec
 from superglm.editor.terms import native_log_effect_values
+from superglm.model_code import term_block
 from tests.test_editor import _post_json
 
 BRANDS = ["B1", "B2", "B10", "B11", "B12"]
@@ -530,7 +531,8 @@ def test_staging_waits_without_fitting_or_moving_the_model_revision(book, monkey
         "brand",
         "collapse B10 + B11 in brand",
     )
-    assert staged.params == {"levels": ["B10", "B11"], "group_label": "B10+B11"}
+    python = term_block("brand", staged.draft_spec)
+    assert staged.params == {"levels": ["B10", "B11"], "group_label": "B10+B11", "python": python}
     assert staged.history_position == 0 and re.fullmatch(r"[0-9a-f]{7}", staged.step_id)
     assert session.draft_spec("brand") is staged.draft_spec
     assert session.draft_spec("area") is model._specs["area"]
@@ -1173,7 +1175,11 @@ def test_widget_http_stage_waits_without_fitting_and_says_what_waits(book, monke
         "operation": "collapse",
         "term": "brand",
         "label": "collapse B10 + B11 in brand",
-        "params": {"group_label": "B10+B11", "levels": ["B10", "B11"]},
+        "params": {
+            "group_label": "B10+B11",
+            "levels": ["B10", "B11"],
+            "python": term_block("brand", collapse.draft_spec),
+        },
         "note": None,
         "time": collapse.created_at,
     }
