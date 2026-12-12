@@ -51,7 +51,10 @@ renderer main thread's busy time, over its gestures:
   reads "—").
 
 ``--only threshold`` runs the last scenario alone, and ``--only gesture`` the Editor chart's
-point drag and box alone.
+point drag and box alone. ``--only rules`` runs the point drag and, on the term ``age``, a
+drag of a picked rule's end along the axis, 120 moves, read against the point drag: the
+rule (``increasing`` on the middle of the curve) is staged once per session and the drag
+cancelled, so each run starts from the same waiting rule.
 
 ``--only splice`` measures a fitted splice on one tree, ``--tree new=PATH`` alone, served as
 ``splice_session("layer")`` and ``splice_session("split")`` (the stage-5 mock-up's generator,
@@ -116,6 +119,7 @@ MISSING = "—"
 SCENARIOS = (
     ("drag", "Point drag, Editor chart (Move tool)", "ms/move"),
     ("brush", "Box select, Editor chart (Select tool)", "ms/move"),
+    ("rules", "Drag a picked rule's end, Editor chart", "ms/move"),
     ("legend", "Hover across the Cross-validation fold legend", "ms/move"),
     ("cards", "Hover across the Assess overview cards", "ms/move"),
     ("check", "Hover across a check plot (Q-Q, then A/E)", "ms/move"),
@@ -695,6 +699,48 @@ def measure_brush(page, cdp) -> float:
     return cost
 
 
+def measure_rule_drag(page, cdp) -> tuple[float, int]:
+    """ms per move of a held drag of a picked rule's end, and the ``/stage`` requests it sent."""
+    page.get_by_role("radiogroup", name="Chart tools").get_by_role(
+        "radio", name="Select", exact=True
+    ).click()
+    page.locator('#featureList [data-term="age"]').click()
+    page.wait_for_function("() => document.querySelector('#status')?.dataset.term === 'age'")
+    wait_for_chart_to_fit(page)
+    if page.locator("#chart .rule-bracket").count() == 0:
+        box = page.evaluate(
+            """() => {
+                const svg = document.querySelector('#chart');
+                const box = svg.getBoundingClientRect();
+                const { margin, innerW, innerH } = svg._scale;
+                return { x: box.left + margin.left, y: box.top + margin.top, width: innerW, height: innerH };
+            }"""
+        )
+        page.mouse.move(box["x"] + 0.35 * box["width"], box["y"] + 2)
+        page.mouse.down()
+        page.mouse.move(box["x"] + 0.65 * box["width"], box["y"] + box["height"] - 2, steps=4)
+        page.mouse.up()
+        page.locator('button[data-rule="increasing"]').click()
+    page.locator("#chart .rule-bracket").click()
+    end = page.locator('#chart .rule-end[data-rule-end="hi"]')
+    x, y = centre(end.bounding_box())
+    sent = []
+
+    def count(request) -> None:
+        if _api(request) == "stage":
+            sent.append(request.url)
+
+    page.on("request", count)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    cost = hover_cost(page, cdp, [(x - 150, y), (x + 150, y)])
+    page.dispatch_event("#chart", "pointercancel")
+    page.mouse.up()
+    settle(page)
+    page.remove_listener("request", count)
+    return cost, len(sent)
+
+
 def _api(request) -> str | None:
     """The editor API route ``request`` names, None for one of the page's own files."""
     path = request.url.split("?", 1)[0].rsplit("/", 1)[-1]
@@ -902,6 +948,13 @@ def run_once(
             brush = measure_brush(page, cdp)
         rest = {key: None for key, _label, _unit in SCENARIOS}
         return {**rest, "drag": drag, "brush": brush, "reports": 0, "drags": drags}
+    if only == "rules":
+        page = open_page(browser, urls["glm"])
+        with throttled(page, rate) as cdp:
+            drag, drags = measure_drag(page, cdp)
+            rules, staged = measure_rule_drag(page, cdp)
+        rest = {key: None for key, _label, _unit in SCENARIOS}
+        return {**rest, "drag": drag, "rules": rules, "reports": 0, "drags": drags + staged}
     threshold = run_threshold(browser, urls, rate)
     if only == "threshold":
         rest = {key: None for key, _label, _unit in SCENARIOS if key not in threshold}
@@ -1008,7 +1061,11 @@ def table(
         f"{SWITCHES} switches, {WHEEL_STEPS} wheel steps and a {PAN_MOVES}-move pan; "
         f"the check plots on `{check}`, the mean cards on `mean_cards_session`. Main-thread `TaskDuration` only, in headless Chromium's "
         "software renderer: raster and GPU work are not measured."
-        + ("" if drags == 0 else f" The cancelled drags still sent {drags} `/drag` requests."),
+        + (
+            ""
+            if drags == 0
+            else f" The cancelled drags still sent {drags} `/drag` or `/stage` requests."
+        ),
     ]
     return "\n".join(lines) + "\n"
 
@@ -1080,9 +1137,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--only",
-        choices=["threshold", "gesture", "splice"],
-        help="run the threshold views' or the Editor chart's gestures alone, or the splice's"
-        " on --tree new=PATH",
+        choices=["threshold", "gesture", "rules", "splice"],
+        help="run the threshold views' or the Editor chart's gestures alone, a rule end's drag"
+        " beside the point drag, or the splice's on --tree new=PATH",
     )
     parser.add_argument("--out", metavar="PATH", help="also write the table here as Markdown")
     args = parser.parse_args(argv)
