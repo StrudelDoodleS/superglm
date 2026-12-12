@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import math
+import weakref
 from collections.abc import Mapping
 from dataclasses import replace
 from itertools import pairwise
@@ -173,7 +174,7 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         defaults = {"cap": None}
         refused = dict.fromkeys(("cap", "max_step"), off.format(term=name, link=link))
     else:
-        defaults, refused = _defaults(model, term, fitted, stretch)
+        defaults, refused = _kept_defaults(model, term, fitted, stretch)
     return {
         "available": True,
         "kinds": [*(_STRETCH_KINDS if stretch else ()), "cap", *(("max_step",) if stretch else ())],
@@ -204,6 +205,19 @@ _SAY = {
     "order": "The chart shows these levels out of the term's own order, so a stretch here is not "
     "one on the term; set this rule in code.",
 }
+
+
+# The defaults read only the model in force, which a Refit, Undo or Redo replaces and a hand
+# edit leaves alone, so each model object keeps its own until it is dropped.
+_DEFAULTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _kept_defaults(model, term, spec, stretch):
+    """``_defaults`` for the model in force, worked out once per model object and term."""
+    kept = _DEFAULTS.setdefault(model, {})
+    if (term.name, stretch) not in kept:
+        kept[term.name, stretch] = _defaults(model, term, spec, stretch)
+    return copy.deepcopy(kept[term.name, stretch])
 
 
 def _defaults(

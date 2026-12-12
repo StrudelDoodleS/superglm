@@ -380,3 +380,22 @@ def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(cas
     session.refit_pending()
     assert {t: [r.kind for r in rules_of(session.model._specs[t])] for t in terms} == staged
     np.testing.assert_allclose(predicted(), before, rtol=1e-6)
+
+
+def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):
+    """A payload built on every drag reuses the defaults of the model in force; a Refit's new
+    model gets its own."""
+    import superglm.editor.rules as rules
+
+    calls = []
+    real = rules._defaults
+    monkeypatch.setattr(rules, "_defaults", lambda *a: calls.append(a[0]) or real(*a))
+    session = _open(_model().fit(*_rows()))
+    session_payload(session)
+    first = len(calls)
+    session_payload(session)
+    assert first and len(calls) == first and all(model is session.model for model in calls)
+    session.stage_structural("knots", "z", {"count": 6, "strategy": "quantile"})
+    session.refit_pending()
+    session_payload(session)
+    assert len(calls) > first and calls[-1] is session.model
