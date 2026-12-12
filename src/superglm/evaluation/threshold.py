@@ -385,23 +385,22 @@ def _row_pass(
 def _upper_envelope(
     sims: NDArray[np.float64], alpha: float, observed: NDArray[np.float64]
 ) -> tuple[NDArray, NDArray[np.bool_], float]:
-    """The one-sided whole-graph line of replicate curves ``sims`` (replicates by points) for
-    the curve ``observed``, ranked among them. Each point is scaled by the ``1 - alpha``
-    quantile above the median of its ``s + 1`` curves, the observed one included (Myllymaki et
-    al. 2017, Remark 2). Where the order statistic below that quantile still ties the median
-    (most curves tie, as for rare events) the quantile is only a share of one curve's move,
-    set by the count of curves, so the point is scaled by the curves' largest excess instead.
-    A curve's statistic is its largest scaled excess; the scale is Barnard's rank of the
-    replicates' statistics (their eq. 22, read on one side). The ``s + 1`` statistics are then
-    exchangeable, so a curve of the null leaves the line with chance ``floor(alpha (s + 1)) /
-    (s + 1)``. A point no curve rises at has its median as its line, and ``live`` is false.
+    """One-sided whole-graph line of replicate curves ``sims`` for ``observed``, ranked among
+    them (Myllymaki et al. 2017, *JRSS B* 79(2), arXiv:1307.0239, eq. 22 and Remark 2).
+
+    Each point is scaled by the ``1 - alpha`` quantile above the median of all ``s + 1``
+    curves via :func:`superglm.evaluation.reliability._envelope_scale`, which falls back to
+    the largest excess when the order statistic below the quantile still ties the median
+    (Remark 1 and Theorem 4.2). The scale is Barnard's rank of the replicates' largest scaled
+    excesses, so a null curve leaves the line with chance ``floor(alpha (s + 1)) / (s + 1)``.
+    A point no curve rises at has its median as its line, and ``live`` is false.
     """
+    from superglm.evaluation.reliability import _envelope_scale
     from superglm.stats.bands import monte_carlo_level
 
     curves = np.vstack([sims, np.asarray(observed)[None, :]])
-    median, high, top = np.quantile(curves, (0.5, 1.0 - alpha, 1.0), axis=0)
-    lower = np.quantile(curves, 1.0 - alpha, axis=0, method="lower")
-    above = np.where(lower > median, high - median, top - median)
+    median = np.quantile(curves, 0.5, axis=0)
+    above = _envelope_scale(curves, median, 1.0 - alpha, upper=True)
     live = above > 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
         rise = np.where(live, (sims - median) / above, 0.0)
