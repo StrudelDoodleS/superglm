@@ -336,11 +336,14 @@ def _defaults_case(case):
         grouping=grouped,
     )
     x, b, top = sg.s("x", k=7, constraint=C.increasing.with_interactions), sg.cat("b"), X.x.max()
+    reach = ((x, b, sg.interaction(x, b)), 0.12 * X.x + 0.04 * X.x * (X.b == "B"), {})
     term, log_mean, opened = {
         "kink": (sg.s("x", k=7).kink(at=5), 0.6 * np.maximum(X.x - 5, 0) - 0.05 * X.x, {}),
         "jump": (sg.s("x", k=16).jump(at=5), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= 5), {}),
         "top": (sg.s("x", k=16).jump(at=top), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= top), {}),
-        "reach": ((x, b, sg.interaction(x, b)), 0.12 * X.x + 0.04 * X.x * (X.b == "B"), {}),
+        "reach": reach,
+        # Frequency weights centre the interaction on them, and a cap on the rows, each once.
+        "weighted": reach,
         "quantile": (
             sg.s("q", kind="ps", k=12, knot_strategy="quantile"),
             0.6 * np.sin(5 * X.q),
@@ -352,25 +355,29 @@ def _defaults_case(case):
     }[case]
     y = rng.gamma(8, np.exp(log_mean) / 8)
     terms = list(term) if isinstance(term, tuple) else [term]
-    model = sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms).fit(X, y)
-    session = EditorSession.from_model(model, train_data=(X, y), **opened)
+    w = np.where(X.x > 5, 50.0, 1.0) if case == "weighted" else None
+    semantics = "frequency" if case == "weighted" else "prior"
+    model = sg.SuperGLM(
+        family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms, weight_semantics=semantics
+    ).fit(X, y, sample_weight=w)
+    session = EditorSession.from_model(model, train_data=(X, y, w), **opened)
     # A jump at the top of the range leaves no stretch above it.
     sides = {"jump": [(None, 5.0), (5.0, None)], "top": [(None, top)]}.get(case, [(None, None)])
     return session, list(model._specs), sides, lambda: session.model.predict(X)
 
 
 @pytest.mark.parametrize(
-    "case", "steep kink jump top quantile mean grouped categorical theta reach".split()
+    "case", "steep kink jump top quantile mean grouped categorical theta reach weighted".split()
 )
 def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(case):
     """The defaults the Rules row stages for a cap and a step limit do not bind.
 
     They are read off the library's own rows at the fitted coefficients: a short steep rise, a
     kink or a jump, quantile knots on a skewed column, effects shown mean-centred, grouped bands,
-    a theta term, and rules that reach an interaction, which new rules reach too. A step limit on
-    a curve with a jump is set on each side of it, or below one at the top. Fitted to 1e-12: at
-    the default tolerance a fit held to a cap that never binds still lands about 1e-5 from one
-    without it.
+    a theta term, and rules that reach an interaction, which new rules reach too, under frequency
+    weights too. A step limit on a curve with a jump is set on each side of it, or below one at the
+    top. Fitted to 1e-12: at the default tolerance a fit held to a cap that never binds still lands
+    about 1e-5 from one without it.
     """
     session, terms, sides, predicted = _defaults_case(case)
     before, staged = predicted(), {}
@@ -427,3 +434,65 @@ def test_a_reaching_cap_the_fit_cannot_check_says_so_in_words():
     model = sg.SuperGLM(family="gamma", spline_penalty=0.1, terms=terms).fit(X, y)
     tools = session_payload(EditorSession.from_model(model, train_data=(X, y)))["x"]["rule_tools"]
     assert tools["refused"]["cap"].startswith("A cap that reaches an interaction on a stretch")
+
+
+def test_the_editor_opens_when_a_level_is_held_on_a_reaching_term():
+    """A level with no claims past some value of the term is held there, and its curve read at the
+    held value, whose averages a fit without a cap did not keep: the editor opens, the palette
+    says why there is no cap to start, and it starts a step limit, which reads no averages."""
+    X = _curves()
+    rng = np.random.default_rng(6)
+    x = sg.s("x", kind="ps", k=7, constraint=sg.Constraint.fit.increasing.with_interactions)
+    b = sg.cat("b")
+    y = rng.poisson(np.exp(-1 + 0.12 * X.x)).astype(float)
+    y[(X.b == "B") & (X.x > 7)] = 0.0
+    model = sg.SuperGLM(family="poisson", spline_penalty=0.1, terms=[x, b, sg.interaction(x, b)])
+    model.fit(X, y)
+    tools = session_payload(EditorSession.from_model(model, train_data=(X, y)))["x"]["rule_tools"]
+    assert tools["refused"]["cap"].startswith("A cap that reaches an interaction with a held level")
+    assert "max_step" not in tools["refused"] and min(tools["defaults"]["max_step"]["bounds"]) > 0
+
+
+def test_rules_staged_to_reach_an_interaction_fitted_on_its_own_basis_say_so_in_words():
+    """A cr term whose rules do not reach its interaction has it fitted on a basis of its own;
+    staged to reach it, the palette cannot read the fit's rows there and says to refit."""
+    X = _curves()
+    y = np.random.default_rng(6).gamma(8, np.exp(0.12 * X.x) / 8)
+    x, b = sg.s("x", kind="cr", k=7), sg.cat("b")
+    model = sg.SuperGLM(family="gamma", spline_penalty=0.1, terms=[x, b, sg.interaction(x, b)])
+    session = EditorSession.from_model(model.fit(X, y), train_data=(X, y))
+    session.stage_structural("rules", "x", _change({"kind": "increasing", "interactions": True}))
+    refused = session_payload(session)["x"]["rule_tools"]["refused"]
+    assert all("fitted on a basis of its own" in refused[kind] for kind in ("cap", "max_step"))
+
+
+@pytest.mark.parametrize("semantics", ["prior", "frequency"])
+def test_a_model_scored_on_other_rows_keeps_its_palette_cap_honest(semantics):
+    """A model exported after scoring other rows holds those rows, not its fit's: under prior
+    weights the cap's default does not read them and stays where it was; under frequency weights,
+    where it must read the fit's rows, it is refused in words."""
+    X = _curves()
+    y = np.random.default_rng(6).gamma(8, np.exp(0.12 * X.x + 0.25 * X.x * (X.b == "B")) / 8)
+    w = np.where(X.x > 5, 50.0, 1.0)
+    x = sg.s("x", kind="ps", k=7, constraint=sg.Constraint.fit.increasing.with_interactions)
+    b = sg.cat("b")
+    model = sg.SuperGLM(
+        family="gamma",
+        spline_penalty=0.1,
+        weight_semantics=semantics,
+        terms=[x, b, sg.interaction(x, b)],
+    ).fit(X, y, sample_weight=w)
+
+    def tools(m):
+        return session_payload(EditorSession.from_model(m, train_data=(X, y, w)))["x"]["rule_tools"]
+
+    before = tools(model)
+    other = X[X.x > 6].reset_index(drop=True)
+    session = EditorSession.from_model(model, train_data=(other, y[X.x > 6]))
+    session.set_values("b", [1], [float(session.terms["b"].edited_log_effect[1]) + 0.1])
+    exported = session.to_model()
+    after = tools(exported)
+    if semantics == "prior":
+        assert after["defaults"]["cap"] == before["defaults"]["cap"]
+    else:
+        assert after["refused"]["cap"].startswith("A cap that reaches an interaction reads the")
