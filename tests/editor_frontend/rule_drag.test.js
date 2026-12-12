@@ -30,7 +30,8 @@ test("an end snaps to a tenth of the tick step drawn, finer zoomed in and inside
   assert.equal(drop(numeric(rules, [], { xMin: 30, xMax: 40, xStep: 2 }), end, 30, 33.33).to, 33.4);
   assert.equal(drop(numeric(rules, [], { xMin: 30, xMax: 40, xStep: 2 }), end, 30, 45).to, 40);
   // A limit is a clean snap past the other end.
-  assert.equal(drop(numeric([{ kind: "increasing", lo: 3.1, hi: 5 }], [], { xMin: 0, xMax: 10, xStep: 2 }), { ruleIndex: "0", ruleEnd: "hi" }, 5, 2).to, 3.2);
+  const past = (lo) => drop(numeric([{ kind: "increasing", lo, hi: 5 }], [], { xMin: 0, xMax: 10, xStep: 1 }), { ruleIndex: "0", ruleEnd: "hi" }, 5, 0).to;
+  assert.deepEqual([3.1, 0.2, 0.7].map(past), [3.2, 0.3, 0.8]);
 
   // An ordered term with B and C grouped: its own axis names the group by its label.
   const term = {

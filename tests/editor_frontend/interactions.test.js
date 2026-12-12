@@ -642,12 +642,12 @@ test("a drag of a rule's end writes nothing until it is dropped, then stages one
   const stops = [() => chart.send("pointercancel", at(8)), () => chart.send("lostpointercapture", at(8)), () => chart.cancelDrag(), () => { chart.svg._ruleFrame = later; }];
   for (const stop of stops) {
     await chart.send("pointerdown", at(6), end);
-    chart.send("pointermove", at(8));
+    chart.send("pointermove", at(12));
     stop();
     chart.send("pointermove", at(8.5));
     await chart.send("pointerup", at(8.5));
-    // The marks are drawn back from the chart as it is now.
-    assert.equal(drawn.at(-1), chart.svg._ruleFrame);
+    // The marks are drawn back from the chart as it is now, and the status line as it was.
+    assert.deepEqual([drawn.at(-1), calls.at(-1)], [chart.svg._ruleFrame, ["say", null]]);
   }
   assert.equal(staged.length, 1);
   assert.equal(chart.cancelDrag(), false);
