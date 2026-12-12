@@ -427,3 +427,19 @@ def test_a_reaching_cap_the_fit_cannot_check_says_so_in_words():
     model = sg.SuperGLM(family="gamma", spline_penalty=0.1, terms=terms).fit(X, y)
     tools = session_payload(EditorSession.from_model(model, train_data=(X, y)))["x"]["rule_tools"]
     assert tools["refused"]["cap"].startswith("A cap that reaches an interaction on a stretch")
+
+
+def test_the_editor_opens_when_a_level_is_held_on_a_reaching_term():
+    """A level with no claims past some value of the term is held there, and its curve read at the
+    held value, whose averages a fit without a cap did not keep: the editor opens and the palette
+    says why there is no cap to start."""
+    X = _curves()
+    rng = np.random.default_rng(6)
+    x = sg.s("x", kind="ps", k=7, constraint=sg.Constraint.fit.increasing.with_interactions)
+    b = sg.cat("b")
+    y = rng.poisson(np.exp(-1 + 0.12 * X.x)).astype(float)
+    y[(X.b == "B") & (X.x > 7)] = 0.0
+    model = sg.SuperGLM(family="poisson", spline_penalty=0.1, terms=[x, b, sg.interaction(x, b)])
+    model.fit(X, y)
+    tools = session_payload(EditorSession.from_model(model, train_data=(X, y)))["x"]["rule_tools"]
+    assert tools["refused"]["cap"].startswith("A cap that reaches an interaction on a stretch")

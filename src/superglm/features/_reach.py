@@ -117,6 +117,19 @@ class Hold(NamedTuple):
     margin: Any = None
 
 
+def _held_means(holds: Sequence[Hold]) -> list[NDArray]:
+    """Each held corner's training average, which a cap subtracts from its curve; a fit that
+    declared no cap kept none."""
+    means = [hold.mean for hold in holds]
+    if any(mean is None for mean in means):
+        raise UnreachableError(
+            "A cap that reaches an interaction on a stretch of this term reads the "
+            "interaction's training averages, which the fit in force did not keep; "
+            "declare the cap in code and refit."
+        )
+    return cast(list[NDArray], means)
+
+
 class Spans(NamedTuple):
     """Where on a partner's column each corner carries weight.
 
@@ -387,11 +400,12 @@ class _SplineRows:
                 cells.append((values, reads))
         assert self.cap is not None
         log_lo, log_hi = self.cap
+        means = _held_means(holds)
         blocks = []
         for values, reads in cells:
             own = values - self.mean
             scale = np.max(np.abs(own), axis=1, keepdims=True)
-            parts = [own, *(read - hold.mean for read, hold in zip(reads, holds, strict=True))]
+            parts = [own, *(read - mean for read, mean in zip(reads, means, strict=True))]
             signed = [np.vstack([part, -part]) / np.vstack([scale, scale]) for part in parts]
             bound = np.repeat([log_lo, -log_hi], len(own)) / np.tile(scale[:, 0], 2)
             own, *moved = (part[bound > -np.inf] for part in signed)
@@ -496,14 +510,8 @@ class _SplineRows:
                 )
                 capped.append((inside @ to_spline, 0.0))
         if self.cap is not None:
-            if any(h.mean is None for h in holds):
-                raise UnreachableError(
-                    "A cap that reaches an interaction on a stretch of this term reads the "
-                    "interaction's training averages, which the fit in force did not keep; "
-                    "declare the cap in code and refit."
-                )
             values = np.vstack([each for each, _ in capped])
-            values -= np.concatenate([self.mean, *(h.mean for h in holds)])
+            values -= np.concatenate([self.mean, *_held_means(holds)])
             middle = np.concatenate([np.full(len(each), at) for each, at in capped])
             A += [values, -values]
             b += [self.cap[0] + middle, -self.cap[1] - middle]
