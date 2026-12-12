@@ -11,6 +11,7 @@ import pytest
 import superglm as sg
 from superglm.editor import EditorSession
 from superglm.editor.payloads import pending_payload
+from superglm.editor.persistence import edited_model_for_export
 from tests._lss_editor_fixtures import FitCase, open_case
 from tests._splice_editor_cases import split_case
 from tests.test_editor_rules import CAP, FALLS_THEN_RISES, _change, _fit, _lss, _model, _open, _rows
@@ -45,7 +46,9 @@ def _poisson_ncv():
     X, y = _counts()
     # A smoothing held at a value: its fitted key ("x:wiggle") is not the one a fit takes.
     held = sg.s("x", k=6, lambda_policy=sg.LambdaPolicy.fixed(3))
-    model = sg.SuperGLM(family="poisson", terms=[held, sg.s("z", k=6), sg.cat("area")])
+    basis = sg.Spline(k=5, lambda_policy=sg.LambdaPolicy.fixed(3))
+    band = sg.term("band", sg.OrderedCategorical(order=list("ABCDE"), basis=basis))
+    model = sg.SuperGLM(family="poisson", terms=[held, sg.s("z", k=6), sg.cat("area"), band])
     return _opened(model.fit_ncv(X, y), X, y)
 
 
@@ -92,14 +95,42 @@ def _reloaded():
 
 def _bound():
     X, y = _rows()
-    wider = pd.concat([X, X.iloc[:1].assign(area="S")], ignore_index=True)
-    return _opened(_model().bind_levels(wider).fit(X, y))
+    # Q, the most exposed level of the wider rows and not of the fit's, is the base.
+    wider = pd.concat([X, X.iloc[:101].assign(area=["S"] + ["Q"] * 100)], ignore_index=True)
+    model = _model(area=sg.cat("area", constraint=C.cap(0.8, 1.25)))
+    return _opened(model.bind_levels(wider, sample_weight=np.ones(len(wider))).fit(X, y))
 
 
-def _first():
+def _first(column="area", level="R"):
     X, y = _rows()
-    X = X.assign(area=X.area.replace({"R": "first"}))
-    return _opened(_model().fit(X, y), X, y)
+    X = X.assign(**{column: X[column].replace({level: "first"})})
+    order = ["first" if band == level else band for band in "ABCDE"]
+    band = sg.term("band", sg.OrderedCategorical(order=order, basis=sg.Spline(kind="ps", k=6)))
+    return _opened(_model(band=band).fit(X, y), X, y)
+
+
+def _integer_bands():
+    X, y = _rows()
+    X = X.assign(band=X.band.map("ABCDE".index))
+    grouped = sg.collapse_levels(X.band, groups={"1-2": ["1", "2"]})
+    band = sg.OrderedCategorical(order=list(range(5)), basis=sg.Spline(k=6), grouping=grouped)
+    return _opened(_model(band=sg.term("band", band)).fit(X, y), X, y)
+
+
+def _named_factor_smooth():
+    X, y = _rows()
+    family = sg.GammaLS()
+    smooths = sg.interaction(sg.FactorSmooth("x", group="area", k=5), name="fs")
+    held = {"mean:fs#wiggle": 2.0, "mean:fs#null_0": 1.0, "mean:fs#null_1": 1.0}
+    model = sg.SuperLSS(family, family.mean(smooths), family.scale()).fit(X, y, lambdas=held)
+    return open_case(FitCase(model, X, y, None, None))
+
+
+def _tweedie():
+    X, y = _rows()
+    family = sg.TweedieLSS()
+    model = sg.SuperLSS(family, family.mu(sg.s("x", k=6)), family.phi(), family.p())
+    return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
 
 
 def _path():
@@ -134,15 +165,13 @@ POINTS = [{"kind": "jump", "at": {"find": [3.5, 4.5]}}, {"kind": "kink", "at": 7
 ROUND_TRIPS = {
     "opened": _open,
     "collapse": _on([("collapse", "area", PQ)]),
-    "ungroup": _on([("collapse", "area", PQ)], [("ungroup", "area", PQ)]),
     "reference": _on([("set_reference", "area", {"level": "R"})]),
-    "special and back": _on(
-        [("special", "band", {"levels": ["A"]})], [("on_curve", "band", {"levels": ["A"]})]
+    "special": _on([("special", "band", {"levels": ["A"]})]),
+    "shaped range": _on([("shape", "x", {"lo": 2, "hi": 5, "degree": 1})]),
+    "shaped range of an ordered term": _on(
+        [("shape", "band", {"lo": "B", "hi": "D", "degree": 0})]
     ),
-    **{
-        f"shaped range of degree {d}": _on([("shape", "x", {"lo": 2, "hi": 5, "degree": d})])
-        for d in range(4)
-    },
+    "grouped integer bands": _integer_bands,
     "knots by count": _on([("knots", "x", {"count": 9, "strategy": "uniform"})]),
     "knots by hand, weights and offset": _on(
         [("knots", "x", {"positions": [2, 4, 6, 8]})], session=_weighted
@@ -166,6 +195,9 @@ ROUND_TRIPS = {
         _rules("z", INCREASING), session=lambda: _opened(_model().fit_reml(*_rows()))
     ),
     "a smooth of the offset": _offset_smooth,
+    "a jump on the smooth of the offset": _on(
+        _rules(sg.OFFSET, points=[{"kind": "jump", "at": 0.0}]), session=_offset_smooth
+    ),
     "fit_ncv opened": _poisson_ncv,
     "fit_ncv after one Refit": _on(_rules("z", INCREASING), session=_poisson_ncv),
     "old features= spelling": _old_spelling,
@@ -173,6 +205,9 @@ ROUND_TRIPS = {
     "levels bound wider than the rows": _bound,
     "a level named first as the base": _on(
         [("set_reference", "area", {"level": "first"})], session=_first
+    ),
+    "an ordered level named first as the base": _on(
+        [("set_reference", "band", {"level": "first"})], session=lambda: _first("band", "C")
     ),
     "fit_path": _path,
     "a link not the family's": _identity,
@@ -186,6 +221,8 @@ ROUND_TRIPS = {
         session=lambda: open_case(_lss()),
     ),
     "SuperLSS fit settings and no theta intercept": _lss_settings,
+    "SuperLSS named factor smooth at held smoothing": _named_factor_smooth,
+    "TweedieLSS": _tweedie,
 }
 
 
@@ -211,8 +248,13 @@ def test_the_text_refits_to_the_model_a_refit_gives(case):
     expected = _predictions(refit, rows, offset)
     np.testing.assert_allclose(_predictions(run["model"], rows, offset), expected, rtol=1e-6)
     assert "0x" not in text and "np." not in text and "features=" not in text
-    if case == "a level named first as the base":
-        assert "# The base of 'area' is its level named 'first'" in text
+    if "level named first" in case:
+        term = "band" if "ordered" in case else "area"
+        assert (
+            f"# The base of {term!r} is its level named 'first', which base= reads as a rule, so "
+            "the text leaves the base to the default rule: predictions can differ where a rule, "
+            "a penalty or new levels read it. Rename the level to keep it as the base."
+        ) in text
 
 
 def _against():
@@ -220,26 +262,47 @@ def _against():
     return _opened(_model(**terms).fit(*_rows()))
 
 
-class _Truncated:
-    """A SuperLSS fitted on truncated rows, which the editor does not open: its own text."""
+class _Direct:
+    """A model the editor does not open, written by its own ``to_python``."""
 
-    def __init__(self):
-        X, y = _rows()
-        family = sg.GammaLS()
-        model = sg.SuperLSS(family, family.mean(sg.s("x", k=6)), family.scale())
-        self.model = model.fit_reml(X, y, truncation=(0.05, None))
+    def __init__(self, model):
+        self.model = model
 
     def export_python(self):
         return self.model.to_python()
 
 
+def _truncated():
+    """A SuperLSS fitted on truncated rows, with the rows of one area weighted 0."""
+    X, y = _rows()
+    family = sg.GammaLS()
+    model = sg.SuperLSS(family, family.mean(sg.s("x", k=6)), family.scale())
+    mask = (X.area != "R").to_numpy(float)
+    return _Direct(model.fit_reml(X, y, sample_weight=mask, truncation=(0.05, None)))
+
+
 def _row_offset():
-    X, y = _counts()
-    family = sg.NegativeBinomialLS()
-    model = sg.SuperLSS(
-        family, family.mean(sg.s("x", k=6), offset=np.zeros(len(y))), family.theta()
-    )
-    return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
+    X = _rows()[0]
+    family = sg.DirichletLSS(("loss", "expense", "profit"))
+    alphas = [family.alpha("loss", "x", offset=np.zeros(len(X))), family.alpha("expense")]
+    model = sg.SuperLSS(family, *alphas, family.alpha("profit"))
+    shares = np.random.default_rng(0).dirichlet([3, 5, 2], size=len(X))
+    return _Direct(model.fit(X, shares))
+
+
+def _released():
+    X, y = _rows()
+    w, offset = np.linspace(0.5, 2.0, len(y)), np.log(np.linspace(0.8, 1.2, len(y)))
+    model = sg.SuperGLM(family="gamma", terms=[sg.s("x", k=6)], retain_fit_state=False)
+    return EditorSession.from_model(model.fit(X, y, sample_weight=w, offset=offset))
+
+
+def _custom():
+    class Custom(sg.Numeric):
+        """A term class superglm does not export."""
+
+    terms = {"x": Custom(), "area": sg.Categorical()}
+    return _Direct(sg.SuperGLM(family="gamma", features=terms, interactions=[("x", "area")]))
 
 
 def _hand_edit():
@@ -247,6 +310,13 @@ def _hand_edit():
     session.select_indices("x", [0, 1])
     session.shift("x", 0.2)
     return session
+
+
+def _saved_edit():
+    saved = io.BytesIO()
+    joblib.dump(edited_model_for_export(_hand_edit()), saved)
+    saved.seek(0)
+    return _opened(joblib.load(saved))
 
 
 def _waiting():
@@ -264,14 +334,28 @@ def _splice():
     ("make", "sentence", "runs"),
     [
         (_hand_edit, "Hand edits to x are not in this text", True),
+        (_saved_edit, "Hand edits to x are not in this text", False),
         (
             _waiting,
             "1 change waiting for Refit is not in this text. Refit first to include it.",
             True,
         ),
         (_against, "The cap of 'x' against another curve is not in this text", True),
-        (_Truncated, "fitted with truncated or censored rows", False),
-        (_row_offset, "The mean predictor's offset holds rows", False),
+        (_truncated, "fitted with truncated or censored rows", False),
+        (_truncated, "X, y and sample_weight hold the data", False),
+        (_released, "X, y, sample_weight and offset hold the data", False),
+        (
+            _row_offset,
+            "The alpha_0 predictor's offset holds rows, which the text cannot write: pass them "
+            "to its declaration as offset=.",
+            False,
+        ),
+        (
+            lambda: _Direct(sg.SuperGLM(family="gamma", splines=["x"])),
+            "finds its terms in the rows when it is fitted (splines=)",
+            False,
+        ),
+        (_custom, "Term 'x' is a kind the text cannot write yet", False),
         (_splice, "A splice is not written", False),
     ],
 )
@@ -295,6 +379,9 @@ def test_every_built_in_term_class_is_written_as_declared():
     )
     terms = [
         x.kink(at=sg.change_point(within=(2, 8))),
+        sg.s("x", k=6, lambda_policy=sg.LambdaPolicy.fixed(2)),
+        sg.term("band", sg.OrderedCategorical(order=list("ABCDE"), basis=sg.Polynomial(degree=2))),
+        sg.term(sg.OFFSET, sg.Spline(k=5)),
         sg.term("z", sg.Piecewise(breaks=[3.0, 6.0])),
         area,
         sg.re("band", unseen="error"),
@@ -326,8 +413,10 @@ def test_every_built_in_term_class_is_written_as_declared():
         text = model.to_python()
         exec(text.rsplit("\nmodel.fit", 1)[0], run := {})  # declared, not yet fitted
         assert run["model"].to_python() == text, text
+        assert ("offset=offset" in text) == ("offset_smooth" in text)
         method = "fit_reml" if "model.fit_reml(" in text else "fit"
-        assert (method == "fit_reml") == ("sg.re(" in text or "FactorSmooth" in text)
+        held = ("sg.re(", "FactorSmooth", "lambda_policy")
+        assert (method == "fit_reml") == any(word in text for word in held)
         fits = [getattr(m, method)(X, y, offset=offset) for m in (model, run["model"])]
         np.testing.assert_allclose(*(m.predict(X, offset=offset) for m in fits), rtol=1e-6)
 

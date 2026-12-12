@@ -7,8 +7,11 @@ and the fitted smoothing a ``fit`` holds), fitted by the method the Refit replay
 settings and recorded fit settings that ``distributional.rebuild.replay_fit`` replays. A setting
 is printed only where it differs from its default, as scikit-learn's ``print_changed_only``
 prints an estimator. A column is named once: each term is one variable, and each place the fit
-finds is one ``placeN`` variable, numbered in the order the text reads them. Whatever the text
-cannot carry is a ``#`` line at its head, one sentence each.
+finds is one ``placeN`` variable, numbered in the order the text reads them. The first head line
+names the data the fit reads: ``X`` and ``y``, and ``sample_weight`` and ``offset`` where the
+model's fit read them. Whatever the text cannot carry is a ``#`` line after it, one sentence
+each. A model never fitted is written as declared, fitted by ``fit``, or by ``fit_reml`` where
+``fit`` refuses a term (a SuperLSS always).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import Any
 import numpy as np
 
 import superglm
+from superglm.distributional.binding import _helper_names
 from superglm.distributions import DISTRIBUTION_SHORTCUTS, resolve_distribution
 from superglm.features.categorical import _BASE_POLICIES, Categorical
 from superglm.features.change_point import ChangePoint
@@ -51,15 +55,24 @@ _AGAINST = (
 )
 _BASE_NAMED = (
     "The base of {term!r} is its level named {base!r}, which base= reads as a rule, so the text "
-    "keeps the default base; no prediction changes."
+    "leaves the base to the default rule: predictions can differ where a rule, a penalty or new "
+    "levels read it. Rename the level to keep it as the base."
 )
 _BOUNDED = (
     "The model was fitted with truncated or censored rows, which the text leaves out: give its "
     "fit call the same truncation= and censored=."
 )
 _ROW_OFFSET = (
-    "The {name} predictor's offset holds rows, which the text cannot write: pass them as "
-    "family.{name}(offset=...)."
+    "The {name} predictor's offset holds rows, which the text cannot write: pass them to its "
+    "declaration as offset=."
+)
+_DETECTED = (
+    "The model finds its terms in the rows when it is fitted (splines=), so this text declares "
+    "none. Fit the model first, then call to_python()."
+)
+_HAND_EDITS = (
+    "Hand edits to {terms} are not in this text: they change the fitted curves, not the "
+    "declaration. Save the edited model to keep them."
 )
 # Names the text itself uses, which a term's variable must not take.
 _TAKEN = frozenset({"sg", "model", "y", "sample_weight", "offset", "family"})
@@ -79,15 +92,26 @@ class _UnwrittenError(Exception):
     """A value the text has no form for."""
 
 
-def python_text(model, *, weighted: bool, offset: bool, head: Sequence[str] = ()) -> str:
+def python_text(
+    model,
+    *,
+    reads: tuple[bool, bool] | None = None,
+    edited: Sequence[str] = (),
+    head: Sequence[str] = (),
+) -> str:
     """``model`` as Python, with ``head`` among its head lines.
 
-    ``weighted`` and ``offset`` say whether its fit reads ``sample_weight`` and ``offset``.
+    ``reads`` says whether its fit reads ``sample_weight`` and ``offset``, as the model's own fit
+    did when it is not given. ``edited`` names hand-edited terms beyond those the model records.
     """
     text = _Text({found.point: found.position for found in model.change_points})
     lss = hasattr(model, "_predictors")
+    weighted, offset = reads or _reads(model)
     data = {"sample_weight": weighted, "offset": offset and not lss}
     data = {name: _Code(name) for name, given in data.items() if given}
+    saved = (getattr(model, "_editor_edits", None) or {}).get("terms", ())
+    if edited := list(dict.fromkeys([*saved, *edited])):
+        head = [_HAND_EDITS.format(terms=", ".join(edited)), *head]
     lines, fit = (_lss if lss else _glm)(model, text, data)
     rows = ["X", "y", *data]
     said = f"{', '.join(rows[:-1])} and {rows[-1]}"
@@ -113,13 +137,29 @@ def term_block(column: Hashable, spec) -> str:
     return "\n".join([*(f"# {line}" for line in text.head), *text.preamble(), *lines])
 
 
+def _reads(model) -> tuple[bool, bool]:
+    """Whether the fit of ``model`` read weights, rows weighted 0 included, and an offset."""
+    if hasattr(model, "_predictors"):
+        if model._model is None:
+            return False, False
+        weights = model._model.fit_state.weight_provenance
+        return not weights.all_unit or weights.dropped_count > 0, False
+    # A smooth of the offset reads one even before the model is fitted.
+    return model._fit_used_weights, model._fit_used_offset or OFFSET in model._specs
+
+
+def _reml_only(spec) -> bool:
+    """Whether ``fit`` refuses ``spec``: a random effect, a factor smooth, a lambda policy."""
+    smooth = spec._basis_spline if isinstance(spec, OrderedCategorical) else spec
+    policy = getattr(smooth, "_lambda_policy", None)
+    return isinstance(spec, RandomEffect | FactorSmooth) or policy is not None
+
+
 def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
     method = fit_method.traits_of(model).refit_as
     declared = [*model._specs.values(), *model._interaction_specs.values()]
-    if fit_method.method_of(model) is None and any(
-        isinstance(spec, RandomEffect | FactorSmooth) for spec in declared
-    ):
-        method = "fit_reml"  # these terms fit with fit_reml only
+    if fit_method.method_of(model) is None and any(map(_reml_only, declared)):
+        method = "fit_reml"
     # A fitted model's refit by fit holds its smoothing under the keys the clone accepts.
     held = method == "fit" and fit_method.method_of(model) is not None
     clone = clone_with_replaced_features(model, {}, smoothing_resolved=held)
@@ -128,6 +168,8 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
     pairs += [(getattr(x, "name", x), x) for x in clone._pending_interactions]
     terms = [*variables.values(), *text.interactions(pairs, clone._specs, variables)]
     given = clone._config.constructor_kwargs()
+    if model._splines is not None and not clone._specs:
+        text.head.append(_DETECTED)
     settings: dict[str, Any] = {key: given[key] for key in _GLM_SETTINGS}
     family = resolve_distribution(given["family"])
     named = [name for name, kind in DISTRIBUTION_SHORTCUTS.items() if type(family) is kind]
@@ -156,7 +198,7 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         text.head.append(_BOUNDED)
     family, predictors = model._family, model.predictors
     lines, variables = text.declare([(p.name, p.features) for p in predictors])
-    calls = []
+    helpers, calls = _helper_names(family), []
     for p, mine in zip(predictors, variables, strict=True):
         pairs = [(name, p.interaction_specs[name]) for name in p.interaction_order]
         pairs += [(pair, pair) for pair in p.interactions]
@@ -167,7 +209,12 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         columns = [source for source in sources if isinstance(source, str)]
         offset = None if not columns else columns[0] if len(columns) == 1 else columns
         options = {"intercept": p.intercept, "link": p.link, "offset": offset}
-        calls.append(text.call(f"family.{p.name}", getattr(family, p.name), *terms, **options))
+        helper = helpers.get(p.name)  # a parameter without a helper is bound by its name
+        if helper is None:
+            given = ["family", text.lit(p.name), *terms]
+            calls.append(text.call("sg.bind_predictor", superglm.bind_predictor, *given, **options))
+        else:
+            calls.append(text.call(f"family.{helper}", getattr(family, helper), *terms, **options))
     built = {
         "weight_semantics": model._weight_contract.semantics,
         "discrete": model._discrete,
@@ -255,46 +302,54 @@ class _Text:
 
     def term(self, column: Hashable, spec) -> str:
         """The declaration of ``spec`` on ``column``, as one expression."""
-        col = self.lit(column)
+        col = "sg.OFFSET" if column == OFFSET else self.lit(column)
         ruled = {"constraint": self.rules(spec, column)}
         if isinstance(spec, Categorical):
-            base = spec.base
-            if spec._base_is_level and base in _BASE_POLICIES:
-                self.head.append(_BASE_NAMED.format(term=column, base=base))
-                base = "most_exposed"
+            pinned = spec._pinned_base  # the level bind_levels chose
+            base = spec.base if pinned is None else pinned
+            base = self._base(column, base, spec._base_is_level or pinned is not None)
             settings = {"base": base, "levels": _declared(spec), "unseen": spec.unseen}
             return self.call("sg.cat", cat, col, **settings, grouping=spec._grouping, **ruled)
         if isinstance(spec, OrderedCategorical):
-            return f"sg.term({col}, {self._ordered(spec, ruled)})"
+            return f"sg.term({col}, {self._ordered(column, spec, ruled)})"
         if isinstance(spec, RandomEffect):
             return self.build("sg.re", random_effect, spec, col, levels=_declared(spec))
         if not isinstance(spec, _SplineBase):
             return f"sg.term({col}, {self.object(spec, **ruled)})"
         settings = {**_spline(spec), **ruled}
-        if column == OFFSET:
-            settings.pop("select")  # the offset's smooth always selects
-            return self.call("sg.offset_smooth", superglm.Spline, **settings)
-        if spec.polynomial_ranges:
-            ranges = list(spec.polynomial_ranges)
-            spline = self.call("sg.Spline", superglm.Spline, **settings, polynomial_ranges=ranges)
-            return f"sg.term({col}, {spline})"
         points = getattr(spec, "_points", ())
         said = "".join(f".{point.kind}(at={self.lit(point.at)})" for point in points)
+        if column == OFFSET and settings["select"] and not points:
+            settings.pop("select")  # offset_smooth always selects
+            return self.call("sg.offset_smooth", superglm.Spline, **settings)
+        if ranges := settings.pop("polynomial_ranges"):
+            spline = self.call("sg.Spline", superglm.Spline, **settings, polynomial_ranges=ranges)
+            return f"sg.term({col}, {spline})"
         return self.call("sg.s", s, col, **settings) + said
 
-    def _ordered(self, spec: OrderedCategorical, ruled: dict[str, Any]) -> str:
-        basis = spec.basis
-        if spec.basis_kind == "spline":
-            basis = _Code(
-                self.call("sg.Spline", superglm.Spline, **_spline(pristine_basis(spec)), **ruled)
-            )
+    def _base(self, column: Hashable, base: Any, named: bool) -> Any:
+        """``base`` as ``base=`` takes it; a level ``named`` like a rule is left to the default."""
+        if named and base in _BASE_POLICIES:
+            self.head.append(_BASE_NAMED.format(term=column, base=base))
+            return "most_exposed"
+        return base
+
+    def _ordered(self, column: Hashable, spec: OrderedCategorical, ruled: dict[str, Any]) -> str:
+        basis = pristine_basis(spec)
+        if isinstance(basis, _SplineBase):
+            # A smoothing a search resolved is held by the clone on the basis in force.
+            policy = spec._basis_spline._lambda_policy
+            settings = {**_spline(basis), "lambda_policy": policy, **ruled}
+            basis = _Code(self.call("sg.Spline", superglm.Spline, **settings))
+        # Grouped levels are keyed by their text.
         values = spec._original_level_to_value or spec._level_to_value
-        levels = {level: values[level] for level in spec._declared_smooth_levels}
+        values = {str(level): value for level, value in values.items()}
+        levels = {level: values[str(level)] for level in spec._declared_smooth_levels}
         by_order = spec._spaced_by_order and not freed_levels(spec)
         settings = {
             "order": list(levels) if by_order else None,
             "values": None if by_order else levels,
-            "base": spec.base,
+            "base": self._base(column, spec.base, spec._base_is_level),
             "specials": spec._special_raw or None,
             "grouping": spec._grouping,
             "basis": basis,
@@ -312,11 +367,16 @@ class _Text:
         return [line for line in written if line is not None]
 
     def _interaction(self, name: str, spec, specs: Mapping, variables: Mapping) -> str:
+        if isinstance(spec, FactorSmooth):
+            declared = self.object(spec, levels=_declared(spec))
+            renamed = None if name == spec.name else name
+            return self.call("sg.interaction", superglm.interaction, declared, name=renamed)
+        parents = spec if isinstance(spec, tuple) else spec.parent_names
+        if any(parent not in variables for parent in parents):
+            raise _UnwrittenError(name)  # a term the text could not write
         if isinstance(spec, tuple):  # an interactions= pair, of the class its kinds pick
             return f"sg.interaction({variables[spec[0]]}, {variables[spec[1]]})"
-        if isinstance(spec, FactorSmooth):
-            return f"sg.interaction({self.object(spec, levels=_declared(spec))})"
-        parents, ruled = spec.parent_names, self.rules(spec, name)
+        ruled = self.rules(spec, name)
         kind, swapped = interaction_class(*(specs[parent] for parent in parents))
         options = getattr(spec, "_n_knots", None) or getattr(spec, "_decompose", False)
         default = ":".join(map(str, parents))
@@ -464,4 +524,5 @@ def _spline(spline) -> dict[str, Any]:
         "boundary": spline._explicit_boundary,
         "m": orders[0] if len(orders) == 1 else orders,
         "lambda_policy": spline._lambda_policy,
+        "polynomial_ranges": list(spline.polynomial_ranges) or None,
     }

@@ -475,24 +475,12 @@ class SuperGLM:
     def to_python(self) -> str:
         """The model as Python that, run on the rows it was fitted on, fits this model again.
 
-        The text imports superglm, declares each term once as a variable and each place a
-        fit finds as ``place1``, ``place2`` and so on, then builds the model and fits it by
-        the method a refit replays, with the smoothing, family and penalty that refit holds.
-        It reads ``X`` and ``y`` and, when the fit read them, ``sample_weight`` and ``offset``.
-        Whatever the text cannot carry is a ``#`` line at its head. A model never fitted
-        prints its declaration, fitted with ``fit``.
-
-        Returns
-        -------
-        str
-            Python source.
+        What the text holds, and the ``#`` lines that name what it leaves out, are described
+        in :mod:`superglm.model_code`.
         """
         from superglm.model_code import python_text
 
-        weighted = getattr(self, "_fit_sample_weight_ref", None) is not None
-        return python_text(
-            self, weighted=weighted, offset=getattr(self, "_fit_offset_ref", None) is not None
-        )
+        return python_text(self)
 
     def bind_levels(
         self,
