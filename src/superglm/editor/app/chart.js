@@ -271,7 +271,6 @@ export function drawChart(term, selection, context) {
     left: margin.left, right: margin.left + innerW, top: margin.top, bottom: margin.top + innerH
   };
   const pick = buildActive ? null : pickOf(context.subject?.() ?? NO_SUBJECT);
-  svg._ruleFrame = buildActive ? null : { term: marked, view, brackets: ruled, sx, plot: edges };
   const pickedRule = buildActive ? null : drawRules(scene, marked, view, ruled, sx, edges, pick);
   // The basis a knot change reshapes goes here, beneath the curves; the knot
   // layer's frame and gesture fill it once they are known.
@@ -374,8 +373,8 @@ export function drawChart(term, selection, context) {
     sx, sy, x, y, xMin, xMax, margin, innerW, innerH
   });
   applyPlotClip(scene);
-  const pickedPoint = buildActive ? null : drawPlaces(scene, marked, view, sx, edges, pick);
-  svg._pickBounds = pickedRule ?? pickedPoint;
+  const pickedPoint = buildActive ? null : drawPlaces(scene, marked, view, sx, edges, pick, pickedRule?.ends);
+  svg._pickBounds = pickedRule?.bounds ?? pickedPoint;
   // The knots: ticks under the axis in every mode, handles in Knots mode. A
   // collapsed display's axis is not the one they sit on.
   svg._knotFrame = view.displayIsCollapsed || buildActive
@@ -419,24 +418,6 @@ export function drawChart(term, selection, context) {
     pointLayer: pointLayer ? svg.querySelector(":scope > .point-layer") : null
   };
   positionSelectionMenu(svg, context.selectionMenu, paletteOff ? null : selectedBounds ?? svg._pickBounds);
-}
-
-/**
- * A pick, or a pick cleared, redraws the rules and the places alone, from the frame the chart was
- * drawn with, and puts the palette over what is picked.
- * @param {{svg:any, selectionMenu:HTMLElement|null, subject:() => import('./api/contracts.js').Subject}} context
- */
-export function redrawRulePick(context) {
-  const { svg } = context;
-  const frame = svg._ruleFrame;
-  if (!frame) return;
-  const scene = el("svg", {});
-  const pick = pickOf(context.subject());
-  const pickedRule = drawRules(scene, frame.term, frame.view, frame.brackets, frame.sx, frame.plot, pick);
-  const pickedPoint = drawPlaces(scene, frame.term, frame.view, frame.sx, frame.plot, pick);
-  for (const layer of [...scene.children]) svg.querySelector(`:scope > .${layer.getAttribute("class")}`)?.replaceWith(layer);
-  svg._pickBounds = pickedRule ?? pickedPoint;
-  if (context.subject().kind !== "points") positionSelectionMenu(svg, context.selectionMenu, svg._pickBounds);
 }
 
 export function updateChartSelection(term, selection, context) {

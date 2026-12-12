@@ -3272,7 +3272,7 @@ test("a pick clears the point selection, and a point selection clears the pick",
 test("each snapshot moves the pick: a selection it brings selects, and new declared rules clear it", () => {
   const { actions, store } = viewHarness(twoTermSnapshot());
   const arrive = (/** @type {(value: any) => void} */ change) => {
-    const value = structuredClone(store.getState().remote.snapshot);
+    const value = /** @type {any} */ (structuredClone(store.getState().remote.snapshot));
     change(value);
     store.update((state) => commitRemote(state, value));
     return store.getState().view.subject.kind;

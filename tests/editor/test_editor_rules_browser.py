@@ -53,7 +53,7 @@ def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page
         bracket = page.locator("#chart .rule-bracket")
         _press(page, bracket)
         page.locator("#chart .rule.is-picked").wait_for()
-        assert page.locator("#rulePython").text_content().startswith("sg.s('curve'")
+        assert "curve = sg.s('curve'" in page.locator("#rulePython").text_content()
         assert page.locator("#chart circle.point.selected").count() == 0
 
         # In the Move tool a press on a rule's end picks it and moves no point.
@@ -64,6 +64,9 @@ def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page
         )
         _press(page, page.locator('#chart .rule-end[data-rule-end="lo"]'))
         page.locator("#chart .rule-end.is-picked").wait_for()
+        # The end's diamond is drawn over every point, so a press on it never reaches one.
+        over = "(end) => end.compareDocumentPosition(document.querySelector('#chart .point-layer'))"
+        assert page.locator("#chart .rule-end").first.evaluate(over) & 2  # the points precede it
         assert page.locator('button[data-pick="found"]').get_attribute("aria-disabled") == "false"
         assert drags == [] and session.edited_terms() == []
 
@@ -71,7 +74,12 @@ def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page
         page.wait_for_function("() => !document.querySelector('#chart .rule.is-picked')")
         assert page.locator("#selectionMenu").is_hidden()
         _press(page, bracket)
+        # In the Knots tool the palette hides, and Delete leaves the picked rule as it is.
+        page.locator('[data-tool="knots"]').click()
+        page.keyboard.press("Delete")
+        page.locator('[data-tool="select"]').click()
         _stage(page, page.locator('button[data-pick="off"]'))
         page.wait_for_function("() => !document.querySelector('#chart .rule')")
-        assert session.pending[-1].metadata["label"].startswith("take off decreasing")
+        labels = [step.metadata["label"] for step in session.pending]
+        assert len(labels) == 2 and labels[-1].startswith("take off decreasing")
         assert errors == []

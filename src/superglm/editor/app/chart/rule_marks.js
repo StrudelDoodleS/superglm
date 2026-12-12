@@ -22,6 +22,7 @@ import { el, line, measureLabel, text } from "./svg.js";
 /** @typedef {{rule:RuleMark, span:Span, row:number}} Bracket */
 /** @typedef {{list:"rules"|"points", index:number, side:"lo"|"hi"|"at"|null}} Pick */
 /** @typedef {{x:number, y:number, width:number, height:number}} Bounds */
+/** @typedef {{x:number, side:"lo"|"hi", index:number}} RuleEnd a picked rule's typed end, in px */
 
 /** The height of one row of brackets. */
 export const BRACKET_ROW = 22;
@@ -247,10 +248,11 @@ function guide(parent, { top, bottom }, x) {
 
 /**
  * The brackets and, beneath the curves, their guides and tints and the places' bands. A picked
- * rule's bracket is outlined; its bounds come back, for the palette, else null.
+ * rule's bracket is outlined; its bounds come back, for the palette, with the ends it types, for
+ * the place layer to draw over the points (`drawPlaces`).
  * @param {SVGElement} scene @param {TermPayload} term @param {RuleAxis} view
  * @param {Bracket[]} brackets @param {Scale} sx @param {Plot} plot @param {Pick|null} [pick]
- * @returns {Bounds|null}
+ * @returns {{bounds:Bounds|null, ends:RuleEnd[]}}
  */
 export function drawRules(scene, term, view, brackets, sx, plot, pick = null) {
   // A layer of its own: a bracket a pan takes out of view leaves the curves' nodes in place.
@@ -258,6 +260,8 @@ export function drawRules(scene, term, view, brackets, sx, plot, pick = null) {
   const inView = (/** @type {number} */ x) => Math.min(Math.max(x, plot.left), plot.right);
   /** @type {Bounds|null} */
   let picked = null;
+  /** @type {RuleEnd[]} */
+  const typed = [];
   for (const { rule, span, row } of brackets) {
     const [x0, x1] = span.map((x) => inView(sx(x)));
     if (x1 <= x0) continue;
@@ -291,12 +295,9 @@ export function drawRules(scene, term, view, brackets, sx, plot, pick = null) {
     if (label) tag(bracket, (x0 + x1) / 2, top, label);
     if (!isPicked) continue;
     picked = { x: x0, y: top, width: x1 - x0, height: BRACKET_ROW };
-    // An end the fit finds is a place, which the place layer draws.
+    // An end the fit finds is a place, which the place layer draws already.
     for (const [end, x, side] of /** @type {const} */ ([[rule.lo, ends[0][1], "lo"], [rule.hi, ends[1][1], "hi"]])) {
-      if (end === null || typeof end === "object" || x < plot.left || x > plot.right) continue;
-      diamond(group.appendChild(el("g", {
-        class: `rule-end${pick?.side === side ? " is-picked" : ""}`, "data-rule-index": rule.index, "data-rule-end": side
-      })), x, plot);
+      if (end !== null && typeof end !== "object" && x >= plot.left && x <= plot.right) typed.push({ x, side, index: rule.index });
     }
   }
   const band = (/** @type {number[]} */ [x0, x1], /** @type {string} */ name) =>
@@ -311,7 +312,7 @@ export function drawRules(scene, term, view, brackets, sx, plot, pick = null) {
       band(soughtSpan(term, view, at).map((x) => inView(sx(x))), "place-band is-waiting");
     }
   }
-  return picked;
+  return { bounds: picked, ends: typed };
 }
 
 /** A diamond on the axis with room around it for the pointer. @param {SVGElement} parent @param {number} x @param {Plot} plot */
@@ -330,13 +331,14 @@ function positionPx(term, view, sx, { position, label }) {
 
 /**
  * The places, over the curves: each a diamond on the axis under its guide, the size of a jump or
- * a kink at the top of the plot, and the search for a found one. A picked jump or kink's bounds
- * come back, for the palette, else null.
+ * a kink at the top of the plot, and the search for a found one; and a picked rule's typed
+ * ``ends``, so that a press on one reaches it before a point. A picked jump or kink's bounds come
+ * back, for the palette, else null.
  * @param {SVGElement} scene @param {TermPayload} term @param {RuleAxis} view
- * @param {Scale} sx @param {Plot} plot @param {Pick|null} [picked]
+ * @param {Scale} sx @param {Plot} plot @param {Pick|null} [picked] @param {RuleEnd[]} [ends]
  * @returns {Bounds|null}
  */
-export function drawPlaces(scene, term, view, sx, plot, picked = null) {
+export function drawPlaces(scene, term, view, sx, plot, picked = null, ends = []) {
   const shown = termPlaces(term)
     .map((place) => ({ ...place, x: sx(axisX(term, view, place.at) ?? NaN) }))
     .filter(({ x }) => x >= plot.left - 0.5 && x <= plot.right + 0.5)
@@ -363,6 +365,10 @@ export function drawPlaces(scene, term, view, sx, plot, picked = null) {
     diamond(foot, x, plot);
     if (isPicked && pick?.list === "points") bounds = { x: x - 2 * HIT, y: plot.bottom - 2 * HIT, width: 4 * HIT, height: 2 * HIT };
   });
+  for (const { x, side, index } of ends) {
+    const end = layer.appendChild(el("g", { class: `rule-end${picked?.side === side ? " is-picked" : ""}`, "data-rule-index": index, "data-rule-end": side }));
+    diamond(end, x, plot);
+  }
   return bounds;
 }
 

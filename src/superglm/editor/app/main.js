@@ -9,7 +9,6 @@ import {
   bindPointTooltip,
   drawChart,
   groupedTerms,
-  redrawRulePick,
   selectionSpanRange,
   updateChartSelection
 } from "./chart.js";
@@ -3508,11 +3507,11 @@ document.addEventListener("keydown", (event) => {
   else return;
   event.preventDefault();
 });
-// A pick made or cleared redraws the rule layers; a point selection redraws none.
+// A pick made or cleared redraws the chart; a point selection redraws none.
 store.subscribe((state) => state.view.subject, (subject, was) => {
   const term = currentTerm();
   if (term) updateRuleActions(term, currentSelection());
-  if (pickOf(subject) || pickOf(was)) redrawRulePick(chartContext);
+  if (pickOf(subject) || pickOf(was)) renderChartOnly();
 });
 
 jobPill?.addEventListener("click", () => {
