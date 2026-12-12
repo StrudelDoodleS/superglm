@@ -264,9 +264,10 @@
   stroke-dasharray: 2 2;
   pointer-events: none;
 }
-.knot-tag { pointer-events: none; }
-.knot-tag-box { fill: var(--text); }
-.knot-tag-label {
+/* The dark tag over a dragged knot, rule end or cap bound. */
+.knot-tag, .drag-tag { pointer-events: none; }
+.knot-tag-box, .drag-tag-box { fill: var(--text); }
+.knot-tag-label, .drag-tag-label {
   fill: var(--surface);
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
@@ -326,6 +327,12 @@
 .rule.is-picked .rule-tint { opacity: 0.1; }
 .rule-end .place-mark { fill: var(--rule-edge); }
 :is(.rule-end, .place).is-picked .place-mark { stroke: var(--focus); stroke-width: 2.4; }
+/* A picked cap's floor and ceiling, dragged on the y-axis; and an end being dragged. */
+.cap-bound { --rule-edge: var(--fold-edge-0); }
+:is(.rule-end, .place-foot) { cursor: ew-resize; }
+.cap-bound { cursor: ns-resize; }
+.cap-bound.is-beyond .place-mark { fill: var(--surface); stroke: var(--rule-edge); stroke-width: 1.6; }
+.rule-end.is-dragging .place-mark { stroke: var(--focus); stroke-width: 2.4; pointer-events: none; }
 .place-band { fill: var(--map-p2); opacity: 0.28; pointer-events: none; }
 .place-mark { fill: var(--map-p-edge); stroke: var(--surface); stroke-width: 1.2; }
 :is(.rule, .place).is-waiting { --rule-edge: var(--group-0); }
