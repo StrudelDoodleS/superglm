@@ -615,11 +615,12 @@ def stopped_on_iteration_budget(result: Any, link: Any = None) -> bool:
 
     True for ``"max_iter"``, ``"step_rejected"`` and ``"score_stagnated"``:
     an uncertified mode the caller discloses as not converged, never refuses.
-    So is ``"mean_space_boundary"`` under the identity ``link``: its step
-    halving keeps every binomial mean inside (0, 1), so the state is finite.
+    So is ``"mean_space_boundary"`` for any non-``LogLink`` ``link`` (identity,
+    power, inverse, inverse-squared, square-root, negative binomial): its step
+    halving keeps every binomial mean inside ``(0, 1)``, so the state is finite.
     The log link's search restores an interior mode instead
     (``optimize_direct_reml``); its final refit publishes the boundary as the
-    identity link's does (``finalize_reml_fit``). ``"clip_held"`` is one of
+    other links' do (``finalize_reml_fit``). ``"clip_held"`` is one of
     the loop's own exits renamed for a row the working clip holds against its
     outcome (``solvers.clip_rows``): a finite state, disclosed the same way.
     Every other termination reason is something the mode score cannot judge

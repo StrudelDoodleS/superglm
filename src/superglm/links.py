@@ -137,19 +137,16 @@ def declared_eta_domain(link: object) -> tuple[float, float] | None:
 def outside_eta_domain(link: object) -> Callable[[NDArray], NDArray] | None:
     """The rows whose linear predictor leaves the domain ``link`` declares, or ``None``.
 
-    The inverse and inverse-squared links, and every power link of negative
-    power ``p`` (``mu = eta**(1/p)``; ``PowerLink(-1)`` and ``PowerLink(-2)``
-    are those two again), map only ``0 < eta < inf`` to a positive mean.
-    ``stabilize_eta`` clips a non-positive ``eta`` to ``1e-12``, so a
-    row that crosses zero gets a mean of ``1e12`` whose Gamma or inverse
-    Gaussian deviance grows only like ``log mu``: a line search reading that
-    clipped deviance accepts the crossing, and the row is then pinned at the
-    clip with a Fisher weight ``mu^2 = 1e24`` from which no later step moves
-    it.  R's ``glm.fit`` and ``glm2`` halve a step whose linear predictor or
-    mean is invalid for the family (``valideta``, ``validmu``; Marschner
-    2011, R Journal 3(2), "inner loop 2").  The set ``{beta : X beta +
-    offset > 0}`` is convex, so halving from a state inside it finds a step
-    inside it.
+    The inverse, inverse-squared and every non-identity power link
+    (``mu = eta**(1/p)`` for ``p != 1``) map only ``0 < eta < inf`` to a
+    positive mean, and ``NegativeBinomialLink`` maps only ``-inf < eta < 0``.
+    ``stabilize_eta`` clips a predictor past those bounds, so a row that crosses
+    gets a clamped mean whose deviance does not reflect the crossing: a line
+    search reading that clipped deviance can accept the crossing and pin the row
+    at the clip. R's ``glm.fit`` and ``glm2`` halve a step whose linear
+    predictor or mean is invalid for the family (``valideta``, ``validmu``;
+    Marschner 2011, R Journal 3(2), "inner loop 2"). Each open interval is
+    convex, so halving from a state inside it finds a step inside it.
     """
     domain = declared_eta_domain(link)
     if domain is None:

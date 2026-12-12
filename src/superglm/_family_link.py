@@ -392,11 +392,25 @@ class FamilyLinkPair:
     def clip_can_hold_against(self) -> bool:
         """Whether the working clip can hold a row of the pair against its outcome.
 
-        A binomial fit under a link whose clipped rows are not the boundary of
-        its mean space (``mean_space_boundary``): logit, probit, cloglog,
-        cauchit and custom links with no finite mean-space boundary.
+        True for a binomial fit whenever ``clip_mu`` can clip an infinite-``eta``
+        end outside the log-link overlay: logit, probit, cloglog, cauchit, custom
+        links with no finite mean-space boundary, and the one-sided links
+        (inverse, inverse-squared, negative power, negative binomial) whose
+        ``mean_space_boundary`` covers only the finite ``mu -> 1`` end while
+        ``mu -> 0`` lies at infinite ``eta``. False for log (owned by the
+        mean-space overlay) and for two-sided finite-boundary links (identity,
+        positive power, square root).
         """
-        return isinstance(self.distribution, Binomial) and self.mean_space_boundary is None
+        if not isinstance(self.distribution, Binomial):
+            return False
+        owner = _inverse_owner(self.link)
+        if owner in (LogLink, IdentityLink, SqrtLink):
+            return False
+        if owner is PowerLink and float(self.link.power) > 0.0:
+            return False
+        if owner in SHIPPED_LINKS:
+            return True
+        return self.mean_space_boundary is None
 
     @property
     def _link_domain_interval(self) -> tuple[float, float] | None:

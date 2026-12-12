@@ -197,8 +197,18 @@ def held_rows(
     moved its mean; the inverse link is evaluated again only on the rows whose
     mean sits on one of ``clip_mu``'s two bounds.
     """
-    low = eta_unclipped < eta
-    high = eta_unclipped > eta
+    low = np.zeros(eta.shape, dtype=bool)
+    high = np.zeros(eta.shape, dtype=bool)
+    moved = np.flatnonzero(eta_unclipped != eta)
+    if moved.size:
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            decreasing = (
+                np.asarray(link.deriv_inverse(np.array(eta[moved], dtype=np.float64))) < 0.0
+            )
+        below = eta_unclipped[moved] < eta[moved]
+        above = eta_unclipped[moved] > eta[moved]
+        low[moved] = np.where(decreasing, above, below)
+        high[moved] = np.where(decreasing, below, above)
     floor, cap = clip_mu(np.array([0.0, 1.0]), family)
     edge = np.flatnonzero((mu == floor) | (mu == cap))
     if edge.size:

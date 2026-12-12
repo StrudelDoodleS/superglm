@@ -10,14 +10,19 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._family_link import pair_of
+from superglm._family_link import _inverse_owner, pair_of
 from superglm._utils import weighted_row_sum
 from superglm.distributions import Distribution, clip_mu
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
+    _BINOMIAL_CLIP_MU_EPS,
+    IdentityLink,
     InverseLink,
+    InverseSquaredLink,
     Link,
     NegativeBinomialLink,
+    PowerLink,
+    SqrtLink,
     stabilize_eta,
 )
 
@@ -348,16 +353,15 @@ def interior_start_intercept(
     ``(a, 0, ..., 0)`` with ``a < 0`` (Schwendinger, Gruen & Hornik 2021,
     Comput. Stat. 36, section 4.2); an offset moves that bound to
     ``a < -max(offset)``, which the default intercept, chosen before the
-    offset, ignores.  An inverse or inverse-squared start outside the link's
-    domain (``eta <= 0``, ``link_domain_violation``) is raised, the same way,
-    until the smallest positive-weight ``eta`` is ``level``, that link's
-    intercept-only start ``g(mean)``, when that level is inside the domain;
-    so is an identity-link start of a family whose means are positive.  A
-    binomial/identity start that alignment leaves above 1 is centred on 1/2
-    instead, inside (0, 1) whenever its span is narrower.  A
-    constant offset ``c`` then starts at ``intercept - c``, the no-offset start shifted with the
-    optimum.  A start already inside is left alone, so a fit without an
-    offset starts exactly as before.
+    offset, ignores.  A start outside ``link_domain_violation`` (inverse,
+    inverse-squared, power, square-root, negative binomial, or identity on a
+    positive or bounded family) is shifted to align the offending end with
+    ``level`` (the link's intercept-only start ``g(mean)``), or centred inside
+    ``bounded_eta_range`` when the domain is bounded on both ends and one-sided
+    alignment would overshoot the far end.  A constant offset ``c`` then starts
+    at ``intercept - c``, the no-offset start shifted with the optimum.  A
+    start already inside is left alone, so a fit without an offset starts
+    exactly as before.
     """
     eta = np.asarray(eta_unclipped, dtype=float)
     pair = pair_of(family, link)
@@ -408,6 +412,43 @@ def bounded_identity_range(family: Distribution, link: Link) -> tuple[float, flo
     return pair_of(family, link).bounded_eta_range
 
 
+def _lower_binomial_clip_rows(link: Link, eta_unclipped: NDArray) -> NDArray | None:
+    """Rows where a one-sided binomial link reaches ``clip_mu``'s lower ``1e-7`` cap, or ``None``.
+
+    For ``InverseLink``, ``InverseSquaredLink``, ``PowerLink(p < 0)`` and
+    ``NegativeBinomialLink``, ``mean_space_boundary`` covers only the finite
+    ``mu -> 1`` end; ``mu -> 0`` lies at infinite ``eta`` and is still clipped
+    by ``clip_mu`` at ``_BINOMIAL_CLIP_MU_EPS``.
+    """
+    owner = _inverse_owner(link)
+    eps = _BINOMIAL_CLIP_MU_EPS
+    if owner is InverseLink:
+        eta = np.asarray(eta_unclipped, dtype=np.float64)
+        return ~(eta < min(1e12, 1.0 / eps))
+    if owner is InverseSquaredLink:
+        eta = np.asarray(eta_unclipped, dtype=np.float64)
+        return ~(eta < min(1e12, 1.0 / (eps * eps)))
+    if owner is PowerLink and isinstance(link, PowerLink) and float(link.power) < 0.0:
+        p = float(link.power)
+        eta = np.asarray(eta_unclipped, dtype=np.float64)
+        limit = 1e12 if p * math.log(eps) > 709.0 else min(1e12, float(eps**p))
+        return ~(eta < limit)
+    if owner is NegativeBinomialLink and isinstance(link, NegativeBinomialLink):
+        eta = np.asarray(eta_unclipped, dtype=np.float64)
+        low = max(-30.0, -math.log1p(float(link.theta) / eps))
+        return ~(eta > low)
+    return None
+
+
+def _log_one_minus_exp(log_p: NDArray) -> NDArray:
+    """``log(1 - exp(log_p))`` for ``log_p < 0``, accurate across both tails (Maechler 2012)."""
+    return np.where(
+        log_p > -math.log(2.0),
+        np.log(-np.expm1(log_p)),
+        np.log1p(-np.exp(log_p)),
+    )
+
+
 def _unclipped_binomial_deviance_rows(
     link: Link,
     y: NDArray,
@@ -421,26 +462,45 @@ def _unclipped_binomial_deviance_rows(
     e = np.asarray(eta_unclipped, dtype=np.float64)[carried]
     y_c = np.asarray(y, dtype=np.float64)[carried]
     w_c = np.asarray(weights, dtype=np.float64)[carried]
+    owner = _inverse_owner(link)
     with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
-        if type(link) is InverseLink:
-            mu = 1.0 / e
-            complement = (e - 1.0) / e
-        elif type(link) is NegativeBinomialLink:
+        if owner is InverseLink:
+            log_mu = -np.where(e < 2.0, np.log1p(e - 1.0), np.log(e))
+            log_comp = np.where(e >= 2.0, np.log1p(-1.0 / e), np.log((e - 1.0) / e))
+        elif owner is InverseSquaredLink:
+            log_e = np.where(e < 2.0, np.log1p(e - 1.0), np.log(e))
+            log_mu = -0.5 * log_e
+            log_comp = _log_one_minus_exp(log_mu)
+        elif owner is SqrtLink:
+            ae = np.abs(e)
+            log_mu = 2.0 * np.log(ae)
+            log_comp = np.where(ae > 0.5, np.log((1.0 - ae) * (1.0 + ae)), np.log1p(-(ae * ae)))
+        elif owner is PowerLink and isinstance(link, PowerLink) and float(link.power) != 1.0:
+            p = float(link.power)
+            log_e = np.where((e > 0.5) & (e < 2.0), np.log1p(e - 1.0), np.log(e))
+            log_mu = log_e / p
+            log_comp = _log_one_minus_exp(log_mu)
+        elif owner is NegativeBinomialLink and isinstance(link, NegativeBinomialLink):
             theta = float(link.theta)
-            exp_e = np.exp(e)
-            q = -np.expm1(e)
-            mu = theta * exp_e / q
-            complement = -np.expm1(e + math.log1p(theta)) / q
+            log_q = np.log(-np.expm1(e))
+            log_mu = math.log(theta) + e - log_q
+            log_comp = _log_one_minus_exp(e + math.log1p(theta)) - log_q
+        elif owner is IdentityLink or (
+            owner is PowerLink and isinstance(link, PowerLink) and float(link.power) == 1.0
+        ):
+            log_mu = np.log(e)
+            log_comp = np.where(e <= 0.5, np.log1p(-e), np.log(1.0 - e))
         else:
             mu = np.asarray(link.inverse(np.array(e, dtype=np.float64)), dtype=np.float64)
-            complement = 1.0 - mu
+            log_mu = np.log(mu)
+            log_comp = np.where(mu <= 0.5, np.log1p(-mu), np.log(1.0 - mu))
         event = y_c > 0.0
         non_event = y_c < 1.0
         term = np.zeros_like(y_c)
         if np.any(event):
-            term[event] += y_c[event] * np.log(mu[event])
+            term[event] += y_c[event] * log_mu[event]
         if np.any(non_event):
-            term[non_event] += (1.0 - y_c[non_event]) * np.log(complement[non_event])
+            term[non_event] += (1.0 - y_c[non_event]) * log_comp[non_event]
         rows = -2.0 * w_c * term
     if not bool(np.all(np.isfinite(rows))):
         return None
@@ -455,23 +515,28 @@ def unclipped_binomial_deviance_delta(
     candidate_eta: NDArray,
     base_eta: NDArray,
 ) -> float | None:
-    """Exact unclipped binomial deviance difference when a trial or base enters ``mean_space_boundary``.
+    """Exact unclipped binomial deviance difference when a trial or base enters ``clip_mu``'s cap.
 
     Returns ``None`` when the pair has no ``mean_space_boundary``, when neither
-    state holds a positive-weight row in ``mean_space_boundary`` (ordinary
-    interior steps incur no extra work), or when either state leaves the open
-    domain (``predictor_violation``). Otherwise scores both states on the true
-    unclipped Bernoulli deviance so ``clip_mu``'s ``1e-7`` cap never masks an
-    overshoot against an outcome during line search.
+    state holds a positive-weight row in ``mean_space_boundary`` or a one-sided
+    link's lower ``1e-7`` clip band (ordinary interior steps incur no extra
+    work), or when either state leaves the open domain (``predictor_violation``).
+    Otherwise scores both states on the true unclipped Bernoulli deviance so
+    ``clip_mu``'s ``1e-7`` cap never masks an overshoot against an outcome
+    during line search.
     """
     pair = pair_of(family, link)
     boundary = pair.mean_space_boundary
     if boundary is None:
         return None
     carried = np.asarray(weights, dtype=np.float64) > 0.0
+    lower_cand = _lower_binomial_clip_rows(link, candidate_eta)
+    lower_base = _lower_binomial_clip_rows(link, base_eta)
     if not (
         bool(np.any(boundary(candidate_eta) & carried))
         or bool(np.any(boundary(base_eta) & carried))
+        or (lower_cand is not None and bool(np.any(lower_cand & carried)))
+        or (lower_base is not None and bool(np.any(lower_base & carried)))
     ):
         return None
     violates = pair.predictor_violation

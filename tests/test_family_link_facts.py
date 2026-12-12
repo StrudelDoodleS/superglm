@@ -572,7 +572,9 @@ PAIR_FACTS = {
         2 if (f.lineage, k.lineage) == ("binomial", "log") else 0
     ),
     "clip_can_hold_against": lambda f, k: (
-        f.lineage == "binomial" and k.lineage in (BINARY_LINKS | {None})
+        f.lineage == "binomial"
+        and k.lineage not in ("log", "identity", "sqrt")
+        and not (k.lineage == "power" and k.obj.power > 0.0)
     ),
     "tail_rows": lambda f, k: _exact(f, k) in TAIL_ROWS,
     "response_boundaries": _expected_boundaries,

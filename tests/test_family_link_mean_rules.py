@@ -177,7 +177,11 @@ def test_all_shipped_family_link_pairs_enforce_exact_domain_and_boundary_rules()
                     assert pair.clip_can_hold_against, label
                 else:
                     assert pv is not None and bv is not None and bdry is not None, label
-                    assert not pair.clip_can_hold_against, label
+                    finite_lower = isinstance(link, IdentityLink | SqrtLink) or (
+                        isinstance(link, PowerLink) and link.power > 0.0
+                    )
+                    expected_clip_hold = not (finite_lower or isinstance(link, LogLink))
+                    assert pair.clip_can_hold_against is expected_clip_hold, label
                     # mu >= 1 (exact upper boundary and mu = 2.0) must violate both predicates.
                     # For NegativeBinomialLink, log(1 / (1 + theta)) can round 1 ULP below
                     # -log1p(theta) (giving inv < 1.0); probe the true mathematical edge
@@ -202,9 +206,6 @@ def test_all_shipped_family_link_pairs_enforce_exact_domain_and_boundary_rules()
                     assert bv(eta_near_hi, w1), f"{label} bv missed near-1"
                     assert not bv(eta_near_hi, w0), f"{label} bv rejected zero-weight near-1"
                     # Finite lower-end links also flag mu = eps / 10 near 0.
-                    finite_lower = isinstance(link, IdentityLink | SqrtLink) or (
-                        isinstance(link, PowerLink) and link.power > 0.0
-                    )
                     eta_near_lo = np.asarray(link.link(np.array([0.1 * eps])), dtype=np.float64)
                     assert not pv(eta_near_lo, w1), f"{label} pv rejected interior near-0"
                     assert bool(bdry(eta_near_lo)[0]) is finite_lower, label
@@ -650,8 +651,26 @@ def test_binomial_offset_check_never_scores_trials_in_mean_space_boundary(
 
 @pytest.mark.parametrize(
     "link",
-    [IdentityLink(), PowerLink(1.0), InverseLink()],
-    ids=["identity", "power(1.0)", "inverse"],
+    [
+        IdentityLink(),
+        PowerLink(1.0),
+        InverseLink(),
+        InverseSquaredLink(),
+        SqrtLink(),
+        PowerLink(0.5),
+        PowerLink(-0.5),
+        NegativeBinomialLink(1.0),
+    ],
+    ids=[
+        "identity",
+        "power(1.0)",
+        "inverse",
+        "inverse_squared",
+        "sqrt",
+        "power(0.5)",
+        "power(-0.5)",
+        "nb_link(1.0)",
+    ],
 )
 def test_binomial_line_search_unclipped_deviance_rejects_against_outcome_overshoot(link) -> None:
     """Line search scores near-boundary trials on true unclipped Bernoulli deviance.
@@ -748,3 +767,72 @@ def test_boundary_violation_rejects_near_boundary_trials_for_reml_and_checks() -
         assert not pv(eta_near_one, w)
         assert bv(eta_near_one, w)
         assert not bv(eta_near_one, np.zeros(1))
+
+
+@pytest.mark.parametrize(
+    ("link", "clip_offset"),
+    [
+        (InverseLink(), 2e7),
+        (InverseSquaredLink(), 2e14),
+        (PowerLink(-0.5), 5e3),
+        (NegativeBinomialLink(1.0), -20.0),
+    ],
+    ids=["inverse", "inverse_squared", "power(-0.5)", "nb_link(1.0)"],
+)
+def test_binomial_one_sided_links_guard_lower_clip_overshoot_and_disclose_clip_held(
+    link, clip_offset: float
+) -> None:
+    """One-sided binomial links guard the infinite-eta ``mu <= 1e-7`` lower clip.
+
+    ``mean_space_boundary`` covers only the finite ``mu -> 1`` end for these
+    links, so the lower ``mu <= 1e-7`` cap must still trigger unclipped line
+    search deviance scoring AND ``_IRLSDirectClipOverlay``'s ``clip_held``
+    disclosure when a ``y = 1`` row is held below ``1e-7``.
+    """
+    from superglm.solvers import irls_state
+
+    # 1. Line-search unclipped deviance catches an overshoot of a y=1 row from
+    #    mu = 5e-7 into the lower clip mu = 1e-9 while other rows drop deviance by 5.0.
+    eps_committed = 5e-7
+    eps_trial = 1e-9
+    mu_committed = np.concatenate([[eps_committed], np.full(10, 0.5)])
+    mu_trial = np.concatenate([[eps_trial], np.full(10, 0.5 * math.exp(0.25))])
+    y_ls = np.concatenate([[1.0], np.ones(10)])
+    w_ls = np.ones(11)
+    eta_committed = np.asarray(link.link(mu_committed), dtype=np.float64)
+    eta_trial = np.asarray(link.link(mu_trial), dtype=np.float64)
+    dm = DesignMatrix([DenseGroupMatrix(np.zeros((11, 1)))], n=11, p=1)
+    committed = _evaluate_irls_state(
+        dm,
+        y_ls,
+        w_ls,
+        Binomial(),
+        link,
+        np.zeros(11),
+        np.zeros(1),
+        0.0,
+        eta_unclipped=eta_committed,
+    )
+    proposal = _evaluate_irls_state(
+        dm, y_ls, w_ls, Binomial(), link, np.zeros(11), np.zeros(1), 0.0, eta_unclipped=eta_trial
+    )
+    assert proposal.deviance < committed.deviance
+    delta_fn = getattr(irls_state, "unclipped_binomial_deviance_delta", None)
+    assert delta_fn is not None
+    delta = delta_fn(Binomial(), link, y_ls, w_ls, proposal.eta_unclipped, committed.eta_unclipped)
+    assert delta is not None and delta > 0.0
+
+    # 2. A live fit with a y = 1 row forced deep into the lower clip by an offset
+    #    must keep clip_can_hold_against=True and disclose termination_reason="clip_held".
+    assert pair_of(Binomial(), link).clip_can_hold_against
+    n = 40
+    y = np.concatenate([[1.0], np.tile([0.0, 1.0], (n - 1) // 2), [0.0]])[:n]
+    offset = np.zeros(n)
+    offset[0] = clip_offset
+    X = pd.DataFrame({"x": np.zeros(n)})
+    model = SuperGLM(family="binomial", link=link, selection_penalty=0.0, features={})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X, y, offset=offset)
+    assert not model.result.converged
+    assert model.result.termination_reason == "clip_held"

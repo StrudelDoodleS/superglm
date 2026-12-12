@@ -632,13 +632,13 @@ def _no_mean_rows(model, eta: NDArray[np.floating]) -> NDArray[np.bool_]:
     """The rows whose raw linear predictor lies outside the link inverse's domain.
 
     The domain the link declares (``links.declared_eta_domain``): the inverse,
-    inverse-squared and negative-power links have a mean only on
-    ``0 < eta < inf``, whatever the family (``links.outside_eta_domain``, given no
-    family).  The fit holds its positive-weight rows inside, but a new row can
-    combine covariate values that cross, and ``stabilize_eta`` would clip it to
-    ``1e-12`` and report a mean of ``1e12`` for it; a predictor that overflows
-    (covariate values or offsets too large for float64) would be clipped to
-    ``1e12`` and read ``1e-12``.
+    inverse-squared and non-identity power links have a mean only on
+    ``0 < eta < inf``, and ``NegativeBinomialLink`` only on ``-inf < eta < 0``,
+    whatever the family (``links.outside_eta_domain``, given no family). The fit
+    holds its positive-weight rows inside, but a new row can combine covariate
+    values that cross, and ``stabilize_eta`` would clip it and report a clamped
+    mean for it; a predictor that overflows (covariate values or offsets too
+    large for float64) would also be clipped.
     """
     eta = np.asarray(eta, dtype=np.float64)
     outside_rows = outside_eta_domain(model._link)

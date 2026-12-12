@@ -500,9 +500,10 @@ def _glm_recalibration(
 
     The steps are ``_ascend``'s on ``-deviance / 2``. A pair with tail rows reads each row's
     log-likelihood, score and observed information at its unclipped ``eta`` (``eta_hat`` too),
-    as the solver does (``clip_rows.tail_rows``); any other reads the clipped mean. A trial
-    leaving what the family and link allow on a weighted row (the fit's own test,
-    ``FamilyLinkPair.predictor_violation``), or whose likelihood float64 cannot hold, has none.
+    as the solver does (``clip_rows.tail_rows``), and binomial/log uses its exact unclipped
+    log-likelihood and score; any other reads the clipped mean. A trial leaving what the
+    family and link allow or entering a finite binomial boundary cap on a weighted row
+    (``FamilyLinkPair.boundary_violation``), or whose likelihood float64 cannot hold, has none.
     The bread is the Jacobian of the score solved (Stefanski and Boos 2002, *Am. Stat.* 56,
     29-38): ``sum w h z z'``, ``h`` the observed curvature (``_observed_score_and_curvature``),
     else ``(dmu/deta)^2 / V(mu)``. The meat sums each row's squared score times
