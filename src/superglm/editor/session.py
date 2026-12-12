@@ -782,15 +782,22 @@ class EditorSession:
                 model, names, n_points=n_points, with_se=with_se, train=train_data
             )
         editable: dict[str, EditableTerm] = {}
-        # The rows a shape refit reads (_resolve_refit_data).
-        refit_data = (
-            (train_data.X, train_data.sample_weight)
-            if train_data is not None
-            else (
+        # The rows a shape refit reads (_resolve_refit_data), with OFFSET when a term reads it.
+        if train_data is not None:
+            from superglm.offset_input import offset_frame
+
+            train_X = (
+                offset_frame(model, train_data.X, train_data.offset)
+                if train_data.offset is not None
+                else train_data.X
+            )
+            refit_data = (train_X, train_data.sample_weight)
+        else:
+            train_X = None
+            refit_data = (
                 getattr(model, "_fit_X_ref", None),
                 getattr(model, "_fit_sample_weight_ref", None),
             )
-        )
         for name in names:
             if name in model._interaction_specs:
                 raise EditorValueError(f"Interactions are not editable in v1: {name!r}")
@@ -817,7 +824,7 @@ class EditorSession:
                 # holds flat or continues its end slopes past the knot vector.
                 term.metadata["extrapolation"] = model._specs[name].extrapolation
             term.weights = (
-                term_weights_from_data(train_data.X, train_data.sample_weight, name, term)
+                term_weights_from_data(train_X, train_data.sample_weight, name, term)
                 if train_data is not None
                 else term_weights_from_fit(model, name, term)
             )
@@ -1912,7 +1919,7 @@ class EditorSession:
         self, term: str, idx: NDArray[np.intp], *, keep_reference: bool, **kwargs: Any
     ):
         """The spec ungrouping the levels at display indices ``idx`` refits ``term`` with."""
-        X_ref, _, _, _ = self._resolve_refit_data(
+        X_ref, _, _, base_offset = self._resolve_refit_data(
             kwargs.get("X"),
             kwargs.get("y"),
             kwargs.get("sample_weight"),
@@ -1922,7 +1929,7 @@ class EditorSession:
             self.model,
             self._require_term(term),
             idx,
-            X=X_ref,
+            X=staging._term_rows(self, term, X_ref, base_offset),
             keep_reference=keep_reference,
         )
         return replacement
@@ -2014,7 +2021,7 @@ class EditorSession:
         )
         if y_ref is None:
             raise RuntimeError("Fit response data was not retained on the source model.")
-        replacement, metadata = build(X_ref)
+        replacement, metadata = build(staging._term_rows(self, term, X_ref, base_offset))
         refit_model, metadata["method"] = self._refit_with_drafts(
             {term: replacement},
             X=X_ref,

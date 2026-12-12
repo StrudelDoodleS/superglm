@@ -156,6 +156,8 @@ def shape_support(model, name: str, grid, X, sample_weight) -> dict[str, list[in
     spec = model._specs[name]
     if X is None or not isinstance(spec, _SplineBase) or shape_refusal(model, name):
         return None
+    if column_of(model, name) not in as_eager_frame(X).columns:
+        return None
     support = _refit_support(model, name, spec, X, sample_weight)
     boundary = spec.fitted_boundary
     lows = [_snapped_edge(boundary, value, -1) for value in grid]

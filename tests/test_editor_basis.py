@@ -467,3 +467,174 @@ def test_rebased_spline_keeps_every_rule():
     assert (
         len(rebased_spline(Spline(kind="ps", k=12), kind="bs", select=False).constraint_rules) == 0
     )
+
+
+def _offset_book(n: int = 800):
+    import pandas as pd
+
+    rng = np.random.default_rng(42)
+    x = rng.uniform(0, 1, n)
+    area = rng.choice(["a", "b", "c"], size=n)
+    offset = x**2 + (area == "c") * 0.5
+    y = rng.gamma(8, np.exp(0.3 * x + 0.35 * offset) / 8)
+    X = pd.DataFrame({"x": x, "area": area})
+    return X, y, offset
+
+
+def test_offset_smooth_refit_after_turning_off_shrink_computes_shape_support_and_weights():
+    """Turning Shrink off on ``offset_smooth`` and refitting builds ``shape_support`` from offset."""
+    import superglm as sg
+
+    X, y, offset = _offset_book()
+    X_copy = X.assign(o=offset)
+
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+    ref = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.s("o", k=7, select=True)],
+    ).fit(X_copy, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    ref_session = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
+    np.testing.assert_allclose(session.terms[sg.OFFSET].weights, ref_session.terms["o"].weights)
+
+    session.stage_structural("basis", sg.OFFSET, {"select": False})
+    session.refit_pending()
+    ref_session.stage_structural("basis", "o", {"select": False})
+    ref_session.refit_pending()
+
+    assert session.model._specs[sg.OFFSET].select is False
+    assert (
+        session.terms[sg.OFFSET].metadata["shape_support"]
+        == ref_session.terms["o"].metadata["shape_support"]
+    )
+    assert session.terms[sg.OFFSET].metadata["shape_support"] is not None
+    assert session_payload(session)[sg.OFFSET]["shape"]["available"] is True
+    np.testing.assert_allclose(
+        session.model.predict(X, offset=offset),
+        ref_session.model.predict(X_copy, offset=offset),
+        rtol=1e-9,
+    )
+
+    # Changing basis kind and knots on OFFSET also refits and exports cleanly.
+    session.stage_structural("basis", sg.OFFSET, {"kind": "ps"})
+    session.stage_structural("knots", sg.OFFSET, {"count": 4, "strategy": "quantile"})
+    session.refit_pending()
+    assert _basis(session.model, sg.OFFSET) == ("ps", False)
+    ns: dict[str, object] = {"X": X, "y": y, "offset": offset}
+    exec(session.export_python(), ns)
+    np.testing.assert_allclose(
+        ns["model"].predict(X, offset=offset),  # type: ignore[union-attr]
+        session.model.predict(X, offset=offset),
+        rtol=1e-9,
+    )
+
+
+def test_offset_smooth_accepts_shaped_range_and_rules_after_turning_off_shrink():
+    """After turning Shrink off on ``offset_smooth``, shaped ranges and rules refit and export."""
+    import superglm as sg
+
+    X, y, offset = _offset_book()
+    X_copy = X.assign(o=offset)
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    # Shaped range on OFFSET after turning off Shrink.
+    s_shape = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    s_shape.stage_structural("basis", sg.OFFSET, {"select": False})
+    s_shape.refit_pending()
+    s_shape.stage_structural("shape", sg.OFFSET, {"lo": 0.2, "hi": 0.8, "degree": 1})
+    s_shape.refit_pending()
+    assert len(session_payload(s_shape)[sg.OFFSET]["shape"]["ranges"]) == 1
+    ns: dict[str, object] = {"X": X, "y": y, "offset": offset}
+    exec(s_shape.export_python(), ns)
+    np.testing.assert_allclose(
+        ns["model"].predict(X, offset=offset),  # type: ignore[union-attr]
+        s_shape.model.predict(X, offset=offset),
+        rtol=1e-9,
+    )
+
+    # Monotonicity rule on OFFSET staged together with turning off Shrink.
+    ref = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.s("o", k=7, select=True)],
+    ).fit(X_copy, y, offset=offset)
+    s_rules = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    ref_rules = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
+    rule_params = {"rules": [{"kind": "increasing", "lo": None, "hi": None}], "points": []}
+    s_rules.stage_structural("basis", sg.OFFSET, {"select": False})
+    s_rules.stage_structural("rules", sg.OFFSET, rule_params)
+    s_rules.refit_pending()
+    ref_rules.stage_structural("basis", "o", {"select": False})
+    ref_rules.stage_structural("rules", "o", rule_params)
+    ref_rules.refit_pending()
+    assert session_payload(s_rules)[sg.OFFSET]["rule_tools"]["available"] is True
+    np.testing.assert_allclose(
+        s_rules.model.predict(X, offset=offset),
+        ref_rules.model.predict(X_copy, offset=offset),
+        rtol=1e-9,
+    )
+
+
+def test_offset_spline_without_shrink_opens_with_or_without_train_data_offset():
+    """Opening a non-shrunk spline on ``OFFSET`` with ``train_data`` never raises KeyError."""
+    import superglm as sg
+
+    X, y, offset = _offset_book()
+    X_copy = X.assign(o=offset)
+    model = sg.SuperGLM(
+        family="gamma",
+        features={"x": sg.Spline(k=5), sg.OFFSET: sg.Spline(k=7, select=False)},
+    ).fit(X, y, offset=offset)
+    ref = sg.SuperGLM(
+        family="gamma",
+        features={"x": sg.Spline(k=5), "o": sg.Spline(k=7, select=False)},
+    ).fit(X_copy, y, offset=offset)
+
+    with_offset = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    ref_session = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
+    assert (
+        with_offset.terms[sg.OFFSET].metadata["shape_support"]
+        == ref_session.terms["o"].metadata["shape_support"]
+    )
+    np.testing.assert_allclose(with_offset.terms[sg.OFFSET].weights, ref_session.terms["o"].weights)
+
+    without_offset = EditorSession.from_model(model, train_data=(X, y))
+    assert without_offset.terms[sg.OFFSET].metadata["shape_support"] is None
+
+
+def test_interaction_view_reads_offset_column_when_offset_is_not_in_opened_terms():
+    """``interaction_views`` reads ``OFFSET`` from ``train_data.offset`` when it is not opened."""
+    import superglm as sg
+    from superglm.editor.interaction_view import interaction_views
+
+    X, y, offset = _offset_book()
+    X_copy = X.assign(o=offset)
+    model = sg.SuperGLM(
+        family="gamma",
+        features={"area": sg.Categorical(), sg.OFFSET: sg.Spline(k=6, select=True)},
+        interactions=[("area", sg.OFFSET)],
+    ).fit(X, y, offset=offset)
+    ref = sg.SuperGLM(
+        family="gamma",
+        features={"area": sg.Categorical(), "o": sg.Spline(k=6, select=True)},
+        interactions=[("area", "o")],
+    ).fit(X_copy, y, offset=offset)
+
+    session = EditorSession.from_model(model, terms=["area"], train_data=(X, y, None, offset))
+    ref_session = EditorSession.from_model(
+        ref, terms=["area"], train_data=(X_copy, y, None, offset)
+    )
+    views = interaction_views(session)
+    ref_views = interaction_views(ref_session)
+    assert len(views) == len(ref_views) == 1
+    np.testing.assert_allclose(
+        views[f"{sg.OFFSET}:area"]["x"],
+        ref_views["o:area"]["x"],
+        rtol=1e-9,
+    )
