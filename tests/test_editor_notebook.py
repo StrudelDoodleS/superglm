@@ -128,6 +128,20 @@ def test_the_page_carries_its_styles_inline_and_runs_no_script_of_its_own():
     assert len(json.dumps(app_bundle())) < 2 * 2**20
 
 
+def test_the_bundle_omits_leading_type_declarations_and_keeps_code_on_its_lines(monkeypatch):
+    """Keep the editor contracts available to TypeScript without sending them in every widget."""
+    contracts = next(m for m in app_bundle()["modules"] if m["path"] == "api/contracts.js")
+    assert "@typedef" not in contracts["source"].split("export const", 1)[0]
+    preamble = "// @ts-check\n\n/** @typedef {string} A */\n/**\n * @typedef {A} B\n */\n"
+    code = "export const message = `line one\n/** @typedef {string} text */\nline three`;\n"
+    assets = {"main.js": (preamble + code).encode(), "index.html": b"<head></head>"}
+    monkeypatch.setattr(notebook, "read_app_asset", assets.__getitem__)
+    source = app_bundle()["modules"][0]["source"]
+    assert "{string} A" not in source and "{A} B" not in source
+    assert source.endswith(code)
+    assert source.count("\n") == (preamble + code).count("\n")
+
+
 def test_the_bundle_is_the_same_whatever_line_endings_the_checkout_wrote(monkeypatch):
     """A Windows checkout writes CRLF; the bundle a notebook receives is the same bytes."""
     real = notebook.read_app_asset
