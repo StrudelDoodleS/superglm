@@ -59,7 +59,9 @@ export function stretchOf(term, selection) {
   const last = Math.max(...selection);
   const span = term.x[term.x.length - 1] - term.x[0];
   let step = span > 0 ? 10 ** (Math.floor(Math.log10(span)) - 2) : 0;
-  const at = (/** @type {number} */ i) => (step ? Number((Math.round(term.x[i] / step) * step).toPrecision(12)) : term.x[i]);
+  const [low, high] = [term.x[0], term.x[term.x.length - 1]];
+  // Rounding never carries an end past the fitted range, where the library refuses it.
+  const at = (/** @type {number} */ i) => (step ? Math.min(high, Math.max(low, Number((Math.round(term.x[i] / step) * step).toPrecision(12)))) : term.x[i]);
   for (let finer = 0; finer < 12 && at(first) === at(last) && first !== last; finer += 1) step /= 10;
   return { lo: first === 0 ? null : at(first), hi: last === term.x.length - 1 ? null : at(last), within: [at(first), at(last)], one: first === last };
 }

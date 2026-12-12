@@ -31,6 +31,8 @@ test("a rule on a stretch ends at its points, rounded, and is open where it reac
   const fine = { ...term(), x: Array.from({ length: 200 }, (_, i) => (10 * i) / 199) };
   assert.deepEqual(ruleChange(fine, range(101, 102), "increasing").rules, [{ kind: "increasing", lo: 5.08, hi: 5.13 }]);
   assert.deepEqual(ruleChange({ ...term(), x: [3, 3, 3] }, range(1, 1), "jump").points, [{ kind: "jump", at: 3 }]);
+  const short = { ...term(), x: Array.from({ length: 101 }, (_, i) => (9.998030282851982 * i) / 100) };
+  assert.deepEqual(ruleChange(short, range(100, 100), "jump").points, [{ kind: "jump", at: 9.998030282851982 }]);
 });
 
 test("an ordered term's stretch ends on its own axis: a group by its label, a special level off it", () => {
