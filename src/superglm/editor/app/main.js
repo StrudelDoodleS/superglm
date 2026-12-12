@@ -2793,6 +2793,8 @@ function updateRuleActions(term, selection) {
     shown ||= visible;
   }
   ruleRow.hidden = !shown;
+  // With one point selected, the icons it can use join the Structure row.
+  ruleRow.firstElementChild.hidden = selection.size < 2;
   // A separator shows between two groups that each show an icon.
   const showing = (node, step) => node?.tagName === "BUTTON" && (!node.hidden || showing(node[step], step));
   for (const separator of ruleRow.querySelectorAll(".selection-separator")) {
@@ -3505,10 +3507,11 @@ document.addEventListener("keydown", (event) => {
   else return;
   event.preventDefault();
 });
-store.subscribe((state) => state.view.subject, () => {
+// A pick made or cleared redraws the rule layers; a point selection redraws none.
+store.subscribe((state) => state.view.subject, (subject, was) => {
   const term = currentTerm();
   if (term) updateRuleActions(term, currentSelection());
-  redrawRulePick(chartContext);
+  if (pickOf(subject) || pickOf(was)) redrawRulePick(chartContext);
 });
 // A change to the term's declared rules may give an index to another rule: the pick clears.
 const declaredRules = (state) => {

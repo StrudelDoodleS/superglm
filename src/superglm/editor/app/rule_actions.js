@@ -58,7 +58,7 @@ export function ruleIconState(term, selection, kind) {
   const { lo, hi, one } = stretchOf(term, selection);
   if (tools.refused[kind]) return { visible: true, reason: tools.refused[kind] };
   if (kind === "reach" && !declaredOf(term).rules.length) return { visible: true, reason: tools.say.reach };
-  if (one && STRETCHED.includes(kind)) return { visible: true, reason: tools.say.stretch };
+  if (one && STRETCHED.includes(kind)) return { visible: false, reason: null };
   return { visible: true, reason: kind === "flat" && lo === null && hi === null ? tools.say.flat : null };
 }
 

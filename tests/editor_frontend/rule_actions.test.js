@@ -8,7 +8,7 @@ import {
 import { SUBJECT, pickOf, withSubject } from "../../src/superglm/editor/app/state/subject.js";
 import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
 
-const SAY = { stretch: "Select a stretch.", flat: "Select the stretch to hold flat.", found: "No.", reach: "Set a rule first.", copy: "" };
+const SAY = { flat: "Select the stretch to hold flat.", found: "No.", reach: "Set a rule first.", copy: "" };
 const TOOLS = {
   available: true, kinds: ["increasing", "decreasing", "convex", "concave", "flat", "cap", "max_step"],
   refused: {}, points: true, reaches: false, say: SAY, python: "sg.s('x')",
@@ -39,9 +39,9 @@ test("a turn is two rules that share one place found within the selection, and a
   assert.deepEqual(ruleChange(term(), range(40, 70), "kink").points, [{ kind: "kink", at: { find: [4, 7], name: "new" } }]);
 });
 
-test("an icon says why a selection gives it nothing, in Python's sentences", () => {
+test("an icon says why a selection gives it nothing, in Python's sentences, and one point shows what it can use", () => {
   const one = range(40, 40);
-  assert.equal(ruleIconState(term(), one, "increasing").reason, SAY.stretch);
+  assert.deepEqual(ruleIconState(term(), one, "increasing"), { visible: false, reason: null });
   assert.equal(ruleIconState(term(), one, "cap").reason, null);
   assert.equal(ruleIconState(term(), one, "jump").reason, null);
   assert.equal(ruleIconState(term(), range(0, 100), "flat").reason, SAY.flat);

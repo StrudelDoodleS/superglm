@@ -32,7 +32,7 @@ export const NO_SUBJECT = Object.freeze({ kind: "none" });
 
 /**
  * The editor's state with its subject moved by ``event``; the same state for a move the table
- * does not list.
+ * does not list, or one that leaves the subject as it is.
  * @param {EditorState} state @param {SubjectEvent} event @returns {EditorState}
  */
 export function withSubject(state, event) {
@@ -40,6 +40,7 @@ export function withSubject(state, event) {
   const kind = SUBJECT.next(state.view.subject.kind, type);
   if (kind === null) return state;
   const subject = /** @type {Subject} */ (kind === "rule" || kind === "end" ? { kind, ...data } : { kind });
+  if (JSON.stringify(subject) === JSON.stringify(state.view.subject)) return state;
   return { ...state, view: { ...state.view, subject } };
 }
 

@@ -137,7 +137,7 @@
  * the term's Python. Only ``reason`` where it takes none as its waiting changes leave it.
  * @typedef {{available:true, kinds:string[], refused:Record<string, string>, points:boolean,
  *   reaches:boolean, defaults:{cap:(number|null)[]|null, max_step?:{bounds:number[], per:number|null}},
- *   say:{stretch:string, flat:string, found:string, reach:string, copy:string}, python:string}
+ *   say:{flat:string, found:string, reach:string, copy:string}, python:string}
  *   |{available:false, reason:string}} RuleTools
  */
 /**

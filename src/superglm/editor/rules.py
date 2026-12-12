@@ -167,7 +167,6 @@ def _found_refusal() -> str:
 
 # The palette's sentences for a selection or a pick an icon cannot use, and for a copy refused.
 _SAY = {
-    "stretch": "Select a stretch of at least two points.",
     "flat": "Select the stretch to hold flat.",
     "found": _found_refusal(),
     "reach": "Set a rule first; this switch makes all of the term's rules hold with its interactions.",

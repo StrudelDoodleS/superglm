@@ -47,7 +47,7 @@ def test_a_rule_set_from_the_palette_waits_and_a_refit_holds_it(open_editor_page
 def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page):
     with open_editor_page() as (page, session):
         errors = []
-        page.on("pageerror", errors.append)
+        page.on("pageerror", lambda error: errors.append(error))
         _box_select_x(page, 3.0, 5.0)
         _stage(page, page.locator('button[data-rule="decreasing"]'))
         bracket = page.locator("#chart .rule-bracket")
