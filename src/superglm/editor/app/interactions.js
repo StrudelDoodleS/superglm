@@ -262,9 +262,10 @@ export function bindInteractions(context) {
           );
           return;
         }
-        // A click on empty space changes nothing.
+        // A click on empty space keeps a point selection, and lets go of a picked rule.
         const target = done.pressed ?? curveIndexNear(context, done.start);
         if (target !== null) clickPoint(context, target, done.toggle);
+        else if (!context.currentSelection().size) context.actions.setSelection(context.selectedTerm(), []);
       }
     }
   }

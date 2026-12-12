@@ -121,6 +121,7 @@ function moveHarness({ mutationResult, held = false, levelGroups = [], mode = "m
         mutations.push(descriptor);
         return mutationResult;
       },
+      setSelection() {},
     },
   };
 
@@ -409,7 +410,7 @@ test("Ctrl/Cmd-click toggles one point on a spline and moves the anchor", async 
   assert.deepEqual(chart.state.anchor, { term: "age", index: 2 });
 });
 
-test("a click on the curve between points snaps to the nearest point by x; off it nothing changes", async () => {
+test("a click on the curve between points snaps to the nearest point by x; off it a selection stays", async () => {
   // Points 3, 4 and 5 sit at (130, 190), (140, 180) and (150, 180).
   const chart = gestureHarness({ y: [1, 1, 1, 1.1, 1.2, 1.2, 1, 1, 1, 1] });
 
@@ -426,6 +427,11 @@ test("a click on the curve between points snaps to the nearest point by x; off i
   await chart.clickAt({ x: 145, y: 164 });
   await chart.clickAt({ x: 250, y: 20 });
   assert.equal(chart.mutations.length, 2);
+
+  // With nothing selected, empty plot selects nothing again, which lets go of a picked rule.
+  const empty = gestureHarness({ y: [1, 1, 1, 1.1, 1.2, 1.2, 1, 1, 1, 1] });
+  await empty.clickAt({ x: 250, y: 20 });
+  assert.deepEqual(empty.mutations, [{ term: "age", indices: [] }]);
 });
 
 test("on a collapsed display the anchor is a source level and the span selects every source level in it", async () => {
