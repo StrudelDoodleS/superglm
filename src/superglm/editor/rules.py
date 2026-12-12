@@ -8,25 +8,25 @@ cannot take.
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
+from superglm._warn import quiet_warnings
 from superglm.editor._types import EditableTerm
 from superglm.editor.display import display_for
 from superglm.editor.errors import EditorValueError
 from superglm.editor.knots import _hosted, _numeric_declaration
 from superglm.editor.lss.rules import as_drawn, declared_data, drawn_text, end_data
-from superglm.editor.lss.view import column_of, interaction_users
-from superglm.features._shape_rule_rows import (
-    _CAP_INTERVALS,
-    _slope_operator,
-    inside_coefficients,
-    refined_derivative_rows,
-)
+from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
+from superglm.features._spline_config import _normalize_constraint
+from superglm.features._spline_subclass_ops import prepare_shape_rules
 from superglm.features.categorical import Categorical
 from superglm.features.change_point import ChangePoint, change_point
 from superglm.features.constraint import (
@@ -36,9 +36,10 @@ from superglm.features.constraint import (
     place_key,
     read_end,
     read_rule,
+    rules_of,
 )
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
-from superglm.features.points import columns, points_of, with_point
+from superglm.features.points import of_term, points_of, with_point
 from superglm.features.rebuild import (
     base_names_level,
     pristine_basis,
@@ -48,6 +49,7 @@ from superglm.features.rebuild import (
 )
 from superglm.model_code import term_block
 from superglm.terms import declaration_text
+from superglm.types import stack_group_constraints
 
 _NOT_RULED = (
     "Rules, jumps and kinks are for spline terms, ordered terms with a spline basis, and sets "
@@ -66,7 +68,7 @@ _KIND = "{term!r} is a {kind} spline, which takes no rule, jump or kink; choose 
 _NO_RULES = ("ns", "cr_cardinal")
 _REFIT = (
     "Refit first: a cap or step limit starts at numbers the fit meets, and {term!r} was fitted "
-    "as a {kind} spline."
+    "in a form that takes no rule."
 )
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
@@ -143,14 +145,18 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         said = _RANGES if source.polynomial_ranges else _SHRUNK if source.select else _KIND
         return {"available": False, "reason": said.format(term=name, kind=kind)}
     stretch, fitted = not isinstance(spec, Categorical), model._specs[name]
-    fitted_kind = source_spline(fitted) and _spline_kind_name(source_spline(fitted))
     # The defaults are read off the fit in force, on its own basis.
+    was = source_spline(fitted)
+    unruled = was is not None and (
+        was.select or was.polynomial_ranges or _spline_kind_name(was) in _NO_RULES
+    )
     off = _ADDS if display_for(model, name).link not in ("log", "floored_log") else None
-    off = off or (_REFIT if fitted_kind in _NO_RULES else None)
-    defaults = {"cap": None} if off else _defaults(model, term, fitted, stretch)
-    refused = {} if defaults["cap"] else {"cap": _FLAT_AT_ONE}
+    off = off or (_REFIT if unruled else None)
     if off:
-        refused = dict.fromkeys(("cap", "max_step"), off.format(term=name, kind=fitted_kind))
+        defaults = {"cap": None}
+        refused = dict.fromkeys(("cap", "max_step"), off.format(term=name))
+    else:
+        defaults, refused = _defaults(model, term, fitted, stretch)
     return {
         "available": True,
         "kinds": [*(_STRETCH_KINDS if stretch else ()), "cap", *(("max_step",) if stretch else ())],
@@ -182,62 +188,138 @@ _SAY = {
 }
 
 
-def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
-    """The tightest cap and step limit the fit meets, rounded outward, on the curve drawn.
+def _defaults(
+    model, term: EditableTerm, spec, stretch: bool
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The tightest cap and step limit the fit in force meets, rounded outward, on the curve drawn.
 
-    Each is measured by the rows the library holds it with: a spline's on its coefficients
-    (``inside_coefficients`` for a cap, ``refined_derivative_rows`` for a step, the curve
-    itself beside them), a level's on its relativity, which is 1 at the base, an ordered term's
-    step on neighbouring bands. A side the curve never leaves 1 on is open, and a step it never
-    takes is 0.01; ``per`` is one unit of the input, shorter where the curve rises tenfold in one.
+    Each is read off the rows the library holds it with, at the term's fitted coefficients
+    (``_reach``). A cap side the curve never leaves 1 on is open. A spline's step limit holds on
+    each side of its jumps, as the library holds one, with ``per`` one unit of the input, shorter
+    where the curve rises tenfold in one; an ordered term's is between neighbouring levels. A step
+    the curve never takes is 0.01. Also returns the sentence for a rule the term refuses.
     """
-    curve = np.asarray(term.original_log_effect, dtype=np.float64)
-    if term.levels is not None:
-        heights, order = curve, getattr(spec, "_level_to_value", {})
-        specials = set(getattr(spec, "_special_raw", None) or ())
-        smooth = sorted(
-            (order.get(level, i), h)
-            for i, (level, h) in enumerate(zip(term.levels, curve, strict=True))
-            if level not in specials
+    data: dict[str, Any] = {"cap": None}
+    try:
+        floor, ceiling = _reach(
+            model, term.name, spec, lambda t: ConstraintRules((Constraint.fit.cap(*np.exp(t)),))
         )
-        slopes, per = np.diff([h for _, h in smooth]), None
-    else:
-        x = np.asarray(term.x, dtype=np.float64)
-        basis = np.asarray(spec._raw_basis_matrix(x))
-        drawn = np.column_stack([basis, columns(spec, x)]) if points_of(spec) else basis
-        c = np.linalg.lstsq(drawn, curve, rcond=None)[0][: basis.shape[1]]
-        ends = spec._knots, spec.degree, spec._lo, spec._hi
-        heights = np.append(inside_coefficients(*ends, intervals=_CAP_INTERVALS)[0] @ c, curve)
-        # A degree-1 spline's slope is its value on each knot span; a column of one value has none.
-        if spec._lo == spec._hi:
-            slopes = np.zeros(0)
-        elif spec.degree == 1:
-            slopes = _slope_operator(spec._knots, 1) @ c
-        else:
-            slopes = refined_derivative_rows(*ends[:2], 1, *ends[2:]) @ c
-        steep = float(np.max(np.abs(slopes), initial=0.0))
+    except ValueError as exc:
+        return data, dict.fromkeys(("cap", "max_step"), str(exc))
+    sides = [None if abs(s) <= _FLAT else math.exp(s) for s in (min(floor, 0), max(ceiling, 0))]
+    if sides != [None, None]:
+        cap = _drawn_bounds(model, term, Constraint.fit.cap(*sides))
+        data["cap"] = [side and _outward(side, up=i == 1) for i, side in enumerate(cap)]
+    refused = {} if data["cap"] else {"cap": _FLAT_AT_ONE}
+    if not stretch:
+        return data, refused
+    per = None if term.levels is not None else 1.0
+    jumps = sorted(p.at for p in points_of(spec) if p.kind == "jump")
+
+    def steps(t):
+        step = Constraint.fit.max_step(np.expm1(t[1]), -np.expm1(t[0]), per=per)
+        ends = [None, *jumps, None]
+        return ConstraintRules(tuple(map(step.within, ends[:-1], ends[1:])))
+
+    try:
+        falls, rises = _reach(model, term.name, spec, steps)
+    except ValueError as exc:
+        return data, {**refused, "max_step": str(exc)}
+    if per is not None:
+        steep = max(rises, -falls)
         per = 1.0 if steep <= math.log(10) else _outward(math.log(10) / steep, up=False)
-    sides = [None if abs(side) <= _FLAT else math.exp(side) for side in _extremes(heights)]
-    cap = None if sides == [None, None] else _drawn_bounds(model, term, Constraint.fit.cap(*sides))
-    data = {"cap": cap and [side and _outward(side, up=i == 1) for i, side in enumerate(cap)]}
-    if stretch:
-        bottom, top = (side * (per or 1.0) for side in _extremes(slopes))
-        rule = Constraint.fit.max_step(
-            np.expm1(top) if top > 0 else 0.01, -np.expm1(bottom) if bottom < 0 else 0.01, per=per
-        )
-        up, down = _drawn_bounds(model, term, rule)
-        data["max_step"] = {"bounds": [_outward(up, up=True), _below_one(down)], "per": per}
-    return data
+        falls, rises = falls * per, rises * per
+    up, down = math.expm1(rises) if rises > 0 else 0.01, -math.expm1(falls) if falls < 0 else 0.01
+    up, down = _drawn_bounds(model, term, Constraint.fit.max_step(up, down, per=per))
+    data["max_step"] = {"bounds": [_outward(up, up=True), _below_one(down)], "per": per}
+    return data, refused
+
+
+# The floor and ceiling, on the log scale, a rule's rows are first read at, and how far both are
+# moved to tell the rows apart: a floor's bound rises with it, a ceiling's falls.
+_PROBE, _NUDGE = np.log([0.5, 2.0]), 0.1
+
+
+def _reach(model, name: str, spec, make) -> tuple[float, float]:
+    """The least floor and the greatest ceiling, on the log scale, the fit in force meets in the
+    rows of ``make(t)``, the rule with floor and ceiling ``t``.
+
+    The rows are the fit's (``_fit_rows``), ``A @ beta >= b`` with ``b`` affine in ``t``; rows that
+    ``t`` does not move are another rule's. Infinite on a side no row holds.
+    """
+    A, b, beta = _fit_rows(model, name, spec, make(_PROBE))
+    slope = (_fit_rows(model, name, spec, make(_PROBE + _NUDGE))[1] - b) / _NUDGE
+    held = slope != 0.0
+    rising = slope[held] > 0.0
+    reach = _PROBE[(~rising).astype(int)] + (A[held] @ beta - b[held]) / slope[held]
+    return float(np.min(reach[rising], initial=np.inf)), float(
+        np.max(reach[~rising], initial=-np.inf)
+    )
+
+
+def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]:
+    """The rows ``A @ beta >= b`` the fit holds term ``name`` to with ``rules`` in place of its
+    rules of their kinds, and ``beta``, the coefficients of the fit in force.
+
+    The rows are the built term's own (``_ruled``), taken to the fit's coefficients as the
+    design compiler takes them: through the term's ``R_inv``, onto its points' blocks by name.
+    """
+    if isinstance(model, LSSModelView):
+        parameter, label = split_key(name)
+        state = model._fitted.layout.predictor(parameter)
+        groups, beta = state.groups, np.asarray(model._fitted.coefficients, dtype=np.float64)
+        start = state.coefficient_slice.start + int(state.intercept_index is not None)
+    else:
+        label, groups, beta, start = name, model._groups, np.asarray(model.result.beta), 0
+    found = sum(g.size for g in groups if g.feature_name == label and g.subgroup_type == "found")
+    rows = of_term(_ruled(spec, rules)._build_monotone_constraints_raw(), label, found)
+    r_inv = getattr(getattr(spec, "_basis_spline", spec), "_R_inv", None)
+    rows = rows if r_inv is None else rows.compose(r_inv)
+    held = [replace(g, constraints=rows if g.name == str(label) else None) for g in groups]
+    A, b, _ = stack_group_constraints(held, beta.size, offset=start)
+    return A, b, beta
+
+
+def _ruled(spec, rules: ConstraintRules):
+    """A copy of the built term ``spec`` with ``rules`` in place of its rules of their kinds,
+    placed as its build places them."""
+    probe = copy.copy(spec)
+    if isinstance(spec, Categorical):
+        probe._constraint_rules = rules
+        return probe
+    if isinstance(spec, OrderedCategorical):
+        probe._spline = copy.copy(spec._basis_spline)
+        if getattr(spec, "_spline_obj", None) is not None:
+            probe._spline_obj = copy.copy(spec._spline_obj)
+        _hold(probe._declared_basis, rules)
+        with quiet_warnings():
+            probe._place_basis_rules()
+        return probe
+    _hold(probe, rules)
+    if probe._training_basis_mean is None:
+        # The fit's R_inv centres the curve by its training basis mean m (m @ R_inv = 0) and the
+        # points by their means, so on the fit's coefficients a cap's rows read the same with the
+        # curve's part of m at 0.
+        points = np.zeros(0) if spec._point_means is None else spec._point_means
+        probe._training_basis_mean = np.append(np.zeros(spec._R_inv.shape[0]), points)
+    with quiet_warnings():
+        prepare_shape_rules(probe)
+    return probe
+
+
+def _hold(spec, rules: ConstraintRules) -> None:
+    """Give a copied spline ``rules`` in place of its rules of their kinds."""
+    kept = rules_of(spec)._split(frozenset(rule.kind for rule in rules))[1]
+    rules, kind, mode = _normalize_constraint(kept & rules)
+    spec.constraint_rules, spec.constraint_kind, spec.constraint_mode = rules, kind, mode
+    spec.monotone, spec.monotone_mode = kind, mode
+    if getattr(spec, "_found", None) is not None:
+        spec._found = spec._found._replace(rules=rules)
 
 
 def _drawn_bounds(model, term: EditableTerm, rule) -> tuple[Any, Any]:
     """A cap's or a step limit's two numbers on the curve ``term`` draws."""
     return cast(tuple, as_drawn(model, term.name, rule).bounds)
-
-
-def _extremes(values) -> tuple[float, float]:
-    """The least and greatest of ``values`` and 0."""
-    return float(np.min(values, initial=0.0)), float(np.max(values, initial=0.0))
 
 
 def _outward(x: float, *, up: bool) -> float:
