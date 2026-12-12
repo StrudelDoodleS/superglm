@@ -475,8 +475,9 @@ class SuperGLM:
     def to_python(self) -> str:
         """The model as Python that, run on the rows it was fitted on, fits this model again.
 
-        What the text holds, and the ``#`` lines that name what it leaves out, are described
-        in :mod:`superglm.model_code`.
+        Each term is one variable, places are ``sg.change_point`` objects, and the fit call
+        is the one a refit replays. Anything the text cannot carry, such as hand edits, is a
+        ``#`` line at its head.
         """
         from superglm.model_code import python_text
 
