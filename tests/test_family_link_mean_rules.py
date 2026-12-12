@@ -1,0 +1,750 @@
+"""Mean-space and predictor-domain rules across every shipped family and link (issue #834).
+
+Verifies:
+1. Binomial under inverse, inverse-squared, square-root, power and negative-binomial
+   links rejects out-of-range predictors (``mu <= 0`` or ``mu >= 1``) in line search,
+   REML and offset recalibration, and discloses boundary fits as ``mean_space_boundary``.
+2. ``PowerLink(1.0)`` enforces the exact same domain and boundary rules as
+   ``IdentityLink`` on positive and binomial families.
+3. ``PowerLink(p != 1)`` (including positive powers other than 1) and
+   ``NegativeBinomialLink`` declare their open ``eta_domain`` and evaluate their
+   inverses without internal clamps, rejecting out-of-domain trials instead of
+   reading them at a clamp.
+4. Binomial trials inside ``(0, 1)`` within ``1e-7`` of a finite boundary are
+   refused by ``boundary_violation`` (REML cached trials and offset recalibration)
+   and scored on the exact unclipped Bernoulli deviance during IRLS line search so
+   ``clip_mu`` never masks an overshoot against an outcome.
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import superglm as sg
+from superglm import Numeric, Spline, SuperGLM, distributions
+from superglm._family_link import pair_of
+from superglm.distributions import (
+    SHIPPED_FAMILIES,
+    Binomial,
+    Gamma,
+    Gaussian,
+    NegativeBinomial,
+    Poisson,
+    Tweedie,
+)
+from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+from superglm.links import (
+    _BINOMIAL_CLIP_MU_EPS,
+    SHIPPED_LINKS,
+    CauchitLink,
+    CloglogLink,
+    IdentityLink,
+    InverseLink,
+    InverseSquaredLink,
+    LogitLink,
+    LogLink,
+    NegativeBinomialLink,
+    PowerLink,
+    ProbitLink,
+    SqrtLink,
+    declared_eta_domain,
+    outside_eta_domain,
+)
+from superglm.solvers.irls_direct._search import trial_refusal
+from superglm.solvers.irls_state import (
+    _evaluate_irls_state,
+    _select_irls_trial,
+    _stable_penalized_deviance_delta,
+    interior_start,
+)
+
+_U = 2.0**-53
+
+
+def _all_shipped_families() -> list[tuple[str, object]]:
+    families: list[tuple[str, object]] = [
+        ("gaussian", Gaussian()),
+        ("poisson", Poisson()),
+        ("binomial", Binomial()),
+        ("gamma", Gamma()),
+        ("nb(2.0)", NegativeBinomial(theta=2.0)),
+        ("tweedie(1.5)", Tweedie(p=1.5)),
+    ]
+    assert {type(f) for _, f in families} == set(SHIPPED_FAMILIES)
+    return families
+
+
+def _all_shipped_links() -> list[tuple[str, object]]:
+    links: list[tuple[str, object]] = [
+        ("identity", IdentityLink()),
+        ("log", LogLink()),
+        ("logit", LogitLink()),
+        ("probit", ProbitLink()),
+        ("cloglog", CloglogLink()),
+        ("cauchit", CauchitLink()),
+        ("inverse", InverseLink()),
+        ("inverse_squared", InverseSquaredLink()),
+        ("sqrt", SqrtLink()),
+        ("power(-2.0)", PowerLink(-2.0)),
+        ("power(-1.0)", PowerLink(-1.0)),
+        ("power(-0.5)", PowerLink(-0.5)),
+        ("power(0.5)", PowerLink(0.5)),
+        ("power(1.0)", PowerLink(1.0)),
+        ("power(2.0)", PowerLink(2.0)),
+        ("nb_link(1.0)", NegativeBinomialLink(1.0)),
+        ("nb_link(2.0)", NegativeBinomialLink(2.0)),
+    ]
+    assert {type(k) for _, k in links} == set(SHIPPED_LINKS)
+    return links
+
+
+def test_all_shipped_family_link_pairs_enforce_exact_domain_and_boundary_rules() -> None:
+    """Walk every shipped (family, link) pair and verify open-domain and boundary rules."""
+    w1 = np.ones(1)
+    w0 = np.zeros(1)
+    eps = _BINOMIAL_CLIP_MU_EPS
+
+    for f_name, family in _all_shipped_families():
+        dom = distributions.mean_domain(family)
+        for l_name, link in _all_shipped_links():
+            label = f"{f_name}/{l_name}"
+            pair = pair_of(family, link)
+            pv = pair.predictor_violation
+            bv = getattr(pair, "boundary_violation", None)
+            bdry = pair.mean_space_boundary
+            eta_dom = declared_eta_domain(link)
+
+            # 1. Strictly interior means must be accepted by every predicate.
+            for mu in (0.25, 0.5, 0.75):
+                eta = np.asarray(link.link(np.array([mu])), dtype=np.float64)
+                if pv is not None:
+                    assert not pv(eta, w1), f"{label} rejected interior mu={mu}"
+                if bv is not None:
+                    assert not bv(eta, w1), f"{label} boundary_violation rejected interior mu={mu}"
+                if bdry is not None:
+                    assert not bool(bdry(eta)[0]), f"{label} boundary flagged interior mu={mu}"
+
+            # 2. Link eta_domain checks (outside_eta_domain & predictor_violation).
+            if isinstance(link, InverseLink | InverseSquaredLink) or (
+                isinstance(link, PowerLink) and link.power != 1.0
+            ):
+                assert eta_dom == (0.0, np.inf), label
+                for bad_eta in (-1.0, 0.0, np.inf, -np.inf, np.nan):
+                    arr = np.array([bad_eta])
+                    assert pv is not None and pv(arr, w1), f"{label} accepted eta={bad_eta}"
+                    assert bv is not None and bv(arr, w1), f"{label} bv accepted eta={bad_eta}"
+                    assert not pv(arr, w0), f"{label} rejected zero-weight eta={bad_eta}"
+            elif isinstance(link, NegativeBinomialLink):
+                assert eta_dom == (-np.inf, 0.0), label
+                for bad_eta in (0.0, 1.0, np.inf, -np.inf, np.nan):
+                    arr = np.array([bad_eta])
+                    assert pv is not None and pv(arr, w1), f"{label} accepted eta={bad_eta}"
+                    assert bv is not None and bv(arr, w1), f"{label} bv accepted eta={bad_eta}"
+                    assert not pv(arr, w0), f"{label} rejected zero-weight eta={bad_eta}"
+            else:
+                assert eta_dom is None, label
+
+            # 3. Positive-family lower mean bound (mu <= 0).
+            if isinstance(link, IdentityLink) or (
+                isinstance(link, PowerLink) and link.power == 1.0
+            ):
+                if dom.positive:
+                    for bad_eta in (-0.5, 0.0):
+                        assert pv is not None and pv(np.array([bad_eta]), w1), label
+                        assert not pv(np.array([bad_eta]), w0), label
+                else:
+                    assert pv is None and bv is None, label
+            elif isinstance(link, SqrtLink):
+                if pair.reaches_zero_mean or not dom.positive:
+                    assert pv is None and bv is None, label
+                else:
+                    assert pv is not None and pv(np.array([0.0]), w1), label
+                    assert not pv(np.array([0.0]), w0), label
+                    assert not pv(np.array([-0.5]), w1), label
+
+            # 4. Binomial upper mean bound (mu >= 1) and finite-predictor near-boundary cap.
+            if isinstance(family, Binomial):
+                bounded_binary = isinstance(
+                    link, LogitLink | ProbitLink | CloglogLink | CauchitLink
+                )
+                if bounded_binary:
+                    assert pv is None and bv is None and bdry is None, label
+                    assert pair.clip_can_hold_against, label
+                else:
+                    assert pv is not None and bv is not None and bdry is not None, label
+                    assert not pair.clip_can_hold_against, label
+                    # mu >= 1 (exact upper boundary and mu = 2.0) must violate both predicates.
+                    # For NegativeBinomialLink, log(1 / (1 + theta)) can round 1 ULP below
+                    # -log1p(theta) (giving inv < 1.0); probe the true mathematical edge
+                    # -log1p(theta) as well as mu = 2.0.
+                    eta_at_one = (
+                        np.array([-math.log1p(float(link.theta))])
+                        if isinstance(link, NegativeBinomialLink)
+                        else np.asarray(link.link(np.array([1.0])), dtype=np.float64)
+                    )
+                    eta_at_two = np.asarray(link.link(np.array([2.0])), dtype=np.float64)
+                    for mu_out, eta_out in ((1.0, eta_at_one), (2.0, eta_at_two)):
+                        assert pv(eta_out, w1), f"{label} accepted mu={mu_out}"
+                        assert bv(eta_out, w1), f"{label} bv accepted mu={mu_out}"
+                        assert not pv(eta_out, w0), f"{label} rejected zero-weight mu={mu_out}"
+                    # mu = 1 - eps / 10 sits strictly inside (0, 1) within 1e-7 of 1:
+                    # predictor_violation accepts it, while mean_space_boundary & boundary_violation flag it.
+                    eta_near_hi = np.asarray(
+                        link.link(np.array([1.0 - 0.1 * eps])), dtype=np.float64
+                    )
+                    assert not pv(eta_near_hi, w1), f"{label} pv rejected interior near-1"
+                    assert bool(bdry(eta_near_hi)[0]), f"{label} bdry missed near-1"
+                    assert bv(eta_near_hi, w1), f"{label} bv missed near-1"
+                    assert not bv(eta_near_hi, w0), f"{label} bv rejected zero-weight near-1"
+                    # Finite lower-end links also flag mu = eps / 10 near 0.
+                    finite_lower = isinstance(link, IdentityLink | SqrtLink) or (
+                        isinstance(link, PowerLink) and link.power > 0.0
+                    )
+                    eta_near_lo = np.asarray(link.link(np.array([0.1 * eps])), dtype=np.float64)
+                    assert not pv(eta_near_lo, w1), f"{label} pv rejected interior near-0"
+                    assert bool(bdry(eta_near_lo)[0]) is finite_lower, label
+                    assert bv(eta_near_lo, w1) is finite_lower, label
+            else:
+                assert bdry is None, label
+                assert not pair.clip_can_hold_against, label
+
+
+# ── Gap 1: Binomial under inverse, inverse-squared, sqrt, power, NB links ────
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        InverseLink(),
+        InverseSquaredLink(),
+        SqrtLink(),
+        PowerLink(0.5),
+        PowerLink(2.0),
+        PowerLink(-1.0),
+        PowerLink(1.0),
+        NegativeBinomialLink(1.0),
+    ],
+    ids=[
+        "inverse",
+        "inverse_squared",
+        "sqrt",
+        "power(0.5)",
+        "power(2.0)",
+        "power(-1.0)",
+        "power(1.0)",
+        "nb_link(1.0)",
+    ],
+)
+def test_binomial_unbounded_links_stay_inside_unit_interval_on_boundary_data(link) -> None:
+    """Binomial fits on boundary data keep raw means strictly in (0, 1) and disclose the boundary.
+
+    On unfixed master these pairs had no upper mean-space rule and converged with
+    raw probabilities above 1 (1.25 to 2.87) or below 0 (-0.1) scored on ``clip_mu``.
+    """
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 4)})
+    y = np.array([0.0, 0.0, 1.0, 1.0])
+    model = SuperGLM(
+        family="binomial",
+        link=link,
+        selection_penalty=0.0,
+        tol=1e-8 if isinstance(link, PowerLink) and link.power == 2.0 else 1e-10,
+        features={"x": Numeric()},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X, y)
+
+    raw_eta = model._predict_eta_raw_exact(X)
+    raw_mu = np.asarray(link.inverse(raw_eta), dtype=np.float64)
+    assert np.all(np.isfinite(raw_mu))
+    assert np.all((raw_mu >= 0.0) & (raw_mu < 1.0)), f"raw_mu={raw_mu}"
+    if isinstance(link, PowerLink) and link.power == 2.0:
+        # eta = mu^2 reaches ~1e-17 at the lower boundary, where centred alpha - c*beta rounds to 0.0
+        assert np.all(raw_eta >= 0.0), f"raw_eta={raw_eta}"
+    else:
+        assert np.all(raw_mu > 0.0), f"raw_mu={raw_mu}"
+    assert not model.result.converged
+    assert model.result.termination_reason == "mean_space_boundary"
+    assert model.result.mean_space_boundary_rows >= 1
+
+
+@pytest.mark.parametrize(
+    ("link", "base_intercept", "bad_slope"),
+    [
+        (InverseLink(), 2.0, -1.5),
+        (InverseSquaredLink(), 4.0, -3.5),
+        (SqrtLink(), 0.5, 0.8),
+        (PowerLink(0.5), 0.5, 0.8),
+        (PowerLink(2.0), 0.25, 1.0),
+        (PowerLink(-1.0), 2.0, -1.5),
+        (PowerLink(1.0), 0.5, 0.8),
+        (NegativeBinomialLink(1.0), -1.5, 1.2),
+    ],
+    ids=[
+        "inverse",
+        "inverse_squared",
+        "sqrt",
+        "power(0.5)",
+        "power(2.0)",
+        "power(-1.0)",
+        "power(1.0)",
+        "nb_link(1.0)",
+    ],
+)
+def test_binomial_unbounded_links_line_search_halves_out_of_range_proposals(
+    link, base_intercept: float, bad_slope: float
+) -> None:
+    """Line search rejects proposals leaving (0, 1) and accepts the first feasible halving."""
+    n = 21
+    x = np.linspace(0.0, 1.0, n)
+    dm = DesignMatrix([DenseGroupMatrix(x[:, None])], n=n, p=1)
+    y = np.where(x > 0.5, 1.0, 0.0)
+    weights = np.ones(n)
+    offset = np.zeros(n)
+
+    def state(slope: float):
+        return _evaluate_irls_state(
+            dm, y, weights, Binomial(), link, offset, np.array([slope]), base_intercept
+        )
+
+    committed, proposal = state(0.0), state(bad_slope)
+    raw_prop_mu = np.asarray(link.inverse(proposal.eta_unclipped), dtype=np.float64)
+    assert np.any(raw_prop_mu >= 1.0)
+    refusal = trial_refusal(Binomial(), link, committed, weights, None)
+    assert refusal is not None
+    decision = _select_irls_trial(
+        committed=committed,
+        proposal=proposal,
+        evaluate_state=lambda alpha: state(bad_slope * alpha),
+        invalid_state=refusal,
+        merit_delta=lambda candidate, base: -1.0,
+    )
+    assert not decision.step_rejected
+    assert decision.alpha < 1.0 and decision.step_halvings >= 1
+    accepted = state(bad_slope * decision.alpha)
+    raw_acc_mu = np.asarray(link.inverse(accepted.eta_unclipped), dtype=np.float64)
+    assert np.all((raw_acc_mu > 0.0) & (raw_acc_mu < 1.0))
+
+
+@pytest.mark.parametrize(
+    ("link", "discrete"),
+    [
+        (PowerLink(1.0), False),
+        (PowerLink(1.0), True),
+        (InverseLink(), True),
+    ],
+    ids=["power(1.0)-exact", "power(1.0)-discrete", "inverse-discrete"],
+)
+def test_binomial_reml_discloses_boundary_for_power_one_and_inverse(link, discrete: bool) -> None:
+    """REML on boundary data discloses ``mean_space_boundary`` with fitted design means in (0, 1)."""
+    rng = np.random.default_rng(1)
+    x = rng.uniform(0.0, 1.0, 800)
+    g = rng.choice(["a", "b", "c"], 800)
+    y = rng.binomial(1, 0.3 + 0.3 * x).astype(float)
+    y[g == "c"] = 1.0 if isinstance(link, InverseLink) else 0.0
+    frame = pd.DataFrame({"x": x, "g": g})
+    model = SuperGLM(
+        family="binomial",
+        link=link,
+        discrete=discrete,
+        tol=1e-8,
+        features={"x": Spline(n_knots=6), "g": sg.Categorical()},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(frame, y)
+    eta_dm = model._dm.matvec(model.result.beta) + model.result.intercept
+    raw_mu = np.asarray(link.inverse(eta_dm), dtype=np.float64)
+    assert np.all((raw_mu > 0.0) & (raw_mu < 1.0))
+    assert not model.result.converged
+    assert model.result.termination_reason == "mean_space_boundary"
+
+
+# ── Gap 2: PowerLink(1.0) parity with IdentityLink ───────────────────────────
+
+
+def test_power_one_matches_identity_on_positive_family_fit_and_offset_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``PowerLink(1.0)`` enforces positive means like ``IdentityLink`` in fit and offset_check.
+
+    On unfixed master, ``Gamma + PowerLink(1.0)`` converged with negative raw
+    means (-1.35) on a negative-offset fit, and scored negative-mean trials on
+    ``clip_mu`` during ``offset_check``.
+    """
+    x = np.linspace(0.0, 1.0, 40)
+    y_g = 0.2 + 0.5 * x
+    o_neg = np.where(x < 0.3, -2.0, 0.0)
+    frame = pd.DataFrame({"x": x})
+    m_id = SuperGLM(
+        family="gamma", link=IdentityLink(), selection_penalty=0.0, features={"x": Numeric()}
+    ).fit(frame, y_g, offset=o_neg)
+    m_pw = SuperGLM(
+        family="gamma", link=PowerLink(1.0), selection_penalty=0.0, features={"x": Numeric()}
+    ).fit(frame, y_g, offset=o_neg)
+    eta_id = m_id._predict_eta_raw_exact(frame, offset=o_neg)
+    eta_pw = m_pw._predict_eta_raw_exact(frame, offset=o_neg)
+    assert m_pw.result.converged
+    assert float(eta_pw.min()) > 0.0
+    np.testing.assert_allclose(eta_pw, eta_id, rtol=1e-12, atol=1e-12)
+    assert m_pw.result.deviance == pytest.approx(m_id.result.deviance, rel=1e-12)
+
+    # offset_check on scaled response: no negative mean scored on clip_mu
+    o2 = np.linspace(0.1, 0.2, 100)
+    X2 = pd.DataFrame({"x": np.zeros(100)})
+    y2 = (2.0 + o2) * (1.0 + 0.05 * np.sin(np.arange(100)))
+    scaled = (2.0**-7) * y2
+    m_check_id = SuperGLM(family="gamma", link=IdentityLink(), features={}).fit(X2, y2, offset=o2)
+    m_check_pw = SuperGLM(family="gamma", link=PowerLink(1.0), features={}).fit(X2, y2, offset=o2)
+    chk_id = m_check_id.offset_check(X2, scaled, offset=o2)
+
+    scored_outside: list[bool] = []
+    real_clip = distributions.clip_mu
+
+    def recording_clip(mu, family):
+        scored_outside.append(bool(np.any(np.asarray(mu) <= 0.0)))
+        return real_clip(mu, family)
+
+    monkeypatch.setattr(distributions, "clip_mu", recording_clip)
+    chk_pw = m_check_pw.offset_check(X2, scaled, offset=o2)
+    assert not any(scored_outside)
+    assert chk_pw.slope == pytest.approx(chk_id.slope, rel=1e4 * _U, abs=0.0)
+    assert chk_pw.slope_se == pytest.approx(chk_id.slope_se, rel=1e4 * _U, abs=0.0)
+    assert chk_pw.level_shift == pytest.approx(chk_id.level_shift, rel=1e4 * _U, abs=0.0)
+
+
+def test_power_one_binomial_phase_one_start_cancels_wide_offset() -> None:
+    """``Binomial + PowerLink(1.0)`` uses the phase-one interior start just like ``IdentityLink``."""
+    rng = np.random.default_rng(0)
+    t = rng.uniform(0.0, 1.0, 500)
+    y = rng.binomial(1, 0.3 + 0.4 * t).astype(float)
+    offset = 1.5 * t
+    X = pd.DataFrame({"x": t})
+    dm = DesignMatrix([DenseGroupMatrix(t[:, None])], n=t.size, p=1)
+    start = interior_start(
+        dm, offset, np.ones(t.size), Binomial(), PowerLink(1.0), np.zeros(1), 0.5
+    )
+    assert start is not None
+    beta, intercept = start
+    eta = t * beta[0] + intercept + offset
+    assert np.all((eta > 0.0) & (eta < 1.0))
+
+    m_id = SuperGLM(
+        family="binomial", link=IdentityLink(), selection_penalty=0.0, features={"x": Numeric()}
+    ).fit(X, y, offset=offset)
+    m_pw = SuperGLM(
+        family="binomial", link=PowerLink(1.0), selection_penalty=0.0, features={"x": Numeric()}
+    ).fit(X, y, offset=offset)
+    assert m_pw.result.converged
+    np.testing.assert_allclose(
+        m_pw.predict(X, offset=offset), m_id.predict(X, offset=offset), rtol=1e-10, atol=1e-10
+    )
+
+
+# ── Gap 3: PowerLink(p > 0, p != 1) and NegativeBinomialLink clamps ──────────
+
+
+def test_power_positive_and_nb_link_declare_domains_and_do_not_clamp_inverse() -> None:
+    """``PowerLink(p != 1)`` and ``NegativeBinomialLink`` reject out-of-domain eta without clamping."""
+    for p in (0.5, 2.0, -0.5):
+        link = PowerLink(p)
+        assert declared_eta_domain(link) == (0.0, np.inf)
+        outside = outside_eta_domain(link)
+        assert outside is not None
+        assert list(outside(np.array([-1.0, 0.0, 1e-16, 1.0]))) == [True, True, False, False]
+
+    # Inside (0, inf), PowerLink.inverse evaluates eta^(1/p) without clamping at 1e-15.
+    assert float(PowerLink(0.5).inverse(np.array([1e-16]))[0]) == pytest.approx(1e-32, rel=1e-12)
+
+    nb_link = NegativeBinomialLink(theta=1.5)
+    assert declared_eta_domain(nb_link) == (-np.inf, 0.0)
+    nb_outside = outside_eta_domain(nb_link)
+    assert nb_outside is not None
+    assert list(nb_outside(np.array([-35.0, -1e-11, 0.0, 1.0]))) == [False, False, True, True]
+
+    # Inside (-inf, 0), NegativeBinomialLink.inverse evaluates without clamping at (-30, -1e-10).
+    for eta_val in (-35.0, -1e-11):
+        expected = 1.5 * math.exp(eta_val) / (-math.expm1(eta_val))
+        assert float(nb_link.inverse(np.array([eta_val]))[0]) == pytest.approx(
+            expected, rel=16 * _U
+        )
+
+
+def test_nb_link_and_positive_power_predict_nan_outside_eta_domain() -> None:
+    """Extrapolating past ``eta_domain`` returns NaN with a warning, never a clamped mean."""
+    x = np.linspace(0.0, 1.0, 40)
+    frame = pd.DataFrame({"x": x})
+
+    # Gamma + PowerLink(0.5): eta <= 0 has no mean
+    y_g = (1.5 + 0.5 * x) ** 2 * np.tile([0.95, 1.05], 20)
+    m_pow = SuperGLM(
+        family="gamma", link=PowerLink(0.5), selection_penalty=0.0, features={"x": Numeric()}
+    ).fit(frame, y_g)
+    probe = pd.DataFrame({"x": [0.5, 0.5]})
+    eta0 = m_pow._predict_eta_raw_exact(probe)
+    off_pow = np.array([0.0, -eta0[1] - 0.5])
+    with pytest.warns(UserWarning, match="no predicted mean under the PowerLink"):
+        pred_pow = m_pow.predict(probe, offset=off_pow)
+    assert np.isfinite(pred_pow[0]) and np.isnan(pred_pow[1])
+
+    # NB + NegativeBinomialLink(2.0): eta >= 0 has no mean
+    rng = np.random.default_rng(4)
+    y_nb = rng.negative_binomial(2.0, 2.0 / (2.0 + 1.5), 40).astype(float)
+    m_nb = SuperGLM(
+        family=NegativeBinomial(theta=2.0),
+        link=NegativeBinomialLink(theta=2.0),
+        selection_penalty=0.0,
+        features={"x": Numeric()},
+    ).fit(frame, y_nb)
+    eta_nb0 = m_nb._predict_eta_raw_exact(probe)
+    off_nb = np.array([0.0, -eta_nb0[1] + 0.5])
+    with pytest.warns(UserWarning, match="no predicted mean under the NegativeBinomialLink"):
+        pred_nb = m_nb.predict(probe, offset=off_nb)
+    assert np.isfinite(pred_nb[0]) and np.isnan(pred_nb[1])
+
+
+def test_nb_link_positive_offset_fit_and_offset_check_stay_strictly_negative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``NegativeBinomialLink`` lowers a positive-offset start into ``(-inf, 0)`` and rejects ``eta >= 0``.
+
+    On unfixed master, the positive-offset fit ended ``step_rejected`` with
+    ``eta = 3.98``, and ``offset_check`` evaluated 32 trials clamped at ``-1e-10``
+    before failing with ``slope=nan``.
+    """
+    rng = np.random.default_rng(0)
+    n = 100
+    x = rng.uniform(0.0, 1.0, n)
+    y_nb = rng.negative_binomial(2.0, 2.0 / (2.0 + 1.0), n).astype(float)
+    o_pos = np.where(np.arange(n) < 30, 5.0, 0.0)
+    frame = pd.DataFrame({"x": x})
+    model = SuperGLM(
+        family=NegativeBinomial(theta=2.0),
+        link=NegativeBinomialLink(theta=2.0),
+        selection_penalty=0.0,
+        features={"x": Numeric()},
+    ).fit(frame, y_nb, offset=o_pos)
+    eta = model._predict_eta_raw_exact(frame, offset=o_pos)
+    assert model.result.converged
+    assert float(eta.max()) < 0.0
+
+    # offset_check with extreme response never passes eta >= 0 to inverse()
+    o_nb = np.linspace(-0.5, 0.0, n)
+    X0 = pd.DataFrame({"x": np.zeros(n)})
+    m_nb = SuperGLM(
+        family=NegativeBinomial(theta=2.0),
+        link=NegativeBinomialLink(theta=2.0),
+        features={},
+    ).fit(X0, y_nb, offset=o_nb)
+    y_big = np.where(o_nb > -0.1, 1000.0, 0.0)
+    nonneg_seen: list[float] = []
+    real_inv = NegativeBinomialLink.inverse
+
+    def spy_inv(self, eta_arg):
+        arr = np.asarray(eta_arg, dtype=np.float64)
+        if np.any(arr >= 0.0):
+            nonneg_seen.append(float(np.max(arr)))
+        return real_inv(self, eta_arg)
+
+    monkeypatch.setattr(NegativeBinomialLink, "inverse", spy_inv)
+    check = m_nb.offset_check(X0, y_big, offset=o_nb)
+    assert not nonneg_seen
+    assert np.isfinite(check.slope) and np.isfinite(check.slope_se)
+
+
+def test_positive_power_link_negative_offset_fit_and_offset_check_stay_strictly_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``PowerLink(0.5)`` raises a negative-offset start into ``(0, inf)`` and rejects ``eta <= 0``.
+
+    On unfixed master, ``PowerLink(0.5)`` had no ``eta_domain``, so the start at
+    ``eta < 0`` was never raised and ``stabilize_eta`` clamped negative ``eta``
+    to ``1e-12`` instead of rejecting it.
+    """
+    from superglm.solvers.irls_state import interior_start_intercept
+
+    rng = np.random.default_rng(11)
+    n = 100
+    x = rng.uniform(0.0, 1.0, n)
+    o = np.linspace(-7.0, -5.0, n)
+    y_g = rng.gamma(2.0, (2.5 + 0.5 * x) ** 2 / 2.0)
+    frame = pd.DataFrame({"x": x})
+    link = PowerLink(0.5)
+    start_level = float(np.sqrt(np.mean(y_g)))
+    assert np.any(start_level + o <= 0.0)
+    raised = interior_start_intercept(
+        Gamma(), link, start_level + o, np.ones(n), start_level, level=start_level
+    )
+    assert float(np.min(raised + o)) > 0.0
+
+    nonpos_seen: list[float] = []
+    real_clip_eta = PowerLink.clip_eta
+
+    def spy_clip_eta(self, eta_arg):
+        arr = np.asarray(eta_arg, dtype=np.float64)
+        if self.power != 1.0 and np.any(arr <= 0.0):
+            nonpos_seen.append(float(np.min(arr)))
+        return real_clip_eta(self, eta_arg)
+
+    monkeypatch.setattr(PowerLink, "clip_eta", spy_clip_eta)
+    model = SuperGLM(
+        family="gamma",
+        link=link,
+        selection_penalty=0.0,
+        features={"x": Numeric()},
+    ).fit(frame, y_g, offset=o)
+    eta = model._predict_eta_raw_exact(frame, offset=o)
+    assert model.result.converged
+    assert float(eta.min()) > 0.0
+    assert not nonpos_seen
+
+
+# ── Gap 4: Binomial near-boundary (within 1e-7) handling across callers ──────
+
+
+@pytest.mark.parametrize(
+    ("link", "o_range", "cut"),
+    [
+        (IdentityLink(), (0.0, 0.4), 0.2),
+        (PowerLink(1.0), (0.0, 0.4), 0.2),
+        (LogLink(), (-0.5, 0.0), -0.25),
+        (InverseLink(), (0.0, 0.5), 0.25),
+        (SqrtLink(), (0.0, 0.4), 0.2),
+    ],
+    ids=["identity", "power(1.0)", "log", "inverse", "sqrt"],
+)
+def test_binomial_offset_check_never_scores_trials_in_mean_space_boundary(
+    link, o_range: tuple[float, float], cut: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``offset_check`` refuses binomial trials inside the ``1e-7`` boundary cap.
+
+    On unfixed master, ``Binomial + IdentityLink`` and ``Binomial + LogLink``
+    accepted trials inside ``(0, 1e-7]`` or ``[1 - 1e-7, 1)`` and scored them
+    on ``clip_mu``'s flat cap.
+    """
+    o = np.linspace(o_range[0], o_range[1], 20)
+    X = pd.DataFrame({"x": np.zeros(20)})
+    y_fit = np.tile([0.0, 1.0], 10)
+    y_chk = (o >= cut).astype(float)
+    model = SuperGLM(family="binomial", link=link, features={}).fit(X, y_fit, offset=o)
+
+    clipped_scored: list[bool] = []
+    real_clip = distributions.clip_mu
+
+    def recording_clip(mu, family):
+        arr = np.asarray(mu, dtype=np.float64)
+        clipped_scored.append(
+            bool(np.any((arr <= _BINOMIAL_CLIP_MU_EPS) | (arr >= 1.0 - _BINOMIAL_CLIP_MU_EPS)))
+        )
+        return real_clip(mu, family)
+
+    monkeypatch.setattr(distributions, "clip_mu", recording_clip)
+    model.offset_check(X, y_chk, offset=o)
+    assert not any(clipped_scored)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [IdentityLink(), PowerLink(1.0), InverseLink()],
+    ids=["identity", "power(1.0)", "inverse"],
+)
+def test_binomial_line_search_unclipped_deviance_rejects_against_outcome_overshoot(link) -> None:
+    """Line search scores near-boundary trials on true unclipped Bernoulli deviance.
+
+    Row 0 has ``y = 0`` at ``mu = 1 - 5e-7`` and a trial overshoots to
+    ``mu = 1 - 1e-9`` (true deviance jump ``+12.43``), while rows 1..10 carry
+    ``y = 1`` and drop deviance by ``+5.0``. Clipped at ``1 - 1e-7`` row 0's
+    jump is masked to ``+3.22``, so the clipped objective decreases by ``-1.78``
+    and wrongly accepts the overshoot; the unclipped delta is ``+7.43 > 0`` and
+    rejects it.
+    """
+    eps_committed = 5e-7
+    eps_trial = 1e-9
+    mu_committed = np.concatenate([[1.0 - eps_committed], np.full(10, 0.5)])
+    # Choose trial mu on rows 1..10 so true deviance drops by ~5.0 (> 3.22 clipped, < 12.43 true)
+    # Each row with y=1 drops -2*log(mu_trial / 0.5); 10 rows * 0.5 = 5.0 -> mu_trial = 0.5 * exp(0.25)
+    mu_trial = np.concatenate([[1.0 - eps_trial], np.full(10, 0.5 * math.exp(0.25))])
+    y = np.concatenate([[0.0], np.ones(10)])
+    weights = np.ones(11)
+
+    eta_committed = np.asarray(link.link(mu_committed), dtype=np.float64)
+    eta_trial = np.asarray(link.link(mu_trial), dtype=np.float64)
+    dm = DesignMatrix([DenseGroupMatrix(np.zeros((11, 1)))], n=11, p=1)
+
+    committed = _evaluate_irls_state(
+        dm,
+        y,
+        weights,
+        Binomial(),
+        link,
+        np.zeros(11),
+        np.zeros(1),
+        0.0,
+        eta_unclipped=eta_committed,
+    )
+    proposal = _evaluate_irls_state(
+        dm, y, weights, Binomial(), link, np.zeros(11), np.zeros(1), 0.0, eta_unclipped=eta_trial
+    )
+
+    from superglm.solvers import irls_state
+
+    # Clipped deviance alone falsely reports a decrease:
+    assert proposal.deviance < committed.deviance
+    # Unclipped binomial deviance delta catches the true increase (+7.43):
+    delta_fn = getattr(irls_state, "unclipped_binomial_deviance_delta", None)
+    assert delta_fn is not None
+    delta = delta_fn(Binomial(), link, y, weights, proposal.eta_unclipped, committed.eta_unclipped)
+    assert delta is not None and delta > 0.0
+
+    # And _select_irls_trial with _stable_penalized_deviance_delta rejects the full overshoot:
+    def eval_alpha(alpha: float):
+        eta_a = committed.eta_unclipped + alpha * (proposal.eta_unclipped - committed.eta_unclipped)
+        return _evaluate_irls_state(
+            dm, y, weights, Binomial(), link, np.zeros(11), np.zeros(1), 0.0, eta_unclipped=eta_a
+        )
+
+    decision = _select_irls_trial(
+        committed=committed,
+        proposal=proposal,
+        evaluate_state=eval_alpha,
+        invalid_state=trial_refusal(Binomial(), link, committed, weights, None),
+        merit_delta=lambda cand, base: _stable_penalized_deviance_delta(
+            cand,
+            base,
+            deviance_delta=delta_fn(
+                Binomial(), link, y, weights, cand.eta_unclipped, base.eta_unclipped
+            ),
+        ),
+    )
+    assert decision.alpha < 1.0 or decision.step_rejected
+
+
+def test_boundary_violation_rejects_near_boundary_trials_for_reml_and_checks() -> None:
+    """``FamilyLinkPair.boundary_violation`` matches REML's boundary refusal across binomial links."""
+    w = np.ones(1)
+    for link in (
+        IdentityLink(),
+        PowerLink(1.0),
+        LogLink(),
+        InverseLink(),
+        InverseSquaredLink(),
+        SqrtLink(),
+        PowerLink(0.5),
+        NegativeBinomialLink(1.0),
+    ):
+        pair = pair_of(Binomial(), link)
+        bv = getattr(pair, "boundary_violation", None)
+        pv = pair.predictor_violation
+        assert bv is not None and pv is not None
+        eta_near_one = np.asarray(
+            link.link(np.array([1.0 - 0.5 * _BINOMIAL_CLIP_MU_EPS])), dtype=np.float64
+        )
+        # Strictly inside (0, 1) -> predictor_violation allows it, boundary_violation refuses it
+        assert not pv(eta_near_one, w)
+        assert bv(eta_near_one, w)
+        assert not bv(eta_near_one, np.zeros(1))

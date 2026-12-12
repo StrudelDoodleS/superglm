@@ -429,22 +429,58 @@ def _expected_null_kind(family: Case, link: Case) -> str | None:
     return None
 
 
-def _has_eta_domain(link: Case) -> bool:
-    negative_power = link.lineage == "power" and link.obj.power < 0.0
-    return (
+def _expected_eta_domain(link: Case) -> tuple[float, float] | None:
+    if (
         link.lineage in ("inverse", "inverse_squared")
-        or negative_power
+        or (link.lineage == "power" and link.obj.power != 1.0)
         or (link.label == "hooked link")
-    )
+    ):
+        return (0.0, np.inf)
+    if link.lineage == "nb_link":
+        return (-np.inf, 0.0)
+    return None
 
 
 def _expected_domain_rows(family: Case, link: Case) -> tuple[bool, ...] | None:
-    """Rows outside the link's domain at eta = -1, 0.5 and 2."""
-    if _has_eta_domain(link):
+    """Rows outside the link's and family's domain at eta = -1, 0.5 and 2."""
+    if link.lineage in ("inverse", "inverse_squared") or (
+        link.lineage == "power" and link.obj.power < 0.0
+    ):
+        return (True, True, False) if family.lineage == "binomial" else (True, False, False)
+    if link.lineage == "power" and link.obj.power != 1.0:
+        return (True, False, True) if family.lineage == "binomial" else (True, False, False)
+    if link.lineage == "nb_link":
+        if family.lineage == "binomial":
+            return (bool(-1.0 >= -np.log1p(link.obj.theta)), True, True)
+        return (False, True, True)
+    if link.label == "hooked link":
         return (True, False, False)
-    if link.lineage != "identity" or family.lineage == "gaussian":
-        return None
-    return (True, False, family.lineage == "binomial")
+    if link.lineage == "identity" or (link.lineage == "power" and link.obj.power == 1.0):
+        if family.lineage == "gaussian":
+            return None
+        return (True, False, family.lineage == "binomial")
+    if link.lineage == "sqrt":
+        if family.lineage == "gaussian" or _exact(family, link) == ("poisson", "sqrt"):
+            return None
+        if family.lineage == "binomial":
+            return (True, False, True)
+        return (False, False, False)
+    return None
+
+
+def _expected_boundary_rows(family: Case, link: Case) -> int:
+    """Rows at the binomial mean-space boundary at eta = -1e-9, -3, 0.5 and 0.25."""
+    if family.lineage != "binomial":
+        return 0
+    if link.lineage in ("log", "nb_link"):
+        return 3
+    if link.lineage in ("identity", "sqrt") or (link.lineage == "power" and link.obj.power > 0.0):
+        return 2
+    if link.lineage in ("inverse", "inverse_squared") or (
+        link.lineage == "power" and link.obj.power < 0.0
+    ):
+        return 4
+    return 0
 
 
 def _expected_boundaries(family: Case, link: Case) -> tuple[str, ...]:
@@ -508,7 +544,7 @@ FAMILY_FACTS = {
 LINK_FACTS = {
     "eta_clip": lambda k: (-1e300, 0.0, 1e300) if "power(1)" in k.label else ETA_CLIP[k.lineage],
     "multiplicative": lambda k: k.lineage == "log",
-    "eta_domain": lambda k: (0.0, np.inf) if _has_eta_domain(k) else None,
+    "eta_domain": _expected_eta_domain,
 }
 PAIR_FACTS = {
     "constant_fisher_weight": lambda f, k: _exact(f, k) in CONSTANT_FISHER_WEIGHT,
@@ -531,14 +567,12 @@ PAIR_FACTS = {
     "mean_space_bounded_by_link": lambda f, k: (f.lineage, k.lineage) == ("binomial", "log"),
     "link_domain_guarded": lambda f, k: _expected_domain_rows(f, k) is not None,
     "link_domain_rows": _expected_domain_rows,
-    "mean_space_boundary_rows": lambda f, k: (
-        {"log": 3, "identity": 2}.get(k.lineage, 0) if f.lineage == "binomial" else 0
-    ),
+    "mean_space_boundary_rows": _expected_boundary_rows,
     "mean_space_clipped_rows": lambda f, k: (
         2 if (f.lineage, k.lineage) == ("binomial", "log") else 0
     ),
     "clip_can_hold_against": lambda f, k: (
-        f.lineage == "binomial" and k.lineage not in ("log", "identity")
+        f.lineage == "binomial" and k.lineage in (BINARY_LINKS | {None})
     ),
     "tail_rows": lambda f, k: _exact(f, k) in TAIL_ROWS,
     "response_boundaries": _expected_boundaries,

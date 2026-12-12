@@ -600,11 +600,6 @@ def require_finite_structured_outer_step(gradient: NDArray, hessian: NDArray) ->
         )
 
 
-def _holds_a_row_in(rows: Callable[[NDArray], NDArray]) -> Callable[[NDArray, NDArray], bool]:
-    """The test that a positive-weight row of a predictor is one of ``rows``."""
-    return lambda eta_unclipped, weights: bool(np.any(rows(eta_unclipped) & (weights > 0.0)))
-
-
 def _weighted_gram_trace(group_matrix: Any, weights: NDArray) -> float:
     """``tr(X' W X)`` of one term, from per-level blocks where a factor smooth keeps them."""
     if not isinstance(group_matrix, FactorSmoothGroupMatrix):
@@ -878,11 +873,7 @@ def optimize_discrete_reml_cached_w(
     # cached solve carries no certificate that the cap is the model's own
     # maximum. No trial state warm-starts a solve.
     pair = pair_of(distribution, link)
-    domain_violation = (
-        pair.predictor_violation
-        if pair.mean_space_violation is None
-        else _holds_a_row_in(pair.mean_space_boundary)
-    )
+    domain_violation = pair.boundary_violation
     _n_domain_refused_trials = 0
     # full fits at the smoothing parameters of a refused trial (one per line search)
     _n_refused_trial_full_fits = 0

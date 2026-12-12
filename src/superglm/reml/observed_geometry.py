@@ -32,7 +32,6 @@ from superglm.distributions import (
 )
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
-    IdentityLink,
     LogLink,
     _own_deriv4_inverse,
     stabilize_eta,
@@ -631,7 +630,11 @@ def stopped_on_iteration_budget(result: Any, link: Any = None) -> bool:
         "step_rejected",
         "score_stagnated",
         "clip_held",
-    ) or (result.termination_reason == "mean_space_boundary" and isinstance(link, IdentityLink))
+    ) or (
+        result.termination_reason == "mean_space_boundary"
+        and link is not None
+        and not isinstance(link, LogLink)
+    )
 
 
 class ObservedGeometryInfeasibleError(ValueError):

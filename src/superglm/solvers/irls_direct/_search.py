@@ -23,6 +23,7 @@ from superglm.solvers.irls_state import (
     _state_is_finite,
     interior_start_intercept,
     mean_space_intercept_shift,
+    unclipped_binomial_deviance_delta,
 )
 from superglm.solvers.working_rows import coefficient_initial_intercept
 
@@ -286,6 +287,14 @@ class _IRLSDirectTrialSearch:
             first_halving, lowered_budget, newton_delta, newton_roundoff = mean_space.line_search(
                 fit, committed, proposal, newton_score
             )
+
+        def trial_deviance_delta(candidate: _IRLSState, base: _IRLSState) -> float | None:
+            if mean_space is not None:
+                return None if newton_delta is None else newton_delta(candidate, base)
+            return unclipped_binomial_deviance_delta(
+                family, link, y, weights, candidate.eta_unclipped, base.eta_unclipped
+            )
+
         decision = _select_irls_trial(
             committed=committed,
             proposal=proposal,
@@ -298,7 +307,7 @@ class _IRLSDirectTrialSearch:
                 candidate,
                 base,
                 penalty_matvec,
-                deviance_delta=None if newton_delta is None else newton_delta(candidate, base),
+                deviance_delta=trial_deviance_delta(candidate, base),
             ),
             merit_roundoff=newton_roundoff,
             first_halving=first_halving,

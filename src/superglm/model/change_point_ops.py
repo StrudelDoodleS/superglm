@@ -564,7 +564,7 @@ class _Refits:
         base, model, dm, penalty = self.base, self.model, self.model._dm, self.penalty
         if not base.converged or on_likelihood_rows(base) or base.direct_backend == "structured":
             return None
-        outside = pair_of(model._distribution, model._link).predictor_violation
+        outside = pair_of(model._distribution, model._link).boundary_violation
         eta, w, residual, system = shared.held
         n_shared = len(shared.model._dm.group_matrices)
         new = [z for block in dm.group_matrices[n_shared:] for z in block.M.T]

@@ -391,14 +391,15 @@ def _closed_form_level(response: NDArray, mean: NDArray, weights: NDArray, link)
     """The level ``a`` the link gives in closed form at ``gamma = 0``, else 0 (predict's predictor).
 
     Log link: actual over expected, ``log(sum w y / sum w mu_hat)`` (Poisson's level
-    exactly). Identity link: the weighted mean residual (Gaussian's level exactly).
+    exactly). Identity link (and ``PowerLink(1.0)``): the weighted mean residual
+    (Gaussian's level exactly).
     """
-    from superglm.links import IdentityLink, LogLink
+    from superglm.links import IdentityLink, LogLink, PowerLink
 
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         if isinstance(link, LogLink):
             level = np.log(np.dot(weights, response)) - np.log(np.dot(weights, mean))
-        elif isinstance(link, IdentityLink):
+        elif isinstance(link, IdentityLink) or (isinstance(link, PowerLink) and link.power == 1.0):
             level = np.dot(weights, response - mean) / np.sum(weights)
         else:
             level = 0.0
@@ -512,6 +513,10 @@ def _glm_recalibration(
     from superglm.inference.sandwich import _observed_score_and_curvature
     from superglm.links import stabilize_eta
     from superglm.solvers.clip_rows import tail_rows
+    from superglm.solvers.irls_state import (
+        mean_space_log_likelihood_rows,
+        mean_space_score_rows,
+    )
 
     centred = _centred(offset, weights)
     if centred is None:
@@ -519,9 +524,11 @@ def _glm_recalibration(
     deviation, centre = centred
     columns = np.column_stack([np.ones_like(deviation), deviation])
     pair = pair_of(distribution, link)
-    outside = pair.predictor_violation
+    outside = pair.boundary_violation
     weighted = weights > 0.0
     unclipped = pair.tail_rows
+    log_binomial = pair.mean_space_violation is not None
+    unit_weights = np.ones_like(weights)
 
     def evaluate(params: NDArray):
         """The trial's state, ``-deviance / 2`` and ``sum |w l|``; None where it has no likelihood."""
@@ -534,6 +541,11 @@ def _glm_recalibration(
             value = float(np.dot(weights, log_likelihood))
             size = float(np.dot(weights, np.abs(log_likelihood)))
             return ((score, curvature), value, size) if math.isfinite(value) else None
+        if log_binomial:
+            rows_ll = mean_space_log_likelihood_rows(y, weights, raw)
+            value = float(np.sum(rows_ll))
+            size = float(np.sum(np.abs(rows_ll)))
+            return (raw, value, size) if math.isfinite(value) else None
         eta = stabilize_eta(raw, link)
         mu = clip_mu(link.inverse(eta), distribution)
         half = 0.5 * distribution.deviance_unit(y, mu)
@@ -544,6 +556,12 @@ def _glm_recalibration(
         """Each row's unit score and information, and whether that information is observed."""
         if unclipped:
             return state[0], state[1], True
+        if log_binomial:
+            raw = state
+            score, odds = mean_space_score_rows(y, unit_weights, raw)
+            with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
+                curvature = np.where(weighted, (1.0 - y) * odds / -np.expm1(raw), 0.0)
+            return np.where(weighted, score, 0.0), curvature, True
         eta, mu = state
         observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
         if observed is not None:

@@ -62,7 +62,9 @@ from superglm.solvers.irls_state import (
     _poisson_sqrt_halving_budget,
     _select_irls_trial,
     _stable_penalized_deviance_delta,
+    interior_start_intercept,
     mean_space_boundary_rows,
+    unclipped_binomial_deviance_delta,
 )
 from superglm.solvers.mode_score import (
     centred_matvec,
@@ -1223,7 +1225,8 @@ def _fit_pirls_inner(
         family=family,
         link=link,
     )
-    outside_link_domain = pair_of(family, link).link_domain_violation
+    pair = pair_of(family, link)
+    outside_link_domain = pair.link_domain_violation
 
     # Initialize intercept
     if intercept_init is not None:
@@ -1235,6 +1238,15 @@ def _fit_pirls_inner(
             y=y,
             sample_weight=weights,
         )
+        if outside_link_domain is not None:
+            intercept = interior_start_intercept(
+                family,
+                link,
+                (dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset,
+                weights,
+                intercept,
+                level=intercept,
+            )
 
     gms = list(dm.group_matrices)
     n_groups = len(groups)
@@ -1730,6 +1742,13 @@ def _fit_pirls_inner(
                 base,
                 S,
                 nonsmooth_penalty=nonsmooth_merit,
+                deviance_delta=(
+                    None
+                    if pair.mean_space_violation is not None
+                    else unclipped_binomial_deviance_delta(
+                        family, link, y, weights, candidate.eta_unclipped, base.eta_unclipped
+                    )
+                ),
             ),
             # the link's domain is convex: halving from a state inside it stays inside
             invalid_state=(

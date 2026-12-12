@@ -44,15 +44,18 @@ from superglm.distributions import (
 from superglm.links import (
     _BINOMIAL_CLIP_MU_EPS,
     SHIPPED_LINKS,
+    CauchitLink,
     CloglogLink,
     IdentityLink,
     InverseLink,
+    InverseSquaredLink,
     LogitLink,
     LogLink,
     NegativeBinomialLink,
     PowerLink,
     ProbitLink,
     SqrtLink,
+    interior_eta,
     outside_eta_domain,
 )
 
@@ -106,6 +109,31 @@ def _parameters_match(left: float, right: float) -> bool:
 
 def _eta_reaches_one(eta_unclipped: NDArray, weights: NDArray) -> bool:
     return bool(np.any((eta_unclipped >= 0.0) & (weights > 0.0)))
+
+
+def _inverse_owner(link: object) -> type | None:
+    """The class in ``link``'s MRO that defines ``inverse``, or ``None`` if set on the instance."""
+    if "inverse" in getattr(link, "__dict__", {}):
+        return None
+    for klass in link.__class__.__mro__:
+        if "inverse" in vars(klass):
+            return klass
+    return None
+
+
+def _is_identity_link(link: object) -> bool:
+    """Whether ``link`` is an identity link or ``PowerLink(1.0)``."""
+    return isinstance(link, IdentityLink) or (isinstance(link, PowerLink) and link.power == 1.0)
+
+
+def _open_interval_outside(low: float, high: float) -> Callable[[NDArray], NDArray]:
+    """Rows outside the open interval ``(low, high)`` (including NaN and non-finite bounds)."""
+
+    def outside(eta_unclipped: NDArray) -> NDArray:
+        eta = np.asarray(eta_unclipped, dtype=np.float64)
+        return ~((eta > low) & (eta < high))
+
+    return outside
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,73 +331,205 @@ class FamilyLinkPair:
 
     @property
     def mean_space_boundary(self) -> Callable[[NDArray], NDArray] | None:
-        """The rows whose mean ``clip_mu`` caps at the mean-space boundary, or ``None``.
+        """The rows whose mean ``clip_mu`` caps at a finite mean-space boundary, or ``None``.
 
         A binomial/log row with ``exp(eta) >= 1 - 1e-7`` has its mean replaced
         by the cap, so its deviance is flat in ``eta`` there: the fitted
         objective is no longer the binomial likelihood, and a state holding such
         a row is at the boundary of the parameter space ``{beta : X beta +
         offset < 0}``, where the maximum is not a stationary point (Donoghoe &
-        Marschner 2018, J. Stat. Softw. 86(9), sections 2 and 4.1). A
-        binomial/identity row whose mean ``link.inverse(eta)`` ``clip_mu``
-        replaces, at either end, is at the boundary of ``{beta : 0 < X beta +
-        offset < 1}`` in the same way (Donoghoe & Marschner 2014, Comput. Stat.
+        Marschner 2018, J. Stat. Softw. 86(9), sections 2 and 4.1). Any other
+        binomial link that reaches 0 or 1 at a finite linear predictor
+        (identity, power, inverse, inverse-squared, square-root, negative
+        binomial) has the same boundary wherever ``clip_mu`` replaces the mean
+        at a finite-predictor end (Donoghoe & Marschner 2014, Comput. Stat.
         Data Anal. 80).
         """
-        if self.mean_space_violation is not None:
-            return lambda eta: eta >= _BINOMIAL_LOG_CAP_ETA
-        if isinstance(self.distribution, Binomial) and isinstance(self.link, IdentityLink):
+        if not isinstance(self.distribution, Binomial):
+            return None
+        eps = _BINOMIAL_CLIP_MU_EPS
+        cap = 1.0 - eps
+        owner = _inverse_owner(self.link)
+        if owner is LogLink:
+            return lambda eta: ~(np.asarray(eta, dtype=np.float64) < _BINOMIAL_LOG_CAP_ETA)
+        if owner is IdentityLink or (owner is PowerLink and self.link.power == 1.0):
+            return _open_interval_outside(eps, cap)
+        if owner is InverseLink:
+            return _open_interval_outside(1.0 / cap, np.inf)
+        if owner is InverseSquaredLink:
+            return _open_interval_outside(1.0 / (cap * cap), np.inf)
+        if owner is PowerLink:
+            p = float(self.link.power)
+            if p < 0.0:
+                return _open_interval_outside(float(cap**p), np.inf)
+            return _open_interval_outside(float(eps**p), float(cap**p))
+        if owner is SqrtLink:
+            low, high = math.sqrt(eps), math.sqrt(cap)
+            return lambda eta: (
+                ~(
+                    (np.abs(np.asarray(eta, dtype=np.float64)) > low)
+                    & (np.abs(np.asarray(eta, dtype=np.float64)) < high)
+                )
+            )
+        if owner is NegativeBinomialLink:
+            hi = -math.log1p(float(self.link.theta) / cap)
+            return _open_interval_outside(-np.inf, hi)
+        if owner in SHIPPED_LINKS:
+            return None
+        if _is_identity_link(self.link):
             link = self.link
 
             def at_either_end(eta: NDArray) -> NDArray:
-                mean = link.inverse(np.array(eta, dtype=float))
-                return (mean <= _BINOMIAL_CLIP_MU_EPS) | (mean >= 1.0 - _BINOMIAL_CLIP_MU_EPS)
+                mean = np.asarray(link.inverse(np.array(eta, dtype=float)), dtype=np.float64)
+                return ~((mean > eps) & (mean < cap))
 
             return at_either_end
+        if isinstance(self.link, LogLink):
+            return lambda eta: ~(np.asarray(eta, dtype=np.float64) < _BINOMIAL_LOG_CAP_ETA)
         return None
 
     @property
     def clip_can_hold_against(self) -> bool:
         """Whether the working clip can hold a row of the pair against its outcome.
 
-        A binomial fit under any link but the log and identity ones, whose
-        clipped rows are the boundary of their mean space and have their own
-        verdict (``mean_space_boundary``).
+        A binomial fit under a link whose clipped rows are not the boundary of
+        its mean space (``mean_space_boundary``): logit, probit, cloglog,
+        cauchit and custom links with no finite mean-space boundary.
         """
-        return isinstance(self.distribution, Binomial) and not isinstance(
-            self.link, LogLink | IdentityLink
-        )
+        return isinstance(self.distribution, Binomial) and self.mean_space_boundary is None
+
+    @property
+    def _link_domain_interval(self) -> tuple[float, float] | None:
+        """The single open ``eta`` interval of the link and family domain, or ``None``.
+
+        Excludes ``Binomial/LogLink`` (carried by ``mean_space_violation``) and
+        ``SqrtLink`` (symmetric about zero, not one interval when bounded).
+        """
+        owner = _inverse_owner(self.link)
+        domain = None if self.distribution is None else mean_domain(self.distribution)
+        positive = domain is not None and domain.positive
+        bounded_above = domain is not None and domain.bounded_above
+        upper = np.inf if domain is None else domain.upper
+        if owner is IdentityLink or (owner is PowerLink and self.link.power == 1.0):
+            if positive or bounded_above:
+                return (0.0 if positive else -np.inf, upper)
+            return None
+        if owner is InverseLink:
+            return ((1.0 / upper) if bounded_above else 0.0, np.inf)
+        if owner is InverseSquaredLink:
+            return ((1.0 / (upper * upper)) if bounded_above else 0.0, np.inf)
+        if owner is PowerLink:
+            p = float(self.link.power)
+            if not bounded_above:
+                return (0.0, np.inf)
+            edge = 1.0 if upper == 1.0 else float(upper**p)
+            return (edge, np.inf) if p < 0.0 else (0.0, edge)
+        if owner is NegativeBinomialLink:
+            theta = float(self.link.theta)
+            high = -math.log1p(theta / upper) if bounded_above else 0.0
+            return (-np.inf, high)
+        if owner is LogLink:
+            if self.mean_space_violation is not None:
+                return None
+            if bounded_above:
+                return (-np.inf, math.log(upper))
+            return None
+        if owner in (LogitLink, ProbitLink, CloglogLink, CauchitLink):
+            if bounded_above and upper < 1.0:
+                return (-np.inf, float(self.link.link(np.array([upper]))[0]))
+            return None
+        return None
+
+    @property
+    def bounded_eta_range(self) -> tuple[float, float] | None:
+        """The finite open ``eta`` interval ``(low, high)`` when the domain is bounded on both ends."""
+        interval = self._link_domain_interval
+        if interval is not None and math.isfinite(interval[0]) and math.isfinite(interval[1]):
+            return interval
+        if self.distribution is not None and _is_identity_link(self.link):
+            domain = mean_domain(self.distribution)
+            if domain.positive and domain.bounded_above:
+                low, high = np.sort(self.link.link(np.array([0.0, domain.upper])))
+                return float(low), float(high)
+        return None
 
     @property
     def link_domain_rows(self) -> Callable[[NDArray], NDArray] | None:
-        """The rows whose linear predictor leaves the link inverse's domain, or ``None``.
+        """The rows whose linear predictor leaves the link inverse's or family's domain, or ``None``.
 
-        The domain the link declares (``links.outside_eta_domain``). Under the
-        identity link, a family whose means are positive is held to a positive
-        mean ``link.inverse(eta) > 0`` as well, and below the family's upper
-        bound, through the link's own inverse, so a subclass that shifts it
-        keeps its own domain. A mean ``mu <= 0`` is invalid (R's
-        ``poisson()$validmu``), and ``glm.fit`` halves a step that produces one.
-        The floor would take a crossed row as ``mu = 1e-50``, whose Poisson
-        Fisher weight ``1 / mu`` is ``1e50``. The inverse is evaluated on a copy
-        of ``eta``: a state's ``eta`` is read-only, and a subclass's inverse may
-        write in place.
+        Combines the domain the link declares (``links.outside_eta_domain``) with
+        the family's ``mean_domain`` wherever the link's inverse can leave it
+        (except ``Binomial/LogLink``, carried by ``mean_space_violation``).
+        Covers ``IdentityLink`` and ``PowerLink(1.0)`` on positive or bounded
+        families, ``InverseLink``, ``InverseSquaredLink``, ``PowerLink``,
+        ``SqrtLink`` and ``NegativeBinomialLink`` on ``Binomial`` (and other
+        bounded families), and ``SqrtLink`` on positive families that do not
+        accept a zero mean. A subclass that overrides ``inverse`` keeps the
+        domain of its own inverse, evaluated on a copy of ``eta``.
         """
+        interval = self._link_domain_interval
+        if interval is not None:
+            return _open_interval_outside(*interval)
+        owner = _inverse_owner(self.link)
+        if owner is SqrtLink:
+            if self.distribution is None or self.reaches_zero_mean:
+                return None
+            domain = mean_domain(self.distribution)
+            if not domain.positive and not domain.bounded_above:
+                return None
+            if domain.bounded_above:
+                limit = 1.0 if domain.upper == 1.0 else math.sqrt(domain.upper)
+                if domain.positive:
+
+                    def sqrt_bounded_positive(eta_unclipped: NDArray) -> NDArray:
+                        eta = np.asarray(eta_unclipped, dtype=np.float64)
+                        return ~((eta != 0.0) & (np.abs(eta) < limit))
+
+                    return sqrt_bounded_positive
+
+                def sqrt_bounded(eta_unclipped: NDArray) -> NDArray:
+                    eta = np.asarray(eta_unclipped, dtype=np.float64)
+                    return ~(np.abs(eta) < limit)
+
+                return sqrt_bounded
+
+            def sqrt_nonzero(eta_unclipped: NDArray) -> NDArray:
+                eta = np.asarray(eta_unclipped, dtype=np.float64)
+                return ~(np.isfinite(eta) & (eta != 0.0))
+
+            return sqrt_nonzero
+        if owner in SHIPPED_LINKS:
+            return None
         declared = outside_eta_domain(self.link)
-        if declared is not None:
-            return declared
-        if self.distribution is None or not isinstance(self.link, IdentityLink):
-            return None
-        domain = mean_domain(self.distribution)
-        if not domain.positive:
-            return None
-        link, upper = self.link, domain.upper
+        if self.distribution is not None:
+            domain = mean_domain(self.distribution)
+            check_identity = _is_identity_link(self.link) and (
+                domain.positive or domain.bounded_above
+            )
+            check_bounded = domain.bounded_above and isinstance(
+                self.link,
+                InverseLink | InverseSquaredLink | PowerLink | NegativeBinomialLink | SqrtLink,
+            )
+            if check_identity or check_bounded:
+                link = self.link
+                lower = 0.0 if domain.positive else -np.inf
+                upper = domain.upper
+                stand_in = interior_eta(link)
 
-        def mean_outside(eta_unclipped: NDArray) -> NDArray:
-            mean = link.inverse(np.array(eta_unclipped, dtype=float))
-            return (mean <= 0.0) | (mean >= upper)
+                def mean_outside(eta_unclipped: NDArray) -> NDArray:
+                    eta = np.array(eta_unclipped, dtype=np.float64, copy=True)
+                    if declared is not None:
+                        bad = declared(eta)
+                        safe = np.where(bad, stand_in, eta)
+                        with np.errstate(all="ignore"):
+                            mean = np.asarray(link.inverse(safe), dtype=np.float64)
+                        return bad | ~((mean > lower) & (mean < upper))
+                    with np.errstate(all="ignore"):
+                        mean = np.asarray(link.inverse(eta), dtype=np.float64)
+                    return ~((mean > lower) & (mean < upper))
 
-        return mean_outside
+                return mean_outside
+        return declared
 
     @property
     def link_domain_violation(self) -> Callable[[NDArray, NDArray], bool] | None:
@@ -395,6 +555,31 @@ class FamilyLinkPair:
         )
         if not tests:
             return None
+        return lambda eta_unclipped, weights: any(test(eta_unclipped, weights) for test in tests)
+
+    @property
+    def boundary_violation(self) -> Callable[[NDArray, NDArray], bool] | None:
+        """The test that a weighted row leaves the domain or sits in ``mean_space_boundary``, or ``None``.
+
+        Stricter than ``predictor_violation`` where ``clip_mu`` caps a binomial
+        mean at a finite-predictor boundary (``mean_space_boundary``): a trial
+        there would be scored on the clipped mean, whose deviance is flat in
+        ``eta``, so REML cached trials and offset recalibration refuse it.
+        """
+        tests: list[Callable[[NDArray, NDArray], bool]] = []
+        if self.predictor_violation is not None:
+            tests.append(self.predictor_violation)
+        boundary = self.mean_space_boundary
+        if boundary is not None:
+            tests.append(
+                lambda eta_unclipped, weights: bool(
+                    np.any(boundary(eta_unclipped) & (weights > 0.0))
+                )
+            )
+        if not tests:
+            return None
+        if len(tests) == 1:
+            return tests[0]
         return lambda eta_unclipped, weights: any(test(eta_unclipped, weights) for test in tests)
 
 

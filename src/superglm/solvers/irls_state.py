@@ -12,11 +12,12 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._utils import weighted_row_sum
-from superglm.distributions import Distribution, clip_mu, mean_domain
+from superglm.distributions import Distribution, clip_mu
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
-    IdentityLink,
+    InverseLink,
     Link,
+    NegativeBinomialLink,
     stabilize_eta,
 )
 
@@ -372,35 +373,121 @@ def interior_start_intercept(
         and outside(eta, weights)
         and not outside(np.array([float(level)]), np.ones(1))
     ):
-        bottom = float(np.min(eta[weights > 0.0]))
-        if not math.isfinite(bottom):
+        carried = eta[weights > 0.0]
+        if not carried.size:
             return float(intercept)
-        shift = float(level) - bottom
-        if outside(eta + shift, weights):
-            # Only a two-sided domain, the binomial's (0, 1), is still crossed.
-            top = float(np.max(eta[weights > 0.0]))
-            centre = float(link.link(np.array([0.5]))[0]) - 0.5 * (bottom + top)
-            if math.isfinite(centre) and not outside(eta + centre, weights):
-                shift = centre
-        return float(intercept) + shift
+        bottom = float(np.min(carried))
+        top = float(np.max(carried))
+        if not (math.isfinite(bottom) and math.isfinite(top)):
+            return float(intercept)
+        candidates = [float(level) - bottom, float(level) - top]
+        bounds = pair.bounded_eta_range
+        if bounds is not None:
+            candidates.append(0.5 * (bounds[0] + bounds[1]) - 0.5 * (bottom + top))
+        else:
+            with np.errstate(all="ignore"):
+                mid = float(link.link(np.array([0.5]))[0])
+            if math.isfinite(mid):
+                candidates.append(mid - 0.5 * (bottom + top))
+        for shift in candidates:
+            if math.isfinite(shift) and not outside(eta + shift, weights):
+                return float(intercept) + shift
+        return float(intercept) + candidates[0]
     return float(intercept)
 
 
 def bounded_identity_range(family: Distribution, link: Link) -> tuple[float, float] | None:
-    """The interval ``(low, high)`` an identity link's predictor must lie in when the family's means are bounded, else ``None``.
+    """The finite open ``eta`` interval ``(low, high)`` when the link and family domain is bounded on both ends, else ``None``.
 
-    The binomial's ``(0, 1)`` through the link's own map, so a subclass that
-    shifts it keeps its own interval.  An intercept puts every row of an offset
-    strictly inside exactly when the offset spans less than ``high - low``;
-    a one-sided domain always has one.
+    Covers ``IdentityLink`` and ``PowerLink(p > 0)`` (including ``PowerLink(1.0)``)
+    on a family whose means are bounded (the binomial's ``(0, 1)``), through a
+    subclass's own map when it shifts the identity. An intercept puts every row
+    of an offset strictly inside exactly when the offset spans less than
+    ``high - low``; a one-sided domain always has one.
     """
-    if not isinstance(link, IdentityLink):
+    return pair_of(family, link).bounded_eta_range
+
+
+def _unclipped_binomial_deviance_rows(
+    link: Link,
+    y: NDArray,
+    weights: NDArray,
+    eta_unclipped: NDArray,
+) -> NDArray | None:
+    """Per-row unclipped Bernoulli deviance on positive-weight rows, or ``None`` if non-finite."""
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    if not np.any(carried):
+        return np.zeros(0, dtype=np.float64)
+    e = np.asarray(eta_unclipped, dtype=np.float64)[carried]
+    y_c = np.asarray(y, dtype=np.float64)[carried]
+    w_c = np.asarray(weights, dtype=np.float64)[carried]
+    with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
+        if type(link) is InverseLink:
+            mu = 1.0 / e
+            complement = (e - 1.0) / e
+        elif type(link) is NegativeBinomialLink:
+            theta = float(link.theta)
+            exp_e = np.exp(e)
+            q = -np.expm1(e)
+            mu = theta * exp_e / q
+            complement = -np.expm1(e + math.log1p(theta)) / q
+        else:
+            mu = np.asarray(link.inverse(np.array(e, dtype=np.float64)), dtype=np.float64)
+            complement = 1.0 - mu
+        event = y_c > 0.0
+        non_event = y_c < 1.0
+        term = np.zeros_like(y_c)
+        if np.any(event):
+            term[event] += y_c[event] * np.log(mu[event])
+        if np.any(non_event):
+            term[non_event] += (1.0 - y_c[non_event]) * np.log(complement[non_event])
+        rows = -2.0 * w_c * term
+    if not bool(np.all(np.isfinite(rows))):
         return None
-    domain = mean_domain(family)
-    if not (domain.positive and domain.bounded_above):
+    return rows
+
+
+def unclipped_binomial_deviance_delta(
+    family: Distribution,
+    link: Link,
+    y: NDArray,
+    weights: NDArray,
+    candidate_eta: NDArray,
+    base_eta: NDArray,
+) -> float | None:
+    """Exact unclipped binomial deviance difference when a trial or base enters ``mean_space_boundary``.
+
+    Returns ``None`` when the pair has no ``mean_space_boundary``, when neither
+    state holds a positive-weight row in ``mean_space_boundary`` (ordinary
+    interior steps incur no extra work), or when either state leaves the open
+    domain (``predictor_violation``). Otherwise scores both states on the true
+    unclipped Bernoulli deviance so ``clip_mu``'s ``1e-7`` cap never masks an
+    overshoot against an outcome during line search.
+    """
+    pair = pair_of(family, link)
+    boundary = pair.mean_space_boundary
+    if boundary is None:
         return None
-    low, high = np.sort(link.link(np.array([0.0, domain.upper])))
-    return float(low), float(high)
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    if not (
+        bool(np.any(boundary(candidate_eta) & carried))
+        or bool(np.any(boundary(base_eta) & carried))
+    ):
+        return None
+    violates = pair.predictor_violation
+    if violates is not None and (violates(candidate_eta, weights) or violates(base_eta, weights)):
+        return None
+    if pair.mean_space_violation is not None:
+        cand_rows = -2.0 * mean_space_log_likelihood_rows(y, weights, candidate_eta)
+        base_rows = -2.0 * mean_space_log_likelihood_rows(y, weights, base_eta)
+        if not (bool(np.all(np.isfinite(cand_rows))) and bool(np.all(np.isfinite(base_rows)))):
+            return math.inf
+        return math.fsum(cand_rows - base_rows)
+    cand_rows = _unclipped_binomial_deviance_rows(link, y, weights, candidate_eta)
+    base_rows = _unclipped_binomial_deviance_rows(link, y, weights, base_eta)
+    if cand_rows is None or base_rows is None:
+        return math.inf
+    return math.fsum(cand_rows - base_rows)
 
 
 # Dense entries one block of the phase-one program's rows may take while it is
