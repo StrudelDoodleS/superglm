@@ -94,8 +94,8 @@ export function drawInteractionChart(view, { svg, selectionMenu = null, zoom }) 
   const scene = el("svg", {});
   const defs = scene.appendChild(el("defs", {}));
   const panels = [
-    { id: "plotClip", panel: curves, sy: syCurves, ticks: Math.max(3, Math.round(curves.height / 70)) },
-    { id: "stripClip", panel: strip, sy: syStrip, ticks: 3 }
+    { id: "plotClip", panel: curves, sy: syCurves, ticks: Math.max(4, Math.round(curves.height / 50)) },
+    { id: "stripClip", panel: strip, sy: syStrip, ticks: 4 }
   ];
   for (const { id, panel, sy, ticks } of panels) {
     const clip = defs.appendChild(el("clipPath", { id }));
