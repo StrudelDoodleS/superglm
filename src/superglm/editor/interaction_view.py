@@ -31,7 +31,6 @@ from superglm.editor.lss.view import column_of, interaction_users, lss_key, spli
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, native_log_effect_values, term_offset_values
 from superglm.features.constraint import reaches_interactions, rules_of
-from superglm.features.factor_smooth import group_term_level_values
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.plotting.comparison import _feature_beta
 
@@ -52,9 +51,8 @@ _KINDS = {
 
 
 class Axis(NamedTuple):
-    """An input as a view reads it: where each place is drawn, what its column holds there (a
-    group's level as one of its members, as ``predict`` scores it), its levels' labels, None for a
-    number, and the rows' weight at each place."""
+    """An input's places: where each is drawn, what its column holds there as ``predict`` scores
+    it, its levels' labels (None for a number) and the rows' weight at each."""
 
     x: NDArray
     values: NDArray
@@ -94,23 +92,19 @@ def reached_payload(session: Any, name: str) -> list[dict[str, Any]] | None:
         return None
     term, column = session.terms[name], column_of(model, name)
     own = term.metadata.get("native_levels", term.levels)
-    along = (
-        Axis(term.x, term.x, None, None)
-        if own is None
-        else Axis(term.x, np.array(own, object), term.levels, None)
-    )
+    along = term.x if own is None else np.array(own, object)
     partners: dict[str, tuple[Bands, NDArray]] = {}
     for key in keys:
         partner = next(str(p) for p in model._interaction_specs[key].parent_names if p != column)
         bands = partners[partner][0] if partner in partners else _bands(session, key, partner)
         if bands is None:
             return None
-        table = _table(model, key, column, along.values, partner, bands)
+        table = _table(model, key, column, along, partner, bands)
         partners[partner] = (bands, table + partners[partner][1] if partner in partners else table)
     held = native_log_effect_values(term)
     held = held + sum(table[bands.reference] for bands, table in partners.values())
     base = str(getattr(model._specs[name], "_base_level", None))
-    at = along.levels.index(base) if along.levels and base in along.levels else None
+    at = term.levels.index(base) if term.levels and base in term.levels else None
     display = display_for(model, name)
 
     def read(curve: NDArray) -> list[float]:
@@ -169,12 +163,9 @@ def _axis(session: Any, key: str, column: str) -> Axis | None:
     once (``_column``)."""
     model = session.model
     name = _term_key(model, key, column)
-    spec, term, ispec = (
-        model._specs.get(name),
-        session.terms.get(name),
-        model._interaction_specs[key],
-    )
+    spec, term = model._specs.get(name), session.terms.get(name)
     levels = getattr(spec, "_levels", None) or getattr(spec, "_smooth_levels", None)
+    ispec = model._interaction_specs[key]
     if spec is None and column == getattr(ispec, "group", None):  # a factor smooth's group
         levels = ispec._levels
     if levels is not None:
@@ -195,14 +186,8 @@ def _column(session: Any, column: str) -> tuple[NDArray, NDArray] | None:
     grids = session._interaction_grids
     if column not in grids:
         train = session._evaluation_data.get("train")
-        X, weights = (
-            (train.X, train.sample_weight)
-            if train is not None
-            else (
-                getattr(session.model, "_fit_X_ref", None),
-                getattr(session.model, "_fit_weights", None),
-            )
-        )
+        X = train.X if train else getattr(session.model, "_fit_X_ref", None)
+        weights = train.sample_weight if train else getattr(session.model, "_fit_weights", None)
         grids[column] = None
         if X is not None:
             values = np.asarray(as_eager_frame(X).column_array(column), dtype=np.float64)
@@ -235,27 +220,12 @@ def _table(model: Any, key: str, along: str, x: NDArray, across: str, bands: Ban
     """
     spec = model._interaction_specs[key]
     n, m = len(x), len(bands.values)
-    columns = {along: np.tile(x, m), across: np.repeat(bands.values, n)}
+    at = {along: np.tile(x, m), across: np.repeat(bands.values, n)}
     left, right = (
-        resolve_interaction_parent_of(spec, model._specs.get(_term_key(model, key, p)), columns[p])[
-            1
-        ]
+        resolve_interaction_parent_of(spec, model._specs.get(_term_key(model, key, p)), at[p])[1]
         for p in map(str, spec.parent_names)
     )
-    beta, folded = _coefficients(model, key), _folded(model, key, spec)
-    return _score_interaction(spec, left, right, beta, level_constants=folded).reshape(m, n)
-
-
-def _folded(model: Any, key: str, spec: Any) -> NDArray | None:
-    """The group term an ``sz`` term folds, at each of its levels (``group_term_level_values``)."""
-    name = _term_key(model, key, str(getattr(spec, "group", "")))
-    group = model._specs.get(name) if getattr(spec, "_folds_group_term", False) else None
-    if group is None:
-        return None
-    beta = _coefficients(model, name)
-    return group_term_level_values(
-        lambda labels: group.score(np.asarray(labels, object), beta), spec._levels
-    )
+    return _score_interaction(spec, left, right, _coefficients(model, key)).reshape(m, n)
 
 
 def _main(session: Any, key: str, column: str, bands: Bands) -> NDArray:

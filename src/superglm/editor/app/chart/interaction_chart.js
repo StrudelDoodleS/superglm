@@ -212,20 +212,21 @@ function drawBandKey(scene, items, y, first = 0) {
 
 /**
  * What the readout shows at `pointerX`: a guide at the nearest point and the values there, as
- * many as the plot's height holds; null outside the plot, where no point is drawn.
+ * many as the plot's height holds; null where that point is outside the plot, as under a zoom.
  * @param {InteractionView} view @param {Record<string, any>} scale the chart's `svg._scale`
  * @param {number|null} pointerX
  */
 export function readoutAt(view, scale, pointerX) {
   const { sx, margin, innerW, bottom } = scale;
-  const inside = (/** @type {number} */ v) => v >= margin.left && v <= margin.left + innerW;
-  if (pointerX === null || !inside(pointerX)) return null;
+  if (pointerX === null) return null;
   let i = 0;
   for (let j = 1; j < view.x.length; j++) if (Math.abs(sx(view.x[j]) - pointerX) < Math.abs(sx(view.x[i]) - pointerX)) i = j;
+  const x = sx(view.x[i]);
+  if (x < margin.left || x > margin.left + innerW) return null;
   const lines = readoutLines(view, i);
   const room = Math.max(2, Math.floor((bottom - margin.top - 20) / 16));
   const kept = lines.length > room ? [...lines.slice(0, room - 1), `${lines.length - room + 1} more bands`] : lines;
-  return inside(sx(view.x[i])) ? { i, x: sx(view.x[i]), top: margin.top, bottom, lines: kept } : null;
+  return { i, x, top: margin.top, bottom, lines: kept };
 }
 
 /** The key's text for each partner's slices. @param {ReachedSlices[]} reached @param {number} left @param {number} right */

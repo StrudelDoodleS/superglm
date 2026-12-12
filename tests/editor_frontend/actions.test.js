@@ -2897,7 +2897,7 @@ test("a selection made during an edit survives its reply and is sent again", asy
 
 test("an interaction shown during an edit stays shown when the reply replays the term's selection", async () => {
   const reply = deferred();
-  const viewed = (revision) => ({ ...twoTermSnapshot(revision), interactions: { "age:region": {} } });
+  const viewed = (/** @type {number} */ revision) => /** @type {any} */ ({ ...twoTermSnapshot(revision), interactions: { "age:region": {} } });
   const { actions, store } = viewHarness(viewed(2), (path) => (path === "/op" ? reply.promise : { ok: true }));
   const edit = actions.executeStateMutation({ name: "shift", path: "/op", payload: {} });
   await settled();

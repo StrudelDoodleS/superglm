@@ -46,10 +46,16 @@ def _model(name):
     if name == "gamma":
         order = sg.OrderedCategorical(order=list("abcde"), basis=sg.Spline(kind="cr", k=4))
         ord_, c2, c3 = sg.term("ord", order), sg.cat("c2"), sg.cat("c3")
-        terms = [x, z, band, two, ord_, c2, c3, sg.interaction(x, band), sg.interaction(x, z)]
-        terms += [
-            sg.interaction(ord_, two),
-            sg.interaction(c2, c3),
+        pairs = map(sg.interaction, (x, x, ord_, c2), (band, z, two, c3))
+        terms = [
+            x,
+            z,
+            band,
+            two,
+            ord_,
+            c2,
+            c3,
+            *pairs,
             sg.interaction(FactorSmooth("w", group="g")),
         ]
         fit = "fit_reml"
@@ -107,18 +113,13 @@ def _column(model, X, column, values):
     return pd.Series([members.get(v, [v])[0] for v in values]).astype(X[column].dtype).to_numpy()
 
 
-@pytest.mark.parametrize(
-    ("name", "how"),
-    [(name, None) for name in ("gamma", "poly", "logit", "identity", "lss")]
-    + [(name, None) for name in ("numeric", "grouped", "integers", "sparse")]
-    + [
-        ("identity", ["x"]),
-        ("identity", ["band"]),
-        ("lss", ["x"]),
-        ("identity", "edit"),
-        ("lss", "edit"),
-    ],
-)
+KINDS = "gamma poly logit identity lss numeric grouped integers sparse".split()
+# One parent left out of the editor, and a band's main term edited before Refit.
+OUT = [("identity", ["x"]), ("identity", ["band"]), ("lss", ["x"])]
+EDITED = [("identity", "edit"), ("lss", "edit")]
+
+
+@pytest.mark.parametrize(("name", "how"), [(n, None) for n in KINDS] + OUT + EDITED)
 def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how):
     """Each kind of interaction opens as a view, in both engines and on a log, logit and identity
     link: on numbers, a grouped factor, integer levels, an sz term's thin level, and with one
@@ -127,9 +128,8 @@ def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how)
     on the term's display; a hand edit to the band's main term moves it before Refit, as it
     moves ``to_model``."""
     model, X, train = _model(name)
-    session = EditorSession.from_model(
-        model, train_data=train, terms=how if isinstance(how, list) else None
-    )
+    terms = how if isinstance(how, list) else None
+    session = EditorSession.from_model(model, train_data=train, terms=terms)
     if how == "edit":
         edited = next(term for term in session.terms if term.endswith("band"))
         session.set_values(edited, [1], [session.terms[edited].edited_log_effect[1] + 0.7])
@@ -204,40 +204,27 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
         name, rise = "ord", X.ord.map(dict(zip("abcde", range(5)))) - 2
         basis = sg.Spline(kind="ps", k=5, constraint=C.cap(*cap).with_interactions)
         ord_ = sg.term("ord", sg.OrderedCategorical(order=list("abcde"), base="c", basis=basis))
-        terms, y = (
-            [ord_, band, sg.interaction(ord_, band)],
-            rng.gamma(4.0, np.exp(1 + 0.3 * (X.band == "E") * rise) / 4.0),
-        )
+        terms = [ord_, band, sg.interaction(ord_, band)]
+        y = rng.gamma(4.0, np.exp(1 + 0.3 * (X.band == "E") * rise) / 4.0)
     elif case == "stretches":
         two = sg.cat("two", base="F")
-        young, old = (
-            sg.interaction(x.below(4.5), two, name="young"),
-            sg.interaction(x.above(5.5), two, name="old"),
-        )
-        terms, y = (
-            [x, two, young, old],
-            rng.gamma(15, np.exp(0.1 * X.x + (X.two == "M") * 0.18 * abs(X.x - 5)) / 15),
-        )
-    model = sg.SuperGLM(family="gamma", selection_penalty=0.0, terms=terms).fit(X, y)
+        young = sg.interaction(x.below(4.5), two, name="young")
+        terms = [x, two, young, sg.interaction(x.above(5.5), two, name="old")]
+        y = rng.gamma(15, np.exp(0.1 * X.x + (X.two == "M") * 0.18 * abs(X.x - 5)) / 15)
+    model = sg.SuperGLM(family="gamma", terms=terms).fit(X, y)
     session = EditorSession.from_model(model, centering=centering)
     payload = session_payload(session)[name]
     assert [r["partner"] for r in payload["reached"]] == partners
     assert all("reached" not in payload[p] for p in partners if p in payload)
-    references = {
-        view["band_label"]: view["reference"] for view in interaction_views(session).values()
-    }
+    views = interaction_views(session).values()
+    references = {view["band_label"]: view["reference"] for view in views}
     along = payload["levels"] or payload["x"]
-    rows = (
-        X.iloc[np.zeros(len(along), dtype=int)]
-        .reset_index(drop=True)
-        .assign(**{name: along}, **references)
-    )
+    rows = X.iloc[np.zeros(len(along), dtype=int)].reset_index(drop=True)
+    rows = rows.assign(**{name: along}, **references)
     for piece in payload["reached"]:
         for band, curve in zip(piece["bands"], piece["series"], strict=True):
-            # Two stretches' summed slice moves as predicted; its level against the cap is not read here.
-            if case != "stretches":
+            if case != "stretches":  # two stretches' slice: its level is not read against the cap
                 assert cap[0] - 1e-6 <= min(curve) and max(curve) <= cap[1] + 1e-6
             eta_rows = np.log(model.predict(rows.assign(**{piece["partner"]: band})))
-            np.testing.assert_allclose(
-                np.log(curve) - np.log(curve[0]), eta_rows - eta_rows[0], atol=1e-8
-            )
+            step = np.log(curve) - np.log(curve[0])
+            np.testing.assert_allclose(step, eta_rows - eta_rows[0], atol=1e-8)
