@@ -299,10 +299,11 @@ def test_a_cap_is_refused_where_the_curve_is_not_a_relativity(term):
 
 @functools.cache
 def _curves(n=2400):
-    """A uniform ``x``, a skewed ``q`` and six levels ``b`` whose second and third rise together."""
+    """Uniform ``x`` and ``z``, skewed ``q`` and six levels ``b`` whose second and third rise together."""
     rng = np.random.default_rng(349)
     b = rng.choice(list("ABCDEF"), n)
-    return pd.DataFrame({"x": rng.uniform(0, 10, n), "q": rng.lognormal(0, 1.35, n), "b": b})
+    X = pd.DataFrame({"x": rng.uniform(0, 10, n), "q": rng.lognormal(0, 1.35, n), "b": b})
+    return X.assign(z=rng.uniform(0, 10, n))
 
 
 def _defaults_case(case):
@@ -344,6 +345,15 @@ def _defaults_case(case):
         "reach": reach,
         # Frequency weights centre the interaction on them, and a cap on the rows, each once.
         "weighted": reach,
+        "tensor": (
+            (
+                sg.s("x", kind="ps", k=7, constraint=C.increasing.with_interactions),
+                sg.s("z", kind="ps", k=6),
+                sg.ti("x", "z"),
+            ),
+            0.12 * X.x + 0.04 * X.x * X.z,
+            {},
+        ),
         "quantile": (
             sg.s("q", kind="ps", k=12, knot_strategy="quantile"),
             0.6 * np.sin(5 * X.q),
@@ -355,8 +365,8 @@ def _defaults_case(case):
     }[case]
     y = rng.gamma(8, np.exp(log_mean) / 8)
     terms = list(term) if isinstance(term, tuple) else [term]
-    w = np.where(X.x > 5, 50.0, 1.0) if case == "weighted" else None
-    semantics = "frequency" if case == "weighted" else "prior"
+    w = np.where(X.x > 5, 50.0, 1.0) if case in ("weighted", "tensor") else None
+    semantics = "frequency" if w is not None else "prior"
     model = sg.SuperGLM(
         family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms, weight_semantics=semantics
     ).fit(X, y, sample_weight=w)
@@ -367,17 +377,18 @@ def _defaults_case(case):
 
 
 @pytest.mark.parametrize(
-    "case", "steep kink jump top quantile mean grouped categorical theta reach weighted".split()
+    "case",
+    "steep kink jump top quantile mean grouped categorical theta reach weighted tensor".split(),
 )
 def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(case):
     """The defaults the Rules row stages for a cap and a step limit do not bind.
 
     They are read off the library's own rows at the fitted coefficients: a short steep rise, a
     kink or a jump, quantile knots on a skewed column, effects shown mean-centred, grouped bands,
-    a theta term, and rules that reach an interaction, which new rules reach too, under frequency
-    weights too. A step limit on a curve with a jump is set on each side of it, or below one at the
-    top. Fitted to 1e-12: at the default tolerance a fit held to a cap that never binds still lands
-    about 1e-5 from one without it.
+    a theta term, and rules that reach an interaction. The new rules reach the same interaction,
+    including a tensor under frequency weights. The step limit applies on each side of a jump
+    or below a jump at the top. We fit to 1e-12 because at the default tolerance even a cap
+    that never binds can leave the two fits about 1e-5 apart.
     """
     session, terms, sides, predicted = _defaults_case(case)
     before, staged = predicted(), {}
