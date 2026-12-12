@@ -119,9 +119,16 @@ class Hold(NamedTuple):
 
 def _held_means(holds: Sequence[Hold]) -> list[NDArray]:
     """Each held corner's training average, which a cap subtracts from its curve; a fit that
-    declared no cap kept none."""
+    declared no cap kept none. A corner without a margin is a held level on the whole term."""
     means = [hold.mean for hold in holds]
-    if any(mean is None for mean in means):
+    levels = [hold.margin is None for hold in holds if hold.mean is None]
+    if any(levels):
+        raise UnreachableError(
+            "A cap that reaches an interaction with a held level (one whose curve keeps its value "
+            "past the first or last value where its responses vary) reads that level's training "
+            "average, which the fit in force did not keep; declare the cap in code and refit."
+        )
+    if levels:
         raise UnreachableError(
             "A cap that reaches an interaction on a stretch of this term reads the "
             "interaction's training averages, which the fit in force did not keep; "

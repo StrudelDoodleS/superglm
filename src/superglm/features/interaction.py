@@ -1372,7 +1372,9 @@ class SplineCategorical:
         level's own effect plus its curve there, a weighted average of the curve's coefficients
         where it moves. That is one corner per coefficient (``spline_partner``), on a basis that
         is non-negative and sums to one; any other is refused (``_reach.UnreachableError``). An
-        ordered term in the spline's place is read at its levels, one corner each.
+        ordered term in the spline's place is read at its levels, one corner each. A rule on the
+        spline holds on its own basis ``spec``, which an interaction it did not reach at the fit
+        need not be on (``_varying_coefficient_spline_spec``): that is refused too.
         """
         from superglm.features._reach import (
             Corners,
@@ -1383,7 +1385,6 @@ class SplineCategorical:
             spline_partner,
         )
 
-        del spec
         levels: list[Any] = self._non_base
         clips, means = getattr(self, "_level_clip", {}), getattr(self, "_held_means", {})
         if parent == self.cat_name:
@@ -1431,6 +1432,14 @@ class SplineCategorical:
         if self._stretch[0] is not None:
             margin, mean = self._spline_spec, self._spline_spec._training_basis_mean
             clips = dict.fromkeys(levels, (-np.inf, np.inf)) | clips
+        elif type(self._spline_spec) is not type(spec) or not np.array_equal(
+            self._knots, spec._knots
+        ):
+            raise UnreachableError(
+                f"it was fitted on a basis of its own for {parent!r}, as an interaction is when the "
+                "term's rules do not reach it, and the rules hold on the term's basis; refit with "
+                "the rules in place, which builds the interaction on that basis"
+            )
         return Corners(
             partner=("levels", self.cat_name, self._base_level, tuple(levels)),
             count=1 + len(levels),

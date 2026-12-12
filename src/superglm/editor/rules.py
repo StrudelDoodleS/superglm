@@ -29,6 +29,7 @@ from superglm.editor.knots import _hosted, _numeric_declaration
 from superglm.editor.lss.rules import as_drawn, declared_data, drawn_text, end_data
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
 from superglm.features._reach import attach_reaching_rows
+from superglm.features._spline_build import training_basis_mean
 from superglm.features._spline_config import _normalize_constraint
 from superglm.features._spline_subclass_ops import prepare_shape_rules
 from superglm.features.categorical import Categorical
@@ -51,6 +52,7 @@ from superglm.features.rebuild import (
     rebuilt_categorical,
     source_spline,
 )
+from superglm.model.fit_state import given_weights
 from superglm.model_code import term_block
 from superglm.terms import declaration_text
 from superglm.types import stack_group_constraints
@@ -257,15 +259,17 @@ def _defaults(
     def cap(t):
         return held(Constraint.fit.cap(*np.exp(t)))
 
+    mean = _kept_mean(model, term.name, spec, reach)
     try:
-        floor, ceiling = _reach(model, term.name, spec, cap)
+        floor, ceiling = _reach(model, term.name, spec, cap, mean)
     except ValueError as exc:
-        return data, dict.fromkeys(("cap", "max_step"), _refusal(exc, cap, "a cap"))
-    sides = [None if abs(s) <= _FLAT else math.exp(s) for s in (min(floor, 0), max(ceiling, 0))]
-    if sides != [None, None]:
-        drawn = _drawn_bounds(model, term, Constraint.fit.cap(*sides))
-        data["cap"] = [side and _outward(side, up=i == 1) for i, side in enumerate(drawn)]
-    refused = {} if data["cap"] else {"cap": _FLAT_AT_ONE}
+        refused = {"cap": _refusal(exc, cap, "a cap")}
+    else:
+        sides = [None if abs(s) <= _FLAT else math.exp(s) for s in (min(floor, 0), max(ceiling, 0))]
+        if sides != [None, None]:
+            drawn = _drawn_bounds(model, term, Constraint.fit.cap(*sides))
+            data["cap"] = [side and _outward(side, up=i == 1) for i, side in enumerate(drawn)]
+        refused = {} if data["cap"] else {"cap": _FLAT_AT_ONE}
     if not stretch:
         return data, refused
     per = None if term.levels is not None else 1.0
@@ -299,15 +303,32 @@ def _defaults(
 _PROBE, _NUDGE = np.log([0.5, 2.0]), 0.1
 
 
-def _reach(model, name: str, spec, make) -> tuple[float, float]:
+def _kept_mean(model, name: str, spec, reach: bool) -> NDArray | None:
+    """The training basis mean a cap declared at the fit would have kept on a SuperGLM's reaching
+    spline (``_store_training_basis_mean``): over the rows of positive weight, each once.
+
+    The fit's ``R_inv`` centres the curve on the rows the mean counts, so the term's own cap rows
+    read the same with the mean at 0, as a SuperLSS's interactions do; a SuperGLM centres its
+    interactions on frequency weights, so its reaching rows need the mean itself. None where it is
+    not needed, and where the fit released its rows with the design reaching rows are read off.
+    """
+    rows = getattr(model, "_fit_X_ref", None)
+    curve = not isinstance(spec, (Categorical, OrderedCategorical))
+    if not (reach and curve and rows is not None and spec._training_basis_mean is None):
+        return None
+    x, weight = as_eager_frame(rows).column_array(name), given_weights(model)
+    return training_basis_mean(spec, x if weight is None else x[np.asarray(weight) > 0.0])
+
+
+def _reach(model, name: str, spec, make, mean: NDArray | None = None) -> tuple[float, float]:
     """The least floor and the greatest ceiling, on the log scale, the fit in force meets in the
-    rows of ``make(t)``, the rule with floor and ceiling ``t``.
+    rows of ``make(t)``, the rule with floor and ceiling ``t``, a cap read against ``mean``.
 
     The rows are the fit's (``_fit_rows``), ``A @ beta >= b`` with ``b`` affine in ``t``; rows that
     ``t`` does not move are another rule's. Infinite on a side no row holds.
     """
-    A, b, beta = _fit_rows(model, name, spec, make(_PROBE))
-    slope = (_fit_rows(model, name, spec, make(_PROBE + _NUDGE))[1] - b) / _NUDGE
+    A, b, beta = _fit_rows(model, name, spec, make(_PROBE), mean)
+    slope = (_fit_rows(model, name, spec, make(_PROBE + _NUDGE), mean)[1] - b) / _NUDGE
     held = slope != 0.0
     rising = slope[held] > 0.0
     reach = _PROBE[(~rising).astype(int)] + (A[held] @ beta - b[held]) / slope[held]
@@ -324,9 +345,9 @@ def _refusal(exc: ValueError, make, kind: str) -> str:
     return said[:1].upper() + said[1:]
 
 
-def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]:
+def _fit_rows(model, name: str, spec, rules, mean=None) -> tuple[NDArray, NDArray, NDArray]:
     """The rows ``A @ beta >= b`` the fit holds term ``name`` to with ``rules`` in place of its
-    rules of their kinds, and ``beta``, the coefficients of the fit in force.
+    rules of their kinds, a cap read against ``mean``, and ``beta``, the fit's coefficients.
 
     The rows are the built term's own (``_ruled``), taken to the fit's coefficients as the
     design compiler takes them: through the term's ``R_inv``, onto its points' blocks by name.
@@ -343,7 +364,7 @@ def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]
         label, groups, beta, start = name, model._groups, np.asarray(model.result.beta), 0
         specs, interactions, design = model._specs, model._interaction_specs, model._dm
     found = sum(g.size for g in groups if g.feature_name == label and g.subgroup_type == "found")
-    probe = _ruled(spec, rules)
+    probe = _ruled(spec, rules, mean)
     rows = of_term(probe._build_monotone_constraints_raw(), label, found)
     r_inv = getattr(getattr(spec, "_basis_spline", spec), "_R_inv", None)
     rows = rows if r_inv is None else rows.compose(r_inv)
@@ -359,9 +380,9 @@ def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]
     return A, b, beta
 
 
-def _ruled(spec, rules: ConstraintRules):
+def _ruled(spec, rules: ConstraintRules, mean: NDArray | None = None):
     """A copy of the built term ``spec`` with ``rules`` in place of its rules of their kinds,
-    placed as its build places them."""
+    placed as its build places them, a cap read against the curve's training basis ``mean``."""
     probe = copy.copy(spec)
     if isinstance(spec, Categorical):
         probe._constraint_rules = rules
@@ -377,10 +398,10 @@ def _ruled(spec, rules: ConstraintRules):
     _hold(probe, rules)
     if probe._training_basis_mean is None:
         # The fit's R_inv centres the curve by its training basis mean m (m @ R_inv = 0) and the
-        # points by their means, so on the fit's coefficients a cap's rows read the same with the
-        # curve's part of m at 0.
+        # points by their means, so without ``mean`` a cap's rows read the same with m at 0.
         points = np.zeros(0) if spec._point_means is None else spec._point_means
-        probe._training_basis_mean = np.append(np.zeros(spec._R_inv.shape[0]), points)
+        curve = np.zeros(spec._R_inv.shape[0]) if mean is None else mean
+        probe._training_basis_mean = np.append(curve, points)
     with quiet_warnings():
         prepare_shape_rules(probe)
     return probe
