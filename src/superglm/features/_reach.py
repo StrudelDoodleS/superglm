@@ -305,7 +305,7 @@ class _SplineRows:
             for rule in rules
         )
         if part == "shape":
-            self.limits, self.cap = [], None
+            self.limits, self.cap, self.given = [], None, None
         elif part == "bounds":
             # A flat stretch stays: where the curve is held level a step limit bounds nothing.
             self.pieces = [piece for piece in self.pieces if piece[0] == "flat"]
@@ -627,7 +627,7 @@ class _CapRows:
     No curve is read along the term, so no corner is held.
     """
 
-    def __init__(self, spec: Any, _: Positions) -> None:
+    def __init__(self, spec: Any, *_: Any) -> None:
         self.raw = spec._build_monotone_constraints_raw()
         self.n_basis = self.raw.n_params
 
@@ -785,21 +785,20 @@ def attach_reaching_rows(
             )
         if owner is None:
             continue
-        if rules_of(spec).against:
-            reached, slices = _beside_the_given(name, spec, specs, others, reached)
-            stages = [([rows(each, positions) for each in slices], reached)]
-        elif kinds & _BOUNDS and kinds & set(CONSTRAINT_KINDS):
+        stages, part = [], "all"
+        if kinds & _BOUNDS and kinds & set(CONSTRAINT_KINDS):
             # Direction and curvature rows at the partner's own coefficients, the cap's and the
             # step limit's at finer corners. Each finer corner is an average of the coarser ones
             # (knot insertion), so direction rows there would hold the slices more loosely, and a
             # bound that binds nowhere would move the fit.
             coarse = _reached(name, spec, specs, interaction_specs, False, 1)
-            stages = [
-                ([rows(spec, positions, "shape")], coarse),
-                ([rows(spec, positions, "bounds")], reached),
-            ]
-        else:
-            stages = [([rows(spec, positions)], reached)]
+            if rules_of(spec).against:  # its own rows are dropped, so no corner is left out
+                coarse = [(iname, replace(each, absent=False)) for iname, each in coarse]
+            stages, part = [([rows(spec, positions, "shape")], coarse)], "bounds"
+        slices = [spec]
+        if rules_of(spec).against:
+            reached, slices = _beside_the_given(name, spec, specs, others, reached)
+        stages.append(([rows(each, positions, part) for each in slices], reached))
         _attach(stages, owner, groups, matrices)
         if warn:
             refuse_unmeetable(name, spec, cast(Any, groups[owner].constraints))

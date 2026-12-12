@@ -610,25 +610,38 @@ def _weighted_rise(n=2400):
 RISE_TOL = 1e-12
 
 
-def _rising_tensor(bound=None):
-    rule = (C.increasing if bound is None else C.increasing & bound).with_interactions
-    terms = [_spline("a", "ps", rule, k=7), _spline("b", "ps", k=6), sg.ti("a", "b")]
+def _rising_tensor(bound=None, rule=C.increasing, cross=True):
+    if rule is not None:
+        rule = (rule if bound is None else rule & bound).with_interactions
+    terms = [_spline("a", "ps", rule, k=7), _spline("b", "ps", k=6)]
+    terms += [sg.ti("a", "b")] if cross else []
     return sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=RISE_TOL, terms=terms)
 
 
-@pytest.mark.parametrize("bound", ["cap", "max_step"])
+@pytest.mark.parametrize(
+    "bound", ["cap", "max_step", "cap_against_main_effects", "cap_against_the_fit_without_it"]
+)
 def test_a_cap_or_step_limit_that_holds_nothing_moves_no_reaching_prediction(bound):
     """A cap or a step limit no slice comes near adds rows and leaves every prediction as it was.
 
     The direction rows stay on the partner's own coefficients whatever else the term carries;
     only the cap's and the step limit's rows read the partner on finer corners, where direction
-    rows would hold more loosely. The fit stops when its objective changes by less than ``tol``,
-    relative, and the objective is quadratic near its optimum, so predictions settle to about
-    ``sqrt(tol)``.
+    rows would hold more loosely. A cap against a model is measured from a fit of the main
+    effects alone, or from the fit without the cap. The fit stops when its objective changes by
+    less than ``tol``, relative, and the objective is quadratic near its optimum, so predictions
+    settle to about ``sqrt(tol)``.
     """
     df, y, weight = _weighted_rise()
-    extra = C.cap(0.01, 100.0) if bound == "cap" else C.max_step(100.0, 0.999, per=1)
     plain = _rising_tensor().fit(df, y, sample_weight=weight)
+    if bound == "cap":
+        extra = C.cap(0.01, 100.0)
+    elif bound == "max_step":
+        extra = C.max_step(100.0, 0.999, per=1)
+    elif bound == "cap_against_main_effects":
+        main = _rising_tensor(rule=None, cross=False).fit(df, y, sample_weight=weight)
+        extra = C.cap(0.01, 100.0, against=main)
+    else:
+        extra = C.cap(0.01, 100.0, against=plain)
     bounded = _rising_tensor(extra).fit(df, y, sample_weight=weight)
     assert plain.result.converged and bounded.result.converged
     np.testing.assert_allclose(bounded.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
