@@ -112,6 +112,15 @@ combinations stand for states are the same lifecycle with its wrong combinations
 Do not add a second state store in DOM classes, select values, or module globals. A DOM attribute may
 expose state for accessibility or testing, but the store or Python session remains authoritative.
 
+`view.subject` is what the selection palette acts on: `none`, the selected `points`, a `rule`
+picked by its bracket, or an `end` (a rule's end, or a jump or kink) picked by its diamond. It is
+one tagged value moved through the `SUBJECT` table by `withSubject` alone (`state/subject.js`); a
+point selection moves it to `points`, a pick clears the point selection, and any change to the
+active term's declared rules clears a pick. The Rules row reads each term's `rule_tools` payload
+(Python's `editor/rules.py`) for what it offers and every sentence it shows, and stages the term's
+whole `{rules, points}` through `/stage` (`rule_actions.js`). A pick redraws only the rule and
+place layers (`redrawRulePick`), from the frame the chart was drawn with.
+
 Pointer drag, brush, and pan details stay in `interactions.js`, and Knots mode's in
 `knot_gestures.js`. The plot's gesture is one value moved through the `GESTURE` table by
 `moveGesture` alone: a press starts a gesture only from `idle`, only its own pointer moves or

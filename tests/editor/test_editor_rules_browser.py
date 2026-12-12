@@ -18,9 +18,12 @@ def _stage(page, locator) -> None:
 
 
 def _press(page, locator) -> None:
-    """Press and release on the middle of ``locator``, inside the click slop."""
+    """Press on the middle of ``locator``, move a pixel and release, inside the click slop."""
     box = locator.bounding_box()
-    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] / 2 + 1, box["y"] + box["height"] / 2)
+    page.mouse.up()
 
 
 def test_a_rule_set_from_the_palette_waits_and_a_refit_holds_it(open_editor_page):
@@ -43,6 +46,8 @@ def test_a_rule_set_from_the_palette_waits_and_a_refit_holds_it(open_editor_page
 
 def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page):
     with open_editor_page() as (page, session):
+        errors = []
+        page.on("pageerror", errors.append)
         _box_select_x(page, 3.0, 5.0)
         _stage(page, page.locator('button[data-rule="decreasing"]'))
         bracket = page.locator("#chart .rule-bracket")
@@ -54,7 +59,9 @@ def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page
         # In the Move tool a press on a rule's end picks it and moves no point.
         page.locator('[data-tool="move"]').click()
         drags = []
-        page.on("request", lambda request: drags.append(request.url) if "/drag" in request.url else None)
+        page.on(
+            "request", lambda request: drags.append(request.url) if "/drag" in request.url else None
+        )
         _press(page, page.locator('#chart .rule-end[data-rule-end="lo"]'))
         page.locator("#chart .rule-end.is-picked").wait_for()
         assert page.locator('button[data-pick="found"]').get_attribute("aria-disabled") == "false"
@@ -67,3 +74,4 @@ def test_a_picked_rule_shows_its_python_and_take_off_removes_it(open_editor_page
         _stage(page, page.locator('button[data-pick="off"]'))
         page.wait_for_function("() => !document.querySelector('#chart .rule')")
         assert session.pending[-1].metadata["label"].startswith("take off decreasing")
+        assert errors == []

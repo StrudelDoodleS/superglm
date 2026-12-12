@@ -185,6 +185,8 @@ export function bindInteractions(context) {
       case "ordering":
         orderTo(point);
         return;
+      case "picking":
+        return;
       default:
         drawBox(drag.node, drag.start, point);
     }

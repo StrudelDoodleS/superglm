@@ -61,10 +61,6 @@ _ADDS = (
     "relativity to hold; fit the model with a log link to set one."
 )
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
-_STRETCH = "Select a stretch of at least two points."
-_FLAT_STRETCH = "Select the stretch to hold flat."
-_REACH = "Set a rule first; this switch makes all of the term's rules hold with its interactions."
-_COPY = "Copying was blocked here; select the text in the popover and copy it."
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
 # A log relativity this close to 0 is a relativity of 1 but for rounding.
 _FLAT = 1e-9
@@ -149,13 +145,7 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         "points": stretch and term.levels is None,
         "reaches": bool(interaction_users(model, name)),
         "defaults": defaults,
-        "say": {
-            "stretch": _STRETCH,
-            "flat": _FLAT_STRETCH,
-            "found": _found_refusal(),
-            "reach": _REACH,
-            "copy": _COPY,
-        },
+        "say": _SAY,
         "python": term_block(column_of(model, name), spec),
     }
 
@@ -170,22 +160,32 @@ def _found_refusal() -> str:
     raise AssertionError("the library takes a step limit that ends at a change point")
 
 
+# The palette's sentences for a selection or a pick an icon cannot use, and for a copy refused.
+_SAY = {
+    "stretch": "Select a stretch of at least two points.",
+    "flat": "Select the stretch to hold flat.",
+    "found": _found_refusal(),
+    "reach": "Set a rule first; this switch makes all of the term's rules hold with its interactions.",
+    "copy": "Copying was blocked here; select the text in the popover and copy it.",
+}
+
+
 def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
     """The tightest cap and step limit the fit meets, rounded outward, on the curve drawn.
 
     Each is measured by the rows the library holds it with: a spline's on its coefficients
     (``inside_coefficients`` for a cap, ``refined_derivative_rows`` for a step, the curve
     itself beside them), a level's on its relativity, which is 1 at the base, an ordered term's
-    step on neighbouring bands. A side the curve never leaves 1 on is open, and a step it never takes
-    is 0.01; ``per`` is one unit of the input, shorter where the curve rises tenfold in one.
+    step on neighbouring bands. A side the curve never leaves 1 on is open, and a step it never
+    takes is 0.01; ``per`` is one unit of the input, shorter where the curve rises tenfold in one.
     """
     curve = np.asarray(term.original_log_effect, dtype=np.float64)
     if term.levels is not None:
         heights, order = curve, getattr(spec, "_level_to_value", {})
         specials = set(getattr(spec, "_special_raw", None) or ())
         smooth = sorted(
-            (order.get(level, i), height)
-            for i, (level, height) in enumerate(zip(term.levels, heights, strict=True))
+            (order.get(level, i), h)
+            for i, (level, h) in enumerate(zip(term.levels, curve, strict=True))
             if level not in specials
         )
         slopes, per = np.diff([h for _, h in smooth]), None

@@ -3474,8 +3474,9 @@ for (const button of ruleButtons) {
   });
 }
 const picked = () => pickOf(store.getState().view.subject);
-pickButtons.found.addEventListener("click", () => offered(pickButtons.found) && stageRuleChange(foundOrPinned(currentTerm(), picked())));
-pickButtons.pinned.addEventListener("click", () => offered(pickButtons.pinned) && stageRuleChange(foundOrPinned(currentTerm(), picked())));
+for (const button of [pickButtons.found, pickButtons.pinned]) {
+  button.addEventListener("click", () => offered(button) && stageRuleChange(foundOrPinned(currentTerm(), picked())));
+}
 pickButtons.off.addEventListener("click", () => picked() && stageRuleChange(withoutPick(currentTerm(), picked())));
 pickButtons.copy.addEventListener("click", () => void copyPython());
 for (const label of ruleNumbers) {
@@ -3510,11 +3511,11 @@ store.subscribe((state) => state.view.subject, () => {
   redrawRulePick(chartContext);
 });
 // A change to the term's declared rules may give an index to another rule: the pick clears.
-let declaredSeen = "";
 const declaredRules = (state) => {
   const term = selectSnapshot(state)?.terms[selectActiveTermName(state)];
   return (term?.pending?.marks ?? term?.marks)?.declared;
 };
+let declaredSeen = JSON.stringify(declaredRules(store.getState()) ?? null);
 store.subscribe(declaredRules, (declared) => {
   const seen = JSON.stringify(declared ?? null);
   if (seen !== declaredSeen && picked()) actions.moveSubject({ type: "clear" });

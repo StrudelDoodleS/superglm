@@ -317,7 +317,7 @@ export function drawRules(scene, term, view, brackets, sx, plot, pick = null) {
 /** A diamond on the axis with room around it for the pointer. @param {SVGElement} parent @param {number} x @param {Plot} plot */
 function diamond(parent, x, { bottom }) {
   parent.appendChild(el("rect", { class: "rule-hit", x: x - HIT, y: bottom - HIT, width: 2 * HIT, height: 2 * HIT }));
-  return parent.appendChild(el("path", {
+  parent.appendChild(el("path", {
     class: "place-mark", "data-popover-middle": "",
     d: `M ${x} ${bottom - DIAMOND} l ${DIAMOND} ${DIAMOND} l ${-DIAMOND} ${DIAMOND} l ${-DIAMOND} ${-DIAMOND} Z`
   }));
