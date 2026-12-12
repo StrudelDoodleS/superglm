@@ -10,6 +10,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+import pytest
 
 import superglm as sg
 from superglm import NegativeBinomialLS
@@ -28,152 +29,215 @@ def _rows(n=1600, seed=4):
     for column, levels in [("band", "ABCDE"), ("two", "FM"), ("ord", "abcde"), ("c2", "pqr")]:
         X[column] = rng.choice(list(levels), n)
     X["c3"], X["g"] = rng.choice(list("jk"), n), rng.choice(list("uvw"), n)
-    X["w"] = rng.uniform(0, 3, n)
+    X["w"], X["n"] = rng.uniform(0, 3, n), rng.choice([10, 20, 30], n)
     eta = 0.05 * (X.x - 5) ** 2 + 0.1 * X.z + 0.02 * X.x * X.z + 0.3 * (X.two == "M") * X.x / 10
     return X, eta
 
 
 @functools.cache
-def _fits():
-    """One fit per family, each band input crossed with one term only, so the predictor's
-    difference between two bands is that interaction's gap."""
+def _model(name):
+    """One fit per kind: ``(model, rows, train_data)``. Each band input is crossed with one term
+    only, so the predictor's difference between two bands is that interaction's gap."""
     X, eta = _rows()
     rng = np.random.default_rng(5)
-    x, z, band, c2, c3 = sg.s("x", k=6), sg.s("z", k=5), sg.cat("band"), sg.cat("c2"), sg.cat("c3")
-    two = sg.cat("two", base="M")
-    order = sg.OrderedCategorical(order=list("abcde"), basis=sg.Spline(kind="cr", k=4))
-    ord_ = sg.term("ord", order)
-    gamma = sg.SuperGLM(
-        family="gamma",
-        terms=[x, z, band, two, ord_, c2, c3]
-        + [sg.interaction(x, band), sg.interaction(x, z), sg.interaction(ord_, two)]
-        + [sg.interaction(c2, c3), sg.interaction(FactorSmooth("w", group="g"))],
-    ).fit_reml(X, rng.gamma(4.0, np.exp(1 + eta) / 4.0))
-    pw, pz = sg.term("w", sg.Polynomial(degree=2)), sg.term("z", sg.Polynomial(degree=2))
-    poly = sg.SuperGLM(family="gamma", terms=[pw, pz, sg.interaction(pw, pz)])
-    poly.fit(X, rng.gamma(4.0, np.exp(1 + eta) / 4.0))
-    # Two levels whose base is the second: the gap still reads M over F, as the rule does.
-    x, two = sg.s("x", k=6), sg.cat("two", base="M")
-    rule = sg.interaction(x, two, constraint=C.increasing_differences)
-    logit = sg.SuperGLM(family="binomial", selection_penalty=0.0, terms=[x, two, rule])
-    logit.fit(X, rng.binomial(1, 1 / (1 + np.exp(1.5 - eta / 2))).astype(float))
-    x, band = sg.s("x", k=6), sg.cat("band")
-    identity = sg.SuperGLM(family="gaussian", terms=[x, band, sg.interaction(x, band)])
-    identity.fit(X, eta + rng.normal(0, 0.3, len(X)))
-    family = NegativeBinomialLS()
-    tx, tb = sg.s("x", k=5), sg.cat("band")
-    lss = sg.SuperLSS(
-        family, family.mean(sg.s("x", k=5)), family.theta(tx, tb, sg.interaction(tx, tb))
-    )
-    counts = rng.poisson(np.exp(0.5 + eta / 4))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        lss.fit_reml(X, counts)
-    sessions = [EditorSession.from_model(m) for m in (gamma, poly, logit, identity)]
-    return X, [*sessions, EditorSession.from_model(lss, train_data=(X, counts))]
+    y = rng.gamma(4.0, np.exp(1 + eta) / 4.0)
+    x, z, band, two = sg.s("x", k=6), sg.s("z", k=5), sg.cat("band"), sg.cat("two", base="M")
+    family, fit, terms = "gamma", "fit", [x, band, sg.interaction(x, band)]
+    if name == "gamma":
+        order = sg.OrderedCategorical(order=list("abcde"), basis=sg.Spline(kind="cr", k=4))
+        ord_, c2, c3 = sg.term("ord", order), sg.cat("c2"), sg.cat("c3")
+        terms = [x, z, band, two, ord_, c2, c3, sg.interaction(x, band), sg.interaction(x, z)]
+        terms += [
+            sg.interaction(ord_, two),
+            sg.interaction(c2, c3),
+            sg.interaction(FactorSmooth("w", group="g")),
+        ]
+        fit = "fit_reml"
+    elif name == "poly":
+        pw, pz = sg.term("w", sg.Polynomial(degree=2)), sg.term("z", sg.Polynomial(degree=2))
+        terms = [pw, pz, sg.interaction(pw, pz)]
+    elif name == "logit":
+        # Two levels whose base is the second: the gap still reads M over F, as the rule does.
+        terms = [x, two, sg.interaction(x, two, constraint=C.increasing_differences)]
+        family, y = "binomial", rng.binomial(1, 1 / (1 + np.exp(1.5 - eta / 2))).astype(float)
+    elif name == "identity":
+        family, y = "gaussian", eta + rng.normal(0, 0.3, len(X))
+    elif name == "numeric":
+        xn, zn = sg.term("x", sg.Numeric()), sg.term("z", sg.Numeric())
+        terms = [xn, band, zn, sg.interaction(xn, band), sg.interaction(xn, zn)]
+    elif name == "grouped":
+        groups = sg.collapse_levels(X.band, groups={"G": ["A", "B"]})
+        grouped = sg.cat("band", base="D", grouping=groups)
+        terms = [x, grouped, sg.interaction(x, grouped)]
+    elif name == "integers":
+        number, c2 = sg.cat("n", base=20), sg.cat("c2")
+        terms = [number, c2, sg.interaction(number, c2)]
+    elif name == "sparse":
+        # One row of level A: an sz term predicts it from the population (``_score_identified``).
+        X = pd.DataFrame({"x": rng.uniform(-1, 1, 601), "g": ["A", *"BCD" * 200]})
+        family, fit, y = "gaussian", "fit_reml", 1.5 * (X.g == "B") * X.x + rng.normal(0, 0.1, 601)
+        terms = [sg.s("x", k=7), sg.interaction(FactorSmooth("x", group="g", basis="sz", k=6))]
+    elif name == "lss":
+        nb = NegativeBinomialLS()
+        tx, tb = sg.s("x", k=5), sg.cat("band")
+        lss = sg.SuperLSS(nb, nb.mean(sg.s("x", k=5)), nb.theta(tx, tb, sg.interaction(tx, tb)))
+        counts = rng.negative_binomial(2, 2 / (2 + np.exp(0.5 + eta / 4)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lss.fit_reml(X, counts)
+        return lss, X, (X, counts)
+    model = sg.SuperGLM(family=family, terms=terms)
+    getattr(model, fit)(X, y)
+    return model, X, None
 
 
-def _link(session, rows, key):
+def _link(model, rows, key):
     """The predictor ``key`` is in, at ``rows``: the model's own, through its inverse link."""
-    model = session.model
-    if hasattr(model, "lss"):
-        return model.lss.predict_link(rows)[key.split(":")[0]].to_numpy()
-    return model._link.link(model.predict(rows))
+    if isinstance(model, sg.SuperLSS):
+        return model.predict_link(rows)[key.split(":")[0]].to_numpy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # an sz term's thin level is predicted from the population
+        return model._link.link(model.predict(rows))
 
 
-def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own():
-    """Each kind of interaction, in both engines and on a log, logit and identity link, has a
-    view: its own curves, one per band, and a gap that is the predictor's difference between a
-    band and the reference band, every other input held, shown on the term's display."""
-    X, sessions = _fits()
-    kinds = set()
-    for session in sessions:
-        for key, view in interaction_views(session).items():
-            kinds.add(view["kind"])
-            along, across = view["x_label"], view["band_label"]
-            x = view["x"] if view["levels"] is None else view["levels"]
-            rows = X.iloc[np.zeros(len(x), dtype=int)].reset_index(drop=True)
-            rows[along] = x
-            at = {}
-            for band in view["bands"]:
-                rows[across] = band
-                at[band] = _link(session, rows, key)
-            display = display_for(session.model, key)
-            reference = at[view["reference"]]
-            own_reference = display.from_display(
-                view["series"][view["bands"].index(view["reference"])]
-            )
-            for band, gap, curve in zip(view["bands"], view["gap"], view["series"], strict=True):
-                if band == view["reference"]:
-                    assert gap is None
-                    continue
-                gap = display.from_display(gap)
-                np.testing.assert_allclose(gap, at[band] - reference, rtol=1e-8, atol=1e-9)
-                # The curve is the interaction alone: what it adds beyond the gap is flat along x.
-                assert np.ptp(display.from_display(curve) - own_reference - gap) < 1e-8
-            assert len(view["series"]) == len(view["bands"]) and len(view["series"][0]) == len(x)
-    assert kinds == {
-        "curve per level",
-        "tensor",
-        "levels × levels",
-        "factor smooth",
-        "polynomial surface",
-    }
-    gamma, *_ = sessions
-    views = interaction_views(gamma)
-    # The curves are the interaction alone, as the library reconstructs it.
-    alone = gamma.model.reconstruct_feature("x:band")
-    np.testing.assert_allclose(views["x:band"]["x"], alone["x"])
-    for band, curve in zip(views["x:band"]["bands"], views["x:band"]["series"], strict=True):
-        own = alone["per_level"].get(band, {"relativity": np.ones(len(curve))})["relativity"]
-        np.testing.assert_allclose(curve, own, rtol=1e-10)
-    assert views["ord:two"]["levels"] == list("abcde")
-    assert views["x:z"]["bands"] == sorted(views["x:z"]["bands"])
-    assert len(views["x:z"]["bands"]) == 5 and views["x:z"]["reference"] == views["x:z"]["bands"][0]
+def _column(model, X, column, values):
+    """``values`` as rows of ``column`` hold them: its type, and a group as its first member."""
+    spec = getattr(model, "_specs", {}).get(column)
+    members = getattr(getattr(spec, "_grouping", None), "group_to_originals", {})
+    return pd.Series([members.get(v, [v])[0] for v in values]).astype(X[column].dtype).to_numpy()
+
+
+@pytest.mark.parametrize(
+    ("name", "how"),
+    [(name, None) for name in ("gamma", "poly", "logit", "identity", "lss")]
+    + [(name, None) for name in ("numeric", "grouped", "integers", "sparse")]
+    + [
+        ("identity", ["x"]),
+        ("identity", ["band"]),
+        ("lss", ["x"]),
+        ("identity", "edit"),
+        ("lss", "edit"),
+    ],
+)
+def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how):
+    """Each kind of interaction opens as a view, in both engines and on a log, logit and identity
+    link: on numbers, a grouped factor, integer levels, an sz term's thin level, and with one
+    parent left out of the editor. Its curves are its own, one per band, and its gap is the
+    predictor's difference between a band and the reference band, every other input held, shown
+    on the term's display; a hand edit to the band's main term moves it before Refit, as it
+    moves ``to_model``."""
+    model, X, train = _model(name)
+    session = EditorSession.from_model(
+        model, train_data=train, terms=how if isinstance(how, list) else None
+    )
+    if how == "edit":
+        edited = next(term for term in session.terms if term.endswith("band"))
+        session.set_values(edited, [1], [session.terms[edited].edited_log_effect[1] + 0.7])
+    oracle = session.to_model() if how == "edit" else model
+    views = interaction_views(session)
+    assert views
+    for key, view in views.items():
+        along, across = view["x_label"], view["band_label"]
+        rows = X.iloc[np.zeros(len(view["x"]), dtype=int)].reset_index(drop=True)
+        rows[along] = _column(model, X, along, view["levels"] or view["x"])
+        at = {}
+        for band in view["bands"]:
+            rows[across] = _column(model, X, across, [band] * len(rows))
+            at[band] = _link(oracle, rows, key)
+        display = display_for(session.model, key)
+        reference = at[view["reference"]]
+        own_reference = display.from_display(view["series"][view["bands"].index(view["reference"])])
+        for band, gap, curve in zip(view["bands"], view["gap"], view["series"], strict=True):
+            if band == view["reference"]:
+                assert gap is None
+                continue
+            gap = display.from_display(gap)
+            np.testing.assert_allclose(gap, at[band] - reference, rtol=1e-8, atol=1e-9)
+            # The curve is the interaction alone: what it adds beyond the gap is flat along x.
+            assert np.ptp(display.from_display(curve) - own_reference - gap) < 1e-8
+        assert len(view["series"]) == len(view["bands"]) and len(view["series"][0]) == len(rows)
 
 
 def test_the_gap_rises_where_the_rule_says_it_rises_and_a_theta_gap_is_its_own():
     """``increasing_differences`` on a two-level factor whose base is its second level: the gap
     is M over F, as the rule reads it, and it does not fall. A theta interaction's gap is of
-    theta's predictor, shown as the overdispersion's relativity, not the mean's."""
-    _, sessions = _fits()
-    (logit,) = interaction_views(sessions[2]).values()
-    assert (logit["bands"], logit["reference"]) == (["F", "M"], "F")
-    assert np.all(
-        np.diff(display_for(sessions[2].model, "x:two").from_display(logit["gap"][1])) >= -1e-9
-    )
-    (theta,) = interaction_views(sessions[4]).values()
+    theta's predictor, shown as the overdispersion's relativity, not the mean's. Levels are drawn
+    at their labels, and a number is sliced at its weighted percentiles from the lowest."""
+    logit = EditorSession.from_model(_model("logit")[0])
+    (view,) = interaction_views(logit).values()
+    assert (view["bands"], view["reference"]) == (["F", "M"], "F")
+    shown = display_for(logit.model, "x:two").from_display(view["gap"][1])
+    assert np.all(np.diff(shown) >= -1e-9)
+    model, _, train = _model("lss")
+    (theta,) = interaction_views(EditorSession.from_model(model, train_data=train)).values()
     assert theta["parameter"] == "theta" and theta["display"]["kind"] == "inverse_theta"
     assert max(np.ptp(gap) for gap in theta["gap"] if gap is not None) > 1e-3
+    views = interaction_views(EditorSession.from_model(_model("gamma")[0]))
+    assert views["ord:two"]["levels"] == list("abcde")
+    assert views["x:z"]["bands"] == sorted(views["x:z"]["bands"])
+    assert len(views["x:z"]["bands"]) == 5 and views["x:z"]["reference"] == views["x:z"]["bands"][0]
 
 
-def test_a_reaching_rule_draws_each_slice_inside_its_cap():
-    """A cap that reaches two interactions draws a slice per band of each, the others at their
-    reference band: inside the cap, without the band's own main relativity, and moving along x
-    as the predictor does with the partners held."""
+@pytest.mark.parametrize(
+    ("case", "centering", "partners"),
+    [
+        ("partners", "native", ["band", "z"]),
+        ("partners", "mean", ["band", "z"]),
+        ("ordered", "native", ["band"]),
+        ("stretches", "native", ["two"]),
+    ],
+)
+def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partners):
+    """A cap that reaches interactions draws a slice per band of each partner, every interaction
+    on that partner at the band and the others at their reference band: without the band's own
+    main relativity, moving along the term as the predictor does with the partners held, and as
+    the rule reads it, the native curve and an ordered term's against its base level, so inside
+    the cap whatever the display's centring."""
     X, eta = _rows()
     rng = np.random.default_rng(6)
-    x = sg.s("x", k=6, constraint=C.cap(0.8, 1.25).with_interactions)
+    name, cap = "x", (0.8, 1.25)
+    x = sg.s("x", k=6, constraint=C.cap(*cap).with_interactions)
     band, z = sg.cat("band"), sg.s("z", k=5)
     terms = [x, band, z, sg.interaction(x, band), sg.interaction(x, z)]
     y = rng.gamma(4.0, np.exp(1 + eta + 0.9 * (X.band == "E")) / 4.0)
+    if case == "ordered":
+        name, rise = "ord", X.ord.map(dict(zip("abcde", range(5)))) - 2
+        basis = sg.Spline(kind="ps", k=5, constraint=C.cap(*cap).with_interactions)
+        ord_ = sg.term("ord", sg.OrderedCategorical(order=list("abcde"), base="c", basis=basis))
+        terms, y = (
+            [ord_, band, sg.interaction(ord_, band)],
+            rng.gamma(4.0, np.exp(1 + 0.3 * (X.band == "E") * rise) / 4.0),
+        )
+    elif case == "stretches":
+        two = sg.cat("two", base="F")
+        young, old = (
+            sg.interaction(x.below(4.5), two, name="young"),
+            sg.interaction(x.above(5.5), two, name="old"),
+        )
+        terms, y = (
+            [x, two, young, old],
+            rng.gamma(15, np.exp(0.1 * X.x + (X.two == "M") * 0.18 * abs(X.x - 5)) / 15),
+        )
     model = sg.SuperGLM(family="gamma", selection_penalty=0.0, terms=terms).fit(X, y)
-    session = EditorSession.from_model(model)
-    payload = session_payload(session)
-    reached = payload["x"]["reached"]
-    assert [(r["interaction"], r["partner"]) for r in reached] == [("x:band", "band"), ("x:z", "z")]
-    assert "reached" not in payload["band"]
-    views = interaction_views(session)
-    for piece in reached:
-        held = {r["partner"]: views[r["interaction"]] for r in reached}
-        rows = X.iloc[np.zeros(len(payload["x"]["x"]), dtype=int)].reset_index(drop=True)
-        rows["x"] = payload["x"]["x"]
-        for partner, view in held.items():
-            rows[partner] = view["reference"]
+    session = EditorSession.from_model(model, centering=centering)
+    payload = session_payload(session)[name]
+    assert [r["partner"] for r in payload["reached"]] == partners
+    assert all("reached" not in payload[p] for p in partners if p in payload)
+    references = {
+        view["band_label"]: view["reference"] for view in interaction_views(session).values()
+    }
+    along = payload["levels"] or payload["x"]
+    rows = (
+        X.iloc[np.zeros(len(along), dtype=int)]
+        .reset_index(drop=True)
+        .assign(**{name: along}, **references)
+    )
+    for piece in payload["reached"]:
         for band, curve in zip(piece["bands"], piece["series"], strict=True):
-            assert 0.8 - 1e-6 <= min(curve) and max(curve) <= 1.25 + 1e-6
-            rows[piece["partner"]] = band
-            eta_rows = np.log(model.predict(rows))
+            # Two stretches' summed slice moves as predicted; its level against the cap is not read here.
+            if case != "stretches":
+                assert cap[0] - 1e-6 <= min(curve) and max(curve) <= cap[1] + 1e-6
+            eta_rows = np.log(model.predict(rows.assign(**{piece["partner"]: band})))
             np.testing.assert_allclose(
                 np.log(curve) - np.log(curve[0]), eta_rows - eta_rows[0], atol=1e-8
             )

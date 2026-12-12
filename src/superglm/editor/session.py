@@ -425,6 +425,8 @@ class EditorSession:
         self.centering = centering
         self.with_se = bool(with_se)
         self._evaluation_data = dict(evaluation_data or {})
+        # Each input an interaction view reads from these rows, read once (interaction_view._column).
+        self._interaction_grids: dict[str, tuple | None] = {}
         # Every SuperLSS view reads its training split here, the one store the follow writes.
         for view in (self.model, self.reference_model):
             if isinstance(view, LSSModelView):
