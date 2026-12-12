@@ -32,12 +32,12 @@ export function declaredOf(term) {
  * A term's levels in its own order as a stretch end names them, without an ordered term's special
  * levels (Python's `rule_tools.axis`); null on a numeric axis. @param {TermPayload} term
  */
-function axisOf(term) {
+export function axisOf(term) {
   return term.levels ? (term.rule_tools?.axis ?? term.levels) : null;
 }
 
 /** The end a shown level gives: its group's label, if it is grouped. @param {TermPayload} term @param {number} i */
-function levelEnd(term, i) {
+export function levelEnd(term, i) {
   return (term.level_groups ?? []).find(({ indices }) => indices.includes(i))?.label ?? term.levels?.[i];
 }
 
@@ -138,7 +138,6 @@ function position(term, end) {
 export function foundOrPinned(term, pick) {
   const declared = declaredOf(term);
   const picked = /** @type {End} */ (declared[pick.list][pick.index][/** @type {"lo"|"hi"|"at"} */ (pick.side)]);
-  const same = JSON.stringify(picked);
   const levels = axisOf(term);
   const axis = levels ?? term.x;
   /** @type {End} */
@@ -155,6 +154,16 @@ export function foundOrPinned(term, pick) {
     const above = typed.filter((end) => position(term, end) > at).sort((p, q) => position(term, p) - position(term, q));
     to = { find: [below[0] ?? axis[0], above[0] ?? axis[axis.length - 1]], name: "new" };
   }
+  return movedTo(term, pick, to);
+}
+
+/**
+ * The picked end at ``to``, and every end at the same position, or the same place, with it: a
+ * place moved is pinned there. @param {TermPayload} term @param {Pick} pick @param {End} to
+ */
+export function movedTo(term, pick, to) {
+  const declared = declaredOf(term);
+  const same = JSON.stringify(declared[pick.list][pick.index][/** @type {"lo"|"hi"|"at"} */ (pick.side)]);
   for (const { item, side } of ends(declared)) if (JSON.stringify(item[side]) === same) item[side] = to;
   return declared;
 }
