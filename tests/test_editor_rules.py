@@ -335,15 +335,12 @@ def _defaults_case(case):
         basis=sg.Spline(kind="ps", k=6),
         grouping=grouped,
     )
-    x, b = sg.s("x", k=7, constraint=C.increasing.with_interactions), sg.cat("b")
+    x, b, top = sg.s("x", k=7, constraint=C.increasing.with_interactions), sg.cat("b"), X.x.max()
     term, log_mean, opened = {
         "kink": (sg.s("x", k=7).kink(at=5), 0.6 * np.maximum(X.x - 5, 0) - 0.05 * X.x, {}),
         "jump": (sg.s("x", k=16).jump(at=5), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= 5), {}),
-        "reach": (
-            (x, b, sg.interaction(x, b)),
-            0.12 * X.x + 0.04 * X.x * (X.b == "B"),
-            {},
-        ),
+        "top": (sg.s("x", k=16).jump(at=top), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= top), {}),
+        "reach": ((x, b, sg.interaction(x, b)), 0.12 * X.x + 0.04 * X.x * (X.b == "B"), {}),
         "quantile": (
             sg.s("q", kind="ps", k=12, knot_strategy="quantile"),
             0.6 * np.sin(5 * X.q),
@@ -357,13 +354,13 @@ def _defaults_case(case):
     terms = list(term) if isinstance(term, tuple) else [term]
     model = sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms).fit(X, y)
     session = EditorSession.from_model(model, train_data=(X, y), **opened)
-    sides = {"jump": [(None, 5.0), (5.0, None)]}.get(case, [(None, None)])
+    # A jump at the top of the range leaves no stretch above it.
+    sides = {"jump": [(None, 5.0), (5.0, None)], "top": [(None, top)]}.get(case, [(None, None)])
     return session, list(model._specs), sides, lambda: session.model.predict(X)
 
 
 @pytest.mark.parametrize(
-    "case",
-    ["steep", "kink", "jump", "quantile", "mean", "grouped", "categorical", "theta", "reach"],
+    "case", "steep kink jump top quantile mean grouped categorical theta reach".split()
 )
 def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(case):
     """The defaults the Rules row stages for a cap and a step limit do not bind.
@@ -371,9 +368,9 @@ def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(cas
     They are read off the library's own rows at the fitted coefficients: a short steep rise, a
     kink or a jump, quantile knots on a skewed column, effects shown mean-centred, grouped bands,
     a theta term, and rules that reach an interaction, which new rules reach too. A step limit on
-    a curve with a jump is set on each side of it. Fitted to
-    1e-12: at the default tolerance a fit held to a cap that never binds still lands about 1e-5
-    from one without it.
+    a curve with a jump is set on each side of it, or below one at the top. Fitted to 1e-12: at
+    the default tolerance a fit held to a cap that never binds still lands about 1e-5 from one
+    without it.
     """
     session, terms, sides, predicted = _defaults_case(case)
     before, staged = predicted(), {}

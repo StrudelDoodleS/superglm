@@ -271,7 +271,9 @@ def _defaults(
         if not jumps:
             return held(step)
         inside = (step.within(a, b) for a, b in pairwise(jumps))
-        return held(step.below(jumps[0]), *inside, step.above(jumps[-1]))
+        # A jump at the top of the range leaves no stretch above it.
+        above = (step.above(jumps[-1]),) if jumps[-1] < spec._hi else ()
+        return held(step.below(jumps[0]), *inside, *above)
 
     try:
         falls, rises = _reach(model, term.name, spec, steps)
