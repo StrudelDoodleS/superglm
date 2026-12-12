@@ -165,13 +165,17 @@ def test_each_mark_names_its_rule_and_each_term_says_which_rules_it_takes():
 
 def test_a_cap_and_a_step_limit_take_the_reach_a_waiting_change_leaves():
     """Rules that reach an interaction offer a cap and a step limit, and still do, read on the
-    term alone, once a waiting change turns the reach off."""
+    term alone, once a waiting change turns the reach off. A fit that released its design says
+    why it offers none."""
     X, y = _rows()
     x, band = sg.s("x", k=6, constraint=C.increasing.with_interactions), sg.cat("band")
-    model = sg.SuperGLM(family="gamma", terms=[x, band, sg.interaction(x, band)]).fit(X, y)
-    session = EditorSession.from_model(model)
+    terms = [x, band, sg.interaction(x, band)]
+    session = EditorSession.from_model(sg.SuperGLM(family="gamma", terms=terms).fit(X, y))
     reached = session_payload(session)["x"]["rule_tools"]
     session.stage_structural("rules", "x", {"rules": [{"kind": "increasing"}], "points": []})
     alone = session_payload(session)["x"]["rule_tools"]
     assert reached["refused"] == alone["refused"] == {}
     assert reached["defaults"] != alone["defaults"]
+    released = sg.SuperGLM(family="gamma", terms=terms, retain_fit_state=False).fit(X, y)
+    session = EditorSession.from_model(released, train_data=(X, y))
+    assert "retain_fit_state=True" in session_payload(session)["x"]["rule_tools"]["refused"]["cap"]

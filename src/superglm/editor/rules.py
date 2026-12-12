@@ -79,6 +79,11 @@ _REFIT = (
     "in a form that takes no rule."
 )
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
+_RELEASED = (
+    "A cap or step limit that holds with {term!r}'s interactions starts at numbers read off the "
+    "fit's design, which retain_fit_state=False released; refit with retain_fit_state=True, or "
+    "set the rule in code."
+)
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
 # A log relativity this close to 0 is a relativity of 1 but for rounding.
 _FLAT = 1e-9
@@ -334,11 +339,9 @@ def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]
         start = state.coefficient_slice.start + int(state.intercept_index is not None)
         built = _compiled_predictor(model._fitted, parameter).compiled
         specs, interactions, design = built.specs, built.interaction_specs, state.design
-        placements = model._fitted.fit_state.change_points
     else:
         label, groups, beta, start = name, model._groups, np.asarray(model.result.beta), 0
         specs, interactions, design = model._specs, model._interaction_specs, model._dm
-        placements = getattr(model, "_change_points", None)
     found = sum(g.size for g in groups if g.feature_name == label and g.subgroup_type == "found")
     probe = _ruled(spec, rules)
     rows = of_term(probe._build_monotone_constraints_raw(), label, found)
@@ -346,11 +349,11 @@ def _fit_rows(model, name: str, spec, rules) -> tuple[NDArray, NDArray, NDArray]
     rows = rows if r_inv is None else rows.compose(r_inv)
     held = [replace(g, constraints=rows if g.name == str(label) else None) for g in groups]
     if rules.reaches_interactions:
-        positions = {} if placements is None else placements.positions
-        matrices = design.group_matrices
+        if design is None:
+            raise ValueError(_RELEASED.format(term=name))
         specs = {**specs, label: probe}
         attach_reaching_rows(
-            specs, interactions, held, matrices, terms=[label], positions=positions, warn=False
+            specs, interactions, held, design.group_matrices, terms=[label], warn=False
         )
     A, b, _ = stack_group_constraints(held, beta.size, offset=start)
     return A, b, beta
