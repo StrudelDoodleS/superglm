@@ -44,6 +44,12 @@ test("an end snaps to a tenth of the tick step drawn, finer zoomed in and inside
   assert.equal(drop(frame, end, 0, 2.2).to, "B+C");
   // The last level would leave the stretch no step between levels.
   assert.deepEqual(drop(frame, end, 0, 3).change.rules[0], { kind: "increasing", lo: "B+C", hi: null });
+  // Zoomed in between two levels, none is shown to drop on, and the drag stages nothing.
+  const declared = { rules: [{ kind: "increasing", lo: "B+C", hi: null }], points: [] };
+  const zoomed = { ...frame, term: { ...term, marks: { ...term.marks, declared } }, sx: (slot) => -100 + 1000 * slot };
+  const drag = grabMark(zoomed, end);
+  Object.assign(drag, dragTo(drag, { x: 250, y: 0 }));
+  assert.equal(droppedChange(drag), null);
 });
 
 test("an end stops at the next rule of its group and keeps its own stretch from closing", () => {
@@ -65,6 +71,10 @@ test("an end stops at the next rule of its group and keeps its own stretch from 
   // The rule beside is on the side of the end as declared, though the press snaps past it.
   const close = numeric([{ kind: "decreasing", lo: null, hi: 49 }, { kind: "increasing", lo: 50, hi: null }]);
   assert.deepEqual(span(drop(close, { ruleIndex: "0", ruleEnd: "hi" }, 49, 70)), [50, true]);
+  // A place beside it, with its whole search, lies on one side of the end it touches.
+  const touching = numeric([{ kind: "decreasing", lo: null, hi: 20 }, { kind: "increasing", lo: { find: [20, 60], name: "p" }, hi: null }]);
+  assert.deepEqual(span(drop(touching, { ruleIndex: "0", ruleEnd: "hi" }, 20, 50)), [20, true]);
+  assert.deepEqual(span(drop(touching, { ruleIndex: "0", ruleEnd: "hi" }, 20, 10)), [10, false]);
 });
 
 test("a dropped end moves every rule that shares it, a dropped place is pinned, and one put back stages nothing", () => {
@@ -97,4 +107,10 @@ test("a cap's bound moves in steps of 0.01 on its own side of 1, and stops a ste
   assert.deepEqual(bound(cap, "ceiling", 1.25), [1.25, null]);
   assert.deepEqual(bound({ kind: "cap", bounds: [1, 1.25] }, "ceiling", 0.7)[0], 1.01);
   assert.deepEqual(bound({ kind: "cap", bounds: [0.8, 1] }, "floor", 1.3)[0], 0.99);
+  // Short of a bound given finer, it stops at a hundredth, as its tag shows.
+  assert.deepEqual(bound({ kind: "cap", bounds: [0.994, 1.5] }, "ceiling", 0.7)[0], 1);
+  assert.deepEqual(bound({ kind: "cap", bounds: [0.5, 1.004] }, "floor", 1.3)[0], 1);
+  // A spline's bound with none beside it stays off 1, where its curve could only be flat.
+  assert.deepEqual(bound({ kind: "cap", bounds: [0.8, null] }, "floor", 1.3)[0], 0.99);
+  assert.deepEqual(bound({ kind: "cap", bounds: [null, 1.4] }, "ceiling", 0.7)[0], 1.01);
 });

@@ -296,9 +296,10 @@ export function bindInteractions(context) {
         const change = !stale(done) && droppedChange(done);
         const { pick } = done.frame;
         // The chart redraws from the change staged, and the drop keeps every rule at its index, so
-        // a rule picked before it is picked again. Otherwise the marks go back.
+        // the picked rule whose mark was dragged is picked again. Otherwise the marks go back.
+        const own = pick && pick.list === done.pick.list && pick.index === done.pick.index;
         if (change && (await context.stageRules(change))) {
-          if (pick) pickMark(context, { ruleIndex: pick.index, ruleList: pick.list, ruleEnd: pick.side });
+          if (own) pickMark(context, { ruleIndex: pick.index, ruleList: pick.list, ruleEnd: pick.side });
         } else if (svg._ruleFrame) context.drawRuleDrag(svg._ruleFrame, null);
         return;
       }
@@ -355,9 +356,9 @@ export function bindInteractions(context) {
 
   return {
     resetZoomView: () => context.clearZoom(context.selectedTerm()),
-    /** Escape: a drag of a rule's end stops, staging nothing. Whether one did. */
+    /** Escape: a press or drag of a rule's end stops, staging nothing. Whether one did. */
     cancelDrag() {
-      if (gesture.kind !== "dragging_end") return false;
+      if (gesture.kind !== "end_pressed" && gesture.kind !== "dragging_end") return false;
       cancel();
       return true;
     },

@@ -50,7 +50,7 @@ export function grabMark(frame, mark) {
  * Where the drag is with the pointer at ``point``: an end snapped to a tenth of the drawn tick
  * step, or to a level, and kept inside its limits; a cap's bound in steps of 0.01 on its side of
  * 1. ``beside`` says another rule stopped the end.
- * @param {RuleDrag} drag @param {{x:number, y:number}} point @returns {{moved:Moved, beside:boolean}}
+ * @param {RuleDrag} drag @param {{x:number, y:number}} point @returns {{moved:Moved|null, beside:boolean}}
  */
 export function dragTo(drag, { x, y }) {
   const { frame } = drag;
@@ -59,13 +59,19 @@ export function dragTo(drag, { x, y }) {
     const share = (clamp(y, plot.top, plot.bottom) - plot.top) / (plot.bottom - plot.top);
     // Rounded inward at the plot's edges, so a bound dragged there stays drawn.
     const value = clamp(Math.round(100 * (yMax - share * (yMax - yMin))) / 100, Math.ceil(100 * yMin) / 100, Math.floor(100 * yMax) / 100);
-    // A cap holds 0 < floor <= 1 <= ceiling and floor < ceiling: a bound stops a step short of the other.
+    // A cap holds 0 < floor <= 1 <= ceiling and floor < ceiling: a bound stops at the hundredth short
+    // of the other. A spline's curve averages 1, so its bound with none beside it stays off 1.
     const other = drag.bounds[1 - drag.bound];
-    const to = drag.bound === 0 ? clamp(value, 0.01, Math.min(1, clean((other ?? 2) - 0.01))) : Math.max(value, 1, clean((other ?? 0) + 0.01));
+    const off = other == null && !frame.term.levels ? 0.01 : 0;
+    const to = drag.bound === 0
+      ? clamp(value, 0.01, clean(Math.min(1 - off, other == null ? 1 : (Math.ceil(clean(100 * other)) - 1) / 100)))
+      : clean(Math.max(value, 1 + off, other == null ? 1 : (Math.floor(clean(100 * other)) + 1) / 100));
     return { moved: { bound: drag.bound, to }, beside: false };
   }
   const { min, max } = drag.limits;
   const at = snapped(frame, x);
+  // A zoom between two levels shows none to drop on: the drag stays where it last was.
+  if (at === null) return { moved: drag.moved, beside: false };
   const kept = clamp(at, min.at, max.at);
   const side = /** @type {"lo"|"hi"|"at"} */ (drag.pick.side);
   return { moved: { end: drag.end, side, to: axisOf(frame.term)?.[kept] ?? kept, kind: drag.kind }, beside: (at < min.at && min.beside) || (at > max.at && max.beside) };
@@ -89,8 +95,9 @@ export function droppedChange(drag) {
 
 /**
  * The axis position under ``px``, inside the range shown: on a numeric axis an x snapped to a tenth
- * of the tick step drawn, on levels the rank of the nearest level shown, or its group, on its axis.
- * @param {RuleFrame} frame @param {number} px
+ * of the tick step drawn, on levels the rank of the nearest level shown, or its group, on its axis;
+ * null where no level is shown.
+ * @param {RuleFrame} frame @param {number} px @returns {number|null}
  */
 function snapped({ term, view, sx, plot, xMin, xMax, xStep }, px) {
   const axis = axisOf(term);
@@ -99,7 +106,8 @@ function snapped({ term, view, sx, plot, xMin, xMax, xStep }, px) {
     const x = xMin + ((px - plot.left) / (plot.right - plot.left)) * (xMax - xMin);
     return clean(clamp(Math.round(x / step), Math.ceil(xMin / step), Math.floor(xMax / step)) * step);
   }
-  let best = { far: Infinity, rank: 0 };
+  /** @type {{far:number, rank:number|null}} */
+  let best = { far: Infinity, rank: null };
   view.displayToSourceIndices.forEach(([source], slot) => {
     const rank = axis.indexOf(String(levelEnd(term, source)));
     const at = sx(view.x[slot]);
@@ -148,7 +156,11 @@ function limits({ term, xStep }, declared, end) {
     if (lo) above(past(Math.min(...(rule.hi == null ? [last] : at(rule.hi))), -1), false);
     if (hi) below(past(Math.max(...(rule.lo == null ? [first] : at(rule.lo))), 1), false);
     if (lo || hi || !groups.has(GROUP[rule.kind] ?? rule.kind)) continue;
-    for (const p of [...at(rule.lo), ...at(rule.hi)]) (p <= from ? below : above)(p, true);
+    // Each end of a rule beside, a place's whole search with it, lies on one side of this end.
+    for (const span of [at(rule.lo), at(rule.hi)].filter((s) => s.length)) {
+      if (Math.max(...span) <= from) below(Math.max(...span), true);
+      else if (Math.min(...span) >= from) above(Math.min(...span), true);
+    }
   }
   return { min, max };
 }

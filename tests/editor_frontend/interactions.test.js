@@ -658,4 +658,19 @@ test("a drag of a rule's end writes nothing until it is dropped, then stages one
   chart.send("pointermove", { x: 161, y: 300 });
   await chart.send("pointerup", { x: 161, y: 300 });
   assert.deepEqual([calls.at(-1), drawn.length], [["moveSubject", { type: "pick_end", term: "age", index: 0, list: "rules", side: "hi" }], before]);
+
+  // Escape inside the slop stops the press too; a drop of another rule's end leaves rule 0 unpicked.
+  const picks = () => calls.filter(([name]) => name === "moveSubject").length;
+  const picked = picks();
+  chart.svg._ruleFrame = frame;
+  await chart.send("pointerdown", at(6), end);
+  chart.send("pointermove", { x: 161, y: 300 });
+  assert.equal(chart.cancelDrag(), true);
+  chart.send("pointermove", at(9));
+  await chart.send("pointerup", at(9));
+  const other = { target: { closest: () => ({ dataset: { ruleIndex: "1", ruleEnd: "lo" } }) } };
+  await chart.send("pointerdown", at(10), other);
+  chart.send("pointermove", at(14));
+  await chart.send("pointerup", at(14));
+  assert.deepEqual([staged.length, staged.at(-1).rules[1].lo, picks()], [2, 14, picked]);
 });
