@@ -311,7 +311,7 @@ def _drop_term_holdout(
     from superglm._warn import warn_caller
     from superglm.distributions import validate_response
     from superglm.model import base
-    from superglm.model.input_validation import _finite_vector
+    from superglm.model.input_validation import _finite_vector, validate_prediction_offset
     from superglm.solvers.dispersion import model_weight_semantics
 
     beta = model.result.beta
@@ -335,7 +335,7 @@ def _drop_term_holdout(
     offset_arr = (
         np.zeros(n_val, dtype=np.float64)
         if offset_val is None
-        else _finite_vector("offset_val", offset_val, n_val)
+        else validate_prediction_offset(offset_val, n_val, frame=X_val, name="offset_val")
     )
 
     plan = base._prediction_plan(model)

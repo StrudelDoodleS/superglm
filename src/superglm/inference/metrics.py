@@ -650,6 +650,11 @@ class ModelMetrics:
         self._result = model.result
         fit_X = getattr(model, "_fit_X_ref", None)
         self._X = fit_X if X is None else X
+        if offset is not None and self._X is not None:
+            from superglm._frame import as_eager_frame
+            from superglm.model.input_validation import check_offset_index
+
+            check_offset_index(offset, as_eager_frame(self._X))
         same_fit_object = X is None or X is fit_X
         if _fit_data_matches is None:
             fit_data_guard = getattr(model, "_fit_data_guard", None)

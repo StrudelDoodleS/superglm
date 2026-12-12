@@ -98,8 +98,10 @@ def binding_frame(model, frame: EagerFrame, offset) -> EagerFrame:
     ``OFFSET`` with none (a smooth of the offset) needs no offset to bind.
     """
     from superglm._frame import as_eager_frame
+    from superglm.model.input_validation import check_offset_index
     from superglm.offset_input import OFFSET, offset_frame
 
+    check_offset_index(offset, frame)
     templates = getattr(getattr(model, "_config", None), "feature_templates", ())
     if not any(name == OFFSET and hasattr(spec, "resolve_binding") for name, spec in templates):
         return frame

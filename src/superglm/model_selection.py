@@ -727,7 +727,12 @@ class _GLMFolds:
         return offset
 
     def prepare_offset(self, offset, frame, sample_weight):
-        return None if offset is None else self.coerce_offset(offset, len(frame))
+        if offset is None:
+            return None
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, frame)
+        return self.coerce_offset(offset, len(frame))
 
     def fit_offset_kwargs(self, offset) -> dict:
         return {"offset": offset}

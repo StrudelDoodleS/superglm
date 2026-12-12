@@ -776,14 +776,17 @@ def _glm_forecast(
 def _retained_glm_rows(X: Any, offset: Any, n: int, positions: NDArray[np.intp]) -> tuple[Any, Any]:
     """The rows of positive weight and their offset, so a row of weight zero is never
     predicted: its unseen level or missing value cannot stop the check."""
+    from superglm._frame import as_eager_frame
+    from superglm.model.input_validation import check_offset_index
+
+    frame = as_eager_frame(X)
+    check_offset_index(offset, frame)
     if len(positions) == n:
         return X, offset
-    from superglm._frame import as_eager_frame
-
     kept_offset = offset
     if offset is not None and np.ndim(offset) == 1 and len(offset) == n:
         kept_offset = np.asarray(offset)[positions]
-    return as_eager_frame(X).take_rows(positions), kept_offset
+    return frame.take_rows(positions), kept_offset
 
 
 def _log_link_rate(

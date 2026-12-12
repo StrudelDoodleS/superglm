@@ -1846,6 +1846,9 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
         checked = None
     require_unchanged_fit_data(model, X, y_ref, frame=checked)
     frame = as_eager_frame(X) if checked is None else checked
+    from superglm.model.input_validation import check_offset_index
+
+    check_offset_index(offset, frame)
     fit_data_guard = model._fit_data_guard
     if not fit_data_guard.matches(
         frame,

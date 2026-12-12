@@ -174,10 +174,10 @@ def _smooths_offset(model) -> bool:
     )
 
 
-def _offset_vector(offset, n_rows: int) -> NDArray[np.float64]:
+def _offset_vector(offset, frame: EagerFrame) -> NDArray[np.float64]:
     from superglm.model.input_validation import validate_prediction_offset
 
-    values = validate_prediction_offset(offset, n_rows)
+    values = validate_prediction_offset(offset, len(frame), frame=frame)
     if values is None:
         raise ValueError(
             f"This model has a smooth of its offset (a term on {OFFSET!r}), so it reads the "
@@ -226,6 +226,10 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
     a smooth needs at least four distinct offset values.
     """
     if not model_reads_offset(model):
+        if isinstance(offset, pd.Series):
+            from superglm.model.input_validation import check_offset_index
+
+            check_offset_index(offset, as_eager_frame(X))
         return X
     frame = as_eager_frame(X)
     carried = OFFSET in frame.columns
@@ -237,7 +241,7 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
             f"X already has a column named {OFFSET!r}, which is the name this model gives "
             "its own offset; rename that column and pass the offset as offset="
         )
-    values = _offset_vector(offset, len(frame))
+    values = _offset_vector(offset, frame)
     if own and np.array_equal(values, frame.column_array(OFFSET, dtype=np.float64)):
         return X
     if carried:

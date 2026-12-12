@@ -2275,7 +2275,7 @@ def actual_expected_table(
         X,
         np.asarray(y_input, dtype=np.float64),
         None if sample_weight is None else weights,
-        None if offset is None else np.asarray(offset, dtype=np.float64),
+        offset,
     )
     kept = np.flatnonzero(weights > 0.0)
     w, mu, response = weights[kept], metrics._mu[kept], metrics._y[kept]
