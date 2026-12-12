@@ -121,6 +121,12 @@ def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own():
     }
     gamma, *_ = sessions
     views = interaction_views(gamma)
+    # The curves are the interaction alone, as the library reconstructs it.
+    alone = gamma.model.reconstruct_feature("x:band")
+    np.testing.assert_allclose(views["x:band"]["x"], alone["x"])
+    for band, curve in zip(views["x:band"]["bands"], views["x:band"]["series"], strict=True):
+        own = alone["per_level"].get(band, {"relativity": np.ones(len(curve))})["relativity"]
+        np.testing.assert_allclose(curve, own, rtol=1e-10)
     assert views["ord:two"]["levels"] == list("abcde")
     assert views["x:z"]["bands"] == sorted(views["x:z"]["bands"])
     assert len(views["x:z"]["bands"]) == 5 and views["x:z"]["reference"] == views["x:z"]["bands"][0]
