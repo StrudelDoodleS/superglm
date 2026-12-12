@@ -610,10 +610,12 @@ def _weighted_rise(n=2400):
 RISE_TOL = 1e-12
 
 
-def _rising_tensor(bound=None, rule=C.increasing, cross=True):
+def _rising_tensor(bound=None, rule=C.increasing, cross=True, point=None):
     if rule is not None:
         rule = (rule if bound is None else rule & bound).with_interactions
     terms = [_spline("a", "ps", rule, k=7), _spline("b", "ps", k=6)]
+    if point:
+        terms[0] = getattr(terms[0], point)(at=5.0)
     terms += [sg.ti("a", "b")] if cross else []
     return sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=RISE_TOL, terms=terms)
 
@@ -643,6 +645,54 @@ def test_a_cap_or_step_limit_that_holds_nothing_moves_no_reaching_prediction(bou
     else:
         extra = C.cap(0.01, 100.0, against=plain)
     bounded = _rising_tensor(extra).fit(df, y, sample_weight=weight)
+    assert plain.result.converged and bounded.result.converged
+    np.testing.assert_allclose(bounded.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
+
+
+@pytest.mark.pins_behaviour
+def test_a_slack_step_limit_keeps_the_chosen_turn_at_the_boundary():
+    """Pin the turn selected when one candidate puts a direction stretch over the whole range.
+
+    The stretch still needs the same rows it took as a stretch, even at that candidate.
+    """
+    rng = np.random.default_rng(349)
+    df = pd.DataFrame({"a": rng.uniform(0, 10, 1800), "r": rng.choice(["A", "B"], 1800)})
+    u = np.minimum(df.a, 7.5)
+    y = np.exp(np.where(df.r == "B", 0.02 * u**2, 0.15 * u) - 0.08818 * (df.a - u))
+    turn = sg.change_point()
+    shape = C.increasing.below(turn) & C.decreasing.above(turn)
+
+    def fit(rule):
+        a = _spline("a", "ps", rule.with_interactions, k=7)
+        r = sg.cat("r", base="A")
+        return sg.SuperGLM(
+            family="gamma", spline_penalty=0.1, tol=RISE_TOL, terms=[a, r, sg.interaction(a, r)]
+        ).fit(df, y)
+
+    plain, limited = fit(shape), fit(shape & C.max_step(100, 0.999, per=1))
+    assert limited.change_point(turn).position == plain.change_point(turn).position
+    np.testing.assert_allclose(limited.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
+
+
+@pytest.mark.parametrize("case", ["max_step", "jump", "kink"])
+def test_a_cap_against_a_model_preserves_other_reaching_rules(case):
+    """A slack cap must keep a binding step limit and the signs of jumps and kinks."""
+    df, _, weight = _weighted_rise()
+    rule, point = C.increasing, None
+    if case == "max_step":
+        rule = rule & C.max_step(0.46, 0.999, per=1)
+        eta = df.a * (0.12 + 0.35 * np.sin(1.3 * df.b) ** 2)
+    else:
+        point = case
+        rule = C.increasing if case == "jump" else C.convex
+        down = 0.6 * (df.a >= 5) if case == "jump" else 0.3 * np.maximum(0, df.a - 5)
+        eta = 0.12 * df.a + 0.01 * df.a * df.b - down
+    y = np.random.default_rng(11).gamma(8, np.exp(eta) / 8)
+    plain = _rising_tensor(rule=rule, point=point).fit(df, y, sample_weight=weight)
+    given = plain if point is None else _rising_tensor(rule=None).fit(df, y, sample_weight=weight)
+    bounded = _rising_tensor(C.cap(0.01, 100, against=given), rule, point=point).fit(
+        df, y, sample_weight=weight
+    )
     assert plain.result.converged and bounded.result.converged
     np.testing.assert_allclose(bounded.predict(df), plain.predict(df), rtol=10 * np.sqrt(RISE_TOL))
 
