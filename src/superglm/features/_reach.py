@@ -496,6 +496,12 @@ class _SplineRows:
                 )
                 capped.append((inside @ to_spline, 0.0))
         if self.cap is not None:
+            if any(h.mean is None for h in holds):
+                raise UnreachableError(
+                    "A cap that reaches an interaction on a stretch of this term reads the "
+                    "interaction's training averages, which the fit in force did not keep; "
+                    "declare the cap in code and refit."
+                )
             values = np.vstack([each for each, _ in capped])
             values -= np.concatenate([self.mean, *(h.mean for h in holds)])
             middle = np.concatenate([np.full(len(each), at) for each, at in capped])

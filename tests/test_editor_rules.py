@@ -413,3 +413,17 @@ def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):
     model.fit(*_rows())
     session_payload(_open(model))
     assert len(calls) > refitted
+
+
+def test_a_reaching_cap_the_fit_cannot_check_says_so_in_words():
+    """A term whose rules reach an interaction on a stretch of it, fitted without a cap, keeps no
+    averages for that stretch, so the palette cannot start a cap there and says why."""
+    X = _curves()
+    rng = np.random.default_rng(6)
+    x = sg.s("x", kind="ps", k=7, constraint=sg.Constraint.fit.increasing.with_interactions)
+    b = sg.cat("b")
+    y = rng.gamma(8, np.exp(0.12 * X.x + 0.3 * X.x * (X.b == "B")) / 8)
+    terms = [x, b, sg.interaction(x.below(6), b)]
+    model = sg.SuperGLM(family="gamma", spline_penalty=0.1, terms=terms).fit(X, y)
+    tools = session_payload(EditorSession.from_model(model, train_data=(X, y)))["x"]["rule_tools"]
+    assert tools["refused"]["cap"].startswith("A cap that reaches an interaction on a stretch")
