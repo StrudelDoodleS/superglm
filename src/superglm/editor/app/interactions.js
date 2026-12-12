@@ -343,8 +343,7 @@ export function bindInteractions(context) {
   }
 
   const cancel = () => moveGesture("cancel");
-  // A gesture ends on its own pointer's cancel or lost capture. Touch pointers are captured
-  // implicitly, so a refused second pointer loses its own capture.
+  // Only its own pointer's cancel or lost capture ends a gesture: a refused touch loses its own.
   const lost = (event) => { if (holds(event)) cancel(); };
 
   svg.addEventListener("pointerdown", onPointerDown);

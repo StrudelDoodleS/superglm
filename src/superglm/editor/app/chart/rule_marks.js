@@ -344,9 +344,8 @@ export function drawRules(scene, frame) {
 }
 
 /**
- * How far along its line a mark at ``c`` takes a press: HIT either side, and up to the midpoint
- * with any of ``others`` nearer than that, so a press takes the nearer mark.
- * @param {number} c @param {number[]} others
+ * How far along its line a mark at ``c`` takes a press: HIT either side, or up to the midpoint with
+ * a nearer one of ``others``, so a press takes the nearer mark. @param {number} c @param {number[]} others
  */
 function reach(c, others) {
   const half = others.map((o) => (o + c) / 2);
@@ -424,9 +423,8 @@ export function drawPlaces(scene, frame, ends = []) {
 /**
  * A picked cap's floor and ceiling: each a diamond on the y-axis, its level dashed across the
  * plot, and the one dragged with its value beside it. One beyond the range drawn is a hollow
- * diamond at the plot's edge, from where it can be dragged in. None where the curve is not drawn
- * on the scale the cap holds on (``rule_tools.cap_handles``), or for a cap against another curve,
- * which is set in code.
+ * diamond at the plot's edge, from where it can be dragged in. None off the scale the cap holds on
+ * (``rule_tools.cap_handles``), or for a cap against another curve, which is set in code.
  * @param {SVGElement} layer @param {RuleFrame} frame
  */
 function capBounds(layer, frame) {
@@ -450,9 +448,8 @@ function capBounds(layer, frame) {
 }
 
 /**
- * A drag's dark tag, centred on ``x`` and kept inside the plot or, ``fromLeft``, starting there.
- * Its type is monospace, so its width comes from its length and the width of a digit the chart
- * measured when it drew, with no text measured as it changes.
+ * A drag's dark tag, centred on ``x`` and kept inside the plot or, ``fromLeft``, starting there. Its
+ * type is monospace: its width is its length in the digits the chart measured, so no text is measured.
  * @param {SVGElement} parent @param {number} x @param {number} top @param {string} value
  * @param {RuleFrame} frame @param {boolean} [fromLeft]
  */

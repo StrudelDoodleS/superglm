@@ -11,9 +11,8 @@ import { axisOf, declaredOf, levelEnd, movedTo, withNumbers } from "./rule_actio
 /** @typedef {import('./rule_actions.js').Declared} Declared */
 /** @typedef {{at:number, beside:boolean}} Limit how far an end goes, and whether another rule stops it */
 /**
- * A drag in progress: a rule's end or a place, ``end`` as the term declares it and drawn in its
- * rule's hue (``kind``), between its limits; or a picked cap's floor (0) or ceiling (1), from the
- * ``bounds`` it had.
+ * A drag in progress: a rule's end or a place, ``end`` as the term declares it, in its rule's hue
+ * ``kind``, between its limits; or a picked cap's floor (0) or ceiling (1), from its ``bounds``.
  * @typedef {{frame:RuleFrame, pick:Pick, moved:Moved|null, beside:boolean}
  *   & ({end:unknown, kind?:string, limits:{min:Limit, max:Limit}}|{bound:0|1, bounds:(number|null)[]})} RuleDrag
  */
@@ -89,9 +88,8 @@ export function droppedChange(drag) {
 }
 
 /**
- * The axis position under ``px``, inside the range shown: on a numeric axis an x snapped to a
- * tenth of the tick step drawn, on levels the rank of the nearest level shown, or its group, on
- * the term's own axis.
+ * The axis position under ``px``, inside the range shown: on a numeric axis an x snapped to a tenth
+ * of the tick step drawn, on levels the rank of the nearest level shown, or its group, on its axis.
  * @param {RuleFrame} frame @param {number} px
  */
 function snapped({ term, view, sx, plot, xMin, xMax, xStep }, px) {

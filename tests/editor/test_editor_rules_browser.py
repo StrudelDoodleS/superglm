@@ -131,9 +131,8 @@ def test_a_rule_end_dragged_waits_where_it_was_dropped(open_editor_page):
 def test_a_picked_rules_marks_take_the_nearer_press_and_a_cap_off_its_scale_has_none(
     chromium_browser, case
 ):
-    """A rule's ends 10 px apart, or a cap's floor and ceiling, split the room around them at the
-    midpoint, and are drawn in the rule's hue. A cap on a curve shown mean-centred, or against
-    another curve, has no handles to drag."""
+    """Marks 10 px apart split the room around them at the midpoint and are drawn in the rule's hue;
+    a cap on a curve shown mean-centred, or against another curve, has no handles to drag."""
     against = case == "against" and sg.s("x", k=8, constraint=C.cap(0.7, 1.4, against=_fit()))
     term, session = "x", _open(against and _model(x=against).fit(*_rows()))
     if case == "mean":
