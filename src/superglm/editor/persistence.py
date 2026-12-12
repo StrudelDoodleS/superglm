@@ -305,7 +305,8 @@ _HAND_EDITS = (
     "Hand edits to {terms} are not in this text: they change the fitted curves, not the "
     "declaration. Save the edited model to keep them."
 )
-_WAITING = "{count} waiting for Refit {verb} not in this text. Refit first to include {them}."
+_WAITING = "{count} changes waiting for Refit are not in this text. Refit first to include them."
+_ONE_WAITING = "1 change waiting for Refit is not in this text. Refit first to include it."
 _SPLICE_TEXT = "# A splice is not written as Python yet. Save the model to keep it.\n"
 
 
@@ -322,15 +323,9 @@ def export_python(session, path: str | Path | None = None) -> str:
         from superglm.model_code import python_text
 
         edited, waiting = session.edited_terms(), len(session.pending)
-        head = [_HAND_EDITS.format(terms=_listed(edited))] if edited else []
+        head = [_HAND_EDITS.format(terms=", ".join(edited))] if edited else []
         if waiting:
-            changes = f"{waiting} {'change' if waiting == 1 else 'changes'}"
-            one = waiting == 1
-            head.append(
-                _WAITING.format(
-                    count=changes, verb="is" if one else "are", them="it" if one else "them"
-                )
-            )
+            head.append(_ONE_WAITING if waiting == 1 else _WAITING.format(count=waiting))
         _X, _y, weights, offset = session._resolve_refit_data(None, None, None, None)
         lss = isinstance(model, LSSModelView)
         given = {"weighted": weights is not None, "offset": offset is not None}
@@ -338,10 +333,6 @@ def export_python(session, path: str | Path | None = None) -> str:
     if path is not None:
         Path(path).write_text(text, encoding="utf-8")
     return text
-
-
-def _listed(names: list[str]) -> str:
-    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 _LEFT_OUT = (

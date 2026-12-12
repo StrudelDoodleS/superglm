@@ -43,24 +43,29 @@ def _counts():
 
 def _poisson_ncv():
     X, y = _counts()
-    model = sg.SuperGLM(family="poisson", terms=[sg.s("x", k=6), sg.s("z", k=6), sg.cat("area")])
+    # A smoothing held at a value: its fitted key ("x:wiggle") is not the one a fit takes.
+    held = sg.s("x", k=6, lambda_policy=sg.LambdaPolicy.fixed(3))
+    model = sg.SuperGLM(family="poisson", terms=[held, sg.s("z", k=6), sg.cat("area")])
     return _opened(model.fit_ncv(X, y), X, y)
 
 
-def _with_interaction(rule=None):
+def _on(*rounds, session=_open):
+    """A case: ``session()`` with ``rounds`` of changes staged and refitted."""
+    return lambda: _edited(session(), *rounds)
+
+
+def _with_interaction():
     x, area = sg.s("x", k=8), sg.cat("area")
     model = sg.SuperGLM(
         family="gamma", spline_penalty=1.0, terms=[x, area, sg.interaction(x, area)]
     )
-    session = _opened(model.fit(*_rows()))
-    return session if rule is None else _edited(session, _rules("x", rule))
+    return _opened(model.fit(*_rows()))
 
 
 def _weighted():
     X, y = _rows()
     w, offset = np.linspace(0.5, 2.0, len(y)), np.log(np.linspace(0.8, 1.2, len(y)))
-    model = _model().fit(X, y, sample_weight=w, offset=offset)
-    return _edited(_opened(model, X, y, w, offset), [("knots", "x", {"positions": [2, 4, 6, 8]})])
+    return _opened(_model().fit(X, y, sample_weight=w, offset=offset), X, y, w, offset)
 
 
 def _offset_smooth():
@@ -70,18 +75,17 @@ def _offset_smooth():
     return _opened(model.fit(X, y, offset=offset), X, y, None, offset)
 
 
-def _family(family, y, parameter):
+def _profiled(family, y, parameter):
     X = _rows()[0]
-    session = _opened(
-        sg.SuperGLM(family=family, terms=[sg.s("x", k=6), sg.cat("area")]).fit(X, y), X, y
-    )
+    model = sg.SuperGLM(family=family, terms=[sg.s("x", k=6), sg.cat("area")]).fit(X, y)
+    session = _opened(model, X, y)
     session.reprofile_distribution(parameter)
     return session
 
 
 def _reloaded():
     saved = io.BytesIO()
-    joblib.dump(_edited(_open(), _rules("z", {"kind": "increasing"})).model, saved)
+    joblib.dump(_edited(_open(), _rules("z", INCREASING)).model, saved)
     saved.seek(0)
     return _opened(joblib.load(saved))
 
@@ -95,9 +99,7 @@ def _bound():
 def _first():
     X, y = _rows()
     X = X.assign(area=X.area.replace({"R": "first"}))
-    return _edited(
-        _opened(_model().fit(X, y), X, y), [("set_reference", "area", {"level": "first"})]
-    )
+    return _opened(_model().fit(X, y), X, y)
 
 
 def _path():
@@ -106,100 +108,82 @@ def _path():
     return _opened(model, *_counts())
 
 
-def _lss_case(predictor, **fit):
+def _old_spelling():
+    features = {"x": sg.Spline(kind="cr", n_knots=6), "area": sg.Categorical()}
+    model = sg.SuperGLM(family="gamma", features=features, interactions=[("x", "area")])
+    return _opened(model.fit(*_rows()))
+
+
+def _identity():
+    model = sg.SuperGLM(family="gamma", link="identity", terms=[sg.s("x", k=6), sg.cat("area")])
+    return _opened(model.fit(*_rows()))
+
+
+def _lss_settings():
     X, y = _counts()
-    family = sg.NegativeBinomialLS()
-    x = sg.s("x", k=6)
-    model = sg.SuperLSS(family, family.mean(x, sg.cat("area")), predictor(family, x))
-    return open_case(FitCase(model.fit_reml(X, y, **fit), X, y, None, None))
+    family, x = sg.NegativeBinomialLS(), sg.s("x", k=6)
+    model = sg.SuperLSS(family, family.mean(x, sg.cat("area")), family.theta(x, intercept=False))
+    return open_case(FitCase(model.fit_reml(X, y, outer="efs", reml_tol=1e-7), X, y, None, None))
 
 
+INCREASING = {"kind": "increasing"}
+PQ = {"levels": ["P", "Q"]}
+POINTS = [{"kind": "jump", "at": {"find": [3.5, 4.5]}}, {"kind": "kink", "at": 7}]
 ROUND_TRIPS = {
     "opened": _open,
-    "collapse": lambda: _edited(_open(), [("collapse", "area", {"levels": ["P", "Q"]})]),
-    "ungroup": lambda: _edited(
-        _open(),
-        [("collapse", "area", {"levels": ["P", "Q"]})],
-        [("ungroup", "area", {"levels": ["P", "Q"]})],
-    ),
-    "reference": lambda: _edited(_open(), [("set_reference", "area", {"level": "R"})]),
-    "special and back": lambda: _edited(
-        _open(), [("special", "band", {"levels": ["A"]})], [("on_curve", "band", {"levels": ["A"]})]
+    "collapse": _on([("collapse", "area", PQ)]),
+    "ungroup": _on([("collapse", "area", PQ)], [("ungroup", "area", PQ)]),
+    "reference": _on([("set_reference", "area", {"level": "R"})]),
+    "special and back": _on(
+        [("special", "band", {"levels": ["A"]})], [("on_curve", "band", {"levels": ["A"]})]
     ),
     **{
-        f"shaped range of degree {degree}": functools.partial(
-            lambda degree: _edited(_open(), [("shape", "x", {"lo": 2, "hi": 5, "degree": degree})]),
-            degree,
-        )
-        for degree in range(4)
+        f"shaped range of degree {d}": _on([("shape", "x", {"lo": 2, "hi": 5, "degree": d})])
+        for d in range(4)
     },
-    "knots by count": lambda: _edited(
-        _open(), [("knots", "x", {"count": 9, "strategy": "uniform"})]
+    "knots by count": _on([("knots", "x", {"count": 9, "strategy": "uniform"})]),
+    "knots by hand, weights and offset": _on(
+        [("knots", "x", {"positions": [2, 4, 6, 8]})], session=_weighted
     ),
-    "knots by hand, weights and offset": _weighted,
-    "basis kind": lambda: _edited(_open(), [("basis", "x", {"kind": "ps"})]),
-    "shrinkage": lambda: _edited(_open(), [("basis", "x", {"select": True})]),
-    "rule on a stretch": lambda: _edited(_open(), _rules("x", {"kind": "increasing", "lo": 5})),
-    "found turn": lambda: _edited(_open(), _rules("x", *FALLS_THEN_RISES)),
-    "jump at a found place, kink at a value": lambda: _edited(
-        _open(),
-        _rules(
-            "z",
-            {"kind": "increasing"},
-            points=[{"kind": "jump", "at": {"find": [3.5, 4.5]}}, {"kind": "kink", "at": 7}],
-        ),
-    ),
-    "cap": lambda: _edited(_open(), _rules("area", CAP)),
-    "step limit with per": lambda: _edited(
-        _open(), _rules("x", {"kind": "max_step", "bounds": [0.5, 0.5], "per": 1.0})
-    ),
-    "reaching rule with an interaction": lambda: _with_interaction(
-        {"kind": "increasing", "interactions": True}
+    "basis kind": _on([("basis", "x", {"kind": "ps"})]),
+    "shrinkage": _on([("basis", "x", {"select": True})]),
+    "rule on a stretch": _on(_rules("x", {"kind": "increasing", "lo": 5})),
+    "found turn": _on(_rules("x", *FALLS_THEN_RISES)),
+    "jump at a found place, kink at a value": _on(_rules("z", INCREASING, points=POINTS)),
+    "cap": _on(_rules("area", CAP)),
+    "step limit with per": _on(_rules("x", {"kind": "max_step", "bounds": [0.5, 0.5], "per": 1.0})),
+    "reaching rule with an interaction": _on(
+        _rules("x", {"kind": "increasing", "interactions": True}), session=_with_interaction
     ),
     "new levels": lambda: _open().set_unseen("area", "base"),
-    "Tweedie re-profiled": lambda: _family(sg.Tweedie(p=1.5), _rows()[1], "p"),
-    "negative binomial re-profiled": lambda: _family(
+    "Tweedie re-profiled": lambda: _profiled(sg.Tweedie(p=1.5), _rows()[1], "p"),
+    "negative binomial re-profiled": lambda: _profiled(
         sg.NegativeBinomial(theta=1.0), _counts()[1], "theta"
     ),
-    "fit_reml and a rule": lambda: _edited(
-        _opened(_model().fit_reml(*_rows())), _rules("z", {"kind": "increasing"})
+    "fit_reml and a rule": _on(
+        _rules("z", INCREASING), session=lambda: _opened(_model().fit_reml(*_rows()))
     ),
     "a smooth of the offset": _offset_smooth,
     "fit_ncv opened": _poisson_ncv,
-    "fit_ncv after one Refit": lambda: _edited(_poisson_ncv(), _rules("z", {"kind": "increasing"})),
-    "old features= spelling": lambda: _opened(
-        sg.SuperGLM(
-            family="gamma",
-            spline_penalty=1.0,
-            features={"x": sg.Spline(kind="cr", n_knots=6), "area": sg.Categorical()},
-            interactions=[("x", "area")],
-        ).fit(*_rows())
-    ),
+    "fit_ncv after one Refit": _on(_rules("z", INCREASING), session=_poisson_ncv),
+    "old features= spelling": _old_spelling,
     "reloaded from a saved file": _reloaded,
     "levels bound wider than the rows": _bound,
-    "a level named first as the base": _first,
-    "fit_path": _path,
-    "a link not the family's": lambda: _opened(
-        sg.SuperGLM(family="gamma", link="identity", terms=[sg.s("x", k=6), sg.cat("area")]).fit(
-            *_rows()
-        )
+    "a level named first as the base": _on(
+        [("set_reference", "area", {"level": "first"})], session=_first
     ),
+    "fit_path": _path,
+    "a link not the family's": _identity,
     "SuperLSS opened": lambda: open_case(_lss()),
-    "SuperLSS rules on the mean and theta": lambda: _edited(
-        open_case(_lss()),
+    "SuperLSS rules on the mean and theta": _on(
         [
-            (
-                "rules",
-                "theta:x",
-                _change({"kind": "increasing"}, {"kind": "cap", "bounds": [0.8, None]}),
-            ),
+            ("rules", "theta:x", _change(INCREASING, {"kind": "cap", "bounds": [0.8, None]})),
             ("rules", "mean:area", _change(CAP)),
             ("rules", "mean:x", _change(points=[{"kind": "jump", "at": 4}])),
         ],
+        session=lambda: open_case(_lss()),
     ),
-    "SuperLSS fit settings and no theta intercept": lambda: _lss_case(
-        lambda family, x: family.theta(x, intercept=False), outer="efs", reml_tol=1e-7
-    ),
+    "SuperLSS fit settings and no theta intercept": _lss_settings,
 }
 
 
@@ -218,7 +202,9 @@ def test_the_text_refits_to_the_model_a_refit_gives(case):
     exec(text, run)
 
     refit, _ = session._refit_with_drafts({})
-    rows = pd.concat([X, X.iloc[:2].assign(area="new")]) if case == "new levels" else X
+    # A level the rows lack: refused, sent to the base, or known though empty.
+    new = {"new levels": "new", "levels bound wider than the rows": "S"}.get(case)
+    rows = X if new is None else pd.concat([X, X.iloc[:2].assign(area=new)])
     offset = None if offset is None else np.r_[offset, offset[:2]][: len(rows)]
     expected = _predictions(refit, rows, offset)
     np.testing.assert_allclose(_predictions(run["model"], rows, offset), expected, rtol=1e-6)
@@ -263,8 +249,13 @@ def _hand_edit():
 
 def _waiting():
     session = _open()
-    session.stage_structural("collapse", "area", {"levels": ["P", "Q"]})
+    session.stage_structural("collapse", "area", PQ)
     return session
+
+
+def _splice():
+    case = split_case()
+    return EditorSession.from_model(case.splice, train_data=case.train_data)
 
 
 @pytest.mark.parametrize(
@@ -279,13 +270,7 @@ def _waiting():
         (_against, "The cap of 'x' against another curve is not in this text", True),
         (_Truncated, "fitted with truncated or censored rows", False),
         (_row_offset, "The mean predictor's offset holds rows", False),
-        (
-            lambda: EditorSession.from_model(
-                split_case().splice, train_data=split_case().train_data
-            ),
-            "A splice is not written",
-            False,
-        ),
+        (_splice, "A splice is not written", False),
     ],
 )
 def test_what_the_text_cannot_carry_is_named_at_its_head(make, sentence, runs):
@@ -300,7 +285,7 @@ def test_what_the_text_cannot_carry_is_named_at_its_head(make, sentence, runs):
 
 
 def test_every_built_in_term_class_is_written_as_declared():
-    """Each term class's text runs and declares the model again, whose text is the same."""
+    """Each term class's text declares a model whose text is the same and which fits alike."""
     x, z, area, band = sg.s("x", k=6), sg.s("z", k=6), sg.cat("area"), sg.cat("band")
     power = sg.term("z", sg.Polynomial(degree=2))
     ordered = sg.term(
@@ -332,23 +317,25 @@ def test_every_built_in_term_class_is_written_as_declared():
         [power, power2, sg.interaction(power, power2)],
         [sg.interaction(sg.FactorSmooth("x", group="area", k=5))],
     ]
+    X, y = _rows(400)
+    offset = np.log(np.linspace(0.8, 1.2, len(y)))
     for declared in [[term] for term in terms] + pairs:
         model = sg.SuperGLM(family="gamma", terms=declared)
         text = model.to_python()
-        exec(text.rsplit("\nmodel.fit", 1)[0], run := {})  # declared, not fitted
+        exec(text.rsplit("\nmodel.fit", 1)[0], run := {})  # declared, not yet fitted
         assert run["model"].to_python() == text, text
-        assert ("model.fit_reml(" in text) == ("sg.re(" in text or "FactorSmooth" in text)
-        assert {type(spec) for spec in run["model"]._specs.values()} == {
-            type(spec) for spec in model._specs.values()
-        }
+        method = "fit_reml" if "model.fit_reml(" in text else "fit"
+        assert (method == "fit_reml") == ("sg.re(" in text or "FactorSmooth" in text)
+        fits = [getattr(m, method)(X, y, offset=offset) for m in (model, run["model"])]
+        np.testing.assert_allclose(*(m.predict(X, offset=offset) for m in fits), rtol=1e-6)
 
 
 def test_history_shows_each_structural_change_as_its_term_python():
     session = _open()
-    session.stage_structural("collapse", "area", {"levels": ["P", "Q"]})
+    session.stage_structural("collapse", "area", PQ)
     session.stage_structural("rules", "x", _change(*FALLS_THEN_RISES))
     blocks = [step["params"]["python"] for step in pending_payload(session)]
     assert blocks[1].startswith("C = sg.Constraint.fit\nplace1 = sg.change_point(within=(2, 8))")
-    for block, term in zip(blocks, ["area", "x"], strict=True):
+    for block, step in zip(blocks, session.pending, strict=True):
         exec(block, run := {"sg": sg})
-        assert type(run[term]._spec) is type(session.pending[0 if term == "area" else 1].draft_spec)
+        assert type(run[step.term]._spec) is type(step.draft_spec)

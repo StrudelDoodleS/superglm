@@ -120,7 +120,9 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         isinstance(spec, RandomEffect | FactorSmooth) for spec in declared
     ):
         method = "fit_reml"  # these terms fit with fit_reml only
-    clone = clone_with_replaced_features(model, {}, smoothing_resolved=method == "fit")
+    # A fitted model's refit by fit holds its smoothing under the keys the clone accepts.
+    held = method == "fit" and fit_method.method_of(model) is not None
+    clone = clone_with_replaced_features(model, {}, smoothing_resolved=held)
     lines, (variables,) = text.declare([("", clone._specs)])
     pairs = [(name, clone._interaction_specs[name]) for name in clone._interaction_order]
     pairs += [(getattr(x, "name", x), x) for x in clone._pending_interactions]
@@ -138,7 +140,8 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         settings["selection_penalty"] = penalty.lambda1 or None  # 0.0 selects nothing too
     else:
         settings["penalty"] = penalty
-    settings["spline_penalty"] = configured_lambda2(clone)
+    if method == "fit":  # a fit_reml refit searches its smoothing again
+        settings["spline_penalty"] = configured_lambda2(clone)
     settings["terms"] = _Code(f"[{', '.join(terms)}]")
     lines += ["", "model = " + text.call("sg.SuperGLM", superglm.SuperGLM, wrap=True, **settings)]
     fit = getattr(superglm.SuperGLM, method)
