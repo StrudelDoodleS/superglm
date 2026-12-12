@@ -328,7 +328,7 @@ def test_history_entries_name_their_piece_and_predictor(widget_of):
 def test_the_session_lists_every_tool_it_does_not_offer(widget_of):
     state = widget_of(_session(layer_case()))._state()
     assert state["unavailable"] == {tool: SPLICE_UNAVAILABLE[tool] for tool in SESSION_TOOLS}
-    assert len(SESSION_TOOLS) == 12
+    assert len(SESSION_TOOLS) == 13
     assert "summary" not in state["unavailable"]
     assert state["response_kind"] == "amount"
 
