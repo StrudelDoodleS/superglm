@@ -86,11 +86,23 @@ def _profiled(family, y, parameter):
     return session
 
 
-def _reloaded():
+def _saved(model):
+    """``model`` written to a file and read back."""
     saved = io.BytesIO()
-    joblib.dump(_edited(_open(), _rules("z", INCREASING)).model, saved)
+    joblib.dump(model, saved)
     saved.seek(0)
-    return _opened(joblib.load(saved))
+    return joblib.load(saved)
+
+
+def _reloaded():
+    return _opened(_saved(_edited(_open(), _rules("z", INCREASING)).model))
+
+
+def _rescored():
+    """A copy scored with weights and an offset, opened without rows: a Refit reads its own."""
+    X, y = _rows()
+    w, offset = np.linspace(0.5, 2.0, len(y)), np.log(np.linspace(0.8, 1.2, len(y)))
+    return EditorSession.from_model(_open().to_model(X=X, y=y, sample_weight=w, offset=offset))
 
 
 def _bound():
@@ -202,6 +214,7 @@ ROUND_TRIPS = {
     "fit_ncv after one Refit": _on(_rules("z", INCREASING), session=_poisson_ncv),
     "old features= spelling": _old_spelling,
     "reloaded from a saved file": _reloaded,
+    "a copy scored with weights and an offset": _rescored,
     "levels bound wider than the rows": _bound,
     "a level named first as the base": _on(
         [("set_reference", "area", {"level": "first"})], session=_first
@@ -299,18 +312,24 @@ def _custom():
     return _Direct(sg.SuperGLM(family="gamma", features=terms, interactions=[("x", "area")]))
 
 
-def _hand_edit():
-    session = _open()
-    session.select_indices("x", [0, 1])
-    session.shift("x", 0.2)
+def _hand_edit(session=None, terms=("x",)):
+    session = session or _open()
+    for term in terms:
+        session.select_indices(term, [0, 1])
+        session.shift(term, 0.2)
     return session
 
 
 def _saved_edit():
-    saved = io.BytesIO()
-    joblib.dump(edited_model_for_export(_hand_edit()), saved)
-    saved.seek(0)
-    return _opened(joblib.load(saved))
+    return _opened(_saved(edited_model_for_export(_hand_edit())))
+
+
+def _labels():
+    X, y = _rows()
+    X = X.rename(columns={"x": 7, "z": "driver\nage"})
+    model = sg.SuperGLM(family="gamma", terms=[sg.s(7, k=6), sg.s("driver\nage", k=6)])
+    return _hand_edit(_opened(model.fit(X, y), X, y), terms=(7, "driver\nage"))
+
 
 
 def _waiting():
@@ -327,8 +346,14 @@ def _splice():
 @pytest.mark.parametrize(
     ("make", "sentence", "runs"),
     [
-        (_hand_edit, "Hand edits to x are not in this text", True),
-        (_saved_edit, "Hand edits to x are not in this text", False),
+        (_hand_edit, "Hand edits to 'x' are not in this text", True),
+        (_saved_edit, "Hand edits to 'x' are not in this text", False),
+        (_labels, "Hand edits to 7, 'driver\\nage' are not in this text", False),
+        (
+            lambda: _Direct(_hand_edit(open_case(_lss()), terms=("mean:x",)).to_model()),
+            "Hand edits to 'mean:x' are not in this text",
+            False,
+        ),
         (
             _waiting,
             "1 change waiting for Refit is not in this text. Refit first to include it.",
