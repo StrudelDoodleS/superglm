@@ -785,7 +785,8 @@ def attach_reaching_rows(
             )
         if owner is None:
             continue
-        stages, part = [], "all"
+        stages: list[tuple[list[Any], list[tuple[str, Corners]]]] = []
+        part = "all"
         if kinds & _BOUNDS and kinds & set(CONSTRAINT_KINDS):
             # Direction and curvature rows at the partner's own coefficients, the cap's and the
             # step limit's at finer corners. Each finer corner is an average of the coarser ones
