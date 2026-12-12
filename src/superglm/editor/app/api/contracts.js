@@ -120,13 +120,33 @@
  * One rule's bracket: the rule as the chip has it, that without its stretch, and the ends of the
  * stretch, x values or levels, null where it is open. One ``waiting`` for a Refit may end at a
  * place to find.
+ * ``index`` is its rule's among those the term declares.
  * @typedef {{text:string, label:string, lo:number|string|SoughtPlace|null,
- *   hi:number|string|SoughtPlace|null, waiting?:true}} RuleMark
+ *   hi:number|string|SoughtPlace|null, index:number, waiting?:true}} RuleMark
  */
 /**
  * A jump or a kink, with its size as a label and in words; one ``waiting`` for a Refit has none.
- * @typedef {{kind:string, at:number, title:string, label:string, sentence:string, waiting?:undefined}
- *   |{kind:string, at:number|SoughtPlace, waiting:true}} PointMark
+ * ``index`` is its point's among those the term declares.
+ * @typedef {{kind:string, at:number, title:string, label:string, sentence:string, index:number|null,
+ *   waiting?:undefined}|{kind:string, at:number|SoughtPlace, index:number, waiting:true}} PointMark
+ */
+/**
+ * What the palette's Rules row offers on a term (Python's `rule_tools`): the rules it takes, the
+ * sentence why one is off, whether it takes a jump or a kink and is used by an interaction, an
+ * ordered term's levels in its own order as stretch ends name them (``axis``), the cap and step
+ * limit its fit already meets, the sentences for a selection an icon cannot use, and the term's
+ * Python. A ``reason`` in place of the rest where it takes none as its waiting changes leave it.
+ * @typedef {{points:boolean, reaches:boolean, axis:string[]|null}} RuleReach
+ * @typedef {RuleReach & ({available:true, kinds:string[], refused:Record<string, string>,
+ *   defaults:{cap:(number|null)[]|null, max_step?:{bounds:number[], per:number|null}},
+ *   say:{flat:string, found:string, reach:string, copy:string, order:string}, python:string}
+ *   |{available:false, reason:string})} RuleTools
+ */
+/**
+ * What the palette acts on: the selected points, a rule picked by its bracket, or a rule's end
+ * or a jump or kink picked by its diamond (``state/subject.js``).
+ * @typedef {{kind:"none"}|{kind:"points"}|{kind:"rule", term:string, index:number}
+ *   |{kind:"end", term:string, list:"rules"|"points", index:number, side:"lo"|"hi"|"at"}} Subject
  */
 /**
  * ``declared`` is the rules and points as a "rules" change takes them.
@@ -137,6 +157,7 @@
  * The search for a change point, with a place (Python's `FoundChangePoint.to_dict()`). Each
  * position's ``criterion`` is how much worse it fits than the best; null where none was fitted.
  * @typedef {Object} FoundMark
+ * @property {string} key the change point's name, as a place in ``declared`` names it
  * @property {number|string} position
  * @property {string} label
  * @property {number} cutoff the most ``criterion`` may be to fit about as well
@@ -400,6 +421,7 @@
  *   change points the chart draws; ``held`` says whether the fit holds the curve to the rules
  *   anywhere, null where it keeps no record
  * @property {PointMark[]} [points] the jumps and kinks in the curve
+ * @property {RuleTools|null} [rule_tools] null on a term that takes no rule
  * @property {TermUnseen|null} [unseen] the New levels choice; null except on a plain categorical
  * @property {TermKnots|null} [knots] the term's knots and the Knots tool's state
  * @property {boolean} [unsmoothed] whether the term has smoothing the Unsmoothed
@@ -989,6 +1011,7 @@
  *   the last Shift-click's span, by source index: from the anchor it spanned from to
  *   the point clicked, and every index it selected. It describes the selection only
  *   while the anchor is still `from` and the selection is still `indices`.
+ * @property {Subject} subject what the palette acts on (state/subject.js)
  */
 /**
  * The editor's hold, moved only by state/mutation.js: nothing running; a change that holds the

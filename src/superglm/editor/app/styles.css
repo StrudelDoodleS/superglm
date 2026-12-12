@@ -389,6 +389,50 @@ input[type="number"] {
   width: 32px;
   height: var(--control-height);
 }
+/* The Rules and Rule rows lay out as the palette's own children. A picked rule shows the Rule
+   row alone, and a point selection never shows it. */
+.selection-row {
+  display: contents;
+}
+.selection-row[hidden],
+.selection-menu:is([data-subject="rule"], [data-subject="end"]) > :not(#pickedRow),
+.selection-menu:not([data-subject="rule"], [data-subject="end"]) > #pickedRow {
+  display: none;
+}
+.selection-item[data-rule="reach"][aria-checked="true"] {
+  background: var(--surface-subtle);
+  color: var(--blue);
+}
+.selection-icon .rule-icon-place {
+  fill: currentColor;
+}
+.rule-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 4px;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  pointer-events: auto;
+}
+.rule-number input {
+  width: 58px;
+  height: var(--control-height);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+.rule-python {
+  max-width: min(100%, 440px);
+  padding: 2px 4px 4px;
+  color: var(--text);
+  font: var(--font-size-xs) / 1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  user-select: text;
+}
 /* The join toggle: a two-state control after the shape icons. */
 .join-toggle {
   display: inline-flex;

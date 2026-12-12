@@ -12,6 +12,11 @@ import {
   selectionSpanRange,
   updateChartSelection
 } from "./chart.js";
+import { copyText } from "./views/clipboard.js";
+import {
+  declaredOf, foundOrPinned, reaches, ruleChange, ruleIconState, withNumbers, withReach, withoutPick
+} from "./rule_actions.js";
+import { pickOf } from "./state/subject.js";
 import { bindDragWatch } from "./chart/anchor_marks.js";
 import { chartSize } from "./chart/geometry.js";
 import { drawKnotBasis } from "./chart/basis_overlay.js";
@@ -76,6 +81,7 @@ import {
   stageKnots,
   stageOnCurve,
   stageReference,
+  stageRules,
   stageShapeRange,
   stageSpecial,
   stageUngroup
@@ -385,6 +391,11 @@ const returnToCurve = document.getElementById("returnToCurve");
 const freeLevelsToggle = document.getElementById("freeLevelsToggle");
 const unsmoothedButton = document.getElementById("unsmoothedToggle");
 const shapeButtons = [...document.querySelectorAll("button[data-shape-degree]")];
+const ruleButtons = [...document.querySelectorAll("button[data-rule]")];
+const ruleRow = document.getElementById("ruleRow");
+const pickButtons = Object.fromEntries([...document.querySelectorAll("button[data-pick]")].map((b) => [b.dataset.pick, b]));
+const ruleNumbers = [...document.querySelectorAll("label[data-number]")];
+const rulePython = document.getElementById("rulePython");
 const shapeJoin = document.getElementById("shapeJoin");
 const shapeJoinSeparator = document.getElementById("shapeJoinSeparator");
 const selectionRefitBreak = document.getElementById("selectionRefitBreak");
@@ -614,7 +625,8 @@ const chartContext = {
   groupDisplayMode: () => activeGroupDisplayMode(),
   selectionAnchor: () => store.getState().view.selectionAnchor,
   selectionSpan: () => store.getState().view.selectionSpan,
-  knotUi: () => (knotGestures ? knotGestures.ui() : NO_KNOT_GESTURE)
+  knotUi: () => (knotGestures ? knotGestures.ui() : NO_KNOT_GESTURE),
+  subject: () => store.getState().view.subject
 };
 
 let openHelp = () => inspectorToggle.click();
@@ -1636,6 +1648,7 @@ function renderChartWorkspace() {
   updateNewLevelsControl(term);
   updateCollapseAction(term, selection);
   updateShapeActions(term, selection);
+  updateRuleActions(term, selection);
   updateResetOrderAction(term);
   if (!tableView) drawChart(term, selection, chartContext);
   const collapsedOriginalNote = selectionContextNote(term);
@@ -2261,9 +2274,10 @@ function renderSelectionState({ termName, indices }) {
   const term = currentTerm();
   if (!term) return;
   const selection = new Set(indices);
-  updateChartSelection(term, selection, chartContext);
   updateCollapseAction(term, selection);
   updateShapeActions(term, selection);
+  updateRuleActions(term, selection);
+  updateChartSelection(term, selection, chartContext);
   renderContextBar(
     {
       nameNode: termNameNode,
@@ -2762,6 +2776,48 @@ function updateShapeActions(term, selection) {
       .some((button) => button && !button.hidden);
   selectionRefitBreak.hidden = !refitVisible;
   selectionRefitLabel.hidden = !refitVisible;
+}
+
+// The Rules row's icons for the selection and, with a rule or an end picked, the Rule row:
+// Found and Pinned for an end, the picked cap's or step limit's numbers, and the term's Python.
+function updateRuleActions(term, selection) {
+  const subject = store.getState().view.subject;
+  selectionMenu.dataset.subject = subject.kind;
+  let shown = false;
+  for (const button of ruleButtons) {
+    const { visible, reason } = ruleIconState(term, selection, button.dataset.rule);
+    button.hidden = !visible;
+    button.setAttribute("aria-disabled", String(reason !== null));
+    renderShapeReason(button, reason);
+    shown ||= visible;
+  }
+  ruleRow.hidden = !shown;
+  // With one point selected, the icons it can use join the Structure row.
+  ruleRow.firstElementChild.hidden = selection.size < 2;
+  // A separator shows between two groups that each show an icon.
+  const showing = (node, step) => node?.tagName === "BUTTON" && (!node.hidden || showing(node[step], step));
+  for (const separator of ruleRow.querySelectorAll(".selection-separator")) {
+    separator.hidden = !showing(separator.previousElementSibling, "previousElementSibling") ||
+      !showing(separator.nextElementSibling, "nextElementSibling");
+  }
+  ruleButtons.find((button) => button.dataset.rule === "reach")?.setAttribute("aria-checked", String(reaches(term)));
+  const pick = pickOf(subject);
+  const item = pick && term.rule_tools?.available ? declaredOf(term)[pick.list][pick.index] : null;
+  if (!item) return;
+  const place = pick.side !== null && typeof item[pick.side] === "object";
+  const found = item.kind === "max_step" ? term.rule_tools.say.found : null;
+  pickButtons.found.hidden = pickButtons.pinned.hidden = pick.side === null;
+  pickButtons.found.setAttribute("aria-disabled", String(place || found !== null));
+  renderShapeReason(pickButtons.found, found);
+  pickButtons.pinned.setAttribute("aria-disabled", String(!place));
+  const names = { cap: ["Floor", "Ceiling"], max_step: term.levels ? ["Up", "Down"] : ["Up", "Down", "Per"] }[item.kind] ?? [];
+  const values = [...(item.bounds ?? []), item.per];
+  ruleNumbers.forEach((label, i) => {
+    label.hidden = i >= names.length;
+    label.firstElementChild.textContent = names[i] ?? "";
+    label.lastElementChild.value = values[i] ?? "";
+  });
+  rulePython.textContent = term.rule_tools.python;
 }
 
 // A disabled shape icon says why; its own popover text outranks the operation help.
@@ -3404,6 +3460,59 @@ for (const button of shapeButtons) {
   });
 }
 
+
+// Each Rules gesture stages the term's whole declaration with one item changed.
+function stageRuleChange(declared) {
+  return runStructuralChange(stageRules(selectedTerm(), declared));
+}
+const offered = (button) => currentTerm() && button.getAttribute("aria-disabled") !== "true";
+for (const button of ruleButtons) {
+  button.addEventListener("click", () => {
+    if (!offered(button)) return;
+    const term = currentTerm();
+    const kind = button.dataset.rule;
+    void stageRuleChange(kind === "reach" ? withReach(term, !reaches(term)) : ruleChange(term, currentSelection(), kind));
+  });
+}
+const picked = () => pickOf(store.getState().view.subject);
+for (const button of [pickButtons.found, pickButtons.pinned]) {
+  button.addEventListener("click", () => offered(button) && stageRuleChange(foundOrPinned(currentTerm(), picked())));
+}
+pickButtons.off.addEventListener("click", () => picked() && stageRuleChange(withoutPick(currentTerm(), picked())));
+pickButtons.copy.addEventListener("click", () => void copyPython());
+for (const label of ruleNumbers) {
+  label.lastElementChild.addEventListener("change", () => {
+    const numbers = ruleNumbers.filter((each) => !each.hidden).map(({ lastElementChild: box }) => (box.value === "" ? null : Number(box.value)));
+    const per = numbers.length > 2 ? numbers.pop() : undefined;
+    void stageRuleChange(withNumbers(currentTerm(), picked(), numbers, per));
+  });
+}
+// The Python on the clipboard, or, where the page may not copy, selected in the palette to copy.
+async function copyPython() {
+  const tools = currentTerm()?.rule_tools;
+  if (!tools?.available) return;
+  const copied = await copyText(tools.python);
+  statusNode.textContent = copied ? `Copied the Python for ${selectedTerm()}.` : tools.say.copy;
+  if (!copied) window.getSelection()?.selectAllChildren(rulePython);
+}
+// With a rule picked in the palette, Escape clears the pick, Delete takes it off and Ctrl or Cmd+C
+// copies the Python.
+document.addEventListener("keydown", (event) => {
+  const target = event.target;
+  if (!picked() || selectionMenu.hidden || target.closest?.("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
+  const copy = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c" && !String(window.getSelection());
+  if (event.key === "Escape") actions.moveSubject({ type: "clear" });
+  else if (event.key === "Delete" || event.key === "Backspace") pickButtons.off.click();
+  else if (copy) void copyPython();
+  else return;
+  event.preventDefault();
+});
+// A pick made or cleared redraws the chart; a point selection redraws none.
+store.subscribe((state) => state.view.subject, (subject, was) => {
+  const term = currentTerm();
+  if (term) updateRuleActions(term, currentSelection());
+  if (pickOf(subject) || pickOf(was)) renderChartOnly();
+});
 
 jobPill?.addEventListener("click", () => {
   void showView(jobPill.dataset.view || "cv");

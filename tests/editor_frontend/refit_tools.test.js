@@ -69,6 +69,8 @@ test("every control of the top bar, the tool rail, the selection bar and Setting
     "shapeCubic",
     "shapeJoinSeparator",
     "shapeJoin",
+    "ruleRow",
+    "pickedRow",
     "settingsRefitHeading",
     "settingRefitEveryChangeRow",
     "settingKeepReferenceRow",

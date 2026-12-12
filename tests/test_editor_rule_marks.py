@@ -1,5 +1,8 @@
 """What the editor's chart is told of a term's rules, change points, jumps and kinks."""
 
+import copy
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,6 +12,7 @@ from superglm.editor import EditorSession
 from superglm.editor.lss.display import INVERSE_THETA
 from superglm.editor.lss.rules import point_payload
 from superglm.editor.payloads import session_payload
+from superglm.editor.rules import rule_tools
 from tests._lss_editor_fixtures import FitCase, open_case
 
 C = sg.Constraint.fit
@@ -107,3 +111,71 @@ def test_a_term_says_whether_the_fit_holds_its_curve_to_its_rules(lss):
     # y falls and then rises in x, and rises throughout in z.
     held = {name.removeprefix("mean:"): term["marks"]["held"] for name, term in payload.items()}
     assert held == {"x": True, "z": False}
+
+
+def test_each_mark_names_its_rule_and_each_term_says_which_rules_it_takes():
+    """A bracket and a diamond name their item among those declared, which the drawn order is not.
+
+    The band's stretch rule is not drawn on levels out of its order, and the found jump is drawn
+    after the typed kink.
+    """
+    X, y = _rows()
+    X["area"] = np.random.default_rng(5).choice(list("PQR"), len(X))
+    basis = sg.Spline(kind="cr", k=4, constraint=C.increasing.within("C", "B") & C.cap(0.5, 2.0))
+    grouping = sg.collapse_levels(X.band, groups={"E+D": ["E", "D"]})
+    band = sg.OrderedCategorical(order=list("EDCBA"), basis=basis, grouping=grouping)
+    z = sg.s("z", k=6).jump(at=sg.change_point(within=(3, 5))).kink(at=7)
+    terms = [sg.term("band", band), z, sg.s("x", k=6), sg.cat("area")]
+    session = EditorSession.from_model(sg.SuperGLM(family="gamma", terms=terms).fit(X, y))
+    payload = session_payload(session)
+    assert [rule["index"] for rule in payload["band"]["marks"]["rules"]] == [1]
+    assert [point["index"] for point in payload["z"]["points"]] == [1, 0]
+    tools = {name: term["rule_tools"] for name, term in payload.items()}
+    assert tools["area"]["kinds"] == ["cap"] and "max_step" in tools["band"]["kinds"]
+    assert (tools["band"]["points"], tools["z"]["points"]) == (False, True)
+    assert (tools["band"]["axis"], tools["z"]["axis"]) == (["E+D", "C", "B", "A"], None)
+    assert tools["z"]["python"].endswith(".kink(at=7.0)")
+
+    flat = copy.deepcopy(session.model)
+    beta = flat.result.beta.copy()
+    beta[next(g.sl for g in flat._groups if g.feature_name == "area")] = 0.0
+    flat._result = dataclasses.replace(flat.result, beta=beta)
+    said = "The curve is flat at 1; a cap would hold nothing."
+    assert rule_tools(flat, session.terms["area"])["refused"] == {"cap": said}
+    session.stage_structural("shape", "x", {"lo": 3, "hi": 5, "degree": 0})
+    ranged = session_payload(session)["x"]["rule_tools"]
+    assert "has shaped ranges" in ranged["reason"] and (ranged["points"], ranged["reaches"]) == (
+        True,
+        False,
+    )
+    special = sg.OrderedCategorical(order=list("ABCD"), specials=["E"], basis=sg.Spline(k=4))
+    terms = [sg.s("x", kind="ps", degree=0, k=7), sg.term("band", special)]
+    payload = session_payload(EditorSession.from_model(sg.SuperGLM(terms=terms).fit(X, y)))
+    stepped, specials = payload["x"]["rule_tools"], payload["band"]["rule_tools"]
+    assert stepped["defaults"]["cap"] and stepped["refused"]["max_step"].startswith("A shape rule")
+    assert specials["refused"]["cap"].startswith("A cap binds the relativities of the ordered")
+    for family, said in [
+        ("gaussian", "adds to the prediction"),
+        ("binomial", "fitted on a logit link"),
+    ]:
+        added = sg.SuperGLM(family=family, terms=[sg.s("x", k=6)]).fit(X, (y > np.median(y)) * 1.0)
+        refused = session_payload(EditorSession.from_model(added))["x"]["rule_tools"]["refused"]
+        assert set(refused) == {"cap", "max_step"} and said in refused["cap"]
+
+
+def test_a_cap_and_a_step_limit_take_the_reach_a_waiting_change_leaves():
+    """Rules that reach an interaction offer a cap and a step limit, and still do, read on the
+    term alone, once a waiting change turns the reach off. A fit that released its design says
+    why it offers none."""
+    X, y = _rows()
+    x, band = sg.s("x", k=6, constraint=C.increasing.with_interactions), sg.cat("band")
+    terms = [x, band, sg.interaction(x, band)]
+    session = EditorSession.from_model(sg.SuperGLM(family="gamma", terms=terms).fit(X, y))
+    reached = session_payload(session)["x"]["rule_tools"]
+    session.stage_structural("rules", "x", {"rules": [{"kind": "increasing"}], "points": []})
+    alone = session_payload(session)["x"]["rule_tools"]
+    assert reached["refused"] == alone["refused"] == {}
+    assert reached["defaults"] != alone["defaults"]
+    released = sg.SuperGLM(family="gamma", terms=terms, retain_fit_state=False).fit(X, y)
+    session = EditorSession.from_model(released, train_data=(X, y))
+    assert "retain_fit_state=True" in session_payload(session)["x"]["rule_tools"]["refused"]["cap"]

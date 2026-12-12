@@ -227,6 +227,14 @@ export function stageShapeRange(term, lo, hi, degree, join = "tangent") {
 }
 
 /**
+ * A term's rules and points, all it is to have, as the Rules row leaves them.
+ * @param {string} term @param {import('./rule_actions.js').Declared} declared
+ */
+export function stageRules(term, declared) {
+  return stageTransition("rules", term, declared, "change the rules");
+}
+
+/**
  * One knot change on ``term``: a count placed by a rule, positions placed by
  * hand, or back to the knots declared in code. The positions are copied, so
  * the descriptor is the caller's own.

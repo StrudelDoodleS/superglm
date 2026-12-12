@@ -121,6 +121,7 @@ function moveHarness({ mutationResult, held = false, levelGroups = [], mode = "m
         mutations.push(descriptor);
         return mutationResult;
       },
+      setSelection() {},
     },
   };
 
@@ -247,6 +248,7 @@ function gestureHarness({
   selection = [],
   anchor = null,
   displayToSourceIndices = null,
+  mode = "select",
 }) {
   const listeners = new Map();
   const mutations = [];
@@ -283,7 +285,7 @@ function gestureHarness({
     selectionAnchor: () => state.anchor,
     setSelectionAnchor(next) { state.anchor = next; },
     setSelectionSpan(next) { state.span = next; },
-    mode: () => "select",
+    mode: () => mode,
     selectedTerm: () => "age",
     setZoom(_term, range) { zooms.push(range); },
     clearZoom() {},
@@ -409,7 +411,7 @@ test("Ctrl/Cmd-click toggles one point on a spline and moves the anchor", async 
   assert.deepEqual(chart.state.anchor, { term: "age", index: 2 });
 });
 
-test("a click on the curve between points snaps to the nearest point by x; off it nothing changes", async () => {
+test("a click on the curve between points snaps to the nearest point by x; off it a selection stays", async () => {
   // Points 3, 4 and 5 sit at (130, 190), (140, 180) and (150, 180).
   const chart = gestureHarness({ y: [1, 1, 1, 1.1, 1.2, 1.2, 1, 1, 1, 1] });
 
@@ -426,6 +428,15 @@ test("a click on the curve between points snaps to the nearest point by x; off i
   await chart.clickAt({ x: 145, y: 164 });
   await chart.clickAt({ x: 250, y: 20 });
   assert.equal(chart.mutations.length, 2);
+
+  // With nothing selected, empty plot selects nothing again, which lets go of a picked rule.
+  const empty = gestureHarness({ y: [1, 1, 1, 1.1, 1.2, 1.2, 1, 1, 1, 1] });
+  await empty.clickAt({ x: 250, y: 20 });
+  assert.deepEqual(empty.mutations, [{ term: "age", indices: [] }]);
+  // So it does in the Move tool.
+  const moving = gestureHarness({ mode: "move" });
+  await moving.clickAt({ x: 250, y: 20 });
+  assert.deepEqual(moving.mutations, [{ term: "age", indices: [] }]);
 });
 
 test("on a collapsed display the anchor is a source level and the span selects every source level in it", async () => {
@@ -535,7 +546,7 @@ test("the gesture table: a press starts a gesture only from idle, and release or
   const presses = {
     press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
     grab_point: "dragging_point", grab_control: "dragging_control",
-    grab_level: "level_pressed", zoom_press: "boxing",
+    grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking",
   };
   const slops = { shift_pressing: "panning", level_pressed: "ordering" };
   assert.deepEqual(

@@ -555,6 +555,56 @@
             </svg>
           </button>
         </div>
+        <div id="ruleRow" class="selection-row" data-refits hidden>
+        <div class="selection-break" aria-hidden="true"></div>
+        <span class="selection-group-label">Rules</span>
+        <button class="selection-item" data-rule="increasing" data-help-operation="rule_increasing" type="button" aria-label="Increasing">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="range-ticks" d="M4 4v16M20 4v16"></path><path d="M7 17 17 7M12 7h5v5"></path></svg></button>
+        <button class="selection-item" data-rule="decreasing" data-help-operation="rule_decreasing" type="button" aria-label="Decreasing">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="range-ticks" d="M4 4v16M20 4v16"></path><path d="M7 7l10 10M12 17h5v-5"></path></svg></button>
+        <button class="selection-item" data-rule="convex" data-help-operation="rule_convex" type="button" aria-label="Convex">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="range-ticks" d="M4 4v16M20 4v16"></path><path d="M7 7q5 14 10 0"></path></svg></button>
+        <button class="selection-item" data-rule="concave" data-help-operation="rule_concave" type="button" aria-label="Concave">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="range-ticks" d="M4 4v16M20 4v16"></path><path d="M7 17q5-14 10 0"></path></svg></button>
+        <button class="selection-item" data-rule="flat" data-help-operation="rule_flat" type="button" aria-label="Flat (rule)">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="range-ticks" d="M4 4v16M20 4v16"></path><path d="M7 12h10M7 9v6M17 9v6"></path></svg></button>
+        <div class="selection-separator" aria-hidden="true"></div>
+        <button class="selection-item" data-rule="falls_rises" data-help-operation="rule_falls_rises" type="button" aria-label="Decreasing, then increasing">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6 12 16l8-10"></path><path class="rule-icon-place" d="m12 16 2 2-2 2-2-2z"></path></svg></button>
+        <button class="selection-item" data-rule="rises_falls" data-help-operation="rule_rises_falls" type="button" aria-label="Increasing, then decreasing">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 12 6l8 10"></path><path class="rule-icon-place" d="m12 16 2 2-2 2-2-2z"></path></svg></button>
+        <button class="selection-item" data-rule="convex_concave" data-help-operation="rule_convex_concave" type="button" aria-label="Convex, then concave">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15c5 0 5-4 8-4s3-4 8-4"></path><path class="rule-icon-place" d="m12 16 2 2-2 2-2-2z"></path></svg></button>
+        <button class="selection-item" data-rule="rises_flat" data-help-operation="rule_rises_flat" type="button" aria-label="Increasing, then flat">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15 12 7h8"></path><path class="rule-icon-place" d="m12 16 2 2-2 2-2-2z"></path></svg></button>
+        <div class="selection-separator" aria-hidden="true"></div>
+        <button class="selection-item" data-rule="jump" data-help-operation="rule_jump" type="button" aria-label="Jump">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15h8V8h8"></path></svg></button>
+        <button class="selection-item" data-rule="kink" data-help-operation="rule_kink" type="button" aria-label="Kink">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16l8-3 8-8"></path></svg></button>
+        <button class="selection-item" data-rule="cap" data-help-operation="rule_cap" type="button" aria-label="Cap">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="range-ticks" d="M4 5h16M4 19h16"></path><path d="M6 14c4-6 8 3 12-3"></path></svg></button>
+        <button class="selection-item" data-rule="max_step" data-help-operation="rule_max_step" type="button" aria-label="Step limit">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h4v-4h4v-4h4V7h4"></path></svg></button>
+        <button class="selection-item" data-rule="reach" data-help-operation="rule_reach" type="button" role="switch" aria-checked="false" aria-label="With interactions">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15c5-6 9-6 16-8"></path><path class="range-ticks" d="M4 19c5-6 9-6 16-8"></path></svg></button>
+        </div>
+        <div id="pickedRow" class="selection-row" data-refits>
+        <span class="selection-group-label">Rule</span>
+        <button class="selection-item" data-pick="found" data-help-operation="rule_found" type="button" aria-label="Found">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 7 5 5-5 5-5-5z"></path></svg></button>
+        <button class="selection-item" data-pick="pinned" data-help-operation="rule_pinned" type="button" aria-label="Pinned">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="rule-icon-place" d="m12 7 5 5-5 5-5-5z"></path></svg></button>
+        <button class="selection-item" data-pick="off" data-help-operation="rule_off" type="button" aria-label="Take off">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+        <button class="selection-item" data-pick="copy" data-help-operation="rule_copy" type="button" aria-label="Copy Python">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v11H9z"></path><path d="M15 9V4H5v11h4"></path></svg></button>
+        <label class="rule-number" data-number="0" hidden><span></span><input type="number" step="any"></label>
+        <label class="rule-number" data-number="1" hidden><span></span><input type="number" step="any"></label>
+        <label class="rule-number" data-number="2" hidden><span></span><input type="number" step="any"></label>
+        <div class="selection-break" aria-hidden="true"></div>
+        <code id="rulePython" class="rule-python"></code>
+        </div>
         </div>
       </div>
       <div class="status-bar">

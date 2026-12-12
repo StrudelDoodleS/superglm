@@ -20,7 +20,9 @@ const CURVE_SNAP_DISTANCE = 12;
  * The plot's pointer gesture. A press starts one from `idle` and only from there, so a second
  * pointer pressed during a gesture starts nothing. A gesture ends on its own pointer's release,
  * or on `cancel`: a pointer cancelled or the capture lost. `shift_pressing` and `level_pressed`
- * wait on their slop, and become their drags on `slop`.
+ * wait on their slop, and become their drags on `slop`. `picking` is a press on a rule's bracket,
+ * on its end or on a place, which a release inside the click slop picks. `clicking` is a press on
+ * empty plot in the Move tool, which a release inside the click slop makes a click there.
  */
 export const GESTURE = defineMachine({
   name: "gesture",
@@ -29,8 +31,10 @@ export const GESTURE = defineMachine({
     idle: {
       press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
       grab_point: "dragging_point", grab_control: "dragging_control",
-      grab_level: "level_pressed", zoom_press: "boxing"
+      grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking"
     },
+    picking: { release: "idle", cancel: "idle" },
+    clicking: { release: "idle", cancel: "idle" },
     brushing: { release: "idle", cancel: "idle" },
     shift_pressing: { slop: "panning", release: "idle", cancel: "idle" },
     panning: { release: "idle", cancel: "idle" },
@@ -93,11 +97,15 @@ export function bindInteractions(context) {
       return { event: "middle_press", data: panFrom(svg._scale, start), prevent: true };
     }
     if (event.shiftKey && svg._scale) return { event: "shift_press", data: { start, index }, prevent: true };
+    const mark = event.target?.closest?.("[data-rule-index]");
+    // Prevented, so the press does not focus the mark and open its popover over the palette.
+    if (mark && (mode === "select" || mode === "move")) return { event: "grab_rule", data: { start, mark: mark.dataset }, prevent: true };
     if (mode === "handles") {
       if (target.controlIndex === undefined || context.changeHeld()) return null;
       return controlGrab(context, term, Number(target.controlIndex));
     }
-    if (mode === "move") return index === null || context.changeHeld() ? null : pointGrab(context, term, index);
+    if (mode === "move" && index === null) return { event: "click_press", data: { start } };
+    if (mode === "move") return context.changeHeld() ? null : pointGrab(context, term, index);
     if (mode === "zoom") {
       return svg._scale ? { event: "zoom_press", data: { start, node: boxNode("brush box-zoom", start) } } : null;
     }
@@ -180,6 +188,9 @@ export function bindInteractions(context) {
       case "ordering":
         orderTo(point);
         return;
+      case "picking":
+      case "clicking":
+        return;
       default:
         drawBox(drag.node, drag.start, point);
     }
@@ -240,6 +251,16 @@ export function bindInteractions(context) {
       case "boxing":
         applyBoxZoom(context, done.start, point);
         return;
+      case "clicking":
+        if (!movedPast(done.start, point)) letGo(context);
+        return;
+      case "picking": {
+        if (movedPast(done.start, point)) return;
+        const { ruleIndex, ruleList = "rules", ruleEnd } = done.mark;
+        const pick = { term: context.selectedTerm(), index: Number(ruleIndex) };
+        context.actions.moveSubject(ruleEnd ? { type: "pick_end", ...pick, list: ruleList, side: ruleEnd } : { type: "pick", ...pick });
+        return;
+      }
       case "brushing": {
         if (movedPast(done.start, point)) {
           context.actions.setSelection(
@@ -248,9 +269,9 @@ export function bindInteractions(context) {
           );
           return;
         }
-        // A click on empty space changes nothing.
         const target = done.pressed ?? curveIndexNear(context, done.start);
         if (target !== null) clickPoint(context, target, done.toggle);
+        else letGo(context);
       }
     }
   }
@@ -393,6 +414,11 @@ function isToggleClick(event) {
 
 function movedPast(start, point, slop = CLICK_SLOP) {
   return Math.abs(point.x - start.x) > slop || Math.abs(point.y - start.y) > slop;
+}
+
+// A click on empty plot keeps a point selection, and lets go of a picked rule.
+function letGo(context) {
+  if (!context.currentSelection().size) context.actions.setSelection(context.selectedTerm(), []);
 }
 
 // A click on one display point selects it alone, or with Ctrl/Cmd toggles it,

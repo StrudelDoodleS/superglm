@@ -82,8 +82,37 @@ const WAITS = "It waits for Refit in the top bar, or refits at once when Setting
 // Settings › Keep the reference level when collapsing, on by default.
 const KEEPS_REFERENCE = "With Keep the reference level on in Settings, the reference stays where it is";
 
+// The Rules row: each icon sets a rule the fit holds, unlike the Edit row's, which move the points.
+const RULE = (/** @type {string} */ title, /** @type {string} */ asks) =>
+  Object.freeze({ title, body: `A rule: ${asks} It applies at the next Refit.` });
+const RULE_ROW_HELP = {
+  rule_increasing: RULE("Increasing", "the fit keeps the curve from falling over the selection."),
+  rule_decreasing: RULE("Decreasing", "the fit keeps the curve from rising over the selection."),
+  rule_convex: RULE("Convex", "the fit keeps the curve from bending downward over the selection."),
+  rule_concave: RULE("Concave", "the fit keeps the curve from bending upward over the selection."),
+  rule_flat: RULE("Flat (rule)", "the fit holds the curve level over every knot span the selection touches, "
+    + "and it joins the term's other rules. The Structure row's Flat replaces the stretch with a flat range instead."),
+  rule_falls_rises: RULE("Decreasing, then increasing", "the curve falls, then rises; the fit finds where it turns, within the selection."),
+  rule_rises_falls: RULE("Increasing, then decreasing", "the curve rises, then falls; the fit finds where it turns, within the selection."),
+  rule_convex_concave: RULE("Convex, then concave", "the curve bends up, then down; the fit finds where, within the selection."),
+  rule_rises_flat: RULE("Increasing, then flat", "the curve rises, then stays level; the fit finds where, within the selection."),
+  rule_jump: RULE("Jump", "the level may change at the one point selected, or where the fit finds within the selection."),
+  rule_kink: RULE("Kink", "the slope may change at the one point selected, or where the fit finds within the selection."),
+  rule_cap: RULE("Cap", "the relativity stays between a floor and a ceiling. It holds on the whole curve, whatever is "
+    + "selected; it starts at the least and most the fit already reaches."),
+  rule_max_step: RULE("Step limit", "the relativity changes no faster than a limit, over the selection; it starts at "
+    + "the most the fit already changes."),
+  rule_reach: RULE("With interactions", "every rule of the term holds with its interactions too, or none does."),
+  rule_found: RULE("Found", "the fit finds the picked end, between the ends beside it. Ends at one position move together."),
+  rule_pinned: RULE("Pinned", "the picked place stays where the last fit put it, or in the middle of its search."),
+  rule_off: RULE("Take off", "the picked rule, jump or kink comes off. Delete does the same."),
+  rule_copy: Object.freeze({ title: "Copy Python", body: "Copy the term's declaration, as Python. Ctrl or Cmd+C does the same while a rule is picked." })
+};
+
+
 /** @type {Readonly<Record<string, Readonly<HelpEntry>>>} */
 export const OPERATION_HELP = Object.freeze({
+  ...RULE_ROW_HELP,
   shift_up: Object.freeze({
     title: "Increase selection",
     body: "Increase selected relativities by 5%. On a curve that adds an amount, raise the "
@@ -155,7 +184,7 @@ export const OPERATION_HELP = Object.freeze({
   }),
   shape_flat: Object.freeze({
     title: "Flat",
-    body: `Make the selected range flat; the rest of the curve stays smooth. ${WAITS} Undo takes it back.`,
+    body: `Make the selected range a flat shaped range; the rest of the curve stays smooth. The Rules row's Flat sets a rule instead. ${WAITS} Undo takes it back.`,
   }),
   shape_line: Object.freeze({
     title: "Line",

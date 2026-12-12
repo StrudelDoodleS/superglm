@@ -1532,6 +1532,7 @@ test("action module exposes only the controller factory, paint helper, and exact
     "holdEditor",
     "initialize",
     "lapseReports",
+    "moveSubject",
     "patchView",
     "refreshEvidence",
     "refreshFromPython",
@@ -3253,4 +3254,33 @@ test("the drain sends a body asked on open and moves on: a check queued after it
   await answer(1, 0);
   assert.equal(store.getState().request.evidence.check_qq.status, "current");
   assert.equal(store.getState().request.graphEvidence[CARD]?.status, "updating");
+});
+
+test("a pick clears the point selection, and a point selection clears the pick", () => {
+  const { actions, store } = viewHarness(twoTermSnapshot());
+  actions.setSelection("age", [2, 3]);
+  actions.moveSubject({ type: "pick", term: "age", index: 1 });
+  assert.deepEqual(selectCurrentSelection(store.getState()), []);
+  assert.deepEqual(store.getState().view.subject, { kind: "rule", term: "age", index: 1 });
+  actions.setSelection("age", [0]);
+  assert.deepEqual(store.getState().view.subject, { kind: "points" });
+  actions.moveSubject({ type: "pick", term: "age", index: 1 });
+  actions.setSelection("age", []);
+  assert.deepEqual(store.getState().view.subject, { kind: "none" });
+});
+
+test("each snapshot moves the pick: a selection it brings selects, and new declared rules clear it", () => {
+  const { actions, store } = viewHarness(twoTermSnapshot());
+  const arrive = (/** @type {(value: any) => void} */ change) => {
+    const value = /** @type {any} */ (structuredClone(store.getState().remote.snapshot));
+    change(value);
+    store.update((state) => commitRemote(state, value));
+    return store.getState().view.subject.kind;
+  };
+  actions.moveSubject({ type: "pick", term: "age", index: 0 });
+  assert.equal(arrive(() => {}), "rule");
+  assert.equal(arrive((value) => { value.selection.age = [1, 2]; }), "points");
+  actions.moveSubject({ type: "pick", term: "age", index: 0 });
+  const declared = { rules: [{ kind: "cap", bounds: [0.5, 2] }], points: [] };
+  assert.equal(arrive((value) => { value.terms.age.marks = { declared }; }), "none");
 });

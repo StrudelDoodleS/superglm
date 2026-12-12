@@ -35,11 +35,11 @@ def _rows(n=1500):
     return X, rng.gamma(4.0, mean / 4.0)
 
 
-def _model(**declared):
+def _model(tol=1e-6, **declared):
     band = sg.OrderedCategorical(order=list("ABCDE"), basis=sg.Spline(kind="ps", k=6))
     terms = {"x": sg.s("x", k=8), "z": sg.s("z", k=8), "area": sg.cat("area")}
     terms = terms | {"band": sg.term("band", band)} | declared
-    return sg.SuperGLM(family="gamma", spline_penalty=1.0, terms=list(terms.values()))
+    return sg.SuperGLM(family="gamma", spline_penalty=1.0, tol=tol, terms=list(terms.values()))
 
 
 @functools.cache
@@ -295,3 +295,135 @@ def test_a_cap_is_refused_where_the_curve_is_not_a_relativity(term):
         session = _open(sg.SuperGLM(family="gaussian", terms=terms).fit(X, y))
     with pytest.raises(EditorValueError, match="needs? a log link"):
         session.stage_structural("rules", term, _change(CAP))
+
+
+@functools.cache
+def _curves(n=2400):
+    """A uniform ``x``, a skewed ``q`` and six levels ``b`` whose second and third rise together."""
+    rng = np.random.default_rng(349)
+    b = rng.choice(list("ABCDEF"), n)
+    return pd.DataFrame({"x": rng.uniform(0, 10, n), "q": rng.lognormal(0, 1.35, n), "b": b})
+
+
+def _defaults_case(case):
+    """A fitted session, the terms to stage the palette's defaults on, the stretches a step limit
+    is staged on, and what it predicts."""
+    X, rng = _curves(), np.random.default_rng(6)
+    if case == "theta":
+        theta = np.exp(0.1 - 0.04 * X.x + 0.55 * np.maximum(X.x - 5, 0))
+        y = rng.negative_binomial(theta, theta / (theta + 10)).astype(float)
+        family = sg.NegativeBinomialLS()
+        model = sg.SuperLSS(
+            family, family.mean(sg.s("x", k=6)), family.theta(sg.s("x", k=6).kink(at=5))
+        ).fit(X, y, lambdas={"mean:x#wiggle": 1.0, "theta:x#wiggle": 10.0}, inner_tol=1e-10)
+        session = open_case(FitCase(model, X, y, None, None))
+        return (
+            session,
+            ["mean:x", "theta:x"],
+            [(None, None)],
+            lambda: session.model._fitted.predict_parameters(X),
+        )
+    if case == "steep":
+        X, y = _rows(3000)
+        y = y * np.exp(1.2 / (1 + np.exp(-(X.x - 6) / 0.08)))
+        model = _model(1e-12, x=sg.s("x", k=20)).fit(X, y)
+        session = EditorSession.from_model(model, train_data=(X, y))
+        return session, ["x", "band", "area"], [(None, None)], lambda: session.model.predict(X)
+    grouped = sg.collapse_levels(X.b, groups={"BC": ["B", "C"]})
+    ordered = sg.OrderedCategorical(
+        values={level: 10 * (i + 1) for i, level in enumerate("ABCDEF")},
+        basis=sg.Spline(kind="ps", k=6),
+        grouping=grouped,
+    )
+    x, b, top = sg.s("x", k=7, constraint=C.increasing.with_interactions), sg.cat("b"), X.x.max()
+    term, log_mean, opened = {
+        "kink": (sg.s("x", k=7).kink(at=5), 0.6 * np.maximum(X.x - 5, 0) - 0.05 * X.x, {}),
+        "jump": (sg.s("x", k=16).jump(at=5), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= 5), {}),
+        "top": (sg.s("x", k=16).jump(at=top), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= top), {}),
+        "reach": ((x, b, sg.interaction(x, b)), 0.12 * X.x + 0.04 * X.x * (X.b == "B"), {}),
+        "quantile": (
+            sg.s("q", kind="ps", k=12, knot_strategy="quantile"),
+            0.6 * np.sin(5 * X.q),
+            {"n_points": 200},
+        ),
+        "mean": (sg.s("q", k=10), 0.4 * np.log(X.q), {"centering": "mean"}),
+        "grouped": (sg.term("b", ordered), 1.3 * X.b.isin(["B", "C"]), {}),
+        "categorical": (sg.cat("b", base="first"), 0.22 * X.b.map(ord), {"centering": "mean"}),
+    }[case]
+    y = rng.gamma(8, np.exp(log_mean) / 8)
+    terms = list(term) if isinstance(term, tuple) else [term]
+    model = sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms).fit(X, y)
+    session = EditorSession.from_model(model, train_data=(X, y), **opened)
+    # A jump at the top of the range leaves no stretch above it.
+    sides = {"jump": [(None, 5.0), (5.0, None)], "top": [(None, top)]}.get(case, [(None, None)])
+    return session, list(model._specs), sides, lambda: session.model.predict(X)
+
+
+@pytest.mark.parametrize(
+    "case", "steep kink jump top quantile mean grouped categorical theta reach".split()
+)
+def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(case):
+    """The defaults the Rules row stages for a cap and a step limit do not bind.
+
+    They are read off the library's own rows at the fitted coefficients: a short steep rise, a
+    kink or a jump, quantile knots on a skewed column, effects shown mean-centred, grouped bands,
+    a theta term, and rules that reach an interaction, which new rules reach too. A step limit on
+    a curve with a jump is set on each side of it, or below one at the top. Fitted to 1e-12: at
+    the default tolerance a fit held to a cap that never binds still lands about 1e-5 from one
+    without it.
+    """
+    session, terms, sides, predicted = _defaults_case(case)
+    before, staged = predicted(), {}
+    for term in terms:
+        payload = session_payload(session)[term]
+        tools, declared = payload["rule_tools"], payload["marks"]["declared"]
+        reach = (
+            {"interactions": True} if any(r.get("interactions") for r in declared["rules"]) else {}
+        )
+        rules = [*declared["rules"], {"kind": "cap", "bounds": tools["defaults"]["cap"], **reach}]
+        if "max_step" in tools["kinds"]:
+            step = {"kind": "max_step", **tools["defaults"]["max_step"], **reach}
+            rules += [{**step, "lo": lo, "hi": hi} for lo, hi in sides]
+        session.stage_structural("rules", term, _change(*rules, points=declared["points"]))
+        staged[term] = [rule["kind"] for rule in rules]
+    session.refit_pending()
+    assert {t: [r.kind for r in rules_of(session.model._specs[t])] for t in terms} == staged
+    np.testing.assert_allclose(predicted(), before, rtol=1e-6)
+
+
+def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):
+    """A payload built on every drag reuses the defaults of the fit in force; a Refit's new
+    model, and a model refitted in place, get their own."""
+    import superglm.editor.rules as rules
+
+    calls = []
+    real = rules._defaults
+    monkeypatch.setattr(rules, "_defaults", lambda *a: calls.append(a[0]) or real(*a))
+    session = _open(_model().fit(*_rows()))
+    session_payload(session)
+    first = len(calls)
+    session_payload(session)
+    assert first and len(calls) == first and all(model is session.model for model in calls)
+    session.stage_structural("knots", "z", {"count": 6, "strategy": "quantile"})
+    session.refit_pending()
+    session_payload(session)
+    assert len(calls) > first and calls[-1] is session.model
+    # The same model object refitted in place and opened again gets its new fit's defaults.
+    model, refitted = session.model, len(calls)
+    model.fit(*_rows())
+    session_payload(_open(model))
+    assert len(calls) > refitted
+
+
+def test_a_reaching_cap_the_fit_cannot_check_says_so_in_words():
+    """A term whose rules reach an interaction on a stretch of it, fitted without a cap, keeps no
+    averages for that stretch, so the palette cannot start a cap there and says why."""
+    X = _curves()
+    rng = np.random.default_rng(6)
+    x = sg.s("x", kind="ps", k=7, constraint=sg.Constraint.fit.increasing.with_interactions)
+    b = sg.cat("b")
+    y = rng.gamma(8, np.exp(0.12 * X.x + 0.3 * X.x * (X.b == "B")) / 8)
+    terms = [x, b, sg.interaction(x.below(6), b)]
+    model = sg.SuperGLM(family="gamma", spline_penalty=0.1, terms=terms).fit(X, y)
+    tools = session_payload(EditorSession.from_model(model, train_data=(X, y)))["x"]["rule_tools"]
+    assert tools["refused"]["cap"].startswith("A cap that reaches an interaction on a stretch")

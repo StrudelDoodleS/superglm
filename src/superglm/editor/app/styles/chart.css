@@ -305,7 +305,6 @@
 .rule[data-kind="flat"] { --rule: var(--fold-3); --rule-edge: var(--fold-edge-3); }
 .rule:is([data-kind="cap"], [data-kind="max_step"]) { --rule: var(--fold-0); --rule-edge: var(--fold-edge-0); }
 .place { --rule-edge: var(--map-p-edge); }
-.rule-bracket,
 .place { cursor: help; }
 :is(.rule-bracket, .place-foot):focus { outline: none; }
 .rule-hit { fill: transparent; }
@@ -320,6 +319,13 @@
 }
 .rule-tint { fill: var(--rule); opacity: 0; pointer-events: none; transition: opacity 120ms; }
 :is(.rule-bracket:hover, .rule-bracket:focus-visible) + .rule-tint { opacity: 0.14; }
+.rule-bracket, .place-foot { cursor: pointer; }
+/* A picked rule: its bracket drawn heavier, its typed ends as diamonds on the axis in its hue,
+   and what is picked ringed in the focus colour. */
+.rule.is-picked :is(.rule-line, .rule-tag) { stroke-width: 2.4; }
+.rule.is-picked .rule-tint { opacity: 0.1; }
+.rule-end .place-mark { fill: var(--rule-edge); }
+:is(.rule-end, .place).is-picked .place-mark { stroke: var(--focus); stroke-width: 2.4; }
 .place-band { fill: var(--map-p2); opacity: 0.28; pointer-events: none; }
 .place-mark { fill: var(--map-p-edge); stroke: var(--surface); stroke-width: 1.2; }
 :is(.rule, .place).is-waiting { --rule-edge: var(--group-0); }

@@ -10,6 +10,7 @@ import {
 import { drawKnotBasis } from "./chart/basis_overlay.js";
 import { NO_KNOT_GESTURE, drawKnotLayer, knotFrame } from "./chart/knot_marks.js";
 import { drawPlaces, drawRules, ruleBrackets, stripHeight, withWaitingRules } from "./chart/rule_marks.js";
+import { NO_SUBJECT, pickOf } from "./state/subject.js";
 import { drawShapeOverlay } from "./chart/shape_overlay.js";
 import {
   WAITING_BRACKET_ROW,
@@ -269,7 +270,8 @@ export function drawChart(term, selection, context) {
   const edges = {
     left: margin.left, right: margin.left + innerW, top: margin.top, bottom: margin.top + innerH
   };
-  if (!buildActive) drawRules(scene, marked, view, ruled, sx, edges);
+  const pick = buildActive ? null : pickOf(context.subject?.() ?? NO_SUBJECT);
+  const pickedRule = buildActive ? null : drawRules(scene, marked, view, ruled, sx, edges, pick);
   // The basis a knot change reshapes goes here, beneath the curves; the knot
   // layer's frame and gesture fill it once they are known.
   scene.appendChild(el("g", { class: "knot-basis-layer", "clip-path": "url(#plotClip)" }));
@@ -371,7 +373,8 @@ export function drawChart(term, selection, context) {
     sx, sy, x, y, xMin, xMax, margin, innerW, innerH
   });
   applyPlotClip(scene);
-  if (!buildActive) drawPlaces(scene, marked, view, sx, edges);
+  const pickedPoint = buildActive ? null : drawPlaces(scene, marked, view, sx, edges, pick, pickedRule?.ends);
+  svg._pickBounds = pickedRule?.bounds ?? pickedPoint;
   // The knots: ticks under the axis in every mode, handles in Knots mode. A
   // collapsed display's axis is not the one they sit on.
   svg._knotFrame = view.displayIsCollapsed || buildActive
@@ -414,7 +417,7 @@ export function drawChart(term, selection, context) {
     term, view, handlesMode, paletteOff,
     pointLayer: pointLayer ? svg.querySelector(":scope > .point-layer") : null
   };
-  positionSelectionMenu(svg, context.selectionMenu, paletteOff ? null : selectedBounds);
+  positionSelectionMenu(svg, context.selectionMenu, paletteOff ? null : selectedBounds ?? svg._pickBounds);
 }
 
 export function updateChartSelection(term, selection, context) {
@@ -486,7 +489,7 @@ export function updateChartSelection(term, selection, context) {
         scale.innerH
       );
   updateSelectionBounds(svg, bounds, { top: scale.margin.top, height: scale.innerH });
-  positionSelectionMenu(svg, context.selectionMenu, paletteOff ? null : bounds);
+  positionSelectionMenu(svg, context.selectionMenu, paletteOff ? null : bounds ?? svg._pickBounds);
   placeChartAnchorMarks(svg._anchorMarks, view, selection, context, scale);
 }
 
@@ -1185,7 +1188,9 @@ function fitSelectionMenuWidth(selectionMenu, maxWidth) {
   const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
   let widest = 0;
   let row = 0;
-  for (const child of selectionMenu.children) {
+  const items = [...selectionMenu.children].flatMap((child) =>
+    child.classList.contains("selection-row") && !child.hidden ? [...child.children] : [child]);
+  for (const child of items) {
     if (child.hidden) continue;
     if (child.classList.contains("selection-break")) {
       widest = Math.max(widest, row);
