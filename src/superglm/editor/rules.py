@@ -23,6 +23,7 @@ from superglm.editor.lss.rules import as_drawn, declared_data, drawn_text, end_d
 from superglm.editor.lss.view import column_of, interaction_users
 from superglm.features._shape_rule_rows import (
     _CAP_INTERVALS,
+    _slope_operator,
     inside_coefficients,
     refined_derivative_rows,
 )
@@ -60,6 +61,9 @@ _ADDS = (
     "{term!r} adds to the prediction rather than multiplying it, so a cap or step limit has no "
     "relativity to hold; fit the model with a log link to set one."
 )
+_KIND = "{term!r} is a {kind} spline, which takes no rule, jump or kink; choose another Kind in the Knots tool first."
+# The spline kinds a fit-time rule is not built for.
+_NO_RULES = ("ns", "cr_cardinal")
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
 # A log relativity this close to 0 is a relativity of 1 but for rounding.
@@ -130,9 +134,10 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     source = None if isinstance(spec, Categorical) else source_spline(spec)
     if source is None and not isinstance(spec, Categorical):
         return None
-    if source is not None and (source.polynomial_ranges or source.select):
-        said = _RANGES if source.polynomial_ranges else _SHRUNK
-        return {"available": False, "reason": said.format(term=name)}
+    kind = source and _spline_kind_name(source)
+    if source is not None and (source.polynomial_ranges or source.select or kind in _NO_RULES):
+        said = _RANGES if source.polynomial_ranges else _SHRUNK if source.select else _KIND
+        return {"available": False, "reason": said.format(term=name, kind=kind)}
     stretch = not isinstance(spec, Categorical)
     defaults = _defaults(model, term, model._specs[name], stretch)
     refused = {} if defaults["cap"] else {"cap": _FLAT_AT_ONE}
@@ -195,7 +200,13 @@ def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
         c = np.linalg.lstsq(drawn, curve, rcond=None)[0][: basis.shape[1]]
         ends = spec._knots, spec.degree, spec._lo, spec._hi
         heights = np.append(inside_coefficients(*ends, intervals=_CAP_INTERVALS)[0] @ c, curve)
-        slopes = refined_derivative_rows(*ends[:2], 1, *ends[2:]) @ c
+        # A degree-1 spline's slope is its value on each knot span.
+        one = spec.degree == 1
+        slopes = (
+            _slope_operator(spec._knots, 1)
+            if one
+            else refined_derivative_rows(*ends[:2], 1, *ends[2:])
+        ) @ c
         steep = float(np.max(np.abs(slopes)))
         per = 1.0 if steep <= math.log(10) else _outward(math.log(10) / steep, up=False)
     sides = [None if abs(side) <= _FLAT else math.exp(side) for side in _extremes(heights)]
