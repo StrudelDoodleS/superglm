@@ -1372,9 +1372,7 @@ class SplineCategorical:
         level's own effect plus its curve there, a weighted average of the curve's coefficients
         where it moves. That is one corner per coefficient (``spline_partner``), on a basis that
         is non-negative and sums to one; any other is refused (``_reach.UnreachableError``). An
-        ordered term in the spline's place is read at its levels, one corner each. A rule on the
-        spline holds on its own basis ``spec``, which an interaction it did not reach at the fit
-        need not be on (``_varying_coefficient_spline_spec``): that is refused too.
+        ordered term in the spline's place is read at its levels, one corner each.
         """
         from superglm.features._reach import (
             Corners,
@@ -1432,6 +1430,8 @@ class SplineCategorical:
         if self._stretch[0] is not None:
             margin, mean = self._spline_spec, self._spline_spec._training_basis_mean
             clips = dict.fromkeys(levels, (-np.inf, np.inf)) | clips
+        # A rule on the spline holds on its own basis ``spec``, which an interaction it did not
+        # reach at the fit need not be on (``_varying_coefficient_spline_spec``).
         elif type(self._spline_spec) is not type(spec) or not np.array_equal(
             self._knots, spec._knots
         ):
