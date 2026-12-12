@@ -139,6 +139,7 @@ export function drawInteractionChart(view, { svg, selectionMenu = null, zoom }) 
   drawBandKey(scene, key, 14);
   patchChildren(svg, scene);
   svg._knotFrame = null;
+  svg._ruleFrame = null;
   svg._selectionView = null;
   svg._scale = {
     sx, sy: syCurves, xMin, xMax, yMin: curves.yMin, yMax: curves.yMax,

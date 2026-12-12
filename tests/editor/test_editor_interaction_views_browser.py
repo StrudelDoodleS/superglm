@@ -116,6 +116,7 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
                 page.mouse.up()
             assert chart.locator(".interaction-curves .band-line").count() == 10
             assert chart.locator(".interaction-gaps .band-line").count() == 9
+            assert chart.evaluate("s => s._ruleFrame == null && s._knotFrame == null")
             assert page.locator("#termName").text_content() == "curve × territory"
             assert page.locator("#termReference").text_content() == "reference territory T01"
             for tool in ("move", "handles", "knots"):
