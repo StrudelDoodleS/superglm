@@ -383,8 +383,8 @@ def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(cas
 
 
 def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):
-    """A payload built on every drag reuses the defaults of the model in force; a Refit's new
-    model gets its own."""
+    """A payload built on every drag reuses the defaults of the fit in force; a Refit's new
+    model, and a model refitted in place, get their own."""
     import superglm.editor.rules as rules
 
     calls = []
@@ -399,3 +399,8 @@ def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):
     session.refit_pending()
     session_payload(session)
     assert len(calls) > first and calls[-1] is session.model
+    # The same model object refitted in place and opened again gets its new fit's defaults.
+    model, refitted = session.model, len(calls)
+    model.fit(*_rows())
+    session_payload(_open(model))
+    assert len(calls) > refitted

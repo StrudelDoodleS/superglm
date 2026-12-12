@@ -207,14 +207,21 @@ _SAY = {
 }
 
 
-# The defaults read only the model in force, which a Refit, Undo or Redo replaces and a hand
-# edit leaves alone, so each model object keeps its own until it is dropped.
+# The defaults read only the fit in force. A Refit, Undo or Redo puts another model in force,
+# and a refit or post-fit repair in place replaces the model's fit object (``cv._fit_in_force``);
+# a hand edit changes neither. Each model keeps the defaults of its current fit object.
 _DEFAULTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def _kept_defaults(model, term, spec, stretch):
-    """``_defaults`` for the model in force, worked out once per model object and term."""
-    kept = _DEFAULTS.setdefault(model, {})
+    """``_defaults`` for the fit in force, worked out once per fit object and term."""
+    from superglm.editor.cv import _fit_in_force
+
+    fit = _fit_in_force(model)
+    held = _DEFAULTS.get(model)
+    if held is None or held[0] is not fit:
+        held = _DEFAULTS[model] = (fit, {})
+    kept = held[1]
     if (term.name, stretch) not in kept:
         kept[term.name, stretch] = _defaults(model, term, spec, stretch)
     return copy.deepcopy(kept[term.name, stretch])
