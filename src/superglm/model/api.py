@@ -683,7 +683,9 @@ class SuperGLM:
             Offset added to the linear predictor. ``sample_weight`` does not supply an
             offset. To make a raw-count mean scale with exposure, pass
             ``offset=np.log(exposure)``. For a per-exposure response, pass exposure as
-            ``sample_weight`` without adding it again to the linear predictor.
+            ``sample_weight`` without adding it again to the linear predictor. A pandas
+            ``Series`` must match ``X``'s index in row order (otherwise ``ValueError``
+            is raised).
         tol : float, optional
             Convergence tolerance for IRLS / PIRLS, overriding constructor ``tol``
             for this call.
@@ -2734,7 +2736,8 @@ class SuperGLM:
             Eager input features with the same columns used during fitting.
         offset : NDArray or None
             Optional offset added to the linear predictor before
-            applying the inverse link.
+            applying the inverse link. A pandas ``Series`` must match
+            ``X``'s index in row order (otherwise ``ValueError`` is raised).
         random_effects : {"conditional", "population"}
             Whether to include fitted random-effect and factor-smooth
             deviations. Population prediction sets all such contributions to

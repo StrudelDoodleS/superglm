@@ -256,6 +256,33 @@ def test_diagnostics_cv_export_and_postfit_refuse_misaligned_series_offset():
             mono_model.apply_shape_postfit(X, offset=bad)
 
 
+def test_editor_session_refuses_misaligned_series_offset():
+    """EditorSession split ingestion and refit_with_edited_offset check Series offset index."""
+    from superglm.editor import EditorSession
+
+    X, y, off_arr = _make_poisson_data(n=60, seed=6)
+    model = sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]).fit(X, y, offset=off_arr)
+    aligned = pd.Series(off_arr, index=X.index)
+    reversed_s = pd.Series(off_arr[::-1], index=X.index[::-1])
+    mismatched_s = pd.Series(off_arr, index=np.arange(len(X)))
+
+    for bad in (reversed_s, mismatched_s):
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            EditorSession.from_model(model, validation_data=(X, y, None, bad))
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            EditorSession.from_model(model, train_data=(X, y, None, bad))
+
+    session = EditorSession.from_model(model, validation_data=(X, y, None, aligned))
+    session.select_levels("g", ["b"]).set_value("g", 1.1)
+    for bad in (reversed_s, mismatched_s):
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            session.refit_with_edited_offset("g", X=X, y=y, offset=bad)
+
+    refit_arr = session.refit_with_edited_offset("g", X=X, y=y, offset=off_arr)
+    refit_ser = session.refit_with_edited_offset("g", X=X, y=y, offset=aligned)
+    np.testing.assert_allclose(refit_ser.result.beta, refit_arr.result.beta, rtol=0, atol=1e-12)
+
+
 @pytest.mark.pins_behaviour
 def test_polars_frame_accepts_series_offset_positionally():
     """Pins that Polars DataFrames (which have no index) accept a pandas Series offset by position."""
