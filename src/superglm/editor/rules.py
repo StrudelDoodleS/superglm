@@ -64,6 +64,10 @@ _ADDS = (
 _KIND = "{term!r} is a {kind} spline, which takes no rule, jump or kink; choose another Kind in the Knots tool first."
 # The spline kinds a fit-time rule is not built for.
 _NO_RULES = ("ns", "cr_cardinal")
+_REFIT = (
+    "Refit first: a cap or step limit starts at numbers the fit meets, and {term!r} was fitted "
+    "as a {kind} spline."
+)
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
 # A log relativity this close to 0 is a relativity of 1 but for rounding.
@@ -138,11 +142,15 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     if source is not None and (source.polynomial_ranges or source.select or kind in _NO_RULES):
         said = _RANGES if source.polynomial_ranges else _SHRUNK if source.select else _KIND
         return {"available": False, "reason": said.format(term=name, kind=kind)}
-    stretch = not isinstance(spec, Categorical)
-    defaults = _defaults(model, term, model._specs[name], stretch)
+    stretch, fitted = not isinstance(spec, Categorical), model._specs[name]
+    fitted_kind = source_spline(fitted) and _spline_kind_name(source_spline(fitted))
+    # The defaults are read off the fit in force, on its own basis.
+    off = _ADDS if display_for(model, name).link not in ("log", "floored_log") else None
+    off = off or (_REFIT if fitted_kind in _NO_RULES else None)
+    defaults = {"cap": None} if off else _defaults(model, term, fitted, stretch)
     refused = {} if defaults["cap"] else {"cap": _FLAT_AT_ONE}
-    if display_for(model, name).link not in ("log", "floored_log"):
-        refused = dict.fromkeys(("cap", "max_step"), _ADDS.format(term=name))
+    if off:
+        refused = dict.fromkeys(("cap", "max_step"), off.format(term=name, kind=fitted_kind))
     return {
         "available": True,
         "kinds": [*(_STRETCH_KINDS if stretch else ()), "cap", *(("max_step",) if stretch else ())],
@@ -200,14 +208,14 @@ def _defaults(model, term: EditableTerm, spec, stretch: bool) -> dict[str, Any]:
         c = np.linalg.lstsq(drawn, curve, rcond=None)[0][: basis.shape[1]]
         ends = spec._knots, spec.degree, spec._lo, spec._hi
         heights = np.append(inside_coefficients(*ends, intervals=_CAP_INTERVALS)[0] @ c, curve)
-        # A degree-1 spline's slope is its value on each knot span.
-        one = spec.degree == 1
-        slopes = (
-            _slope_operator(spec._knots, 1)
-            if one
-            else refined_derivative_rows(*ends[:2], 1, *ends[2:])
-        ) @ c
-        steep = float(np.max(np.abs(slopes)))
+        # A degree-1 spline's slope is its value on each knot span; a column of one value has none.
+        if spec._lo == spec._hi:
+            slopes = np.zeros(0)
+        elif spec.degree == 1:
+            slopes = _slope_operator(spec._knots, 1) @ c
+        else:
+            slopes = refined_derivative_rows(*ends[:2], 1, *ends[2:]) @ c
+        steep = float(np.max(np.abs(slopes), initial=0.0))
         per = 1.0 if steep <= math.log(10) else _outward(math.log(10) / steep, up=False)
     sides = [None if abs(side) <= _FLAT else math.exp(side) for side in _extremes(heights)]
     cap = None if sides == [None, None] else _drawn_bounds(model, term, Constraint.fit.cap(*sides))
