@@ -675,4 +675,22 @@ test("a drag of a rule's end writes nothing until it is dropped, then stages one
   chart.send("pointermove", at(14));
   await chart.send("pointerup", at(14));
   assert.deepEqual([staged.length, staged.at(-1).rules[1].lo, picks()], [2, 14, picked]);
+
+  // The drop stages on age, but the reply must leave a newly selected feature alone.
+  await chart.send("pointerdown", at(6), end);
+  chart.send("pointermove", at(8));
+  const reply = chart.send("pointerup", at(8));
+  selected = "other";
+  await reply;
+  assert.deepEqual([staged.length, picks()], [3, picked]);
+
+  // The same switch between press and release of an end or bracket cannot pick by index.
+  const bracket = { target: { closest: () => ({ dataset: { ruleIndex: "0" } }) } };
+  for (const mark of [end, bracket]) {
+    selected = "age";
+    await chart.send("pointerdown", at(6), mark);
+    selected = "other";
+    await chart.send("pointerup", at(6));
+    assert.equal(picks(), picked);
+  }
 });

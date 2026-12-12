@@ -290,10 +290,10 @@ export function bindInteractions(context) {
         if (!movedPast(done.start, point)) letGo(context);
         return;
       case "picking":
-        if (!movedPast(done.start, point)) pickMark(context, done.mark);
+        if (!movedPast(done.start, point)) pickMark(context, done.owner, done.mark);
         return;
       case "end_pressed":
-        pickMark(context, done.mark);
+        pickMark(context, done.owner, done.mark);
         return;
       case "dragging_end": {
         const change = !stale(done) && droppedChange(done);
@@ -302,7 +302,7 @@ export function bindInteractions(context) {
         // the picked rule whose mark was dragged is picked again. Otherwise the marks go back.
         const own = pick && pick.list === done.pick.list && pick.index === done.pick.index;
         if (change && (await context.stageRules(change))) {
-          if (own) pickMark(context, { ruleIndex: pick.index, ruleList: pick.list, ruleEnd: pick.side });
+          if (own) pickMark(context, done.owner, { ruleIndex: pick.index, ruleList: pick.list, ruleEnd: pick.side });
         } else if (svg._ruleFrame) context.drawRuleDrag(svg._ruleFrame, null);
         return;
       }
@@ -471,8 +471,10 @@ function movedPast(start, point, slop = CLICK_SLOP) {
 }
 
 // A click on a rule's bracket picks the rule; on its end, a place or a cap's bound, that.
-function pickMark(context, { ruleIndex, ruleList = "rules", ruleEnd }) {
-  const pick = { term: context.selectedTerm(), index: Number(ruleIndex) };
+function pickMark(context, term, { ruleIndex, ruleList = "rules", ruleEnd }) {
+  // The user can switch features before release or while the drop is being staged.
+  if (term !== context.selectedTerm()) return;
+  const pick = { term, index: Number(ruleIndex) };
   context.actions.moveSubject(ruleEnd ? { type: "pick_end", ...pick, list: ruleList, side: ruleEnd } : { type: "pick", ...pick });
 }
 
