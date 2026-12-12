@@ -168,9 +168,18 @@ def build_case(kind: str) -> SpliceCase:
         X = X.assign(code=code)
         body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
         splice = sg.Splice.from_models(
-            body=sg.SuperLSS(body, body.mean(cat("group")), body.scale()),
-            tail=sg.SuperLSS(tail, tail.scale(cat("group")), tail.shape()),
-            exceedance=sg.SuperGLM(family="binomial", terms=[cat("code")], retain_fit_state=False),
+            body=sg.SuperLSS(
+                body, body.mean(cat("group")), body.scale(), weight_semantics="frequency"
+            ),
+            tail=sg.SuperLSS(
+                tail, tail.scale(cat("group")), tail.shape(), weight_semantics="frequency"
+            ),
+            exceedance=sg.SuperGLM(
+                family="binomial",
+                terms=[cat("code")],
+                retain_fit_state=False,
+                weight_semantics="frequency",
+            ),
             threshold=U,
         )
         return SpliceCase(_fit(splice, X, y, counts), X, y, counts)
@@ -187,13 +196,21 @@ def build_case(kind: str) -> SpliceCase:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)  # the spline shorthand's notice
             exceedance = (
-                sg.SuperGLM(family="binomial", terms=[sg.OFFSET, cat("region")])
+                sg.SuperGLM(
+                    family="binomial",
+                    terms=[sg.OFFSET, cat("region")],
+                    weight_semantics="frequency",
+                )
                 if kind == "offset_term"
-                else sg.SuperGLM(family="binomial", splines=["age"])
+                else sg.SuperGLM(family="binomial", splines=["age"], weight_semantics="frequency")
             )
         splice = sg.Splice.from_models(
-            body=sg.SuperLSS(body, body.mean(cat("group")), body.scale()),
-            tail=sg.SuperLSS(tail, tail.scale(cat("group")), tail.shape()),
+            body=sg.SuperLSS(
+                body, body.mean(cat("group")), body.scale(), weight_semantics="frequency"
+            ),
+            tail=sg.SuperLSS(
+                tail, tail.scale(cat("group")), tail.shape(), weight_semantics="frequency"
+            ),
             exceedance=exceedance,
             exceedance_offset=shift if kind == "offset_term" else None,
             threshold=U,

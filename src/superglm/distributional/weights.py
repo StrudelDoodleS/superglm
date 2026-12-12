@@ -9,7 +9,7 @@ from typing import Literal
 
 import numpy as np
 
-WeightSemantics = Literal["prior", "frequency"]
+WeightSemantics = Literal["prior", "frequency", "case"]
 WEIGHT_CONTRACT_SCHEMA = 1
 MAX_EXACT_FREQUENCY_COUNT = min(np.iinfo(np.intp).max, 2**53)
 
@@ -33,7 +33,7 @@ class WeightContract:
     semantics: WeightSemantics
 
     def __post_init__(self) -> None:
-        if self.semantics not in {"prior", "frequency"}:
+        if self.semantics not in {"prior", "frequency", "case"}:
             raise UnsupportedLikelihoodContractError(
                 f"unsupported likelihood-weight semantics: {self.semantics!r}"
             )
@@ -44,7 +44,7 @@ class WeightContract:
 
     @property
     def geometry_rule(self) -> str:
-        return "physical_rows" if self.semantics == "prior" else "replication_mass"
+        return "replication_mass" if self.semantics == "frequency" else "physical_rows"
 
     @property
     def zero_row_rule(self) -> str:
@@ -148,9 +148,9 @@ def resolve_likelihood_weights(
     input_positions = _readonly_array(np.flatnonzero(retained), dtype=np.intp)
     dropped_positions = _readonly_array(np.flatnonzero(~retained), dtype=np.intp)
     geometry_values = (
-        _readonly_array(np.ones(len(retained_values), dtype=np.float64))
-        if contract.semantics == "prior"
-        else retained_values
+        retained_values
+        if contract.semantics == "frequency"
+        else _readonly_array(np.ones(len(retained_values), dtype=np.float64))
     )
     physical_count = len(retained_values)
     root_take_map = _readonly_array(np.arange(physical_count, dtype=np.intp), dtype=np.intp)
@@ -160,7 +160,7 @@ def resolve_likelihood_weights(
         raise UnsupportedLikelihoodContractError(
             "resolved likelihood weights require a finite weight_sum"
         )
-    likelihood_count = physical_count if contract.semantics == "prior" else int(weight_sum)
+    likelihood_count = int(weight_sum) if contract.semantics == "frequency" else physical_count
     root_digest = _root_digest(
         contract,
         original_count,

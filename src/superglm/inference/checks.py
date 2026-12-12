@@ -98,7 +98,12 @@ from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
 from superglm.offset_input import offset_frame
-from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
+from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
+    FREQUENCY_WEIGHTS,
+    PRIOR_WEIGHTS,
+    model_weight_semantics,
+)
 from superglm.stats.bands import (
     _LOG_BELOW,
     _beta_tail_levels,
@@ -374,8 +379,8 @@ def _diagnostic_rows(
         return _DiagnosticRows(y, mu, eta, weights, qresid, np.arange(n, dtype=np.intp))
 
     positive = weights > 0.0
-    if weight_semantics == PRIOR_WEIGHTS:
-        # A zero prior weight is an unobserved row; it leaves the plot as it
+    if weight_semantics != FREQUENCY_WEIGHTS:
+        # A zero weight is an unobserved row; it leaves the plot as it
         # leaves the likelihood.
         if np.all(positive):
             return _DiagnosticRows(y, mu, eta, weights, qresid, np.arange(n, dtype=np.intp))
@@ -533,7 +538,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
     )
     # The branch of ``_diagnostic_rows`` that reads integer frequency weights as literal rows.
     expanded = bool(
-        weight_semantics != PRIOR_WEIGHTS
+        weight_semantics == FREQUENCY_WEIGHTS
         and not np.all(weights == 1.0)
         and np.array_equal(weights, np.rint(weights))
     )
@@ -944,7 +949,7 @@ def _dispersion_ratios(model, count: int, rng: np.random.Generator) -> NDArray |
     chi-square on the same degrees of freedom (McCullagh and Nelder 1989, section 8.3.6).
     """
     from superglm.distributions import scale_is_known
-    from superglm.solvers.dispersion import dispersion_likelihood_size
+    from superglm.solvers.dispersion import observation_count
 
     if scale_is_known(getattr(model, "_distribution")):
         return None
@@ -953,7 +958,7 @@ def _dispersion_ratios(model, count: int, rng: np.random.Generator) -> NDArray |
         weights = getattr(model, "_fit_weights", None)
         if weights is None:
             return None
-        size = dispersion_likelihood_size(weights, weight_semantics=model_weight_semantics(model))
+        size = observation_count(weights, weight_semantics=model_weight_semantics(model))
     nu = max(float(size) - float(model.result.effective_df), 1.0)
     return nu / rng.chisquare(nu, count)
 
@@ -1064,13 +1069,14 @@ def glm_null_replicates(
 
     weights = rows._input_weights
     prior = rows.weight_semantics == PRIOR_WEIGHTS
+    frequency = rows.weight_semantics == FREQUENCY_WEIGHTS
     row_scale = _row_scale(scale, rows.weights, prior=prior)
     # Row by row, a whole frequency weight is that many copies of the unit law: each of the
     # row's literal rows in ``rows`` is one, and the copies ``rows`` does not hold (a capped
     # expansion's, or a weighted row's others) are drawn by the reproductive law. A fractional
     # frequency weight's total is ``w`` times its one response, an approximation; a prior
-    # weight's is ``w y`` exactly.
-    whole = (weights == np.rint(weights)) & (not prior)
+    # weight's is ``w y`` and a case weight's is ``w`` times one unit-law draw, both exact.
+    whole = (weights == np.rint(weights)) & frequency
     left = np.where(whole, np.rint(weights) - np.bincount(rows.index, minlength=len(weights)), 0.0)
     extra = np.flatnonzero(left > 0.0)
     extra_scale = _row_scale(scale, left[extra], prior=True)
@@ -2034,7 +2040,9 @@ def _poisson_counts(family, y: NDArray, w: NDArray, weight_semantics: str) -> bo
     if weight_semantics == PRIOR_WEIGHTS:
         count = w * y
         return bool(np.all(np.abs(count - np.rint(count)) <= 4.0 * _U * np.abs(count)))
-    return bool(np.all(w == np.rint(w)) and np.all(y == np.rint(y)))
+    if weight_semantics == FREQUENCY_WEIGHTS:
+        return bool(np.all(w == np.rint(w)) and np.all(y == np.rint(y)))
+    return bool(np.all(w == 1.0) and np.all(y == np.rint(y)))
 
 
 def _bisect_logs(rises: Callable[[NDArray], NDArray], lo: NDArray, hi: NDArray) -> NDArray:
@@ -2132,10 +2140,15 @@ def _table(
     if exact:
         log_levels = _exact_log_levels(actual, expected)
     else:
+        # Under prior weights Var(w Y) = w^2 (phi / w) V(mu) = w phi V(mu); under frequency
+        # weights w copies of the unit law also sum to variance w phi V(mu). Under case weights
+        # one unit-law row scaled by w has variance w^2 phi V(mu).
         # A group's roots are divided by the power of two at its largest before squaring, an
         # exact scaling that keeps every square in range whatever the weights' unit, and the
         # group's standard deviation is scaled back after its square root.
-        root = w * dispersion_standard_deviation(w, density_scale)
+        root = w * dispersion_standard_deviation(
+            np.ones_like(w) if weight_semantics == CASE_WEIGHTS else w, density_scale
+        )
         largest = np.zeros(count)
         np.maximum.at(largest, codes, root)
         power = np.frexp(largest)[1]

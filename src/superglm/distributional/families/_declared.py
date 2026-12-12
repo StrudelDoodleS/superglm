@@ -399,9 +399,12 @@ class DeclaredScalarFamily:
         semantics = weights.provenance.contract.semantics
         if semantics == "prior" and not weights.provenance.all_unit:
             raise UnsupportedLikelihoodContractError(
-                f"{type(self).__name__} has no non-unit prior weight law; use integer frequency replication"
+                f"{type(self).__name__} is not closed under arithmetic averaging, so non-unit "
+                "prior weights have no likelihood law; use weight_semantics='case' for "
+                "fractional observation weights or weight_semantics='frequency' for integer "
+                "replication"
             )
-        if semantics not in ("frequency", "prior"):
+        if semantics not in ("frequency", "prior", "case"):
             raise UnsupportedLikelihoodContractError(
                 "unsupported declared likelihood weight semantics"
             )

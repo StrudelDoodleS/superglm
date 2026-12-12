@@ -750,7 +750,7 @@ def compile_predictors(
     resolved = _validate_resolved_weights(resolved_weights, n_observations)
     weights = resolved.values
     geometry_weight = resolved.geometry_values
-    physical_rows = resolved.provenance.contract.semantics == "prior"
+    physical_rows = resolved.provenance.contract.semantics != "frequency"
     resolved_offsets = _resolve_offsets(
         sum_offset_sources(shape_fit_offsets(predictor_tuple, X), np.arange(n_observations))
         if offsets is None

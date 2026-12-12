@@ -51,19 +51,31 @@ from superglm.distributional.row_law import (
     row_log_density,
 )
 from superglm.distributional.splice_scores import _body_layer
-from superglm.distributional.weights import WeightContract, _weight_values
+from superglm.distributional.weights import (
+    UnsupportedLikelihoodContractError,
+    WeightContract,
+    WeightSemantics,
+    _weight_values,
+)
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.model.api import SuperGLM
 from superglm.model.base import model_build_design_matrix
 from superglm.model.fit_state import edited_statistics_unavailable, fitted_lambda2
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
+from superglm.solvers.dispersion import model_weight_semantics
 from superglm.terms import TermInput
 
 _VERSION = 1
-_FREQUENCY = WeightContract("frequency")
 _METHODS = ("split", "layer")
 _PIECES = ("body", "tail", "exceedance")
+_NON_UNIT_PRIOR_MESSAGE = (
+    "Splice does not admit non-unit prior weights: reproductive prior weights assume "
+    "the observation law is closed under arithmetic averaging (dispersion phi/w), which "
+    "fails for GeneralizedParetoLSS, non-reproductive body families, and a fixed scalar "
+    "threshold u. Fit with unit weights, use weight_semantics='case' for fractional "
+    "observation weights, or use weight_semantics='frequency' for integer replication counts."
+)
 
 type _Body = GammaLS | LogNormalLS | GeneralizedGammaLSS
 type _Method = Literal["split", "layer"]
@@ -484,14 +496,101 @@ def _route(
 
 
 def _declarations(
-    family: Any, routed: Mapping[str, BoundPredictor], terms: tuple, main: str
+    family: Any,
+    routed: Mapping[str, BoundPredictor],
+    terms: tuple,
+    main: str,
+    extra_offsets: Mapping[str, Any] = MappingProxyType({}),
 ) -> tuple[BoundPredictor, ...]:
     """A declaration per parameter: the given one, else ``terms`` on ``main`` and intercepts."""
     return tuple(
         routed.get(spec.name)
-        or bind_predictor(family, spec.name, *(terms if spec.name == main else ()))
+        or bind_predictor(
+            family,
+            spec.name,
+            *(terms if spec.name == main else ()),
+            offset=extra_offsets.get(spec.name),
+        )
         for spec in family.parameters
     )
+
+
+def _merge_offsets(
+    method: _Method,
+    body: Any,
+    tail: Any,
+    routed: dict[str, dict[str, BoundPredictor]],
+    exceedance_offset: Any,
+    offsets: Mapping[str, Any] | None,
+) -> tuple[Any, dict[str, dict[str, Any]]]:
+    """Validate constructor ``offsets=`` and merge them with predictor/exceedance declarations."""
+    extra: dict[str, dict[str, Any]] = {"body": {}, "tail": {}}
+    if offsets is None:
+        return exceedance_offset, extra
+    if not isinstance(offsets, Mapping):
+        raise TypeError(
+            "offsets must be a mapping keyed by 'body.<parameter>', 'tail.<parameter>', "
+            f"or 'exceedance'; got {type(offsets).__name__}."
+        )
+    if method == "layer" and offsets.get("exceedance") is not None:
+        _refuse_layer_exceedance(method, True)
+    body_params = {spec.name for spec in body.parameters}
+    tail_params = {spec.name for spec in tail.parameters}
+    valid_order = [
+        *(f"body.{spec.name}" for spec in body.parameters),
+        *(f"tail.{spec.name}" for spec in tail.parameters),
+        *(("exceedance",) if method == "split" else ()),
+    ]
+    valid = set(valid_order)
+    unknown = [
+        key
+        for key, value in offsets.items()
+        if key not in valid and not (method == "layer" and key == "exceedance" and value is None)
+    ]
+    if unknown:
+        names = ", ".join(repr(key) for key in unknown)
+        expected = ", ".join(repr(key) for key in valid_order)
+        raise ValueError(f"unknown offsets keys {names}; expected keys from {expected}.")
+    if "exceedance" in offsets and offsets["exceedance"] is not None:
+        if exceedance_offset is not None:
+            raise ValueError(
+                "exceedance offset was given both as exceedance_offset= and in "
+                "offsets['exceedance']; declare it once."
+            )
+        exceedance_offset = offsets["exceedance"]
+    for role, family, params in (("body", body, body_params), ("tail", tail, tail_params)):
+        for param in params:
+            key = f"{role}.{param}"
+            if key not in offsets or offsets[key] is None:
+                continue
+            value = offsets[key]
+            if param in routed[role]:
+                template = routed[role][param].template
+                if template.offset is not None:
+                    raise ValueError(
+                        f"{key!r} offset was declared both on its predictor and in offsets=; "
+                        "declare it once."
+                    )
+                routed[role][param] = BoundPredictor(
+                    family, replace(template, offset=normalize_offset(value))
+                )
+            else:
+                extra[role][param] = value
+    return exceedance_offset, extra
+
+
+def _splice_weights(
+    sample_weight: ArrayLike | None, n_rows: int, contract: WeightContract
+) -> NDArray[np.float64]:
+    """Validate row weights under ``contract`` and enforce unit-only prior weights on splices."""
+    weights = _weight_values(
+        None if sample_weight is None else np.asarray(sample_weight), n_rows, contract
+    )
+    if contract.semantics == "prior":
+        positive = weights > 0.0
+        if np.any(positive) and not np.all(weights[positive] == 1.0):
+            raise UnsupportedLikelihoodContractError(_NON_UNIT_PRIOR_MESSAGE)
+    return weights
 
 
 def _glm_components(model: SuperGLM, X: FrameLike, y: NDArray, weights: NDArray | None) -> list:
@@ -532,15 +631,15 @@ def _glm_lambdas(model: SuperGLM, components: list) -> dict[str, float]:
     }
 
 
-def _frequency_copy[M: (SuperLSS, SuperGLM)](model: M) -> M:
-    """An unfitted copy of a piece that reads ``sample_weight`` as claim counts."""
+def _piece_copy[M: (SuperLSS, SuperGLM)](model: M, contract: WeightContract) -> M:
+    """An unfitted copy of a piece configured with ``contract``."""
     if isinstance(model, SuperLSS):
         copied = unfitted_clone(model)
-        copied._weight_contract = _FREQUENCY
+        copied._weight_contract = contract
         return copied
     copied = model.clone_unfitted()
-    copied._weight_semantics = "frequency"
-    copied._config = copied._config.with_value(weight_semantics="frequency")
+    copied._weight_semantics = contract.semantics
+    copied._config = copied._config.with_value(weight_semantics=contract.semantics)
     return copied
 
 
@@ -770,6 +869,7 @@ class SpliceSummary:
     fitted_share: float
     pieces: pd.DataFrame
     tables: Mapping[str, Any]
+    weight_semantics: WeightSemantics = "frequency"
 
     def __str__(self) -> str:
         source = "the exceedance model" if self.method == "split" else "the body, 1 - F_body(u)"
@@ -777,9 +877,15 @@ class SpliceSummary:
             f"{self.family} at threshold u = {self.threshold:,.6g}",
             f"Share of claims above u: observed (Kaplan-Meier) {self.observed_share:.4f}, "
             f"fitted mean of q {self.fitted_share:.4f} (q from {source})",
-            "",
-            self.pieces.to_string(),
         ]
+        if self.weight_semantics == "case":
+            lines.append(
+                "Weights: case (weighted log-likelihood sum w_i log f(y_i) on unit row laws; "
+                "model-based SEs and REML treat weights as effective information mass)"
+            )
+        elif self.weight_semantics == "prior":
+            lines.append("Weights: prior (unit weights only)")
+        lines += ["", self.pieces.to_string()]
         for role, table in self.tables.items():
             text = table.to_string() if isinstance(table, pd.DataFrame) else str(table)
             lines += ["", f"{role}:", text]
@@ -830,21 +936,49 @@ class Splice:
         The exceedance model's terms in the split method; defaults to ``terms``.
     exceedance_offset : column name or array-like, optional
         A fixed addition to the exceedance model's linear predictor, in the split method.
+    offsets : mapping of str to column name or array-like, optional
+        Ergonomic offset declarations keyed by ``"body.<parameter>"``,
+        ``"tail.<parameter>"``, or (in the split method) ``"exceedance"``.
+        Cannot duplicate an offset already declared on a ``BoundPredictor`` or
+        ``exceedance_offset``.
+    weight_semantics : {"frequency", "case", "prior"}, default="frequency"
+        How ``sample_weight`` is interpreted across all pieces:
+
+        - ``"frequency"`` (default): exact nonnegative integer replication counts;
+          a row with weight ``w`` stands for ``w`` identical independent rows.
+        - ``"case"``: nonnegative real observation weights forming the weighted
+          log-likelihood ``sum w_i log f(y_i | x_i)`` on unit single-observation
+          row laws; physical rows govern spline/bin geometry and variance sums
+          scale as ``w_i^2 Var_unit(Y_i)``. Rescale positive case weights to
+          have mean 1 (``sum(w_i) = n_pos``) when using REML smoothing or
+          model-based Hessian standard errors.
+        - ``"prior"``: unit weights only (``w in {0, 1}``). Non-unit reproductive
+          prior weights are refused because neither ``GeneralizedParetoLSS``,
+          non-reproductive body families, nor a fixed scalar threshold ``u`` is
+          closed under arithmetic averaging.
     discrete, n_bins, separation
         Passed to every piece, as on :class:`SuperLSS` and :class:`SuperGLM`.
 
     Notes
     -----
-    ``sample_weight`` is always an integer count of identical claims. The pieces are
-    fitted as copies: ``body_``, ``tail_`` and ``exceedance_`` (``None`` in the layer
-    method) are the fitted pieces, and refitting one of them outside the splice makes
-    every answer refuse until the splice is refitted. ``lambdas_`` names each smoothing
-    strength by its piece, a dot and the piece's own name, as ``"body.mean:age#wiggle"``,
-    ``"tail.scale:age#wiggle"`` or ``"exceedance.age"``, and ``lambdas=`` takes the same
-    names. Every answer takes ``X`` first and an ``offsets=`` mapping keyed by
-    ``"body.<parameter>"``, ``"tail.<parameter>"`` or ``"exceedance"`` for the new rows'
-    values of array offsets; column offsets are read from ``X``. A pickle, joblib or
-    ``copy.deepcopy`` round trip keeps the method, threshold and fitted pieces.
+    The pieces are fitted as copies: ``body_``, ``tail_`` and ``exceedance_`` (``None``
+    in the layer method) are the fitted pieces, and refitting one of them outside the
+    splice makes every answer refuse until the splice is refitted. ``lambdas_`` names
+    each smoothing strength by its piece, a dot and the piece's own name, as
+    ``"body.mean:age#wiggle"``, ``"tail.scale:age#wiggle"`` or ``"exceedance.age"``,
+    and ``lambdas=`` takes the same names. Every answer takes ``X`` first and an
+    ``offsets=`` mapping keyed by ``"body.<parameter>"``, ``"tail.<parameter>"`` or
+    ``"exceedance"`` for the new rows' values of array offsets; column offsets are read
+    from ``X``.
+
+    The threshold ``u`` is fixed on the unscaled response ``Y``. A log-link offset
+    added to a body or tail predictor shifts that piece's distribution relative to the
+    fixed scalar ``u`` (moving ``q = 1 - F_body(u)`` automatically in ``method="layer"``
+    but leaving ``q`` independent of body offsets in ``method="split"``). If the
+    threshold itself should scale multiplicatively with an index ``E_i``, fit on the
+    deflated response ``Y_i / E_i`` at the fixed scalar threshold ``u``. A pickle,
+    joblib or ``copy.deepcopy`` round trip keeps the method, threshold,
+    ``weight_semantics``, and fitted pieces.
     """
 
     def __init__(
@@ -858,6 +992,8 @@ class Splice:
         tail: GeneralizedParetoLSS | None = None,
         exceedance_terms: Sequence[TermInput] | None = None,
         exceedance_offset: str | ArrayLike | None = None,
+        offsets: Mapping[str, Any] | None = None,
+        weight_semantics: WeightSemantics = "frequency",
         discrete: bool = False,
         n_bins: int | Mapping[str, int] = 256,
         separation: Literal["warn", "error", "ignore"] = "warn",
@@ -867,11 +1003,15 @@ class Splice:
         _check_body(body)
         tail = GeneralizedParetoLSS() if tail is None else tail
         _check_tail(tail)
+        contract = WeightContract(weight_semantics)
         _refuse_layer_exceedance(method, exceedance_terms, exceedance_offset)
         routed = _route(predictors, body, tail)
+        exceedance_offset, extra_offsets = _merge_offsets(
+            method, body, tail, routed, exceedance_offset, offsets
+        )
         terms = tuple(terms)
         settings: dict[str, Any] = {
-            "weight_semantics": "frequency",
+            "weight_semantics": contract.semantics,
             "discrete": discrete,
             "n_bins": n_bins,
             "separation": separation,
@@ -885,14 +1025,22 @@ class Splice:
                 discrete=discrete,
                 n_bins=dict(n_bins) if isinstance(n_bins, Mapping) else n_bins,
                 separation=separation,
-                weight_semantics="frequency",
+                weight_semantics=contract.semantics,
             )
         self._start(
             _Config(
                 method,
                 u,
-                SuperLSS(body, *_declarations(body, routed["body"], terms, main), **settings),
-                SuperLSS(tail, *_declarations(tail, routed["tail"], terms, "scale"), **settings),
+                SuperLSS(
+                    body,
+                    *_declarations(body, routed["body"], terms, main, extra_offsets["body"]),
+                    **settings,
+                ),
+                SuperLSS(
+                    tail,
+                    *_declarations(tail, routed["tail"], terms, "scale", extra_offsets["tail"]),
+                    **settings,
+                ),
                 exceedance,
                 _ExceedanceOffset(normalize_offset(exceedance_offset)),
             )
@@ -908,14 +1056,21 @@ class Splice:
         method: Literal["split", "layer"] = "split",
         exceedance: SuperGLM | None = None,
         exceedance_offset: str | ArrayLike | None = None,
+        weight_semantics: WeightSemantics | None = None,
     ) -> Splice:
         """Build a splice from configured pieces, for settings the constructor does not take.
 
         ``body`` is a :class:`SuperLSS` with a ``GammaLS``, ``LogNormalLS`` or mean-form
         ``GeneralizedGammaLSS`` family, ``tail`` one with ``GeneralizedParetoLSS``, and
         ``exceedance`` a binomial :class:`SuperGLM`, required in the split method and
-        refused in the layer method. The splice copies them, sets
-        ``weight_semantics="frequency"`` on the copies, and fits the copies; the models
+        refused in the layer method.
+
+        All pieces must declare the same ``weight_semantics``. When ``weight_semantics``
+        is omitted: if every piece carries the default ``"prior"``, the splice copies read
+        weights as integer replication counts (``"frequency"``), matching
+        :class:`Splice`; otherwise the shared ``"frequency"`` or ``"case"`` contract is
+        preserved. Pass ``weight_semantics="prior"`` (or ``"frequency"`` / ``"case"``)
+        explicitly to require and validate that exact contract on every piece. The models
         passed are never fitted or changed, and a fitted model is read as configuration
         only.
         """
@@ -943,14 +1098,40 @@ class Splice:
                 f"got {type(exceedance).__name__}. Pass method='layer' to read P(Y > u) from "
                 "the body instead."
             )
+        piece_semantics = {
+            "body": body.weight_semantics,
+            "tail": tail.weight_semantics,
+            **(
+                {"exceedance": model_weight_semantics(exceedance)} if exceedance is not None else {}
+            ),
+        }
+        unique_semantics = set(piece_semantics.values())
+        if len(unique_semantics) != 1:
+            details = ", ".join(f"{name}={sem!r}" for name, sem in piece_semantics.items())
+            raise ValueError(
+                f"from_models requires every piece to share one weight_semantics; got {details}. "
+                "Build all pieces with the same weight_semantics."
+            )
+        shared = next(iter(unique_semantics))
+        if weight_semantics is None:
+            target_contract = WeightContract("frequency" if shared == "prior" else shared)
+        else:
+            target_contract = WeightContract(weight_semantics)
+            if shared != target_contract.semantics:
+                details = ", ".join(f"{name}={sem!r}" for name, sem in piece_semantics.items())
+                raise ValueError(
+                    f"from_models received weight_semantics={target_contract.semantics!r}, "
+                    f"but pieces declare {details}. Build all pieces with "
+                    f"weight_semantics={target_contract.semantics!r}."
+                )
         splice = cls.__new__(cls)
         splice._start(
             _Config(
                 method,
                 u,
-                _frequency_copy(body),
-                _frequency_copy(tail),
-                None if exceedance is None else _frequency_copy(exceedance),
+                _piece_copy(body, target_contract),
+                _piece_copy(tail, target_contract),
+                None if exceedance is None else _piece_copy(exceedance, target_contract),
                 _ExceedanceOffset(normalize_offset(exceedance_offset)),
             )
         )
@@ -997,6 +1178,15 @@ class Splice:
     def method(self) -> Literal["split", "layer"]:
         """``"split"`` or ``"layer"``."""
         return self._config.method
+
+    @property
+    def _weight_contract(self) -> WeightContract:
+        return self._config.body._weight_contract
+
+    @property
+    def weight_semantics(self) -> WeightSemantics:
+        """How ``sample_weight`` is read: ``"frequency"``, ``"case"``, or ``"prior"``."""
+        return self._config.body._weight_contract.semantics
 
     def _published(self) -> _Fitted:
         state = self._state
@@ -1177,7 +1367,7 @@ class Splice:
         weights = None
         positions = np.arange(len(frame))
         if sample_weight is not None:
-            weights = _weight_values(np.asarray(sample_weight), len(frame), _FREQUENCY)
+            weights = _splice_weights(sample_weight, len(frame), self._weight_contract)
             if np.any(weights == 0):
                 positions = np.flatnonzero(weights > 0)
                 y = unvalidated_response(y, family=config.body.family, n_rows=len(frame))
@@ -1264,15 +1454,17 @@ class Splice:
                 "body", config.body, body_rows, np.minimum(loss, u), censored=body_censored
             )
             # q is the body's own survival at u, also on the rows its fit left out.
-            sources = {
-                predictor.name: [
-                    _kept_offset(frame, predictor.name, source, positions)
+            array_sources = {
+                predictor.name: tuple(
+                    _shaped(source, frame, predictor.name)
                     for source in sources_of(predictor)
                     if not isinstance(source, str)
-                ]
+                )
                 for predictor in config.body._predictors
             }
-            given = {name: np.sum(own, axis=0) for name, own in sources.items() if own}
+            given = sum_offset_sources(
+                {name: own for name, own in array_sources.items() if own}, positions
+            )
             q = _survival(body, rows_X, given, u)
         tail = piece("tail", config.tail, tail_rows, loss[tail_rows] - u, censored=right[tail_rows])
         pieces = {"body": (body_rows, body_censored), "tail": (tail_rows, right[tail_rows])}
@@ -1358,7 +1550,7 @@ class Splice:
             )
         counts = np.ones(len(frame))
         if sample_weight is not None:
-            counts = _weight_values(np.asarray(sample_weight), len(frame), _FREQUENCY)
+            counts = _splice_weights(sample_weight, len(frame), self._weight_contract)
         # q is read where the piece that sets it was fitted: every row of positive count.
         rows = record.piece_rows("exceedance" if self.method == "split" else "body")
         if not np.array_equal(np.flatnonzero(counts > 0), rows):
@@ -1662,9 +1854,7 @@ class Splice:
         n = len(frame)
         for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
             _aligned(frame, values, name)
-        counts = _weight_values(
-            None if sample_weight is None else np.asarray(sample_weight), n, _FREQUENCY
-        )
+        counts = _splice_weights(sample_weight, n, self._weight_contract)
         positions = np.flatnonzero(counts > 0)
         response = np.asarray(unvalidated_response(y, family=self._config.body.family, n_rows=n))
         response = np.asarray(response[positions], dtype=np.float64)
@@ -1942,9 +2132,23 @@ class Splice:
             counts * rows.response, counts * mean, binning.codes, n_groups=width
         )
         variance = splice_variance(rows.law, self.threshold)
+        semantics = self.weight_semantics
         with np.errstate(invalid="ignore", over="ignore"):
-            total = np.bincount(binning.codes, weights=counts * variance, minlength=width)
-            error = np.sqrt(total) / np.abs(expected)
+            if semantics == "frequency":
+                total = np.bincount(binning.codes, weights=counts * variance, minlength=width)
+                total_sd = np.sqrt(total)
+            else:
+                largest = np.zeros(width, dtype=np.float64)
+                np.maximum.at(largest, binning.codes, counts)
+                power = np.where(largest > 0.0, np.frexp(largest)[1] - 1, 0)
+                scaled_counts = np.ldexp(counts, -power[binning.codes])
+                scaled_var = np.bincount(
+                    binning.codes,
+                    weights=scaled_counts * scaled_counts * variance,
+                    minlength=width,
+                )
+                total_sd = np.ldexp(np.sqrt(scaled_var), power)
+            error = total_sd / np.abs(expected)
         return ActualExpected(
             covariate=str(label),
             edges=None if binning.edges is None else readonly(binning.edges),
@@ -1957,7 +2161,7 @@ class Splice:
             ratio=readonly(ratio),
             ratio_se=readonly(error),
             variance_law="family",
-            weight_semantics="frequency",
+            weight_semantics=semantics,
         )
 
     def compare(self, other: Any, X: FrameLike, y: ArrayLike, **kwargs: Any) -> Any:
@@ -2038,6 +2242,7 @@ class Splice:
             record.fitted_share,
             pieces,
             tables,
+            self.weight_semantics,
         )
 
     def distribution_curve(

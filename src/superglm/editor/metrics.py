@@ -20,7 +20,7 @@ from superglm.editor.lss.availability import unavailable_evidence
 from superglm.editor.lss.validation import RowScores, lss_dataset_scores
 from superglm.editor.lss.view import is_lss
 from superglm.editor.splice.view import is_splice
-from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
+from superglm.solvers.dispersion import model_weight_semantics, observation_count
 from superglm.solvers.working_rows import pearson_chi2
 
 METRIC_LABELS = {
@@ -240,6 +240,7 @@ def _paired_scores(
     aggregation mass. ``None`` (score them again through ``compare``) unless both models
     scored the same rows under the same weights and family, every score finite."""
     from superglm.distributional.checks.compare import _paired_summary
+    from superglm.evaluation._moments import PairedUnits, paired_summary
 
     if edited is None or reference is None:
         return None
@@ -251,6 +252,7 @@ def _paired_scores(
     )
     if not shared or (edited.crps is None) != (reference.crps is None):
         return None
+    case_weighted = edited.semantics == "case"
     found = {}
     for metric in ("log_score", "crps"):
         a, b = getattr(edited, metric), getattr(reference, metric)
@@ -258,7 +260,15 @@ def _paired_scores(
             continue
         if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
             return None
-        found[metric] = _paired(_paired_summary(a - b, edited.aggregation_mass), None)
+        diff = a - b
+        if case_weighted:
+            summary = paired_summary(
+                diff,
+                PairedUnits(edited.aggregation_mass, np.ones(diff.size, dtype=np.float64)),
+            )
+        else:
+            summary = _paired_summary(diff, edited.aggregation_mass)
+        found[metric] = _paired(summary, None)
     return found
 
 
@@ -413,7 +423,7 @@ def _compute_metrics(
     mu = np.asarray(predicted, dtype=np.float64).ravel()
     family = model._distribution
     edf = float(model.result.effective_df)
-    likelihood_size = dispersion_likelihood_size(
+    likelihood_size = observation_count(
         w,
         weight_semantics=model_weight_semantics(model),
     )

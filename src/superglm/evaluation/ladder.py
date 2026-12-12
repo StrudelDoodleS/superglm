@@ -269,7 +269,8 @@ def score_ladder(
         censored=censored,
         sample_weight=sample_weight,
     )
-    units = PairedUnits(mass, mass)
+    obs_mass = scored[0].observation_mass
+    units = PairedUnits(mass, obs_mass)
     means = [paired_summary(score.values, units)["mean_diff"] for score in scored]
     order = sorted(range(len(names)), key=lambda index: means[index])
     best = scored[order[0]].values
@@ -296,7 +297,7 @@ def score_ladder(
     return ScoreLadder(
         rungs=tuple(rungs),
         level=float(level),
-        n_observations=int(np.sum(mass, dtype=np.float64)),
+        n_observations=int(np.sum(obs_mass, dtype=np.float64)),
         # What the scores read: bounds that leave every row complete are no bounds.
         bounded=any(score.rows.bounds is not None for score in scored),
     )

@@ -438,11 +438,16 @@ class SuperLSS:
         and ``re`` for a random effect. An empty helper call declares an
         intercept-only predictor. Every parameter must be declared exactly
         once, in any order. Unpack a sequence of declarations with ``*``.
-    weight_semantics : {"prior", "frequency"}, default="prior"
+    weight_semantics : {"prior", "frequency", "case"}, default="prior"
         Meaning of ``sample_weight`` during fitting and scoring. Prior
-        weights describe precision under the family's observation law;
-        frequency weights count repeated observations. Families without a
-        prior-weight law require unit prior weights or frequency weights.
+        weights enter the observation law of a reproductive exponential
+        dispersion model (dispersion ``phi / w``); frequency weights count
+        literal integer replications; case weights form the weighted
+        log-likelihood ``sum w_i log f(y_i | x_i)`` on unit single-observation
+        row laws with arbitrary nonnegative real weights (rescale positive case
+        weights to mean 1 so ``sum(w) = n_pos`` when using REML smoothing or
+        model-based Hessian standard errors). Families not closed under
+        arithmetic averaging accept ``"prior"`` only at unit weights.
     discrete : bool, default=False
         Use grouped marginal designs and row chunks during fitting. This can
         reduce design memory, but it does not make fitting out of core.
@@ -507,7 +512,7 @@ class SuperLSS:
         family: DistributionalFamily,
         /,
         *predictors: BoundPredictor,
-        weight_semantics: Literal["prior", "frequency"] = "prior",
+        weight_semantics: Literal["prior", "frequency", "case"] = "prior",
         discrete: bool = False,
         n_bins: int | Mapping[str, int] = 256,
         separation: Literal["warn", "error", "ignore"] = "warn",
@@ -1657,13 +1662,14 @@ class SuperLSS:
         return sample_weight
 
     def _refuse_frequency_row_law(self, sample_weight: NDArray | None) -> None:
-        """Refuse a frequency weight where the builder has only a row-law slot."""
+        """Refuse a non-prior weight where the builder has only a row-law slot."""
         if sample_weight is not None and self._weight_contract.semantics != "prior":
+            semantics = self._weight_contract.semantics
             raise ValueError(
-                "under frequency semantics a sample_weight is replication, not part of a "
-                "row's law, and this method has nowhere to put it: the predictive law of a "
-                "row is its unit-weight one.  Expand the replicated rows, or declare "
-                "weight_semantics='prior' if the weight is an exposure."
+                f"under {semantics} semantics a sample_weight is not part of a row's own "
+                "law, and this method has nowhere to put it: the predictive law of a row is "
+                "its unit-weight one. Pass sample_weight=None to evaluate the unit row law, "
+                "or declare weight_semantics='prior' if the weight is a reproductive precision."
             )
 
     def _term_training_frame(

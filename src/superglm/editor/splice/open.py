@@ -379,7 +379,7 @@ def open_splice_pieces(
         validation_data=validation_data,
         test_data=test_data,
         family=state.body.family,
-        weight_semantics="frequency",
+        weight_semantics=splice.weight_semantics,
         offset_parameters=accepted,
     )
     train = splits["train"]

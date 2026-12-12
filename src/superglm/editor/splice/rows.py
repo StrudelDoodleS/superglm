@@ -34,6 +34,16 @@ COUNTS = (
     "whole number of rows, zero or more, with at least one row counted. Pass whole counts, as "
     "the splice was fitted with, or the split without counts."
 )
+CASE_WEIGHTS = (
+    "The {split} split cannot be scored with its weights: case weights must be finite and "
+    "nonnegative, with at least one positive weight. Pass valid case weights, or the split "
+    "without weights."
+)
+PRIOR_WEIGHTS = (
+    "The {split} split cannot be scored with its weights: a splice under prior weight semantics "
+    "admits unit weights (0 or 1) only, with at least one row of weight 1. Pass unit weights, "
+    "or fit under case or replication weight semantics."
+)
 AMOUNTS = (
     "The {split} split cannot be scored: {rows:,} of its counted rows hold an amount that is not "
     "a positive number, and a splice reads only positive amounts. Remove those rows from the "
@@ -144,15 +154,22 @@ def splice_rows_reason(model: Any, dataset: Any, fitted: Any = None) -> str | No
             return ORDER.format(split=split, what=what)
     contract = fitted.fit_state.weight_contract
     try:
-        counted = resolve_likelihood_weights(
+        resolved = resolve_likelihood_weights(
             dataset.sample_weight, n_observations=len(frame), contract=contract
-        ).input_positions
+        )
     except LikelihoodWeightError:
         left_out = getattr(dataset, "left_out", None)
         # Every counted row left out as one some piece cannot read (``levels.readable_split``).
         if left_out is not None and not np.any(np.asarray(dataset.sample_weight) > 0):
             return left_out
+        if contract.semantics == "case":
+            return CASE_WEIGHTS.format(split=split)
+        if contract.semantics == "prior":
+            return PRIOR_WEIGHTS.format(split=split)
         return COUNTS.format(split=split)
+    if contract.semantics == "prior" and not resolved.provenance.all_unit:
+        return PRIOR_WEIGHTS.format(split=split)
+    counted = resolved.input_positions
     try:
         amounts = _counted_amounts(splice, dataset, counted)
     except (TypeError, ValueError, OverflowError):

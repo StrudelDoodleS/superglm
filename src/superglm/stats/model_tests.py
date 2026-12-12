@@ -7,6 +7,7 @@ and Vuong's non-nested model comparison test (1989).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,7 @@ import scipy.linalg
 
 from superglm._roundoff import UNIT_ROUNDOFF
 from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
     PRIOR_WEIGHTS,
     dispersion_likelihood_size,
     model_weight_semantics,
@@ -120,10 +122,14 @@ def _log_likelihood_spread(ll_a: NDArray, ll_b: NDArray, measure: NDArray) -> fl
     """
     carried = measure > 0.0
     mass = measure[carried]
+    max_m = float(np.max(mass)) if mass.size else 0.0
+    if max_m > 0.0 and np.isfinite(max_m):
+        mass = np.ldexp(mass, -math.frexp(max_m)[1])
+    total = float(np.sum(mass))
     spread = 0.0
     for ll in (ll_a[carried], ll_b[carried]):
-        centre = float(np.sum(mass * ll)) / float(np.sum(mass))
-        spread += float(np.sum(mass * np.abs(ll - centre))) / float(np.sum(mass))
+        centre = float(np.sum(mass * ll)) / total
+        spread += float(np.sum(mass * np.abs(ll - centre))) / total
     return spread
 
 
@@ -763,6 +769,42 @@ def vuong_test(
         mean_m = float(np.mean(d))
         omega = float(np.std(d, ddof=1))
         likelihood_size = float(n)
+    elif contract_a == CASE_WEIGHTS and contract_b == CASE_WEIGHTS:
+        case_weights, total_weight = _frequency_weights(sample_weight, n)
+        evaluated_weights = measure = case_weights
+        ll_a = _per_obs_log_likelihood(
+            model_a, X, y_arr, offset, measure=case_weights, what=_VUONG_A
+        )
+        ll_b = _per_obs_log_likelihood(
+            model_b, X, y_arr, offset, measure=case_weights, what=_VUONG_B
+        )
+        d = ll_a - ll_b
+        carried = case_weights > 0.0
+        n_carried = int(np.count_nonzero(carried))
+        if n_carried <= 1:
+            raise ValueError("Vuong test requires an effective likelihood size greater than one")
+        w_c = case_weights[carried]
+        d_c = d[carried]
+        # Scale weights and deviations by exact powers of two before squaring so
+        # extreme weight scales (e.g. 1e-170 or 1e160) never underflow or overflow.
+        w_exp = math.frexp(float(np.max(w_c)))[1]
+        w_scaled = np.ldexp(w_c, -w_exp)
+        total_scaled = float(np.sum(w_scaled, dtype=np.float64))
+        mean_m = float(np.sum(w_scaled * d_c, dtype=np.float64) / total_scaled)
+        diff = d_c - mean_m
+        max_diff = float(np.max(np.abs(diff)))
+        likelihood_size = float(n_carried)
+        if max_diff == 0.0:
+            se_mean = 0.0
+        else:
+            d_exp = math.frexp(max_diff)[1]
+            diff_scaled = np.ldexp(diff, -d_exp)
+            se_scaled = float(
+                np.sqrt((n_carried / (n_carried - 1.0)) * np.sum((w_scaled * diff_scaled) ** 2))
+                / total_scaled
+            )
+            se_mean = float(math.ldexp(se_scaled, d_exp))
+        omega = float(np.sqrt(likelihood_size) * se_mean)
     else:
         frequency_weights, likelihood_size = _frequency_weights(sample_weight, n)
         evaluated_weights = measure = frequency_weights

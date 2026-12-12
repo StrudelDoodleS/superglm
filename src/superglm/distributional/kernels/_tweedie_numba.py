@@ -1885,7 +1885,7 @@ def _tweedie_third_predictor_rows(
             and _THIRD_ROW_LOW <= row_weight <= _THIRD_ROW_HIGH
         ):
             return False
-        if weight_mode != 0 and (
+        if weight_mode == 1 and (
             row_weight != math.floor(row_weight) or row_weight > _MAX_EXACT_COUNT
         ):
             return False

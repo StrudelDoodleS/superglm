@@ -696,11 +696,14 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         Falls back to ``"first"`` when ``sample_weight`` is not provided.
     offset : str, int, list, or None
         Offset column(s) by name or index, summed and excluded from features.
-    weight_semantics : {"prior", "frequency"}
+    weight_semantics : {"prior", "frequency", "case"}
         What ``sample_weight`` says about a row. ``"prior"`` (default) reads it
         as a precision, ``Var(Y_i) = phi V(mu_i) / w_i``; ``"frequency"`` reads
-        it as a replication count, where an integer weight is exactly a
-        repeated row. Passed through to :class:`~superglm.SuperGLM`.
+        it as a replication count, where an integer weight is equivalent to a
+        repeated row; ``"case"`` reads it as a nonnegative real observation
+        weight in ``sum_i w_i log f_unit(y_i | x_i)`` (rescale positive case
+        weights to mean 1 for REML or penalized fits). Passed through to
+        :class:`~superglm.SuperGLM`.
     terms : list of term declarations or None
         Keyword only. The model's terms as one list, passed through to
         :class:`~superglm.SuperGLM` as ``terms=``. Mutually exclusive with
@@ -728,7 +731,7 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         degree: int = 3,
         categorical_base: str = "most_exposed",
         offset: str | int | list[str | int] | None = None,
-        weight_semantics: Literal["prior", "frequency"] = "prior",
+        weight_semantics: Literal["prior", "frequency", "case"] = "prior",
         *,
         terms: list[TermInput] | None = None,
         smoothing: Literal["fixed", "reml"] = "fixed",
@@ -911,11 +914,14 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         Offset column(s) by name or index, summed and excluded from features.
     threshold : float, default 0.5
         Classification probability threshold for ``predict()``.
-    weight_semantics : {"prior", "frequency"}
+    weight_semantics : {"prior", "frequency", "case"}
         What ``sample_weight`` says about a row. ``"prior"`` (default) reads it
         as a precision, ``Var(Y_i) = phi V(mu_i) / w_i``; ``"frequency"`` reads
-        it as a replication count, where an integer weight is exactly a
-        repeated row. Passed through to :class:`~superglm.SuperGLM`.
+        it as a replication count, where an integer weight is equivalent to a
+        repeated row; ``"case"`` reads it as a nonnegative real observation
+        weight in ``sum_i w_i log f_unit(y_i | x_i)`` (rescale positive case
+        weights to mean 1 for REML or penalized fits). Passed through to
+        :class:`~superglm.SuperGLM`.
     terms : list of term declarations or None
         Keyword only. The model's terms as one list, passed through to
         :class:`~superglm.SuperGLM` as ``terms=``. Mutually exclusive with
@@ -943,7 +949,7 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         categorical_base: str = "most_exposed",
         offset: str | int | list[str | int] | None = None,
         threshold: float = 0.5,
-        weight_semantics: Literal["prior", "frequency"] = "prior",
+        weight_semantics: Literal["prior", "frequency", "case"] = "prior",
         *,
         terms: list[TermInput] | None = None,
         smoothing: Literal["fixed", "reml"] = "fixed",

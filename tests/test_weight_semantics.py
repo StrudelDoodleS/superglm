@@ -827,7 +827,7 @@ class TestTweediePowerProfileRefusesWhatItCannotHonour:
 
 class TestDeclaration:
     def test_an_unrecognised_contract_names_both_options(self):
-        with pytest.raises(ValueError, match="'prior' or 'frequency'"):
+        with pytest.raises(ValueError, match="'prior', 'frequency', or 'case'"):
             SuperGLM(family=Gamma(), weight_semantics="analytic")
 
     def test_the_resolved_contract_travels_with_the_configuration(self):

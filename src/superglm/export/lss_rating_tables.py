@@ -92,10 +92,19 @@ def _family_notes(family: str, model: object) -> tuple[str, ...]:
     """
     if family != "TweedieLSS":
         return ()
-    if getattr(model, "weight_semantics", "prior") == "frequency":
+    semantics = getattr(model, "weight_semantics", "prior")
+    if semantics == "frequency":
         rate, weight = (
             "mean^(2 - p) / (dispersion * (2 - p))",
             (" A frequency weight counts repeated rows and leaves each row's chance as it is."),
+        )
+    elif semantics == "case":
+        rate, weight = (
+            "mean^(2 - p) / (dispersion * (2 - p))",
+            (
+                " A case weight scales each row's likelihood contribution and leaves each row's"
+                " chance as it is."
+            ),
         )
     else:
         rate, weight = (

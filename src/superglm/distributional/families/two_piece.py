@@ -210,6 +210,7 @@ def _certified_second_direction(
 TwoPieceRowLaw = Literal[
     "unit-prior-explicitly-equals-frequency/v1",
     "two-piece-epsilon-skew-literal-replication/v1",
+    "two-piece-epsilon-skew-case-weighted/v1",
 ]
 _HALF_LOG_TWO_PI = 0.5 * math.log(2.0 * math.pi)
 # The location curvature jumps at the join (``location_join_jumps``).
@@ -317,9 +318,7 @@ class TwoPieceLikelihoodPlan:
         if not self.observation.is_complete:
             return CarrierRounding(carrier, np.zeros_like(carrier), 0)
         multiplier = (
-            self.weights.values
-            if self.weights.provenance.contract.semantics == "frequency"
-            else 1.0
+            self.weights.values if self.weights.provenance.contract.semantics != "prior" else 1.0
         )
         scale = carrier_rounding_scale(carrier, multiplier, 2.0 * abs(_HALF_LOG_TWO_PI))
         return CarrierRounding(carrier, scale, LOG_ERROR_UNITS)
@@ -337,8 +336,8 @@ class TwoPieceLikelihoodPlan:
 
     @property
     def multiplier(self) -> NDArray[np.float64]:
-        """The replication mass per row: the weights under frequency, ones under unit prior."""
-        if self.row_law == "two-piece-epsilon-skew-literal-replication/v1":
+        """The log-likelihood multiplier per row: weights under frequency or case, ones under unit prior."""
+        if self.row_law != "unit-prior-explicitly-equals-frequency/v1":
             return self.weights.values
         return np.ones_like(self.weights.values)
 
@@ -360,13 +359,17 @@ def _resolved_multiplier(
     if semantics == "prior":
         if not weights.provenance.all_unit:
             raise UnsupportedLikelihoodContractError(
-                f"{family_name} is not a reproductive family, so non-unit prior weights have "
-                "no likelihood law; fit claim-level rows, carry exposure through offsets, or "
-                "use weight_semantics='frequency' for integer replication"
+                f"{family_name} is not closed under arithmetic averaging (not a reproductive "
+                "family), so non-unit prior weights have no likelihood law; fit "
+                "observation-level rows, carry scaling through offsets, use "
+                "weight_semantics='case' for fractional observation weights, or use "
+                "weight_semantics='frequency' for integer replication"
             )
         return "unit-prior-explicitly-equals-frequency/v1", np.ones_like(weights.values)
     if semantics == "frequency":
         return "two-piece-epsilon-skew-literal-replication/v1", weights.values
+    if semantics == "case":
+        return "two-piece-epsilon-skew-case-weighted/v1", weights.values
     raise UnsupportedLikelihoodContractError(  # pragma: no cover - resolution owns this branch
         f"{family_name} does not support the resolved likelihood-weight contract"
     )

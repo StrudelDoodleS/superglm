@@ -15,7 +15,7 @@ from scipy.special import digamma, gammaln, polygamma, zeta
 
 from superglm._tweedie import TweedieRows, solve_log_phi
 from superglm._utils import declared
-from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
+from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
 
 _GAMMA_ASYMPTOTIC_SHAPE = 100.0
 
@@ -130,9 +130,10 @@ class GammaScaleProfileData:
             raise ValueError(
                 "Gamma scale sufficient statistics must be finite with positive weight"
             )
-        if self.weight_semantics not in (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS):
+        if self.weight_semantics not in (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS, CASE_WEIGHTS):
             raise ValueError(
-                f"weight_semantics must be 'prior' or 'frequency', got {self.weight_semantics!r}"
+                "weight_semantics must be 'prior', 'frequency', or 'case', "
+                f"got {self.weight_semantics!r}"
             )
         if self.weight_semantics == PRIOR_WEIGHTS and (
             self.distinct_weight is None or self.weight_multiplicity is None
@@ -175,14 +176,14 @@ class GammaScaleProfileData:
 
     def saturated_normalizer(self, shape: float) -> float:
         """Return the shape-dependent part of the saturated log-likelihood."""
-        if self.weight_semantics == FREQUENCY_WEIGHTS:
+        if self.weight_semantics != PRIOR_WEIGHTS:
             return self.sum_weight * _gamma_saturated_normalizer(shape)
         argument, _ = self._row_arguments(shape)
         return self._weighted_total(_gamma_saturated_normalizer_array(argument, assume_sorted=True))
 
     def saturated_log_shape_score(self, shape: float) -> float:
         """Return ``k d(l_sat)/dk``, the saturated arm of the log-shape score."""
-        if self.weight_semantics == FREQUENCY_WEIGHTS:
+        if self.weight_semantics != PRIOR_WEIGHTS:
             return self.sum_weight * _shape_times_log_minus_digamma(shape)
         argument, _ = self._row_arguments(shape)
         return self._weighted_total(
@@ -196,7 +197,7 @@ class GammaScaleProfileData:
         stays near ``1`` as the shape vanishes and near ``sum(w)/2`` as it
         grows. The frequency arm keeps its own association of the expansions.
         """
-        if self.weight_semantics == FREQUENCY_WEIGHTS:
+        if self.weight_semantics != PRIOR_WEIGHTS:
             sum_weight = self.sum_weight
             if shape < 1.0e-4:
                 zeta_2 = np.pi**2 / 6.0
@@ -232,9 +233,9 @@ def prepare_gamma_reml_scale_data(
     weight_semantics: str,
 ) -> GammaScaleProfileData:
     """Validate rows once and reduce them to Gamma saturated-likelihood statistics."""
-    if weight_semantics not in (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS):
+    if weight_semantics not in (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS, CASE_WEIGHTS):
         raise ValueError(
-            f"weight_semantics must be 'prior' or 'frequency', got {weight_semantics!r}",
+            f"weight_semantics must be 'prior', 'frequency', or 'case', got {weight_semantics!r}",
         )
     y = np.asarray(y, dtype=np.float64)
     sample_weight = np.asarray(sample_weight, dtype=np.float64)
@@ -247,7 +248,7 @@ def prepare_gamma_reml_scale_data(
         or np.any(sample_weight < 0.0)
     ):
         raise ValueError("Gamma scale profiling requires positive y and non-negative weights")
-    if weight_semantics == FREQUENCY_WEIGHTS:
+    if weight_semantics != PRIOR_WEIGHTS:
         with np.errstate(over="ignore", invalid="ignore"):
             sum_weight = float(np.sum(sample_weight, dtype=np.float64))
             sum_weight_log_y = float(np.sum(sample_weight * np.log(y), dtype=np.float64))
@@ -257,7 +258,7 @@ def prepare_gamma_reml_scale_data(
             sum_weight=sum_weight,
             # Elementwise reduction avoids BLAS thread-launch overhead here.
             sum_weight_log_y=sum_weight_log_y,
-            weight_semantics=FREQUENCY_WEIGHTS,
+            weight_semantics=weight_semantics,
         )
     # A zero prior weight is a row of infinite variance: it leaves the
     # likelihood and the residual d.f. (log Gamma(0) is not finite).
@@ -290,11 +291,11 @@ def gaussian_saturated_log_weight(sample_weight: NDArray, *, weight_semantics: s
     a weight replicates a unit-weight row, so the term is zero and no weight is
     read.  The likelihood size is ``dispersion_likelihood_size``'s.
     """
-    if weight_semantics not in (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS):
+    if weight_semantics not in (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS, CASE_WEIGHTS):
         raise ValueError(
-            f"weight_semantics must be 'prior' or 'frequency', got {weight_semantics!r}",
+            f"weight_semantics must be 'prior', 'frequency', or 'case', got {weight_semantics!r}",
         )
-    if weight_semantics == FREQUENCY_WEIGHTS:
+    if weight_semantics != PRIOR_WEIGHTS:
         return 0.0
     weights = np.asarray(sample_weight, dtype=np.float64)
     return float(0.5 * np.sum(np.log(weights[weights > 0.0]), dtype=np.float64))
@@ -743,7 +744,19 @@ def profile_gamma_reml_scale(
 
     likelihood_size = profile_data.sum_weight
     if 2.0 * likelihood_size <= penalty_nullity:
-        raise ValueError("Gamma REML scale profile has no finite interior optimum")
+        hint = (
+            f" Under weight_semantics='case', REML requires 2 * sum(sample_weight) > M_p "
+            f"(got sum(sample_weight)={likelihood_size:g}, M_p={penalty_nullity:g}); "
+            "rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+            "before calling fit_reml()."
+            if profile_data.weight_semantics == CASE_WEIGHTS
+            else ""
+        )
+        raise ValueError(
+            f"Gamma REML scale profile has no finite interior optimum.{hint}"
+            if hint
+            else "Gamma REML scale profile has no finite interior optimum"
+        )
 
     is_prior = profile_data.weight_semantics == PRIOR_WEIGHTS
     if is_prior:
@@ -819,7 +832,7 @@ def prepare_tweedie_reml_scale_data(
     """
     y = np.asarray(y, dtype=np.float64)
     sample_weight = np.asarray(sample_weight, dtype=np.float64)
-    frequency = weight_semantics == FREQUENCY_WEIGHTS
+    frequency = weight_semantics != PRIOR_WEIGHTS
     if not frequency and np.any(sample_weight[y > 0.0] <= 0.0):
         raise ValueError("Tweedie scale profiling requires strictly positive prior weights")
     rows = TweedieRows.profile(y, sample_weight, float(power), frequency=frequency)
@@ -881,6 +894,14 @@ class GaussianScaleProfile:
         )
 
     def profile(self, penalized_deviance: float, penalty_nullity: float) -> ProfiledScaleTerm:
+        if self.weight_semantics == CASE_WEIGHTS and self.likelihood_size - penalty_nullity <= 0.0:
+            raise ValueError(
+                "Gaussian REML profile requires positive residual likelihood size: "
+                f"under weight_semantics='case', REML requires sum(sample_weight) > M_p "
+                f"(got sum(sample_weight)={self.likelihood_size:g}, M_p={penalty_nullity:g}). "
+                "Rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+                "before calling fit_reml()."
+            )
         return profile_gaussian_reml_scale(
             penalized_deviance,
             self.likelihood_size,
@@ -889,6 +910,14 @@ class GaussianScaleProfile:
         )
 
     def phi(self, penalized_deviance: float, penalty_nullity: float) -> float:
+        if self.weight_semantics == CASE_WEIGHTS and self.likelihood_size - penalty_nullity <= 0.0:
+            raise ValueError(
+                "Gaussian REML profile requires positive residual likelihood size: "
+                f"under weight_semantics='case', REML requires sum(sample_weight) > M_p "
+                f"(got sum(sample_weight)={self.likelihood_size:g}, M_p={penalty_nullity:g}). "
+                "Rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+                "before calling fit_reml()."
+            )
         # The closed form, without the derivative only a REML search reads.
         return gaussian_reml_scale_phi(penalized_deviance, self.likelihood_size, penalty_nullity)
 
@@ -901,8 +930,21 @@ class TweedieScaleProfile:
     """The Tweedie dispersion's REML profile on one fit's positive rows."""
 
     rows: TweedieRows
+    weight_semantics: str = PRIOR_WEIGHTS
 
     def profile(self, penalized_deviance: float, penalty_nullity: float) -> ProfiledScaleTerm:
+        if (
+            self.weight_semantics == CASE_WEIGHTS
+            and 2.0 * self.rows.size <= (self.rows.p - 1.0) * penalty_nullity
+        ):
+            raise ValueError(
+                "Tweedie dispersion profile has no finite interior optimum: "
+                "under weight_semantics='case', REML requires "
+                f"2 * sum(sample_weight) > (p - 1) * M_p (got sum(sample_weight)={self.rows.size:g}, "
+                f"p={self.rows.p:g}, M_p={penalty_nullity:g}). "
+                "Rescale positive case weights to have mean 1 (sum(sample_weight) = n_pos) "
+                "before calling fit_reml()."
+            )
         return profile_tweedie_reml_scale(self.rows, penalized_deviance, penalty_nullity)
 
     def phi(self, penalized_deviance: float, penalty_nullity: float) -> float:

@@ -230,9 +230,7 @@ def qq_payload(
         frame,
         residuals.y,
         sample_weight=(
-            residuals.weights
-            if residuals.weight_semantics == "frequency"
-            else residuals.prior_weights
+            residuals.prior_weights if residuals.weight_semantics == "prior" else residuals.weights
         ),
         offsets=offsets,
         bounds=residuals.bounds,

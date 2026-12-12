@@ -349,7 +349,7 @@ def _above_luck(scores: ThresholdScores, rows: Any, *, counts: bool) -> dict[str
     z = np.asarray(scores.z, dtype=np.float64)
     low, high = float(z[where[0]]), float(z[where[-1]])
     y = np.asarray(rows.response, dtype=np.float64)
-    mass = rows.weights if rows.semantics == "frequency" else np.ones(y.size)
+    mass = rows.weights if rows.semantics != "prior" else np.ones(y.size)
     mass = np.asarray(mass, dtype=np.float64)
     inside = (y >= (np.floor(low) if counts else low)) & (y <= high)
     return {

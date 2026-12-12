@@ -49,6 +49,7 @@ from superglm.distributional.posterior import (
     posterior_parameters,
 )
 from superglm.distributional.splice import (
+    _NON_UNIT_PRIOR_MESSAGE,
     Splice,
     _Body,
     _law_quantile,
@@ -57,7 +58,11 @@ from superglm.distributional.splice import (
     _window_probability,
 )
 from superglm.distributional.splice_scores import splice_variance
-from superglm.distributional.weights import WeightContract
+from superglm.distributional.weights import (
+    ResolvedLikelihoodWeights,
+    UnsupportedLikelihoodContractError,
+    WeightContract,
+)
 
 _UNIT_INTERVAL = ParameterSupport(lower=0.0, upper=1.0, lower_inclusive=True, upper_inclusive=True)
 
@@ -288,7 +293,10 @@ class SplicedLaw:
         carry counts, never prior weights, so ``weights`` must be ``None``.
         """
         if weights is not None:
-            raise ValueError("a splice's rows carry counts, not prior weights")
+            raise ValueError(
+                "a splice has no prior-weighted row law (rows carry counts or case weights, "
+                "not prior weights); pass weights=None for the unit row law"
+            )
         law = self.law(theta)
         family, tail_family, body, tail, q, mass, valid = law
         u = self.threshold
@@ -316,6 +324,12 @@ class SplicedLaw:
         out = np.where(valid, np.minimum(np.logaddexp(log_body, log_tail), 0.0), np.nan)
         out[valid & (low <= 0.0) & (high == np.inf)] = 0.0
         return out
+
+    def bind_likelihood(self, y: Any, weights: ResolvedLikelihoodWeights, observation: Any) -> Any:
+        """Check weight contract compatibility for check-code callers (unit prior, frequency, or case)."""
+        if weights.provenance.contract.semantics == "prior" and not weights.provenance.all_unit:
+            raise UnsupportedLikelihoodContractError(_NON_UNIT_PRIOR_MESSAGE)
+        return _SplicedPlan(weights=weights, observation=observation)
 
     def to_config(self) -> dict[str, object]:
         """The splice's threshold, method and piece families."""
@@ -347,6 +361,14 @@ class _OffsetKey:
 
 #: Where an array source stands in a template: its values are never read.
 _ARRAY_SOURCE = np.zeros(0)
+
+
+@dataclass(frozen=True)
+class _SplicedPlan:
+    """Minimal bound plan returned by :meth:`SplicedLaw.bind_likelihood` for row checks."""
+
+    weights: ResolvedLikelihoodWeights
+    observation: Any
 
 
 class _SplicedState(NamedTuple):
@@ -403,7 +425,7 @@ _READINGS_LOCK = threading.Lock()
 class SplicedFit:
     """A fitted splice as the fitted core the check code reads from a SuperLSS.
 
-    It answers ``family`` (:class:`SplicedLaw`), ``fit_state`` (frequency weights, no bounded
+    It answers ``family`` (:class:`SplicedLaw`), ``fit_state`` (its splice's weight contract, no bounded
     row, a stand-in predictor per ``offsets`` key), ``layout``, ``predict_eta`` and
     ``_predict_eta_resolved`` (the stacked parameters), ``parameters_from_eta`` (the identity),
     ``prediction_coefficients`` (the pieces' own, concatenated) and ``signature()``. Read one with
@@ -423,7 +445,7 @@ class SplicedFit:
         self._tail = state.tail._require_fitted()
         self.exceedance = state.exceedance
         templates, self._columns_only = _templates(splice, state)
-        self.fit_state = _SplicedState(WeightContract("frequency"), 0, 0, templates)
+        self.fit_state = _SplicedState(WeightContract(splice.weight_semantics), 0, 0, templates)
         names = [f"body.{name}" for name in self._body.layout.coefficient_names]
         names += [f"tail.{name}" for name in self._tail.layout.coefficient_names]
         pieces = [self._body.prediction_coefficients, self._tail.prediction_coefficients]
@@ -494,7 +516,8 @@ class SplicedFit:
     def _predict_parameters_resolved(
         self, frame: EagerFrame, offsets: Mapping[str, ArrayLike] | None
     ) -> NDArray[np.float64]:
-        return self.predict_eta(frame, offsets=offsets)
+        resolved = {} if offsets is None else offsets
+        return self._predict_eta_resolved(self.prediction_coefficients, frame, resolved)
 
     def _predict_eta_resolved(
         self, coefficients: NDArray, frame: EagerFrame, resolved: Mapping[str, NDArray]

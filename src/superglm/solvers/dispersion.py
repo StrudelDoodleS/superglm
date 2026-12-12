@@ -34,14 +34,15 @@ from superglm.distributions import Distribution, Tweedie, scale_is_known
 
 PRIOR_WEIGHTS = "prior"
 FREQUENCY_WEIGHTS = "frequency"
-WEIGHT_SEMANTICS = (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS)
+CASE_WEIGHTS = "case"
+WEIGHT_SEMANTICS = (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS, CASE_WEIGHTS)
 
 
 def validate_weight_semantics(value: object) -> str:
-    """Return a recognised weight contract, or raise naming both."""
+    """Return a recognised weight contract, or raise naming all three."""
     if value not in WEIGHT_SEMANTICS:
         raise ValueError(
-            f"weight_semantics must be 'prior' or 'frequency', got {value!r}",
+            f"weight_semantics must be 'prior', 'frequency', or 'case', got {value!r}",
         )
     return str(value)
 
@@ -107,11 +108,28 @@ def dispersion_likelihood_size(
     *,
     weight_semantics: str,
 ) -> float:
-    """Return the likelihood size the declared weight contract implies."""
+    """Return the weighted-likelihood information mass the declared contract implies."""
     weights = np.asarray(sample_weight, dtype=np.float64)
     if validate_weight_semantics(weight_semantics) == PRIOR_WEIGHTS:
         return float(np.count_nonzero(weights > 0.0))
     return float(np.sum(weights, dtype=np.float64))
+
+
+def observation_count(
+    sample_weight: NDArray,
+    *,
+    weight_semantics: str,
+) -> float:
+    """Return the statistical observation count implied by the declared weight contract.
+
+    Under ``"frequency"`` each row represents ``w_i`` replicated observations
+    (``sum(w)``); under ``"prior"`` and ``"case"`` each positive-weight row is one
+    physical observation (``count(w > 0)``).
+    """
+    weights = np.asarray(sample_weight, dtype=np.float64)
+    if validate_weight_semantics(weight_semantics) == FREQUENCY_WEIGHTS:
+        return float(np.sum(weights, dtype=np.float64))
+    return float(np.count_nonzero(weights > 0.0))
 
 
 def lazy_likelihood_size(sample_weight: NDArray, *, weight_semantics: str) -> Callable[[], float]:
@@ -136,11 +154,39 @@ def pearson_residual_degrees_of_freedom(
     weight_semantics: str,
 ) -> float:
     """Return residual d.f. under the declared weight contract."""
-    likelihood_size = dispersion_likelihood_size(
+    n_obs = observation_count(
         sample_weight,
         weight_semantics=weight_semantics,
     )
-    return max(likelihood_size - float(effective_df), 1.0)
+    return max(n_obs - float(effective_df), 1.0)
+
+
+def pearson_dispersion_denominator(
+    sample_weight: NDArray,
+    effective_df: float,
+    *,
+    weight_semantics: str,
+) -> float:
+    """Return the Pearson dispersion denominator ``E[sum w (y - mu)^2 / V(mu)] / phi``.
+
+    Under ``"prior"`` and ``"frequency"`` this coincides with
+    :func:`pearson_residual_degrees_of_freedom`. Under ``"case"`` the numerator
+    scales linearly with ``sum(w)`` while degrees of freedom follow physical
+    positive rows ``n_pos``, so the denominator is
+    ``sum(w) * max(n_pos - effective_df, 1.0) / n_pos`` -- invariant to
+    constant rescaling of the case weights.
+    """
+    semantics = validate_weight_semantics(weight_semantics)
+    if semantics != CASE_WEIGHTS:
+        return pearson_residual_degrees_of_freedom(
+            sample_weight, effective_df, weight_semantics=semantics
+        )
+    weights = np.asarray(sample_weight, dtype=np.float64)
+    n_pos = float(np.count_nonzero(weights > 0.0))
+    if n_pos <= 0.0:
+        return 1.0
+    total_w = float(np.sum(weights, dtype=np.float64))
+    return max(total_w * (max(n_pos - float(effective_df), 1.0) / n_pos), np.finfo(np.float64).tiny)
 
 
 # The two published scales (Wedderburn 1974; McCullagh & Nelder 1989, Sec. 8.3.6).
@@ -211,7 +257,8 @@ def lifted_ml_scale(
     The profile runs on the weights times ``2**exponent`` (exact), so a deviance or a
     scale that underflows in the caller's unit keeps its digits. A prior weight enters
     the density only through ``phi / w``, so that profile is the solver-unit scale; a
-    replication count's ML does not depend on the weights' unit, so it is lifted after.
+    case weight's ML is invariant to constant weight scaling and is returned in
+    physical units; a replication count's ML is lifted into the solver unit.
     """
     from superglm._utils import weighted_row_sum
 
@@ -223,7 +270,7 @@ def lifted_ml_scale(
         weight_semantics=weight_semantics,
         deviance=weighted_row_sum(weights, distribution.deviance_unit, y, mu),
     )
-    if phi is None or validate_weight_semantics(weight_semantics) == PRIOR_WEIGHTS:
+    if phi is None or validate_weight_semantics(weight_semantics) in (PRIOR_WEIGHTS, CASE_WEIGHTS):
         return phi
     with np.errstate(over="ignore"):
         return float(np.ldexp(phi, exponent))

@@ -108,7 +108,7 @@ def _validated_discretization_weights(
 ) -> tuple[NDArray, NDArray]:
     """Return likelihood/display weights and family-appropriate geometry mass."""
     from superglm._utils import contract_weights
-    from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
+    from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, model_weight_semantics
 
     weight_semantics = model_weight_semantics(model)
     weights = contract_weights(
@@ -123,7 +123,7 @@ def _validated_discretization_weights(
     # support as literal replicated rows.  Prior weights are precision:
     # fit-time spline/discrete geometry remains a function of physical rows.
     geometry_weight = (
-        (weights > 0.0).astype(np.float64) if weight_semantics == PRIOR_WEIGHTS else weights
+        weights if weight_semantics == FREQUENCY_WEIGHTS else (weights > 0.0).astype(np.float64)
     )
     return weights, geometry_weight
 

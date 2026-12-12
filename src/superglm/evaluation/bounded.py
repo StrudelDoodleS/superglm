@@ -60,6 +60,13 @@ class BoundedScores:
         return np.asarray(self.rows.positions, dtype=np.intp)
 
     @property
+    def observation_mass(self) -> NDArray[np.float64]:
+        """Independent-observation multiplicity per row: frequency counts, else ones."""
+        if self.rows.resolved.provenance.contract.semantics == "frequency":
+            return self.rows.aggregation_mass
+        return np.ones(len(self.rows.positions), dtype=np.float64)
+
+    @property
     def n_input(self) -> int:
         """The rows given, retained or not."""
         return int(self.rows.n_observations)

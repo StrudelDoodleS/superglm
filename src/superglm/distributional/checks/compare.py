@@ -411,6 +411,11 @@ def compare_models(
             )
     differences = scores[0] - scores[1]
 
+    semantics = rows[0].resolved.provenance.contract.semantics
+    observation_mass = (
+        aggregation_mass if semantics == "frequency" else np.ones_like(aggregation_mass)
+    )
+    case_weighted = semantics == "case"
     cluster_labels = None
     if clusters is not None:
         cluster_labels = _segment_labels(clusters, frame, n_observations)[rows[0].positions]
@@ -423,15 +428,17 @@ def compare_models(
             raise ValueError("segment labels must not be missing")
         segments = (
             _segment_table(labels, differences, aggregation_mass)
-            if cluster_labels is None
-            else _clustered_segment_table(labels, differences, aggregation_mass, cluster_labels)
+            if cluster_labels is None and not case_weighted
+            else _clustered_segment_table(
+                labels, differences, aggregation_mass, cluster_labels, observation_mass
+            )
         )
     diagram = None
     if murphy == "mean":
         diagram = _mean_murphy(
             (a_fitted, b_fitted),
             rows,
-            aggregation_mass,
+            observation_mass,
             cluster_labels,
             thresholds,
             exposure,
@@ -449,6 +456,7 @@ def compare_models(
                 a_quantiles,
                 b_quantiles,
                 aggregation_mass=aggregation_mass,
+                continuous_weights=case_weighted,
             )
             if thresholds is None
             else np.asarray(thresholds, dtype=np.float64)
@@ -460,25 +468,27 @@ def compare_models(
             level=level,
             thresholds=grid,
             aggregation_mass=aggregation_mass,
+            observation_mass=observation_mass if case_weighted else None,
             clusters=cluster_labels,
             alpha=float(alpha),
             seed=int(seed),
         )
 
     cluster_record = None
-    if cluster_labels is None:
+    if cluster_labels is None and not case_weighted:
         overall = _paired_summary(differences, aggregation_mass)
     else:
         summary = paired_summary(
-            differences, PairedUnits(aggregation_mass, aggregation_mass, cluster_labels)
+            differences, PairedUnits(aggregation_mass, observation_mass, cluster_labels)
         )
         overall = {key: summary[key] for key in ("mean_diff", "se", "t", "n")}
-        cluster_record = {
-            "by": clusters if isinstance(clusters, str) else None,
-            "groups": summary["df"] + 1,
-            "df": summary["df"],
-            "p": summary["p"],
-        }
+        if cluster_labels is not None:
+            cluster_record = {
+                "by": clusters if isinstance(clusters, str) else None,
+                "groups": summary["df"] + 1,
+                "df": summary["df"],
+                "p": summary["p"],
+            }
     return Comparison(
         score=str(which),
         overall=overall,
@@ -492,16 +502,22 @@ def _clustered_segment_table(
     labels: NDArray,
     differences: NDArray[np.float64],
     aggregation_mass: NDArray[np.float64],
-    cluster_labels: NDArray,
+    cluster_labels: NDArray | None,
+    observation_mass: NDArray[np.float64] | None = None,
 ) -> pd.DataFrame:
-    """Each segment's paired summary with cluster-robust standard errors within it."""
+    """Each segment's paired summary with HC1 or cluster-robust standard errors within it."""
+    obs = aggregation_mass if observation_mass is None else observation_mass
     codes, segment_names = pd.factorize(pd.Series(labels), sort=True)
     rows = []
     for code, name in enumerate(segment_names):
         inside = codes == code
-        mass = aggregation_mass[inside]
         summary = paired_summary(
-            differences[inside], PairedUnits(mass, mass, cluster_labels[inside])
+            differences[inside],
+            PairedUnits(
+                aggregation_mass[inside],
+                obs[inside],
+                None if cluster_labels is None else cluster_labels[inside],
+            ),
         )
         rows.append({"segment": name, **summary})
     table = pd.DataFrame(rows).set_index("segment")

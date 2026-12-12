@@ -36,7 +36,11 @@ from superglm.distributional.prediction_design import DesignRows, map_design_blo
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.splice import Splice, _aligned, _split_offsets
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
-from superglm.distributional.weights import WeightContract, _weight_values
+from superglm.distributional.weights import (
+    LikelihoodWeightError,
+    WeightContract,
+    _weight_values,
+)
 from superglm.solvers._structured.arrow import kept
 
 __all__ = [
@@ -94,7 +98,11 @@ def _normal_quantile(level: float) -> float:
 
 
 def _read_claims(
-    y: ArrayLike, sample_weight: ArrayLike | None, censored: Any, n: int | None = None
+    y: ArrayLike,
+    sample_weight: ArrayLike | None,
+    censored: Any,
+    n: int | None = None,
+    contract: WeightContract = _FREQUENCY,
 ) -> _Claims:
     """Check the claims row by row; rows with a zero count are dropped before any is read."""
     values = np.asarray(y)
@@ -103,7 +111,7 @@ def _read_claims(
         raise ValueError(f"y must hold one loss per row{of_x}, not shape {values.shape}.")
     n = len(values)
     counts = _weight_values(
-        None if sample_weight is None else np.asarray(sample_weight), n, _FREQUENCY
+        None if sample_weight is None else np.asarray(sample_weight), n, contract
     )
     flags = np.asarray(
         False if censored is None else censored,
@@ -970,12 +978,25 @@ def threshold_stability(
     if frame is not None:
         for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
             _aligned(frame, values, name)
-    claims = _read_claims(y, sample_weight, censored, None if frame is None else len(frame))
-    if tail is not None and tail.weight_semantics != "frequency" and np.any(claims.counts != 1):
+    weight_contract = _FREQUENCY if tail is None else tail._weight_contract
+    try:
+        claims = _read_claims(
+            y, sample_weight, censored, None if frame is None else len(frame), weight_contract
+        )
+    except LikelihoodWeightError as exc:
+        if tail is None and "integers" in str(exc):
+            raise LikelihoodWeightError(
+                f"{exc}. For fractional case weights, pass tail=SuperLSS("
+                "GeneralizedParetoLSS(), ..., weight_semantics='case') or a case-weighted Splice."
+            ) from exc
+        raise
+    if tail is not None and tail.weight_semantics == "prior" and np.any(claims.counts != 1):
         raise ValueError(
             "sample_weight holds counts other than one, and the supplied tail reads weights "
-            "as 'prior'. Build the tail with SuperLSS(..., weight_semantics='frequency')."
+            "as 'prior'. Build the tail with weight_semantics='case' for fractional weights "
+            "or weight_semantics='frequency' for integer replication counts."
         )
+    is_frequency = weight_contract.semantics == "frequency"
     family = GeneralizedParetoLSS() if tail is None else tail.family
     book = None
     if tail is not None and not _is_one_number(
@@ -1001,8 +1022,12 @@ def threshold_stability(
         # complete losses above the candidate, and censored ones whose limit reaches it
         keep = np.flatnonzero(np.where(claims.censored, claims.loss >= u, claims.loss > u))
         limited = claims.censored[keep]
-        n_above = int(claims.counts[keep].sum())
-        n_censored = int(claims.counts[keep][limited].sum())
+        n_above = int(claims.counts[keep].sum()) if is_frequency else len(keep)
+        n_censored = (
+            int(claims.counts[keep][limited].sum())
+            if is_frequency
+            else int(np.count_nonzero(limited))
+        )
         if n_above - n_censored < min_claims:
             dropped.append(
                 (float(u), n_above, n_censored, f"fewer than {min_claims} complete claims above")
@@ -1031,7 +1056,11 @@ def threshold_stability(
         finally:
             lowest = False
         foreign.extend(other)
-        left_out = int(claims.counts[claims.censored & (claims.loss < u)].sum())
+        left_out = (
+            int(claims.counts[claims.censored & (claims.loss < u)].sum())
+            if is_frequency
+            else int(np.count_nonzero(claims.censored & (claims.loss < u)))
+        )
         if left_out:
             notes.append(
                 f"{left_out} censored claims with a limit below this threshold were left out"

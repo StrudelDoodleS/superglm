@@ -92,6 +92,7 @@ from superglm.solvers.dispersion import (
     REML_PROFILE,
     dispersion_likelihood_size,
     model_weight_semantics,
+    observation_count,
     publish_scales,
 )
 from superglm.solvers.irls_direct import fit_irls_direct
@@ -1209,7 +1210,11 @@ def finalize_reml_fit(
     # Under "error" a separated fit is refused before anything describes it.
     refuse_published_separation(model, corrected)
     smoothing_record = smoothing_identification(
-        model, estimated_names=estimated_names, likelihood_size=published_likelihood_size
+        model,
+        estimated_names=estimated_names,
+        likelihood_size=observation_count(
+            sample_weight, weight_semantics=model_weight_semantics(model)
+        ),
     )
     if smoothing_record is not None:
         profile["reml_smoothing_identification"] = smoothing_record

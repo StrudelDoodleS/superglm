@@ -48,7 +48,7 @@ from superglm.group_matrix import (
 )
 from superglm.links import Link, is_multiplicative, resolve_link
 from superglm.solvers._structured.selection import carry_nesting_cache
-from superglm.solvers.dispersion import PRIOR_WEIGHTS, validate_weight_semantics
+from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, PRIOR_WEIGHTS, validate_weight_semantics
 from superglm.types import (
     FeatureSpec,
     GroupInfo,
@@ -388,7 +388,7 @@ def knot_geometry_weight(sample_weight, weight_semantics: str):
     weights say how precisely a row was measured, so knots follow the physical
     rows, less those of zero weight, which were not observed at all.
     """
-    if sample_weight is None or weight_semantics != PRIOR_WEIGHTS:
+    if sample_weight is None or weight_semantics == FREQUENCY_WEIGHTS:
         return sample_weight
     return (np.asarray(sample_weight, dtype=np.float64) > 0.0).astype(np.float64)
 
@@ -1248,7 +1248,7 @@ def build_design_matrix(
     # discretized bins, Piecewise quantiles and base='most_exposed') follows
     # the physical rows of positive weight.  Polynomial standardization follows
     # sample_weight under both: it spans the same column space either way.
-    physical_rows = weight_semantics == PRIOR_WEIGHTS
+    physical_rows = weight_semantics != FREQUENCY_WEIGHTS
     geometry_weight = knot_geometry_weight(sample_weight, weight_semantics)
     # The eigenbasis turn is orthogonal within a block, so it keeps the
     # selection penalty's objective only when that penalty reads each group

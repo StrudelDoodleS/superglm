@@ -544,6 +544,21 @@ def _book_excess(
     return above, mean
 
 
+def _weighted_sample_curve(
+    values: NDArray[np.float64], weights: NDArray[np.float64], thresholds: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Case-weighted empirical mean excess ``sum_{y > v} w (y - v) / sum_{y > v} w``."""
+    distinct, inverse = np.unique(values, return_inverse=True)
+    counts = np.bincount(inverse, weights=weights, minlength=len(distinct))
+    curve = np.full(len(thresholds), np.nan)
+    reached = thresholds < distinct[-1]
+    if np.any(reached):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            table = _mean_excess_table(distinct, counts, thresholds[reached], 1.0)
+        curve[reached] = table["mean_excess"].to_numpy()
+    return curve
+
+
 def _sample_curve(values: NDArray[np.float64], thresholds: NDArray[np.float64]) -> NDArray:
     """A sample's empirical mean excess at ``thresholds``, by :func:`~superglm.mean_excess`'s own
     sweep; NaN where no value lies above. The data's curve and every redraw's are read by it."""
@@ -733,7 +748,11 @@ def splice_mean_excess(
     count = _check_band(redraws, alpha, "splice_mean_excess")
     rows = splice._scored_rows(X, y, sample_weight, None, offsets, "splice_mean_excess")
     u = splice.threshold
-    literal = _occurrences(rows.counts)
+    is_frequency = splice.weight_semantics == "frequency"
+    is_case = splice.weight_semantics == "case"
+    literal = (
+        _occurrences(rows.counts) if is_frequency else np.arange(len(rows.response), dtype=np.intp)
+    )
     drawn_law = _taken(rows.law, literal)
     family, body, valid = rows.law[0], rows.law[2], rows.law[-1]
     # The body's mass below u, once: every redraw reads the same law.
@@ -751,20 +770,31 @@ def splice_mean_excess(
         grid = drawn.table["threshold"].to_numpy()
     else:
         grid = _explicit_thresholds(thresholds)
-    # The pointwise figure needs 2 values above a threshold for its standard error; with
-    # fewer at every threshold it is left out, and the table and whole-curve band still read.
+    # The pointwise figure needs integer counts and 2 values above a threshold for its Wald SE;
+    # under non-unit case weights it is left out, and the weighted table and whole-curve band read.
     figure = None
-    if np.any(_counts_above(rows.response, rows.counts, grid) >= 2.0):
+    non_unit_case = is_case and not np.all(rows.counts == 1.0)
+    if not non_unit_case and np.any(_counts_above(rows.response, rows.counts, grid) >= 2.0):
         data = mean_excess(rows.response, rows.counts, thresholds=grid, min_above=2)
         enough = float(rows.counts[rows.response > u].sum()) >= min_above
         figure = data.figure(u if enough else None, few_claims=few_claims)
     expected, curve = _book_excess(u, grid, rows.law, rows.counts)
 
     values = rows.response[literal]
-    observed = _sample_curve(values, grid)
+    if non_unit_case:
+        observed = _weighted_sample_curve(values, rows.counts, grid)
+    else:
+        observed = _sample_curve(values, grid)
     n_above = len(values) - np.searchsorted(np.sort(values), grid, side="right")
     rng = np.random.default_rng(seed)
-    curves = np.stack([_sample_curve(redraw(rng), grid) for _ in range(count)])
+    curves = np.stack(
+        [
+            _weighted_sample_curve(redraw(rng), rows.counts, grid)
+            if non_unit_case
+            else _sample_curve(redraw(rng), grid)
+            for _ in range(count)
+        ]
+    )
     covered = np.isfinite(observed) & np.all(np.isfinite(curves), axis=0)
     lower = np.full(len(grid), np.nan)
     upper = np.full(len(grid), np.nan)
@@ -1001,7 +1031,13 @@ def tail_qq(
             f"No value in these rows lies above the threshold {u:g}, so there is no tail Q-Q "
             "plot. Pass rows with values above it."
         )
-    literal = above[_occurrences(rows.counts[above])]
+    is_frequency = splice.weight_semantics == "frequency"
+    is_case = splice.weight_semantics == "case"
+    non_unit_case = is_case and not np.all(rows.counts == 1.0)
+    tail_take = (
+        _occurrences(rows.counts[above]) if is_frequency else np.arange(len(above), dtype=np.intp)
+    )
+    literal = above[tail_take]
     tail_family, theta = rows.law[1], rows.law[3][literal]
     scale = -tail_family.log_window_probability(rows.response[literal] - u, np.inf, theta)
     order = np.argsort(scale, kind="stable")
@@ -1017,7 +1053,7 @@ def tail_qq(
                 splice,
                 X,
                 rows.positions[above],
-                _occurrences(rows.counts[above]),
+                tail_take,
                 theta,
                 offsets,
                 count,
@@ -1036,6 +1072,17 @@ def tail_qq(
                 else math.log(level)
             )
             source, n_draws = "simulated", count
+    if non_unit_case:
+        case_note = (
+            "Case weights entered the fit, not the order statistics: tail_qq evaluates one "
+            "unit-law exponential score per physical row above u."
+        )
+        if source == "simulated":
+            case_note += (
+                " Parameter uncertainty reflects the weighted log-likelihood Hessian rather "
+                "than a sandwich covariance."
+            )
+        note = case_note if note is None else f"{case_note} {note}"
     deep = log_level < math.log(_LOG_BELOW)
     log_lower = (
         _log_band_lower(n, log_level)
@@ -1294,7 +1341,9 @@ def chance_above(
     u = splice.threshold
     q = rows.law[4]
     weight = rows.counts
-    trials = weight.astype(np.int64)
+    is_frequency = splice.weight_semantics == "frequency"
+    non_unit_case = splice.weight_semantics == "case" and not np.all(weight == 1.0)
+    trials = weight.astype(np.int64) if is_frequency else None
     events = weight * (rows.response > u)
     _, codes = np.unique(score_bins(q, weight, int(steps)), return_inverse=True)
     width = int(codes.max()) + 1
@@ -1314,14 +1363,38 @@ def chance_above(
             band_source = "holdout_predictive"
         except _Unsampled as unsampled:
             note = unsampled.note
+    if non_unit_case:
+        case_note = "Case-weighted exceedance shares with one Bernoulli draw per physical row."
+        if band_source == "holdout_predictive":
+            case_note += (
+                " Parameter uncertainty reflects the weighted log-likelihood Hessian rather "
+                "than a sandwich covariance."
+            )
+        note = case_note if note is None else f"{case_note} {note}"
     rng = np.random.default_rng(outcome_seed)
-    sims = np.stack(
-        [
-            np.bincount(codes, rng.binomial(trials, q if chances is None else chances[b]), width)
-            / size
-            for b in range(count)
-        ]
-    )
+    if is_frequency:
+        assert trials is not None
+        sims = np.stack(
+            [
+                np.bincount(
+                    codes, rng.binomial(trials, q if chances is None else chances[b]), width
+                )
+                / size
+                for b in range(count)
+            ]
+        )
+    else:
+        sims = np.stack(
+            [
+                np.bincount(
+                    codes,
+                    weight * rng.binomial(1, q if chances is None else chances[b]),
+                    width,
+                )
+                / size
+                for b in range(count)
+            ]
+        )
     lower, upper, scale = directional_envelope(sims, alpha, observed=observed)
     outside = (observed < lower) | (observed > upper)
     table = pd.DataFrame(
@@ -1337,6 +1410,12 @@ def chance_above(
         }
     )
     total = float(weight.sum())
+    n_rows_count = int(round(total)) if is_frequency else len(weight)
+    n_above_count = (
+        int(round(float(events.sum())))
+        if is_frequency
+        else int(np.count_nonzero(rows.response > u))
+    )
     return ChanceAbove(
         steps=table,
         threshold=u,
@@ -1344,8 +1423,8 @@ def chance_above(
         source="exceedance model" if splice.method == "split" else "body",
         observed_share=float(events.sum()) / total,
         predicted_share=float(weight @ q) / total,
-        n_rows=int(round(total)),
-        n_above=int(round(float(events.sum()))),
+        n_rows=n_rows_count,
+        n_above=n_above_count,
         redraws=count,
         alpha=float(alpha),
         seed=int(seed),

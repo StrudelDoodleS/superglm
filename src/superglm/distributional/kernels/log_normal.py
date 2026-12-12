@@ -103,7 +103,7 @@ def location_rows(
     mass = _positive_vector(multiplier, name="multiplier")
     _aligned(y, location, scale, mass)
     evaluated = evaluate_gaussian_rows(
-        np.log(y), location, scale, mass, "frequency", derivative_order=derivative_order
+        np.log(y), location, scale, mass, "case", derivative_order=derivative_order
     )
     return LogNormalKernelEvaluation(
         optimizing_log_likelihood=evaluated.optimizing_log_likelihood + mass * _HALF_LOG_TWO_PI,
@@ -118,7 +118,7 @@ def location_expected_information(sigma: NDArray, multiplier: NDArray) -> NDArra
     scale = _positive_vector(sigma, name="sigma")
     mass = _positive_vector(multiplier, name="multiplier")
     _aligned(scale, mass)
-    return gaussian_expected_information(scale, mass, "frequency")
+    return gaussian_expected_information(scale, mass, "case")
 
 
 def log_normal_cdf(y: NDArray, mu: NDArray, sigma: NDArray) -> NDArray[np.float64]:
@@ -391,7 +391,7 @@ def location_curvature_directional(
     """
     y, mass, predictors, direction = _predictor_arrays(response, eta, eta_direction, multiplier)
     return gaussian_predictor_curvature_directional(
-        np.log(y), predictors, direction, mass, "frequency", scale_floor=scale_floor
+        np.log(y), predictors, direction, mass, "case", scale_floor=scale_floor
     )
 
 
@@ -477,7 +477,7 @@ def predictor_fourth_derivatives(
         raise LogNormalDomainError("log-normal predictor state must be a finite n-by-2 array")
     if parametrisation == "location":
         return gaussian_predictor_fourth_derivatives(
-            np.log(y), predictors, mass, "frequency", scale_floor=scale_floor
+            np.log(y), predictors, mass, "case", scale_floor=scale_floor
         )
     floor = float(scale_floor)
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):

@@ -997,10 +997,10 @@ class ModelMetrics:
 
     @cached_property
     def _likelihood_size(self) -> float:
-        """Family-specific likelihood size used by finite-sample criteria."""
-        from superglm.solvers.dispersion import dispersion_likelihood_size
+        """Contract-consistent observation count used by finite-sample criteria (BIC, AICc)."""
+        from superglm.solvers.dispersion import observation_count
 
-        return dispersion_likelihood_size(
+        return observation_count(
             self._weights,
             weight_semantics=self._weight_semantics,
         )
@@ -2108,27 +2108,35 @@ class ModelMetrics:
         """Dispersion used by the explicitly quasi-likelihood SE accessor."""
         if not self._known_scale:
             return max(float(solver_dispersion(self._result)), 0.0)
-        from superglm.solvers.dispersion import pearson_residual_degrees_of_freedom
+        from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
 
-        residual_df = pearson_residual_degrees_of_freedom(
-            self._weights,
+        if self._geometry_weight_exponent:
+            pearson = self._pearson_chi2(self._geometry_prior_weights)
+            denom_weights = (
+                self._geometry_prior_weights
+                if self._weight_semantics == CASE_WEIGHTS
+                else self._weights
+            )
+        else:
+            pearson = self.pearson_chi2
+            denom_weights = self._weights
+        residual_df = pearson_dispersion_denominator(
+            denom_weights,
             self.effective_df,
             weight_semantics=self._weight_semantics,
         )
-        if self._geometry_weight_exponent:
-            pearson = self._pearson_chi2(self._geometry_prior_weights)
-        else:
-            pearson = self.pearson_chi2
         return max(float(pearson) / residual_df, 0.0)
 
     def _se_unit_exponent(self, scaled):
         if not scaled:
             return self._geometry_weight_exponent
-        return (
-            0
-            if self._known_scale
-            else (self._geometry_weight_exponent - self._result.weight_exponent)
-        )
+        if self._known_scale:
+            from superglm.solvers.dispersion import CASE_WEIGHTS
+
+            return self._geometry_weight_exponent if self._weight_semantics == CASE_WEIGHTS else 0
+        if getattr(self._result, "solver_phi", None) is None:
+            return self._geometry_weight_exponent
+        return self._geometry_weight_exponent - self._result.weight_exponent
 
     def _restore_se_unit(self, errors, scaled):
         exponent = self._se_unit_exponent(scaled)

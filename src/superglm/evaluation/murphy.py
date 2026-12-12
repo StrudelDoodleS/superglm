@@ -147,6 +147,7 @@ def _murphy_diagram(
     level: float,
     thresholds: NDArray,
     aggregation_mass: NDArray[np.float64] | None,
+    observation_mass: NDArray[np.float64] | None = None,
     clusters: NDArray | None = None,
     alpha: float = 0.05,
     seed: int = 42,
@@ -169,7 +170,10 @@ def _murphy_diagram(
     )
     if mass.shape != response.shape:
         raise ValueError("aggregation mass must give one value per Murphy-diagram row")
-    count = int(np.sum(mass, dtype=np.float64))
+    obs = mass if observation_mass is None else np.asarray(observation_mass, dtype=np.float64)
+    if obs.shape != response.shape:
+        raise ValueError("observation mass must give one value per Murphy-diagram row")
+    count = int(round(float(np.sum(obs, dtype=np.float64))))
     if count < 2:
         raise ValueError("the Murphy diagram needs a one-dimensional response of at least two rows")
     forecasts = []
@@ -185,13 +189,13 @@ def _murphy_diagram(
         raise ValueError("the Murphy diagram needs at least one threshold")
     if np.any(np.isnan(grid)):
         raise ValueError("thresholds must not contain NaN")
-    if clusters is not None:
+    if clusters is not None or observation_mass is not None:
         return _clustered_quantile_murphy(
             forecasts,
             response,
             grid,
             level,
-            PairedUnits(mass, mass, clusters),
+            PairedUnits(mass, obs, clusters),
             band=(float(alpha), int(seed)),
         )
 
@@ -343,15 +347,19 @@ def _clustered_quantile_murphy(
 def _default_thresholds(
     *columns: NDArray[np.float64],
     aggregation_mass: NDArray[np.float64] | None = None,
+    continuous_weights: bool = False,
 ) -> NDArray[np.float64]:
-    """A grid over the central 98 % of the replication-expanded pooled rows."""
+    """A grid over the central 98 % of the pooled rows."""
+    from superglm.distributional.checks._aggregate import _weighted_quantiles
+
     pooled = np.concatenate(columns)
     with np.errstate(over="ignore", invalid="ignore"):
         if aggregation_mass is None:
             bounds = np.quantile(pooled, [0.01, 0.99])
         else:
             mass = np.asarray(aggregation_mass, dtype=np.float64)
-            bounds = _replicated_quantiles(
+            quantile_fn = _weighted_quantiles if continuous_weights else _replicated_quantiles
+            bounds = quantile_fn(
                 pooled,
                 np.tile(mass, len(columns)),
                 np.array([0.01, 0.99]),

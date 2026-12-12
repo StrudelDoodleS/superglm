@@ -245,7 +245,7 @@ def test_the_law_against_scipy(case, held):
     )
     assert np.exp(window) == pytest.approx(between, rel=1e-10, abs=0)
     assert np.all(family.log_window_probability(-np.inf, np.inf, theta) == 0.0)
-    with pytest.raises(ValueError, match="counts, not prior weights"):
+    with pytest.raises(ValueError, match="counts or case weights, not prior weights"):
         family.log_window_probability(0.0, np.inf, theta, np.ones(len(X)))
     for p in (0.01, 0.5, 0.9, 0.99, 0.9999):
         level = np.full(len(X), p)

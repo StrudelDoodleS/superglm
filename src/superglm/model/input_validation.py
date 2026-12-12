@@ -20,7 +20,7 @@ from superglm.distributions import (
     Poisson,
     validate_response,
 )
-from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
+from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
 
 
 class PriorWeightLatticeWarning(UserWarning):
@@ -96,16 +96,21 @@ def _theta_role_for(family) -> str:
 
 
 def _warn_frequency_counting_response(
-    y: NDArray, weights: NDArray, family, theta_role: str | None = None
+    y: NDArray,
+    weights: NDArray,
+    family,
+    theta_role: str | None = None,
+    *,
+    weight_semantics: str = FREQUENCY_WEIGHTS,
 ) -> None:
-    """Warn when a replicated counting response is not a whole count.
+    """Warn when a unit-law counting response (frequency or case weights) is not a whole count.
 
-    Under ``"frequency"`` the likelihood is ``w log f(y; mu)``, so the weight
-    cannot rescue a fractional response to Poisson or the negative binomial:
+    Under ``"frequency"`` and ``"case"`` the likelihood is ``w log f(y; mu)``, so the
+    weight cannot rescue a fractional response to Poisson or the negative binomial:
     ``gammaln`` at a fractional argument is not a probability, and the reported
     log-likelihood, AIC and BIC are a quasi-likelihood.
     """
-    # Carried rows only: a zero replication count contributes nothing.
+    # Carried rows only: a zero weight contributes nothing.
     carried = weights > 0.0
     values = y[carried]
     count = int(np.count_nonzero(_not_a_whole_number(values)))
@@ -113,10 +118,11 @@ def _warn_frequency_counting_response(
         return
     import warnings
 
+    kind = "A replication count" if weight_semantics == FREQUENCY_WEIGHTS else "A case weight"
     warnings.warn(
         f"{count} of {int(carried.sum())} carried rows have a non-integral response under "
-        f'weight_semantics="frequency" with a {type(family).__name__} family, '
-        "whose support is the non-negative integers. A replication count "
+        f'weight_semantics="{weight_semantics}" with a {type(family).__name__} family, '
+        f"whose support is the non-negative integers. {kind} "
         "multiplies the per-row density rather than entering it, so it cannot "
         "put a fractional response back on the lattice: the density evaluates "
         "gammaln at a fractional argument, and the reported log-likelihood, "
@@ -204,11 +210,13 @@ def _check_counting_lattice(
     from dividing counts by exposure. They are accepted without an integrality
     warning; fitting and likelihood evaluation use the supplied values.
     """
-    if weight_semantics == FREQUENCY_WEIGHTS:
-        # Replication leaves each row's counting support unchanged.
+    if weight_semantics in (FREQUENCY_WEIGHTS, CASE_WEIGHTS):
+        # Replication and case weights leave each row's counting support unchanged.
         if not isinstance(family, Poisson | NegativeBinomial):
             return
-        _warn_frequency_counting_response(y, weights, family, theta_role)
+        _warn_frequency_counting_response(
+            y, weights, family, theta_role, weight_semantics=weight_semantics
+        )
         return
     if weight_semantics != PRIOR_WEIGHTS:
         return

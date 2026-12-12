@@ -586,8 +586,8 @@ def _lss_recalibration(
     and Hessian ``H`` give ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. A trial
     outside the family's support has no likelihood; an unsettled recalibration has no slope.
     The bread inverts the negated observed Hessian; the meat sums each row's squared score
-    times ``meat_factor`` (1 for prior weights, ``1 / w`` for frequency weights, which the
-    family already weights).
+    times ``meat_factor`` (1 for prior and case weights, ``1 / w`` for frequency weights,
+    which the family already weights).
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
     from superglm.distributional.solver.packing import packed_pairs
@@ -680,7 +680,7 @@ def _glm_check(
     from superglm.distributions import Poisson, scale_is_known
     from superglm.model.base import predict_eta_exact, predict_eta_raw_exact, predict_priced
     from superglm.model.input_validation import validate_prediction_offset
-    from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
+    from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, model_weight_semantics
 
     if model._result is None:
         raise RuntimeError("Fit the model before checking its offset")
@@ -718,25 +718,45 @@ def _glm_check(
     actual = np.bincount(codes, weights=weights * response, minlength=count)
     expected = np.bincount(codes, weights=weights * mu, minlength=count)
     band_level = alpha / count
-    if isinstance(distribution, Poisson):
+    positive_weights = weights[weights > 0.0]
+    if isinstance(distribution, Poisson) and (
+        semantics != CASE_WEIGHTS or (positive_weights.size > 0 and np.all(positive_weights == 1.0))
+    ):
         low, high = garwood_interval(actual, band_level)
         with np.errstate(divide="ignore", invalid="ignore"):
             lower, upper = low / expected, high / expected
         interval: Literal["garwood", "normal"] = "garwood"
     else:
         phi = 1.0 if scale_is_known(distribution) else float(model.result.phi)
-        total_variance = phi * np.bincount(
-            codes, weights=weights * distribution.variance(mu), minlength=count
-        )
+        if semantics == CASE_WEIGHTS:
+            largest = np.zeros(count, dtype=np.float64)
+            np.maximum.at(largest, codes, weights)
+            power = np.where(largest > 0.0, np.frexp(largest)[1] - 1, 0)
+            scaled_w = np.ldexp(weights, -power[codes])
+            scaled_var = phi * np.bincount(
+                codes, weights=scaled_w * scaled_w * distribution.variance(mu), minlength=count
+            )
+            total_sd = np.ldexp(np.sqrt(scaled_var), power)
+        else:
+            total_variance = phi * np.bincount(
+                codes, weights=weights * distribution.variance(mu), minlength=count
+            )
+            total_sd = np.sqrt(total_variance)
         with np.errstate(divide="ignore", invalid="ignore"):
             lower, upper = _normal_limits(
-                actual / expected, np.sqrt(total_variance) / np.abs(expected), band_level
+                actual / expected, total_sd / np.abs(expected), band_level
             )
         interval = "normal"
     table = _band_table(codes, o, source, weights, actual, expected, lower, upper)
 
-    meat_factor = weights**2 if semantics == PRIOR_WEIGHTS else weights
-    slope = _glm_recalibration(response, mu, eta, o, weights, meat_factor, distribution, link)
+    if semantics != FREQUENCY_WEIGHTS and positive_weights.size > 0:
+        w_exp = math.frexp(float(np.max(positive_weights)))[1] - 1
+        w_scaled = np.ldexp(weights, -w_exp)
+        slope = _glm_recalibration(
+            response, mu, eta, o, w_scaled, w_scaled * w_scaled, distribution, link
+        )
+    else:
+        slope = _glm_recalibration(response, mu, eta, o, weights, weights, distribution, link)
     fitted_rows = _rows_fitted(model, response, o)
     return _payload(
         None, source, table, interval, band_level, alpha, slope, fitted_rows, semantics, n
@@ -858,7 +878,9 @@ def _lss_check(
         n_observations=len(as_eager_frame(X)),
         contract=fitted.fit_state.weight_contract,
     )
-    meat_factor = np.ones_like(rows.weights) if rows.semantics == "prior" else 1.0 / rows.weights
+    meat_factor = (
+        1.0 / rows.weights if rows.semantics == "frequency" else np.ones_like(rows.weights)
+    )
     slope = _lss_recalibration(
         fitted, rows.response, theta, eta, index, o, resolved, meat_factor, rows.weights
     )

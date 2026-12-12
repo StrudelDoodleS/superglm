@@ -112,8 +112,8 @@ MEAN_REPORTS = ("check_mean", "check_exceedance", "check_compare")
 #: Floats a block of replicate parameters holds at most: draws are pushed to the rows a block
 #: at a time, never all at once (99 replicates of 120,000 rows of two parameters are 190 MB).
 _DRAW_BLOCK_FLOATS = 4_000_000
-#: A frequency weight is read as that many identical rows; a prior weight as part of one row.
-_WEIGHT_READINGS = {"prior": "prior", "frequency": "repeated rows"}
+#: A frequency weight is read as repeated rows; prior as part of one row; case as a row weight.
+_WEIGHT_READINGS = {"prior": "prior", "frequency": "repeated rows", "case": "case"}
 #: The group of the rows whose label is missing, after every level.
 _MISSING = "(missing)"
 
@@ -537,8 +537,11 @@ def _law_sampler(
     the ``m`` outcomes themselves in turn, all at the row's parameters of that replicate: then
     the sampler gives them in pieces of ``_OCCURRENCE_BLOCK`` occurrences, each drawn at its
     rows' parameters as the next piece of the same stream, so nothing holds every occurrence."""
-    precision = np.asarray(rows.weights, dtype=np.float64)
-    mass = precision if rows.semantics == "frequency" else np.ones(len(precision))
+    raw_weights = np.asarray(rows.weights, dtype=np.float64)
+    precision = (
+        np.ones(len(raw_weights), dtype=np.float64) if rows.semantics == "case" else raw_weights
+    )
+    mass = raw_weights if rows.semantics == "frequency" else np.ones(len(raw_weights))
     quantile: list[Any] = []
 
     def at(theta: NDArray[np.float64], precision: NDArray, mass: NDArray) -> Sampler:
@@ -575,9 +578,20 @@ def _count_dispersion(forecast: Forecast, split: _Split) -> float | None:
     score's ``V = m``, which a correct NB2 law exceeds by ``1 + m / theta``."""
     mean, size = split.estimate[:, 0], split.estimate[:, 1]
     variance = mean + mean * mean / size
+    denom = (
+        float(
+            np.sum(
+                forecast.weight
+                if forecast.exposure is None
+                else forecast.weight / forecast.exposure
+            )
+        )
+        if forecast.weight_reading == "case"
+        else float(np.sum(forecast.mass))
+    )
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         squared = forecast.weight * (forecast.response - forecast.mean) ** 2 / variance
-        value = float(np.sum(squared) / np.sum(forecast.mass))
+        value = float(np.sum(squared) / denom)
     return value if np.isfinite(value) else None
 
 
@@ -708,15 +722,31 @@ def _exceedance(
     notes = [_NO_EVENT.format(**named)] if not np.any(event) else []
     notes += [_ALL_EVENTS.format(**named)] if np.all(event) else []
     chance = exceedance_probability(family, split.estimate, threshold, rows.prior_law)
-    mass = np.asarray(rows.weights, dtype=np.float64)
-    if rows.semantics != "frequency":
-        mass = np.ones(len(mass))
-    forecast = Forecast.from_arrays(
-        chance,
-        event,
-        sample_weight=None if np.all(mass == 1.0) else mass,
-        weight_semantics="frequency",
-    )
+    raw_weights = np.asarray(rows.weights, dtype=np.float64)
+    if rows.semantics == "frequency":
+        mass = raw_weights
+        forecast = Forecast.from_arrays(
+            chance,
+            event,
+            sample_weight=None if np.all(mass == 1.0) else mass,
+            weight_semantics="frequency",
+        )
+    elif rows.semantics == "case":
+        mass = np.ones(len(raw_weights), dtype=np.float64)
+        forecast = Forecast.from_arrays(
+            chance,
+            event,
+            sample_weight=None if np.all(raw_weights == 1.0) else raw_weights,
+            weight_semantics="case",
+        )
+    else:
+        mass = np.ones(len(raw_weights), dtype=np.float64)
+        forecast = Forecast.from_arrays(
+            chance,
+            event,
+            sample_weight=None,
+            weight_semantics="frequency",
+        )
     _steps(forecast)
     source = _source(scored, scored if fit is None else fit, dataset, split)
     drawn = _event_sampler(family, split, threshold, chance, mass)
@@ -838,18 +868,31 @@ def _pinball_gap(a: NDArray, b: NDArray, y: NDArray, level: float) -> NDArray[np
 
 
 def _quantile_segments(
-    segments: list[dict[str, Any]], codes: NDArray, gap: NDArray, mass: NDArray
+    segments: list[dict[str, Any]],
+    codes: NDArray,
+    gap: NDArray,
+    mass: NDArray,
+    *,
+    case_weighted: bool = False,
 ) -> list[dict[str, Any]]:
     """The split's table under one quantile score: each group's paired difference over its
     rows, as the level's total reads every row; its label and weight are the mean table's."""
     from superglm.distributional.checks.compare import _paired_summary
+    from superglm.evaluation._moments import PairedUnits, paired_summary
 
     table = []
     for code, segment in enumerate(segments):
         inside = codes == code
         numbers: dict[str, Any] = {"n": 0, "mean_diff": None, "se": None, "t": None}
         if np.any(inside):
-            numbers = _paired_summary(gap[inside], mass[inside])
+            if case_weighted:
+                summary = paired_summary(
+                    gap[inside],
+                    PairedUnits(mass[inside], np.ones(int(np.count_nonzero(inside)), dtype=float)),
+                )
+                numbers = {key: summary[key] for key in ("mean_diff", "se", "t", "n")}
+            else:
+                numbers = _paired_summary(gap[inside], mass[inside])
         table.append({**segment, **numbers})
     return table
 
@@ -868,6 +911,7 @@ def _quantile_mode(
     group and the mean table, gives each level its own table (``segments``)."""
     from superglm.distributional.checks.compare import _paired_summary, _quantiles_at
     from superglm.distributional.checks.scores import _scoring_rows
+    from superglm.evaluation._moments import PairedUnits, paired_summary
     from superglm.evaluation.murphy import _default_thresholds, _murphy_diagram
 
     if response_kind(scored.family) == "count":
@@ -877,6 +921,8 @@ def _quantile_mode(
     asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
     rows = [_scoring_rows(model, dataset.X, y, **asked) for model in (scored, reference)]
     response, mass = rows[0].response, rows[0].aggregation_mass
+    case_weighted = rows[0].resolved.provenance.contract.semantics == "case"
+    obs_mass = np.ones(response.size, dtype=np.float64) if case_weighted else None
     scored_at, reference_at = (
         _quantiles_at(model, at, COMPARE_QUANTILES)
         for model, at in zip((scored, reference), rows, strict=True)
@@ -888,16 +934,26 @@ def _quantile_mode(
             b,
             response,
             level=level,
-            thresholds=_default_thresholds(response, a, b, aggregation_mass=mass),
+            thresholds=_default_thresholds(
+                response, a, b, aggregation_mass=mass, continuous_weights=case_weighted
+            ),
             aggregation_mass=mass,
+            observation_mass=obs_mass,
             alpha=CHECK_ALPHA,
             seed=CHECK_SEED,
         )
         gap = _pinball_gap(a, b, response, level)
-        curves[str(level)] = {**diagram.to_json(), "total": _paired_summary(gap, mass)}
+        if obs_mass is not None:
+            summary = paired_summary(gap, PairedUnits(mass, obs_mass))
+            total = {key: summary[key] for key in ("mean_diff", "se", "t", "n")}
+        else:
+            total = _paired_summary(gap, mass)
+        curves[str(level)] = {**diagram.to_json(), "total": total}
         if split is not None:
             codes, segments = split
-            table = _quantile_segments(segments, codes[rows[0].positions], gap, mass)
+            table = _quantile_segments(
+                segments, codes[rows[0].positions], gap, mass, case_weighted=case_weighted
+            )
             curves[str(level)]["segments"] = table
     return {"levels": list(COMPARE_QUANTILES), "curves": curves}, None
 

@@ -16,7 +16,7 @@ from superglm._frame import FrameLike, as_eager_frame
 def _redundancy_geometry_weights(model, sample_weight, n_rows: int) -> NDArray:
     """Validate weights and return the row mass used by spline geometry."""
     from superglm._utils import contract_weights
-    from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
+    from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, model_weight_semantics
 
     if n_rows == 0:
         raise ValueError("X must be non-empty")
@@ -28,7 +28,7 @@ def _redundancy_geometry_weights(model, sample_weight, n_rows: int) -> NDArray:
         weight_semantics=weight_semantics,
     )
 
-    if weight_semantics == PRIOR_WEIGHTS:
+    if weight_semantics != FREQUENCY_WEIGHTS:
         # Prior weights are precision, not replicated design rows, so learned
         # geometry stays a function of the rows themselves -- excluding a row
         # carrying no weight, which under this contract was not observed.

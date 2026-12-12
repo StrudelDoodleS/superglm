@@ -427,7 +427,10 @@ def drop1(
             )
 
             stat = (delta_dev / delta_df) / phi
-            if exponent and scale_is_known(model._distribution):
+            if exponent and (
+                scale_is_known(model._distribution)
+                or getattr(model._result, "solver_phi", None) is None
+            ):
                 stat = float(np.ldexp(stat, -exponent))
             resid_df = pearson_residual_degrees_of_freedom(
                 diagnostic_weights,
@@ -437,7 +440,10 @@ def drop1(
             p_value = float(f_dist.sf(stat, delta_df, resid_df))
         else:
             stat = delta_dev / chisq_scale
-            if exponent and scale_is_known(model._distribution):
+            if exponent and (
+                scale_is_known(model._distribution)
+                or getattr(model._result, "solver_phi", None) is None
+            ):
                 stat = float(np.ldexp(stat, -exponent))
             p_value = float(chi2.sf(stat, delta_df))
         if found_points(model._specs[name]):

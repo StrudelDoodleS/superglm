@@ -53,7 +53,7 @@ from superglm.solvers.clip_rows import (
     likelihood_working_rows,
     note_held_against,
 )
-from superglm.solvers.dispersion import pearson_residual_degrees_of_freedom
+from superglm.solvers.dispersion import pearson_dispersion_denominator
 from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _irls_objective_relative_change,
@@ -2257,7 +2257,7 @@ def _fit_pirls_inner(
         phi = 1.0
     else:
         pearson_sum = pearson_chi2(distribution=family, y=y, mu=mu_new, sample_weight=weights)
-        df_resid = pearson_residual_degrees_of_freedom(
+        df_resid = pearson_dispersion_denominator(
             weights,
             p_eff,
             weight_semantics=weight_semantics,
