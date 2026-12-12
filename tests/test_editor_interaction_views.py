@@ -76,23 +76,27 @@ def _model(name):
         grouped = sg.cat("band", base="D", grouping=groups)
         terms = [x, grouped, sg.interaction(x, grouped)]
     elif name == "integers":
-        number, c2 = sg.cat("n", base=20), sg.cat("c2")
-        terms = [number, c2, sg.interaction(number, c2)]
+        # The fitted integer level 20 equals its base 20.0, though the labels differ.
+        number, c2 = sg.cat("n", base=20.0), sg.cat("c2")
+        terms = [number, c2, sg.interaction(c2, number)]
+    elif name == "released":
+        terms = [x, sg.interaction(FactorSmooth("w", group="g", k=5))]
+        family, fit, y = "gaussian", "fit_reml", eta + X.w * (X.g == "v")
     elif name == "sparse":
         # One row of level A: an sz term predicts it from the population (``_score_identified``).
         X = pd.DataFrame({"x": rng.uniform(-1, 1, 601), "g": ["A", *"BCD" * 200]})
         family, fit, y = "gaussian", "fit_reml", 1.5 * (X.g == "B") * X.x + rng.normal(0, 0.1, 601)
         terms = [sg.s("x", k=7), sg.interaction(FactorSmooth("x", group="g", basis="sz", k=6))]
-    elif name == "lss":
+    elif name in ("lss", "lss_tensor"):
         nb = NegativeBinomialLS()
-        tx, tb = sg.s("x", k=5), sg.cat("band")
+        tx, tb = sg.s("x", k=5), sg.cat("band") if name == "lss" else z
         lss = sg.SuperLSS(nb, nb.mean(sg.s("x", k=5)), nb.theta(tx, tb, sg.interaction(tx, tb)))
         counts = rng.negative_binomial(2, 2 / (2 + np.exp(0.5 + eta / 4)))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             lss.fit_reml(X, counts)
         return lss, X, (X, counts)
-    model = sg.SuperGLM(family=family, terms=terms)
+    model = sg.SuperGLM(family=family, terms=terms, retain_fit_state=name != "released")
     getattr(model, fit)(X, y)
     return model, X, None
 
@@ -113,10 +117,12 @@ def _column(model, X, column, values):
     return pd.Series([members.get(v, [v])[0] for v in values]).astype(X[column].dtype).to_numpy()
 
 
-KINDS = "gamma poly logit identity lss numeric grouped integers sparse".split()
+KINDS = "gamma poly logit identity lss numeric grouped integers sparse released".split()
 # One parent left out of the editor, and a band's main term edited before Refit.
 OUT = [("identity", ["x"]), ("identity", ["band"]), ("lss", ["x"])]
-EDITED = [("identity", "edit"), ("lss", "edit")]
+EDITED = [("identity", "edit"), ("lss", "edit")] + [
+    (n, "smooth") for n in ("gamma", "poly", "lss_tensor")
+]
 
 
 @pytest.mark.parametrize(("name", "how"), [(n, None) for n in KINDS] + OUT + EDITED)
@@ -133,7 +139,13 @@ def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how)
     if how == "edit":
         edited = next(term for term in session.terms if term.endswith("band"))
         session.set_values(edited, [1], [session.terms[edited].edited_log_effect[1] + 0.7])
-    oracle = session.to_model() if how == "edit" else model
+    elif how == "smooth":
+        # A single moved point must be projected onto the basis before reading the gap.
+        edited = next(term for term in session.terms if term.endswith("z"))
+        curve = session.terms[edited]
+        i = len(curve.x) // 2
+        session.set_values(edited, [i], [curve.edited_log_effect[i] + 0.7])
+    oracle = session.to_model() if isinstance(how, str) else model
     views = interaction_views(session)
     assert views
     for key, view in views.items():

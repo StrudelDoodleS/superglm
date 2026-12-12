@@ -23,17 +23,21 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
-from superglm.distributional.prediction_design import _score_interaction
-from superglm.editor.display import display_for, term_y_label
+from superglm.distributional.prediction_design import _score_feature, _score_interaction
+from superglm.editor.apply import _apply_term_edit
+from superglm.editor.controls import _term_coefficients, point_sizes
+from superglm.editor.display import display_for, is_edited, term_y_label
 from superglm.editor.lss import is_lss, lss_term_fields
+from superglm.editor.lss.apply import _term_block
 from superglm.editor.lss.rules import _held_payload, drawn_text
 from superglm.editor.lss.view import column_of, interaction_users, lss_key, split_key
 from superglm.editor.splice.view import is_splice
-from superglm.editor.terms import grid_edges, native_log_effect_values, term_offset_values
+from superglm.editor.terms import grid_edges, native_log_effect_values
 from superglm.features.constraint import reaches_interactions, rules_of
 from superglm.features.interaction import SplineCategorical
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
-from superglm.plotting.comparison import _feature_beta
+from superglm.features.points import points_of
+from superglm.model.fit_state import FittedStateRevision
 
 # The second input's weighted percentiles a number is sliced at.
 SLICES = (0.1, 0.3, 0.5, 0.7, 0.9)
@@ -182,6 +186,10 @@ def _axis(session: Any, key: str, column: str) -> Axis | None:
         )
     if term is not None and term.x is not None:
         return Axis(term.x, term.x, None, term.weights)
+    if (spline := getattr(ispec, "_spline", None)) is not None:
+        # A standalone factor smooth keeps its fitted range even after releasing the rows.
+        grid = np.linspace(spline._lo, spline._hi, _GRID)
+        return Axis(grid, grid, None, np.ones(_GRID))
     read = _column(session, column)
     return None if read is None else Axis(read[0], read[0], None, read[1])
 
@@ -213,7 +221,7 @@ def _bands(session: Any, key: str, column: str) -> Bands | None:
         spec = session.model._specs.get(_term_key(session.model, key, column))
         base = getattr(spec, "_base_level", None)
         first = base is None or len(axis.levels) == 2 or spec._term_kind == "ordered"
-        return Bands(axis.levels, axis.values, 0 if first else axis.levels.index(str(base)))
+        return Bands(axis.levels, axis.values, 0 if first else spec._levels.index(base))
     share = np.cumsum(axis.weights) / np.sum(axis.weights)
     at = np.unique(axis.x[np.minimum(np.searchsorted(share, SLICES), axis.x.size - 1)])
     return Bands([float(value) for value in at], at, 0)
@@ -240,7 +248,7 @@ def _table(
         resolve_interaction_parent_of(spec, model._specs.get(_term_key(model, key, p)), at[p])[1]
         for p in map(str, spec.parent_names)
     )
-    beta = _coefficients(model, key)
+    beta = _term_coefficients(model, key)
     table = _score_interaction(spec, left, right, beta).reshape(m, n)
     if mean is not None:
         values = right if along == spec.parent_names[0] else left
@@ -280,15 +288,23 @@ def _main(session: Any, key: str, column: str, bands: Bands) -> NDArray:
     model = session.model
     name = _term_key(model, key, column)
     term, spec = session.terms.get(name), model._specs.get(name)
-    if term is not None:
-        return term_offset_values(term, bands.values)
     if spec is None:
         return np.zeros(len(bands.values))
-    return np.asarray(spec.score(bands.values, _coefficients(model, name)), dtype=np.float64)
-
-
-def _coefficients(model: Any, key: str) -> NDArray:
-    return model.term_coefficients(key) if is_lss(model) else _feature_beta(model, key)
+    # A hand edit is a target on the grid. Read the coefficients that to_model writes,
+    # without rescoring the training rows. The intercept cancels in the contrast.
+    if term is None or not is_edited(
+        display_for(model, name), term.original_log_effect, term.edited_log_effect
+    ):
+        beta = _term_coefficients(model, name)
+    elif is_lss(model):
+        _, _, beta, _ = _term_block(model, term, keep_pinned=False)
+        if points_of(spec):
+            beta = np.append(beta, point_sizes(model, term))
+    else:
+        revision = FittedStateRevision.start(model).model
+        _apply_term_edit(revision, term)
+        beta = _term_coefficients(revision, name)
+    return _score_feature(spec, bands.values, beta)
 
 
 def _term_key(model: Any, key: str, column: str) -> str:
