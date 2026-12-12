@@ -125,7 +125,12 @@ Pointer drag, brush, and pan details stay in `interactions.js`, and Knots mode's
 `knot_gestures.js`. The plot's gesture is one value moved through the `GESTURE` table by
 `moveGesture` alone: a press starts a gesture only from `idle`, only its own pointer moves or
 releases it, and the node a state draws lives on the state, so a cancel removes it. They update too frequently to belong in durable state; only the finished
-operation is sent to Python.
+operation is sent to Python. A press on a rule's end, a place or a picked cap's bound is
+`end_pressed`, and past the click slop `dragging_end`: `rule_drag.js` says where the end settles
+and what its drop stages, each move redraws only the rule and place layers from the frame
+`chart.js` keeps as `svg._ruleFrame` (`drawRuleLayers`), and the release stages one `rules`
+change and picks the rule again. Escape, its own pointer's cancel or lost capture, or a redraw
+with other rules or scales (an Undo, a zoom) stages nothing.
 
 ### Assess Graphs: `GRAPH_ARGUMENTS`, the Compare Group, and `COMPARE_VIEW`
 

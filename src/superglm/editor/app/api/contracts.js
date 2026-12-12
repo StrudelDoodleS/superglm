@@ -134,9 +134,11 @@
  * What the palette's Rules row offers on a term (Python's `rule_tools`): the rules it takes, the
  * sentence why one is off, whether it takes a jump or a kink and is used by an interaction, an
  * ordered term's levels in its own order as stretch ends name them (``axis``), the cap and step
- * limit its fit already meets, the sentences for a selection an icon cannot use, and the term's
- * Python. A ``reason`` in place of the rest where it takes none as its waiting changes leave it.
- * @typedef {{points:boolean, reaches:boolean, axis:string[]|null}} RuleReach
+ * limit its fit already meets, the sentences for a selection an icon cannot use, the term's
+ * Python, and whether a cap's bounds are drawn on the y-axis, which holds where the curve is drawn
+ * on the scale a cap holds on (``cap_handles``). A ``reason`` in place of the rest where it takes
+ * none as its waiting changes leave it.
+ * @typedef {{points:boolean, reaches:boolean, axis:string[]|null, cap_handles:boolean}} RuleReach
  * @typedef {RuleReach & ({available:true, kinds:string[], refused:Record<string, string>,
  *   defaults:{cap:(number|null)[]|null, max_step?:{bounds:number[], per:number|null}},
  *   say:{flat:string, found:string, reach:string, copy:string, order:string}, python:string}

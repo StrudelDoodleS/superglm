@@ -28,11 +28,12 @@ import {
   curveString,
   paddedYRange,
   planCategoricalAxis,
+  roundStep,
   roundTicks,
   splitLabelGraphemes
 } from "./chart/geometry.js";
 import { contributionX, levelPolyline, splineCurves } from "./chart/ordered_spline.js";
-import { el, line, patchChildren, setAttributes, text } from "./chart/svg.js";
+import { el, line, measureLabel, patchChildren, setAttributes, text } from "./chart/svg.js";
 import { freeLevelLine, freeLevelMarks, waitingSpecials } from "./specials.js";
 import { unsmoothedRange, unsmoothedRuns, unsmoothedSeries } from "./unsmoothed.js";
 
@@ -271,7 +272,13 @@ export function drawChart(term, selection, context) {
     left: margin.left, right: margin.left + innerW, top: margin.top, bottom: margin.top + innerH
   };
   const pick = buildActive ? null : pickOf(context.subject?.() ?? NO_SUBJECT);
-  const pickedRule = buildActive ? null : drawRules(scene, marked, view, ruled, sx, edges, pick);
+  // A drag of a rule's end redraws the rule and place layers from this frame alone.
+  svg._ruleFrame = buildActive ? null : {
+    term: marked, view, brackets: ruled, sx, sy, plot: edges, pick, xMin, xMax, yMin, yMax,
+    xStep: roundStep(xMin, xMax, tickCount(innerW, 130)),
+    widths: new Map(), digit: measureLabel("drag-tag-label", "0000000000") / 10 || 7
+  };
+  const pickedRule = svg._ruleFrame && drawRules(scene, svg._ruleFrame);
   // The basis a knot change reshapes goes here, beneath the curves; the knot
   // layer's frame and gesture fill it once they are known.
   scene.appendChild(el("g", { class: "knot-basis-layer", "clip-path": "url(#plotClip)" }));
@@ -373,7 +380,7 @@ export function drawChart(term, selection, context) {
     sx, sy, x, y, xMin, xMax, margin, innerW, innerH
   });
   applyPlotClip(scene);
-  const pickedPoint = buildActive ? null : drawPlaces(scene, marked, view, sx, edges, pick, pickedRule?.ends);
+  const pickedPoint = svg._ruleFrame && drawPlaces(scene, svg._ruleFrame, pickedRule?.ends);
   svg._pickBounds = pickedRule?.bounds ?? pickedPoint;
   // The knots: ticks under the axis in every mode, handles in Knots mode. A
   // collapsed display's axis is not the one they sit on.

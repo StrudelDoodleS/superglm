@@ -149,8 +149,9 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     None for a term that takes no rule. ``kinds`` are the rules it takes and ``refused`` why
     one of them is off; ``points`` whether it takes a jump or a kink; ``reaches`` whether an
     interaction uses it. ``defaults`` are a cap and a step limit its fit already meets
-    (``_defaults``), ``say`` the sentences for a selection an icon cannot use, and ``python``
-    the term's declaration.
+    (``_defaults``), ``say`` the sentences for a selection an icon cannot use, ``python``
+    the term's declaration, and ``cap_handles`` whether the curve is drawn on the scale a cap
+    holds on, where its bounds can be dragged on the chart: not where it is shown mean-centred.
     """
     name, spec = term.name, model._specs[term.name] if draft_spec is None else draft_spec
     source = None if isinstance(spec, Categorical) else source_spline(spec)
@@ -168,6 +169,7 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         ]
         if isinstance(fitted, OrderedCategorical)
         else None,
+        "cap_handles": term.metadata.get("centering_mode") != "mean",
     }
     if source is not None and (source.polynomial_ranges or source.select or kind in _NO_RULES):
         said = _RANGES if source.polynomial_ranges else _SHRUNK if source.select else _KIND

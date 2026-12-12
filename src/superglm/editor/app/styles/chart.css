@@ -264,9 +264,10 @@
   stroke-dasharray: 2 2;
   pointer-events: none;
 }
-.knot-tag { pointer-events: none; }
-.knot-tag-box { fill: var(--text); }
-.knot-tag-label {
+/* The dark tag over a dragged knot, rule end or cap bound. */
+.knot-tag, .drag-tag { pointer-events: none; }
+.knot-tag-box, .drag-tag-box { fill: var(--text); }
+.knot-tag-label, .drag-tag-label {
   fill: var(--surface);
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
@@ -300,10 +301,10 @@
 /* A term's rules: a bracket each above the plot, in the hue of its kind, and the stretch's tint
    while the bracket is hovered. Its places: a diamond on the axis, a band over the positions
    that fit about as well, and the search on hover. */
-.rule { --rule: var(--fold-1); --rule-edge: var(--fold-edge-1); }
-.rule:is([data-kind="convex"], [data-kind="concave"]) { --rule: var(--fold-2); --rule-edge: var(--fold-edge-2); }
-.rule[data-kind="flat"] { --rule: var(--fold-3); --rule-edge: var(--fold-edge-3); }
-.rule:is([data-kind="cap"], [data-kind="max_step"]) { --rule: var(--fold-0); --rule-edge: var(--fold-edge-0); }
+:is(.rule, .rule-end) { --rule: var(--fold-1); --rule-edge: var(--fold-edge-1); }
+:is(.rule, .rule-end):is([data-kind="convex"], [data-kind="concave"]) { --rule: var(--fold-2); --rule-edge: var(--fold-edge-2); }
+:is(.rule, .rule-end)[data-kind="flat"] { --rule: var(--fold-3); --rule-edge: var(--fold-edge-3); }
+:is(.rule, .rule-end):is([data-kind="cap"], [data-kind="max_step"]) { --rule: var(--fold-0); --rule-edge: var(--fold-edge-0); }
 .place { --rule-edge: var(--map-p-edge); }
 .place { cursor: help; }
 :is(.rule-bracket, .place-foot):focus { outline: none; }
@@ -321,14 +322,20 @@
 :is(.rule-bracket:hover, .rule-bracket:focus-visible) + .rule-tint { opacity: 0.14; }
 .rule-bracket, .place-foot { cursor: pointer; }
 /* A picked rule: its bracket drawn heavier, its typed ends as diamonds on the axis in its hue,
-   and what is picked ringed in the focus colour. */
+   and what is picked ringed in the focus colour. A press on a diamond is taken by the room
+   around it (.rule-hit), which neighbouring marks share at the midpoint. */
 .rule.is-picked :is(.rule-line, .rule-tag) { stroke-width: 2.4; }
 .rule.is-picked .rule-tint { opacity: 0.1; }
 .rule-end .place-mark { fill: var(--rule-edge); }
 :is(.rule-end, .place).is-picked .place-mark { stroke: var(--focus); stroke-width: 2.4; }
+/* A picked cap's floor and ceiling, dragged on the y-axis; and an end being dragged. */
+:is(.rule-end, .place-foot) { cursor: ew-resize; }
+.cap-bound { cursor: ns-resize; }
+.cap-bound.is-beyond .place-mark { fill: var(--surface); stroke: var(--rule-edge); stroke-width: 1.6; }
+.is-dragging .place-mark { stroke: var(--focus); stroke-width: 2.4; }
 .place-band { fill: var(--map-p2); opacity: 0.28; pointer-events: none; }
-.place-mark { fill: var(--map-p-edge); stroke: var(--surface); stroke-width: 1.2; }
-:is(.rule, .place).is-waiting { --rule-edge: var(--group-0); }
+.place-mark { fill: var(--map-p-edge); stroke: var(--surface); stroke-width: 1.2; pointer-events: none; }
+:is(.rule, .rule-end, .place).is-waiting { --rule-edge: var(--group-0); }
 .is-waiting :is(.rule-line, .rule-tag, .place-mark) { stroke: var(--group-0); stroke-dasharray: 4 3; }
 .is-waiting .rule-tag { fill: var(--sig-weak-bg); }
 .is-waiting .rule-label { fill: var(--sig-weak-fg); }

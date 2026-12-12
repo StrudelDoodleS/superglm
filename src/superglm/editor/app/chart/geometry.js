@@ -1,6 +1,6 @@
 // @ts-check
 
-import { niceTicks } from "./fan.js";
+import { niceStep, niceTicks } from "./fan.js";
 
 const MAX_TICKS = 30;
 const MAX_LABEL_WIDTH = 160;
@@ -402,6 +402,11 @@ export function paddedYRange(min, max, positive = true) {
 export function roundTicks(min, max, n) {
   if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) return [min || 0];
   return niceTicks(min, max, Math.max(n - 1, 1));
+}
+
+/** The step between `roundTicks`, though one tick or none falls in the range. @param {number} min @param {number} max @param {number} n */
+export function roundStep(min, max, n) {
+  return niceStep(min, max, Math.max(n - 1, 1));
 }
 
 /**

@@ -1300,7 +1300,7 @@ def test_a_handle_drag_keeps_the_chart_and_rewrites_the_curve_in_place(open_edit
                 window.__drawn.grid === document.querySelector('#chart line.grid'),
             ]"""
         ) == [True, True, True]
-        page.dispatch_event("#chart", "pointercancel")
+        page.dispatch_event("#chart", "pointercancel", {"pointerId": 1})
         page.mouse.up()
 
 
