@@ -120,7 +120,8 @@ the current term goes through `selectActiveTermName`, which names no term while 
 shown, so the term tools, the selection, the summary's follow, the rating table and the
 distribution panel act on none. An interaction's view (`chart/interaction_chart.js`) draws its own
 curves over a gap strip from the snapshot's `interactions` (`editor/interaction_view.py`); its
-gestures pan and zoom only, and Move, Handles and Knots are off.
+gestures pan and zoom only, and Move, Handles and Knots are off. A change of `view.feature` cancels
+the gesture under way, and the readout reads the interaction shown from the view value.
 
 `view.subject` is what the selection palette acts on: `none`, the selected `points`, a `rule`
 picked by its bracket, or an `end` (a rule's end, or a jump or kink) picked by its diamond. It is
