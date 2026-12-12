@@ -104,6 +104,17 @@ def test_a_state_inside_a_reply_is_cut_and_the_rest_of_the_reply_kept():
     assert list(reply["state"]["term_versions"]) == ["a"]
 
 
+def test_an_interaction_view_is_sent_only_when_it_changed():
+    deltas = TermDeltas()
+    views = {"x:band": {"series": [[1.0, 1.1]]}}
+    deltas.reply({"state_generation": 1, "terms": {}, "interactions": views}, "none")
+
+    reply = deltas.reply({"state_generation": 2, "terms": {}, "interactions": views}, "1")
+
+    assert reply["interactions"] == {}
+    assert list(reply["interaction_versions"]) == ["x:band"]
+
+
 def test_a_reply_with_no_state_passes_through():
     deltas = TermDeltas()
     payload = {"ok": True}

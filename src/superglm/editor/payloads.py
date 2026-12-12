@@ -19,6 +19,7 @@ from superglm.editor.controls import (
 )
 from superglm.editor.display import DisplayTransform, display_for, y_label_for
 from superglm.editor.group_display import build_group_display
+from superglm.editor.interaction_view import reached_payload
 from superglm.editor.knots import knots_payload, pending_knots
 from superglm.editor.lss import is_lss, lss_term_fields
 from superglm.editor.lss.availability import lss_availability
@@ -125,6 +126,8 @@ def session_payload(
             ]
         draft = _draft(session, name)
         term_payload["rule_tools"] = rule_tools(session.model, term, draft)
+        if reached := reached_payload(session, name):
+            term_payload["reached"] = reached
         if draft is not None:
             waiting = waiting_marks(session.model, term, draft, term_payload)
             term_payload["pending"].update(waiting)

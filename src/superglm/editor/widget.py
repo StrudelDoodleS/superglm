@@ -73,6 +73,7 @@ from superglm.editor.evaluation_cache import (
     model_metric_signature,
 )
 from superglm.editor.evidence import EvidenceCoordinator, EvidenceKey
+from superglm.editor.interaction_view import interaction_views
 from superglm.editor.io import jsonable
 from superglm.editor.jobs import INTERNAL_ERROR, JobContext, JobRunner
 from superglm.editor.lss import is_lss
@@ -388,6 +389,7 @@ class EditorWidget:
                 "fit_token": self._current_fit_token(),
                 "selected_term": self.selected_term,
                 "terms": self.terms,
+                "interactions": interaction_views(self.session),
                 "selection": {
                     name: self.session.selection(name).astype(int).tolist()
                     for name in self.session.terms
