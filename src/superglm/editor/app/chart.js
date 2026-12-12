@@ -275,7 +275,8 @@ export function drawChart(term, selection, context) {
   // A drag of a rule's end redraws the rule and place layers from this frame alone.
   svg._ruleFrame = buildActive ? null : {
     term: marked, view, brackets: ruled, sx, sy, plot: edges, pick, xMin, xMax, yMin, yMax,
-    xStep: roundStep(xMin, xMax, tickCount(innerW, 130)), digit: measureLabel("drag-tag-label", "0000000000") / 10 || 7
+    xStep: roundStep(xMin, xMax, tickCount(innerW, 130)),
+    widths: new Map(), digit: measureLabel("drag-tag-label", "0000000000") / 10 || 7
   };
   const pickedRule = svg._ruleFrame && drawRules(scene, svg._ruleFrame);
   // The basis a knot change reshapes goes here, beneath the curves; the knot

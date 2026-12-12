@@ -31,11 +31,11 @@ import { el, line, measureLabel, patchNode, text } from "./svg.js";
 /**
  * What the rule and place layers are drawn from, which chart.js keeps on the svg as `_ruleFrame`:
  * the term as its waiting changes leave its rules, the axis drawn and its scales and ranges, the
- * x tick step, the plot's edges, the brackets in their rows, the pick, a drag's mark and the width
- * of a digit in its tag.
+ * x tick step, the plot's edges, the brackets in their rows, the pick, a drag's mark, and the
+ * widths of the labels drawn and of a digit in a drag's tag, measured as the chart draws.
  * @typedef {{term:TermPayload, view:RuleAxis, brackets:Bracket[], sx:Scale, sy:Scale, plot:Plot,
  *   pick:Pick|null, xMin:number, xMax:number, yMin:number, yMax:number, xStep:number,
- *   digit?:number, moved?:Moved}} RuleFrame
+ *   widths:Map<string, number>, digit?:number, moved?:Moved}} RuleFrame
  */
 
 /** The height of one row of brackets. */
@@ -243,16 +243,22 @@ export function searchDepths({ positions, cutoff }) {
   };
 }
 
-/** @param {string} label */
-function labelWidth(label) {
-  return (measureLabel("rule-label", label) || label.length * 6.5) + 2 * TAG_PADDING;
+/**
+ * A label's width in its tag, kept on ``frame`` as the chart measures it, so a drag's redraws
+ * (`drawRuleLayers`) measure no text. @param {RuleFrame} frame
+ */
+function labelWidths({ widths }) {
+  return (/** @type {string} */ label) => {
+    if (!widths.has(label)) widths.set(label, (measureLabel("rule-label", label) || label.length * 6.5) + 2 * TAG_PADDING);
+    return /** @type {number} */ (widths.get(label));
+  };
 }
 
 /**
  * @param {SVGElement} parent @param {number} middle @param {number} top @param {string} label
- * @param {(label:string) => number} [measure]
+ * @param {(label:string) => number} measure
  */
-function tag(parent, middle, top, label, measure = labelWidth) {
+function tag(parent, middle, top, label, measure) {
   const width = measure(label);
   parent.appendChild(el("rect", {
     class: "rule-tag", x: middle - width / 2, y: top, width, height: TAG_HEIGHT, rx: 4
@@ -272,7 +278,9 @@ function guide(parent, { top, bottom }, x) {
  * @param {SVGElement} scene @param {RuleFrame} frame
  * @returns {{bounds:Bounds|null, ends:RuleEnd[]}}
  */
-export function drawRules(scene, { term, view, brackets, sx, plot, pick }) {
+export function drawRules(scene, frame) {
+  const { term, view, brackets, sx, plot, pick } = frame;
+  const width = labelWidths(frame);
   // A layer of its own: a bracket a pan takes out of view leaves the curves' nodes in place.
   const layer = scene.appendChild(el("g", { class: "rule-layer" }));
   const inView = (/** @type {number} */ x) => Math.min(Math.max(x, plot.left), plot.right);
@@ -309,8 +317,8 @@ export function drawRules(scene, { term, view, brackets, sx, plot, pick }) {
       line(bracket, x, middle, x, top + BRACKET_ROW, "rule-line");
       guide(group, plot, x);
     }
-    // A bracket a drag moves measures its label in proportion to the whole, which its last draw measured.
-    const measure = moved ? (/** @type {string} */ s) => (labelWidth(rule.label) * s.length) / rule.label.length : labelWidth;
+    // A bracket a drag moves measures its label in proportion to the whole, which the chart measured.
+    const measure = moved ? (/** @type {string} */ s) => (width(rule.label) * s.length) / rule.label.length : width;
     const label = fittedLabel(rule.label, x1 - x0 - 8, measure);
     if (label) tag(bracket, (x0 + x1) / 2, top, label, measure);
     if (!isPicked) continue;
@@ -369,11 +377,12 @@ function positionPx(term, view, sx, { position, label }) {
  */
 export function drawPlaces(scene, frame, ends = []) {
   const { term, view, sx, plot, pick: picked, moved } = frame;
+  const width = labelWidths(frame);
   const shown = termPlaces(term)
     .map((place) => ({ ...place, x: sx(axisX(term, view, place.at) ?? NaN) }))
     .filter(({ x }) => x >= plot.left - 0.5 && x <= plot.right + 0.5)
     .map((place) => {
-      const half = labelWidth(place.label) / 2;
+      const half = width(place.label) / 2;
       return { ...place, half, middle: Math.min(Math.max(place.x, plot.left + half), plot.right - half) };
     });
   const layer = scene.appendChild(el("g", { class: "place-layer" }));
@@ -389,7 +398,7 @@ export function drawPlaces(scene, frame, ends = []) {
     const help = { "data-popover-title": title, "data-popover-body": body };
     guide(group, plot, x);
     // The tag and the diamond each hold their popover beside them.
-    if (label) tag(group.appendChild(el("g", help)), middle, plot.top + 4 + rows[i] * (TAG_HEIGHT + 4), label);
+    if (label) tag(group.appendChild(el("g", help)), middle, plot.top + 4 + rows[i] * (TAG_HEIGHT + 4), label, width);
     /** @type {Record<string, string|number>} */
     const picks = pick ? { "data-rule-index": pick.index, "data-rule-list": pick.list, "data-rule-end": String(pick.side) } : {};
     const foot = group.appendChild(el("g", { ...help, ...picks, class: "place-foot", tabindex: 0 }));
