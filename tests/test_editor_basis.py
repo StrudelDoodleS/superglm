@@ -581,8 +581,8 @@ def test_offset_smooth_accepts_shaped_range_and_rules_after_turning_off_shrink()
     )
 
 
-def test_offset_spline_without_shrink_opens_with_or_without_train_data_offset():
-    """Opening a non-shrunk spline on ``OFFSET`` with ``train_data`` never raises KeyError."""
+def test_offset_spline_without_shrink_opens_with_offset_and_refuses_missing_offset():
+    """Opening a model reading ``OFFSET`` with ``train_data`` needs its offset and refuses its absence."""
     import superglm as sg
 
     X, y, offset = _offset_book()
@@ -604,8 +604,42 @@ def test_offset_spline_without_shrink_opens_with_or_without_train_data_offset():
     )
     np.testing.assert_allclose(with_offset.terms[sg.OFFSET].weights, ref_session.terms["o"].weights)
 
-    without_offset = EditorSession.from_model(model, train_data=(X, y))
-    assert without_offset.terms[sg.OFFSET].metadata["shape_support"] is None
+    with pytest.raises(EditorValueError, match=r"train_data=\(X, y, sample_weight, offset\)"):
+        EditorSession.from_model(model, train_data=(X, y))
+
+
+def test_free_level_comparison_reads_offset_column_from_train_data_offset():
+    """``free_level_comparison`` resolves ``OFFSET`` from ``train_data.offset``."""
+    import pandas as pd
+
+    import superglm as sg
+    from superglm.editor.free_levels import free_level_comparison
+
+    rng = np.random.default_rng(7)
+    n = 600
+    x = rng.uniform(0, 1, n)
+    levels = [0.0, 0.3, 0.7, 1.1, 1.5]
+    offset = rng.choice(levels, size=n)
+    y = rng.gamma(8, np.exp(0.3 * x + 0.4 * offset) / 8)
+    X = pd.DataFrame({"x": x})
+    X_copy = X.assign(o=offset)
+
+    ordered = sg.OrderedCategorical(order=levels, basis=sg.Spline(kind="cr", n_knots=4))
+    model = sg.SuperGLM(
+        family="gamma",
+        features={"x": sg.Spline(k=5), sg.OFFSET: ordered},
+    ).fit(X, y, offset=offset)
+    ref = sg.SuperGLM(
+        family="gamma",
+        features={"x": sg.Spline(k=5), "o": ordered},
+    ).fit(X_copy, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    ref_session = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
+    payload = free_level_comparison(session, sg.OFFSET)
+    ref_payload = free_level_comparison(ref_session, "o")
+    assert payload["levels"] == ref_payload["levels"]
+    np.testing.assert_allclose(payload["y"], ref_payload["y"], rtol=1e-9)
 
 
 def test_interaction_view_reads_offset_column_when_offset_is_not_in_opened_terms():

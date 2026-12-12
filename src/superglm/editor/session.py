@@ -553,6 +553,15 @@ class EditorSession:
             family=model._distribution,
             weight_semantics=model_weight_semantics(model),
         )
+        train = evaluation_data.get("train")
+        if train is not None and train.offset is None:
+            from superglm.offset_input import OFFSET, model_reads_offset
+
+            if model_reads_offset(model) and OFFSET not in as_eager_frame(train.X).columns:
+                raise EditorValueError(
+                    f"This model reads its own offset ({OFFSET!r}), so train_data must include "
+                    "the offset: pass train_data=(X, y, sample_weight, offset)."
+                )
         cv_rows = coerce_dataset(
             "cv",
             cv_data,
