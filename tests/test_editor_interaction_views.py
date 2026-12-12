@@ -47,7 +47,7 @@ def _fits():
         family="gamma",
         terms=[x, z, band, two, ord_, c2, c3]
         + [sg.interaction(x, band), sg.interaction(x, z), sg.interaction(ord_, two)]
-        + [sg.interaction(c2, c3), sg.interaction(FactorSmooth("x", group="g"))],
+        + [sg.interaction(c2, c3), sg.interaction(FactorSmooth("w", group="g"))],
     ).fit_reml(X, rng.gamma(4.0, np.exp(1 + eta) / 4.0))
     pw, pz = sg.term("w", sg.Polynomial(degree=2)), sg.term("z", sg.Polynomial(degree=2))
     poly = sg.SuperGLM(family="gamma", terms=[pw, pz, sg.interaction(pw, pz)])

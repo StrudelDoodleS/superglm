@@ -122,9 +122,7 @@ export function drawInteractionChart(view, { svg, selectionMenu = null, zoom }) 
   view.gap.forEach((row, b) => { if (row) drawBand(stripLayer, view, row, b, sx, syStrip); });
   drawBandKey(scene, view.band_label, view.bands, view.reference, width - MARGIN.right, 14);
   patchChildren(svg, scene);
-  svg._anchorMarks = null;
   svg._knotFrame = null;
-  svg._pickBounds = null;
   svg._selectionView = null;
   svg._interactionView = { view, sx, sy: syCurves, top: curves.top, bottom: axisY };
   svg._scale = {
@@ -246,9 +244,4 @@ export function drawReached(scene, reached, x, sx, sy, key) {
     drawBandKey(scene, `With ${partner}:`, bands, null, key.right, key.top + 14 * n, first);
     first += bands.length;
   });
-}
-
-/** The rows the key lines of `reached` take above a term's plot. @param {ReachedSlices[]|undefined} reached */
-export function reachedRows(reached) {
-  return 14 * (reached?.length ?? 0);
 }

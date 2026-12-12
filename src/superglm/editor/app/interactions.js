@@ -149,8 +149,9 @@ export function bindInteractions(context) {
   function onPointerDown(event) {
     // A press by the pointer that holds the gesture means that gesture's release was lost.
     if (event.pointerId === gesture.pointerId) moveGesture("cancel");
-    const term = context.feature().kind === "term" ? context.currentTerm() : null;
-    const press = term ? pressFor(event, term) : context.feature().kind === "interaction" ? viewPress(event) : null;
+    const kind = context.feature().kind;
+    const term = kind === "term" ? context.currentTerm() : null;
+    const press = kind === "interaction" ? viewPress(event) : term && pressFor(event, term);
     if (!press || GESTURE.next(gesture.kind, press.event) === null) return;
     if (press.prevent) event.preventDefault();
     moveGesture(press.event, { ...press.data, pointerId: event.pointerId });

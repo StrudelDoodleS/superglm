@@ -1624,7 +1624,7 @@ function renderChartWorkspace() {
   // The controls that act on a term are hidden while an interaction is shown (shell.css).
   plotColumn.dataset.feature = view.feature.kind;
   if (view.feature.kind === "interaction") {
-    renderInteractionWorkspace(snapshot.interactions?.[view.feature.name], view.mode);
+    renderInteractionWorkspace(snapshot.interactions[view.feature.name], view.mode);
     return;
   }
   ciToggle.setAttribute("aria-pressed", String(view.showCi));
@@ -1691,7 +1691,6 @@ const NOT_EDITED = "An interaction is not edited by hand. Its rules are set from
 // An interaction's view: its chart, the tool rail with nothing that edits, and the context bar
 // naming it, its kind, its reference band and its rules.
 function renderInteractionWorkspace(shown, mode) {
-  if (!shown) return;
   renderedTerm = null;
   renderToolRail(toolRail, {
     mode, handlesAvailable: false, handlesReason: NOT_EDITED, knotsReason: NOT_EDITED, moveReason: NOT_EDITED
@@ -2116,8 +2115,7 @@ function renderDistribution() {
 function renderChartOnly() {
   const state = store.getState();
   if (state.view.feature.kind === "interaction") {
-    const shown = state.remote.snapshot?.interactions?.[state.view.feature.name];
-    if (shown) drawInteraction(shown);
+    drawInteraction(state.remote.snapshot.interactions[state.view.feature.name]);
     return;
   }
   const term = currentTerm();
@@ -2139,11 +2137,11 @@ function featureGroups(terms, splice) {
 
 // Every row's mini curve follows every edit, so the key carries the chart generation.
 // A splice's locked shape row changes only with the fit, which the revision keys.
-function termCatalogueKey(terms, chartGeneration, splice, interactions = {}) {
+function termCatalogueKey(terms, chartGeneration, splice) {
   const groups = featureGroups(terms, splice).map(
     ([group, names]) => `${group}\u0000${names.join("\u0000")}`
   ).join("\u0001");
-  return `${groups}\u0002${chartGeneration ?? 0}\u0002${Object.keys(interactions).join("\u0000")}`;
+  return `${groups}\u0002${chartGeneration ?? 0}`;
 }
 
 // The revision stands in for every row's EDF, which only a refit changes; a
@@ -2152,7 +2150,7 @@ function selectFeatureListRenderState(state) {
   const snapshot = selectSnapshot(state);
   return {
     ready: snapshot !== null,
-    catalogueKey: snapshot ? termCatalogueKey(snapshot.terms || {}, snapshot.chart_generation, snapshot.splice, snapshot.interactions) : "",
+    catalogueKey: snapshot ? termCatalogueKey(snapshot.terms || {}, snapshot.chart_generation, snapshot.splice) : "",
     revision: selectModelRevision(state),
     activeTerm: selectActiveTermName(state),
     feature: state.view.feature,

@@ -12,7 +12,7 @@ import { NO_KNOT_GESTURE, drawKnotLayer, knotFrame } from "./chart/knot_marks.js
 import { drawPlaces, drawRules, ruleBrackets, stripHeight, withWaitingRules } from "./chart/rule_marks.js";
 import { NO_SUBJECT, pickOf } from "./state/subject.js";
 import { drawShapeOverlay } from "./chart/shape_overlay.js";
-import { drawReached, reachedRows } from "./chart/interaction_chart.js";
+import { drawReached } from "./chart/interaction_chart.js";
 import {
   WAITING_BRACKET_ROW,
   drawPendingGroupBrackets,
@@ -113,7 +113,7 @@ export function drawChart(term, selection, context) {
   const ruled = ruleBrackets(marked, view);
   // The slices a reaching rule holds sit on the term's own grid, which a collapsed display leaves.
   const reached = view.displayIsCollapsed ? [] : (term.reached ?? []);
-  const baseMargin = { left: 58, right: 46, top: 28 + stripHeight(ruled) + reachedRows(reached), bottom: 52 };
+  const baseMargin = { left: 58, right: 46, top: 28 + stripHeight(ruled) + 14 * reached.length, bottom: 52 };
   // A waiting group or ungroup is named on a bracket under the axis labels,
   // which takes a row of its own. The handles view draws neither groups nor
   // brackets.

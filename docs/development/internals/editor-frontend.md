@@ -112,6 +112,16 @@ combinations stand for states are the same lifecycle with its wrong combinations
 Do not add a second state store in DOM classes, select values, or module globals. A DOM attribute may
 expose state for accessibility or testing, but the store or Python session remains authoritative.
 
+`view.feature` is what the chart shows: `{kind: "term" | "interaction", name}`, moved through the
+`FEATURE_VIEW` table by `showFeature` alone (`state/feature_view.js`). A term's row shows a term
+and tells Python (`/select`); an interaction's row shows an interaction and tells Python nothing,
+since the session holds interactions as views beside its terms, never as terms. Every reader of
+the current term goes through `selectActiveTermName`, which names no term while an interaction is
+shown, so the term tools, the selection, the summary's follow, the rating table and the
+distribution panel act on none. An interaction's view (`chart/interaction_chart.js`) draws its own
+curves over a gap strip from the snapshot's `interactions` (`editor/interaction_view.py`); its
+gestures pan and zoom only, and Move, Handles and Knots are off.
+
 `view.subject` is what the selection palette acts on: `none`, the selected `points`, a `rule`
 picked by its bracket, or an `end` (a rule's end, or a jump or kink) picked by its diamond. It is
 one tagged value moved through the `SUBJECT` table by `withSubject` alone (`state/subject.js`); a
@@ -312,6 +322,10 @@ There is no successful post-refit `/state` fetch.
 A staged change (`/stage`) returns the same envelope without fitting. Its revision is unchanged, so
 it runs without the blocking overlay and re-requests no evidence. A refused request (HTTP 400) shows
 Python's fixed sentence in the alert.
+
+A state reply cuts the snapshot's `interactions` by object as it cuts `terms`, naming each view's
+version in `interaction_versions` (`editor/term_delta.py`), and the client completes both from its
+copy.
 
 Every JSON response also exposes `Server-Timing: json;dur=...`, which measures JSON-safe conversion
 and serialization separately from the route's model work.

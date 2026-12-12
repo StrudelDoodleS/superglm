@@ -178,10 +178,9 @@ export function renderFeatureList(
   const keys = shown.flatMap((group) => group.keys);
   const hasLocked = visible.some((group) => group.length > 3 && group[4]);
   /** @type {FeatureView|undefined} */
-  const tabStop = keys.includes(activeInteraction)
-    ? { kind: "interaction", name: activeInteraction }
-    : names.includes(activeTerm) || !keys.length ? { kind: "term", name: names.includes(activeTerm) ? activeTerm : names[0] }
-      : { kind: "interaction", name: keys[0] };
+  const tabStop = keys.includes(activeInteraction) ? { kind: "interaction", name: activeInteraction }
+    : names.includes(activeTerm) ? { kind: "term", name: activeTerm }
+      : names.length ? { kind: "term", name: names[0] } : keys.length ? { kind: "interaction", name: keys[0] } : undefined;
   const focused = doc.activeElement;
   const refocusOn = focused instanceof HTMLElement && rows.contains(focused) ? focused : null;
 
@@ -352,7 +351,7 @@ function featureRow(doc, name, { terms, activeTerm, tabStop, waiting }) {
  */
 function interactionGroupNode(doc, { keys, role }, rowState) {
   const section = doc.createElement("section");
-  section.className = "feature-group feature-group-interactions";
+  section.className = "feature-group";
   if (role) section.dataset.role = role;
   const title = doc.createElement("h3");
   title.className = "feature-group-title";

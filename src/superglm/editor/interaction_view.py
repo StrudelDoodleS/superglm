@@ -105,10 +105,9 @@ def _view(session: Any, key: str) -> dict[str, Any]:
     gap = table - table[r] + (main - main[r])[:, None]
     rules = rules_of(spec)
     held = _held_payload(model, key)
-    said = [
-        *([drawn_text(model, key, rules)] if rules else []),
-        *([held["text"]] * bool(held["from"])),
-    ]
+    said = [drawn_text(model, key, rules)] if rules else []
+    if held["from"]:
+        said.append(held["text"])
     view = {
         "title": f"{along} × {across}",
         "kind": _KINDS.get(type(spec).__name__, "interaction"),
@@ -177,11 +176,11 @@ def _table(model: Any, key: str, along: str, x: NDArray, across: str, bands: Ban
     spec = model._interaction_specs[key]
     n, m = len(x), len(bands.values)
     columns = {along: np.tile(x, m), across: np.repeat(bands.values, n)}
+    parents = [str(p) for p in spec.parent_names]
+    specs = [model._specs.get(_term_key(model, key, p)) for p in parents]
     left, right = (
-        resolve_interaction_parent_of(spec, model._specs.get(_term_key(model, key, p)), columns[p])[
-            1
-        ]
-        for p in map(str, spec.parent_names)
+        resolve_interaction_parent_of(spec, parent, columns[p])[1]
+        for p, parent in zip(parents, specs, strict=True)
     )
     return np.asarray(spec.score(left, right, _coefficients(model, key)), float).reshape(m, n)
 
