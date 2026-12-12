@@ -21,7 +21,8 @@ const CURVE_SNAP_DISTANCE = 12;
  * pointer pressed during a gesture starts nothing. A gesture ends on its own pointer's release,
  * or on `cancel`: a pointer cancelled or the capture lost. `shift_pressing` and `level_pressed`
  * wait on their slop, and become their drags on `slop`. `picking` is a press on a rule's bracket,
- * on its end or on a place, which a release inside the click slop picks.
+ * on its end or on a place, which a release inside the click slop picks. `clicking` is a press on
+ * empty plot in the Move tool, which a release inside the click slop makes a click there.
  */
 export const GESTURE = defineMachine({
   name: "gesture",
@@ -30,9 +31,10 @@ export const GESTURE = defineMachine({
     idle: {
       press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
       grab_point: "dragging_point", grab_control: "dragging_control",
-      grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking"
+      grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking"
     },
     picking: { release: "idle", cancel: "idle" },
+    clicking: { release: "idle", cancel: "idle" },
     brushing: { release: "idle", cancel: "idle" },
     shift_pressing: { slop: "panning", release: "idle", cancel: "idle" },
     panning: { release: "idle", cancel: "idle" },
@@ -102,7 +104,8 @@ export function bindInteractions(context) {
       if (target.controlIndex === undefined || context.changeHeld()) return null;
       return controlGrab(context, term, Number(target.controlIndex));
     }
-    if (mode === "move") return index === null || context.changeHeld() ? null : pointGrab(context, term, index);
+    if (mode === "move" && index === null) return { event: "click_press", data: { start } };
+    if (mode === "move") return context.changeHeld() ? null : pointGrab(context, term, index);
     if (mode === "zoom") {
       return svg._scale ? { event: "zoom_press", data: { start, node: boxNode("brush box-zoom", start) } } : null;
     }
@@ -186,6 +189,7 @@ export function bindInteractions(context) {
         orderTo(point);
         return;
       case "picking":
+      case "clicking":
         return;
       default:
         drawBox(drag.node, drag.start, point);
@@ -247,6 +251,9 @@ export function bindInteractions(context) {
       case "boxing":
         applyBoxZoom(context, done.start, point);
         return;
+      case "clicking":
+        if (!movedPast(done.start, point)) letGo(context);
+        return;
       case "picking": {
         if (movedPast(done.start, point)) return;
         const { ruleIndex, ruleList = "rules", ruleEnd } = done.mark;
@@ -262,10 +269,9 @@ export function bindInteractions(context) {
           );
           return;
         }
-        // A click on empty space keeps a point selection, and lets go of a picked rule.
         const target = done.pressed ?? curveIndexNear(context, done.start);
         if (target !== null) clickPoint(context, target, done.toggle);
-        else if (!context.currentSelection().size) context.actions.setSelection(context.selectedTerm(), []);
+        else letGo(context);
       }
     }
   }
@@ -408,6 +414,11 @@ function isToggleClick(event) {
 
 function movedPast(start, point, slop = CLICK_SLOP) {
   return Math.abs(point.x - start.x) > slop || Math.abs(point.y - start.y) > slop;
+}
+
+// A click on empty plot keeps a point selection, and lets go of a picked rule.
+function letGo(context) {
+  if (!context.currentSelection().size) context.actions.setSelection(context.selectedTerm(), []);
 }
 
 // A click on one display point selects it alone, or with Ctrl/Cmd toggles it,

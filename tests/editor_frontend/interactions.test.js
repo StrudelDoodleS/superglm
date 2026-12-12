@@ -248,6 +248,7 @@ function gestureHarness({
   selection = [],
   anchor = null,
   displayToSourceIndices = null,
+  mode = "select",
 }) {
   const listeners = new Map();
   const mutations = [];
@@ -284,7 +285,7 @@ function gestureHarness({
     selectionAnchor: () => state.anchor,
     setSelectionAnchor(next) { state.anchor = next; },
     setSelectionSpan(next) { state.span = next; },
-    mode: () => "select",
+    mode: () => mode,
     selectedTerm: () => "age",
     setZoom(_term, range) { zooms.push(range); },
     clearZoom() {},
@@ -432,6 +433,10 @@ test("a click on the curve between points snaps to the nearest point by x; off i
   const empty = gestureHarness({ y: [1, 1, 1, 1.1, 1.2, 1.2, 1, 1, 1, 1] });
   await empty.clickAt({ x: 250, y: 20 });
   assert.deepEqual(empty.mutations, [{ term: "age", indices: [] }]);
+  // So it does in the Move tool.
+  const moving = gestureHarness({ mode: "move" });
+  await moving.clickAt({ x: 250, y: 20 });
+  assert.deepEqual(moving.mutations, [{ term: "age", indices: [] }]);
 });
 
 test("on a collapsed display the anchor is a source level and the span selects every source level in it", async () => {
@@ -541,7 +546,7 @@ test("the gesture table: a press starts a gesture only from idle, and release or
   const presses = {
     press: "brushing", shift_press: "shift_pressing", middle_press: "panning",
     grab_point: "dragging_point", grab_control: "dragging_control",
-    grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking",
+    grab_level: "level_pressed", zoom_press: "boxing", grab_rule: "picking", click_press: "clicking",
   };
   const slops = { shift_pressing: "panning", level_pressed: "ordering" };
   assert.deepEqual(
