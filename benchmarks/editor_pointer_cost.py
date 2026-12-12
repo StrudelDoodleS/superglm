@@ -17,6 +17,7 @@ scenario is the change in ``Performance.getMetrics`` ``TaskDuration``, the
 renderer main thread's busy time, over its gestures:
 
 - a point drag on the Editor chart with the Move tool, 120 pointer moves;
+- a box drawn across the Editor chart with the Select tool, 120 pointer moves;
 - hovering across the fold legend of the Cross-validation report, 120 moves;
 - hovering across the Assess overview cards, 120 moves (a page with no overview
   reads "—");
@@ -49,7 +50,8 @@ renderer main thread's busy time, over its gestures:
   nearest of its thresholds, so every tree draws the same bars (a page without the views
   reads "—").
 
-``--only threshold`` runs the last scenario alone.
+``--only threshold`` runs the last scenario alone, and ``--only gesture`` the Editor chart's
+point drag and box alone.
 
 ``--only splice`` measures a fitted splice on one tree, ``--tree new=PATH`` alone, served as
 ``splice_session("layer")`` and ``splice_session("split")`` (the stage-5 mock-up's generator,
@@ -113,6 +115,7 @@ DRAG_LEVEL = 2
 MISSING = "—"
 SCENARIOS = (
     ("drag", "Point drag, Editor chart (Move tool)", "ms/move"),
+    ("brush", "Box select, Editor chart (Select tool)", "ms/move"),
     ("legend", "Hover across the Cross-validation fold legend", "ms/move"),
     ("cards", "Hover across the Assess overview cards", "ms/move"),
     ("check", "Hover across a check plot (Q-Q, then A/E)", "ms/move"),
@@ -663,6 +666,35 @@ def measure_drag(page, cdp) -> tuple[float, int]:
     return cost, len(sent)
 
 
+def measure_brush(page, cdp) -> float:
+    """ms per move of a held Select-tool box from the plot's top left corner across the chart.
+
+    The box is cancelled, not released, so the selection stays as it was for the next run.
+    """
+    page.get_by_role("radiogroup", name="Chart tools").get_by_role(
+        "radio", name="Select", exact=True
+    ).click()
+    wait_for_chart_to_fit(page)
+    plot = page.evaluate(
+        """() => {
+            const svg = document.querySelector('#chart');
+            const box = svg.getBoundingClientRect();
+            const { margin, innerW, innerH } = svg._scale;
+            return { x: box.left + margin.left, y: box.top + margin.top, width: innerW, height: innerH };
+        }"""
+    )
+    x, y = plot["x"] + 4, plot["y"] + 4
+    page.mouse.move(x, y)
+    page.mouse.down()
+    cost = hover_cost(
+        page, cdp, [(x + 20, y + 20), (x + plot["width"] - 8, y + plot["height"] - 8)]
+    )
+    page.dispatch_event("#chart", "pointercancel")
+    page.mouse.up()
+    settle(page)
+    return cost
+
+
 def _api(request) -> str | None:
     """The editor API route ``request`` names, None for one of the page's own files."""
     path = request.url.split("?", 1)[0].rsplit("/", 1)[-1]
@@ -862,7 +894,14 @@ def run_once(
     browser, urls: dict[str, str], rate: float, only: str | None = None
 ) -> dict[str, float | int | None]:
     """Fresh pages on one tree's ``urls`` at CPU slowdown ``rate``: every scenario's cost,
-    or with ``only="threshold"`` the threshold views' alone."""
+    or with ``only`` the threshold views' or the Editor chart's gestures alone."""
+    if only == "gesture":
+        page = open_page(browser, urls["glm"])
+        with throttled(page, rate) as cdp:
+            drag, drags = measure_drag(page, cdp)
+            brush = measure_brush(page, cdp)
+        rest = {key: None for key, _label, _unit in SCENARIOS}
+        return {**rest, "drag": drag, "brush": brush, "reports": 0, "drags": drags}
     threshold = run_threshold(browser, urls, rate)
     if only == "threshold":
         rest = {key: None for key, _label, _unit in SCENARIOS if key not in threshold}
@@ -873,6 +912,7 @@ def run_once(
         cards = measure_cards(page, cdp)
         switch, reports = measure_switch(page, cdp)
         drag, drags = measure_drag(page, cdp)
+        brush = measure_brush(page, cdp)
     page = open_check_page(browser, urls["check"])
     with throttled(page, rate) as cdp:
         check = measure_check(page, cdp)
@@ -893,6 +933,7 @@ def run_once(
         **mean,
         **threshold,
         "drag": drag,
+        "brush": brush,
         "legend": legend,
         "cards": cards,
         "check": check,
@@ -1039,8 +1080,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--only",
-        choices=["threshold", "splice"],
-        help="run the threshold views' scenarios alone, or the splice's on --tree new=PATH",
+        choices=["threshold", "gesture", "splice"],
+        help="run the threshold views' or the Editor chart's gestures alone, or the splice's"
+        " on --tree new=PATH",
     )
     parser.add_argument("--out", metavar="PATH", help="also write the table here as Markdown")
     args = parser.parse_args(argv)
