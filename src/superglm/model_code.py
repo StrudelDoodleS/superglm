@@ -341,6 +341,8 @@ class _Text:
             policy = spec._basis_spline._lambda_policy
             settings = {**_spline(basis), "lambda_policy": policy, **ruled}
             basis = _Code(self.call("sg.Spline", superglm.Spline, **settings))
+        else:
+            basis = _Code(self.object(basis, **ruled))
         # Grouped levels are keyed by their text.
         values = spec._original_level_to_value or spec._level_to_value
         values = {str(level): value for level, value in values.items()}

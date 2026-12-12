@@ -380,7 +380,10 @@ def test_every_built_in_term_class_is_written_as_declared():
     terms = [
         x.kink(at=sg.change_point(within=(2, 8))),
         sg.s("x", k=6, lambda_policy=sg.LambdaPolicy.fixed(2)),
-        sg.term("band", sg.OrderedCategorical(order=list("ABCDE"), basis=sg.Polynomial(degree=2))),
+        *(
+            sg.term("band", sg.OrderedCategorical(order=list("ABCDE"), basis=basis))
+            for basis in (sg.Polynomial(degree=2), sg.Piecewise(breaks=["C"]))
+        ),
         sg.term(sg.OFFSET, sg.Spline(k=5)),
         sg.term("z", sg.Piecewise(breaks=[3.0, 6.0])),
         area,
