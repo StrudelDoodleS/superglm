@@ -40,6 +40,8 @@ objects rather than files. The [how-to on deploying a fitted
 model](../../how-to/deploy-a-fitted-model.md) shows the export end to end. A fitted
 {py:class}`~superglm.SuperLSS` has its own, described in the [how-to on its rating
 tables](../../how-to/export-distributional-rating-tables.md).
+{py:meth}`~superglm.SuperGLM.to_python` writes the model as Python that refits it on the
+same rows.
 
 ```{eval-rst}
 .. autosummary::
@@ -48,6 +50,7 @@ tables](../../how-to/export-distributional-rating-tables.md).
 
    ~superglm.SuperGLM.export_rating_tables
    ~superglm.SuperGLM.rating_table_payload
+   ~superglm.SuperGLM.to_python
 ```
 
 ## Example
