@@ -54,6 +54,7 @@ from superglm.features.rebuild import (
 )
 from superglm.model.fit_state import given_weights
 from superglm.model_code import term_block
+from superglm.solvers.dispersion import model_weight_semantics
 from superglm.terms import declaration_text
 from superglm.types import stack_group_constraints
 
@@ -259,9 +260,10 @@ def _defaults(
     def cap(t):
         return held(Constraint.fit.cap(*np.exp(t)))
 
-    mean = _kept_mean(model, term.name, spec, reach)
     try:
-        floor, ceiling = _reach(model, term.name, spec, cap, mean)
+        floor, ceiling = _reach(
+            model, term.name, spec, cap, _kept_mean(model, term.name, spec, reach)
+        )
     except ValueError as exc:
         refused = {"cap": _refusal(exc, cap, "a cap")}
     else:
@@ -309,13 +311,26 @@ def _kept_mean(model, name: str, spec, reach: bool) -> NDArray | None:
 
     The fit's ``R_inv`` centres the curve on the rows the mean counts, so the term's own cap rows
     read the same with the mean at 0, as a SuperLSS's interactions do; a SuperGLM centres its
-    interactions on frequency weights, so its reaching rows need the mean itself. None where it is
-    not needed, and where the fit released its rows with the design reaching rows are read off.
+    interactions on frequency weights, so under them its reaching rows need the mean itself. None
+    where it is not needed, and where the fit released its rows with the design reaching rows are
+    read off. Refused where the rows the model holds are no longer the ones it was fitted on.
     """
     rows = getattr(model, "_fit_X_ref", None)
     curve = not isinstance(spec, (Categorical, OrderedCategorical))
-    if not (reach and curve and rows is not None and spec._training_basis_mean is None):
+    frequency = model_weight_semantics(model) == "frequency"
+    if not (
+        reach and curve and frequency and rows is not None and spec._training_basis_mean is None
+    ):
         return None
+    fitted, offset, guard = model._fit_weights, model._fit_offset, model._fit_geometry_guard
+    if guard is None or not guard.matches(
+        rows, fitted, np.zeros(len(fitted)) if offset is None else offset, own_frame=True
+    ):
+        raise ValueError(
+            "A cap that reaches an interaction reads the averages of the rows the model was "
+            "fitted on, and this model now holds other rows; refit it, or declare the cap in "
+            "code and refit."
+        )
     x, weight = as_eager_frame(rows).column_array(name), given_weights(model)
     return training_basis_mean(spec, x if weight is None else x[np.asarray(weight) > 0.0])
 

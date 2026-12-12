@@ -464,3 +464,35 @@ def test_rules_staged_to_reach_an_interaction_fitted_on_its_own_basis_say_so_in_
     session.stage_structural("rules", "x", _change({"kind": "increasing", "interactions": True}))
     refused = session_payload(session)["x"]["rule_tools"]["refused"]
     assert all("fitted on a basis of its own" in refused[kind] for kind in ("cap", "max_step"))
+
+
+@pytest.mark.parametrize("semantics", ["prior", "frequency"])
+def test_a_model_scored_on_other_rows_keeps_its_palette_cap_honest(semantics):
+    """A model exported after scoring other rows holds those rows, not its fit's: under prior
+    weights the cap's default does not read them and stays where it was; under frequency weights,
+    where it must read the fit's rows, it is refused in words."""
+    X = _curves()
+    y = np.random.default_rng(6).gamma(8, np.exp(0.12 * X.x + 0.25 * X.x * (X.b == "B")) / 8)
+    w = np.where(X.x > 5, 50.0, 1.0)
+    x = sg.s("x", kind="ps", k=7, constraint=sg.Constraint.fit.increasing.with_interactions)
+    b = sg.cat("b")
+    model = sg.SuperGLM(
+        family="gamma",
+        spline_penalty=0.1,
+        weight_semantics=semantics,
+        terms=[x, b, sg.interaction(x, b)],
+    ).fit(X, y, sample_weight=w)
+
+    def tools(m):
+        return session_payload(EditorSession.from_model(m, train_data=(X, y, w)))["x"]["rule_tools"]
+
+    before = tools(model)
+    other = X[X.x > 6].reset_index(drop=True)
+    session = EditorSession.from_model(model, train_data=(other, y[X.x > 6]))
+    session.set_values("b", [1], [float(session.terms["b"].edited_log_effect[1]) + 0.1])
+    exported = session.to_model()
+    after = tools(exported)
+    if semantics == "prior":
+        assert after["defaults"]["cap"] == before["defaults"]["cap"]
+    else:
+        assert after["refused"]["cap"].startswith("A cap that reaches an interaction reads the")
