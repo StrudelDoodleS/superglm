@@ -482,6 +482,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_active_2d_exp_bounds": (
         "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_abs_mat_mul": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round29_tensor_cancellation_subnormal_and_scans_regression"
+    ),
     "_group_matrix/_group_matrix_algebra.py::_active_basis_bounds": (
         "test_distributional_grouped_literal_design.py::test_pass_table_selective_release_and_active_basis_bounds_chunk_memory",
         "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour",

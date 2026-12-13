@@ -110,22 +110,47 @@ def _is_native_float64(arr: Any) -> TypeGuard[NDArray]:
     return isinstance(arr, np.ndarray) and arr.dtype == np.float64 and arr.dtype.type is np.float64
 
 
+def _collapse_broadcast(values: NDArray) -> NDArray:
+    """Slice any stride-0 broadcast axis down to length 1 so scans read unique storage."""
+    if any(
+        stride == 0 and dim > 1 for stride, dim in zip(values.strides, values.shape, strict=True)
+    ):
+        return values[
+            tuple(
+                slice(0, 1) if (stride == 0 and dim > 1) else slice(None)
+                for stride, dim in zip(values.strides, values.shape, strict=True)
+            )
+        ]
+    return values
+
+
 def _operand_exponent_bounds(values: NDArray) -> tuple[int, int]:
     """Exponent bounds of ``values``: the float64 scan, else the generic one.
 
     The float64 scan reads the binary64 encodings and is closed to one
     signature (``_scan_form``); any other dtype goes to the generic kernel.
     """
-    if values.dtype == np.float64:
-        return _float64_operand_exponent_bounds(_scan_form(values))
-    return _generic_operand_exponent_bounds(values)
+    reduced = _collapse_broadcast(values)
+    if reduced.dtype == np.float64:
+        return _float64_operand_exponent_bounds(_scan_form(reduced))
+    return _generic_operand_exponent_bounds(reduced)
+
+
+def _raw_to_cross_bounds(lo: int, hi: int, shape: tuple[int, ...]) -> tuple[int, int]:
+    """Convert raw entry exponent bounds into dimension-adjusted cross-operand bounds."""
+    return min(0, lo), max(0, hi) + sum((max(1, size) - 1).bit_length() for size in shape)
+
+
+def _raw_and_cross_bounds(operand: NDArray) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Scan ``operand`` once and return ``(raw_bounds, cross_bounds)``."""
+    values = operand if operand.ndim == 2 else operand[:, None]
+    raw = _operand_exponent_bounds(_collapse_broadcast(values))
+    return raw, _raw_to_cross_bounds(raw[0], raw[1], operand.shape)
 
 
 def _cross_operand_bounds(operand: NDArray) -> tuple[int, int]:
     """One factor's partial-product bounds, including its reduction lengths."""
-    values = operand if operand.ndim == 2 else operand[:, None]
-    lo, hi = _operand_exponent_bounds(values)
-    return min(0, lo), max(0, hi) + sum((max(1, size) - 1).bit_length() for size in operand.shape)
+    return _raw_and_cross_bounds(operand)[1]
 
 
 def _cross_factors_in_range(
@@ -133,6 +158,7 @@ def _cross_factors_in_range(
     cache=None,
     support_factors=(),
     _bounds_out: dict[int, tuple[int, int]] | None = None,
+    _raw_bounds_out: dict[int, tuple[int, int]] | None = None,
 ) -> bool:
     """Bound every partial cross product and reduction, not just its result.
 
@@ -143,21 +169,29 @@ def _cross_factors_in_range(
     weight-grid-only cache without it.
     """
     weight_range = getattr(cache, "weight_range", None)
+    support_bounds = getattr(cache, "support_bounds", None)
     support_range = getattr(cache, "support_range", None)
     lower = upper = 0
     seen: dict[int, tuple[int, int]] = {} if _bounds_out is None else _bounds_out
+    raw_seen: dict[int, tuple[int, int]] | None = _raw_bounds_out
     for operand in operands:
         if operand.dtype != np.float64:
             return False
         op_id = id(operand)
         if op_id in seen:
             lo, hi = seen[op_id]
+        elif support_bounds is not None and any(operand is factor for factor in support_factors):
+            raw_b, (lo, hi) = support_bounds(operand)
+            if raw_seen is not None:
+                raw_seen[op_id] = raw_b
         elif support_range is not None and any(operand is factor for factor in support_factors):
             lo, hi = support_range(operand)
         elif weight_range is not None and operand.ndim == 1:
             lo, hi = weight_range(operand)[1]
         else:
-            lo, hi = _cross_operand_bounds(operand)
+            raw_b, (lo, hi) = _raw_and_cross_bounds(operand)
+            if raw_seen is not None:
+                raw_seen[op_id] = raw_b
         seen[op_id] = (lo, hi)
         lower += lo
         upper += hi
@@ -173,6 +207,7 @@ def _cross_support(
     routes pass W and all pending factors; declined inputs keep raw association.
     """
     bounds: dict[int, tuple[int, int]] = {}
+    raw_bounds: dict[int, tuple[int, int]] = {}
     if not _cross_factors_in_range(
         gm.B_unique,
         gm.R_inv,
@@ -180,6 +215,7 @@ def _cross_support(
         cache=cache,
         support_factors=(gm.B_unique, gm.R_inv, *support_factors),
         _bounds_out=bounds,
+        _raw_bounds_out=raw_bounds,
     ):
         return gm.B_unique, gm.R_inv
     # Centered tensor assembly supplies a weight-grid-only cache.
@@ -190,6 +226,8 @@ def _cross_support(
             gm.R_inv,
             b_cross_bounds=bounds.get(id(gm.B_unique)),
             r_cross_bounds=bounds.get(id(gm.R_inv)),
+            b_raw_bounds=raw_bounds.get(id(gm.B_unique)),
+            r_raw_bounds=raw_bounds.get(id(gm.R_inv)),
         )
         if project is None
         else project(gm)
@@ -349,7 +387,7 @@ class PassFactors:
         # assembly takes them away while it uses them, so no two share an array.
         self.spare_tables: NDArray | None = None
         self.projections: dict[tuple[int, int], tuple[NDArray, NDArray, NDArray]] = {}
-        self.ranges: dict[int, tuple[NDArray, tuple[int, int]]] = {}
+        self.ranges: dict[int, tuple[NDArray, tuple[int, int], tuple[int, int]]] = {}
         # Each set of designs' joint-table plan (``_joint_tables``), keyed by the identities of
         # the designs and offsets, which it retains; None for designs that keep their own group
         # routes. Beside it, one entry of compiled rows per family, response, likelihood plan,
@@ -369,8 +407,10 @@ class PassFactors:
                 _safe_support_projection(
                     B_unique,
                     R_inv,
-                    b_cross_bounds=None if b_entry is None else b_entry[1],
-                    r_cross_bounds=None if r_entry is None else r_entry[1],
+                    b_cross_bounds=None if b_entry is None else b_entry[2],
+                    r_cross_bounds=None if r_entry is None else r_entry[2],
+                    b_raw_bounds=None if b_entry is None else b_entry[1],
+                    r_raw_bounds=None if r_entry is None else r_entry[1],
                 ),
             )
         return entry[2]
@@ -760,8 +800,8 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
     R = getattr(gm, "R_inv", None)
     if not (_is_native_float64(B) and _is_native_float64(R)):
         return None
-    b_full_raw_lo, b_full_raw_hi = _operand_exponent_bounds(B)
-    r_raw_lo, r_raw_hi = _operand_exponent_bounds(R)
+    b_full_raw_lo, b_full_raw_hi = _operand_exponent_bounds(_collapse_broadcast(B))
+    r_raw_lo, r_raw_hi = _operand_exponent_bounds(_collapse_broadcast(R))
     if _has_nonfinite(B, b_full_raw_lo, b_full_raw_hi) or _has_nonfinite(R, r_raw_lo, r_raw_hi):
         return None
     if (b_full_raw_lo == 0 and b_full_raw_hi == 0) or (r_raw_lo == 0 and r_raw_hi == 0):
@@ -769,7 +809,7 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
     k_bits = (max(1, B.shape[1]) - 1).bit_length()
     b_full_lo = min(0, b_full_raw_lo)
     b_full_hi = max(0, b_full_raw_hi) + (max(1, B.shape[0]) - 1).bit_length() + k_bits
-    r_lo, r_hi = _cross_operand_bounds(R)
+    r_lo, r_hi = _raw_to_cross_bounds(r_raw_lo, r_raw_hi, R.shape)
     can_project = b_full_lo + r_lo >= -1022 and b_full_hi + r_hi <= 1022
     # Ordinary-range full factors need no active-row mask or projection scan (O(1) memory).
     if (
@@ -784,7 +824,10 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
         raw_exp = max(0, b_full_raw_hi) + max(0, r_raw_hi) + k_bits
         return True, raw_exp, b_signed, s_signed
     active = _active_support_rows(gm, B.shape[0])
-    b_act_lo, b_act_hi, b_nz = _active_basis_bounds(B, active)
+    if active is None:
+        b_act_lo, b_act_hi, b_nz = b_full_raw_lo, b_full_raw_hi, True
+    else:
+        b_act_lo, b_act_hi, b_nz = _active_basis_bounds(B, active)
     if _has_nonfinite(B, b_act_lo, b_act_hi):
         return None
     if not b_nz:
@@ -814,6 +857,7 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
     any_nz = False
     for j0 in range(0, p_scan, col_step):
         r_blk = r_scan[:, j0 : j0 + col_step]
+        r_blk_bounds = (r_raw_lo, r_raw_hi) if (j0 == 0 and p_scan <= col_step) else None
         for start in range(0, n_rows, chunk_rows):
             stop = min(start + chunk_rows, n_rows)
             if active is None:
@@ -827,7 +871,14 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
                 row_sel = start + sub_idx
             else:
                 row_sel = active[start:stop]
-            m_sub, e_sub = _safe_support_mantissa_exp(B, r_blk, row_sel)
+            b_blk_bounds = (b_act_lo, b_act_hi) if (start == 0 and stop == n_rows) else None
+            m_sub, e_sub = _safe_support_mantissa_exp(
+                B,
+                r_blk,
+                row_sel,
+                b_raw_bounds=b_blk_bounds,
+                r_raw_bounds=r_blk_bounds,
+            )
             nz = m_sub != 0.0
             if np.any(nz):
                 hi = int(np.max(e_sub[nz]))
@@ -932,14 +983,18 @@ def _block_pair_factor_exp(gm_i, gm_j) -> int | None:
         SupportCompressedSSPGroupMatrix,
     )
 
-    supports = (
+    hist_supports = (
+        DiscretizedSSPGroupMatrix,
+        SupportCompressedSSPGroupMatrix,
+    )
+    by_bin_supports = (
         DiscretizedSSPGroupMatrix,
         SupportCompressedSSPGroupMatrix,
         DiscretizedTensorGroupMatrix,
     )
     if (
-        type(gm_i) in supports
-        and type(gm_j) in supports
+        type(gm_i) in hist_supports
+        and type(gm_j) in hist_supports
         and gm_i.n_bins * gm_j.n_bins <= _MAX_DISC_DISC_HIST_CELLS
         and _is_native_float64(gm_i.B_unique)
         and _is_native_float64(gm_i.R_inv)
@@ -951,7 +1006,7 @@ def _block_pair_factor_exp(gm_i, gm_j) -> int | None:
         return 0
     for disc, other in ((gm_i, gm_j), (gm_j, gm_i)):
         if (
-            type(disc) in supports
+            type(disc) in by_bin_supports
             and _pass_table_pair(disc, other)
             and _agg_by_bin_fits(other, disc.n_bins)
             and _is_native_float64(disc.B_unique)
@@ -1080,50 +1135,126 @@ def _retired_decided(retired: list[tuple[float, int]], max_rem_e: int) -> bool:
     if s == 0.0:
         return False
     m_s, e_s = math.frexp(s)
-    if (top_e + e_s) - max_rem_e <= 120:
+    total_e = top_e + e_s
+    if total_e - max_rem_e <= 120:
         return False
     vals.append(-s)
     r = math.fsum(vals)
+    # In subnormal range, a half-subnormal-ULP value needs the exact residual sign
+    # (sticky bit) to avoid double rounding on ties.
+    if -1075 <= total_e <= -1022:
+        u = math.ldexp(m_s, total_e + 1074)
+        if abs(u - math.trunc(u)) == 0.5:
+            if r == 0.0:
+                return False
+            _, e_r_sub = math.frexp(r)
+            if (top_e + e_r_sub) - max_rem_e <= 60:
+                return False
     if r == 0.0:
         return True
     m_r, e_r = math.frexp(r)
     return not (abs(e_s - e_r) in (53, 54) and abs(m_r) == 0.5)
 
 
-def _collapse_expansion(comps: list[tuple[float, int]]) -> tuple[float, int]:
-    """Round an exact ``(mantissa, exp)`` expansion to one correctly rounded ``(m, e)``."""
+def _collapse_expansion_with_sticky(comps: list[tuple[float, int]]) -> tuple[float, int, int]:
+    """Return ``(m, e, sticky)`` for exact ``comps``, where ``sticky = sign(exact - m * 2**e)``."""
     if not comps:
-        return 0.0, 0
+        return 0.0, 0, 0
     comps_sorted = sorted(comps, key=lambda pair: pair[1], reverse=True)
     top_e = comps_sorted[0][1]
     floor_e = top_e - 900
     vals = [math.ldexp(m, e - top_e) for m, e in comps_sorted if e >= floor_e]
     tail = [pair for pair in comps_sorted if pair[1] < floor_e]
+    tail_sign = 0
     if tail:
-        tm, _te = _collapse_expansion(tail)
+        head_s = math.fsum(vals)
+        if head_s == 0.0:
+            return _collapse_expansion_with_sticky(tail)
+        _mh, de_h = math.frexp(head_s)
+        tail_top_e = tail[0][1]
+        if (top_e + de_h) - tail_top_e <= 120:
+            head_partials: list[float] = []
+            _deflate_fsum_into(head_partials, list(vals))
+            merged: list[tuple[float, int]] = []
+            for x in head_partials:
+                if x != 0.0:
+                    mx, dx = math.frexp(x)
+                    merged.append((mx, top_e + dx))
+            merged.extend(tail)
+            return _collapse_expansion_with_sticky(merged)
+        tm, _te, _ts = _collapse_expansion_with_sticky(tail)
         if tm != 0.0:
-            vals.append(math.copysign(math.ldexp(1.0, -950), tm))
+            tail_sign = 1 if tm > 0.0 else -1
+            vals.append(math.copysign(math.ldexp(1.0, max(de_h - 100, -1000)), tm))
     s = math.fsum(vals)
     if s == 0.0:
         if tail:
-            return _collapse_expansion(tail)
-        return 0.0, 0
+            return _collapse_expansion_with_sticky(tail)
+        return 0.0, 0, 0
     m_s, de_s = math.frexp(s)
-    return m_s, top_e + de_s
+    rem_vals = vals[:-1] if tail_sign != 0 else list(vals)
+    rem_vals.append(-s)
+    r = math.fsum(rem_vals)
+    if r != 0.0:
+        if tail_sign != 0 and (top_e + math.frexp(r)[1]) <= tail[0][1] + 10:
+            rem_partials: list[float] = []
+            _deflate_fsum_into(rem_partials, rem_vals)
+            rem_merged: list[tuple[float, int]] = []
+            for x in rem_partials:
+                if x != 0.0:
+                    mx, dx = math.frexp(x)
+                    rem_merged.append((mx, top_e + dx))
+            rem_merged.extend(tail)
+            rm, _re, _rs = _collapse_expansion_with_sticky(rem_merged)
+            sticky = 0 if rm == 0.0 else (1 if rm > 0.0 else -1)
+        else:
+            sticky = 1 if r > 0.0 else -1
+    else:
+        sticky = tail_sign
+    return m_s, top_e + de_s, sticky
 
 
-def _fsum_mantissa_exp_split(mantissas: NDArray, exps: NDArray) -> tuple[float, int]:
-    """Exact windowed ``math.fsum`` of ``sum(mantissas * 2**exps)`` as ``(acc_m, acc_e)``."""
+def _collapse_expansion(comps: list[tuple[float, int]]) -> tuple[float, int]:
+    """Round an exact ``(mantissa, exp)`` expansion to one correctly rounded ``(m, e)``."""
+    m_s, e_s, _sticky = _collapse_expansion_with_sticky(comps)
+    return m_s, e_s
+
+
+def _round_sticky_to_float64(m: float, e: int, sticky: int) -> float:
+    """Round ``m * 2**e + sticky * eps`` to IEEE binary64 without subnormal double rounding."""
+    if m == 0.0:
+        return 0.0
+    if e >= -1021:
+        with np.errstate(over="ignore", under="ignore"):
+            return float(np.ldexp(m, e))
+    if e < -1075:
+        return 0.0
+    u = math.ldexp(m, e + 1074)
+    n_int = math.trunc(u)
+    frac = abs(u - n_int)
+    step = 1 if u > 0.0 else -1
+    if frac > 0.5:
+        n_int += step
+    elif frac == 0.5:
+        if sticky * step > 0:
+            n_int += step
+        elif sticky == 0 and (n_int & 1):
+            n_int += step
+    return math.ldexp(float(n_int), -1074)
+
+
+def _fsum_mantissa_exp_sticky(mantissas: NDArray, exps: NDArray) -> tuple[float, int, int]:
+    """Exact windowed ``math.fsum`` of ``sum(mantissas * 2**exps)`` as ``(acc_m, acc_e, sticky)``."""
     n = int(mantissas.size)
     if n == 0:
-        return 0.0, 0
+        return 0.0, 0, 0
     nz = mantissas != 0.0
     if not np.any(nz):
-        return 0.0, 0
+        return 0.0, 0, 0
     m_in, de_in = np.frexp(mantissas[nz])
     e_in = exps[nz].astype(np.int32) + de_in.astype(np.int32)
     if m_in.size == 1:
-        return float(m_in[0]), int(e_in[0])
+        return float(m_in[0]), int(e_in[0]), 0
     order = np.argsort(e_in)[::-1]
     m_s = m_in[order]
     e_s = e_in[order]
@@ -1162,19 +1293,23 @@ def _fsum_mantissa_exp_split(mantissas: NDArray, exps: NDArray) -> tuple[float, 
             if x != 0.0:
                 m_x, de_x = math.frexp(x)
                 carry.append((m_x, win_e + de_x))
-    return _collapse_expansion(retired + carry)
+    return _collapse_expansion_with_sticky(retired + carry)
+
+
+def _fsum_mantissa_exp_split(mantissas: NDArray, exps: NDArray) -> tuple[float, int]:
+    """Exact windowed ``math.fsum`` of ``sum(mantissas * 2**exps)`` as ``(acc_m, acc_e)``."""
+    acc_m, acc_e, _sticky = _fsum_mantissa_exp_sticky(mantissas, exps)
+    return acc_m, acc_e
 
 
 def _fsum_mantissa_exp(mantissas: NDArray, exps: NDArray) -> float:
     """Exact windowed ``math.fsum`` of ``sum(mantissas * 2**exps)`` in pure IEEE binary64."""
-    acc_m, acc_e = _fsum_mantissa_exp_split(mantissas, exps)
-    if acc_m == 0.0:
-        return 0.0
-    with np.errstate(over="ignore", under="ignore"):
-        return float(np.ldexp(acc_m, acc_e))
+    return _round_sticky_to_float64(*_fsum_mantissa_exp_sticky(mantissas, exps))
 
 
-def _exact_dot_mantissa_exp(a: NDArray, b: NDArray) -> tuple[float, int]:
+def _exact_dot_mantissa_exp(
+    a: NDArray, b: NDArray, *, round_subnormal: bool = False
+) -> tuple[float, int]:
     """Exact ``sum(a * b)`` as ``(mantissa, exp)`` via TwoProduct + windowed exact expansion."""
     k_len = int(a.size)
     if k_len == 0:
@@ -1194,7 +1329,10 @@ def _exact_dot_mantissa_exp(a: NDArray, b: NDArray) -> tuple[float, int]:
         else:
             m_all = p
             e_all = e_p
-        return _fsum_mantissa_exp_split(m_all, e_all)
+        m_res, e_res, sticky = _fsum_mantissa_exp_sticky(m_all, e_all)
+        if round_subnormal and m_res != 0.0 and e_res <= -1022:
+            return _round_sticky_to_float64(m_res, e_res, sticky), 0
+        return m_res, e_res
     retired: list[tuple[float, int]] = []
     carry: list[tuple[float, int]] = []
     hi_cap: int | None = None
@@ -1268,11 +1406,20 @@ def _exact_dot_mantissa_exp(a: NDArray, b: NDArray) -> tuple[float, int]:
                 m_x, de_x = math.frexp(x)
                 carry.append((m_x, win_e + de_x))
         hi_cap = floor_e
-    return _collapse_expansion(retired + carry)
+    m_res, e_res, sticky = _collapse_expansion_with_sticky(retired + carry)
+    if round_subnormal and m_res != 0.0 and e_res <= -1022:
+        return _round_sticky_to_float64(m_res, e_res, sticky), 0
+    return m_res, e_res
 
 
 def _safe_support_mantissa_exp(
-    B: NDArray, R: NDArray, active_rows: slice | NDArray | None = None
+    B: NDArray,
+    R: NDArray,
+    active_rows: slice | NDArray | None = None,
+    *,
+    b_raw_bounds: tuple[int, int] | None = None,
+    r_raw_bounds: tuple[int, int] | None = None,
+    round_subnormal: bool = False,
 ) -> tuple[NDArray, NDArray]:
     """Compute ``B[active_rows] @ R`` as ``(mantissa, exp)`` without overflow, underflow, or BLAS cancellation drift."""
     if active_rows is None:
@@ -1289,7 +1436,14 @@ def _safe_support_mantissa_exp(
     if n_r == 0 or k_len == 0 or p == 0:
         return m_out, e_out
     if R.strides[1] == 0 and p > 1:
-        m1, e1 = _safe_support_mantissa_exp(B, R[:, :1], active_rows)
+        m1, e1 = _safe_support_mantissa_exp(
+            B,
+            R[:, :1],
+            active_rows,
+            b_raw_bounds=b_raw_bounds,
+            r_raw_bounds=r_raw_bounds,
+            round_subnormal=round_subnormal,
+        )
         m_out[:] = m1
         e_out[:] = e1
         return m_out, e_out
@@ -1313,14 +1467,48 @@ def _safe_support_mantissa_exp(
             e_tot = e_b[:, None].astype(np.int32) + e_r32[None, :] + de.astype(np.int32)
             m_out[r0:r1] = np.where(nz, m_norm, 0.0)
             e_out[r0:r1] = np.where(nz, e_tot, 0)
+            if round_subnormal:
+                sub = nz & (e_tot <= -1022)
+                if np.any(sub):
+                    sub_ri, sub_j = np.nonzero(sub)
+                    for ri, j in zip(sub_ri.tolist(), sub_j.tolist(), strict=True):
+                        p_v, err_v = _two_product_vec(
+                            np.array([float(m_b[ri])]), np.array([float(m_r[j])])
+                        )
+                        e_raw = int(e_b[ri]) + int(e_r32[j])
+                        comps = [(float(p_v[0]), e_raw)]
+                        if err_v[0] != 0.0:
+                            me, de_e = math.frexp(float(err_v[0]))
+                            comps.append((me, e_raw + de_e))
+                        m_out[r0 + ri, j] = _round_sticky_to_float64(
+                            *_collapse_expansion_with_sticky(comps)
+                        )
+                        e_out[r0 + ri, j] = 0
         return m_out, e_out
-    r_lo, r_hi = _operand_exponent_bounds(R)
+    r_lo, r_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(R)) if r_raw_bounds is None else r_raw_bounds
+    )
     if r_lo == 0 and r_hi == 0:
         return m_out, e_out
     k_bits = (max(1, k_len) - 1).bit_length()
     sr = int((r_lo + r_hi) // 2)
     r_shifted_lo = r_lo - sr
     r_shifted_hi = r_hi - sr
+    # If full-B raw bounds already allow BLAS, reuse them across tiles without re-scanning B.
+    full_b_blas = False
+    if b_raw_bounds is not None:
+        fb_lo, fb_hi = b_raw_bounds
+        if fb_lo == 0 and fb_hi == 0:
+            return m_out, e_out
+        fsb = int((fb_lo + fb_hi) // 2)
+        full_b_blas = (fb_lo + r_lo >= -1022 and fb_hi + r_hi + k_bits <= 1022) or (
+            fb_lo - fsb >= -1022
+            and fb_hi - fsb <= 1022
+            and r_shifted_lo >= -1022
+            and r_shifted_hi <= 1022
+            and (fb_lo - fsb) + r_shifted_lo >= -1022
+            and (fb_hi - fsb) + r_shifted_hi + k_bits <= 1022
+        )
     col_step = min(p, 64)
     k_step = max(1, (32 << 10) // max(8 * col_step, 8))
     row_step = max(1, (32 << 10) // max(8 * k_step, 8 * col_step, 8))
@@ -1328,12 +1516,15 @@ def _safe_support_mantissa_exp(
         r1 = min(r0 + row_step, n_r)
         if active_rows is None:
             row_idx_view: slice | NDArray = slice(r0, r1)
-            b_lo, b_hi = _operand_exponent_bounds(B[r0:r1])
         elif isinstance(active_rows, slice):
             row_idx_view = slice(r_start + r0, r_start + r1)
-            b_lo, b_hi = _operand_exponent_bounds(B[row_idx_view])
         else:
             row_idx_view = active_rows[r0:r1]
+        if b_raw_bounds is not None and (full_b_blas or (r0 == 0 and r1 == n_r)):
+            b_lo, b_hi = b_raw_bounds
+        elif isinstance(row_idx_view, slice):
+            b_lo, b_hi = _operand_exponent_bounds(_collapse_broadcast(B[row_idx_view]))
+        else:
             b_lo, b_hi, b_nz = _active_basis_bounds(B, row_idx_view)
             if not b_nz:
                 continue
@@ -1381,8 +1572,15 @@ def _safe_support_mantissa_exp(
                 nz = (sub != 0.0) & ~bad
                 if np.any(nz):
                     m_t, e_t = np.frexp(np.where(nz, sub, 0.0))
-                    m_out[r0:r1, j0:j1] = np.where(nz, m_t, 0.0)
-                    e_out[r0:r1, j0:j1] = np.where(nz, e_t.astype(np.int32) + (use_sb + use_sr), 0)
+                    e_eff = e_t.astype(np.int32) + (use_sb + use_sr)
+                    if round_subnormal:
+                        sub_bad = nz & (e_eff <= -1021)
+                        if np.any(sub_bad):
+                            bad |= sub_bad
+                            nz &= ~sub_bad
+                    if np.any(nz):
+                        m_out[r0:r1, j0:j1] = np.where(nz, m_t, 0.0)
+                        e_out[r0:r1, j0:j1] = np.where(nz, e_eff, 0)
                 if np.any(bad):
                     bad_ri, bad_j = np.nonzero(bad)
                     for ri, j_off in zip(bad_ri.tolist(), bad_j.tolist(), strict=True):
@@ -1394,7 +1592,7 @@ def _safe_support_mantissa_exp(
                             orig_r = int(active_rows[r0 + ri])
                         j = j0 + j_off
                         m_out[r0 + ri, j], e_out[r0 + ri, j] = _exact_dot_mantissa_exp(
-                            B[orig_r], R[:, j]
+                            B[orig_r], R[:, j], round_subnormal=round_subnormal
                         )
         else:
             for ri in range(r1 - r0):
@@ -1406,7 +1604,9 @@ def _safe_support_mantissa_exp(
                     orig_r = int(active_rows[r0 + ri])
                 b_row = B[orig_r]
                 for j in range(p):
-                    m_out[r0 + ri, j], e_out[r0 + ri, j] = _exact_dot_mantissa_exp(b_row, R[:, j])
+                    m_out[r0 + ri, j], e_out[r0 + ri, j] = _exact_dot_mantissa_exp(
+                        b_row, R[:, j], round_subnormal=round_subnormal
+                    )
     return m_out, e_out
 
 
@@ -1416,6 +1616,8 @@ def _safe_support_projection(
     *,
     b_cross_bounds: tuple[int, int] | None = None,
     r_cross_bounds: tuple[int, int] | None = None,
+    b_raw_bounds: tuple[int, int] | None = None,
+    r_raw_bounds: tuple[int, int] | None = None,
 ) -> NDArray:
     """Compute ``B @ R`` with portable exact cancellation recovery on extreme-range factors."""
     if not (_is_native_float64(B) and _is_native_float64(R)):
@@ -1431,8 +1633,12 @@ def _safe_support_projection(
         and r_cross_bounds[1] <= 128
     ):
         return B @ R
-    b_lo, b_hi = _operand_exponent_bounds(B)
-    r_lo, r_hi = _operand_exponent_bounds(R)
+    b_lo, b_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(B)) if b_raw_bounds is None else b_raw_bounds
+    )
+    r_lo, r_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(R)) if r_raw_bounds is None else r_raw_bounds
+    )
     if _has_nonfinite(B, b_lo, b_hi) or _has_nonfinite(R, r_lo, r_hi):
         return B @ R
     if (b_lo == 0 and b_hi == 0) or (r_lo == 0 and r_hi == 0):
@@ -1440,9 +1646,44 @@ def _safe_support_projection(
     k_bits = (max(1, B.shape[1]) - 1).bit_length()
     if b_lo >= -128 and b_hi + k_bits <= 128 and r_lo >= -128 and r_hi <= 128:
         return B @ R
-    m_s, e_s = _safe_support_mantissa_exp(B, R)
+    m_s, e_s = _safe_support_mantissa_exp(
+        B,
+        R,
+        b_raw_bounds=(b_lo, b_hi),
+        r_raw_bounds=(r_lo, r_hi),
+        round_subnormal=True,
+    )
     with np.errstate(over="ignore", under="ignore"):
         return np.ldexp(m_s, e_s)
+
+
+def _abs_mat_mul(A: NDArray, B: NDArray, *, trans_a: bool = False) -> NDArray:
+    """Compute ``|A|' |B|`` or ``|A| |B|`` using <= 64 KiB transient scratch."""
+    m = A.shape[1] if trans_a else A.shape[0]
+    k = A.shape[0] if trans_a else A.shape[1]
+    n = B.shape[1]
+    if m == 0 or k == 0 or n == 0:
+        return np.zeros((m, n), dtype=np.float64)
+    no_bcast = not any(
+        s == 0 and d > 1 for arr in (A, B) for s, d in zip(arr.strides, arr.shape, strict=True)
+    )
+    if no_bcast and A.nbytes + B.nbytes <= (64 << 10):
+        return (np.abs(A).T if trans_a else np.abs(A)) @ np.abs(B)
+    out = np.zeros((m, n), dtype=np.float64)
+    m_step = min(m, 4_096)
+    n_step = min(n, 4_096)
+    k_step = max(1, (64 << 10) // max(8 * (m_step + n_step), 8))
+    for i0 in range(0, m, m_step):
+        i1 = min(i0 + m_step, m)
+        for j0 in range(0, n, n_step):
+            j1 = min(j0 + n_step, n)
+            acc = out[i0:i1, j0:j1]
+            for c0 in range(0, k, k_step):
+                c1 = min(c0 + k_step, k)
+                a_blk = np.abs(A[c0:c1, i0:i1]).T if trans_a else np.abs(A[i0:i1, c0:c1])
+                b_blk = np.abs(B[c0:c1, j0:j1])
+                acc += a_blk @ b_blk
+    return out
 
 
 def _col_pow2_shifts(
@@ -1487,7 +1728,9 @@ def _col_pow2_shifts(
     return shift, shifted_lo, shifted_hi, col_nz
 
 
-def _mat_dot_mantissa_exp(A: NDArray, B: NDArray) -> tuple[NDArray, NDArray]:
+def _mat_dot_mantissa_exp(
+    A: NDArray, B: NDArray, *, round_subnormal: bool = False
+) -> tuple[NDArray, NDArray]:
     """Compute ``A' B`` as ``(val, exp)`` in bounded tiled scratch without overflow/underflow."""
     p_a, p_b = A.shape[1], B.shape[1]
     if A.size == 0 or B.size == 0:
@@ -1504,11 +1747,12 @@ def _mat_dot_mantissa_exp(A: NDArray, B: NDArray) -> tuple[NDArray, NDArray]:
     c_b, bc_lo, bc_hi, b_col_nz = _col_pow2_shifts(B, active_rows)
     if not (np.any(a_col_nz) and np.any(b_col_nz)):
         return np.zeros((p_a, p_b), dtype=np.float64), np.zeros((p_a, p_b), dtype=np.int32)
+    sub_pairs: list[tuple[int, int]] | None = None
     if ac_hi + bc_hi + n_bits <= 1022 and ac_lo + bc_lo >= -1022:
         has_ca = bool(np.any(c_a))
         has_cb = bool(np.any(c_b))
         t_rows = max(1, (64 << 10) // max(8 * (p_a + p_b), 8))
-        prod = np.zeros((p_a, p_b), dtype=np.float64)
+        val_out = np.zeros((p_a, p_b), dtype=np.float64)
         for r0 in range(0, n_r, t_rows):
             r1 = min(r0 + t_rows, n_r)
             a_tile = A[r0:r1] if active_rows is None else A[active_rows[r0:r1]]
@@ -1517,99 +1761,133 @@ def _mat_dot_mantissa_exp(A: NDArray, B: NDArray) -> tuple[NDArray, NDArray]:
                 a_tile = np.ldexp(a_tile, -c_a[None, :])
             if has_cb:
                 b_tile = np.ldexp(b_tile, -c_b[None, :])
-            prod += a_tile.T @ b_tile
-        return prod, (c_a[:, None] + c_b[None, :]).astype(np.int32)
-    val_out = np.zeros((p_a, p_b), dtype=np.float64)
-    exp_out = np.zeros((p_a, p_b), dtype=np.int32)
-    for u in range(p_a):
-        if not a_col_nz[u]:
-            continue
-        for v in range(p_b):
-            if not b_col_nz[v]:
+            val_out += a_tile.T @ b_tile
+        exp_out = (c_a[:, None] + c_b[None, :]).astype(np.int32)
+        if not round_subnormal:
+            return val_out, exp_out
+        sub_pairs = []
+        for u in range(p_a):
+            if not a_col_nz[u]:
                 continue
-            retired: list[tuple[float, int]] = []
-            carry: list[tuple[float, int]] = []
-            hi_cap: int | None = None
-            while True:
-                cur_max: int | None = None
-                for r0 in range(0, n_r, 4_096):
-                    r1 = min(r0 + 4_096, n_r)
-                    r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
-                    au = A[r_sel, u]
-                    bv = B[r_sel, v]
-                    nz = (au != 0.0) & (bv != 0.0)
-                    if not np.any(nz):
+            for v in range(p_b):
+                if not b_col_nz[v]:
+                    continue
+                e_uv = int(exp_out[u, v])
+                v_uv = float(val_out[u, v])
+                if (v_uv != 0.0 and math.frexp(v_uv)[1] + e_uv <= -1021) or (
+                    v_uv == 0.0 and e_uv <= -1021
+                ):
+                    sub_pairs.append((u, v))
+        if not sub_pairs:
+            return val_out, exp_out
+    else:
+        val_out = np.zeros((p_a, p_b), dtype=np.float64)
+        exp_out = np.zeros((p_a, p_b), dtype=np.int32)
+    target_pairs = (
+        sub_pairs
+        if sub_pairs is not None
+        else [(u, v) for u in range(p_a) if a_col_nz[u] for v in range(p_b) if b_col_nz[v]]
+    )
+    for u, v in target_pairs:
+        retired: list[tuple[float, int]] = []
+        carry: list[tuple[float, int]] = []
+        hi_cap: int | None = None
+        while True:
+            cur_max: int | None = None
+            for r0 in range(0, n_r, 4_096):
+                r1 = min(r0 + 4_096, n_r)
+                r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
+                au = A[r_sel, u]
+                bv = B[r_sel, v]
+                nz = (au != 0.0) & (bv != 0.0)
+                if not np.any(nz):
+                    continue
+                _, e_au = np.frexp(au[nz])
+                _, e_bv = np.frexp(bv[nz])
+                e_p = e_au.astype(np.int32) + e_bv.astype(np.int32)
+                if hi_cap is not None:
+                    e_p = e_p[e_p < hi_cap]
+                    if e_p.size == 0:
                         continue
-                    _, e_au = np.frexp(au[nz])
-                    _, e_bv = np.frexp(bv[nz])
-                    e_p = e_au.astype(np.int32) + e_bv.astype(np.int32)
-                    if hi_cap is not None:
-                        e_p = e_p[e_p < hi_cap]
-                        if e_p.size == 0:
-                            continue
-                    cand = int(np.max(e_p))
-                    cur_max = cand if cur_max is None else max(cur_max, cand)
-                if cur_max is None:
-                    break
-                active_carry: list[tuple[float, int]] = []
-                for pair in carry:
-                    if pair[1] > cur_max + 800:
-                        retired.append(pair)
-                    else:
-                        active_carry.append(pair)
-                max_rem_e = max(cur_max, max((e for _, e in active_carry), default=cur_max))
-                if _retired_decided(retired, max_rem_e):
-                    carry = active_carry
-                    break
-                win_e = max_rem_e
-                floor_e = win_e - 800
-                partials: list[float] = []
-                carry_below: list[tuple[float, int]] = []
-                init_vals: list[float] = []
-                for m_c, e_c in active_carry:
-                    if e_c >= floor_e:
-                        init_vals.append(math.ldexp(m_c, e_c - win_e))
-                    else:
-                        carry_below.append((m_c, e_c))
-                if init_vals:
-                    _deflate_fsum_into(partials, init_vals)
-                for r0 in range(0, n_r, 4_096):
-                    r1 = min(r0 + 4_096, n_r)
-                    r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
-                    au = A[r_sel, u]
-                    bv = B[r_sel, v]
-                    nz = (au != 0.0) & (bv != 0.0)
-                    if not np.any(nz):
-                        continue
-                    m_au, e_au = np.frexp(au[nz])
-                    m_bv, e_bv = np.frexp(bv[nz])
-                    e_p = e_au.astype(np.int32) + e_bv.astype(np.int32)
-                    sel = e_p >= floor_e
-                    if hi_cap is not None:
-                        sel &= e_p < hi_cap
-                    if not np.any(sel):
-                        continue
-                    p_v, err_v = _two_product_vec(m_au[sel], m_bv[sel])
-                    shift = e_p[sel] - win_e
-                    tile_vals = np.ldexp(p_v, shift).tolist()
-                    err_nz = err_v != 0.0
-                    if np.any(err_nz):
-                        tile_vals.extend(np.ldexp(err_v[err_nz], shift[err_nz]).tolist())
-                    _deflate_fsum_into(partials, tile_vals)
-                carry = carry_below
-                for x in partials:
-                    if x != 0.0:
-                        m_x, de_x = math.frexp(x)
-                        carry.append((m_x, win_e + de_x))
-                hi_cap = floor_e
-            val_out[u, v], exp_out[u, v] = _collapse_expansion(retired + carry)
+                cand = int(np.max(e_p))
+                cur_max = cand if cur_max is None else max(cur_max, cand)
+            if cur_max is None:
+                break
+            active_carry: list[tuple[float, int]] = []
+            for pair in carry:
+                if pair[1] > cur_max + 800:
+                    retired.append(pair)
+                else:
+                    active_carry.append(pair)
+            max_rem_e = max(cur_max, max((e for _, e in active_carry), default=cur_max))
+            if _retired_decided(retired, max_rem_e):
+                carry = active_carry
+                break
+            win_e = max_rem_e
+            floor_e = win_e - 800
+            partials: list[float] = []
+            carry_below: list[tuple[float, int]] = []
+            init_vals: list[float] = []
+            for m_c, e_c in active_carry:
+                if e_c >= floor_e:
+                    init_vals.append(math.ldexp(m_c, e_c - win_e))
+                else:
+                    carry_below.append((m_c, e_c))
+            if init_vals:
+                _deflate_fsum_into(partials, init_vals)
+            for r0 in range(0, n_r, 4_096):
+                r1 = min(r0 + 4_096, n_r)
+                r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
+                au = A[r_sel, u]
+                bv = B[r_sel, v]
+                nz = (au != 0.0) & (bv != 0.0)
+                if not np.any(nz):
+                    continue
+                m_au, e_au = np.frexp(au[nz])
+                m_bv, e_bv = np.frexp(bv[nz])
+                e_p = e_au.astype(np.int32) + e_bv.astype(np.int32)
+                sel = e_p >= floor_e
+                if hi_cap is not None:
+                    sel &= e_p < hi_cap
+                if not np.any(sel):
+                    continue
+                p_v, err_v = _two_product_vec(m_au[sel], m_bv[sel])
+                shift = e_p[sel] - win_e
+                tile_vals = np.ldexp(p_v, shift).tolist()
+                err_nz = err_v != 0.0
+                if np.any(err_nz):
+                    tile_vals.extend(np.ldexp(err_v[err_nz], shift[err_nz]).tolist())
+                _deflate_fsum_into(partials, tile_vals)
+            carry = carry_below
+            for x in partials:
+                if x != 0.0:
+                    m_x, de_x = math.frexp(x)
+                    carry.append((m_x, win_e + de_x))
+            hi_cap = floor_e
+        m_uv, e_uv, sticky = _collapse_expansion_with_sticky(retired + carry)
+        if round_subnormal and (sub_pairs is not None or (m_uv != 0.0 and e_uv <= -1022)):
+            val_out[u, v] = _round_sticky_to_float64(m_uv, e_uv, sticky)
+            exp_out[u, v] = 0
+        else:
+            val_out[u, v] = m_uv
+            exp_out[u, v] = e_uv
     return val_out, exp_out
 
 
-def _contract_projected_by_bin(S: NDArray, table: NDArray, s_range: tuple[int, int]) -> NDArray:
+def _contract_projected_by_bin(
+    S: NDArray,
+    table: NDArray,
+    s_range: tuple[int, int],
+    *,
+    table_raw_bounds: tuple[int, int] | None = None,
+) -> NDArray:
     """Compute ``S' table`` without intermediate overflow or amplified underflow."""
     s_lo, s_hi = s_range
-    t_lo, t_hi = _operand_exponent_bounds(table)
+    t_lo, t_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(table))
+        if table_raw_bounds is None
+        else table_raw_bounds
+    )
     if (t_lo == 0 and t_hi == 0) or S.size == 0 or table.size == 0:
         return np.zeros((S.shape[1], table.shape[1]), dtype=np.float64)
     if _has_nonfinite(table, t_lo, t_hi):
@@ -1617,16 +1895,32 @@ def _contract_projected_by_bin(S: NDArray, table: NDArray, s_range: tuple[int, i
     n_bits = (max(1, S.shape[0]) - 1).bit_length()
     if s_hi + t_hi + n_bits <= 1022 and s_lo + t_lo >= -1022:
         return S.T @ table
-    val, exp = _mat_dot_mantissa_exp(S, table)
+    val, exp = _mat_dot_mantissa_exp(S, table, round_subnormal=True)
     with np.errstate(over="ignore", under="ignore"):
         return np.ldexp(val, exp)
 
 
-def _contract_raw_by_bin(B: NDArray, R: NDArray, table: NDArray) -> NDArray:
+def _contract_raw_by_bin(
+    B: NDArray,
+    R: NDArray,
+    table: NDArray,
+    *,
+    b_raw_bounds: tuple[int, int] | None = None,
+    r_raw_bounds: tuple[int, int] | None = None,
+    table_raw_bounds: tuple[int, int] | None = None,
+) -> NDArray:
     """Compute ``(B R)' table`` preserving representable products across raw exponent cliffs in bounded scratch."""
-    b_lo, b_hi = _operand_exponent_bounds(B)
-    r_lo, r_hi = _operand_exponent_bounds(R)
-    t_lo, t_hi = _operand_exponent_bounds(table)
+    b_lo, b_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(B)) if b_raw_bounds is None else b_raw_bounds
+    )
+    r_lo, r_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(R)) if r_raw_bounds is None else r_raw_bounds
+    )
+    t_lo, t_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(table))
+        if table_raw_bounds is None
+        else table_raw_bounds
+    )
     if (
         _has_nonfinite(B, b_lo, b_hi)
         or _has_nonfinite(R, r_lo, r_hi)
@@ -1646,21 +1940,13 @@ def _contract_raw_by_bin(B: NDArray, R: NDArray, table: NDArray) -> NDArray:
     k_bits = (max(1, B.shape[1]) - 1).bit_length()
     overflow_safe = b_hi + t_hi + n_bits <= 1022 and b_hi + t_hi + r_hi + n_bits + k_bits <= 1022
     normal_inputs = b_lo >= -1022 and r_lo >= -1022 and t_lo >= -1022
-    all_subnormal_legacy = (
-        b_hi < -1022
-        and r_lo >= -4
-        and r_hi <= 4
-        and t_lo >= -4
-        and b_hi + t_hi + r_hi + n_bits + k_bits < -1022
-    )
-    underflow_safe = (
-        all_subnormal_legacy
-        if not normal_inputs
-        else (b_lo + t_lo >= -1022 and b_lo + t_lo + r_lo >= -1022)
-    )
+    underflow_safe = normal_inputs and b_lo + t_lo >= -1022 and b_lo + t_lo + r_lo >= -1022
     raw_scratch_small = B.shape[1] * table.shape[1] <= max(4_096, 2 * R.shape[1] * table.shape[1])
     if overflow_safe and underflow_safe and raw_scratch_small:
-        return R.T @ (B.T @ table)
+        raw = R.T @ (B.T @ table)
+        raw_abs = _abs_mat_mul(R, _abs_mat_mul(B, table, trans_a=True), trans_a=True)
+        if not np.any((raw_abs > 0.0) & (~np.isfinite(raw) | (np.abs(raw) < 0.0625 * raw_abs))):
+            return raw
     b_row_nz, _ = _row_col_nonzero_2d(B)
     t_row_nz, _ = _row_col_nonzero_2d(table)
     row_nz = b_row_nz & t_row_nz
@@ -1680,10 +1966,18 @@ def _contract_raw_by_bin(B: NDArray, R: NDArray, table: NDArray) -> NDArray:
     s_col_hi = np.full(p_u, i32_min, dtype=np.int32)
     s_col_nz = np.zeros(p_u, dtype=bool)
     cached_small: tuple[NDArray, NDArray] | None = None
+    b_pass_bounds = (b_lo, b_hi) if active_rows is None else None
+    r_pass_bounds = (r_lo, r_hi)
     for r0 in range(0, n_r, t_rows):
         r1 = min(r0 + t_rows, n_r)
         r_sel: slice | NDArray = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
-        m_s, e_s = _safe_support_mantissa_exp(B, R, r_sel)
+        m_s, e_s = _safe_support_mantissa_exp(
+            B,
+            R,
+            r_sel,
+            b_raw_bounds=b_pass_bounds,
+            r_raw_bounds=r_pass_bounds,
+        )
         if r0 == 0 and r1 == n_r:
             cached_small = (m_s, e_s)
         for u in range(p_u):
@@ -1699,6 +1993,7 @@ def _contract_raw_by_bin(B: NDArray, R: NDArray, table: NDArray) -> NDArray:
     sc_lo = int(np.min(s_col_lo[s_col_nz] - c_s[s_col_nz]))
     sc_hi = int(np.max(s_col_hi[s_col_nz] - c_s[s_col_nz]))
     n_r_bits = (max(1, n_r) - 1).bit_length()
+    sub_pairs: list[tuple[int, int]] | None = None
     if (
         sc_hi <= 1022
         and sc_lo >= -1021
@@ -1713,107 +2008,139 @@ def _contract_raw_by_bin(B: NDArray, R: NDArray, table: NDArray) -> NDArray:
             m_s, e_s = (
                 cached_small
                 if cached_small is not None
-                else _safe_support_mantissa_exp(B, R, r_sel)
+                else _safe_support_mantissa_exp(
+                    B,
+                    R,
+                    r_sel,
+                    b_raw_bounds=b_pass_bounds,
+                    r_raw_bounds=r_pass_bounds,
+                )
             )
             S_tile = np.where(m_s != 0.0, np.ldexp(m_s, e_s - c_s[None, :]), 0.0)
             T_tile = table[r_sel]
             if has_ct:
                 T_tile = np.ldexp(T_tile, -c_t[None, :])
             prod += S_tile.T @ T_tile
+        exp_mat = (c_s[:, None] + c_t[None, :]).astype(np.int32)
         with np.errstate(over="ignore", under="ignore"):
-            return np.ldexp(prod, c_s[:, None] + c_t[None, :])
-    out = np.zeros((p_u, p_v), dtype=np.float64)
-    for u in range(p_u):
-        if not s_col_nz[u]:
-            continue
-        for v in range(p_v):
-            if not t_col_nz[v]:
+            out = np.ldexp(prod, exp_mat)
+        sub_pairs = []
+        for u in range(p_u):
+            if not s_col_nz[u]:
                 continue
-            retired: list[tuple[float, int]] = []
-            carry: list[tuple[float, int]] = []
-            hi_cap: int | None = None
-            while True:
-                cur_max: int | None = None
-                for r0 in range(0, n_r, t_rows):
-                    r1 = min(r0 + t_rows, n_r)
-                    r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
-                    m_s, e_s = (
-                        cached_small
-                        if cached_small is not None
-                        else _safe_support_mantissa_exp(B, R, r_sel)
+            for v in range(p_v):
+                if not t_col_nz[v]:
+                    continue
+                e_uv = int(exp_mat[u, v])
+                v_uv = float(prod[u, v])
+                if (v_uv != 0.0 and math.frexp(v_uv)[1] + e_uv <= -1021) or (
+                    v_uv == 0.0 and e_uv <= -1021
+                ):
+                    sub_pairs.append((u, v))
+        if not sub_pairs:
+            return out
+    else:
+        out = np.zeros((p_u, p_v), dtype=np.float64)
+    target_pairs = (
+        sub_pairs
+        if sub_pairs is not None
+        else [(u, v) for u in range(p_u) if s_col_nz[u] for v in range(p_v) if t_col_nz[v]]
+    )
+    for u, v in target_pairs:
+        retired: list[tuple[float, int]] = []
+        carry: list[tuple[float, int]] = []
+        hi_cap: int | None = None
+        while True:
+            cur_max: int | None = None
+            for r0 in range(0, n_r, t_rows):
+                r1 = min(r0 + t_rows, n_r)
+                r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
+                m_s, e_s = (
+                    cached_small
+                    if cached_small is not None
+                    else _safe_support_mantissa_exp(
+                        B,
+                        R,
+                        r_sel,
+                        b_raw_bounds=b_pass_bounds,
+                        r_raw_bounds=r_pass_bounds,
                     )
-                    t_v = table[r_sel, v]
-                    nz = (m_s[:, u] != 0.0) & (t_v != 0.0)
-                    if not np.any(nz):
+                )
+                t_v = table[r_sel, v]
+                nz = (m_s[:, u] != 0.0) & (t_v != 0.0)
+                if not np.any(nz):
+                    continue
+                _, e_tv = np.frexp(t_v[nz])
+                e_p = e_s[nz, u] + e_tv.astype(np.int32)
+                if hi_cap is not None:
+                    e_p = e_p[e_p < hi_cap]
+                    if e_p.size == 0:
                         continue
-                    _, e_tv = np.frexp(t_v[nz])
-                    e_p = e_s[nz, u] + e_tv.astype(np.int32)
-                    if hi_cap is not None:
-                        e_p = e_p[e_p < hi_cap]
-                        if e_p.size == 0:
-                            continue
-                    cand = int(np.max(e_p))
-                    cur_max = cand if cur_max is None else max(cur_max, cand)
-                if cur_max is None:
-                    break
-                active_carry: list[tuple[float, int]] = []
-                for pair in carry:
-                    if pair[1] > cur_max + 800:
-                        retired.append(pair)
-                    else:
-                        active_carry.append(pair)
-                max_rem_e = max(cur_max, max((e for _, e in active_carry), default=cur_max))
-                if _retired_decided(retired, max_rem_e):
-                    carry = active_carry
-                    break
-                win_e = max_rem_e
-                floor_e = win_e - 800
-                partials: list[float] = []
-                carry_below: list[tuple[float, int]] = []
-                init_vals: list[float] = []
-                for m_c, e_c in active_carry:
-                    if e_c >= floor_e:
-                        init_vals.append(math.ldexp(m_c, e_c - win_e))
-                    else:
-                        carry_below.append((m_c, e_c))
-                if init_vals:
-                    _deflate_fsum_into(partials, init_vals)
-                for r0 in range(0, n_r, t_rows):
-                    r1 = min(r0 + t_rows, n_r)
-                    r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
-                    m_s, e_s = (
-                        cached_small
-                        if cached_small is not None
-                        else _safe_support_mantissa_exp(B, R, r_sel)
+                cand = int(np.max(e_p))
+                cur_max = cand if cur_max is None else max(cur_max, cand)
+            if cur_max is None:
+                break
+            active_carry: list[tuple[float, int]] = []
+            for pair in carry:
+                if pair[1] > cur_max + 800:
+                    retired.append(pair)
+                else:
+                    active_carry.append(pair)
+            max_rem_e = max(cur_max, max((e for _, e in active_carry), default=cur_max))
+            if _retired_decided(retired, max_rem_e):
+                carry = active_carry
+                break
+            win_e = max_rem_e
+            floor_e = win_e - 800
+            partials: list[float] = []
+            carry_below: list[tuple[float, int]] = []
+            init_vals: list[float] = []
+            for m_c, e_c in active_carry:
+                if e_c >= floor_e:
+                    init_vals.append(math.ldexp(m_c, e_c - win_e))
+                else:
+                    carry_below.append((m_c, e_c))
+            if init_vals:
+                _deflate_fsum_into(partials, init_vals)
+            for r0 in range(0, n_r, t_rows):
+                r1 = min(r0 + t_rows, n_r)
+                r_sel = slice(r0, r1) if active_rows is None else active_rows[r0:r1]
+                m_s, e_s = (
+                    cached_small
+                    if cached_small is not None
+                    else _safe_support_mantissa_exp(
+                        B,
+                        R,
+                        r_sel,
+                        b_raw_bounds=b_pass_bounds,
+                        r_raw_bounds=r_pass_bounds,
                     )
-                    t_v = table[r_sel, v]
-                    nz = (m_s[:, u] != 0.0) & (t_v != 0.0)
-                    if not np.any(nz):
-                        continue
-                    m_tv, e_tv = np.frexp(t_v[nz])
-                    e_p = e_s[nz, u] + e_tv.astype(np.int32)
-                    sel = e_p >= floor_e
-                    if hi_cap is not None:
-                        sel &= e_p < hi_cap
-                    if not np.any(sel):
-                        continue
-                    p_v, err_v = _two_product_vec(m_s[nz, u][sel], m_tv[sel])
-                    shift = e_p[sel] - win_e
-                    tile_vals = np.ldexp(p_v, shift).tolist()
-                    err_nz = err_v != 0.0
-                    if np.any(err_nz):
-                        tile_vals.extend(np.ldexp(err_v[err_nz], shift[err_nz]).tolist())
-                    _deflate_fsum_into(partials, tile_vals)
-                carry = carry_below
-                for x in partials:
-                    if x != 0.0:
-                        m_x, de_x = math.frexp(x)
-                        carry.append((m_x, win_e + de_x))
-                hi_cap = floor_e
-            m_uv, e_uv = _collapse_expansion(retired + carry)
-            if m_uv != 0.0:
-                with np.errstate(over="ignore", under="ignore"):
-                    out[u, v] = float(np.ldexp(m_uv, e_uv))
+                )
+                t_v = table[r_sel, v]
+                nz = (m_s[:, u] != 0.0) & (t_v != 0.0)
+                if not np.any(nz):
+                    continue
+                m_tv, e_tv = np.frexp(t_v[nz])
+                e_p = e_s[nz, u] + e_tv.astype(np.int32)
+                sel = e_p >= floor_e
+                if hi_cap is not None:
+                    sel &= e_p < hi_cap
+                if not np.any(sel):
+                    continue
+                p_v, err_v = _two_product_vec(m_s[nz, u][sel], m_tv[sel])
+                shift = e_p[sel] - win_e
+                tile_vals = np.ldexp(p_v, shift).tolist()
+                err_nz = err_v != 0.0
+                if np.any(err_nz):
+                    tile_vals.extend(np.ldexp(err_v[err_nz], shift[err_nz]).tolist())
+                _deflate_fsum_into(partials, tile_vals)
+            carry = carry_below
+            for x in partials:
+                if x != 0.0:
+                    m_x, de_x = math.frexp(x)
+                    carry.append((m_x, win_e + de_x))
+            hi_cap = floor_e
+        out[u, v] = _round_sticky_to_float64(*_collapse_expansion_with_sticky(retired + carry))
     return out
 
 
@@ -1940,6 +2267,8 @@ def _bilinear_mantissa_exp_split(
     e_b: NDArray,
     active_rows: NDArray | None = None,
     active_cols: NDArray | None = None,
+    *,
+    round_subnormal: bool = False,
 ) -> tuple[NDArray, NDArray]:
     """Compute ``(m_a * 2**e_a)' H_active (m_b * 2**e_b)`` in zero-copy tiled scratch."""
     p_a, p_b = m_a.shape[1], m_b.shape[1]
@@ -2000,6 +2329,7 @@ def _bilinear_mantissa_exp_split(
     )
     hs_lo, hs_hi = h_sub_lo + e_h_shift, h_sub_hi + e_h_shift
     # Tier 2: zero-copy tiled column-centered matmul.
+    sub_pairs: dict[int, list[int]] | None = None
     if (
         a_c_lo >= -1021
         and a_c_hi <= 1022
@@ -2018,11 +2348,11 @@ def _bilinear_mantissa_exp_split(
             and (e_h_shift == 0 or H.nbytes <= (64 << 10))
         ):
             H_s = np.ldexp(H, e_h_shift) if e_h_shift else H
-            prod = np.dot(np.dot(A_c.T, H_s), B_c)
+            val_out = np.dot(np.dot(A_c.T, H_s), B_c)
         else:
             col_step = min(n_c, 8_192)
             t_rows = max(1, (64 << 10) // max(8 * col_step, 8))
-            prod = np.zeros((p_a, p_b), dtype=np.float64)
+            val_out = np.zeros((p_a, p_b), dtype=np.float64)
             for c0 in range(0, n_c, col_step):
                 c1 = min(c0 + col_step, n_c)
                 left = np.zeros((p_a, c1 - c0), dtype=np.float64)
@@ -2032,23 +2362,41 @@ def _bilinear_mantissa_exp_split(
                     if e_h_shift:
                         h_tile = np.ldexp(h_tile, e_h_shift)
                     left += np.dot(A_c[r0:r1].T, h_tile)
-                prod += np.dot(left, B_c[c0:c1])
-        return prod, (c_a[:, None] + c_b[None, :] - e_h_shift).astype(np.int32)
+                val_out += np.dot(left, B_c[c0:c1])
+        exp_out = (c_a[:, None] + c_b[None, :] - e_h_shift).astype(np.int32)
+        if not round_subnormal:
+            return val_out, exp_out
+        sub_pairs = {}
+        for u in range(p_a):
+            if not a_nz_cols[u]:
+                continue
+            for v in range(p_b):
+                if not b_nz_cols[v]:
+                    continue
+                e_uv = int(exp_out[u, v])
+                v_uv = float(val_out[u, v])
+                if (v_uv != 0.0 and math.frexp(v_uv)[1] + e_uv <= -1021) or (
+                    v_uv == 0.0 and e_uv <= -1021
+                ):
+                    sub_pairs.setdefault(u, []).append(v)
+        if not sub_pairs:
+            return val_out, exp_out
+    else:
+        val_out = np.zeros((p_a, p_b), dtype=np.float64)
+        exp_out = np.zeros((p_a, p_b), dtype=np.int32)
     # Tier 3: 2-pass zero-copy row/col-tiled exponent-equilibrated bilinear form (<= ~256 KiB scratch).
-    val_out = np.zeros((p_a, p_b), dtype=np.float64)
-    exp_out = np.zeros((p_a, p_b), dtype=np.int32)
-    for u in range(p_a):
-        if not a_nz_cols[u]:
-            continue
+    u_iter = (
+        list(sub_pairs.keys()) if sub_pairs is not None else [u for u in range(p_a) if a_nz_cols[u]]
+    )
+    for u in u_iter:
         nz_a = np.flatnonzero(m_a[:, u] != 0.0)
         all_a = nz_a.size == n_r
         ma_u = m_a[:, u] if all_a else m_a[nz_a, u]
         ea_u = e_a[:, u] if all_a else e_a[nz_a, u]
         row_idx_u = active_rows if all_a else (nz_a if active_rows is None else active_rows[nz_a])
         n_u = int(nz_a.size)
-        for v in range(p_b):
-            if not b_nz_cols[v]:
-                continue
+        v_iter = sub_pairs[u] if sub_pairs is not None else [v for v in range(p_b) if b_nz_cols[v]]
+        for v in v_iter:
             nz_b = np.flatnonzero(m_b[:, v] != 0.0)
             all_b = nz_b.size == n_c
             mb_v = m_b[:, v] if all_b else m_b[nz_b, v]
@@ -2102,48 +2450,52 @@ def _bilinear_mantissa_exp_split(
                         in_win_carry.append(math.ldexp(m_c, e_c - win_e))
                     else:
                         carry_below.append((m_c, e_c))
-                tile_vals: list[float] = []
-                tile_abs_vals: list[float] = []
-                tile_cancelled = False
-                for r0 in range(0, n_u, t_rows):
-                    r1 = min(r0 + t_rows, n_u)
-                    ma_seg = ma_u[r0:r1]
-                    ea_seg = ea_u[r0:r1]
-                    for c0 in range(0, n_v, col_step):
-                        c1 = min(c0 + col_step, n_v)
-                        h_tile = _take_2d_tile(H, row_idx_u, r0, r1, col_idx_v, c0, c1)
-                        act = h_tile != 0.0
-                        if not np.any(act):
-                            continue
-                        m_ht, e_ht = np.frexp(h_tile)
-                        tot = e_ht.astype(np.int32) + ea_seg[:, None] + eb_v[None, c0:c1]
-                        if hi_cap is not None:
-                            act = act & (tot < hi_cap)
+                force_exact = sub_pairs is not None or (round_subnormal and win_e <= -1010)
+                partials: list[float] = []
+                use_fast = False
+                if not force_exact:
+                    tile_vals: list[float] = []
+                    tile_abs_vals: list[float] = []
+                    tile_cancelled = False
+                    for r0 in range(0, n_u, t_rows):
+                        r1 = min(r0 + t_rows, n_u)
+                        ma_seg = ma_u[r0:r1]
+                        ea_seg = ea_u[r0:r1]
+                        for c0 in range(0, n_v, col_step):
+                            c1 = min(c0 + col_step, n_v)
+                            h_tile = _take_2d_tile(H, row_idx_u, r0, r1, col_idx_v, c0, c1)
+                            act = h_tile != 0.0
                             if not np.any(act):
                                 continue
-                        shift = tot - win_e
-                        keep = act & (shift >= -800)
-                        if not np.any(keep):
-                            continue
-                        H_uv = np.where(keep, np.ldexp(m_ht, np.where(keep, shift, 0)), 0.0)
-                        mb_seg = mb_v[c0:c1]
-                        tv = float(np.dot(np.dot(ma_seg, H_uv), mb_seg))
-                        ta = float(np.dot(np.dot(np.abs(ma_seg), np.abs(H_uv)), np.abs(mb_seg)))
-                        if ta > 0.0 and (not math.isfinite(tv) or abs(tv) < 0.0625 * ta):
-                            tile_cancelled = True
-                        tile_vals.append(tv)
-                        tile_abs_vals.append(ta)
-                all_fast = [*in_win_carry, *tile_vals]
-                fast_sum = math.fsum(all_fast)
-                tot_abs = math.fsum(tile_abs_vals) + math.fsum(abs(x) for x in in_win_carry)
-                partials: list[float] = []
-                if (
-                    not tile_cancelled
-                    and math.isfinite(fast_sum)
-                    and (tot_abs == 0.0 or abs(fast_sum) >= 0.0625 * tot_abs)
-                ):
-                    _deflate_fsum_into(partials, all_fast)
-                else:
+                            m_ht, e_ht = np.frexp(h_tile)
+                            tot = e_ht.astype(np.int32) + ea_seg[:, None] + eb_v[None, c0:c1]
+                            if hi_cap is not None:
+                                act = act & (tot < hi_cap)
+                                if not np.any(act):
+                                    continue
+                            shift = tot - win_e
+                            keep = act & (shift >= -800)
+                            if not np.any(keep):
+                                continue
+                            H_uv = np.where(keep, np.ldexp(m_ht, np.where(keep, shift, 0)), 0.0)
+                            mb_seg = mb_v[c0:c1]
+                            tv = float(np.dot(np.dot(ma_seg, H_uv), mb_seg))
+                            ta = float(np.dot(np.dot(np.abs(ma_seg), np.abs(H_uv)), np.abs(mb_seg)))
+                            if ta > 0.0 and (not math.isfinite(tv) or abs(tv) < 0.0625 * ta):
+                                tile_cancelled = True
+                            tile_vals.append(tv)
+                            tile_abs_vals.append(ta)
+                    all_fast = [*in_win_carry, *tile_vals]
+                    fast_sum = math.fsum(all_fast)
+                    tot_abs = math.fsum(tile_abs_vals) + math.fsum(abs(x) for x in in_win_carry)
+                    if (
+                        not tile_cancelled
+                        and math.isfinite(fast_sum)
+                        and (tot_abs == 0.0 or abs(fast_sum) >= 0.0625 * tot_abs)
+                    ):
+                        _deflate_fsum_into(partials, all_fast)
+                        use_fast = True
+                if not use_fast:
                     if in_win_carry:
                         _deflate_fsum_into(partials, list(in_win_carry))
                     for r0 in range(0, n_u, t_rows):
@@ -2194,11 +2546,19 @@ def _bilinear_mantissa_exp_split(
                         m_x, de_x = math.frexp(x)
                         carry.append((m_x, win_e + de_x))
                 hi_cap = floor_e
-            val_out[u, v], exp_out[u, v] = _collapse_expansion(retired + carry)
+            m_uv, e_uv, sticky = _collapse_expansion_with_sticky(retired + carry)
+            if round_subnormal and (sub_pairs is not None or (m_uv != 0.0 and e_uv <= -1022)):
+                val_out[u, v] = _round_sticky_to_float64(m_uv, e_uv, sticky)
+                exp_out[u, v] = 0
+            else:
+                val_out[u, v] = m_uv
+                exp_out[u, v] = e_uv
     return val_out, exp_out
 
 
-def _bilinear_mantissa_exp(A: NDArray, H: NDArray, B: NDArray) -> tuple[NDArray, NDArray]:
+def _bilinear_mantissa_exp(
+    A: NDArray, H: NDArray, B: NDArray, *, round_subnormal: bool = False
+) -> tuple[NDArray, NDArray]:
     """Compute ``A' H B`` as ``(val, exp)`` in bounded zero-copy tiled scratch."""
     p_a, p_b = A.shape[1], B.shape[1]
     if A.size == 0 or B.size == 0 or H.size == 0:
@@ -2219,7 +2579,14 @@ def _bilinear_mantissa_exp(A: NDArray, H: NDArray, B: NDArray) -> tuple[NDArray,
     m_a, e_a = np.frexp(A_sub)
     m_b, e_b = np.frexp(B_sub)
     return _bilinear_mantissa_exp_split(
-        m_a, e_a.astype(np.int32), H, m_b, e_b.astype(np.int32), active_rows, active_cols
+        m_a,
+        e_a.astype(np.int32),
+        H,
+        m_b,
+        e_b.astype(np.int32),
+        active_rows,
+        active_cols,
+        round_subnormal=round_subnormal,
     )
 
 
@@ -2229,11 +2596,15 @@ def _contract_projected_joint(
     S_j: NDArray,
     s_i_range: tuple[int, int],
     s_j_range: tuple[int, int],
+    *,
+    h_raw_bounds: tuple[int, int] | None = None,
 ) -> NDArray:
     """Compute ``S_i' H S_j`` without intermediate overflow or amplified underflow."""
     s_i_lo, s_i_hi = s_i_range
     s_j_lo, s_j_hi = s_j_range
-    h_lo, h_hi = _operand_exponent_bounds(H)
+    h_lo, h_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(H)) if h_raw_bounds is None else h_raw_bounds
+    )
     if (h_lo == 0 and h_hi == 0) or S_i.size == 0 or S_j.size == 0:
         return np.zeros((S_i.shape[1], S_j.shape[1]), dtype=np.float64)
     if _has_nonfinite(H, h_lo, h_hi):
@@ -2248,7 +2619,7 @@ def _contract_projected_joint(
         and s_i_lo + h_lo + s_j_lo >= -1022
     ):
         return np.dot(np.dot(S_i.T, H), S_j)
-    val, exp = _bilinear_mantissa_exp(S_i, H, S_j)
+    val, exp = _bilinear_mantissa_exp(S_i, H, S_j, round_subnormal=True)
     with np.errstate(over="ignore", under="ignore"):
         return np.ldexp(val, exp)
 
@@ -2259,13 +2630,45 @@ def _contract_raw_joint(
     H: NDArray,
     B_j: NDArray,
     R_j: NDArray | None,
+    *,
+    bi_raw_bounds: tuple[int, int] | None = None,
+    ri_raw_bounds: tuple[int, int] | None = None,
+    bj_raw_bounds: tuple[int, int] | None = None,
+    rj_raw_bounds: tuple[int, int] | None = None,
+    h_raw_bounds: tuple[int, int] | None = None,
 ) -> NDArray:
     """Compute ``(B_i R_i)' H (B_j R_j)`` without raw-chain overflow, underflow, or cancellation loss."""
-    bi_lo, bi_hi = _operand_exponent_bounds(B_i)
-    bj_lo, bj_hi = _operand_exponent_bounds(B_j)
-    h_lo, h_hi = _operand_exponent_bounds(H)
-    ri_lo, ri_hi = (0, 0) if R_i is None else _operand_exponent_bounds(R_i)
-    rj_lo, rj_hi = (0, 0) if R_j is None else _operand_exponent_bounds(R_j)
+    bi_lo, bi_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(B_i))
+        if bi_raw_bounds is None
+        else bi_raw_bounds
+    )
+    bj_lo, bj_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(B_j))
+        if bj_raw_bounds is None
+        else bj_raw_bounds
+    )
+    h_lo, h_hi = (
+        _operand_exponent_bounds(_collapse_broadcast(H)) if h_raw_bounds is None else h_raw_bounds
+    )
+    ri_lo, ri_hi = (
+        (0, 0)
+        if R_i is None
+        else (
+            _operand_exponent_bounds(_collapse_broadcast(R_i))
+            if ri_raw_bounds is None
+            else ri_raw_bounds
+        )
+    )
+    rj_lo, rj_hi = (
+        (0, 0)
+        if R_j is None
+        else (
+            _operand_exponent_bounds(_collapse_broadcast(R_j))
+            if rj_raw_bounds is None
+            else rj_raw_bounds
+        )
+    )
     nonfinite = (
         _has_nonfinite(B_i, bi_lo, bi_hi)
         or _has_nonfinite(B_j, bj_lo, bj_hi)
@@ -2313,35 +2716,17 @@ def _contract_raw_joint(
         and (R_i is None or ri_lo >= -1022)
         and (R_j is None or rj_lo >= -1022)
     )
-    if not normal_inputs:
-        rj_top = rj_hi + kj_bits if R_j is not None else 0
-        total_top = raw_hi + ri_top + rj_top
-        all_subnormal_i = (
-            bi_hi < -1022
-            and bj_lo >= -4
-            and h_lo >= -4
-            and (R_i is None or (-4 <= ri_lo and ri_hi <= 4))
-            and (R_j is None or (-4 <= rj_lo and rj_hi <= 4))
-            and total_top < -1022
-        )
-        all_subnormal_j = (
-            bj_hi < -1022
-            and bi_lo >= -4
-            and h_lo >= -4
-            and (R_i is None or (-4 <= ri_lo and ri_hi <= 4))
-            and (R_j is None or (-4 <= rj_lo and rj_hi <= 4))
-            and total_top < -1022
-        )
-        underflow_safe = all_subnormal_i or all_subnormal_j
-    else:
-        underflow_safe = (
-            bi_lo + h_lo >= -1022
-            and raw_lo >= -1022
-            and (R_i is None or raw_lo + ri_lo >= -1022)
-            and (R_j is None or raw_lo + ri_bot + rj_lo >= -1022)
-        )
+    underflow_safe = (
+        normal_inputs
+        and bi_lo + h_lo >= -1022
+        and raw_lo >= -1022
+        and (R_i is None or raw_lo + ri_lo >= -1022)
+        and (R_j is None or raw_lo + ri_bot + rj_lo >= -1022)
+    )
+    k_i, k_j = B_i.shape[1], B_j.shape[1]
+    n_j = H.shape[1]
     raw_scratch_small = (R_i is None and R_j is None) or (
-        B_i.shape[1] * B_j.shape[1] <= max(4_096, 2 * p_i * p_j)
+        max(k_i * n_j, k_i * k_j, p_i * k_j) <= max(4_096, 2 * p_i * p_j)
     )
     if overflow_safe and underflow_safe and raw_scratch_small:
         raw = np.dot(np.dot(B_i.T, H), B_j)
@@ -2349,9 +2734,17 @@ def _contract_raw_joint(
             raw = R_i.T @ raw
         if R_j is not None:
             raw = raw @ R_j
-        return raw
+        if R_i is None and R_j is None:
+            return raw
+        raw_abs = _abs_mat_mul(_abs_mat_mul(B_i, H, trans_a=True), B_j)
+        if R_i is not None:
+            raw_abs = _abs_mat_mul(R_i, raw_abs, trans_a=True)
+        if R_j is not None:
+            raw_abs = _abs_mat_mul(raw_abs, R_j)
+        if not np.any((raw_abs > 0.0) & (~np.isfinite(raw) | (np.abs(raw) < 0.0625 * raw_abs))):
+            return raw
     if R_i is None and R_j is None:
-        raw_val, raw_exp = _bilinear_mantissa_exp(B_i, H, B_j)
+        raw_val, raw_exp = _bilinear_mantissa_exp(B_i, H, B_j, round_subnormal=True)
         with np.errstate(over="ignore", under="ignore"):
             return np.ldexp(raw_val, raw_exp)
     bi_row_nz, _ = _row_col_nonzero_2d(B_i)
@@ -2368,14 +2761,28 @@ def _contract_raw_joint(
         m_si, e_si_raw = np.frexp(bi_sub)
         e_si = e_si_raw.astype(np.int32)
     else:
-        m_si, e_si = _safe_support_mantissa_exp(B_i, R_i, active_rows)
+        m_si, e_si = _safe_support_mantissa_exp(
+            B_i,
+            R_i,
+            active_rows,
+            b_raw_bounds=(bi_lo, bi_hi) if active_rows is None else None,
+            r_raw_bounds=(ri_lo, ri_hi),
+        )
     if R_j is None:
         bj_sub = B_j if active_cols is None else B_j[active_cols]
         m_sj, e_sj_raw = np.frexp(bj_sub)
         e_sj = e_sj_raw.astype(np.int32)
     else:
-        m_sj, e_sj = _safe_support_mantissa_exp(B_j, R_j, active_cols)
-    val, exp = _bilinear_mantissa_exp_split(m_si, e_si, H, m_sj, e_sj, active_rows, active_cols)
+        m_sj, e_sj = _safe_support_mantissa_exp(
+            B_j,
+            R_j,
+            active_cols,
+            b_raw_bounds=(bj_lo, bj_hi) if active_cols is None else None,
+            r_raw_bounds=(rj_lo, rj_hi),
+        )
+    val, exp = _bilinear_mantissa_exp_split(
+        m_si, e_si, H, m_sj, e_sj, active_rows, active_cols, round_subnormal=True
+    )
     with np.errstate(over="ignore", under="ignore"):
         return np.ldexp(val, exp)
 
@@ -2396,7 +2803,18 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
             and _is_native_float64(gm_j.R_inv)
             and _is_native_float64(H)
         ):
-            return _contract_raw_joint(gm_i.B_unique, gm_i.R_inv, H, gm_j.B_unique, gm_j.R_inv)
+            sb = getattr(cache, "support_bounds", None)
+            return _contract_raw_joint(
+                gm_i.B_unique,
+                gm_i.R_inv,
+                H,
+                gm_j.B_unique,
+                gm_j.R_inv,
+                bi_raw_bounds=None if sb is None else sb(gm_i.B_unique)[0],
+                ri_raw_bounds=None if sb is None else sb(gm_i.R_inv)[0],
+                bj_raw_bounds=None if sb is None else sb(gm_j.B_unique)[0],
+                rj_raw_bounds=None if sb is None else sb(gm_j.R_inv)[0],
+            )
         raw = np.dot(np.dot(gm_i.B_unique.T, H), gm_j.B_unique)
         return gm_i.R_inv.T @ raw @ gm_j.R_inv
     disc, level = (gm_i, gm_j) if kind == "level" else (gm_j, gm_i)
@@ -2407,7 +2825,18 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
         and _is_native_float64(level.R_inv)
         and _is_native_float64(H)
     ):
-        result = _contract_raw_joint(disc.B_unique, disc.R_inv, H, level.B_unique, level.R_inv)
+        sb = getattr(cache, "support_bounds", None)
+        result = _contract_raw_joint(
+            disc.B_unique,
+            disc.R_inv,
+            H,
+            level.B_unique,
+            level.R_inv,
+            bi_raw_bounds=None if sb is None else sb(disc.B_unique)[0],
+            ri_raw_bounds=None if sb is None else sb(disc.R_inv)[0],
+            bj_raw_bounds=None if sb is None else sb(level.B_unique)[0],
+            rj_raw_bounds=None if sb is None else sb(level.R_inv)[0],
+        )
     else:
         raw = np.dot(np.dot(disc.B_unique.T, H), level.B_unique)
         result = disc.R_inv.T @ raw @ level.R_inv
@@ -2465,7 +2894,7 @@ class _BlockWeightCache:
         self._sparse_grams: dict[tuple[SparseSSPGroupMatrix, int], tuple] = {}
         self._weight_ranges: dict[int, tuple[NDArray, bool, tuple[int, int]]] = {}
         self._nonnegative_weights: dict[int, tuple[NDArray, bool]] = {}
-        self._support_ranges: dict[int, tuple[NDArray, tuple[int, int]]] = (
+        self._support_ranges: dict[int, tuple[NDArray, tuple[int, int], tuple[int, int]]] = (
             {} if factors is None else factors.ranges
         )
         self._cell_orders: dict[DiscretizedTensorGroupMatrix, tuple[NDArray, NDArray]] = {}
@@ -2583,17 +3012,23 @@ class _BlockWeightCache:
         entry, _ = self._once(self._nonnegative_weights, id(W), lambda: (W, bool(np.all(W >= 0))))
         return entry[1]
 
-    def support_range(self, factor: NDArray) -> tuple[int, int]:
-        """Cache a fixed factor's complete cross-bound contributions.
+    def support_bounds(self, factor: NDArray) -> tuple[tuple[int, int], tuple[int, int]]:
+        """Cache a fixed factor's raw and cross-bound contributions from one scan.
 
         Weighted partners may be reused scratch and must not enter this cache.
         An entry lasts as long as the :class:`PassFactors` holding it, whose owner
         reads its design's factors without changing them.
         """
         entry, _formed = self._once(
-            self._support_ranges, id(factor), lambda: (factor, _cross_operand_bounds(factor))
+            self._support_ranges,
+            id(factor),
+            lambda: (factor, *_raw_and_cross_bounds(factor)),
         )
-        return entry[1]
+        return entry[1], entry[2]
+
+    def support_range(self, factor: NDArray) -> tuple[int, int]:
+        """Cache a fixed factor's complete cross-bound contributions."""
+        return self.support_bounds(factor)[1]
 
     def cell_csr(self, gm: DiscretizedTensorGroupMatrix) -> tuple[NDArray, NDArray]:
         """Validate each grid once within an assembly with unchanged inputs.
@@ -2675,14 +3110,16 @@ class _BlockWeightCache:
         factors = self._factors
 
         def _build() -> NDArray:
-            b_bounds = self.support_range(gm.B_unique)
-            r_bounds = self.support_range(gm.R_inv)
+            b_raw, b_bounds = self.support_bounds(gm.B_unique)
+            r_raw, r_bounds = self.support_bounds(gm.R_inv)
             if factors is None:
                 return _safe_support_projection(
                     gm.B_unique,
                     gm.R_inv,
                     b_cross_bounds=b_bounds,
                     r_cross_bounds=r_bounds,
+                    b_raw_bounds=b_raw,
+                    r_raw_bounds=r_raw,
                 )
             return factors.projection(gm.B_unique, gm.R_inv)
 
@@ -4527,6 +4964,7 @@ def _by_bin_contraction(
         SupportCompressedSSPGroupMatrix,
     )
 
+    raw_bounds_cross: dict[int, tuple[int, int]] = {}
     if projects is None:
         bounds_cross: dict[int, tuple[int, int]] = {}
         ok_cross = _cross_factors_in_range(
@@ -4536,6 +4974,7 @@ def _by_bin_contraction(
             cache=cache,
             support_factors=(gm.B_unique, gm.R_inv),
             _bounds_out=bounds_cross,
+            _raw_bounds_out=raw_bounds_cross,
         )
         if ok_cross:
             project = getattr(cache, "solver_support", None)
@@ -4545,6 +4984,8 @@ def _by_bin_contraction(
                     gm.R_inv,
                     b_cross_bounds=bounds_cross.get(id(gm.B_unique)),
                     r_cross_bounds=bounds_cross.get(id(gm.R_inv)),
+                    b_raw_bounds=raw_bounds_cross.get(id(gm.B_unique)),
+                    r_raw_bounds=raw_bounds_cross.get(id(gm.R_inv)),
                 )
                 if project is None
                 else project(gm)
@@ -4566,6 +5007,7 @@ def _by_bin_contraction(
                 b_b = bounds_cross.get(id(gm.B_unique))
                 r_b = bounds_cross.get(id(gm.R_inv))
                 w_b = bounds_cross.get(id(WX_agg))
+                w_raw = raw_bounds_cross.get(id(WX_agg))
                 gm_projects = (
                     b_b is not None
                     and r_b is not None
@@ -4573,7 +5015,15 @@ def _by_bin_contraction(
                     and b_b[1] + r_b[1] <= 1022
                 )
                 wx_finite = w_b is not None and (
-                    w_b[0] != -1024 or not _has_nonfinite(WX_agg, *_operand_exponent_bounds(WX_agg))
+                    w_b[0] != -1024
+                    or not _has_nonfinite(
+                        WX_agg,
+                        *(
+                            _operand_exponent_bounds(_collapse_broadcast(WX_agg))
+                            if w_raw is None
+                            else w_raw
+                        ),
+                    )
                 )
                 if gm_projects and wx_finite:
                     project = getattr(cache, "solver_support", None)
@@ -4583,6 +5033,8 @@ def _by_bin_contraction(
                             gm.R_inv,
                             b_cross_bounds=b_b,
                             r_cross_bounds=r_b,
+                            b_raw_bounds=raw_bounds_cross.get(id(gm.B_unique)),
+                            r_raw_bounds=raw_bounds_cross.get(id(gm.R_inv)),
                         )
                         if project is None
                         else project(gm)
@@ -4592,7 +5044,9 @@ def _by_bin_contraction(
                         if cache is None
                         else cache.support_range(support)
                     )
-                    return _contract_projected_by_bin(support, WX_agg, s_range)
+                    return _contract_projected_by_bin(
+                        support, WX_agg, s_range, table_raw_bounds=w_raw
+                    )
     elif projects:
         support = cache.solver_support(gm)
         return _contract_projected_by_bin(support, WX_agg, cache.support_range(support))
@@ -4604,10 +5058,26 @@ def _by_bin_contraction(
         and _is_native_float64(transform)
         and _is_native_float64(WX_agg)
     ):
-        return _contract_raw_by_bin(support, transform, WX_agg)
+        sb = getattr(cache, "support_bounds", None)
+        b_raw = raw_bounds_cross.get(id(support))
+        r_raw = raw_bounds_cross.get(id(transform))
+        if b_raw is None and sb is not None:
+            b_raw = sb(support)[0]
+        if r_raw is None and sb is not None:
+            r_raw = sb(transform)[0]
+        return _contract_raw_by_bin(
+            support,
+            transform,
+            WX_agg,
+            b_raw_bounds=b_raw,
+            r_raw_bounds=r_raw,
+            table_raw_bounds=raw_bounds_cross.get(id(WX_agg)),
+        )
     if transform is None and _is_native_float64(support) and _is_native_float64(WX_agg):
         s_range = _cross_operand_bounds(support) if cache is None else cache.support_range(support)
-        return _contract_projected_by_bin(support, WX_agg, s_range)
+        return _contract_projected_by_bin(
+            support, WX_agg, s_range, table_raw_bounds=raw_bounds_cross.get(id(WX_agg))
+        )
     result = support.T @ WX_agg
     return result if transform is None else transform.T @ result
 
@@ -4829,6 +5299,7 @@ def _cross_gram(
         # solver coordinates; this gate changes arithmetic, not rank policy.
         pair_in_range: bool | None = None
         pair_bounds: dict[int, tuple[int, int]] = {}
+        pair_raw_bounds: dict[int, tuple[int, int]] = {}
         builtin_ssp = (
             DiscretizedSSPGroupMatrix,
             SupportCompressedSSPGroupMatrix,
@@ -4847,6 +5318,7 @@ def _cross_gram(
                     cache=cache,
                     support_factors=factors,
                     _bounds_out=pair_bounds,
+                    _raw_bounds_out=pair_raw_bounds,
                 )
         parts = []
         for gm, partner in ((gm_i, gm_j), (gm_j, gm_i)):
@@ -4860,6 +5332,8 @@ def _cross_gram(
                                 gm.R_inv,
                                 b_cross_bounds=pair_bounds.get(id(gm.B_unique)),
                                 r_cross_bounds=pair_bounds.get(id(gm.R_inv)),
+                                b_raw_bounds=pair_raw_bounds.get(id(gm.B_unique)),
+                                r_raw_bounds=pair_raw_bounds.get(id(gm.R_inv)),
                             )
                             if project is None
                             else project(gm)
@@ -4899,12 +5373,17 @@ def _cross_gram(
             and (n_joint > _MAX_DISC_DISC_HIST_CELLS or 4 * row_work < 3 * hist_work)
         )
         # Speculative rows change (B_i.T @ histogram(W)) @ B_j into
-        # B_i.T @ (W * B_j). Preserve the histogram's exponent behavior when
-        # its allocation fits; above the cap retain the bounded row fallback.
+        # B_i.T @ (W * B_j). Preserve the histogram's exponent and cancellation
+        # behavior when its allocation fits; keep unprojected pairs on the
+        # equilibrated histogram path instead of raw row reassociation.
         if use_rows and n_joint <= _MAX_DISC_DISC_HIST_CELLS:
-            use_rows = all(
-                _tensor_operand_in_reassociation_range(_scan_form(value))
-                for value in (B_i, B_j, W[:, None])
+            use_rows = (
+                R_i is None
+                and R_j is None
+                and all(
+                    _tensor_operand_in_reassociation_range(_scan_form(value))
+                    for value in (B_i, B_j, W[:, None])
+                )
             )
         if use_rows or n_joint <= _MAX_DISC_DISC_HIST_CELLS:
             if use_rows:
@@ -4925,6 +5404,7 @@ def _cross_gram(
                     and (R_i is None or _is_native_float64(R_i))
                     and (R_j is None or _is_native_float64(R_j))
                 ):
+                    w2_bounds: tuple[int, int] | None = None
                     if pair_in_range is False:
                         bi_b = pair_bounds.get(id(gm_i.B_unique))
                         ri_b = pair_bounds.get(id(gm_i.R_inv))
@@ -4942,6 +5422,7 @@ def _cross_gram(
                         )
                         if both_indiv_project:
                             w2_lo, w2_hi = _operand_exponent_bounds(W_2d)
+                            w2_bounds = (w2_lo, w2_hi)
                             if not _has_nonfinite(W_2d, w2_lo, w2_hi):
                                 project = getattr(cache, "solver_support", None)
                                 S_i = (
@@ -4950,6 +5431,8 @@ def _cross_gram(
                                         gm_i.R_inv,
                                         b_cross_bounds=bi_b,
                                         r_cross_bounds=ri_b,
+                                        b_raw_bounds=pair_raw_bounds.get(id(gm_i.B_unique)),
+                                        r_raw_bounds=pair_raw_bounds.get(id(gm_i.R_inv)),
                                     )
                                     if project is None
                                     else project(gm_i)
@@ -4960,6 +5443,8 @@ def _cross_gram(
                                         gm_j.R_inv,
                                         b_cross_bounds=bj_b,
                                         r_cross_bounds=rj_b,
+                                        b_raw_bounds=pair_raw_bounds.get(id(gm_j.B_unique)),
+                                        r_raw_bounds=pair_raw_bounds.get(id(gm_j.R_inv)),
                                     )
                                     if project is None
                                     else project(gm_j)
@@ -4974,10 +5459,23 @@ def _cross_gram(
                                     if cache is None
                                     else cache.support_range(S_j)
                                 )
-                                raw = _contract_projected_joint(S_i, W_2d, S_j, si_range, sj_range)
+                                raw = _contract_projected_joint(
+                                    S_i, W_2d, S_j, si_range, sj_range, h_raw_bounds=w2_bounds
+                                )
                                 _profile_elapsed(profile, "block_cross_disc_disc_s", t0)
                                 return raw
-                    raw = _contract_raw_joint(B_i, R_i, W_2d, B_j, R_j)
+                    raw = _contract_raw_joint(
+                        B_i,
+                        R_i,
+                        W_2d,
+                        B_j,
+                        R_j,
+                        bi_raw_bounds=pair_raw_bounds.get(id(B_i)),
+                        ri_raw_bounds=None if R_i is None else pair_raw_bounds.get(id(R_i)),
+                        bj_raw_bounds=pair_raw_bounds.get(id(B_j)),
+                        rj_raw_bounds=None if R_j is None else pair_raw_bounds.get(id(R_j)),
+                        h_raw_bounds=w2_bounds,
+                    )
                     _profile_elapsed(profile, "block_cross_disc_disc_s", t0)
                     return raw
                 if (

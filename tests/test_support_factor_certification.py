@@ -1,5 +1,7 @@
 """Same-call range certification without persistent design assumptions."""
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -225,7 +227,9 @@ def test_discrete_pair_keeps_each_original_support_decision(monkeypatch, kind):
             pass
 
         left = CustomGroup(left.B_unique, left.R_inv, left.bin_idx)
-    # Independently preserve each old predicate/association as the route oracle.
+    # Independently preserve each old predicate/association as the route oracle,
+    # except subnormal supports now preserve exact representable products instead
+    # of losing subnormal * 0.5 intermediates before multiplying by R_inv.
     before = [
         algebra._cross_support(gm, None, weights, other.B_unique, other.R_inv)
         for gm, other in ((left, right), (right, left))
@@ -233,10 +237,49 @@ def test_discrete_pair_keeps_each_original_support_decision(monkeypatch, kind):
     (bi, ri), (bj, rj) = before
     histogram = np.zeros((len(bi), len(bj)))
     np.add.at(histogram, (left.bin_idx, right.bin_idx), weights)
-    target = bi.T @ histogram @ bj
-    if ri is not None:
-        target = ri.T @ target
-    if rj is not None:
-        target = target @ rj
+    if kind == "subnormal":
+        assert ri is left.R_inv and rj is right.R_inv
+        si = [
+            [
+                sum(
+                    Fraction(float(bi[r, k])) * Fraction(float(ri[k, c]))
+                    for k in range(bi.shape[1])
+                )
+                for c in range(ri.shape[1])
+            ]
+            for r in range(bi.shape[0])
+        ]
+        sj = [
+            [
+                sum(
+                    Fraction(float(bj[r, k])) * Fraction(float(rj[k, c]))
+                    for k in range(bj.shape[1])
+                )
+                for c in range(rj.shape[1])
+            ]
+            for r in range(bj.shape[0])
+        ]
+        target = np.array(
+            [
+                [
+                    float(
+                        sum(
+                            si[r][u] * Fraction(float(histogram[r, c])) * sj[c][v]
+                            for r in range(len(si))
+                            for c in range(len(sj))
+                        )
+                    )
+                    for v in range(rj.shape[1])
+                ]
+                for u in range(ri.shape[1])
+            ],
+            dtype=np.float64,
+        )
+    else:
+        target = bi.T @ histogram @ bj
+        if ri is not None:
+            target = ri.T @ target
+        if rj is not None:
+            target = target @ rj
     actual = algebra._cross_gram(left, right, weights)
     np.testing.assert_array_equal(actual, target)
