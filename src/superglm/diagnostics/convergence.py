@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import warnings
+from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from math import frexp, inf
@@ -235,7 +236,9 @@ class ConvergenceWarning(UserWarning):
     - an inner fit stops with ``no_ascent_direction``; or
     - a ``NegativeBinomialLS`` fit has rows at the Poisson size limit and its
       final curvature is singular in a size direction (the message gives the
-      row count).
+      row count); or
+    - the terminal rank decision drops nonzero coefficients without a kept
+      reduced refit, leaving them with a zero standard error.
 
     The warning message names the reason and what to change. Silence it with
     ``warnings.filterwarnings`` once the reason is understood.
@@ -856,6 +859,40 @@ def lss_no_ascent_direction_message(family_name: str) -> str:
         "'no_ascent_direction'. model.diagnose() reports the stop. Refit with "
         "coefficient_curvature='fisher' where the family supplies expected information, larger "
         "starting smoothing parameters (initial_lambda), or simpler terms."
+    )
+
+
+def lss_dropped_direction_message(
+    family_name: str, dropped_names: Sequence[str], *, zero_se: bool = True
+) -> str:
+    """The disclosure when the terminal rank drops nonzero coefficients without a kept refit."""
+    names = tuple(dropped_names)
+    shown = ", ".join(repr(name) for name in names[:6])
+    if len(names) > 6:
+        shown += f" and {len(names) - 6} more"
+    singular = len(names) == 1
+    noun = "coefficient" if singular else "coefficients"
+    pronoun = "it" if singular else "them"
+    possessive = "its" if singular else "their"
+    se_noun = "standard error" if singular else "standard errors"
+    partners = f"the columns coupled to {pronoun}"
+    if zero_se:
+        lead = (
+            f"SuperLSS {family_name} fit: the terminal rank decision dropped nonzero {noun} "
+            f"{shown} without a kept reduced refit, so the rank-deficient inverse reports a "
+            f"standard error of zero for {pronoun}."
+        )
+    else:
+        lead = (
+            f"SuperLSS {family_name} fit: the terminal rank decision dropped directions touching "
+            f"nonzero {noun} {shown} without a kept reduced refit, so the published "
+            "pseudo-inverse omits variance along the dropped subspace."
+        )
+    return (
+        f"{lead} Neither {possessive} {se_noun} nor those of {possessive} partners "
+        f"({partners}) are estimates. Centre any numeric column far from zero relative to its "
+        "spread (subtract its mean before fitting), or drop or combine nearly collinear "
+        "columns, and refit."
     )
 
 

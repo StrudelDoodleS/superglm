@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 
 from superglm._roundoff import UNIT_ROUNDOFF
 from superglm.diagnostics.convergence import (
+    lss_dropped_direction_message,
     lss_fisher_curvature_message,
     lss_no_ascent_direction_message,
     lss_null_model_nonconvergence_message,
@@ -60,7 +61,8 @@ from superglm.distributional.weights import (
     without_rows,
 )
 from superglm.features.change_point import Placements
-from superglm.solvers._structured.arrow import kept, levels_of, same_matrix
+from superglm.solvers._structured.arrow import Matrix, kept, levels_of, same_matrix
+from superglm.solvers.rank import SHARED_RANK_POLICY, _scaled_coordinate_columns
 
 
 def _positive_integer(value: Any, *, name: str) -> int:
@@ -709,24 +711,259 @@ def _wall_decision(
     )
 
 
+def _face_functional(
+    face: Any,
+    dense_basis: NDArray[np.float64] | None,
+    index: int,
+    n_coefficients: int,
+) -> NDArray[np.float64]:
+    """Row ``index`` of a face basis as a reduced-coordinate functional."""
+    if dense_basis is not None:
+        return dense_basis[index]
+    unit = np.zeros(n_coefficients, dtype=np.float64)
+    unit[index] = 1.0
+    return face.reduce_vector(unit)
+
+
+def _orth_columns(mat: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return an orthonormal basis for the nonzero column span of ``mat``."""
+    if mat.shape[0] == 0 or mat.shape[1] == 0:
+        return np.empty((mat.shape[0], 0), dtype=np.float64)
+    col_norms = np.linalg.norm(mat, axis=0)
+    nonzero = col_norms > 0.0
+    if not np.any(nonzero):
+        return np.empty((mat.shape[0], 0), dtype=np.float64)
+    mat_norm = mat[:, nonzero] / col_norms[nonzero]
+    u, s, _ = np.linalg.svd(mat_norm, full_matrices=False)
+    tol = max(mat_norm.shape) * float(np.finfo(np.float64).eps) * float(s[0])
+    return u[:, s > tol]
+
+
+def _row_normalized_right_null(mat: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return an orthonormal right-nullspace basis for the nonzero rows of ``mat``."""
+    cols = mat.shape[1]
+    if cols == 0:
+        return np.empty((0, 0), dtype=np.float64)
+    if mat.shape[0] == 0:
+        return np.eye(cols, dtype=np.float64)
+    row_norms = np.linalg.norm(mat, axis=1)
+    nonzero = row_norms > 0.0
+    if not np.any(nonzero):
+        return np.eye(cols, dtype=np.float64)
+    mat_norm = mat[nonzero] / row_norms[nonzero, None]
+    _, s, vt = np.linalg.svd(mat_norm, full_matrices=True)
+    tol = max(mat_norm.shape) * float(np.finfo(np.float64).eps) * float(s[0])
+    eliminated = int(np.count_nonzero(s > tol))
+    return vt[eliminated:].T
+
+
+def _face_dropped_coordinates(
+    face: Any,
+    rank: Any,
+    published: NDArray[np.float64],
+    cov_diag: NDArray[np.float64],
+    skip: NDArray[np.bool_],
+    n_coefficients: int,
+) -> NDArray[np.bool_]:
+    """Select nonzero full coordinates whose published covariance dropped a rank direction on a face.
+
+    Zero-SE unestimable coordinates (found before ``published``/``skip`` filtering) account for
+    the nullspace directions they pin; remaining uneliminated null directions are tested using
+    the rank policy's separate structural and equilibrated estimability rules.
+    """
+    candidates = (published != 0.0) & ~skip
+    if not np.any(candidates):
+        return np.zeros(n_coefficients, dtype=bool)
+    basis = kept(face, "null_basis")
+    dense_basis = basis if isinstance(basis, np.ndarray) else None
+    zero_unestimable = np.zeros(n_coefficients, dtype=bool)
+    for index in np.flatnonzero(cov_diag == 0.0):
+        if not rank.is_estimable(_face_functional(face, dense_basis, int(index), n_coefficients)):
+            zero_unestimable[index] = True
+    selected = zero_unestimable & candidates
+    remaining_candidates = candidates & ~zero_unestimable
+    if not np.any(remaining_candidates):
+        return selected
+    if not np.any(zero_unestimable):
+        for index in np.flatnonzero(remaining_candidates):
+            functional = _face_functional(face, dense_basis, int(index), n_coefficients)
+            if not rank.is_estimable(functional):
+                selected[index] = True
+        return selected
+    q_null = np.asarray(rank.null_basis(), dtype=np.float64)
+    if q_null.shape[1] == 0:
+        return selected
+    if dense_basis is not None:
+        lifted = dense_basis @ q_null
+    else:
+        lifted = np.column_stack(
+            [face.lift_vector(q_null[:, col]) for col in range(q_null.shape[1])]
+        )
+    q_rem = q_null @ _row_normalized_right_null(lifted[zero_unestimable, :])
+    k_rem = q_rem.shape[1]
+    if k_rem == 0:
+        return selected
+    col_scale = np.asarray(rank.column_scale, dtype=np.float64)
+    scaled = col_scale > 0.0
+    structural = ~scaled
+    v_struct = (
+        _row_normalized_right_null(q_rem[scaled, :])
+        if np.any(structural)
+        else np.empty((k_rem, 0), dtype=np.float64)
+    )
+    u_pure_struct = (
+        _orth_columns(q_rem[structural, :] @ v_struct)
+        if v_struct.shape[1] > 0
+        else np.empty((int(np.count_nonzero(structural)), 0), dtype=np.float64)
+    )
+    v_scaled = (
+        _row_normalized_right_null(q_rem[structural, :])
+        if np.any(scaled)
+        else np.empty((k_rem, 0), dtype=np.float64)
+    )
+    if v_scaled.shape[1] > 0:
+        q_ps = q_rem[scaled, :] @ v_scaled
+        eq_ps, _ = _scaled_coordinate_columns(q_ps, col_scale[scaled], inverse=False)
+        u_pure_scaled = _orth_columns(eq_ps)
+    else:
+        u_pure_scaled = np.empty((int(np.count_nonzero(scaled)), 0), dtype=np.float64)
+    if v_struct.shape[1] + v_scaled.shape[1] < k_rem:
+        v_known = np.hstack([v_struct, v_scaled])
+        q_mixed = q_rem @ _row_normalized_right_null(v_known.T)
+        u_mixed_raw = _orth_columns(q_mixed)
+        default_scale = float(np.median(col_scale[scaled])) if np.any(scaled) else 1.0
+        mixed_scale = np.where(scaled, col_scale, default_scale)
+        eq_mixed, _ = _scaled_coordinate_columns(q_mixed, mixed_scale, inverse=False)
+        u_mixed_eq = _orth_columns(eq_mixed)
+    else:
+        u_mixed_raw = np.empty((q_rem.shape[0], 0), dtype=np.float64)
+        u_mixed_eq = np.empty((q_rem.shape[0], 0), dtype=np.float64)
+        mixed_scale = col_scale
+    for index in np.flatnonzero(remaining_candidates):
+        functional = _face_functional(face, dense_basis, int(index), n_coefficients)
+        if rank.is_estimable(functional):
+            continue
+        max_f = float(np.max(np.abs(functional), initial=0.0))
+        if max_f == 0.0:
+            continue
+        f_unit = functional / max_f
+        f_unit_norm = float(np.linalg.norm(f_unit))
+        if (
+            u_pure_struct.shape[1] > 0
+            and float(np.linalg.norm(f_unit[structural] @ u_pure_struct))
+            > SHARED_RANK_POLICY.factor_rcond * f_unit_norm
+        ):
+            selected[index] = True
+            continue
+        if u_pure_scaled.shape[1] > 0:
+            scaled_f, _ = _scaled_coordinate_columns(functional[scaled, None], col_scale[scaled])
+            sf_vec = scaled_f[:, 0]
+            sf_norm = float(np.linalg.norm(sf_vec))
+            if (
+                sf_norm > 0.0
+                and float(np.linalg.norm(sf_vec @ u_pure_scaled))
+                > SHARED_RANK_POLICY.factor_rcond * sf_norm
+            ):
+                selected[index] = True
+                continue
+        if u_mixed_raw.shape[1] > 0:
+            if (
+                float(np.linalg.norm(f_unit @ u_mixed_raw))
+                > SHARED_RANK_POLICY.factor_rcond * f_unit_norm
+            ):
+                selected[index] = True
+                continue
+            mixed_f, _ = _scaled_coordinate_columns(functional[:, None], mixed_scale)
+            mf_vec = mixed_f[:, 0]
+            mf_norm = float(np.linalg.norm(mf_vec))
+            if (
+                mf_norm > 0.0
+                and float(np.linalg.norm(mf_vec @ u_mixed_eq))
+                > SHARED_RANK_POLICY.factor_rcond * mf_norm
+            ):
+                selected[index] = True
+    return selected
+
+
+def _dropped_direction_disclosure(
+    family: DistributionalFamily,
+    solver_result: DenseSolverResult,
+    layout: StackedLayout,
+    *,
+    excluded: NDArray[np.bool_] | None = None,
+    covariance: Matrix | None = None,
+    covariance_source: DenseSolverResult | None = None,
+) -> str | None:
+    """Disclose nonzero coefficients whose published covariance dropped a rank direction.
+
+    Reads the rank decomposition behind the published covariance (``covariance_source``,
+    defaulting to ``solver_result``), skips ``excluded`` boundary-disclosed coordinates,
+    and delegates exact-face selection to ``_face_dropped_coordinates``. Zero-SE wording
+    follows the published covariance diagonal.
+    """
+    source = solver_result if covariance_source is None else covariance_source
+    face = source.coefficient_face
+    rank = kept(source, "terminal_rank" if face is None else "terminal_reduced_rank")
+    if rank is None or rank.rank >= rank.width:
+        return None
+    published = solver_result.coefficients
+    skip = np.zeros(layout.n_coefficients, dtype=bool) if excluded is None else excluded
+    if covariance is not None:
+        cov_diag = np.asarray(covariance.diagonal(), dtype=np.float64)
+    elif hasattr(source, "terminal_pseudo_inverse"):
+        cov_diag = np.asarray(source.terminal_pseudo_inverse().diagonal(), dtype=np.float64)
+    else:
+        cov_diag = np.diag(
+            np.asarray(kept(source, "terminal_rank").pseudo_inverse(), dtype=np.float64)
+        )
+    if face is None:
+        aliases = (
+            np.zeros(rank.width, dtype=bool)
+            if rank.structural_aliases is None
+            else np.asarray(rank.structural_aliases, dtype=bool)
+        )
+        representative = int(np.count_nonzero(aliases)) == rank.width - rank.rank
+        loaded = aliases if representative else ~rank.coefficient_estimable()
+        selected = loaded & (published != 0.0) & ~skip
+    else:
+        selected = _face_dropped_coordinates(
+            face, rank, published, cov_diag, skip, layout.n_coefficients
+        )
+    if not np.any(selected):
+        return None
+    names = tuple(layout.coefficient_names[i] for i in np.flatnonzero(selected))
+    zero_se = bool(np.all(cov_diag[selected] == 0.0))
+    return lss_dropped_direction_message(type(family).__name__, names, zero_se=zero_se)
+
+
 def _curvature_disclosures(
     family: DistributionalFamily,
     solver_result: DenseSolverResult,
     response: NDArray,
     likelihood_plan: FamilyLikelihoodPlan,
     layout: StackedLayout | None = None,
+    *,
+    covariance: Matrix | None = None,
+    covariance_source: DenseSolverResult | None = None,
 ) -> tuple[str, ...]:
     """Build the diagnostic warnings recorded in ``result_.warnings`` for a finished fit.
 
     Discloses nearest-semidefinite curvature fallbacks, Fisher fallbacks on
-    families with ``diagnoses_any_curvature_fallback``, and any family-specific
-    repeated-curvature diagnosis on complete observations. Also appends
-    limit-row disclosures for :class:`LimitRowDisclosingFamily` when a
-    parameter has non-estimable coefficients (see ``_limit_row_disclosure``),
-    and bounded-link wall disclosures for :class:`WallDisclosingFamily` (see
-    ``_wall_disclosure``). A failed disclosure never fails the finished fit.
+    families with ``diagnoses_any_curvature_fallback``, family-specific
+    repeated-curvature diagnoses, limit-row disclosures
+    (:class:`LimitRowDisclosingFamily`), bounded-link wall disclosures
+    (:class:`WallDisclosingFamily`), and nonzero coefficients dropped by the
+    terminal rank without a kept reduced refit. Never fails the finished fit.
     """
-    return _disclosures(family, solver_result, response, likelihood_plan, layout)[0]
+    return _disclosures(
+        family,
+        solver_result,
+        response,
+        likelihood_plan,
+        layout,
+        covariance=covariance,
+        covariance_source=covariance_source,
+    )[0]
 
 
 def _disclosures(
@@ -735,6 +972,9 @@ def _disclosures(
     response: NDArray,
     likelihood_plan: FamilyLikelihoodPlan,
     layout: StackedLayout | None = None,
+    *,
+    covariance: Matrix | None = None,
+    covariance_source: DenseSolverResult | None = None,
 ) -> tuple[tuple[str, ...], WallDecision | None]:
     """The messages of ``_curvature_disclosures``, and the wall decision behind the last."""
     telemetry = solver_result.terminal_curvature
@@ -768,6 +1008,7 @@ def _disclosures(
             diagnosis = None
         if isinstance(diagnosis, Exception) and str(diagnosis):
             messages.append(str(diagnosis))
+    excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if (
         isinstance(family, LimitRowDisclosingFamily)
         and solver_result.theta is not None
@@ -779,6 +1020,13 @@ def _disclosures(
             message = None
         if message:
             messages.append(message)
+            try:
+                index, _ = family.limit_row_count(solver_result.theta, likelihood_plan)
+                state = next(s for s in layout.predictors if s.parameter_index == index)
+                assert excluded is not None
+                excluded[state.coefficient_slice] = True
+            except Exception:  # noqa: BLE001 - a failed lookup must not fail the fit
+                pass
     if (
         isinstance(family, WallDisclosingFamily)
         and solver_result.theta is not None
@@ -787,6 +1035,28 @@ def _disclosures(
         try:
             wall = _wall_decision(family, solver_result, layout)
             message = None if wall is None else _wall_message(family, wall)
+        except Exception:  # noqa: BLE001 - a failed disclosure must not fail the fit
+            message = None
+        if message:
+            messages.append(message)
+            if wall is not None and (any(wall.pressed) or wall.unresolved):
+                try:
+                    index, _, _ = family.walls()
+                    state = next(s for s in layout.predictors if s.parameter_index == index)
+                    assert excluded is not None
+                    excluded[state.coefficient_slice] = True
+                except Exception:  # noqa: BLE001 - a failed lookup must not fail the fit
+                    pass
+    if layout is not None:
+        try:
+            message = _dropped_direction_disclosure(
+                family,
+                solver_result,
+                layout,
+                excluded=excluded,
+                covariance=covariance,
+                covariance_source=covariance_source,
+            )
         except Exception:  # noqa: BLE001 - a failed disclosure must not fail the fit
             message = None
         if message:
@@ -812,6 +1082,7 @@ def prepare_distributional_fit_state(
     requested_chunk_size: ChunkSize | None,
     shape_fit: ShapeFit | None = None,
     rule_free_covariance: NDArray | None = None,
+    rule_free_solver_result: DenseSolverResult | None = None,
     change_points: Placements | None = None,
 ) -> DistributionalFitState:
     """Finish every terminal calculation before returning a publishable candidate.
@@ -865,7 +1136,15 @@ def prepare_distributional_fit_state(
     )
     face = solver_result.coefficient_face
     exact_face_components = () if face is None else face.component_names
-    disclosures, wall = _disclosures(family, solver_result, response, likelihood_plan, layout)
+    disclosures, wall = _disclosures(
+        family,
+        solver_result,
+        response,
+        likelihood_plan,
+        layout,
+        covariance=kept(inference, "covariance"),
+        covariance_source=rule_free_solver_result,
+    )
     result = DistributionalFitResult(
         coefficients=solver_result.coefficients,
         coefficient_names=layout.coefficient_names,
