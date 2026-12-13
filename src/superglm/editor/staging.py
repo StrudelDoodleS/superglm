@@ -195,6 +195,11 @@ def draft_spec(session: EditorSession, term: str):
 
 def _term_rows(session: EditorSession, term: str, X, offset):
     """``X`` as ``term`` reads it: a smooth of the model's own offset reads ``offset`` (``offset_frame``)."""
+    if not is_lss(session.model) and offset is not None and X is not None:
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, as_eager_frame(X))
     if is_lss(session.model) or term != OFFSET:
         return X
     return offset_frame(session.model, X, offset)

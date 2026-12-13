@@ -109,6 +109,10 @@ def compare_irls_weights(
         sm_family.link = sm.families.links.Identity()
 
     frame = as_eager_frame(X)
+    if offset is not None:
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, frame)
 
     # Build design matrix — intercept-only for comparison
     # Use the raw X columns as numeric features

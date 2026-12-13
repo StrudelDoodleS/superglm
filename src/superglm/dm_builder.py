@@ -1231,6 +1231,10 @@ def build_design_matrix(
     else:
         sample_weight = np.asarray(sample_weight, dtype=np.float64)
     if offset is not None:
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, X if isinstance(X, EagerFrame) else as_eager_frame(X))
         offset = np.asarray(offset, dtype=np.float64)
     link = resolve_link(link_spec, distribution)
     from superglm.diagnostics.separation import response_boundaries

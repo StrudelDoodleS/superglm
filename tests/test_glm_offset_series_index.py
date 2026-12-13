@@ -282,6 +282,157 @@ def test_editor_session_refuses_misaligned_series_offset():
     refit_ser = session.refit_with_edited_offset("g", X=X, y=y, offset=aligned)
     np.testing.assert_allclose(refit_ser.result.beta, refit_arr.result.beta, rtol=0, atol=1e-12)
 
+    # P3: edited_offset, edited_offset_factor, and stage_structural check explicit offset
+    # even for ordinary categorical terms that do not read OFFSET.
+    for bad in (reversed_s, mismatched_s):
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            session.edited_offset("g", X=X, offset=bad)
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            session.edited_offset_factor("g", X=X, offset=bad)
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            session.stage_structural("collapse", "g", {"levels": ["a", "b"]}, X=X, offset=bad)
+
+
+def test_cached_metrics_and_editor_refuse_post_fit_mutated_series_index():
+    """Mutating a Series offset index in-place after fit/editor open must still be refused."""
+    from superglm.editor import EditorSession
+    from superglm.editor.evaluation import EvaluationDataset
+    from superglm.editor.metrics import compute_dataset_metrics
+
+    X, y, off_arr = _make_poisson_data(n=60, seed=7)
+    s_fit = pd.Series(off_arr, index=X.index)
+    model = sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]).fit(X, y, offset=s_fit)
+
+    # Populate metrics cache on the fit's own objects, then mutate s_fit.index in place.
+    cached = model.metrics(X, y, offset=s_fit)
+    assert np.isfinite(cached.deviance)
+    s_fit.index = X.index[::-1]
+
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        model.metrics(X, y, offset=s_fit)
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        actual_expected_table(model, X, y, offset=s_fit)
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        glm_residual_rows(model, X, y, offset=s_fit)
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        model.diagnostics_data("actual_expected", X, y, offset=s_fit)
+
+    # Editor datasets: direct misaligned EvaluationDataset AND in-place mutation after open.
+    reversed_s = pd.Series(off_arr[::-1], index=X.index[::-1])
+    bad_ds = EvaluationDataset(
+        name="validation",
+        label="Validation",
+        X=X,
+        y=y,
+        sample_weight=None,
+        offset=reversed_s,
+    )
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        compute_dataset_metrics(model, bad_ds)
+
+    s_train = pd.Series(off_arr, index=X.index)
+    s_val = pd.Series(off_arr, index=X.index)
+    session = EditorSession.from_model(
+        model,
+        train_data=(X, y, None, s_train),
+        validation_data=(X, y, None, s_val),
+    )
+    session.select_levels("g", ["b"]).set_value("g", 1.1)
+
+    s_val.sort_index(ascending=False, inplace=True)
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        compute_dataset_metrics(model, session._evaluation_data["validation"])
+
+    s_train.sort_index(ascending=False, inplace=True)
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        session.refit_with_edited_offset("g")
+
+
+def test_editor_cv_replay_and_diagnose_with_non_range_aligned_series_offset():
+    """Aligned reversed and non-zero-based Series offsets slice positionally in editor CV & Diagnose."""
+    from superglm.editor import EditorSession
+    from superglm.editor.cv import capture_cv_run, run_cv
+    from superglm.editor.diagnose import held_out_worst_rows
+
+    class _NoCancelContext:
+        def check(self):
+            return None
+
+        def progress(self, phase, **details):
+            return None
+
+    for idx in (np.arange(60)[::-1], np.arange(100, 160)):
+        X, y, off_arr = _make_poisson_data(n=60, seed=8)
+        X.index = idx
+        s = pd.Series(off_arr, index=X.index)
+
+        model = sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]).fit(X, y, offset=s)
+        cv_res = sg.cross_validate(
+            sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]),
+            X,
+            y,
+            cv=KFold(n_splits=2),
+            offset=s,
+        )
+        session = EditorSession.from_model(model, train_data=(X, y, None, s), cv=cv_res)
+        session.select_levels("g", ["b"]).set_value("g", 1.1)
+
+        plan = capture_cv_run(session)
+        cv_run = run_cv(plan, _NoCancelContext())
+        assert len(cv_run.result.fold_scores) == 2
+        assert np.isfinite(cv_run.result.fold_scores["deviance"]).all()
+
+        worst = held_out_worst_rows(model, session._evaluation_data["train"], np.arange(0, 20))
+        assert worst["rows"]
+
+
+def test_debug_weights_plot_terms_by_fold_and_dm_builder_refuse_misaligned_series():
+    """compare_irls_weights, CVResult.plot_terms_by_fold, and build_design_matrix check Series index."""
+    from superglm.debug_weights import compare_irls_weights
+    from superglm.dm_builder import build_design_matrix
+    from superglm.features.numeric import Numeric
+
+    X, y, off_arr = _make_poisson_data(n=50, seed=9)
+    reversed_s = pd.Series(off_arr[::-1], index=X.index[::-1])
+    mismatched_s = pd.Series(off_arr, index=np.arange(len(X)))
+
+    model = sg.SuperGLM(family="poisson", terms=["x"]).fit(X, y, offset=off_arr)
+    for bad in (reversed_s, mismatched_s):
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            compare_irls_weights(model, X, y, offset=bad, max_iter=2)
+
+    cv_res = sg.cross_validate(
+        sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]),
+        X,
+        y,
+        cv=KFold(n_splits=2),
+        offset=off_arr,
+        return_estimators=True,
+    )
+    for bad in (reversed_s, mismatched_s):
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            cv_res.plot_terms_by_fold(X, y=y, offset=bad)
+
+    for bad in (reversed_s, mismatched_s):
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            build_design_matrix(
+                X,
+                y,
+                None,
+                bad,
+                family="poisson",
+                link_spec=None,
+                specs={"x": Numeric()},
+                feature_order=["x"],
+                interaction_specs={},
+                interaction_order=[],
+                pending_interactions=[],
+                model_discrete=False,
+                n_bins_config=256,
+                lambda2=0.0,
+                weight_semantics="prior",
+            )
+
 
 @pytest.mark.pins_behaviour
 def test_polars_frame_accepts_series_offset_positionally():
