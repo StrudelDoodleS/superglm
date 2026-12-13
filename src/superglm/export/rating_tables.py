@@ -1070,6 +1070,9 @@ def _resolve_export_offset(
     X: FrameLike,
 ) -> NDArray | None:
     if offset is not None:
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, as_eager_frame(X))
         offset_arr = np.asarray(offset, dtype=np.float64).ravel()
         if len(offset_arr) != len(X):
             raise ValueError("offset must have the same length as X.")

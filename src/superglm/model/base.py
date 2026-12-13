@@ -478,7 +478,7 @@ def _predict_eta(
     )
     frame.require_columns(required_columns)
     validate_x_columns(frame, required_columns)
-    offset = validate_prediction_offset(offset, len(frame))
+    offset = validate_prediction_offset(offset, len(frame), frame=frame)
     beta_all = model.result.beta
     # The fit's centred predictor (one-engine design §3.8) when it carries one:
     # a dense column's offset would otherwise cancel between X beta and the

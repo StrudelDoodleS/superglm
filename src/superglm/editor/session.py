@@ -1711,6 +1711,10 @@ class EditorSession:
         require_available(self.model, "refit_offset")
         names = self._resolve_offset_terms(terms)
         X_ref = self._resolve_offset_frame(X)
+        if offset is not None:
+            from superglm.model.input_validation import check_offset_index
+
+            check_offset_index(offset, as_eager_frame(X_ref))
         if OFFSET in names:
             train = self._evaluation_data.get("train")
             rows_offset = (
@@ -2525,6 +2529,10 @@ class EditorSession:
             base_offset = None
         else:
             base_offset = getattr(self.model, "_fit_offset", None)
+        if base_offset is not None and X_ref is not None:
+            from superglm.model.input_validation import check_offset_index
+
+            check_offset_index(base_offset, as_eager_frame(X_ref))
         return X_ref, y_ref, sample_weight_ref, base_offset
 
     def _require_term(self, term: str) -> EditableTerm:

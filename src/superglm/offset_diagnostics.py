@@ -691,7 +691,7 @@ def _glm_check(
         )
     frame = as_eager_frame(X)
     n = len(frame)
-    o = validate_prediction_offset(offset, n)
+    o = validate_prediction_offset(offset, n, frame=frame)
     if o is None:
         raise ValueError(
             "offset_check needs these rows' offset; pass offset= with the values the "

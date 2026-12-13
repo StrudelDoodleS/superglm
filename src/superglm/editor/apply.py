@@ -305,6 +305,11 @@ def _record_clip_rows(model, dataset) -> None:
         if dataset.sample_weight is None
         else np.asarray(dataset.sample_weight, dtype=np.float64).ravel()
     )
+    if dataset.offset is not None:
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(dataset.offset, as_eager_frame(dataset.X))
     offset = None if dataset.offset is None else np.asarray(dataset.offset, dtype=np.float64)
     predicted = predict_priced(model, dataset.X, offset)
     if np.any(unpriced_rows(model, predicted) & (weights != 0.0)):
@@ -326,7 +331,7 @@ def statistics_scoring_data(request):
     from superglm._frame import as_eager_frame
     from superglm.model.fit_data_guard import _numeric_vector_digest
     from superglm.model.fit_ops import _required_fit_columns
-    from superglm.model.input_validation import _finite_vector
+    from superglm.model.input_validation import _finite_vector, check_offset_index
 
     model, dataset = request.base_model, request.dataset
     if dataset is None or is_lss(model) or is_splice(model):
@@ -334,6 +339,8 @@ def statistics_scoring_data(request):
     frame = None
     try:
         frame = as_eager_frame(dataset.X)
+        if dataset.offset is not None:
+            check_offset_index(dataset.offset, frame)
         columns = tuple(dict.fromkeys((*model._feature_order, *_required_fit_columns(model))))
         uses_retained = dataset.X is getattr(model, "_fit_X_ref", None) and dataset.y is getattr(
             model, "_fit_y_ref", None
@@ -885,6 +892,10 @@ def _refresh_fit_statistics(
         offset_arr = offset
         offset_ref = getattr(model, "_fit_offset_ref", None)
     else:
+        if X_ref is not None:
+            from superglm.model.input_validation import check_offset_index
+
+            check_offset_index(offset, as_eager_frame(X_ref))
         offset_arr = np.array(offset, dtype=np.float64, copy=True).ravel()
         offset_ref = offset
     if offset_arr is not None and offset_arr.size != y_arr.size:

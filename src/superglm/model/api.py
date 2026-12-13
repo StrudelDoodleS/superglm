@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as _numpy  # noqa: F401  # Initialize NumPy before importing numpy.typing.
 import pandas as pd
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from superglm._blas_threads import solver_blas_threads
 from superglm._fit_gate import fit_record
@@ -683,7 +683,9 @@ class SuperGLM:
             Offset added to the linear predictor. ``sample_weight`` does not supply an
             offset. To make a raw-count mean scale with exposure, pass
             ``offset=np.log(exposure)``. For a per-exposure response, pass exposure as
-            ``sample_weight`` without adding it again to the linear predictor.
+            ``sample_weight`` without adding it again to the linear predictor. A pandas
+            ``Series`` must match ``X``'s index in row order (otherwise ``ValueError``
+            is raised).
         tol : float, optional
             Convergence tolerance for IRLS / PIRLS, overriding constructor ``tol``
             for this call.
@@ -1837,7 +1839,7 @@ class SuperGLM:
         X: FrameLike,
         y: NDArray,
         sample_weight: NDArray | None = None,
-        offset: NDArray | None = None,
+        offset: ArrayLike | None = None,
     ) -> ModelMetrics:
         """Compute comprehensive diagnostics for the fitted model.
 
@@ -2734,7 +2736,8 @@ class SuperGLM:
             Eager input features with the same columns used during fitting.
         offset : NDArray or None
             Optional offset added to the linear predictor before
-            applying the inverse link.
+            applying the inverse link. A pandas ``Series`` must match
+            ``X``'s index in row order (otherwise ``ValueError`` is raised).
         random_effects : {"conditional", "population"}
             Whether to include fitted random-effect and factor-smooth
             deviations. Population prediction sets all such contributions to

@@ -1360,7 +1360,7 @@ def discretization_impact(
         raise ValueError("X and y must be non-empty")
 
     from superglm.distributions import validate_response
-    from superglm.model.input_validation import _finite_vector
+    from superglm.model.input_validation import _finite_vector, validate_prediction_offset
 
     y = _finite_vector("y", y, n, require_nonempty=True)
     validate_response(y, model._distribution)
@@ -1370,7 +1370,7 @@ def discretization_impact(
         n,
     )
     if offset is not None:
-        offset = _finite_vector("offset", offset, n)
+        offset = validate_prediction_offset(offset, n, frame=as_eager_frame(X))
     # The model's own offset as a column when a term reads it, as fit and predict read it.
     frame = as_eager_frame(offset_frame(model, X, offset))
     if isinstance(n_bins, bool) or not isinstance(n_bins, int | np.integer) or n_bins < 1:

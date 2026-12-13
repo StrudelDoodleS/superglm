@@ -208,6 +208,10 @@ class CrossValidationResult:
         if not models:
             raise RuntimeError("No fitted fold estimators are available to plot.")
         frame = as_eager_frame(X)
+        if offset is not None:
+            from superglm.model.input_validation import check_offset_index
+
+            check_offset_index(offset, frame)
         weight_arr = None if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
         expected = _fold_row_count(self.n_rows, self.fold_indices or [])
         for name, rows in (("X", frame), ("sample_weight", weight_arr)):
@@ -727,7 +731,12 @@ class _GLMFolds:
         return offset
 
     def prepare_offset(self, offset, frame, sample_weight):
-        return None if offset is None else self.coerce_offset(offset, len(frame))
+        if offset is None:
+            return None
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, frame)
+        return self.coerce_offset(offset, len(frame))
 
     def fit_offset_kwargs(self, offset) -> dict:
         return {"offset": offset}
@@ -828,11 +837,16 @@ def fold_adapter(model) -> _GLMFolds | LSSFolds:
 
 
 def _take_offset(offset, rows: NDArray):
-    """``offset`` at ``rows``: an array, or arrays by parameter."""
+    """``offset`` at ``rows``: an array, Series (sliced positionally), or arrays by parameter."""
     if offset is None:
         return None
     if isinstance(offset, Mapping):
-        return {name: values[rows] for name, values in offset.items()}
+        return {
+            name: values.iloc[rows] if isinstance(values, pd.Series) else values[rows]
+            for name, values in offset.items()
+        }
+    if isinstance(offset, pd.Series):
+        return offset.iloc[rows]
     return offset[rows]
 
 

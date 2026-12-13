@@ -121,8 +121,12 @@ def coerce_dataset(
     )
     if offset_parameters is not None:
         offset = parameter_offsets(name, offset, offset_parameters, frame)
-    elif offset is not None and len(offset) != n_obs:
-        raise ValueError(f"{name}_data offset length differs from y.")
+    elif offset is not None:
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, frame, name=f"{name}_data offset")
+        if len(offset) != n_obs:
+            raise ValueError(f"{name}_data offset length differs from y.")
     return EvaluationDataset(
         name=name,
         label=_SPLIT_LABELS.get(name, name.title()),

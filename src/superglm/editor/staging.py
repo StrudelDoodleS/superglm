@@ -195,6 +195,11 @@ def draft_spec(session: EditorSession, term: str):
 
 def _term_rows(session: EditorSession, term: str, X, offset):
     """``X`` as ``term`` reads it: a smooth of the model's own offset reads ``offset`` (``offset_frame``)."""
+    if not is_lss(session.model) and offset is not None and X is not None:
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, as_eager_frame(X))
     if is_lss(session.model) or term != OFFSET:
         return X
     return offset_frame(session.model, X, offset)
@@ -243,10 +248,7 @@ def stage_structural(
         raise EditorValueError("params must be an object.")
     if X is None:
         # The session's frame with the caller's weights and offset, if given, as the refit reads them.
-        X_ref, _y, weights, session_offset = session._resolve_refit_data(
-            None, None, sample_weight, None
-        )
-        offset = session_offset if offset is None else offset
+        X_ref, _y, weights, offset = session._resolve_refit_data(None, None, sample_weight, offset)
     else:
         X_ref, weights = X, sample_weight
     X_ref = _term_rows(session, term, X_ref, offset)

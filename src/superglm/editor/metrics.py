@@ -406,6 +406,11 @@ def _compute_metrics(
 
     y_arr = np.asarray(y, dtype=np.float64).ravel()
     w = np.asarray(weights, dtype=np.float64).ravel()
+    if offset is not None:
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, as_eager_frame(X))
     offset_arg = None if offset is None else np.asarray(offset, dtype=np.float64).ravel()
     if w.size != y_arr.size:
         raise ValueError(f"sample_weight has length {w.size}, expected {y_arr.size}.")

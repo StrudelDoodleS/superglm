@@ -342,11 +342,32 @@ def validate_x_columns(frame: EagerFrame, columns: Iterable[object]) -> None:
                 )
 
 
-def validate_prediction_offset(value, n_rows: int) -> NDArray[np.float64] | None:
+def check_offset_index(
+    value: object,
+    frame: EagerFrame | None,
+    *,
+    name: str = "offset",
+) -> None:
+    """Refuse a pandas Series offset whose index does not match a pandas frame in row order."""
+    if frame is None or not isinstance(value, pd.Series):
+        return
+    index = getattr(frame.native, "index", None)
+    if index is not None and not value.index.equals(index):
+        raise ValueError(f"{name} index must match X in row order")
+
+
+def validate_prediction_offset(
+    value,
+    n_rows: int,
+    *,
+    frame: EagerFrame | None = None,
+    name: str = "offset",
+) -> NDArray[np.float64] | None:
     """Validate a public prediction offset against the scored frame."""
     if value is None:
         return None
-    return _finite_vector("offset", value, n_rows)
+    check_offset_index(value, frame, name=name)
+    return _finite_vector(name, value, n_rows)
 
 
 def validate_fit_input(
@@ -378,7 +399,7 @@ def validate_fit_input(
     weight_arr = contract_weights(
         sample_weight, n_rows, family=family, weight_semantics=weight_semantics
     )
-    offset_arr = None if offset is None else _finite_vector("offset", offset, n_rows)
+    offset_arr = validate_prediction_offset(offset, n_rows, frame=frame)
     validate_response(y_arr, family)
     # Contract warnings run after every ordinary validation, so under -W error
     # they never mask the ValueError for invalid input.

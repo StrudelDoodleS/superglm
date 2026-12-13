@@ -161,6 +161,12 @@ def metrics(model, X, y, sample_weight=None, offset=None):
     """
     from superglm.inference.metrics import ModelMetrics
 
+    if offset is not None and X is not None:
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, as_eager_frame(X))
+
     cache_signature = (id(model.result), id(getattr(model, "_reml_penalties", None)))
     same_fit_objects = (
         X is getattr(model, "_fit_X_ref", None)

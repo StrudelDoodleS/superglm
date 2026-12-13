@@ -326,7 +326,9 @@ def drop1(
     n = len(y)
     from superglm._weight_units import solver_dispersion
     from superglm.diagnostics.separation import left_out_notes
+    from superglm.model.input_validation import check_offset_index
 
+    check_offset_index(offset, as_eager_frame(X))
     left_out = bool(left_out_notes(model._interaction_specs))
     if left_out and model._fit_weights is None:
         raise ValueError(

@@ -993,11 +993,17 @@ def diagnose_report_payload(widget, *, request_sequence: int | None = None) -> d
             "cross_validate(), or press Run CV, to see them."
         )
     else:
-        if kept is None or kept[0] is not supplied:
-            kept = (supplied, supplied_fold_traces(supplied, rows))
+        rows_offset_valid = _dataset_offset_index_valid(rows, model)
+        if not rows_offset_valid:
             with widget._lock:
-                widget._diagnose_folds = kept
-        folds = kept[1]
+                widget._diagnose_folds = None
+            folds = supplied_fold_traces(supplied, rows)
+        else:
+            if kept is None or kept[0] is not supplied:
+                kept = (supplied, supplied_fold_traces(supplied, rows))
+                with widget._lock:
+                    widget._diagnose_folds = kept
+            folds = kept[1]
         source = (
             "Folds from the cross-validation result you supplied."
             if same_fit
@@ -1009,15 +1015,22 @@ def diagnose_report_payload(widget, *, request_sequence: int | None = None) -> d
     # The fit on all rows ranks its training rows once per fit, as the folds' are kept: a refit
     # or repair in place keeps the model object and replaces its fit.
     key = (model, _fit_in_force(model))
-    if kept_rows is None or any(kept is not now for kept, now in zip(kept_rows[0], key)):
-        kept_rows = (key, all_rows_worst_rows(model, train))
+    train_offset_valid = _dataset_offset_index_valid(train, model)
+    if not train_offset_valid:
         with widget._lock:
-            widget._diagnose_all_rows = kept_rows
+            widget._diagnose_all_rows = None
+        model_rows = all_rows_worst_rows(model, train)
+    else:
+        if kept_rows is None or any(kept is not now for kept, now in zip(kept_rows[0], key)):
+            kept_rows = (key, all_rows_worst_rows(model, train))
+            with widget._lock:
+                widget._diagnose_all_rows = kept_rows
+        model_rows = kept_rows[1]
     return {
         **diagnose_tab_payload(
             model,
             folds=folds,
-            model_rows=kept_rows[1],
+            model_rows=model_rows,
             source=source,
             display=_term_display(model),
             model_revision=revision,
@@ -1025,6 +1038,19 @@ def diagnose_report_payload(widget, *, request_sequence: int | None = None) -> d
         ),
         "in_force": in_force,
     }
+
+
+def _dataset_offset_index_valid(dataset, model) -> bool:
+    """Whether a SuperGLM split's pandas Series offset still matches its frame index in row order."""
+    if dataset is None or dataset.offset is None or is_lss(model) or is_splice(model):
+        return True
+    from superglm.model.input_validation import check_offset_index
+
+    try:
+        check_offset_index(dataset.offset, as_eager_frame(dataset.X))
+    except ValueError:
+        return False
+    return True
 
 
 def cv_tab_payload(
@@ -1957,6 +1983,13 @@ def _stacked(datasets: Sequence[EvaluationDataset], name: str, fill: float):
         return None
     if any(isinstance(column, Mapping) for column in columns):
         return stack_offsets(datasets)
+    if name == "offset":
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        for dataset, column in zip(datasets, columns, strict=True):
+            if column is not None:
+                check_offset_index(column, as_eager_frame(dataset.X))
     return np.concatenate(
         [
             np.full(dataset.n_obs, fill) if column is None else np.asarray(column, dtype=float)

@@ -270,6 +270,9 @@ def _reporting_rows(
     )
     if weights.shape != (n,):
         raise ValueError("sample_weight must be one-dimensional and match X")
+    from superglm.model.input_validation import check_offset_index
+
+    check_offset_index(offset, frame)
     offset_values = (
         np.zeros(n, dtype=np.float64) if offset is None else np.asarray(offset, dtype=np.float64)
     )

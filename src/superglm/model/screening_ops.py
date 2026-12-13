@@ -645,6 +645,9 @@ def screen_interactions(
                 "pass sample_weight and offset explicitly for non-training frames"
             )
     if offset is not None:
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(offset, frame)
         offset = np.asarray(offset, dtype=np.float64)
         if offset.shape != (n_rows,):
             raise ValueError(
