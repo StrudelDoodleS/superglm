@@ -23,7 +23,7 @@ from numpy.typing import NDArray
 from superglm._family_link import pair_of
 from superglm._utils import weighted_row_sum
 from superglm._warn import quiet_warnings, warn_caller
-from superglm.distributions import clip_mu, scale_is_known
+from superglm.distributions import scale_is_known
 from superglm.dm_builder import _REBUILDS
 from superglm.features._change_point_rows import (
     Combinations,
@@ -446,8 +446,10 @@ def _each(on: Mapping[Any, Any], say: Callable[[Any], str | None]) -> str | None
 
 
 def _mean(model, result: PIRLSResult, offset: NDArray | None) -> NDArray:
+    from superglm._family_link import working_mean
+
     eta = stabilize_eta(linear_predictor(model._dm, result, offset), model._link)
-    return clip_mu(model._link.inverse(eta), model._distribution)
+    return working_mean(model._distribution, model._link, eta)
 
 
 class _Refits:
@@ -529,9 +531,11 @@ class _Refits:
 
     def scored(self, eta: NDArray) -> tuple[NDArray, NDArray, NDArray]:
         """The mean, weight and working residual of every row at the predictor ``eta``."""
+        from superglm._family_link import working_mean
+
         family, link = self.model._distribution, self.model._link
         eta = stabilize_eta(eta, link)
-        mu = clip_mu(link.inverse(eta), family)
+        mu = working_mean(family, link, eta)
         rows = coefficient_working_rows(
             distribution=family,
             link=link,

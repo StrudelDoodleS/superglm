@@ -31,7 +31,7 @@ from superglm.diagnostics.separation import (
     disclose_solver_separation,
     validate_solver_separation_mode,
 )
-from superglm.distributions import Binomial, clip_mu, scale_is_known
+from superglm.distributions import Binomial, scale_is_known
 from superglm.dm_builder import rebuild_design_matrix_with_lambdas
 from superglm.group_matrix import (
     DesignMatrix,
@@ -511,10 +511,12 @@ def bootstrap_seed_lambdas(
         else None
     )
     if eta is not None:
+        from superglm._family_link import working_mean
+
         information = fisher_working_weights(
             distribution=distribution,
             link=link,
-            mu=clip_mu(link.inverse(eta), distribution),
+            mu=working_mean(distribution, link, eta),
             eta=eta,
             sample_weight=np.asarray(sample_weight, dtype=np.float64),
         )
@@ -648,10 +650,12 @@ def plateau_start_lambdas(
     )
     if eta is None:
         return {}
+    from superglm._family_link import working_mean
+
     information = fisher_working_weights(
         distribution=distribution,
         link=link,
-        mu=clip_mu(link.inverse(eta), distribution),
+        mu=working_mean(distribution, link, eta),
         eta=eta,
         sample_weight=np.asarray(sample_weight, dtype=np.float64),
     )
@@ -2145,10 +2149,11 @@ def optimize_discrete_reml_cached_w(
                 step *= 0.5
                 halving_count += 1
                 continue
+            from superglm._family_link import working_mean
             from superglm.solvers.irls_state import working_eta
 
             eta_trial = working_eta(distribution, link, eta_unclipped_trial, sample_weight)
-            mu_trial = clip_mu(link.inverse(eta_trial), distribution)
+            mu_trial = working_mean(distribution, link, eta_trial)
             dev_trial = weighted_row_sum(sample_weight, distribution.deviance_unit, y, mu_trial)
             if clip_rows.state == "likelihood":
                 dev_trial = likelihood_deviance(

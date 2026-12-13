@@ -55,7 +55,7 @@ from superglm.types import GroupSlice
 
 def _solver_space_working_weights(model) -> NDArray:
     """Working weights computed against the solver-space fit state."""
-    from superglm.distributions import clip_mu
+    from superglm._family_link import working_mean
     from superglm.solvers.clip_rows import likelihood_information
     from superglm.solvers.irls_state import working_eta
     from superglm.solvers.mode_score import linear_predictor
@@ -65,7 +65,7 @@ def _solver_space_working_weights(model) -> NDArray:
     # the fitted mode's own eta, from its centred state when it carries one
     eta_unclipped = linear_predictor(model._dm, solver, model._fit_offset)
     eta = working_eta(model._distribution, model._link, eta_unclipped, sample_weight)
-    mu = clip_mu(model._link.inverse(eta), model._distribution)
+    mu = working_mean(model._distribution, model._link, eta)
     weights = fisher_working_weights(
         distribution=model._distribution,
         link=model._link,

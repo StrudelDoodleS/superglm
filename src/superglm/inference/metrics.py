@@ -800,7 +800,7 @@ class ModelMetrics:
         predictor so discrete fits and identical inputs produce the same
         ``eta`` regardless of object identity.
         """
-        from superglm.distributions import clip_mu
+        from superglm._family_link import working_mean
         from superglm.links import interior_eta, stabilize_eta
 
         raw = self._raw_eta
@@ -811,7 +811,7 @@ class ModelMetrics:
             # overflows. Its residuals read NaN through ``mu``, and ``eta`` its raw predictor.
             raw = np.where(missing, interior_eta(self._link), raw)
         eta = stabilize_eta(raw, self._link)
-        mu = clip_mu(self._link.inverse(eta), self._family)
+        mu = working_mean(self._family, self._link, eta)
         return eta, mu
 
     @cached_property

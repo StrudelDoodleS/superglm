@@ -378,14 +378,15 @@ def _deviance_rounding(model, eta, *, y, weights) -> float:
     rounding times that, which near a perfect fit is proportional to the
     residual, not to its square as the deviance is.
     """
-    from superglm.distributions import _VARIANCE_FLOOR, clip_mu
+    from superglm._family_link import working_mean
+    from superglm.distributions import _VARIANCE_FLOOR
     from superglm.links import stabilize_eta
 
     carried = np.asarray(weights) != 0.0
     response, mass = np.asarray(y)[carried], np.asarray(weights)[carried]
     eta_safe = stabilize_eta(np.asarray(eta, dtype=np.float64)[carried], model._link)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        mu = clip_mu(model._link.inverse(eta_safe), model._distribution)
+        mu = working_mean(model._distribution, model._link, eta_safe)
         variance = np.maximum(
             np.asarray(model._distribution.variance(mu), dtype=np.float64),
             _VARIANCE_FLOOR,
@@ -458,7 +459,7 @@ def _searched_intercept(
 ) -> tuple[np.ndarray, float, float, float | None]:
     from superglm._roundoff import gamma
     from superglm.constraints import _ROW_STEPS, shape_sum_tolerance
-    from superglm.distributions import _VARIANCE_FLOOR, clip_mu
+    from superglm.distributions import _VARIANCE_FLOOR
     from superglm.links import stabilize_eta
 
     y_arr, weights_arr = y, weights
@@ -533,9 +534,11 @@ def _searched_intercept(
         # is megabytes, beside the evaluation's own.
         clamped = eta_safe != trial_eta
         del trial_eta
+        from superglm._family_link import clip_working_mu
+
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             unclipped = model._link.inverse(eta_safe)
-            mu = clip_mu(unclipped, model._distribution)
+            mu = clip_working_mu(unclipped, model._distribution, model._link)
             clamped |= mu != unclipped
             del unclipped
             clamped &= carried
@@ -954,13 +957,13 @@ def _shape_candidate_objective(
         raise RuntimeError(
             "Unsafe shape repair rejected before publication: non-finite linear predictor"
         )
-    from superglm.distributions import clip_mu
+    from superglm._family_link import working_mean
     from superglm.links import stabilize_eta
 
     if deviance is None:
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             eta_safe = stabilize_eta(eta, model._link)
-            mu = clip_mu(model._link.inverse(eta_safe), model._distribution)
+            mu = working_mean(model._distribution, model._link, eta_safe)
             deviance_units = np.asarray(model._distribution.deviance_unit(y, mu), dtype=np.float64)
         carried = np.asarray(weights, dtype=np.float64) != 0.0
         if not np.all(np.isfinite(mu)) or not np.all(np.isfinite(deviance_units[carried])):
@@ -1322,7 +1325,7 @@ def _continued_repair(
         shape_sum_tolerance,
         warm_started_projections,
     )
-    from superglm.distributions import _VARIANCE_FLOOR, clip_mu
+    from superglm.distributions import _VARIANCE_FLOOR
     from superglm.links import stabilize_eta
     from superglm.solvers.clip_rows import rescored_held_rows, tail_rows
 
@@ -1364,9 +1367,11 @@ def _continued_repair(
     warm_start = _ConeWarmStart()
     for _ in range(_CONTINUED_STEPS):
         eta_safe = stabilize_eta(eta, model._link)
+        from superglm._family_link import clip_working_mu
+
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             unclipped = model._link.inverse(eta_safe)
-            mu = clip_mu(unclipped, model._distribution)
+            mu = clip_working_mu(unclipped, model._distribution, model._link)
             variance = np.maximum(
                 np.asarray(model._distribution.variance(mu), dtype=np.float64),
                 _VARIANCE_FLOOR,

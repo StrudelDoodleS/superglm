@@ -32,7 +32,6 @@ from superglm.distributions import (
     Gamma,
     Poisson,
     Tweedie,
-    clip_mu,
     scale_is_known,
 )
 from superglm.group_matrix import (
@@ -1936,9 +1935,11 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             )
             if centred_intercept_lo is not None:
                 contribution += centred_intercept_lo
+                from superglm._family_link import working_mean
+
                 eta_unclipped = (retained.centred_intercept + contribution) + self.offset
                 eta = working_eta(family, link, eta_unclipped, weights)
-                mu = clip_mu(link.inverse(eta), family)
+                mu = working_mean(family, link, eta)
                 dev = weighted_row_sum(weights, family.deviance_unit, self.y, mu)
 
         # Runtime separation backstop (issue #341).  Two terminal signatures mark

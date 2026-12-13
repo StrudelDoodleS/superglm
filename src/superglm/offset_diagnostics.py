@@ -506,8 +506,8 @@ def _glm_recalibration(
     ``h`` (``_observed_score_and_curvature``), else ``(dmu/deta)^2 / V(mu)``. The meat sums
     each row's squared score times ``meat_factor`` (``w^2`` prior, ``w`` frequency weights).
     """
-    from superglm._family_link import _inverse_owner, pair_of
-    from superglm.distributions import Binomial, clip_mu
+    from superglm._family_link import _inverse_owner, pair_of, working_mean
+    from superglm.distributions import Binomial
     from superglm.inference.sandwich import _observed_score_and_curvature
     from superglm.links import NegativeBinomialLink, interior_eta, stabilize_eta
     from superglm.solvers.clip_rows import tail_rows
@@ -566,7 +566,7 @@ def _glm_recalibration(
             return (raw, value, size) if math.isfinite(value) else None
         safe_raw = np.where(weighted, raw, stand_in)
         eta = stabilize_eta(safe_raw, link)
-        mu = clip_mu(link.inverse(eta), distribution)
+        mu = working_mean(distribution, link, eta)
         half = np.zeros(len(y), dtype=np.float64)
         half[weighted] = 0.5 * distribution.deviance_unit(y[weighted], mu[weighted])
         value, size = -float(np.dot(weights, half)), float(np.dot(weights, np.abs(half)))

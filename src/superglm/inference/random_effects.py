@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from superglm._frame import as_eager_frame
 from superglm._lambda_box import fitted_lambda_box
 from superglm._reporting_state import ReportingSupportState
-from superglm.distributions import _VARIANCE_FLOOR, Poisson, clip_mu
+from superglm.distributions import _VARIANCE_FLOOR, Poisson
 from superglm.features.random_effect import RandomEffect
 from superglm.group_matrix import RandomEffectGroupMatrix
 from superglm.inference.covariance import covariance_selected_diagonal
@@ -126,9 +126,11 @@ def vectorized_conditional_unpooled_effect(
         > 0.0
     )
 
+    from superglm._family_link import working_mean
+
     for _ in range(max_iter):
         eta = stabilize_eta(base_eta + effects[codes], link)
-        mu = clip_mu(link.inverse(eta), distribution)
+        mu = working_mean(distribution, link, eta)
         variance = np.maximum(distribution.variance(mu), _VARIANCE_FLOOR)
         derivative = link.deriv_inverse(eta)
         score = np.bincount(

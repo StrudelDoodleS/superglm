@@ -151,11 +151,12 @@ def reml_laml_objective(
         and (S_override is not None or reml_penalties is not None)
     )
     if XtWX is None and not retained_geometry_complete:
+        from superglm._family_link import working_mean
         from superglm.solvers.irls_state import working_eta
 
         eta_unclipped = linear_predictor(dm, result, offset_arr)
         eta = working_eta(distribution, link, eta_unclipped, sample_weight)
-        mu = clip_mu(link.inverse(eta), distribution)
+        mu = working_mean(distribution, link, eta)
         W = fisher_working_weights(
             distribution=distribution,
             link=link,
@@ -397,12 +398,13 @@ def reml_laml_objective(
         nll = 0.5 * result.deviance
     else:
         if mu is None:
+            from superglm._family_link import working_mean
             from superglm.solvers.irls_state import working_eta
 
             eta = working_eta(
                 distribution, link, linear_predictor(dm, result, offset_arr), sample_weight
             )
-            mu = clip_mu(link.inverse(eta), distribution)
+            mu = working_mean(distribution, link, eta)
         nll = -distribution.log_likelihood(y, mu, sample_weight, phi=1.0)
     if true_mode_gain is not None:
         nll = nll - true_mode_gain

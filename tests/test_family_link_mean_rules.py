@@ -1592,6 +1592,11 @@ def test_scaled_log_link_lower_tail_converges_accurately_and_discloses_deep_clip
             model.result.deviance, rel=1e-6
         )
         assert float(model._fit_stats.log_likelihood) == pytest.approx(-21.723266, rel=1e-4)
+        # Round 5 P1 #2: no-offset null deviance matches fitted deviance on intercept-only model.
+        assert float(model._fit_stats.null_deviance) == pytest.approx(
+            model.result.deviance, rel=1e-4
+        )
+        assert abs(float(model._fit_stats.explained_deviance)) < 1e-4
         from superglm.inference.checks import glm_residual_rows
 
         assert float(glm_residual_rows(model, X, y, sample_weight=w).mu[0]) == pytest.approx(
@@ -2195,3 +2200,168 @@ def test_is_shifted_log_link_recognizes_large_floor_lower_bounded_log_link() -> 
     lss = SuperLSS(fam, fam.location("x"), fam.scale("x")).fit(X, y)
     payload = lss.rating_table_payload(X)
     assert payload is not None
+
+
+@pytest.mark.pins_behaviour
+def test_glm_null_replicates_zero_dispersion_tweedie_keeps_point_mass() -> None:
+    """Round 5 P1 #1: Pins that zero-dispersion Tweedie replicates remain deterministic point mass ``mu``."""
+    from superglm.distributions import Tweedie
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X = pd.DataFrame({"x": np.zeros(6)})
+    y = np.ones(6)
+    model = SuperGLM(family=Tweedie(p=1.1), link="log", selection_penalty=0.0, features={}).fit(
+        X, y
+    )
+    rows = glm_residual_rows(model, X, y)
+    rep = glm_null_replicates(model, X, rows, n_draws=19, seed=42)
+    np.testing.assert_allclose(rep.totals, 1.0, atol=1e-12)
+
+
+def test_scaled_log_link_reml_leverage_and_offset_check_stay_consistent() -> None:
+    """Round 5 P1 #3, P1 #4, P2 #6: ``fit_reml`` summary, leverage, and ``offset_check`` read ``working_mean``."""
+    from superglm import Spline, offset_check
+
+    class ScaledLogLink(LogLink):
+        def link(self, mu):
+            return 0.5 * np.log(mu)
+
+        def inverse(self, eta):
+            return np.exp(2.0 * eta)
+
+        def deriv(self, mu):
+            return 0.5 / mu
+
+        def deriv_inverse(self, eta):
+            return 2.0 * np.exp(2.0 * eta)
+
+        def deriv2_inverse(self, eta):
+            return 4.0 * np.exp(2.0 * eta)
+
+    # P1 #3: discrete fit_reml summary / _fit_stats agrees with metrics().
+    x_reml = np.repeat(np.linspace(-1.0, 1.0, 10), 2)
+    y_reml = np.tile([1.0, 0.0], 10)
+    w_reml = np.tile([1.0, 1e9], 10)
+    X_reml = pd.DataFrame({"x": x_reml})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_reml = SuperGLM(
+            family="binomial",
+            link=ScaledLogLink(),
+            features={"x": Spline(n_knots=4)},
+            discrete=True,
+        ).fit_reml(X_reml, y_reml, sample_weight=w_reml)
+    met_reml = m_reml.metrics(X_reml, y_reml, sample_weight=w_reml)
+    assert float(m_reml._fit_stats.log_likelihood) == pytest.approx(
+        float(met_reml.log_likelihood), rel=1e-5
+    )
+
+    # P1 #4: leverage sum matches EDF = 2.0 (unclipped working weights).
+    X_lev = pd.DataFrame({"x": [-1.0, -1.0, 1.0, 1.0]})
+    y_lev = np.array([1.0, 0.0, 1.0, 0.0])
+    w_lev = np.array([1.0, 1e9, 1.0, 1e9])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_lev = SuperGLM(
+            family="binomial",
+            link=ScaledLogLink(),
+            selection_penalty=0.0,
+            features={"x": Numeric()},
+        ).fit(X_lev, y_lev, sample_weight=w_lev)
+    assert float(m_lev.metrics(X_lev, y_lev, sample_weight=w_lev).leverage.sum()) == pytest.approx(
+        2.0, abs=1e-4
+    )
+    assert float(m_lev.predict(X_lev)[0]) == pytest.approx(1e-9, rel=1e-3)
+
+    # P2 #6: offset_check recovers slope ~1.0 and SE ~2.88539.
+    y_oc = np.array([1.0, 0.0, 1.0, 0.0])
+    w_oc = np.array([1.0, 1e9, 1.0, 2e9])
+    off_oc = np.repeat(-0.5 * np.log(1.0 + w_oc[1::2]), 2)
+    X_oc = pd.DataFrame({"x": np.zeros(4)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_oc = SuperGLM(
+            family="binomial", link=ScaledLogLink(), selection_penalty=0.0, features={}
+        ).fit(X_oc, y_oc, sample_weight=w_oc, offset=off_oc)
+    oc = offset_check(m_oc, X_oc, y_oc, offset=off_oc, sample_weight=w_oc)
+    assert oc.slope == pytest.approx(1.0, abs=1e-2)
+    assert oc.slope_se == pytest.approx(2.88539, rel=1e-2)
+
+
+@pytest.mark.pins_behaviour
+def test_glm_null_replicates_does_not_truncate_poisson_rate_1e16() -> None:
+    """Round 5 P2 #5: Pins that valid Poisson rates up to 1e16 are not truncated at 1e15."""
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X = pd.DataFrame({"x": np.zeros(10)})
+    y = np.ones(10)
+    model = SuperGLM(family="poisson", link="log", selection_penalty=0.0, features={}).fit(X, y)
+    X_ho = pd.DataFrame({"x": [0.0]})
+    y_ho = np.array([1e6])
+    off_ho = np.array([math.log(1e6)])
+    w_ho = np.array([1e10])
+    rows = glm_residual_rows(model, X_ho, y_ho, sample_weight=w_ho, offset=off_ho)
+    rep = glm_null_replicates(model, X_ho, rows, n_draws=39, seed=42, parameter_uncertainty=False)
+    assert float(np.median(rep.totals[:, 0])) == pytest.approx(1e16, rel=1e-3)
+
+
+def test_closed_form_null_intercept_respects_instance_declared_eta_domain() -> None:
+    """Round 5 P2 #7: Instance-declared ``eta_domain`` blocks infeasible closed-form null intercepts."""
+    link = LogLink()
+    link.eta_domain = (-0.5, 0.5)  # type: ignore[attr-defined]
+    x = np.repeat([-1.0, 1.0], 4)
+    y = np.tile([0.0, 1.0, 1.0, 2.0], 2)
+    X = pd.DataFrame({"x": x})
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        model = SuperGLM(
+            family="poisson", link=link, selection_penalty=0.0, features={"x": Numeric()}
+        ).fit(X, y, offset=0.6 * x)
+    assert math.isnan(model._fit_stats.null_deviance)
+    assert any("intercept-only null model" in str(w.message) for w in rec)
+
+
+@pytest.mark.parametrize("parameter_uncertainty", [False, True])
+def test_glm_null_replicates_handles_extreme_nb_and_tweedie_frequency_rates(
+    parameter_uncertainty: bool,
+) -> None:
+    """Round 5 P2 #8: Extreme NB ``n/p`` and Tweedie ``1e18`` frequency-weight rates stay finite without raising."""
+    from superglm.distributions import NegativeBinomial, Tweedie
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X_nb = pd.DataFrame({"x": np.zeros(10)})
+    y_nb = np.ones(10)
+    m_nb = SuperGLM(
+        family=NegativeBinomial(theta=1e-6), link="log", selection_penalty=0.0, features={}
+    ).fit(X_nb, y_nb)
+    X_nb_ho = pd.DataFrame({"x": [0.0, 0.0]})
+    rows_nb = glm_residual_rows(
+        m_nb, X_nb_ho, np.array([1.0, 1.0]), offset=np.log(np.array([9.5e14, 1.0]))
+    )
+    rep_nb = glm_null_replicates(
+        m_nb, X_nb_ho, rows_nb, n_draws=19, seed=42, parameter_uncertainty=parameter_uncertainty
+    )
+    assert np.all(np.isfinite(rep_nb.totals))
+    assert np.all(np.isfinite(rep_nb.quantile))
+
+    X_tw = pd.DataFrame({"x": np.zeros(20)})
+    y_tw = np.tile([0.75, 1.25], 10)
+    m_tw = SuperGLM(
+        family=Tweedie(p=1.5),
+        link="log",
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+        features={},
+    ).fit(X_tw, y_tw)
+    X_tw_ho = pd.DataFrame({"x": [0.0, 0.0]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        rows_tw = glm_residual_rows(
+            m_tw, X_tw_ho, np.array([1.0, 1.0]), sample_weight=np.array([0.5, 1e18])
+        )
+        rep_tw = glm_null_replicates(
+            m_tw, X_tw_ho, rows_tw, n_draws=19, seed=42, parameter_uncertainty=parameter_uncertainty
+        )
+    assert np.all(np.isfinite(rep_tw.totals))
+    assert np.all(np.isfinite(rep_tw.quantile))
+    assert float(np.median(rep_tw.totals[:, 1])) == pytest.approx(1e18, rel=0.2)

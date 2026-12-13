@@ -1383,7 +1383,6 @@ def discretization_impact(
     beta = result.beta
     from superglm._utils import weighted_row_sum
     from superglm._warn import warn_caller
-    from superglm.distributions import clip_mu
     from superglm.links import is_multiplicative, outside_eta_domain, stabilize_eta
     from superglm.model import base
 
@@ -1803,7 +1802,9 @@ def discretization_impact(
         predictions, binned_no_mean = base._response_mean_and_missing(model, eta_raw + total_delta)
         unusable = ~np.isfinite(predictions) & ~binned_no_mean
     else:
-        predictions = clip_mu(link.inverse(stabilize_eta(eta_orig + total_delta, link)), dist)
+        from superglm._family_link import working_mean
+
+        predictions = working_mean(dist, link, stabilize_eta(eta_orig + total_delta, link))
         binned_no_mean = no_mean
         unusable = ~np.isfinite(predictions)
     if np.any(unusable):

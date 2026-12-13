@@ -156,7 +156,6 @@ def glm_lambda_box(
 
     Where the intercept-only fit has no valid mode the prior weights stand in.
     """
-    from superglm.distributions import clip_mu
     from superglm.solvers.dispersion import dispersion_likelihood_size
     from superglm.solvers.working_rows import fisher_working_weights, null_fit_eta
 
@@ -172,11 +171,13 @@ def glm_lambda_box(
     )
     if eta is None:
         return LambdaBox(information_unit(weights, size))
+    from superglm._family_link import working_mean
+
     with np.errstate(all="ignore"):
         information = fisher_working_weights(
             distribution=distribution,
             link=link,
-            mu=clip_mu(link.inverse(eta), distribution),
+            mu=working_mean(distribution, link, eta),
             eta=eta,
             sample_weight=weights,
         )

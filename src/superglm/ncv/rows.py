@@ -36,7 +36,7 @@ from numpy.typing import NDArray
 from superglm._group_matrix._lookup_tables import lookup_plan, table_leverages, table_row_bound
 from superglm._parallel import resolve_max_memory
 from superglm._roundoff import gamma
-from superglm.distributions import Distribution, Gaussian, Poisson, clip_mu
+from superglm.distributions import Distribution, Gaussian, Poisson
 from superglm.group_matrix import DesignMatrix
 from superglm.links import IdentityLink, Link, LogLink, stabilize_eta
 from superglm.solvers.centered_system import build_centered_system
@@ -251,10 +251,9 @@ class RowLoss:
 
     def mean(self, eta: NDArray[np.float64]) -> NDArray[np.float64]:
         """The mean ``predict`` reports for the predictor ``eta``."""
-        return np.asarray(
-            clip_mu(self.link.inverse(stabilize_eta(eta, self.link)), self.distribution),
-            dtype=np.float64,
-        )
+        from superglm._family_link import working_mean
+
+        return working_mean(self.distribution, self.link, stabilize_eta(eta, self.link))
 
     def off_scale(self, eta: NDArray[np.float64]) -> NDArray[np.bool_]:
         """Rows whose reported mean is not the inverse link of ``eta``: not finite, or clipped."""

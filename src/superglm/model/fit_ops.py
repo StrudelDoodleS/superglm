@@ -493,10 +493,13 @@ def _compute_null_mu(
     Where the link has no predictor for the mean response (Gaussian log link, mean at or
     below 0) the null means are NaN, with a warning. ``weight_semantics`` is unused.
     """
+    from superglm._family_link import clip_working_mu, pair_of, working_mean
     from superglm.distributions import clip_mu, mean_domain
     from superglm.links import SqrtLink
     from superglm.solvers.mode_score import compensated_weighted_mean
 
+    pair = pair_of(distribution, link)
+    violates = pair.predictor_violation
     has_offset = offset is not None and not np.all(offset == 0)
     if has_offset:
         assert offset is not None
@@ -504,9 +507,11 @@ def _compute_null_mu(
         if closed is not None:
             eta = closed + offset
             mu = np.exp(eta)
-            # The root minimises the clipped deviance only where no clip acts.
-            if np.array_equal(stabilize_eta(eta, link), eta) and np.array_equal(
-                clip_mu(mu, distribution), mu
+            # The root minimises the clipped deviance only where no clip or domain rule acts.
+            if (
+                np.array_equal(stabilize_eta(eta, link), eta)
+                and np.array_equal(clip_mu(mu, distribution), mu)
+                and (violates is None or not violates(eta, weights))
             ):
                 return mu
     # Without an offset the weighted mean is the null mean, to the rounding of
@@ -519,21 +524,18 @@ def _compute_null_mu(
         # any units; it keeps the stand-in it always had.
         y_bar = 1e-10
     else:
-        # The family's own clip, as the fitted means get: the weighted mean in
+        # The family's working clip, as the fitted means get: the weighted mean in
         # whatever units the response has, however small.
-        y_bar = float(clip_mu(np.asarray(y_bar), distribution))
+        y_bar = float(clip_working_mu(np.asarray(y_bar), distribution, link))
 
     if not has_offset:
         return np.full(len(y), y_bar)
 
     assert offset is not None
 
-    from superglm._family_link import pair_of, working_mean
     from superglm.links import interior_eta, outside_eta_domain
     from superglm.solvers.irls_state import interior_start_intercept, working_eta
 
-    pair = pair_of(distribution, link)
-    violates = pair.predictor_violation
     outside = outside_eta_domain(link)
     carried_mask = np.asarray(weights, dtype=np.float64) > 0.0
 

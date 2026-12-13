@@ -303,22 +303,45 @@ def _simulate_response(
         return draws / weights if prior else draws
 
     if isinstance(family, Tweedie):
-        from superglm._tweedie import generate_tweedie_cpg
+        from superglm._tweedie import _POISSON_LAM_MAX, generate_tweedie_cpg
 
         mu = np.asarray(mu, dtype=np.float64)
         if row_scale is not None:
-            row_phi = row_scale
+            row_phi = np.asarray(row_scale, dtype=np.float64)
         else:
             row_phi = phi / weights if prior else np.full_like(weights, phi)
         live = row_phi > 0
         if not live.all():
             # A row with no spread is the point mass at its mean, as for the gamma.
             drawn = mu.copy()
-            drawn[live] = generate_tweedie_cpg(
-                int(np.count_nonzero(live)), mu[live], row_phi[live], family.p, rng=rng
+        else:
+            drawn = np.empty_like(mu, dtype=np.float64)
+        if live.any():
+            mu_live = mu[live]
+            phi_live = row_phi[live]
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                rate = np.power(mu_live, 2.0 - family.p) / ((2.0 - family.p) * phi_live)
+                scale = phi_live * (family.p - 1.0) * np.power(mu_live, family.p - 1.0)
+            cpg = (
+                np.isfinite(rate)
+                & (rate > 0.0)
+                & (rate <= 0.95 * _POISSON_LAM_MAX)
+                & np.isfinite(scale)
+                & (scale > 0.0)
             )
-            return drawn
-        return generate_tweedie_cpg(len(mu), mu, row_phi, family.p, rng=rng)
+            live_drawn = np.empty_like(mu_live, dtype=np.float64)
+            if cpg.any():
+                live_drawn[cpg] = generate_tweedie_cpg(
+                    int(np.count_nonzero(cpg)), mu_live[cpg], phi_live[cpg], family.p, rng=rng
+                )
+            if (~cpg).any():
+                # Past int64 compound-Poisson count limits (> 1e18 events), the CLT
+                # normal limit matches the Tweedie marginal to > 9 digits.
+                mu_clt = mu_live[~cpg]
+                std_clt = np.sqrt(np.maximum(phi_live[~cpg] * np.power(mu_clt, family.p), 0.0))
+                live_drawn[~cpg] = np.maximum(rng.normal(loc=mu_clt, scale=std_clt), 0.0)
+            drawn[live] = live_drawn
+        return drawn
 
     if isinstance(family, Binomial):
         # As in `_quantile_residuals`: the prior likelihood's masses at y in {0, 1}
@@ -1017,6 +1040,7 @@ def _replicate_draw_valid(
 ) -> bool:
     """Whether a posterior replicate draw's predictor and means are valid and simulatable per row."""
     from superglm._family_link import pair_of
+    from superglm._tweedie import _POISSON_LAM_MAX
     from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
 
     carried = active_weights > 0.0
@@ -1029,20 +1053,31 @@ def _replicate_draw_valid(
     w_c = sim_weights[carried]
     if not bool(np.all(np.isfinite(mu_c))):
         return False
+    lam_limit = 0.95 * _POISSON_LAM_MAX
     if isinstance(family, Poisson):
-        return bool(np.all(mu_c >= 0.0) and np.all(mu_c * w_c <= 1e15))
+        return bool(np.all(mu_c >= 0.0) and np.all(mu_c * w_c <= lam_limit))
     if isinstance(family, NegativeBinomial):
         theta = float(family.theta)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            nb_bound = (w_c + 10.0 * np.sqrt(w_c / theta)) * mu_c
+            p_nb = theta / (mu_c + theta)
         return bool(
             np.all(mu_c >= 0.0)
-            and np.all(mu_c * w_c <= 1e15)
-            and np.all(theta / (mu_c + theta) > 0.0)
+            and np.all(np.isfinite(nb_bound))
+            and np.all(nb_bound <= lam_limit)
+            and np.all(p_nb > 0.0)
         )
     if isinstance(family, Tweedie):
-        row_phi = phi / np.maximum(w_c, 1e-300) if prior else np.full_like(mu_c, phi)
+        if not bool(
+            np.all(mu_c > 0.0) and np.all(mu_c * np.maximum(1.0, active_weights[carried]) <= 1e150)
+        ):
+            return False
+        if phi <= 0.0:
+            return True
+        row_phi = phi / np.maximum(w_c, 1e-300)
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            lam = np.power(mu_c, 2.0 - family.p) / np.maximum(row_phi * (2.0 - family.p), 1e-300)
-        return bool(np.all(mu_c > 0.0) and np.all(np.isfinite(lam)) and np.all(lam <= 1e15))
+            var = row_phi * np.power(mu_c, family.p)
+        return bool(np.all(np.isfinite(var)))
     if isinstance(family, Binomial):
         return bool(np.all((mu_c >= 0.0) & (mu_c <= 1.0)))
     return bool(np.all(np.abs(mu_c) * np.maximum(1.0, active_weights[carried]) <= 1e150))
@@ -1058,25 +1093,30 @@ def _clamp_simulatable_mu(
     prior: bool,
 ) -> NDArray:
     """Clamp extreme fallback means per row so response simulation stays finite and in range."""
+    from superglm._tweedie import _POISSON_LAM_MAX
     from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
 
     out = np.array(mu, dtype=np.float64, copy=True)
+    lam_limit = 0.95 * _POISSON_LAM_MAX
     if isinstance(family, Poisson):
-        cap = 1e15 / np.maximum(sim_weights, 1.0)
+        cap = lam_limit / np.maximum(sim_weights, 1e-300)
         out = np.where(np.isfinite(out), out, cap)
         return np.clip(out, 0.0, cap)
     if isinstance(family, NegativeBinomial):
         theta = float(family.theta)
-        cap = np.minimum(1e15 / np.maximum(sim_weights, 1.0), 1e12 * theta)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            denom = np.maximum(sim_weights + 10.0 * np.sqrt(sim_weights / theta), 1e-300)
+            cap = np.minimum(lam_limit / denom, 1e12 * theta)
+        cap = np.where(np.isfinite(cap) & (cap > 0.0), cap, 0.0)
         out = np.where(np.isfinite(out), out, cap)
         return np.clip(out, 0.0, cap)
     if isinstance(family, Tweedie):
-        row_phi = phi / np.maximum(sim_weights, 1e-300) if prior else np.full_like(out, phi)
-        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            cap = np.power(
-                1e15 * np.maximum(row_phi * (2.0 - family.p), 1e-300), 1.0 / (2.0 - family.p)
-            )
-        cap = np.where(np.isfinite(cap) & (cap > 0.0), cap, 1e15)
+        cap = 1e150 / np.maximum(active_weights, 1.0)
+        if phi > 0.0:
+            row_phi = phi / np.maximum(sim_weights, 1e-300)
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                var_cap = np.power(1e300 / np.maximum(row_phi, 1e-300), 1.0 / family.p)
+            cap = np.where(np.isfinite(var_cap) & (var_cap > 0.0), np.minimum(cap, var_cap), cap)
         out = np.where(np.isfinite(out) & (out > 0.0), out, cap)
         return np.minimum(out, cap)
     if isinstance(family, Binomial):

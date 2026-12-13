@@ -189,19 +189,24 @@ def _has_custom_clip_eta(link: Any) -> bool:
     return False
 
 
-def working_mean(family: Any, link: Any, eta: NDArray) -> NDArray:
-    """Map stabilized ``eta`` to the working mean, preserving valid lower-tail means on overridden ``LogLink`` subclasses."""
-    raw_mu = np.asarray(link.inverse(eta), dtype=np.float64)
-    mu = np.asarray(clip_mu(raw_mu, family), dtype=np.float64)
+def clip_working_mu(raw_mu: NDArray, family: Any, link: Any) -> NDArray:
+    """Clip ``raw_mu`` to the working band, preserving valid lower-tail probabilities on overridden ``LogLink`` subclasses."""
+    arr = np.asarray(raw_mu, dtype=np.float64)
+    mu = np.asarray(clip_mu(arr, family), dtype=np.float64)
     if (
         isinstance(family, Binomial)
         and isinstance(link, LogLink)
         and _inverse_owner(link) not in SHIPPED_LINKS
     ):
-        keep_lower = np.isfinite(raw_mu) & (raw_mu >= 1e-15) & (raw_mu < _BINOMIAL_CLIP_MU_EPS)
+        keep_lower = np.isfinite(arr) & (arr >= 1e-15) & (arr < _BINOMIAL_CLIP_MU_EPS)
         if np.any(keep_lower):
-            mu = np.where(keep_lower, raw_mu, mu)
+            mu = np.where(keep_lower, arr, mu)
     return mu
+
+
+def working_mean(family: Any, link: Any, eta: NDArray) -> NDArray:
+    """Map stabilized ``eta`` to the working mean, preserving valid lower-tail means on overridden ``LogLink`` subclasses."""
+    return clip_working_mu(link.inverse(eta), family, link)
 
 
 @dataclass(frozen=True, slots=True)

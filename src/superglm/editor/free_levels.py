@@ -738,6 +738,7 @@ def _influence(model, name: str) -> _Influence | str:
         if model._fit_weights is None
         else np.asarray(model._fit_weights, dtype=np.float64)
     )
+    from superglm._family_link import working_mean
     from superglm._weight_units import solver_dispersion, solver_weights
     from superglm.inference.covariance import BinaryScaledCovariance
     from superglm.solvers.irls_state import working_eta
@@ -746,7 +747,7 @@ def _influence(model, name: str) -> _Influence | str:
     eta = working_eta(
         distribution, link, linear_predictor(model._dm, solver, model._fit_offset), prior
     )
-    mu = clip_mu(link.inverse(eta), distribution)
+    mu = working_mean(distribution, link, eta)
     fisher = fisher_working_weights(
         distribution=distribution, link=link, mu=mu, eta=eta, sample_weight=prior
     )

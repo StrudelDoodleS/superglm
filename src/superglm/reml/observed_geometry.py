@@ -28,7 +28,6 @@ from superglm.distributions import (
     NegativeBinomial,
     Poisson,
     Tweedie,
-    clip_mu,
 )
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
@@ -1065,6 +1064,8 @@ def build_observed_reml_geometry(
 
     eta_unclipped = linear_predictor(dm, result, offset_arr)
     eta = working_eta(distribution, link, eta_unclipped, sample_weight)
+    from superglm._family_link import clip_working_mu
+
     mu = link.inverse(eta)
     # A binomial/log mode certified on the model's own score
     # (``mean_space_true_mode``) is read at the unclipped mean; only its
@@ -1072,9 +1073,9 @@ def build_observed_reml_geometry(
     if getattr(result, "mean_space_true_mode", False):
         held = ~(np.asarray(sample_weight, dtype=np.float64) > 0.0)
         if np.any(held):
-            mu = np.where(held, clip_mu(mu, distribution), mu)
+            mu = np.where(held, clip_working_mu(mu, distribution, link), mu)
     else:
-        mu = clip_mu(mu, distribution)
+        mu = clip_working_mu(mu, distribution, link)
     observed_w, weight_derivative, weight_second_derivative = _compute_observed_row_bundle(
         distribution,
         link,
