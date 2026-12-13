@@ -578,9 +578,9 @@ def _refit_train_dataset(session: EditorSession, refit_kwargs: dict[str, Any]):
         name="train",
         label="Train",
         X=as_eager_frame(X_ref).native,
-        y=y_ref,
-        sample_weight=w_ref,
-        offset=base_offset,
+        y=y_ref.copy() if hasattr(y_ref, "copy") else y_ref,
+        sample_weight=w_ref.copy() if hasattr(w_ref, "copy") else w_ref,
+        offset=base_offset.copy() if hasattr(base_offset, "copy") else base_offset,
         source="explicit",
     )
 

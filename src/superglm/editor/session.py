@@ -6,7 +6,7 @@ import functools
 import inspect
 import threading
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -387,6 +387,53 @@ class _StatisticsInputs:
 _KEEP_TRAIN: Any = object()
 
 
+def _copy_vector(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        return {k: _copy_vector(v) for k, v in value.items()}
+    if hasattr(value, "copy"):
+        return value.copy()
+    return value
+
+
+def _snapshot_dataset(dataset: Any) -> Any:
+    """Defensive snapshot of mutable vectors on an EvaluationDataset."""
+    if dataset is None:
+        return None
+    return replace(
+        dataset,
+        y=_copy_vector(dataset.y),
+        sample_weight=_copy_vector(dataset.sample_weight),
+        offset=_copy_vector(dataset.offset),
+    )
+
+
+def _same_train_dataset(a: Any, b: Any) -> bool:
+    """Whether two EvaluationDataset objects carry the same frame and numeric vectors."""
+    if a is b:
+        return True
+    if a is None or b is None or a.X is not b.X:
+        return False
+    from superglm.model.fit_data_guard import _numeric_vector_digest
+
+    def _sig(value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, Mapping):
+            return tuple((k, _sig(v)) for k, v in sorted(value.items()))
+        return _numeric_vector_digest(value)
+
+    try:
+        return (
+            _sig(a.y) == _sig(b.y)
+            and _sig(a.sample_weight) == _sig(b.sample_weight)
+            and _sig(a.offset) == _sig(b.offset)
+        )
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 @_each_public_method_follows_its_model
 class EditorSession:
     """Stateful editor for fitted 1D main effects.
@@ -429,7 +476,7 @@ class EditorSession:
         self.centering = centering
         self.with_se = bool(with_se)
         self._evaluation_data = dict(evaluation_data or {})
-        self._initial_train_dataset = self._evaluation_data.get("train")
+        self._initial_train_dataset = _snapshot_dataset(self._evaluation_data.get("train"))
         self._dataset_epoch = 0
         # Numeric inputs without a term grid, read once per model revision (interaction_view._column).
         self._interaction_grids: dict[str, tuple | None] = {}
@@ -713,9 +760,11 @@ class EditorSession:
         train = self._evaluation_data.get("train")
         if not isinstance(self.model, LSSModelView) or train is None:
             return None
-        self._evaluation_data["train"], notice = follow_training_rows(self.model.lss, train)
+        followed, notice = follow_training_rows(self.model.lss, train)
+        self._evaluation_data["train"] = followed
         if notice is not None:
             # Other data: a supplied result's folds are checked against the rows now in force.
+            self._initial_train_dataset = _snapshot_dataset(followed)
             self._dataset_epoch += 1
             self.cv_check = check_cv_data(self.cv, self._cv_data, training_export_dataset(self))
             warnings.warn(notice, EditorFitReplacedWarning, stacklevel=5)
@@ -1936,7 +1985,7 @@ class EditorSession:
         step = self.structure_history[-1] if self.structure_history else None
         if step is None or not step.changes:
             return None
-        if step.state.train is not self._evaluation_data.get("train"):
+        if not _same_train_dataset(step.state.train, self._evaluation_data.get("train")):
             return None
         if any(isinstance(record, UnseenChoice) for record in self.history):
             return None
@@ -2077,7 +2126,7 @@ class EditorSession:
             term=None,
             label="revert to original model",
             level_orders={},
-            train_data=self._initial_train_dataset,
+            train_data=_snapshot_dataset(self._initial_train_dataset),
         )
 
     def _refit_replacing(
@@ -2230,7 +2279,7 @@ class EditorSession:
             pending=tuple(self.pending),
             pending_redo=tuple(self.pending_redo),
             fit=self._terms_fit,
-            train=self._evaluation_data.get("train"),
+            train=_snapshot_dataset(self._evaluation_data.get("train")),
         )
 
     def _step_across(self, source: list[StructuralStep], target: list[StructuralStep]) -> None:

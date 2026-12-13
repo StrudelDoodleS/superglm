@@ -974,3 +974,101 @@ def test_reprofile_distribution_carries_override_offset_into_session_state():
     session.refit_pending(method="fit")
     np.testing.assert_array_equal(session._evaluation_data["train"].offset, shifted)
     assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+
+
+def test_warm_widget_metrics_recompute_after_in_place_offset_mutation():
+    """Mutating ``train_data.offset`` in place invalidates warm widget ``original`` train metrics."""
+    import superglm as sg
+
+    X, y, base_offset = _offset_book(n=400)
+    offset = base_offset.copy()
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    warm = session.widget()
+    try:
+        before = warm._metrics("deviance", dataset="train")
+        assert before["original"] is not None
+
+        offset += 3.0
+        session.select_levels("area", ["b", "c"])
+        session.replace_with_collapsed_levels("area", method="fit")
+        session.select_levels("area", ["b", "c"])
+        session.replace_with_ungrouped_levels("area", method="fit")
+
+        warm_after = warm._metrics("deviance", dataset="train")
+        fresh = session.widget()
+        try:
+            expected = fresh._metrics("deviance", dataset="train")
+        finally:
+            fresh.close()
+        assert warm_after["original"] == pytest.approx(expected["original"], rel=1e-12)
+        assert warm_after["delta"] == pytest.approx(expected["delta"], rel=1e-12)
+    finally:
+        warm.close()
+
+
+def test_revert_and_redo_preserve_snapshotted_offset_after_in_place_mutation():
+    """``revert_to_reference_model`` and ``redo`` restore snapshotted offsets, not mutated arrays."""
+    import superglm as sg
+
+    X, y, base_offset = _offset_book(n=400)
+    offset = base_offset.copy()
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    offset += 3.0
+    session.select_levels("area", ["b", "c"])
+    session.replace_with_collapsed_levels("area", method="fit")
+    session.select_levels("area", ["b", "c"])
+    session.replace_with_ungrouped_levels("area", method="fit")
+
+    session.revert_to_reference_model()
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, base_offset)
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+
+    session.undo()
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, base_offset + 3.0)
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+
+    session.redo()
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, base_offset)
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+
+
+@pytest.mark.pins_behaviour
+def test_revert_after_superlss_follows_new_training_rows_keeps_followed_split():
+    """Pins that reverting after a ``SuperLSS`` follows new training rows keeps the followed split."""
+    import pandas as pd
+
+    import superglm as sg
+    from superglm.editor.lss.availability import session_availability, session_refit_reason
+
+    rng = np.random.default_rng(19)
+    X1 = pd.DataFrame({"x": rng.uniform(0, 1, 100)})
+    y1 = rng.gamma(6.0, np.exp(0.4 * X1["x"].to_numpy()) / 6.0)
+    X2 = pd.DataFrame({"x": rng.uniform(0, 1, 150)})
+    y2 = rng.gamma(6.0, np.exp(0.4 * X2["x"].to_numpy()) / 6.0)
+    w2 = np.full(150, 1.5)
+
+    family = sg.GammaLS()
+    lss = sg.SuperLSS(family, family.mean(sg.s("x", k=5)), family.scale()).fit_reml(X1, y1)
+    session = EditorSession.from_model(lss, train_data=(X1, y1))
+
+    # Refit the model in place on 150 weighted rows (total weight 225) and let the session follow.
+    lss.fit_reml(X2, y2, sample_weight=w2)
+    with pytest.warns(UserWarning):
+        session.select_x("mean:x", 0.2, 0.8).shift("mean:x", 0.1)
+    assert float(np.sum(session.terms["mean:x"].weights)) == pytest.approx(225.0)
+
+    session.revert_to_reference_model()
+    assert float(np.sum(session.terms["mean:x"].weights)) == pytest.approx(225.0)
+    assert session_refit_reason(session) is None
+    assert "refit" not in session_availability(session)
+    assert "final_fit" not in session_availability(session)

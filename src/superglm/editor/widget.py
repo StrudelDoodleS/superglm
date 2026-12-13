@@ -19,7 +19,7 @@ import threading
 import time
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -743,13 +743,14 @@ class EditorWidget:
                 return None
             revision = self.session.model_revision
             dataset_epoch = self.session.dataset_epoch if dataset.name == "train" else 0
+            dataset_sig = _dataset_content_signature(dataset)
             self._evaluation_cache.advance_current_revision(revision)
             key = EvaluationKey(
                 role=role,
                 model_revision=0 if role == "original" else revision,
                 dataset_epoch=dataset_epoch,
                 split=dataset.name,
-                metric_signature=model_metric_signature(model),
+                metric_signature=(*model_metric_signature(model), dataset_sig),
             )
             cached = self._evaluation_cache.get(key)
             if cached is not None:
@@ -795,6 +796,7 @@ class EditorWidget:
                 return None
             revision = self.session.model_revision
             dataset_epoch = self.session.dataset_epoch if dataset.name == "train" else 0
+            dataset_sig = _dataset_content_signature(dataset)
             self._evaluation_cache.advance_current_revision(revision)
             scores = tuple(
                 self._evaluation_cache.scores(
@@ -803,7 +805,7 @@ class EditorWidget:
                         model_revision=0 if role == "original" else revision,
                         dataset_epoch=dataset_epoch,
                         split=dataset.name,
-                        metric_signature=model_metric_signature(model),
+                        metric_signature=(*model_metric_signature(model), dataset_sig),
                     )
                 )
                 for role, model in (("current", edited), ("original", reference))
@@ -817,6 +819,7 @@ class EditorWidget:
                     "paired",
                     model_metric_signature(edited),
                     model_metric_signature(reference),
+                    dataset_sig,
                 ),
             )
             cached = self._evaluation_cache.get(key)
@@ -2201,6 +2204,27 @@ def _argument_key(report: str, graph_inputs: tuple[str, ...]) -> tuple[str, ...]
     if graph_arguments(report)[0] != "threshold":
         return graph_inputs
     return (repr(_threshold(graph_inputs[0]) + 0.0),)
+
+
+def _dataset_content_signature(dataset) -> tuple[Any, ...]:
+    """Content digest of ``dataset``'s mutable numeric vectors (y, sample_weight, offset)."""
+    from superglm.model.fit_data_guard import _numeric_vector_digest
+
+    def _digest(value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, Mapping):
+            return tuple((k, _digest(v)) for k, v in sorted(value.items()))
+        try:
+            return _numeric_vector_digest(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    return (
+        _digest(getattr(dataset, "y", None)),
+        _digest(getattr(dataset, "sample_weight", None)),
+        _digest(getattr(dataset, "offset", None)),
+    )
 
 
 def _refit_share(session, refit_model, terms) -> dict[str, Any] | None:
