@@ -3163,3 +3163,90 @@ def test_nb_pit_falls_back_to_clt_normal_when_betaincc_returns_nan() -> None:
     assert np.all(np.isfinite(rows.pit))
     assert np.all(np.isfinite(rows.quantile))
     assert float(rows.pit[0]) == pytest.approx(0.5, abs=1e-6)
+
+
+@pytest.mark.pins_behaviour
+def test_power_link_null_search_is_invariant_to_large_constant_offset() -> None:
+    """Round 11 P2 #1: Pins that unbounded/power-link null search stays invariant to large constant offsets.
+
+    Fails on Round 10 (``2b766a14d``) where domain-restricted null search worked in raw ``b``
+    coordinates and cancelled ``(1e-12 - 20_000) + 20_000 == 0``; passes on ``origin/master``
+    only because master had no ``PowerLink`` domain check and silently clamped ``0`` to ``1e-12``.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    model = SuperGLM(family="gaussian", link=PowerLink(6), features={}, selection_penalty=0.0).fit(
+        X2, np.array([1.0, 2.0])
+    )
+    y_eval = np.array([0.0001, 0.0002])
+    d_one = float(model.metrics(X2, y_eval, offset=np.array([1.0, 1.0])).null_deviance)
+    d_big = float(model.metrics(X2, y_eval, offset=np.array([20_000.0, 20_000.0])).null_deviance)
+    assert d_one == pytest.approx(0.00019405, rel=1e-6)
+    assert d_big == pytest.approx(0.00019405, rel=1e-6)
+
+
+def test_stabilize_eta_preserves_in_domain_instance_overridden_logit_link() -> None:
+    """Round 11 P2 #2: ``stabilize_eta`` preserves in-domain predictors on instance-overridden shipped links."""
+    base = LogitLink()
+    link = LogitLink()
+    link.eta_domain = (-30.0, -20.0)  # type: ignore[attr-defined]
+    link.link = lambda mu: base.link(mu) - 25.0  # type: ignore[method-assign]
+
+    def guarded_inv(eta):
+        arr = np.asarray(eta, dtype=np.float64)
+        if np.any((arr <= -30.0) | (arr >= -20.0)):
+            raise AssertionError(f"inverse called outside (-30, -20): {arr}")
+        return base.inverse(arr + 25.0)
+
+    def guarded_dinv(eta):
+        arr = np.asarray(eta, dtype=np.float64)
+        if np.any((arr <= -30.0) | (arr >= -20.0)):
+            raise AssertionError(f"deriv_inverse called outside (-30, -20): {arr}")
+        return base.deriv_inverse(arr + 25.0)
+
+    link.inverse = guarded_inv  # type: ignore[method-assign]
+    link.deriv_inverse = guarded_dinv  # type: ignore[method-assign]
+
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([1.0, 0.0])
+    off = np.array([-2.0, 2.0])
+    model = SuperGLM(family="binomial", link=link, features={}, selection_penalty=0.0).fit(
+        X2, y2, offset=off
+    )
+    assert model.result.converged
+    pred = model.predict(X2, offset=off)
+    assert np.allclose(pred, np.array([0.11920292, 0.88079708]), rtol=1e-5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pred_out = model.predict(pd.DataFrame(index=range(1)), offset=np.array([-10.0]))
+    assert np.isnan(pred_out[0])
+
+
+def test_tail_rows_null_state_centers_on_active_median_offset() -> None:
+    """Round 11 P2 #3: ``_null_state`` centers offsets on the active median, avoiding outlier shift corruption."""
+    lk = LogitLink()
+    lk.eta_domain = (-np.inf, 5.0)  # type: ignore[attr-defined]
+    X3 = pd.DataFrame(index=range(3))
+    y3 = np.array([0.0, 1.0, 0.0])
+    off3 = np.array([-1e16, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X3, y3, offset=off3
+        )
+        met = model.metrics(X3, y3, offset=off3)
+        pred_out = model.predict(pd.DataFrame(index=range(1)), offset=np.array([10.0]))
+    assert float(met.null_deviance) == pytest.approx(2.77258872224, rel=1e-8)
+    assert np.isnan(pred_out[0])
+
+
+def test_power_link_null_search_emits_no_invalid_warnings_under_errstate_raise() -> None:
+    """Round 11 P3 #4: Shrinking non-finite bracket ends eliminates ``inf - inf`` warnings inside SciPy."""
+    X2 = pd.DataFrame(index=range(2))
+    model = SuperGLM(family="gaussian", link=PowerLink(6), features={}, selection_penalty=0.0).fit(
+        X2, np.array([1.0, 2.0])
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            null_dev = float(model.metrics(X2, np.array([0.0001, 0.0002])).null_deviance)
+    assert null_dev == pytest.approx(0.00019405, rel=1e-6)

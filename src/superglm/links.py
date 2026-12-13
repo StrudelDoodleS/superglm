@@ -794,17 +794,36 @@ def compiled_link_eligible(link: Link) -> bool:
     return declared_eta_domain(link) is None and "inverse" not in getattr(link, "__dict__", {})
 
 
+_STABILIZE_ARITHMETIC_ATTRS = frozenset(
+    {
+        "link",
+        "inverse",
+        "deriv",
+        "deriv_inverse",
+        "deriv2_inverse",
+        "deriv3_inverse",
+        "deriv4_inverse",
+        "clip_eta",
+    }
+)
+
+
 def stabilize_eta(eta: NDArray, link: Link) -> NDArray:
     """Clip eta only where the inverse link needs protection: the link's own ``clip_eta``.
 
     A link that declares none keeps a conservative band. When a non-shipped link
-    declares an ``eta_domain`` extending past an inherited ``clip_eta`` band, an
-    in-domain predictor is kept unclipped rather than pushed outside its domain.
+    or instance-overridden link declares an ``eta_domain`` extending past an
+    inherited ``clip_eta`` band, an in-domain predictor is kept unclipped rather
+    than pushed outside its domain.
     """
     arr = np.asarray(eta, dtype=np.float64)
     clip = declared(link, "clip_eta")
     stable = np.asarray(np.clip(arr, -20.0, 20.0) if clip is None else clip(arr), dtype=np.float64)
-    if type(link) not in SHIPPED_LINKS:
+    inst = getattr(link, "__dict__", None)
+    custom_arithmetic = type(link) not in SHIPPED_LINKS or (
+        bool(inst) and bool(_STABILIZE_ARITHMETIC_ATTRS.intersection(inst))
+    )
+    if custom_arithmetic:
         outside_declared = outside_eta_domain(link)
         if outside_declared is not None:
             pushed_out = ~outside_declared(arr) & outside_declared(stable)

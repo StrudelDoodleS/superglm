@@ -315,9 +315,35 @@ def _null_brent(deviance, bracket: tuple[float, float, float]):
     from scipy.optimize import minimize_scalar
 
     lo, best, hi = bracket
+    if not (hi > lo and np.isfinite(lo) and np.isfinite(hi) and np.isfinite(best)):
+        return best, False
+    # Shrink non-finite ends inward toward ``best`` so SciPy's Brent/bounded
+    # interpolation never subtracts ``inf - inf`` inside the search interval.
+    if not np.isfinite(deviance(lo)):
+        bad, ok = lo, best
+        for _ in range(52):
+            mid = 0.5 * (bad + ok)
+            if mid == bad or mid == ok:
+                break
+            if np.isfinite(deviance(mid)):
+                ok = mid
+            else:
+                bad = mid
+        lo = ok
+    if not np.isfinite(deviance(hi)):
+        ok, bad = best, hi
+        for _ in range(52):
+            mid = 0.5 * (ok + bad)
+            if mid == ok or mid == bad:
+                break
+            if np.isfinite(deviance(mid)):
+                ok = mid
+            else:
+                bad = mid
+        hi = ok
     width = hi - lo
     if not (width > 0.0 and np.isfinite(width)):
-        return best, False
+        return best, True
 
     def scaled(t: float) -> float:
         return deviance(best + t * width)
@@ -595,11 +621,47 @@ def _compute_null_mu(
 
         warn_null_model_unavailable(type(link).__name__, y_bar)
         return np.full(len(y), np.nan)
-    from superglm.links import PowerLink
+    from superglm.links import PowerLink, declared_eta_domain
 
     bounds = pair.bounded_eta_range
+    dom = declared_eta_domain(link)
+    if carried.size:
+        if bounds is not None or (
+            dom is not None and np.isfinite(dom[0]) and not np.isfinite(dom[1])
+        ):
+            offset_ref = float(np.min(carried))
+        elif dom is not None and not np.isfinite(dom[0]) and np.isfinite(dom[1]):
+            offset_ref = float(np.max(carried))
+        else:
+            offset_ref = 0.0
+    else:
+        offset_ref = 0.0
+    rel_offset = offset - offset_ref
+    rel_carried = rel_offset[carried_mask]
+
+    def means_u(u: float) -> NDArray:
+        raw = u + rel_offset
+        if violates is not None and violates(raw, weights):
+            return np.full(len(y), np.nan, dtype=np.float64)
+        eta = working_eta(distribution, link, raw, weights)
+        if outside is not None:
+            bad = outside(raw)
+            if np.any(bad & carried_mask):
+                return np.full(len(y), np.nan, dtype=np.float64)
+            if np.any(bad):
+                eta = np.where(bad, interior_eta(link), eta)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            return working_mean(distribution, link, eta)
+
+    def dev_u(u: float) -> float:
+        mu = means_u(u)
+        if not np.all(np.isfinite(mu[carried_mask])):
+            return np.inf
+        with np.errstate(over="ignore", under="ignore", divide="ignore"):
+            value = weighted_row_sum(weights, distribution.deviance_unit, y, mu)
+        return value if np.isfinite(value) else np.inf
+
     if bounds is not None and carried.size:
-        offset_ref = float(np.min(carried))
         offset_span = float(np.max(carried)) - offset_ref
         u_lo = float(bounds[0])
         u_hi = float(bounds[1]) - offset_span
@@ -611,31 +673,9 @@ def _compute_null_mu(
         from scipy.optimize import minimize_scalar
 
         width = u_hi - u_lo
-        rel_offset = offset - offset_ref
         margin = min(1e-12 * max(1.0, width, abs(u_lo), abs(u_hi)), 0.25 * width)
         u_lo_in = max(float(np.nextafter(u_lo, np.inf)), u_lo + margin)
         u_hi_in = min(float(np.nextafter(u_hi, -np.inf)), u_hi - margin)
-
-        def means_u(u: float) -> NDArray:
-            raw = u + rel_offset
-            if violates is not None and violates(raw, weights):
-                return np.full(len(y), np.nan, dtype=np.float64)
-            eta = working_eta(distribution, link, raw, weights)
-            if outside is not None:
-                bad = outside(raw)
-                if np.any(bad & carried_mask):
-                    return np.full(len(y), np.nan, dtype=np.float64)
-                if np.any(bad):
-                    eta = np.where(bad, interior_eta(link), eta)
-            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-                return working_mean(distribution, link, eta)
-
-        def dev_u(u: float) -> float:
-            mu = means_u(u)
-            if not np.all(np.isfinite(mu[carried_mask])):
-                return np.inf
-            value = weighted_row_sum(weights, distribution.deviance_unit, y, mu)
-            return value if np.isfinite(value) else np.inf
 
         u_start = eta_bar - float(np.average(rel_offset, weights=weights))
         cand_list: list[float] = [0.5 * (u_lo + u_hi)]
@@ -649,7 +689,7 @@ def _compute_null_mu(
                 cand_list.append(u_start)
             elif u_lo_in <= u_hi_in:
                 cand_list.append(float(np.clip(u_start, u_lo_in, u_hi_in)))
-        rel_q = np.quantile(rel_offset[carried_mask], np.linspace(0.0, 1.0, 5))
+        rel_q = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
         for q_pt in eta_bar - rel_q:
             qf = float(q_pt)
             if u_lo < qf < u_hi:
@@ -705,54 +745,54 @@ def _compute_null_mu(
         mu_null = means_u(best_u)
         if np.all(np.isfinite(mu_null[carried_mask])):
             return mu_null
-    start = eta_bar - float(np.average(offset, weights=weights))
-    if violates is not None and violates(start + offset, weights):
+    rel_mean = float(np.average(rel_offset, weights=weights))
+    start = eta_bar - rel_mean
+    if violates is not None and violates(start + rel_offset, weights):
         start = interior_start_intercept(
-            distribution, link, start + offset, weights, start, level=eta_bar
+            distribution, link, start + rel_offset, weights, start, level=eta_bar
         )
     kind = _null_curvature_kind(distribution, link)
     if kind is not None:
-        b = _convex_null_intercept(start, y, weights, offset, distribution, link, kind)
-        if b is not None:
-            return means(b)
+        u_sol = _convex_null_intercept(start, y, weights, rel_offset, distribution, link, kind)
+        if u_sol is not None:
+            return means_u(u_sol)
     centres = (eta_bar, -eta_bar) if isinstance(link, SqrtLink) else (eta_bar,)
-    quantiles = np.quantile(carried, np.linspace(0.0, 1.0, 5))
-    off_mean = float(np.average(offset, weights=weights))
+    quantiles = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
     extra_pts: list[NDArray] = [np.array([start], dtype=np.float64)]
     with np.errstate(all="ignore"):
         eta_bar_stable = float(stabilize_eta(np.array([eta_bar]), link)[0])
     if np.isfinite(eta_bar_stable) and eta_bar_stable != eta_bar:
-        extra_pts.append(np.array([eta_bar_stable - off_mean], dtype=np.float64))
+        extra_pts.append(np.array([eta_bar_stable - rel_mean], dtype=np.float64))
     if (
         isinstance(link, PowerLink)
         and link.power != 1.0
         and (eta_bar_stable != eta_bar or y_bar <= 0.0)
-        and carried.size
+        and rel_carried.size
     ):
-        extra_pts.append(np.array([1e-12 - float(np.min(carried))], dtype=np.float64))
-        extra_pts.append(np.array([1e12 - float(np.max(carried))], dtype=np.float64))
-    if bounds is not None and carried.size:
+        extra_pts.append(np.array([1e-12 - float(np.min(rel_carried))], dtype=np.float64))
+        extra_pts.append(np.array([1e12 - float(np.max(rel_carried))], dtype=np.float64))
+    if bounds is not None and rel_carried.size:
         extra_pts.append(
             np.array(
                 [
                     0.5 * (bounds[0] + bounds[1])
-                    - 0.5 * (float(np.min(carried)) + float(np.max(carried)))
+                    - 0.5 * (float(np.min(rel_carried)) + float(np.max(rel_carried)))
                 ]
             )
         )
     points = np.concatenate(extra_pts + [centre - quantiles for centre in centres])
     point_vals = points[np.isfinite(points)]
-    point_devs = [deviance(float(x)) for x in point_vals]
+    point_devs = [dev_u(float(x)) for x in point_vals]
     best_pt_idx = int(np.argmin(point_devs)) if point_vals.size else -1
-    best_pt_b = float(point_vals[best_pt_idx]) if best_pt_idx >= 0 else start
+    best_pt_u = float(point_vals[best_pt_idx]) if best_pt_idx >= 0 else start
     best_pt_dev = float(point_devs[best_pt_idx]) if best_pt_idx >= 0 else np.inf
-    bracket = _null_bracket(deviance, point_vals)
+    bracket = _null_bracket(dev_u, point_vals)
     if bracket is not None:
-        b, converged = _null_brent(deviance, bracket)
+        u_b, converged = _null_brent(dev_u, bracket)
         if converged:
-            if deviance(b) > best_pt_dev:
-                b = best_pt_b
-            mu_null = means(b)
+            if dev_u(u_b) > best_pt_dev:
+                u_b = best_pt_u
+            mu_null = means_u(u_b)
             if np.all(np.isfinite(mu_null[carried_mask])):
                 return mu_null
     else:
@@ -761,14 +801,14 @@ def _compute_null_mu(
 
             warn_null_model_infeasible(type(link).__name__, float(np.ptp(carried)))
             return np.full(len(y), np.nan, dtype=np.float64)
-        b = best_pt_b
-    if deviance(b) > best_pt_dev:
-        b = best_pt_b
+        u_b = best_pt_u
+    if dev_u(u_b) > best_pt_dev:
+        u_b = best_pt_u
 
     from superglm.diagnostics.convergence import warn_null_model_nonconvergence
 
     warn_null_model_nonconvergence(float(np.ptp(carried)))
-    return means(b)
+    return means_u(u_b)
 
 
 def _null_state(
@@ -805,7 +845,7 @@ def _null_state(
         )
         if np.any(carried):
             off_c = offset_arr[carried]
-            offset_shift = float(np.min(off_c))
+            offset_shift = float(np.median(off_c))
             rel_offset: NDArray | None = offset_arr - offset_shift
         else:
             offset_shift = 0.0
@@ -821,10 +861,9 @@ def _null_state(
             assert rel_offset is not None
             active_idx = np.flatnonzero(carried)
             off_c = offset_arr[carried]
-            off_span = float(np.max(off_c)) - offset_shift
             rel_c = rel_offset[carried]
-            u_lo = float(dom[0])
-            u_hi = float(dom[1]) - off_span
+            u_lo = float(dom[0]) - float(np.min(rel_c))
+            u_hi = float(dom[1]) - float(np.max(rel_c))
             if not (u_lo < u_hi):
                 from superglm.diagnostics.convergence import warn_null_model_infeasible
 
