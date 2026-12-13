@@ -15,9 +15,11 @@ from superglm._group_matrix._group_matrix_algebra import (
     PassFactors,
     PassTables,
     _BlockWeightCache,
+    _is_native_float64,
+    _operand_exponent_bounds,
     _pass_table,
 )
-from superglm._group_matrix._group_matrix_core import OrdinaryPanelGroupMatrix
+from superglm._group_matrix._group_matrix_core import DenseGroupMatrix, OrdinaryPanelGroupMatrix
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import PredictorExecutionPlan
 from superglm.distributional.solver._formation import CurvatureFormation, dense_formation
@@ -430,14 +432,76 @@ def _grouped_predictor_plans(
     return tuple(plans)
 
 
+def _panel_column_upper(plan: PredictorExecutionPlan, panel: PredictorPanel) -> int:
+    """Entry magnitude exponent upper bound across packed panel columns (-1 if unsafe)."""
+    rest = set(panel.rest)
+    upper = 1 if plan.intercept else 0
+    for index, group in enumerate(plan.design.group_matrices):
+        if index in rest:
+            continue
+        if isinstance(group, DenseGroupMatrix):
+            if not _is_native_float64(group.M):
+                return -1
+            _lo, hi = _operand_exponent_bounds(group.M)
+            if hi >= 1024:
+                return -1
+            upper = max(upper, max(0, hi))
+        else:
+            upper = max(upper, 1)
+    return upper
+
+
 def _accumulation_groups(plan: PredictorExecutionPlan, panel: PredictorPanel | None) -> list:
     """A predictor's groups in accumulation order: its panel (a placeholder) first, if any."""
     if panel is None:
         return list(plan.design.group_matrices)
     placeholder = OrdinaryPanelGroupMatrix(
-        np.broadcast_to(np.float64(0.0), (plan.design.n, panel.width))
+        np.broadcast_to(np.float64(0.0), (plan.design.n, panel.width)),
+        column_upper_bound=_panel_column_upper(plan, panel),
     )
     return [placeholder, *(plan.design.group_matrices[i] for i in panel.rest)]
+
+
+def _group_upper_exp(group) -> int:
+    """Upper contraction exponent bound for one group (zero-allocation, dtype-safe)."""
+    if hasattr(group, "B_unique") and hasattr(group, "R_inv"):
+        if _is_native_float64(group.B_unique) and _is_native_float64(group.R_inv):
+            _, b_hi = _operand_exponent_bounds(group.B_unique)
+            _, r_hi = _operand_exponent_bounds(group.R_inv)
+            return max(0, b_hi) + max(0, r_hi) + (max(1, group.B_unique.shape[1]) - 1).bit_length()
+        return 0
+    if isinstance(group, OrdinaryPanelGroupMatrix) and group._column_upper_bound is not None:
+        return max(0, group._column_upper_bound)
+    if isinstance(group, DenseGroupMatrix):
+        if _is_native_float64(group.M):
+            _lo, hi = _operand_exponent_bounds(group.M)
+            return max(0, hi)
+        return 0
+    if hasattr(group, "B") and hasattr(group, "R_inv"):
+        data = getattr(group.B, "data", None)
+        if _is_native_float64(data) and _is_native_float64(group.R_inv):
+            b_hi = _operand_exponent_bounds(data.reshape(-1, 1))[1] if data.size else 0
+            _, r_hi = _operand_exponent_bounds(group.R_inv)
+            return max(0, b_hi) + max(0, r_hi) + (max(1, group.R_inv.shape[0]) - 1).bit_length()
+        return 0
+    return 1
+
+
+def layout_max_factor_exp(layout: StackedLayout, panels: tuple[PredictorPanel | None, ...]) -> int:
+    """Largest factor exponent sum ``exp_i + exp_j`` across channel pairs of ``layout``."""
+    plans = _grouped_predictor_plans(layout)
+    groups = [_accumulation_groups(plan, panel) for plan, panel in zip(plans, panels, strict=True)]
+    exps = [[_group_upper_exp(g) for g in pred_groups] for pred_groups in groups]
+    max_exp = 0
+    for left, right in packed_pairs(len(plans)):
+        left_max = max(exps[left], default=0)
+        right_max = max(exps[right], default=0)
+        if plans[left].intercept and panels[left] is None:
+            left_max = max(left_max, 1)
+        if plans[right].intercept and panels[right] is None:
+            right_max = max(right_max, 1)
+        max_exp = max(max_exp, left_max + right_max)
+    return max_exp
 
 
 def _channel_group_pairs(pairs, groups):

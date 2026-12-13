@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from functools import partial
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 import numpy as np
 import scipy.sparse as sp
@@ -102,6 +102,11 @@ def _profile_count(profile: dict[str, Any] | None, key: str, value: int = 1) -> 
 def _profile_elapsed(profile: dict[str, Any] | None, key: str, start: float) -> None:
     if profile is not None:
         _profile_add(profile, key, perf_counter() - start)
+
+
+def _is_native_float64(arr: Any) -> TypeGuard[NDArray]:
+    """Whether ``arr`` is a native IEEE binary64 array (excludes extended floats)."""
+    return isinstance(arr, np.ndarray) and arr.dtype == np.float64 and arr.dtype.type is np.float64
 
 
 def _operand_exponent_bounds(values: NDArray) -> tuple[int, int]:
@@ -363,11 +368,17 @@ class PassTables:
     block as it arrives.
     """
 
-    __slots__ = ("_entries", "_remaining")
+    __slots__ = ("_entries", "_remaining", "_max_factor_exp")
 
     def __init__(self, budget: int) -> None:
         self._entries: dict[tuple[int, ...], list] = {}
         self._remaining = int(budget)
+        self._max_factor_exp = 0
+
+    @property
+    def max_factor_exp(self) -> int:
+        """Largest factor exponent budget among the currently reserved tables."""
+        return self._max_factor_exp
 
     def reserve(self, key, gm_i, gm_j) -> None:
         """Keep a table for ``key``'s block ``X_i' W X_j`` if the pair has one that fits."""
@@ -375,6 +386,7 @@ class PassTables:
         if table is not None and table[0] <= self._remaining:
             self._remaining -= table[0]
             self._entries[key] = [None, table[1], table[2], table[3]]
+            self._max_factor_exp = max(self._max_factor_exp, table[4])
 
     def add(self, key, gm_i, gm_j, W, cache) -> bool:
         """Add one block's rows into ``key``'s table; False when the pair keeps none."""
@@ -387,6 +399,7 @@ class PassTables:
     def drain(self) -> list[tuple]:
         """Release every kept pair with rows: ``(key, table, contract, width)``."""
         entries, self._entries = self._entries, {}
+        self._max_factor_exp = 0
         return [
             (key, table, contract, width)
             for key, (table, _add, contract, width) in entries.items()
@@ -400,15 +413,61 @@ class PassTables:
             yield key, contract(table, cache)
 
 
+def _support_table_bounds(gm) -> tuple[int, int, int] | None:
+    """Factor bounds ``(s_lo, s_hi, contraction_exp)`` of ``gm.B_unique @ gm.R_inv``, or None."""
+    B = getattr(gm, "B_unique", None)
+    R = getattr(gm, "R_inv", None)
+    if not (_is_native_float64(B) and _is_native_float64(R)):
+        return None
+    b_raw_lo, b_raw_hi = _operand_exponent_bounds(B)
+    r_raw_lo, r_raw_hi = _operand_exponent_bounds(R)
+    if b_raw_hi >= 1024 or r_raw_hi >= 1024:
+        return None
+    k_bits = (max(1, B.shape[1]) - 1).bit_length()
+    s_lo = b_raw_lo + r_raw_lo
+    s_hi = b_raw_hi + r_raw_hi + k_bits
+    contraction_exp = max(0, b_raw_hi) + max(0, r_raw_hi) + k_bits
+    return s_lo, s_hi, contraction_exp
+
+
+def _other_column_upper(other) -> int | None:
+    """Entry magnitude exponent upper bound for a by-bin partner, or None if unsafe."""
+    from ..group_matrix import CategoricalGroupMatrix, DenseGroupMatrix, RandomEffectGroupMatrix
+    from ._group_matrix_core import OrdinaryPanelGroupMatrix
+
+    if type(other) in (CategoricalGroupMatrix, RandomEffectGroupMatrix):
+        return 1
+    if type(other) is OrdinaryPanelGroupMatrix:
+        bound = other._column_upper_bound
+        if bound is not None:
+            return None if bound < 0 else bound
+    if isinstance(other, DenseGroupMatrix):
+        if not _is_native_float64(other.M):
+            return None
+        _lo, hi = _operand_exponent_bounds(other.M)
+        if hi >= 1024:
+            return None
+        return max(0, hi)
+    return None
+
+
 def _pass_table(gm_i, gm_j):
-    """``(bytes, add, contract, width)`` of the pair's pass table, or None when it keeps none.
+    """``(bytes, add, contract, width, factor_exp)`` of the pair's pass table, or None.
 
     ``width`` is the support columns its contraction multiplies the table by, for
-    the block queue's cost model only.
+    the block queue's cost model only. ``factor_exp`` bounds the binary exponent
+    the pair's own factors add to a summed table entry during contraction.
     """
     for disc, other, transposed in ((gm_i, gm_j, False), (gm_j, gm_i, True)):
         if _pass_table_pair(disc, other):
             if not _agg_by_bin_fits(other, disc.n_bins):
+                return None
+            disc_bounds = _support_table_bounds(disc)
+            other_upper = _other_column_upper(other)
+            if disc_bounds is None or other_upper is None:
+                return None
+            factor_exp = disc_bounds[2] + other_upper
+            if factor_exp > 1022:
                 return None
             nbytes = 8 * int(disc.n_bins) * _agg_by_bin_width(other)
             # Every block's aggregate has the admitted shape.
@@ -422,9 +481,20 @@ def _pass_table(gm_i, gm_j):
                 partial(_add_by_bin, transposed, aggregate),
                 partial(_by_bin_block, disc, transposed),
                 int(disc.shape[1]),
+                factor_exp,
             )
     kind = _joint_table_kind(gm_i, gm_j)
     if kind is None:
+        return None
+    bi = _support_table_bounds(gm_i)
+    bj = _support_table_bounds(gm_j)
+    if bi is None or bj is None:
+        return None
+    (lo_i, hi_i, exp_i), (lo_j, hi_j, exp_j) = bi, bj
+    if (lo_i < -128 and hi_j > 128) or (lo_j < -128 and hi_i > 128):
+        return None
+    factor_exp = exp_i + exp_j
+    if factor_exp > 1022:
         return None
     nbytes = 8 * int(gm_i.n_bins) * int(gm_j.n_bins)
     return (
@@ -432,6 +502,7 @@ def _pass_table(gm_i, gm_j):
         partial(_add_joint, kind),
         partial(_joint_block, kind, gm_i, gm_j),
         int(gm_i.shape[1]),
+        factor_exp,
     )
 
 
@@ -484,13 +555,29 @@ def _table_projects(cache, table: NDArray, *gms) -> bool:
     channel's summed weights, or ``S_i``'s own diagonal block, sit near or below
     2**-1022. The raw chain lets ``R`` rescale it too.
     """
-    upper = _cross_operand_bounds(table)[1]
+    table_lo, upper = _cross_operand_bounds(table)
+    supports = []
+    ranges = []
     for gm in gms:
         factors = (gm.B_unique, gm.R_inv)
         if not _cross_factors_in_range(*factors, cache=cache, support_factors=factors):
             return False
-        upper += cache.support_range(cache.solver_support(gm))[1]
-    return upper <= 1022
+        support = cache.solver_support(gm)
+        bounds = cache.support_range(support)
+        upper += bounds[1]
+        supports.append(support)
+        ranges.append(bounds)
+    if upper > 1022:
+        return False
+    if len(ranges) == 2:
+        s_j_mag = max(0, _operand_exponent_bounds(supports[1])[1] - 1)
+        lo_0 = _cross_operand_bounds(gms[0].B_unique)[0] + _cross_operand_bounds(gms[0].R_inv)[0]
+        if s_j_mag > 0 and (
+            lo_0 + table_lo < -1022
+            or (ranges[0][0] + table_lo < -1022 and s_j_mag - 1075 > table_lo - 53)
+        ):
+            return False
+    return True
 
 
 def _by_bin_block(disc, transposed: bool, table: NDArray, cache) -> NDArray:

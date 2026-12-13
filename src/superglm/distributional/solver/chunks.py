@@ -64,6 +64,7 @@ from superglm.distributional.solver.assembly import (
     DenseJointGeometry,
     GroupedGeometryAccumulator,
     _grouped_predictor_plans,
+    layout_max_factor_exp,
     pass_table_bytes,
     with_formation,
 )
@@ -1462,9 +1463,28 @@ def assemble_chunked_geometry(
         else stack[n_channels : joint.n_inputs]
     )
 
+    block_factor_exp = (
+        layout_max_factor_exp(layout, panels) if joint is None and block_rows > chunk_rows else 0
+    )
+
+    def _sum_exceeds_limit(rows: int, peak: float, factor_exp: int = 0) -> bool:
+        if rows <= 0 or peak <= 0.0:
+            return False
+        if not math.isfinite(peak):
+            return True
+        rm, re = math.frexp(float(rows))
+        pm, pe = math.frexp(peak)
+        m, e = math.frexp(rm * pm)
+        prod_exp = re + pe + e
+        # Exact check for rows * peak > 2**1000 without float64 overflow.
+        if prod_exp > 1001 or (prod_exp == 1001 and m > 0.5):
+            return True
+        return prod_exp + factor_exp > 1023 or (prod_exp + factor_exp == 1023 and m > 0.5)
+
     def keep_tables_in_range(rows: int, peak: float) -> None:
         peak = max(summed[1], peak)
-        if (summed[0] + rows) * peak > _BLOCK_SUM_LIMIT:
+        table_exp = 0 if tables is None else tables.max_factor_exp
+        if _sum_exceeds_limit(int(summed[0]) + rows, peak, table_exp):
             accumulator.release_tables()
         summed[0] += rows
         summed[1] = peak
@@ -1517,7 +1537,7 @@ def assemble_chunked_geometry(
             peak = _channel_peak(block_score, curvature[:, :filled])
             if tables is not None:
                 keep_tables_in_range(filled, peak)
-            if filled > chunk_rows and filled * peak > _BLOCK_SUM_LIMIT:
+            if filled > chunk_rows and _sum_exceeds_limit(filled, peak, block_factor_exp):
                 step = chunk_rows
         for piece in range(start, stop, step):
             end = min(piece + step, stop)
