@@ -241,23 +241,68 @@ def corp_decomposition(
 
 def _envelope_scale(
     curves: NDArray[np.float64], median: NDArray[np.float64], q: float, *, upper: bool
-) -> NDArray[np.float64]:
-    """Pointwise envelope scale on one side of ``median`` at quantile ``q``.
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Pointwise scale and anchor on one side of ``median`` at quantile ``q``.
 
     Myllymaki et al. (2017, *JRSS B* 79(2), arXiv:1307.0239, Remark 1 and Theorem 4.2) assume
-    no pointwise ties, so the tie rule is the implementer's choice. Where the order statistic
-    between ``median`` and ``q`` (``method="lower"`` above, ``method="higher"`` below) still
-    ties ``median``, the linearly interpolated ``q`` quantile sits between tied values and sets
-    a scale that no curve produced (a share of one curve's move set by the count of curves);
-    those points fall back to the curves' largest deviation on that side instead.
+    no pointwise ties, so the tie rule is chosen here. Where the order statistic between
+    ``median`` and ``q`` (``method="lower"`` above, ``method="higher"`` below) still ties
+    ``median``, the interpolated ``q`` quantile sets a scale no curve produced, so that point
+    uses the curves' extreme on that side as its anchor instead.
     """
     if upper:
         edge, extreme = np.quantile(curves, (q, 1.0), axis=0)
         bound = np.quantile(curves, q, axis=0, method="lower")
-        return np.where(bound > median, edge - median, extreme - median)
+        anchor = np.where(bound > median, edge, extreme)
+        return anchor - median, anchor
     edge, extreme = np.quantile(curves, (q, 0.0), axis=0)
     bound = np.quantile(curves, q, axis=0, method="higher")
-    return np.where(bound < median, median - edge, median - extreme)
+    anchor = np.where(bound < median, edge, extreme)
+    return median - anchor, anchor
+
+
+def _envelope_edge(
+    curves: NDArray[np.float64],
+    median: NDArray[np.float64],
+    spread: NDArray[np.float64],
+    anchor: NDArray[np.float64],
+    ratios: NDArray[np.float64],
+    scale: float,
+    *,
+    upper: bool,
+) -> NDArray[np.float64]:
+    """Reconstruct one band edge without float64 roundoff flipping ties at ``scale``.
+
+    Uses ``anchor`` directly at ``scale == 1`` (and bounds beyond it for ``scale > 1``), then
+    keeps every curve in ``curves`` with ratio ``<= scale`` inside and every curve with ratio
+    ``> scale`` strictly outside, preserving the intrinsic graphical interpretation.
+    """
+    live = spread > 0.0
+    if upper:
+        if scale == 1.0:
+            edge = np.where(live, anchor, median)
+        else:
+            edge = median + scale * spread
+            if scale > 1.0:
+                edge = np.maximum(edge, anchor)
+        inside = np.max(np.where(ratios <= scale, curves, -np.inf), axis=0)
+        outside = np.min(np.where(ratios > scale, curves, np.inf), axis=0)
+        edge = np.where(live, np.maximum(edge, inside), median)
+        return np.where(
+            live & np.isfinite(outside), np.minimum(edge, np.nextafter(outside, -np.inf)), edge
+        )
+    if scale == 1.0:
+        edge = np.where(live, anchor, median)
+    else:
+        edge = median - scale * spread
+        if scale > 1.0:
+            edge = np.minimum(edge, anchor)
+    inside = np.min(np.where(ratios <= scale, curves, np.inf), axis=0)
+    outside = np.max(np.where(ratios > scale, curves, -np.inf), axis=0)
+    edge = np.where(live, np.minimum(edge, inside), median)
+    return np.where(
+        live & np.isfinite(outside), np.maximum(edge, np.nextafter(outside, np.inf)), edge
+    )
 
 
 def directional_envelope(
@@ -290,15 +335,18 @@ def directional_envelope(
     curves = sims if observed is None else np.vstack([sims, np.asarray(observed)[None, :]])
     lo_q, mid_q, hi_q = _ENVELOPE_QUANTILES
     median = np.quantile(curves, mid_q, axis=0)
-    below = _envelope_scale(curves, median, lo_q, upper=False)
-    above = _envelope_scale(curves, median, hi_q, upper=True)
-    excess = sims - median
+    below, lo_anchor = _envelope_scale(curves, median, lo_q, upper=False)
+    above, hi_anchor = _envelope_scale(curves, median, hi_q, upper=True)
+    excess = curves - median
     with np.errstate(divide="ignore", invalid="ignore"):
         rise = np.where(above > 0.0, excess / above, 0.0)
         fall = np.where(below > 0.0, -excess / below, 0.0)
-    statistic = np.max(np.maximum(rise, fall), axis=1)
-    scale = monte_carlo_level(statistic, alpha=alpha, larger_is_extreme=True)
-    return median - scale * below, median + scale * above, float(scale)
+    n_sims = len(sims)
+    statistic = np.max(np.maximum(rise[:n_sims], fall[:n_sims]), axis=1)
+    scale = float(monte_carlo_level(statistic, alpha=alpha, larger_is_extreme=True))
+    lower = _envelope_edge(curves, median, below, lo_anchor, fall, scale, upper=False)
+    upper = _envelope_edge(curves, median, above, hi_anchor, rise, scale, upper=True)
+    return lower, upper, scale
 
 
 class _Steps:

@@ -557,6 +557,53 @@ def test_mean_reliability_scales_a_mostly_zero_count_step_by_its_redraws() -> No
     assert chart.upper[0] > top0
 
 
+def test_tied_extrema_at_unit_scale_never_flag_curves_at_the_cutoff() -> None:
+    """Exchangeable 100-curve binary books where 3 curves per step move to a common lower or
+    upper extremum, so 18 curves tie at Barnard's unit cutoff (``scale == 1``) and the strict
+    rank test flags ``0/100``. Reconstructing ``median - 1.0 * (median - minimum)`` or
+    ``median + 1.0 * (maximum - median)`` rounds 1 ulp inside the extremum (e.g.
+    ``0.03 - (0.03 - 0.01) > 0.01`` and ``0.05 + (0.21 - 0.05) < 0.21``), falsely flagging
+    12/100 on the lower book and 6/100 on the upper book. Preserving the exact anchor at unit
+    scale keeps every curve at the cutoff inside and pins the exact band edges."""
+    lower_base = np.array([3, 12, 40, 91, 95, 99])
+    lower_k = np.array([1, 4, 15, 41, 94, 98])
+    lower_hits = np.tile(lower_base, (100, 1))
+    for j, k in enumerate(lower_k):
+        lower_hits[3 * j : 3 * j + 3, j] = k
+    ys = (np.arange(100) < lower_hits[:, :, None]).reshape(100, -1).astype(float)
+    x = np.repeat(lower_base / 100.0, 100)
+    first = sg.mean_reliability(x, None, ys[0], replicates=np.delete(ys, 0, axis=0))
+    np.testing.assert_array_equal(first.lower, lower_k / 100.0)
+    outside = sum(
+        sg.mean_reliability(x, None, ys[i], replicates=np.delete(ys, i, axis=0)).outside > 0
+        for i in range(100)
+    )
+    assert outside == 0
+    curves = lower_hits / 100.0
+    lo, _, scale = directional_envelope(np.delete(curves, 0, axis=0), 0.05, curves[0])
+    assert scale == 1.0
+    np.testing.assert_array_equal(lo, lower_k / 100.0)
+
+    upper_base = np.array([5, 22, 31, 41, 92, 96])
+    upper_k = np.array([21, 30, 40, 91, 95, 99])
+    upper_hits = np.tile(upper_base, (100, 1))
+    for j, k in enumerate(upper_k):
+        upper_hits[3 * j : 3 * j + 3, j] = k
+    ys_u = (np.arange(100) < upper_hits[:, :, None]).reshape(100, -1).astype(float)
+    x_u = np.repeat(upper_base / 100.0, 100)
+    first_u = sg.mean_reliability(x_u, None, ys_u[0], replicates=np.delete(ys_u, 0, axis=0))
+    np.testing.assert_array_equal(first_u.upper, upper_k / 100.0)
+    outside_u = sum(
+        sg.mean_reliability(x_u, None, ys_u[i], replicates=np.delete(ys_u, i, axis=0)).outside > 0
+        for i in range(100)
+    )
+    assert outside_u == 0
+    curves_u = upper_hits / 100.0
+    _, hi_u, scale_u = directional_envelope(np.delete(curves_u, 0, axis=0), 0.05, curves_u[0])
+    assert scale_u == 1.0
+    np.testing.assert_array_equal(hi_u, upper_k / 100.0)
+
+
 def test_the_luck_line_reads_the_same_under_a_common_location() -> None:
     """Predictions, outcomes and 199 redraws all moved by 1e8. Each redraw's MCB is that of
     the rows as given, which exact rational arithmetic computes from their isotonic fits; the

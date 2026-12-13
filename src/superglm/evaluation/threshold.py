@@ -395,17 +395,20 @@ def _upper_envelope(
     excesses, so a null curve leaves the line with chance ``floor(alpha (s + 1)) / (s + 1)``.
     A point no curve rises at has its median as its line, and ``live`` is false.
     """
-    from superglm.evaluation.reliability import _envelope_scale
+    from superglm.evaluation.reliability import _envelope_edge, _envelope_scale
     from superglm.stats.bands import monte_carlo_level
 
     curves = np.vstack([sims, np.asarray(observed)[None, :]])
     median = np.quantile(curves, 0.5, axis=0)
-    above = _envelope_scale(curves, median, 1.0 - alpha, upper=True)
+    above, hi_anchor = _envelope_scale(curves, median, 1.0 - alpha, upper=True)
     live = above > 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
-        rise = np.where(live, (sims - median) / above, 0.0)
-    scale = monte_carlo_level(np.max(rise, axis=1), alpha=alpha, larger_is_extreme=True)
-    return median + scale * above, live, float(scale)
+        rise = np.where(live, (curves - median) / above, 0.0)
+    scale = float(
+        monte_carlo_level(np.max(rise[: len(sims)], axis=1), alpha=alpha, larger_is_extreme=True)
+    )
+    line = _envelope_edge(curves, median, above, hi_anchor, rise, scale, upper=True)
+    return line, live, scale
 
 
 class _Occurrences:
