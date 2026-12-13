@@ -467,35 +467,35 @@ def _accumulation_groups(plan: PredictorExecutionPlan, panel: PredictorPanel | N
     return [placeholder, *(plan.design.group_matrices[i] for i in panel.rest)]
 
 
-def _group_factor_exps(group) -> tuple[int, int, int]:
-    """``(proj_exp, b_signed_hi, s_signed_hi)`` for one group (active rows, <= 64 KiB scratch)."""
+def _group_factor_exps(group) -> tuple[bool, int, int, int]:
+    """``(can_project, proj_exp, b_signed_hi, s_signed_hi)`` for one group (<= 64 KiB scratch)."""
     if hasattr(group, "B_unique") and hasattr(group, "R_inv"):
         if _is_native_float64(group.B_unique) and _is_native_float64(group.R_inv):
             bounds = _support_table_bounds(group)
             if bounds is not None:
-                return bounds[1], bounds[2], bounds[3]
+                return bounds
             B = group.B_unique
             R = group.R_inv
             active = _active_support_rows(group, B.shape[0])
             _, b_hi, b_nz = _active_basis_bounds(B, active)
             r_lo, r_hi = _operand_exponent_bounds(R)
             if not b_nz or (r_lo == 0 and r_hi == 0):
-                return 0, 0, 0
+                return True, 0, 0, 0
             k_bits = (max(1, B.shape[1]) - 1).bit_length()
             b_signed = b_hi
             s_signed = b_hi + r_hi + k_bits
             raw = max(0, b_hi) + max(0, r_hi) + k_bits
-            return raw, b_signed, s_signed
-        return 0, 0, 0
+            return False, raw, b_signed, s_signed
+        return True, 0, 0, 0
     if isinstance(group, OrdinaryPanelGroupMatrix) and group._column_upper_bound is not None:
         u = max(0, group._column_upper_bound)
-        return u, u, u
+        return True, u, u, u
     if isinstance(group, DenseGroupMatrix):
         if _is_native_float64(group.M):
             _lo, hi = _operand_exponent_bounds(group.M)
             u = max(0, hi)
-            return u, u, u
-        return 0, 0, 0
+            return True, u, u, u
+        return True, 0, 0, 0
     if hasattr(group, "B") and hasattr(group, "R_inv"):
         data = getattr(group.B, "data", None)
         if _is_native_float64(data) and _is_native_float64(group.R_inv):
@@ -503,22 +503,24 @@ def _group_factor_exps(group) -> tuple[int, int, int]:
             _, r_hi = _operand_exponent_bounds(group.R_inv)
             k_bits = (max(1, group.R_inv.shape[0]) - 1).bit_length()
             u = max(0, b_hi) + max(0, r_hi) + k_bits
-            return u, b_hi, b_hi + r_hi + k_bits
-        return 0, 0, 0
-    return 1, 1, 1
+            return False, u, b_hi, b_hi + r_hi + k_bits
+        return True, 0, 0, 0
+    return True, 1, 1, 1
 
 
-def _pair_upper_exp(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+def _pair_upper_exp(a: tuple[bool, int, int, int], b: tuple[bool, int, int, int]) -> int:
     """Upper intermediate exponent across projected and raw chains of a group pair."""
+    if a[0] and b[0]:
+        return max(0, a[1] + b[1])
     return max(
         0,
-        a[0] + b[0],
-        a[1],
-        b[1],
         a[1] + b[1],
-        a[2] + b[1],
-        a[1] + b[2],
+        a[2],
+        b[2],
         a[2] + b[2],
+        a[3] + b[2],
+        a[2] + b[3],
+        a[3] + b[3],
     )
 
 
