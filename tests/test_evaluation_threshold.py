@@ -944,6 +944,28 @@ def test_a_threshold_where_most_curves_tie_does_not_set_the_luck_lines_scale():
     assert live[10] and line[10] == scale * 2e-6
 
 
+def test_tied_maxima_at_unit_scale_stay_inside_the_luck_line():
+    """40 exchangeable curves across 6 thresholds where 2 curves per threshold jump from the
+    tied median to a common maximum, so 12 curves tie at Barnard's unit cutoff (``scale == 1``)
+    and ``0/40`` exceed it. On pairs like ``(0.05, 0.21)`` and ``(0.41, 0.91)``,
+    ``median + 1.0 * (top - median)`` rounds strictly below ``top`` in float64 and falsely
+    flags 4/40 curves; preserving the exact anchor keeps the luck line at ``top`` and flags 0."""
+    from superglm.evaluation.threshold import _upper_envelope
+
+    base = np.array([5, 22, 31, 41, 92, 96]) / 100.0
+    tops = np.array([21, 30, 40, 91, 95, 99]) / 100.0
+    curves = np.tile(base, (40, 1))
+    for j, top in enumerate(tops):
+        curves[2 * j : 2 * j + 2, j] = top
+    outside = 0
+    for i, curve in enumerate(curves):
+        line, live, scale = _upper_envelope(np.delete(curves, i, axis=0), 0.05, curve)
+        assert scale == 1.0
+        np.testing.assert_array_equal(line, tops)
+        outside += bool(np.any(live & (curve > line)))
+    assert outside == 0
+
+
 def test_explicit_thresholds_integrate_the_area_and_the_split_by_one_rule():
     """A Bernoulli SuperGLM at probability 1/2 on fifty 0s and fifty 1s. At whole-number
     thresholds ``[0, 1]`` the counts are steps: the area is the CRPS, 1/4, and

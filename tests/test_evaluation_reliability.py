@@ -476,6 +476,134 @@ def test_the_rank_tests_share_of_exchangeable_curves_leaves_the_band() -> None:
     assert outside == 5
 
 
+def test_steps_where_most_curves_tie_do_not_set_the_bands_scale() -> None:
+    """199 redraws and an observed curve at 25 steps. At step 5, 195 of 200 curves tie at 0
+    and 5 redraws move up to [0.01..0.02]; at step 15, 195 of 200 tie at 1 and 5 other redraws
+    move down to [0.98..0.99]. The linear 97.5% / 2.5% quantiles sit 2.5% of the way from the
+    median to a mover, giving all 10 movers a scaled deviation >= 40 and setting Barnard's
+    10th-largest scale for the whole band to 40. Under the tie rule shared with
+    ``crps_by_threshold`` (Myllymaki et al. 2017, Remark 1 and Theorem 4.2), those directions
+    use the curves' largest deviation instead: the band everywhere else is the one read
+    without them, and at the tied steps it is the scale times the largest move. Once a 6th
+    mover lifts the ``method="lower"`` order statistic off the median, the quantile scale
+    resumes. Mutation check: the interpolated quantile alone gives scale == 40 and shrinks the
+    tied steps' scale by 40x."""
+    rng = np.random.default_rng(7)
+    sims = rng.standard_normal((199, 25)) * np.linspace(1.0, 2.0, 25)
+    observed = rng.standard_normal(25)
+    sims[:, 5], observed[5] = 0.0, 0.0
+    sims[:5, 5] = [0.01, 0.01, 0.01, 0.02, 0.02]
+    sims[:, 15], observed[15] = 1.0, 1.0
+    sims[5:10, 15] = [0.98, 0.98, 0.99, 0.99, 0.99]
+
+    lower, upper, scale = directional_envelope(sims, 0.05, observed)
+    rest = np.delete(np.arange(25), [5, 15])
+    alone_lo, alone_hi, scale_alone = directional_envelope(sims[:, rest], 0.05, observed[rest])
+
+    assert 1.0 < scale == scale_alone < 5.0
+    np.testing.assert_array_equal(lower[rest], alone_lo)
+    np.testing.assert_array_equal(upper[rest], alone_hi)
+    assert lower[5] == 0.0 and upper[5] == scale * 0.02
+    assert upper[15] == 1.0 and lower[15] == 1.0 - scale * (1.0 - 0.98)
+
+    # Negation symmetry: upper and lower tie rules mirror each other.
+    neg_lo, neg_hi, neg_scale = directional_envelope(-sims, 0.05, -observed)
+    assert neg_scale == pytest.approx(scale, rel=16 * U, abs=0)
+    np.testing.assert_allclose(neg_lo, -upper, rtol=16 * U, atol=16 * U)
+    np.testing.assert_allclose(neg_hi, -lower, rtol=16 * U, atol=16 * U)
+
+    # Once 6 curves move above the median, method="lower" at 0.975 is strictly above median,
+    # so the quantile scale (0.01) is used rather than the largest move (0.05).
+    sims_six = sims.copy()
+    sims_six[:6, 5] = [0.01, 0.01, 0.01, 0.01, 0.02, 0.05]
+    _, upper_six, scale_six = directional_envelope(sims_six, 0.05, observed)
+    assert upper_six[5] == pytest.approx(scale_six * 0.01, rel=16 * U, abs=0)
+
+
+def test_mean_reliability_scales_a_mostly_zero_count_step_by_its_redraws() -> None:
+    """A low-rate Poisson book whose first step ties at 0 in 195 of 200 curves (199 redraws plus
+    observed) with 5 nonzero redraws. The interpolated 97.5% quantile is 2.5% of the smallest
+    nonzero redraw, placing the unfixed upper band 24x below every nonzero redraw; the tie rule
+    scales step 0 by the largest redraw height instead."""
+    from superglm.evaluation._isotonic import PooledIsotonic
+    from superglm.evaluation.reliability import _Steps
+
+    rng = np.random.default_rng(109)
+    mean = np.concatenate([np.full(500, 5e-5), rng.gamma(2.0, 0.05, 1500)])
+    counts = rng.poisson(mean).astype(float)
+    chart = sg.mean_reliability(
+        mean,
+        None,
+        counts,
+        score="poisson",
+        sampler=lambda r: r.poisson(mean).astype(float),
+        n_redraws=199,
+        seed=9,
+    )
+    pooled = PooledIsotonic(mean, np.ones(len(mean)))
+    fit = pooled.fit(counts)
+    steps = _Steps(pooled, fit)
+    draw_rng = np.random.default_rng(9)
+    sims = np.empty((199, len(steps.starts)))
+    for i in range(199):
+        sims[i] = pooled.fit(draw_rng.poisson(mean).astype(float)).groups[steps.representative]
+
+    curves0 = np.append(sims[:, 0], fit.block_values[0])
+    assert np.count_nonzero(curves0 == 0.0) == 195
+    top0 = float(np.max(curves0))
+    _, _, scale = directional_envelope(sims, 0.05, fit.block_values)
+    assert chart.lower[0] == 0.0
+    assert chart.upper[0] == pytest.approx(scale * top0, rel=16 * U, abs=0)
+    assert chart.upper[0] > top0
+
+
+def test_tied_extrema_at_unit_scale_never_flag_curves_at_the_cutoff() -> None:
+    """Exchangeable 100-curve binary books where 3 curves per step move to a common lower or
+    upper extremum, so 18 curves tie at Barnard's unit cutoff (``scale == 1``) and the strict
+    rank test flags ``0/100``. Reconstructing ``median - 1.0 * (median - minimum)`` or
+    ``median + 1.0 * (maximum - median)`` rounds 1 ulp inside the extremum (e.g.
+    ``0.03 - (0.03 - 0.01) > 0.01`` and ``0.05 + (0.21 - 0.05) < 0.21``), falsely flagging
+    12/100 on the lower book and 6/100 on the upper book. Preserving the exact anchor at unit
+    scale keeps every curve at the cutoff inside and pins the exact band edges."""
+    lower_base = np.array([3, 12, 40, 91, 95, 99])
+    lower_k = np.array([1, 4, 15, 41, 94, 98])
+    lower_hits = np.tile(lower_base, (100, 1))
+    for j, k in enumerate(lower_k):
+        lower_hits[3 * j : 3 * j + 3, j] = k
+    ys = (np.arange(100) < lower_hits[:, :, None]).reshape(100, -1).astype(float)
+    x = np.repeat(lower_base / 100.0, 100)
+    first = sg.mean_reliability(x, None, ys[0], replicates=np.delete(ys, 0, axis=0))
+    np.testing.assert_array_equal(first.lower, lower_k / 100.0)
+    outside = sum(
+        sg.mean_reliability(x, None, ys[i], replicates=np.delete(ys, i, axis=0)).outside > 0
+        for i in range(100)
+    )
+    assert outside == 0
+    curves = lower_hits / 100.0
+    lo, _, scale = directional_envelope(np.delete(curves, 0, axis=0), 0.05, curves[0])
+    assert scale == 1.0
+    np.testing.assert_array_equal(lo, lower_k / 100.0)
+
+    upper_base = np.array([5, 22, 31, 41, 92, 96])
+    upper_k = np.array([21, 30, 40, 91, 95, 99])
+    upper_hits = np.tile(upper_base, (100, 1))
+    for j, k in enumerate(upper_k):
+        upper_hits[3 * j : 3 * j + 3, j] = k
+    ys_u = (np.arange(100) < upper_hits[:, :, None]).reshape(100, -1).astype(float)
+    x_u = np.repeat(upper_base / 100.0, 100)
+    first_u = sg.mean_reliability(x_u, None, ys_u[0], replicates=np.delete(ys_u, 0, axis=0))
+    np.testing.assert_array_equal(first_u.upper, upper_k / 100.0)
+    outside_u = sum(
+        sg.mean_reliability(x_u, None, ys_u[i], replicates=np.delete(ys_u, i, axis=0)).outside > 0
+        for i in range(100)
+    )
+    assert outside_u == 0
+    curves_u = upper_hits / 100.0
+    _, hi_u, scale_u = directional_envelope(np.delete(curves_u, 0, axis=0), 0.05, curves_u[0])
+    assert scale_u == 1.0
+    np.testing.assert_array_equal(hi_u, upper_k / 100.0)
+
+
 def test_the_luck_line_reads_the_same_under_a_common_location() -> None:
     """Predictions, outcomes and 199 redraws all moved by 1e8. Each redraw's MCB is that of
     the rows as given, which exact rational arithmetic computes from their isotonic fits; the

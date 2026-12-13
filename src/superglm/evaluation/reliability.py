@@ -239,39 +239,114 @@ def corp_decomposition(
 # --------------------------------------------------------------------------- #
 
 
+def _envelope_scale(
+    curves: NDArray[np.float64], median: NDArray[np.float64], q: float, *, upper: bool
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Pointwise scale and anchor on one side of ``median`` at quantile ``q``.
+
+    Myllymaki et al. (2017, *JRSS B* 79(2), arXiv:1307.0239, Remark 1 and Theorem 4.2) assume
+    no pointwise ties, so the tie rule is chosen here. Where the order statistic between
+    ``median`` and ``q`` (``method="lower"`` above, ``method="higher"`` below) still ties
+    ``median``, the interpolated ``q`` quantile sets a scale no curve produced, so that point
+    uses the curves' extreme on that side as its anchor instead.
+    """
+    if upper:
+        edge, extreme = np.quantile(curves, (q, 1.0), axis=0)
+        bound = np.quantile(curves, q, axis=0, method="lower")
+        anchor = np.where(bound > median, edge, extreme)
+        return anchor - median, anchor
+    edge, extreme = np.quantile(curves, (q, 0.0), axis=0)
+    bound = np.quantile(curves, q, axis=0, method="higher")
+    anchor = np.where(bound < median, edge, extreme)
+    return median - anchor, anchor
+
+
+def _envelope_edge(
+    curves: NDArray[np.float64],
+    median: NDArray[np.float64],
+    spread: NDArray[np.float64],
+    anchor: NDArray[np.float64],
+    ratios: NDArray[np.float64],
+    scale: float,
+    *,
+    upper: bool,
+) -> NDArray[np.float64]:
+    """Reconstruct one band edge without float64 roundoff flipping ties at ``scale``.
+
+    Uses ``anchor`` directly at ``scale == 1`` (and bounds beyond it for ``scale > 1``), then
+    keeps every curve in ``curves`` with ratio ``<= scale`` inside and every curve with ratio
+    ``> scale`` strictly outside, preserving the intrinsic graphical interpretation.
+    """
+    live = spread > 0.0
+    if upper:
+        if scale == 1.0:
+            edge = np.where(live, anchor, median)
+        else:
+            edge = median + scale * spread
+            if scale > 1.0:
+                edge = np.maximum(edge, anchor)
+        inside = np.max(np.where(ratios <= scale, curves, -np.inf), axis=0)
+        outside = np.min(np.where(ratios > scale, curves, np.inf), axis=0)
+        edge = np.where(live, np.maximum(edge, inside), median)
+        return np.where(
+            live & np.isfinite(outside), np.minimum(edge, np.nextafter(outside, -np.inf)), edge
+        )
+    if scale == 1.0:
+        edge = np.where(live, anchor, median)
+    else:
+        edge = median - scale * spread
+        if scale > 1.0:
+            edge = np.minimum(edge, anchor)
+    inside = np.min(np.where(ratios <= scale, curves, np.inf), axis=0)
+    outside = np.max(np.where(ratios > scale, curves, -np.inf), axis=0)
+    edge = np.where(live, np.minimum(edge, inside), median)
+    return np.where(
+        live & np.isfinite(outside), np.maximum(edge, np.nextafter(outside, np.inf)), edge
+    )
+
+
 def directional_envelope(
     sims: NDArray[np.float64], alpha: float, observed: NDArray[np.float64] | None = None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
     """The whole-graph band of replicate curves ``sims`` (replicates by points) for the curve
     ``observed``, ranked among them.
 
-    Myllymaki et al. (2017), eqs. 18 and 22: each point is scaled by the 2.5% and 97.5%
-    quantiles of its ``s + 1`` curves about their median; a curve's statistic is its largest
-    scaled deviation; the scale ``u`` is Barnard's rank of the replicates' statistics. The
-    observed curve is one of the ``s + 1`` (their Remark 2), so the statistics are exchangeable
-    and a curve of the null leaves the band with chance ``floor(alpha (s + 1)) / (s + 1)``: the
-    rank test's level. Scaled by the replicates alone, each replicate shapes its own quantiles
-    and the observed curve does not, and the band flags more often (9% at 99 replicates).
-    Discrete curves can sit on their median at a quantile while a few still move past it; there
-    a direction's width is the largest such move, so every statistic is finite and a curve lies
-    outside the band exactly when its statistic exceeds ``u`` (their intrinsic graphical
+    Myllymaki et al. (2017, *JRSS B* 79(2), arXiv:1307.0239), eqs. 18 and 22: each point is
+    scaled by the 2.5% and 97.5% quantiles of its ``s + 1`` curves about their median; a
+    curve's statistic is its largest scaled deviation; the scale ``u`` is Barnard's rank of
+    the replicates' statistics. The observed curve is one of the ``s + 1`` (their Remark 2),
+    so the statistics are exchangeable and a curve of the null leaves the band with chance
+    ``floor(alpha (s + 1)) / (s + 1)``: the rank test's level. Scaled by the replicates alone,
+    each replicate shapes its own quantiles and the observed curve does not, and the band
+    flags more often (9% at 99 replicates).
+
+    Myllymaki et al. (2017, Remark 1 and Theorem 4.2) assume no pointwise ties, so a tie rule
+    is chosen here (shared with :func:`superglm.evaluation.threshold._upper_envelope`): where
+    the order statistic on the median side of a scaling quantile (``method="lower"`` for
+    97.5%, ``method="higher"`` for 2.5%) still ties the median, the interpolated quantile sits
+    between tied values and would set a scale no curve produced, so that direction uses the
+    curves' largest deviation instead. Every statistic is then finite and a curve lies outside
+    the band exactly when its statistic exceeds ``u`` (their intrinsic graphical
     interpretation). A point no curve moves from in a direction has the median as that edge.
     Without ``observed`` the band is the replicates' own.
     """
     from superglm.stats.bands import monte_carlo_level
 
     curves = sims if observed is None else np.vstack([sims, np.asarray(observed)[None, :]])
-    lo_q, median, hi_q = np.quantile(curves, _ENVELOPE_QUANTILES, axis=0)
+    lo_q, mid_q, hi_q = _ENVELOPE_QUANTILES
+    median = np.quantile(curves, mid_q, axis=0)
+    below, lo_anchor = _envelope_scale(curves, median, lo_q, upper=False)
+    above, hi_anchor = _envelope_scale(curves, median, hi_q, upper=True)
     excess = curves - median
-    below = np.where(lo_q < median, median - lo_q, np.max(-excess, axis=0, initial=0.0))
-    above = np.where(hi_q > median, hi_q - median, np.max(excess, axis=0, initial=0.0))
-    excess = excess[: len(sims)]
     with np.errstate(divide="ignore", invalid="ignore"):
         rise = np.where(above > 0.0, excess / above, 0.0)
         fall = np.where(below > 0.0, -excess / below, 0.0)
-    statistic = np.max(np.maximum(rise, fall), axis=1)
-    scale = monte_carlo_level(statistic, alpha=alpha, larger_is_extreme=True)
-    return median - scale * below, median + scale * above, float(scale)
+    n_sims = len(sims)
+    statistic = np.max(np.maximum(rise[:n_sims], fall[:n_sims]), axis=1)
+    scale = float(monte_carlo_level(statistic, alpha=alpha, larger_is_extreme=True))
+    lower = _envelope_edge(curves, median, below, lo_anchor, fall, scale, upper=False)
+    upper = _envelope_edge(curves, median, above, hi_anchor, rise, scale, upper=True)
+    return lower, upper, scale
 
 
 class _Steps:
