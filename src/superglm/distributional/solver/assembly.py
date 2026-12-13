@@ -17,6 +17,8 @@ from superglm._group_matrix._group_matrix_algebra import (
     _active_basis_bounds,
     _active_support_rows,
     _BlockWeightCache,
+    _cross_gram,
+    _has_nonfinite,
     _is_native_float64,
     _operand_exponent_bounds,
     _pass_table,
@@ -445,8 +447,8 @@ def _panel_column_upper(plan: PredictorExecutionPlan, panel: PredictorPanel) -> 
         if isinstance(group, DenseGroupMatrix):
             if not _is_native_float64(group.M):
                 return -1
-            _lo, hi = _operand_exponent_bounds(group.M)
-            if hi >= 1024:
+            lo, hi = _operand_exponent_bounds(group.M)
+            if _has_nonfinite(group.M, lo, hi):
                 return -1
             upper = max(upper, max(0, hi))
         else:
@@ -520,25 +522,20 @@ def _pair_upper_exp(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
     )
 
 
-def layout_channel_factor_exps(
+def layout_pair_factor_exps(
     layout: StackedLayout, panels: tuple[PredictorPanel | None, ...]
-) -> tuple[int, ...]:
-    """Largest cross-pair factor intermediate exponent per packed curvature channel."""
+) -> dict[tuple[int, int, int], int]:
+    """Cross-pair factor intermediate exponent for each ``(channel, left, right)`` pair."""
     plans = _grouped_predictor_plans(layout)
     groups = [_accumulation_groups(plan, panel) for plan, panel in zip(plans, panels, strict=True)]
     exps = [[_group_factor_exps(g) for g in pred_groups] for pred_groups in groups]
-    for idx, (plan, panel) in enumerate(zip(plans, panels, strict=True)):
-        if plan.intercept and panel is None:
-            exps[idx].append((1, 1, 1))
-    channel_exps: list[int] = []
-    for left, right in packed_pairs(len(plans)):
-        max_exp = 0
+    pair_exps: dict[tuple[int, int, int], int] = {}
+    for channel, (left, right) in enumerate(packed_pairs(len(plans))):
         for i, a in enumerate(exps[left]):
             start_j = i + 1 if left == right else 0
             for j in range(start_j, len(exps[right])):
-                max_exp = max(max_exp, _pair_upper_exp(a, exps[right][j]))
-        channel_exps.append(max_exp)
-    return tuple(channel_exps)
+                pair_exps[(channel, i, j)] = _pair_upper_exp(a, exps[right][j])
+    return pair_exps
 
 
 def _channel_group_pairs(pairs, groups):
@@ -747,17 +744,18 @@ class GroupedGeometryAccumulator:
         curvature: NDArray,
         *,
         beside: BlockTask | None = None,
-        channel_indices: tuple[int, ...] | None = None,
-        count_channels: bool = True,
+        skip_pairs: frozenset[tuple[int, int, int]] = frozenset(),
     ) -> None:
-        """Accumulate one row block's score and curvature channels.
+        """Accumulate one row block's score and every curvature channel.
 
         ``curvature`` holds one row vector per canonical packed channel. The
-        group-pair blocks of the selected channels, the block's score products
-        and ``beside`` (another product of the caller's over the block's rows)
-        run as one queue (``run_block_tasks``), on the pool when their work
+        group-pair blocks of every channel, the block's score products and
+        ``beside`` (another product of the caller's over the block's rows) run
+        as one queue (``run_block_tasks``), on the pool when their work
         warrants it; each channel's block is the one
         :meth:`add_curvature_channel` adds. ``score_eta`` None adds no score.
+        Pairs in ``skip_pairs`` are omitted so the caller can contract them on
+        smaller row pieces without splitting safe pairs in the same channel.
         """
         plan_tuple = self._validated_plans(plans)
         score = None if score_eta is None else self._validated_score(plan_tuple, score_eta)
@@ -767,9 +765,7 @@ class GroupedGeometryAccumulator:
             raise ValueError(f"chunk curvature channels must be finite with shape {expected}")
         tasks: list = []
         finishers = []
-        active_channels = range(len(self._pairs)) if channel_indices is None else channel_indices
-        for channel_index in active_channels:
-            left_index, right_index = self._pairs[channel_index]
+        for channel_index, (left_index, right_index) in enumerate(self._pairs):
             weights = channels[channel_index]
             if left_index == right_index:
                 channel_tasks, finish = plan_tuple[left_index].diagonal_tasks(
@@ -782,7 +778,7 @@ class GroupedGeometryAccumulator:
             for task in channel_tasks:
                 task.index = len(tasks)
                 tasks.append(task)
-            finishers.append((channel_index, finish))
+            finishers.append(finish)
         n_rows = plan_tuple[0].design.n
         side = [] if beside is None else [beside]
         if score is not None:
@@ -802,7 +798,16 @@ class GroupedGeometryAccumulator:
         for task in side:
             task.index = len(tasks)
             tasks.append(task)
-        add_table = None if self._tables is None else self._tables.add
+        base_add = None if self._tables is None else self._tables.add
+        if skip_pairs:
+
+            def add_table(key, gm_i, gm_j, W, cache) -> bool:
+                if key in skip_pairs:
+                    return True
+                return False if base_add is None else base_add(key, gm_i, gm_j, W, cache)
+
+        else:
+            add_table = base_add
         run_block_tasks(
             tasks,
             _BlockWeightCache(None, self._factors, add_table),
@@ -810,8 +815,30 @@ class GroupedGeometryAccumulator:
             dispatch_bound=True,
             row_visits=True,
         )
-        for channel_index, finish in finishers:
-            self._place_channel(channel_index, finish(), count=count_channels)
+        for channel_index, finish in enumerate(finishers):
+            self._place_channel(channel_index, finish())
+
+    def add_pair_block(
+        self,
+        plans: tuple[PredictorExecutionPlan, ...],
+        key: tuple[int, int, int],
+        weights: NDArray,
+    ) -> None:
+        """Contract one cross-group pair ``(channel, left, right)`` on a row piece."""
+        channel_index, left_group, right_group = key
+        left_index, right_index = self._pairs[channel_index]
+        gm_i = plans[left_index].design.group_matrices[left_group]
+        gm_j = plans[right_index].design.group_matrices[right_group]
+        block = _cross_gram(
+            gm_i,
+            gm_j,
+            np.asarray(weights, dtype=np.float64),
+            _BlockWeightCache(None, self._factors),
+        )
+        rows = self._group_columns[left_index][left_group]
+        columns = self._group_columns[right_index][right_group]
+        self._curvature[rows, columns] += block
+        self._curvature[columns, rows] += block.T
 
     def add_joint_rows(self, start: int, stop: int, stack: NDArray) -> None:
         """Add rows ``[start, stop)`` to the joint tables; ``stack``'s columns hold their channels.
@@ -844,15 +871,14 @@ class GroupedGeometryAccumulator:
         )
         joint.release()
 
-    def _place_channel(self, channel_index: int, block: NDArray, *, count: bool = True) -> None:
+    def _place_channel(self, channel_index: int, block: NDArray) -> None:
         left_index, right_index = self._pairs[channel_index]
         left_state = self._layout.predictors[left_index]
         right_state = self._layout.predictors[right_index]
         add_block(
             self._curvature, left_state.coefficient_slice, right_state.coefficient_slice, block
         )
-        if count:
-            self._channel_chunks[channel_index] += 1
+        self._channel_chunks[channel_index] += 1
 
     def release_tables(
         self, predicate: Callable[[tuple[int, ...], int], bool] | None = None

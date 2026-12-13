@@ -385,9 +385,13 @@ class PassTables:
         """Whether no kept tables remain."""
         return not self._entries
 
+    def keeps(self, key: tuple[int, ...]) -> bool:
+        """Whether ``key`` currently has a kept pass table."""
+        return key in self._entries
+
     def reserve(self, key, gm_i, gm_j) -> None:
         """Keep a table for ``key``'s block ``X_i' W X_j`` if the pair has one that fits."""
-        table = _pass_table(gm_i, gm_j)
+        table = _pass_table(gm_i, gm_j, max_bytes=self._remaining)
         if table is not None and table[0] <= self._remaining:
             self._remaining -= table[0]
             self._entries[key] = [None, table[1], table[2], table[3], table[4]]
@@ -437,8 +441,13 @@ class PassTables:
             yield key, contract(table, cache)
 
 
+def _has_nonfinite(values: NDArray, lo: int, hi: int) -> bool:
+    """Whether ``values`` contains inf/NaN without rejecting finite last-binade values."""
+    return lo == -1024 and hi == 1024 and not bool(np.all(np.isfinite(values)))
+
+
 def _active_support_rows(gm, n_bins: int) -> NDArray | slice | None:
-    """Active bin indices for ``gm`` as ``None`` (all), a contiguous ``slice``, or sorted array."""
+    """Active bin selector for ``gm``: ``None`` (all), contiguous ``slice``, or bool mask."""
     if n_bins <= 0:
         return None
     bin_idx = getattr(gm, "bin_idx", None)
@@ -457,7 +466,7 @@ def _active_support_rows(gm, n_bins: int) -> NDArray | slice | None:
     last = n_bins - 1 - int(np.argmax(seen[::-1]))
     if count == last - first + 1:
         return slice(first, last + 1)
-    return np.flatnonzero(seen)
+    return seen
 
 
 def _active_basis_bounds(B: NDArray, active: NDArray | slice | None) -> tuple[int, int, bool]:
@@ -471,6 +480,7 @@ def _active_basis_bounds(B: NDArray, active: NDArray | slice | None) -> tuple[in
             return 0, 0, False
         lo, hi = _operand_exponent_bounds(view)
         return lo, hi, bool(lo != 0 or hi != 0)
+    is_mask = active.dtype == np.bool_
     n_rows = int(active.size)
     if n_rows == 0:
         return 0, 0, False
@@ -479,9 +489,16 @@ def _active_basis_bounds(B: NDArray, active: NDArray | slice | None) -> tuple[in
     b_hi = 0
     any_nz = False
     for start in range(0, n_rows, chunk_rows):
-        chunk = B[active[start : start + chunk_rows]]
+        stop = min(start + chunk_rows, n_rows)
+        if is_mask:
+            sub_idx = np.flatnonzero(active[start:stop])
+            if sub_idx.size == 0:
+                continue
+            chunk = B[start + sub_idx]
+        else:
+            chunk = B[active[start:stop]]
         lo, hi = _operand_exponent_bounds(chunk)
-        if hi >= 1024:
+        if _has_nonfinite(chunk, lo, hi):
             return -1024, 1024, True
         if lo != 0 or hi != 0:
             if not any_nz:
@@ -501,21 +518,35 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
         return None
     b_full_raw_lo, b_full_raw_hi = _operand_exponent_bounds(B)
     r_raw_lo, r_raw_hi = _operand_exponent_bounds(R)
-    if b_full_raw_hi >= 1024 or r_raw_hi >= 1024:
+    if _has_nonfinite(B, b_full_raw_lo, b_full_raw_hi) or _has_nonfinite(R, r_raw_lo, r_raw_hi):
         return None
-    active = _active_support_rows(gm, B.shape[0])
-    b_act_lo, b_act_hi, b_nz = _active_basis_bounds(B, active)
-    if b_act_hi >= 1024:
-        return None
-    if not b_nz or (r_raw_lo == 0 and r_raw_hi == 0):
+    if (b_full_raw_lo == 0 and b_full_raw_hi == 0) or (r_raw_lo == 0 and r_raw_hi == 0):
         return True, 0, 0, 0
     k_bits = (max(1, B.shape[1]) - 1).bit_length()
-    b_signed = b_act_hi
-    s_signed = b_act_hi + r_raw_hi + k_bits
     b_full_lo = min(0, b_full_raw_lo)
     b_full_hi = max(0, b_full_raw_hi) + (max(1, B.shape[0]) - 1).bit_length() + k_bits
     r_lo, r_hi = _cross_operand_bounds(R)
     can_project = b_full_lo + r_lo >= -1022 and b_full_hi + r_hi <= 1022
+    # Ordinary-range full factors need no active-row mask or projection scan (O(1) memory).
+    if (
+        can_project
+        and b_full_lo >= -128
+        and max(0, b_full_raw_hi) + k_bits <= 128
+        and r_lo >= -128
+        and r_hi <= 128
+    ):
+        b_signed = b_full_raw_hi
+        s_signed = b_full_raw_hi + r_raw_hi + k_bits
+        raw_exp = max(0, b_full_raw_hi) + max(0, r_raw_hi) + k_bits
+        return True, raw_exp, b_signed, s_signed
+    active = _active_support_rows(gm, B.shape[0])
+    b_act_lo, b_act_hi, b_nz = _active_basis_bounds(B, active)
+    if _has_nonfinite(B, b_act_lo, b_act_hi):
+        return None
+    if not b_nz:
+        return True, 0, 0, 0
+    b_signed = b_act_hi
+    s_signed = b_act_hi + r_raw_hi + k_bits
     if not can_project:
         return False, max(0, b_signed, s_signed), b_signed, s_signed
     b_act_cross_lo = min(0, b_act_lo)
@@ -523,6 +554,7 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
     if b_act_cross_lo >= -128 and b_act_cross_hi <= 128 and r_lo >= -128 and r_hi <= 128:
         raw_exp = max(0, b_act_hi) + max(0, r_raw_hi) + k_bits
         return True, raw_exp, b_signed, s_signed
+    is_mask = isinstance(active, np.ndarray) and active.dtype == np.bool_
     n_rows = (
         B.shape[0]
         if active is None
@@ -538,11 +570,16 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
             b_slice = B[start:stop]
         elif isinstance(active, slice):
             b_slice = B[active.start + start : active.start + stop]
+        elif is_mask:
+            sub_idx = np.flatnonzero(active[start:stop])
+            if sub_idx.size == 0:
+                continue
+            b_slice = B[start + sub_idx]
         else:
             b_slice = B[active[start:stop]]
         sub = b_slice @ R
         lo, hi = _operand_exponent_bounds(sub)
-        if hi >= 1024:
+        if _has_nonfinite(sub, lo, hi):
             return None
         if lo != 0 or hi != 0:
             s_hi = hi if not any_nz else max(s_hi, hi)
@@ -570,14 +607,14 @@ def _other_column_upper(other) -> int | None:
     if isinstance(other, DenseGroupMatrix):
         if not _is_native_float64(other.M):
             return None
-        _lo, hi = _operand_exponent_bounds(other.M)
-        if hi >= 1024:
+        lo, hi = _operand_exponent_bounds(other.M)
+        if _has_nonfinite(other.M, lo, hi):
             return None
         return max(0, hi)
     return None
 
 
-def _pass_table(gm_i, gm_j):
+def _pass_table(gm_i, gm_j, *, max_bytes: int | None = None):
     """``(bytes, add, contract, width, factor_exp)`` of the pair's pass table, or None.
 
     ``width`` is the support columns its contraction multiplies the table by, for
@@ -588,16 +625,18 @@ def _pass_table(gm_i, gm_j):
         if _pass_table_pair(disc, other):
             if not _agg_by_bin_fits(other, disc.n_bins):
                 return None
+            nbytes = 8 * int(disc.n_bins) * _agg_by_bin_width(other)
+            if max_bytes is not None and nbytes > max_bytes:
+                return None
             disc_bounds = _support_table_bounds(disc)
             other_upper = _other_column_upper(other)
             if disc_bounds is None or other_upper is None:
                 return None
             can_proj, proj_exp, b_signed, s_signed = disc_bounds
-            disc_exp = proj_exp if can_proj else max(0, b_signed, s_signed)
-            factor_exp = disc_exp + other_upper
-            if factor_exp > 1022:
-                return None
-            nbytes = 8 * int(disc.n_bins) * _agg_by_bin_width(other)
+            if can_proj:
+                factor_exp = proj_exp + other_upper
+            else:
+                factor_exp = max(0, b_signed, s_signed) + other_upper
             # Every block's aggregate has the admitted shape.
             aggregate = (
                 (lambda d, o, W, cache: _level_panel_table(d, o, W))
@@ -614,6 +653,9 @@ def _pass_table(gm_i, gm_j):
     kind = _joint_table_kind(gm_i, gm_j)
     if kind is None:
         return None
+    nbytes = 8 * int(gm_i.n_bins) * int(gm_j.n_bins)
+    if max_bytes is not None and nbytes > max_bytes:
+        return None
     bi = _support_table_bounds(gm_i)
     bj = _support_table_bounds(gm_j)
     if bi is None or bj is None:
@@ -623,9 +665,6 @@ def _pass_table(gm_i, gm_j):
         factor_exp = bi[1] + bj[1]
     else:
         factor_exp = _raw_pair_exp(bi[2], bi[3], bj[2], bj[3])
-    if factor_exp > 1022:
-        return None
-    nbytes = 8 * int(gm_i.n_bins) * int(gm_j.n_bins)
     return (
         nbytes,
         partial(_add_joint, kind),
@@ -674,59 +713,56 @@ def _add_by_bin(transposed: bool, aggregate, table, gm_i, gm_j, W: NDArray, cach
 def _table_projects(cache, table: NDArray, *gms) -> bool:
     """Whether a pass table contracts with its supports projected, ``S = B R``.
 
-    Each ``S`` must form in range, bounded by its ``B`` and ``R``, and ``S' T``
-    or ``S_i' H S_j`` must not overflow, bounded by the ``S`` and the table
-    themselves. The table's low exponents, which cancellation across blocks can
-    push far below any block's, do not refuse it. Underflow then costs at most
-    2**-1075 absolute per product of ``S' T``; in ``S_i' H S_j`` the underflowed
-    ``S_i' H`` is rescaled by ``S_j``, at most ``n_bins * 2**-1075 * max|S_j|``,
-    which by per-row PSD weights shows beside the diagonal blocks only when a
-    channel's summed weights, or ``S_i``'s own diagonal block, sit near or below
-    2**-1022. The raw chain lets ``R`` rescale it too.
+    Each ``S`` must form in range, bounded by its ``B`` and ``R``, and the table
+    must be finite. Both :func:`_contract_projected_by_bin` and
+    :func:`_contract_projected_joint` equilibrate by exact powers of two whenever
+    the direct product could overflow or suffer amplified underflow, avoiding
+    reassociation through uncancelled raw factors.
     """
-    table_lo, upper = _cross_operand_bounds(table)
-    supports = []
-    ranges = []
+    table_lo, table_max_exp = _operand_exponent_bounds(table)
+    if _has_nonfinite(table, table_lo, table_max_exp):
+        return False
     for gm in gms:
         factors = (gm.B_unique, gm.R_inv)
         if not _cross_factors_in_range(*factors, cache=cache, support_factors=factors):
             return False
-        support = cache.solver_support(gm)
-        bounds = cache.support_range(support)
-        upper += bounds[1]
-        supports.append(support)
-        ranges.append(bounds)
-    if upper > 1022:
-        return False
-    if len(ranges) == 2:
-        s_j_mag = max(0, _operand_exponent_bounds(supports[1])[1] - 1)
-        if (
-            ranges[0][0] < 0
-            and s_j_mag > 0
-            and ranges[0][0] + table_lo < -1022
-            and s_j_mag - 1075 > table_lo - 53
-        ):
-            # Only decline projection when every multiplication of the raw
-            # fallback ``R_0' (B_0' H B_1) R_1`` stays finite and does not
-            # underflow any nonzero histogram cell or raw intermediate.
-            b_lo_0, b_hi_0 = _cross_operand_bounds(gms[0].B_unique)
-            _, b_hi_1 = _cross_operand_bounds(gms[1].B_unique)
-            _, r_hi_0 = _cross_operand_bounds(gms[0].R_inv)
-            _, r_hi_1 = _cross_operand_bounds(gms[1].R_inv)
-            b_raw_lo_0, _ = _operand_exponent_bounds(gms[0].B_unique)
-            b_raw_lo_1, _ = _operand_exponent_bounds(gms[1].B_unique)
-            r_raw_lo_0, _ = _operand_exponent_bounds(gms[0].R_inv)
-            table_raw_lo, table_max_exp = _operand_exponent_bounds(table)
-            table_hi = table_max_exp + sum((max(1, size) - 1).bit_length() for size in table.shape)
-            if (
-                b_lo_0 > ranges[0][0]
-                and b_raw_lo_0 + table_raw_lo >= -1022
-                and b_raw_lo_0 + table_raw_lo + b_raw_lo_1 >= -1022
-                and b_raw_lo_0 + table_raw_lo + b_raw_lo_1 + r_raw_lo_0 >= -1022
-                and b_hi_0 + b_hi_1 + table_hi + r_hi_0 + r_hi_1 <= 1022
-            ):
-                return False
     return True
+
+
+def _contract_projected_by_bin(S: NDArray, table: NDArray, s_range: tuple[int, int]) -> NDArray:
+    """Compute ``S' table`` without intermediate overflow when ``S`` is projected."""
+    _s_lo, s_hi = s_range
+    t_lo, t_hi = _operand_exponent_bounds(table)
+    if (t_lo == 0 and t_hi == 0) or S.size == 0 or table.size == 0:
+        return np.zeros((S.shape[1], table.shape[1]), dtype=np.float64)
+    n_bits = (max(1, S.shape[0]) - 1).bit_length()
+    if s_hi + t_hi + n_bits <= 1022:
+        return S.T @ table
+    row_nz = np.any(S != 0.0, axis=1) & np.any(table != 0.0, axis=1)
+    if not np.any(row_nz):
+        return np.zeros((S.shape[1], table.shape[1]), dtype=np.float64)
+    S_sub = S if np.all(row_nz) else S[row_nz]
+    T_sub = table if np.all(row_nz) else table[row_nz]
+    n_bits = (max(1, S_sub.shape[0]) - 1).bit_length()
+    S_c, c_s, s_max = _center_pow2(S_sub, axis=0)
+    T_c, c_t, t_max = _center_pow2(T_sub, axis=0)
+    if s_max + t_max + n_bits > 1022:
+        S_c, r_s, s_max = _center_pow2(S_c, axis=1)
+        t_mant, t_exp = np.frexp(T_c)
+        t_nz = T_c != 0.0
+        if not np.any(t_nz):
+            return np.zeros((S.shape[1], table.shape[1]), dtype=np.float64)
+        tot = t_exp.astype(np.int32) + r_s[:, None]
+        hi_need = int(np.max(tot[t_nz])) + s_max - (1022 - n_bits)
+        lo_allow = int(np.min(tot[t_nz])) + 1021
+        scale = (hi_need + lo_allow) // 2 if hi_need <= lo_allow else hi_need
+        shift_t = tot - scale
+        keep = t_nz & (shift_t >= -1073)
+        T_c = np.where(keep, np.ldexp(t_mant, np.where(keep, shift_t, 0)), 0.0)
+        prod = S_c.T @ T_c
+        return np.ldexp(prod, c_s[:, None] + c_t[None, :] + scale)
+    prod = S_c.T @ T_c
+    return np.ldexp(prod, c_s[:, None] + c_t[None, :])
 
 
 def _by_bin_block(disc, transposed: bool, table: NDArray, cache) -> NDArray:
@@ -792,11 +828,86 @@ def _add_joint(kind: str, table, gm_i, gm_j, W: NDArray, cache) -> NDArray:
     return table
 
 
+def _center_pow2(values: NDArray, axis: int) -> tuple[NDArray, NDArray, int]:
+    """Scale slices of ``values`` along ``axis`` by exact powers of two without rounding loss."""
+    abs_v = np.abs(values)
+    nz = abs_v > 0.0
+    if not np.any(nz):
+        return values, np.zeros(values.shape[1 - axis], dtype=np.int32), 0
+    slice_nz = np.any(nz, axis=axis)
+    hi = np.frexp(np.max(abs_v, axis=axis))[1]
+    lo = np.frexp(np.min(np.where(nz, abs_v, np.finfo(np.float64).max), axis=axis))[1]
+    target = (lo + hi) // 2
+    s_min = hi - 1024
+    s_max = np.maximum(0, lo + 1021)
+    shift = np.where(slice_nz, np.clip(target, s_min, s_max), 0).astype(np.int32)
+    max_exp = int(np.max(np.where(slice_nz, hi - shift, 0)))
+    if not np.any(shift):
+        return values, shift, max_exp
+    expanded = shift[None, :] if axis == 0 else shift[:, None]
+    return np.ldexp(values, -expanded), shift, max_exp
+
+
+def _contract_projected_joint(
+    S_i: NDArray,
+    H: NDArray,
+    S_j: NDArray,
+    s_i_range: tuple[int, int],
+    s_j_range: tuple[int, int],
+) -> NDArray:
+    """Compute ``S_i' H S_j`` without intermediate overflow or amplified underflow."""
+    s_i_lo, s_i_hi = s_i_range
+    _s_j_lo, s_j_hi = s_j_range
+    h_lo, h_hi = _operand_exponent_bounds(H)
+    if (h_lo == 0 and h_hi == 0) or S_i.size == 0 or S_j.size == 0:
+        return np.zeros((S_i.shape[1], S_j.shape[1]), dtype=np.float64)
+    bi_bits = (max(1, H.shape[0]) - 1).bit_length()
+    bj_bits = (max(1, H.shape[1]) - 1).bit_length()
+    h_dim = bi_bits + bj_bits
+    if (
+        s_i_hi + h_hi + bi_bits <= 1022
+        and s_i_hi + h_hi + s_j_hi + h_dim <= 1022
+        and (s_i_lo + h_lo >= -1022 or s_j_hi <= 0)
+    ):
+        return np.dot(np.dot(S_i.T, H), S_j)
+    row_nz = np.any(H != 0.0, axis=1) & np.any(S_i != 0.0, axis=1)
+    col_nz = np.any(H != 0.0, axis=0) & np.any(S_j != 0.0, axis=1)
+    if not (np.any(row_nz) and np.any(col_nz)):
+        return np.zeros((S_i.shape[1], S_j.shape[1]), dtype=np.float64)
+    H_sub = H if (np.all(row_nz) and np.all(col_nz)) else H[np.ix_(row_nz, col_nz)]
+    Si_sub = S_i if np.all(row_nz) else S_i[row_nz]
+    Sj_sub = S_j if np.all(col_nz) else S_j[col_nz]
+    active_h = H_sub != 0.0
+    if not np.any(active_h):
+        return np.zeros((S_i.shape[1], S_j.shape[1]), dtype=np.float64)
+    h_dim = (max(1, H_sub.shape[0]) - 1).bit_length() + (max(1, H_sub.shape[1]) - 1).bit_length()
+    Si_c, c_i, _ = _center_pow2(Si_sub, axis=0)
+    Sj_c, c_j, _ = _center_pow2(Sj_sub, axis=0)
+    Si_eq, r_i, si_max = _center_pow2(Si_c, axis=1)
+    Sj_eq, r_j, sj_max = _center_pow2(Sj_c, axis=1)
+    h_mant, h_exp = np.frexp(H_sub)
+    tot_exp = h_exp.astype(np.int32) + r_i[:, None] + r_j[None, :]
+    active_exps = tot_exp[active_h]
+    hi_need = int(np.max(active_exps)) + si_max + sj_max - (1022 - h_dim)
+    lo_allow = int(np.min(active_exps)) + 1021
+    scale = (hi_need + lo_allow) // 2 if hi_need <= lo_allow else hi_need
+    shift_h = tot_exp - scale
+    keep = active_h & (shift_h >= -1073)
+    H_eq = np.where(keep, np.ldexp(h_mant, np.where(keep, shift_h, 0)), 0.0)
+    prod = np.dot(np.dot(Si_eq.T, H_eq), Sj_eq)
+    out_shift = c_i[:, None] + c_j[None, :] + scale
+    return np.ldexp(prod, out_shift)
+
+
 def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
     """``S_i' H S_j``, associated as ``_cross_gram``'s histogram routes contract a block."""
     if kind == "supports":
         if _table_projects(cache, H, gm_i, gm_j):
-            return np.dot(np.dot(cache.solver_support(gm_i).T, H), cache.solver_support(gm_j))
+            S_i = cache.solver_support(gm_i)
+            S_j = cache.solver_support(gm_j)
+            return _contract_projected_joint(
+                S_i, H, S_j, cache.support_range(S_i), cache.support_range(S_j)
+            )
         raw = np.dot(np.dot(gm_i.B_unique.T, H), gm_j.B_unique)
         return gm_i.R_inv.T @ raw @ gm_j.R_inv
     disc, level = (gm_i, gm_j) if kind == "level" else (gm_j, gm_i)
@@ -2899,10 +3010,11 @@ def _by_bin_contraction(
     """
     if projects is None:
         support, transform = _cross_support(gm, cache, WX_agg)
+    elif projects:
+        support = cache.solver_support(gm)
+        return _contract_projected_by_bin(support, WX_agg, cache.support_range(support))
     else:
-        support, transform = (
-            (cache.solver_support(gm), None) if projects else (gm.B_unique, gm.R_inv)
-        )
+        support, transform = gm.B_unique, gm.R_inv
     result = support.T @ WX_agg
     return result if transform is None else transform.T @ result
 

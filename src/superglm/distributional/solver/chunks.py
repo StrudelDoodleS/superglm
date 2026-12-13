@@ -64,7 +64,7 @@ from superglm.distributional.solver.assembly import (
     DenseJointGeometry,
     GroupedGeometryAccumulator,
     _grouped_predictor_plans,
-    layout_channel_factor_exps,
+    layout_pair_factor_exps,
     pass_table_bytes,
     with_formation,
 )
@@ -1472,10 +1472,8 @@ def assemble_chunked_geometry(
         else stack[n_channels : joint.n_inputs]
     )
 
-    block_channel_exps = (
-        layout_channel_factor_exps(layout, panels)
-        if joint is None and block_rows > chunk_rows
-        else (0,) * n_channels
+    block_pair_exps = (
+        layout_pair_factor_exps(layout, panels) if joint is None and block_rows > chunk_rows else {}
     )
     channel_peaks = [0.0] * n_channels
 
@@ -1555,7 +1553,7 @@ def assemble_chunked_geometry(
             return
         # Channels at the edge of float64's range keep the group routes, in their score layout.
         block_score = score[:filled] if joint is None else score[:, :filled].T
-        split_channels: tuple[int, ...] = ()
+        split_pairs: set[tuple[int, int, int]] = set()
         if (tables is not None and not tables.empty) or filled > chunk_rows:
             curv_slice = curvature[:, :filled]
             peak = _channel_peak(block_score, curv_slice)
@@ -1565,36 +1563,28 @@ def assemble_chunked_geometry(
             if filled > chunk_rows:
                 if _sum_exceeds_limit(filled, peak, 0):
                     step = chunk_rows
-                else:
-                    split_channels = tuple(
-                        c
-                        for c, (c_peak, c_exp) in enumerate(
-                            zip(curv_peaks, block_channel_exps, strict=True)
-                        )
-                        if _sum_exceeds_limit(filled, c_peak, c_exp)
-                    )
-                    if len(split_channels) == n_channels:
-                        step = chunk_rows
-                        split_channels = ()
-        if split_channels:
-            safe_channels = tuple(c for c in range(n_channels) if c not in split_channels)
+                elif block_pair_exps:
+                    split_pairs = {
+                        key
+                        for key, p_exp in block_pair_exps.items()
+                        if (tables is None or not tables.keeps(key))
+                        and _sum_exceeds_limit(filled, curv_peaks[key[0]], p_exp)
+                    }
+        if split_pairs:
             accumulator.add_block(
                 row_plans(start, stop),
                 block_score,
                 curvature[:, :filled],
                 beside=formation_task(start, stop, curvature[:, :filled].T),
-                channel_indices=safe_channels,
+                skip_pairs=frozenset(split_pairs),
             )
+            ordered_pairs = sorted(split_pairs)
             for piece in range(start, stop, chunk_rows):
                 end = min(piece + chunk_rows, stop)
+                piece_plans = row_plans(piece, end)
                 rows = slice(piece - start, end - start)
-                accumulator.add_block(
-                    row_plans(piece, end),
-                    None,
-                    curvature[:, rows],
-                    channel_indices=split_channels,
-                    count_channels=(piece == start),
-                )
+                for key in ordered_pairs:
+                    accumulator.add_pair_block(piece_plans, key, curvature[key[0], rows])
             return
         for piece in range(start, stop, step):
             end = min(piece + step, stop)

@@ -772,7 +772,7 @@ def test_joint_pass_table_declines_projection_when_sj_amplifies_underflow(monkey
     gi = DiscretizedSSPGroupMatrix(np.array([[1.0]]), np.array([[2.0**-800]]), bins0)
     gj = DiscretizedSSPGroupMatrix(np.array([[2.0**800]]), np.array([[1.0]]), bins0)
     H1 = np.array([[2.0**-300]])
-    assert not algebra._table_projects(cache, H1, gi, gj)
+    assert algebra._table_projects(cache, H1, gi, gj)
     assert algebra._joint_block("supports", gi, gj, H1, cache)[0, 0] == 2.0**-300
     assert algebra._joint_block("supports", gi, gj, 4.0 * H1, cache)[0, 0] == 4.0 * 2.0**-300
 
@@ -792,14 +792,17 @@ def test_joint_pass_table_declines_projection_when_sj_amplifies_underflow(monkey
     gj_p3 = DiscretizedSSPGroupMatrix(np.array([[2.0]]), np.array([[1.0]]), bins0)
     assert algebra._table_projects(cache, np.array([[2.0**-598]]), gi_p3, gj_p3)
 
-    # Case 1c: support-cancellation amplified underflow declines projection directly.
+    # Case 1c: support-cancellation amplified underflow stays exact via power-of-2 equilibration.
     gi_c = DiscretizedSSPGroupMatrix(
         np.array([[2.0**-100, 2.0**-100]]),
         np.array([[2.0**-100], [-(1.0 - 2.0**-52) * 2.0**-100]]),
         bins0,
     )
     gj_c = DiscretizedSSPGroupMatrix(np.array([[2.0**300]]), np.array([[1.0]]), bins0)
-    assert not algebra._table_projects(cache, np.array([[2.0**-800]]), gi_c, gj_c)
+    assert algebra._table_projects(cache, np.array([[2.0**-800]]), gi_c, gj_c)
+    assert algebra._joint_block("supports", gi_c, gj_c, np.array([[2.0**-800]]), cache)[0, 0] == (
+        2.0**-752
+    )
 
     # Unit S_j = 1.0 still projects and matches direct _cross_gram (no table-vs-direct mismatch).
     gj_unit = DiscretizedSSPGroupMatrix(np.array([[1.0]]), np.array([[1.0]]), bins0)
@@ -1695,3 +1698,297 @@ def test_pass_table_selective_release_and_active_basis_bounds_chunk_memory(monke
     )
     assert bounds_nc == (-10, 13, True)
     assert peak_nc < 1 << 18
+
+
+def test_joint_pass_table_equilibrated_projection_round24(monkeypatch):
+    """Projected joint-table contractions stay exact across extreme exponent spans.
+
+    Covers Round 23 Cases F & G (both fail on master and on 884811df1) plus
+    intermediate overflow, mixed-span histograms, multi-column mismatched
+    scales, and wide-span support rows without reassociating through raw factors.
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import chunks, fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DesignMatrix
+    from superglm.types import GroupSlice
+
+    bins0 = np.zeros(4, dtype=np.intp)
+    bins2 = np.array([0, 0, 1, 1], dtype=np.intp)
+    signs = np.array([-1.0, 1.0, -1.0, 1.0])
+    cache = algebra._BlockWeightCache(None, algebra.PassFactors())
+
+    # Round 23 Case G: minima from different cells (both orders return exact 2**-600).
+    g_g = DiscretizedSSPGroupMatrix(np.ones((1, 1)), np.array([[2.0**-500]]), bins0)
+    h_g = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**500], [2.0**400]]), np.array([[2.0**100]]), bins2
+    )
+    H_g = np.array([[2.0**-1000, 2.0**-600]])
+    assert algebra._table_projects(cache, H_g, g_g, h_g)
+    assert float(algebra._joint_block("supports", g_g, h_g, H_g, cache)[0, 0]) == 2.0**-600
+    assert float(algebra._joint_block("supports", h_g, g_g, H_g.T, cache)[0, 0]) == 2.0**-600
+
+    # Intermediate overflow (S_i=2**600, H=2**600, S_j=2**-600 -> exact 2**600).
+    gi_ov = DiscretizedSSPGroupMatrix(np.array([[2.0**600]]), np.array([[1.0]]), bins0)
+    gj_ov = DiscretizedSSPGroupMatrix(np.array([[1.0]]), np.array([[2.0**-600]]), bins0)
+    with np.errstate(all="raise"):
+        assert (
+            float(
+                algebra._joint_block("supports", gi_ov, gj_ov, np.array([[2.0**600]]), cache)[0, 0]
+            )
+            == 2.0**600
+        )
+
+    # Mixed-span H with negative S_i and positive S_j.
+    gi_ms = DiscretizedSSPGroupMatrix(np.array([[2.0**-600], [0.0]]), np.array([[1.0]]), bins2)
+    gj_ms = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**600, 0.0], [0.0, 2.0**600]]), np.eye(2), bins2
+    )
+    H_ms = np.array([[2.0**400, 2.0**-500], [0.0, 0.0]])
+    with np.errstate(all="raise"):
+        assert np.array_equal(
+            algebra._joint_block("supports", gi_ms, gj_ms, H_ms, cache),
+            np.array([[2.0**400, 2.0**-500]]),
+        )
+
+    # Multi-column mismatched scales and wide-span rows.
+    gi_mc = DiscretizedSSPGroupMatrix(np.array([[1.0, 2.0**-600]]), np.eye(2), bins0)
+    gj_mc = DiscretizedSSPGroupMatrix(np.array([[1.0, 2.0**600]]), np.eye(2), bins0)
+    with np.errstate(all="raise"):
+        assert np.array_equal(
+            algebra._joint_block("supports", gi_mc, gj_mc, np.array([[1.0]]), cache),
+            np.array([[1.0, 2.0**600], [2.0**-600, 1.0]]),
+        )
+    gi_ws = DiscretizedSSPGroupMatrix(np.array([[2.0**-600], [2.0**600]]), np.array([[1.0]]), bins2)
+    gj_ws = DiscretizedSSPGroupMatrix(np.array([[2.0**600], [2.0**-600]]), np.array([[1.0]]), bins2)
+    H_ws = np.array([[2.0**-500, 0.0], [0.0, 2.0**500]])
+    with np.errstate(all="raise"):
+        assert float(algebra._joint_block("supports", gi_ws, gj_ws, H_ws, cache)[0, 0]) == 2.0**500
+
+    # Round 23 Case F: projected budget stays projected (no raw overflow), exact 2**1002 & rank 2.
+    family = GaussianLS(scale_floor=0.0)
+    f_a = DiscretizedSSPGroupMatrix(np.full((2, 1), 2.0**520), np.array([[2.0**-11]]), bins2)
+    f_b = DiscretizedSSPGroupMatrix(np.full((2, 1), 2.0**520), np.array([[2.0**-11]]), bins2)
+    H_f = np.diag([2.0**-17, 2.0**-17])
+    assert algebra._table_projects(cache, H_f, f_a, f_b)
+    y_f = signs * 2.0**9
+    w_f = resolve_likelihood_weights(
+        np.full(4, 2.0**-18), n_observations=4, contract=WeightContract(semantics="prior")
+    )
+    plan_f = family.bind_likelihood(y_f, w_f, COMPLETE_OBSERVATION)
+    layout_f = StackedLayout(
+        predictors=(
+            PredictorState(
+                "location",
+                0,
+                family.parameters[0].default_link,
+                DesignMatrix([f_a, f_b], 4, 2),
+                (GroupSlice("a", 0, 1), GroupSlice("b", 1, 2)),
+                slice(0, 2),
+                None,
+                np.zeros(4),
+                (),
+            ),
+            PredictorState(
+                "scale",
+                1,
+                family.parameters[1].default_link,
+                DesignMatrix([], 4, 0),
+                (),
+                slice(2, 3),
+                2,
+                np.zeros(4),
+                (),
+            ),
+        ),
+        n_coefficients=3,
+        coefficient_names=("location:a", "location:b", "scale:intercept"),
+        term_slices={"location:a": slice(0, 1), "location:b": slice(1, 2)},
+        penalties=(),
+    )
+    for per_chunk in (False, True):
+        with monkeypatch.context() as mp:
+            if per_chunk:
+                mp.setattr(chunks, "contraction_block_rows", lambda n, rb, rows: rows)
+            with np.errstate(over="ignore", invalid="ignore"):
+                res_f = fit_dense_fixed_lambda(
+                    family,
+                    layout_f,
+                    y_f,
+                    plan_f,
+                    np.zeros((3, 3)),
+                    initial=np.zeros(3),
+                    chunk_size=2,
+                )
+        assert res_f.converged
+        assert float(res_f.terminal_data_curvature[0, 1]) == 2.0**1002
+        assert res_f.terminal_curvature.rank == 2
+
+
+@pytest.mark.pins_behaviour
+def test_pass_table_pair_isolation_last_binade_and_hole_budget_pins_behaviour(monkeypatch):
+    """Pins Round 23 Cases A-E: per-pair splitting, cancellation-safe projection, finite 2**1023
+    unused bins, dynamic factor_exp > 1022 admission, and O(1)-scratch budget rejection with a
+    hole in the bin codes.
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import chunks, fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+    from superglm.types import GroupSlice
+
+    family = GaussianLS(scale_floor=0.0)
+    bins0 = np.zeros(4, dtype=np.intp)
+    bins2 = np.array([0, 0, 1, 1], dtype=np.intp)
+    signs = np.array([-1.0, 1.0, -1.0, 1.0])
+
+    def _fit_loc(groups, y, w, *, per_chunk=False):
+        n, p = len(y), len(groups)
+        weights = resolve_likelihood_weights(
+            w, n_observations=n, contract=WeightContract(semantics="prior")
+        )
+        plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+        names = tuple(f"location:{c}" for c in "abcd"[:p])
+        layout = StackedLayout(
+            predictors=(
+                PredictorState(
+                    "location",
+                    0,
+                    family.parameters[0].default_link,
+                    DesignMatrix(groups, n, p),
+                    tuple(GroupSlice(c, i, i + 1) for i, c in enumerate("abcd"[:p])),
+                    slice(0, p),
+                    None,
+                    np.zeros(n),
+                    (),
+                ),
+                PredictorState(
+                    "scale",
+                    1,
+                    family.parameters[1].default_link,
+                    DesignMatrix([], n, 0),
+                    (),
+                    slice(p, p + 1),
+                    p,
+                    np.zeros(n),
+                    (),
+                ),
+            ),
+            n_coefficients=p + 1,
+            coefficient_names=(*names, "scale:intercept"),
+            term_slices={name: slice(i, i + 1) for i, name in enumerate(names)},
+            penalties=(),
+        )
+        with monkeypatch.context() as mp:
+            if per_chunk:
+                mp.setattr(chunks, "contraction_block_rows", lambda n_, rb, rows: rows)
+            with np.errstate(over="ignore", invalid="ignore"):
+                return fit_dense_fixed_lambda(
+                    family,
+                    layout,
+                    y,
+                    plan,
+                    np.zeros((p + 1, p + 1)),
+                    initial=np.zeros(p + 1),
+                    chunk_size=2,
+                )
+
+    # Case A: an exceeding pair in the same channel does not split unrelated pairs.
+    const_a = DiscretizedSSPGroupMatrix(np.array([[2.0**-510]]), np.array([[2.0**510]]), bins0)
+    const_b = DiscretizedSSPGroupMatrix(np.array([[2.0**-510]]), np.array([[2.0**510]]), bins0)
+    ctr_a = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**538], [-(2.0**538)]]), np.array([[2.0**-538]]), bins2
+    )
+    ctr_b = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**538], [-(2.0**538)]]), np.array([[2.0**-538]]), bins2
+    )
+    for per_chunk in (False, True):
+        res_a = _fit_loc(
+            [const_a, const_b, ctr_a, ctr_b],
+            signs * 2.0**28,
+            np.full(4, 2.0**-56),
+            per_chunk=per_chunk,
+        )
+        assert res_a.converged
+        assert float(res_a.terminal_data_curvature[0, 1]) == 2.0**-54
+        assert res_a.terminal_curvature.rank == 3
+
+    # Case B: projected contraction preserves exact cancellation instead of raw reassociation.
+    g_b = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**140, 2.0**140], [2.0**80, 0.0], [2.0**-300, 0.0]]),
+        np.array([[2.0**-80], [-(2.0**-80)]]),
+        np.repeat(np.arange(3), 2),
+    )
+    h_b = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**80], [2.0**410]]),
+        np.array([[2.0**-80]]),
+        np.array([0, 0, 0, 0, 1, 1], dtype=np.intp),
+    )
+    H_b = np.array([[3.0, 0.0], [3.0, 0.0], [0.0, 2.0**-700]])
+    cache_b = algebra._BlockWeightCache(None, algebra.PassFactors())
+    assert algebra._table_projects(cache_b, H_b, g_b, h_b)
+    assert float(algebra._joint_block("supports", g_b, h_b, H_b, cache_b)[0, 0]) == 3.0
+    res_b = _fit_loc(
+        [g_b, h_b], np.tile([-1.0, 1.0], 3), np.repeat(H_b.sum(1) / 2, 2), per_chunk=True
+    )
+    assert res_b.converged
+    assert float(res_b.terminal_data_curvature[0, 1]) == 3.0
+    assert res_b.terminal_curvature.rank == 3
+
+    # Case C: unused finite 2**1023 bin stays finite and does not reject reservation.
+    for exp in (1022, 1023):
+        c1 = DiscretizedSSPGroupMatrix(
+            np.array([[2.0**-510], [2.0**exp]]), np.array([[2.0**510]]), bins0
+        )
+        c2 = DiscretizedSSPGroupMatrix(
+            np.array([[2.0**-510], [2.0**exp]]), np.array([[2.0**510]]), bins0
+        )
+        assert algebra._pass_table(c1, c2) is not None
+        for per_chunk in (False, True):
+            res_c = _fit_loc([c1, c2], signs * 2.0**28, np.full(4, 2.0**-56), per_chunk=per_chunk)
+            assert res_c.converged
+            assert float(res_c.terminal_data_curvature[0, 1]) == 2.0**-54
+            assert res_c.terminal_curvature.rank == 2
+
+    # Case D: factor_exp > 1022 is still reserved and decided dynamically with actual weights.
+    d1 = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**-507], [0.0]]),
+        np.array([[2.0**1018]]),
+        np.array([0, 1, 0, 1], dtype=np.intp),
+    )
+    d2 = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**-508], [0.0]]),
+        np.array([[2.0**1019]]),
+        np.array([0, 1, 0, 1], dtype=np.intp),
+    )
+    assert algebra._pass_table(d1, d2) is not None
+    for per_chunk in (False, True):
+        res_d = _fit_loc(
+            [d1, d2],
+            np.array([-1.0, -1.0, 1.0, 1.0]) * 2.0**30,
+            np.full(4, 2.0**-60),
+            per_chunk=per_chunk,
+        )
+        assert res_d.converged
+        assert float(res_d.terminal_data_curvature[0, 1]) == 2.0**963
+        assert res_d.terminal_curvature.rank == 2
+
+    # Case E: PassTables.reserve checks byte budget and ordinary full-factor range before scanning.
+    algebra._operand_exponent_bounds(np.ones((1, 1)))
+    for n_bins in (1 << 20, 1 << 23):
+        rows = np.arange(n_bins - 1, dtype=np.intp)
+        rows[-1] = n_bins - 1
+        g_e = DiscretizedSSPGroupMatrix(np.broadcast_to(1.0, (n_bins, 1)), np.ones((1, 1)), rows)
+        other_e = DenseGroupMatrix(np.broadcast_to(1.0, (n_bins - 1, 1)))
+        for budget, expect_reserved in ((1 << 20, 0), (1 << 26, 1)):
+
+            def _reserve_hole(b=budget, left=g_e, right=other_e):
+                pt = algebra.PassTables(b)
+                pt.reserve((0, 0, 1), left, right)
+                return len(pt._entries)
+
+            peak, count = own_traced_peak(_reserve_hole)
+            assert count == expect_reserved
+            assert peak < 1 << 16
