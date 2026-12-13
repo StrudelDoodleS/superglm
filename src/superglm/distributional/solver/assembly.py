@@ -16,6 +16,7 @@ from superglm._group_matrix._group_matrix_algebra import (
     PassTables,
     _active_basis_bounds,
     _active_support_rows,
+    _block_pair_factor_exp,
     _BlockWeightCache,
     _cross_gram,
     _has_nonfinite,
@@ -534,9 +535,14 @@ def layout_pair_factor_exps(
     pair_exps: dict[tuple[int, int, int], int] = {}
     for channel, (left, right) in enumerate(packed_pairs(len(plans))):
         for i, a in enumerate(exps[left]):
+            gm_i = groups[left][i]
             start_j = i + 1 if left == right else 0
             for j in range(start_j, len(exps[right])):
-                pair_exps[(channel, i, j)] = _pair_upper_exp(a, exps[right][j])
+                gm_j = groups[right][j]
+                equilibrated = _block_pair_factor_exp(gm_i, gm_j)
+                pair_exps[(channel, i, j)] = (
+                    _pair_upper_exp(a, exps[right][j]) if equilibrated is None else equilibrated
+                )
     return pair_exps
 
 

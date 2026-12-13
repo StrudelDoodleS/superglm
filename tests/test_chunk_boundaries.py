@@ -506,9 +506,6 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_exact_dot_mantissa_exp": (
         "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
     ),
-    "_group_matrix/_group_matrix_algebra.py::_exact_dot_mantissa_exp._window_terms": (
-        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
-    ),
     "_group_matrix/_group_matrix_algebra.py::_has_nonfinite": (
         "test_distributional_grouped_literal_design.py::test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pins_behaviour"
     ),

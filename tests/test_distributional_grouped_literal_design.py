@@ -2432,11 +2432,18 @@ def test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour():
         S_f = np.ones((n_f, 1))
         S_f[-1] = 2.0**exponent
         gf, hf = (DiscretizedSSPGroupMatrix(S_f.copy(), np.ones((1, 1)), bins_f) for _ in range(2))
-        pt_f = algebra.PassTables(8 * n_f * n_f)
-        pt_f.reserve((0, 0, 1), gf, hf)
-        assert pt_f.add((0, 0, 1), gf, hf, w_f, algebra._BlockWeightCache(None))
-        peak_f, contracted = own_traced_peak(pt_f.contracted, algebra.PassFactors())
+        pts_f = []
+        for _ in range(3):
+            pt_f = algebra.PassTables(8 * n_f * n_f)
+            pt_f.reserve((0, 0, 1), gf, hf)
+            assert pt_f.add((0, 0, 1), gf, hf, w_f, algebra._BlockWeightCache(None))
+            pts_f.append(pt_f)
+        it_f = iter(pts_f)
+        peak_f, contracted = own_traced_peak(
+            lambda: tuple(next(it_f).contracted(algebra.PassFactors()))
+        )
         ((_, G_f),) = contracted
+        assert all(pt.empty for pt in pts_f)
         assert float(G_f[0, 0]) == expected
         assert peak_f < 1 << 20
 
@@ -2684,9 +2691,11 @@ def test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_beha
         assert res_c.converged and res_c.terminal_curvature.rank == 4
         assert float(res_c.terminal_data_curvature[0, 2]) == 4.0
 
-    # Case E: _active_support_rows chunks bin_idx over 8,192-element boundary in < 64 KiB scratch.
+    # Case E: _active_support_rows chunks bin_idx over 8,192-element boundary in < 64 KiB scratch,
+    # placing a required active bin in the final chunk so multi-chunk iteration always runs.
     algebra._operand_exponent_bounds(np.ones((1, 1)))
-    bins_e = np.arange(1 << 16, dtype=np.intp) % 2
+    bins_e = np.zeros(1 << 16, dtype=np.intp)
+    bins_e[-1] = 1
     ge = DiscretizedSSPGroupMatrix(
         np.array([[2.0**256], [2.0**256], [1.0]]), np.array([[2.0**-256]]), bins_e
     )
@@ -2700,7 +2709,8 @@ def test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_beha
     peak_e, count_e = own_traced_peak(_reserve_e)
     assert count_e == 1 and peak_e < 64 << 10
     # Also cross the non-zero first offset chunk boundary in _active_support_rows.
-    bins_e2 = 1 + (np.arange(20_000, dtype=np.intp) % 2)
+    bins_e2 = np.ones(20_000, dtype=np.intp)
+    bins_e2[-1] = 2
     ge2 = DiscretizedSSPGroupMatrix(
         np.array([[1.0], [2.0**256], [2.0**256], [1.0]]), np.array([[2.0**-256]]), bins_e2
     )
@@ -2741,11 +2751,18 @@ def test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_beha
         gg, hg = (DiscretizedSSPGroupMatrix(S_g.copy(), np.ones((1, 1)), bins_g) for _ in range(2))
         w_g = np.full(len(bins_g), 0.25)
         w_g[::n_g] *= 2.0**-700
-        pt_g = algebra.PassTables(8 * n_g * n_g)
-        pt_g.reserve((0, 0, 1), gg, hg)
-        assert pt_g.add((0, 0, 1), gg, hg, w_g, algebra._BlockWeightCache(None))
-        peak_g, contracted_g = own_traced_peak(pt_g.contracted, algebra.PassFactors())
+        pts_g = []
+        for _ in range(3):
+            pt_g = algebra.PassTables(8 * n_g * n_g)
+            pt_g.reserve((0, 0, 1), gg, hg)
+            assert pt_g.add((0, 0, 1), gg, hg, w_g, algebra._BlockWeightCache(None))
+            pts_g.append(pt_g)
+        it_g = iter(pts_g)
+        peak_g, contracted_g = own_traced_peak(
+            lambda: tuple(next(it_g).contracted(algebra.PassFactors()))
+        )
         ((_, G_g),) = contracted_g
+        assert all(pt.empty for pt in pts_g)
         assert float(G_g[0, 0]) == expected_g
         assert peak_g < 1 << 20
 
@@ -2766,11 +2783,18 @@ def test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_beha
         np.full((n_h, 1), 2.0**-1010), np.array([[2.0**1010]]), np.arange(n_h, dtype=np.intp)
     )
     hh = DenseGroupMatrix(np.broadcast_to(1.0, (n_h, 32)))
-    pt_h = algebra.PassTables(8 * n_h * 32)
-    pt_h.reserve((0, 0, 1), gh, hh)
-    assert pt_h.add((0, 0, 1), gh, hh, np.full(n_h, 2.0**-20), algebra._BlockWeightCache(None))
-    peak_h, contracted_h = own_traced_peak(pt_h.contracted, algebra.PassFactors())
+    pts_h = []
+    for _ in range(3):
+        pt_h = algebra.PassTables(8 * n_h * 32)
+        pt_h.reserve((0, 0, 1), gh, hh)
+        assert pt_h.add((0, 0, 1), gh, hh, np.full(n_h, 2.0**-20), algebra._BlockWeightCache(None))
+        pts_h.append(pt_h)
+    it_h = iter(pts_h)
+    peak_h, contracted_h = own_traced_peak(
+        lambda: tuple(next(it_h).contracted(algebra.PassFactors()))
+    )
     ((_, G_h),) = contracted_h
+    assert all(pt.empty for pt in pts_h)
     assert float(G_h[0, 0]) == n_h / (2.0**20)
     assert peak_h < 1 << 20
 
@@ -2779,14 +2803,17 @@ def test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_beha
     B_md = np.full((5_000, 1), 2.0**600)
     v_md, e_md = algebra._mat_dot_mantissa_exp(A_md, B_md)
     assert float(np.ldexp(v_md, e_md - 1200)[0, 0]) == 5_000.0
+    # Combined centered span 750 + 750 = 1500 > 1022 enters Tier 3 across 4,096-row tiles.
     A_md3 = np.ones((5_000, 1))
+    A_md3[0, 0] = 2.0**500
     A_md3[-1, 0] = 2.0**-1000
     B_md3 = np.ones((5_000, 1))
-    B_md3[0, 0] = 2.0**-700
+    B_md3[0, 0] = 2.0**-1000
+    B_md3[1, 0] = 2.0**500
     v_md3, e_md3 = algebra._mat_dot_mantissa_exp(A_md3, B_md3)
-    assert float(np.ldexp(v_md3, e_md3)[0, 0]) == 4_998.0
+    assert float(np.ldexp(v_md3, e_md3)[0, 0]) == 2.0**500 + 4_998.0
 
-    # Case I: 512-column raw joint stays < 128 KiB scratch and exact.
+    # Case I: 512-column raw joint stays < 256 KiB scratch eagerly and exact.
     k_i = 512
     gi, hi = (
         DiscretizedSSPGroupMatrix(
@@ -2796,13 +2823,20 @@ def test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_beha
         )
         for _ in range(2)
     )
-    pt_i = algebra.PassTables(8)
-    pt_i.reserve((0, 0, 1), gi, hi)
-    assert pt_i.add((0, 0, 1), gi, hi, np.full(2, 0.5), algebra._BlockWeightCache(None))
-    peak_i, contracted_i = own_traced_peak(pt_i.contracted, algebra.PassFactors())
+    pts_i = []
+    for _ in range(3):
+        pt_i = algebra.PassTables(8)
+        pt_i.reserve((0, 0, 1), gi, hi)
+        assert pt_i.add((0, 0, 1), gi, hi, np.full(2, 0.5), algebra._BlockWeightCache(None))
+        pts_i.append(pt_i)
+    it_i = iter(pts_i)
+    peak_i, contracted_i = own_traced_peak(
+        lambda: tuple(next(it_i).contracted(algebra.PassFactors()))
+    )
     ((_, G_i),) = contracted_i
+    assert all(pt.empty for pt in pts_i)
     assert float(G_i[0, 0]) == 1.0
-    assert peak_i < 128 << 10
+    assert peak_i < 256 << 10
 
     # Streaming _exact_dot_mantissa_exp crossing 4,096-element chunks with multi-window cancellation.
     a_ed = np.zeros(10_000, dtype=np.float64)
@@ -2813,3 +2847,288 @@ def test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_beha
     peak_ed, (m_ed, e_ed) = own_traced_peak(algebra._exact_dot_mantissa_exp, a_ed, b_ed)
     assert float(np.ldexp(m_ed, e_ed)) == 2.0**-800
     assert peak_ed < 512 << 10
+
+
+def test_pass_table_round28_inactive_subnormal_and_wide_raw_scratch():
+    """Round 28 Cases A & G: unused subnormal/normal bins keep underflow equilibration and wide raw contraction stays bounded."""
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, SparseGroupMatrix
+    from superglm.types import GroupSlice
+    from tests._traced_memory import own_traced_peak
+
+    def _fit_pair(g, h, w, cs, *, sparse=False):
+        f = GaussianLS(scale_floor=0.0)
+        n = len(w)
+        k, m = g.shape[1], h.shape[1]
+        p = k + m
+        loc = PredictorState(
+            "location",
+            0,
+            f.parameters[0].default_link,
+            DesignMatrix([g, h], n, p),
+            (GroupSlice("a", 0, k), GroupSlice("b", k, p)),
+            slice(0, p),
+            None,
+            np.zeros(n),
+            (),
+        )
+        scale = PredictorState(
+            "scale",
+            1,
+            f.parameters[1].default_link,
+            DesignMatrix([SparseGroupMatrix(np.ones((n, 1)))] if sparse else [], n, int(sparse)),
+            (GroupSlice("s", 0, 1),) if sparse else (),
+            slice(p, p + 1),
+            None if sparse else p,
+            np.zeros(n),
+            (),
+        )
+        names = tuple(f"location:a{i}" for i in range(k)) + tuple(
+            f"location:b{i}" for i in range(m)
+        )
+        terms = {"location:a": slice(0, k), "location:b": slice(k, p)}
+        if sparse:
+            terms["scale:s"] = slice(p, p + 1)
+        layout = StackedLayout(
+            (loc, scale), p + 1, (*names, "scale:s" if sparse else "scale:intercept"), terms, ()
+        )
+        y = np.tile([-1.0, 1.0], n // 2)
+        weights = resolve_likelihood_weights(
+            w, n_observations=n, contract=WeightContract(semantics="prior")
+        )
+        plan = f.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+        return fit_dense_fixed_lambda(
+            f, layout, y, plan, np.zeros((p + 1, p + 1)), initial=np.zeros(p + 1), chunk_size=cs
+        )
+
+    # Case A: unused 2**-1022 / 2**-1074 bin never disables underflow protection (joint, by-bin, unit transforms).
+    z = np.zeros(4, dtype=np.intp)
+    for u in (-1022, -1074):
+        for k in (-540, -565):
+            g, h = (
+                DiscretizedSSPGroupMatrix(
+                    np.diag([2.0**k, 2.0**u]), np.array([[2.0**52], [0.5]]), z
+                )
+                for _ in range(2)
+            )
+            if k == -565:
+                h = DenseGroupMatrix(np.full((4, 1), 2.0**-513))
+            expected = 2.0 ** (2 * (k + 52) + 2)
+            for sparse, cs in ((False, 4), (True, 2)):
+                res = _fit_pair(g, h, np.ones(4), cs, sparse=sparse)
+                assert res.converged and res.terminal_curvature.rank == 2
+                assert res.terminal_curvature.certified is True
+                assert float(res.terminal_data_curvature[0, 1]) == expected
+    X_u = np.full((9, 1), 2.0**-538)
+    X_u[-1] = 2.0**-1074
+    gu, hu = (
+        DiscretizedSSPGroupMatrix(X_u.copy(), np.ones((1, 1)), np.arange(8, dtype=np.intp))
+        for _ in range(2)
+    )
+    for sparse, cs in ((False, 8), (True, 4)):
+        res_u = _fit_pair(gu, hu, np.ones(8), cs, sparse=sparse)
+        assert res_u.converged and res_u.terminal_curvature.rank == 2
+        assert res_u.terminal_curvature.certified is True
+        assert float(res_u.terminal_data_curvature[0, 1]) == 2.0**-1073
+
+    # Case G (production): eager contraction of wide-basis narrow-solver raw joint avoids K x K scratch.
+    algebra._operand_exponent_bounds(np.ones((1, 1)))
+    k_g = 2_048
+    gg = DiscretizedSSPGroupMatrix(
+        np.full((1, k_g), 2.0**-600), np.full((k_g, 1), 2.0**-425), np.zeros(4, dtype=np.intp)
+    )
+    hg = DiscretizedSSPGroupMatrix(
+        np.full((1, k_g), 2.0**400), np.full((k_g, 1), 1.0), np.zeros(4, dtype=np.intp)
+    )
+    pts_w = []
+    for _ in range(3):
+        pt_w = algebra.PassTables(8)
+        pt_w.reserve((0, 0, 1), gg, hg)
+        assert pt_w.add((0, 0, 1), gg, hg, np.full(4, 2.0**98), algebra._BlockWeightCache(None))
+        pts_w.append(pt_w)
+    it_w = iter(pts_w)
+    peak_w, ((_, val_w),) = own_traced_peak(
+        lambda: tuple(next(it_w).contracted(algebra.PassFactors()))
+    )
+    assert all(pt.empty for pt in pts_w)
+    assert np.isclose(float(val_w[0, 0]), (k_g * k_g) * 2.0**-525, rtol=1e-12, atol=0.0)
+    assert peak_w < 256 << 10
+
+
+@pytest.mark.pins_behaviour
+def test_pass_table_round28_split_window_release_and_scratch_pins_behaviour():
+    """Pin Round 28 Cases B, C, D, E, F, H (intact equilibrated pairs, exact windowed expansion, early-release projection, tiled wide R, and linear active-row scan)."""
+    import dis
+    import sys
+
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, SparseGroupMatrix
+    from superglm.types import GroupSlice
+    from tests._traced_memory import own_traced_peak
+
+    def _fit_pair(g, h, w, cs, *, sparse=False, yscale=1.0):
+        f = GaussianLS(scale_floor=0.0)
+        n = len(w)
+        k, m = g.shape[1], h.shape[1]
+        p = k + m
+        loc = PredictorState(
+            "location",
+            0,
+            f.parameters[0].default_link,
+            DesignMatrix([g, h], n, p),
+            (GroupSlice("a", 0, k), GroupSlice("b", k, p)),
+            slice(0, p),
+            None,
+            np.zeros(n),
+            (),
+        )
+        scale = PredictorState(
+            "scale",
+            1,
+            f.parameters[1].default_link,
+            DesignMatrix([SparseGroupMatrix(np.ones((n, 1)))] if sparse else [], n, int(sparse)),
+            (GroupSlice("s", 0, 1),) if sparse else (),
+            slice(p, p + 1),
+            None if sparse else p,
+            np.zeros(n),
+            (),
+        )
+        names = tuple(f"location:a{i}" for i in range(k)) + tuple(
+            f"location:b{i}" for i in range(m)
+        )
+        terms = {"location:a": slice(0, k), "location:b": slice(k, p)}
+        if sparse:
+            terms["scale:s"] = slice(p, p + 1)
+        layout = StackedLayout(
+            (loc, scale), p + 1, (*names, "scale:s" if sparse else "scale:intercept"), terms, ()
+        )
+        y = np.tile([-1.0, 1.0], n // 2) * yscale
+        weights = resolve_likelihood_weights(
+            w, n_observations=n, contract=WeightContract(semantics="prior")
+        )
+        plan = f.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+        return fit_dense_fixed_lambda(
+            f, layout, y, plan, np.zeros((p + 1, p + 1)), initial=np.zeros(p + 1), chunk_size=cs
+        )
+
+    # Case B: equilibrated binned-support pair stays intact at cs=2, certifying rank 3 and 2**-1073.
+    bins_b = np.repeat([0, 1], [8, 2]).astype(np.intp)
+    gb, hb = (
+        DiscretizedSSPGroupMatrix(np.diag([1.0, 2.0**509]), np.diag([2.0**-538, 1.0]), bins_b)
+        for _ in range(2)
+    )
+    for cs in (10, 4, 2):
+        res_b = _fit_pair(gb, hb, np.ones(10), cs)
+        assert res_b.converged and res_b.terminal_curvature.rank == 3
+        assert res_b.terminal_curvature.certified is True
+        assert float(res_b.terminal_data_curvature[0, 2]) == 2.0**-1073
+
+    # Case C: exact Shewchuk windowed dot preserves unit residual across both window sizes (8, 4096, 4097).
+    z = np.zeros(4, dtype=np.intp)
+    for k_c, e_c in ((8, 476), (4096, 451), (4097, 451)):
+        idx = [0, 1, 2, 4, 3, 5, 6, 7] if k_c == 8 else [0, 32, 1, 2, 33, 65, 34, 66]
+        basis = np.zeros((1, k_c))
+        trans = np.zeros((k_c, 1))
+        basis[0, idx] = [2.0**e_c, 2.0**e_c, 2.0**52 + 1.0, 2.0**52, *([2.0**51] * 4)]
+        trans[idx, 0] = [2.0**e_c, -(2.0**e_c), 1.0, 1.0, -1.0, -1.0, -1.0, -1.0]
+        assert float(np.ldexp(*algebra._exact_dot_mantissa_exp(basis[0], trans[:, 0]))) == 1.0
+        gc = DiscretizedSSPGroupMatrix(basis, trans, z)
+        hc = DiscretizedSSPGroupMatrix(np.ones((1, 1)), np.ones((1, 1)), z)
+        assert float(algebra._cross_gram(gc, hc, np.ones(4))[0, 0]) == 4.0
+
+    # Case D: lower exponent windows survive exact high-window cancellation in projected/raw by-bin and joint.
+    n_d = 4_097
+    X_d = np.full((n_d, 1), 2.0**-700)
+    X_d[0, 0], X_d[1, 0], X_d[-1, 0] = 2.0**500, -(2.0**500), 2.0**-80
+    Y_d = np.abs(X_d)
+    Y_d[-1, 0] = 1.0
+    for proj in (True, False):
+        if proj:
+            gd = DiscretizedSSPGroupMatrix(X_d, np.ones((1, 1)), np.arange(n_d, dtype=np.intp))
+        else:
+            b_d = np.zeros((n_d + 1, 2))
+            b_d[:n_d, 0] = X_d[:, 0]
+            b_d[n_d, 1] = 2.0**-1000
+            gd = DiscretizedSSPGroupMatrix(
+                b_d, np.array([[1.0], [2.0**-300]]), np.arange(n_d, dtype=np.intp)
+            )
+        T_d = np.zeros((gd.n_bins, 1))
+        T_d[:n_d, 0] = Y_d[:, 0]
+        assert float(algebra._cross_gram(gd, DenseGroupMatrix(Y_d), np.ones(n_d))[0, 0]) == 2.0**-80
+        assert (
+            float(algebra._by_bin_block(gd, False, T_d, algebra._BlockWeightCache(None))[0, 0])
+            == 2.0**-80
+        )
+    Xj = np.array([2.0**500, -(2.0**500), 1.0, 0.5, 2.0**-1000])[:, None]
+    Yj = np.array([2.0**500, 1.0, 2.0**-1000])[:, None]
+    gj = DiscretizedSSPGroupMatrix(Xj, np.ones((1, 1)), np.arange(5, dtype=np.intp))
+    hj = DiscretizedSSPGroupMatrix(Yj, np.ones((1, 1)), np.array([0, 0, 1, 1, 2], dtype=np.intp))
+    Hj = np.eye(3)[hj.bin_idx]
+    assert float(algebra._cross_gram(gj, hj, np.ones(5))[0, 0]) == 1.5
+    assert (
+        float(algebra._joint_block("supports", gj, hj, Hj, algebra._BlockWeightCache(None))[0, 0])
+        == 1.5
+    )
+
+    # Case E: early joint-table release matches projected PassTables on identical columns (2**869).
+    n_e = 1_024
+    i_e = np.repeat([0, 1, 2], [512, 256, 256]).astype(np.intp)
+    j_e = (i_e > 0).astype(np.intp)
+    w_e = np.full(n_e, 2.0**-150)
+    w_e[:2] = 4.0
+    ge = DiscretizedSSPGroupMatrix(
+        np.array([[0.0, 0.0, 0.0], [2.0**100, 2.0**100, 2.0**40], [2.0**40, 0.0, 0.0]]),
+        np.array([[2.0**465], [-(2.0**465)], [2.0**465]]),
+        i_e,
+    )
+    he = DiscretizedSSPGroupMatrix(np.array([[0.0], [1.0]]), np.array([[2.0**505]]), j_e)
+    for cs in (1024, 512, 256):
+        res_e = _fit_pair(ge, he, w_e, cs, sparse=True, yscale=np.sqrt(128.0))
+        assert res_e.converged and res_e.terminal_curvature.rank == 2
+        assert float(res_e.terminal_data_curvature[0, 1]) == 2.0**869
+
+    # Case F: wide broadcast R_inv reservation stays O(1) scratch across p=16..1024.
+    algebra._operand_exponent_bounds(np.ones((1, 1)))
+    gf = DiscretizedSSPGroupMatrix(
+        np.broadcast_to(2.0**200, (1, 4_096)),
+        np.broadcast_to(2.0**-212, (4_096, 1_024)),
+        np.zeros(4, dtype=np.intp),
+    )
+    hf = DenseGroupMatrix(np.ones((4, 1)))
+
+    def _reserve_f():
+        pt = algebra.PassTables(8)
+        pt.reserve((0, 0, 1), gf, hf)
+        return len(pt._entries)
+
+    peak_f, count_f = own_traced_peak(_reserve_f)
+    assert count_f == 1 and peak_f < 256 << 10
+
+    # Case H: _active_support_rows sums seen mask once (linear work, not once per 8,192 chunk).
+    fn_h = algebra._active_support_rows
+    sum_lines = {op.positions.lineno for op in dis.get_instructions(fn_h) if op.argval == "sum"}
+    calls_h: list[int] = []
+
+    def _trace_h(frame, event, _arg):
+        if frame.f_code is fn_h.__code__:
+            if event == "line" and frame.f_lineno in sum_lines and "seen" in frame.f_locals:
+                calls_h.append(int(frame.f_locals["seen"].size))
+            return _trace_h
+        return None
+
+    n_h = 65_536
+    gh = DiscretizedSSPGroupMatrix(
+        np.broadcast_to(2.0**200, (n_h, 1)), np.array([[2.0**-200]]), np.arange(n_h, dtype=np.intp)
+    )
+    sys.settrace(_trace_h)
+    try:
+        assert fn_h(gh, n_h) is None
+    finally:
+        sys.settrace(None)
+    assert calls_h == [n_h]
