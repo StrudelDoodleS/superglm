@@ -426,48 +426,138 @@ def interior_start_intercept(
     if not carried.size:
         return float(intercept)
     bounds = pair.bounded_eta_range
-    # For Gaussian + positive-domain links (e.g. PowerLink(0.5)), a tiny
-    # positive y_bar << rms_y puts eta near the singular 0+ wall even though
-    # it is technically feasible; re-seed at link(rms_y) when mu_0 << rms_y.
-    if not both_outside(eta, weights):
-        if (
-            bounds is None
-            and isinstance(family, Gaussian)
-            and y is not None
-            and pair.link_domain_violation is not None
-        ):
-            w_arr = np.asarray(weights, dtype=np.float64)
-            y_arr = np.asarray(y, dtype=np.float64)
-            w_sum = float(np.sum(w_arr))
-            with np.errstate(over="ignore", invalid="ignore"):
-                y2_sum = float(np.sum(w_arr * y_arr * y_arr, dtype=np.float64))
-            rms_y = (
-                math.sqrt(y2_sum / w_sum)
-                if (w_sum > 0.0 and np.isfinite(y2_sum) and y2_sum > 0.0)
-                else 0.0
+    w_arr = np.asarray(weights, dtype=np.float64)
+    pos_mask = w_arr > 0.0
+    y_arr = np.asarray(y, dtype=np.float64) if y is not None else None
+
+    def _start_usable_deviance(eta_cand: NDArray) -> tuple[bool, float]:
+        if both_outside(eta_cand, weights):
+            return False, math.inf
+        with np.errstate(all="ignore"):
+            w_eta = working_eta(family, link, eta_cand, weights)
+            mu_c = working_mean(family, link, w_eta)
+            dmu_c = np.asarray(link.deriv_inverse(w_eta), dtype=np.float64)
+            var_c = np.asarray(family.variance(mu_c), dtype=np.float64)
+            w_work = w_arr * (dmu_c * dmu_c) / var_c
+            ok = (
+                bool(np.all(np.isfinite(mu_c[pos_mask])))
+                and bool(np.all(np.isfinite(dmu_c[pos_mask])))
+                and bool(np.all(np.isfinite(var_c[pos_mask])))
+                and bool(np.all(var_c[pos_mask] > 0.0))
+                and bool(np.all(np.isfinite(w_work[pos_mask])))
+                and bool(np.all(w_work[pos_mask] >= 0.0))
+                and bool(np.any(w_work[pos_mask] > 0.0))
             )
-            if rms_y > 0.0:
+            if not ok:
+                return False, math.inf
+            if y_arr is None:
+                return True, 0.0
+            dev_u = np.asarray(
+                family.deviance_unit(y_arr[pos_mask], mu_c[pos_mask]), dtype=np.float64
+            )
+            dev_val = float(np.sum(w_arr[pos_mask] * dev_u, dtype=np.float64))
+            return (math.isfinite(dev_val), dev_val if math.isfinite(dev_val) else math.inf)
+
+    def _gaussian_shift_invariant_start(cur_bottom: float, cur_top: float) -> float | None:
+        """Pick a constant-offset shift-invariant, usable start for Gaussian domain-guarded links."""
+        assert y_arr is not None
+        w_pos = w_arr[pos_mask]
+        y_pos = y_arr[pos_mask]
+        w_sum = float(np.sum(w_pos))
+        with np.errstate(over="ignore", invalid="ignore"):
+            abs_sum = float(np.sum(w_pos * np.abs(y_pos), dtype=np.float64))
+        mean_abs_y = (
+            abs_sum / w_sum if (w_sum > 0.0 and math.isfinite(abs_sum) and abs_sum > 0.0) else 0.0
+        )
+        target = float(level)
+        raw_lvl = float(level)
+        target_ok = math.isfinite(target) and not both_outside(
+            np.array([target], dtype=np.float64), np.ones(1, dtype=np.float64)
+        )
+        if bounds is None:
+            crushed = not target_ok
+            if target_ok and mean_abs_y > 0.0:
                 with np.errstate(all="ignore"):
-                    mu_0 = working_mean(family, link, working_eta(family, link, eta, weights))
-                    cand_level = float(link.link(np.atleast_1d(rms_y))[0])
+                    mu_lvl = float(
+                        working_mean(
+                            family,
+                            link,
+                            working_eta(
+                                family,
+                                link,
+                                np.array([target], dtype=np.float64),
+                                np.ones(1, dtype=np.float64),
+                            ),
+                        )[0]
+                    )
+                crushed = not math.isfinite(mu_lvl) or abs(mu_lvl) < 0.05 * mean_abs_y
+            if crushed and mean_abs_y > 0.0:
+                with np.errstate(all="ignore"):
+                    cand_level = float(link.link(np.atleast_1d(mean_abs_y))[0])
                     cand_deriv = float(link.deriv_inverse(np.atleast_1d(cand_level))[0])
-                pos_mask = w_arr > 0.0
-                min_eta = float(np.min(carried))
-                crushed = (
-                    np.all(np.isfinite(mu_0[pos_mask]))
-                    and float(np.min(np.abs(mu_0[pos_mask]))) < 0.05 * rms_y
-                    and math.isfinite(cand_level)
+                if (
+                    math.isfinite(cand_level)
                     and math.isfinite(cand_deriv)
                     and cand_deriv > 0.0
-                    and min_eta < cand_level
-                )
-                if crushed and not both_outside(np.array([cand_level]), np.ones(1)):
-                    shift = cand_level - min_eta
-                    if math.isfinite(shift) and not both_outside(eta + shift, weights):
-                        return float(intercept) + shift
-        return float(intercept)
+                    and not both_outside(
+                        np.array([cand_level], dtype=np.float64), np.ones(1, dtype=np.float64)
+                    )
+                ):
+                    target = cand_level
+                    target_ok = True
+        elif not target_ok:
+            with np.errstate(over="ignore"):
+                span_g = float(bounds[1]) - float(bounds[0])
+            if math.isfinite(raw_lvl) and math.isfinite(span_g) and span_g > 0.0:
+                if raw_lvl >= float(bounds[1]):
+                    margin = min(1e-3 * span_g, 0.01 * max(1.0, abs(float(bounds[1]))))
+                    target = float(bounds[1]) - margin
+                    target_ok = not both_outside(
+                        np.array([target], dtype=np.float64), np.ones(1, dtype=np.float64)
+                    )
+                elif raw_lvl <= float(bounds[0]):
+                    margin = min(1e-3 * span_g, 0.01 * max(1.0, abs(float(bounds[0]))))
+                    target = float(bounds[0]) + margin
+                    target_ok = not both_outside(
+                        np.array([target], dtype=np.float64), np.ones(1, dtype=np.float64)
+                    )
+        if not target_ok:
+            return None
+        # No-offset fit already sitting at target stays bitwise unchanged.
+        if cur_bottom == target and cur_top == target and not both_outside(eta, weights):
+            return float(intercept)
+        wmean = float(np.average(carried, weights=w_pos))
+        # Candidate shifts are strictly invariant to adding any constant c to offset.
+        if bounds is not None and math.isfinite(raw_lvl) and raw_lvl >= float(bounds[1]):
+            cands = (target - cur_top, target - wmean, target - cur_bottom)
+        else:
+            cands = (target - cur_bottom, target - wmean, target - cur_top)
+        best_shift: float | None = None
+        best_dev = math.inf
+        for shift in cands:
+            if not math.isfinite(shift):
+                continue
+            usable, dev_val = _start_usable_deviance(eta + shift)
+            if usable and dev_val < best_dev:
+                best_dev = dev_val
+                best_shift = shift
+        if best_shift is not None:
+            return float(intercept) + best_shift
+        return None
+
     bottom = float(np.min(carried))
     top = float(np.max(carried))
+    gaussian_guarded = (
+        isinstance(family, Gaussian)
+        and y_arr is not None
+        and pair.link_domain_violation is not None
+    )
+    if gaussian_guarded and math.isfinite(bottom) and math.isfinite(top):
+        chosen = _gaussian_shift_invariant_start(bottom, top)
+        if chosen is not None:
+            return chosen
+    if not both_outside(eta, weights):
+        return float(intercept)
     if not (math.isfinite(bottom) and math.isfinite(top)):
         return float(intercept)
     if bounds is None and violates is not None and violates(eta, weights):
@@ -475,11 +565,14 @@ def interior_start_intercept(
         if math.isfinite(shift) and not both_outside(eta + shift, weights):
             return float(intercept) + shift
     target_level = float(level)
+    raw_level = float(level)
+    span_b = math.nan
+    if bounds is not None:
+        with np.errstate(over="ignore"):
+            span_b = float(bounds[1]) - float(bounds[0])
     if not math.isfinite(target_level) or both_outside(np.array([target_level]), np.ones(1)):
         fallback_level: float | None = None
-        if bounds is None and isinstance(family, Gaussian) and y is not None:
-            w_arr = np.asarray(weights, dtype=np.float64)
-            y_arr = np.asarray(y, dtype=np.float64)
+        if bounds is None and isinstance(family, Gaussian) and y_arr is not None:
             w_sum = float(np.sum(w_arr))
             with np.errstate(over="ignore", invalid="ignore"):
                 y2_sum = float(np.sum(w_arr * y_arr * y_arr, dtype=np.float64))
@@ -496,35 +589,53 @@ def interior_start_intercept(
         if fallback_level is not None:
             target_level = fallback_level
         elif bounds is not None:
-            raw_level = float(level)
-            with np.errstate(over="ignore"):
-                span_b = float(bounds[1]) - float(bounds[0])
             if (
                 math.isfinite(raw_level)
                 and math.isfinite(span_b)
                 and span_b > 0.0
                 and raw_level >= float(bounds[1])
             ):
-                target_level = float(bounds[1]) - 0.05 * span_b
+                margin = min(1e-3 * span_b, 0.01 * max(1.0, abs(float(bounds[1]))))
+                target_level = float(bounds[1]) - margin
             elif (
                 math.isfinite(raw_level)
                 and math.isfinite(span_b)
                 and span_b > 0.0
                 and raw_level <= float(bounds[0])
             ):
-                target_level = float(bounds[0]) + 0.05 * span_b
+                margin = min(1e-3 * span_b, 0.01 * max(1.0, abs(float(bounds[0]))))
+                target_level = float(bounds[0]) + margin
             else:
                 target_level = 0.5 * float(bounds[0]) + 0.5 * float(bounds[1])
         else:
             target_level = interior_eta(link)
     if bounds is not None:
-        # Two-sided bounded domain: align near target_level on the side it came
-        # from, or centre symmetrically in (low, high) if a wide offset crowds a wall.
+        # Two-sided bounded domain: align near target_level on the side approached,
+        # falling back to a 5%-inward wall backoff or symmetric centre only if needed.
         mid_shift = (0.5 * float(bounds[0]) + 0.5 * float(bounds[1])) - (0.5 * bottom + 0.5 * top)
-        if math.isfinite(float(level)) and float(level) >= float(bounds[1]):
-            candidates = [target_level - top, mid_shift, target_level - bottom]
+        from_top = (math.isfinite(raw_level) and raw_level >= float(bounds[1])) or (
+            top >= float(bounds[1])
+        )
+        if from_top:
+            candidates = [target_level - top, target_level - bottom]
+            if (
+                math.isfinite(span_b)
+                and span_b > 0.0
+                and math.isfinite(raw_level)
+                and raw_level >= float(bounds[1])
+            ):
+                candidates.append((float(bounds[1]) - 0.05 * span_b) - top)
+            candidates.append(mid_shift)
         else:
-            candidates = [target_level - bottom, mid_shift, target_level - top]
+            candidates = [target_level - bottom, target_level - top]
+            if (
+                math.isfinite(span_b)
+                and span_b > 0.0
+                and math.isfinite(raw_level)
+                and raw_level <= float(bounds[0])
+            ):
+                candidates.append((float(bounds[0]) + 0.05 * span_b) - bottom)
+            candidates.append(mid_shift)
     else:
         s_lo_shift = target_level - bottom
         s_hi_shift = target_level - top
@@ -556,9 +667,17 @@ def interior_start_intercept(
             mid = float(link.link(np.array([0.5]))[0])
         if math.isfinite(mid):
             candidates.append(mid - 0.5 * (bottom + top))
+    first_feasible: float | None = None
     for shift in candidates:
-        if math.isfinite(shift) and not both_outside(eta + shift, weights):
+        if not math.isfinite(shift) or both_outside(eta + shift, weights):
+            continue
+        if first_feasible is None:
+            first_feasible = shift
+        usable, _dev = _start_usable_deviance(eta + shift)
+        if usable:
             return float(intercept) + shift
+    if first_feasible is not None:
+        return float(intercept) + first_feasible
     return float(intercept)
 
 

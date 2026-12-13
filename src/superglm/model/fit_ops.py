@@ -274,19 +274,26 @@ def _check_random_effect_nesting(model, X) -> None:
 _NULL_MAX_ITER = 100
 
 
-def _null_bracket(deviance, points: NDArray) -> tuple[float, float, float] | None:
+def _null_bracket(
+    deviance, points: NDArray, *, values: NDArray | None = None
+) -> tuple[float, float, float] | None:
     """A bracket ``(lo, best, hi)`` holding a minimum of ``deviance``, from the best of ``points``.
 
     ``best`` is the lowest point and ``lo``, ``hi`` its neighbours. A lowest
     point at an end is walked outward with doubling steps until the deviance
     stops falling, or is not finite; None after ``_NULL_MAX_ITER`` steps that
-    all fell.
+    all fell. When ``values`` is provided for already-unique sorted ``points``
+    of length >= 2, those deviances are reused without re-evaluating ``deviance``.
     """
-    xs = np.unique(points)
-    if xs.size == 1:
-        step0 = max(1.0, abs(float(xs[0])) * 1e-3)
-        xs = xs[0] + np.array([-step0, 0.0, step0])
-    fs = [deviance(x) for x in xs]
+    if values is not None and points.size >= 2 and len(values) == points.size:
+        xs = points
+        fs = values
+    else:
+        xs = np.unique(points)
+        if xs.size == 1:
+            step0 = max(1.0, abs(float(xs[0])) * 1e-3)
+            xs = xs[0] + np.array([-step0, 0.0, step0])
+        fs = [deviance(x) for x in xs]
     i = int(np.argmin(fs))
     if not np.isfinite(fs[i]):
         return None
@@ -714,21 +721,17 @@ def _compute_null_mu(
         hi_fin = math.isfinite(eff_hi)
         if is_sqrt_link and domain.bounded_above:
             offset_ref = float(np.min(carried))
-        elif lo_fin and not hi_fin:
-            offset_ref = float(np.min(carried))
-        elif hi_fin and not lo_fin:
-            offset_ref = float(np.max(carried))
-        elif lo_fin and hi_fin:
+        elif lo_fin or hi_fin:
             with np.errstate(over="ignore"):
                 ptp_c = float(np.max(carried)) - float(np.min(carried))
             if math.isfinite(ptp_c) and ptp_c <= 1e6:
-                offset_ref = float(np.min(carried))
+                offset_ref = float(np.min(carried)) if lo_fin else float(np.max(carried))
             else:
-                d_lo = abs(eff_lo)
-                d_hi = abs(eff_hi)
-                if d_lo <= d_hi and math.isfinite(ptp_c) and d_lo < 1e-3 * ptp_c:
+                d_lo = abs(eff_lo) if lo_fin else math.inf
+                d_hi = abs(eff_hi) if hi_fin else math.inf
+                if lo_fin and d_lo <= d_hi and math.isfinite(ptp_c) and d_lo < 1e-3 * ptp_c:
                     offset_ref = float(np.min(carried))
-                elif d_hi < d_lo and math.isfinite(ptp_c) and d_hi < 1e-3 * ptp_c:
+                elif hi_fin and d_hi < d_lo and math.isfinite(ptp_c) and d_hi < 1e-3 * ptp_c:
                     offset_ref = float(np.max(carried))
                 else:
                     w_c = np.asarray(weights[carried_mask], dtype=np.float64)
@@ -832,6 +835,19 @@ def _compute_null_mu(
             rel_m = float(np.average(rel_offset, weights=weights))
             rel_q = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
             rel_med = float(np.median(rel_carried))
+            w_c_sq = np.asarray(weights[carried_mask], dtype=np.float64)
+            ord_sq = np.argsort(rel_carried)
+            cw_sq = np.cumsum(w_c_sq[ord_sq])
+            rel_wmed = float(
+                rel_carried[
+                    ord_sq[
+                        min(
+                            int(np.searchsorted(cw_sq, 0.5 * float(cw_sq[-1]))),
+                            rel_carried.size - 1,
+                        )
+                    ]
+                ]
+            )
 
             with np.errstate(over="ignore"):
                 sq_w = s_hi - s_lo
@@ -855,15 +871,15 @@ def _compute_null_mu(
                 mid_w = 0.5 * float(edges[idx_w]) + 0.5 * float(edges[idx_w + 1])
                 if math.isfinite(mid_w) and s_lo < mid_w < s_hi:
                     sq_cands_list.append(mid_w)
-            for pt in (0.0, eta_bar - rel_m, -eta_bar - rel_m, -rel_med):
+            for pt in (0.0, -rel_m, -rel_wmed, eta_bar - rel_m, -eta_bar - rel_m, -rel_med):
                 if np.isfinite(pt) and s_lo < pt < s_hi:
                     sq_cands_list.append(float(pt))
             for q_pt in np.concatenate((eta_bar - rel_q, -eta_bar - rel_q)):
                 qf = float(q_pt)
                 if np.isfinite(qf) and s_lo < qf < s_hi:
                     sq_cands_list.append(qf)
-            # Keep cut evaluation O(1) in row count: evaluate every cut when few,
-            # else the endpoints of the widest gaps and the heaviest-weight rows.
+            # Keep cut evaluation O(1) in row count and strictly permutation-invariant:
+            # aggregate weight by unique cut value and break ties deterministically by value.
             if cuts.size <= 32:
                 sampled_cuts = cuts
             else:
@@ -872,13 +888,14 @@ def _compute_null_mu(
                     for e_pt in (float(edges[idx_w]), float(edges[idx_w + 1])):
                         if s_lo < e_pt < s_hi:
                             cut_vals.append(e_pt)
-                w_c = np.asarray(weights[carried_mask], dtype=np.float64)
-                top_k = min(8, w_c.size)
-                top_rows = np.argpartition(w_c, w_c.size - top_k)[-top_k:]
-                for r_i in top_rows:
-                    c_pt = float(-rel_carried[r_i])
-                    if s_lo < c_pt < s_hi:
-                        cut_vals.append(c_pt)
+                uniq_cuts, inv_cuts = np.unique(-rel_carried, return_inverse=True)
+                cut_weights = np.bincount(inv_cuts, weights=w_c_sq)
+                in_bounds = (uniq_cuts > s_lo) & (uniq_cuts < s_hi)
+                if np.any(in_bounds):
+                    v_cuts = uniq_cuts[in_bounds]
+                    v_weights = cut_weights[in_bounds]
+                    top_order = np.lexsort((v_cuts, -v_weights))[:16]
+                    cut_vals.extend(float(v_cuts[idx_c]) for idx_c in top_order)
                 sampled_cuts = np.unique(np.array(cut_vals, dtype=np.float64))
             for c_pt in sampled_cuts:
                 cf = float(c_pt)
@@ -1288,7 +1305,7 @@ def _compute_null_mu(
     best_pt_idx = int(np.argmin(point_devs)) if point_vals.size else -1
     best_pt_u = float(point_vals[best_pt_idx]) if best_pt_idx >= 0 else start
     best_pt_dev = float(point_devs[best_pt_idx]) if best_pt_idx >= 0 else np.inf
-    bracket = _null_bracket(dev_u, point_vals)
+    bracket = _null_bracket(dev_u, point_vals, values=point_devs)
     alt_brackets: list[tuple[float, float, float]] = []
     score_brackets: list[tuple[float, float]] = []
     if isinstance(link, PowerLink) and link.power != 1.0 and point_vals.size >= 3:
@@ -1348,7 +1365,19 @@ def _compute_null_mu(
         )
         master_pts = np.unique(master_pts[np.isfinite(master_pts)])
         if master_pts.size:
-            master_br = _null_bracket(dev_u, master_pts)
+            dev_map = dict(zip(point_vals.tolist(), point_devs.tolist(), strict=True))
+            master_vals = (
+                np.array(
+                    [
+                        dev_map[float(x)] if float(x) in dev_map else dev_u(float(x))
+                        for x in master_pts
+                    ],
+                    dtype=np.float64,
+                )
+                if master_pts.size >= 2
+                else None
+            )
+            master_br = _null_bracket(dev_u, master_pts, values=master_vals)
             if master_br is not None:
                 if bracket is None:
                     bracket = master_br
@@ -1441,21 +1470,31 @@ def _null_state(
         )
         if np.any(carried):
             off_c = offset_arr[carried]
-            if dom is not None and not np.isfinite(dom[0]) and np.isfinite(dom[1]):
-                offset_shift = float(np.max(off_c))
-            elif dom is not None and np.isfinite(dom[0]) and not np.isfinite(dom[1]):
-                offset_shift = float(np.min(off_c))
-            elif float(np.ptp(off_c)) <= 1e6:
-                offset_shift = float(np.median(off_c))
-            elif dom is not None and np.isfinite(dom[0]) and np.isfinite(dom[1]):
-                ptp_off = float(np.ptp(off_c))
-                d_lo, d_hi = abs(float(dom[0])), abs(float(dom[1]))
-                if d_hi <= d_lo and d_hi < 1e-3 * ptp_off:
+            with np.errstate(over="ignore"):
+                ptp_off = float(np.max(off_c)) - float(np.min(off_c))
+            lo_dom_fin = dom is not None and np.isfinite(dom[0])
+            hi_dom_fin = dom is not None and np.isfinite(dom[1])
+            if (lo_dom_fin or hi_dom_fin) and math.isfinite(ptp_off) and ptp_off <= 1e6:
+                if lo_dom_fin and not hi_dom_fin:
+                    offset_shift = float(np.min(off_c))
+                elif hi_dom_fin and not lo_dom_fin:
                     offset_shift = float(np.max(off_c))
-                elif d_lo < d_hi and d_lo < 1e-3 * ptp_off:
+                else:
+                    offset_shift = float(np.median(off_c))
+            elif lo_dom_fin or hi_dom_fin:
+                assert dom is not None
+                d_lo = abs(float(dom[0])) if lo_dom_fin else math.inf
+                d_hi = abs(float(dom[1])) if hi_dom_fin else math.inf
+                if hi_dom_fin and d_hi <= d_lo and math.isfinite(ptp_off) and d_hi < 1e-3 * ptp_off:
+                    offset_shift = float(np.max(off_c))
+                elif (
+                    lo_dom_fin and d_lo < d_hi and math.isfinite(ptp_off) and d_lo < 1e-3 * ptp_off
+                ):
                     offset_shift = float(np.min(off_c))
                 else:
                     offset_shift = float(np.sort(off_c)[off_c.size // 2])
+            elif math.isfinite(ptp_off) and ptp_off <= 1e6:
+                offset_shift = float(np.median(off_c))
             else:
                 offset_shift = float(np.sort(off_c)[off_c.size // 2])
         else:
@@ -1477,28 +1516,14 @@ def _null_state(
                     return None, True
                 from superglm.solvers.clip_rows import tail_rows
 
-                with np.errstate(over="ignore"):
-                    span = u_hi - u_lo
-                hi_rel_mag = max(
-                    abs(float(np.max(rel_c))) if rel_c.size else 0.0,
-                    abs(float(dom[1])) if np.isfinite(dom[1]) else 0.0,
-                )
-                lo_rel_mag = max(
-                    abs(float(np.min(rel_c))) if rel_c.size else 0.0,
-                    abs(float(dom[0])) if np.isfinite(dom[0]) else 0.0,
-                )
-
                 def _tighten_hi(wall: float) -> float | None:
-                    cand_w = min(
-                        float(np.nextafter(wall, -np.inf)),
-                        wall - min(1e-12 * max(1.0, abs(wall)), 0.25 * span),
-                    )
-                    if not violates(cand_w + rel_off, weights):
-                        return cand_w
-                    bad = cand_w
+                    cand_0 = float(np.nextafter(wall, -np.inf))
+                    if not violates(cand_0 + rel_off, weights):
+                        return cand_0
+                    bad = cand_0
                     ok: float | None = None
-                    step_in = max(float(np.spacing(max(1.0, abs(wall), hi_rel_mag))), 1e-15)
-                    for _ in range(100):
+                    step_in = max(float(np.spacing(max(1.0, abs(wall)))), 1e-15)
+                    for _ in range(1100):
                         trial = bad - step_in
                         if not np.isfinite(trial) or (np.isfinite(u_lo) and trial <= u_lo):
                             break
@@ -1533,16 +1558,13 @@ def _null_state(
                     return ok
 
                 def _tighten_lo(wall: float) -> float | None:
-                    cand_w = max(
-                        float(np.nextafter(wall, np.inf)),
-                        wall + min(1e-12 * max(1.0, abs(wall)), 0.25 * span),
-                    )
-                    if not violates(cand_w + rel_off, weights):
-                        return cand_w
-                    bad = cand_w
+                    cand_0 = float(np.nextafter(wall, np.inf))
+                    if not violates(cand_0 + rel_off, weights):
+                        return cand_0
+                    bad = cand_0
                     ok: float | None = None
-                    step_in = max(float(np.spacing(max(1.0, abs(wall), lo_rel_mag))), 1e-15)
-                    for _ in range(100):
+                    step_in = max(float(np.spacing(max(1.0, abs(wall)))), 1e-15)
+                    for _ in range(1100):
                         trial = bad + step_in
                         if not np.isfinite(trial) or (np.isfinite(u_hi) and trial >= u_hi):
                             break
