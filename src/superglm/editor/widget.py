@@ -1559,6 +1559,7 @@ class EditorWidget:
         reused while the revision stands.
         """
         _refuse_for_splice(self.session.model, "rating_table")
+        offset_valid = True
         with self._lock:
             if term not in self.session.terms:
                 raise EditorKeyError(f"Unknown editable term: {term!r}")
@@ -1567,13 +1568,15 @@ class EditorWidget:
             try:
                 self._validate_dataset_offset(training_export_dataset(self.session))
             except ValueError:
+                offset_valid = False
                 preview = None
                 self._rating_preview = None
         if preview is None or preview.model_revision != revision:
             preview = self._build_rating_preview(revision)
-            with self._lock:
-                if preview.model_revision == self.session.model_revision:
-                    self._rating_preview = preview
+            if offset_valid:
+                with self._lock:
+                    if preview.model_revision == self.session.model_revision:
+                        self._rating_preview = preview
         return rating_preview.term_rating_table(preview, term)
 
     def _build_rating_preview(self, revision: int) -> RatingPreview:

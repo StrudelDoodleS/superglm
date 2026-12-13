@@ -588,5 +588,70 @@ def test_editor_widget_warm_caches_refuse_mutated_offset_index():
 
         table_after = widget._rating_table("g")
         assert table_after["available"] is False
+
+        # Restoring the training offset index recovers rating-table preview availability.
+        s_train.sort_index(ascending=True, inplace=True)
+        table_restored = widget._rating_table("g")
+        assert table_restored["available"] is True
+    finally:
+        widget.close()
+
+
+def test_editor_diagnose_cache_tracks_train_and_cv_offset_mutation_and_repair():
+    """Warm _report('diagnose') suppresses costly rows / fold rankings when train or cv_data
+    Series offset index is reversed in place, and recovers them once the index is restored."""
+    from superglm.editor import EditorSession
+    from superglm.editor.widget import EditorWidget
+
+    X, y, off_arr = _make_poisson_data(n=80, seed=13)
+    s_train = pd.Series(off_arr, index=X.index)
+    s_cv = pd.Series(off_arr, index=X.index)
+
+    model = sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]).fit(X, y, offset=s_train)
+    cv_res = sg.cross_validate(
+        sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]),
+        X,
+        y,
+        cv=KFold(n_splits=2),
+        offset=s_cv,
+        return_estimators=True,
+    )
+    session = EditorSession.from_model(
+        model,
+        train_data=(X, y, None, s_train),
+        cv=cv_res,
+        cv_data=(X, y, None, s_cv),
+    )
+    widget = EditorWidget(session, mode="notebook")
+    try:
+        # Warm diagnose caches while aligned.
+        warm = widget._report("diagnose")
+        assert warm["fits"][0].get("worst_rows") and len(warm["fits"][0]["worst_rows"]["rows"]) > 0
+        assert len(warm["fits"]) == 3
+        assert all(f.get("worst_rows") and f["worst_rows"]["rows"] for f in warm["fits"][1:])
+
+        # Repro A: reverse train offset -> model worst_rows suppressed; restore -> recovered.
+        s_train.sort_index(ascending=False, inplace=True)
+        after_train_rev = widget._report("diagnose")
+        assert "worst_rows" not in after_train_rev["fits"][0]
+
+        s_train.sort_index(ascending=True, inplace=True)
+        after_train_fix = widget._report("diagnose")
+        assert (
+            after_train_fix["fits"][0].get("worst_rows")
+            and len(after_train_fix["fits"][0]["worst_rows"]["rows"]) > 0
+        )
+
+        # Repro B: reverse cv_data offset -> fold worst_rows suppressed; restore -> recovered.
+        s_cv.sort_index(ascending=False, inplace=True)
+        after_cv_rev = widget._report("diagnose")
+        assert not any(f.get("worst_rows") for f in after_cv_rev["fits"][1:])
+
+        s_cv.sort_index(ascending=True, inplace=True)
+        after_cv_fix = widget._report("diagnose")
+        assert len(after_cv_fix["fits"]) == 3
+        assert all(
+            f.get("worst_rows") and f["worst_rows"]["rows"] for f in after_cv_fix["fits"][1:]
+        )
     finally:
         widget.close()
