@@ -650,13 +650,18 @@ def _compute_null_mu(
     below 0) the null means are NaN, with a warning. ``weight_semantics`` is unused.
     """
     from superglm._family_link import clip_working_mu, pair_of, working_mean
-    from superglm.distributions import clip_mu, mean_domain
+    from superglm.distributions import Gaussian, clip_mu, mean_domain
     from superglm.links import SqrtLink
     from superglm.solvers.mode_score import compensated_weighted_mean
 
     pair = pair_of(distribution, link)
     violates = pair.predictor_violation
-    has_offset = offset is not None and not np.all(offset == 0)
+    offset_is_const = (
+        offset is None
+        or offset.size == 0
+        or (bool(np.all(np.isfinite(offset))) and float(np.min(offset)) == float(np.max(offset)))
+    )
+    has_offset = not offset_is_const
     if has_offset:
         assert offset is not None
         closed = _log_power_null_intercept(y, weights, offset, distribution, link)
@@ -670,7 +675,7 @@ def _compute_null_mu(
                 and (violates is None or not violates(eta, weights))
             ):
                 return mu
-    # Without an offset the weighted mean is the null mean, to the rounding of
+    # Without a varying offset the weighted mean is the null mean, to the rounding of
     # its own value (np.average alone sat 1.5 ulp off on two adjacent-float
     # levels, inflating the null deviance 5x); with one it only starts the search.
     y_bar = np.average(y, weights=weights) if has_offset else compensated_weighted_mean(y, weights)
@@ -709,12 +714,17 @@ def _compute_null_mu(
                 and math.isclose(roundtrip, y_bar, rel_tol=1e-7, abs_tol=1e-12)
             ):
                 return np.full(len(y), y_bar)
-        offset = np.zeros(len(y), dtype=np.float64)
+        if offset is None:
+            offset = np.zeros(len(y), dtype=np.float64)
 
     assert offset is not None
 
     from superglm.links import interior_eta, outside_eta_domain
-    from superglm.solvers.irls_state import interior_start_intercept, working_eta
+    from superglm.solvers.irls_state import (
+        _gaussian_sqrt_stationary_u,
+        interior_start_intercept,
+        working_eta,
+    )
 
     outside = outside_eta_domain(link)
     carried_mask = np.asarray(weights, dtype=np.float64) > 0.0
@@ -754,6 +764,8 @@ def _compute_null_mu(
     bounds = pair.bounded_eta_range
     dom = declared_eta_domain(link)
     is_sqrt_link = _inverse_owner(link) is SqrtLink
+    w_c_all = np.asarray(weights[carried_mask], dtype=np.float64)
+    w_med_carried = _weighted_median_canonical(carried, w_c_all) if carried.size else 0.0
     if carried.size:
         eff_lo = -np.inf
         eff_hi = np.inf
@@ -770,24 +782,66 @@ def _compute_null_mu(
         elif lo_fin or hi_fin:
             with np.errstate(over="ignore"):
                 ptp_c = float(np.max(carried)) - float(np.min(carried))
-            if math.isfinite(ptp_c) and ptp_c <= 1e6:
-                offset_ref = float(np.min(carried)) if lo_fin else float(np.max(carried))
+            d_lo = abs(eff_lo) if lo_fin else math.inf
+            d_hi = abs(eff_hi) if hi_fin else math.inf
+            min_c = float(np.min(carried))
+            max_c = float(np.max(carried))
+            if (
+                lo_fin
+                and d_lo <= d_hi
+                and (
+                    (math.isfinite(ptp_c) and d_lo < 1e-3 * ptp_c)
+                    or abs(w_med_carried - min_c) <= 1.0
+                )
+            ):
+                offset_ref = min_c
+            elif (
+                hi_fin
+                and d_hi < d_lo
+                and (
+                    (math.isfinite(ptp_c) and d_hi < 1e-3 * ptp_c)
+                    or abs(max_c - w_med_carried) <= 1.0
+                )
+            ):
+                offset_ref = max_c
             else:
-                d_lo = abs(eff_lo) if lo_fin else math.inf
-                d_hi = abs(eff_hi) if hi_fin else math.inf
-                if lo_fin and d_lo <= d_hi and math.isfinite(ptp_c) and d_lo < 1e-3 * ptp_c:
-                    offset_ref = float(np.min(carried))
-                elif hi_fin and d_hi < d_lo and math.isfinite(ptp_c) and d_hi < 1e-3 * ptp_c:
-                    offset_ref = float(np.max(carried))
-                else:
-                    w_c = np.asarray(weights[carried_mask], dtype=np.float64)
-                    offset_ref = _weighted_median_canonical(carried, w_c)
+                offset_ref = w_med_carried
         else:
-            offset_ref = 0.0
+            offset_ref = w_med_carried
     else:
         offset_ref = 0.0
     rel_offset = offset - offset_ref
     rel_carried = rel_offset[carried_mask]
+
+    best_cubic_mu: NDArray | None = None
+    best_cubic_dev = np.inf
+    best_cubic_unclipped = False
+    if isinstance(distribution, Gaussian) and is_sqrt_link and carried.size:
+        rel_med_sq = offset - w_med_carried
+        for u_rt in _gaussian_sqrt_stationary_u(rel_med_sq, y, weights):
+            raw_rt = u_rt + rel_med_sq
+            if violates is not None and violates(raw_rt, weights):
+                continue
+            eta_rt = working_eta(distribution, link, raw_rt, weights)
+            if outside is not None:
+                bad_rt = outside(raw_rt)
+                if np.any(bad_rt & carried_mask):
+                    continue
+                if np.any(bad_rt):
+                    eta_rt = np.where(bad_rt, interior_eta(link), eta_rt)
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                mu_rt = working_mean(distribution, link, eta_rt)
+                mu_raw_rt = np.asarray(link.inverse(eta_rt), dtype=np.float64)
+            if not np.all(np.isfinite(mu_rt[carried_mask])):
+                continue
+            with np.errstate(over="ignore", under="ignore", divide="ignore"):
+                d_rt = weighted_row_sum(weights, distribution.deviance_unit, y, mu_rt)
+            if math.isfinite(d_rt) and d_rt < best_cubic_dev:
+                best_cubic_dev = d_rt
+                best_cubic_mu = mu_rt
+                best_cubic_unclipped = np.array_equal(
+                    eta_rt[carried_mask], raw_rt[carried_mask]
+                ) and np.array_equal(mu_rt[carried_mask], mu_raw_rt[carried_mask])
 
     def means_u(u: float) -> NDArray:
         raw = u + rel_offset
@@ -882,7 +936,12 @@ def _compute_null_mu(
 
             with np.errstate(over="ignore"):
                 sq_w = s_hi - s_lo
-            sq_cands_list: list[float] = [s_lo_in, s_hi_in, 0.5 * s_lo_in + 0.5 * s_hi_in]
+            sq_cands_list: list[float] = [
+                s_lo_in,
+                s_hi_in,
+                0.5 * s_lo + 0.5 * s_hi,
+                0.5 * s_lo_in + 0.5 * s_hi_in,
+            ]
             if s_lo_in < s_hi_in:
                 with np.errstate(over="ignore"):
                     span_in = s_hi_in - s_lo_in
@@ -1089,6 +1148,8 @@ def _compute_null_mu(
                             if d_mb < best_sq_dev:
                                 best_sq_dev = d_mb
                                 best_sq_u = u_mb
+            if best_cubic_mu is not None and best_cubic_dev <= best_sq_dev:
+                return best_cubic_mu
             if best_sq_u is not None and np.isfinite(best_sq_dev):
                 mu_null = means_u(best_sq_u)
                 if np.all(np.isfinite(mu_null[carried_mask])):
@@ -1294,11 +1355,25 @@ def _compute_null_mu(
         mu_null = means_u(best_u)
         if np.all(np.isfinite(mu_null[carried_mask])):
             return mu_null
+    if (
+        best_cubic_mu is not None
+        and best_cubic_unclipped
+        and not domain.bounded_above
+        and dom is None
+    ):
+        return best_cubic_mu
     rel_mean = float(np.average(rel_offset, weights=weights))
     start = eta_bar - rel_mean
     if violates is not None and violates(start + rel_offset, weights):
         start = interior_start_intercept(
-            distribution, link, start + rel_offset, weights, start, level=eta_bar, y=y
+            distribution,
+            link,
+            start + rel_offset,
+            weights,
+            start,
+            level=eta_bar,
+            y=y,
+            base_eta=rel_offset,
         )
     kind = _null_curvature_kind(distribution, link)
     if kind is not None:
@@ -1474,17 +1549,23 @@ def _compute_null_mu(
                         best_dev = d_sc
                         converged = converged or bool(res_sc.success)
         if converged:
+            if best_cubic_mu is not None and best_cubic_dev <= best_dev:
+                return best_cubic_mu
             mu_null = means_u(best_u)
             if np.all(np.isfinite(mu_null[carried_mask])):
                 return mu_null
         u_b = best_u
     else:
+        if best_cubic_mu is not None:
+            return best_cubic_mu
         if not np.isfinite(best_pt_dev):
             from superglm.diagnostics.convergence import warn_null_model_infeasible
 
             warn_null_model_infeasible(type(link).__name__, float(np.ptp(carried)))
             return np.full(len(y), np.nan, dtype=np.float64)
         u_b = best_pt_u
+    if best_cubic_mu is not None and best_cubic_dev <= min(dev_u(u_b), best_pt_dev):
+        return best_cubic_mu
     if dev_u(u_b) > best_pt_dev:
         u_b = best_pt_u
 

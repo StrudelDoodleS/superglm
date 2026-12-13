@@ -384,6 +384,111 @@ def mean_space_intercept_shift(
     return None
 
 
+def _weighted_median_canonical(values: NDArray, weights: NDArray) -> float:
+    """Permutation-invariant, constant-shift-equivariant weighted median."""
+    v = np.asarray(values, dtype=np.float64).ravel()
+    w = np.asarray(weights, dtype=np.float64).ravel()
+    pos = w > 0.0
+    if not np.any(pos):
+        return float(np.median(v)) if v.size else 0.0
+    v = v[pos]
+    w = w[pos]
+    order = np.lexsort((w, v))
+    v_s = v[order]
+    w_s = w[order]
+    uniq_v, starts = np.unique(v_s, return_index=True)
+    if uniq_v.size == 1:
+        return float(uniq_v[0])
+    ends = np.append(starts[1:], v_s.size)
+    uniq_w = np.array(
+        [
+            float(w_s[int(s)]) if e - s == 1 else math.fsum(w_s[int(s) : int(e)])
+            for s, e in zip(starts, ends, strict=True)
+        ],
+        dtype=np.float64,
+    )
+    total = math.fsum(uniq_w.tolist())
+    if not (math.isfinite(total) and total > 0.0):
+        return float(uniq_v[uniq_v.size // 2])
+    half = 0.5 * total
+    cum = 0.0
+    for idx_u in range(uniq_v.size):
+        cum += float(uniq_w[idx_u])
+        if cum >= half:
+            return float(uniq_v[idx_u])
+    return float(uniq_v[-1])
+
+
+def _gaussian_sqrt_stationary_u(
+    rel_offset: NDArray, y: NDArray, weights: NDArray
+) -> tuple[float, ...]:
+    """Real stationary points of ``sum_i w_i ((u + r_i)^2 - y_i)^2`` in centered coordinates.
+
+    Permutation-invariant via power-of-two weight/coordinate normalization and ``math.fsum``.
+    """
+    r = np.asarray(rel_offset, dtype=np.float64).ravel()
+    yv = np.asarray(y, dtype=np.float64).ravel()
+    wv = np.asarray(weights, dtype=np.float64).ravel()
+    pos = wv > 0.0
+    if not np.any(pos):
+        return ()
+    r = r[pos]
+    yv = yv[pos]
+    wv = wv[pos]
+    if not (np.all(np.isfinite(r)) and np.all(np.isfinite(yv)) and np.all(np.isfinite(wv))):
+        return ()
+    w_max = float(np.max(wv))
+    if not (math.isfinite(w_max) and w_max > 0.0):
+        return ()
+    w_exp = math.frexp(w_max)[1]
+    ws = np.ldexp(wv, -w_exp)
+    r_max = float(np.max(np.abs(r)))
+    y_max = float(np.max(np.abs(yv)))
+    s_exp = 0
+    scale_ref = max(r_max, math.sqrt(y_max) if math.isfinite(y_max) else 0.0)
+    if math.isfinite(scale_ref) and (scale_ref > 2.0**80 or (0.0 < scale_ref < 2.0**-80)):
+        s_exp = math.frexp(scale_ref)[1]
+    rs = np.ldexp(r, -s_exp) if s_exp else r
+    ys = np.ldexp(yv, -2 * s_exp) if s_exp else yv
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        c3 = math.fsum(ws.tolist())
+        c2 = 3.0 * math.fsum((ws * rs).tolist())
+        c1 = math.fsum((ws * (3.0 * rs * rs - ys)).tolist())
+        c0 = math.fsum((ws * rs * (rs * rs - ys)).tolist())
+    if not (c3 > 0.0 and all(math.isfinite(c) for c in (c3, c2, c1, c0))):
+        return ()
+    try:
+        roots = np.roots(np.array([c3, c2, c1, c0], dtype=np.float64))
+    except np.linalg.LinAlgError:
+        return ()
+    out: list[float] = []
+    for z in roots:
+        if abs(float(z.imag)) > 1e-6 * max(1.0, abs(float(z.real))):
+            continue
+        t = float(z.real)
+        for _ in range(6):
+            p_val = ((c3 * t + c2) * t + c1) * t + c0
+            dp_val = (3.0 * c3 * t + 2.0 * c2) * t + c1
+            if not (math.isfinite(p_val) and math.isfinite(dp_val)) or dp_val == 0.0:
+                break
+            dt = p_val / dp_val
+            t_next = t - dt
+            if not math.isfinite(t_next):
+                break
+            t = t_next
+            if abs(dt) <= 4.0 * _FLOAT64.eps * max(1.0, abs(t)):
+                break
+        dp_final = (3.0 * c3 * t + 2.0 * c2) * t + c1
+        dp_scale = 3.0 * c3 * t * t + 2.0 * abs(c2 * t) + abs(c1)
+        if not math.isfinite(dp_final) or dp_final < -1e-12 * max(1.0, dp_scale):
+            continue
+        u = math.ldexp(t, s_exp) if s_exp else t
+        if math.isfinite(u):
+            out.append(u)
+    out.sort()
+    return tuple(out)
+
+
 def interior_start_intercept(
     family: Distribution,
     link: Link,
@@ -393,6 +498,7 @@ def interior_start_intercept(
     level: float,
     *,
     y: NDArray | None = None,
+    base_eta: NDArray | None = None,
 ) -> float:
     """An intercept that puts a starting state inside the mean space and the link's domain.
 
@@ -422,20 +528,30 @@ def interior_start_intercept(
     both_outside = pair.predictor_violation
     if both_outside is None:
         return float(intercept)
-    carried = eta[weights > 0.0]
-    if not carried.size:
-        return float(intercept)
-    bounds = pair.bounded_eta_range
     w_arr = np.asarray(weights, dtype=np.float64)
     pos_mask = w_arr > 0.0
+    if not np.any(pos_mask):
+        return float(intercept)
+    carried = eta[pos_mask]
+    use_base = base_eta is not None
+    base_arr = np.asarray(base_eta, dtype=np.float64) if base_eta is not None else eta
+    base_carried = base_arr[pos_mask]
+    bounds = pair.bounded_eta_range
     y_arr = np.asarray(y, dtype=np.float64) if y is not None else None
 
-    def _start_usable_deviance(eta_cand: NDArray) -> tuple[bool, float]:
+    def _cand_eta(val: float) -> NDArray:
+        return base_arr + val if use_base else eta + val
+
+    def _cand_intercept(val: float) -> float:
+        return float(val) if use_base else float(intercept) + float(val)
+
+    def _start_usable_deviance(eta_cand: NDArray) -> tuple[bool, bool, float]:
         if both_outside(eta_cand, weights):
-            return False, math.inf
+            return False, True, math.inf
         with np.errstate(all="ignore"):
             w_eta = working_eta(family, link, eta_cand, weights)
             mu_c = working_mean(family, link, w_eta)
+            mu_raw = np.asarray(link.inverse(w_eta), dtype=np.float64)
             dmu_c = np.asarray(link.deriv_inverse(w_eta), dtype=np.float64)
             var_c = np.asarray(family.variance(mu_c), dtype=np.float64)
             w_work = w_arr * (dmu_c * dmu_c) / var_c
@@ -449,24 +565,61 @@ def interior_start_intercept(
                 and bool(np.any(w_work[pos_mask] > 0.0))
             )
             if not ok:
-                return False, math.inf
+                return False, True, math.inf
+            clipped = (
+                not np.array_equal(w_eta[pos_mask], eta_cand[pos_mask])
+                or not bool(np.all(np.isfinite(mu_raw[pos_mask])))
+                or not np.array_equal(mu_raw[pos_mask], mu_c[pos_mask])
+            )
             if y_arr is None:
-                return True, 0.0
+                return True, clipped, 0.0
             dev_u = np.asarray(
                 family.deviance_unit(y_arr[pos_mask], mu_c[pos_mask]), dtype=np.float64
             )
-            dev_val = float(np.sum(w_arr[pos_mask] * dev_u, dtype=np.float64))
-            return (math.isfinite(dev_val), dev_val if math.isfinite(dev_val) else math.inf)
+            terms = w_arr[pos_mask] * dev_u
+            if not bool(np.all(np.isfinite(terms))):
+                return False, clipped, math.inf
+            dev_val = math.fsum(terms.tolist())
+            return (
+                math.isfinite(dev_val),
+                clipped,
+                dev_val if math.isfinite(dev_val) else math.inf,
+            )
+
+    sat_cap = math.inf
+    if y_arr is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            y_scale_terms = w_arr[pos_mask] * (1.0 + y_arr[pos_mask] * y_arr[pos_mask])
+            y_scale = (
+                math.fsum(y_scale_terms.tolist())
+                if bool(np.all(np.isfinite(y_scale_terms)))
+                else math.inf
+            )
+        if math.isfinite(y_scale) and y_scale > 0.0:
+            sat_cap = 1e12 * y_scale
+
+    def _bounded_midpoint_cands(cur_lo: float, cur_hi: float) -> list[float]:
+        assert bounds is not None
+        b_lo = float(bounds[0]) - cur_lo
+        b_hi = float(bounds[1]) - cur_hi
+        mid = 0.5 * b_lo + 0.5 * b_hi
+        out = [mid]
+        for nb in (float(np.nextafter(mid, np.inf)), float(np.nextafter(mid, -np.inf))):
+            if nb != mid and math.isfinite(nb):
+                out.append(nb)
+        return out
 
     def _gaussian_shift_invariant_start(cur_bottom: float, cur_top: float) -> float | None:
         """Pick a constant-offset shift-invariant, usable start for Gaussian domain-guarded links."""
         assert y_arr is not None
         w_pos = w_arr[pos_mask]
         y_pos = y_arr[pos_mask]
-        w_sum = float(np.sum(w_pos))
+        w_sum = math.fsum(w_pos.tolist())
         with np.errstate(over="ignore", invalid="ignore"):
-            abs_sum = float(np.sum(w_pos * np.abs(y_pos), dtype=np.float64))
-            y2_sum = float(np.sum(w_pos * y_pos * y_pos, dtype=np.float64))
+            abs_terms = w_pos * np.abs(y_pos)
+            abs_sum = (
+                math.fsum(abs_terms.tolist()) if bool(np.all(np.isfinite(abs_terms))) else math.inf
+            )
         mean_abs_y = (
             abs_sum / w_sum if (w_sum > 0.0 and math.isfinite(abs_sum) and abs_sum > 0.0) else 0.0
         )
@@ -477,12 +630,16 @@ def interior_start_intercept(
         )
         # Cancellation guard: if y_bar cancels near a non-interior mu=0 boundary
         # (whether one-sided or two-sided bounded), seed from mean(|y|) without
-        # calling custom forward link(0.0).
-        zero_interior_identity = type(link) is IdentityLink and not both_outside(
-            np.zeros(1, dtype=np.float64), np.ones(1, dtype=np.float64)
-        )
+        # calling custom forward link(0.0) or probing invalid forward values on
+        # restricted identity-like subclasses where eta=0 is strictly interior.
+        zero_is_interior = False
+        if not both_outside(np.zeros(1, dtype=np.float64), np.ones(1, dtype=np.float64)):
+            with np.errstate(all="ignore"):
+                z_deriv = float(link.deriv_inverse(np.zeros(1, dtype=np.float64))[0])
+                z_mu = float(working_mean(family, link, np.zeros(1, dtype=np.float64))[0])
+            zero_is_interior = math.isfinite(z_deriv) and z_deriv != 0.0 and math.isfinite(z_mu)
         crushed = False
-        if mean_abs_y > 0.0 and not zero_interior_identity:
+        if mean_abs_y > 0.0 and not zero_is_interior:
             if not target_ok:
                 crushed = (not math.isfinite(raw_lvl)) or bool(np.any(y_pos > 0.0))
                 if bounds is not None and math.isfinite(raw_lvl) and raw_lvl >= float(bounds[1]):
@@ -504,8 +661,11 @@ def interior_start_intercept(
                     )
                 crushed = (not math.isfinite(mu_lvl)) or abs(mu_lvl) < 0.05 * mean_abs_y
         if crushed and mean_abs_y > 0.0:
-            with np.errstate(all="ignore"):
-                cand_level = float(link.link(np.atleast_1d(mean_abs_y))[0])
+            try:
+                with np.errstate(all="ignore"):
+                    cand_level = float(link.link(np.atleast_1d(mean_abs_y))[0])
+            except (ValueError, FloatingPointError, OverflowError, ZeroDivisionError):
+                cand_level = math.nan
             if math.isfinite(cand_level):
                 if not both_outside(
                     np.array([cand_level], dtype=np.float64), np.ones(1, dtype=np.float64)
@@ -537,45 +697,85 @@ def interior_start_intercept(
         if not target_ok:
             return None
         # No-offset fit already sitting at target stays bitwise unchanged.
-        if cur_bottom == target and cur_top == target and not both_outside(eta, weights):
+        if (
+            float(np.min(carried)) == target
+            and float(np.max(carried)) == target
+            and not both_outside(eta, weights)
+        ):
             return float(intercept)
-        wmean = float(np.average(carried, weights=w_pos))
-        # Candidate shifts are strictly invariant to adding any constant c to offset.
+        wmed = _weighted_median_canonical(base_carried, w_pos)
+        is_sqrt = _inverse_owner(link) is SqrtLink
+        # For Gaussian SqrtLink, the intercept-only deviance is a quartic whose
+        # exact stationary points are the real roots of a cubic: evaluate them in
+        # weighted-median-centered coordinates so branch choice is invariant to
+        # row order, constant offset shifts, and inactive declared domains.
+        if is_sqrt:
+            rel_b = base_carried - wmed
+            sqrt_roots = _gaussian_sqrt_stationary_u(rel_b, y_pos, w_pos)
+            best_rt: float | None = None
+            best_rt_dev = math.inf
+            best_rt_u = -math.inf
+            for u_rt in sqrt_roots:
+                cand_val = u_rt - wmed
+                if not math.isfinite(cand_val):
+                    continue
+                usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+                if not usable or clipped or dev_val > sat_cap:
+                    continue
+                if (
+                    best_rt is None
+                    or dev_val < best_rt_dev - 1e-12 * max(1.0, best_rt_dev)
+                    or (
+                        abs(dev_val - best_rt_dev) <= 1e-12 * max(1.0, best_rt_dev)
+                        and u_rt > best_rt_u
+                    )
+                ):
+                    best_rt_dev = dev_val
+                    best_rt = cand_val
+                    best_rt_u = u_rt
+            if best_rt is not None:
+                return _cand_intercept(best_rt)
+        # Candidate anchors are strictly invariant to adding any constant c to offset
+        # and to permuting rows.
         if bounds is not None and math.isfinite(raw_lvl) and raw_lvl >= float(bounds[1]):
-            core_cands: list[float] = [target - cur_top, target - wmean, target - cur_bottom]
+            core_cands: list[float] = [target - cur_top, target - wmed, target - cur_bottom]
         else:
-            core_cands = [target - cur_bottom, target - wmean, target - cur_top]
-        if _inverse_owner(link) is SqrtLink:
-            core_cands.extend([-target - cur_bottom, -target - wmean, -target - cur_top])
-        best_shift: float | None = None
+            core_cands = [target - cur_bottom, target - wmed, target - cur_top]
+        if is_sqrt:
+            core_cands.extend([-target - cur_bottom, -target - wmed, -target - cur_top])
+        best_cand: float | None = None
         best_dev = math.inf
-        primary_shift = core_cands[0]
+        best_unclipped: float | None = None
+        best_unclipped_dev = math.inf
+        primary_cand = core_cands[0]
         primary_usable = False
+        primary_clipped = True
         primary_dev = math.inf
-        for idx, shift in enumerate(core_cands):
-            if not math.isfinite(shift):
+        for idx, cand_val in enumerate(core_cands):
+            if not math.isfinite(cand_val):
                 continue
-            usable, dev_val = _start_usable_deviance(eta + shift)
+            usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
             if not usable:
                 continue
             if idx == 0:
                 primary_usable = True
+                primary_clipped = clipped
                 primary_dev = dev_val
-            if dev_val < best_dev:
+            if not clipped and (
+                best_unclipped is None
+                or dev_val < best_unclipped_dev - 1e-12 * max(1.0, best_unclipped_dev)
+            ):
+                best_unclipped_dev = dev_val
+                best_unclipped = cand_val
+            if best_cand is None or dev_val < best_dev - 1e-12 * max(1.0, best_dev):
                 best_dev = dev_val
-                best_shift = shift
-        y2_ref = y2_sum if math.isfinite(y2_sum) else 0.0
-        if (
-            _inverse_owner(link) is not SqrtLink
-            and primary_usable
-            and (y2_ref == 0.0 or primary_dev <= 10.0 * y2_ref)
-        ):
-            return float(intercept) + primary_shift
-        if best_shift is not None and (y2_ref == 0.0 or best_dev <= 10.0 * y2_ref):
-            return float(intercept) + best_shift
-        # Overflow / wide-offset escape: when every target-anchored shift leaves
-        # the domain, overflows working weights, or explodes deviance (> 10x ||y||^2),
-        # probe shift-invariant midpoint / wall-adjacent starts.
+                best_cand = cand_val
+        if not is_sqrt and primary_usable and not primary_clipped and primary_dev <= sat_cap:
+            return _cand_intercept(primary_cand)
+        if best_unclipped is not None and best_unclipped_dev <= sat_cap:
+            return _cand_intercept(best_unclipped)
+        # Overflow / wide-offset / bounded-sliver escape: probe shift-invariant
+        # midpoint and wall-adjacent starts from the interior outward.
         wall_cands: list[float] = []
         if bounds is None:
             lo_wall: float | None = None
@@ -596,10 +796,7 @@ def interior_start_intercept(
                 for frac in (0.5, 1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
                     wall_cands.append((hi_wall - frac * gap_hi) - cur_top)
         else:
-            wall_cands.append(
-                (0.5 * float(bounds[0]) + 0.5 * float(bounds[1]))
-                - (0.5 * cur_bottom + 0.5 * cur_top)
-            )
+            wall_cands.extend(_bounded_midpoint_cands(cur_bottom, cur_top))
             gap_lo = target - float(bounds[0])
             gap_hi = float(bounds[1]) - target
             for frac in (1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
@@ -607,19 +804,23 @@ def interior_start_intercept(
                     wall_cands.append((float(bounds[0]) + frac * gap_lo) - cur_bottom)
                 if math.isfinite(gap_hi) and gap_hi > 0.0:
                     wall_cands.append((float(bounds[1]) - frac * gap_hi) - cur_top)
-        for shift in wall_cands:
-            if not math.isfinite(shift):
+        for cand_val in wall_cands:
+            if not math.isfinite(cand_val):
                 continue
-            usable, dev_val = _start_usable_deviance(eta + shift)
-            if usable and dev_val < best_dev:
+            usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+            if not usable:
+                continue
+            if not clipped and dev_val <= sat_cap:
+                return _cand_intercept(cand_val)
+            if dev_val < best_dev:
                 best_dev = dev_val
-                best_shift = shift
-        if best_shift is not None:
-            return float(intercept) + best_shift
+                best_cand = cand_val
+        if best_cand is not None:
+            return _cand_intercept(best_cand)
         return None
 
-    bottom = float(np.min(carried))
-    top = float(np.max(carried))
+    bottom = float(np.min(base_carried))
+    top = float(np.max(base_carried))
     gaussian_guarded = (
         isinstance(family, Gaussian)
         and y_arr is not None
@@ -629,26 +830,38 @@ def interior_start_intercept(
         chosen = _gaussian_shift_invariant_start(bottom, top)
         if chosen is not None:
             return chosen
-    sat_cap = math.inf
-    if y_arr is not None:
-        with np.errstate(over="ignore", invalid="ignore"):
-            y_scale = float(
-                np.sum(
-                    w_arr[pos_mask] * (1.0 + y_arr[pos_mask] * y_arr[pos_mask]), dtype=np.float64
-                )
-            )
-        if math.isfinite(y_scale) and y_scale > 0.0:
-            sat_cap = 1e12 * y_scale
     if not both_outside(eta, weights):
-        cur_usable, cur_dev = _start_usable_deviance(eta)
-        if cur_usable and cur_dev <= sat_cap:
+        cur_usable, cur_clipped, cur_dev = _start_usable_deviance(eta)
+        # For a constant nonzero offset on a domain-guarded link (e.g. steep
+        # PowerLink on Poisson/Gamma), align the starting predictor to ``level``
+        # when that yields a strictly better unclipped interior state, matching
+        # the no-offset fit instead of sitting at an extreme power of ``level + c``.
+        if (
+            pair.link_domain_violation is not None
+            and use_base
+            and math.isfinite(bottom)
+            and bottom == top
+            and bottom != 0.0
+            and math.isfinite(float(level))
+        ):
+            const_cand = float(level) - bottom
+            if math.isfinite(const_cand) and not both_outside(_cand_eta(const_cand), weights):
+                c_usable, c_clipped, c_dev = _start_usable_deviance(_cand_eta(const_cand))
+                if (
+                    c_usable
+                    and not c_clipped
+                    and c_dev <= sat_cap
+                    and (not cur_usable or cur_clipped or c_dev < cur_dev)
+                ):
+                    return _cand_intercept(const_cand)
+        if cur_usable and not cur_clipped and cur_dev <= sat_cap:
             return float(intercept)
     if not (math.isfinite(bottom) and math.isfinite(top)):
         return float(intercept)
     if bounds is None and violates is not None and violates(eta, weights):
-        shift = -(top - float(level))
-        if math.isfinite(shift) and not both_outside(eta + shift, weights):
-            return float(intercept) + shift
+        cand_v = float(level) - top
+        if math.isfinite(cand_v) and not both_outside(_cand_eta(cand_v), weights):
+            return _cand_intercept(cand_v)
     target_level = float(level)
     raw_level = float(level)
     span_b = math.nan
@@ -667,8 +880,11 @@ def interior_start_intercept(
                 else 0.0
             )
             mu_init = rms_y if rms_y > 0.0 else 1e-10
-            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                cand_level = float(link.link(np.atleast_1d(mu_init))[0])
+            try:
+                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                    cand_level = float(link.link(np.atleast_1d(mu_init))[0])
+            except (ValueError, FloatingPointError, OverflowError, ZeroDivisionError):
+                cand_level = math.nan
             if math.isfinite(cand_level) and not both_outside(np.array([cand_level]), np.ones(1)):
                 fallback_level = cand_level
         if fallback_level is not None:
@@ -696,15 +912,15 @@ def interior_start_intercept(
             target_level = interior_eta(link)
     if bounds is not None:
         # Two-sided bounded domain: align near target_level on the side it came
-        # from, or centre symmetrically in (low, high) if a wide offset crowds a wall.
-        mid_shift = (0.5 * float(bounds[0]) + 0.5 * float(bounds[1])) - (0.5 * bottom + 0.5 * top)
+        # from, or centre symmetrically in (low, high) without losing narrow slivers.
+        mid_cands = _bounded_midpoint_cands(bottom, top)
         if math.isfinite(raw_level) and raw_level >= float(bounds[1]):
             candidates = [target_level - top]
             if math.isfinite(span_b) and span_b > 0.0:
                 candidates.append((float(bounds[1]) - 0.05 * span_b) - top)
-            candidates.extend([mid_shift, target_level - bottom])
+            candidates.extend([*mid_cands, target_level - bottom])
         else:
-            candidates = [target_level - bottom, mid_shift, target_level - top]
+            candidates = [target_level - bottom, *mid_cands, target_level - top]
     else:
         s_lo_shift = target_level - bottom
         s_hi_shift = target_level - top
@@ -727,30 +943,33 @@ def interior_start_intercept(
                 s_lo = max(s_lo, declared[0] - bottom)
                 s_hi = min(s_hi, declared[1] - top)
             if math.isfinite(s_lo) and math.isfinite(s_hi) and s_lo < s_hi:
-                cuts = np.unique(-carried)
+                cuts = np.unique(-base_carried)
                 cuts = cuts[(cuts > s_lo) & (cuts < s_hi)]
                 edges = np.concatenate(([s_lo], cuts, [s_hi]))
                 best = int(np.argmax(np.diff(edges)))
                 candidates.append(0.5 * float(edges[best] + edges[best + 1]))
-        with np.errstate(all="ignore"):
-            mid = float(link.link(np.array([0.5]))[0])
+        try:
+            with np.errstate(all="ignore"):
+                mid = float(link.link(np.array([0.5]))[0])
+        except (ValueError, FloatingPointError, OverflowError, ZeroDivisionError):
+            mid = math.nan
         if math.isfinite(mid):
             candidates.append(mid - 0.5 * (bottom + top))
     first_feasible: float | None = None
-    best_sat_shift: float | None = None
-    best_sat_dev = math.inf
-    for shift in candidates:
-        if not math.isfinite(shift) or both_outside(eta + shift, weights):
+    best_clipped_cand: float | None = None
+    best_clipped_dev = math.inf
+    for cand_val in candidates:
+        if not math.isfinite(cand_val) or both_outside(_cand_eta(cand_val), weights):
             continue
         if first_feasible is None:
-            first_feasible = shift
-        usable, dev_val = _start_usable_deviance(eta + shift)
+            first_feasible = cand_val
+        usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
         if usable:
-            if dev_val <= sat_cap:
-                return float(intercept) + shift
-            if dev_val < best_sat_dev:
-                best_sat_dev = dev_val
-                best_sat_shift = shift
+            if not clipped and dev_val <= sat_cap:
+                return _cand_intercept(cand_val)
+            if dev_val < best_clipped_dev:
+                best_clipped_dev = dev_val
+                best_clipped_cand = cand_val
     # Overflow / saturation escape for non-Gaussian steep links: probe wall-adjacent
     # shift-invariant starts when all core candidates overflow or saturate means.
     escape_cands: list[float] = []
@@ -784,19 +1003,22 @@ def interior_start_intercept(
                 escape_cands.append((float(bounds[0]) + frac * gap_lo_g) - bottom)
             if math.isfinite(gap_hi_g) and gap_hi_g > 0.0:
                 escape_cands.append((float(bounds[1]) - frac * gap_hi_g) - top)
-    for shift in escape_cands:
-        if not math.isfinite(shift) or both_outside(eta + shift, weights):
+    for cand_val in escape_cands:
+        if not math.isfinite(cand_val) or both_outside(_cand_eta(cand_val), weights):
             continue
         if first_feasible is None:
-            first_feasible = shift
-        usable, dev_val = _start_usable_deviance(eta + shift)
-        if usable and dev_val < best_sat_dev:
-            best_sat_dev = dev_val
-            best_sat_shift = shift
-    if best_sat_shift is not None:
-        return float(intercept) + best_sat_shift
+            first_feasible = cand_val
+        usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+        if usable:
+            if not clipped and dev_val <= sat_cap:
+                return _cand_intercept(cand_val)
+            if dev_val < best_clipped_dev:
+                best_clipped_dev = dev_val
+                best_clipped_cand = cand_val
+    if best_clipped_cand is not None:
+        return _cand_intercept(best_clipped_cand)
     if first_feasible is not None:
-        return float(intercept) + first_feasible
+        return _cand_intercept(first_feasible)
     return float(intercept)
 
 

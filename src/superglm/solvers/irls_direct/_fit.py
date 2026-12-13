@@ -1171,14 +1171,16 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # start is inside (``irls_state.interior_start_intercept``), or move
             # every coefficient where the intercept cannot (``interior_start``).
             # A caller's warm start is moved into the link's domain below.
+            base_eta = dm.matvec(beta) + offset if np.any(beta) else offset
             start_intercept = interior_start_intercept(
                 family,
                 link,
-                (dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset,
+                intercept + base_eta,
                 weights,
                 intercept,
                 level=intercept,
                 y=self.y,
+                base_eta=base_eta,
             )
             interior = interior_start(dm, offset, weights, family, link, beta, start_intercept)
             if interior is not None:
@@ -1195,6 +1197,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # carries its centred state is read in it (design §3.8), not by
             # cancelling X beta against the raw intercept.
             _centred_init = self._centred_init
+            base_eta_warm: NDArray | None = None
             if _centred_init is not None and np.shape(_centred_init[1]) == beta.shape:
                 warm_alpha, warm_centre = _centred_init
                 start_eta = (
@@ -1203,7 +1206,8 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                     + offset
                 )
             else:
-                start_eta = dm.matvec(beta) + intercept + offset
+                base_eta_warm = dm.matvec(beta) + offset if np.any(beta) else offset
+                start_eta = intercept + base_eta_warm
             if pair.link_domain_violation(start_eta, weights):
                 intercept = interior_start_intercept(
                     family,
@@ -1215,6 +1219,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                         distribution=family, link=link, y=self.y, sample_weight=weights
                     ),
                     y=self.y,
+                    base_eta=base_eta_warm,
                 )
                 self._deviance_init = None
 

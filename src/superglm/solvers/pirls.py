@@ -1247,7 +1247,8 @@ def _fit_pirls_inner(
     if intercept_init is not None:
         intercept = intercept_init
         if start_guards:
-            start_eta = (dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset
+            base_eta = dm.matvec(beta) + offset if np.any(beta) else offset
+            start_eta = intercept + base_eta
             if any(g(start_eta, weights) for g in start_guards):
                 default_level = coefficient_initial_intercept(
                     distribution=family,
@@ -1256,7 +1257,14 @@ def _fit_pirls_inner(
                     sample_weight=weights,
                 )
                 intercept = interior_start_intercept(
-                    family, link, start_eta, weights, intercept, level=default_level, y=y
+                    family,
+                    link,
+                    start_eta,
+                    weights,
+                    intercept,
+                    level=default_level,
+                    y=y,
+                    base_eta=base_eta,
                 )
                 interior = interior_start(dm, offset, weights, family, link, beta, intercept)
                 if interior is not None:
@@ -1271,14 +1279,16 @@ def _fit_pirls_inner(
         )
         if start_guards:
             orig_intercept = intercept
+            base_eta = dm.matvec(beta) + offset if np.any(beta) else offset
             intercept = interior_start_intercept(
                 family,
                 link,
-                (dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset,
+                intercept + base_eta,
                 weights,
                 intercept,
                 level=intercept,
                 y=y,
+                base_eta=base_eta,
             )
             interior = interior_start(dm, offset, weights, family, link, beta, intercept)
             if interior is not None:

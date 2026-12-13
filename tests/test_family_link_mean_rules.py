@@ -4613,3 +4613,183 @@ def test_round24_non_gaussian_steep_escape_sqrt_start_invariance_and_dedup_brack
         ).fit(pd.DataFrame(index=range(n_w)), y_w, offset=o_w)
         assert len(seen_br) == len(set(seen_br))
         assert len(seen_br) == 1
+
+
+def test_round25_sqrt_exact_null_gamma_saturated_start_and_bounded_sliver() -> None:
+    """Round 25: weighted SqrtLink exact null, Gamma steep PowerLink start, and narrow bounded sliver."""
+    # 1. Weighted Gaussian SqrtLink null matches exact expanded frequency rows across shifts.
+    X4 = pd.DataFrame(index=range(4))
+    o4 = np.array([-3.0, -2.0, -1.0, -1.0])
+    y4 = o4**2
+    w4 = np.array([1.0, 1000.0, 1.0, 1.0])
+    m_sq = SuperGLM(
+        family="gaussian",
+        link=SqrtLink(),
+        features={},
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+    ).fit(X4, y4)
+    for shift in (0.0, 1.0):
+        nd = float(m_sq.metrics(X4, y4, sample_weight=w4, offset=o4 + shift).null_deviance)
+        assert nd == pytest.approx(0.0, abs=1e-12)
+
+    # 2. Steep Gamma / Poisson PowerLink avoids clipped/saturated starts under constant offsets.
+    X2 = pd.DataFrame(index=range(2))
+    y_gam = np.array([0.5, 1.5])
+    expected_gam = float(-2.0 * np.log(y_gam).sum())
+    for pwr, shift in ((0.002, 0.0), (0.002, 0.5), (0.002, -0.04), (-0.005, 0.04)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mg = SuperGLM(
+                family="gamma", link=PowerLink(pwr), features={}, selection_penalty=0.0
+            ).fit(X2, y_gam, offset=np.full(2, shift))
+        assert mg.result.converged
+        assert mg.result.deviance == pytest.approx(expected_gam, rel=1e-8)
+        assert np.allclose(mg.predict(X2, offset=np.full(2, shift)), 1.0, rtol=1e-6)
+
+    y_pois = np.array([0.0, 2.0])
+    for pwr, shift in ((0.001, -0.04), (0.002, -0.2), (-0.002, 0.04)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mp = SuperGLM(
+                family="poisson", link=PowerLink(pwr), features={}, selection_penalty=0.0
+            ).fit(X2, y_pois, offset=np.full(2, shift))
+        assert mp.result.converged
+        assert np.allclose(mp.predict(X2, offset=np.full(2, shift)), 1.0, rtol=1e-5)
+
+    # 3. Representable 1-ulp bounded-domain sliver stays feasible without rounding loss.
+    d_sliv = 1.0 - 2.0**-52
+    y_sliv = np.array([0.0, 1.0])
+    sqrt_sliv = SqrtLink()
+    sqrt_sliv.eta_domain = (0.0, 1.0)  # type: ignore[attr-defined]
+    for family_name, lk_sliv, max_dev in (
+        ("gaussian", sqrt_sliv, 1e-28),
+        ("binomial", PowerLink(0.5), 1e-5),
+    ):
+        for shift in (0.0, -d_sliv):
+            off_s = np.array([0.0, d_sliv]) + shift
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ms = SuperGLM(
+                    family=family_name, link=lk_sliv, features={}, selection_penalty=0.0
+                ).fit(X2, y_sliv, offset=off_s)
+            assert ms.result.deviance < max_dev
+            assert np.isfinite(float(ms.metrics(X2, y_sliv, offset=off_s).null_deviance))
+
+
+@pytest.mark.pins_behaviour
+def test_round25_power_feature_sqrt_invariance_identity_subclass_centering_and_const_offset(
+    monkeypatch,
+) -> None:
+    """Pin Round 24 P1 #1/#2/#3, P2 #1/#3 and P3 constant-offset behaviour against eb2597efb.
+
+    Pins that (1) Gaussian PowerLink(0.5) feature fit reaches exact interior zero deviance
+    with penalty 0 and 1e-6, (2) Gaussian SqrtLink inactive domains match unconstrained global
+    minimum 45.06915377, (3) Gaussian SqrtLink start is invariant to row order and constant
+    offset shifts, (4) Restricted IdentityLink subclass avoids invalid forward link(1.0) probes,
+    (5) weighted-median centering avoids the 1e6 cutoff cliff with inactive lower bounds, and
+    (6) constant nonzero offsets take zero weighted_row_sum null-deviance reductions.
+    All six pass on origin/master and failed on eb2597efb.
+    """
+    import superglm.model.fit_ops as fo
+
+    # 1. Exact interior Gaussian PowerLink(0.5) feature fit.
+    X_feat = pd.DataFrame({"x": [-1.0, 0.0, 1.0, 0.0]})
+    y_feat = np.array([0.25, 2.25, 1.0, 4.0])
+    o_feat = np.array([0.0, 2.5, 3.5, 3.0])
+    for pen, tol_dev in ((0.0, 1e-20), (1e-6, 1e-10)):
+        mf = SuperGLM(
+            family="gaussian",
+            link=PowerLink(0.5),
+            features={"x": Numeric()},
+            selection_penalty=pen,
+        ).fit(X_feat, y_feat, offset=o_feat)
+        assert mf.result.converged
+        assert mf.result.deviance < tol_dev
+
+    # 2. Inactive declared domain preserves Gaussian SqrtLink global optimum.
+    X2 = pd.DataFrame(index=range(2))
+    y_br = np.array([9.0, 16.0])
+    w_br = np.array([1.0, 0.25])
+    o_br = np.array([0.0, 3.0])
+    for dom in (None, (-20.0, 20.0), (-20.0, np.inf)):
+        lk_br = SqrtLink()
+        if dom is not None:
+            lk_br.eta_domain = dom  # type: ignore[attr-defined]
+        mb = SuperGLM(family="gaussian", link=lk_br, features={}, selection_penalty=0.0).fit(
+            X2, y_br, sample_weight=w_br, offset=o_br
+        )
+        assert mb.result.converged
+        assert mb.result.deviance == pytest.approx(45.06915377, rel=1e-6)
+
+    # 3. Row order and constant offset shifts produce identical Gaussian SqrtLink predictions.
+    X3 = pd.DataFrame(index=range(3))
+    y_ord = np.array([1.63, 0.8425, 0.8425])
+    lk_ord = SqrtLink()
+    lk_ord.eta_domain = (-10.0, 10.0)  # type: ignore[attr-defined]
+    preds_ord = []
+    for shift, w_ord in ((0.0, [1.0, 0.5, 3.5]), (0.0, [1.0, 3.5, 0.5]), (1.0, [1.0, 0.5, 3.5])):
+        o_ord = np.array([-1.0, 0.0, 0.0]) + shift
+        mo = SuperGLM(family="gaussian", link=lk_ord, features={}, selection_penalty=0.0).fit(
+            X3, y_ord, sample_weight=np.array(w_ord), offset=o_ord
+        )
+        assert mo.result.converged
+        assert mo.result.deviance == pytest.approx(1.76312608, rel=1e-6)
+        preds_ord.append(mo.predict(X3, offset=o_ord))
+    assert np.allclose(preds_ord[0], preds_ord[1], rtol=1e-10)
+    assert np.allclose(preds_ord[0], preds_ord[2], rtol=1e-10)
+
+    # 4. Restricted IdentityLink subclass with interior 0 never gets invalid link(1.0) probe.
+    class RestrictedId(IdentityLink):
+        eta_domain = (-0.5, 0.5)
+
+        def link(self, mu):
+            if np.any(np.abs(mu) >= 0.5):
+                raise ValueError(f"mean {mu} outside (-0.5, 0.5)")
+            return super().link(mu)
+
+    m_rid = SuperGLM(
+        family="gaussian", link=RestrictedId(), features={}, selection_penalty=0.0
+    ).fit(X2, np.array([-1.0, 1.0]))
+    assert m_rid.result.converged
+    assert m_rid.result.deviance == pytest.approx(2.0, rel=1e-12)
+    assert np.allclose(m_rid.predict(X2), 0.0, atol=1e-12)
+
+    # 5. Heavily weighted rows at ptp=1e6 keep full resolution under inactive lower bound.
+    o_c = np.array([-999999.0, 1.0, 1.0])
+    w_c = np.array([1e-32, 1e24, 1e24])
+    y_c = np.array([1e12, 2.0, 2.0 + 1e-12])
+    for dom in (None, (-1e10, np.inf)):
+        lk_c = SqrtLink()
+        if dom is not None:
+            lk_c.eta_domain = dom  # type: ignore[attr-defined]
+        mc = SuperGLM(family="gaussian", link=lk_c, features={}, selection_penalty=0.0).fit(
+            X3, np.array([1.0, 2.0, 3.0])
+        )
+        nd_c = float(mc.metrics(X3, y_c, offset=o_c, sample_weight=w_c).null_deviance)
+        assert nd_c == pytest.approx(0.500088905, rel=1e-6)
+
+    # 6. Constant nonzero offsets take zero weighted_row_sum null-deviance reductions.
+    orig_wrs = fo.weighted_row_sum
+    calls = [0]
+
+    def counted_wrs(*args, **kwargs):
+        calls[0] += 1
+        return orig_wrs(*args, **kwargs)
+
+    monkeypatch.setattr(fo, "weighted_row_sum", counted_wrs)
+    n_const = 4096
+    X_const = pd.DataFrame(index=range(n_const))
+    y_const = np.tile(np.array([1.0, 3.0]), n_const // 2)
+    for c_val in (0.0, 1.0, -1.0, 10.0):
+        calls[0] = 0
+        m_c = SuperGLM(
+            family="gaussian",
+            link=PowerLink(0.5),
+            features={},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(X_const, y_const, offset=np.full(n_const, c_val))
+        assert calls[0] == 0
+        assert m_c.result.converged
+        assert float(m_c._fit_stats.null_deviance) == pytest.approx(4096.0, rel=1e-12)
