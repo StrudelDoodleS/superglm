@@ -380,12 +380,17 @@ class PassTables:
         """Largest factor exponent budget among the currently reserved tables."""
         return self._max_factor_exp
 
+    @property
+    def empty(self) -> bool:
+        """Whether no kept tables remain."""
+        return not self._entries
+
     def reserve(self, key, gm_i, gm_j) -> None:
         """Keep a table for ``key``'s block ``X_i' W X_j`` if the pair has one that fits."""
         table = _pass_table(gm_i, gm_j)
         if table is not None and table[0] <= self._remaining:
             self._remaining -= table[0]
-            self._entries[key] = [None, table[1], table[2], table[3]]
+            self._entries[key] = [None, table[1], table[2], table[3], table[4]]
             self._max_factor_exp = max(self._max_factor_exp, table[4])
 
     def add(self, key, gm_i, gm_j, W, cache) -> bool:
@@ -396,15 +401,34 @@ class PassTables:
         entry[0] = entry[1](entry[0], gm_i, gm_j, W, cache)
         return True
 
+    def has_exceeding(self, should_release: Callable[[tuple[int, ...], int], bool]) -> bool:
+        """Whether any currently kept pair satisfies ``should_release(key, factor_exp)``."""
+        return any(should_release(key, entry[4]) for key, entry in self._entries.items())
+
     def drain(self) -> list[tuple]:
         """Release every kept pair with rows: ``(key, table, contract, width)``."""
         entries, self._entries = self._entries, {}
         self._max_factor_exp = 0
         return [
             (key, table, contract, width)
-            for key, (table, _add, contract, width) in entries.items()
+            for key, (table, _add, contract, width, _factor_exp) in entries.items()
             if table is not None
         ]
+
+    def drain_exceeding(
+        self, should_release: Callable[[tuple[int, ...], int], bool]
+    ) -> list[tuple]:
+        """Release kept pairs where ``should_release(key, factor_exp)`` holds."""
+        drop_keys = [key for key, entry in self._entries.items() if should_release(key, entry[4])]
+        if not drop_keys:
+            return []
+        released = []
+        for key in drop_keys:
+            table, _add, contract, width, _factor_exp = self._entries.pop(key)
+            if table is not None:
+                released.append((key, table, contract, width))
+        self._max_factor_exp = max((entry[4] for entry in self._entries.values()), default=0)
+        return released
 
     def contracted(self, factors: PassFactors | None):
         """Yield ``(key, X_left' W X_right)`` for every kept pair, releasing its table."""
@@ -413,8 +437,10 @@ class PassTables:
             yield key, contract(table, cache)
 
 
-def _active_support_rows(gm, n_bins: int) -> NDArray | None:
-    """Sorted unique active bin indices for ``gm`` in O(n_bins) scratch, or None if all active."""
+def _active_support_rows(gm, n_bins: int) -> NDArray | slice | None:
+    """Active bin indices for ``gm`` as ``None`` (all), a contiguous ``slice``, or sorted array."""
+    if n_bins <= 0:
+        return None
     bin_idx = getattr(gm, "bin_idx", None)
     if bin_idx is None:
         bin_idx = getattr(gm, "bin_idx_level", None)
@@ -422,56 +448,112 @@ def _active_support_rows(gm, n_bins: int) -> NDArray | None:
         return None
     seen = np.zeros(n_bins, dtype=bool)
     seen[bin_idx] = True
-    if bool(np.all(seen)):
+    count = int(seen.sum())
+    if count == n_bins:
         return None
+    if count == 0:
+        return slice(0, 0)
+    first = int(np.argmax(seen))
+    last = n_bins - 1 - int(np.argmax(seen[::-1]))
+    if count == last - first + 1:
+        return slice(first, last + 1)
     return np.flatnonzero(seen)
 
 
-def _support_table_bounds(gm) -> tuple[int, int, int] | None:
-    """Factor bounds ``(proj_exp, raw_exp, s_lo)`` for ``gm.B_unique @ gm.R_inv``, or None."""
+def _active_basis_bounds(B: NDArray, active: NDArray | slice | None) -> tuple[int, int, bool]:
+    """``(lo, hi, any_nz)`` of ``B`` over ``active`` rows using at most 64 KiB scratch."""
+    if active is None:
+        lo, hi = _operand_exponent_bounds(B)
+        return lo, hi, bool(lo != 0 or hi != 0)
+    if isinstance(active, slice):
+        view = B[active]
+        if view.size == 0:
+            return 0, 0, False
+        lo, hi = _operand_exponent_bounds(view)
+        return lo, hi, bool(lo != 0 or hi != 0)
+    n_rows = int(active.size)
+    if n_rows == 0:
+        return 0, 0, False
+    chunk_rows = max(1, (64 << 10) // max(8 * B.shape[1], 8))
+    b_lo = 0
+    b_hi = 0
+    any_nz = False
+    for start in range(0, n_rows, chunk_rows):
+        chunk = B[active[start : start + chunk_rows]]
+        lo, hi = _operand_exponent_bounds(chunk)
+        if hi >= 1024:
+            return -1024, 1024, True
+        if lo != 0 or hi != 0:
+            if not any_nz:
+                b_lo, b_hi = lo, hi
+                any_nz = True
+            else:
+                b_lo = min(b_lo, lo)
+                b_hi = max(b_hi, hi)
+    return b_lo, b_hi, any_nz
+
+
+def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
+    """``(can_project, proj_exp, b_signed_hi, s_signed_hi)`` for ``gm.B_unique @ gm.R_inv``, or None."""
     B = getattr(gm, "B_unique", None)
     R = getattr(gm, "R_inv", None)
     if not (_is_native_float64(B) and _is_native_float64(R)):
         return None
-    b_raw_lo, b_raw_hi = _operand_exponent_bounds(B)
+    b_full_raw_lo, b_full_raw_hi = _operand_exponent_bounds(B)
     r_raw_lo, r_raw_hi = _operand_exponent_bounds(R)
-    if b_raw_hi >= 1024 or r_raw_hi >= 1024:
+    if b_full_raw_hi >= 1024 or r_raw_hi >= 1024:
         return None
-    b_lo, b_hi = _cross_operand_bounds(B)
-    r_lo, r_hi = _cross_operand_bounds(R)
-    if b_hi + r_hi > 1022:
-        return None
-    k_bits = (max(1, B.shape[1]) - 1).bit_length()
-    raw_exp = max(0, b_raw_hi) + max(0, r_raw_hi) + k_bits
-    if b_lo + r_lo < -1022:
-        return raw_exp, raw_exp, b_lo + r_lo
-    if b_lo >= -128 and b_hi <= 128 and r_lo >= -128 and r_hi <= 128:
-        return raw_exp, raw_exp, b_lo + r_lo
     active = _active_support_rows(gm, B.shape[0])
-    n_rows = B.shape[0] if active is None else int(active.size)
+    b_act_lo, b_act_hi, b_nz = _active_basis_bounds(B, active)
+    if b_act_hi >= 1024:
+        return None
+    if not b_nz or (r_raw_lo == 0 and r_raw_hi == 0):
+        return True, 0, 0, 0
+    k_bits = (max(1, B.shape[1]) - 1).bit_length()
+    b_signed = b_act_hi
+    s_signed = b_act_hi + r_raw_hi + k_bits
+    b_full_lo = min(0, b_full_raw_lo)
+    b_full_hi = max(0, b_full_raw_hi) + (max(1, B.shape[0]) - 1).bit_length() + k_bits
+    r_lo, r_hi = _cross_operand_bounds(R)
+    can_project = b_full_lo + r_lo >= -1022 and b_full_hi + r_hi <= 1022
+    if not can_project:
+        return False, max(0, b_signed, s_signed), b_signed, s_signed
+    b_act_cross_lo = min(0, b_act_lo)
+    b_act_cross_hi = max(0, b_act_hi) + k_bits
+    if b_act_cross_lo >= -128 and b_act_cross_hi <= 128 and r_lo >= -128 and r_hi <= 128:
+        raw_exp = max(0, b_act_hi) + max(0, r_raw_hi) + k_bits
+        return True, raw_exp, b_signed, s_signed
+    n_rows = (
+        B.shape[0]
+        if active is None
+        else (active.stop - active.start if isinstance(active, slice) else int(active.size))
+    )
     p = R.shape[1]
-    chunk_rows = max(1, (64 << 10) // max(8 * p, 8))
-    s_lo = 0
+    chunk_rows = max(1, (64 << 10) // max(8 * max(B.shape[1], p), 8))
     s_hi = 0
     any_nz = False
     for start in range(0, n_rows, chunk_rows):
-        b_slice = (
-            B[start : start + chunk_rows]
-            if active is None
-            else B[active[start : start + chunk_rows]]
-        )
+        stop = min(start + chunk_rows, n_rows)
+        if active is None:
+            b_slice = B[start:stop]
+        elif isinstance(active, slice):
+            b_slice = B[active.start + start : active.start + stop]
+        else:
+            b_slice = B[active[start:stop]]
         sub = b_slice @ R
         lo, hi = _operand_exponent_bounds(sub)
         if hi >= 1024:
             return None
-        if lo != 0 or hi != 0 or np.any(sub != 0.0):
-            if not any_nz:
-                s_lo, s_hi = lo, hi
-                any_nz = True
-            else:
-                s_lo = min(s_lo, lo)
-                s_hi = max(s_hi, hi)
-    return max(0, s_hi), raw_exp, min(0, s_lo)
+        if lo != 0 or hi != 0:
+            s_hi = hi if not any_nz else max(s_hi, hi)
+            any_nz = True
+    proj_exp = max(0, s_hi)
+    return True, proj_exp, b_signed, max(proj_exp, s_signed)
+
+
+def _raw_pair_exp(b_i: int, s_i: int, b_j: int, s_j: int) -> int:
+    """Upper intermediate exponent of the raw joint chain ``R_i' (B_i' H B_j) R_j``."""
+    return max(0, b_i, b_j, b_i + b_j, s_i + b_j, b_i + s_j, s_i + s_j)
 
 
 def _other_column_upper(other) -> int | None:
@@ -510,7 +592,9 @@ def _pass_table(gm_i, gm_j):
             other_upper = _other_column_upper(other)
             if disc_bounds is None or other_upper is None:
                 return None
-            factor_exp = disc_bounds[0] + other_upper
+            can_proj, proj_exp, b_signed, s_signed = disc_bounds
+            disc_exp = proj_exp if can_proj else max(0, b_signed, s_signed)
+            factor_exp = disc_exp + other_upper
             if factor_exp > 1022:
                 return None
             nbytes = 8 * int(disc.n_bins) * _agg_by_bin_width(other)
@@ -534,8 +618,11 @@ def _pass_table(gm_i, gm_j):
     bj = _support_table_bounds(gm_j)
     if bi is None or bj is None:
         return None
-    # ``supports`` projects S = B @ R when in range; ``level``/``level_t`` contracts raw.
-    factor_exp = (bi[0] + bj[0]) if kind == "supports" else (bi[1] + bj[1])
+    # ``supports`` projects S = B @ R when both factors can project; otherwise raw chains run.
+    if kind == "supports" and bi[0] and bj[0]:
+        factor_exp = bi[1] + bj[1]
+    else:
+        factor_exp = _raw_pair_exp(bi[2], bi[3], bj[2], bj[3])
     if factor_exp > 1022:
         return None
     nbytes = 8 * int(gm_i.n_bins) * int(gm_j.n_bins)
@@ -621,18 +708,21 @@ def _table_projects(cache, table: NDArray, *gms) -> bool:
         ):
             # Only decline projection when every multiplication of the raw
             # fallback ``R_0' (B_0' H B_1) R_1`` stays finite and does not
-            # underflow dominant histogram entries worse than ``S_0' H``.
+            # underflow any nonzero histogram cell or raw intermediate.
             b_lo_0, b_hi_0 = _cross_operand_bounds(gms[0].B_unique)
-            b_lo_1, b_hi_1 = _cross_operand_bounds(gms[1].B_unique)
-            r_lo_0, r_hi_0 = _cross_operand_bounds(gms[0].R_inv)
+            _, b_hi_1 = _cross_operand_bounds(gms[1].B_unique)
+            _, r_hi_0 = _cross_operand_bounds(gms[0].R_inv)
             _, r_hi_1 = _cross_operand_bounds(gms[1].R_inv)
-            _, table_max_exp = _operand_exponent_bounds(table)
+            b_raw_lo_0, _ = _operand_exponent_bounds(gms[0].B_unique)
+            b_raw_lo_1, _ = _operand_exponent_bounds(gms[1].B_unique)
+            r_raw_lo_0, _ = _operand_exponent_bounds(gms[0].R_inv)
+            table_raw_lo, table_max_exp = _operand_exponent_bounds(table)
             table_hi = table_max_exp + sum((max(1, size) - 1).bit_length() for size in table.shape)
-            b_j_mag = max(0, _operand_exponent_bounds(gms[1].B_unique)[1] - 1)
             if (
                 b_lo_0 > ranges[0][0]
-                and b_lo_0 + b_lo_1 + (table_max_exp - 1) >= -1022
-                and b_lo_0 + (table_max_exp - 1) + b_j_mag + r_lo_0 >= -1022
+                and b_raw_lo_0 + table_raw_lo >= -1022
+                and b_raw_lo_0 + table_raw_lo + b_raw_lo_1 >= -1022
+                and b_raw_lo_0 + table_raw_lo + b_raw_lo_1 + r_raw_lo_0 >= -1022
                 and b_hi_0 + b_hi_1 + table_hi + r_hi_0 + r_hi_1 <= 1022
             ):
                 return False

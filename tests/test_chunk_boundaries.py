@@ -479,6 +479,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_chunked_support_bincount_2d": (
         "test_support_compression.py::test_agg_by_bin_expands_the_spline_cat_level_in_chunks"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_active_basis_bounds": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_selective_release_and_active_basis_bounds_chunk_memory"
+    ),
     "_group_matrix/_group_matrix_algebra.py::_cross_gram_sparse_ssp": (
         "test_chunk_boundaries_design.py::test_cancellation_sensitive_sparse_grams_sum_every_projected_row_block"
     ),

@@ -1059,10 +1059,10 @@ def test_keep_tables_in_range_releases_early_for_large_factor_exponents(monkeypa
     orig_release = assembly.GroupedGeometryAccumulator.release_tables
     orig_add = assembly.GroupedGeometryAccumulator.add_block
 
-    def rec_release(self):
+    def rec_release(self, *args, **kwargs):
         if self._tables is not None:
             released_at.append((block_count[0], getattr(self._tables, "max_factor_exp", 0)))
-        return orig_release(self)
+        return orig_release(self, *args, **kwargs)
 
     def rec_add(self, *args, **kwargs):
         block_count[0] += 1
@@ -1445,3 +1445,253 @@ def test_raw_fallback_guards_all_four_factors_and_active_bins_and_case2_variant(
         res_d = run_fit(g_d1, g_d2, y_d, np.ones(n), force=force, case2=True)
         assert res_d.converged and res_d.terminal_curvature.rank == 3
         assert np.isclose(res_d.terminal_data_curvature[0, 1], n * 2.0**-32, rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.pins_behaviour
+def test_pass_table_round22_projection_unused_bins_and_pair_isolation(monkeypatch):
+    """Control: pins origin/master accuracy for raw-underflow projection, unused bins, and unrelated groups.
+
+    Pins:
+    A. Negative ``B_1 = 2**-416`` stays projected when raw ``R_0' (B_0' H B_1)`` would underflow.
+    B. Mixed diagonal ``H = diag(2**-900, 2**-500)`` with sparse ``B_1`` stays projected.
+    C. Extreme unused bins (``2**-1023``, ``2**510``) keep table reservation and exact ``2**-54`` rank 2.
+    D. One unrelated high-raw-basis group does not split buffered blocks for a safe pair.
+    E. One unrelated extreme pair releasing its table does not release safe pairs in the same pass.
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DesignMatrix
+    from superglm.types import GroupSlice
+
+    family = GaussianLS(scale_floor=0.0)
+    z = np.zeros(4, dtype=np.intp)
+    bins = np.array([0, 0, 1, 1], dtype=np.intp)
+
+    def run_fit(groups, k=28, prior=None, *, per_chunk=False):
+        y = np.array([-1.0, 1.0, -1.0, 1.0]) * 2.0**k
+        w = np.full(4, 2.0 ** (-2 * k)) if prior is None else prior
+        weights = resolve_likelihood_weights(
+            w, n_observations=4, contract=WeightContract(semantics="prior")
+        )
+        plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+        p = len(groups)
+        names = tuple(f"location:{c}" for c in "abcd"[:p])
+        location = PredictorState(
+            "location",
+            0,
+            family.parameters[0].default_link,
+            DesignMatrix(groups, 4, p),
+            tuple(GroupSlice(c, i, i + 1) for i, c in enumerate("abcd"[:p])),
+            slice(0, p),
+            None,
+            np.zeros(4),
+            (),
+        )
+        scale = PredictorState(
+            "scale",
+            1,
+            family.parameters[1].default_link,
+            DesignMatrix([], 4, 0),
+            (),
+            slice(p, p + 1),
+            p,
+            np.zeros(4),
+            (),
+        )
+        layout = StackedLayout(
+            (location, scale),
+            p + 1,
+            (*names, "scale:intercept"),
+            {name: slice(i, i + 1) for i, name in enumerate(names)},
+            (),
+        )
+        if per_chunk:
+            monkeypatch.setattr(chunks, "contraction_block_rows", lambda n_, rb, rows: rows)
+        else:
+            monkeypatch.undo()
+        with np.errstate(over="ignore", invalid="ignore"):
+            return fit_dense_fixed_lambda(
+                family,
+                layout,
+                y,
+                plan,
+                np.zeros((p + 1, p + 1)),
+                initial=np.zeros(p + 1),
+                chunk_size=2,
+            )
+
+    # A. Raw left transform underflow stays projected.
+    left_a = DiscretizedSSPGroupMatrix(np.ones((1, 1)), np.array([[2.0**-64]]), z)
+    right_a = DiscretizedSSPGroupMatrix(np.full((2, 1), 2.0**-416), np.array([[2.0**480]]), bins)
+    H_a = np.array([[2.0**-1000, 2.0**-600]])
+    cache_a = algebra._BlockWeightCache(None, algebra.PassFactors())
+    assert algebra._table_projects(cache_a, H_a, left_a, right_a)
+    assert float(algebra._joint_block("supports", left_a, right_a, H_a, cache_a)[0, 0]) == 2.0**-600
+    res_a = run_fit([left_a, right_a], 300, np.repeat(H_a.ravel() / 2.0, 2), per_chunk=True)
+    assert res_a.converged and res_a.terminal_curvature.rank == 2
+    assert float(res_a.terminal_data_curvature[0, 1]) > 0.0
+
+    # B. Smaller diagonal cell is the only active term -> stays projected.
+    left_b = DiscretizedSSPGroupMatrix(np.array([[1.0], [2.0**-200]]), np.array([[2.0**-4]]), bins)
+    right_b = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**-200], [0.0]]), np.array([[2.0**380]]), bins
+    )
+    H_b = np.diag([2.0**-900, 2.0**-500])
+    cache_b = algebra._BlockWeightCache(None, algebra.PassFactors())
+    assert algebra._table_projects(cache_b, H_b, left_b, right_b)
+    assert float(algebra._joint_block("supports", left_b, right_b, H_b, cache_b)[0, 0]) == 2.0**-724
+    res_b = run_fit([left_b, right_b], 250, np.repeat(H_b.diagonal() / 2.0, 2), per_chunk=True)
+    assert res_b.converged and res_b.terminal_curvature.rank == 3
+    assert float(res_b.terminal_data_curvature[0, 1]) > 0.0
+
+    # C. Extreme unused bins keep table reservation and exact 2**-54 cross.
+    for unused in (2.0**-1023, 2.0**510):
+        g_l = DiscretizedSSPGroupMatrix(
+            np.array([[2.0**-510], [unused]]), np.array([[2.0**510]]), z
+        )
+        g_r = DiscretizedSSPGroupMatrix(
+            np.array([[2.0**-510], [unused]]), np.array([[2.0**510]]), z
+        )
+        assert algebra._pass_table(g_l, g_r) is not None
+        for per_chunk in (False, True):
+            res_c = run_fit([g_l, g_r], per_chunk=per_chunk)
+            assert res_c.converged and res_c.terminal_curvature.rank == 2
+            assert float(res_c.terminal_data_curvature[0, 1]) == 2.0**-54
+
+    def balanced():
+        return DiscretizedSSPGroupMatrix(np.array([[2.0**-510]]), np.array([[2.0**510]]), z)
+
+    def orthogonal(r):
+        return DiscretizedSSPGroupMatrix(
+            np.array([[2.0**510], [-(2.0**510)]]), np.array([[2.0**r]]), bins
+        )
+
+    # D. One unrelated high-raw-basis group does not split buffered blocks.
+    res_d = run_fit([balanced(), balanced(), orthogonal(-510)], per_chunk=False)
+    assert res_d.converged and res_d.terminal_curvature.rank == 3
+    assert float(res_d.terminal_data_curvature[0, 1]) == 2.0**-54
+
+    # E. One unrelated extreme pair does not release safe pairs' pass tables.
+    for per_chunk in (False, True):
+        res_e = run_fit([balanced(), balanced(), orthogonal(0), orthogonal(0)], per_chunk=per_chunk)
+        assert res_e.converged and res_e.terminal_curvature.rank == 3
+        assert float(res_e.terminal_data_curvature[0, 1]) == 2.0**-54
+
+
+def test_pass_table_selective_release_and_active_basis_bounds_chunk_memory(monkeypatch):
+    """Selective table release / channel splitting and <= 64 KiB active-row scans across chunk edges."""
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DesignMatrix
+    from superglm.types import GroupSlice
+
+    # 1. Cross-channel isolation in buffered mode: scale overflows on 8 rows (2**1024 on master)
+    #    so channel 2 splits to chunk_size=2 while channel 0 stays unsplit and exact (2**-53).
+    family = GaussianLS(scale_floor=0.0)
+    n = 8
+    z8 = np.zeros(n, dtype=np.intp)
+    b8 = np.array([0, 0, 1, 1, 0, 0, 1, 1], dtype=np.intp)
+    loc_a = DiscretizedSSPGroupMatrix(np.array([[2.0**-510]]), np.array([[2.0**510]]), z8)
+    loc_b = DiscretizedSSPGroupMatrix(np.array([[2.0**-510]]), np.array([[2.0**510]]), z8)
+    sc_a = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**510], [-(2.0**510)]]), np.array([[2.0**-510]]), b8
+    )
+    sc_b = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**510], [-(2.0**510)]]), np.array([[2.0**-510]]), b8
+    )
+    y8 = np.tile(np.array([-1.0, 1.0]), n // 2) * 2.0**28
+    w8 = resolve_likelihood_weights(
+        np.full(n, 2.0**-56), n_observations=n, contract=WeightContract(semantics="prior")
+    )
+    plan8 = family.bind_likelihood(y8, w8, COMPLETE_OBSERVATION)
+    layout8 = StackedLayout(
+        predictors=(
+            PredictorState(
+                "location",
+                0,
+                family.parameters[0].default_link,
+                DesignMatrix([loc_a, loc_b], n, 2),
+                (GroupSlice("a", 0, 1), GroupSlice("b", 1, 2)),
+                slice(0, 2),
+                None,
+                np.zeros(n),
+                (),
+            ),
+            PredictorState(
+                "scale",
+                1,
+                family.parameters[1].default_link,
+                DesignMatrix([sc_a, sc_b], n, 2),
+                (GroupSlice("c", 0, 1), GroupSlice("d", 1, 2)),
+                slice(2, 5),
+                2,
+                np.zeros(n),
+                (),
+            ),
+        ),
+        n_coefficients=5,
+        coefficient_names=("location:a", "location:b", "scale:intercept", "scale:c", "scale:d"),
+        term_slices={
+            "location:a": slice(0, 1),
+            "location:b": slice(1, 2),
+            "scale:c": slice(3, 4),
+            "scale:d": slice(4, 5),
+        },
+        penalties=(),
+    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        res8 = fit_dense_fixed_lambda(
+            family, layout8, y8, plan8, np.zeros((5, 5)), initial=np.zeros(5), chunk_size=2
+        )
+    assert res8.converged
+    assert np.all(np.isfinite(res8.terminal_data_curvature))
+    assert float(res8.terminal_data_curvature[0, 1]) == 2.0**-53
+    assert res8.terminal_curvature.rank == 3
+
+    # 2. Selective PassTables release: releasing an exceeding pair leaves safe pairs intact.
+    pt = algebra.PassTables(1 << 20)
+    pt.reserve((0, 0, 1), loc_a, loc_b)
+    pt.reserve((2, 0, 1), sc_a, sc_b)
+    assert not pt.empty
+    pt.add((0, 0, 1), loc_a, loc_b, np.full(n, 2.0**-56), algebra._BlockWeightCache(None))
+    pt.add((2, 0, 1), sc_a, sc_b, np.full(n, 2.0), algebra._BlockWeightCache(None))
+    released = pt.drain_exceeding(lambda key, _exp: key == (2, 0, 1))
+    assert [entry[0] for entry in released] == [(2, 0, 1)]
+    assert not pt.empty
+    remaining = pt.drain()
+    assert [entry[0] for entry in remaining] == [(0, 0, 1)]
+    assert pt.empty
+
+    # 3. _active_basis_bounds, _group_factor_exps, and PassTables.reserve stay within < 1 MiB
+    #    for wide bases with contiguous and non-contiguous inactive bins (crosses 64 KiB chunks).
+    for n_act, width, exp in [(65_536, 256, 0), (8_192, 2_048, -510)]:
+        codes = np.arange(n_act, dtype=np.intp)
+        basis = np.broadcast_to(np.float64(2.0**exp), (n_act + 1, width))
+        g = DiscretizedSSPGroupMatrix(basis, np.full((width, 1), 2.0**-exp / width), codes)
+        partner = DiscretizedSSPGroupMatrix(np.ones((1, 1)), np.ones((1, 1)), np.zeros_like(codes))
+
+        def _reserve(left, right):
+            tables = algebra.PassTables(1 << 20)
+            tables.reserve((0, 0, 1), left, right)
+            assert len(tables._entries) == 1
+
+        scan_peak, _ = own_traced_peak(assembly._group_factor_exps, g)
+        res_peak, _ = own_traced_peak(_reserve, g, partner)
+        assert scan_peak < 1 << 20
+        assert res_peak < 1 << 20
+
+    # Non-contiguous active indices cross _active_basis_bounds's 64 KiB chunk boundary and
+    # pick up an exponent change on the final chunk without materializing B[active].
+    non_contig_B = np.full((128, 256), 2.0**-10, dtype=np.float64)
+    non_contig_B[64, :] = 2.0**500  # inactive row (must be ignored)
+    non_contig_B[127, 0] = 2.0**12  # final chunk active row (must be observed)
+    non_contig_active = np.array([i for i in range(128) if i != 64], dtype=np.intp)
+    peak_nc, bounds_nc = own_traced_peak(
+        algebra._active_basis_bounds, non_contig_B, non_contig_active
+    )
+    assert bounds_nc == (-10, 13, True)
+    assert peak_nc < 1 << 18

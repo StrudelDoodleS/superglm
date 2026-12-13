@@ -64,7 +64,7 @@ from superglm.distributional.solver.assembly import (
     DenseJointGeometry,
     GroupedGeometryAccumulator,
     _grouped_predictor_plans,
-    layout_max_factor_exp,
+    layout_channel_factor_exps,
     pass_table_bytes,
     with_formation,
 )
@@ -1149,6 +1149,15 @@ def _channel_peak(*channels: NDArray[np.float64]) -> float:
     return max(max(float(np.max(values)), -float(np.min(values))) for values in channels)
 
 
+def _curvature_channel_peaks(curvature_channel_major: NDArray[np.float64]) -> list[float]:
+    """Per-channel ``max(|curv|)`` without allocating a full-size absolute copy."""
+    if curvature_channel_major.shape[1] == 0:
+        return [0.0] * curvature_channel_major.shape[0]
+    hi = np.max(curvature_channel_major, axis=1)
+    lo = np.min(curvature_channel_major, axis=1)
+    return [float(value) for value in np.maximum(hi, -lo)]
+
+
 def contraction_block_rows(n_observations: int, row_bytes: int | None, chunk_rows: int) -> int:
     """Rows contracted at once: whole likelihood chunks within the contraction allowance.
 
@@ -1463,9 +1472,12 @@ def assemble_chunked_geometry(
         else stack[n_channels : joint.n_inputs]
     )
 
-    block_factor_exp = (
-        layout_max_factor_exp(layout, panels) if joint is None and block_rows > chunk_rows else 0
+    block_channel_exps = (
+        layout_channel_factor_exps(layout, panels)
+        if joint is None and block_rows > chunk_rows
+        else (0,) * n_channels
     )
+    channel_peaks = [0.0] * n_channels
 
     def _sum_exceeds_limit(rows: int, peak: float, factor_exp: int = 0) -> bool:
         if rows <= 0 or peak <= 0.0:
@@ -1481,13 +1493,23 @@ def assemble_chunked_geometry(
             return True
         return prod_exp + factor_exp > 1023 or (prod_exp + factor_exp == 1023 and m > 0.5)
 
-    def keep_tables_in_range(rows: int, peak: float) -> None:
-        peak = max(summed[1], peak)
-        table_exp = 0 if tables is None else tables.max_factor_exp
-        if _sum_exceeds_limit(int(summed[0]) + rows, peak, table_exp):
+    def keep_tables_in_range(rows: int, peak: float, curv_peaks: list[float]) -> None:
+        if not math.isfinite(peak) or peak > summed[1]:
+            summed[1] = peak
+        next_rows = int(summed[0]) + rows
+        for c, c_peak in enumerate(curv_peaks):
+            if not math.isfinite(c_peak) or c_peak > channel_peaks[c]:
+                channel_peaks[c] = c_peak
+        if _sum_exceeds_limit(next_rows, summed[1], 0):
             accumulator.release_tables()
-        summed[0] += rows
-        summed[1] = peak
+        elif tables is not None and not tables.empty:
+
+            def _should_release(key: tuple[int, ...], factor_exp: int) -> bool:
+                return _sum_exceeds_limit(next_rows, channel_peaks[key[0]], factor_exp)
+
+            if tables.has_exceeding(_should_release):
+                accumulator.release_tables(_should_release)
+        summed[0] = next_rows
 
     def row_plans(start: int, stop: int):
         if start == 0 and stop == n_observations and not packed:
@@ -1533,12 +1555,47 @@ def assemble_chunked_geometry(
             return
         # Channels at the edge of float64's range keep the group routes, in their score layout.
         block_score = score[:filled] if joint is None else score[:, :filled].T
-        if tables is not None or filled > chunk_rows:
-            peak = _channel_peak(block_score, curvature[:, :filled])
-            if tables is not None:
-                keep_tables_in_range(filled, peak)
-            if filled > chunk_rows and _sum_exceeds_limit(filled, peak, block_factor_exp):
-                step = chunk_rows
+        split_channels: tuple[int, ...] = ()
+        if (tables is not None and not tables.empty) or filled > chunk_rows:
+            curv_slice = curvature[:, :filled]
+            peak = _channel_peak(block_score, curv_slice)
+            curv_peaks = _curvature_channel_peaks(curv_slice)
+            if tables is not None and not tables.empty:
+                keep_tables_in_range(filled, peak, curv_peaks)
+            if filled > chunk_rows:
+                if _sum_exceeds_limit(filled, peak, 0):
+                    step = chunk_rows
+                else:
+                    split_channels = tuple(
+                        c
+                        for c, (c_peak, c_exp) in enumerate(
+                            zip(curv_peaks, block_channel_exps, strict=True)
+                        )
+                        if _sum_exceeds_limit(filled, c_peak, c_exp)
+                    )
+                    if len(split_channels) == n_channels:
+                        step = chunk_rows
+                        split_channels = ()
+        if split_channels:
+            safe_channels = tuple(c for c in range(n_channels) if c not in split_channels)
+            accumulator.add_block(
+                row_plans(start, stop),
+                block_score,
+                curvature[:, :filled],
+                beside=formation_task(start, stop, curvature[:, :filled].T),
+                channel_indices=safe_channels,
+            )
+            for piece in range(start, stop, chunk_rows):
+                end = min(piece + chunk_rows, stop)
+                rows = slice(piece - start, end - start)
+                accumulator.add_block(
+                    row_plans(piece, end),
+                    None,
+                    curvature[:, rows],
+                    channel_indices=split_channels,
+                    count_channels=(piece == start),
+                )
+            return
         for piece in range(start, stop, step):
             end = min(piece + step, stop)
             plans = row_plans(piece, end)
@@ -1569,9 +1626,11 @@ def assemble_chunked_geometry(
         for chunk in iterator:
             length = len(chunk.score_eta)
             if per_chunk:
-                if tables is not None:
+                if tables is not None and not tables.empty:
                     keep_tables_in_range(
-                        length, _channel_peak(chunk.score_eta, chunk.curvature_packed)
+                        length,
+                        _channel_peak(chunk.score_eta, chunk.curvature_packed),
+                        _curvature_channel_peaks(chunk.curvature_packed.T),
                     )
                 accumulator.add_block(
                     row_plans(position, position + length),
