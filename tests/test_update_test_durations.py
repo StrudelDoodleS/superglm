@@ -1055,3 +1055,109 @@ def test_open_pr_refuses_dirty_checkout_or_external_output_before_closing_pr(
                 "--latest-master-run",
             ]
         )
+
+
+def test_sync_refresh_pr_inspects_branch_before_listing_prs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Remote branch state must be inspected before listing open PRs so a concurrent
+    publisher opening a sufficient PR cannot have its freshly-pushed SHA adopted as a
+    lease and overwritten."""
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / ".test_durations"
+    out.write_text('{"tests/a.py::t1": 0.1, "tests/a.py::t2": 0.2}\n', encoding="utf-8")
+
+    order: list[str] = []
+    push_cmds: list[list[str]] = []
+
+    def fake_branch_state(_br: str, _rel: str):
+        order.append("branch_state")
+        return ("", None)
+
+    def fake_run(cmd: list[str], **_kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            order.append("pr_list")
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps([{"number": 77, "url": "u", "isCrossRepository": False}]),
+                stderr="",
+            )
+        if cmd[:2] == ["git", "show"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"{}\n", stderr=b"")
+        if cmd[:2] == ["git", "hash-object"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="blob1\n", stderr="")
+        if cmd[:2] == ["git", "write-tree"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="tree1\n", stderr="")
+        if cmd[:1] == ["git"] and "commit-tree" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="commit1\n", stderr="")
+        if cmd[:2] == ["git", "push"]:
+            push_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(refresh, "ROOT", work)
+    monkeypatch.setattr(refresh, "_remote_head_sha", lambda _br: "base_aaa")
+    monkeypatch.setattr(refresh, "_remote_branch_state", fake_branch_state)
+    monkeypatch.setattr(refresh.subprocess, "run", fake_run)
+
+    refresh.sync_refresh_pr(
+        output_path=out,
+        run_ids=["48975721957"],
+        before=None,
+        after=None,
+        collected={"tests/a.py::t1", "tests/a.py::t2"},
+        min_coverage=0.995,
+        repo="owner/repo",
+        base_commit="base_aaa",
+    )
+    assert order == ["branch_state", "pr_list"]
+    # Because branch was absent at branch_state, the push lease stays empty ("") so git
+    # rejects overwriting any branch pushed concurrently before pr_list.
+    assert f"--force-with-lease=refs/heads/{refresh.PR_BRANCH}:" in push_cmds[0]
+
+
+def test_sync_refresh_pr_passes_resolved_output_path_to_hash_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative output path (e.g. '../.test_durations' from scripts/) must pass its
+    resolved absolute path to git hash-object (which runs with cwd=ROOT)."""
+    repo_dir = tmp_path / "repo"
+    sub_dir = repo_dir / "scripts"
+    sub_dir.mkdir(parents=True)
+    out = repo_dir / ".test_durations"
+    out.write_text('{"tests/a.py::t1": 0.1}\n', encoding="utf-8")
+
+    hash_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+        if cmd[:2] == ["git", "show"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"{}\n", stderr=b"")
+        if cmd[:2] == ["git", "hash-object"]:
+            hash_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="blob1\n", stderr="")
+        if cmd[:2] == ["git", "write-tree"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="tree1\n", stderr="")
+        if cmd[:1] == ["git"] and "commit-tree" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="commit1\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.chdir(sub_dir)
+    monkeypatch.setattr(refresh, "ROOT", repo_dir)
+    monkeypatch.setattr(refresh, "_remote_head_sha", lambda _br: "base_aaa")
+    monkeypatch.setattr(refresh, "_remote_branch_state", lambda _br, _rel: ("", None))
+    monkeypatch.setattr(refresh.subprocess, "run", fake_run)
+
+    action = refresh.sync_refresh_pr(
+        output_path=Path("../.test_durations"),
+        run_ids=["48975721957"],
+        before=None,
+        after=None,
+        repo="owner/repo",
+        base_commit="base_aaa",
+    )
+    assert action == "created"
+    assert hash_cmds == [["git", "hash-object", "-w", "--", str(out.resolve())]]

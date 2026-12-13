@@ -489,10 +489,12 @@ def sync_refresh_pr(
         )
         return "dry-run"
 
+    resolved_output = output_path.resolve()
+    resolved_root = ROOT.resolve()
     rel_path = (
-        output_path.resolve().relative_to(ROOT).as_posix()
-        if output_path.resolve().is_relative_to(ROOT)
-        else str(output_path)
+        resolved_output.relative_to(resolved_root).as_posix()
+        if resolved_output.is_relative_to(resolved_root)
+        else str(resolved_output)
     )
 
     if base_commit is None:
@@ -506,15 +508,16 @@ def sync_refresh_pr(
         capture_output=True,
         cwd=ROOT,
     )
-    new_bytes = output_path.read_bytes()
+    new_bytes = resolved_output.read_bytes()
     if base_blob.returncode == 0 and base_blob.stdout == new_bytes:
         print(f"no changes to {rel_path} vs origin/{base_branch}; skipping PR")
         return "unchanged"
 
-    existing = _open_refresh_prs(repo, base_branch, pr_branch)
-    # Inspect the remote branch state unconditionally before deciding to publish so the
-    # --force-with-lease expectation is always pinned to what we inspected ("" if absent).
+    # Inspect the remote branch state BEFORE listing PRs so a concurrent publisher
+    # cannot push a branch and open a sufficient PR between PR listing and branch
+    # inspection and get overwritten under its own freshly-read SHA.
     expected_remote_sha, remote_recorded = _remote_branch_state(pr_branch, rel_path)
+    existing = _open_refresh_prs(repo, base_branch, pr_branch)
     if (
         existing
         and collected is not None
@@ -542,7 +545,7 @@ def sync_refresh_pr(
         index_env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         subprocess.run(["git", "read-tree", base_commit], check=True, cwd=ROOT, env=index_env)
         blob_sha = subprocess.run(
-            ["git", "hash-object", "-w", "--", str(output_path)],
+            ["git", "hash-object", "-w", "--", str(resolved_output)],
             check=True,
             capture_output=True,
             text=True,
@@ -740,17 +743,17 @@ def main(argv: list[str] | None = None) -> int:
         if not re.fullmatch(r"\d+", run):
             parser.error(f"invalid --run id: {run!r}")
 
+    args.output = args.output.resolve()
     base_commit: str | None = None
     if args.open_pr and not args.dry_run:
         base_commit = _verified_base_commit(args.base_branch)
-        resolved_output = args.output.resolve()
         resolved_root = ROOT.resolve()
-        if not resolved_output.is_relative_to(resolved_root):
+        if not args.output.is_relative_to(resolved_root):
             raise RuntimeError(
                 f"refusing --open-pr: --output ({args.output}) must be inside "
                 f"repository checkout {ROOT}"
             )
-        rel_out = resolved_output.relative_to(resolved_root).as_posix()
+        rel_out = args.output.relative_to(resolved_root).as_posix()
         recorded = _durations_at_commit(base_commit, rel_out)
     else:
         recorded = (
