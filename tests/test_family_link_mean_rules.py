@@ -3895,51 +3895,47 @@ def test_binomial_sqrt_null_search_coordinate_grid_beats_clustered_zero_branches
         nd27 = float(m27.metrics(X27, y27, offset=o27).null_deviance)
     assert nd27 == pytest.approx(6.1941758256, rel=1e-7)
 
-    z512 = np.concatenate(
-        [
-            np.linspace(-0.48, -0.1, 130),
-            np.linspace(0.01, 0.08, 238),
-            np.linspace(0.1, 0.48, 144),
-        ]
-    )
-    y512 = np.zeros(512)
-    y512[[0, -1]] = 1.0
-    X512 = pd.DataFrame(index=range(512))
+    z512_half = np.r_[np.linspace(0.01, 0.08, 238), np.linspace(0.1, 0.48, 17)]
+    o512 = np.r_[-z512_half, z512_half, -0.011, -0.012]
+    y512 = (np.abs(o512) == 0.48).astype(float)
+    X512 = pd.DataFrame(index=range(len(o512)))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         m512 = SuperGLM(family="binomial", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
-            X512, y512, offset=z512
+            X512, y512, offset=o512
         )
-        nd512 = float(m512.metrics(X512, y512, offset=z512).null_deviance)
-    assert nd512 == pytest.approx(62.1754806, rel=1e-6)
+        nd512 = float(m512.metrics(X512, y512, offset=o512).null_deviance)
+    assert nd512 == pytest.approx(14.3372550198, rel=1e-7)
 
 
 @pytest.mark.pins_behaviour
 def test_sqrt_link_upper_only_declared_domain_anchors_at_max_offset() -> None:
-    """Pin upper-only ``SqrtLink`` offset anchoring at ``max(carried)`` (Round 19 P2 #2).
+    """Pin upper-only and wide two-sided ``SqrtLink`` offset anchoring (Round 19/20 P2).
 
-    Pins that ``Gaussian + SqrtLink(eta_domain=(-inf, 1))`` with an extreme
-    negative low-weight offset ``-1e16`` anchors ``offset_ref`` at
-    ``max(carried) = 0.0`` and returns exact ``0.005``; failed on commit
-    ``753b99de1`` while passing on ``origin/master`` which ignored ``eta_domain``.
+    Pins that ``Gaussian + SqrtLink`` with ``eta_domain=(-inf, 1)`` or inactive
+    wide lower bound ``eta_domain=(-1e17, 1)`` and extreme negative low-weight
+    offset ``-1e16`` anchors ``offset_ref`` at ``max(carried) = 0.0`` and returns
+    exact ``0.005``; failed on ``753b99de1`` and ``c82088c1e`` while passing on
+    ``origin/master`` which ignored ``eta_domain``.
     """
-    lk = SqrtLink()
-    lk.eta_domain = (-np.inf, 1.0)  # type: ignore[attr-defined]
     X3 = pd.DataFrame(index=range(3))
     y3 = np.array([0.1, 0.2, 1e32])
     off3 = np.array([0.0, 0.0, -1e16])
     w3 = np.array([1.0, 1.0, 1e-40])
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
-            X3, y3, sample_weight=w3, offset=off3
-        )
-        null_dev = float(model.metrics(X3, y3, sample_weight=w3, offset=off3).null_deviance)
-    assert null_dev == pytest.approx(0.005, rel=1e-10)
+    for lo in (-np.inf, -1e17):
+        lk = SqrtLink()
+        lk.eta_domain = (lo, 1.0)  # type: ignore[attr-defined]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
+                X3, y3, sample_weight=w3, offset=off3
+            )
+            null_dev = float(model.metrics(X3, y3, sample_weight=w3, offset=off3).null_deviance)
+        assert null_dev == pytest.approx(0.005, rel=1e-10)
 
 
 def test_tail_rows_null_state_wall_tightening_ignores_opposite_tail_offset() -> None:
-    """Round 19 P2 #3: ``_tighten_hi``/``_tighten_lo`` scale by the relevant wall's offset magnitude."""
+    """Round 19/20 P2: ``_tighten_hi``/``_tighten_lo`` scale by the relevant wall and handle ULP midpoints."""
     X6 = pd.DataFrame(index=range(6))
     cases = (
         (
@@ -3969,28 +3965,58 @@ def test_tail_rows_null_state_wall_tightening_ignores_opposite_tail_offset() -> 
             null_dev = float(model.metrics(X6, y6, offset=off6).null_deviance)
         assert null_dev == pytest.approx(4.506093500146, rel=1e-8)
 
+    # Round 20 P2 #4: feasible sliver (0.5, 1.0] where 0.5*(u_lo + wall) = 1.25 rounds onto 1e16+2.
+    X5 = pd.DataFrame(index=range(5))
+    tw5 = np.array([1.0, 1.0, 1.0, 1.5, 1.0])
+    sliver_cases = (
+        (
+            (0.5, 1e16 + 2.0),
+            np.array([1.0, 1.0, 1.0, 0.0, 1.0]),
+            np.array([0.0, 0.0, 0.0, 0.0, 1e16]),
+        ),
+        (
+            (-1e16 - 2.0, -0.5),
+            np.array([0.0, 0.0, 0.0, 1.0, 0.0]),
+            np.array([0.0, 0.0, 0.0, 0.0, -1e16]),
+        ),
+    )
+    for dom, y5, off5 in sliver_cases:
+        lk = LogitLink()
+        lk.eta_domain = dom  # type: ignore[attr-defined]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+                X5, y5, sample_weight=tw5
+            )
+            null_dev = float(model.metrics(X5, y5, offset=off5).null_deviance)
+        assert null_dev == pytest.approx(4.506093500146, rel=1e-8)
+
 
 @pytest.mark.pins_behaviour
 def test_bounded_power_link_steep_fractional_power_finds_tight_basin() -> None:
-    """Pin bounded steep fractional ``PowerLink`` null deviance (Round 19 P2 #4).
+    """Pin bounded steep fractional ``PowerLink`` null deviance and fit convergence (Round 19/20 P2).
 
-    Pins that a bounded ``PowerLink(0.025)`` with ``eta_domain=(0, 10)``
-    matches the unbounded null deviance ``8148.8531038246`` via the mirrored
-    master-bracket refinement; failed on commit ``753b99de1`` while passing on
-    ``origin/master`` which ignored ``eta_domain``.
+    Pins that bounded ``PowerLink(0.025)`` with ``eta_domain=(0, 10)`` or tighter
+    ``eta_domain=(0, 1.05)`` (below ``eta_bar``) converges and matches the
+    unbounded null deviance ``8148.8531038246``; failed on ``753b99de1`` and
+    ``c82088c1e`` while passing on ``origin/master`` which ignored ``eta_domain``.
     """
 
-    class CappedPowerLink(PowerLink):
+    class CappedPower10(PowerLink):
         eta_domain = (0.0, 10.0)
+
+    class CappedPower105(PowerLink):
+        eta_domain = (0.0, 1.05)
 
     X2 = pd.DataFrame(index=range(2))
     y2 = np.array([90.0, -7.0])
     off2 = np.array([0.0, 0.06])
-    for lk in (PowerLink(0.025), CappedPowerLink(0.025)):
+    for lk in (PowerLink(0.025), CappedPower10(0.025), CappedPower105(0.025)):
         model = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
             X2, y2, offset=off2
         )
         null_dev = float(model.metrics(X2, y2, offset=off2).null_deviance)
+        assert model.result.converged
         assert null_dev == pytest.approx(8148.8531038246, rel=1e-8)
 
 
@@ -4011,3 +4037,80 @@ def test_gaussian_sqrt_link_exact_zero_eta_cut_is_feasible() -> None:
         null_dev = float(model.metrics(X3, y3, offset=off3).null_deviance)
     assert null_dev == 0.0
     assert not caught
+
+
+@pytest.mark.pins_behaviour
+def test_gaussian_power_link_constant_offset_shift_converges_consistently() -> None:
+    """Pin constant-offset shift invariance on Gaussian ``PowerLink(0.5)`` fits (Round 20 P1).
+
+    Pins that shifting ``offset = [-0.9, -0.9, -0.9, 0.0]`` by ``c = 0`` vs
+    ``c = 0.9`` converges to the same interior deviance ``3.167675`` in both
+    direct IRLS and penalized PIRLS; regressed on ``c82088c1e`` (``step_rejected``
+    at ``c = 0``) while passing on ``origin/master``.
+    """
+    X = pd.DataFrame({"x": [-1.0, 0.0, 1.0, 0.0]})
+    y = np.array([2.0, 2.0, -1.0, 1.0])
+    w = np.array([1.0, 1.0, 1.0, 0.1])
+    base_off = np.array([-0.9, -0.9, -0.9, 0.0])
+    for penalty in (0.0, 1e-6):
+        for shift in (0.0, 0.9):
+            model = SuperGLM(
+                family="gaussian",
+                link=PowerLink(0.5),
+                features={"x": Numeric()},
+                selection_penalty=penalty,
+            ).fit(X, y, offset=base_off + shift, sample_weight=w)
+            assert model.result.converged
+            assert model.result.deviance == pytest.approx(3.167675, rel=1e-5)
+
+
+@pytest.mark.pins_behaviour
+def test_sqrt_link_null_search_stays_o1_in_row_count_and_handles_huge_finite_domain(
+    monkeypatch,
+) -> None:
+    """Pin O(1) ``weighted_row_sum`` calls and overflow-safe finite domains on ``SqrtLink`` (Round 20 P2 #5/#6).
+
+    Pins that ``Binomial + SqrtLink`` null evaluation keeps ``weighted_row_sum``
+    calls bounded independent of row count (regressed to quadratic 17,786 calls
+    at n=4096 on ``c82088c1e``) and that ``eta_domain=(-1e308, 1e308)`` fits
+    cleanly without ``OverflowError`` (crashed on ``c82088c1e``); both pass on
+    ``origin/master``.
+    """
+    import superglm.model.fit_ops as fo
+
+    original = fo.weighted_row_sum
+    counts: dict[int, int] = {}
+    current_n = [0]
+
+    def counted(*args, **kwargs):
+        counts[current_n[0]] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fo, "weighted_row_sum", counted)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for n in (256, 1024, 4096):
+            current_n[0] = n
+            counts[n] = 0
+            o = np.linspace(-0.4, 0.4, n)
+            SuperGLM(family="binomial", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
+                pd.DataFrame(index=range(n)), (np.abs(o) > 0.35).astype(float), offset=o
+            )
+    assert max(counts.values()) < 900
+    assert counts[4096] <= 2 * counts[256]
+
+    monkeypatch.undo()
+    lk = SqrtLink()
+    lk.eta_domain = (-1e308, 1e308)  # type: ignore[attr-defined]
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([0.1, 0.2])
+    off2 = np.array([0.1, 0.2])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
+            X2, y2, offset=off2
+        )
+        nd = float(m.metrics(X2, y2, offset=off2).null_deviance)
+    assert m.result.converged
+    assert np.isfinite(nd)
+    assert nd == pytest.approx(m.result.deviance, rel=1e-9)

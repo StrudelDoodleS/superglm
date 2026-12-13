@@ -441,9 +441,6 @@ def interior_start_intercept(
             w_sum = float(np.sum(w_arr))
             with np.errstate(over="ignore", invalid="ignore"):
                 y2_sum = float(np.sum(w_arr * y_arr * y_arr, dtype=np.float64))
-                y_bar = (
-                    float(np.sum(w_arr * y_arr, dtype=np.float64)) / w_sum if w_sum > 0.0 else 0.0
-                )
             rms_y = (
                 math.sqrt(y2_sum / w_sum)
                 if (w_sum > 0.0 and np.isfinite(y2_sum) and y2_sum > 0.0)
@@ -453,25 +450,18 @@ def interior_start_intercept(
                 with np.errstate(all="ignore"):
                     mu_0 = working_mean(family, link, working_eta(family, link, eta, weights))
                     cand_level = float(link.link(np.atleast_1d(rms_y))[0])
+                    cand_deriv = float(link.deriv_inverse(np.atleast_1d(cand_level))[0])
                 pos_mask = w_arr > 0.0
                 min_eta = float(np.min(carried))
                 crushed = (
                     np.all(np.isfinite(mu_0[pos_mask]))
                     and float(np.min(np.abs(mu_0[pos_mask]))) < 0.05 * rms_y
-                    and (
-                        y_bar < 0.05 * rms_y
-                        or (
-                            math.isfinite(cand_level)
-                            and cand_level > 0.0
-                            and min_eta < 0.05 * cand_level
-                        )
-                    )
-                )
-                if (
-                    crushed
                     and math.isfinite(cand_level)
-                    and not both_outside(np.array([cand_level]), np.ones(1))
-                ):
+                    and math.isfinite(cand_deriv)
+                    and cand_deriv > 0.0
+                    and min_eta < cand_level
+                )
+                if crushed and not both_outside(np.array([cand_level]), np.ones(1)):
                     shift = cand_level - min_eta
                     if math.isfinite(shift) and not both_outside(eta + shift, weights):
                         return float(intercept) + shift
@@ -505,18 +495,36 @@ def interior_start_intercept(
                 fallback_level = cand_level
         if fallback_level is not None:
             target_level = fallback_level
+        elif bounds is not None:
+            raw_level = float(level)
+            with np.errstate(over="ignore"):
+                span_b = float(bounds[1]) - float(bounds[0])
+            if (
+                math.isfinite(raw_level)
+                and math.isfinite(span_b)
+                and span_b > 0.0
+                and raw_level >= float(bounds[1])
+            ):
+                target_level = float(bounds[1]) - 0.05 * span_b
+            elif (
+                math.isfinite(raw_level)
+                and math.isfinite(span_b)
+                and span_b > 0.0
+                and raw_level <= float(bounds[0])
+            ):
+                target_level = float(bounds[0]) + 0.05 * span_b
+            else:
+                target_level = 0.5 * float(bounds[0]) + 0.5 * float(bounds[1])
         else:
-            target_level = (
-                0.5 * (bounds[0] + bounds[1]) if bounds is not None else interior_eta(link)
-            )
+            target_level = interior_eta(link)
     if bounds is not None:
-        # Two-sided bounded domain: align bottom with target_level, or centre
-        # symmetrically in (low, high) so a wide offset never crowds a wall.
-        candidates = [
-            target_level - bottom,
-            0.5 * (bounds[0] + bounds[1]) - 0.5 * (bottom + top),
-            target_level - top,
-        ]
+        # Two-sided bounded domain: align near target_level on the side it came
+        # from, or centre symmetrically in (low, high) if a wide offset crowds a wall.
+        mid_shift = (0.5 * float(bounds[0]) + 0.5 * float(bounds[1])) - (0.5 * bottom + 0.5 * top)
+        if math.isfinite(float(level)) and float(level) >= float(bounds[1]):
+            candidates = [target_level - top, mid_shift, target_level - bottom]
+        else:
+            candidates = [target_level - bottom, mid_shift, target_level - top]
     else:
         s_lo_shift = target_level - bottom
         s_hi_shift = target_level - top
