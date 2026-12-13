@@ -702,14 +702,28 @@ def _compute_null_mu(
     dom = declared_eta_domain(link)
     is_sqrt_link = _inverse_owner(link) is SqrtLink
     if carried.size:
-        if (
-            bounds is not None
-            or (is_sqrt_link and (domain.bounded_above or dom is not None))
-            or (dom is not None and np.isfinite(dom[0]) and not np.isfinite(dom[1]))
-        ):
+        dom_lo_fin = dom is not None and np.isfinite(dom[0])
+        dom_hi_fin = dom is not None and np.isfinite(dom[1])
+        if bounds is not None or (is_sqrt_link and domain.bounded_above):
             offset_ref = float(np.min(carried))
-        elif dom is not None and not np.isfinite(dom[0]) and np.isfinite(dom[1]):
+        elif dom_lo_fin and not dom_hi_fin:
+            offset_ref = float(np.min(carried))
+        elif dom_hi_fin and not dom_lo_fin:
             offset_ref = float(np.max(carried))
+        elif dom_lo_fin and dom_hi_fin:
+            assert dom is not None
+            ptp_c = float(np.ptp(carried))
+            if ptp_c <= 1e6:
+                offset_ref = float(np.min(carried))
+            else:
+                d_lo = abs(float(dom[0]))
+                d_hi = abs(float(dom[1]))
+                if d_lo <= d_hi and d_lo < 1e-3 * ptp_c:
+                    offset_ref = float(np.min(carried))
+                elif d_hi < d_lo and d_hi < 1e-3 * ptp_c:
+                    offset_ref = float(np.max(carried))
+                else:
+                    offset_ref = float(np.sort(carried)[carried.size // 2])
         else:
             offset_ref = 0.0
     else:
@@ -786,105 +800,172 @@ def _compute_null_mu(
         if math.isfinite(s_lo) and math.isfinite(s_hi):
             from scipy.optimize import minimize_scalar
 
+            s_lo_in = float(np.nextafter(s_lo, np.inf))
+            s_hi_in = float(np.nextafter(s_hi, -np.inf))
+            if not (s_lo < s_lo_in < s_hi):
+                from superglm.diagnostics.convergence import warn_null_model_infeasible
+
+                warn_null_model_infeasible(type(link).__name__, float(np.ptp(carried)))
+                return np.full(len(y), np.nan, dtype=np.float64)
+            zero_forbidden = violates is not None and bool(
+                violates(np.array([0.0], dtype=np.float64), np.ones(1, dtype=np.float64))
+            )
             cuts = np.unique(-rel_carried)
             cuts = cuts[(cuts > s_lo) & (cuts < s_hi)]
             edges = np.concatenate(([s_lo], cuts, [s_hi]))
             n_sub = edges.size - 1
+            widths = np.diff(edges)
             rel_m = float(np.average(rel_offset, weights=weights))
             rel_q = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
             rel_med = float(np.median(rel_carried))
-            anchor_sub: set[int] = set()
-            for target in (0.0, eta_bar - rel_m, -eta_bar - rel_m, -rel_med):
-                if np.isfinite(target) and s_lo < target < s_hi:
-                    anchor_sub.add(int(np.clip(np.searchsorted(edges, target) - 1, 0, n_sub - 1)))
-            widths = np.diff(edges)
-            if n_sub <= 256:
-                probe_indices = list(range(n_sub))
-            else:
-                widest16 = set(int(i) for i in np.argsort(widths)[-16:])
-                even256 = set(int(i) for i in np.linspace(0, n_sub - 1, 256, dtype=int))
-                probe_indices = sorted(widest16 | even256 | anchor_sub)
-            mid_devs = [
-                (dev_u(0.5 * (float(edges[i]) + float(edges[i + 1]))), i) for i in probe_indices
-            ]
-            mid_devs.sort(key=lambda item: item[0])
-            top16 = {i for _, i in mid_devs[:16]}
-            widest4 = set(int(i) for i in np.argsort(widths)[-4:])
-            sub_indices = sorted(top16 | widest4 | anchor_sub)
+
+            sq_cands_list: list[float] = [s_lo_in, s_hi_in]
+            if s_lo_in < s_hi_in:
+                sq_cands_list.extend(float(x) for x in np.linspace(s_lo_in, s_hi_in, 256))
+            wide_idx = (
+                list(range(n_sub)) if n_sub <= 64 else [int(i) for i in np.argsort(widths)[-32:]]
+            )
+            for idx_w in wide_idx:
+                mid_w = 0.5 * (float(edges[idx_w]) + float(edges[idx_w + 1]))
+                if s_lo < mid_w < s_hi:
+                    sq_cands_list.append(mid_w)
+            for pt in (0.0, eta_bar - rel_m, -eta_bar - rel_m, -rel_med):
+                if np.isfinite(pt) and s_lo < pt < s_hi:
+                    sq_cands_list.append(float(pt))
+            for q_pt in np.concatenate((eta_bar - rel_q, -eta_bar - rel_q)):
+                qf = float(q_pt)
+                if np.isfinite(qf) and s_lo < qf < s_hi:
+                    sq_cands_list.append(qf)
+            for c_pt in cuts:
+                cf = float(c_pt)
+                if not zero_forbidden:
+                    sq_cands_list.append(cf)
+                else:
+                    for nudged in (
+                        float(np.nextafter(cf, -np.inf)),
+                        float(np.nextafter(cf, np.inf)),
+                    ):
+                        if s_lo < nudged < s_hi:
+                            sq_cands_list.append(nudged)
+            sq_w = s_hi - s_lo
+            if sq_w > 1e4:
+                max_k = min(300, max(12, int(math.ceil(math.log10(sq_w)))))
+                for k in range(-12, max_k + 1):
+                    step_k = 10.0**k
+                    if step_k >= sq_w:
+                        break
+                    for mult in (1.0, 2.0, 5.0):
+                        d_k = mult * step_k
+                        if d_k >= sq_w:
+                            break
+                        pt_l = s_lo + d_k
+                        pt_r = s_hi - d_k
+                        if s_lo < pt_l < s_hi:
+                            sq_cands_list.append(pt_l)
+                        if s_lo < pt_r < s_hi:
+                            sq_cands_list.append(pt_r)
+
+            sq_pts = np.unique(
+                np.array([pt for pt in sq_cands_list if s_lo < pt < s_hi], dtype=np.float64)
+            )
+            sq_devs = np.array([dev_u(float(pt)) for pt in sq_pts], dtype=np.float64)
+            if zero_forbidden and sq_pts.size:
+                bad_grid = ~np.isfinite(sq_devs)
+                if np.any(bad_grid):
+                    nudged_pts: list[float] = []
+                    for pt in sq_pts[bad_grid]:
+                        for nb in (
+                            float(np.nextafter(pt, -np.inf)),
+                            float(np.nextafter(pt, np.inf)),
+                        ):
+                            if s_lo < nb < s_hi:
+                                nudged_pts.append(nb)
+                    if nudged_pts:
+                        sq_pts = np.unique(
+                            np.concatenate((sq_pts, np.array(nudged_pts, dtype=np.float64)))
+                        )
+                        sq_devs = np.array([dev_u(float(pt)) for pt in sq_pts], dtype=np.float64)
+
             best_sq_u: float | None = None
             best_sq_dev = np.inf
-            for sub_i in sub_indices:
-                a = float(edges[sub_i])
-                c = float(edges[sub_i + 1])
-                a_in = float(np.nextafter(a, np.inf))
-                c_in = float(np.nextafter(c, -np.inf))
-                if not (a < a_in < c):
-                    continue
-                if not (a_in < c_in):
-                    d_pt = dev_u(a_in)
-                    if d_pt < best_sq_dev:
-                        best_sq_dev = d_pt
-                        best_sq_u = a_in
-                    continue
-                sub_w = c - a
-                sub_cands_list: list[float] = [
-                    a_in,
-                    c_in,
-                    0.5 * (a + c),
-                    a + 0.25 * sub_w,
-                    a + 0.75 * sub_w,
-                    a + 1e-6 * sub_w,
-                    c - 1e-6 * sub_w,
-                ]
-                for pt in (0.0, eta_bar - rel_m, -eta_bar - rel_m):
-                    if np.isfinite(pt) and a < pt < c:
-                        sub_cands_list.append(float(pt))
-                for q_pt in np.concatenate((eta_bar - rel_q, -eta_bar - rel_q)):
-                    qf = float(q_pt)
-                    if np.isfinite(qf) and a < qf < c:
-                        sub_cands_list.append(qf)
-                if sub_w > 1e4:
-                    max_k = min(300, max(12, int(math.ceil(math.log10(sub_w)))))
-                    for k in range(-12, max_k + 1):
-                        step_k = 10.0**k
-                        if step_k >= sub_w:
-                            break
-                        for mult in (1.0, 2.0, 5.0):
-                            d_k = mult * step_k
-                            if d_k >= sub_w:
-                                break
-                            pt_l = a + d_k
-                            pt_r = c - d_k
-                            if a < pt_l < c:
-                                sub_cands_list.append(pt_l)
-                            if a < pt_r < c:
-                                sub_cands_list.append(pt_r)
-                sub_cands = np.unique(
-                    np.array([pt for pt in sub_cands_list if a < pt < c], dtype=np.float64)
-                )
-                if not sub_cands.size:
-                    continue
-                sub_devs = np.array([dev_u(float(pt)) for pt in sub_cands], dtype=np.float64)
-                j_best = int(np.argmin(sub_devs))
-                if sub_devs[j_best] < best_sq_dev:
-                    best_sq_dev = float(sub_devs[j_best])
-                    best_sq_u = float(sub_cands[j_best])
-                br_lo = float(sub_cands[j_best - 1]) if j_best > 0 else a_in
-                br_hi = float(sub_cands[j_best + 1]) if j_best + 1 < sub_cands.size else c_in
-                br_span = br_hi - br_lo
-                if br_span > 0.0 and np.isfinite(br_span):
-                    res_sq = minimize_scalar(
-                        lambda t, _lo=br_lo, _w=br_span: dev_u(_lo + t * _w),
-                        bounds=(0.0, 1.0),
-                        method="bounded",
-                        options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
+            if sq_pts.size and np.any(np.isfinite(sq_devs)):
+                best_i = int(np.argmin(sq_devs))
+                best_sq_u = float(sq_pts[best_i])
+                best_sq_dev = float(sq_devs[best_i])
+                sq_brackets: list[tuple[float, float]] = []
+                if s_lo_in < s_hi_in and sq_pts.size >= 2:
+                    l0 = best_i
+                    while l0 > 0 and sq_devs[l0 - 1] == sq_devs[best_i]:
+                        l0 -= 1
+                    r0 = best_i
+                    while r0 + 1 < sq_pts.size and sq_devs[r0 + 1] == sq_devs[best_i]:
+                        r0 += 1
+                    sq_brackets.append(
+                        (
+                            float(sq_pts[l0 - 1]) if l0 > 0 else s_lo_in,
+                            float(sq_pts[r0 + 1]) if r0 + 1 < sq_pts.size else s_hi_in,
+                        )
                     )
-                    if res_sq.success:
-                        cand_sq = br_lo + float(res_sq.x) * br_span
-                        d_sq = dev_u(cand_sq)
-                        if d_sq < best_sq_dev:
-                            best_sq_dev = d_sq
-                            best_sq_u = cand_sq
+                    local_mins: list[tuple[float, float, float]] = []
+                    n_sq = sq_pts.size
+                    i_run = 0
+                    while i_run < n_sq:
+                        j_run = i_run
+                        while j_run + 1 < n_sq and sq_devs[j_run + 1] == sq_devs[i_run]:
+                            j_run += 1
+                        if (
+                            np.isfinite(sq_devs[i_run])
+                            and not (i_run <= best_i <= j_run)
+                            and (i_run == 0 or sq_devs[i_run] < sq_devs[i_run - 1])
+                            and (j_run == n_sq - 1 or sq_devs[j_run] < sq_devs[j_run + 1])
+                        ):
+                            br_l = float(sq_pts[i_run - 1]) if i_run > 0 else s_lo_in
+                            br_r = float(sq_pts[j_run + 1]) if j_run + 1 < n_sq else s_hi_in
+                            local_mins.append((float(sq_devs[i_run]), br_l, br_r))
+                        i_run = j_run + 1
+                    local_mins.sort(key=lambda item: item[0])
+                    chosen_brs = list(sq_brackets)
+                    for _, br_l, br_r in local_mins:
+                        if len(chosen_brs) >= 16:
+                            break
+                        if not any(br_l >= cl and br_r <= cr for cl, cr in chosen_brs):
+                            chosen_brs.append((br_l, br_r))
+                    for br_lo, br_hi in chosen_brs:
+                        br_span = br_hi - br_lo
+                        if br_span > 0.0 and np.isfinite(br_span):
+                            res_sq = minimize_scalar(
+                                lambda t, _lo=br_lo, _w=br_span: dev_u(_lo + t * _w),
+                                bounds=(0.0, 1.0),
+                                method="bounded",
+                                options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
+                            )
+                            if res_sq.success:
+                                cand_sq = br_lo + float(res_sq.x) * br_span
+                                d_sq = dev_u(cand_sq)
+                                if d_sq < best_sq_dev:
+                                    best_sq_dev = d_sq
+                                    best_sq_u = cand_sq
+                sq_master_pts = np.concatenate(
+                    (
+                        np.array([eta_bar - rel_m, -eta_bar - rel_m], dtype=np.float64),
+                        eta_bar - rel_q,
+                        -eta_bar - rel_q,
+                    )
+                )
+                sq_master_pts = np.unique(
+                    sq_master_pts[
+                        np.isfinite(sq_master_pts) & (sq_master_pts > s_lo) & (sq_master_pts < s_hi)
+                    ]
+                )
+                if sq_master_pts.size:
+                    sq_master_br = _null_bracket(dev_u, sq_master_pts)
+                    if sq_master_br is not None:
+                        u_mb, _ = _null_brent(dev_u, sq_master_br)
+                        if s_lo < u_mb < s_hi:
+                            d_mb = dev_u(u_mb)
+                            if d_mb < best_sq_dev:
+                                best_sq_dev = d_mb
+                                best_sq_u = u_mb
             if best_sq_u is not None and np.isfinite(best_sq_dev):
                 mu_null = means_u(best_sq_u)
                 if np.all(np.isfinite(mu_null[carried_mask])):
@@ -932,12 +1013,21 @@ def _compute_null_mu(
                     pt = mult * scale_k
                     if u_lo < pt < u_hi:
                         cand_list.append(pt)
-            if 0.0 < abs(link.power) < 0.5 and np.isfinite(eta_bar) and eta_bar > 0.0:
-                local_scale = max(1e-12, eta_bar)
-                for pt in np.geomspace(0.25 * local_scale, 4.0 * local_scale, 41):
-                    pf = float(pt)
-                    if u_lo < pf < u_hi:
-                        cand_list.append(pf)
+            if 0.0 < abs(link.power) < 0.5:
+                local_eta_b = eta_bar if (np.isfinite(eta_bar) and eta_bar > 0.0) else np.nan
+                if not np.isfinite(local_eta_b):
+                    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                        rms_null_b = math.sqrt(
+                            float(np.average(np.asarray(y, dtype=np.float64) ** 2, weights=weights))
+                        )
+                        if np.isfinite(rms_null_b) and rms_null_b > 0.0:
+                            local_eta_b = float(link.link(np.atleast_1d(rms_null_b))[0])
+                if np.isfinite(local_eta_b) and local_eta_b > 0.0:
+                    local_scale = max(1e-12, local_eta_b)
+                    for pt in np.geomspace(0.25 * local_scale, 4.0 * local_scale, 41):
+                        pf = float(pt)
+                        if u_lo < pf < u_hi:
+                            cand_list.append(pf)
         if np.isfinite(u_start):
             if u_lo < u_start < u_hi:
                 cand_list.append(u_start)
@@ -1037,6 +1127,24 @@ def _compute_null_mu(
                         if cand_dev < best_dev:
                             best_u = cand_u
                             best_dev = cand_dev
+            if isinstance(link, PowerLink) and link.power != 1.0:
+                b_master_pts = np.concatenate(
+                    (np.array([u_start], dtype=np.float64), eta_bar - rel_q)
+                )
+                b_master_pts = np.unique(
+                    b_master_pts[
+                        np.isfinite(b_master_pts) & (b_master_pts > u_lo) & (b_master_pts < u_hi)
+                    ]
+                )
+                if b_master_pts.size:
+                    b_master_br = _null_bracket(dev_u, b_master_pts)
+                    if b_master_br is not None:
+                        u_bm, _ = _null_brent(dev_u, b_master_br)
+                        if u_lo < u_bm < u_hi:
+                            d_bm = dev_u(u_bm)
+                            if d_bm < best_dev:
+                                best_u = u_bm
+                                best_dev = d_bm
         mu_null = means_u(best_u)
         if np.all(np.isfinite(mu_null[carried_mask])):
             return mu_null
@@ -1290,7 +1398,14 @@ def _null_state(
                 from superglm.solvers.clip_rows import tail_rows
 
                 span = u_hi - u_lo
-                max_rel_mag = float(np.max(np.abs(rel_c))) if rel_c.size else 0.0
+                hi_rel_mag = max(
+                    abs(float(np.max(rel_c))) if rel_c.size else 0.0,
+                    abs(float(dom[1])) if np.isfinite(dom[1]) else 0.0,
+                )
+                lo_rel_mag = max(
+                    abs(float(np.min(rel_c))) if rel_c.size else 0.0,
+                    abs(float(dom[0])) if np.isfinite(dom[0]) else 0.0,
+                )
 
                 def _tighten_hi(wall: float) -> float | None:
                     cand_w = min(
@@ -1301,7 +1416,7 @@ def _null_state(
                         return cand_w
                     bad = cand_w
                     ok: float | None = None
-                    step_in = max(float(np.spacing(max(1.0, abs(wall), max_rel_mag))), 1e-15)
+                    step_in = max(float(np.spacing(max(1.0, abs(wall), hi_rel_mag))), 1e-15)
                     for _ in range(100):
                         trial = bad - step_in
                         if not np.isfinite(trial) or (np.isfinite(u_lo) and trial <= u_lo):
@@ -1335,7 +1450,7 @@ def _null_state(
                         return cand_w
                     bad = cand_w
                     ok: float | None = None
-                    step_in = max(float(np.spacing(max(1.0, abs(wall), max_rel_mag))), 1e-15)
+                    step_in = max(float(np.spacing(max(1.0, abs(wall), lo_rel_mag))), 1e-15)
                     for _ in range(100):
                         trial = bad + step_in
                         if not np.isfinite(trial) or (np.isfinite(u_hi) and trial >= u_hi):

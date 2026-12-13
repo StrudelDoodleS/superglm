@@ -449,22 +449,32 @@ def interior_start_intercept(
                 if (w_sum > 0.0 and np.isfinite(y2_sum) and y2_sum > 0.0)
                 else 0.0
             )
-            if rms_y > 0.0 and y_bar < 0.05 * rms_y:
+            if rms_y > 0.0:
                 with np.errstate(all="ignore"):
                     mu_0 = working_mean(family, link, working_eta(family, link, eta, weights))
+                    cand_level = float(link.link(np.atleast_1d(rms_y))[0])
                 pos_mask = w_arr > 0.0
-                if (
+                min_eta = float(np.min(carried))
+                crushed = (
                     np.all(np.isfinite(mu_0[pos_mask]))
-                    and float(np.max(np.abs(mu_0[pos_mask]))) < 0.05 * rms_y
+                    and float(np.min(np.abs(mu_0[pos_mask]))) < 0.05 * rms_y
+                    and (
+                        y_bar < 0.05 * rms_y
+                        or (
+                            math.isfinite(cand_level)
+                            and cand_level > 0.0
+                            and min_eta < 0.05 * cand_level
+                        )
+                    )
+                )
+                if (
+                    crushed
+                    and math.isfinite(cand_level)
+                    and not both_outside(np.array([cand_level]), np.ones(1))
                 ):
-                    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                        cand_level = float(link.link(np.atleast_1d(rms_y))[0])
-                    if math.isfinite(cand_level) and not both_outside(
-                        np.array([cand_level]), np.ones(1)
-                    ):
-                        shift = cand_level - float(np.min(carried))
-                        if math.isfinite(shift) and not both_outside(eta + shift, weights):
-                            return float(intercept) + shift
+                    shift = cand_level - min_eta
+                    if math.isfinite(shift) and not both_outside(eta + shift, weights):
+                        return float(intercept) + shift
         return float(intercept)
     bottom = float(np.min(carried))
     top = float(np.max(carried))
@@ -1479,31 +1489,35 @@ def _link_domain_halving_budget(
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         if math.isfinite(lo_wall):
             ref_lo = max(eta_scale, abs(lo_wall))
+            has_away_lo = bool(np.any(carried & (step > 1e3 * ref_lo)))
             falling = (
                 carried
                 & (step < 0.0)
                 & (eta > lo_wall)
-                & ((eta - lo_wall) >= 1e-3 * ref_lo)
+                & (((eta - lo_wall) >= 1e-3 * ref_lo) | has_away_lo)
                 & (np.abs(step) > 1e3 * ref_lo)
             )
             if np.any(falling):
                 fractions.append(float(np.min((lo_wall - eta[falling]) / step[falling])))
         if math.isfinite(hi_wall):
             ref_hi = max(eta_scale, abs(hi_wall))
+            has_away_hi = bool(np.any(carried & (step < -1e3 * ref_hi)))
             rising = (
                 carried
                 & (step > 0.0)
                 & (eta < hi_wall)
-                & ((hi_wall - eta) >= 1e-3 * ref_hi)
+                & (((hi_wall - eta) >= 1e-3 * ref_hi) | has_away_hi)
                 & (np.abs(step) > 1e3 * ref_hi)
             )
             if np.any(rising):
                 fractions.append(float(np.min((hi_wall - eta[rising]) / step[rising])))
         if inv_owner is SqrtLink:
+            has_pos_blowup = bool(np.any(carried & (step > 1e3 * eta_scale)))
+            has_neg_blowup = bool(np.any(carried & (step < -1e3 * eta_scale)))
             neg_cross = (
                 carried
                 & (eta > 0.0)
-                & (eta >= 1e-3 * eta_scale)
+                & ((eta >= 1e-3 * eta_scale) | has_pos_blowup)
                 & (step < 0.0)
                 & (np.abs(step) > 1e3 * eta_scale)
             )
@@ -1512,7 +1526,7 @@ def _link_domain_halving_budget(
             pos_cross = (
                 carried
                 & (eta < 0.0)
-                & (-eta >= 1e-3 * eta_scale)
+                & ((-eta >= 1e-3 * eta_scale) | has_neg_blowup)
                 & (step > 0.0)
                 & (np.abs(step) > 1e3 * eta_scale)
             )
