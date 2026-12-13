@@ -13,7 +13,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import _own_deriv4_inverse
+from superglm.links import _own_deriv4_inverse, outside_eta_domain
 
 FLOAT = np.float64
 
@@ -233,6 +233,9 @@ def curvature_direction_from_rows(y, eta, eta_direction, links, k_parameters, ev
                 f"link {index} has no third inverse-link derivative"
             )
         column = predictors[:, index]
+        outside = outside_eta_domain(link)
+        if outside is not None and np.any(outside(column)):
+            raise ValueError(f"linear predictor {index} left link domain")
         derivatives.append(
             tuple(
                 np.asarray(values, dtype=FLOAT)
@@ -329,6 +332,9 @@ def link_derivative_columns(
                 raise UnsupportedLikelihoodContractError(f"link {index} has no {name}")
             methods.append(method)
         column = predictors[:, index]
+        outside = outside_eta_domain(link)
+        if outside is not None and np.any(outside(column)):
+            raise ValueError(f"linear predictor {index} left link domain")
         columns.append(tuple(np.asarray(method(column), dtype=FLOAT) for method in methods))
     return tuple(np.column_stack([row[k] for row in columns]) for k in range(order + 1))
 

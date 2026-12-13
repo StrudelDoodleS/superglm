@@ -82,7 +82,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import IdentityLink, Link, LogLink
+from superglm.links import IdentityLink, Link, LogLink, outside_eta_domain
 from superglm.reml._compensated import _dot2_quadratic_form, _native_operand
 from superglm.reml._compensated import _nonzero_entries as _penalty_entries
 from superglm.solvers._structured.arrow import (
@@ -574,7 +574,11 @@ def _predictor_sizes(
 def _theta_from_eta(context: _SolverContext, eta: NDArray) -> NDArray[np.float64]:
     theta = np.empty_like(eta, dtype=np.float64)
     for parameter_index, link in enumerate(context.links):
-        values = np.asarray(link.inverse(eta[:, parameter_index]), dtype=np.float64)
+        column = eta[:, parameter_index]
+        outside = outside_eta_domain(link)
+        if outside is not None and np.any(outside(column)):
+            raise ValueError(f"linear predictor {parameter_index} left link domain")
+        values = np.asarray(link.inverse(column), dtype=np.float64)
         if values.shape != (len(eta),) or not np.all(np.isfinite(values)):
             raise ValueError(f"inverse link {parameter_index} produced an invalid parameter")
         theta[:, parameter_index] = values

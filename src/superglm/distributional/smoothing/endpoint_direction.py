@@ -33,7 +33,7 @@ from superglm.distributional.family import (
 from superglm.distributional.response import response_spec
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.weights import UnsupportedLikelihoodContractError
-from superglm.links import Link
+from superglm.links import Link, outside_eta_domain
 
 FINITE_DIFFERENCE_AUTHORITY = "finite-difference-curvature-direction/v1"
 DEFAULT_STEP = 1.0e-3
@@ -71,7 +71,11 @@ class FiniteDifferenceDirection:
 def _theta_from_eta(eta: NDArray[np.float64], links: Sequence[Link]) -> NDArray[np.float64]:
     theta = np.empty_like(eta)
     for index, link in enumerate(links):
-        column = np.asarray(link.inverse(eta[:, index]), dtype=np.float64)
+        raw = eta[:, index]
+        outside = outside_eta_domain(link)
+        if outside is not None and np.any(outside(raw)):
+            raise ValueError(f"linear predictor {index} left link domain")
+        column = np.asarray(link.inverse(raw), dtype=np.float64)
         if column.shape != (eta.shape[0],) or not np.all(np.isfinite(column)):
             raise ValueError(f"inverse link {index} produced an invalid natural parameter")
         theta[:, index] = column

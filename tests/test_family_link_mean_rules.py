@@ -836,3 +836,143 @@ def test_binomial_one_sided_links_guard_lower_clip_overshoot_and_disclose_clip_h
         model.fit(X, y, offset=offset)
     assert not model.result.converged
     assert model.result.termination_reason == "clip_held"
+
+
+# ── PR #992 review regressions: SuperLSS eta_domain & shipped link subclasses ──
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "discrete"])
+def test_superlss_enforces_declared_eta_domain_on_start_and_trials(discrete: bool) -> None:
+    """``SuperLSS`` refuses states outside ``declared_eta_domain`` during fit and trials.
+
+    ``PowerLink(0.5)`` declares ``eta_domain = (0, inf)`` while its unclamped
+    inverse squares negative ``eta`` to a positive mean. A ``GammaLS`` fit with
+    ``intercept=False`` and constant offset ``-2`` must refuse the out-of-domain
+    start instead of converging where ``predict_parameters`` returns ``NaN``,
+    and a valid start must keep every training predictor strictly positive.
+    """
+    from superglm import GammaLS, SuperLSS
+
+    rng = np.random.default_rng(0)
+    n = 100
+    x = rng.normal(size=n)
+    y = rng.gamma(shape=4.0, scale=1.0, size=n)
+    df = pd.DataFrame({"x": x, "o": np.full(n, -2.0)})
+
+    family = GammaLS()
+    invalid_model = SuperLSS(
+        family,
+        family.mean("x", link=PowerLink(0.5), intercept=False, offset="o"),
+        family.scale(),
+        discrete=discrete,
+    )
+    with pytest.raises(ValueError, match="initial coefficients"):
+        invalid_model.fit(df, y)
+
+    # With an intercept, the fit starts inside (0, inf) and stays finite everywhere.
+    valid_model = SuperLSS(
+        family,
+        family.mean("x", link=PowerLink(0.5), intercept=True, offset="o"),
+        family.scale(),
+        discrete=discrete,
+    ).fit(df, y)
+    assert valid_model.result_.converged
+    params = valid_model.predict_parameters(df)
+    assert np.all(np.isfinite(params["mean"]))
+
+    # Asymmetric parabolic response where an unconstrained eta would cross <= 0:
+    # line search rejects negative-eta trials and keeps every predicted mean finite.
+    x_u = np.linspace(-1.0, 1.0, 60)
+    y_u = (0.3 + 2.0 * x_u) ** 2 + 0.05
+    df_u = pd.DataFrame({"x": x_u})
+    parabola_model = SuperLSS(
+        family,
+        family.mean("x", link=PowerLink(0.5)),
+        family.scale(),
+        discrete=discrete,
+    ).fit(df_u, y_u)
+    b0, b1 = parabola_model.result_.coefficients[:2]
+    assert float(np.min(b0 + b1 * x_u)) > 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        u_params = parabola_model.predict_parameters(df_u)
+    assert np.all(np.isfinite(u_params["mean"]))
+
+
+def test_shipped_link_subclasses_declaring_eta_domain_keep_domain_in_fit_and_prediction() -> None:
+    """Subclasses inheriting a shipped ``inverse`` keep their declared ``eta_domain``.
+
+    ``FamilyLinkPair.link_domain_rows`` and ``bounded_eta_range`` intersect a
+    link's declared ``eta_domain`` with the shipped inverse's family domain,
+    and ``linear_model`` declines one-shot OLS when an ``IdentityLink`` carries
+    an ``eta_domain``.
+    """
+
+    class BoundedIdentity(IdentityLink):
+        eta_domain = (0.0, 1.0)
+
+    class PositiveSqrt(SqrtLink):
+        eta_domain = (0.0, 2.0)
+
+    class SymmetricBoundedSqrt(SqrtLink):
+        eta_domain = (-0.5, 0.5)
+
+    w1 = np.ones(1)
+
+    for family in (Gaussian(), Gamma(), Binomial()):
+        pair = pair_of(family, BoundedIdentity())
+        assert not pair.linear_model
+        pv = pair.predictor_violation
+        assert pv is not None
+        for bad in (-0.1, 0.0, 1.0, 1.5):
+            assert pv(np.array([bad]), w1)
+        assert not pv(np.array([0.5]), w1)
+        assert getattr(pair, "bounded_eta_range", None) == (0.0, 1.0)
+
+    # PositiveSqrt intersects (0, 2) with each family's domain: (0, 2) on Gaussian/Gamma,
+    # (0, 1) on Binomial.
+    for family, expected_hi in ((Gaussian(), 2.0), (Gamma(), 2.0), (Binomial(), 1.0)):
+        pair = pair_of(family, PositiveSqrt())
+        pv = pair.predictor_violation
+        assert pv is not None
+        assert pv(np.array([-0.5]), w1)
+        assert pv(np.array([0.0]), w1)
+        assert pv(np.array([expected_hi]), w1)
+        assert not pv(np.array([0.5]), w1)
+        assert pv(np.array([1.5]), w1) is (expected_hi == 1.0)
+        assert getattr(pair, "bounded_eta_range", None) == (0.0, expected_hi)
+
+    # SymmetricBoundedSqrt on Gamma combines eta != 0 with (-0.5, 0.5).
+    sym_pair = pair_of(Gamma(), SymmetricBoundedSqrt())
+    assert sym_pair.predictor_violation is not None
+    for bad in (-0.6, -0.5, 0.0, 0.5, 0.6):
+        assert sym_pair.predictor_violation(np.array([bad]), w1)
+    for ok in (-0.25, 0.25):
+        assert not sym_pair.predictor_violation(np.array([ok]), w1)
+
+    # Live Gaussian and Gamma fits with BoundedIdentity (and instance-level eta_domain)
+    # stay strictly inside (0, 1) so predict() never returns NaN on training rows.
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 40)})
+    y = np.linspace(0.1, 1.5, 40)
+    instance_bounded = IdentityLink()
+    instance_bounded.eta_domain = (0.0, 1.0)  # type: ignore[attr-defined]
+    assert not pair_of(Gaussian(), instance_bounded).linear_model
+    for fam_name, link in (
+        ("gaussian", BoundedIdentity()),
+        ("gamma", BoundedIdentity()),
+        ("gaussian", instance_bounded),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(
+                family=fam_name,
+                link=link,
+                selection_penalty=0.0,
+                features={"x": Numeric()},
+            ).fit(X, y)
+        eta = model._predict_eta_raw_exact(X)
+        assert np.all((eta > 0.0) & (eta < 1.0)), (fam_name, eta.min(), eta.max())
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            pred = model.predict(X)
+        assert np.all(np.isfinite(pred))

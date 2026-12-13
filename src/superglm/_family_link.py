@@ -55,6 +55,7 @@ from superglm.links import (
     PowerLink,
     ProbitLink,
     SqrtLink,
+    declared_eta_domain,
     interior_eta,
     outside_eta_domain,
 )
@@ -136,6 +137,18 @@ def _open_interval_outside(low: float, high: float) -> Callable[[NDArray], NDArr
     return outside
 
 
+def _intersect_intervals(
+    a: tuple[float, float] | None,
+    b: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    """Intersection of two optional open intervals."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return (max(a[0], b[0]), min(a[1], b[1]))
+
+
 @dataclass(frozen=True, slots=True)
 class FamilyLinkPair:
     """A family and a link, and what is true of the two together."""
@@ -197,7 +210,7 @@ class FamilyLinkPair:
     @property
     def linear_model(self) -> bool:
         """Whether the fit is linear least squares: one solve, with no weights to update."""
-        return self._exact == (Gaussian, IdentityLink)
+        return self._exact == (Gaussian, IdentityLink) and declared_eta_domain(self.link) is None
 
     @property
     def observed_newton(self) -> bool:
@@ -414,57 +427,80 @@ class FamilyLinkPair:
 
     @property
     def _link_domain_interval(self) -> tuple[float, float] | None:
-        """The single open ``eta`` interval of the link and family domain, or ``None``.
+        """Single open ``eta`` interval of the link and family domain, or ``None``.
 
-        Excludes ``Binomial/LogLink`` (carried by ``mean_space_violation``) and
-        ``SqrtLink`` (symmetric about zero, not one interval when bounded).
+        Intersects any ``eta_domain`` declared on ``self.link`` (including subclasses
+        inheriting a shipped ``inverse``) with the shipped inverse's family domain.
+        Excludes ``Binomial/LogLink``'s ``eta < 0`` (carried by ``mean_space_violation``)
+        and ``SqrtLink`` when its allowed predictors split across zero.
         """
         owner = _inverse_owner(self.link)
+        declared = declared_eta_domain(self.link)
         domain = None if self.distribution is None else mean_domain(self.distribution)
         positive = domain is not None and domain.positive
         bounded_above = domain is not None and domain.bounded_above
         upper = np.inf if domain is None else domain.upper
+        base: tuple[float, float] | None = None
         if owner is IdentityLink or (owner is PowerLink and self.link.power == 1.0):
             if positive or bounded_above:
-                return (0.0 if positive else -np.inf, upper)
-            return None
-        if owner is InverseLink:
-            return ((1.0 / upper) if bounded_above else 0.0, np.inf)
-        if owner is InverseSquaredLink:
-            return ((1.0 / (upper * upper)) if bounded_above else 0.0, np.inf)
-        if owner is PowerLink:
+                base = (0.0 if positive else -np.inf, upper)
+        elif owner is InverseLink:
+            base = ((1.0 / upper) if bounded_above else 0.0, np.inf)
+        elif owner is InverseSquaredLink:
+            base = ((1.0 / (upper * upper)) if bounded_above else 0.0, np.inf)
+        elif owner is PowerLink:
             p = float(self.link.power)
             if not bounded_above:
-                return (0.0, np.inf)
-            edge = 1.0 if upper == 1.0 else float(upper**p)
-            return (edge, np.inf) if p < 0.0 else (0.0, edge)
-        if owner is NegativeBinomialLink:
+                base = (0.0, np.inf)
+            else:
+                edge = 1.0 if upper == 1.0 else float(upper**p)
+                base = (edge, np.inf) if p < 0.0 else (0.0, edge)
+        elif owner is NegativeBinomialLink:
             theta = float(self.link.theta)
             high = -math.log1p(theta / upper) if bounded_above else 0.0
-            return (-np.inf, high)
-        if owner is LogLink:
-            if self.mean_space_violation is not None:
-                return None
-            if bounded_above:
-                return (-np.inf, math.log(upper))
-            return None
-        if owner in (LogitLink, ProbitLink, CloglogLink, CauchitLink):
+            base = (-np.inf, high)
+        elif owner is LogLink:
+            if self.mean_space_violation is None and bounded_above:
+                base = (-np.inf, math.log(upper))
+        elif owner in (LogitLink, ProbitLink, CloglogLink, CauchitLink):
             if bounded_above and upper < 1.0:
-                return (-np.inf, float(self.link.link(np.array([upper]))[0]))
+                base = (-np.inf, float(self.link.link(np.array([upper]))[0]))
+        elif owner is SqrtLink:
+            if (
+                self.distribution is None
+                or self.reaches_zero_mean
+                or (not positive and not bounded_above)
+            ):
+                return declared
+            if declared is not None and (declared[0] >= 0.0 or declared[1] <= 0.0):
+                limit = (1.0 if upper == 1.0 else math.sqrt(upper)) if bounded_above else np.inf
+                side = (0.0, limit) if declared[0] >= 0.0 else (-limit, 0.0)
+                return _intersect_intervals(side, declared)
             return None
-        return None
+        else:
+            return None
+        return _intersect_intervals(base, declared)
 
     @property
     def bounded_eta_range(self) -> tuple[float, float] | None:
         """The finite open ``eta`` interval ``(low, high)`` when the domain is bounded on both ends."""
         interval = self._link_domain_interval
-        if interval is not None and math.isfinite(interval[0]) and math.isfinite(interval[1]):
+        if interval is None:
+            declared = declared_eta_domain(self.link)
+            if self.distribution is not None and _is_identity_link(self.link):
+                domain = mean_domain(self.distribution)
+                if domain.positive and domain.bounded_above:
+                    low, high = np.sort(self.link.link(np.array([0.0, domain.upper])))
+                    interval = _intersect_intervals((float(low), float(high)), declared)
+            elif _inverse_owner(self.link) not in SHIPPED_LINKS:
+                interval = declared
+        if (
+            interval is not None
+            and math.isfinite(interval[0])
+            and math.isfinite(interval[1])
+            and interval[0] < interval[1]
+        ):
             return interval
-        if self.distribution is not None and _is_identity_link(self.link):
-            domain = mean_domain(self.distribution)
-            if domain.positive and domain.bounded_above:
-                low, high = np.sort(self.link.link(np.array([0.0, domain.upper])))
-                return float(low), float(high)
         return None
 
     @property
@@ -478,43 +514,45 @@ class FamilyLinkPair:
         families, ``InverseLink``, ``InverseSquaredLink``, ``PowerLink``,
         ``SqrtLink`` and ``NegativeBinomialLink`` on ``Binomial`` (and other
         bounded families), and ``SqrtLink`` on positive families that do not
-        accept a zero mean. A subclass that overrides ``inverse`` keeps the
-        domain of its own inverse, evaluated on a copy of ``eta``.
+        accept a zero mean. A subclass that inherits a shipped ``inverse`` and
+        declares its own ``eta_domain`` keeps both rules; one that overrides
+        ``inverse`` keeps the domain of its own inverse, evaluated on a copy of
+        ``eta``.
         """
         interval = self._link_domain_interval
         if interval is not None:
             return _open_interval_outside(*interval)
         owner = _inverse_owner(self.link)
+        declared = outside_eta_domain(self.link)
         if owner is SqrtLink:
             if self.distribution is None or self.reaches_zero_mean:
-                return None
+                return declared
             domain = mean_domain(self.distribution)
             if not domain.positive and not domain.bounded_above:
-                return None
+                return declared
             if domain.bounded_above:
                 limit = 1.0 if domain.upper == 1.0 else math.sqrt(domain.upper)
                 if domain.positive:
 
-                    def sqrt_bounded_positive(eta_unclipped: NDArray) -> NDArray:
+                    def sqrt_pred(eta_unclipped: NDArray) -> NDArray:
                         eta = np.asarray(eta_unclipped, dtype=np.float64)
                         return ~((eta != 0.0) & (np.abs(eta) < limit))
+                else:
 
-                    return sqrt_bounded_positive
+                    def sqrt_pred(eta_unclipped: NDArray) -> NDArray:
+                        eta = np.asarray(eta_unclipped, dtype=np.float64)
+                        return ~(np.abs(eta) < limit)
+            else:
 
-                def sqrt_bounded(eta_unclipped: NDArray) -> NDArray:
+                def sqrt_pred(eta_unclipped: NDArray) -> NDArray:
                     eta = np.asarray(eta_unclipped, dtype=np.float64)
-                    return ~(np.abs(eta) < limit)
+                    return ~(np.isfinite(eta) & (eta != 0.0))
 
-                return sqrt_bounded
-
-            def sqrt_nonzero(eta_unclipped: NDArray) -> NDArray:
-                eta = np.asarray(eta_unclipped, dtype=np.float64)
-                return ~(np.isfinite(eta) & (eta != 0.0))
-
-            return sqrt_nonzero
+            if declared is None:
+                return sqrt_pred
+            return lambda eta_unclipped: sqrt_pred(eta_unclipped) | declared(eta_unclipped)
         if owner in SHIPPED_LINKS:
-            return None
-        declared = outside_eta_domain(self.link)
+            return declared
         if self.distribution is not None:
             domain = mean_domain(self.distribution)
             check_identity = _is_identity_link(self.link) and (
