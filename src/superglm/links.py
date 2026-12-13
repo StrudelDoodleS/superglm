@@ -871,6 +871,10 @@ def _is_shifted_log_link(link: Any) -> bool:
             return True
         if type(link) in SHIPPED_LINKS:
             return False
+        from superglm.distributional.families.gaussian import LowerBoundedLogLink
+
+        if type(link) is LowerBoundedLogLink:
+            return True
     probe = _LOG_LINK_PROBE
     domain = declared_eta_domain(link)
     if domain is not None:

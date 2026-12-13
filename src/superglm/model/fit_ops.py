@@ -287,6 +287,8 @@ def _null_bracket(deviance, points: NDArray) -> tuple[float, float, float] | Non
         xs = xs[0] + np.array([-1.0, 0.0, 1.0])
     fs = [deviance(x) for x in xs]
     i = int(np.argmin(fs))
+    if not np.isfinite(fs[i]):
+        return None
     if 0 < i < xs.size - 1:
         return float(xs[i - 1]), float(xs[i]), float(xs[i + 1])
     end, inner = (0, 1) if i == 0 else (-1, -2)
@@ -397,22 +399,26 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
     relative 1e-8. None when the information is not positive, or after
     ``_NULL_MAX_ITER`` points: Brent's method then takes over.
     """
-    from superglm.distributions import clip_mu
+    from superglm._family_link import pair_of, working_mean
     from superglm.links import interior_eta, outside_eta_domain
     from superglm.solvers.irls_state import working_eta
 
+    violates = pair_of(distribution, link).predictor_violation
     outside = outside_eta_domain(link)
     carried = np.asarray(weights, dtype=np.float64) > 0.0
 
     def means(b):
-        eta = working_eta(distribution, link, b + offset, weights)
+        raw = b + offset
+        if violates is not None and violates(raw, weights):
+            return raw, None
+        eta = working_eta(distribution, link, raw, weights)
         if outside is not None:
             bad = outside(eta)
             if np.any(bad & carried):
                 return eta, None
             if np.any(bad):
                 eta = np.where(bad, interior_eta(link), eta)
-        return eta, clip_mu(link.inverse(eta), distribution)
+        return eta, working_mean(distribution, link, eta)
 
     def deviance(mu):
         if mu is None:
@@ -522,14 +528,20 @@ def _compute_null_mu(
 
     assert offset is not None
 
-    from superglm.links import declared_eta_domain, interior_eta, outside_eta_domain
-    from superglm.solvers.irls_state import working_eta
+    from superglm._family_link import pair_of, working_mean
+    from superglm.links import interior_eta, outside_eta_domain
+    from superglm.solvers.irls_state import interior_start_intercept, working_eta
 
+    pair = pair_of(distribution, link)
+    violates = pair.predictor_violation
     outside = outside_eta_domain(link)
     carried_mask = np.asarray(weights, dtype=np.float64) > 0.0
 
     def means(b: float) -> NDArray:
-        eta = working_eta(distribution, link, b + offset, weights)
+        raw = b + offset
+        if violates is not None and violates(raw, weights):
+            return np.full(len(y), np.nan, dtype=np.float64)
+        eta = working_eta(distribution, link, raw, weights)
         if outside is not None:
             bad = outside(eta)
             if np.any(bad & carried_mask):
@@ -537,7 +549,7 @@ def _compute_null_mu(
             if np.any(bad):
                 eta = np.where(bad, interior_eta(link), eta)
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            return clip_mu(link.inverse(eta), distribution)
+            return working_mean(distribution, link, eta)
 
     def deviance(b: float) -> float:
         mu = means(b)
@@ -555,6 +567,10 @@ def _compute_null_mu(
         warn_null_model_unavailable(type(link).__name__, y_bar)
         return np.full(len(y), np.nan)
     start = eta_bar - float(np.average(offset, weights=weights))
+    if violates is not None and violates(start + offset, weights):
+        start = interior_start_intercept(
+            distribution, link, start + offset, weights, start, level=eta_bar
+        )
     kind = _null_curvature_kind(distribution, link)
     if kind is not None:
         b = _convex_null_intercept(start, y, weights, offset, distribution, link, kind)
@@ -563,17 +579,12 @@ def _compute_null_mu(
     centres = (eta_bar, -eta_bar) if isinstance(link, SqrtLink) else (eta_bar,)
     quantiles = np.quantile(carried, np.linspace(0.0, 1.0, 5))
     extra_pts: list[NDArray] = [np.array([start], dtype=np.float64)]
-    declared = declared_eta_domain(link)
-    if (
-        declared is not None
-        and np.isfinite(declared[0])
-        and np.isfinite(declared[1])
-        and carried.size
-    ):
+    bounds = pair.bounded_eta_range
+    if bounds is not None and carried.size:
         extra_pts.append(
             np.array(
                 [
-                    0.5 * (declared[0] + declared[1])
+                    0.5 * (bounds[0] + bounds[1])
                     - 0.5 * (float(np.min(carried)) + float(np.max(carried)))
                 ]
             )
@@ -583,9 +594,18 @@ def _compute_null_mu(
     if bracket is not None:
         b, converged = _null_brent(deviance, bracket)
         if converged:
-            return means(b)
+            mu_null = means(b)
+            if np.all(np.isfinite(mu_null[carried_mask])):
+                return mu_null
     else:
-        b = float(points[np.argmin([deviance(x) for x in points])])
+        point_devs = [deviance(x) for x in points]
+        best_idx = int(np.argmin(point_devs))
+        if not np.isfinite(point_devs[best_idx]):
+            from superglm.diagnostics.convergence import warn_null_model_infeasible
+
+            warn_null_model_infeasible(type(link).__name__, float(np.ptp(carried)))
+            return np.full(len(y), np.nan, dtype=np.float64)
+        b = float(points[best_idx])
 
     from superglm.diagnostics.convergence import warn_null_model_nonconvergence
 
@@ -1303,6 +1323,7 @@ def _prime_fit_caches(
     guard_columns = [name for name in dict.fromkeys(guard_columns) if name != OFFSET]
 
     if mu is None:
+        from superglm._family_link import working_mean
         from superglm.solvers.irls_state import working_eta
 
         fit_space_result = (
@@ -1314,7 +1335,7 @@ def _prime_fit_caches(
             linear_predictor(model._dm, fit_space_result, model._fit_offset),
             model._fit_weights,
         )
-        mu = clip_mu(model._link.inverse(eta), model._distribution)
+        mu = working_mean(model._distribution, model._link, eta)
     if null_mu is None:
         null_mu = _compute_null_mu(
             y_arr,
@@ -1364,11 +1385,12 @@ def _publish_fit_statistics(
     model, y, sample_weight, offset, *, X_ref, y_ref, sample_weight_ref, offset_ref
 ) -> None:
     """Publish the fit statistics of ``model._result`` and prime the fit-data caches."""
+    from superglm._family_link import working_mean
     from superglm.solvers.irls_state import working_eta
 
     eta_unclipped = linear_predictor(model._dm, model._result, offset)
     eta = working_eta(model._distribution, model._link, eta_unclipped, sample_weight)
-    mu = clip_mu(model._link.inverse(eta), model._distribution)
+    mu = working_mean(model._distribution, model._link, eta)
     from superglm._weight_units import likelihood_scale, solver_weights
     from superglm.solvers.dispersion import (
         CASE_WEIGHTS,

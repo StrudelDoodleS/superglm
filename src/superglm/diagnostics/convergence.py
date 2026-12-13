@@ -901,6 +901,18 @@ def warn_null_model_nonconvergence(offset_span: float) -> str:
     return message
 
 
+def warn_null_model_infeasible(link_name: str, offset_span: float) -> str:
+    """Warn that no intercept-only null model fits inside the domain, so its figures are NaN."""
+    message = (
+        f"The intercept-only null model (the offset kept, no terms) has no feasible intercept "
+        f"inside the {link_name} domain for this offset (span {offset_span:.6g}), so the "
+        "null deviance, null log-likelihood and explained deviance in summary() and metrics() "
+        "are NaN. The fitted model, its predictions and standard errors are unaffected."
+    )
+    warnings.warn(message, UserWarning, skip_file_prefixes=(_PACKAGE_PREFIX,))
+    return message
+
+
 def warn_null_model_unavailable(link_name: str, mean_response: float) -> str:
     """Warn that the offset-aware null model has no fit, so its figures are NaN."""
     message = (

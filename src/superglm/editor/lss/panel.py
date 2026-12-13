@@ -133,8 +133,9 @@ def link_spec(link: Link) -> dict[str, Any]:
     A ``bounded_logit`` maps ``eta`` to ``lower + (upper - lower) / (1 + exp(-eta))``; the
     browser inverts no ``other`` link.
     """
-    own = getattr(link, "__dict__", {})
-    if "inverse" in own or "eta_domain" in own:
+    from superglm._family_link import _has_instance_override
+
+    if _has_instance_override(link):
         return {"kind": "other"}
     if type(link) is LogLink:
         return {"kind": "log"}

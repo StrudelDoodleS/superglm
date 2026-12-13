@@ -624,8 +624,10 @@ def predict_eta_raw_exact(
 
 
 def _eta_to_mu(model, eta: NDArray[np.floating]) -> NDArray:
-    """Map stabilized eta to the solver's clipped mean."""
-    return clip_mu(model._link.inverse(eta), model._distribution)
+    """Map stabilized eta to the solver's working mean."""
+    from superglm._family_link import working_mean
+
+    return working_mean(model._distribution, model._link, eta)
 
 
 def _no_mean_rows(model, eta: NDArray[np.floating]) -> NDArray[np.bool_]:

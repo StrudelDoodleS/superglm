@@ -15,6 +15,7 @@ from superglm._family_link import (
     _inverse_owner,
     _open_interval_outside,
     pair_of,
+    working_mean,
 )
 from superglm._utils import weighted_row_sum
 from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
@@ -163,16 +164,7 @@ def _evaluate_irls_state(
             eta_clock(time.perf_counter() - started)
         retained_deviance = math.inf if deviance is None else float(deviance)
     else:
-        raw_mu = np.asarray(link.inverse(eta), dtype=np.float64)
-        mu = clip_mu(raw_mu, family)
-        if (
-            isinstance(family, Binomial)
-            and isinstance(link, LogLink)
-            and _inverse_owner(link) not in SHIPPED_LINKS
-        ):
-            keep_lower = np.isfinite(raw_mu) & (raw_mu >= 1e-15) & (raw_mu < _BINOMIAL_CLIP_MU_EPS)
-            if np.any(keep_lower):
-                mu = np.where(keep_lower, raw_mu, mu)
+        mu = working_mean(family, link, eta)
         if eta_clock is not None:
             eta_clock(time.perf_counter() - started)
         retained_deviance = (
@@ -710,22 +702,30 @@ def published_representability_rows(
     lo, hi = declared
     if not (math.isfinite(lo) or math.isfinite(hi)):
         return hit
+    has_linear = bool(dm.p and np.any(beta))
     if centred_intercept is not None and eta_unclipped is not None:
         published = np.asarray(eta_unclipped, dtype=np.float64)
         off = np.zeros_like(published) if offset is None else offset
         centered_linear = published - float(centred_intercept) - off
-        scale = np.maximum(
-            1.0,
-            np.abs(centered_linear[carried]) + abs(float(centred_intercept)) + np.abs(off[carried]),
+        t1 = (
+            np.abs(centered_linear[carried])
+            if has_linear
+            else np.zeros(int(np.count_nonzero(carried)), dtype=np.float64)
         )
+        t2 = abs(float(centred_intercept))
+        t3 = np.abs(off[carried])
     else:
-        linear = dm.matvec(beta)
+        linear = dm.matvec(beta) if has_linear else np.zeros(carried.shape, dtype=np.float64)
         off = np.zeros_like(linear) if offset is None else offset
         published = linear + float(intercept) + off
-        scale = np.maximum(
-            1.0,
-            np.abs(linear[carried]) + abs(float(intercept)) + np.abs(off[carried]),
-        )
+        t1 = np.abs(linear[carried])
+        t2 = abs(float(intercept))
+        t3 = np.abs(off[carried])
+    if has_linear:
+        scale = t1 + t2 + t3
+    else:
+        n_terms = int(t2 > 0.0) + (t3 > 0.0).astype(np.int8)
+        scale = np.where(n_terms > 1, t2 + t3, 0.0)
     pub_c = published[carried]
     pad = (float(factor) * 16.0 * (2.0**-53)) * scale
     bad_c = np.zeros(pub_c.shape, dtype=bool)
@@ -747,53 +747,60 @@ def boundary_disclosure_detail(
     representability: bool = False,
 ) -> str | None:
     """Human-readable boundary detail when a non-1e-7 clip or representability guard stopped the fit."""
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    if np.any(carried):
+        raw_all = np.asarray(eta_unclipped, dtype=np.float64)
+        clipped_all = np.asarray(eta, dtype=np.float64)
+        eta_clipped_all = carried & (raw_all != clipped_all)
+        boundary = pair_of(family, link).mean_space_boundary
+        active = (
+            (carried & boundary(raw_all)) | eta_clipped_all if boundary is not None else carried
+        )
+        if np.any(active):
+            raw = raw_all[active]
+            clipped = clipped_all[active]
+            eta_clipped = raw != clipped
+            if not isinstance(family, Binomial):
+                if bool(np.any(eta_clipped)):
+                    edge_eta = clipped[eta_clipped]
+                    with np.errstate(all="ignore"):
+                        edge_mu = np.asarray(link.inverse(edge_eta), dtype=np.float64)
+                    lo_mu = float(np.nanmin(edge_mu))
+                    hi_mu = float(np.nanmax(edge_mu))
+                    mu_desc = (
+                        f"{lo_mu:.5g}"
+                        if math.isclose(lo_mu, hi_mu, rel_tol=1e-9, abs_tol=1e-15)
+                        else f"[{lo_mu:.5g}, {hi_mu:.5g}]"
+                    )
+                    return (
+                        f"the {type(link).__name__} predictor clipping boundary "
+                        f"(clipped mean {mu_desc})"
+                    )
+                if not representability:
+                    return f"the {type(link).__name__} predictor clipping boundary"
+            elif bool(np.any(eta_clipped)):
+                edge_eta = clipped[eta_clipped]
+                with np.errstate(all="ignore"):
+                    edge_mu = np.asarray(link.inverse(edge_eta), dtype=np.float64)
+                eps = _BINOMIAL_CLIP_MU_EPS
+                interior_clip = (edge_mu > eps) & (edge_mu < 1.0 - eps)
+                if bool(np.any(interior_clip)):
+                    lo_mu = float(np.nanmin(edge_mu[interior_clip]))
+                    hi_mu = float(np.nanmax(edge_mu[interior_clip]))
+                    mu_desc = (
+                        f"{lo_mu:.5g}"
+                        if math.isclose(lo_mu, hi_mu, rel_tol=1e-9, abs_tol=1e-15)
+                        else f"[{lo_mu:.5g}, {hi_mu:.5g}]"
+                    )
+                    return (
+                        f"the {type(link).__name__} predictor clipping boundary "
+                        f"(clipped mean {mu_desc})"
+                    )
     if representability:
         return (
             f"the floating-point representability boundary of the {type(link).__name__} domain, "
             "where prediction rounding prevents stepping closer to the open-domain wall"
         )
-    carried = np.asarray(weights, dtype=np.float64) > 0.0
-    if not np.any(carried):
-        return None
-    raw_all = np.asarray(eta_unclipped, dtype=np.float64)
-    clipped_all = np.asarray(eta, dtype=np.float64)
-    eta_clipped_all = carried & (raw_all != clipped_all)
-    boundary = pair_of(family, link).mean_space_boundary
-    active = (carried & boundary(raw_all)) | eta_clipped_all if boundary is not None else carried
-    if not np.any(active):
-        return None
-    raw = raw_all[active]
-    clipped = clipped_all[active]
-    eta_clipped = raw != clipped
-    if not isinstance(family, Binomial):
-        if bool(np.any(eta_clipped)):
-            edge_eta = clipped[eta_clipped]
-            with np.errstate(all="ignore"):
-                edge_mu = np.asarray(link.inverse(edge_eta), dtype=np.float64)
-            lo_mu = float(np.nanmin(edge_mu))
-            hi_mu = float(np.nanmax(edge_mu))
-            mu_desc = (
-                f"{lo_mu:.5g}"
-                if math.isclose(lo_mu, hi_mu, rel_tol=1e-9, abs_tol=1e-15)
-                else f"[{lo_mu:.5g}, {hi_mu:.5g}]"
-            )
-            return f"the {type(link).__name__} predictor clipping boundary (clipped mean {mu_desc})"
-        return f"the {type(link).__name__} predictor clipping boundary"
-    if bool(np.any(eta_clipped)):
-        edge_eta = clipped[eta_clipped]
-        with np.errstate(all="ignore"):
-            edge_mu = np.asarray(link.inverse(edge_eta), dtype=np.float64)
-        eps = _BINOMIAL_CLIP_MU_EPS
-        interior_clip = (edge_mu > eps) & (edge_mu < 1.0 - eps)
-        if bool(np.any(interior_clip)):
-            lo_mu = float(np.nanmin(edge_mu[interior_clip]))
-            hi_mu = float(np.nanmax(edge_mu[interior_clip]))
-            mu_desc = (
-                f"{lo_mu:.5g}"
-                if math.isclose(lo_mu, hi_mu, rel_tol=1e-9, abs_tol=1e-15)
-                else f"[{lo_mu:.5g}, {hi_mu:.5g}]"
-            )
-            return f"the {type(link).__name__} predictor clipping boundary (clipped mean {mu_desc})"
     return None
 
 

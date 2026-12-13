@@ -1586,6 +1586,17 @@ def test_scaled_log_link_lower_tail_converges_accurately_and_discloses_deep_clip
         assert model.result.termination_reason == "converged"
         assert raw_prob == pytest.approx(1e-9, rel=1e-4)
         assert model.result.deviance == pytest.approx(43.446532, rel=1e-4)
+        # Round 4 P1 #2: predict(), metrics(), residual rows and published log_likelihood agree.
+        assert float(model.predict(X)[0]) == pytest.approx(1e-9, rel=1e-4)
+        assert model.metrics(X, y, sample_weight=w).deviance == pytest.approx(
+            model.result.deviance, rel=1e-6
+        )
+        assert float(model._fit_stats.log_likelihood) == pytest.approx(-21.723266, rel=1e-4)
+        from superglm.inference.checks import glm_residual_rows
+
+        assert float(glm_residual_rows(model, X, y, sample_weight=w).mu[0]) == pytest.approx(
+            1e-9, rel=1e-4
+        )
 
     # Below 1e-15 where Bernoulli deviance_unit floors mu, the clip is still disclosed.
     with warnings.catch_warnings():
@@ -1918,9 +1929,12 @@ def test_offset_check_ignores_zero_weight_out_of_domain_row() -> None:
     assert oc.slope == pytest.approx(oc_drop.slope, rel=1e-9, abs=1e-9)
 
 
-@pytest.mark.parametrize("link", [PowerLink(6.0), NegativeBinomialLink(1e-11)])
-def test_reml_boundary_warning_reports_link_boundary_detail(link) -> None:
-    """Round 3 P3 #8: ``fit_reml`` nonconvergence warnings report non-binomial boundary detail."""
+@pytest.mark.parametrize(
+    ("link", "expected_mean"),
+    [(PowerLink(6.0), "0.01"), (NegativeBinomialLink(1e-11), "0.1")],
+)
+def test_reml_boundary_warning_reports_link_boundary_detail(link, expected_mean: str) -> None:
+    """Round 3 P3 #8 & Round 4 P3 #9: ``fit_reml`` warnings report actual clipped means before representability."""
     from superglm import Spline
 
     X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 200)})
@@ -1935,6 +1949,7 @@ def test_reml_boundary_warning_reports_link_boundary_detail(link) -> None:
     msgs = [str(w.message) for w in rec if "fit_reml did not converge" in str(w.message)]
     assert msgs
     assert type(link).__name__ in msgs[0]
+    assert expected_mean in msgs[0]
     assert "1e-7" not in msgs[0]
     assert "logit" not in msgs[0]
 
@@ -1982,3 +1997,201 @@ def test_clip_held_warning_reports_actual_link_clip_threshold() -> None:
     assert "1e-7" not in msgs[0]
     assert model.result.mean_space_boundary_detail is not None
     assert "0.01" in model.result.mean_space_boundary_detail
+
+
+@pytest.mark.pins_behaviour
+def test_glm_null_replicates_uses_per_row_weights_not_global_max() -> None:
+    """Round 4 P1 #1: Pins that a huge weight on a low-rate row does not bias high-rate row replicates."""
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X_fit = pd.DataFrame({"x": np.zeros(10)})
+    y_fit = np.array([1.0, 2.0, 1.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0])
+    model = SuperGLM(family="poisson", link="log", selection_penalty=0.0, features={}).fit(
+        X_fit, y_fit
+    )
+    X_ho = pd.DataFrame({"x": [0.0, 0.0]})
+    y_ho = np.array([1.5e6, 0.0])
+    off_ho = np.log(np.array([1.5e6, 1e-9]))
+    w_ho = np.array([1.0, 1e9])
+    rows = glm_residual_rows(model, X_ho, y_ho, sample_weight=w_ho, offset=off_ho)
+    rep = glm_null_replicates(model, X_ho, rows, n_draws=99, seed=42)
+    assert np.all(np.isfinite(rep.totals))
+    assert float(np.median(rep.totals[:, 0])) > 1.2e6
+
+
+@pytest.mark.parametrize("parameter_uncertainty", [False, True])
+def test_glm_null_replicates_clamps_extreme_holdout_rate_fallback(
+    parameter_uncertainty: bool,
+) -> None:
+    """Round 4 P2 #3: Extreme holdout rates near 1e-12 on Poisson PowerLink(-0.6) never raise."""
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X_tr = pd.DataFrame({"x": np.array([-1.0, -1.0, 1.0, 1.0, -1.0, 1.0])})
+    y_tr = np.array([1.0, 0.0, 5.0, 4.0, 1.0, 5.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="poisson", link=PowerLink(-0.6), selection_penalty=0.0, features={"x": Numeric()}
+        ).fit(X_tr, y_tr)
+    X_ext = pd.DataFrame({"x": np.array([-1.0, 1.0])})
+    eta_base = model._predict_eta_raw_exact(X_ext)
+    off_ext = np.array([0.0, 1e-12 - float(eta_base[1])])
+    y_ext = np.array([1.0, 1.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        rows = glm_residual_rows(model, X_ext, y_ext, offset=off_ext)
+        rep = glm_null_replicates(
+            model, X_ext, rows, n_draws=19, seed=42, parameter_uncertainty=parameter_uncertainty
+        )
+    assert np.all(np.isfinite(rep.totals))
+    assert np.all(np.isfinite(rep.quantile))
+
+
+@pytest.mark.parametrize("n_rows", [300, 10000])
+def test_representability_guard_has_no_unit_floor_on_disabled_power_clip(n_rows: int) -> None:
+    """Round 4 P2 #4: Disabled PowerLink(6).clip_eta converges to 1/n without artificial 1.0 floor."""
+    X = pd.DataFrame({"x": np.zeros(n_rows)})
+    y = np.zeros(n_rows)
+    y[0] = 1.0
+
+    unclipped = PowerLink(6.0)
+    unclipped.clip_eta = lambda e: e  # type: ignore[method-assign]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_free = SuperGLM(family="poisson", link=unclipped, selection_penalty=0.0, features={}).fit(
+            X, y
+        )
+        m_default = SuperGLM(
+            family="poisson", link=PowerLink(6.0), selection_penalty=0.0, features={}
+        ).fit(X, y)
+    assert m_free.result.converged
+    assert float(m_free.predict(X)[0]) == pytest.approx(1.0 / n_rows, rel=1e-5)
+    assert not m_default.result.converged
+    assert m_default.result.termination_reason == "mean_space_boundary"
+
+
+def test_penalized_pirls_discloses_clip_held_on_non_converged_stops(monkeypatch) -> None:
+    """Round 4 P2 #5: ``fit_pirls`` reports ``clip_held`` and boundary detail on penalized fits."""
+    import superglm.model.fit_ops as fit_ops_mod
+
+    pirls_calls = 0
+    orig_fit_pirls = fit_ops_mod.fit_pirls
+
+    def spy_fit_pirls(*args, **kwargs):
+        nonlocal pirls_calls
+        pirls_calls += 1
+        return orig_fit_pirls(*args, **kwargs)
+
+    monkeypatch.setattr(fit_ops_mod, "fit_pirls", spy_fit_pirls)
+
+    x = np.repeat([-1.0, 1.0], 200)
+    y = np.zeros(400)
+    y[0] = 1.0
+    y[200] = 1.0
+    X = pd.DataFrame({"x": x})
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        model = SuperGLM(
+            family="binomial",
+            link=PowerLink(-6.0),
+            selection_penalty=0.01,
+            features={"x": Numeric()},
+        ).fit(X, y)
+    assert pirls_calls >= 1
+    assert not model.result.converged
+    assert model.result.termination_reason == "clip_held"
+    assert model.result.clip_held_rows > 0
+    msgs = [str(w.message) for w in rec if "clip_held" in str(w.message)]
+    assert msgs and "0.01" in msgs[0] and "1e-7" not in msgs[0]
+    assert model.result.mean_space_boundary_detail is not None
+    assert "0.01" in model.result.mean_space_boundary_detail
+
+    # Also verify deep ScaledLogLink with a genuine penalized feature discloses clip_held in PIRLS.
+    class ScaledLogLink(LogLink):
+        def link(self, mu):
+            return 0.5 * np.log(mu)
+
+        def inverse(self, eta):
+            return np.exp(2.0 * eta)
+
+        def deriv(self, mu):
+            return 0.5 / mu
+
+        def deriv_inverse(self, eta):
+            return 2.0 * np.exp(2.0 * eta)
+
+        def deriv2_inverse(self, eta):
+            return 4.0 * np.exp(2.0 * eta)
+
+    X_deep = pd.DataFrame({"x": np.array([-1.0, -1.0, 1.0, 1.0])})
+    y_deep = np.array([1.0, 0.0, 1.0, 0.0])
+    w_deep = np.array([1.0, 1e18, 1.0, 1e18])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        deep = SuperGLM(
+            family="binomial",
+            link=ScaledLogLink(),
+            selection_penalty=0.01,
+            features={"x": Numeric()},
+        ).fit(X_deep, y_deep, sample_weight=w_deep)
+    assert not deep.result.converged
+    assert deep.result.termination_reason == "clip_held"
+    assert deep.result.clip_held_rows > 0
+
+
+@pytest.mark.parametrize("offset_scale", [0.25, 0.3])
+def test_null_model_respects_intersected_declared_and_mean_space_domain(
+    offset_scale: float,
+) -> None:
+    """Round 4 P2 #6: Infeasible intersected null domains warn and publish NaN null statistics."""
+
+    class RestrictedLogLink(LogLink):
+        eta_domain = (-0.5, 0.5)
+
+    x = np.repeat([-1.0, 1.0], 40)
+    y = np.concatenate([np.r_[np.ones(30), np.zeros(10)], np.r_[np.ones(30), np.zeros(10)]])
+    X = pd.DataFrame({"x": x})
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        model = SuperGLM(
+            family="binomial",
+            link=RestrictedLogLink(),
+            selection_penalty=0.0,
+            features={"x": Numeric()},
+        ).fit(X, y, offset=offset_scale * x)
+    assert math.isnan(model._fit_stats.null_deviance)
+    assert math.isnan(model._fit_stats.explained_deviance)
+    assert any("intercept-only null model" in str(w.message) for w in rec)
+
+
+def test_browser_fast_path_declines_overridden_clip_eta() -> None:
+    """Round 4 P2 #7: ``exceedance_link_spec`` and ``link_spec`` decline custom or disabled ``clip_eta``."""
+    from superglm.editor.lss.panel import link_spec
+    from superglm.editor.splice.risk import exceedance_link_spec
+
+    custom_power = PowerLink(2.0)
+    custom_power.clip_eta = lambda e: np.clip(e, 0.01, 1e12)  # type: ignore[method-assign]
+    assert exceedance_link_spec(custom_power) is None
+
+    disabled_log = LogLink()
+    disabled_log.clip_eta = lambda e: e  # type: ignore[method-assign]
+    assert exceedance_link_spec(disabled_log) is None
+    assert link_spec(disabled_log) == {"kind": "other"}
+
+
+@pytest.mark.pins_behaviour
+def test_is_shifted_log_link_recognizes_large_floor_lower_bounded_log_link() -> None:
+    """Round 4 P2 #8: Pins that ``LowerBoundedLogLink(1e6)`` is recognized as shifted-log for rating tables."""
+    from superglm import SuperLSS
+    from superglm.distributional import GaussianLS
+    from superglm.distributional.families.gaussian import LowerBoundedLogLink
+    from superglm.links import _is_shifted_log_link
+
+    assert _is_shifted_log_link(LowerBoundedLogLink(1e6))
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"x": rng.normal(size=100)})
+    y = 1e7 + 1e6 * rng.normal(size=100)
+    fam = GaussianLS(scale_floor=1e6)
+    lss = SuperLSS(fam, fam.location("x"), fam.scale("x")).fit(X, y)
+    payload = lss.rating_table_payload(X)
+    assert payload is not None

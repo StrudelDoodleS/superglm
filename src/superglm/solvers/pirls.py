@@ -1950,19 +1950,23 @@ def _fit_pirls_inner(
         # from this state; otherwise the stop is the clip's.
         clip_held_rows = 0
         moved_to_likelihood = False
-        if iteration_converged and clip_rows.state == "working":
+        exiting_loop = iteration_converged or step_rejected or outer + 1 == max_iter_outer
+        if exiting_loop and clip_rows.state == "working":
             clip_held_rows = count_held_against(
                 family, link, y, weights, retained.eta_unclipped, retained.eta, retained.mu
             )
             moved_to_likelihood = bool(
-                clip_held_rows
+                iteration_converged
+                and clip_held_rows
                 and outer + 1 < max_iter_outer
                 and pair_of(family, link).tail_rows
                 and np.isfinite(likelihood_state_deviance(retained))
             )
             if moved_to_likelihood:
                 clip_held_rows = 0
-            iteration_converged = not (clip_held_rows or moved_to_likelihood)
+            iteration_converged = iteration_converged and not (
+                clip_held_rows or moved_to_likelihood
+            )
 
         if not np.isfinite(dev):
             termination_reason = "nonfinite_deviance"
@@ -1973,10 +1977,10 @@ def _fit_pirls_inner(
                 "the penalized maximum is constrained, fit is not converged.",
                 boundary_rows,
             )
-        elif step_rejected:
-            termination_reason = "step_rejected"
         elif clip_held_rows:
             termination_reason = "clip_held"
+        elif step_rejected:
+            termination_reason = "step_rejected"
         elif iteration_converged:
             termination_reason = "converged"
         elif outer + 1 == max_iter_outer:
