@@ -3567,3 +3567,65 @@ def test_bounded_null_search_includes_nextafter_endpoints_on_large_domains() -> 
     )
     null_dev = float(model.metrics(X2, np.array([1e12 - 1.0, 1e12 - 1.0])).null_deviance)
     assert null_dev == pytest.approx(2.00048831105, rel=1e-8)
+
+
+def test_gaussian_power_link_rms_init_converges_scale_equivariantly_with_features() -> None:
+    """Round 16 P1: ``interior_start_intercept`` seeds ``mu_init = rms_y`` without the ``1e-10`` cap."""
+    X3 = pd.DataFrame({"x": [-1.0, 0.0, 1.0]})
+    for scale in (1.0, 1e-6, 1e6):
+        y3 = np.array([1.0, 1.0, -2.0]) * scale
+        model = SuperGLM(
+            family="gaussian",
+            link=PowerLink(0.5),
+            features={"x": Numeric()},
+            selection_penalty=0.0,
+        ).fit(X3, y3)
+        assert model.result.converged
+        assert float(model.result.deviance) / (scale**2) == pytest.approx(4.49259, rel=1e-4)
+
+
+def test_tail_rows_null_state_unconditionally_adopts_feasible_reanchored_solution() -> None:
+    """Round 16 P2 #1: ``_null_state`` adopts a feasible re-anchored shift over a precision-corrupted initial shift."""
+    lk = LogitLink()
+    lk.eta_domain = (-1.5e16, 2e16)  # type: ignore[attr-defined]
+    X6 = pd.DataFrame(index=range(6))
+    y6 = np.array([1.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+    off6 = np.array([0.0, 1.0, 1.0, 1e16, 1e16, 1e16])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X6, y6, offset=off6
+        )
+        null_dev = float(model.metrics(X6, y6, offset=off6).null_deviance)
+    assert null_dev == pytest.approx(5.29289552545, rel=1e-8)
+
+
+def test_power_link_null_search_collapses_flat_plateaus_before_picking_local_minima() -> None:
+    """Round 16 P2 #2: Flat lower-plateau ties collapse into one run so interior minima are still refined."""
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([45.75e8, 5.75e8])
+    off2 = np.array([0.0, 30_000.0])
+    model = SuperGLM(
+        family="gaussian", link=PowerLink(0.5), features={}, selection_penalty=0.0
+    ).fit(X2, y2, offset=off2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            null_dev = float(model.metrics(X2, y2, offset=off2).null_deviance)
+    assert null_dev == pytest.approx(2.1025e19, rel=1e-8)
+
+
+def test_convex_null_intercept_steps_to_one_sided_wall_neighbor_instead_of_stopping_early() -> None:
+    """Round 16 P2 #3: ``_convex_null_intercept`` tests ``nextafter`` at a one-sided wall when a small step crosses it."""
+    X2 = pd.DataFrame(index=range(2))
+    for dom, y_fit, y_eval in (
+        ((1e12, np.inf), np.array([1.5e12, 1.5e12]), np.array([1e12 - 1.0, 1e12 - 1.0])),
+        ((-np.inf, 1e12), np.array([0.5e12, 0.5e12]), np.array([1e12 + 1.0, 1e12 + 1.0])),
+    ):
+        lk = IdentityLink()
+        lk.eta_domain = dom  # type: ignore[attr-defined]
+        model = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
+            X2, y_fit
+        )
+        null_dev = float(model.metrics(X2, y_eval).null_deviance)
+        assert null_dev == pytest.approx(2.0004883110523224, rel=1e-10)

@@ -448,7 +448,7 @@ def interior_start_intercept(
                 if (w_sum > 0.0 and np.isfinite(y2_sum) and y2_sum > 0.0)
                 else 0.0
             )
-            mu_init = min(1e-10, 1e-3 * rms_y) if rms_y > 0.0 else 1e-10
+            mu_init = rms_y if rms_y > 0.0 else 1e-10
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 cand_level = float(link.link(np.atleast_1d(mu_init))[0])
             if math.isfinite(cand_level) and not both_outside(np.array([cand_level]), np.ones(1)):

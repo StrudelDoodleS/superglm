@@ -480,7 +480,7 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
     ``_NULL_MAX_ITER`` points: Brent's method then takes over.
     """
     from superglm._family_link import pair_of, working_mean
-    from superglm.links import interior_eta, outside_eta_domain
+    from superglm.links import declared_eta_domain, interior_eta, outside_eta_domain
     from superglm.solvers.irls_state import working_eta
 
     violates = pair_of(distribution, link).predictor_violation
@@ -546,7 +546,30 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
         if abs(step) * float(np.sum(weights * np.abs(dmu))) <= 1e-8 * float(
             np.sum(weights * np.abs(mu))
         ):
-            return b if outside is not None and means(b + step)[1] is None else b + step
+            if outside is not None and means(b + step)[1] is None:
+                dom = declared_eta_domain(link)
+                carried_off = offset[carried]
+                if dom is not None and carried_off.size:
+                    wall: float | None = None
+                    if step < 0.0 and math.isfinite(dom[0]):
+                        wall = float(
+                            np.nextafter(float(dom[0]) - float(np.min(carried_off)), np.inf)
+                        )
+                    elif step > 0.0 and math.isfinite(dom[1]):
+                        wall = float(
+                            np.nextafter(float(dom[1]) - float(np.max(carried_off)), -np.inf)
+                        )
+                    if wall is not None:
+                        wall_mu = means(wall)[1]
+                        if wall_mu is not None and deviance(wall_mu) < deviance(mu):
+                            return wall
+                half = b + 0.5 * step
+                half_mu = means(half)[1]
+                if half_mu is not None and deviance(half_mu) < deviance(mu):
+                    b = half
+                    continue
+                return b
+            return b + step
         b += step
         if np.isfinite(below) and np.isfinite(above) and not below < b < above:
             b = 0.5 * (below + above)
@@ -788,29 +811,42 @@ def _compute_null_mu(
         best_u = float(cand_arr[best_idx])
         best_dev = float(cand_devs[best_idx])
         if u_lo_eps < u_hi_eps and cand_arr.size >= 2:
-            refine_indices: list[int] = [best_idx]
+            left0 = best_idx
+            while left0 > 0 and cand_devs[left0 - 1] == cand_devs[best_idx]:
+                left0 -= 1
+            right0 = best_idx
+            while right0 + 1 < cand_arr.size and cand_devs[right0 + 1] == cand_devs[best_idx]:
+                right0 += 1
+            refine_brackets: list[tuple[float, float]] = [
+                (
+                    float(cand_arr[left0 - 1]) if left0 > 0 else u_lo_eps,
+                    float(cand_arr[right0 + 1]) if right0 + 1 < cand_arr.size else u_hi_eps,
+                )
+            ]
             if isinstance(link, PowerLink) and link.power != 1.0:
-                local_min = [
-                    (float(cand_devs[k]), k)
-                    for k in range(1, cand_arr.size - 1)
+                plateau_mins: list[tuple[float, int, int]] = []
+                i_run = 0
+                n_cand = cand_arr.size
+                while i_run < n_cand:
+                    j_run = i_run
+                    while j_run + 1 < n_cand and cand_devs[j_run + 1] == cand_devs[i_run]:
+                        j_run += 1
                     if (
-                        k != best_idx
-                        and np.isfinite(cand_devs[k])
-                        and cand_devs[k] <= cand_devs[k - 1]
-                        and cand_devs[k] <= cand_devs[k + 1]
+                        i_run > 0
+                        and j_run < n_cand - 1
+                        and np.isfinite(cand_devs[i_run])
+                        and cand_devs[i_run] < cand_devs[i_run - 1]
+                        and cand_devs[j_run] < cand_devs[j_run + 1]
+                        and not (i_run <= best_idx <= j_run)
+                    ):
+                        plateau_mins.append((float(cand_devs[i_run]), i_run, j_run))
+                    i_run = j_run + 1
+                plateau_mins.sort(key=lambda item: item[0])
+                for _, r_lo_i, r_hi_i in plateau_mins[:6]:
+                    refine_brackets.append(
+                        (float(cand_arr[r_lo_i - 1]), float(cand_arr[r_hi_i + 1]))
                     )
-                ]
-                local_min.sort(key=lambda item: item[0])
-                refine_indices.extend(k for _, k in local_min[:6])
-            for idx in refine_indices:
-                left = idx
-                while left > 0 and cand_devs[left - 1] == cand_devs[idx]:
-                    left -= 1
-                right = idx
-                while right + 1 < cand_arr.size and cand_devs[right + 1] == cand_devs[idx]:
-                    right += 1
-                br_lo = float(cand_arr[left - 1]) if left > 0 else u_lo_eps
-                br_hi = float(cand_arr[right + 1]) if right + 1 < cand_arr.size else u_hi_eps
+            for br_lo, br_hi in refine_brackets:
                 if br_lo < br_hi:
                     br_w = br_hi - br_lo
                     res = minimize_scalar(
@@ -879,35 +915,50 @@ def _compute_null_mu(
     bracket = _null_bracket(dev_u, point_vals)
     alt_brackets: list[tuple[float, float, float]] = []
     if isinstance(link, PowerLink) and link.power != 1.0 and point_vals.size >= 3:
-        local_min = [
-            (float(point_devs[k]), k)
-            for k in range(1, point_vals.size - 1)
+        plateau_mins_u: list[tuple[float, int, int, int]] = []
+        i_run = 0
+        n_pts = point_vals.size
+        while i_run < n_pts:
+            j_run = i_run
+            while j_run + 1 < n_pts and point_devs[j_run + 1] == point_devs[i_run]:
+                j_run += 1
             if (
-                k != best_pt_idx
-                and np.isfinite(point_devs[k])
-                and point_devs[k] <= point_devs[k - 1]
-                and point_devs[k] <= point_devs[k + 1]
+                i_run > 0
+                and j_run < n_pts - 1
+                and np.isfinite(point_devs[i_run])
+                and point_devs[i_run] < point_devs[i_run - 1]
+                and point_devs[j_run] < point_devs[j_run + 1]
+                and not (i_run <= best_pt_idx <= j_run)
+            ):
+                plateau_mins_u.append(
+                    (float(point_devs[i_run]), i_run, (i_run + j_run) // 2, j_run)
+                )
+            i_run = j_run + 1
+        plateau_mins_u.sort(key=lambda item: item[0])
+        chosen_runs = plateau_mins_u[:6]
+        for _, r_lo_i, r_mid_i, r_hi_i in chosen_runs:
+            alt_brackets.append(
+                (
+                    float(point_vals[r_lo_i - 1]),
+                    float(point_vals[r_mid_i]),
+                    float(point_vals[r_hi_i + 1]),
+                )
             )
-        ]
-        local_min.sort(key=lambda item: item[0])
-        chosen_indices = [k for _, k in local_min[:6]]
         if np.isfinite(start):
             s_idx = int(np.argmin(np.abs(point_vals - start)))
             if (
                 s_idx != best_pt_idx
-                and s_idx not in chosen_indices
-                and 0 < s_idx < point_vals.size - 1
+                and not any(r_lo_i <= s_idx <= r_hi_i for _, r_lo_i, _, r_hi_i in chosen_runs)
+                and 0 < s_idx < n_pts - 1
                 and np.isfinite(point_devs[s_idx])
             ):
-                chosen_indices.append(s_idx)
-        for k in chosen_indices:
-            alt_brackets.append(
-                (
-                    float(point_vals[k - 1]),
-                    float(point_vals[k]),
-                    float(point_vals[k + 1]),
+                alt_brackets.append(
+                    (
+                        float(point_vals[s_idx - 1]),
+                        float(point_vals[s_idx]),
+                        float(point_vals[s_idx + 1]),
+                    )
                 )
-            )
     if bracket is not None:
         u_b, converged = _null_brent(dev_u, bracket)
         best_u = u_b
@@ -1159,34 +1210,9 @@ def _null_state(
                 off_c = offset_arr[carried]
                 refined_shift = float(off_c[int(np.argmin(np.abs(null_eta[carried])))])
                 if refined_shift != offset_shift:
-                    cand_eta2, _ = _solve_for_shift(refined_shift)
-                    if cand_eta2 is not None:
-                        if pair.tail_rows:
-                            from superglm.solvers.clip_rows import tail_rows
-
-                            w_c = weights[carried]
-                            y_c = y[carried]
-                            ll1, sc1 = tail_rows(link, y_c, null_eta[carried])[:2]
-                            ll2, sc2 = tail_rows(link, y_c, cand_eta2[carried])[:2]
-                            nll1 = -float(np.sum(w_c * ll1))
-                            nll2 = -float(np.sum(w_c * ll2))
-                            g1 = abs(float(np.sum(w_c * sc1)))
-                            g2 = abs(float(np.sum(w_c * sc2)))
-                            if nll2 < nll1 or (nll2 == nll1 and g2 < g1):
-                                null_eta = cand_eta2
-                        else:
-                            mu1 = clip_mu(
-                                link.inverse(working_eta(distribution, link, null_eta, weights)),
-                                distribution,
-                            )
-                            mu2 = clip_mu(
-                                link.inverse(working_eta(distribution, link, cand_eta2, weights)),
-                                distribution,
-                            )
-                            if weighted_row_sum(
-                                weights, distribution.deviance_unit, y, mu2
-                            ) < weighted_row_sum(weights, distribution.deviance_unit, y, mu1):
-                                null_eta = cand_eta2
+                    cand_eta2, infeasible2 = _solve_for_shift(refined_shift)
+                    if cand_eta2 is not None and not infeasible2:
+                        null_eta = cand_eta2
             null_mu = clip_mu(
                 link.inverse(working_eta(distribution, link, null_eta, weights)), distribution
             )
