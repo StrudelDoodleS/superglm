@@ -1178,6 +1178,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 weights,
                 intercept,
                 level=intercept,
+                y=self.y,
             )
             interior = interior_start(dm, offset, weights, family, link, beta, start_intercept)
             if interior is not None:
@@ -1213,6 +1214,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                     level=coefficient_initial_intercept(
                         distribution=family, link=link, y=self.y, sample_weight=weights
                     ),
+                    y=self.y,
                 )
                 self._deviance_init = None
 

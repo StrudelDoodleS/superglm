@@ -3487,3 +3487,83 @@ def test_tail_rows_null_state_handles_huge_negative_domain_without_brentq_exhaus
         null_dev = float(model.metrics(X6, y6, offset=off6).null_deviance)
     expected = float(-2.0 * (np.log(1.0 / 3.0) + 2.0 * np.log(2.0 / 3.0)))
     assert null_dev == pytest.approx(expected, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_gaussian_power_link_tiny_zero_mean_response_does_not_stop_prematurely() -> None:
+    """Round 15 P1: Pins that tiny zero-mean Gaussian ``PowerLink`` fits do not stop prematurely.
+
+    Fails on Round 14 (``b1c4f1425``) where ``interior_start_intercept`` jumped to ``eta = 1.0``
+    and ``_irls_objective_scale`` returned ``1.0`` so IRLS stopped at ``expl = -3725``; passes on
+    ``origin/master`` because master had no ``PowerLink`` domain enforcement.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    for scale in (1e-6, 1e-12, 1.0):
+        y2 = np.array([-scale, scale], dtype=np.float64)
+        model = SuperGLM(
+            family="gaussian", link=PowerLink(0.5), features={}, selection_penalty=0.0
+        ).fit(X2, y2)
+        met = model.metrics(X2, y2)
+        assert model.result.converged
+        assert float(model.result.deviance) == pytest.approx(float(met.null_deviance), rel=1e-6)
+        assert abs(float(met.explained_deviance)) < 1e-5
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_zero = SuperGLM(
+            family="gaussian", link=PowerLink(0.5), features={}, selection_penalty=0.0
+        ).fit(X2, np.array([0.0, 0.0]))
+        met_zero = m_zero.metrics(X2, np.array([0.0, 0.0]))
+    assert float(m_zero.result.deviance) == pytest.approx(float(met_zero.null_deviance), rel=1e-6)
+
+
+def test_tail_rows_null_state_reanchors_balanced_bimodal_offsets_both_ways() -> None:
+    """Round 15 P2 #1: ``_null_state`` re-anchors onto the active non-saturated offset cluster."""
+    lk = LogitLink()
+    lk.eta_domain = (-1.5e16, 2e16)  # type: ignore[attr-defined]
+    X6 = pd.DataFrame(index=range(6))
+    off6 = np.array([0.0, 0.0, 0.0, 1e16, 1e16, 1e16])
+    expected = float(-2.0 * (np.log(1.0 / 3.0) + 2.0 * np.log(2.0 / 3.0)))
+    for y6 in (
+        np.array([1.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+                X6, y6, offset=off6
+            )
+            null_dev = float(model.metrics(X6, y6, offset=off6).null_deviance)
+        assert null_dev == pytest.approx(expected, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_power_link_null_search_denser_ladder_finds_interior_valley_at_b_four() -> None:
+    """Round 15 P2 #2: Pins that denser ``PowerLink`` ladder + multi-basin search find ``b = 4``.
+
+    Fails on Round 14 (``b1c4f1425``) where the coarse ``10**k`` ladder jumped ``1 -> 10`` and
+    returned ``160997`` instead of ``160325``; passes on ``origin/master`` because master had no
+    ``PowerLink`` lower ladder.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([401.0, 86.0])
+    off2 = np.array([0.0, 10.0])
+    model = SuperGLM(
+        family="gaussian", link=PowerLink(0.5), features={}, selection_penalty=0.0
+    ).fit(X2, y2, offset=off2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            null_dev = float(model.metrics(X2, y2, offset=off2).null_deviance)
+    assert null_dev == pytest.approx(160325.0, rel=1e-8)
+
+
+def test_bounded_null_search_includes_nextafter_endpoints_on_large_domains() -> None:
+    """Round 15 P2 #3: Bounded null search probes ``nextafter`` endpoints so large domains do not lose 1.0."""
+    lk = IdentityLink()
+    lk.eta_domain = (1e12, 2e12)  # type: ignore[attr-defined]
+    X2 = pd.DataFrame(index=range(2))
+    model = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
+        X2, np.array([1.5e12, 1.5e12])
+    )
+    null_dev = float(model.metrics(X2, np.array([1e12 - 1.0, 1e12 - 1.0])).null_deviance)
+    assert null_dev == pytest.approx(2.00048831105, rel=1e-8)

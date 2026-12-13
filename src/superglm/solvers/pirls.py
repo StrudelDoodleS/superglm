@@ -1255,7 +1255,7 @@ def _fit_pirls_inner(
                     sample_weight=weights,
                 )
                 intercept = interior_start_intercept(
-                    family, link, start_eta, weights, intercept, level=default_level
+                    family, link, start_eta, weights, intercept, level=default_level, y=y
                 )
                 interior = interior_start(dm, offset, weights, family, link, beta, intercept)
                 if interior is not None:
@@ -1277,6 +1277,7 @@ def _fit_pirls_inner(
                 weights,
                 intercept,
                 level=intercept,
+                y=y,
             )
             interior = interior_start(dm, offset, weights, family, link, beta, intercept)
             if interior is not None:

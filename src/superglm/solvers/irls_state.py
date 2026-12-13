@@ -19,7 +19,7 @@ from superglm._family_link import (
     working_mean_band,
 )
 from superglm._utils import weighted_row_sum
-from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
+from superglm.distributions import Binomial, Distribution, Gaussian, clip_mu, mean_domain
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
     _BINOMIAL_CLIP_MU_EPS,
@@ -391,6 +391,8 @@ def interior_start_intercept(
     weights: NDArray,
     intercept: float,
     level: float,
+    *,
+    y: NDArray | None = None,
 ) -> float:
     """An intercept that puts a starting state inside the mean space and the link's domain.
 
@@ -434,7 +436,29 @@ def interior_start_intercept(
             return float(intercept) + shift
     target_level = float(level)
     if not math.isfinite(target_level) or both_outside(np.array([target_level]), np.ones(1)):
-        target_level = 0.5 * (bounds[0] + bounds[1]) if bounds is not None else interior_eta(link)
+        fallback_level: float | None = None
+        if bounds is None and isinstance(family, Gaussian) and y is not None:
+            w_arr = np.asarray(weights, dtype=np.float64)
+            y_arr = np.asarray(y, dtype=np.float64)
+            w_sum = float(np.sum(w_arr))
+            with np.errstate(over="ignore", invalid="ignore"):
+                y2_sum = float(np.sum(w_arr * y_arr * y_arr, dtype=np.float64))
+            rms_y = (
+                math.sqrt(y2_sum / w_sum)
+                if (w_sum > 0.0 and np.isfinite(y2_sum) and y2_sum > 0.0)
+                else 0.0
+            )
+            mu_init = min(1e-10, 1e-3 * rms_y) if rms_y > 0.0 else 1e-10
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                cand_level = float(link.link(np.atleast_1d(mu_init))[0])
+            if math.isfinite(cand_level) and not both_outside(np.array([cand_level]), np.ones(1)):
+                fallback_level = cand_level
+        if fallback_level is not None:
+            target_level = fallback_level
+        else:
+            target_level = (
+                0.5 * (bounds[0] + bounds[1]) if bounds is not None else interior_eta(link)
+            )
     if bounds is not None:
         # Two-sided bounded domain: align bottom with target_level, or centre
         # symmetrically in (low, high) so a wide offset never crowds a wall.
@@ -1162,6 +1186,11 @@ def _irls_objective_scale(
     link: Link,
 ) -> float:
     """Return the natural additive scale for an IRLS objective."""
+    if isinstance(family, Gaussian) and not isinstance(link, IdentityLink):
+        with np.errstate(over="ignore", invalid="ignore"):
+            y2_mass = float(np.sum(weights * y * y, dtype=np.float64))
+        if np.isfinite(y2_mass):
+            return max(min(1.0, y2_mass), np.finfo(np.float64).tiny)
     if not pair_of(family, link).reaches_zero_mean:
         return 1.0
 
