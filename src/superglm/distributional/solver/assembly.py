@@ -816,7 +816,24 @@ class GroupedGeometryAccumulator:
             row_visits=True,
         )
         for channel_index, finish in enumerate(finishers):
-            self._place_channel(channel_index, finish())
+            block = finish()
+            if skip_pairs:
+                left_index, right_index = self._pairs[channel_index]
+                skipped = [(lg, rg) for ch, lg, rg in skip_pairs if ch == channel_index]
+                if skipped:
+                    if not block.flags.writeable:
+                        block = block.copy()
+                    left_base = self._layout.predictors[left_index].coefficient_slice.start
+                    right_base = self._layout.predictors[right_index].coefficient_slice.start
+                    for lg, rg in skipped:
+                        ls = self._group_columns[left_index][lg]
+                        rs = self._group_columns[right_index][rg]
+                        r_loc = slice(ls.start - left_base, ls.stop - left_base)
+                        c_loc = slice(rs.start - right_base, rs.stop - right_base)
+                        block[r_loc, c_loc] = 0.0
+                        if left_index == right_index:
+                            block[c_loc, r_loc] = 0.0
+            self._place_channel(channel_index, block)
 
     def add_pair_block(
         self,
@@ -837,8 +854,7 @@ class GroupedGeometryAccumulator:
         )
         rows = self._group_columns[left_index][left_group]
         columns = self._group_columns[right_index][right_group]
-        self._curvature[rows, columns] += block
-        self._curvature[columns, rows] += block.T
+        add_block(self._curvature, rows, columns, block)
 
     def add_joint_rows(self, start: int, stop: int, stack: NDArray) -> None:
         """Add rows ``[start, stop)`` to the joint tables; ``stack``'s columns hold their channels.

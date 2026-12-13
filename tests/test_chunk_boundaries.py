@@ -482,6 +482,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_active_basis_bounds": (
         "test_distributional_grouped_literal_design.py::test_pass_table_selective_release_and_active_basis_bounds_chunk_memory"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_active_column_matched_exp": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_has_nonfinite": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pins_behaviour"
+    ),
     "_group_matrix/_group_matrix_algebra.py::_cross_gram_sparse_ssp": (
         "test_chunk_boundaries_design.py::test_cancellation_sensitive_sparse_grams_sum_every_projected_row_block"
     ),

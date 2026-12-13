@@ -1992,3 +1992,229 @@ def test_pass_table_pair_isolation_last_binade_and_hole_budget_pins_behaviour(mo
             peak, count = own_traced_peak(_reserve_hole)
             assert count == expect_reserved
             assert peak < 1 << 16
+
+
+@pytest.mark.pins_behaviour
+def test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pins_behaviour():
+    """Pins Round 24 Cases A-F (pass on origin/master, failed on 996bf82bd):
+    multi-column wide-span joint and by-bin projected contractions (A, B, F),
+    Tabmat diagonal channels under per-pair splitting (C), column-matched raw
+    bounds avoiding unnecessary piece underflow (D), and bounded-memory
+    finiteness scanning on broadcast bases with 2**-1024 and 2**1023 (E).
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import chunks, fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import (
+        CategoricalGroupMatrix,
+        DenseGroupMatrix,
+        DesignMatrix,
+        SparseGroupMatrix,
+    )
+    from superglm.types import GroupSlice
+
+    def _gaussian_args(groups, w, *, sparse=False, yscale=1.0):
+        n = len(w)
+        family = GaussianLS(scale_floor=0.0)
+        y = np.tile([-1.0, 1.0], n // 2) * yscale
+        weights = resolve_likelihood_weights(
+            w, n_observations=n, contract=WeightContract(semantics="prior")
+        )
+        plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+        names, slices, terms = [], [], {}
+        for g, label in zip(groups, "abcd", strict=False):
+            start = len(names)
+            term = f"location:{label}"
+            names.extend(f"{term}{j}" for j in range(g.shape[1]))
+            slices.append(GroupSlice(label, start, len(names)))
+            terms[term] = slice(start, len(names))
+        p = len(names)
+        location = PredictorState(
+            "location",
+            0,
+            family.parameters[0].default_link,
+            DesignMatrix(groups, n, p),
+            tuple(slices),
+            slice(0, p),
+            None,
+            np.zeros(n),
+            (),
+        )
+        if sparse:
+            scale_name = "scale:s"
+            terms[scale_name] = slice(p, p + 1)
+            scale = PredictorState(
+                "scale",
+                1,
+                family.parameters[1].default_link,
+                DesignMatrix([SparseGroupMatrix(np.ones((n, 1)))], n, 1),
+                (GroupSlice("s", 0, 1),),
+                slice(p, p + 1),
+                None,
+                np.zeros(n),
+                (),
+            )
+        else:
+            scale_name = "scale:intercept"
+            scale = PredictorState(
+                "scale",
+                1,
+                family.parameters[1].default_link,
+                DesignMatrix([], n, 0),
+                (),
+                slice(p, p + 1),
+                p,
+                np.zeros(n),
+                (),
+            )
+        layout = StackedLayout((location, scale), p + 1, (*names, scale_name), terms, ())
+        return family, layout, y, plan
+
+    # Case A: multi-column wide-span joint table retains significant cell.
+    bins2 = np.array([0, 0, 1, 1], dtype=np.intp)
+    S_a = np.array([[2.0**300, 2.0**-800], [0.0, 1.0]])
+    H_a = np.diag([2.0**-600, 1.0])
+    ga, ha = (DiscretizedSSPGroupMatrix(S_a.copy(), np.eye(2), bins2) for _ in range(2))
+    assert (
+        float(algebra._joint_block("supports", ga, ha, H_a, algebra._BlockWeightCache(None))[0, 0])
+        == 1.0
+    )
+    for cs in (4, 2):
+        res_a = fit_dense_fixed_lambda(
+            *_gaussian_args([ga, ha], np.repeat(H_a.diagonal() / 2.0, 2), sparse=True),
+            np.zeros((5, 5)),
+            initial=np.zeros(5),
+            chunk_size=cs,
+        )
+        assert res_a.converged and res_a.terminal_curvature.rank == 3
+        assert float(res_a.terminal_data_curvature[0, 2]) == pytest.approx(
+            float(res_a.terminal_data_curvature[0, 0]), rel=1e-12
+        )
+
+    # Case B: multi-column wide-span by-bin and joint contractions stay exact.
+    S_b = np.array([[1.0, 2.0**-1000], [0.0, 2.0**509]])
+    gb = DiscretizedSSPGroupMatrix(S_b, np.eye(2), bins2)
+    assert (
+        float(algebra._by_bin_block(gb, False, 2.0 * S_b, algebra._BlockWeightCache(None))[0, 0])
+        == 2.0
+    )
+    for partner in (
+        DenseGroupMatrix(S_b[bins2]),
+        DiscretizedSSPGroupMatrix(S_b.copy(), np.eye(2), bins2),
+    ):
+        for cs in (4, 2):
+            res_b = fit_dense_fixed_lambda(
+                *_gaussian_args([gb, partner], np.ones(4), sparse=True),
+                np.zeros((5, 5)),
+                initial=np.zeros(5),
+                chunk_size=cs,
+            )
+            assert res_b.converged and res_b.terminal_curvature.rank == 3
+            assert float(res_b.terminal_data_curvature[0, 2]) == 2.0
+
+    # Case C: Tabmat ordinary partition is not double-counted when a pair splits.
+    n_c = 50_000
+    X_c = np.zeros((n_c, 3))
+    X_c[0, :2] = 2.0**505
+    groups_c = [
+        DenseGroupMatrix(X_c[:, :1].copy()),
+        DenseGroupMatrix(X_c[:, 1:].copy()),
+        CategoricalGroupMatrix(np.arange(n_c) % 101, 101),
+    ]
+    w_c = np.ones(n_c)
+    w_c[:2] = [2.0**-1010, 2.0]
+    args_c = _gaussian_args(groups_c, w_c)
+    for cs in (n_c, n_c // 2):
+        geom_c = chunks.assemble_chunked_geometry(
+            *args_c,
+            np.zeros(105),
+            penalty=np.zeros((105, 105)),
+            chunk_size=cs,
+            curvature_source="observed",
+        )
+        np.testing.assert_array_equal(geom_c.data_curvature[:2, :2], np.ones((2, 2)))
+
+    # Case D: column-matched raw bounds avoid splitting low-weight blocks into underflowing pieces.
+    bins_d = np.array([0, 0, 0, 0, 1, 1], dtype=np.intp)
+    w_d = np.full(6, 2.0**-56)
+    for b_exp in (30, 510):
+        groups_d = [
+            DiscretizedSSPGroupMatrix(
+                np.diag([2.0**-510, 2.0**b_exp]), np.array([[2.0**510], [2.0**-b_exp]]), bins_d
+            )
+            for _ in range(2)
+        ]
+        for sparse, cs in ((False, 6), (False, 2), (True, 2)):
+            res_d = fit_dense_fixed_lambda(
+                *_gaussian_args(groups_d, w_d, sparse=sparse, yscale=2.0**28),
+                np.zeros((3, 3)),
+                initial=np.zeros(3),
+                chunk_size=cs,
+            )
+            assert res_d.converged and res_d.terminal_curvature.rank == 2
+            assert float(res_d.terminal_data_curvature[0, 1]) == 6.0 * 2.0**-56
+
+    # Case E: _has_nonfinite never allocates a full basis mask on broadcast/wide bases.
+    algebra._operand_exponent_bounds(np.ones((1, 1)))
+    n_e = 65_536
+    for width in (256, 1024):
+        for e_min in (-1023, -1024):
+            col = np.ones(n_e)
+            col[-2:] = [2.0**e_min, 2.0**1023]
+            ge = DiscretizedSSPGroupMatrix(
+                np.broadcast_to(col[:, None], (n_e, width)),
+                np.full((width, 1), 1.0 / width),
+                np.zeros(4, dtype=np.intp),
+            )
+            me = DenseGroupMatrix(np.ones((4, 1)))
+
+            def _reserve_e(left=ge, right=me):
+                pt = algebra.PassTables(1 << 20)
+                pt.reserve((0, 0, 1), left, right)
+                return len(pt._entries)
+
+            peak_e, count_e = own_traced_peak(_reserve_e)
+            assert count_e == 1
+            assert peak_e < 1 << 19
+
+    # Cross the 64 KiB chunk boundary in both _has_nonfinite and _active_column_matched_exp.
+    contig_fin = np.ones((512, 256), dtype=np.float64)
+    contig_fin[0, 0] = 2.0**-1024
+    contig_fin[-1, -1] = 2.0**1023
+    peak_hf, has_nf = own_traced_peak(algebra._has_nonfinite, contig_fin, -1024, 1024)
+    assert not has_nf and peak_hf < 1 << 18
+    contig_fin[-1, -1] = np.inf
+    assert algebra._has_nonfinite(contig_fin, -1024, 1024)
+
+    cm_B = np.full((128, 256), 2.0**-500, dtype=np.float64)
+    cm_B[64, :] = 2.0**500  # inactive row (ignored)
+    cm_B[127, 255] = 2.0**10  # active final-chunk entry paired with R[255]
+    cm_R = np.full((256, 1), 2.0**500, dtype=np.float64)
+    cm_R[255, 0] = 2.0**-8
+    cm_mask = np.ones(128, dtype=np.bool_)
+    cm_mask[64] = False
+    peak_cm, exp_cm = own_traced_peak(algebra._active_column_matched_exp, cm_B, cm_R, cm_mask, 8)
+    assert exp_cm == 12 and peak_cm < 1 << 18
+
+    # Case F: second matmul in multi-column joint contraction stays exact without underflow.
+    t_f = 2.0**-1000
+    S_f = np.array([[2.0**350, 1.0, 0.0], [0.0, t_f, 1.0], [0.0, 1.0, t_f]])
+    H_f = np.diag([2.0**-700, 1.0, 1.0])
+    bins_f = np.repeat(np.arange(3, dtype=np.intp), 2)
+    gf, hf = (DiscretizedSSPGroupMatrix(S_f.copy(), np.eye(3), bins_f) for _ in range(2))
+    assert (
+        float(algebra._joint_block("supports", gf, hf, H_f, algebra._BlockWeightCache(None))[0, 0])
+        == 1.0
+    )
+    for cs in (6, 2):
+        res_f = fit_dense_fixed_lambda(
+            *_gaussian_args([gf, hf], np.repeat(H_f.diagonal() / 2.0, 2), sparse=True),
+            np.zeros((7, 7)),
+            initial=np.zeros(7),
+            chunk_size=cs,
+        )
+        assert res_f.converged and res_f.terminal_curvature.rank == 4
+        assert float(res_f.terminal_data_curvature[0, 3]) == pytest.approx(
+            float(res_f.terminal_data_curvature[0, 0]), rel=1e-12
+        )

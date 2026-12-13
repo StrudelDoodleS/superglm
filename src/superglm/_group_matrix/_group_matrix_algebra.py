@@ -442,8 +442,42 @@ class PassTables:
 
 
 def _has_nonfinite(values: NDArray, lo: int, hi: int) -> bool:
-    """Whether ``values`` contains inf/NaN without rejecting finite last-binade values."""
-    return lo == -1024 and hi == 1024 and not bool(np.all(np.isfinite(values)))
+    """Whether ``values`` contains inf/NaN without allocating a full-size mask."""
+    if lo != -1024 or hi != 1024:
+        return False
+    # Collapse broadcast axes (stride 0) so broadcast views inspect only unique storage.
+    if any(
+        stride == 0 and dim > 1 for stride, dim in zip(values.strides, values.shape, strict=True)
+    ):
+        values = values[
+            tuple(
+                slice(0, 1) if (stride == 0 and dim > 1) else slice(None)
+                for stride, dim in zip(values.strides, values.shape, strict=True)
+            )
+        ]
+    if values.size <= 65_536:
+        return not bool(np.all(np.isfinite(values)))
+    if values.ndim == 2 and values.shape[0] < values.shape[1]:
+        values = values.T
+    if values.ndim == 1:
+        for start in range(0, values.shape[0], 65_536):
+            if not bool(np.all(np.isfinite(values[start : start + 65_536]))):
+                return True
+        return False
+    flat_cols = int(np.prod(values.shape[1:]))
+    if flat_cols <= 65_536:
+        chunk_rows = max(1, 65_536 // max(flat_cols, 1))
+        for start in range(0, values.shape[0], chunk_rows):
+            if not bool(np.all(np.isfinite(values[start : start + chunk_rows]))):
+                return True
+        return False
+    # Extremely wide trailing axis: chunk both axes so transient mask stays <= 64 KiB.
+    view_2d = values.reshape(values.shape[0], flat_cols)
+    for row in range(view_2d.shape[0]):
+        for col in range(0, flat_cols, 65_536):
+            if not bool(np.all(np.isfinite(view_2d[row, col : col + 65_536]))):
+                return True
+    return False
 
 
 def _active_support_rows(gm, n_bins: int) -> NDArray | slice | None:
@@ -510,6 +544,43 @@ def _active_basis_bounds(B: NDArray, active: NDArray | slice | None) -> tuple[in
     return b_lo, b_hi, any_nz
 
 
+def _active_column_matched_exp(
+    B: NDArray, R: NDArray, active: slice | NDArray | None, k_bits: int
+) -> int:
+    """Per-column matched ``max_k(exp(B_active[:, k]) + exp(R[k, :])) + k_bits`` in <= 64 KiB."""
+    n_cols = B.shape[1]
+    is_mask = isinstance(active, np.ndarray) and active.dtype == np.bool_
+    if active is None:
+        n_rows = B.shape[0]
+    elif isinstance(active, slice):
+        n_rows = active.stop - active.start
+    else:
+        n_rows = int(active.size)
+    chunk_rows = max(1, (64 << 10) // max(8 * n_cols, 8))
+    b_col_max = np.zeros(n_cols, dtype=np.float64)
+    for start in range(0, n_rows, chunk_rows):
+        stop = min(start + chunk_rows, n_rows)
+        if active is None:
+            chunk = B[start:stop]
+        elif isinstance(active, slice):
+            chunk = B[active.start + start : active.start + stop]
+        elif is_mask:
+            sub_idx = np.flatnonzero(active[start:stop])
+            if sub_idx.size == 0:
+                continue
+            chunk = B[start + sub_idx]
+        else:
+            chunk = B[active[start:stop]]
+        np.maximum(b_col_max, np.max(np.abs(chunk), axis=0), out=b_col_max)
+    r_row_max = np.max(np.abs(R), axis=1)
+    both = (b_col_max > 0.0) & (r_row_max > 0.0)
+    if not np.any(both):
+        return 0
+    b_e = np.frexp(b_col_max[both])[1].astype(np.int32)
+    r_e = np.frexp(r_row_max[both])[1].astype(np.int32)
+    return int(np.max(b_e + r_e)) + k_bits
+
+
 def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
     """``(can_project, proj_exp, b_signed_hi, s_signed_hi)`` for ``gm.B_unique @ gm.R_inv``, or None."""
     B = getattr(gm, "B_unique", None)
@@ -546,13 +617,14 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
     if not b_nz:
         return True, 0, 0, 0
     b_signed = b_act_hi
-    s_signed = b_act_hi + r_raw_hi + k_bits
     if not can_project:
+        s_signed = _active_column_matched_exp(B, R, active, k_bits)
         return False, max(0, b_signed, s_signed), b_signed, s_signed
     b_act_cross_lo = min(0, b_act_lo)
     b_act_cross_hi = max(0, b_act_hi) + k_bits
     if b_act_cross_lo >= -128 and b_act_cross_hi <= 128 and r_lo >= -128 and r_hi <= 128:
         raw_exp = max(0, b_act_hi) + max(0, r_raw_hi) + k_bits
+        s_signed = b_act_hi + r_raw_hi + k_bits
         return True, raw_exp, b_signed, s_signed
     is_mask = isinstance(active, np.ndarray) and active.dtype == np.bool_
     n_rows = (
@@ -585,7 +657,7 @@ def _support_table_bounds(gm) -> tuple[bool, int, int, int] | None:
             s_hi = hi if not any_nz else max(s_hi, hi)
             any_nz = True
     proj_exp = max(0, s_hi)
-    return True, proj_exp, b_signed, max(proj_exp, s_signed)
+    return True, proj_exp, b_signed, s_hi if any_nz else 0
 
 
 def _raw_pair_exp(b_i: int, s_i: int, b_j: int, s_j: int) -> int:
@@ -730,7 +802,7 @@ def _table_projects(cache, table: NDArray, *gms) -> bool:
 
 
 def _contract_projected_by_bin(S: NDArray, table: NDArray, s_range: tuple[int, int]) -> NDArray:
-    """Compute ``S' table`` without intermediate overflow when ``S`` is projected."""
+    """Compute ``S' table`` without intermediate overflow or amplified underflow."""
     _s_lo, s_hi = s_range
     t_lo, t_hi = _operand_exponent_bounds(table)
     if (t_lo == 0 and t_hi == 0) or S.size == 0 or table.size == 0:
@@ -746,23 +818,32 @@ def _contract_projected_by_bin(S: NDArray, table: NDArray, s_range: tuple[int, i
     n_bits = (max(1, S_sub.shape[0]) - 1).bit_length()
     S_c, c_s, s_max = _center_pow2(S_sub, axis=0)
     T_c, c_t, t_max = _center_pow2(T_sub, axis=0)
-    if s_max + t_max + n_bits > 1022:
-        S_c, r_s, s_max = _center_pow2(S_c, axis=1)
-        t_mant, t_exp = np.frexp(T_c)
-        t_nz = T_c != 0.0
-        if not np.any(t_nz):
-            return np.zeros((S.shape[1], table.shape[1]), dtype=np.float64)
-        tot = t_exp.astype(np.int32) + r_s[:, None]
-        hi_need = int(np.max(tot[t_nz])) + s_max - (1022 - n_bits)
-        lo_allow = int(np.min(tot[t_nz])) + 1021
-        scale = (hi_need + lo_allow) // 2 if hi_need <= lo_allow else hi_need
-        shift_t = tot - scale
-        keep = t_nz & (shift_t >= -1073)
-        T_c = np.where(keep, np.ldexp(t_mant, np.where(keep, shift_t, 0)), 0.0)
-        prod = S_c.T @ T_c
-        return np.ldexp(prod, c_s[:, None] + c_t[None, :] + scale)
-    prod = S_c.T @ T_c
-    return np.ldexp(prod, c_s[:, None] + c_t[None, :])
+    sc_lo, _ = _operand_exponent_bounds(S_c)
+    tc_lo, _ = _operand_exponent_bounds(T_c)
+    if s_max + t_max + n_bits <= 1022 and sc_lo + tc_lo >= -1022:
+        return np.ldexp(S_c.T @ T_c, c_s[:, None] + c_t[None, :])
+    # Per-entry exponent-equilibrated dot product: isolates wide-span columns completely.
+    m_s, e_s = np.frexp(S_sub)
+    m_t, e_t = np.frexp(T_sub)
+    e_s = e_s.astype(np.int32)
+    e_t = e_t.astype(np.int32)
+    p_s, p_t = S_sub.shape[1], T_sub.shape[1]
+    out = np.zeros((p_s, p_t), dtype=np.float64)
+    for u in range(p_s):
+        nz_u = S_sub[:, u] != 0.0
+        if not np.any(nz_u):
+            continue
+        for v in range(p_t):
+            nz = nz_u & (T_sub[:, v] != 0.0)
+            if not np.any(nz):
+                continue
+            tot = e_s[nz, u] + e_t[nz, v]
+            max_e = int(np.max(tot))
+            shift = tot - max_e
+            keep = shift >= -1073
+            val = float(np.dot(m_s[nz, u][keep], np.ldexp(m_t[nz, v][keep], shift[keep])))
+            out[u, v] = float(np.ldexp(val, max_e))
+    return out
 
 
 def _by_bin_block(disc, transposed: bool, table: NDArray, cache) -> NDArray:
@@ -877,26 +958,66 @@ def _contract_projected_joint(
     H_sub = H if (np.all(row_nz) and np.all(col_nz)) else H[np.ix_(row_nz, col_nz)]
     Si_sub = S_i if np.all(row_nz) else S_i[row_nz]
     Sj_sub = S_j if np.all(col_nz) else S_j[col_nz]
-    active_h = H_sub != 0.0
-    if not np.any(active_h):
+    if not np.any(H_sub != 0.0):
         return np.zeros((S_i.shape[1], S_j.shape[1]), dtype=np.float64)
-    h_dim = (max(1, H_sub.shape[0]) - 1).bit_length() + (max(1, H_sub.shape[1]) - 1).bit_length()
+    bi_bits = (max(1, H_sub.shape[0]) - 1).bit_length()
+    bj_bits = (max(1, H_sub.shape[1]) - 1).bit_length()
+    h_dim = bi_bits + bj_bits
+    # Tier 2: column-centered matmul (certified free of overflow and intermediate underflow).
     Si_c, c_i, _ = _center_pow2(Si_sub, axis=0)
     Sj_c, c_j, _ = _center_pow2(Sj_sub, axis=0)
-    Si_eq, r_i, si_max = _center_pow2(Si_c, axis=1)
-    Sj_eq, r_j, sj_max = _center_pow2(Sj_c, axis=1)
-    h_mant, h_exp = np.frexp(H_sub)
-    tot_exp = h_exp.astype(np.int32) + r_i[:, None] + r_j[None, :]
-    active_exps = tot_exp[active_h]
-    hi_need = int(np.max(active_exps)) + si_max + sj_max - (1022 - h_dim)
-    lo_allow = int(np.min(active_exps)) + 1021
-    scale = (hi_need + lo_allow) // 2 if hi_need <= lo_allow else hi_need
-    shift_h = tot_exp - scale
-    keep = active_h & (shift_h >= -1073)
-    H_eq = np.where(keep, np.ldexp(h_mant, np.where(keep, shift_h, 0)), 0.0)
-    prod = np.dot(np.dot(Si_eq.T, H_eq), Sj_eq)
-    out_shift = c_i[:, None] + c_j[None, :] + scale
-    return np.ldexp(prod, out_shift)
+    h_sub_lo, h_sub_hi = _operand_exponent_bounds(H_sub)
+    e_h_shift = int(
+        np.clip(-((h_sub_lo + h_sub_hi) // 2), min(0, -1021 - h_sub_lo), 1024 - h_sub_hi)
+    )
+    H_s = np.ldexp(H_sub, e_h_shift) if e_h_shift else H_sub
+    si_c_lo, si_c_hi = _operand_exponent_bounds(Si_c)
+    sj_c_lo, sj_c_hi = _operand_exponent_bounds(Sj_c)
+    hs_lo, hs_hi = h_sub_lo + e_h_shift, h_sub_hi + e_h_shift
+    if (
+        si_c_hi + hs_hi + bi_bits <= 1022
+        and si_c_hi + hs_hi + sj_c_hi + h_dim <= 1022
+        and si_c_lo + hs_lo >= -1022
+        and si_c_lo + hs_lo + sj_c_lo >= -1022
+    ):
+        prod = np.dot(np.dot(Si_c.T, H_s), Sj_c)
+        return np.ldexp(prod, c_i[:, None] + c_j[None, :] - e_h_shift)
+    # Tier 3: per-entry exponent-equilibrated bilinear form isolating wide-span columns.
+    m_i, e_i = np.frexp(Si_sub)
+    m_j, e_j = np.frexp(Sj_sub)
+    m_h, e_h = np.frexp(H_sub)
+    e_i = e_i.astype(np.int32)
+    e_j = e_j.astype(np.int32)
+    e_h = e_h.astype(np.int32)
+    p_i, p_j = Si_sub.shape[1], Sj_sub.shape[1]
+    out = np.zeros((p_i, p_j), dtype=np.float64)
+    for u in range(p_i):
+        nz_i = Si_sub[:, u] != 0.0
+        if not np.any(nz_i):
+            continue
+        mi_u = m_i[nz_i, u]
+        ei_u = e_i[nz_i, u]
+        H_u = H_sub[nz_i]
+        mh_u = m_h[nz_i]
+        eh_u = e_h[nz_i]
+        for v in range(p_j):
+            nz_j = Sj_sub[:, v] != 0.0
+            if not np.any(nz_j):
+                continue
+            H_uv_raw = H_u[:, nz_j]
+            act = H_uv_raw != 0.0
+            if not np.any(act):
+                continue
+            mj_v = m_j[nz_j, v]
+            ej_v = e_j[nz_j, v]
+            tot = eh_u[:, nz_j] + ei_u[:, None] + ej_v[None, :]
+            max_e = int(np.max(tot[act]))
+            shift = tot - max_e
+            keep = act & (shift >= -1073)
+            H_uv = np.where(keep, np.ldexp(mh_u[:, nz_j], np.where(keep, shift, 0)), 0.0)
+            val = float(np.dot(np.dot(mi_u, H_uv), mj_v))
+            out[u, v] = float(np.ldexp(val, max_e))
+    return out
 
 
 def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
