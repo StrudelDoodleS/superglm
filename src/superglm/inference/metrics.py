@@ -1300,9 +1300,18 @@ class ModelMetrics:
                         special.betainc(size, k_pos + 1.0, p),
                     )
                     val = np.where(k < 0.0, 0.0, val)
-                    bad = ~np.isfinite(val) & np.isfinite(k) & (sd_v > 0.0) & np.isfinite(sd_v)
-                    if bool(np.any(bad)):
-                        val = np.where(bad, norm.cdf(((k - mean_v) + 0.5) / sd_v), val)
+                    # Above size >= 1e16 and mean >= 1e14, skewness <= 3e-7 while
+                    # SciPy's betainc/betaincc either loses digits (SciPy 1.15) or
+                    # returns NaN (SciPy 1.18), so route directly to the CLT normal.
+                    use_clt = (
+                        (k >= 0.0)
+                        & np.isfinite(k)
+                        & (sd_v > 0.0)
+                        & np.isfinite(sd_v)
+                        & (~np.isfinite(val) | ((mean_v >= 1e14) & (size >= 1e16)))
+                    )
+                    if bool(np.any(use_clt)):
+                        val = np.where(use_clt, norm.cdf(((k - mean_v) + 0.5) / sd_v), val)
                     return val
 
             def nb_survival(k, size, q, p, q_side, mean_v, sd_v):
@@ -1314,9 +1323,15 @@ class ModelMetrics:
                         special.betaincc(size, k_pos + 1.0, p),
                     )
                     val = np.where(k < 0.0, 1.0, val)
-                    bad = ~np.isfinite(val) & np.isfinite(k) & (sd_v > 0.0) & np.isfinite(sd_v)
-                    if bool(np.any(bad)):
-                        val = np.where(bad, norm.sf(((k - mean_v) + 0.5) / sd_v), val)
+                    use_clt = (
+                        (k >= 0.0)
+                        & np.isfinite(k)
+                        & (sd_v > 0.0)
+                        & np.isfinite(sd_v)
+                        & (~np.isfinite(val) | ((mean_v >= 1e14) & (size >= 1e16)))
+                    )
+                    if bool(np.any(use_clt)):
+                        val = np.where(use_clt, norm.sf(((k - mean_v) + 0.5) / sd_v), val)
                     return val
 
             a = nb_cdf(count - 1.0, n_param, q_nb, p_nb, use_q, mean_nb, sd_nb)
