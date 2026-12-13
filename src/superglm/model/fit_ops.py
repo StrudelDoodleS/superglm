@@ -317,52 +317,102 @@ def _null_brent(deviance, bracket: tuple[float, float, float]):
     lo, best, hi = bracket
     if not (hi > lo and np.isfinite(lo) and np.isfinite(hi) and np.isfinite(best)):
         return best, False
+
+    best_x = float(best)
+    best_f = float(deviance(best_x))
+
+    def eval_dev(x: float) -> float:
+        nonlocal best_x, best_f
+        val = float(deviance(x))
+        if np.isfinite(val) and (not np.isfinite(best_f) or val < best_f):
+            best_x = float(x)
+            best_f = val
+        return val
+
     # Shrink non-finite ends inward toward ``best`` so SciPy's Brent/bounded
     # interpolation never subtracts ``inf - inf`` inside the search interval.
-    if not np.isfinite(deviance(lo)):
+    if not np.isfinite(eval_dev(lo)):
         bad, ok = lo, best
         for _ in range(52):
             mid = 0.5 * (bad + ok)
             if mid == bad or mid == ok:
                 break
-            if np.isfinite(deviance(mid)):
+            if np.isfinite(eval_dev(mid)):
                 ok = mid
             else:
                 bad = mid
         lo = ok
-    if not np.isfinite(deviance(hi)):
+    if not np.isfinite(eval_dev(hi)):
         ok, bad = best, hi
         for _ in range(52):
             mid = 0.5 * (ok + bad)
             if mid == ok or mid == bad:
                 break
-            if np.isfinite(deviance(mid)):
+            if np.isfinite(eval_dev(mid)):
                 ok = mid
             else:
                 bad = mid
         hi = ok
     width = hi - lo
     if not (width > 0.0 and np.isfinite(width)):
-        return best, True
+        return best_x, np.isfinite(best_f)
+
+    origin = best_x if lo < best_x < hi else best
 
     def scaled(t: float) -> float:
-        return deviance(best + t * width)
+        return eval_dev(origin + t * width)
 
-    try:
+    if lo < origin < hi:
+        try:
+            found = minimize_scalar(
+                scaled,
+                bracket=((lo - origin) / width, 0.0, (hi - origin) / width),
+                method="brent",
+                options={"maxiter": _NULL_MAX_ITER},
+            )
+        except ValueError:
+            found = minimize_scalar(
+                scaled,
+                bounds=((lo - origin) / width, (hi - origin) / width),
+                method="bounded",
+                options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
+            )
+    else:
         found = minimize_scalar(
             scaled,
-            bracket=((lo - best) / width, 0.0, (hi - best) / width),
-            method="brent",
-            options={"maxiter": _NULL_MAX_ITER},
-        )
-    except ValueError:
-        found = minimize_scalar(
-            scaled,
-            bounds=((lo - best) / width, (hi - best) / width),
+            bounds=((lo - origin) / width, (hi - origin) / width),
             method="bounded",
             options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
         )
-    return best + float(found.x) * width, bool(found.success)
+    eval_dev(origin + float(found.x) * width)
+    success = bool(found.success)
+
+    # Preserve relative resolution when the best point sits near one end of a
+    # wide bracket (for example, near a lower power-link boundary at ~1e-12).
+    if np.isfinite(best_x) and np.isfinite(best_f):
+        if lo >= 0.0:
+            r_lo = max(lo, best_x / 16.0) if best_x > 0.0 else lo
+            r_hi = min(hi, max(best_x * 16.0, lo + 1e-11))
+        else:
+            local_span = 16.0 * max(abs(best_x), 1e-12)
+            r_lo = max(lo, best_x - local_span)
+            r_hi = min(hi, best_x + local_span)
+        r_width = r_hi - r_lo
+        if r_width > 0.0 and np.isfinite(r_width) and r_width < 0.5 * width:
+
+            def local_scaled(t: float) -> float:
+                return eval_dev(r_lo + t * r_width)
+
+            refined = minimize_scalar(
+                local_scaled,
+                bounds=(0.0, 1.0),
+                method="bounded",
+                options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
+            )
+            eval_dev(r_lo + float(refined.x) * r_width)
+            success = success or bool(refined.success)
+
+    return best_x, success
 
 
 def _log_power_null_intercept(y, weights, offset, distribution, link) -> float | None:
@@ -375,11 +425,12 @@ def _log_power_null_intercept(y, weights, offset, distribution, link) -> float |
     """
     from scipy.special import logsumexp
 
+    from superglm._family_link import pair_of
     from superglm.distributions import Gamma, Poisson, Tweedie
     from superglm.links import LogLink
 
-    # The built-in mapping only: a subclass may change it, and then takes the general path.
-    if type(link) is not LogLink:
+    # The built-in mapping only: subclasses and instance overrides take the general path.
+    if not pair_of(distribution, link).link_is_shipped or type(link) is not LogLink:
         return None
     if isinstance(distribution, Poisson):
         power = 1.0
@@ -763,14 +814,12 @@ def _compute_null_mu(
         eta_bar_stable = float(stabilize_eta(np.array([eta_bar]), link)[0])
     if np.isfinite(eta_bar_stable) and eta_bar_stable != eta_bar:
         extra_pts.append(np.array([eta_bar_stable - rel_mean], dtype=np.float64))
-    if (
-        isinstance(link, PowerLink)
-        and link.power != 1.0
-        and (eta_bar_stable != eta_bar or y_bar <= 0.0)
-        and rel_carried.size
-    ):
-        extra_pts.append(np.array([1e-12 - float(np.min(rel_carried))], dtype=np.float64))
-        extra_pts.append(np.array([1e12 - float(np.max(rel_carried))], dtype=np.float64))
+    if isinstance(link, PowerLink) and link.power != 1.0 and rel_carried.size:
+        min_rel = float(np.min(rel_carried))
+        ladder = np.array([1e-12 * (10.0**k) - min_rel for k in range(13)], dtype=np.float64)
+        extra_pts.append(ladder)
+        if eta_bar_stable != eta_bar or y_bar <= 0.0:
+            extra_pts.append(np.array([1e12 - float(np.max(rel_carried))], dtype=np.float64))
     if bounds is not None and rel_carried.size:
         extra_pts.append(
             np.array(
@@ -845,7 +894,14 @@ def _null_state(
         )
         if np.any(carried):
             off_c = offset_arr[carried]
-            offset_shift = float(np.median(off_c))
+            if dom is not None and not np.isfinite(dom[0]) and np.isfinite(dom[1]):
+                offset_shift = float(np.max(off_c))
+            elif dom is not None and np.isfinite(dom[0]) and not np.isfinite(dom[1]):
+                offset_shift = float(np.min(off_c))
+            elif float(np.ptp(off_c)) <= 1e6:
+                offset_shift = float(np.median(off_c))
+            else:
+                offset_shift = float(np.sort(off_c)[off_c.size // 2])
             rel_offset: NDArray | None = offset_arr - offset_shift
         else:
             offset_shift = 0.0
@@ -874,8 +930,8 @@ def _null_state(
             span = u_hi - u_lo
             u_opt: float | None = None
             if null_eta is not None:
-                first_active = int(active_idx[0])
-                u_star = float(null_eta[first_active] - rel_offset[first_active])
+                best_active = int(active_idx[int(np.argmin(np.abs(rel_c)))])
+                u_star = float(null_eta[best_active] - rel_offset[best_active])
                 if u_star <= u_lo and np.isfinite(u_lo):
                     step = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
                     u_opt = max(float(np.nextafter(u_lo, np.inf)), u_lo + step)

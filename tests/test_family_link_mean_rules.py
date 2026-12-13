@@ -3250,3 +3250,85 @@ def test_power_link_null_search_emits_no_invalid_warnings_under_errstate_raise()
         with np.errstate(invalid="raise"):
             null_dev = float(model.metrics(X2, np.array([0.0001, 0.0002])).null_deviance)
     assert null_dev == pytest.approx(0.00019405, rel=1e-6)
+
+
+@pytest.mark.pins_behaviour
+def test_power_link_null_search_retains_bisected_endpoints_and_lower_resolution() -> None:
+    """Round 12 P2 #1: Pins that ``_null_brent`` keeps improved bisected points and lower ``PowerLink`` resolution.
+
+    Fails on Round 11 (``ae8974fde``) where bisecting the non-finite ``PowerLink`` end
+    discarded the better endpoint and lost resolution near ``u = 0.011**6``; passes on
+    ``origin/master`` because master had no ``PowerLink`` domain rejection.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([0.011, 0.999])
+    off2 = np.array([0.0, 1.0])
+    model = SuperGLM(family="gaussian", link=PowerLink(6), features={}, selection_penalty=0.0).fit(
+        X2, y2, offset=off2
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            met = model.metrics(X2, y2, offset=off2)
+            null_dev = float(met.null_deviance)
+    assert null_dev == pytest.approx(1.00000000059e-6, rel=1e-6)
+    assert abs(float(met.explained_deviance)) < 0.05
+
+
+def test_tail_rows_null_state_handles_extreme_bimodal_offsets_under_upper_cap() -> None:
+    """Round 12 P2 #2: ``_null_state`` anchors one-sided upper-bounded links on max offset, not bimodal median."""
+    X4 = pd.DataFrame(index=range(4))
+    y4 = np.array([0.0, 0.0, 1.0, 0.0])
+    off4 = np.array([-1e16, -1e16, 0.0, 0.0])
+    for cap in (5.0, 0.5):
+        lk = LogitLink()
+        lk.eta_domain = (-np.inf, cap)  # type: ignore[attr-defined]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+                X4, y4, offset=off4
+            )
+            null_dev = float(model.metrics(X4, y4, offset=off4).null_deviance)
+        assert null_dev == pytest.approx(4.0 * np.log(2.0), rel=1e-8)
+
+
+def test_tail_rows_null_state_u_star_recovery_is_row_order_invariant() -> None:
+    """Round 12 P2 #3: ``_null_state`` recovers ``u_star`` from the smallest ``|rel_offset|`` row."""
+    lk = LogitLink()
+    lk.eta_domain = (-np.inf, 0.5)  # type: ignore[attr-defined]
+    X4 = pd.DataFrame(index=range(4))
+    y_a = np.array([0.0, 1.0, 1.0, 0.0])
+    o_a = np.array([-1e16, 0.0, 0.0, 0.0])
+    y_b = np.array([1.0, 1.0, 0.0, 0.0])
+    o_b = np.array([0.0, 0.0, 0.0, -1e16])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_a = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X4, y_a, offset=o_a
+        )
+        m_b = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X4, y_b, offset=o_b
+        )
+        d_a = float(m_a.metrics(X4, y_a, offset=o_a).null_deviance)
+        d_b = float(m_b.metrics(X4, y_b, offset=o_b).null_deviance)
+    assert d_a == pytest.approx(3.84446190508, rel=1e-8)
+    assert d_b == pytest.approx(3.84446190508, rel=1e-8)
+    assert d_a == pytest.approx(d_b, rel=1e-12)
+
+
+def test_log_power_null_intercept_skips_instance_overridden_log_link() -> None:
+    """Round 12 P2 #4: ``_log_power_null_intercept`` requires shipped link arithmetic, not ``type(link) is LogLink``."""
+    lk = LogLink()
+    lk.eta_domain = (-3.0, 3.0)  # type: ignore[attr-defined]
+    lk.link = lambda mu: 0.5 * np.log(mu)  # type: ignore[method-assign]
+    lk.inverse = lambda eta: np.exp(2.0 * eta)  # type: ignore[method-assign]
+    lk.deriv = lambda mu: 0.5 / mu  # type: ignore[method-assign]
+    lk.deriv_inverse = lambda eta: 2.0 * np.exp(2.0 * eta)  # type: ignore[method-assign]
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([1.0, 4.0])
+    off2 = np.array([0.0, float(np.log(2.0))])
+    model = SuperGLM(family="poisson", link=lk, features={}, selection_penalty=0.0).fit(
+        X2, y2, offset=off2
+    )
+    null_dev = float(model.metrics(X2, y2, offset=off2).null_deviance)
+    assert null_dev == pytest.approx(0.0, abs=1e-10)
