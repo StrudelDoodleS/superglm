@@ -1816,6 +1816,7 @@ def test_binding_shape_rule_with_rule_free_alias_discloses_zero_se_nonzero_coeff
     dropped = [m for m in model.result_.warnings if "'mean:z'" in m and "dropped nonzero" in m]
     assert len(dropped) == 1
     assert "standard error of zero" in dropped[0]
+    assert "intercept" not in dropped[0]
     assert any(str(item.message) == dropped[0] for item in caught)
 
 
@@ -1889,3 +1890,141 @@ def test_exact_alias_zeroed_on_unrelated_penalty_face_does_not_warn_retained_par
     assert "'location:z'" in dropped[0]
     assert "'location:x'" not in dropped[0]
     assert "standard error of zero" in dropped[0]
+    assert "intercept" not in dropped[0]
+
+
+def test_exact_face_structural_null_disclosure_is_invariant_to_column_units():
+    """Rescaling duplicate columns on an exact face must not silence structural null disclosure.
+
+    Covers both the all-positive-SE case (``hadamard(4) / 2`` on four identical slopes) and
+    the mixed case where an unrelated zero-SE alias coordinate eliminates one null direction
+    while the three structural Hadamard null directions remain uneliminated.
+    """
+    from dataclasses import replace as dc_replace
+
+    from scipy.linalg import hadamard
+
+    from superglm.distributional.fit_state import _curvature_disclosures
+    from superglm.distributional.solver.solver import fit_dense_fixed_lambda
+
+    rng = np.random.default_rng(19)
+    n = 200
+    x = rng.standard_normal(n)
+    y = 1.0 + 0.5 * x + 0.5 * rng.standard_normal(n)
+    groups = np.tile([f"g{i}" for i in range(5)], n // 5)
+    fam = GaussianLS(scale_floor=0)
+    h4 = hadamard(4) / 2.0
+
+    for units in (1.0, 2.0**-30):
+        frame = pd.DataFrame(
+            {"x0": units * x, "x1": units * x, "x2": units * x, "x3": units * x, "f": groups}
+        )
+        model = SuperLSS(
+            fam,
+            fam.location(
+                term("x0", Numeric()),
+                term("x1", Numeric()),
+                term("x2", Numeric()),
+                term("x3", Numeric()),
+                re("f"),
+            ),
+            fam.scale(),
+            discrete=False,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(frame, y, lambdas={"location:f#wiggle": 1.0})
+        fs = model._require_fitted().fit_state
+        layout = fs.layout
+        aligned = _aligned_re_face(
+            layout, build_penalty_face(layout, ("location:f#wiggle",)), "location:f"
+        )
+        basis = aligned.null_basis.copy()
+        basis[1:5, 1:5] = h4
+        face = dc_replace(aligned, null_basis=basis)
+        face.validate_layout(layout)
+        plan = fam.bind_likelihood(
+            y, fs.retained_rows.likelihood_weights, fs.retained_rows.observation
+        )
+        sr = fit_dense_fixed_lambda(
+            fam,
+            layout,
+            y,
+            plan,
+            np.zeros((layout.n_coefficients, layout.n_coefficients)),
+            coefficient_face=face,
+        )
+        assert sr.converged
+        assert sr.terminal_reduced_rank.rank == 3
+        msgs = _curvature_disclosures(fam, sr, y, plan, layout)
+        dropped = [m for m in msgs if "without a kept reduced refit" in m]
+        assert len(dropped) == 1
+        for name in ("'location:x0'", "'location:x1'", "'location:x2'", "'location:x3'"):
+            assert name in dropped[0]
+        assert "pseudo-inverse" in dropped[0]
+        assert "intercept" not in dropped[0]
+
+    # With an additional unrelated zero-SE alias coordinate, the three Hadamard structural
+    # null directions remain uneliminated and must still disclose at units = 2**-30.
+    units = 2.0**-30
+    u = rng.standard_normal(n)
+    frame_extra = pd.DataFrame(
+        {
+            "x0": units * x,
+            "x1": units * x,
+            "x2": units * x,
+            "x3": units * x,
+            "u": u,
+            "v": u.copy(),
+            "f": groups,
+        }
+    )
+    model_extra = SuperLSS(
+        fam,
+        fam.location(
+            term("x0", Numeric()),
+            term("x1", Numeric()),
+            term("x2", Numeric()),
+            term("x3", Numeric()),
+            term("u", Numeric()),
+            term("v", Numeric()),
+            re("f"),
+        ),
+        fam.scale(),
+        discrete=False,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model_extra.fit(frame_extra, y, lambdas={"location:f#wiggle": 1.0})
+    fs_e = model_extra._require_fitted().fit_state
+    layout_e = fs_e.layout
+    aligned_e = _aligned_re_face(
+        layout_e, build_penalty_face(layout_e, ("location:f#wiggle",)), "location:f"
+    )
+    basis_e = aligned_e.null_basis.copy()
+    basis_e[1:5, 1:5] = h4
+    face_e = dc_replace(aligned_e, null_basis=basis_e)
+    face_e.validate_layout(layout_e)
+    plan_e = fam.bind_likelihood(
+        y, fs_e.retained_rows.likelihood_weights, fs_e.retained_rows.observation
+    )
+    sr_e = fit_dense_fixed_lambda(
+        fam,
+        layout_e,
+        y,
+        plan_e,
+        np.zeros((layout_e.n_coefficients, layout_e.n_coefficients)),
+        coefficient_face=face_e,
+    )
+    idx_v = layout_e.coefficient_names.index("location:v")
+    cov_diag_e = np.diag(np.asarray(sr_e.terminal_pseudo_inverse()))
+    assert sr_e.converged
+    assert cov_diag_e[idx_v] == 0.0
+    msgs_e = _curvature_disclosures(fam, sr_e, y, plan_e, layout_e)
+    dropped_e = [m for m in msgs_e if "without a kept reduced refit" in m]
+    assert len(dropped_e) == 1
+    for name in ("'location:x0'", "'location:x1'", "'location:x2'", "'location:x3'"):
+        assert name in dropped_e[0]
+    assert "'location:u'" not in dropped_e[0]
+    assert "'location:v'" not in dropped_e[0]
+    assert "intercept" not in dropped_e[0]

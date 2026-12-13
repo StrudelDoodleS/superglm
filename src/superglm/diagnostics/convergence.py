@@ -875,12 +875,7 @@ def lss_dropped_direction_message(
     pronoun = "it" if singular else "them"
     possessive = "its" if singular else "their"
     se_noun = "standard error" if singular else "standard errors"
-    has_intercept = any(name.endswith(":(intercept)") for name in names)
-    partners = (
-        f"the columns coupled to {pronoun}"
-        if has_intercept
-        else f"the columns coupled to {pronoun}, such as the intercept"
-    )
+    partners = f"the columns coupled to {pronoun}"
     if zero_se:
         lead = (
             f"SuperLSS {family_name} fit: the terminal rank decision dropped nonzero {noun} "

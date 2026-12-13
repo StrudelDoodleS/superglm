@@ -1162,7 +1162,7 @@ def test_rotated_penalty_face_excludes_boundary_disclosed_parameter_cleanly() ->
     Rotates the two free coordinates carrying ``mean:x_mean[0]`` and ``theta:g`` by an
     orthogonal ``Q``, with only ``theta:g`` singular in full curvature. ``mean:x_mean[0]``
     remains estimable with variance 1, so with Poisson-limit rows on ``theta`` no centring
-    warning may fire; without limit rows, only ``theta:g`` is disclosed with SE 0.
+    warning may fire; without limit rows, only ``theta:g`` is disclosed with pseudo-inverse wording.
     """
     from dataclasses import replace as dc_replace
 

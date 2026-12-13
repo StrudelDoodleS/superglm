@@ -62,7 +62,7 @@ from superglm.distributional.weights import (
 )
 from superglm.features.change_point import Placements
 from superglm.solvers._structured.arrow import Matrix, kept, levels_of, same_matrix
-from superglm.solvers.rank import SHARED_RANK_POLICY
+from superglm.solvers.rank import SHARED_RANK_POLICY, _scaled_coordinate_columns
 
 
 def _positive_integer(value: Any, *, name: str) -> int:
@@ -725,6 +725,38 @@ def _face_functional(
     return face.reduce_vector(unit)
 
 
+def _orth_columns(mat: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return an orthonormal basis for the nonzero column span of ``mat``."""
+    if mat.shape[0] == 0 or mat.shape[1] == 0:
+        return np.empty((mat.shape[0], 0), dtype=np.float64)
+    col_norms = np.linalg.norm(mat, axis=0)
+    nonzero = col_norms > 0.0
+    if not np.any(nonzero):
+        return np.empty((mat.shape[0], 0), dtype=np.float64)
+    mat_norm = mat[:, nonzero] / col_norms[nonzero]
+    u, s, _ = np.linalg.svd(mat_norm, full_matrices=False)
+    tol = max(mat_norm.shape) * float(np.finfo(np.float64).eps) * float(s[0])
+    return u[:, s > tol]
+
+
+def _row_normalized_right_null(mat: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return an orthonormal right-nullspace basis for the nonzero rows of ``mat``."""
+    cols = mat.shape[1]
+    if cols == 0:
+        return np.empty((0, 0), dtype=np.float64)
+    if mat.shape[0] == 0:
+        return np.eye(cols, dtype=np.float64)
+    row_norms = np.linalg.norm(mat, axis=1)
+    nonzero = row_norms > 0.0
+    if not np.any(nonzero):
+        return np.eye(cols, dtype=np.float64)
+    mat_norm = mat[nonzero] / row_norms[nonzero, None]
+    _, s, vt = np.linalg.svd(mat_norm, full_matrices=True)
+    tol = max(mat_norm.shape) * float(np.finfo(np.float64).eps) * float(s[0])
+    eliminated = int(np.count_nonzero(s > tol))
+    return vt[eliminated:].T
+
+
 def _face_dropped_coordinates(
     face: Any,
     rank: Any,
@@ -736,8 +768,8 @@ def _face_dropped_coordinates(
     """Select nonzero full coordinates whose published covariance dropped a rank direction on a face.
 
     Zero-SE unestimable coordinates (found before ``published``/``skip`` filtering) account for
-    the nullspace directions they pin; remaining uneliminated null directions are tested in
-    equilibrated coordinates against the remaining nonzero candidates.
+    the nullspace directions they pin; remaining uneliminated null directions are tested using
+    the rank policy's separate structural and equilibrated estimability rules.
     """
     candidates = (published != 0.0) & ~skip
     if not np.any(candidates):
@@ -752,57 +784,104 @@ def _face_dropped_coordinates(
     remaining_candidates = candidates & ~zero_unestimable
     if not np.any(remaining_candidates):
         return selected
+    if not np.any(zero_unestimable):
+        for index in np.flatnonzero(remaining_candidates):
+            functional = _face_functional(face, dense_basis, int(index), n_coefficients)
+            if not rank.is_estimable(functional):
+                selected[index] = True
+        return selected
     q_null = np.asarray(rank.null_basis(), dtype=np.float64)
     if q_null.shape[1] == 0:
         return selected
-    if np.any(zero_unestimable):
-        if dense_basis is not None:
-            lifted = dense_basis @ q_null
-        else:
-            lifted = np.column_stack(
-                [face.lift_vector(q_null[:, col]) for col in range(q_null.shape[1])]
-            )
-        vz = lifted[zero_unestimable, :]
-        row_norms = np.linalg.norm(vz, axis=1)
-        nonzero_rows = row_norms > 0.0
-        if np.any(nonzero_rows):
-            vz_norm = vz[nonzero_rows] / row_norms[nonzero_rows, None]
-            _, svals, vt = np.linalg.svd(vz_norm, full_matrices=True)
-            tol = max(vz_norm.shape) * float(np.finfo(np.float64).eps) * float(svals[0])
-            eliminated = int(np.count_nonzero(svals > tol))
-            q_rem = q_null @ vt[eliminated:].T
-        else:
-            q_rem = q_null
+    if dense_basis is not None:
+        lifted = dense_basis @ q_null
     else:
-        q_rem = q_null
-    if q_rem.shape[1] == 0:
+        lifted = np.column_stack(
+            [face.lift_vector(q_null[:, col]) for col in range(q_null.shape[1])]
+        )
+    q_rem = q_null @ _row_normalized_right_null(lifted[zero_unestimable, :])
+    k_rem = q_rem.shape[1]
+    if k_rem == 0:
         return selected
     col_scale = np.asarray(rank.column_scale, dtype=np.float64)
     scaled = col_scale > 0.0
-    default_scale = float(np.median(col_scale[scaled])) if np.any(scaled) else 1.0
-    scale = np.where(scaled, col_scale, default_scale)
-    eq_rem = q_rem * scale[:, None]
-    col_norms = np.linalg.norm(eq_rem, axis=0)
-    nonzero_cols = col_norms > 0.0
-    if not np.any(nonzero_cols):
-        return selected
-    eq_rem_norm = eq_rem[:, nonzero_cols] / col_norms[nonzero_cols]
-    u_rem, s_rem, _ = np.linalg.svd(eq_rem_norm, full_matrices=False)
-    rem_tol = max(eq_rem_norm.shape) * float(np.finfo(np.float64).eps) * float(s_rem[0])
-    u_rem = u_rem[:, s_rem > rem_tol]
-    if u_rem.shape[1] == 0:
-        return selected
+    structural = ~scaled
+    v_struct = (
+        _row_normalized_right_null(q_rem[scaled, :])
+        if np.any(structural)
+        else np.empty((k_rem, 0), dtype=np.float64)
+    )
+    u_pure_struct = (
+        _orth_columns(q_rem[structural, :] @ v_struct)
+        if v_struct.shape[1] > 0
+        else np.empty((int(np.count_nonzero(structural)), 0), dtype=np.float64)
+    )
+    v_scaled = (
+        _row_normalized_right_null(q_rem[structural, :])
+        if np.any(scaled)
+        else np.empty((k_rem, 0), dtype=np.float64)
+    )
+    if v_scaled.shape[1] > 0:
+        q_ps = q_rem[scaled, :] @ v_scaled
+        eq_ps, _ = _scaled_coordinate_columns(q_ps, col_scale[scaled], inverse=False)
+        u_pure_scaled = _orth_columns(eq_ps)
+    else:
+        u_pure_scaled = np.empty((int(np.count_nonzero(scaled)), 0), dtype=np.float64)
+    if v_struct.shape[1] + v_scaled.shape[1] < k_rem:
+        v_known = np.hstack([v_struct, v_scaled])
+        q_mixed = q_rem @ _row_normalized_right_null(v_known.T)
+        u_mixed_raw = _orth_columns(q_mixed)
+        default_scale = float(np.median(col_scale[scaled])) if np.any(scaled) else 1.0
+        mixed_scale = np.where(scaled, col_scale, default_scale)
+        eq_mixed, _ = _scaled_coordinate_columns(q_mixed, mixed_scale, inverse=False)
+        u_mixed_eq = _orth_columns(eq_mixed)
+    else:
+        u_mixed_raw = np.empty((q_rem.shape[0], 0), dtype=np.float64)
+        u_mixed_eq = np.empty((q_rem.shape[0], 0), dtype=np.float64)
+        mixed_scale = col_scale
     for index in np.flatnonzero(remaining_candidates):
         functional = _face_functional(face, dense_basis, int(index), n_coefficients)
         if rank.is_estimable(functional):
             continue
-        scaled_f = functional / scale
-        f_norm = float(np.linalg.norm(scaled_f))
+        max_f = float(np.max(np.abs(functional), initial=0.0))
+        if max_f == 0.0:
+            continue
+        f_unit = functional / max_f
+        f_unit_norm = float(np.linalg.norm(f_unit))
         if (
-            f_norm > 0.0
-            and float(np.linalg.norm(scaled_f @ u_rem)) > SHARED_RANK_POLICY.factor_rcond * f_norm
+            u_pure_struct.shape[1] > 0
+            and float(np.linalg.norm(f_unit[structural] @ u_pure_struct))
+            > SHARED_RANK_POLICY.factor_rcond * f_unit_norm
         ):
             selected[index] = True
+            continue
+        if u_pure_scaled.shape[1] > 0:
+            scaled_f, _ = _scaled_coordinate_columns(functional[scaled, None], col_scale[scaled])
+            sf_vec = scaled_f[:, 0]
+            sf_norm = float(np.linalg.norm(sf_vec))
+            if (
+                sf_norm > 0.0
+                and float(np.linalg.norm(sf_vec @ u_pure_scaled))
+                > SHARED_RANK_POLICY.factor_rcond * sf_norm
+            ):
+                selected[index] = True
+                continue
+        if u_mixed_raw.shape[1] > 0:
+            if (
+                float(np.linalg.norm(f_unit @ u_mixed_raw))
+                > SHARED_RANK_POLICY.factor_rcond * f_unit_norm
+            ):
+                selected[index] = True
+                continue
+            mixed_f, _ = _scaled_coordinate_columns(functional[:, None], mixed_scale)
+            mf_vec = mixed_f[:, 0]
+            mf_norm = float(np.linalg.norm(mf_vec))
+            if (
+                mf_norm > 0.0
+                and float(np.linalg.norm(mf_vec @ u_mixed_eq))
+                > SHARED_RANK_POLICY.factor_rcond * mf_norm
+            ):
+                selected[index] = True
     return selected
 
 
