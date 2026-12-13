@@ -607,6 +607,7 @@ def _lss_recalibration(
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
     from superglm.distributional.solver.packing import packed_pairs
+    from superglm.links import interior_eta, outside_eta_domain
 
     centred = _centred(offset, weights)
     if centred is None:
@@ -615,6 +616,8 @@ def _lss_recalibration(
     columns = np.column_stack([np.ones_like(deviation), deviation])
     family = fitted.family
     link = fitted.layout.predictors[index].link
+    outside = outside_eta_domain(link)
+    weighted = weights > 0.0
     plan = family.bind_likelihood(response, resolved_weights, COMPLETE_OBSERVATION)
     channel = packed_pairs(theta.shape[1]).index((index, index))
     base = np.array(theta, dtype=np.float64, copy=True)
@@ -622,6 +625,12 @@ def _lss_recalibration(
     def evaluate(params: NDArray):
         """The trial's predictor and evaluation, log-likelihood and ``sum |l|``; None outside."""
         moved = eta[:, index] + columns @ params
+        if outside is not None:
+            bad = outside(moved)
+            if np.any(bad & weighted):
+                return None
+            if np.any(bad):
+                moved = np.where(bad, interior_eta(link), moved)
         trial = base.copy()
         try:
             with np.errstate(over="ignore", under="ignore"):
@@ -723,8 +732,9 @@ def _glm_check(
     # capped one is named; a row of weight zero adds nothing and may have none.
     mu = predict_priced(model, frame, o, weights, "offset_check")
     mu = np.where(weights > 0.0, mu, 0.0)
-    # a pair with tail rows reads its likelihood at the unclipped predictor (_glm_recalibration)
-    unclipped = pair_of(distribution, link).tail_rows
+    # pairs with tail rows or exact log-binomial likelihood read the unclipped predictor
+    pair = pair_of(distribution, link)
+    unclipped = pair.tail_rows or pair.mean_space_violation is not None
     reader = predict_eta_raw_exact if unclipped else predict_eta_exact
     eta = np.asarray(reader(model, frame, o, warn=False), dtype=np.float64)
 

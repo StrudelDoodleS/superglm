@@ -62,8 +62,10 @@ from superglm.solvers.irls_state import (
     _poisson_sqrt_halving_budget,
     _select_irls_trial,
     _stable_penalized_deviance_delta,
+    interior_start,
     interior_start_intercept,
     mean_space_boundary_rows,
+    published_predictor_violates,
     unclipped_binomial_deviance_delta,
 )
 from superglm.solvers.mode_score import (
@@ -1228,9 +1230,25 @@ def _fit_pirls_inner(
     pair = pair_of(family, link)
     outside_link_domain = pair.link_domain_violation
 
-    # Initialize intercept
+    # Initialize intercept (cold start moves inside link domain, using phase-one LP when needed;
+    # warm start outside the link's domain is shifted inside the same way as irls_direct).
     if intercept_init is not None:
         intercept = intercept_init
+        if outside_link_domain is not None:
+            start_eta = (dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset
+            if outside_link_domain(start_eta, weights):
+                default_level = coefficient_initial_intercept(
+                    distribution=family,
+                    link=link,
+                    y=y,
+                    sample_weight=weights,
+                )
+                intercept = interior_start_intercept(
+                    family, link, start_eta, weights, intercept, level=default_level
+                )
+                interior = interior_start(dm, offset, weights, family, link, beta, intercept)
+                if interior is not None:
+                    beta, intercept = interior
     else:
         intercept = coefficient_initial_intercept(
             distribution=family,
@@ -1247,6 +1265,9 @@ def _fit_pirls_inner(
                 intercept,
                 level=intercept,
             )
+            interior = interior_start(dm, offset, weights, family, link, beta, intercept)
+            if interior is not None:
+                beta, intercept = interior
 
     gms = list(dm.group_matrices)
     n_groups = len(groups)
@@ -1742,12 +1763,8 @@ def _fit_pirls_inner(
                 base,
                 S,
                 nonsmooth_penalty=nonsmooth_merit,
-                deviance_delta=(
-                    None
-                    if pair.mean_space_violation is not None
-                    else unclipped_binomial_deviance_delta(
-                        family, link, y, weights, candidate.eta_unclipped, base.eta_unclipped
-                    )
+                deviance_delta=unclipped_binomial_deviance_delta(
+                    family, link, y, weights, candidate.eta_unclipped, base.eta_unclipped
                 ),
             ),
             # the link's domain is convex: halving from a state inside it stays inside
@@ -1755,7 +1772,12 @@ def _fit_pirls_inner(
                 None
                 if outside_link_domain is None
                 or outside_link_domain(committed.eta_unclipped, weights)
-                else lambda candidate: outside_link_domain(candidate.eta_unclipped, weights)
+                else lambda candidate: (
+                    outside_link_domain(candidate.eta_unclipped, weights)
+                    or published_predictor_violates(
+                        outside_link_domain, family, link, dm, offset, weights, candidate
+                    )
+                )
             ),
         )
         retained = committed if decision.step_rejected else trial_cache[decision.alpha]
@@ -2033,6 +2055,14 @@ def _fit_pirls_inner(
         f"  PIRLS done: {outer + 1} outer iters, {total_inner_iters} total BCD cycles, "
         f"{t_elapsed:.2f}s total"
     )
+
+    if outside_link_domain is not None:
+        published_eta = dm.matvec(beta) + intercept + offset
+        if outside_link_domain(eta_new_unclipped, weights) or outside_link_domain(
+            published_eta, weights
+        ):
+            converged = False
+            termination_reason = "link_domain_infeasible"
 
     # Runtime separation backstop (issue #341): a predictor pinned at the link's
     # overflow guard, or an exhausted budget with a frozen objective, under an

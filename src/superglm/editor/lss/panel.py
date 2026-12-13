@@ -133,6 +133,9 @@ def link_spec(link: Link) -> dict[str, Any]:
     A ``bounded_logit`` maps ``eta`` to ``lower + (upper - lower) / (1 + exp(-eta))``; the
     browser inverts no ``other`` link.
     """
+    own = getattr(link, "__dict__", {})
+    if "inverse" in own or "eta_domain" in own:
+        return {"kind": "other"}
     if type(link) is LogLink:
         return {"kind": "log"}
     if type(link) is LowerBoundedLogLink:

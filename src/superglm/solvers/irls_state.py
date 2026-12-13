@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import _inverse_owner, pair_of
 from superglm._utils import weighted_row_sum
-from superglm.distributions import Distribution, clip_mu
+from superglm.distributions import Distribution, clip_mu, mean_domain
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
     _BINOMIAL_CLIP_MU_EPS,
@@ -20,9 +20,12 @@ from superglm.links import (
     InverseLink,
     InverseSquaredLink,
     Link,
+    LogLink,
     NegativeBinomialLink,
     PowerLink,
     SqrtLink,
+    declared_eta_domain,
+    interior_eta,
     stabilize_eta,
 )
 
@@ -81,6 +84,29 @@ def _freeze_owned_array(values: NDArray) -> NDArray:
     return result
 
 
+def working_eta(
+    family: Distribution,
+    link: Link,
+    eta_unclipped: NDArray,
+    weights: NDArray,
+) -> NDArray:
+    """Stabilize ``eta_unclipped`` while standing in ignored out-of-domain zero-weight rows."""
+    zero_weight = np.asarray(weights, dtype=np.float64) <= 0.0
+    if np.any(zero_weight):
+        outside = pair_of(family, link).link_domain_rows
+        bad_zero = zero_weight & (
+            outside(eta_unclipped) if outside is not None else ~np.isfinite(eta_unclipped)
+        )
+        eta_work = (
+            np.where(bad_zero, interior_eta(link), eta_unclipped)
+            if np.any(bad_zero)
+            else eta_unclipped
+        )
+    else:
+        eta_work = eta_unclipped
+    return stabilize_eta(eta_work, link)
+
+
 def _evaluate_irls_state(
     dm: DesignMatrix,
     y: NDArray,
@@ -115,7 +141,7 @@ def _evaluate_irls_state(
         eta_unclipped = np.asarray(eta_unclipped, dtype=float)
         if eta_unclipped.shape != (dm.n,):
             raise ValueError(f"eta_unclipped must have shape {(dm.n,)}, got {eta_unclipped.shape}")
-    eta = stabilize_eta(eta_unclipped, link)
+    eta = working_eta(family, link, eta_unclipped, weights)
     mu = clip_mu(link.inverse(eta), family)
     if eta_clock is not None:
         eta_clock(time.perf_counter() - started)
@@ -372,11 +398,7 @@ def interior_start_intercept(
             return float(intercept)
         return float(intercept) - (top - float(level))
     outside = pair.link_domain_violation
-    if (
-        outside is not None
-        and outside(eta, weights)
-        and not outside(np.array([float(level)]), np.ones(1))
-    ):
+    if outside is not None and outside(eta, weights):
         carried = eta[weights > 0.0]
         if not carried.size:
             return float(intercept)
@@ -385,15 +407,45 @@ def interior_start_intercept(
         if not (math.isfinite(bottom) and math.isfinite(top)):
             return float(intercept)
         bounds = pair.bounded_eta_range
+        target_level = float(level)
+        if not math.isfinite(target_level) or outside(np.array([target_level]), np.ones(1)):
+            target_level = (
+                0.5 * (bounds[0] + bounds[1]) if bounds is not None else interior_eta(link)
+            )
         if bounds is not None:
-            # Two-sided bounded domain: align bottom with level, or centre
+            # Two-sided bounded domain: align bottom with target_level, or centre
             # symmetrically in (low, high) so a wide offset never crowds a wall.
             candidates = [
-                float(level) - bottom,
+                target_level - bottom,
                 0.5 * (bounds[0] + bounds[1]) - 0.5 * (bottom + top),
             ]
         else:
-            candidates = [float(level) - bottom, float(level) - top]
+            s_lo_shift = target_level - bottom
+            s_hi_shift = target_level - top
+            candidates = [
+                s_lo_shift,
+                float(np.nextafter(s_lo_shift, np.inf)),
+                s_hi_shift,
+                float(np.nextafter(s_hi_shift, -np.inf)),
+            ]
+            if _inverse_owner(link) is SqrtLink:
+                # Disconnected domain (-limit, 0) U (0, limit): search widest open
+                # shift gap inside outer bounds excluding zero-crossing shifts.
+                s_lo, s_hi = -np.inf, np.inf
+                domain = mean_domain(family)
+                if domain.bounded_above:
+                    limit = 1.0 if domain.upper == 1.0 else math.sqrt(domain.upper)
+                    s_lo, s_hi = -limit - bottom, limit - top
+                declared = declared_eta_domain(link)
+                if declared is not None:
+                    s_lo = max(s_lo, declared[0] - bottom)
+                    s_hi = min(s_hi, declared[1] - top)
+                if math.isfinite(s_lo) and math.isfinite(s_hi) and s_lo < s_hi:
+                    cuts = np.unique(-carried)
+                    cuts = cuts[(cuts > s_lo) & (cuts < s_hi)]
+                    edges = np.concatenate(([s_lo], cuts, [s_hi]))
+                    best = int(np.argmax(np.diff(edges)))
+                    candidates.append(0.5 * float(edges[best] + edges[best + 1]))
             with np.errstate(all="ignore"):
                 mid = float(link.link(np.array([0.5]))[0])
             if math.isfinite(mid):
@@ -401,7 +453,7 @@ def interior_start_intercept(
         for shift in candidates:
             if math.isfinite(shift) and not outside(eta + shift, weights):
                 return float(intercept) + shift
-        return float(intercept) + candidates[0]
+        return float(intercept)
     return float(intercept)
 
 
@@ -427,6 +479,9 @@ def _lower_binomial_clip_rows(link: Link, eta_unclipped: NDArray) -> NDArray | N
     """
     owner = _inverse_owner(link)
     eps = _BINOMIAL_CLIP_MU_EPS
+    if owner is LogLink:
+        eta = np.asarray(eta_unclipped, dtype=np.float64)
+        return ~(eta > math.log(eps))
     if owner is InverseLink:
         eta = np.asarray(eta_unclipped, dtype=np.float64)
         return ~(eta < min(1e12, 1.0 / eps))
@@ -558,6 +613,90 @@ def unclipped_binomial_deviance_delta(
     if cand_rows is None or base_rows is None:
         return math.inf
     return math.fsum(cand_rows - base_rows)
+
+
+def _near_domain_edge(
+    family: Distribution,
+    link: Link,
+    eta_unclipped: NDArray,
+    weights: NDArray,
+    intercept: float,
+    centred_intercept: float | None,
+) -> bool:
+    """Whether a positive-weight row sits close enough to a domain edge for uncentring to cross it."""
+    pair = pair_of(family, link)
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    if not np.any(carried):
+        return False
+    boundary = pair.mean_space_boundary
+    if boundary is not None and bool(np.any(boundary(eta_unclipped) & carried)):
+        return True
+    eta_c = np.asarray(eta_unclipped, dtype=np.float64)[carried]
+    scale = max(
+        1.0,
+        abs(float(intercept)),
+        abs(float(centred_intercept)) if centred_intercept is not None else 0.0,
+        float(np.max(np.abs(eta_c), initial=0.0)),
+    )
+    margin = 1e-8 * scale
+    if pair.mean_space_violation is not None and bool(np.any(eta_c >= -margin)):
+        return True
+    interval = pair._link_domain_interval
+    if interval is not None:
+        lo, hi = interval
+        if math.isfinite(lo) and bool(np.any(eta_c <= lo + margin)):
+            return True
+        if math.isfinite(hi) and bool(np.any(eta_c >= hi - margin)):
+            return True
+        return False
+    return True
+
+
+def published_predictor_violates(
+    outside: Callable[[NDArray, NDArray], bool],
+    family: Distribution,
+    link: Link,
+    dm: DesignMatrix,
+    offset: NDArray,
+    weights: NDArray,
+    candidate: _IRLSState,
+) -> bool:
+    """Check ``outside`` on the exact uncentred prediction representation near a domain edge.
+
+    Also refuses trials whose published predictor lands within ``16 u * scale``
+    of a finite ``declared_eta_domain`` endpoint so prediction summation order
+    or hardware FMA (e.g. ARM64) cannot round a retained iterate onto or past
+    the open-domain wall and return ``NaN`` on training rows.
+    """
+    if not _near_domain_edge(
+        family,
+        link,
+        candidate.eta_unclipped,
+        weights,
+        candidate.intercept,
+        candidate.centred_intercept,
+    ):
+        return False
+    linear = dm.matvec(candidate.beta)
+    published = linear + candidate.intercept + offset
+    if outside(published, weights):
+        return True
+    declared = declared_eta_domain(link)
+    if declared is not None:
+        carried = np.asarray(weights, dtype=np.float64) > 0.0
+        if np.any(carried):
+            lo, hi = declared
+            pub_c = published[carried]
+            scale = np.maximum(
+                1.0,
+                np.abs(linear[carried]) + abs(float(candidate.intercept)) + np.abs(offset[carried]),
+            )
+            pad = (16.0 * (2.0**-53)) * scale
+            if math.isfinite(lo) and bool(np.any(pub_c <= lo + pad)):
+                return True
+            if math.isfinite(hi) and bool(np.any(pub_c >= hi - pad)):
+                return True
+    return False
 
 
 # Dense entries one block of the phase-one program's rows may take while it is

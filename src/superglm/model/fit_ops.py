@@ -504,8 +504,13 @@ def _compute_null_mu(
 
     assert offset is not None
 
+    from superglm.solvers.irls_state import working_eta
+
     def means(b: float) -> NDArray:
-        return clip_mu(link.inverse(stabilize_eta(b + offset, link)), distribution)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            return clip_mu(
+                link.inverse(working_eta(distribution, link, b + offset, weights)), distribution
+            )
 
     def deviance(b: float) -> float:
         value = weighted_row_sum(weights, distribution.deviance_unit, y, means(b))
@@ -1304,8 +1309,10 @@ def _publish_fit_statistics(
     model, y, sample_weight, offset, *, X_ref, y_ref, sample_weight_ref, offset_ref
 ) -> None:
     """Publish the fit statistics of ``model._result`` and prime the fit-data caches."""
+    from superglm.solvers.irls_state import working_eta
+
     eta_unclipped = linear_predictor(model._dm, model._result, offset)
-    eta = stabilize_eta(eta_unclipped, model._link)
+    eta = working_eta(model._distribution, model._link, eta_unclipped, sample_weight)
     mu = clip_mu(model._link.inverse(eta), model._distribution)
     from superglm._weight_units import likelihood_scale, solver_weights
     from superglm.solvers.dispersion import (

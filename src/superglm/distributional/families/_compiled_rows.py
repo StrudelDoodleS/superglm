@@ -21,9 +21,14 @@ class _Host(Protocol):
     def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows: ...
 
 
+def compiled_link_eligible(link: Link) -> bool:
+    """Whether ``link`` keeps its class's inverse and declares no ``eta_domain``."""
+    return declared_eta_domain(link) is None and "inverse" not in getattr(link, "__dict__", {})
+
+
 def _row_link(link: Link, support: ParameterSupport) -> tuple[str, float, float] | None:
     """``link``'s compiled form, where it keeps every value inside ``support``."""
-    if declared_eta_domain(link) is not None:
+    if not compiled_link_eligible(link):
         return None
     form = ROW_LINKS.get(type(link))
     if form is None:

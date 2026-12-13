@@ -109,6 +109,9 @@ def exceedance_link_spec(link: Any) -> dict[str, Any] | None:
     a link it does not invert."""
     from superglm.links import NegativeBinomialLink, PowerLink
 
+    own = getattr(link, "__dict__", {})
+    if "inverse" in own or "eta_domain" in own:
+        return None
     if type(link) is PowerLink:
         return {"kind": "power", "power": float(link.power)}
     if type(link) is NegativeBinomialLink:

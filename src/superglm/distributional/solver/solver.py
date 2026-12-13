@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import operator
 import weakref
 from dataclasses import dataclass, field, replace
@@ -16,6 +17,7 @@ from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._roundoff import gamma
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional._score import ScoreUnits
+from superglm.distributional.families._compiled_rows import compiled_link_eligible
 from superglm.distributional.family import (
     DistributionalFamily,
     ExpectedInformationFamily,
@@ -77,12 +79,19 @@ from superglm.distributional.solver.derivatives import (
 )
 from superglm.distributional.telemetry import AcceptedCurvatureKind, CurvatureTelemetry
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
-from superglm.distributional.walls import PRESSED_STEP, outward_step, wall_rows
+from superglm.distributional.walls import PRESSED_STEP, outward_step, predictor_values, wall_rows
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import IdentityLink, Link, LogLink, outside_eta_domain
+from superglm.links import (
+    IdentityLink,
+    Link,
+    LogLink,
+    declared_eta_domain,
+    interior_eta,
+    outside_eta_domain,
+)
 from superglm.reml._compensated import _dot2_quadratic_form, _native_operand
 from superglm.reml._compensated import _nonzero_entries as _penalty_entries
 from superglm.solvers._structured.arrow import (
@@ -726,7 +735,9 @@ def _fused_first_trial_eligible(context: _SolverContext) -> bool:
         and len(context.links) == len(context.layout.predictors)
         and all(state.link is link for state, link in zip(context.layout.predictors, context.links))
         and all(
-            type(link) in (IdentityLink, LogLink, *contract.link_types) for link in context.links
+            type(link) in (IdentityLink, LogLink, *contract.link_types)
+            and compiled_link_eligible(link)
+            for link in context.links
         )
     )
 
@@ -786,6 +797,53 @@ def _evaluate_fused_trial(
     return state, geometry
 
 
+def _repair_initial_domains(
+    context: _SolverContext,
+    coefficients: NDArray[np.float64],
+    initialized_theta: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Shift an automatic start's intercept inside each predictor's declared ``eta_domain``."""
+    repaired: NDArray[np.float64] | None = None
+    for parameter_index, (state, link) in enumerate(
+        zip(context.layout.predictors, context.links, strict=True)
+    ):
+        domain = declared_eta_domain(link)
+        outside = outside_eta_domain(link)
+        if domain is None or outside is None or state.intercept_index is None:
+            continue
+        local = (repaired if repaired is not None else coefficients)[state.coefficient_slice]
+        eta_k = predictor_values(state, local) + state.offset
+        if not np.any(outside(eta_k)):
+            continue
+        bottom = float(np.min(eta_k))
+        top = float(np.max(eta_k))
+        if not (math.isfinite(bottom) and math.isfinite(top)):
+            continue
+        lo, hi = domain
+        with np.errstate(all="ignore"):
+            raw_target = np.asarray(
+                link.link(initialized_theta[:, parameter_index]), dtype=np.float64
+            )
+            finite_target = raw_target[np.isfinite(raw_target)]
+            level = float(np.median(finite_target)) if finite_target.size else interior_eta(link)
+        if not math.isfinite(level) or bool(outside(np.array([level]))[0]):
+            level = interior_eta(link)
+        candidates: list[float] = []
+        if math.isfinite(lo) and math.isfinite(hi):
+            candidates.extend([level - bottom, 0.5 * (lo + hi) - 0.5 * (bottom + top)])
+        elif math.isfinite(lo):
+            candidates.append(level - bottom)
+        elif math.isfinite(hi):
+            candidates.append(level - top)
+        for shift in candidates:
+            if math.isfinite(shift) and not np.any(outside(eta_k + shift)):
+                if repaired is None:
+                    repaired = np.array(coefficients, dtype=np.float64, copy=True)
+                repaired[state.intercept_index] += shift
+                break
+    return _readonly(repaired if repaired is not None else coefficients)
+
+
 def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
     """Starting coefficients: the family's starting parameters, projected with the penalty.
 
@@ -811,7 +869,9 @@ def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
             context.layout, weights, targets, context.penalty, context.pass_factors
         )
         if system is not None and (rank := decompose_arrow(system.penalized_curvature)) is not None:
-            return _readonly(rank.solve(system.score_data))
+            return _repair_initial_domains(
+                context, rank.solve(system.score_data), initialized.theta
+            )
     if context.chunk_size is not None:
         for parameter_index, (state, link) in enumerate(
             zip(context.layout.predictors, context.links, strict=True)
@@ -832,7 +892,7 @@ def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
             gram = plan.diagonal_moment(weights) + block
             rhs = plan.score(weighted_target)
             coefficients[state.coefficient_slice] = decompose_gram(gram).solve(rhs)
-        return _readonly(coefficients)
+        return _repair_initial_domains(context, coefficients, initialized.theta)
 
     if context.dense_matrices is None:
         raise RuntimeError("dense solver context is missing predictor matrices")
@@ -850,7 +910,7 @@ def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
         gram = weighted_matrix.T @ weighted_matrix + block
         rhs = weighted_matrix.T @ (target * square_root_weight)
         coefficients[state.coefficient_slice] = decompose_gram(gram).solve(rhs)
-    return _readonly(coefficients)
+    return _repair_initial_domains(context, coefficients, initialized.theta)
 
 
 def _geometry(

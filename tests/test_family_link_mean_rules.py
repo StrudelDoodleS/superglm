@@ -263,12 +263,11 @@ def test_binomial_unbounded_links_stay_inside_unit_interval_on_boundary_data(lin
     raw_eta = model._predict_eta_raw_exact(X)
     raw_mu = np.asarray(link.inverse(raw_eta), dtype=np.float64)
     assert np.all(np.isfinite(raw_mu))
-    assert np.all((raw_mu >= 0.0) & (raw_mu < 1.0)), f"raw_mu={raw_mu}"
-    if isinstance(link, PowerLink) and link.power == 2.0:
-        # eta = mu^2 reaches ~1e-17 at the lower boundary, where centred alpha - c*beta rounds to 0.0
-        assert np.all(raw_eta >= 0.0), f"raw_eta={raw_eta}"
-    else:
-        assert np.all(raw_mu > 0.0), f"raw_mu={raw_mu}"
+    assert np.all((raw_mu > 0.0) & (raw_mu < 1.0)), f"raw_mu={raw_mu}"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pred = model.predict(X)
+    assert np.all(np.isfinite(pred)), f"pred={pred}"
     assert not model.result.converged
     assert model.result.termination_reason == "mean_space_boundary"
     assert model.result.mean_space_boundary_rows >= 1
@@ -976,3 +975,319 @@ def test_shipped_link_subclasses_declaring_eta_domain_keep_domain_in_fit_and_pre
             warnings.simplefilter("error")
             pred = model.predict(X)
         assert np.all(np.isfinite(pred))
+
+
+# ── PR #992 deep-review regressions (Items 1–13) ─────────────────────────────
+
+
+@pytest.mark.parametrize(("power", "events"), [(6, 1), (8, 2), (12, 10)])
+def test_binomial_high_positive_power_does_not_silently_converge_at_clip_floor(
+    power: int, events: int
+) -> None:
+    """P1 #1: Positive power links disclose nonconvergence when ``clip_eta`` floors the MLE."""
+    y = np.zeros(200)
+    y[:events] = 1.0
+    X = pd.DataFrame({"x": np.zeros(200)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="binomial",
+            link=PowerLink(power),
+            selection_penalty=0.0,
+            features={},
+        ).fit(X, y)
+    assert not model.result.converged
+    assert model.result.termination_reason == "mean_space_boundary"
+    assert model.result.mean_space_boundary_rows == 200
+
+
+def test_superlss_offset_check_refuses_forbidden_branch_of_power_link() -> None:
+    """P1 #2: ``_lss_recalibration`` rejects negative predictors under ``PowerLink(0.5)``."""
+    from superglm import GammaLS, SuperLSS
+
+    link = PowerLink(0.5)
+    assert declared_eta_domain(link) == (0.0, np.inf)
+    o = np.repeat([0.0, 0.5], 40)
+    z = np.tile([0.9, 1.1], 40)
+    X = pd.DataFrame({"o": o})
+    fam = GammaLS()
+    model = SuperLSS(fam, fam.mean(offset="o", link=link), fam.scale()).fit(X, (2.0 + o) ** 2 * z)
+    slope = model.offset_check(X, z).slope
+    assert abs(slope) < 1e-6
+
+
+def test_binomial_log_offset_check_reads_raw_predictors_past_clip_eta() -> None:
+    """P1 #3: Binomial/log ``offset_check`` preserves raw predictors below ``-80``."""
+    X = pd.DataFrame({"x": np.zeros(80)})
+    y_fit = np.tile([0.0, 1.0], 40)
+    model = SuperGLM(family="binomial", link="log", selection_penalty=0.0, features={}).fit(
+        X, y_fit, offset=np.zeros(80)
+    )
+    o = np.repeat([-110.0, -90.0], 40)
+    y_chk = np.r_[np.r_[np.ones(10), np.zeros(30)], np.r_[np.ones(20), np.zeros(20)]]
+    slope = model.offset_check(X, y_chk, offset=o).slope
+    assert slope == pytest.approx(math.log(2.0) / 20.0, rel=1e-6, abs=1e-6)
+
+
+def test_penalized_pirls_enforces_link_domain_and_phase_one_start() -> None:
+    """P1 #4: Penalized PIRLS stays inside declared link domains on cold/warm starts and trials."""
+
+    class BoundedIdentity(IdentityLink):
+        eta_domain = (0.0, 1.0)
+
+    x = np.linspace(-1.0, 1.0, 60)
+    X = pd.DataFrame({"x": x})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_gauss = SuperGLM(
+            family="gaussian",
+            link=BoundedIdentity(),
+            features={"x": Numeric()},
+            selection_penalty=0.1,
+        ).fit(X, 2.0 + 0.25 * x)
+    eta_g = m_gauss._predict_eta_raw_exact(X)
+    assert np.all((eta_g > 0.0) & (eta_g < 1.0))
+    assert np.all(np.isfinite(m_gauss.predict(X)))
+
+    x_b = np.repeat([-1.0, 1.0], 40)
+    y_b = np.tile([0.0, 1.0], 40)
+    X_b = pd.DataFrame({"x": x_b})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_bin = SuperGLM(
+            family="binomial",
+            link=PowerLink(0.5),
+            features={"x": Numeric()},
+            selection_penalty=0.1,
+        ).fit(X_b, y_b, offset=0.6 * x_b)
+    eta_b = m_bin._predict_eta_raw_exact(X_b, offset=0.6 * x_b)
+    assert np.all((eta_b > 0.0) & (eta_b < 1.0))
+    assert np.all(np.isfinite(m_bin.predict(X_b, offset=0.6 * x_b)))
+
+
+def test_binomial_power2_shifted_covariate_keeps_strictly_positive_published_predictor() -> None:
+    """P2 #5: Uncentring / FMA near ``eta = 0`` never turns a retained iterate into ``<= 0`` / ``NaN``."""
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 4) + 2.0})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="binomial",
+            link=PowerLink(2.0),
+            selection_penalty=0.0,
+            tol=1e-8,
+            features={"x": Numeric()},
+        ).fit(X, np.array([0.0, 0.0, 1.0, 1.0]))
+    raw_eta = model._predict_eta_raw_exact(X)
+    assert np.all((raw_eta > 0.0) & (raw_eta < 1.0)), f"raw_eta={raw_eta}"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pred = model.predict(X)
+    assert np.all(np.isfinite(pred)), f"pred={pred}"
+
+
+def test_binomial_sqrt_initialization_finds_disconnected_feasible_domain() -> None:
+    """P2 #6: Intercept-only binomial/sqrt with symmetric offsets finds the interior start at 0."""
+    pv = pair_of(Binomial(), SqrtLink()).predictor_violation
+    assert pv is not None and pv(np.array([1.5]), np.ones(1))
+
+    X = pd.DataFrame({"x": np.zeros(80)})
+    y = np.tile([0.0, 1.0], 40)
+    o = np.repeat([-0.9, 0.9], 40)
+    model = SuperGLM(family="binomial", link="sqrt", selection_penalty=0.0, features={}).fit(
+        X, y, offset=o
+    )
+    assert model.result.converged
+    assert model.result.deviance < 160.0
+    raw_eta = model._predict_eta_raw_exact(X, offset=o)
+    assert np.all((raw_eta != 0.0) & (np.abs(raw_eta) < 1.0))
+
+
+def test_compiled_nb_and_tweedie_rows_decline_restricted_log_link_instances() -> None:
+    """P2 #7: Specialized NB2 and Tweedie compiled rows decline links with instance ``eta_domain``."""
+    from superglm import NegativeBinomialLS, TweedieLSS
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+
+    restricted = LogLink()
+    restricted.eta_domain = (1.0, 2.0)  # type: ignore[attr-defined]
+    y_nb = np.array([0.0, 1.0, 2.0, 3.0])
+    w = resolve_likelihood_weights(np.ones(4), n_observations=4, contract=WeightContract("prior"))
+
+    nb = NegativeBinomialLS()
+    nb_plan = nb.bind_likelihood(y_nb, w, COMPLETE_OBSERVATION)
+    assert nb.predictor_rows(y_nb, nb_plan, [restricted, LogLink()], shared_last=False) is None
+    assert nb.predictor_third_rows(y_nb, nb_plan, [restricted, LogLink()]) is None
+
+    tw = TweedieLSS()
+    tw_plan = tw.bind_likelihood(y_nb, w, COMPLETE_OBSERVATION)
+    tw_links = [restricted, LogLink(), tw.parameters[2].default_link]
+    assert tw.predictor_rows(y_nb, tw_plan, tw_links, shared_last=False) is None
+    assert tw.predictor_third_rows(y_nb, tw_plan, tw_links) is None
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "discrete"])
+@pytest.mark.parametrize(
+    "link",
+    [PowerLink(0.5), NegativeBinomialLink(1.0)],
+    ids=["power(0.5)", "nb_link(1.0)"],
+)
+def test_superlss_repairs_feasible_automatic_start_for_bounded_domain_links(
+    discrete: bool, link
+) -> None:
+    """P2 #8: Automatic ``SuperLSS`` starts shift intercepts inside declared ``eta_domain``."""
+    from superglm import GammaLS, SuperLSS
+
+    assert declared_eta_domain(link) is not None
+    o = np.repeat([0.0, 4.0], 40)
+    y = np.tile([0.9, 1.1], 40)
+    X = pd.DataFrame({"o": o})
+    fam = GammaLS()
+    model = SuperLSS(fam, fam.mean(offset="o", link=link), fam.scale(), discrete=discrete).fit(X, y)
+    assert model.result_.converged
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        params = model.predict_parameters(X)
+    assert np.all(np.isfinite(params["mean"]))
+
+
+def test_binomial_log_fisher_step_uses_unclipped_deviance() -> None:
+    """P2 #9: Binomial/log Fisher line search uses exact unclipped deviance (and lower clip)."""
+    y = np.r_[np.ones(99), 0.0]
+    X = pd.DataFrame({"x": np.zeros(100)})
+    o = np.full(100, -0.13850440439303288)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="binomial", link="log", selection_penalty=0.0, max_iter=1, features={}
+        ).fit(X, y, offset=o)
+    eta = model._predict_eta_raw_exact(X, offset=o)
+    true_dev = float(-2.0 * np.sum(y * eta + (1.0 - y) * np.log(-np.expm1(eta))))
+    assert true_dev <= 33.4
+
+    # Lower log-binomial clip band (eta <= log(1e-7)) also triggers unclipped delta.
+    from superglm.solvers.irls_state import unclipped_binomial_deviance_delta
+
+    delta = unclipped_binomial_deviance_delta(
+        Binomial(),
+        LogLink(),
+        np.array([1.0, 1.0]),
+        np.ones(2),
+        np.array([math.log(1e-9), math.log(0.7)]),
+        np.array([math.log(5e-7), math.log(0.5)]),
+    )
+    assert delta is not None and delta > 0.0
+
+
+def test_overridden_shipped_link_inverses_use_own_inverse_for_rules_and_offset_check() -> None:
+    """P2 #10: Overridden inverses do not inherit incompatible ``LogLink``/``Probit``/``Sqrt`` rules."""
+
+    class ScaledLogLink(LogLink):
+        def link(self, mu):
+            return 0.5 * np.log(mu)
+
+        def inverse(self, eta):
+            return np.exp(2.0 * eta)
+
+        def deriv(self, mu):
+            return 0.5 / mu
+
+        def deriv_inverse(self, eta):
+            return 2.0 * np.exp(2.0 * eta)
+
+        def deriv2_inverse(self, eta):
+            return 4.0 * np.exp(2.0 * eta)
+
+    class ProbitAsIdentity(ProbitLink):
+        def inverse(self, eta):
+            return np.asarray(eta, dtype=np.float64)
+
+    class SqrtAsIdentity(SqrtLink):
+        def inverse(self, eta):
+            return np.asarray(eta, dtype=np.float64)
+
+    assert pair_of(Binomial(), ScaledLogLink()).mean_space_violation is None
+    X = pd.DataFrame({"x": np.zeros(80)})
+    model = SuperGLM(
+        family="binomial", link=ScaledLogLink(), selection_penalty=0.0, features={}
+    ).fit(X, np.tile([0.0, 1.0], 40), offset=np.zeros(80))
+    o = np.repeat([0.0, 0.25], 40)
+    y_chk = np.r_[np.r_[np.ones(10), np.zeros(30)], np.r_[np.ones(20), np.zeros(20)]]
+    slope = model.offset_check(X, y_chk, offset=o).slope
+    assert slope == pytest.approx(1.38629436, rel=1e-5, abs=1e-5)
+
+    w1 = np.ones(1)
+    pv_probit = pair_of(Binomial(), ProbitAsIdentity()).predictor_violation
+    assert pv_probit is not None and pv_probit(np.array([1.5]), w1)
+    pv_sqrt = pair_of(Gamma(), SqrtAsIdentity()).predictor_violation
+    assert pv_sqrt is not None and pv_sqrt(np.array([-0.5]), w1)
+
+
+def test_binomial_tail_links_and_splice_respect_instance_eta_domain() -> None:
+    """P2 #11: Tail links mask ``eta_domain`` in prediction/scoring and Splice declines modified instances."""
+    from superglm.editor.splice.risk import exceedance_link_spec
+    from superglm.model.base import NoPredictedMeanError, predict_with_complement
+
+    X_fit = pd.DataFrame({"x": np.zeros(20)})
+    y_fit = np.tile([0.0, 1.0], 10)
+    X_pred = pd.DataFrame({"x": [0.0]})
+    off = np.array([1.6])
+
+    for cls in (LogitLink, ProbitLink, CloglogLink):
+        link = cls()
+        link.eta_domain = (-1.0, 1.0)  # type: ignore[attr-defined]
+        model = SuperGLM(family="binomial", link=link, selection_penalty=0.0, features={}).fit(
+            X_fit, y_fit
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pred = model.predict(X_pred, offset=off)
+            q, comp = predict_with_complement(model, X_pred, offset=off)
+        assert np.isnan(pred[0]) and np.isnan(q[0]) and np.isnan(comp[0])
+        with pytest.raises(NoPredictedMeanError):
+            model.metrics(X_pred, np.array([1.0]), offset=off)
+        assert exceedance_link_spec(link) is None
+
+    restricted_id = IdentityLink()
+    restricted_id.eta_domain = (-1.0, 1.0)  # type: ignore[attr-defined]
+    assert exceedance_link_spec(restricted_id) is None
+
+
+def test_zero_weight_out_of_domain_row_does_not_alter_superglm_fit() -> None:
+    """P3 #12: Ignored zero-weight out-of-domain rows never overflow or alter a fit."""
+    x = np.linspace(-1.0, 1.0, 60)
+    y = 1.0 + 0.1 * x
+    w = np.ones(60)
+    w[0] = 0.0
+    o = np.zeros(60)
+    o[0] = -5.0
+    X = pd.DataFrame({"x": x})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        m_with = SuperGLM(
+            family="gaussian",
+            link=PowerLink(-0.025),
+            selection_penalty=0.0,
+            features={"x": Numeric()},
+        ).fit(X, y, sample_weight=w, offset=o)
+        m_drop = SuperGLM(
+            family="gaussian",
+            link=PowerLink(-0.025),
+            selection_penalty=0.0,
+            features={"x": Numeric()},
+        ).fit(X.iloc[1:], y[1:], offset=o[1:])
+    assert m_with.result.converged
+    assert m_with.result.deviance == pytest.approx(m_drop.result.deviance, rel=1e-10, abs=1e-12)
+
+
+def test_is_shifted_log_link_emits_no_warnings_for_declared_domain_links() -> None:
+    """P3 #13: ``_is_shifted_log_link`` never probes outside a link's declared domain."""
+    from superglm.links import _is_shifted_log_link
+
+    for link, expected_dom in (
+        (PowerLink(2.0), (0.0, np.inf)),
+        (NegativeBinomialLink(1.0), (-np.inf, 0.0)),
+    ):
+        assert declared_eta_domain(link) == expected_dom
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert not _is_shifted_log_link(link)

@@ -6,7 +6,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -23,6 +23,7 @@ from superglm.solvers.irls_state import (
     _state_is_finite,
     interior_start_intercept,
     mean_space_intercept_shift,
+    published_predictor_violates,
     unclipped_binomial_deviance_delta,
 )
 from superglm.solvers.working_rows import coefficient_initial_intercept
@@ -44,6 +45,9 @@ def trial_refusal(
     committed: _IRLSState,
     weights: NDArray,
     other: StateInvalid | None,
+    *,
+    dm: Any = None,
+    offset: NDArray | None = None,
 ) -> StateInvalid | None:
     """The line search's refusal of a trial that leaves what the committed state is inside, else ``other``.
 
@@ -58,7 +62,10 @@ def trial_refusal(
     pair = pair_of(family, link)
     for outside in (pair.mean_space_violation, pair.link_domain_violation):
         if outside is not None and not outside(committed.eta_unclipped, weights):
-            refusal = _refuses(outside, weights, refusal)
+            if dm is not None and offset is not None:
+                refusal = _refuses_published(outside, family, link, dm, offset, weights, refusal)
+            else:
+                refusal = _refuses(outside, weights, refusal)
     return refusal
 
 
@@ -178,6 +185,25 @@ def _refuses(
     return invalid
 
 
+def _refuses_published(
+    outside: Callable[[NDArray, NDArray], bool],
+    family: Distribution,
+    link: Link,
+    dm: Any,
+    offset: NDArray,
+    weights: NDArray,
+    other: StateInvalid | None,
+) -> StateInvalid:
+    def invalid(candidate: _IRLSState) -> bool:
+        return (
+            outside(candidate.eta_unclipped, weights)
+            or published_predictor_violates(outside, family, link, dm, offset, weights, candidate)
+            or (other is not None and other(candidate))
+        )
+
+    return invalid
+
+
 class _IRLSDirectTrialSearch:
     """The line search of every step without its own: QR, dense, the QP and structured.
 
@@ -277,7 +303,13 @@ class _IRLSDirectTrialSearch:
                 return not qp.feasible(candidate.beta)
 
         trial_is_invalid = trial_refusal(
-            family, link, committed, weights, constraint_trial_is_invalid
+            family,
+            link,
+            committed,
+            weights,
+            constraint_trial_is_invalid,
+            dm=fit.dm,
+            offset=fit.offset,
         )
         # the mean space's hooks (``_IRLSDirectMeanSpaceOverlay.line_search``):
         # its first halving, a lowered start's budget and, under Newton steps,
@@ -289,8 +321,8 @@ class _IRLSDirectTrialSearch:
             )
 
         def trial_deviance_delta(candidate: _IRLSState, base: _IRLSState) -> float | None:
-            if mean_space is not None:
-                return None if newton_delta is None else newton_delta(candidate, base)
+            if newton_delta is not None:
+                return newton_delta(candidate, base)
             return unclipped_binomial_deviance_delta(
                 family, link, y, weights, candidate.eta_unclipped, base.eta_unclipped
             )

@@ -338,7 +338,7 @@ class FamilyLinkPair:
         ``glm`` and ``glm2`` do (Donoghoe & Marschner 2018, J. Stat. Softw.
         86(9), sections 2 and 3.2).
         """
-        if isinstance(self.distribution, Binomial) and isinstance(self.link, LogLink):
+        if isinstance(self.distribution, Binomial) and _inverse_owner(self.link) is LogLink:
             return _eta_reaches_one
         return None
 
@@ -375,7 +375,7 @@ class FamilyLinkPair:
             p = float(self.link.power)
             if p < 0.0:
                 return _open_interval_outside(float(cap**p), np.inf)
-            return _open_interval_outside(float(eps**p), float(cap**p))
+            return _open_interval_outside(max(1e-12, float(eps**p)), float(cap**p))
         if owner is SqrtLink:
             low, high = math.sqrt(eps), math.sqrt(cap)
             return lambda eta: (
@@ -385,20 +385,29 @@ class FamilyLinkPair:
                 )
             )
         if owner is NegativeBinomialLink:
-            hi = -math.log1p(float(self.link.theta) / cap)
+            hi = min(-1e-10, -math.log1p(float(self.link.theta) / cap))
             return _open_interval_outside(-np.inf, hi)
         if owner in SHIPPED_LINKS:
             return None
-        if _is_identity_link(self.link):
+        if isinstance(self.link, SHIPPED_LINKS):
             link = self.link
+            declared = outside_eta_domain(link)
+            stand_in = interior_eta(link)
+            upper_only = isinstance(link, LogLink)
 
-            def at_either_end(eta: NDArray) -> NDArray:
-                mean = np.asarray(link.inverse(np.array(eta, dtype=float)), dtype=np.float64)
-                return ~((mean > eps) & (mean < cap))
+            def overridden_boundary(eta: NDArray) -> NDArray:
+                arr = np.array(eta, dtype=np.float64, copy=True)
+                if declared is not None:
+                    bad = declared(arr)
+                    safe = np.where(bad, stand_in, arr)
+                    with np.errstate(all="ignore"):
+                        mean = np.asarray(link.inverse(safe), dtype=np.float64)
+                    return bad | (~(mean < cap) if upper_only else ~((mean > eps) & (mean < cap)))
+                with np.errstate(all="ignore"):
+                    mean = np.asarray(link.inverse(arr), dtype=np.float64)
+                return ~(mean < cap) if upper_only else ~((mean > eps) & (mean < cap))
 
-            return at_either_end
-        if isinstance(self.link, LogLink):
-            return lambda eta: ~(np.asarray(eta, dtype=np.float64) < _BINOMIAL_LOG_CAP_ETA)
+            return overridden_boundary
         return None
 
     @property
@@ -555,14 +564,7 @@ class FamilyLinkPair:
             return declared
         if self.distribution is not None:
             domain = mean_domain(self.distribution)
-            check_identity = _is_identity_link(self.link) and (
-                domain.positive or domain.bounded_above
-            )
-            check_bounded = domain.bounded_above and isinstance(
-                self.link,
-                InverseLink | InverseSquaredLink | PowerLink | NegativeBinomialLink | SqrtLink,
-            )
-            if check_identity or check_bounded:
+            if isinstance(self.link, SHIPPED_LINKS) and (domain.positive or domain.bounded_above):
                 link = self.link
                 lower = 0.0 if domain.positive else -np.inf
                 upper = domain.upper

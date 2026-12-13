@@ -1023,8 +1023,12 @@ test("a splice whose chance above the page cannot form, or that the server does 
 
 test("the risk reply's chance above may come on any link the browser inverts, a negative binomial's too", () => {
   // tsc checks each descriptor against SpliceExceedanceLink, the links the route sends.
-  for (const link of [{ kind: /** @type {const} */ ("negative_binomial"), theta: 2 }, { kind: /** @type {const} */ ("power"), power: 0.5 }]) {
-    assert.equal(riskModel(spliceRisk(link), LINE).empty, null, link.kind);
+  const cases = [
+    { link: { kind: /** @type {const} */ ("negative_binomial"), theta: 2 }, eta: -3 },
+    { link: { kind: /** @type {const} */ ("power"), power: 0.5 }, eta: 0.5 },
+  ];
+  for (const { link, eta } of cases) {
+    assert.equal(riskModel(spliceRisk(link, eta), LINE).empty, null, link.kind);
   }
 });
 

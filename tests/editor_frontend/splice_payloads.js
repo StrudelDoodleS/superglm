@@ -227,8 +227,8 @@ export function spliceSnapshot(method, overrides = {}) {
  * chance above.
  * @param {number} shift moves every predictor, so the fitted and edited rows differ
  */
-function predictors(shift) {
-  return { body: [7 + shift, -1], tail: [6 + shift, 0.22], exceedance: -3 + shift };
+function predictors(shift, exceedance = -3) {
+  return { body: [7 + shift, -1], tail: [6 + shift, 0.22], exceedance: exceedance + shift };
 }
 
 /**
@@ -289,15 +289,16 @@ spliceKind("numeric");
 /**
  * The /risk answer of a split splice whose chance above the threshold has `link`.
  * @param {SpliceExceedanceLink} link
+ * @param {number} [exceedance]
  * @returns {SpliceRiskResponse}
  */
-export function spliceRisk(link) {
+export function spliceRisk(link, exceedance = -3) {
   return {
     kind: "splice",
     reason: null,
     features: [{ column: "age", kind: "numeric", min: 18, max: 90, reference: 40, levels: null, terms: {} }],
-    reference: { fitted: predictors(0), edited: predictors(0) },
-    risks: [{ id: "a", values: { age: 40 }, pieces: { fitted: predictors(0), edited: predictors(0.1) } }],
+    reference: { fitted: predictors(0, exceedance), edited: predictors(0, exceedance) },
+    risks: [{ id: "a", values: { age: 40 }, pieces: { fitted: predictors(0, exceedance), edited: predictors(0.1, exceedance) } }],
     splice: {
       threshold: 10000,
       method: "split",

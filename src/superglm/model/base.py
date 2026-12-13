@@ -1192,8 +1192,18 @@ def predict_exact(
     """
     eta = predict_eta_raw_exact(model, X, offset, random_effects=random_effects, warn=warn)
     if pair_of(model._distribution, model._link).tail_rows:
-        # no predictor is outside these links' domain
-        return model._link.inverse(eta)
+        missing = _no_mean_rows(model, eta)
+        if not np.any(missing):
+            return model._link.inverse(eta)
+        mu = np.array(
+            model._link.inverse(np.where(missing, interior_eta(model._link), eta)),
+            dtype=np.float64,
+            copy=True,
+        )
+        mu[missing] = np.nan
+        if warn and not _NO_MEAN_WARNING_QUIET.get():
+            warn_caller(_no_mean_warning(model, eta, missing))
+        return mu
     # A custom inverse may write into its input; the warnings below read the raw predictor.
     mu, missing = _response_mean_and_missing(model, np.array(eta, dtype=np.float64, copy=True))
     if warn and np.any(missing) and not _NO_MEAN_WARNING_QUIET.get():
@@ -1219,7 +1229,17 @@ def predict_with_complement(
         mu = predict_exact(model, X, offset)
         return mu, 1.0 - mu
     eta = predict_eta_raw_exact(model, X, offset)
-    return model._link.inverse(eta), tail_complement(model._link, eta)
+    missing = _no_mean_rows(model, eta)
+    if not np.any(missing):
+        return model._link.inverse(eta), tail_complement(model._link, eta)
+    safe = np.where(missing, interior_eta(model._link), eta)
+    mu = np.array(model._link.inverse(safe), dtype=np.float64, copy=True)
+    comp = np.array(tail_complement(model._link, safe), dtype=np.float64, copy=True)
+    mu[missing] = np.nan
+    comp[missing] = np.nan
+    if not _NO_MEAN_WARNING_QUIET.get():
+        warn_caller(_no_mean_warning(model, eta, missing))
+    return mu, comp
 
 
 def resolve_penalty(

@@ -2032,7 +2032,15 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # whatever stopped the loop (``FamilyLinkPair.link_domain_violation``), and its reason
         # says so: a caller never reads it as a mode short of its certificate.
         outside_link_domain = self.pair.link_domain_violation
-        if outside_link_domain is not None and outside_link_domain(eta_unclipped, weights):
+        published_eta = (
+            self.dm.matvec(beta) + self.intercept + self.offset
+            if outside_link_domain is not None
+            else None
+        )
+        if outside_link_domain is not None and (
+            outside_link_domain(eta_unclipped, weights)
+            or (published_eta is not None and outside_link_domain(published_eta, weights))
+        ):
             from superglm.diagnostics.convergence import ConvergenceWarning
 
             converged, termination_reason = False, "link_domain_infeasible"

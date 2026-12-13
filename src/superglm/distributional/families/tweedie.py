@@ -27,6 +27,7 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import compiled_link_eligible
 from superglm.distributional.families._predictors import TweediePredictors
 from superglm.distributional.families._response_bounds import (
     ResponseBounds,
@@ -1163,6 +1164,7 @@ class TweedieLSS(TweediePredictors):
             and type(links[0]) is LogLink
             and type(links[1]) is LogLink
             and type(links[2]) is BoundedPowerLink
+            and all(compiled_link_eligible(link) for link in links)
             and self.power_lower <= links[2].lower
             and links[2].upper <= self.power_upper
         )

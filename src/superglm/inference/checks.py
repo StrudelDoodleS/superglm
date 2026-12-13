@@ -988,11 +988,24 @@ def _replicate_mean(family, link, eta: NDArray) -> NDArray:
     probit or cloglog link, as ``predict`` returns it), else the solver's guarded mean."""
     from superglm._family_link import pair_of
     from superglm.distributions import clip_mu
-    from superglm.links import stabilize_eta
+    from superglm.links import interior_eta, outside_eta_domain, stabilize_eta
 
+    outside = outside_eta_domain(link)
+    missing = None if outside is None else outside(eta)
+    safe = (
+        np.where(missing, interior_eta(link), eta)
+        if missing is not None and np.any(missing)
+        else eta
+    )
     if pair_of(family, link).tail_rows:
-        return link.inverse(eta)
-    return clip_mu(link.inverse(stabilize_eta(eta, link)), family)
+        mu = np.array(link.inverse(safe), dtype=np.float64, copy=True)
+    else:
+        mu = np.array(
+            clip_mu(link.inverse(stabilize_eta(safe, link)), family), dtype=np.float64, copy=True
+        )
+    if missing is not None and np.any(missing):
+        mu[missing] = np.nan
+    return mu
 
 
 def glm_null_replicates(

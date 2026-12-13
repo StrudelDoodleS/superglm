@@ -1445,6 +1445,11 @@ class _IRLSDirectMeanSpaceOverlay:
                 "mean space, which the returned state stopped short of; fit is not converged."
             )
         elif _boundary_rows:
+            if self.wall_checked and not self.judged and self.wall is None:
+                verdict = _relaxed_wall_rows(fit, fit.retained)
+                self.judged = verdict is not None
+                if verdict and verdict.rows:
+                    self.wall = verdict
             converged = False
             termination_reason = "mean_space_boundary"
             logger.info(

@@ -21,6 +21,7 @@ from superglm.distributional.families._base import (
     typed_plan,
     validated_observation_response,
 )
+from superglm.distributional.families._compiled_rows import compiled_link_eligible
 from superglm.distributional.families._predictors import (
     MeanPredictor,
     ThetaPredictor,
@@ -664,7 +665,7 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
         if (
             not candidate.observation.is_complete
             or len(links) != 2
-            or any(type(link) is not LogLink for link in links)
+            or any(type(link) is not LogLink or not compiled_link_eligible(link) for link in links)
         ):
             return None
         return negative_binomial_predictor_rows(

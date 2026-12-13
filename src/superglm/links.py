@@ -6,6 +6,7 @@ mean (mu), plus the derivative needed by the PIRLS working weights.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -858,10 +859,26 @@ def _is_shifted_log_link(link: Any) -> bool:
     tests the property itself rather than a list of class names that a new
     family would have to remember to join.
     """
+    if type(link) is LogLink:
+        return True
+    if type(link) in SHIPPED_LINKS:
+        return False
+    probe = _LOG_LINK_PROBE
+    domain = declared_eta_domain(link)
+    if domain is not None:
+        lo, hi = domain
+        if not (np.all(probe > lo) and np.all(probe < hi)):
+            if math.isfinite(lo) and math.isfinite(hi):
+                span = hi - lo
+                probe = np.linspace(lo + 0.1 * span, hi - 0.1 * span, 7)
+            elif math.isfinite(lo):
+                probe = lo + np.linspace(0.25, 3.25, 7)
+            else:
+                probe = hi - np.linspace(3.25, 0.25, 7)
     try:
-        derivative = np.asarray(link.deriv_inverse(_LOG_LINK_PROBE), dtype=np.float64)
+        derivative = np.asarray(link.deriv_inverse(probe), dtype=np.float64)
     except (AttributeError, TypeError, ValueError, ArithmeticError):
         return False
-    if derivative.shape != _LOG_LINK_PROBE.shape:
+    if derivative.shape != probe.shape:
         return False
-    return bool(np.allclose(derivative, np.exp(_LOG_LINK_PROBE), rtol=1.0e-10, atol=0.0))
+    return bool(np.allclose(derivative, np.exp(probe), rtol=1.0e-10, atol=0.0))
