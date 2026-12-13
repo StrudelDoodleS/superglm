@@ -4268,3 +4268,132 @@ def test_null_search_permutation_invariance_one_sided_domain_and_no_double_grid_
         weight_semantics="frequency",
     ).fit(pd.DataFrame(index=range(n7)), y7, offset=o7)
     assert call_count[0] < 450
+
+
+def test_bounded_power_cancellation_wide_one_sided_polish_and_double_rounded_sliver() -> None:
+    """Round 22 P2 #4/#6/#7: bounded PowerLink cancellation guard, wide one-sided polish, and doubly rounded Logit sliver."""
+    from superglm import Numeric
+
+    # Round 22 P2 #4: two-sided bounded PowerLink retains the mean(|y|) cancellation guard.
+    class CapPower(PowerLink):
+        eta_domain = (0.0, 10.0)
+
+    X3 = pd.DataFrame({"x": [-1.0, 0.0, 1.0]})
+    y3 = np.array([1.0, 1.0, -2.0])
+    m_unbounded = SuperGLM(
+        family="gaussian",
+        link=PowerLink(0.025),
+        features={"x": Numeric()},
+        selection_penalty=0.0,
+    ).fit(X3, y3)
+    m_cap = SuperGLM(
+        family="gaussian",
+        link=CapPower(0.025),
+        features={"x": Numeric()},
+        selection_penalty=0.0,
+    ).fit(X3, y3)
+    assert m_cap.result.converged
+    assert m_cap.result.deviance == pytest.approx(m_unbounded.result.deviance, rel=1e-9)
+
+    # Round 22 P2 #6: wide one-sided SqrtLink null search polishes to exact optimum.
+    X2 = pd.DataFrame(index=range(2))
+    y5 = np.array([1.0, 1e14])
+    off5 = np.array([0.0, 1e7])
+    w5 = np.array([1.0, 2.0])
+    lk5 = SqrtLink()
+    lk5.eta_domain = (-1e6, np.inf)  # type: ignore[attr-defined]
+    m5 = SuperGLM(family="gaussian", link=lk5, features={}, selection_penalty=0.0).fit(
+        X2, np.array([1.0, 2.0])
+    )
+    assert float(m5.metrics(X2, y5, offset=off5, sample_weight=w5).null_deviance) == pytest.approx(
+        1.0, rel=1e-9
+    )
+
+    # Round 22 P2 #7: simultaneously rounded two-sided Logit domain walls find the feasible sliver.
+    lk6 = LogitLink()
+    lk6.eta_domain = (-1e14 + 0.96875, 1e16 + 2.0)  # type: ignore[attr-defined]
+    X6 = pd.DataFrame(index=range(6))
+    y6 = np.array([0.0, 1.0, 1.0, 1.0, 0.0, 1.0])
+    m6 = SuperGLM(family="binomial", link=lk6, features={}, selection_penalty=0.0).fit(
+        X6, y6, offset=np.full(6, -0.3)
+    )
+    off6 = np.array([-1e14, 0.0, 0.0, 0.0, 0.0, 1e16])
+    eta6 = 1.0 + off6
+    expected6 = float(2.0 * np.logaddexp(0.0, (1.0 - 2.0 * y6) * eta6).sum())
+    assert float(m6.metrics(X6, y6, offset=off6).null_deviance) == pytest.approx(
+        expected6, rel=1e-9
+    )
+
+
+@pytest.mark.pins_behaviour
+def test_steep_power_wall_escape_numeric_start_and_fsum_cut_order() -> None:
+    """Pin Round 22 P1 #2/#3 and P2 #5 behaviours against regressions introduced on d05c715b0.
+
+    Pins that (1) steep fractional PowerLink(0.001/0.002) with wide offsets escapes
+    working-weight overflow via wall-adjacent shift-invariant starts, (2) ordinary
+    Gaussian PowerLink(0.5) feature fits prefer the non-exploding bottom-aligned start
+    and converge instead of hitting step_rejected, and (3) SqrtLink cut-weight
+    aggregation uses math.fsum so equal-offset row permutations produce bit-identical
+    null deviances. All three pass on origin/master and failed on d05c715b0.
+    """
+    from superglm import Numeric
+
+    # Round 22 P1 #2: steep fractional power with wide offset escapes working-weight overflow.
+    X2 = pd.DataFrame(index=range(2))
+    y1 = np.array([0.1, 1.5])
+    for pwr in (0.001, 0.002):
+        for shift in (0.0, 0.001):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                m1 = SuperGLM(
+                    family="gaussian", link=PowerLink(pwr), features={}, selection_penalty=0.0
+                ).fit(X2, y1, offset=np.array([-1.0, 0.0]) + shift)
+            assert m1.result.converged
+            assert m1.result.deviance == pytest.approx(0.01, rel=1e-9)
+
+    # Round 22 P1 #3: Gaussian PowerLink(0.5) Numeric fit converges across penalties and shifts.
+    X4 = pd.DataFrame({"x": [-1.0, 0.0, 1.0, 0.0]})
+    y2 = np.array([1.0, 3.0, -1.0, 1.0])
+    for penalty in (0.0, 1e-6):
+        for shift in (-5.0, 0.0, 5.0):
+            m2 = SuperGLM(
+                family="gaussian",
+                link=PowerLink(0.5),
+                features={"x": Numeric()},
+                selection_penalty=penalty,
+            ).fit(X4, y2, offset=np.array([0.0, 0.0, 0.0, 0.8]) + shift)
+            assert m2.result.converged
+            assert m2.result.deviance == pytest.approx(8.9454809, rel=1e-5)
+
+    # Round 22 P2 #5: equal-offset row permutations yield bit-identical SqrtLink null deviance.
+    d = 0.0016
+    offset4 = np.r_[
+        -d,
+        d,
+        d * np.linspace(0.975, 0.995, 16),
+        -d * np.linspace(0.975, 0.995, 14),
+        np.linspace(-0.047, 0.753, 81),
+        0.5,
+        0.5,
+        [1e-5] * 3,
+    ]
+    y4 = np.zeros_like(offset4)
+    y4[[0, 1, -5]] = 1.0
+    w4 = np.r_[
+        1.0,
+        1.0,
+        np.full(30, 8192.0),
+        np.ones(81),
+        500.0,
+        1500.0,
+        8192.0 * np.array([0.1, 0.34, 0.56]),
+    ]
+    X_ord = pd.DataFrame(index=range(len(y4)))
+    m4 = SuperGLM(family="binomial", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
+        X_ord, y4
+    )
+    w_rev = w4.copy()
+    w_rev[-3:] = w4[-3:][::-1]
+    nd_fwd = float(m4.metrics(X_ord, y4, offset=offset4, sample_weight=w4).null_deviance)
+    nd_rev = float(m4.metrics(X_ord, y4, offset=offset4, sample_weight=w_rev).null_deviance)
+    assert nd_fwd == nd_rev

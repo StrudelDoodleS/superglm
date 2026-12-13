@@ -466,6 +466,7 @@ def interior_start_intercept(
         w_sum = float(np.sum(w_pos))
         with np.errstate(over="ignore", invalid="ignore"):
             abs_sum = float(np.sum(w_pos * np.abs(y_pos), dtype=np.float64))
+            y2_sum = float(np.sum(w_pos * y_pos * y_pos, dtype=np.float64))
         mean_abs_y = (
             abs_sum / w_sum if (w_sum > 0.0 and math.isfinite(abs_sum) and abs_sum > 0.0) else 0.0
         )
@@ -474,9 +475,21 @@ def interior_start_intercept(
         target_ok = math.isfinite(target) and not both_outside(
             np.array([target], dtype=np.float64), np.ones(1, dtype=np.float64)
         )
-        if bounds is None:
-            crushed = not target_ok
-            if target_ok and mean_abs_y > 0.0:
+        # Cancellation guard: if y_bar cancels near a mu=0 boundary (whether the
+        # eta domain is one-sided or two-sided bounded), seed from mean(|y|).
+        with np.errstate(all="ignore"):
+            eta_zero = float(link.link(np.array([0.0], dtype=np.float64))[0])
+        zero_at_boundary = (not math.isfinite(eta_zero)) or both_outside(
+            np.array([eta_zero], dtype=np.float64), np.ones(1, dtype=np.float64)
+        )
+        crushed = False
+        if mean_abs_y > 0.0 and zero_at_boundary:
+            if not target_ok:
+                crushed = (not math.isfinite(raw_lvl)) or bool(np.any(y_pos > 0.0))
+                if bounds is not None and math.isfinite(raw_lvl) and raw_lvl >= float(bounds[1]):
+                    y_bar_pos = float(np.average(y_pos, weights=w_pos))
+                    crushed = (not math.isfinite(y_bar_pos)) or abs(y_bar_pos) < 0.05 * mean_abs_y
+            else:
                 with np.errstate(all="ignore"):
                     mu_lvl = float(
                         working_mean(
@@ -490,22 +503,23 @@ def interior_start_intercept(
                             ),
                         )[0]
                     )
-                crushed = not math.isfinite(mu_lvl) or abs(mu_lvl) < 0.05 * mean_abs_y
-            if crushed and mean_abs_y > 0.0:
-                with np.errstate(all="ignore"):
-                    cand_level = float(link.link(np.atleast_1d(mean_abs_y))[0])
-                    cand_deriv = float(link.deriv_inverse(np.atleast_1d(cand_level))[0])
-                if (
-                    math.isfinite(cand_level)
-                    and math.isfinite(cand_deriv)
-                    and cand_deriv > 0.0
-                    and not both_outside(
-                        np.array([cand_level], dtype=np.float64), np.ones(1, dtype=np.float64)
-                    )
+                crushed = (not math.isfinite(mu_lvl)) or abs(mu_lvl) < 0.05 * mean_abs_y
+        if crushed and mean_abs_y > 0.0:
+            with np.errstate(all="ignore"):
+                cand_level = float(link.link(np.atleast_1d(mean_abs_y))[0])
+            if math.isfinite(cand_level):
+                if not both_outside(
+                    np.array([cand_level], dtype=np.float64), np.ones(1, dtype=np.float64)
                 ):
-                    target = cand_level
-                    target_ok = True
-        elif not target_ok:
+                    with np.errstate(all="ignore"):
+                        cand_deriv = float(link.deriv_inverse(np.atleast_1d(cand_level))[0])
+                    if math.isfinite(cand_deriv) and cand_deriv != 0.0:
+                        target = cand_level
+                        target_ok = True
+                elif bounds is not None:
+                    raw_lvl = cand_level
+                    target_ok = False
+        if not target_ok and bounds is not None:
             with np.errstate(over="ignore"):
                 span_g = float(bounds[1]) - float(bounds[0])
             if math.isfinite(raw_lvl) and math.isfinite(span_g) and span_g > 0.0:
@@ -529,12 +543,67 @@ def interior_start_intercept(
         wmean = float(np.average(carried, weights=w_pos))
         # Candidate shifts are strictly invariant to adding any constant c to offset.
         if bounds is not None and math.isfinite(raw_lvl) and raw_lvl >= float(bounds[1]):
-            cands = (target - cur_top, target - wmean, target - cur_bottom)
+            core_cands: list[float] = [target - cur_top, target - wmean, target - cur_bottom]
         else:
-            cands = (target - cur_bottom, target - wmean, target - cur_top)
+            core_cands = [target - cur_bottom, target - wmean, target - cur_top]
         best_shift: float | None = None
         best_dev = math.inf
-        for shift in cands:
+        primary_shift = core_cands[0]
+        primary_usable = False
+        primary_dev = math.inf
+        for idx, shift in enumerate(core_cands):
+            if not math.isfinite(shift):
+                continue
+            usable, dev_val = _start_usable_deviance(eta + shift)
+            if not usable:
+                continue
+            if idx == 0:
+                primary_usable = True
+                primary_dev = dev_val
+            if dev_val < best_dev:
+                best_dev = dev_val
+                best_shift = shift
+        y2_ref = y2_sum if math.isfinite(y2_sum) else 0.0
+        ref_dev = max(best_dev, y2_ref)
+        if primary_usable and primary_dev <= 10.0 * ref_dev:
+            return float(intercept) + primary_shift
+        if best_shift is not None and (y2_ref == 0.0 or best_dev <= 10.0 * y2_ref):
+            return float(intercept) + best_shift
+        # Overflow / wide-offset escape: when every target-anchored shift leaves
+        # the domain, overflows working weights, or explodes deviance (> 10x ||y||^2),
+        # probe shift-invariant midpoint / wall-adjacent starts.
+        wall_cands: list[float] = []
+        if bounds is None:
+            lo_wall: float | None = None
+            declared = declared_eta_domain(link)
+            if declared is not None and math.isfinite(declared[0]):
+                lo_wall = float(declared[0])
+            if target > 0.0 and both_outside(
+                np.array([0.0], dtype=np.float64), np.ones(1, dtype=np.float64)
+            ):
+                lo_wall = 0.0 if lo_wall is None else max(lo_wall, 0.0)
+            if lo_wall is not None and target > lo_wall:
+                gap_lo = target - lo_wall
+                for frac in (0.5, 1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
+                    wall_cands.append((lo_wall + frac * gap_lo) - cur_bottom)
+            if declared is not None and math.isfinite(declared[1]) and target < float(declared[1]):
+                hi_wall = float(declared[1])
+                gap_hi = hi_wall - target
+                for frac in (0.5, 1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
+                    wall_cands.append((hi_wall - frac * gap_hi) - cur_top)
+        else:
+            wall_cands.append(
+                (0.5 * float(bounds[0]) + 0.5 * float(bounds[1]))
+                - (0.5 * cur_bottom + 0.5 * cur_top)
+            )
+            gap_lo = target - float(bounds[0])
+            gap_hi = float(bounds[1]) - target
+            for frac in (1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
+                if math.isfinite(gap_lo) and gap_lo > 0.0:
+                    wall_cands.append((float(bounds[0]) + frac * gap_lo) - cur_bottom)
+                if math.isfinite(gap_hi) and gap_hi > 0.0:
+                    wall_cands.append((float(bounds[1]) - frac * gap_hi) - cur_top)
+        for shift in wall_cands:
             if not math.isfinite(shift):
                 continue
             usable, dev_val = _start_usable_deviance(eta + shift)
@@ -610,32 +679,16 @@ def interior_start_intercept(
         else:
             target_level = interior_eta(link)
     if bounds is not None:
-        # Two-sided bounded domain: align near target_level on the side approached,
-        # falling back to a 5%-inward wall backoff or symmetric centre only if needed.
+        # Two-sided bounded domain: align near target_level on the side it came
+        # from, or centre symmetrically in (low, high) if a wide offset crowds a wall.
         mid_shift = (0.5 * float(bounds[0]) + 0.5 * float(bounds[1])) - (0.5 * bottom + 0.5 * top)
-        from_top = (math.isfinite(raw_level) and raw_level >= float(bounds[1])) or (
-            top >= float(bounds[1])
-        )
-        if from_top:
-            candidates = [target_level - top, target_level - bottom]
-            if (
-                math.isfinite(span_b)
-                and span_b > 0.0
-                and math.isfinite(raw_level)
-                and raw_level >= float(bounds[1])
-            ):
+        if math.isfinite(raw_level) and raw_level >= float(bounds[1]):
+            candidates = [target_level - top]
+            if math.isfinite(span_b) and span_b > 0.0:
                 candidates.append((float(bounds[1]) - 0.05 * span_b) - top)
-            candidates.append(mid_shift)
+            candidates.extend([mid_shift, target_level - bottom])
         else:
-            candidates = [target_level - bottom, target_level - top]
-            if (
-                math.isfinite(span_b)
-                and span_b > 0.0
-                and math.isfinite(raw_level)
-                and raw_level <= float(bounds[0])
-            ):
-                candidates.append((float(bounds[0]) + 0.05 * span_b) - bottom)
-            candidates.append(mid_shift)
+            candidates = [target_level - bottom, mid_shift, target_level - top]
     else:
         s_lo_shift = target_level - bottom
         s_hi_shift = target_level - top
