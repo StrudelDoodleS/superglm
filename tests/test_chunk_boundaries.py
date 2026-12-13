@@ -479,6 +479,51 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_chunked_support_bincount_2d": (
         "test_support_compression.py::test_agg_by_bin_expands_the_spline_cat_level_in_chunks"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_active_2d_exp_bounds": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_abs_mat_mul": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round29_tensor_cancellation_subnormal_and_scans_regression"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_active_basis_bounds": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_selective_release_and_active_basis_bounds_chunk_memory",
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour",
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_active_column_matched_exp": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pins_behaviour",
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour",
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_active_support_rows": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_bilinear_mantissa_exp_split": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour",
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour",
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_col_pow2_shifts": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_contract_raw_by_bin": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_exact_dot_mantissa_exp": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_has_nonfinite": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_mat_dot_mantissa_exp": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_row_col_nonzero_2d": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_row_abs_max_2d": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_safe_support_mantissa_exp": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
+    ),
     "_group_matrix/_group_matrix_algebra.py::_cross_gram_sparse_ssp": (
         "test_chunk_boundaries_design.py::test_cancellation_sensitive_sparse_grams_sum_every_projected_row_block"
     ),
@@ -492,6 +537,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     ),
     "_group_matrix/_group_matrix_algebra.py::_support_support_raw_cross_expanded": (
         "test_chunk_boundaries_design.py::test_expanded_support_cross_sums_every_row_chunk"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_support_table_bounds": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_reserve_avoids_materializing_supports_and_declines_non_float64"
     ),
     "_group_matrix/_group_matrix_centered.py::_compact_centered_rmatvec": (
         "test_chunk_boundaries_design.py::test_centred_right_hand_sides_sum_every_row_chunk"

@@ -64,6 +64,7 @@ from superglm.distributional.solver.assembly import (
     DenseJointGeometry,
     GroupedGeometryAccumulator,
     _grouped_predictor_plans,
+    layout_pair_factor_exps,
     pass_table_bytes,
     with_formation,
 )
@@ -1148,6 +1149,15 @@ def _channel_peak(*channels: NDArray[np.float64]) -> float:
     return max(max(float(np.max(values)), -float(np.min(values))) for values in channels)
 
 
+def _curvature_channel_peaks(curvature_channel_major: NDArray[np.float64]) -> list[float]:
+    """Per-channel ``max(|curv|)`` without allocating a full-size absolute copy."""
+    if curvature_channel_major.shape[1] == 0:
+        return [0.0] * curvature_channel_major.shape[0]
+    hi = np.max(curvature_channel_major, axis=1)
+    lo = np.min(curvature_channel_major, axis=1)
+    return [float(value) for value in np.maximum(hi, -lo)]
+
+
 def contraction_block_rows(n_observations: int, row_bytes: int | None, chunk_rows: int) -> int:
     """Rows contracted at once: whole likelihood chunks within the contraction allowance.
 
@@ -1462,12 +1472,42 @@ def assemble_chunked_geometry(
         else stack[n_channels : joint.n_inputs]
     )
 
-    def keep_tables_in_range(rows: int, peak: float) -> None:
-        peak = max(summed[1], peak)
-        if (summed[0] + rows) * peak > _BLOCK_SUM_LIMIT:
+    block_pair_exps = (
+        layout_pair_factor_exps(layout, panels) if joint is None and block_rows > chunk_rows else {}
+    )
+    channel_peaks = [0.0] * n_channels
+
+    def _sum_exceeds_limit(rows: int, peak: float, factor_exp: int = 0) -> bool:
+        if rows <= 0 or peak <= 0.0:
+            return False
+        if not math.isfinite(peak):
+            return True
+        rm, re = math.frexp(float(rows))
+        pm, pe = math.frexp(peak)
+        m, e = math.frexp(rm * pm)
+        prod_exp = re + pe + e
+        # Exact check for rows * peak > 2**1000 without float64 overflow.
+        if prod_exp > 1001 or (prod_exp == 1001 and m > 0.5):
+            return True
+        return prod_exp + factor_exp > 1023 or (prod_exp + factor_exp == 1023 and m > 0.5)
+
+    def keep_tables_in_range(rows: int, peak: float, curv_peaks: list[float]) -> None:
+        if not math.isfinite(peak) or peak > summed[1]:
+            summed[1] = peak
+        next_rows = int(summed[0]) + rows
+        for c, c_peak in enumerate(curv_peaks):
+            if not math.isfinite(c_peak) or c_peak > channel_peaks[c]:
+                channel_peaks[c] = c_peak
+        if _sum_exceeds_limit(next_rows, summed[1], 0):
             accumulator.release_tables()
-        summed[0] += rows
-        summed[1] = peak
+        elif tables is not None and not tables.empty:
+
+            def _should_release(key: tuple[int, ...], factor_exp: int) -> bool:
+                return _sum_exceeds_limit(next_rows, channel_peaks[key[0]], factor_exp)
+
+            if tables.has_exceeding(_should_release):
+                accumulator.release_tables(_should_release)
+        summed[0] = next_rows
 
     def row_plans(start: int, stop: int):
         if start == 0 and stop == n_observations and not packed:
@@ -1513,12 +1553,39 @@ def assemble_chunked_geometry(
             return
         # Channels at the edge of float64's range keep the group routes, in their score layout.
         block_score = score[:filled] if joint is None else score[:, :filled].T
-        if tables is not None or filled > chunk_rows:
-            peak = _channel_peak(block_score, curvature[:, :filled])
-            if tables is not None:
-                keep_tables_in_range(filled, peak)
-            if filled > chunk_rows and filled * peak > _BLOCK_SUM_LIMIT:
-                step = chunk_rows
+        split_pairs: set[tuple[int, int, int]] = set()
+        if (tables is not None and not tables.empty) or filled > chunk_rows:
+            curv_slice = curvature[:, :filled]
+            peak = _channel_peak(block_score, curv_slice)
+            curv_peaks = _curvature_channel_peaks(curv_slice)
+            if tables is not None and not tables.empty:
+                keep_tables_in_range(filled, peak, curv_peaks)
+            if filled > chunk_rows:
+                if _sum_exceeds_limit(filled, peak, 0):
+                    step = chunk_rows
+                elif block_pair_exps:
+                    split_pairs = {
+                        key
+                        for key, p_exp in block_pair_exps.items()
+                        if (tables is None or not tables.keeps(key))
+                        and _sum_exceeds_limit(filled, curv_peaks[key[0]], p_exp)
+                    }
+        if split_pairs:
+            accumulator.add_block(
+                row_plans(start, stop),
+                block_score,
+                curvature[:, :filled],
+                beside=formation_task(start, stop, curvature[:, :filled].T),
+                skip_pairs=frozenset(split_pairs),
+            )
+            ordered_pairs = sorted(split_pairs)
+            for piece in range(start, stop, chunk_rows):
+                end = min(piece + chunk_rows, stop)
+                piece_plans = row_plans(piece, end)
+                rows = slice(piece - start, end - start)
+                for key in ordered_pairs:
+                    accumulator.add_pair_block(piece_plans, key, curvature[key[0], rows])
+            return
         for piece in range(start, stop, step):
             end = min(piece + step, stop)
             plans = row_plans(piece, end)
@@ -1549,9 +1616,11 @@ def assemble_chunked_geometry(
         for chunk in iterator:
             length = len(chunk.score_eta)
             if per_chunk:
-                if tables is not None:
+                if tables is not None and not tables.empty:
                     keep_tables_in_range(
-                        length, _channel_peak(chunk.score_eta, chunk.curvature_packed)
+                        length,
+                        _channel_peak(chunk.score_eta, chunk.curvature_packed),
+                        _curvature_channel_peaks(chunk.curvature_packed.T),
                     )
                 accumulator.add_block(
                     row_plans(position, position + length),

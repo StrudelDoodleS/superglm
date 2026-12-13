@@ -88,7 +88,11 @@ class OrdinaryPanelGroupMatrix(DenseGroupMatrix):
     (``_cross_gram``). A plain dense group otherwise.
     """
 
-    __slots__ = ()
+    __slots__ = ("_column_upper_bound",)
+
+    def __init__(self, M: NDArray, *, column_upper_bound: int | None = None):
+        super().__init__(M)
+        self._column_upper_bound = column_upper_bound
 
 
 class SparseGroupMatrix:
