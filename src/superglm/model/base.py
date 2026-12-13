@@ -798,10 +798,18 @@ def outside_mean_range(
     capped = _at_band_end(model, mu)
     if not np.any(capped):
         return capped
+    eta_arr = np.asarray(eta, dtype=np.float64)
+    outside_domain = outside_eta_domain(model._link)
+    if outside_domain is not None:
+        capped = capped & ~outside_domain(eta_arr)
+        if not np.any(capped):
+            return capped
     domain = mean_domain(model._distribution)
-    mean = _raw_mean(model, eta)
     lower = 0.0 if domain.positive else -np.inf
-    return capped & ((mean > domain.upper) | (mean < lower))
+    out = np.zeros(capped.shape, dtype=bool)
+    mean = _raw_mean(model, eta_arr[capped])
+    out[capped] = (mean > domain.upper) | (mean < lower)
+    return out
 
 
 def _capped_mean_warning(

@@ -1276,13 +1276,36 @@ class ModelMetrics:
                 return log(a[rows]), log(b[rows]), log(at_or_above), log(above)
 
         elif isinstance(self._family, NegativeBinomial):
-            theta = self._family.theta
-            p_nb = theta / (mu + theta)
+            theta = float(self._family.theta)
             count = np.round(w * y) if prior else np.round(y)
             saturated = ~np.isfinite(count)
-            n_param = np.broadcast_to(w * theta if prior else theta, y.shape)
-            a = nbinom.cdf(count - 1, n=n_param, p=p_nb)
-            b = nbinom.cdf(count, n=n_param, p=p_nb)
+            w_eff = np.broadcast_to(w if prior else 1.0, y.shape)
+            n_param = np.broadcast_to(w_eff * theta, y.shape)
+            lam_nb = w_eff * mu
+            # When mu < 1e-10 * theta, 1 - p = mu / (mu + theta) cancels inside
+            # p = theta / (mu + theta), while NB2(w mu, w theta) agrees with
+            # Poisson(w mu) to > 10 digits.
+            pois_limit = mu < 1e-10 * theta
+            if bool(np.any(pois_limit)):
+                a = np.empty_like(mu, dtype=np.float64)
+                b = np.empty_like(mu, dtype=np.float64)
+                a[pois_limit] = poisson.cdf(count[pois_limit] - 1, lam_nb[pois_limit])
+                b[pois_limit] = np.maximum(
+                    a[pois_limit], poisson.cdf(count[pois_limit], lam_nb[pois_limit])
+                )
+                if bool(np.any(~pois_limit)):
+                    p_nb = theta / (mu[~pois_limit] + theta)
+                    a[~pois_limit] = nbinom.cdf(
+                        count[~pois_limit] - 1, n=n_param[~pois_limit], p=p_nb
+                    )
+                    b[~pois_limit] = np.maximum(
+                        a[~pois_limit],
+                        nbinom.cdf(count[~pois_limit], n=n_param[~pois_limit], p=p_nb),
+                    )
+            else:
+                p_nb = theta / (mu + theta)
+                a = nbinom.cdf(count - 1, n=n_param, p=p_nb)
+                b = np.maximum(a, nbinom.cdf(count, n=n_param, p=p_nb))
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
@@ -1290,17 +1313,21 @@ class ModelMetrics:
             # mean far below theta, theta / (mu + theta) rounds to 1 and SciPy's sf to 0.
             x_nb = mu / (mu + theta)
 
-            def nb_survival(k, size, x):
+            def nb_survival(k, size, x, lam, use_pois):
                 with np.errstate(invalid="ignore"):
-                    return np.where(k < 0.0, 1.0, special.betainc(k + 1.0, size, x))
+                    nb_sf = np.where(k < 0.0, 1.0, special.betainc(k + 1.0, size, x))
+                    if bool(np.any(use_pois)):
+                        return np.where(use_pois, np.where(k < 0.0, 1.0, poisson.sf(k, lam)), nb_sf)
+                    return nb_sf
 
             def tails(rows):
                 k, size, x = count[rows], n_param[rows], x_nb[rows]
+                lam, use_pois = lam_nb[rows], pois_limit[rows]
                 return (
                     log(a[rows]),
                     log(b[rows]),
-                    log(nb_survival(k - 1, size, x)),
-                    log(nb_survival(k, size, x)),
+                    log(nb_survival(k - 1, size, x, lam, use_pois)),
+                    log(nb_survival(k, size, x, lam, use_pois)),
                 )
 
         elif isinstance(self._family, Gamma):

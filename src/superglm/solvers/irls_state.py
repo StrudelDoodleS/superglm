@@ -153,13 +153,15 @@ def _evaluate_irls_state(
     eta = working_eta(family, link, eta_unclipped, weights)
     outside_domain = outside_eta_domain(link)
     carried = np.asarray(weights, dtype=np.float64) > 0.0
+    bad_domain = (
+        outside_domain(eta_unclipped) & outside_domain(eta) if outside_domain is not None else None
+    )
     domain_bad = (
-        outside_domain is not None
-        and bool(np.any(carried))
-        and bool(np.any(outside_domain(eta) & carried))
+        bad_domain is not None and bool(np.any(carried)) and bool(np.any(bad_domain & carried))
     )
     if domain_bad:
-        eta = np.where(outside_domain(eta), interior_eta(link), eta)
+        assert bad_domain is not None
+        eta = np.where(bad_domain, interior_eta(link), eta)
         mu = np.full(eta_unclipped.shape, np.nan, dtype=np.float64)
         if eta_clock is not None:
             eta_clock(time.perf_counter() - started)

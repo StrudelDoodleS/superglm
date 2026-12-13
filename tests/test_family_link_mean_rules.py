@@ -2717,3 +2717,167 @@ def test_overridden_log_link_clip_warnings_report_1e15_lower_floor() -> None:
     assert m_fit.result.termination_reason == "clip_held"
     conv_msgs = [str(w.message) for w in w_fit if issubclass(w.category, ConvergenceWarning)]
     assert conv_msgs and "1e-15" in conv_msgs[0] and "below 1e-7" not in conv_msgs[0]
+
+
+def test_nonfinite_domain_rejection_vetoes_false_convergence_for_raw_power_and_eta_domain() -> None:
+    """Round 8 P1 #1: Nonfinite/domain-rejected trial halving vetoes premature convergence stops."""
+    from superglm.diagnostics.convergence import ConvergenceWarning
+
+    class RawPower(PowerLink):
+        def clip_eta(self, eta):
+            return eta
+
+    X = pd.DataFrame({"x": np.repeat([-1.0, 1.0], 3)})
+    y_power = np.repeat([1.0, -0.5], 3)
+    with warnings.catch_warnings(record=True) as w_a:
+        warnings.simplefilter("always")
+        m_a = SuperGLM(
+            family="gaussian",
+            link=RawPower(0.5),
+            features={"x": Numeric()},
+            selection_penalty=0.0,
+        ).fit(X, y_power, record_diagnostics=True)
+    assert np.all(m_a._predict_eta_raw_exact(X) > 0.0)
+    assert not m_a.result.converged
+    assert any(issubclass(w.category, ConvergenceWarning) for w in w_a)
+
+    link_p = LogLink()
+    link_p.eta_domain = (-0.5, 0.5)  # type: ignore[attr-defined]
+    y_pois = np.repeat([1.0, 2.0], 3)
+    with warnings.catch_warnings(record=True) as w_b:
+        warnings.simplefilter("always")
+        m_b = SuperGLM(
+            family="poisson",
+            link=link_p,
+            features={"x": Numeric()},
+            selection_penalty=0.0,
+        ).fit(X, y_pois, record_diagnostics=True)
+    raw_eta_b = m_b._predict_eta_raw_exact(X)
+    assert np.all((raw_eta_b > -0.5) & (raw_eta_b < 0.5))
+    assert not m_b.result.converged
+    assert any(issubclass(w.category, ConvergenceWarning) for w in w_b)
+
+
+def test_eta_domain_checked_against_unclipped_eta_for_deep_tail_links() -> None:
+    """Round 8 P2 #2: ``declared_eta_domain`` is checked against ``eta_unclipped``, not ``clip_eta(eta)``."""
+    X = pd.DataFrame(index=range(2))
+    y = np.array([1.0, 0.0])
+    w = np.array([1.0, 1e10])
+
+    for cls in (LogitLink, CloglogLink):
+        link = cls()
+        link.eta_domain = (-30.0, -20.0)  # type: ignore[attr-defined]
+        model = SuperGLM(
+            family="binomial",
+            link=link,
+            features={},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(X, y, sample_weight=w)
+        assert model.result.converged
+        assert float(model._predict_eta_raw_exact(X)[0]) == pytest.approx(-23.02585, abs=1e-4)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pred_out = model.predict(pd.DataFrame(index=range(1)), offset=np.array([-50.0]))
+        assert np.isnan(pred_out[0])
+
+
+def test_restricted_tail_rows_null_model_uses_exact_tail_deviance() -> None:
+    """Round 8 P2 #3: Domain-restricted ``tail_rows`` null models evaluate exact tail deviance."""
+    link = LogitLink()
+    link.eta_domain = (-50.0, 1.0)  # type: ignore[attr-defined]
+    X = pd.DataFrame(index=range(2))
+    y = np.array([1.0, 0.0])
+    model = SuperGLM(family="binomial", link=link, features={}, selection_penalty=0.0).fit(X, y)
+    met = model.metrics(X, y, offset=np.array([-20.0, 0.0]))
+    assert float(met.null_deviance) == pytest.approx(40.62652339, rel=1e-6)
+
+
+def test_no_offset_null_shortcut_respects_stabilization_and_mean_space() -> None:
+    """Round 8 P2 #4: No-offset null shortcut checks ``clip_eta`` stabilization and link round-trip."""
+    X = pd.DataFrame(index=range(2))
+    y_bin = np.array([1.0, 0.0])
+    w_bin = np.array([1.0, 199.0])
+    m_bin = SuperGLM(
+        family="binomial",
+        link=PowerLink(6),
+        features={},
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+    ).fit(X, y_bin)
+    null_none = float(m_bin.metrics(X, y_bin, sample_weight=w_bin).null_deviance)
+    null_eps = float(
+        m_bin.metrics(X, y_bin, sample_weight=w_bin, offset=np.array([1e-18, 1e-18])).null_deviance
+    )
+    assert null_none == pytest.approx(13.21037404, rel=1e-6)
+    assert null_none == pytest.approx(null_eps, rel=1e-8)
+
+    m_gaus = SuperGLM(family="gaussian", link=PowerLink(2), features={}, selection_penalty=0.0).fit(
+        X, np.array([1.0, 2.0])
+    )
+    met_gaus = m_gaus.metrics(X, np.array([-1.0, -2.0]))
+    assert np.all(met_gaus._null_mu > 0.0)
+    assert float(met_gaus.null_deviance) == pytest.approx(5.0, abs=1e-2)
+
+
+def test_nb_pit_cdf_uses_poisson_limit_when_p_approaches_one() -> None:
+    """Round 8 P2 #5: NegativeBinomial PIT/CDF avoids ``p -> 1`` cancellation via the Poisson limit."""
+    from scipy.stats import poisson
+
+    from superglm.distributions import NegativeBinomial
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X_fit = pd.DataFrame(index=range(10))
+    y_fit = np.ones(10)
+    model = SuperGLM(family=NegativeBinomial(theta=1e6), features={}, selection_penalty=0.0).fit(
+        X_fit, y_fit
+    )
+    X_ho = pd.DataFrame(index=range(1))
+    rows = glm_residual_rows(
+        model,
+        X_ho,
+        np.array([1e-10]),
+        sample_weight=np.array([1e12]),
+        offset=np.log(np.array([1e-10])),
+    )
+    rep = glm_null_replicates(model, X_ho, rows, n_draws=39, seed=42, parameter_uncertainty=False)
+    lo = poisson.cdf(rep.totals[:, 0] - 1.0, 100.0)
+    hi = poisson.cdf(rep.totals[:, 0], 100.0)
+    assert np.all((rep.pit[:, 0] >= lo - 1e-12) & (rep.pit[:, 0] <= hi + 1e-12))
+
+
+def test_outside_mean_range_does_not_call_inverse_outside_eta_domain() -> None:
+    """Round 8 P2 #6: ``outside_mean_range`` masks ``eta_domain`` before calling custom ``link.inverse``."""
+
+    class GuardedExpm1(LogLink):
+        eta_domain = (-2.0, 2.0)
+
+        def link(self, mu):
+            return np.log1p(mu)
+
+        def inverse(self, eta):
+            arr = np.asarray(eta, dtype=np.float64)
+            if np.any(np.abs(arr) >= 2.0):
+                raise AssertionError(f"inverse called outside (-2, 2): {arr}")
+            return np.expm1(arr)
+
+        def deriv(self, mu):
+            return 1.0 / (1.0 + mu)
+
+        def deriv_inverse(self, eta):
+            return np.exp(eta)
+
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([1.0, 0.0])
+    model = SuperGLM(
+        family="binomial", link=GuardedExpm1(), features={}, selection_penalty=0.0
+    ).fit(X2, y2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pred = model.predict(X2, offset=np.array([-1.0, 3.0]))
+        met = model.metrics(
+            X2, y2, sample_weight=np.array([1.0, 0.0]), offset=np.array([-1.0, 3.0])
+        )
+    assert pred[0] == pytest.approx(1e-15, rel=1e-12)
+    assert np.isnan(pred[1])
+    assert np.isfinite(met.deviance)

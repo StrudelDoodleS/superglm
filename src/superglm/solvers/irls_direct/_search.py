@@ -559,7 +559,12 @@ class _IRLSDirectTrialSearch:
             )
         fit.proposal_state = proposal
         fit.step_rejected = step_rejected
-        fit.domain_guard_rejected = bool(domain_rejected)
+        nonfinite_rejected = any(
+            not _state_is_finite(cand)
+            for alpha, cand in trial_cache.items()
+            if step_rejected or alpha > decision.alpha
+        )
+        fit.domain_guard_rejected = bool(domain_rejected or nonfinite_rejected)
         fit.representability_guard_rejected = bool(
             rep_rejected
             or (

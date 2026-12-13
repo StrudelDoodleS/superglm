@@ -413,7 +413,7 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
             return raw, None
         eta = working_eta(distribution, link, raw, weights)
         if outside is not None:
-            bad = outside(eta)
+            bad = outside(raw)
             if np.any(bad & carried):
                 return eta, None
             if np.any(bad):
@@ -529,11 +529,19 @@ def _compute_null_mu(
         y_bar = float(clip_working_mu(np.asarray(y_bar), distribution, link))
 
     if not has_offset:
-        if violates is None:
-            return np.full(len(y), y_bar)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            eta_null = float(link.link(np.atleast_1d(y_bar))[0])
-        if np.isfinite(eta_null) and not violates(np.full(len(y), eta_null), weights):
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
+            eta_arr = np.asarray(link.link(np.atleast_1d(y_bar)), dtype=np.float64)
+            eta_null = float(eta_arr[0])
+            eta_vec = np.full(len(y), eta_null, dtype=np.float64)
+            stable_eta = stabilize_eta(eta_arr, link)
+            roundtrip = float(working_mean(distribution, link, stable_eta)[0])
+        if (
+            np.isfinite(eta_null)
+            and (violates is None or not violates(eta_vec, weights))
+            and np.array_equal(stable_eta, eta_arr)
+            and np.isfinite(roundtrip)
+            and math.isclose(roundtrip, y_bar, rel_tol=1e-7, abs_tol=1e-12)
+        ):
             return np.full(len(y), y_bar)
         offset = np.zeros(len(y), dtype=np.float64)
 
@@ -551,7 +559,7 @@ def _compute_null_mu(
             return np.full(len(y), np.nan, dtype=np.float64)
         eta = working_eta(distribution, link, raw, weights)
         if outside is not None:
-            bad = outside(eta)
+            bad = outside(raw)
             if np.any(bad & carried_mask):
                 return np.full(len(y), np.nan, dtype=np.float64)
             if np.any(bad):
@@ -730,18 +738,77 @@ def _null_state(
     clip holds at it are read there.  Every other fit, and such a fit whose
     null model has no finite intercept, keeps ``_compute_null_mu``.
     """
-    if likelihood_rows:
-        from superglm._family_link import pair_of
+    from superglm._family_link import pair_of
+    from superglm.links import declared_eta_domain
+
+    pair = pair_of(distribution, link)
+    dom = declared_eta_domain(link)
+    if likelihood_rows or (pair.tail_rows and dom is not None):
+        from superglm.solvers.irls_state import working_eta
 
         null_eta = likelihood_null_eta(distribution, link, y, weights, offset)
-        violates = pair_of(distribution, link).predictor_violation
+        violates = pair.predictor_violation
         if null_eta is not None and (violates is None or not violates(null_eta, weights)):
-            from superglm.solvers.irls_state import working_eta
-
             null_mu = clip_mu(
                 link.inverse(working_eta(distribution, link, null_eta, weights)), distribution
             )
             return null_mu, held_likelihood_rows(distribution, link, y, null_eta)
+        if pair.tail_rows and dom is not None and violates is not None:
+            carried = np.asarray(weights, dtype=np.float64) > 0.0
+            if np.any(carried):
+                offset_arr = (
+                    np.zeros(len(y), dtype=np.float64)
+                    if offset is None
+                    else np.asarray(offset, dtype=np.float64)
+                )
+                off_c = offset_arr[carried]
+                off_min = float(np.min(off_c))
+                off_max = float(np.max(off_c))
+                b_lo = float(dom[0]) - off_min
+                b_hi = float(dom[1]) - off_max
+                if not (b_lo < b_hi):
+                    from superglm.diagnostics.convergence import warn_null_model_infeasible
+
+                    warn_null_model_infeasible(type(link).__name__, float(np.ptp(off_c)))
+                    return np.full(len(y), np.nan, dtype=np.float64), None
+                from superglm.solvers.clip_rows import tail_rows
+
+                span = b_hi - b_lo
+                b_opt: float | None = None
+                if null_eta is not None:
+                    b_star = float(null_eta[0] - offset_arr[0])
+                    if b_star <= b_lo and np.isfinite(b_lo):
+                        step = min(1e-12 * max(1.0, abs(b_lo), abs(off_min)), 0.25 * span)
+                        b_opt = max(float(np.nextafter(b_lo, np.inf)), b_lo + step)
+                    elif b_star >= b_hi and np.isfinite(b_hi):
+                        step = min(1e-12 * max(1.0, abs(b_hi), abs(off_max)), 0.25 * span)
+                        b_opt = min(float(np.nextafter(b_hi, -np.inf)), b_hi - step)
+                else:
+                    if np.isfinite(b_lo) and np.isfinite(b_hi):
+                        b_mid = 0.5 * (b_lo + b_hi)
+                    elif np.isfinite(b_lo):
+                        b_mid = b_lo + 1.0
+                    elif np.isfinite(b_hi):
+                        b_mid = b_hi - 1.0
+                    else:
+                        b_mid = 0.0
+                    score_mid = float(
+                        np.sum(weights[carried] * tail_rows(link, y[carried], b_mid + off_c)[1])
+                    )
+                    if score_mid > 0.0 and np.isfinite(b_hi):
+                        step = min(1e-12 * max(1.0, abs(b_hi), abs(off_max)), 0.25 * span)
+                        b_opt = min(float(np.nextafter(b_hi, -np.inf)), b_hi - step)
+                    elif score_mid < 0.0 and np.isfinite(b_lo):
+                        step = min(1e-12 * max(1.0, abs(b_lo), abs(off_min)), 0.25 * span)
+                        b_opt = max(float(np.nextafter(b_lo, np.inf)), b_lo + step)
+                if b_opt is not None:
+                    cand_eta = b_opt + offset_arr
+                    if not violates(cand_eta, weights):
+                        null_mu = clip_mu(
+                            link.inverse(working_eta(distribution, link, cand_eta, weights)),
+                            distribution,
+                        )
+                        return null_mu, held_likelihood_rows(distribution, link, y, cand_eta)
     null_mu = _compute_null_mu(
         y, weights, offset, distribution, link, weight_semantics=weight_semantics
     )
