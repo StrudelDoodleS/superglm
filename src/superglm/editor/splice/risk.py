@@ -107,8 +107,11 @@ def _view(session: Any) -> SpliceModelView:
 def exceedance_link_spec(link: Any) -> dict[str, Any] | None:
     """The chance above's link as the browser reads it (``SpliceExceedanceLink``); None for
     a link it does not invert."""
-    from superglm.links import NegativeBinomialLink, PowerLink
+    from superglm._family_link import _has_instance_override
+    from superglm.links import SHIPPED_LINKS, NegativeBinomialLink, PowerLink
 
+    if _has_instance_override(link) or type(link) not in SHIPPED_LINKS:
+        return None
     if type(link) is PowerLink:
         return {"kind": "power", "power": float(link.power)}
     if type(link) is NegativeBinomialLink:

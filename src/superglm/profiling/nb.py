@@ -31,7 +31,6 @@ from scipy.special import digamma
 
 from superglm._roundoff import EPS
 from superglm.distributions import NegativeBinomial, clip_mu, weighted_log_likelihood
-from superglm.links import stabilize_eta
 from superglm.model.base import model_has_lambda1_targets, resolve_selection_penalty_for_fit
 from superglm.model.fit_ops import (
     _reject_monotone_fit_conflicts,
@@ -320,7 +319,14 @@ class _MeanFit:
             compute_rank_info=False,
         )
         self.warm_beta, self.warm_intercept = result.beta, result.intercept
-        eta = stabilize_eta(linear_predictor(model._dm, result, self.offset), model._link)
+        from superglm.solvers.irls_state import working_eta
+
+        eta = working_eta(
+            model._distribution,
+            model._link,
+            linear_predictor(model._dm, result, self.offset),
+            self.w,
+        )
         return clip_mu(model._link.inverse(eta), model._distribution)
 
 

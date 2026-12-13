@@ -852,16 +852,16 @@ def final_mode_weak_slopes(
     penalties: Sequence | None,
 ) -> NDArray:
     """The §3.9 weak test at a fit's final mode, from its Fisher rows (``mode_score.weakly_identified_mask``)."""
-    from superglm.distributions import clip_mu
-    from superglm.links import stabilize_eta
+    from superglm._family_link import working_mean
     from superglm.solvers.clip_rows import likelihood_information, on_likelihood_rows
+    from superglm.solvers.irls_state import working_eta
     from superglm.solvers.mode_score import linear_predictor, weakly_identified_mask
     from superglm.solvers.working_rows import fisher_working_weights
 
     weights = np.asarray(sample_weight, dtype=np.float64)
     eta_unclipped = linear_predictor(dm, result, offset_arr)
-    eta = stabilize_eta(eta_unclipped, link)
-    mu = clip_mu(link.inverse(eta), distribution)
+    eta = working_eta(distribution, link, eta_unclipped, weights)
+    mu = working_mean(distribution, link, eta)
     fisher = fisher_working_weights(
         distribution=distribution, link=link, mu=mu, eta=eta, sample_weight=weights
     )

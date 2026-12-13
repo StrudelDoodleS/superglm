@@ -71,7 +71,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import Link, LogLink, between_walls
+from superglm.links import Link, LogLink, between_walls, compiled_link_eligible
 
 
 def _tweedie_variance(
@@ -1163,6 +1163,7 @@ class TweedieLSS(TweediePredictors):
             and type(links[0]) is LogLink
             and type(links[1]) is LogLink
             and type(links[2]) is BoundedPowerLink
+            and all(compiled_link_eligible(link) for link in links)
             and self.power_lower <= links[2].lower
             and links[2].upper <= self.power_upper
         )

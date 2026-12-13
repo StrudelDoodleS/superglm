@@ -28,14 +28,11 @@ from superglm.distributions import (
     NegativeBinomial,
     Poisson,
     Tweedie,
-    clip_mu,
 )
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
-    IdentityLink,
     LogLink,
     _own_deriv4_inverse,
-    stabilize_eta,
 )
 from superglm.reml.penalty_algebra import (
     penalty_component_magnitude_matvec,
@@ -616,11 +613,12 @@ def stopped_on_iteration_budget(result: Any, link: Any = None) -> bool:
 
     True for ``"max_iter"``, ``"step_rejected"`` and ``"score_stagnated"``:
     an uncertified mode the caller discloses as not converged, never refuses.
-    So is ``"mean_space_boundary"`` under the identity ``link``: its step
-    halving keeps every binomial mean inside (0, 1), so the state is finite.
+    So is ``"mean_space_boundary"`` for any non-``LogLink`` ``link`` (identity,
+    power, inverse, inverse-squared, square-root, negative binomial): its step
+    halving keeps every binomial mean inside ``(0, 1)``, so the state is finite.
     The log link's search restores an interior mode instead
     (``optimize_direct_reml``); its final refit publishes the boundary as the
-    identity link's does (``finalize_reml_fit``). ``"clip_held"`` is one of
+    other links' do (``finalize_reml_fit``). ``"clip_held"`` is one of
     the loop's own exits renamed for a row the working clip holds against its
     outcome (``solvers.clip_rows``): a finite state, disclosed the same way.
     Every other termination reason is something the mode score cannot judge
@@ -631,7 +629,11 @@ def stopped_on_iteration_budget(result: Any, link: Any = None) -> bool:
         "step_rejected",
         "score_stagnated",
         "clip_held",
-    ) or (result.termination_reason == "mean_space_boundary" and isinstance(link, IdentityLink))
+    ) or (
+        result.termination_reason == "mean_space_boundary"
+        and link is not None
+        and not isinstance(link, LogLink)
+    )
 
 
 class ObservedGeometryInfeasibleError(ValueError):
@@ -1058,8 +1060,12 @@ def build_observed_reml_geometry(
     if not np.isfinite(result.intercept):
         raise ObservedGeometryInfeasibleError("result.intercept must be finite")
 
+    from superglm.solvers.irls_state import working_eta
+
     eta_unclipped = linear_predictor(dm, result, offset_arr)
-    eta = stabilize_eta(eta_unclipped, link)
+    eta = working_eta(distribution, link, eta_unclipped, sample_weight)
+    from superglm._family_link import clip_working_mu
+
     mu = link.inverse(eta)
     # A binomial/log mode certified on the model's own score
     # (``mean_space_true_mode``) is read at the unclipped mean; only its
@@ -1067,9 +1073,9 @@ def build_observed_reml_geometry(
     if getattr(result, "mean_space_true_mode", False):
         held = ~(np.asarray(sample_weight, dtype=np.float64) > 0.0)
         if np.any(held):
-            mu = np.where(held, clip_mu(mu, distribution), mu)
+            mu = np.where(held, clip_working_mu(mu, distribution, link), mu)
     else:
-        mu = clip_mu(mu, distribution)
+        mu = clip_working_mu(mu, distribution, link)
     observed_w, weight_derivative, weight_second_derivative = _compute_observed_row_bundle(
         distribution,
         link,

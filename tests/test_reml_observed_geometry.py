@@ -4187,10 +4187,11 @@ def _removed_table_deriv4(link, eta):
         return 6.5625 * eta ** (-4.5)
     if kind is PowerLink:
         a = 1.0 / float(link.power)
-        return a * (a - 1.0) * (a - 2.0) * (a - 3.0) * np.maximum(eta, 1e-15) ** (a - 4.0)
+        return a * (a - 1.0) * (a - 2.0) * (a - 3.0) * eta ** (a - 4.0)
     assert kind is NegativeBinomialLink
-    e = np.exp(np.clip(eta, -30.0, -1e-10))
-    return float(link.theta) * e * (1.0 + 11.0 * e + 11.0 * e**2 + e**3) / (1.0 - e) ** 5
+    e = np.exp(eta)
+    complement = -np.expm1(eta)
+    return float(link.theta) * e * (1.0 + 11.0 * e + 11.0 * e**2 + e**3) / complement**5
 
 
 def _table_cases():

@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from superglm.distributional.families._links import ROW_LINKS
 from superglm.distributional.family import FamilyLikelihoodPlan, ParameterSpec, ParameterSupport
 from superglm.distributional.kernels._predictor_rows import LawRows, PredictorRows, predictor_rows
-from superglm.links import Link
+from superglm.links import Link, compiled_link_eligible
 
 
 class _Host(Protocol):
@@ -23,6 +23,8 @@ class _Host(Protocol):
 
 def _row_link(link: Link, support: ParameterSupport) -> tuple[str, float, float] | None:
     """``link``'s compiled form, where it keeps every value inside ``support``."""
+    if not compiled_link_eligible(link):
+        return None
     form = ROW_LINKS.get(type(link))
     if form is None:
         return None

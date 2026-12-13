@@ -6,6 +6,7 @@ mean (mu), plus the derivative needed by the PIRLS working weights.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -120,11 +121,12 @@ def _declared_with(link: object, name: str, methods: tuple[str, ...]) -> bool:
 def declared_eta_domain(link: object) -> tuple[float, float] | None:
     """The open interval of linear predictors ``link`` declares a mean on, or ``None`` for all.
 
-    The link's ``eta_domain``: ``(0, inf)`` for the inverse and inverse-squared
-    links and a negative-power ``PowerLink``. It counts only where it is declared
-    at least as far down the class hierarchy (or on the instance) as ``inverse``,
-    so a subclass that overrides the inverse has the domain it declares itself,
-    not its base class's.
+    The link's ``eta_domain``: ``(0, inf)`` for the inverse, inverse-squared
+    and non-identity ``PowerLink``, and ``(-inf, 0)`` for
+    ``NegativeBinomialLink``. It counts only where it is declared at least as
+    far down the class hierarchy (or on the instance) as ``inverse``, so a
+    subclass that overrides the inverse has the domain it declares itself, not
+    its base class's.
     """
     domain = getattr(link, "eta_domain", None)
     if domain is None or not _declared_with(link, "eta_domain", ("inverse",)):
@@ -136,19 +138,16 @@ def declared_eta_domain(link: object) -> tuple[float, float] | None:
 def outside_eta_domain(link: object) -> Callable[[NDArray], NDArray] | None:
     """The rows whose linear predictor leaves the domain ``link`` declares, or ``None``.
 
-    The inverse and inverse-squared links, and every power link of negative
-    power ``p`` (``mu = eta**(1/p)``; ``PowerLink(-1)`` and ``PowerLink(-2)``
-    are those two again), map only ``0 < eta < inf`` to a positive mean.
-    ``stabilize_eta`` clips a non-positive ``eta`` to ``1e-12``, so a
-    row that crosses zero gets a mean of ``1e12`` whose Gamma or inverse
-    Gaussian deviance grows only like ``log mu``: a line search reading that
-    clipped deviance accepts the crossing, and the row is then pinned at the
-    clip with a Fisher weight ``mu^2 = 1e24`` from which no later step moves
-    it.  R's ``glm.fit`` and ``glm2`` halve a step whose linear predictor or
-    mean is invalid for the family (``valideta``, ``validmu``; Marschner
-    2011, R Journal 3(2), "inner loop 2").  The set ``{beta : X beta +
-    offset > 0}`` is convex, so halving from a state inside it finds a step
-    inside it.
+    The inverse, inverse-squared and every non-identity power link
+    (``mu = eta**(1/p)`` for ``p != 1``) map only ``0 < eta < inf`` to a
+    positive mean, and ``NegativeBinomialLink`` maps only ``-inf < eta < 0``.
+    ``stabilize_eta`` clips a predictor past those bounds, so a row that crosses
+    gets a clamped mean whose deviance does not reflect the crossing: a line
+    search reading that clipped deviance can accept the crossing and pin the row
+    at the clip. R's ``glm.fit`` and ``glm2`` halve a step whose linear
+    predictor or mean is invalid for the family (``valideta``, ``validmu``;
+    Marschner 2011, R Journal 3(2), "inner loop 2"). Each open interval is
+    convex, so halving from a state inside it finds a step inside it.
     """
     domain = declared_eta_domain(link)
     if domain is None:
@@ -671,8 +670,8 @@ class PowerLink:
 
     @property
     def eta_domain(self) -> tuple[float, float] | None:
-        """``(0, inf)`` for a negative power, whose inverse has no mean at ``eta <= 0``."""
-        return (0.0, np.inf) if self.power < 0.0 else None
+        """``(0, inf)`` for every power other than 1, whose inverse has no mean at ``eta <= 0``."""
+        return (0.0, np.inf) if self.power != 1.0 else None
 
     def link(self, mu: NDArray) -> NDArray:
         return np.power(mu, self.power)
@@ -680,7 +679,7 @@ class PowerLink:
     def inverse(self, eta: NDArray) -> NDArray:
         if self.power == 1.0:
             return np.asarray(eta).copy()
-        return np.power(np.maximum(eta, 1e-15), 1.0 / self.power)
+        return np.power(np.asarray(eta, dtype=np.float64), 1.0 / self.power)
 
     def deriv(self, mu: NDArray) -> NDArray:
         return self.power * np.power(mu, self.power - 1)
@@ -689,14 +688,14 @@ class PowerLink:
         p = self.power
         if p == 1.0:
             return np.ones_like(eta)
-        return (1.0 / p) * np.power(np.maximum(eta, 1e-15), (1.0 / p) - 1)
+        return (1.0 / p) * np.power(np.asarray(eta, dtype=np.float64), (1.0 / p) - 1)
 
     def deriv2_inverse(self, eta: NDArray) -> NDArray:
         p = self.power
         if p == 1.0:
             return np.zeros_like(eta)
         q = 1.0 / p
-        return q * (q - 1) * np.power(np.maximum(eta, 1e-15), q - 2)
+        return q * (q - 1) * np.power(np.asarray(eta, dtype=np.float64), q - 2)
 
     def deriv3_inverse(self, eta: NDArray) -> NDArray:
         """d³μ/dη³ = q(q-1)(q-2)·η^{q-3}, q=1/p. Wood (2011) Appendix D."""
@@ -704,7 +703,7 @@ class PowerLink:
         if p == 1.0:
             return np.zeros_like(eta)
         q = 1.0 / p
-        return q * (q - 1) * (q - 2) * np.power(np.maximum(eta, 1e-15), q - 3)
+        return q * (q - 1) * (q - 2) * np.power(np.asarray(eta, dtype=np.float64), q - 3)
 
     def deriv4_inverse(self, eta: NDArray) -> NDArray:
         """d⁴μ/dη⁴ = q(q-1)(q-2)(q-3)·η^{q-4}, q=1/p."""
@@ -712,7 +711,7 @@ class PowerLink:
         if p == 1.0:
             return np.zeros_like(eta)
         q = 1.0 / p
-        return q * (q - 1) * (q - 2) * (q - 3) * np.power(np.maximum(eta, 1e-15), q - 4)
+        return q * (q - 1) * (q - 2) * (q - 3) * np.power(np.asarray(eta, dtype=np.float64), q - 4)
 
     def clip_eta(self, eta: NDArray) -> NDArray:
         if self.power == 1.0:
@@ -731,6 +730,9 @@ class NegativeBinomialLink:
         Positive NB2 size parameter (inverse of overdispersion).
     """
 
+    #: A mean only at ``eta < 0`` (``mu = theta * exp(eta) / (1 - exp(eta))``).
+    eta_domain = (-np.inf, 0.0)
+
     def __init__(self, theta: float = 1.0):
         if theta <= 0:
             raise ValueError(f"theta must be > 0, got {theta}")
@@ -739,32 +741,36 @@ class NegativeBinomialLink:
     def link(self, mu: NDArray) -> NDArray:
         return np.log(mu / (mu + self.theta))
 
+    @staticmethod
+    def _exp_and_complement(eta: NDArray) -> tuple[NDArray, NDArray]:
+        eta_values = np.asarray(eta, dtype=np.float64)
+        return np.exp(eta_values), -np.expm1(eta_values)
+
     def inverse(self, eta: NDArray) -> NDArray:
         # mu = theta * exp(eta) / (1 - exp(eta))
-        # Use expit-style stable computation: exp(eta)/(1 - exp(eta)) = -1/(1 - exp(-eta)) + 1
-        e = np.exp(np.clip(eta, -30, 0 - 1e-10))
-        return self.theta * e / (1 - e)
+        e, complement = self._exp_and_complement(eta)
+        return self.theta * e / complement
 
     def deriv(self, mu: NDArray) -> NDArray:
         return self.theta / (mu * (mu + self.theta))
 
     def deriv_inverse(self, eta: NDArray) -> NDArray:
-        e = np.exp(np.clip(eta, -30, 0 - 1e-10))
-        return self.theta * e / (1 - e) ** 2
+        e, complement = self._exp_and_complement(eta)
+        return self.theta * e / complement**2
 
     def deriv2_inverse(self, eta: NDArray) -> NDArray:
-        e = np.exp(np.clip(eta, -30, 0 - 1e-10))
-        return self.theta * e * (1 + e) / (1 - e) ** 3
+        e, complement = self._exp_and_complement(eta)
+        return self.theta * e * (1 + e) / complement**3
 
     def deriv3_inverse(self, eta: NDArray) -> NDArray:
         """d³μ/dη³ = θe(1 + 4e + e²)/(1-e)⁴. Wood (2011) Appendix D."""
-        e = np.exp(np.clip(eta, -30, 0 - 1e-10))
-        return self.theta * e * (1 + 4 * e + e**2) / (1 - e) ** 4
+        e, complement = self._exp_and_complement(eta)
+        return self.theta * e * (1 + 4 * e + e**2) / complement**4
 
     def deriv4_inverse(self, eta: NDArray) -> NDArray:
         """d⁴μ/dη⁴ = θe(1 + 11e + 11e² + e³)/(1-e)⁵."""
-        e = np.exp(np.clip(eta, -30, 0 - 1e-10))
-        return self.theta * e * (1 + 11 * e + 11 * e**2 + e**3) / (1 - e) ** 5
+        e, complement = self._exp_and_complement(eta)
+        return self.theta * e * (1 + 11 * e + 11 * e**2 + e**3) / complement**5
 
     def clip_eta(self, eta: NDArray) -> NDArray:
         return np.clip(eta, -30.0, -1e-10)
@@ -783,13 +789,47 @@ _CLOGLOG_PROBABILITY_EPS = 2.0 * _BINOMIAL_CLIP_MU_EPS
 _CLOGLOG_LINK_ETA_MAX = float(CloglogLink().link(np.array([1.0 - _CLOGLOG_PROBABILITY_EPS]))[0])
 
 
+def compiled_link_eligible(link: Link) -> bool:
+    """Whether ``link`` keeps its class's inverse and declares no ``eta_domain``."""
+    return declared_eta_domain(link) is None and "inverse" not in getattr(link, "__dict__", {})
+
+
+_STABILIZE_ARITHMETIC_ATTRS = frozenset(
+    {
+        "link",
+        "inverse",
+        "deriv",
+        "deriv_inverse",
+        "deriv2_inverse",
+        "deriv3_inverse",
+        "deriv4_inverse",
+        "clip_eta",
+    }
+)
+
+
 def stabilize_eta(eta: NDArray, link: Link) -> NDArray:
     """Clip eta only where the inverse link needs protection: the link's own ``clip_eta``.
 
-    A link that declares none keeps a conservative band.
+    A link that declares none keeps a conservative band. When a non-shipped link
+    or instance-overridden link declares an ``eta_domain`` extending past an
+    inherited ``clip_eta`` band, an in-domain predictor is kept unclipped rather
+    than pushed outside its domain.
     """
+    arr = np.asarray(eta, dtype=np.float64)
     clip = declared(link, "clip_eta")
-    return np.clip(eta, -20.0, 20.0) if clip is None else clip(eta)
+    stable = np.asarray(np.clip(arr, -20.0, 20.0) if clip is None else clip(arr), dtype=np.float64)
+    inst = getattr(link, "__dict__", None)
+    custom_arithmetic = type(link) not in SHIPPED_LINKS or (
+        bool(inst) and bool(_STABILIZE_ARITHMETIC_ATTRS.intersection(inst))
+    )
+    if custom_arithmetic:
+        outside_declared = outside_eta_domain(link)
+        if outside_declared is not None:
+            pushed_out = ~outside_declared(arr) & outside_declared(stable)
+            if np.any(pushed_out):
+                stable = np.where(pushed_out, arr, stable)
+    return stable
 
 
 def is_multiplicative(link: object) -> bool:
@@ -849,14 +889,52 @@ def _is_shifted_log_link(link: Any) -> bool:
     That is the whole family for which adding an effect on the link scale
     multiplies the natural parameter (above its floor) by ``exp(effect)``, so
     it is the exact condition under which a ``multiplier`` view means anything.
-    Probing ``deriv_inverse`` -- a required method of the ``Link`` protocol --
-    tests the property itself rather than a list of class names that a new
-    family would have to remember to join.
+    Probing ``inverse`` and ``deriv_inverse`` -- required methods of the
+    ``Link`` protocol -- tests the property itself rather than a list of class
+    names that a new family would have to remember to join.
     """
+    own = getattr(link, "__dict__", {})
+    instance_override = "inverse" in own or "deriv_inverse" in own
+    if not instance_override:
+        if type(link) is LogLink:
+            return True
+        if type(link) in SHIPPED_LINKS:
+            return False
+        from superglm.distributional.families.gaussian import LowerBoundedLogLink
+
+        if type(link) is LowerBoundedLogLink:
+            return True
+    probe = _LOG_LINK_PROBE
+    domain = declared_eta_domain(link)
+    if domain is not None:
+        lo, hi = domain
+        # Keep probes inside the declared domain and strictly below float64 exp overflow.
+        hi_safe = min(hi, 700.0)
+        if not (lo < hi_safe):
+            return False
+        if not (np.all(probe > lo) and np.all(probe < hi_safe)):
+            if math.isfinite(lo) and math.isfinite(hi_safe):
+                span = hi_safe - lo
+                probe = np.linspace(lo + 0.1 * span, hi_safe - 0.1 * span, 7)
+            elif math.isfinite(lo):
+                probe = lo + np.linspace(0.25, min(3.25, 0.9 * (hi_safe - lo)), 7)
+            else:
+                probe = hi_safe - np.linspace(3.25, 0.25, 7)
     try:
-        derivative = np.asarray(link.deriv_inverse(_LOG_LINK_PROBE), dtype=np.float64)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            values = np.asarray(link.inverse(probe), dtype=np.float64)
+            derivative = np.asarray(link.deriv_inverse(probe), dtype=np.float64)
+            exp_probe = np.exp(probe)
     except (AttributeError, TypeError, ValueError, ArithmeticError):
         return False
-    if derivative.shape != _LOG_LINK_PROBE.shape:
+    if values.shape != probe.shape or derivative.shape != probe.shape:
         return False
-    return bool(np.allclose(derivative, np.exp(_LOG_LINK_PROBE), rtol=1.0e-10, atol=0.0))
+    if not (
+        np.all(np.isfinite(values))
+        and np.all(np.isfinite(derivative))
+        and np.all(np.isfinite(exp_probe))
+    ):
+        return False
+    if not bool(np.allclose(derivative, exp_probe, rtol=1.0e-10, atol=0.0)):
+        return False
+    return bool(np.allclose(values - values[0], exp_probe - exp_probe[0], rtol=1.0e-10, atol=0.0))

@@ -30,7 +30,7 @@ from superglm.group_matrix import (
     SparseSSPGroupMatrix,
     SplineCategoricalGroupMatrix,
 )
-from superglm.links import Link
+from superglm.links import Link, declared_eta_domain
 from superglm.penalties.base import Penalty, penalty_can_zero_groups, penalty_targets_group
 from superglm.penalties.group_elastic_net import GroupElasticNet
 from superglm.penalties.group_lasso import GroupLasso
@@ -59,10 +59,19 @@ from superglm.solvers.irls_state import (
     _irls_objective_relative_change,
     _irls_objective_scale,
     _IRLSState,
+    _link_domain_halving_budget,
+    _mean_space_halving_budget,
     _poisson_sqrt_halving_budget,
     _select_irls_trial,
     _stable_penalized_deviance_delta,
+    boundary_disclosure_detail,
+    interior_start,
+    interior_start_intercept,
     mean_space_boundary_rows,
+    mean_space_first_halving,
+    published_predictor_violates,
+    published_representability_rows,
+    unclipped_binomial_deviance_delta,
 )
 from superglm.solvers.mode_score import (
     centred_matvec,
@@ -344,6 +353,10 @@ class PIRLSResult:
     # covers all three); nonzero only with
     # ``termination_reason == "mean_space_boundary"``.
     mean_space_boundary_rows: int = 0
+    # Optional factual description of a non-1e-7 predictor clip or representability
+    # boundary when ``termination_reason == "mean_space_boundary"``; ``None`` uses
+    # the standard binomial ``1e-7`` message.
+    mean_space_boundary_detail: str | None = None
     # The boundary verdict came from a judgement, not from rows the clip holds:
     # truncated rows (``irls_direct``; ``TruncatedDirection.boundary``) or the
     # relaxed problem's (``irls_direct._mean_space._relaxed_wall_rows``).
@@ -1223,11 +1236,41 @@ def _fit_pirls_inner(
         family=family,
         link=link,
     )
-    outside_link_domain = pair_of(family, link).link_domain_violation
+    pair = pair_of(family, link)
+    outside_link_domain = pair.link_domain_violation
+    outside_mean_space = pair.mean_space_violation
+    start_guards = tuple(g for g in (outside_mean_space, outside_link_domain) if g is not None)
 
-    # Initialize intercept
+    # Initialize intercept (cold start moves inside link/mean domain, using phase-one LP when needed;
+    # warm start outside the domain is shifted inside the same way as irls_direct).
+    start_lowered = False
     if intercept_init is not None:
         intercept = intercept_init
+        if start_guards:
+            base_eta = dm.matvec(beta) + offset if np.any(beta) else offset
+            start_eta = intercept + base_eta
+            if any(g(start_eta, weights) for g in start_guards):
+                default_level = coefficient_initial_intercept(
+                    distribution=family,
+                    link=link,
+                    y=y,
+                    sample_weight=weights,
+                )
+                intercept = interior_start_intercept(
+                    family,
+                    link,
+                    start_eta,
+                    weights,
+                    intercept,
+                    level=default_level,
+                    y=y,
+                    base_eta=base_eta,
+                    has_features=bool(dm.p > 0),
+                )
+                interior = interior_start(dm, offset, weights, family, link, beta, intercept)
+                if interior is not None:
+                    beta, intercept = interior
+                start_lowered = outside_mean_space is not None
     else:
         intercept = coefficient_initial_intercept(
             distribution=family,
@@ -1235,6 +1278,26 @@ def _fit_pirls_inner(
             y=y,
             sample_weight=weights,
         )
+        if start_guards:
+            orig_intercept = intercept
+            base_eta = dm.matvec(beta) + offset if np.any(beta) else offset
+            intercept = interior_start_intercept(
+                family,
+                link,
+                intercept + base_eta,
+                weights,
+                intercept,
+                level=intercept,
+                y=y,
+                base_eta=base_eta,
+                has_features=bool(dm.p > 0),
+            )
+            interior = interior_start(dm, offset, weights, family, link, beta, intercept)
+            if interior is not None:
+                beta, intercept = interior
+            start_lowered = outside_mean_space is not None and (
+                interior is not None or intercept != orig_intercept
+            )
 
     gms = list(dm.group_matrices)
     n_groups = len(groups)
@@ -1710,36 +1773,111 @@ def _fit_pirls_inner(
             trial_cache[alpha] = candidate
             return candidate
 
+        active_guards = tuple(g for g in (outside_mean_space, outside_link_domain) if g is not None)
+        rep_rejected = False
+
+        def _pirls_invalid_state(candidate: _IRLSState) -> bool:
+            nonlocal rep_rejected
+            for guard in active_guards:
+                if guard(candidate.eta_unclipped, weights):
+                    return True
+                if published_predictor_violates(
+                    guard, family, link, dm, offset, weights, candidate
+                ):
+                    rep_rejected = True
+                    return True
+            return False
+
+        mean_space_active = outside_mean_space is not None and not outside_mean_space(
+            committed.eta_unclipped, weights
+        )
+
+        def _pirls_first_halving() -> int:
+            return mean_space_first_halving(
+                committed=committed,
+                proposal=proposal,
+                weights=weights,
+                family=family,
+                link=link,
+            )
+
+        def _pirls_extended_halving() -> int:
+            budget = max(
+                _poisson_sqrt_halving_budget(
+                    committed=committed,
+                    proposal=proposal,
+                    y=y,
+                    weights=weights,
+                    family=family,
+                    link=link,
+                    default=max_halving,
+                ),
+                _link_domain_halving_budget(
+                    committed=committed,
+                    proposal=proposal,
+                    weights=weights,
+                    family=family,
+                    link=link,
+                    default=max_halving,
+                ),
+            )
+            if mean_space_active and start_lowered:
+                budget = max(
+                    budget,
+                    _mean_space_halving_budget(
+                        committed=committed,
+                        proposal=proposal,
+                        weights=weights,
+                        family=family,
+                        link=link,
+                        default=max_halving,
+                    ),
+                )
+            return budget
+
         decision = _select_irls_trial(
             committed=committed,
             proposal=proposal,
             evaluate_state=evaluate_trial,
             max_halving=max_halving,
-            extended_max_halving=lambda: _poisson_sqrt_halving_budget(
-                committed=committed,
-                proposal=proposal,
-                y=y,
-                weights=weights,
-                family=family,
-                link=link,
-                default=max_halving,
-            ),
+            extended_max_halving=_pirls_extended_halving,
             merit_scale=objective_merit_scale,
             merit_delta=lambda candidate, base: _stable_penalized_deviance_delta(
                 candidate,
                 base,
                 S,
                 nonsmooth_penalty=nonsmooth_merit,
+                deviance_delta=unclipped_binomial_deviance_delta(
+                    family, link, y, weights, candidate.eta_unclipped, base.eta_unclipped
+                ),
             ),
-            # the link's domain is convex: halving from a state inside it stays inside
-            invalid_state=(
-                None
-                if outside_link_domain is None
-                or outside_link_domain(committed.eta_unclipped, weights)
-                else lambda candidate: outside_link_domain(candidate.eta_unclipped, weights)
-            ),
+            # each active domain is convex: halving from a state inside it stays inside
+            invalid_state=_pirls_invalid_state if active_guards else None,
+            first_halving=_pirls_first_halving if mean_space_active else None,
         )
         retained = committed if decision.step_rejected else trial_cache[decision.alpha]
+        representability_guard_rejected = bool(
+            rep_rejected
+            or (
+                (decision.step_halvings > 0 or decision.step_rejected)
+                and declared_eta_domain(link) is not None
+                and bool(
+                    np.any(
+                        published_representability_rows(
+                            link,
+                            dm,
+                            offset,
+                            weights,
+                            retained.beta,
+                            retained.intercept,
+                            eta_unclipped=retained.eta_unclipped,
+                            centred_intercept=retained.centred_intercept,
+                            factor=2.0,
+                        )
+                    )
+                )
+            )
+        )
         beta = retained.beta.copy()
         intercept = retained.intercept
         eta_new_unclipped = retained.eta_unclipped
@@ -1797,14 +1935,38 @@ def _fit_pirls_inner(
             convergence_value = max(convergence_value, kkt_violation)
             iteration_converged = convergence_value < tol
 
-        # A state that would converge with rows at the mean-space boundary is
-        # not a mode: the maximum it approaches is constrained, not stationary
-        # (#431).  The loop stops there with that verdict, which the step
-        # decision and state commit below carry.
+        if iteration_converged and representability_guard_rejected:
+            iteration_converged = False
+            step_rejected = True
+
+        # A state that would stop with rows at the mean-space or predictor-clip
+        # boundary is not an interior mode (#431). Check whenever the loop would
+        # finish (converged, step_rejected, or max_iter) so penalized fits never
+        # report ``step_rejected`` with zero boundary rows.
         boundary_rows = 0
-        if iteration_converged:
+        rep_boundary_rows = 0
+        will_stop = iteration_converged or step_rejected or outer + 1 == max_iter_outer
+        if will_stop and np.isfinite(dev):
             boundary_rows = mean_space_boundary_rows(family, link, retained.eta_unclipped, weights)
-            iteration_converged = not boundary_rows
+            if representability_guard_rejected and not iteration_converged:
+                rep_boundary_rows = int(
+                    np.count_nonzero(
+                        published_representability_rows(
+                            link,
+                            dm,
+                            offset,
+                            weights,
+                            beta,
+                            intercept,
+                            eta_unclipped=retained.eta_unclipped,
+                            centred_intercept=retained.centred_intercept,
+                            factor=2.0,
+                        )
+                    )
+                )
+            if boundary_rows or rep_boundary_rows:
+                boundary_rows = max(boundary_rows, rep_boundary_rows)
+                iteration_converged = False
         # Nor is one on the working rows that holds a binomial row against its
         # outcome at the clip, where that row's score is not the likelihood's
         # (``solvers.clip_rows``).  With tail rows float64 can hold there and an
@@ -1812,23 +1974,25 @@ def _fit_pirls_inner(
         # from this state; otherwise the stop is the clip's.
         clip_held_rows = 0
         moved_to_likelihood = False
-        if iteration_converged and clip_rows.state == "working":
+        exiting_loop = iteration_converged or step_rejected or outer + 1 == max_iter_outer
+        if exiting_loop and clip_rows.state == "working":
             clip_held_rows = count_held_against(
                 family, link, y, weights, retained.eta_unclipped, retained.eta, retained.mu
             )
             moved_to_likelihood = bool(
-                clip_held_rows
+                iteration_converged
+                and clip_held_rows
                 and outer + 1 < max_iter_outer
                 and pair_of(family, link).tail_rows
                 and np.isfinite(likelihood_state_deviance(retained))
             )
             if moved_to_likelihood:
                 clip_held_rows = 0
-            iteration_converged = not (clip_held_rows or moved_to_likelihood)
+            iteration_converged = iteration_converged and not (
+                clip_held_rows or moved_to_likelihood
+            )
 
-        if step_rejected:
-            termination_reason = "step_rejected"
-        elif not np.isfinite(dev):
+        if not np.isfinite(dev):
             termination_reason = "nonfinite_deviance"
         elif boundary_rows:
             termination_reason = "mean_space_boundary"
@@ -1839,6 +2003,8 @@ def _fit_pirls_inner(
             )
         elif clip_held_rows:
             termination_reason = "clip_held"
+        elif step_rejected:
+            termination_reason = "step_rejected"
         elif iteration_converged:
             termination_reason = "converged"
         elif outer + 1 == max_iter_outer:
@@ -2014,6 +2180,14 @@ def _fit_pirls_inner(
         f"  PIRLS done: {outer + 1} outer iters, {total_inner_iters} total BCD cycles, "
         f"{t_elapsed:.2f}s total"
     )
+
+    if outside_link_domain is not None:
+        published_eta = dm.matvec(beta) + intercept + offset if state_center is None else None
+        if outside_link_domain(eta_new_unclipped, weights) or (
+            published_eta is not None and outside_link_domain(published_eta, weights)
+        ):
+            converged = False
+            termination_reason = "link_domain_infeasible"
 
     # Runtime separation backstop (issue #341): a predictor pinned at the link's
     # overflow guard, or an exhausted budget with a frozen objective, under an
@@ -2285,6 +2459,18 @@ def _fit_pirls_inner(
         centred_intercept=None if state_center is None else retained.centred_intercept,
         state_center=None if state_center is None else state_center.copy(),
         mean_space_boundary_rows=boundary_rows,
+        mean_space_boundary_detail=(
+            boundary_disclosure_detail(
+                family,
+                link,
+                eta_new_unclipped,
+                eta_new,
+                weights,
+                representability=bool(rep_boundary_rows),
+            )
+            if termination_reason in ("mean_space_boundary", "clip_held")
+            else None
+        ),
         clip_rows=clip_rows.state,
         clip_held_rows=clip_held_rows if termination_reason == "clip_held" else 0,
         information_underflowed=information_underflowed,

@@ -72,7 +72,6 @@ from superglm.features.grouping import LevelGrouping
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.rebuild import clone_with_replaced_features, special_labels
 from superglm.inference.covariance import covariance_selected_block
-from superglm.links import stabilize_eta
 from superglm.model.explain_ops import _shape_repaired
 from superglm.model.state_ops import (
     _grouped_active_state,
@@ -736,17 +735,21 @@ def _influence(model, name: str) -> _Influence | str:
         # so even a canonical fit moves with the full-Newton latent curvature,
         # which neither its covariance nor the rebuild here reads.
         return _SCOP
-    eta = stabilize_eta(linear_predictor(model._dm, solver, model._fit_offset), link)
-    mu = clip_mu(link.inverse(eta), distribution)
     prior = (
         np.ones(model._dm.n)
         if model._fit_weights is None
         else np.asarray(model._fit_weights, dtype=np.float64)
     )
+    from superglm._family_link import working_mean
     from superglm._weight_units import solver_dispersion, solver_weights
     from superglm.inference.covariance import BinaryScaledCovariance
+    from superglm.solvers.irls_state import working_eta
 
     prior = solver_weights(prior, solver)
+    eta = working_eta(
+        distribution, link, linear_predictor(model._dm, solver, model._fit_offset), prior
+    )
+    mu = working_mean(distribution, link, eta)
     fisher = fisher_working_weights(
         distribution=distribution, link=link, mu=mu, eta=eta, sample_weight=prior
     )

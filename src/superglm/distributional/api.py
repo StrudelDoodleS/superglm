@@ -202,6 +202,8 @@ def _predictor_error(
 
 
 def _validate_link_support(parameter: ParameterSpec, predictor: Predictor) -> None:
+    from superglm.links import declared_eta_domain, interior_eta
+
     try:
         link = (
             parameter.default_link
@@ -212,6 +214,12 @@ def _validate_link_support(parameter: ParameterSpec, predictor: Predictor) -> No
             )
         )
         eta = np.array([-20.0, -2.0, 0.0, 2.0, 20.0])
+        domain = declared_eta_domain(link)
+        if domain is not None:
+            low, high = domain
+            eta = eta[(eta > low) & (eta < high)]
+            if eta.size == 0:
+                eta = np.array([interior_eta(link)], dtype=np.float64)
         with np.errstate(all="ignore"):
             values = np.asarray(link.inverse(eta), dtype=np.float64)
     except (TypeError, ValueError, OverflowError) as exc:

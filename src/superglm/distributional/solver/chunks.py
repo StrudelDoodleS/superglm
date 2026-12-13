@@ -79,6 +79,7 @@ from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
 )
 from superglm.group_matrix import DesignMatrix
+from superglm.links import outside_eta_domain
 from superglm.solvers._structured.arrow import Arrow, ArrowSum
 
 ChunkSize = int | Literal["auto"]
@@ -524,7 +525,12 @@ def _theta_chunk(
 ) -> NDArray[np.float64]:
     theta = np.empty_like(eta)
     for state in layout.predictors:
-        values = np.asarray(state.link.inverse(eta[:, state.parameter_index]), dtype=np.float64)
+        column = eta[:, state.parameter_index]
+        outside = outside_eta_domain(state.link)
+        if outside is not None and np.any(outside(column)):
+            error = _TrialDerivativeError if _recover_derivative_failure else ValueError
+            raise error(f"linear predictor {state.name!r} left link domain")
+        values = np.asarray(state.link.inverse(column), dtype=np.float64)
         if values.shape != (len(eta),):
             raise ValueError(f"inverse link for predictor {state.name!r} produced an invalid chunk")
         if not np.all(np.isfinite(values)):

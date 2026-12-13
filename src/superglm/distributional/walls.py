@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from superglm.distributional.family import WallDisclosingFamily
 from superglm.distributional.layout import PredictorState, StackedLayout
+from superglm.links import outside_eta_domain
 
 # Within this fraction of the distance between its walls, of either one, a
 # bounded logit is in its exponential tail.
@@ -55,6 +56,9 @@ def wall_rows(
     state = next(state for state in layout.predictors if state.parameter_index == parameter_index)
     if theta is None:
         eta = predictor_values(state, coefficients[state.coefficient_slice]) + state.offset
+        outside = outside_eta_domain(state.link)
+        if outside is not None and np.any(outside(eta)):
+            raise ValueError(f"linear predictor {state.name!r} left link domain")
         values = np.asarray(state.link.inverse(eta), dtype=np.float64)
     else:
         values = np.asarray(theta[:, parameter_index], dtype=np.float64)

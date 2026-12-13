@@ -75,7 +75,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import Link, LogLink
+from superglm.links import Link, LogLink, compiled_link_eligible
 
 _FLOAT = np.float64
 _MAX_EXACT_COUNT = 2**53
@@ -664,7 +664,7 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
         if (
             not candidate.observation.is_complete
             or len(links) != 2
-            or any(type(link) is not LogLink for link in links)
+            or any(type(link) is not LogLink or not compiled_link_eligible(link) for link in links)
         ):
             return None
         return negative_binomial_predictor_rows(

@@ -264,10 +264,22 @@ def _simulate_response(
     weights = np.asarray(sample_weight, dtype=np.float64)
 
     if isinstance(family, Poisson):
+        from superglm._tweedie import _POISSON_LAM_MAX
+
         # w Y ~ Poisson(w mu): draw on the scaled lattice and return the rate.
-        if prior:
-            return np.asarray(rng.poisson(lam=weights * mu), dtype=np.float64) / weights
-        return np.asarray(rng.poisson(lam=mu), dtype=np.float64)
+        lam = weights * mu if prior else np.asarray(mu, dtype=np.float64)
+        exact = lam <= _POISSON_LAM_MAX
+        if bool(np.all(exact)):
+            drawn = np.asarray(rng.poisson(lam=lam), dtype=np.float64)
+        else:
+            drawn = np.empty_like(lam, dtype=np.float64)
+            if bool(np.any(exact)):
+                drawn[exact] = np.asarray(rng.poisson(lam=lam[exact]), dtype=np.float64)
+            lam_big = lam[~exact]
+            drawn[~exact] = np.maximum(
+                0.0, np.rint(rng.normal(loc=lam_big, scale=np.sqrt(lam_big)))
+            )
+        return drawn / weights if prior else drawn
 
     if isinstance(family, Gaussian):
         variance = row_scale if row_scale is not None else phi / weights if prior else phi
@@ -292,33 +304,87 @@ def _simulate_response(
         return rng.gamma(shape=shape, scale=scale)
 
     if isinstance(family, NegativeBinomial):
-        from scipy.stats import nbinom as nbinom_dist
+        from superglm._tweedie import _POISSON_LAM_MAX
 
-        theta = family.theta
-        # w Y ~ NB2(w mu, w theta) scales the size parameter and leaves the
-        # success probability theta/(mu + theta) untouched.
-        p_nb = theta / (mu + theta)
-        n_param = weights * theta if prior else theta
-        draws = nbinom_dist.rvs(n=n_param, p=p_nb, random_state=rng).astype(float)
+        theta = float(family.theta)
+        mu_arr = np.asarray(mu, dtype=np.float64)
+        w_eff = weights if prior else np.ones_like(mu_arr, dtype=np.float64)
+        # Exact NB2(w mu, w theta) hierarchical Gamma-Poisson law:
+        # Lambda ~ Gamma(shape=w theta, scale=mu / theta), Y | Lambda ~ Poisson(Lambda).
+        # Avoids scipy nbinom.rvs int64 wraparound on skewed tails and p -> 1 collapse.
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            shape = w_eff * theta
+            scale = mu_arr / theta
+            gamma_mean = w_eff * mu_arr
+            gamma_std = mu_arr * np.sqrt(w_eff / theta)
+        use_normal_gamma = (shape > 1e12) | ~np.isfinite(shape) | (scale == 0.0)
+        if bool(np.any(use_normal_gamma)):
+            gamma_lam = np.empty_like(mu_arr, dtype=np.float64)
+            if bool(np.any(~use_normal_gamma)):
+                gamma_lam[~use_normal_gamma] = np.asarray(
+                    rng.gamma(shape=shape[~use_normal_gamma], scale=scale[~use_normal_gamma]),
+                    dtype=np.float64,
+                )
+            gamma_lam[use_normal_gamma] = np.maximum(
+                0.0,
+                rng.normal(loc=gamma_mean[use_normal_gamma], scale=gamma_std[use_normal_gamma]),
+            )
+        else:
+            gamma_lam = np.asarray(rng.gamma(shape=shape, scale=scale), dtype=np.float64)
+            gamma_lam = np.broadcast_to(gamma_lam, mu_arr.shape).copy()
+        pois_ok = np.isfinite(gamma_lam) & (gamma_lam <= _POISSON_LAM_MAX)
+        if bool(np.all(pois_ok)):
+            draws = np.asarray(rng.poisson(lam=gamma_lam), dtype=np.float64)
+        else:
+            draws = np.empty_like(mu_arr, dtype=np.float64)
+            if bool(np.any(pois_ok)):
+                draws[pois_ok] = np.asarray(rng.poisson(lam=gamma_lam[pois_ok]), dtype=np.float64)
+            lam_big = gamma_lam[~pois_ok]
+            draws[~pois_ok] = np.maximum(
+                0.0, np.rint(rng.normal(loc=lam_big, scale=np.sqrt(lam_big)))
+            )
         return draws / weights if prior else draws
 
     if isinstance(family, Tweedie):
-        from superglm._tweedie import generate_tweedie_cpg
+        from superglm._tweedie import _POISSON_LAM_MAX, generate_tweedie_cpg
 
         mu = np.asarray(mu, dtype=np.float64)
         if row_scale is not None:
-            row_phi = row_scale
+            row_phi = np.asarray(row_scale, dtype=np.float64)
         else:
             row_phi = phi / weights if prior else np.full_like(weights, phi)
         live = row_phi > 0
         if not live.all():
             # A row with no spread is the point mass at its mean, as for the gamma.
             drawn = mu.copy()
-            drawn[live] = generate_tweedie_cpg(
-                int(np.count_nonzero(live)), mu[live], row_phi[live], family.p, rng=rng
+        else:
+            drawn = np.empty_like(mu, dtype=np.float64)
+        if live.any():
+            mu_live = mu[live]
+            phi_live = row_phi[live]
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                rate = np.power(mu_live, 2.0 - family.p) / ((2.0 - family.p) * phi_live)
+                scale = phi_live * (family.p - 1.0) * np.power(mu_live, family.p - 1.0)
+            cpg = (
+                np.isfinite(rate)
+                & (rate > 0.0)
+                & (rate <= 0.95 * _POISSON_LAM_MAX)
+                & np.isfinite(scale)
+                & (scale > 0.0)
             )
-            return drawn
-        return generate_tweedie_cpg(len(mu), mu, row_phi, family.p, rng=rng)
+            live_drawn = np.empty_like(mu_live, dtype=np.float64)
+            if cpg.any():
+                live_drawn[cpg] = generate_tweedie_cpg(
+                    int(np.count_nonzero(cpg)), mu_live[cpg], phi_live[cpg], family.p, rng=rng
+                )
+            if (~cpg).any():
+                # Past int64 compound-Poisson count limits (> 1e18 events), the CLT
+                # normal limit matches the Tweedie marginal to > 9 digits.
+                mu_clt = mu_live[~cpg]
+                std_clt = np.sqrt(np.maximum(phi_live[~cpg] * np.power(mu_clt, family.p), 0.0))
+                live_drawn[~cpg] = np.maximum(rng.normal(loc=mu_clt, scale=std_clt), 0.0)
+            drawn[live] = live_drawn
+        return drawn
 
     if isinstance(family, Binomial):
         # As in `_quantile_residuals`: the prior likelihood's masses at y in {0, 1}
@@ -983,16 +1049,115 @@ def _simulate_total(family, mu, phi, weights, rng, row_scale) -> NDArray:
 
 
 def _replicate_mean(family, link, eta: NDArray) -> NDArray:
-    """The mean each replicate draws its responses at: the link's inverse of the unclipped
-    predictor where the pair reads tail rows from the likelihood (a binomial under the logit,
-    probit or cloglog link, as ``predict`` returns it), else the solver's guarded mean."""
-    from superglm._family_link import pair_of
-    from superglm.distributions import clip_mu
-    from superglm.links import stabilize_eta
+    """The mean each replicate draws its responses at: unclipped on tail-row pairs, else guarded."""
+    from superglm._family_link import pair_of, working_mean
+    from superglm.links import interior_eta, outside_eta_domain, stabilize_eta
 
+    eta_arr = np.asarray(eta, dtype=np.float64)
     if pair_of(family, link).tail_rows:
-        return link.inverse(eta)
-    return clip_mu(link.inverse(stabilize_eta(eta, link)), family)
+        return np.asarray(link.inverse(eta_arr), dtype=np.float64)
+    outside = outside_eta_domain(link)
+    if outside is not None:
+        bad = outside(eta_arr)
+        if np.any(bad):
+            eta_arr = np.where(bad, interior_eta(link), eta_arr)
+    stable = np.asarray(stabilize_eta(eta_arr, link), dtype=np.float64)
+    if outside is not None:
+        bad_stable = outside(stable)
+        if np.any(bad_stable):
+            stable = np.where(bad_stable, interior_eta(link), stable)
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        return working_mean(family, link, stable)
+
+
+def _replicate_draw_valid(
+    family,
+    link,
+    eta: NDArray,
+    mu: NDArray,
+    active_weights: NDArray,
+    sim_weights: NDArray,
+    phi: float,
+    *,
+    prior: bool,
+) -> bool:
+    """Whether a posterior replicate draw's predictor and means are valid and simulatable per row."""
+    from superglm._family_link import pair_of
+    from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
+
+    carried = active_weights > 0.0
+    if not np.any(carried):
+        return True
+    violates = pair_of(family, link).predictor_violation
+    if violates is not None and violates(eta, active_weights):
+        return False
+    mu_c = mu[carried]
+    w_c = sim_weights[carried]
+    if not bool(np.all(np.isfinite(mu_c))):
+        return False
+    if isinstance(family, Poisson):
+        return bool(np.all(mu_c >= 0.0) and np.all(mu_c * np.maximum(1.0, w_c) <= 1e150))
+    if isinstance(family, NegativeBinomial):
+        theta = float(family.theta)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            scale = mu_c / theta
+        return bool(
+            np.all(mu_c >= 0.0)
+            and np.all(np.isfinite(scale))
+            and np.all(mu_c * np.maximum(1.0, w_c) <= 1e150)
+        )
+    if isinstance(family, Tweedie):
+        if not bool(
+            np.all(mu_c > 0.0) and np.all(mu_c * np.maximum(1.0, active_weights[carried]) <= 1e150)
+        ):
+            return False
+        if phi <= 0.0:
+            return True
+        row_phi = phi / np.maximum(w_c, 1e-300)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            var = row_phi * np.power(mu_c, family.p)
+        return bool(np.all(np.isfinite(var)))
+    if isinstance(family, Binomial):
+        return bool(np.all((mu_c >= 0.0) & (mu_c <= 1.0)))
+    return bool(np.all(np.abs(mu_c) * np.maximum(1.0, active_weights[carried]) <= 1e150))
+
+
+def _clamp_simulatable_mu(
+    family,
+    mu: NDArray,
+    active_weights: NDArray,
+    sim_weights: NDArray,
+    phi: float,
+    *,
+    prior: bool,
+) -> NDArray:
+    """Clamp extreme fallback means per row so response simulation stays finite and in range."""
+    from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
+
+    out = np.array(mu, dtype=np.float64, copy=True)
+    if isinstance(family, Poisson):
+        cap = 1e150 / np.maximum(sim_weights, 1.0)
+        out = np.where(np.isfinite(out), out, cap)
+        return np.clip(out, 0.0, cap)
+    if isinstance(family, NegativeBinomial):
+        theta = float(family.theta)
+        cap = np.minimum(1e150 / np.maximum(sim_weights, 1.0), 1e150 * theta)
+        out = np.where(np.isfinite(out), out, cap)
+        return np.clip(out, 0.0, cap)
+    if isinstance(family, Tweedie):
+        cap = 1e150 / np.maximum(active_weights, 1.0)
+        if phi > 0.0:
+            row_phi = phi / np.maximum(sim_weights, 1e-300)
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                var_cap = np.power(1e300 / np.maximum(row_phi, 1e-300), 1.0 / family.p)
+            cap = np.where(np.isfinite(var_cap) & (var_cap > 0.0), np.minimum(cap, var_cap), cap)
+        out = np.where(np.isfinite(out) & (out > 0.0), out, cap)
+        return np.minimum(out, cap)
+    if isinstance(family, Binomial):
+        return np.clip(np.nan_to_num(out, nan=0.5, posinf=1.0, neginf=0.0), 0.0, 1.0)
+    cap = 1e150 / np.maximum(active_weights, 1.0)
+    out = np.where(np.isfinite(out), out, np.copysign(cap, out))
+    return np.clip(out, -cap, cap)
 
 
 def glm_null_replicates(
@@ -1052,12 +1217,14 @@ def glm_null_replicates(
         if uncertain
         else None
     )
+    coef_rng = np.random.default_rng(coefficient_stream)
+    coef_frame = offset_frame(model, X, rows._input_offset) if uncertain else None
     shifts = (
         _coefficient_shifts(
             model,
-            offset_frame(model, X, rows._input_offset),
+            coef_frame,
             count,
-            np.random.default_rng(coefficient_stream),
+            coef_rng,
             None if ratios is None else np.sqrt(ratios),
         )
         if uncertain
@@ -1085,10 +1252,80 @@ def glm_null_replicates(
     totals_rng = np.random.default_rng(total_stream)
     quantile = np.empty((count, rows.n_rows))
     totals = np.zeros((count, len(weights)))
+    used = np.zeros(len(weights), dtype=bool)
+    used[rows.index] = True
+    used[extra] = True
+    active_weights = np.where(used, weights, 0.0)
+    if prior:
+        sim_weights = active_weights
+    elif frequency:
+        sim_weights = np.where(used, np.maximum(1.0, left), 0.0)
+    else:
+        sim_weights = np.where(used, 1.0, 0.0)
     for b in range(count):
-        eta = rows._input_eta if shifts is None else rows._input_eta + shifts[b]
-        mu = _replicate_mean(family, link, eta)
         ratio = 1.0 if ratios is None else float(ratios[b])
+        draw_phi = float(scale.phi) * ratio
+        if shifts is None:
+            eta = rows._input_eta
+            mu = _replicate_mean(family, link, eta)
+            if not _replicate_draw_valid(
+                family, link, eta, mu, active_weights, sim_weights, draw_phi, prior=prior
+            ):
+                mu = _clamp_simulatable_mu(
+                    family, mu, active_weights, sim_weights, draw_phi, prior=prior
+                )
+        else:
+            shift = shifts[b]
+            eta = rows._input_eta + shift
+            mu = _replicate_mean(family, link, eta)
+            if not _replicate_draw_valid(
+                family, link, eta, mu, active_weights, sim_weights, draw_phi, prior=prior
+            ):
+                valid = False
+                draw_scale = None if ratios is None else np.sqrt(ratios[b : b + 1])
+                for _ in range(32):
+                    shift_try = _coefficient_shifts(model, coef_frame, 1, coef_rng, draw_scale)[0]
+                    eta_try = rows._input_eta + shift_try
+                    mu_try = _replicate_mean(family, link, eta_try)
+                    if _replicate_draw_valid(
+                        family,
+                        link,
+                        eta_try,
+                        mu_try,
+                        active_weights,
+                        sim_weights,
+                        draw_phi,
+                        prior=prior,
+                    ):
+                        eta, mu, valid = eta_try, mu_try, True
+                        break
+                if not valid:
+                    step = 0.5
+                    for _ in range(64):
+                        eta_try = rows._input_eta + step * shift
+                        mu_try = _replicate_mean(family, link, eta_try)
+                        if _replicate_draw_valid(
+                            family,
+                            link,
+                            eta_try,
+                            mu_try,
+                            active_weights,
+                            sim_weights,
+                            draw_phi,
+                            prior=prior,
+                        ):
+                            eta, mu, valid = eta_try, mu_try, True
+                            break
+                        step *= 0.5
+                if not valid:
+                    eta = rows._input_eta
+                    mu = _replicate_mean(family, link, eta)
+                    if not _replicate_draw_valid(
+                        family, link, eta, mu, active_weights, sim_weights, draw_phi, prior=prior
+                    ):
+                        mu = _clamp_simulatable_mu(
+                            family, mu, active_weights, sim_weights, draw_phi, prior=prior
+                        )
         drawn = _simulate_response(
             family,
             mu[rows.index],

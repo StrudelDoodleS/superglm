@@ -805,7 +805,7 @@ class ModelMetrics:
         predictor so discrete fits and identical inputs produce the same
         ``eta`` regardless of object identity.
         """
-        from superglm.distributions import clip_mu
+        from superglm._family_link import working_mean
         from superglm.links import interior_eta, stabilize_eta
 
         raw = self._raw_eta
@@ -816,7 +816,7 @@ class ModelMetrics:
             # overflows. Its residuals read NaN through ``mu``, and ``eta`` its raw predictor.
             raw = np.where(missing, interior_eta(self._link), raw)
         eta = stabilize_eta(raw, self._link)
-        mu = clip_mu(self._link.inverse(eta), self._family)
+        mu = working_mean(self._family, self._link, eta)
         return eta, mu
 
     @cached_property
@@ -1161,7 +1161,7 @@ class ModelMetrics:
         """
         from scipy import special
         from scipy.stats import gamma as gamma_dist
-        from scipy.stats import nbinom, norm, poisson
+        from scipy.stats import norm, poisson
 
         from superglm.distributions import (
             Binomial,
@@ -1281,32 +1281,76 @@ class ModelMetrics:
                 return log(a[rows]), log(b[rows]), log(at_or_above), log(above)
 
         elif isinstance(self._family, NegativeBinomial):
-            theta = self._family.theta
-            p_nb = theta / (mu + theta)
+            theta = float(self._family.theta)
             count = np.round(w * y) if prior else np.round(y)
             saturated = ~np.isfinite(count)
-            n_param = np.broadcast_to(w * theta if prior else theta, y.shape)
-            a = nbinom.cdf(count - 1, n=n_param, p=p_nb)
-            b = nbinom.cdf(count, n=n_param, p=p_nb)
+            w_eff = np.broadcast_to(w if prior else 1.0, y.shape)
+            n_param = np.broadcast_to(w_eff * theta, y.shape)
+            # Beta-symmetry NB2 CDF/SF without p -> 1 or q -> 1 cancellation:
+            # P(K <= k) = betaincc(k + 1, n, q) for mu <= theta (q = mu / (mu + theta) <= 0.5)
+            #           = betainc(n, k + 1, p)  for mu >  theta (p = theta / (mu + theta) < 0.5).
+            use_q = mu <= theta
+            q_nb = mu / (mu + theta)
+            p_nb = theta / (mu + theta)
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                mean_nb = w_eff * mu
+                sd_nb = np.sqrt(mean_nb * (1.0 + mu / theta))
+
+            def nb_cdf(k, size, q, p, q_side, mean_v, sd_v):
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    k_pos = np.maximum(k, 0.0)
+                    val = np.where(
+                        q_side,
+                        special.betaincc(k_pos + 1.0, size, q),
+                        special.betainc(size, k_pos + 1.0, p),
+                    )
+                    val = np.where(k < 0.0, 0.0, val)
+                    # Above size >= 1e16 and mean >= 1e14, skewness <= 3e-7 while
+                    # SciPy's betainc/betaincc either loses digits (SciPy 1.15) or
+                    # returns NaN (SciPy 1.18), so route directly to the CLT normal.
+                    use_clt = (
+                        (k >= 0.0)
+                        & np.isfinite(k)
+                        & (sd_v > 0.0)
+                        & np.isfinite(sd_v)
+                        & (~np.isfinite(val) | ((mean_v >= 1e14) & (size >= 1e16)))
+                    )
+                    if bool(np.any(use_clt)):
+                        val = np.where(use_clt, norm.cdf(((k - mean_v) + 0.5) / sd_v), val)
+                    return val
+
+            def nb_survival(k, size, q, p, q_side, mean_v, sd_v):
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    k_pos = np.maximum(k, 0.0)
+                    val = np.where(
+                        q_side,
+                        special.betainc(k_pos + 1.0, size, q),
+                        special.betaincc(size, k_pos + 1.0, p),
+                    )
+                    val = np.where(k < 0.0, 1.0, val)
+                    use_clt = (
+                        (k >= 0.0)
+                        & np.isfinite(k)
+                        & (sd_v > 0.0)
+                        & np.isfinite(sd_v)
+                        & (~np.isfinite(val) | ((mean_v >= 1e14) & (size >= 1e16)))
+                    )
+                    if bool(np.any(use_clt)):
+                        val = np.where(use_clt, norm.sf(((k - mean_v) + 0.5) / sd_v), val)
+                    return val
+
+            a = nb_cdf(count - 1.0, n_param, q_nb, p_nb, use_q, mean_nb, sd_nb)
+            b = np.maximum(a, nb_cdf(count, n_param, q_nb, p_nb, use_q, mean_nb, sd_nb))
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
-            # P(K > k) = I_x(k + 1, size) at x = mu / (mu + theta), formed on its own side: at a
-            # mean far below theta, theta / (mu + theta) rounds to 1 and SciPy's sf to 0.
-            x_nb = mu / (mu + theta)
-
-            def nb_survival(k, size, x):
-                with np.errstate(invalid="ignore"):
-                    return np.where(k < 0.0, 1.0, special.betainc(k + 1.0, size, x))
-
             def tails(rows):
-                k, size, x = count[rows], n_param[rows], x_nb[rows]
-                return (
-                    log(a[rows]),
-                    log(b[rows]),
-                    log(nb_survival(k - 1, size, x)),
-                    log(nb_survival(k, size, x)),
-                )
+                k, size = count[rows], n_param[rows]
+                q, p, q_side = q_nb[rows], p_nb[rows], use_q[rows]
+                mv, sv = mean_nb[rows], sd_nb[rows]
+                at_or_above = nb_survival(k - 1.0, size, q, p, q_side, mv, sv)
+                above = np.minimum(at_or_above, nb_survival(k, size, q, p, q_side, mv, sv))
+                return log(a[rows]), log(b[rows]), log(at_or_above), log(above)
 
         elif isinstance(self._family, Gamma):
             # log(x / a) at x = a y / mu; -inf where y / mu rounds to zero, where P = 0.

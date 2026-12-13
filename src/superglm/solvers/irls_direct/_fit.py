@@ -32,7 +32,6 @@ from superglm.distributions import (
     Gamma,
     Poisson,
     Tweedie,
-    clip_mu,
     scale_is_known,
 )
 from superglm.group_matrix import (
@@ -43,7 +42,7 @@ from superglm.group_matrix import (
     SparseSSPGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm.links import Link, LogLink, stabilize_eta
+from superglm.links import Link, LogLink
 from superglm.solvers._structured.selection import (
     resolve_structured_backend,
 )
@@ -78,9 +77,12 @@ from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _irls_objective_scale,
     _IRLSState,
+    boundary_disclosure_detail,
     interior_start,
     interior_start_intercept,
     mean_space_boundary_rows,
+    published_representability_rows,
+    working_eta,
 )
 from superglm.solvers.mode_score import (
     MODE_CERTIFICATION_BAR,
@@ -740,6 +742,7 @@ class _IRLSDirectFitFields:
         " stop_rule trial_search"
         " eta_unclipped eta mu max_halving _consecutive_svd"
         " termination_reason mode_bar committed"
+        " domain_guard_rejected representability_guard_rejected _representability_boundary_rows"
         # _working
         " rank_truncated used_rank_certification proposal_centred_intercept"
         " working_eta_unclipped working_eta working_mu working_rows W z newton_score"
@@ -939,6 +942,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
     _mode_bar: float | None = None
     _compensate_centred_intercept: bool = True
     _centred_init: tuple[float, NDArray] | None = None
+    _centred_init_intercept: float | None = None
     _defer_rank_info: list[Callable[[], RankInfo]] | None = None
     # Shared by the PIRLS solves of one REML fit: which rows a binomial fit reads where the working
     # clip holds one (``solvers.clip_rows``). A solve ending on a row held against its outcome moves
@@ -1168,13 +1172,17 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # start is inside (``irls_state.interior_start_intercept``), or move
             # every coefficient where the intercept cannot (``interior_start``).
             # A caller's warm start is moved into the link's domain below.
+            base_eta = dm.matvec(beta) + offset if np.any(beta) else offset
             start_intercept = interior_start_intercept(
                 family,
                 link,
-                (dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset,
+                intercept + base_eta,
                 weights,
                 intercept,
                 level=intercept,
+                y=self.y,
+                base_eta=base_eta,
+                has_features=bool(p > 0),
             )
             interior = interior_start(dm, offset, weights, family, link, beta, start_intercept)
             if interior is not None:
@@ -1191,26 +1199,66 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # carries its centred state is read in it (design §3.8), not by
             # cancelling X beta against the raw intercept.
             _centred_init = self._centred_init
-            if _centred_init is not None and np.shape(_centred_init[1]) == beta.shape:
-                warm_alpha, warm_centre = _centred_init
-                start_eta = (
-                    float(warm_alpha)
-                    + centred_matvec(dm, beta, np.asarray(warm_centre, dtype=np.float64))
-                    + offset
-                )
+            is_centred_warm = _centred_init is not None and np.shape(_centred_init[1]) == beta.shape
+            if (
+                _state_center is None
+                and not _use_structured
+                and hasattr(dm, "group_matrices")
+                and (is_centred_warm or np.any(beta))
+            ):
+                _state_center = prior_weighted_centre(dm, weights)
+            use_centred_eval = is_centred_warm or (
+                _state_center is not None and _state_center.shape == beta.shape and np.any(beta)
+            )
+            eval_centre: NDArray | None = None
+            eval_alpha = float(intercept)
+            if use_centred_eval:
+                if is_centred_warm:
+                    assert _centred_init is not None
+                    warm_alpha = float(_centred_init[0])
+                    warm_centre_arr = np.asarray(_centred_init[1], dtype=np.float64)
+                    eval_centre = (
+                        _state_center
+                        if (_state_center is not None and _state_center.shape == beta.shape)
+                        else warm_centre_arr
+                    )
+                    eval_alpha = warm_alpha + (
+                        0.0
+                        if eval_centre is warm_centre_arr
+                        else math.fsum((eval_centre - warm_centre_arr) * beta)
+                    )
+                else:
+                    assert _state_center is not None
+                    eval_centre = _state_center
+                    eval_alpha = float(intercept) + math.fsum(eval_centre * beta)
+                x_centred_warm = centred_matvec(dm, beta, eval_centre)
+                # Evaluate in the exact addition order and centre used at commit.
+                start_eta = (eval_alpha + x_centred_warm) + offset
             else:
-                start_eta = dm.matvec(beta) + intercept + offset
+                base_eta_warm = dm.matvec(beta) + offset if np.any(beta) else offset
+                start_eta = intercept + base_eta_warm
             if pair.link_domain_violation(start_eta, weights):
-                intercept = interior_start_intercept(
+                new_anchor = interior_start_intercept(
                     family,
                     link,
                     start_eta,
                     weights,
-                    intercept,
+                    eval_alpha if use_centred_eval else intercept,
                     level=coefficient_initial_intercept(
                         distribution=family, link=link, y=self.y, sample_weight=weights
                     ),
+                    y=self.y,
+                    base_eta=x_centred_warm if use_centred_eval else base_eta_warm,
+                    add_offset=offset if use_centred_eval else None,
+                    has_features=bool(p > 0),
                 )
+                if use_centred_eval:
+                    assert eval_centre is not None
+                    self._centred_init = (new_anchor, eval_centre)
+                    intercept = new_anchor - math.fsum(eval_centre * beta)
+                    self._centred_init_intercept = intercept
+                else:
+                    intercept = new_anchor
                 self._deviance_init = None
 
         # Dense paths retain the existing p x p penalty oracle. Structured paths
@@ -1770,7 +1818,12 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             and _state_center is not None
             and self.beta_init is not None
             and self.intercept_init is not None
-            and self.intercept == self.intercept_init
+            and self.intercept
+            == (
+                self._centred_init_intercept
+                if self._centred_init_intercept is not None
+                else self.intercept_init
+            )
         ):
             warm_alpha, warm_centre = self._centred_init
             warm_centre = np.asarray(warm_centre, dtype=np.float64)
@@ -1810,6 +1863,9 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # switch on the field cannot be handed a string they have never been shown.
         self.termination_reason: TerminationReason
         self.mode_bar, self.committed = mode_bar, committed
+        self.domain_guard_rejected = False
+        self.representability_guard_rejected = False
+        self._representability_boundary_rows = 0
 
     @property
     def working_response_eta(self) -> NDArray:
@@ -1930,9 +1986,11 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             )
             if centred_intercept_lo is not None:
                 contribution += centred_intercept_lo
+                from superglm._family_link import working_mean
+
                 eta_unclipped = (retained.centred_intercept + contribution) + self.offset
-                eta = stabilize_eta(eta_unclipped, link)
-                mu = clip_mu(link.inverse(eta), family)
+                eta = working_eta(family, link, eta_unclipped, weights)
+                mu = working_mean(family, link, eta)
                 dev = weighted_row_sum(weights, family.deviance_unit, self.y, mu)
 
         # Runtime separation backstop (issue #341).  Two terminal signatures mark
@@ -2001,13 +2059,34 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 # fit_irls_direct's frame: _finish, run, _fit_irls_direct_once, it
                 warnings.warn(self.separation_message, SeparationWarning, stacklevel=4)
 
-        # A binomial/identity state holding rows at a clipped probability is on the
+        # A state holding rows at a clipped probability or link predictor clip floor is on the
         # mean-space boundary, whatever stopped the loop
         # (``mean_space_boundary_rows``); a broken shape constraint names its own stop.
         if self.mean_space is None and mean_space_boundary_rows(
             family, link, eta_unclipped, weights
         ):
             converged, termination_reason = False, "mean_space_boundary"
+
+        rep_boundary_rows = 0
+        if self.representability_guard_rejected and not converged:
+            rep_boundary_rows = int(
+                np.count_nonzero(
+                    published_representability_rows(
+                        link,
+                        self.dm,
+                        self.offset,
+                        weights,
+                        beta,
+                        self.intercept,
+                        eta_unclipped=eta_unclipped,
+                        centred_intercept=retained.centred_intercept,
+                        factor=2.0,
+                    )
+                )
+            )
+            if rep_boundary_rows:
+                converged, termination_reason = False, "mean_space_boundary"
+        self._representability_boundary_rows = rep_boundary_rows
 
         if qp is not None:
             if not qp.feasible(beta):
@@ -2032,7 +2111,15 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # whatever stopped the loop (``FamilyLinkPair.link_domain_violation``), and its reason
         # says so: a caller never reads it as a mode short of its certificate.
         outside_link_domain = self.pair.link_domain_violation
-        if outside_link_domain is not None and outside_link_domain(eta_unclipped, weights):
+        published_eta = (
+            self.dm.matvec(beta) + self.intercept + self.offset
+            if outside_link_domain is not None and retained.centred_intercept is None
+            else None
+        )
+        if outside_link_domain is not None and (
+            outside_link_domain(eta_unclipped, weights)
+            or (published_eta is not None and outside_link_domain(published_eta, weights))
+        ):
             from superglm.diagnostics.convergence import ConvergenceWarning
 
             converged, termination_reason = False, "link_domain_infeasible"
@@ -2192,9 +2279,25 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             mean_space_boundary_rows=(
                 mean_space.boundary_rows
                 if mean_space is not None
-                else mean_space_boundary_rows(self.family, self.link, self.eta_unclipped, weights)
+                else max(
+                    mean_space_boundary_rows(self.family, self.link, self.eta_unclipped, weights),
+                    self._representability_boundary_rows,
+                )
                 if self.termination_reason == "mean_space_boundary"
                 else 0
+            ),
+            mean_space_boundary_detail=(
+                boundary_disclosure_detail(
+                    self.family,
+                    self.link,
+                    self.eta_unclipped,
+                    self.eta,
+                    weights,
+                    representability=bool(self._representability_boundary_rows),
+                )
+                if (self.termination_reason == "mean_space_boundary" and mean_space is None)
+                or self.termination_reason == "clip_held"
+                else None
             ),
             mean_space_true_mode=bool(
                 self.converged and mean_space is not None and mean_space.true_confirmed

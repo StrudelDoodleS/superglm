@@ -32,7 +32,6 @@ from superglm.links import (
     LogLink,
     ProbitLink,
     SqrtLink,
-    stabilize_eta,
 )
 from superglm.solvers.irls_state import bounded_identity_range
 
@@ -142,8 +141,10 @@ def null_fit_eta(
             return None
     if not np.isfinite(intercept):
         return None
+    from superglm.solvers.irls_state import working_eta
+
     eta = intercept + shifted
-    stabilized = stabilize_eta(eta, link)
+    stabilized = working_eta(distribution, link, eta, weights)
     mean = link.inverse(stabilized)
     held = clip_mu(mean, distribution)
     clipped = carried & ((stabilized != eta) | (held != mean))

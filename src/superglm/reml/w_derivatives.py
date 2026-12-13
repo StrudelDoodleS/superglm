@@ -36,9 +36,9 @@ from superglm._group_matrix._lookup_tables import (
     table_rmatvec,
 )
 from superglm._parallel import pooled_map
-from superglm.distributions import _VARIANCE_FLOOR, Binomial, Gamma, clip_mu
+from superglm.distributions import _VARIANCE_FLOOR, Binomial, Gamma
 from superglm.group_matrix import DesignMatrix
-from superglm.links import LogLink, stabilize_eta
+from superglm.links import LogLink
 from superglm.reml._leverage_rows import (
     _BLAS_PENALTY_WIDTH,
     _penalty_row_products,
@@ -574,18 +574,20 @@ def _compute_d2W_deta2_fd(
     Central FD of ``compute_dW_deta``, used when the link or distribution
     does not provide ``deriv3_inverse`` or ``variance_second_derivative``.
     """
+    from superglm._family_link import working_mean
+
     eps = 1e-5
-    mu_base = clip_mu(link.inverse(eta), distribution)
+    mu_base = working_mean(distribution, link, eta)
     dW_base = compute_dW_deta(link, distribution, mu_base, eta, sample_weight)
     if dW_base is None:
         return None
 
     eta_plus = eta + eps
-    mu_plus = clip_mu(link.inverse(eta_plus), distribution)
+    mu_plus = working_mean(distribution, link, eta_plus)
     dW_plus = compute_dW_deta(link, distribution, mu_plus, eta_plus, sample_weight)
 
     eta_minus = eta - eps
-    mu_minus = clip_mu(link.inverse(eta_minus), distribution)
+    mu_minus = working_mean(distribution, link, eta_minus)
     dW_minus = compute_dW_deta(link, distribution, mu_minus, eta_minus, sample_weight)
 
     if dW_plus is None or dW_minus is None:
@@ -709,9 +711,12 @@ def reml_w_correction(
     # clip holds a row (``solvers.clip_rows``): the weight derivatives read the same rows.
     eta_unclipped = None
     if geometry is None:
+        from superglm._family_link import working_mean
+        from superglm.solvers.irls_state import working_eta
+
         eta_unclipped = linear_predictor(dm, pirls_result, offset_arr)
-        eta = stabilize_eta(eta_unclipped, link)
-        mu = clip_mu(link.inverse(eta), distribution)
+        eta = working_eta(distribution, link, eta_unclipped, sample_weight)
+        mu = working_mean(distribution, link, eta)
         dW_deta = compute_dW_deta(link, distribution, mu, eta, sample_weight)
         if on_likelihood_rows(pirls_result):
             dW_deta = likelihood_fisher_curvature(

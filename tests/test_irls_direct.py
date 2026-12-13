@@ -1646,16 +1646,24 @@ class TestDirectSolverBasic:
         assert outside(state(-1.5).eta_unclipped, weights)
         assert not outside(state(-0.75).eta_unclipped, weights)
 
-        assert pair_of(None, InverseSquaredLink()).link_domain_violation is not None
+        from superglm.links import PowerLink
+
+        for bounded_link in (
+            InverseSquaredLink(),
+            PowerLink(0.5),
+            PowerLink(-0.5),
+            NegativeBinomialLink(theta=1.0),
+        ):
+            assert pair_of(None, bounded_link).link_domain_violation is not None
         for link in (
             LogLink(),
             IdentityLink(),
+            PowerLink(1.0),
             LogitLink(),
             ProbitLink(),
             CloglogLink(),
             CauchitLink(),
             SqrtLink(),
-            NegativeBinomialLink(theta=1.0),
         ):
             assert pair_of(None, link).link_domain_violation is None
 

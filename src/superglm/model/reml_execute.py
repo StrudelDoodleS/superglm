@@ -7,8 +7,6 @@ import time
 from typing import Any
 
 from superglm._weight_units import likelihood_scale
-from superglm.distributions import clip_mu
-from superglm.links import stabilize_eta
 from superglm.model import change_point_ops
 from superglm.model.reml_finalize import profiled_likelihood_scale
 from superglm.reml.observed_geometry import ObservedModeNotConvergedError
@@ -196,9 +194,12 @@ def run_fixed_monotone_reml(
     model._reml_lambdas = lambdas
     model._reml_penalties = reml_penalties
 
+    from superglm._family_link import working_mean
+    from superglm.solvers.irls_state import working_eta
+
     eta_unclipped = linear_predictor(model._dm, result, offset)
-    eta = stabilize_eta(eta_unclipped, model._link)
-    mu = clip_mu(model._link.inverse(eta), model._distribution)
+    eta = working_eta(model._distribution, model._link, eta_unclipped, sample_weight)
+    mu = working_mean(model._distribution, model._link, eta)
 
     model._fit_stats = compute_fit_stats(
         y,

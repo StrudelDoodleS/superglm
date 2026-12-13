@@ -15,10 +15,10 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from superglm._family_link import pair_of
+from superglm._family_link import clip_working_mu, pair_of, working_mean_band
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import quiet_warnings, warn_caller
-from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
+from superglm.distributions import Binomial, Distribution, mean_domain
 from superglm.dm_builder import (
     add_interaction,
     auto_detect_features,
@@ -624,21 +624,23 @@ def predict_eta_raw_exact(
 
 
 def _eta_to_mu(model, eta: NDArray[np.floating]) -> NDArray:
-    """Map stabilized eta to the solver's clipped mean."""
-    return clip_mu(model._link.inverse(eta), model._distribution)
+    """Map stabilized eta to the solver's working mean."""
+    from superglm._family_link import working_mean
+
+    return working_mean(model._distribution, model._link, eta)
 
 
 def _no_mean_rows(model, eta: NDArray[np.floating]) -> NDArray[np.bool_]:
     """The rows whose raw linear predictor lies outside the link inverse's domain.
 
     The domain the link declares (``links.declared_eta_domain``): the inverse,
-    inverse-squared and negative-power links have a mean only on
-    ``0 < eta < inf``, whatever the family (``links.outside_eta_domain``, given no
-    family).  The fit holds its positive-weight rows inside, but a new row can
-    combine covariate values that cross, and ``stabilize_eta`` would clip it to
-    ``1e-12`` and report a mean of ``1e12`` for it; a predictor that overflows
-    (covariate values or offsets too large for float64) would be clipped to
-    ``1e12`` and read ``1e-12``.
+    inverse-squared and non-identity power links have a mean only on
+    ``0 < eta < inf``, and ``NegativeBinomialLink`` only on ``-inf < eta < 0``,
+    whatever the family (``links.outside_eta_domain``, given no family). The fit
+    holds its positive-weight rows inside, but a new row can combine covariate
+    values that cross, and ``stabilize_eta`` would clip it and report a clamped
+    mean for it; a predictor that overflows (covariate values or offsets too
+    large for float64) would also be clipped.
     """
     eta = np.asarray(eta, dtype=np.float64)
     outside_rows = outside_eta_domain(model._link)
@@ -763,7 +765,7 @@ def _at_band_end(model, mu: NDArray) -> NDArray[np.bool_]:
     if link is None:
         return np.zeros(mu.shape, dtype=bool)
     family = model._distribution
-    band = mean_domain(family).clip
+    band = working_mean_band(family, link)
     if band is None or pair_of(family, link).tail_rows:
         return np.zeros(mu.shape, dtype=bool)
     return (mu <= band[0]) | (mu >= band[1])
@@ -796,10 +798,18 @@ def outside_mean_range(
     capped = _at_band_end(model, mu)
     if not np.any(capped):
         return capped
+    eta_arr = np.asarray(eta, dtype=np.float64)
+    outside_domain = outside_eta_domain(model._link)
+    if outside_domain is not None:
+        capped = capped & ~outside_domain(eta_arr)
+        if not np.any(capped):
+            return capped
     domain = mean_domain(model._distribution)
-    mean = _raw_mean(model, eta)
     lower = 0.0 if domain.positive else -np.inf
-    return capped & ((mean > domain.upper) | (mean < lower))
+    out = np.zeros(capped.shape, dtype=bool)
+    mean = _raw_mean(model, eta_arr[capped])
+    out[capped] = (mean > domain.upper) | (mean < lower)
+    return out
 
 
 def _capped_mean_warning(
@@ -810,7 +820,7 @@ def _capped_mean_warning(
     means = _raw_mean(model, np.asarray(eta, dtype=np.float64)[positions])
     domain = mean_domain(model._distribution)
     lower = 0.0 if domain.positive else -np.inf
-    low, high = clip_mu(np.array([lower, domain.upper]), model._distribution)
+    low, high = clip_working_mu(np.array([lower, domain.upper]), model._distribution, model._link)
     span = (
         f"{means.max():.4g}"
         if means.min() == means.max()
@@ -1192,8 +1202,18 @@ def predict_exact(
     """
     eta = predict_eta_raw_exact(model, X, offset, random_effects=random_effects, warn=warn)
     if pair_of(model._distribution, model._link).tail_rows:
-        # no predictor is outside these links' domain
-        return model._link.inverse(eta)
+        missing = _no_mean_rows(model, eta)
+        if not np.any(missing):
+            return model._link.inverse(eta)
+        mu = np.array(
+            model._link.inverse(np.where(missing, interior_eta(model._link), eta)),
+            dtype=np.float64,
+            copy=True,
+        )
+        mu[missing] = np.nan
+        if warn and not _NO_MEAN_WARNING_QUIET.get():
+            warn_caller(_no_mean_warning(model, eta, missing))
+        return mu
     # A custom inverse may write into its input; the warnings below read the raw predictor.
     mu, missing = _response_mean_and_missing(model, np.array(eta, dtype=np.float64, copy=True))
     if warn and np.any(missing) and not _NO_MEAN_WARNING_QUIET.get():
@@ -1219,7 +1239,17 @@ def predict_with_complement(
         mu = predict_exact(model, X, offset)
         return mu, 1.0 - mu
     eta = predict_eta_raw_exact(model, X, offset)
-    return model._link.inverse(eta), tail_complement(model._link, eta)
+    missing = _no_mean_rows(model, eta)
+    if not np.any(missing):
+        return model._link.inverse(eta), tail_complement(model._link, eta)
+    safe = np.where(missing, interior_eta(model._link), eta)
+    mu = np.array(model._link.inverse(safe), dtype=np.float64, copy=True)
+    comp = np.array(tail_complement(model._link, safe), dtype=np.float64, copy=True)
+    mu[missing] = np.nan
+    comp[missing] = np.nan
+    if not _NO_MEAN_WARNING_QUIET.get():
+        warn_caller(_no_mean_warning(model, eta, missing))
+    return mu, comp
 
 
 def resolve_penalty(

@@ -362,6 +362,7 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
     refit_result = getattr(reml_result, "pirls_result", None)
     short_of_wall = boundary and _boundary_short_of_wall(refit_result)
     restorations = int(getattr(reml_result, "mean_space_restorations", 0) or 0)
+    boundary_detail = getattr(refit_result, "mean_space_boundary_detail", None)
     if short_of_wall:
         refit = (
             "the final coefficient fit at the selected smoothing parameters stopped short of "
@@ -382,6 +383,12 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             "coefficients converged; reading the model's own likelihood without the cap, it "
             "established that the maximum lies inside that band or on the boundary of the "
             "family's mean space (a probability of exactly 1), but not which "
+            f"(termination_reason={refit_reason!r})"
+        )
+    elif boundary and boundary_detail:
+        refit = (
+            "the final coefficient fit at the selected smoothing parameters stopped pinned at "
+            f"{boundary_detail} before its coefficients converged "
             f"(termination_reason={refit_reason!r})"
         )
     elif boundary:
@@ -441,6 +448,12 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             "whose fitted probabilities approach the boundary. A larger max_pirls_iter carries "
             "the final fit on to the boundary; coarser levels, more data in those cells, or a "
             "link whose means stay inside (0, 1), such as logit, keep the fit off it."
+        )
+    elif boundary and boundary_detail:
+        message += (
+            " Standard errors and intervals (Wald inference) are unreliable for the terms "
+            "pinned at that boundary. Check the rows hitting it, or refit with a link whose "
+            "predictor range covers them."
         )
     elif boundary:
         message += (
@@ -925,6 +938,18 @@ def warn_null_model_nonconvergence(offset_span: float) -> str:
     return message
 
 
+def warn_null_model_infeasible(link_name: str, offset_span: float) -> str:
+    """Warn that no intercept-only null model fits inside the domain, so its figures are NaN."""
+    message = (
+        f"The intercept-only null model (the offset kept, no terms) has no feasible intercept "
+        f"inside the {link_name} domain for this offset (span {offset_span:.6g}), so the "
+        "null deviance, null log-likelihood and explained deviance in summary() and metrics() "
+        "are NaN. The fitted model, its predictions and standard errors are unaffected."
+    )
+    warnings.warn(message, UserWarning, skip_file_prefixes=(_PACKAGE_PREFIX,))
+    return message
+
+
 def warn_null_model_unavailable(link_name: str, mean_response: float) -> str:
     """Warn that the offset-aware null model has no fit, so its figures are NaN."""
     message = (
@@ -995,10 +1020,18 @@ def lss_corrected_covariance_unavailable_message(cause: str) -> str:
 def _clip_held_message(fit_result: Any) -> str:
     """The statement for a fit stopped by the solver's clip on rows held against their outcome."""
     rows = int(getattr(fit_result, "clip_held_rows", 0) or 0)
+    detail = getattr(fit_result, "mean_space_boundary_detail", None)
+    where = (
+        f"at {detail} against the response."
+        if detail
+        else (
+            "at the solver's clip against the response: an event at a fitted probability "
+            "below 1e-7, or a non-event above 1 - 1e-7."
+        )
+    )
     return (
-        f"The fit holds {rows} row{'' if rows == 1 else 's'} at the solver's clip against "
-        "the response: an event at a fitted probability below 1e-7, or a non-event above "
-        "1 - 1e-7. The solver read such a row at the clip, so the clip, not the likelihood, "
+        f"The fit holds {rows} row{'' if rows == 1 else 's'} {where} "
+        "The solver read such a row at the clip, so the clip, not the likelihood, "
         "decided where the fit stopped: it is reported as not converged and its "
         "coefficients and standard errors may be far from the maximum-likelihood estimate "
         "(termination_reason='clip_held'). A logit, probit or cloglog link without a "
@@ -1068,10 +1101,17 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
             "or all 1 can also be merged. See model.diagnostics()['_model'] for affected rows."
         )
     if reason == "mean_space_boundary":
-        # rows held in clip_mu's band: a certified verdict on the likelihood
-        # without the cap places the maximum in the band or on the boundary,
-        # and without one the fit has not placed it
+        # rows held in clip_mu's band or at a link predictor clipping / representability
+        # boundary: a certified verdict on the likelihood without the cap places the
+        # maximum in the band or on the boundary, and without one the fit has not placed it
         rows = fit_result.mean_space_boundary_rows
+        detail = getattr(fit_result, "mean_space_boundary_detail", None)
+        if detail:
+            return (
+                f"The fit stopped with {rows} row(s) pinned at {detail}, rather than at an "
+                "interior maximum. The fit is reported as not converged and its standard errors "
+                "there are not reliable. See model.diagnostics()['_model'] for affected rows."
+            )
         if getattr(fit_result, "mean_space_wall_verdict", False):
             where = (
                 f"The fit stopped with {rows} row(s) at a fitted probability within 1e-7 of 1, "

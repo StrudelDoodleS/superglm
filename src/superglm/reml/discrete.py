@@ -31,7 +31,7 @@ from superglm.diagnostics.separation import (
     disclose_solver_separation,
     validate_solver_separation_mode,
 )
-from superglm.distributions import Binomial, clip_mu, scale_is_known
+from superglm.distributions import Binomial, scale_is_known
 from superglm.dm_builder import rebuild_design_matrix_with_lambdas
 from superglm.group_matrix import (
     DesignMatrix,
@@ -39,7 +39,6 @@ from superglm.group_matrix import (
     FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
 )
-from superglm.links import stabilize_eta
 from superglm.reml.convergence import (
     FLAT_DIRECTION_FREEZE_FLOOR,
     bound_held_directions,
@@ -512,10 +511,12 @@ def bootstrap_seed_lambdas(
         else None
     )
     if eta is not None:
+        from superglm._family_link import working_mean
+
         information = fisher_working_weights(
             distribution=distribution,
             link=link,
-            mu=clip_mu(link.inverse(eta), distribution),
+            mu=working_mean(distribution, link, eta),
             eta=eta,
             sample_weight=np.asarray(sample_weight, dtype=np.float64),
         )
@@ -600,11 +601,6 @@ def require_finite_structured_outer_step(gradient: NDArray, hessian: NDArray) ->
         )
 
 
-def _holds_a_row_in(rows: Callable[[NDArray], NDArray]) -> Callable[[NDArray, NDArray], bool]:
-    """The test that a positive-weight row of a predictor is one of ``rows``."""
-    return lambda eta_unclipped, weights: bool(np.any(rows(eta_unclipped) & (weights > 0.0)))
-
-
 def _weighted_gram_trace(group_matrix: Any, weights: NDArray) -> float:
     """``tr(X' W X)`` of one term, from per-level blocks where a factor smooth keeps them."""
     if not isinstance(group_matrix, FactorSmoothGroupMatrix):
@@ -654,10 +650,12 @@ def plateau_start_lambdas(
     )
     if eta is None:
         return {}
+    from superglm._family_link import working_mean
+
     information = fisher_working_weights(
         distribution=distribution,
         link=link,
-        mu=clip_mu(link.inverse(eta), distribution),
+        mu=working_mean(distribution, link, eta),
         eta=eta,
         sample_weight=np.asarray(sample_weight, dtype=np.float64),
     )
@@ -878,11 +876,7 @@ def optimize_discrete_reml_cached_w(
     # cached solve carries no certificate that the cap is the model's own
     # maximum. No trial state warm-starts a solve.
     pair = pair_of(distribution, link)
-    domain_violation = (
-        pair.predictor_violation
-        if pair.mean_space_violation is None
-        else _holds_a_row_in(pair.mean_space_boundary)
-    )
+    domain_violation = pair.boundary_violation
     _n_domain_refused_trials = 0
     # full fits at the smoothing parameters of a refused trial (one per line search)
     _n_refused_trial_full_fits = 0
@@ -2155,8 +2149,11 @@ def optimize_discrete_reml_cached_w(
                 step *= 0.5
                 halving_count += 1
                 continue
-            eta_trial = stabilize_eta(eta_unclipped_trial, link)
-            mu_trial = clip_mu(link.inverse(eta_trial), distribution)
+            from superglm._family_link import working_mean
+            from superglm.solvers.irls_state import working_eta
+
+            eta_trial = working_eta(distribution, link, eta_unclipped_trial, sample_weight)
+            mu_trial = working_mean(distribution, link, eta_trial)
             dev_trial = weighted_row_sum(sample_weight, distribution.deviance_unit, y, mu_trial)
             if clip_rows.state == "likelihood":
                 dev_trial = likelihood_deviance(

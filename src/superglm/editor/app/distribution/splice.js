@@ -117,8 +117,6 @@ export const CHANCE_NOT_DRAWN =
   "This row's predictor lies outside the range its link turns into a chance above the threshold.";
 
 const LN_LN10 = Math.log(Math.LN10);
-// The binomial/power link's inverse floors the predictor here, as the library's does.
-const POWER_FLOOR = 1e-15;
 // A binomial mean under a link other than logit, probit or cloglog is clipped to
 // [BINOMIAL_MEAN_FLOOR, 1 - BINOMIAL_MEAN_FLOOR].
 const BINOMIAL_MEAN_FLOOR = 1e-7;
@@ -306,9 +304,9 @@ function logIntegral(frame, lo, hi, logFactor = () => 0) {
 
 /**
  * Each link's inverse, the band its predictor is clipped to first (the link's `clip_eta`), and
- * whether it has a mean only at 0 < eta (the library's `eta_domain`).
+ * the open interval of predictors it has a mean on (the library's `eta_domain`), if bounded.
  * @type {Record<string, {inverse: (eta: number) => number, band: [number, number],
- *   positive?: boolean}>}
+ *   etaDomain?: [number, number]}>}
  */
 const CLIPPED_LINKS = {
   log: { inverse: Math.exp, band: [-80, 80] },
@@ -324,16 +322,21 @@ const CLIPPED_LINKS = {
     band: [-CAUCHIT_ETA_MAX, CAUCHIT_ETA_MAX],
   },
   sqrt: { inverse: (eta) => eta * eta, band: [-SQRT_ETA_MAX, SQRT_ETA_MAX] },
-  inverse: { inverse: (eta) => 1 / eta, band: [1e-12, 1e12], positive: true },
-  inverse_squared: { inverse: (eta) => 1 / Math.sqrt(eta), band: [1e-12, 1e12], positive: true },
+  inverse: { inverse: (eta) => 1 / eta, band: [1e-12, 1e12], etaDomain: [0, Infinity] },
+  inverse_squared: {
+    inverse: (eta) => 1 / Math.sqrt(eta),
+    band: [1e-12, 1e12],
+    etaDomain: [0, Infinity],
+  },
 };
 
 /**
- * A link with a parameter: power p (eta^(1 / p), its predictor floored at 1e-15) or negative
- * binomial theta (theta e^eta / (1 - e^eta)), as the library forms them; null for a parameter the
- * library does not accept.
+ * A link with a parameter: power p (eta^(1 / p), defined for eta > 0 when p != 1) or negative
+ * binomial theta (theta e^eta / (1 - e^eta), defined for eta < 0), as the library forms them;
+ * null for a parameter the library does not accept.
  * @param {unknown} link
- * @returns {{inverse: (eta: number) => number, band: [number, number], positive?: boolean} | null}
+ * @returns {{inverse: (eta: number) => number, band: [number, number],
+ *   etaDomain?: [number, number]} | null}
  */
 function parameterisedLink(link) {
   const { kind, power, theta } = /** @type {{kind?: unknown, power?: number, theta?: number}} */ (
@@ -343,19 +346,17 @@ function parameterisedLink(link) {
     const p = /** @type {number} */ (power);
     if (p === 1) return CLIPPED_LINKS.identity;
     return {
-      inverse: (value) => Math.max(value, POWER_FLOOR) ** (1 / p),
+      inverse: (value) => value ** (1 / p),
       band: [1e-12, 1e12],
-      positive: p < 0,
+      etaDomain: [0, Infinity],
     };
   }
   if (kind === "negative_binomial" && /** @type {number} */ (theta) > 0 && Number.isFinite(theta)) {
     const size = /** @type {number} */ (theta);
     return {
-      inverse: (value) => {
-        const e = Math.exp(value);
-        return (size * e) / (1 - e);
-      },
+      inverse: (value) => (size * Math.exp(value)) / -Math.expm1(value),
       band: NEGATIVE_BINOMIAL_BAND,
+      etaDomain: [-Infinity, 0],
     };
   }
   return null;
@@ -366,8 +367,8 @@ function parameterisedLink(link) {
  * library's `predict_with_complement` forms them. Under the logit, probit and cloglog links both
  * are formed at the row's own predictor, so a chance that rounds to 1 keeps its complement.
  * Under the others the predictor is first clipped to the link's band, the mean to the binomial's
- * [1e-7, 1 - 1e-7], and the complement is 1 - q. A link whose mean exists only at a positive
- * predictor gives no chance at eta <= 0.
+ * [1e-7, 1 - 1e-7], and the complement is 1 - q. A link whose mean exists only on an open
+ * `etaDomain` gives no chance outside it.
  * @param {number} eta the exceedance model's link-scale predictor
  * @param {unknown} link the link, a `BinomialLink`
  * @returns {ExceedanceChance}
@@ -385,7 +386,9 @@ export function exceedanceChance(eta, link) {
       ? CLIPPED_LINKS[kind]
       : parameterisedLink(link);
   if (rule === null) return { kind: "not_drawn", reason: LINK_NOT_DRAWN };
-  if (rule.positive && !(eta > 0)) return { kind: "not_drawn", reason: CHANCE_NOT_DRAWN };
+  if (rule.etaDomain && !(eta > rule.etaDomain[0] && eta < rule.etaDomain[1])) {
+    return { kind: "not_drawn", reason: CHANCE_NOT_DRAWN };
+  }
   const [low, high] = rule.band;
   const mean = rule.inverse(Math.min(Math.max(eta, low), high));
   const q = Math.min(Math.max(mean, BINOMIAL_MEAN_FLOOR), 1 - BINOMIAL_MEAN_FLOOR);

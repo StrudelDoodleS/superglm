@@ -670,12 +670,12 @@ class Binomial:
         """Bernoulli unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
         # For Bernoulli y in {0,1}: d = -2[y·log(μ) + (1-y)·log(1-μ)]
-        return -2 * (y * np.log(mu_safe) + (1 - y) * np.log(1 - mu_safe))
+        return -2 * (y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe))
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
         """Bernoulli log-likelihood."""
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
-        ll = y * np.log(mu_safe) + (1 - y) * np.log(1 - mu_safe)
+        ll = y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe)
         # A zero-weight row adds an exact 0 whatever its mean, as for the other families,
         # including a row with none (NaN).
         return float(np.sum(np.where(weights != 0.0, weights * ll, 0.0)))
