@@ -1258,6 +1258,12 @@ def score_table(
         truncation=truncation,
         censored=censored,
     )
+    if rows.bounds is None and ("crps" in names or thresholds):
+        from superglm.evaluation._law import _refuse_lss_outside_support
+
+        _refuse_lss_outside_support(
+            fitted.family, rows.response, np.asarray(rows.positions, dtype=np.intp)
+        )
     columns: dict[str, NDArray[np.float64]] = {}
     if "log" in names:
         log_values = np.full(rows.n_observations, np.nan, dtype=np.float64)

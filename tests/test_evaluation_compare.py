@@ -1520,3 +1520,44 @@ def test_compare_models_refuses_below_support_outcomes_across_lss_families() -> 
         for which in ("crps", "log"):
             with pytest.raises(ValueError, match=mixed_refusal):
                 sg.compare(g_a, fitted_gamma, X_eval, np.array([2.0, -1.0, 3.0, 4.0]), which=which)
+
+
+def test_score_table_refuses_below_support_before_log_column_with_original_rows() -> None:
+    """Default ``SuperLSS.scores()`` (``which=("log", "crps")``) and
+    ``scores(which=("log",), thresholds=[...])`` refuse retained below-support outcomes before
+    evaluating the ``log`` column, naming the original input row indices after zero-weight rows
+    are omitted."""
+    from superglm.distributional.checks.scores import score_table
+
+    rng = np.random.default_rng(8410)
+    n = 80
+    X = pd.DataFrame({"g": rng.choice(["a", "b"], n)})
+    y = rng.gamma(2.5, 1.5, n)
+    family = GammaLS()
+    model = SuperLSS(family, family.mean(cat("g")), family.scale()).fit(X, y)
+    fitted = model._require_fitted()
+
+    X_eval = X.iloc[:4].reset_index(drop=True)
+    y_eval = np.array([-5.0, 2.0, -1.0, 2.0])
+    w = np.array([0.0, 1.0, 1.0, 1.0])
+    refusal = (
+        r"^1 of 3 rows have an outcome below 0, where a GammaLS law gives no probability "
+        r"\(rows \[2\]\), so neither its log score nor its CRPS is defined there\. "
+        r"Check those outcomes, or give those rows weight zero\.$"
+    )
+    with pytest.raises(ValueError, match=refusal):
+        model.scores(X_eval, y_eval, sample_weight=w)
+    with pytest.raises(ValueError, match=refusal):
+        model.scores(X_eval, y_eval, which=("log",), thresholds=(1.0,), sample_weight=w)
+    with pytest.raises(ValueError, match=refusal):
+        score_table(fitted, X_eval, y_eval, sample_weight=w)
+    with pytest.raises(ValueError, match=refusal):
+        score_table(fitted, X_eval, y_eval, which=("log",), thresholds=(1.0,), sample_weight=w)
+    # Omitting both negative rows via zero weights allows default scores() and thresholded scores.
+    w_ok = np.array([0.0, 1.0, 0.0, 1.0])
+    default_tbl = model.scores(X_eval, y_eval, sample_weight=w_ok)
+    assert np.all(np.isnan(default_tbl.iloc[[0, 2]].to_numpy()))
+    assert np.all(np.isfinite(default_tbl.iloc[[1, 3]].to_numpy()))
+    tw_tbl = model.scores(X_eval, y_eval, which=("log",), thresholds=(1.0,), sample_weight=w_ok)
+    assert np.all(np.isnan(tw_tbl.iloc[[0, 2]].to_numpy()))
+    assert np.all(np.isfinite(tw_tbl.iloc[[1, 3]].to_numpy()))
