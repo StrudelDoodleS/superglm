@@ -327,7 +327,7 @@ def begin_refit(
         moved = session.model is not begun.model or session._terms_fit is not begun._terms_fit
         if moved or session.pending != begun.pending:
             raise EditorValueError(_MOVED_ON)
-        return _apply_pending(session, fitted)
+        return _apply_pending(session, fitted, train_data=_refit_train_dataset(begun, refit_kwargs))
 
     return fit, apply
 
@@ -371,7 +371,13 @@ def stage_and_refit(
             offset=refit_kwargs.get("offset"),
         )
         fitted = session._refit_with_drafts(_drafts(session), **refit_kwargs)
-        _apply_pending(session, fitted, before=before, alone=change)
+        _apply_pending(
+            session,
+            fitted,
+            before=before,
+            alone=change,
+            train_data=_refit_train_dataset(session, refit_kwargs),
+        )
     except BaseException as exc:
         if change is not None and session.pending and session.pending[-1] is change:
             session.pending.pop()
@@ -552,12 +558,40 @@ def _drafts(session: EditorSession) -> dict[str, Any]:
     return {change.term: change.draft_spec for change in session.pending}
 
 
+def _refit_train_dataset(session: EditorSession, refit_kwargs: dict[str, Any]):
+    """The training EvaluationDataset for a refit when ``refit_kwargs`` overrides data, else None."""
+    if is_lss(session.model):
+        return None
+    X = refit_kwargs.get("X")
+    y = refit_kwargs.get("y")
+    sample_weight = refit_kwargs.get("sample_weight")
+    offset = refit_kwargs.get("offset")
+    if X is None and y is None and sample_weight is None and offset is None:
+        return None
+    from superglm._frame import as_eager_frame
+    from superglm.editor.evaluation import EvaluationDataset
+
+    X_ref, y_ref, w_ref, base_offset = session._resolve_refit_data(X, y, sample_weight, offset)
+    if X_ref is None or y_ref is None:
+        return None
+    return EvaluationDataset(
+        name="train",
+        label="Train",
+        X=as_eager_frame(X_ref).native,
+        y=y_ref.copy() if hasattr(y_ref, "copy") else y_ref,
+        sample_weight=w_ref.copy() if hasattr(w_ref, "copy") else w_ref,
+        offset=base_offset.copy() if hasattr(base_offset, "copy") else base_offset,
+        source="explicit",
+    )
+
+
 def _apply_pending(
     session: EditorSession,
     fitted: tuple[Any, str],
     *,
     before: SessionState | None = None,
     alone: PendingStep | None = None,
+    train_data=None,
 ) -> StructuralStep:
     """Put ``fitted``, the fit of every waiting change, in force as one structural step.
 
@@ -593,6 +627,7 @@ def _apply_pending(
         state=before,
         term=term,
         changes=changes,
+        **({"train_data": train_data} if train_data is not None else {}),
         **identity,
     )
 

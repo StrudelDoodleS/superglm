@@ -206,13 +206,23 @@ def _column(session: Any, column: str) -> tuple[NDArray, NDArray] | None:
     grids = session._interaction_grids
     if column not in grids:
         train = session._evaluation_data.get("train")
-        X = train.X if train else getattr(session.model, "_fit_X_ref", None)
-        weights = train.sample_weight if train else getattr(session.model, "_fit_weights", None)
+        if train is not None:
+            X = train.X
+            if not is_lss(session.model) and train.offset is not None:
+                from superglm.offset_input import offset_frame
+
+                X = offset_frame(session.model, X, train.offset)
+            weights = train.sample_weight
+        else:
+            X = getattr(session.model, "_fit_X_ref", None)
+            weights = getattr(session.model, "_fit_weights", None)
         grids[column] = None
         if X is not None:
-            values = np.asarray(as_eager_frame(X).column_array(column), dtype=np.float64)
-            grid = np.linspace(values.min(), values.max(), _GRID)
-            grids[column] = (grid, np.histogram(values, grid_edges(grid), weights=weights)[0])
+            frame = as_eager_frame(X)
+            if column in frame.columns:
+                values = np.asarray(frame.column_array(column), dtype=np.float64)
+                grid = np.linspace(values.min(), values.max(), _GRID)
+                grids[column] = (grid, np.histogram(values, grid_edges(grid), weights=weights)[0])
     return grids[column]
 
 

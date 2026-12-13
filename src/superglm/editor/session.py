@@ -6,7 +6,7 @@ import functools
 import inspect
 import threading
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -383,6 +383,57 @@ class _StatisticsInputs:
     fingerprint: tuple
 
 
+# Sentinel for "keep the session's current training split" in _push_structure / replace_in_force_model.
+_KEEP_TRAIN: Any = object()
+
+
+def _copy_vector(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        return {k: _copy_vector(v) for k, v in value.items()}
+    if hasattr(value, "copy"):
+        return value.copy()
+    return value
+
+
+def _snapshot_dataset(dataset: Any) -> Any:
+    """Defensive snapshot of mutable vectors on an EvaluationDataset."""
+    if dataset is None:
+        return None
+    return replace(
+        dataset,
+        y=_copy_vector(dataset.y),
+        sample_weight=_copy_vector(dataset.sample_weight),
+        offset=_copy_vector(dataset.offset),
+    )
+
+
+def _same_train_dataset(a: Any, b: Any) -> bool:
+    """Whether two EvaluationDataset objects carry the same frame and numeric vectors."""
+    if a is b:
+        return True
+    if a is None or b is None or a.X is not b.X:
+        return False
+    from superglm.model.fit_data_guard import _numeric_vector_digest
+
+    def _sig(value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, Mapping):
+            return tuple((k, _sig(v)) for k, v in sorted(value.items()))
+        return _numeric_vector_digest(value)
+
+    try:
+        return (
+            _sig(a.y) == _sig(b.y)
+            and _sig(a.sample_weight) == _sig(b.sample_weight)
+            and _sig(a.offset) == _sig(b.offset)
+        )
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 @_each_public_method_follows_its_model
 class EditorSession:
     """Stateful editor for fitted 1D main effects.
@@ -425,6 +476,8 @@ class EditorSession:
         self.centering = centering
         self.with_se = bool(with_se)
         self._evaluation_data = dict(evaluation_data or {})
+        self._initial_train_dataset = _snapshot_dataset(self._evaluation_data.get("train"))
+        self._dataset_epoch = 0
         # Numeric inputs without a term grid, read once per model revision (interaction_view._column).
         self._interaction_grids: dict[str, tuple | None] = {}
         # Every SuperLSS view reads its training split here, the one store the follow writes.
@@ -553,13 +606,40 @@ class EditorSession:
             family=model._distribution,
             weight_semantics=model_weight_semantics(model),
         )
+        names = list(model._feature_order if terms is None else terms)
+        train = evaluation_data.get("train")
+        if train is not None:
+            from superglm.offset_input import OFFSET, model_reads_offset, offset_frame
+
+            if model_reads_offset(model):
+                if train.offset is None and OFFSET not in as_eager_frame(train.X).columns:
+                    raise EditorValueError(
+                        f"This model reads its own offset ({OFFSET!r}), so train_data must include "
+                        "the offset: pass train_data=(X, y, sample_weight, offset)."
+                    )
+                try:
+                    train_frame = as_eager_frame(offset_frame(model, train.X, train.offset))
+                except ValueError as exc:
+                    raise EditorValueError(str(exc)) from exc
+            else:
+                train_frame = as_eager_frame(train.X)
+            required = list(model._specs)
+            for spec in getattr(model, "_interaction_specs", {}).values():
+                for parent in getattr(spec, "parent_names", ()):
+                    if parent not in required:
+                        required.append(parent)
+            missing = [col for col in required if col not in train_frame.columns]
+            if missing:
+                joined = ", ".join(repr(col) for col in missing)
+                raise EditorValueError(
+                    f"train_data is missing column(s) required by the model: {joined}."
+                )
         cv_rows = coerce_dataset(
             "cv",
             cv_data,
             family=model._distribution,
             weight_semantics=model_weight_semantics(model),
         )
-        names = list(model._feature_order if terms is None else terms)
         editable = cls._editable_terms_from_model(
             model,
             names,
@@ -680,9 +760,12 @@ class EditorSession:
         train = self._evaluation_data.get("train")
         if not isinstance(self.model, LSSModelView) or train is None:
             return None
-        self._evaluation_data["train"], notice = follow_training_rows(self.model.lss, train)
+        followed, notice = follow_training_rows(self.model.lss, train)
+        self._evaluation_data["train"] = followed
         if notice is not None:
             # Other data: a supplied result's folds are checked against the rows now in force.
+            self._initial_train_dataset = _snapshot_dataset(followed)
+            self._dataset_epoch += 1
             self.cv_check = check_cv_data(self.cv, self._cv_data, training_export_dataset(self))
             warnings.warn(notice, EditorFitReplacedWarning, stacklevel=5)
         return notice
@@ -782,15 +865,22 @@ class EditorSession:
                 model, names, n_points=n_points, with_se=with_se, train=train_data
             )
         editable: dict[str, EditableTerm] = {}
-        # The rows a shape refit reads (_resolve_refit_data).
-        refit_data = (
-            (train_data.X, train_data.sample_weight)
-            if train_data is not None
-            else (
+        # The rows a shape refit reads (_resolve_refit_data), with OFFSET when a term reads it.
+        if train_data is not None:
+            from superglm.offset_input import offset_frame
+
+            train_X = (
+                offset_frame(model, train_data.X, train_data.offset)
+                if train_data.offset is not None
+                else train_data.X
+            )
+            refit_data = (train_X, train_data.sample_weight)
+        else:
+            train_X = None
+            refit_data = (
                 getattr(model, "_fit_X_ref", None),
                 getattr(model, "_fit_sample_weight_ref", None),
             )
-        )
         for name in names:
             if name in model._interaction_specs:
                 raise EditorValueError(f"Interactions are not editable in v1: {name!r}")
@@ -817,7 +907,7 @@ class EditorSession:
                 # holds flat or continues its end slopes past the knot vector.
                 term.metadata["extrapolation"] = model._specs[name].extrapolation
             term.weights = (
-                term_weights_from_data(train_data.X, train_data.sample_weight, name, term)
+                term_weights_from_data(train_X, train_data.sample_weight, name, term)
                 if train_data is not None
                 else term_weights_from_fit(model, name, term)
             )
@@ -864,6 +954,11 @@ class EditorSession:
     def edit_epoch(self) -> int:
         """Monotonic invalidation token for the current edited-model materialization."""
         return self._edit_epoch
+
+    @property
+    def dataset_epoch(self) -> int:
+        """Monotonic invalidation token for the session's effective training dataset."""
+        return self._dataset_epoch
 
     def _advance_model_revision(self) -> None:
         self._model_revision += 1
@@ -1766,7 +1861,14 @@ class EditorSession:
         else:
             raise EditorValueError("parameter must be 'tweedie_p' or 'nb2_theta'.")
 
-        self.replace_in_force_model(profile_model)
+        override_train = staging._refit_train_dataset(
+            self,
+            {"X": X, "y": y, "sample_weight": sample_weight, "offset": offset},
+        )
+        if override_train is None:
+            self.replace_in_force_model(profile_model)
+        else:
+            self.replace_in_force_model(profile_model, train_data=override_train)
         self.structure_history.clear()
         self.structure_redo.clear()
         return result
@@ -1883,6 +1985,8 @@ class EditorSession:
         step = self.structure_history[-1] if self.structure_history else None
         if step is None or not step.changes:
             return None
+        if not _same_train_dataset(step.state.train, self._evaluation_data.get("train")):
+            return None
         if any(isinstance(record, UnseenChoice) for record in self.history):
             return None
         if any((change.term, change.operation) != (term, "collapse") for change in step.changes):
@@ -1893,6 +1997,42 @@ class EditorSession:
         if self._has_collapsed_level_groups_after_replacement(term, replacement):
             return None
         previous = step.state.model
+        if not is_lss(previous):
+            guard = getattr(previous, "_fit_geometry_guard", None)
+            if guard is not None:
+                from superglm.offset_input import model_reads_offset, offset_frame
+
+                X_ref, y_ref, sample_weight_ref, base_offset = self._resolve_refit_data(
+                    kwargs.get("X"),
+                    kwargs.get("y"),
+                    kwargs.get("sample_weight"),
+                    kwargs.get("offset"),
+                )
+                if X_ref is None or y_ref is None:
+                    return None
+                n_rows = len(y_ref)
+                weights = (
+                    np.ones(n_rows, dtype=np.float64)
+                    if sample_weight_ref is None
+                    else sample_weight_ref
+                )
+                offset_vec = (
+                    np.zeros(n_rows, dtype=np.float64) if base_offset is None else base_offset
+                )
+                try:
+                    X_check = (
+                        offset_frame(previous, X_ref, base_offset)
+                        if model_reads_offset(previous)
+                        else X_ref
+                    )
+                except ValueError:
+                    return None
+                own_frame = X_check is getattr(previous, "_fit_X_ref", None)
+                if not (
+                    guard.records_vectors(y_ref, weights, offset_vec)
+                    and guard.matches(X_check, weights, offset_vec, own_frame=own_frame)
+                ):
+                    return None
         if self._model_has_collapsed_level_groups(previous):
             return None
         given = _explicit_penalties(
@@ -1912,7 +2052,7 @@ class EditorSession:
         self, term: str, idx: NDArray[np.intp], *, keep_reference: bool, **kwargs: Any
     ):
         """The spec ungrouping the levels at display indices ``idx`` refits ``term`` with."""
-        X_ref, _, _, _ = self._resolve_refit_data(
+        X_ref, _, _, base_offset = self._resolve_refit_data(
             kwargs.get("X"),
             kwargs.get("y"),
             kwargs.get("sample_weight"),
@@ -1922,7 +2062,7 @@ class EditorSession:
             self.model,
             self._require_term(term),
             idx,
-            X=X_ref,
+            X=staging._term_rows(self, term, X_ref, base_offset),
             keep_reference=keep_reference,
         )
         return replacement
@@ -1986,6 +2126,7 @@ class EditorSession:
             term=None,
             label="revert to original model",
             level_orders={},
+            train_data=_snapshot_dataset(self._initial_train_dataset),
         )
 
     def _refit_replacing(
@@ -2014,7 +2155,7 @@ class EditorSession:
         )
         if y_ref is None:
             raise RuntimeError("Fit response data was not retained on the source model.")
-        replacement, metadata = build(X_ref)
+        replacement, metadata = build(staging._term_rows(self, term, X_ref, base_offset))
         refit_model, metadata["method"] = self._refit_with_drafts(
             {term: replacement},
             X=X_ref,
@@ -2099,6 +2240,7 @@ class EditorSession:
         state: SessionState | None = None,
         changes: tuple[PendingStep, ...] = (),
         step_id: str | None = None,
+        train_data: Any = _KEEP_TRAIN,
     ):
         """Put ``model`` in force as one structural step on the undo timeline.
 
@@ -2120,7 +2262,7 @@ class EditorSession:
             changes=tuple(changes),
             step_id=new_step_id() if step_id is None else step_id,
         )
-        self.replace_in_force_model(model, level_orders=level_orders)
+        self.replace_in_force_model(model, level_orders=level_orders, train_data=train_data)
         self.structure_history.append(step)
         self.structure_redo.clear()
         return model
@@ -2137,7 +2279,7 @@ class EditorSession:
             pending=tuple(self.pending),
             pending_redo=tuple(self.pending_redo),
             fit=self._terms_fit,
-            train=self._evaluation_data.get("train"),
+            train=_snapshot_dataset(self._evaluation_data.get("train")),
         )
 
     def _step_across(self, source: list[StructuralStep], target: list[StructuralStep]) -> None:
@@ -2154,9 +2296,14 @@ class EditorSession:
         self.pending = list(step.state.pending)
         self.pending_redo = list(step.state.pending_redo)
         train = step.state.train
-        if train is not None and train is not self._evaluation_data.get("train"):
+        if train is not self._evaluation_data.get("train"):
             # The rows this side of the step was on; Run CV's rows are checked against them.
-            self._evaluation_data["train"] = train
+            if train is None:
+                self._evaluation_data.pop("train", None)
+            else:
+                self._evaluation_data["train"] = train
+            self._dataset_epoch += 1
+            self._interaction_grids.clear()
             self.cv_check = check_cv_data(self.cv, self._cv_data, training_export_dataset(self))
         self._advance_model_revision()
 
@@ -2166,6 +2313,7 @@ class EditorSession:
         *,
         with_se: bool | None = None,
         level_orders: dict[str, list[str]] | None = None,
+        train_data: Any = _KEEP_TRAIN,
     ) -> EditorSession:
         """Replace the editable in-force model while retaining the original reference model.
 
@@ -2180,14 +2328,15 @@ class EditorSession:
             model = self.model.with_model(model)
         if isinstance(model, LSSModelView):
             model.share_splits(self._evaluation_data)
-        train_data = self._evaluation_data.get("train")
+        replacing_train = train_data is not _KEEP_TRAIN
+        effective_train = train_data if replacing_train else self._evaluation_data.get("train")
         new_terms = self._editable_terms_from_model(
             model,
             list(self._term_names),
             n_points=self.n_points,
             centering=self.centering,
             with_se=with_se,
-            train_data=train_data,
+            train_data=effective_train,
         )
         new_selection = {name: np.array([], dtype=np.intp) for name in new_terms}
 
@@ -2198,6 +2347,8 @@ class EditorSession:
         old_redo_stack = self.redo_stack
         old_pending, old_pending_redo = self.pending, self.pending_redo
         old_level_orders = self._level_orders
+        old_train = self._evaluation_data.get("train")
+        old_dataset_epoch = self._dataset_epoch
         carried_orders = old_level_orders if level_orders is None else level_orders
 
         try:
@@ -2209,6 +2360,14 @@ class EditorSession:
             self.pending, self.pending_redo = [], []
             self._level_orders = {name: list(labels) for name, labels in carried_orders.items()}
             self._reapply_level_orders()
+            if replacing_train and train_data is not old_train:
+                if train_data is None:
+                    self._evaluation_data.pop("train", None)
+                else:
+                    self._evaluation_data["train"] = train_data
+                self._dataset_epoch += 1
+                self._interaction_grids.clear()
+                self.cv_check = check_cv_data(self.cv, self._cv_data, training_export_dataset(self))
         except Exception:
             self.model = old_model
             self._terms, self._terms_fit = old_terms, old_terms_fit
@@ -2217,6 +2376,11 @@ class EditorSession:
             self.redo_stack = old_redo_stack
             self.pending, self.pending_redo = old_pending, old_pending_redo
             self._level_orders = old_level_orders
+            if old_train is None:
+                self._evaluation_data.pop("train", None)
+            else:
+                self._evaluation_data["train"] = old_train
+            self._dataset_epoch = old_dataset_epoch
             raise
 
         old_history.clear()

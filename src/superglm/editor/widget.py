@@ -19,7 +19,7 @@ import threading
 import time
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -742,13 +742,15 @@ class EditorWidget:
             if not source.describes(self.session):
                 return None
             revision = self.session.model_revision
+            dataset_epoch = self.session.dataset_epoch if dataset.name == "train" else 0
+            dataset_sig = _dataset_content_signature(dataset)
             self._evaluation_cache.advance_current_revision(revision)
             key = EvaluationKey(
                 role=role,
                 model_revision=0 if role == "original" else revision,
-                dataset_epoch=0,
+                dataset_epoch=dataset_epoch,
                 split=dataset.name,
-                metric_signature=model_metric_signature(model),
+                metric_signature=(*model_metric_signature(model), dataset_sig),
             )
             cached = self._evaluation_cache.get(key)
             if cached is not None:
@@ -758,7 +760,7 @@ class EditorWidget:
         evidence_key = EvidenceKey(
             source.token,
             "score",
-            f"{role}:{dataset.name}:{request.key.metric_signature!r}",
+            f"{role}:{dataset.name}:{dataset_epoch}:{request.key.metric_signature!r}",
         )
 
         def compute_metrics(request: DatasetMetricRequest = request) -> dict[str, Any]:
@@ -793,15 +795,17 @@ class EditorWidget:
             if not source.describes(self.session):
                 return None
             revision = self.session.model_revision
+            dataset_epoch = self.session.dataset_epoch if dataset.name == "train" else 0
+            dataset_sig = _dataset_content_signature(dataset)
             self._evaluation_cache.advance_current_revision(revision)
             scores = tuple(
                 self._evaluation_cache.scores(
                     EvaluationKey(
                         role=role,
                         model_revision=0 if role == "original" else revision,
-                        dataset_epoch=0,
+                        dataset_epoch=dataset_epoch,
                         split=dataset.name,
-                        metric_signature=model_metric_signature(model),
+                        metric_signature=(*model_metric_signature(model), dataset_sig),
                     )
                 )
                 for role, model in (("current", edited), ("original", reference))
@@ -809,19 +813,20 @@ class EditorWidget:
             key = EvaluationKey(
                 role="current",
                 model_revision=revision,
-                dataset_epoch=0,
+                dataset_epoch=dataset_epoch,
                 split=dataset.name,
                 metric_signature=(
                     "paired",
                     model_metric_signature(edited),
                     model_metric_signature(reference),
+                    dataset_sig,
                 ),
             )
             cached = self._evaluation_cache.get(key)
             if cached is not None:
                 return cached
         evidence_key = EvidenceKey(
-            source.token, "paired", f"{dataset.name}:{key.metric_signature!r}"
+            source.token, "paired", f"{dataset.name}:{dataset_epoch}:{key.metric_signature!r}"
         )
 
         def compute_paired() -> dict[str, Any]:
@@ -2201,6 +2206,27 @@ def _argument_key(report: str, graph_inputs: tuple[str, ...]) -> tuple[str, ...]
     return (repr(_threshold(graph_inputs[0]) + 0.0),)
 
 
+def _dataset_content_signature(dataset) -> tuple[Any, ...]:
+    """Content digest of ``dataset``'s mutable numeric vectors (y, sample_weight, offset)."""
+    from superglm.model.fit_data_guard import _numeric_vector_digest
+
+    def _digest(value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, Mapping):
+            return tuple((k, _digest(v)) for k, v in sorted(value.items()))
+        try:
+            return _numeric_vector_digest(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    return (
+        _digest(getattr(dataset, "y", None)),
+        _digest(getattr(dataset, "sample_weight", None)),
+        _digest(getattr(dataset, "offset", None)),
+    )
+
+
 def _refit_share(session, refit_model, terms) -> dict[str, Any] | None:
     """The share of the edit that "Refit offsets" undid (:func:`superglm.refit_undo`), on the
     rows the refit used, or None when there is none to read.
@@ -2214,7 +2240,9 @@ def _refit_share(session, refit_model, terms) -> dict[str, Any] | None:
     from superglm.evaluation.refit import refit_undo
 
     X_ref, _, w_ref, base_offset = session._resolve_refit_data(None, None, None, None)
-    held = np.asarray(session.edited_offset(list(terms), X=X_ref), dtype=np.float64)
+    held = np.asarray(
+        session.edited_offset(list(terms), X=X_ref, offset=base_offset), dtype=np.float64
+    )
     if base_offset is not None:
         held = np.asarray(base_offset, dtype=np.float64).ravel() + held
     edited = model_for_split_scoring(

@@ -65,6 +65,7 @@ from superglm.editor.display import DisplayTransform, display_for
 from superglm.editor.errors import EditorClientError, EditorTypeError, EditorValueError
 from superglm.editor.lss.availability import require_available
 from superglm.editor.refit import fit_refit_model
+from superglm.editor.staging import _term_rows
 from superglm.editor.terms import resolve_refit_method
 from superglm.features.categorical import Categorical, _grouping_labels
 from superglm.features.grouping import LevelGrouping
@@ -170,7 +171,8 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
         raise EditorValueError(_NO_DATA) from exc
     if y is None:
         raise EditorValueError(_NO_DATA)
-    column = as_eager_frame(X).column_array(name)
+    X_rows = _term_rows(session, name, X, offset)
+    column = as_eager_frame(X_rows).column_array(name)
     response = np.asarray(y, dtype=np.float64).ravel()
     weights = (
         np.ones(len(response))
@@ -229,7 +231,7 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
         name,
         dict(zip(levels, exposure.tolist(), strict=True)),
         {label for labels in separated.values() for label in labels},
-        X,
+        X_rows,
     )
     # A fit that stopped before converging holds no estimates to judge by:
     # its diamonds are drawn, and no level is flagged.
