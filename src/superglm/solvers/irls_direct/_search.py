@@ -50,6 +50,7 @@ def trial_refusal(
     *,
     dm: Any = None,
     offset: NDArray | None = None,
+    on_domain_reject: Callable[[], None] | None = None,
     on_representability_reject: Callable[[], None] | None = None,
 ) -> StateInvalid | None:
     """The line search's refusal of a trial that leaves what the committed state is inside, else ``other``.
@@ -74,10 +75,11 @@ def trial_refusal(
                     offset,
                     weights,
                     refusal,
+                    on_domain_reject=on_domain_reject,
                     on_representability_reject=on_representability_reject,
                 )
             else:
-                refusal = _refuses(outside, weights, refusal)
+                refusal = _refuses(outside, weights, refusal, on_domain_reject=on_domain_reject)
     return refusal
 
 
@@ -189,10 +191,18 @@ def damped_newton_step(
 
 
 def _refuses(
-    outside: Callable[[NDArray, NDArray], bool], weights: NDArray, other: StateInvalid | None
+    outside: Callable[[NDArray, NDArray], bool],
+    weights: NDArray,
+    other: StateInvalid | None,
+    *,
+    on_domain_reject: Callable[[], None] | None = None,
 ) -> StateInvalid:
     def invalid(candidate: _IRLSState) -> bool:
-        return outside(candidate.eta_unclipped, weights) or (other is not None and other(candidate))
+        if outside(candidate.eta_unclipped, weights):
+            if on_domain_reject is not None:
+                on_domain_reject()
+            return True
+        return other is not None and other(candidate)
 
     return invalid
 
@@ -206,10 +216,13 @@ def _refuses_published(
     weights: NDArray,
     other: StateInvalid | None,
     *,
+    on_domain_reject: Callable[[], None] | None = None,
     on_representability_reject: Callable[[], None] | None = None,
 ) -> StateInvalid:
     def invalid(candidate: _IRLSState) -> bool:
         if outside(candidate.eta_unclipped, weights):
+            if on_domain_reject is not None:
+                on_domain_reject()
             return True
         if published_predictor_violates(outside, family, link, dm, offset, weights, candidate):
             if on_representability_reject is not None:
@@ -318,7 +331,12 @@ class _IRLSDirectTrialSearch:
             def constraint_trial_is_invalid(candidate: _IRLSState) -> bool:
                 return not qp.feasible(candidate.beta)
 
+        domain_rejected = False
         rep_rejected = False
+
+        def mark_domain_rejected() -> None:
+            nonlocal domain_rejected
+            domain_rejected = True
 
         def mark_rep_rejected() -> None:
             nonlocal rep_rejected
@@ -332,6 +350,7 @@ class _IRLSDirectTrialSearch:
             constraint_trial_is_invalid,
             dm=fit.dm,
             offset=fit.offset,
+            on_domain_reject=mark_domain_rejected,
             on_representability_reject=mark_rep_rejected,
         )
         # the mean space's hooks (``_IRLSDirectMeanSpaceOverlay.line_search``):
@@ -540,6 +559,7 @@ class _IRLSDirectTrialSearch:
             )
         fit.proposal_state = proposal
         fit.step_rejected = step_rejected
+        fit.domain_guard_rejected = bool(domain_rejected)
         fit.representability_guard_rejected = bool(
             rep_rejected
             or (

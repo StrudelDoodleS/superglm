@@ -15,10 +15,10 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from superglm._family_link import pair_of
+from superglm._family_link import clip_working_mu, pair_of, working_mean_band
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import quiet_warnings, warn_caller
-from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
+from superglm.distributions import Binomial, Distribution, mean_domain
 from superglm.dm_builder import (
     add_interaction,
     auto_detect_features,
@@ -765,7 +765,7 @@ def _at_band_end(model, mu: NDArray) -> NDArray[np.bool_]:
     if link is None:
         return np.zeros(mu.shape, dtype=bool)
     family = model._distribution
-    band = mean_domain(family).clip
+    band = working_mean_band(family, link)
     if band is None or pair_of(family, link).tail_rows:
         return np.zeros(mu.shape, dtype=bool)
     return (mu <= band[0]) | (mu >= band[1])
@@ -812,7 +812,7 @@ def _capped_mean_warning(
     means = _raw_mean(model, np.asarray(eta, dtype=np.float64)[positions])
     domain = mean_domain(model._distribution)
     lower = 0.0 if domain.positive else -np.inf
-    low, high = clip_mu(np.array([lower, domain.upper]), model._distribution)
+    low, high = clip_working_mu(np.array([lower, domain.upper]), model._distribution, model._link)
     span = (
         f"{means.max():.4g}"
         if means.min() == means.max()

@@ -742,7 +742,7 @@ class _IRLSDirectFitFields:
         " stop_rule trial_search"
         " eta_unclipped eta mu max_halving _consecutive_svd"
         " termination_reason mode_bar committed"
-        " representability_guard_rejected _representability_boundary_rows"
+        " domain_guard_rejected representability_guard_rejected _representability_boundary_rows"
         # _working
         " rank_truncated used_rank_certification proposal_centred_intercept"
         " working_eta_unclipped working_eta working_mu working_rows W z newton_score"
@@ -1813,6 +1813,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # switch on the field cannot be handed a string they have never been shown.
         self.termination_reason: TerminationReason
         self.mode_bar, self.committed = mode_bar, committed
+        self.domain_guard_rejected = False
         self.representability_guard_rejected = False
         self._representability_boundary_rows = 0
 

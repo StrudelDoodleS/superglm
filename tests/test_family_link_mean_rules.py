@@ -2516,3 +2516,204 @@ def test_glm_null_replicates_negative_binomial_per_row_unbiased_at_9e18_and_1e17
     rep = glm_null_replicates(model, X_ho, rows, n_draws=99, seed=42, parameter_uncertainty=False)
     assert float(np.median(rep.totals[:, 0])) == pytest.approx(9e18, rel=0.05)
     assert float(np.median(rep.totals[:, 1])) == pytest.approx(1e17, rel=0.05)
+
+
+def test_domain_rejection_step_halving_vetoes_false_convergence() -> None:
+    """Round 7 P1 #1: Domain-rejection step halving cannot trip a silent change-based convergence stop."""
+    from superglm.diagnostics.convergence import ConvergenceWarning
+
+    X = pd.DataFrame({"x": np.repeat([-1.0, 1.0], 3)})
+    y = np.repeat([1.0, -0.5], 3)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = SuperGLM(
+            family="gaussian",
+            link=PowerLink(0.5),
+            features={"x": Numeric()},
+            selection_penalty=0.0,
+        ).fit(X, y, record_diagnostics=True)
+    raw_eta = model._predict_eta_raw_exact(X)
+    assert np.all(raw_eta > 0.0)
+    assert not model.result.converged
+    assert model.result.termination_reason == "step_rejected"
+    assert any(issubclass(w.category, ConvergenceWarning) for w in caught)
+
+
+def test_bounded_null_optimization_preserves_constant_offset_invariance() -> None:
+    """Round 7 P2 #2: Bounded null optimization compares the weighted-mean start and stays offset-invariant."""
+    X = pd.DataFrame(index=range(2))
+    y = np.array([1.0, 0.0])
+
+    w_a = np.array([1.0, 59.0])
+    off_a = np.array([1.0, 1.0])
+    m_a = SuperGLM(
+        family="binomial",
+        link=PowerLink(6),
+        features={},
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+    ).fit(X, y, sample_weight=w_a, offset=off_a)
+    met_a = m_a.metrics(X, y, sample_weight=w_a, offset=off_a)
+    assert float(met_a.null_deviance) == pytest.approx(float(met_a.deviance), rel=1e-6)
+    assert abs(float(met_a.explained_deviance)) < 1e-6
+
+    link_b = LogitLink()
+    link_b.eta_domain = (-1.0, 50.0)  # type: ignore[attr-defined]
+    w_b = np.array([1.0, 1.0])
+    off_b = np.array([0.125, 0.125])
+    m_b = SuperGLM(
+        family="binomial",
+        link=link_b,
+        features={},
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+    ).fit(X, y, sample_weight=w_b, offset=off_b)
+    met_b = m_b.metrics(X, y, sample_weight=w_b, offset=off_b)
+    assert float(met_b.null_deviance) == pytest.approx(float(met_b.deviance), rel=1e-6)
+    assert abs(float(met_b.explained_deviance)) < 1e-6
+
+    # When the unconstrained weighted mean violates eta_domain, null_deviance enforces the domain.
+    link_c = LogitLink()
+    link_c.eta_domain = (-1.0, 5.0)  # type: ignore[attr-defined]
+    w_c = np.array([1.0, 99.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_c = SuperGLM(
+            family="binomial",
+            link=link_c,
+            features={},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(X, y, sample_weight=w_c, offset=off_b)
+        met_c = m_c.metrics(X, y, sample_weight=w_c, offset=off_b)
+    assert float(met_c.null_deviance) > 50.0
+    assert abs(float(met_c.explained_deviance)) < 1e-4
+
+
+def test_declaring_eta_domain_preserves_binomial_tail_rows() -> None:
+    """Round 7 P2 #3: Setting ``eta_domain`` on shipped binomial tail links keeps exact tail evaluation."""
+    X_fit = pd.DataFrame(index=range(2))
+    y_fit = np.array([1.0, 0.0])
+    X_one = pd.DataFrame(index=range(1))
+
+    for cls in (LogitLink, ProbitLink, CloglogLink):
+        for dom in ((-50.0, 50.0), None):
+            link = cls()
+            link.eta_domain = dom  # type: ignore[attr-defined]
+            assert pair_of(Binomial(), link).tail_rows
+            model = SuperGLM(family="binomial", link=link, features={}, selection_penalty=0.0).fit(
+                X_fit, y_fit
+            )
+            pred = model.predict(X_one, offset=np.array([-20.0]))
+            met = model.metrics(X_one, np.array([1.0]), offset=np.array([-20.0]))
+            assert 0.0 < float(pred[0]) < 1e-8
+            assert float(met.deviance) > 39.0
+            if dom is not None:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    pred_out = model.predict(X_one, offset=np.array([-60.0]))
+                assert np.isnan(pred_out[0])
+
+
+def test_glm_null_replicates_nb_skewed_tail_stays_nonnegative_and_finite() -> None:
+    """Round 7 P2 #4: Extreme skewed NegativeBinomial Gamma-Poisson draws never wrap int64 negative."""
+    from superglm.distributions import NegativeBinomial
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X_fit = pd.DataFrame(index=range(10))
+    y_fit = np.ones(10)
+    model = SuperGLM(family=NegativeBinomial(theta=1e-6), features={}, selection_penalty=0.0).fit(
+        X_fit, y_fit
+    )
+    X_ho = pd.DataFrame(index=range(1))
+    rows = glm_residual_rows(
+        model,
+        X_ho,
+        np.array([1.0]),
+        sample_weight=np.array([1e4]),
+        offset=np.log(np.array([9e12])),
+    )
+    rep = glm_null_replicates(model, X_ho, rows, n_draws=1, seed=436, parameter_uncertainty=False)
+    assert np.all(np.isfinite(rep.totals))
+    assert np.all(rep.totals >= 0.0)
+
+
+def test_glm_null_replicates_nb_large_theta_small_mu_does_not_collapse_to_zero() -> None:
+    """Round 7 P2 #5: Large-theta / small-mu NegativeBinomial draws keep exact positive Poisson-limit mass."""
+    from superglm.distributions import NegativeBinomial
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X_fit = pd.DataFrame(index=range(10))
+    y_fit = np.ones(10)
+    model = SuperGLM(family=NegativeBinomial(theta=1e6), features={}, selection_penalty=0.0).fit(
+        X_fit, y_fit
+    )
+    X_ho = pd.DataFrame(index=range(1))
+    rows = glm_residual_rows(
+        model,
+        X_ho,
+        np.array([1e-11]),
+        sample_weight=np.array([1e13]),
+        offset=np.log(np.array([1e-11])),
+    )
+    rep = glm_null_replicates(model, X_ho, rows, n_draws=39, seed=42, parameter_uncertainty=False)
+    assert np.all(rep.totals > 0.0)
+    assert float(np.median(rep.totals[:, 0])) == pytest.approx(100.0, rel=0.15)
+
+
+def test_overridden_log_link_clip_warnings_report_1e15_lower_floor() -> None:
+    """Round 7 P3 #6: Prediction and fit clipping warnings report ``1e-15`` for overridden ``LogLink`` subclasses."""
+    from superglm.diagnostics.convergence import ConvergenceWarning
+    from superglm.model.base import CappedPredictionWarning
+
+    class Expm1LogLink(LogLink):
+        def link(self, mu):
+            return np.log1p(mu)
+
+        def inverse(self, eta):
+            return np.expm1(eta)
+
+        def deriv(self, mu):
+            return 1.0 / (1.0 + mu)
+
+        def deriv_inverse(self, eta):
+            return np.exp(eta)
+
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([1.0, 0.0])
+    m_pred = SuperGLM(
+        family="binomial", link=Expm1LogLink(), features={}, selection_penalty=0.0
+    ).fit(X2, y2)
+    with warnings.catch_warnings(record=True) as w_pred:
+        warnings.simplefilter("always")
+        pred = m_pred.predict(pd.DataFrame(index=range(1)), offset=np.array([-1.0]))
+    assert pred[0] == pytest.approx(1e-15, rel=1e-12)
+    cap_msgs = [str(w.message) for w in w_pred if issubclass(w.category, CappedPredictionWarning)]
+    assert cap_msgs and "[1e-15," in cap_msgs[0] and "[1e-07," not in cap_msgs[0]
+
+    class ScaledLogLink(LogLink):
+        def link(self, mu):
+            return 0.5 * np.log(mu)
+
+        def inverse(self, eta):
+            return np.exp(2.0 * eta)
+
+        def deriv(self, mu):
+            return 0.5 / mu
+
+        def deriv_inverse(self, eta):
+            return 2.0 * np.exp(2.0 * eta)
+
+    with warnings.catch_warnings(record=True) as w_fit:
+        warnings.simplefilter("always")
+        m_fit = SuperGLM(
+            family="binomial", link=ScaledLogLink(), features={}, selection_penalty=0.0
+        ).fit(
+            pd.DataFrame(index=range(3)),
+            np.array([1.0, 0.0, 1.0]),
+            offset=np.array([0.0, 0.0, -25.0]),
+        )
+    assert not m_fit.result.converged
+    assert m_fit.result.termination_reason == "clip_held"
+    conv_msgs = [str(w.message) for w in w_fit if issubclass(w.category, ConvergenceWarning)]
+    assert conv_msgs and "1e-15" in conv_msgs[0] and "below 1e-7" not in conv_msgs[0]

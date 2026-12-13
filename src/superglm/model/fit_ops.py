@@ -576,29 +576,96 @@ def _compute_null_mu(
         return np.full(len(y), np.nan)
     bounds = pair.bounded_eta_range
     if bounds is not None and carried.size:
-        b_lo = bounds[0] - float(np.min(carried))
-        b_hi = bounds[1] - float(np.max(carried))
-        if not (b_lo < b_hi):
+        offset_ref = float(np.min(carried))
+        offset_span = float(np.max(carried)) - offset_ref
+        u_lo = float(bounds[0])
+        u_hi = float(bounds[1]) - offset_span
+        if not (u_lo < u_hi):
             from superglm.diagnostics.convergence import warn_null_model_infeasible
 
             warn_null_model_infeasible(type(link).__name__, float(np.ptp(carried)))
             return np.full(len(y), np.nan, dtype=np.float64)
         from scipy.optimize import minimize_scalar
 
-        width = b_hi - b_lo
-        lo_in = max(float(np.nextafter(b_lo, np.inf)), b_lo + 1e-12 * width)
-        hi_in = min(float(np.nextafter(b_hi, -np.inf)), b_hi - 1e-12 * width)
-        if lo_in < hi_in:
-            res = minimize_scalar(
-                deviance,
-                bounds=(lo_in, hi_in),
-                method="bounded",
-                options={"xatol": 1e-12 * max(1.0, width)},
-            )
-            if res.success:
-                mu_null = means(float(res.x))
-                if np.all(np.isfinite(mu_null[carried_mask])):
-                    return mu_null
+        width = u_hi - u_lo
+        rel_offset = offset - offset_ref
+        margin = max(1e-12 * width, 4.0 * np.finfo(np.float64).eps * max(1.0, abs(offset_ref)))
+        u_lo_in = max(float(np.nextafter(u_lo, np.inf)), u_lo + min(margin, 0.25 * width))
+        u_hi_in = min(float(np.nextafter(u_hi, -np.inf)), u_hi - min(margin, 0.25 * width))
+
+        def dev_u(u: float) -> float:
+            return deviance(u - offset_ref)
+
+        u_start = eta_bar - float(np.average(rel_offset, weights=weights))
+        cand_list: list[float] = [0.5 * (u_lo + u_hi)]
+        if u_lo_in < u_hi_in:
+            cand_list.extend([u_lo_in, u_hi_in])
+            for frac in (1e-12, 1e-9, 1e-6, 1e-3, 1e-2, 0.1, 0.25):
+                cand_list.append(u_lo + frac * width)
+                cand_list.append(u_hi - frac * width)
+        if np.isfinite(u_start):
+            if u_lo < u_start < u_hi:
+                cand_list.append(u_start)
+            elif u_lo_in <= u_hi_in:
+                cand_list.append(float(np.clip(u_start, u_lo_in, u_hi_in)))
+        rel_q = np.quantile(rel_offset[carried_mask], np.linspace(0.0, 1.0, 5))
+        for q_pt in eta_bar - rel_q:
+            qf = float(q_pt)
+            if u_lo < qf < u_hi:
+                cand_list.append(qf)
+        cand_arr = np.unique(np.array([c for c in cand_list if u_lo < c < u_hi], dtype=np.float64))
+        cand_devs = np.array([dev_u(float(c)) for c in cand_arr], dtype=np.float64)
+        kind = _null_curvature_kind(distribution, link)
+        if kind is not None and cand_arr.size:
+            seed_idx = int(np.argmin(cand_devs))
+            if np.isfinite(cand_devs[seed_idx]):
+                b_cvx = _convex_null_intercept(
+                    float(cand_arr[seed_idx]) - offset_ref,
+                    y,
+                    weights,
+                    offset,
+                    distribution,
+                    link,
+                    kind,
+                )
+                if b_cvx is not None:
+                    u_cvx = b_cvx + offset_ref
+                    if u_lo < u_cvx < u_hi:
+                        cand_arr = np.unique(np.append(cand_arr, u_cvx))
+                        cand_devs = np.array([dev_u(float(c)) for c in cand_arr], dtype=np.float64)
+        if not cand_arr.size or not np.any(np.isfinite(cand_devs)):
+            from superglm.diagnostics.convergence import warn_null_model_infeasible
+
+            warn_null_model_infeasible(type(link).__name__, float(np.ptp(carried)))
+            return np.full(len(y), np.nan, dtype=np.float64)
+        best_idx = int(np.argmin(cand_devs))
+        best_u = float(cand_arr[best_idx])
+        best_dev = float(cand_devs[best_idx])
+        if u_lo_in < u_hi_in:
+            br_lo = float(cand_arr[best_idx - 1]) if best_idx > 0 else u_lo_in
+            br_hi = float(cand_arr[best_idx + 1]) if best_idx + 1 < cand_arr.size else u_hi_in
+            br_lo = max(br_lo, u_lo_in)
+            br_hi = min(br_hi, u_hi_in)
+            if br_lo < br_hi:
+                br_w = br_hi - br_lo
+                xatol = min(1e-12 * max(1.0, abs(best_u), width), 1e-4 * br_w)
+                res = minimize_scalar(
+                    dev_u,
+                    bounds=(br_lo, br_hi),
+                    method="bounded",
+                    options={
+                        "xatol": max(xatol, 4.0 * np.finfo(np.float64).eps * max(1.0, abs(best_u)))
+                    },
+                )
+                if res.success:
+                    cand_u = float(res.x)
+                    cand_dev = dev_u(cand_u)
+                    if cand_dev < best_dev:
+                        best_u = cand_u
+                        best_dev = cand_dev
+        mu_null = means(best_u - offset_ref)
+        if np.all(np.isfinite(mu_null[carried_mask])):
+            return mu_null
     start = eta_bar - float(np.average(offset, weights=weights))
     if violates is not None and violates(start + offset, weights):
         start = interior_start_intercept(
@@ -664,8 +731,11 @@ def _null_state(
     null model has no finite intercept, keeps ``_compute_null_mu``.
     """
     if likelihood_rows:
+        from superglm._family_link import pair_of
+
         null_eta = likelihood_null_eta(distribution, link, y, weights, offset)
-        if null_eta is not None:
+        violates = pair_of(distribution, link).predictor_violation
+        if null_eta is not None and (violates is None or not violates(null_eta, weights)):
             from superglm.solvers.irls_state import working_eta
 
             null_mu = clip_mu(

@@ -114,7 +114,7 @@ def _eta_reaches_one(eta_unclipped: NDArray, weights: NDArray) -> bool:
     return bool(np.any((eta_unclipped >= 0.0) & (weights > 0.0)))
 
 
-_LINK_OVERRIDE_ATTRS = frozenset(
+_LINK_ARITHMETIC_OVERRIDE_ATTRS = frozenset(
     {
         "link",
         "inverse",
@@ -124,13 +124,19 @@ _LINK_OVERRIDE_ATTRS = frozenset(
         "deriv3_inverse",
         "deriv4_inverse",
         "clip_eta",
-        "eta_domain",
     }
 )
+_LINK_OVERRIDE_ATTRS = _LINK_ARITHMETIC_OVERRIDE_ATTRS | {"eta_domain"}
+
+
+def _has_arithmetic_override(link: object) -> bool:
+    """Whether ``link`` overrides link arithmetic or clipping on the instance itself."""
+    inst = getattr(link, "__dict__", None)
+    return bool(inst) and bool(_LINK_ARITHMETIC_OVERRIDE_ATTRS.intersection(inst))
 
 
 def _has_instance_override(link: object) -> bool:
-    """Whether ``link`` overrides link arithmetic or domain on the instance itself."""
+    """Whether ``link`` overrides link arithmetic, clipping, or domain on the instance itself."""
     inst = getattr(link, "__dict__", None)
     return bool(inst) and bool(_LINK_OVERRIDE_ATTRS.intersection(inst))
 
@@ -189,6 +195,17 @@ def _has_custom_clip_eta(link: Any) -> bool:
     return False
 
 
+def working_mean_band(family: Any, link: Any) -> tuple[float, float] | None:
+    """Working ``(lower, upper)`` mean band held by ``clip_working_mu``, or ``None``."""
+    if (
+        isinstance(family, Binomial)
+        and isinstance(link, LogLink)
+        and _inverse_owner(link) not in SHIPPED_LINKS
+    ):
+        return (1e-15, 1.0 - _BINOMIAL_CLIP_MU_EPS)
+    return mean_domain(family).clip
+
+
 def clip_working_mu(raw_mu: NDArray, family: Any, link: Any) -> NDArray:
     """Clip ``raw_mu`` to the working band, using a continuous ``1e-15`` lower floor on overridden ``LogLink`` subclasses."""
     arr = np.asarray(raw_mu, dtype=np.float64)
@@ -197,7 +214,8 @@ def clip_working_mu(raw_mu: NDArray, family: Any, link: Any) -> NDArray:
         and isinstance(link, LogLink)
         and _inverse_owner(link) not in SHIPPED_LINKS
     ):
-        return np.clip(arr, 1e-15, 1.0 - _BINOMIAL_CLIP_MU_EPS)
+        low, high = working_mean_band(family, link) or (1e-15, 1.0 - _BINOMIAL_CLIP_MU_EPS)
+        return np.clip(arr, low, high)
     return np.asarray(clip_mu(arr, family), dtype=np.float64)
 
 
@@ -215,7 +233,7 @@ class FamilyLinkPair:
 
     @property
     def _exact(self) -> tuple[type, type]:
-        link_type = object if _has_instance_override(self.link) else type(self.link)
+        link_type = object if _has_arithmetic_override(self.link) else type(self.link)
         return type(self.distribution), link_type
 
     # ── Exact facts ──────────────────────────────────────────────
@@ -226,7 +244,7 @@ class FamilyLinkPair:
 
     @property
     def link_is_shipped(self) -> bool:
-        return type(self.link) in SHIPPED_LINKS and not _has_instance_override(self.link)
+        return type(self.link) in SHIPPED_LINKS and not _has_arithmetic_override(self.link)
 
     @property
     def is_shipped(self) -> bool:

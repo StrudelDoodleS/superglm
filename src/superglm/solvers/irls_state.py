@@ -16,6 +16,7 @@ from superglm._family_link import (
     _open_interval_outside,
     pair_of,
     working_mean,
+    working_mean_band,
 )
 from superglm._utils import weighted_row_sum
 from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
@@ -783,8 +784,10 @@ def boundary_disclosure_detail(
                 edge_eta = clipped[eta_clipped]
                 with np.errstate(all="ignore"):
                     edge_mu = np.asarray(link.inverse(edge_eta), dtype=np.float64)
-                eps = _BINOMIAL_CLIP_MU_EPS
-                interior_clip = (edge_mu > eps) & (edge_mu < 1.0 - eps)
+                band = working_mean_band(family, link)
+                lo_eps = band[0] if band is not None else _BINOMIAL_CLIP_MU_EPS
+                hi_cap = band[1] if band is not None else 1.0 - _BINOMIAL_CLIP_MU_EPS
+                interior_clip = (edge_mu > lo_eps) & (edge_mu < hi_cap)
                 if bool(np.any(interior_clip)):
                     lo_mu = float(np.nanmin(edge_mu[interior_clip]))
                     hi_mu = float(np.nanmax(edge_mu[interior_clip]))
@@ -802,6 +805,10 @@ def boundary_disclosure_detail(
             f"the floating-point representability boundary of the {type(link).__name__} domain, "
             "where prediction rounding prevents stepping closer to the open-domain wall"
         )
+    if isinstance(family, Binomial):
+        band = working_mean_band(family, link)
+        if band is not None and band[0] != _BINOMIAL_CLIP_MU_EPS:
+            return f"the solver's working band [{band[0]:g}, 1 - {1.0 - band[1]:g}]"
     return None
 
 

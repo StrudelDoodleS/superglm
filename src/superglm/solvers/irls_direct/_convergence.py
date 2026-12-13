@@ -18,25 +18,31 @@ if TYPE_CHECKING:
 
 
 def _change_stop_uncertified(fit: _IRLSDirectFit) -> bool:
-    """Whether a change stop on a damped step or a guard-pinned row has a step model still predicting a decrease.
+    """Whether a change stop on a damped, domain-truncated, or guard-pinned step still predicts decrease.
 
-    Read only on the Newton fits of NB2/log, probit and cloglog
-    (``_IRLSDirectCurvaturePolicy.guards_held_rows``), and only where the line
-    search kept a fraction of the step or a positive-weight row is held; a
-    binomial fit's working clip gives its own verdict (``_IRLSDirectClipOverlay``).
+    Checked on Newton fits of NB2/log, probit and cloglog
+    (``_IRLSDirectCurvaturePolicy.guards_held_rows``) when not under ``fit.clip``,
+    and on any iteration where domain/mean-space rejection forced step-halving
+    (``fit.domain_guard_rejected`` with ``alpha < 1``).
     """
-    if not (fit.curvature.observed and fit.curvature.guards_held_rows) or fit.clip is not None:
+    domain_rejected = bool(getattr(fit, "domain_guard_rejected", False))
+    newton_guarded = bool(
+        fit.curvature.observed and fit.curvature.guards_held_rows and fit.clip is None
+    )
+    if not (newton_guarded or domain_rejected):
         return False
     retained, committed, proposal = fit.retained, fit.committed, fit.proposal_state
-    if fit.decision.alpha == 1.0 and not np.any(
-        (retained.eta_unclipped != retained.eta) & (fit.weights > 0.0)
-    ):
-        return False
+    damped = fit.decision.alpha != 1.0
+    if not damped:
+        if not newton_guarded or not np.any(
+            (retained.eta_unclipped != retained.eta) & (fit.weights > 0.0)
+        ):
+            return False
     # A change reads the step taken.  A damped step is a fraction of the Newton step
-    # (a halving, or ``_search.damped_newton_step``'s, which the row moved furthest
-    # sets whatever its weight), so its change can fall below the tolerance far from
-    # the mode; and the deviance reads a row past the predictor guard at the guard, flat
-    # in its predictor, so a step that leaves rows there can change it by nothing.
+    # (a halving, domain rejection, or ``_search.damped_newton_step``'s, which the row
+    # moved furthest sets whatever its weight), so its change can fall below the tolerance
+    # far from the mode; and the deviance reads a row past the predictor guard at the guard,
+    # flat in its predictor, so a step that leaves rows there can change it by nothing.
     # The quadratic model the step minimised can then still predict more.  That
     # predicted decrease is half the squared Newton decrement, and a stop needs it
     # below the tolerance as the change is (Boyd & Vandenberghe 2004, Convex
@@ -50,7 +56,21 @@ def _change_stop_uncertified(fit: _IRLSDirectFit) -> bool:
     predicted = _irls_objective_relative_change(
         objective=objective - model, previous=objective, objective_scale=fit.objective_merit_scale
     )
-    return not predicted < fit.tol
+    if not predicted < fit.tol:
+        return True
+    if domain_rejected and damped and fit.convergence in ("coefficients", "mode_score"):
+        beta_move = float(
+            np.max(
+                np.abs(proposal.beta - committed.beta) / np.maximum(1.0, np.abs(proposal.beta)),
+                initial=0.0,
+            )
+        )
+        intercept_move = abs(proposal.intercept - committed.intercept) / max(
+            1.0, abs(proposal.intercept)
+        )
+        if not max(beta_move, intercept_move) < fit.tol:
+            return True
+    return False
 
 
 class _IRLSDirectConvergence:
@@ -224,7 +244,8 @@ class _IRLSDirectConvergence:
             and not (convergence == "mode_score" and fit._score_centre is not None)
             and _change_stop_uncertified(fit)
         ):
-            # a change stop on a damped step or a pinned row needs the step's model to agree
+            # a change stop on a damped step, a domain-truncated step, or a pinned row
+            # needs the step's model to agree
             converged_this_iter = False
         if (
             converged_this_iter

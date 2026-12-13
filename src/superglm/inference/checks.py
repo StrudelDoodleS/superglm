@@ -304,51 +304,45 @@ def _simulate_response(
         return rng.gamma(shape=shape, scale=scale)
 
     if isinstance(family, NegativeBinomial):
-        from scipy.stats import nbinom as nbinom_dist
-
         from superglm._tweedie import _POISSON_LAM_MAX
 
         theta = float(family.theta)
         mu_arr = np.asarray(mu, dtype=np.float64)
         w_eff = weights if prior else np.ones_like(mu_arr, dtype=np.float64)
-        # w Y ~ NB2(w mu, w theta) scales the size parameter and leaves the
-        # success probability theta/(mu + theta) untouched.
-        n_param = w_eff * theta
+        # Exact NB2(w mu, w theta) hierarchical Gamma-Poisson law:
+        # Lambda ~ Gamma(shape=w theta, scale=mu / theta), Y | Lambda ~ Poisson(Lambda).
+        # Avoids scipy nbinom.rvs int64 wraparound on skewed tails and p -> 1 collapse.
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            p_nb = theta / (mu_arr + theta)
-            nb_bound = (w_eff + 10.0 * np.sqrt(w_eff / theta)) * mu_arr
-        direct = np.isfinite(nb_bound) & (nb_bound <= _POISSON_LAM_MAX) & (p_nb > 0.0)
-        if bool(np.all(direct)):
-            draws = np.asarray(
-                nbinom_dist.rvs(n=n_param, p=p_nb, random_state=rng), dtype=np.float64
-            )
-            draws = np.broadcast_to(draws, mu_arr.shape).copy()
-        else:
-            draws = np.empty_like(mu_arr, dtype=np.float64)
-            if bool(np.any(direct)):
-                part = np.asarray(
-                    nbinom_dist.rvs(n=n_param[direct], p=p_nb[direct], random_state=rng),
+            shape = w_eff * theta
+            scale = mu_arr / theta
+            gamma_mean = w_eff * mu_arr
+            gamma_std = mu_arr * np.sqrt(w_eff / theta)
+        use_normal_gamma = (shape > 1e12) | ~np.isfinite(shape) | (scale == 0.0)
+        if bool(np.any(use_normal_gamma)):
+            gamma_lam = np.empty_like(mu_arr, dtype=np.float64)
+            if bool(np.any(~use_normal_gamma)):
+                gamma_lam[~use_normal_gamma] = np.asarray(
+                    rng.gamma(shape=shape[~use_normal_gamma], scale=scale[~use_normal_gamma]),
                     dtype=np.float64,
                 )
-                draws[direct] = part
-            # Gamma-Poisson mixture is the exact NB2 law; apply per-row Poisson
-            # up to _POISSON_LAM_MAX and CLT normal above it.
-            rem = ~direct
-            gamma_lam = np.asarray(
-                rng.gamma(shape=n_param[rem], scale=mu_arr[rem] / theta), dtype=np.float64
+            gamma_lam[use_normal_gamma] = np.maximum(
+                0.0,
+                rng.normal(loc=gamma_mean[use_normal_gamma], scale=gamma_std[use_normal_gamma]),
             )
-            pois_ok = gamma_lam <= _POISSON_LAM_MAX
-            rem_draws = np.empty_like(gamma_lam, dtype=np.float64)
+        else:
+            gamma_lam = np.asarray(rng.gamma(shape=shape, scale=scale), dtype=np.float64)
+            gamma_lam = np.broadcast_to(gamma_lam, mu_arr.shape).copy()
+        pois_ok = np.isfinite(gamma_lam) & (gamma_lam <= _POISSON_LAM_MAX)
+        if bool(np.all(pois_ok)):
+            draws = np.asarray(rng.poisson(lam=gamma_lam), dtype=np.float64)
+        else:
+            draws = np.empty_like(mu_arr, dtype=np.float64)
             if bool(np.any(pois_ok)):
-                rem_draws[pois_ok] = np.asarray(
-                    rng.poisson(lam=gamma_lam[pois_ok]), dtype=np.float64
-                )
-            if bool(np.any(~pois_ok)):
-                lam_big = gamma_lam[~pois_ok]
-                rem_draws[~pois_ok] = np.maximum(
-                    0.0, np.rint(rng.normal(loc=lam_big, scale=np.sqrt(lam_big)))
-                )
-            draws[rem] = rem_draws
+                draws[pois_ok] = np.asarray(rng.poisson(lam=gamma_lam[pois_ok]), dtype=np.float64)
+            lam_big = gamma_lam[~pois_ok]
+            draws[~pois_ok] = np.maximum(
+                0.0, np.rint(rng.normal(loc=lam_big, scale=np.sqrt(lam_big)))
+            )
         return draws / weights if prior else draws
 
     if isinstance(family, Tweedie):
