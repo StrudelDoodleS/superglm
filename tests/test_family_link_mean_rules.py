@@ -4397,3 +4397,219 @@ def test_steep_power_wall_escape_numeric_start_and_fsum_cut_order() -> None:
     nd_fwd = float(m4.metrics(X_ord, y4, offset=offset4, sample_weight=w4).null_deviance)
     nd_rev = float(m4.metrics(X_ord, y4, offset=offset4, sample_weight=w_rev).null_deviance)
     assert nd_fwd == nd_rev
+
+
+def test_restricted_logit_extreme_cluster_and_tied_cut_sqrt_null_optimum() -> None:
+    """Round 23 P2 #8 & cut-sampling optimum: restricted Logit falls back across shifts and SqrtLink samples interior cuts."""
+    # Round 23 P2 #8: extreme clustered offsets do not falsely declare a feasible Logit null infeasible.
+    lk = LogitLink()
+    lk.eta_domain = (-1e16 - 2.0, 1e14 - 0.5)  # type: ignore[attr-defined]
+    m = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+        pd.DataFrame(index=range(3)), np.array([1.0, 0.0, 0.0])
+    )
+    for n_ext in (4, 5):
+        y = np.r_[np.zeros(n_ext), 1.0, 0.0, 0.0, 1.0]
+        off = np.r_[np.full(n_ext, -1e16), 0.0, 0.0, 0.0, 1e14]
+        X = pd.DataFrame(index=range(len(y)))
+        eta = off - np.log(2.0)
+        expected = float(2.0 * np.logaddexp(0.0, (1.0 - 2.0 * y) * eta).sum())
+        nd = float(m.metrics(X, y, offset=off).null_deviance)
+        assert nd == pytest.approx(expected, rel=1e-9)
+
+    # Interior quantile/median cut sampling finds the 2338.227038 optimum on tied heavy cuts.
+    d = 0.0016
+    offset4 = np.r_[
+        -d,
+        d,
+        d * np.linspace(0.975, 0.995, 16),
+        -d * np.linspace(0.975, 0.995, 14),
+        np.linspace(-0.047, 0.753, 81),
+        0.5,
+        0.5,
+        [1e-5] * 3,
+    ]
+    y4 = np.zeros_like(offset4)
+    y4[[0, 1, -5]] = 1.0
+    w4 = np.r_[
+        1.0,
+        1.0,
+        np.full(30, 8192.0),
+        np.ones(81),
+        500.0,
+        1500.0,
+        8192.0 * np.array([0.1, 0.34, 0.56]),
+    ]
+    X_ord = pd.DataFrame(index=range(len(y4)))
+    m4 = SuperGLM(family="binomial", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
+        X_ord, y4
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        nd4 = float(m4.metrics(X_ord, y4, offset=offset4, sample_weight=w4).null_deviance)
+    assert nd4 == pytest.approx(2338.22703799, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_round24_non_gaussian_steep_escape_sqrt_start_invariance_and_dedup_brackets(
+    monkeypatch,
+) -> None:
+    """Pin Round 23 P1 #1/#2/#3, P2 #4/#5/#6/#7 and P3 #9 against 5333620b0 regressions.
+
+    Pins that (1) Poisson PowerLink(0.001/0.002) escapes working-weight overflow and
+    mean saturation, (2) Gaussian SqrtLink with inactive eta_domain converges to the
+    exact two-branch solution, (3) steep Gaussian PowerLink(0.004) rejects an exploding
+    sole-usable primary shift, (4) custom positive-domain forward link() is never called
+    at 0.0, (5) Gaussian SqrtLink null deviance is invariant to constant offset shifts,
+    (6) inactive one-sided domain keeps weighted-median centering on wide spans,
+    (7) SqrtLink weighted median is bit-identical across equal-offset weight orders, and
+    (8) identical/overlapping Brent brackets are not minimized twice. All eight pass on
+    origin/master and failed on 5333620b0.
+    """
+    import superglm.model.fit_ops as fo
+
+    # 1. P1 #1: Poisson PowerLink(0.001/0.002) converges cleanly across shifts.
+    X2 = pd.DataFrame(index=range(2))
+    y_p = np.array([0.0, 2.0])
+    for pwr in (0.001, 0.002):
+        for shift in (0.0, 0.001):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                mp = SuperGLM(
+                    family="poisson", link=PowerLink(pwr), features={}, selection_penalty=0.0
+                ).fit(X2, y_p, offset=np.array([-1.0, 0.0]) + shift)
+            assert mp.result.converged
+            assert mp.result.deviance < 1e-10
+
+    # 2. P1 #2: Gaussian SqrtLink with inactive eta_domain reaches exact two-branch fit.
+    y_sq = np.array([9.0, 4.0])
+    w_sq = np.array([1.0, 0.01])
+    o_sq = np.array([-5.0, 0.0])
+    for dom in ((-10.0, 10.0), (-10.0, np.inf)):
+        lk_sq = SqrtLink()
+        lk_sq.eta_domain = dom  # type: ignore[attr-defined]
+        msq = SuperGLM(family="gaussian", link=lk_sq, features={}, selection_penalty=0.0).fit(
+            X2, y_sq, offset=o_sq, sample_weight=w_sq
+        )
+        assert msq.result.converged
+        assert msq.result.deviance < 1e-12
+
+    # 3. P1 #3: steep Gaussian PowerLink(0.004) rejects exploding sole-usable primary shift.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ms = SuperGLM(
+            family="gaussian", link=PowerLink(0.004), features={}, selection_penalty=0.0
+        ).fit(
+            X2,
+            np.array([-0.9, 0.005]),
+            offset=np.array([-0.978, 0.0]),
+            sample_weight=np.array([0.005, 1.0]),
+        )
+    assert ms.result.converged
+    assert ms.result.deviance == pytest.approx(0.00405, rel=1e-5)
+
+    # 4. P2 #4: custom positive-only forward link() is never probed at 0.0.
+    class PositivePower(PowerLink):
+        def link(self, mu):
+            if np.any(np.asarray(mu) <= 0.0):
+                raise ValueError("forward link needs positive means")
+            return super().link(mu)
+
+    X3 = pd.DataFrame(index=range(3))
+    m_pos = SuperGLM(
+        family="gaussian", link=PositivePower(0.5), features={}, selection_penalty=0.0
+    ).fit(X3, np.array([1.0, 2.0, 3.0]))
+    assert m_pos.result.converged
+    assert m_pos.result.deviance == pytest.approx(2.0, rel=1e-12)
+
+    # 5. P2 #5: Gaussian SqrtLink null deviance is invariant to constant offset shifts.
+    m_inv = SuperGLM(family="gaussian", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
+        X2, np.array([16.0, 9.0])
+    )
+    for shift in (0.0, 4.0, -4.0, 1.5):
+        nd_inv = float(
+            m_inv.metrics(
+                X2,
+                np.array([16.0, 9.0]),
+                offset=np.array([0.0, 4.0]) + shift,
+                sample_weight=np.array([1.0, 3.0]),
+            ).null_deviance
+        )
+        assert nd_inv == pytest.approx(211.75, rel=1e-12)
+
+    # 6. P2 #6: inactive one-sided domain keeps weighted-median centering on wide spans.
+    lk_anc = SqrtLink()
+    lk_anc.eta_domain = (-1e10, np.inf)  # type: ignore[attr-defined]
+    m_anc = SuperGLM(family="gaussian", link=lk_anc, features={}, selection_penalty=0.0).fit(
+        X3, np.array([1.0, 2.0, 3.0])
+    )
+    nd_anc = float(
+        m_anc.metrics(
+            X3,
+            np.array([1e18, 2.0, 2.00000001]),
+            offset=np.array([-1e9, 0.0, 0.0]),
+            sample_weight=np.array([1e-30, 1e16, 1e16]),
+        ).null_deviance
+    )
+    assert nd_anc == pytest.approx(0.5, rel=1e-6)
+
+    # 7. P2 #7: canonical weighted median keeps SqrtLink null deviance bit-identical across orders.
+    d3 = 0.0014
+    o3 = np.r_[
+        -d3,
+        d3,
+        d3 * np.linspace(0.975, 0.995, 17),
+        -d3 * np.linspace(0.975, 0.995, 16),
+        np.linspace(-0.047, 0.753, 81),
+        0.5,
+        0.5,
+        [1e-5] * 3,
+    ]
+    y3 = np.zeros_like(o3)
+    y3[[0, 1, -5]] = 1.0
+    w3 = np.r_[
+        1.0,
+        1.0,
+        np.full(33, 8192.0),
+        np.ones(81),
+        500.0,
+        1500.0,
+        335.982,
+        229.8161,
+        1505.2019,
+    ]
+    w3[39] += 8192.0
+    X_med = pd.DataFrame(index=range(len(y3)))
+    m_med = SuperGLM(family="binomial", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
+        X_med, y3
+    )
+    w3_rev = w3.copy()
+    w3_rev[-3:] = w3[-3:][::-1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        nd_m1 = float(m_med.metrics(X_med, y3, offset=o3, sample_weight=w3).null_deviance)
+        nd_m2 = float(m_med.metrics(X_med, y3, offset=o3, sample_weight=w3_rev).null_deviance)
+    assert nd_m1 == nd_m2
+
+    # 8. P3 #9: identical/overlapping Brent brackets are not minimized twice.
+    seen_br: list[tuple[float, float, float]] = []
+    orig_brent = fo._null_brent
+
+    def tracked_brent(dev, bracket):
+        seen_br.append(bracket)
+        return orig_brent(dev, bracket)
+
+    monkeypatch.setattr(fo, "_null_brent", tracked_brent)
+    n_w = 4096
+    o_w = np.linspace(0.0, 0.2, n_w)
+    for b_val in (1.0, 1.15):
+        seen_br.clear()
+        y_w = (b_val + o_w) ** 2 + 0.1 * np.cos(np.arange(n_w))
+        SuperGLM(
+            family="gaussian",
+            link=PowerLink(0.5),
+            features={},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(pd.DataFrame(index=range(n_w)), y_w, offset=o_w)
+        assert len(seen_br) == len(set(seen_br))
+        assert len(seen_br) == 1

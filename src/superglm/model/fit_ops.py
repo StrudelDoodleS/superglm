@@ -311,6 +311,23 @@ def _null_bracket(
     return None
 
 
+def _weighted_median_canonical(values: NDArray, weights: NDArray) -> float:
+    """Row-order-invariant weighted median via exact per-value ``math.fsum`` aggregation."""
+    order = np.lexsort((weights, values))
+    s_vals = values[order]
+    s_w = weights[order]
+    uniq, starts = np.unique(s_vals, return_index=True)
+    ends = np.append(starts[1:], s_vals.size)
+    u_w = [
+        float(s_w[int(s)]) if e - s == 1 else math.fsum(s_w[int(s) : int(e)])
+        for s, e in zip(starts, ends, strict=True)
+    ]
+    cw = np.cumsum(np.asarray(u_w, dtype=np.float64))
+    half = 0.5 * math.fsum(u_w)
+    idx = int(np.searchsorted(cw, half))
+    return float(uniq[min(idx, uniq.size - 1)])
+
+
 def _null_brent(deviance, bracket: tuple[float, float, float]):
     """Brent's method on ``bracket``, started from its best point.
 
@@ -753,7 +770,7 @@ def _compute_null_mu(
         elif lo_fin or hi_fin:
             with np.errstate(over="ignore"):
                 ptp_c = float(np.max(carried)) - float(np.min(carried))
-            if math.isfinite(ptp_c) and ptp_c <= 1e10:
+            if math.isfinite(ptp_c) and ptp_c <= 1e6:
                 offset_ref = float(np.min(carried)) if lo_fin else float(np.max(carried))
             else:
                 d_lo = abs(eff_lo) if lo_fin else math.inf
@@ -764,11 +781,7 @@ def _compute_null_mu(
                     offset_ref = float(np.max(carried))
                 else:
                     w_c = np.asarray(weights[carried_mask], dtype=np.float64)
-                    ord_c = np.argsort(carried)
-                    cw = np.cumsum(w_c[ord_c])
-                    half = 0.5 * float(cw[-1])
-                    med_idx = int(np.searchsorted(cw, half))
-                    offset_ref = float(carried[ord_c[min(med_idx, carried.size - 1)]])
+                    offset_ref = _weighted_median_canonical(carried, w_c)
         else:
             offset_ref = 0.0
     else:
@@ -865,18 +878,7 @@ def _compute_null_mu(
             rel_q = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
             rel_med = float(np.median(rel_carried))
             w_c_sq = np.asarray(weights[carried_mask], dtype=np.float64)
-            ord_sq = np.argsort(rel_carried)
-            cw_sq = np.cumsum(w_c_sq[ord_sq])
-            rel_wmed = float(
-                rel_carried[
-                    ord_sq[
-                        min(
-                            int(np.searchsorted(cw_sq, 0.5 * float(cw_sq[-1]))),
-                            rel_carried.size - 1,
-                        )
-                    ]
-                ]
-            )
+            rel_wmed = _weighted_median_canonical(rel_carried, w_c_sq)
 
             with np.errstate(over="ignore"):
                 sq_w = s_hi - s_lo
@@ -937,6 +939,12 @@ def _compute_null_mu(
                     v_weights = cut_weights[in_bounds]
                     top_order = np.lexsort((v_cuts, -v_weights))[:16]
                     cut_vals.extend(float(v_cuts[idx_c]) for idx_c in top_order)
+                    # Also include evenly spaced quantile cuts and the cut nearest
+                    # the weighted median so tied-weight clusters never starve the interior.
+                    q_idx = np.linspace(0, v_cuts.size - 1, min(9, v_cuts.size), dtype=np.intp)
+                    cut_vals.extend(float(v_cuts[int(qi)]) for qi in q_idx)
+                    near_med = int(np.argmin(np.abs(v_cuts - (-rel_wmed))))
+                    cut_vals.append(float(v_cuts[near_med]))
                 sampled_cuts = np.unique(np.array(cut_vals, dtype=np.float64))
             for c_pt in sampled_cuts:
                 cf = float(c_pt)
@@ -1299,7 +1307,7 @@ def _compute_null_mu(
             return means_u(u_sol)
     centres = (eta_bar, -eta_bar) if isinstance(link, SqrtLink) else (eta_bar,)
     quantiles = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
-    extra_pts: list[NDArray] = [np.array([start, offset_ref, 0.0], dtype=np.float64)]
+    extra_pts: list[NDArray] = [np.array([start], dtype=np.float64)]
     with np.errstate(all="ignore"):
         eta_bar_stable = float(stabilize_eta(np.array([eta_bar]), link)[0])
     if np.isfinite(eta_bar_stable) and eta_bar_stable != eta_bar:
@@ -1382,7 +1390,7 @@ def _compute_null_mu(
         if np.isfinite(start):
             s_idx = int(np.argmin(np.abs(point_vals - start)))
             if (
-                s_idx != best_pt_idx
+                abs(s_idx - best_pt_idx) > 1
                 and not any(r_lo_i <= s_idx <= r_hi_i for _, r_lo_i, _, r_hi_i in chosen_runs)
                 and 0 < s_idx < n_pts - 1
                 and np.isfinite(point_devs[s_idx])
@@ -1422,17 +1430,24 @@ def _compute_null_mu(
             if master_br is not None:
                 if bracket is None:
                     bracket = master_br
-                else:
+                elif not (bracket[0] <= master_br[1] <= bracket[2]):
                     alt_brackets.append(master_br)
     if bracket is not None:
+        seen_brackets: set[tuple[float, float, float]] = {bracket}
         u_b, converged = _null_brent(dev_u, bracket)
         best_u = u_b
         best_dev = dev_u(u_b)
+        converged_mins: list[float] = [u_b] if converged else []
         if best_dev > best_pt_dev:
             best_u = best_pt_u
             best_dev = best_pt_dev
         for alt_br in alt_brackets:
+            if alt_br in seen_brackets:
+                continue
+            seen_brackets.add(alt_br)
             u_alt, conv_alt = _null_brent(dev_u, alt_br)
+            if conv_alt:
+                converged_mins.append(u_alt)
             d_alt = dev_u(u_alt)
             if d_alt < best_dev:
                 best_u = u_alt
@@ -1442,6 +1457,8 @@ def _compute_null_mu(
             from scipy.optimize import minimize_scalar
 
             for sc_lo, sc_hi in score_brackets:
+                if any(sc_lo <= u_done <= sc_hi for u_done in converged_mins):
+                    continue
                 sc_w = sc_hi - sc_lo
                 if sc_w > 0.0 and np.isfinite(sc_w):
                     res_sc = minimize_scalar(
@@ -1812,6 +1829,27 @@ def _null_state(
             return None, False
 
         null_eta, infeasible = _solve_for_shift(offset_shift)
+        if (infeasible or null_eta is None) and np.any(carried):
+            off_c = offset_arr[carried]
+            uniq_off = np.unique(off_c)
+            n_u = uniq_off.size
+            alt_shifts = [
+                0.0,
+                float(uniq_off[n_u // 2]),
+                float(uniq_off[n_u // 4]),
+                float(uniq_off[(3 * n_u) // 4]),
+                float(np.min(off_c)),
+                float(np.max(off_c)),
+            ]
+            for alt_s in alt_shifts:
+                if not math.isfinite(alt_s) or alt_s == offset_shift:
+                    continue
+                cand_alt, infeas_alt = _solve_for_shift(alt_s)
+                if cand_alt is not None and not infeas_alt:
+                    null_eta = cand_alt
+                    offset_shift = alt_s
+                    infeasible = False
+                    break
         if infeasible:
             from superglm.diagnostics.convergence import warn_null_model_infeasible
 

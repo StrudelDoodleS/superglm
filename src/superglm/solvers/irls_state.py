@@ -475,15 +475,14 @@ def interior_start_intercept(
         target_ok = math.isfinite(target) and not both_outside(
             np.array([target], dtype=np.float64), np.ones(1, dtype=np.float64)
         )
-        # Cancellation guard: if y_bar cancels near a mu=0 boundary (whether the
-        # eta domain is one-sided or two-sided bounded), seed from mean(|y|).
-        with np.errstate(all="ignore"):
-            eta_zero = float(link.link(np.array([0.0], dtype=np.float64))[0])
-        zero_at_boundary = (not math.isfinite(eta_zero)) or both_outside(
-            np.array([eta_zero], dtype=np.float64), np.ones(1, dtype=np.float64)
+        # Cancellation guard: if y_bar cancels near a non-interior mu=0 boundary
+        # (whether one-sided or two-sided bounded), seed from mean(|y|) without
+        # calling custom forward link(0.0).
+        zero_interior_identity = type(link) is IdentityLink and not both_outside(
+            np.zeros(1, dtype=np.float64), np.ones(1, dtype=np.float64)
         )
         crushed = False
-        if mean_abs_y > 0.0 and zero_at_boundary:
+        if mean_abs_y > 0.0 and not zero_interior_identity:
             if not target_ok:
                 crushed = (not math.isfinite(raw_lvl)) or bool(np.any(y_pos > 0.0))
                 if bounds is not None and math.isfinite(raw_lvl) and raw_lvl >= float(bounds[1]):
@@ -546,6 +545,8 @@ def interior_start_intercept(
             core_cands: list[float] = [target - cur_top, target - wmean, target - cur_bottom]
         else:
             core_cands = [target - cur_bottom, target - wmean, target - cur_top]
+        if _inverse_owner(link) is SqrtLink:
+            core_cands.extend([-target - cur_bottom, -target - wmean, -target - cur_top])
         best_shift: float | None = None
         best_dev = math.inf
         primary_shift = core_cands[0]
@@ -564,8 +565,11 @@ def interior_start_intercept(
                 best_dev = dev_val
                 best_shift = shift
         y2_ref = y2_sum if math.isfinite(y2_sum) else 0.0
-        ref_dev = max(best_dev, y2_ref)
-        if primary_usable and primary_dev <= 10.0 * ref_dev:
+        if (
+            _inverse_owner(link) is not SqrtLink
+            and primary_usable
+            and (y2_ref == 0.0 or primary_dev <= 10.0 * y2_ref)
+        ):
             return float(intercept) + primary_shift
         if best_shift is not None and (y2_ref == 0.0 or best_dev <= 10.0 * y2_ref):
             return float(intercept) + best_shift
@@ -625,8 +629,20 @@ def interior_start_intercept(
         chosen = _gaussian_shift_invariant_start(bottom, top)
         if chosen is not None:
             return chosen
+    sat_cap = math.inf
+    if y_arr is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            y_scale = float(
+                np.sum(
+                    w_arr[pos_mask] * (1.0 + y_arr[pos_mask] * y_arr[pos_mask]), dtype=np.float64
+                )
+            )
+        if math.isfinite(y_scale) and y_scale > 0.0:
+            sat_cap = 1e12 * y_scale
     if not both_outside(eta, weights):
-        return float(intercept)
+        cur_usable, cur_dev = _start_usable_deviance(eta)
+        if cur_usable and cur_dev <= sat_cap:
+            return float(intercept)
     if not (math.isfinite(bottom) and math.isfinite(top)):
         return float(intercept)
     if bounds is None and violates is not None and violates(eta, weights):
@@ -721,14 +737,64 @@ def interior_start_intercept(
         if math.isfinite(mid):
             candidates.append(mid - 0.5 * (bottom + top))
     first_feasible: float | None = None
+    best_sat_shift: float | None = None
+    best_sat_dev = math.inf
     for shift in candidates:
         if not math.isfinite(shift) or both_outside(eta + shift, weights):
             continue
         if first_feasible is None:
             first_feasible = shift
-        usable, _dev = _start_usable_deviance(eta + shift)
+        usable, dev_val = _start_usable_deviance(eta + shift)
         if usable:
-            return float(intercept) + shift
+            if dev_val <= sat_cap:
+                return float(intercept) + shift
+            if dev_val < best_sat_dev:
+                best_sat_dev = dev_val
+                best_sat_shift = shift
+    # Overflow / saturation escape for non-Gaussian steep links: probe wall-adjacent
+    # shift-invariant starts when all core candidates overflow or saturate means.
+    escape_cands: list[float] = []
+    if bounds is None:
+        lo_wall_g: float | None = None
+        declared_g = declared_eta_domain(link)
+        if declared_g is not None and math.isfinite(declared_g[0]):
+            lo_wall_g = float(declared_g[0])
+        if target_level > 0.0 and both_outside(
+            np.array([0.0], dtype=np.float64), np.ones(1, dtype=np.float64)
+        ):
+            lo_wall_g = 0.0 if lo_wall_g is None else max(lo_wall_g, 0.0)
+        if lo_wall_g is not None and target_level > lo_wall_g:
+            gap_lo_g = target_level - lo_wall_g
+            for frac in (0.5, 1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
+                escape_cands.append((lo_wall_g + frac * gap_lo_g) - bottom)
+        if (
+            declared_g is not None
+            and math.isfinite(declared_g[1])
+            and target_level < float(declared_g[1])
+        ):
+            hi_wall_g = float(declared_g[1])
+            gap_hi_g = hi_wall_g - target_level
+            for frac in (0.5, 1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
+                escape_cands.append((hi_wall_g - frac * gap_hi_g) - top)
+    else:
+        gap_lo_g = target_level - float(bounds[0])
+        gap_hi_g = float(bounds[1]) - target_level
+        for frac in (1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
+            if math.isfinite(gap_lo_g) and gap_lo_g > 0.0:
+                escape_cands.append((float(bounds[0]) + frac * gap_lo_g) - bottom)
+            if math.isfinite(gap_hi_g) and gap_hi_g > 0.0:
+                escape_cands.append((float(bounds[1]) - frac * gap_hi_g) - top)
+    for shift in escape_cands:
+        if not math.isfinite(shift) or both_outside(eta + shift, weights):
+            continue
+        if first_feasible is None:
+            first_feasible = shift
+        usable, dev_val = _start_usable_deviance(eta + shift)
+        if usable and dev_val < best_sat_dev:
+            best_sat_dev = dev_val
+            best_sat_shift = shift
+    if best_sat_shift is not None:
+        return float(intercept) + best_sat_shift
     if first_feasible is not None:
         return float(intercept) + first_feasible
     return float(intercept)
