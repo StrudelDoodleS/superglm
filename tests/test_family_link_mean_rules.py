@@ -3061,3 +3061,105 @@ def test_nb_pit_cdf_uses_exact_beta_symmetry_across_moderate_and_small_mu_over_t
     )
     assert 0.999999712330 <= float(rows.pit[0]) <= 0.999999712540
     assert 0.499987320783 <= float(rows.pit[1]) <= 0.500025358437
+
+
+def test_power_link_null_endpoint_candidates_use_min_and_max_offset() -> None:
+    """Round 10 P2 #1: Power-link null endpoint candidates subtract min/max offset so all active rows stay feasible."""
+    X2 = pd.DataFrame(index=range(2))
+    model = SuperGLM(family="gaussian", link=PowerLink(6), features={}, selection_penalty=0.0).fit(
+        X2, np.array([1.0, 2.0])
+    )
+    y_eval = np.array([0.0001, 0.0002])
+    d_a = float(model.metrics(X2, y_eval, offset=np.array([0.0, 0.001])).null_deviance)
+    d_b = float(model.metrics(X2, y_eval, offset=np.array([0.001, 0.002])).null_deviance)
+    assert d_a == pytest.approx(0.0999715589, rel=1e-6)
+    assert d_b == pytest.approx(0.0999715589, rel=1e-6)
+
+
+def test_stabilize_eta_preserves_in_domain_custom_link_across_metrics_offset_check_and_replicates() -> (
+    None
+):
+    """Round 10 P2 #2 & #3: Domain-preserving ``stabilize_eta`` protects metrics, ``offset_check``, and replicates."""
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    class ShiftedGuardedLogit(LogitLink):
+        eta_domain = (-30.0, -20.0)
+
+        def link(self, mu):
+            return super().link(mu) - 25.0
+
+        def inverse(self, eta):
+            arr = np.asarray(eta, dtype=np.float64)
+            if np.any((arr <= -30.0) | (arr >= -20.0)):
+                raise AssertionError(f"inverse called outside (-30, -20): {arr}")
+            return super().inverse(arr + 25.0)
+
+        def deriv(self, mu):
+            return super().deriv(mu)
+
+        def deriv_inverse(self, eta):
+            arr = np.asarray(eta, dtype=np.float64)
+            if np.any((arr <= -30.0) | (arr >= -20.0)):
+                raise AssertionError(f"deriv_inverse called outside (-30, -20): {arr}")
+            return super().deriv_inverse(arr + 25.0)
+
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([1.0, 0.0])
+    off = np.array([-2.0, 2.0])
+    m_off = SuperGLM(
+        family="binomial", link=ShiftedGuardedLogit(), features={}, selection_penalty=0.0
+    ).fit(X2, y2, offset=off)
+    met = m_off.metrics(X2, y2, offset=off)
+    assert np.allclose(met.eta, np.array([-27.0, -23.0]), atol=1e-4)
+    assert np.all(np.isfinite(met.residuals("working")))
+    oc = m_off.offset_check(X2, y2, offset=off)
+    assert oc is not None
+
+    m_plain = SuperGLM(
+        family="binomial", link=ShiftedGuardedLogit(), features={}, selection_penalty=0.0
+    ).fit(X2, y2)
+    rows = glm_residual_rows(m_plain, X2, y2, offset=off)
+    rep = glm_null_replicates(m_plain, X2, rows, n_draws=200, seed=42, parameter_uncertainty=False)
+    means = rep.totals.mean(axis=0)
+    assert float(means[0]) < 0.25
+    assert float(means[1]) > 0.75
+
+
+def test_tail_rows_null_state_solves_initial_root_in_shifted_coordinates() -> None:
+    """Round 10 P2 #4: Initial ``_null_state`` likelihood root runs in shifted ``u`` coordinates for huge offsets."""
+    lk = LogitLink()
+    lk.eta_domain = (-1.0, 5.0)  # type: ignore[attr-defined]
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([1.0, 0.0])
+    off = np.array([-1e16, -1e16])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X2, y2, offset=off
+        )
+        met = model.metrics(X2, y2, offset=off)
+        pred_out = model.predict(pd.DataFrame(index=range(1)), offset=np.array([-1e16 + 10.0]))
+    assert float(met.null_deviance) == pytest.approx(2.77258872224, rel=1e-6)
+    assert abs(float(met.explained_deviance)) < 1e-6
+    assert np.isnan(pred_out[0])
+
+
+def test_nb_pit_falls_back_to_clt_normal_when_betaincc_returns_nan() -> None:
+    """Round 10 P2 #5: Nonfinite ``betaincc`` at extreme ``n = w * theta`` falls back to continuous CLT normal."""
+    from superglm.distributions import NegativeBinomial
+    from superglm.inference.checks import glm_residual_rows
+
+    X10 = pd.DataFrame(index=range(10))
+    model = SuperGLM(family=NegativeBinomial(theta=1e12), features={}, selection_penalty=0.0).fit(
+        X10, np.ones(10)
+    )
+    rows = glm_residual_rows(
+        model,
+        pd.DataFrame(index=range(1)),
+        np.array([1.0]),
+        sample_weight=np.array([8e15]),
+        seed=42,
+    )
+    assert np.all(np.isfinite(rows.pit))
+    assert np.all(np.isfinite(rows.quantile))
+    assert float(rows.pit[0]) == pytest.approx(0.5, abs=1e-6)

@@ -797,10 +797,20 @@ def compiled_link_eligible(link: Link) -> bool:
 def stabilize_eta(eta: NDArray, link: Link) -> NDArray:
     """Clip eta only where the inverse link needs protection: the link's own ``clip_eta``.
 
-    A link that declares none keeps a conservative band.
+    A link that declares none keeps a conservative band. When a non-shipped link
+    declares an ``eta_domain`` extending past an inherited ``clip_eta`` band, an
+    in-domain predictor is kept unclipped rather than pushed outside its domain.
     """
+    arr = np.asarray(eta, dtype=np.float64)
     clip = declared(link, "clip_eta")
-    return np.clip(eta, -20.0, 20.0) if clip is None else clip(eta)
+    stable = np.asarray(np.clip(arr, -20.0, 20.0) if clip is None else clip(arr), dtype=np.float64)
+    if type(link) not in SHIPPED_LINKS:
+        outside_declared = outside_eta_domain(link)
+        if outside_declared is not None:
+            pushed_out = ~outside_declared(arr) & outside_declared(stable)
+            if np.any(pushed_out):
+                stable = np.where(pushed_out, arr, stable)
+    return stable
 
 
 def is_multiplicative(link: object) -> bool:

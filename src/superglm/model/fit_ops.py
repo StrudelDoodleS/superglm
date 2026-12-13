@@ -727,9 +727,10 @@ def _compute_null_mu(
         isinstance(link, PowerLink)
         and link.power != 1.0
         and (eta_bar_stable != eta_bar or y_bar <= 0.0)
+        and carried.size
     ):
-        for end_eta in (1e-12, 1e12):
-            extra_pts.append(np.array([end_eta - off_mean], dtype=np.float64))
+        extra_pts.append(np.array([1e-12 - float(np.min(carried))], dtype=np.float64))
+        extra_pts.append(np.array([1e12 - float(np.max(carried))], dtype=np.float64))
     if bounds is not None and carried.size:
         extra_pts.append(
             np.array(
@@ -796,73 +797,78 @@ def _null_state(
     if likelihood_rows or (pair.tail_rows and dom is not None):
         from superglm.solvers.irls_state import working_eta
 
-        null_eta = likelihood_null_eta(distribution, link, y, weights, offset)
+        carried = np.asarray(weights, dtype=np.float64) > 0.0
+        offset_arr = (
+            np.zeros(len(y), dtype=np.float64)
+            if offset is None
+            else np.asarray(offset, dtype=np.float64)
+        )
+        if np.any(carried):
+            off_c = offset_arr[carried]
+            offset_shift = float(np.min(off_c))
+            rel_offset: NDArray | None = offset_arr - offset_shift
+        else:
+            offset_shift = 0.0
+            rel_offset = offset
+        null_eta = likelihood_null_eta(distribution, link, y, weights, rel_offset)
         violates = pair.predictor_violation
         if null_eta is not None and (violates is None or not violates(null_eta, weights)):
             null_mu = clip_mu(
                 link.inverse(working_eta(distribution, link, null_eta, weights)), distribution
             )
             return null_mu, held_likelihood_rows(distribution, link, y, null_eta)
-        if pair.tail_rows and dom is not None and violates is not None:
-            carried = np.asarray(weights, dtype=np.float64) > 0.0
-            if np.any(carried):
-                offset_arr = (
-                    np.zeros(len(y), dtype=np.float64)
-                    if offset is None
-                    else np.asarray(offset, dtype=np.float64)
-                )
-                active_idx = np.flatnonzero(carried)
-                off_c = offset_arr[carried]
-                offset_shift = float(np.min(off_c))
-                off_span = float(np.max(off_c)) - offset_shift
-                rel_offset = offset_arr - offset_shift
-                rel_c = rel_offset[carried]
-                u_lo = float(dom[0])
-                u_hi = float(dom[1]) - off_span
-                if not (u_lo < u_hi):
-                    from superglm.diagnostics.convergence import warn_null_model_infeasible
+        if pair.tail_rows and dom is not None and violates is not None and np.any(carried):
+            assert rel_offset is not None
+            active_idx = np.flatnonzero(carried)
+            off_c = offset_arr[carried]
+            off_span = float(np.max(off_c)) - offset_shift
+            rel_c = rel_offset[carried]
+            u_lo = float(dom[0])
+            u_hi = float(dom[1]) - off_span
+            if not (u_lo < u_hi):
+                from superglm.diagnostics.convergence import warn_null_model_infeasible
 
-                    warn_null_model_infeasible(type(link).__name__, float(np.ptp(off_c)))
-                    return np.full(len(y), np.nan, dtype=np.float64), None
-                from superglm.solvers.clip_rows import tail_rows
+                warn_null_model_infeasible(type(link).__name__, float(np.ptp(off_c)))
+                return np.full(len(y), np.nan, dtype=np.float64), None
+            from superglm.solvers.clip_rows import tail_rows
 
-                span = u_hi - u_lo
-                u_opt: float | None = None
-                if null_eta is not None:
-                    first_active = int(active_idx[0])
-                    u_star = float(null_eta[first_active] - rel_offset[first_active])
-                    if u_star <= u_lo and np.isfinite(u_lo):
-                        step = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
-                        u_opt = max(float(np.nextafter(u_lo, np.inf)), u_lo + step)
-                    elif u_star >= u_hi and np.isfinite(u_hi):
-                        step = min(1e-12 * max(1.0, abs(u_hi)), 0.25 * span)
-                        u_opt = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step)
+            span = u_hi - u_lo
+            u_opt: float | None = None
+            if null_eta is not None:
+                first_active = int(active_idx[0])
+                u_star = float(null_eta[first_active] - rel_offset[first_active])
+                if u_star <= u_lo and np.isfinite(u_lo):
+                    step = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
+                    u_opt = max(float(np.nextafter(u_lo, np.inf)), u_lo + step)
+                elif u_star >= u_hi and np.isfinite(u_hi):
+                    step = min(1e-12 * max(1.0, abs(u_hi)), 0.25 * span)
+                    u_opt = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step)
+            else:
+                if np.isfinite(u_lo) and np.isfinite(u_hi):
+                    u_mid = 0.5 * (u_lo + u_hi)
+                elif np.isfinite(u_lo):
+                    u_mid = u_lo + 1.0
+                elif np.isfinite(u_hi):
+                    u_mid = u_hi - 1.0
                 else:
-                    if np.isfinite(u_lo) and np.isfinite(u_hi):
-                        u_mid = 0.5 * (u_lo + u_hi)
-                    elif np.isfinite(u_lo):
-                        u_mid = u_lo + 1.0
-                    elif np.isfinite(u_hi):
-                        u_mid = u_hi - 1.0
-                    else:
-                        u_mid = 0.0
-                    score_mid = float(
-                        np.sum(weights[carried] * tail_rows(link, y[carried], u_mid + rel_c)[1])
+                    u_mid = 0.0
+                score_mid = float(
+                    np.sum(weights[carried] * tail_rows(link, y[carried], u_mid + rel_c)[1])
+                )
+                if score_mid > 0.0 and np.isfinite(u_hi):
+                    step = min(1e-12 * max(1.0, abs(u_hi)), 0.25 * span)
+                    u_opt = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step)
+                elif score_mid < 0.0 and np.isfinite(u_lo):
+                    step = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
+                    u_opt = max(float(np.nextafter(u_lo, np.inf)), u_lo + step)
+            if u_opt is not None:
+                cand_eta = u_opt + rel_offset
+                if not violates(cand_eta, weights):
+                    null_mu = clip_mu(
+                        link.inverse(working_eta(distribution, link, cand_eta, weights)),
+                        distribution,
                     )
-                    if score_mid > 0.0 and np.isfinite(u_hi):
-                        step = min(1e-12 * max(1.0, abs(u_hi)), 0.25 * span)
-                        u_opt = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step)
-                    elif score_mid < 0.0 and np.isfinite(u_lo):
-                        step = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
-                        u_opt = max(float(np.nextafter(u_lo, np.inf)), u_lo + step)
-                if u_opt is not None:
-                    cand_eta = u_opt + rel_offset
-                    if not violates(cand_eta, weights):
-                        null_mu = clip_mu(
-                            link.inverse(working_eta(distribution, link, cand_eta, weights)),
-                            distribution,
-                        )
-                        return null_mu, held_likelihood_rows(distribution, link, y, cand_eta)
+                    return null_mu, held_likelihood_rows(distribution, link, y, cand_eta)
     null_mu = _compute_null_mu(
         y, weights, offset, distribution, link, weight_semantics=weight_semantics
     )

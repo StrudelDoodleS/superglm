@@ -1287,37 +1287,49 @@ class ModelMetrics:
             use_q = mu <= theta
             q_nb = mu / (mu + theta)
             p_nb = theta / (mu + theta)
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                mean_nb = w_eff * mu
+                sd_nb = np.sqrt(mean_nb * (1.0 + mu / theta))
 
-            def nb_cdf(k, size, q, p, q_side):
-                with np.errstate(invalid="ignore"):
+            def nb_cdf(k, size, q, p, q_side, mean_v, sd_v):
+                with np.errstate(invalid="ignore", divide="ignore"):
                     k_pos = np.maximum(k, 0.0)
                     val = np.where(
                         q_side,
                         special.betaincc(k_pos + 1.0, size, q),
                         special.betainc(size, k_pos + 1.0, p),
                     )
-                    return np.where(k < 0.0, 0.0, val)
+                    val = np.where(k < 0.0, 0.0, val)
+                    bad = ~np.isfinite(val) & np.isfinite(k) & (sd_v > 0.0) & np.isfinite(sd_v)
+                    if bool(np.any(bad)):
+                        val = np.where(bad, norm.cdf(((k - mean_v) + 0.5) / sd_v), val)
+                    return val
 
-            def nb_survival(k, size, q, p, q_side):
-                with np.errstate(invalid="ignore"):
+            def nb_survival(k, size, q, p, q_side, mean_v, sd_v):
+                with np.errstate(invalid="ignore", divide="ignore"):
                     k_pos = np.maximum(k, 0.0)
                     val = np.where(
                         q_side,
                         special.betainc(k_pos + 1.0, size, q),
                         special.betaincc(size, k_pos + 1.0, p),
                     )
-                    return np.where(k < 0.0, 1.0, val)
+                    val = np.where(k < 0.0, 1.0, val)
+                    bad = ~np.isfinite(val) & np.isfinite(k) & (sd_v > 0.0) & np.isfinite(sd_v)
+                    if bool(np.any(bad)):
+                        val = np.where(bad, norm.sf(((k - mean_v) + 0.5) / sd_v), val)
+                    return val
 
-            a = nb_cdf(count - 1.0, n_param, q_nb, p_nb, use_q)
-            b = np.maximum(a, nb_cdf(count, n_param, q_nb, p_nb, use_q))
+            a = nb_cdf(count - 1.0, n_param, q_nb, p_nb, use_q, mean_nb, sd_nb)
+            b = np.maximum(a, nb_cdf(count, n_param, q_nb, p_nb, use_q, mean_nb, sd_nb))
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
             def tails(rows):
                 k, size = count[rows], n_param[rows]
                 q, p, q_side = q_nb[rows], p_nb[rows], use_q[rows]
-                at_or_above = nb_survival(k - 1.0, size, q, p, q_side)
-                above = np.minimum(at_or_above, nb_survival(k, size, q, p, q_side))
+                mv, sv = mean_nb[rows], sd_nb[rows]
+                at_or_above = nb_survival(k - 1.0, size, q, p, q_side, mv, sv)
+                above = np.minimum(at_or_above, nb_survival(k, size, q, p, q_side, mv, sv))
                 return log(a[rows]), log(b[rows]), log(at_or_above), log(above)
 
         elif isinstance(self._family, Gamma):
