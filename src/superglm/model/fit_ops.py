@@ -704,7 +704,7 @@ def _compute_null_mu(
     if carried.size:
         if (
             bounds is not None
-            or (is_sqrt_link and domain.bounded_above)
+            or (is_sqrt_link and (domain.bounded_above or dom is not None))
             or (dom is not None and np.isfinite(dom[0]) and not np.isfinite(dom[1]))
         ):
             offset_ref = float(np.min(carried))
@@ -790,17 +790,27 @@ def _compute_null_mu(
             cuts = cuts[(cuts > s_lo) & (cuts < s_hi)]
             edges = np.concatenate(([s_lo], cuts, [s_hi]))
             n_sub = edges.size - 1
-            if n_sub <= 32:
-                sub_indices = list(range(n_sub))
+            rel_m = float(np.average(rel_offset, weights=weights))
+            rel_q = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
+            rel_med = float(np.median(rel_carried))
+            anchor_sub: set[int] = set()
+            for target in (0.0, eta_bar - rel_m, -eta_bar - rel_m, -rel_med):
+                if np.isfinite(target) and s_lo < target < s_hi:
+                    anchor_sub.add(int(np.clip(np.searchsorted(edges, target) - 1, 0, n_sub - 1)))
+            widths = np.diff(edges)
+            if n_sub <= 256:
+                probe_indices = list(range(n_sub))
             else:
-                widths = np.diff(edges)
-                widest = set(int(i) for i in np.argsort(widths)[-16:])
-                even = set(int(i) for i in np.linspace(0, n_sub - 1, 16, dtype=int))
-                rel_m = float(np.average(rel_offset, weights=weights))
-                for target in (eta_bar - rel_m, -eta_bar - rel_m):
-                    if s_lo < target < s_hi:
-                        widest.add(int(np.clip(np.searchsorted(edges, target) - 1, 0, n_sub - 1)))
-                sub_indices = sorted(widest | even)
+                widest16 = set(int(i) for i in np.argsort(widths)[-16:])
+                even256 = set(int(i) for i in np.linspace(0, n_sub - 1, 256, dtype=int))
+                probe_indices = sorted(widest16 | even256 | anchor_sub)
+            mid_devs = [
+                (dev_u(0.5 * (float(edges[i]) + float(edges[i + 1]))), i) for i in probe_indices
+            ]
+            mid_devs.sort(key=lambda item: item[0])
+            top16 = {i for _, i in mid_devs[:16]}
+            widest4 = set(int(i) for i in np.argsort(widths)[-4:])
+            sub_indices = sorted(top16 | widest4 | anchor_sub)
             best_sq_u: float | None = None
             best_sq_dev = np.inf
             for sub_i in sub_indices:
@@ -817,7 +827,7 @@ def _compute_null_mu(
                         best_sq_u = a_in
                     continue
                 sub_w = c - a
-                for pt in (
+                sub_cands_list: list[float] = [
                     a_in,
                     c_in,
                     0.5 * (a + c),
@@ -825,25 +835,56 @@ def _compute_null_mu(
                     a + 0.75 * sub_w,
                     a + 1e-6 * sub_w,
                     c - 1e-6 * sub_w,
-                ):
-                    if a < pt < c:
-                        d_pt = dev_u(pt)
-                        if d_pt < best_sq_dev:
-                            best_sq_dev = d_pt
-                            best_sq_u = pt
-                sub_span = c_in - a_in
-                res_sq = minimize_scalar(
-                    lambda t, _lo=a_in, _w=sub_span: dev_u(_lo + t * _w),
-                    bounds=(0.0, 1.0),
-                    method="bounded",
-                    options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
+                ]
+                for pt in (0.0, eta_bar - rel_m, -eta_bar - rel_m):
+                    if np.isfinite(pt) and a < pt < c:
+                        sub_cands_list.append(float(pt))
+                for q_pt in np.concatenate((eta_bar - rel_q, -eta_bar - rel_q)):
+                    qf = float(q_pt)
+                    if np.isfinite(qf) and a < qf < c:
+                        sub_cands_list.append(qf)
+                if sub_w > 1e4:
+                    max_k = min(300, max(12, int(math.ceil(math.log10(sub_w)))))
+                    for k in range(-12, max_k + 1):
+                        step_k = 10.0**k
+                        if step_k >= sub_w:
+                            break
+                        for mult in (1.0, 2.0, 5.0):
+                            d_k = mult * step_k
+                            if d_k >= sub_w:
+                                break
+                            pt_l = a + d_k
+                            pt_r = c - d_k
+                            if a < pt_l < c:
+                                sub_cands_list.append(pt_l)
+                            if a < pt_r < c:
+                                sub_cands_list.append(pt_r)
+                sub_cands = np.unique(
+                    np.array([pt for pt in sub_cands_list if a < pt < c], dtype=np.float64)
                 )
-                if res_sq.success:
-                    cand_sq = a_in + float(res_sq.x) * sub_span
-                    d_sq = dev_u(cand_sq)
-                    if d_sq < best_sq_dev:
-                        best_sq_dev = d_sq
-                        best_sq_u = cand_sq
+                if not sub_cands.size:
+                    continue
+                sub_devs = np.array([dev_u(float(pt)) for pt in sub_cands], dtype=np.float64)
+                j_best = int(np.argmin(sub_devs))
+                if sub_devs[j_best] < best_sq_dev:
+                    best_sq_dev = float(sub_devs[j_best])
+                    best_sq_u = float(sub_cands[j_best])
+                br_lo = float(sub_cands[j_best - 1]) if j_best > 0 else a_in
+                br_hi = float(sub_cands[j_best + 1]) if j_best + 1 < sub_cands.size else c_in
+                br_span = br_hi - br_lo
+                if br_span > 0.0 and np.isfinite(br_span):
+                    res_sq = minimize_scalar(
+                        lambda t, _lo=br_lo, _w=br_span: dev_u(_lo + t * _w),
+                        bounds=(0.0, 1.0),
+                        method="bounded",
+                        options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
+                    )
+                    if res_sq.success:
+                        cand_sq = br_lo + float(res_sq.x) * br_span
+                        d_sq = dev_u(cand_sq)
+                        if d_sq < best_sq_dev:
+                            best_sq_dev = d_sq
+                            best_sq_u = cand_sq
             if best_sq_u is not None and np.isfinite(best_sq_dev):
                 mu_null = means_u(best_sq_u)
                 if np.all(np.isfinite(mu_null[carried_mask])):
@@ -891,6 +932,12 @@ def _compute_null_mu(
                     pt = mult * scale_k
                     if u_lo < pt < u_hi:
                         cand_list.append(pt)
+            if 0.0 < abs(link.power) < 0.5 and np.isfinite(eta_bar) and eta_bar > 0.0:
+                local_scale = max(1e-12, eta_bar)
+                for pt in np.geomspace(0.25 * local_scale, 4.0 * local_scale, 41):
+                    pf = float(pt)
+                    if u_lo < pf < u_hi:
+                        cand_list.append(pf)
         if np.isfinite(u_start):
             if u_lo < u_start < u_hi:
                 cand_list.append(u_start)
@@ -1024,6 +1071,18 @@ def _compute_null_mu(
             dtype=np.float64,
         )
         extra_pts.append(ladder)
+        if 0.0 < abs(link.power) < 0.5:
+            local_eta = eta_bar if (np.isfinite(eta_bar) and eta_bar > 0.0) else np.nan
+            if not np.isfinite(local_eta):
+                with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                    rms_null = math.sqrt(
+                        float(np.average(np.asarray(y, dtype=np.float64) ** 2, weights=weights))
+                    )
+                    if np.isfinite(rms_null) and rms_null > 0.0:
+                        local_eta = float(link.link(np.atleast_1d(rms_null))[0])
+            if np.isfinite(local_eta) and local_eta > 0.0:
+                local_scale = max(1e-12, local_eta)
+                extra_pts.append(np.geomspace(0.25 * local_scale, 4.0 * local_scale, 41) - min_rel)
         if eta_bar_stable != eta_bar or y_bar <= 0.0:
             extra_pts.append(np.array([1e12 - max_rel], dtype=np.float64))
     if bounds is not None and rel_carried.size:
@@ -1096,6 +1155,17 @@ def _compute_null_mu(
         for k in range(n_pts - 1):
             if pt_scores[k] > 0.0 and pt_scores[k + 1] < 0.0:
                 score_brackets.append((float(point_vals[k]), float(point_vals[k + 1])))
+        master_pts = np.concatenate(
+            [np.array([start], dtype=np.float64)] + [centre - quantiles for centre in centres]
+        )
+        master_pts = np.unique(master_pts[np.isfinite(master_pts)])
+        if master_pts.size:
+            master_br = _null_bracket(dev_u, master_pts)
+            if master_br is not None:
+                if bracket is None:
+                    bracket = master_br
+                else:
+                    alt_brackets.append(master_br)
     if bracket is not None:
         u_b, converged = _null_brent(dev_u, bracket)
         best_u = u_b
@@ -1231,20 +1301,19 @@ def _null_state(
                         return cand_w
                     bad = cand_w
                     ok: float | None = None
-                    if np.isfinite(u_lo):
+                    step_in = max(float(np.spacing(max(1.0, abs(wall), max_rel_mag))), 1e-15)
+                    for _ in range(100):
+                        trial = bad - step_in
+                        if not np.isfinite(trial) or (np.isfinite(u_lo) and trial <= u_lo):
+                            break
+                        if not violates(trial + rel_off, weights):
+                            ok = trial
+                            break
+                        step_in *= 2.0
+                    if ok is None and np.isfinite(u_lo):
                         mid0 = 0.5 * (u_lo + wall)
                         if not violates(mid0 + rel_off, weights):
                             ok = mid0
-                    if ok is None:
-                        step_in = max(1.0, float(np.spacing(max(1.0, abs(wall), max_rel_mag))))
-                        for _ in range(80):
-                            trial = bad - step_in
-                            if not np.isfinite(trial) or (np.isfinite(u_lo) and trial <= u_lo):
-                                break
-                            if not violates(trial + rel_off, weights):
-                                ok = trial
-                                break
-                            step_in *= 2.0
                     if ok is None:
                         return None
                     for _ in range(60):
@@ -1266,20 +1335,19 @@ def _null_state(
                         return cand_w
                     bad = cand_w
                     ok: float | None = None
-                    if np.isfinite(u_hi):
+                    step_in = max(float(np.spacing(max(1.0, abs(wall), max_rel_mag))), 1e-15)
+                    for _ in range(100):
+                        trial = bad + step_in
+                        if not np.isfinite(trial) or (np.isfinite(u_hi) and trial >= u_hi):
+                            break
+                        if not violates(trial + rel_off, weights):
+                            ok = trial
+                            break
+                        step_in *= 2.0
+                    if ok is None and np.isfinite(u_hi):
                         mid0 = 0.5 * (wall + u_hi)
                         if not violates(mid0 + rel_off, weights):
                             ok = mid0
-                    if ok is None:
-                        step_in = max(1.0, float(np.spacing(max(1.0, abs(wall), max_rel_mag))))
-                        for _ in range(80):
-                            trial = bad + step_in
-                            if not np.isfinite(trial) or (np.isfinite(u_hi) and trial >= u_hi):
-                                break
-                            if not violates(trial + rel_off, weights):
-                                ok = trial
-                                break
-                            step_in *= 2.0
                     if ok is None:
                         return None
                     for _ in range(60):

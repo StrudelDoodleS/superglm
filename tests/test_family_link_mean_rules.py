@@ -3724,3 +3724,126 @@ def test_binomial_sqrt_null_search_partitions_disconnected_zero_crossing_interva
             ).fit(X4, y4, offset=off4)
             null_dev = float(model.metrics(X4, y4, offset=off4).null_deviance)
         assert null_dev == pytest.approx(expected, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_link_domain_halving_budget_ignores_zero_weight_clipped_rows() -> None:
+    """Pin zero-weight invariance of link-domain extended backtracking (Round 18 P1).
+
+    Pins that a zero-weight row with ``eta < 0`` does not disable extended
+    backtracking in ``_link_domain_halving_budget``; failed on commit
+    ``85411aabd`` while passing on unconstrained ``origin/master``.
+    """
+    X = pd.DataFrame({"x": [-1.0, 0.0, 1.0, 0.0]})
+    y = np.array([2.0, 2.0, -1.0, 0.0])
+    w = np.array([1.0, 1.0, 1.0, 0.0])
+    for pen in (0.0, 1e-6):
+        for last in (0.0, -2.0):
+            off = np.array([-0.9999, -0.9999, -0.9999, last])
+            model = SuperGLM(
+                family="gaussian",
+                link=PowerLink(0.5),
+                features={"x": Numeric()},
+                selection_penalty=pen,
+            ).fit(X, y, sample_weight=w, offset=off)
+            assert model.result.converged
+            assert float(model.result.deviance) == pytest.approx(2.60091218, rel=1e-5)
+
+
+def test_tail_rows_null_state_tightens_wall_from_local_geometric_bracket() -> None:
+    """Round 18 P2 #1: ``_tighten_hi``/``_tighten_lo`` step inward geometrically before bisecting."""
+    X5 = pd.DataFrame(index=range(5))
+    cases = (
+        (
+            (-np.inf, 1e16 + 2.0),
+            np.array([1.0, 1.0, 1.0, 0.0, 1.0]),
+            np.array([0.0, 0.0, 0.0, 0.0, 1e16]),
+        ),
+        (
+            (-1e20, 1e16 + 2.0),
+            np.array([1.0, 1.0, 1.0, 0.0, 1.0]),
+            np.array([0.0, 0.0, 0.0, 0.0, 1e16]),
+        ),
+        (
+            (-1e16 - 2.0, 1e20),
+            np.array([0.0, 0.0, 0.0, 1.0, 0.0]),
+            np.array([0.0, 0.0, 0.0, 0.0, -1e16]),
+        ),
+    )
+    for dom, y5, off5 in cases:
+        lk = LogitLink()
+        lk.eta_domain = dom  # type: ignore[attr-defined]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+                X5, y5, offset=off5
+            )
+            null_dev = float(model.metrics(X5, y5, offset=off5).null_deviance)
+        assert null_dev == pytest.approx(4.506093500146, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_power_link_null_search_steep_fractional_power_finds_tight_basin() -> None:
+    """Pin steep fractional PowerLink null deviance (Round 18 P2 #2).
+
+    Pins the exact null deviance for ``Gaussian + PowerLink(1/11)`` where two
+    stationary points sit between adjacent ladder points; failed on commit
+    ``85411aabd`` while passing on ``origin/master`` via its start-centered
+    bracket.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([288.0, -98.0])
+    off2 = np.array([0.0, 0.11])
+    model = SuperGLM(
+        family="gaussian", link=PowerLink(1.0 / 11.0), features={}, selection_penalty=0.0
+    ).fit(X2, y2, offset=off2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            null_dev = float(model.metrics(X2, y2, offset=off2).null_deviance)
+    assert null_dev == pytest.approx(92524.280983367, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_binomial_sqrt_null_search_probes_all_branches_including_zero_anchor() -> None:
+    """Pin >32-branch Binomial + SqrtLink null deviance (Round 18 P2 #3).
+
+    Pins that the ``SqrtLink`` null search probes >32 branches and retains the
+    central ``0.0`` branch on a 32-row symmetric offset fixture; failed on
+    commit ``85411aabd`` while passing on unconstrained ``origin/master``.
+    """
+    z = 0.01 + 0.03 * np.arange(16)
+    y32 = np.zeros(32)
+    y32[[0, -1]] = 1.0
+    off32 = np.r_[-z[::-1], z]
+    X32 = pd.DataFrame(index=range(32))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="binomial", link=SqrtLink(), features={}, selection_penalty=0.0
+        ).fit(X32, y32, offset=off32)
+        null_dev = float(model.metrics(X32, y32, offset=off32).null_deviance)
+    assert null_dev == pytest.approx(10.3806590084, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_sqrt_link_wide_declared_domain_null_search_is_offset_shift_invariant() -> None:
+    """Pin constant-offset shift invariance on wide declared SqrtLink domains (Round 18 P2 #4).
+
+    Pins that ``SqrtLink(eta_domain=(0, 1e12))`` produces identical null
+    deviance ``0.005`` and zero explained deviance for constant offsets
+    ``0.0``, ``1.0``, and ``1e6``; failed on commit ``85411aabd`` while
+    passing on ``origin/master`` which ignored declared ``eta_domain``.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([0.1, 0.2])
+    for c in (0.0, 1.0, 1e6):
+        lk = SqrtLink()
+        lk.eta_domain = (0.0, 1e12)  # type: ignore[attr-defined]
+        off = np.array([c, c])
+        model = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
+            X2, y2, offset=off
+        )
+        met = model.metrics(X2, y2, offset=off)
+        assert float(met.null_deviance) == pytest.approx(0.005, rel=1e-10)
+        assert abs(float(met.explained_deviance)) < 1e-10

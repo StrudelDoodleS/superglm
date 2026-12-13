@@ -1444,12 +1444,13 @@ def _link_domain_halving_budget(
         return default
     if not violates(proposal.eta_unclipped, weights):
         return default
-    if not np.array_equal(committed.eta, committed.eta_unclipped):
-        return default
     eta = np.asarray(committed.eta_unclipped, dtype=np.float64)
     step = np.asarray(proposal.eta_unclipped, dtype=np.float64) - eta
     carried = np.asarray(weights, dtype=np.float64) > 0.0
     if not np.any(carried) or not np.all(np.isfinite(step[carried])):
+        return default
+    eta_c = eta[carried]
+    if not np.array_equal(stabilize_eta(eta_c, link), eta_c):
         return default
     lo_wall = -np.inf
     hi_wall = np.inf
