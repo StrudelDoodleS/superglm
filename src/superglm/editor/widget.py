@@ -738,6 +738,11 @@ class EditorWidget:
         The scores are cached for the revision they were asked at, and returned while their
         model is in force even after the revision moved on.
         """
+        if dataset.offset is not None and not is_lss(model) and not is_splice(model):
+            from superglm._frame import as_eager_frame
+            from superglm.model.input_validation import check_offset_index
+
+            check_offset_index(dataset.offset, as_eager_frame(dataset.X))
         with self._lock:
             if not source.describes(self.session):
                 return None

@@ -1957,6 +1957,13 @@ def _stacked(datasets: Sequence[EvaluationDataset], name: str, fill: float):
         return None
     if any(isinstance(column, Mapping) for column in columns):
         return stack_offsets(datasets)
+    if name == "offset":
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        for dataset, column in zip(datasets, columns, strict=True):
+            if column is not None:
+                check_offset_index(column, as_eager_frame(dataset.X))
     return np.concatenate(
         [
             np.full(dataset.n_obs, fill) if column is None else np.asarray(column, dtype=float)

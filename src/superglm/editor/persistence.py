@@ -163,6 +163,10 @@ def serialize_validated_model(
             scope="artifact",
         )
 
+    if not isinstance(model, SuperLSS) and not is_splice(model) and dataset.offset is not None:
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(dataset.offset, as_eager_frame(dataset.X))
     indices = _spread_row_indices(dataset.n_obs, max_rows)
     try:
         # The rows with no quote are read from the raw predictor, apart from the NaNs checked

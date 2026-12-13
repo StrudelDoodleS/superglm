@@ -248,10 +248,7 @@ def stage_structural(
         raise EditorValueError("params must be an object.")
     if X is None:
         # The session's frame with the caller's weights and offset, if given, as the refit reads them.
-        X_ref, _y, weights, session_offset = session._resolve_refit_data(
-            None, None, sample_weight, None
-        )
-        offset = session_offset if offset is None else offset
+        X_ref, _y, weights, offset = session._resolve_refit_data(None, None, sample_weight, offset)
     else:
         X_ref, weights = X, sample_weight
     X_ref = _term_rows(session, term, X_ref, offset)

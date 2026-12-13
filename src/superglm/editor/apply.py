@@ -331,7 +331,7 @@ def statistics_scoring_data(request):
     from superglm._frame import as_eager_frame
     from superglm.model.fit_data_guard import _numeric_vector_digest
     from superglm.model.fit_ops import _required_fit_columns
-    from superglm.model.input_validation import _finite_vector
+    from superglm.model.input_validation import _finite_vector, check_offset_index
 
     model, dataset = request.base_model, request.dataset
     if dataset is None or is_lss(model) or is_splice(model):
@@ -339,6 +339,8 @@ def statistics_scoring_data(request):
     frame = None
     try:
         frame = as_eager_frame(dataset.X)
+        if dataset.offset is not None:
+            check_offset_index(dataset.offset, frame)
         columns = tuple(dict.fromkeys((*model._feature_order, *_required_fit_columns(model))))
         uses_retained = dataset.X is getattr(model, "_fit_X_ref", None) and dataset.y is getattr(
             model, "_fit_y_ref", None

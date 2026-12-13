@@ -451,3 +451,66 @@ def test_polars_frame_accepts_series_offset_positionally():
 
     with pytest.raises(ValueError, match="length"):
         m_ser.predict(X_pl, offset=ser.iloc[:-1])
+
+
+def test_editor_final_fit_widget_apply_staging_and_persistence_offset_index_guards():
+    """Final fit, warm widget cache, apply stats cache, staging override, and artifact validation."""
+    from types import SimpleNamespace
+
+    from superglm.editor import EditorSession
+    from superglm.editor.apply import statistics_scoring_data
+    from superglm.editor.cv import capture_final_fit, run_final_fit
+    from superglm.editor.persistence import serialize_validated_model
+    from superglm.editor.widget import EditorWidget, InForce
+
+    class _NoCancel:
+        def check(self):
+            return None
+
+        def progress(self, phase, **details):
+            return None
+
+    X, y, off_arr = _make_poisson_data(n=60, seed=11)
+    s_train = pd.Series(off_arr, index=X.index)
+    s_val = pd.Series(off_arr, index=X.index)
+    model = sg.SuperGLM(family="poisson", terms=["x", sg.cat("g")]).fit(X, y, offset=s_train)
+    session = EditorSession.from_model(
+        model,
+        train_data=(X, y, None, s_train),
+        validation_data=(X, y, None, s_val),
+    )
+    session.select_levels("g", ["b"]).set_value("g", 1.1)
+
+    # Warm widget cache & apply statistics fingerprint before mutating the Series index.
+    widget = EditorWidget(session)
+    source = InForce.of(session)
+    warm = widget._dataset_metrics_for_evidence(
+        "current", model, session._evaluation_data["validation"], source
+    )
+    assert warm is not None and "deviance" in warm
+
+    req = SimpleNamespace(base_model=model, dataset=session._evaluation_data["train"])
+    _, fp_ok = statistics_scoring_data(req)
+    assert fp_ok is not None
+
+    # Mutate validation offset index in place -> warm widget cache and persistence reject it.
+    s_val.sort_index(ascending=False, inplace=True)
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        widget._dataset_metrics_for_evidence(
+            "current", model, session._evaluation_data["validation"], source
+        )
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        serialize_validated_model(model, dataset=session._evaluation_data["validation"])
+
+    # Index-only mutation on training offset invalidates statistics fingerprint & refuses final fit.
+    s_train.index = X.index[::-1]
+    _, fp_bad = statistics_scoring_data(req)
+    assert fp_bad is None
+    with pytest.raises(ValueError, match=_INDEX_MSG):
+        run_final_fit(capture_final_fit(session), _NoCancel())
+
+    # Valid explicit offset override in stage_structural still succeeds when fallback train offset mutated.
+    aligned_override = pd.Series(off_arr, index=X.index)
+    session.select_levels("g", ["b", "c"])
+    session.stage_structural("collapse", "g", {"levels": ["b", "c"]}, offset=aligned_override)
+    assert session.pending
