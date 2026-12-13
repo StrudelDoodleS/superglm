@@ -570,9 +570,12 @@ class EditorSession:
                     raise EditorValueError(str(exc)) from exc
             else:
                 train_frame = as_eager_frame(train.X)
-            missing = [
-                name for name in names if name in model._specs and name not in train_frame.columns
-            ]
+            required = list(model._specs)
+            for spec in getattr(model, "_interaction_specs", {}).values():
+                for parent in getattr(spec, "parent_names", ()):
+                    if parent not in required:
+                        required.append(parent)
+            missing = [col for col in required if col not in train_frame.columns]
             if missing:
                 joined = ", ".join(repr(col) for col in missing)
                 raise EditorValueError(
@@ -1913,6 +1916,8 @@ class EditorSession:
         """
         step = self.structure_history[-1] if self.structure_history else None
         if step is None or not step.changes:
+            return None
+        if step.state.train is not self._evaluation_data.get("train"):
             return None
         if any(isinstance(record, UnseenChoice) for record in self.history):
             return None

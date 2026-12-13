@@ -776,3 +776,43 @@ def test_open_refuses_caller_supplied_reserved_offset_column_in_train_data():
         EditorSession.from_model(model, train_data=(with_reserved, y))
     with pytest.raises(EditorValueError, match=r"already has a column named '\(offset\)'"):
         EditorSession.from_model(model, train_data=(with_reserved, y, None, offset))
+
+
+def test_ungroup_after_refit_with_override_offset_refits_on_override_offset():
+    """Ungrouping does not reuse a pre-collapse model fitted on a different training offset."""
+    import superglm as sg
+
+    X, y, offset = _offset_book(n=400)
+    shifted = offset + 3.0
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    session.select_levels("area", ["b", "c"])
+    session.stage_structural("collapse", "area", {"levels": ["b", "c"]})
+    session.refit_pending(offset=shifted, method="fit")
+    session.select_levels("area", ["b", "c"])
+    session.replace_with_ungrouped_levels("area", method="fit")
+
+    expected = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=shifted)
+    np.testing.assert_allclose(
+        session.model.predict(X, offset=shifted),
+        expected.predict(X, offset=shifted),
+        rtol=1e-7,
+    )
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+
+
+def test_open_validates_all_model_columns_even_when_terms_is_subset():
+    """Opening with a subset of ``terms`` still refuses ``train_data`` missing other fitted columns."""
+    import superglm as sg
+
+    X, y, _ = _offset_book(n=400)
+    model = sg.SuperGLM(family="gamma", terms=[sg.cat("area"), sg.s("x", k=5)]).fit(X, y)
+    with pytest.raises(EditorValueError, match=r"missing column\(s\).*'x'"):
+        EditorSession.from_model(model, terms=["area"], train_data=(X[["area"]], y))
