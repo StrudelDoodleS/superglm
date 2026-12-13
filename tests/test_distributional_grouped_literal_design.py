@@ -2218,3 +2218,230 @@ def test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pi
         assert float(res_f.terminal_data_curvature[0, 3]) == pytest.approx(
             float(res_f.terminal_data_curvature[0, 0]), rel=1e-12
         )
+
+
+def test_pass_table_mixed_projection_uncancelled_raw_bound_and_equilibration():
+    """Round 25 Case C: cancelled projected bound never underestimates raw intermediates when a partner forces raw contraction."""
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DesignMatrix, SparseGroupMatrix
+    from superglm.types import GroupSlice
+
+    z = np.zeros(8, dtype=np.intp)
+    g = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**200, 2.0**200, 1.0]]), np.array([[2.0**221], [-(2.0**221)], [1.0]]), z
+    )
+    h = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**600, 2.0**-600]]), np.array([[2.0**-600], [0.0]]), z
+    )
+    bg = algebra._support_table_bounds(g)
+    bh = algebra._support_table_bounds(h)
+    assert bg is not None and bh is not None
+    assert bg[0] is True and bg[1] == 1 and bg[3] >= 423
+    pt = algebra._pass_table(g, h)
+    assert pt is not None and pt[4] >= 1024
+    for mass in (2.0, 8.0):
+        cross = float(
+            algebra._joint_block(
+                "supports", g, h, np.array([[mass]]), algebra._BlockWeightCache(None)
+            )[0, 0]
+        )
+        assert cross == mass
+
+    family = GaussianLS(scale_floor=0.0)
+    y = np.tile(np.array([-1.0, 1.0]), 4)
+    w = resolve_likelihood_weights(
+        np.ones(8), n_observations=8, contract=WeightContract(semantics="prior")
+    )
+    plan = family.bind_likelihood(y, w, COMPLETE_OBSERVATION)
+    for sparse in (False, True):
+        loc = PredictorState(
+            "location",
+            0,
+            family.parameters[0].default_link,
+            DesignMatrix([g, h], 8, 2),
+            (GroupSlice("a", 0, 1), GroupSlice("b", 1, 2)),
+            slice(0, 2),
+            None,
+            np.zeros(8),
+            (),
+        )
+        scale = PredictorState(
+            "scale",
+            1,
+            family.parameters[1].default_link,
+            DesignMatrix([SparseGroupMatrix(np.ones((8, 1)))] if sparse else [], 8, int(sparse)),
+            (GroupSlice("s", 0, 1),) if sparse else (),
+            slice(2, 3),
+            None if sparse else 2,
+            np.zeros(8),
+            (),
+        )
+        terms = {"location:a": slice(0, 1), "location:b": slice(1, 2)}
+        if sparse:
+            terms["scale:s"] = slice(2, 3)
+        layout = StackedLayout(
+            (loc, scale),
+            3,
+            ("location:a", "location:b", "scale:s" if sparse else "scale:intercept"),
+            terms,
+            (),
+        )
+        res = fit_dense_fixed_lambda(
+            family, layout, y, plan, np.zeros((3, 3)), initial=np.zeros(3), chunk_size=2
+        )
+        assert res.converged and res.terminal_curvature.rank == 2
+        assert float(res.terminal_data_curvature[0, 1]) == 8.0
+
+
+@pytest.mark.pins_behaviour
+def test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour():
+    """Control: pins Round 25 Cases A, B, D, E, F against f7bce9d4 regressions while crossing chunk boundaries.
+
+    Pins:
+    A. Joint raw fallback after block splitting preserves 2**-1075 pieces (cross 6 * 2**-56, rank 2).
+    B. By-bin raw fallback after block splitting preserves 2**-1075 pieces (cross 6 * 2**-56, rank 3).
+    D. Broadcast transform row maxima stay O(1) memory during PassTables.reserve (< 64 KiB for 2048x2048).
+    E. Sparse active bin selection stays O(1) memory during PassTables.reserve (< 64 KiB for 2**23 bins).
+    F. Tiled Tier-2/Tier-3 joint table contraction stays bounded (< 1 MiB scratch on an 8 MiB table).
+    Also crosses the 64 KiB chunk boundaries of _row_col_nonzero_2d, _row_abs_max_2d, and _bilinear_mantissa_exp.
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, SparseGroupMatrix
+    from superglm.types import GroupSlice
+
+    family = GaussianLS(scale_floor=0.0)
+
+    def run_6(groups, *, sparse: bool, cs: int):
+        k, m = (g.shape[1] for g in groups)
+        p = k + m
+        y = np.tile(np.array([-1.0, 1.0]), 3) * 2.0**28
+        w = resolve_likelihood_weights(
+            np.full(6, 2.0**-56), n_observations=6, contract=WeightContract(semantics="prior")
+        )
+        plan = family.bind_likelihood(y, w, COMPLETE_OBSERVATION)
+        loc = PredictorState(
+            "location",
+            0,
+            family.parameters[0].default_link,
+            DesignMatrix(groups, 6, p),
+            (GroupSlice("a", 0, k), GroupSlice("b", k, p)),
+            slice(0, p),
+            None,
+            np.zeros(6),
+            (),
+        )
+        scale = PredictorState(
+            "scale",
+            1,
+            family.parameters[1].default_link,
+            DesignMatrix([SparseGroupMatrix(np.ones((6, 1)))] if sparse else [], 6, int(sparse)),
+            (GroupSlice("s", 0, 1),) if sparse else (),
+            slice(p, p + 1),
+            None if sparse else p,
+            np.zeros(6),
+            (),
+        )
+        names = tuple(f"location:a{i}" for i in range(k)) + tuple(
+            f"location:b{i}" for i in range(m)
+        )
+        terms = {"location:a": slice(0, k), "location:b": slice(k, p)}
+        if sparse:
+            terms["scale:s"] = slice(p, p + 1)
+        layout = StackedLayout(
+            (loc, scale), p + 1, (*names, "scale:s" if sparse else "scale:intercept"), terms, ()
+        )
+        return fit_dense_fixed_lambda(
+            family,
+            layout,
+            y,
+            plan,
+            np.zeros((p + 1, p + 1)),
+            initial=np.zeros(p + 1),
+            chunk_size=cs,
+        )
+
+    bins = np.array([0, 0, 0, 0, 1, 1], dtype=np.intp)
+    # Case A: joint raw fallback after block splitting at b=538.
+    groups_a = [
+        DiscretizedSSPGroupMatrix(
+            np.diag([2.0**-510, 2.0**538]), np.array([[2.0**510], [2.0**-538]]), bins
+        )
+        for _ in range(2)
+    ]
+    for sparse, cs in ((False, 6), (False, 2), (True, 2)):
+        res_a = run_6(groups_a, sparse=sparse, cs=cs)
+        assert res_a.converged and res_a.terminal_curvature.rank == 2
+        assert res_a.terminal_curvature.certified is True
+        assert float(res_a.terminal_data_curvature[0, 1]) == 6.0 * 2.0**-56
+
+    # Case B: by-bin raw fallback after block splitting at (-1020, 1000).
+    g_b = DiscretizedSSPGroupMatrix(
+        np.diag([2.0**-1020, 2.0**1000]), np.array([[2.0**1020], [2.0**-1000]]), bins
+    )
+    h_b = DenseGroupMatrix(np.column_stack([np.ones(6), bins * 2.0**77]))
+    for sparse, cs in ((False, 6), (False, 2), (True, 2)):
+        res_b = run_6([g_b, h_b], sparse=sparse, cs=cs)
+        assert res_b.converged and res_b.terminal_curvature.rank == 3
+        assert float(res_b.terminal_data_curvature[0, 1]) == 6.0 * 2.0**-56
+
+    # Case D: broadcast R_inv row maxima stay O(1) memory during PassTables.reserve.
+    algebra._operand_exponent_bounds(np.ones((1, 1)))
+    m2 = DenseGroupMatrix(np.ones((2, 1)))
+    gd = DiscretizedSSPGroupMatrix(
+        np.broadcast_to(2.0**1010, (1, 2048)),
+        np.broadcast_to(2.0**-1010, (2048, 2048)),
+        np.zeros(2, dtype=np.intp),
+    )
+
+    def _reserve_d():
+        pt = algebra.PassTables(8)
+        pt.reserve((0, 0, 1), gd, m2)
+        return len(pt._entries)
+
+    peak_d, count_d = own_traced_peak(_reserve_d)
+    assert count_d == 1 and peak_d < 64 << 10
+
+    # Case E: active selector avoids bin-sized bool masks and reversed copies.
+    ge = DiscretizedSSPGroupMatrix(
+        np.broadcast_to(2.0**256, (1 << 23, 1)),
+        np.array([[2.0**-256]]),
+        np.zeros(2, dtype=np.intp),
+    )
+
+    def _reserve_e():
+        pt = algebra.PassTables(8 << 23)
+        pt.reserve((0, 0, 1), ge, m2)
+        return len(pt._entries)
+
+    peak_e, count_e = own_traced_peak(_reserve_e)
+    assert count_e == 1 and peak_e < 64 << 10
+
+    # Case F: tiled Tier-2 & Tier-3 contraction stays < 1 MiB scratch on an 8 MiB table,
+    # simultaneously crossing the 64 KiB chunk boundaries of _row_col_nonzero_2d and _bilinear_mantissa_exp.
+    n_f = 1024
+    bins_f = np.tile(np.arange(n_f, dtype=np.intp), 4)
+    w_f = np.full(len(bins_f), 0.25)
+    w_f[::n_f] *= 2.0**-700
+    for exponent, expected in ((-5, 1022.0009765625), (-1000, 1022.0)):
+        S_f = np.ones((n_f, 1))
+        S_f[-1] = 2.0**exponent
+        gf, hf = (DiscretizedSSPGroupMatrix(S_f.copy(), np.ones((1, 1)), bins_f) for _ in range(2))
+        pt_f = algebra.PassTables(8 * n_f * n_f)
+        pt_f.reserve((0, 0, 1), gf, hf)
+        assert pt_f.add((0, 0, 1), gf, hf, w_f, algebra._BlockWeightCache(None))
+        peak_f, contracted = own_traced_peak(pt_f.contracted, algebra.PassFactors())
+        ((_, G_f),) = contracted
+        assert float(G_f[0, 0]) == expected
+        assert peak_f < 1 << 20
+
+    # Cross the 64 KiB chunk boundary in _row_abs_max_2d directly (contiguous + wide).
+    rm_arr = np.ones((128, 256), dtype=np.float64)
+    rm_arr[127, 255] = 42.0
+    peak_rm, rm_out = own_traced_peak(algebra._row_abs_max_2d, rm_arr)
+    assert float(rm_out[127]) == 42.0 and float(rm_out[0]) == 1.0 and peak_rm < 1 << 18

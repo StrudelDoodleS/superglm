@@ -488,6 +488,15 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_has_nonfinite": (
         "test_distributional_grouped_literal_design.py::test_pass_table_round25_equilibration_tabmat_raw_underflow_and_finiteness_pins_behaviour"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_row_col_nonzero_2d": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_row_abs_max_2d": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_bilinear_mantissa_exp": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_round26_raw_fallback_and_bounded_scratch_pins_behaviour"
+    ),
     "_group_matrix/_group_matrix_algebra.py::_cross_gram_sparse_ssp": (
         "test_chunk_boundaries_design.py::test_cancellation_sensitive_sparse_grams_sum_every_projected_row_block"
     ),
