@@ -1614,13 +1614,24 @@ def test_scaled_log_link_lower_tail_converges_accurately_and_discloses_deep_clip
 
     from superglm.solvers.irls_state import unclipped_binomial_deviance_delta
 
+    assert (
+        unclipped_binomial_deviance_delta(
+            Binomial(),
+            link,
+            y,
+            w,
+            np.array([0.5 * math.log(1e-9), 0.5 * math.log(1e-9)]),
+            np.array([0.5 * math.log(5e-9), 0.5 * math.log(5e-9)]),
+        )
+        is None
+    )
     delta = unclipped_binomial_deviance_delta(
         Binomial(),
         link,
         y,
-        w,
-        np.array([0.5 * math.log(1e-9), 0.5 * math.log(1e-9)]),
-        np.array([0.5 * math.log(5e-9), 0.5 * math.log(5e-9)]),
+        np.array([1.0, 1e18]),
+        np.array([0.5 * math.log(1e-18), 0.5 * math.log(1e-18)]),
+        np.array([0.5 * math.log(5e-18), 0.5 * math.log(5e-18)]),
     )
     assert delta is not None and delta < 0.0
 
@@ -2365,3 +2376,143 @@ def test_glm_null_replicates_handles_extreme_nb_and_tweedie_frequency_rates(
     assert np.all(np.isfinite(rep_tw.totals))
     assert np.all(np.isfinite(rep_tw.quantile))
     assert float(np.median(rep_tw.totals[:, 1])) == pytest.approx(1e18, rel=0.2)
+
+
+def test_scaled_log_link_continuous_lower_floor_and_bernoulli_log1p_accuracy() -> None:
+    """Round 6 P1 #1 & P2 #5: Overridden ``LogLink`` floors continuously at ``1e-15`` and Bernoulli uses ``log1p``."""
+
+    class ScaledLogLink(LogLink):
+        def link(self, mu):
+            return 0.5 * np.log(mu)
+
+        def inverse(self, eta):
+            return np.exp(2.0 * eta)
+
+        def deriv(self, mu):
+            return 0.5 / mu
+
+        def deriv_inverse(self, eta):
+            return 2.0 * np.exp(2.0 * eta)
+
+        def deriv2_inverse(self, eta):
+            return 4.0 * np.exp(2.0 * eta)
+
+    X = pd.DataFrame({"x": [0.0, 0.0]})
+    y = np.array([1.0, 0.0])
+    model = SuperGLM(
+        family="binomial",
+        link=ScaledLogLink(),
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+        features={},
+    ).fit(X, y)
+    # P1 #1: monotone predictions across the 1e-15 lower floor (no jump back up to 1e-7).
+    pred = model.predict(X, offset=np.array([-16.0, -17.0]))
+    assert pred[0] > pred[1]
+    assert pred[1] == pytest.approx(1e-15, rel=1e-12)
+
+    # P1 #1: fit and null deviance remain consistent with a heavily weighted row below 1e-15.
+    X3 = pd.DataFrame({"x": [0.0, 0.0, 0.0]})
+    y3 = np.array([1.0, 0.0, 0.0])
+    w3 = np.array([1.0, 1.0, 1e9])
+    off3 = np.array([0.0, 0.0, -17.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m3 = SuperGLM(
+            family="binomial", link=ScaledLogLink(), selection_penalty=0.0, features={}
+        ).fit(X3, y3, sample_weight=w3, offset=off3)
+    assert float(m3._fit_stats.null_deviance) == pytest.approx(m3.result.deviance, rel=1e-5)
+    assert abs(float(m3._fit_stats.explained_deviance)) < 1e-5
+
+    # P2 #5: Bernoulli deviance and log-likelihood use log1p(-mu) without cancellation.
+    met = model.metrics(
+        pd.DataFrame({"x": [0.0]}),
+        np.array([0.0]),
+        sample_weight=np.array([1e15]),
+        offset=np.array([0.5 * math.log(2.1e-15)]),
+    )
+    assert met.deviance == pytest.approx(2.1, rel=1e-8)
+    assert -2.0 * met.log_likelihood == pytest.approx(2.1, rel=1e-8)
+
+
+def test_domain_restricted_null_model_is_invariant_to_constant_offset() -> None:
+    """Round 6 P2 #2: Constant offset shifts and no-offset produce the same domain-restricted null deviance."""
+    link = LogLink()
+    link.eta_domain = (-0.5, 0.5)  # type: ignore[attr-defined]
+    X = pd.DataFrame({"x": np.zeros(6)})
+    y = np.tile([3.0, 1.0], 3)
+    null_devs: list[float] = []
+    for off in (None, np.full(6, 0.01), np.full(6, 0.125)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(family="poisson", link=link, selection_penalty=0.0, features={}).fit(
+                X, y, offset=off
+            )
+        null_devs.append(float(model._fit_stats.null_deviance))
+        assert abs(float(model._fit_stats.explained_deviance)) < 1e-4
+    assert null_devs[0] == pytest.approx(3.559676, rel=1e-4)
+    assert null_devs[0] == pytest.approx(null_devs[1], rel=1e-5)
+    assert null_devs[1] == pytest.approx(null_devs[2], rel=1e-5)
+
+
+def test_glm_null_replicates_poisson_9e18_and_1e25_unbiased() -> None:
+    """Round 6 P2 #3: Poisson rates at 9e18 and 1e25 are simulated without truncation or crash."""
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X = pd.DataFrame({"x": np.zeros(10)})
+    y = np.ones(10)
+    model = SuperGLM(family="poisson", link="log", selection_penalty=0.0, features={}).fit(X, y)
+    X_ho = pd.DataFrame({"x": [0.0]})
+    for weight, expected in ((9e12, 9e18), (1e19, 1e25)):
+        rows = glm_residual_rows(
+            model,
+            X_ho,
+            np.array([1e6]),
+            sample_weight=np.array([weight]),
+            offset=np.array([math.log(1e6)]),
+        )
+        rep = glm_null_replicates(
+            model, X_ho, rows, n_draws=39, seed=42, parameter_uncertainty=False
+        )
+        assert float(np.median(rep.totals[:, 0])) == pytest.approx(expected, rel=1e-4)
+
+
+def test_glm_null_replicates_single_row_negative_binomial_holdout() -> None:
+    """Round 6: Single-row NegativeBinomial holdout does not raise on scalar ``nbinom.rvs``."""
+    from superglm.distributions import NegativeBinomial
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X = pd.DataFrame({"x": np.zeros(10)})
+    y = np.ones(10)
+    model = SuperGLM(
+        family=NegativeBinomial(theta=1e-6), link="log", selection_penalty=0.0, features={}
+    ).fit(X, y)
+    X_ho = pd.DataFrame({"x": [0.0]})
+    rows = glm_residual_rows(model, X_ho, np.array([1.0]))
+    rep = glm_null_replicates(model, X_ho, rows, n_draws=19, seed=42)
+    assert np.all(np.isfinite(rep.totals))
+    assert np.all(np.isfinite(rep.quantile))
+
+
+@pytest.mark.pins_behaviour
+def test_glm_null_replicates_negative_binomial_per_row_unbiased_at_9e18_and_1e17() -> None:
+    """Round 6 P2 #4: Pins that valid high-rate NegativeBinomial rows keep unbiased per-row medians."""
+    from superglm.distributions import NegativeBinomial
+    from superglm.inference.checks import glm_null_replicates, glm_residual_rows
+
+    X = pd.DataFrame({"x": np.zeros(10)})
+    y = np.ones(10)
+    model = SuperGLM(
+        family=NegativeBinomial(theta=1e-6), link="log", selection_penalty=0.0, features={}
+    ).fit(X, y)
+    X_ho = pd.DataFrame({"x": [0.0, 0.0]})
+    rows = glm_residual_rows(
+        model,
+        X_ho,
+        np.array([1e7, 1e7]),
+        sample_weight=np.array([9e11, 1e10]),
+        offset=np.log(np.array([1e7, 1e7])),
+    )
+    rep = glm_null_replicates(model, X_ho, rows, n_draws=99, seed=42, parameter_uncertainty=False)
+    assert float(np.median(rep.totals[:, 0])) == pytest.approx(9e18, rel=0.05)
+    assert float(np.median(rep.totals[:, 1])) == pytest.approx(1e17, rel=0.05)

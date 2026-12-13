@@ -529,7 +529,13 @@ def _compute_null_mu(
         y_bar = float(clip_working_mu(np.asarray(y_bar), distribution, link))
 
     if not has_offset:
-        return np.full(len(y), y_bar)
+        if violates is None:
+            return np.full(len(y), y_bar)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            eta_null = float(link.link(np.atleast_1d(y_bar))[0])
+        if np.isfinite(eta_null) and not violates(np.full(len(y), eta_null), weights):
+            return np.full(len(y), y_bar)
+        offset = np.zeros(len(y), dtype=np.float64)
 
     assert offset is not None
 
@@ -568,6 +574,31 @@ def _compute_null_mu(
 
         warn_null_model_unavailable(type(link).__name__, y_bar)
         return np.full(len(y), np.nan)
+    bounds = pair.bounded_eta_range
+    if bounds is not None and carried.size:
+        b_lo = bounds[0] - float(np.min(carried))
+        b_hi = bounds[1] - float(np.max(carried))
+        if not (b_lo < b_hi):
+            from superglm.diagnostics.convergence import warn_null_model_infeasible
+
+            warn_null_model_infeasible(type(link).__name__, float(np.ptp(carried)))
+            return np.full(len(y), np.nan, dtype=np.float64)
+        from scipy.optimize import minimize_scalar
+
+        width = b_hi - b_lo
+        lo_in = max(float(np.nextafter(b_lo, np.inf)), b_lo + 1e-12 * width)
+        hi_in = min(float(np.nextafter(b_hi, -np.inf)), b_hi - 1e-12 * width)
+        if lo_in < hi_in:
+            res = minimize_scalar(
+                deviance,
+                bounds=(lo_in, hi_in),
+                method="bounded",
+                options={"xatol": 1e-12 * max(1.0, width)},
+            )
+            if res.success:
+                mu_null = means(float(res.x))
+                if np.all(np.isfinite(mu_null[carried_mask])):
+                    return mu_null
     start = eta_bar - float(np.average(offset, weights=weights))
     if violates is not None and violates(start + offset, weights):
         start = interior_start_intercept(
@@ -581,7 +612,6 @@ def _compute_null_mu(
     centres = (eta_bar, -eta_bar) if isinstance(link, SqrtLink) else (eta_bar,)
     quantiles = np.quantile(carried, np.linspace(0.0, 1.0, 5))
     extra_pts: list[NDArray] = [np.array([start], dtype=np.float64)]
-    bounds = pair.bounded_eta_range
     if bounds is not None and carried.size:
         extra_pts.append(
             np.array(

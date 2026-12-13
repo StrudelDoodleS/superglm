@@ -523,7 +523,8 @@ def _lower_binomial_clip_rows(link: Link, eta_unclipped: NDArray) -> NDArray | N
         safe = np.where(declared(arr), interior_eta(link), arr) if declared is not None else arr
         with np.errstate(all="ignore"):
             mean = np.asarray(link.inverse(safe), dtype=np.float64)
-        return ~(mean > eps)
+        lower_floor = 1e-15 if isinstance(link, LogLink) else eps
+        return ~(mean > lower_floor)
     return None
 
 

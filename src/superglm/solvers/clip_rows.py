@@ -209,7 +209,9 @@ def held_rows(
         above = eta_unclipped[moved] > eta[moved]
         low[moved] = np.where(decreasing, above, below)
         high[moved] = np.where(decreasing, below, above)
-    floor, cap = clip_mu(np.array([0.0, 1.0]), family)
+    from superglm._family_link import clip_working_mu
+
+    floor, cap = clip_working_mu(np.array([0.0, 1.0]), family, link)
     edge = np.flatnonzero((mu == floor) | (mu == cap))
     if edge.size:
         with np.errstate(over="ignore", under="ignore"):

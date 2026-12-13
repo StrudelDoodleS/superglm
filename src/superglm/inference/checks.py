@@ -264,10 +264,22 @@ def _simulate_response(
     weights = np.asarray(sample_weight, dtype=np.float64)
 
     if isinstance(family, Poisson):
+        from superglm._tweedie import _POISSON_LAM_MAX
+
         # w Y ~ Poisson(w mu): draw on the scaled lattice and return the rate.
-        if prior:
-            return np.asarray(rng.poisson(lam=weights * mu), dtype=np.float64) / weights
-        return np.asarray(rng.poisson(lam=mu), dtype=np.float64)
+        lam = weights * mu if prior else np.asarray(mu, dtype=np.float64)
+        exact = lam <= _POISSON_LAM_MAX
+        if bool(np.all(exact)):
+            drawn = np.asarray(rng.poisson(lam=lam), dtype=np.float64)
+        else:
+            drawn = np.empty_like(lam, dtype=np.float64)
+            if bool(np.any(exact)):
+                drawn[exact] = np.asarray(rng.poisson(lam=lam[exact]), dtype=np.float64)
+            lam_big = lam[~exact]
+            drawn[~exact] = np.maximum(
+                0.0, np.rint(rng.normal(loc=lam_big, scale=np.sqrt(lam_big)))
+            )
+        return drawn / weights if prior else drawn
 
     if isinstance(family, Gaussian):
         variance = row_scale if row_scale is not None else phi / weights if prior else phi
@@ -294,12 +306,49 @@ def _simulate_response(
     if isinstance(family, NegativeBinomial):
         from scipy.stats import nbinom as nbinom_dist
 
-        theta = family.theta
+        from superglm._tweedie import _POISSON_LAM_MAX
+
+        theta = float(family.theta)
+        mu_arr = np.asarray(mu, dtype=np.float64)
+        w_eff = weights if prior else np.ones_like(mu_arr, dtype=np.float64)
         # w Y ~ NB2(w mu, w theta) scales the size parameter and leaves the
         # success probability theta/(mu + theta) untouched.
-        p_nb = theta / (mu + theta)
-        n_param = weights * theta if prior else theta
-        draws = nbinom_dist.rvs(n=n_param, p=p_nb, random_state=rng).astype(float)
+        n_param = w_eff * theta
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            p_nb = theta / (mu_arr + theta)
+            nb_bound = (w_eff + 10.0 * np.sqrt(w_eff / theta)) * mu_arr
+        direct = np.isfinite(nb_bound) & (nb_bound <= _POISSON_LAM_MAX) & (p_nb > 0.0)
+        if bool(np.all(direct)):
+            draws = np.asarray(
+                nbinom_dist.rvs(n=n_param, p=p_nb, random_state=rng), dtype=np.float64
+            )
+            draws = np.broadcast_to(draws, mu_arr.shape).copy()
+        else:
+            draws = np.empty_like(mu_arr, dtype=np.float64)
+            if bool(np.any(direct)):
+                part = np.asarray(
+                    nbinom_dist.rvs(n=n_param[direct], p=p_nb[direct], random_state=rng),
+                    dtype=np.float64,
+                )
+                draws[direct] = part
+            # Gamma-Poisson mixture is the exact NB2 law; apply per-row Poisson
+            # up to _POISSON_LAM_MAX and CLT normal above it.
+            rem = ~direct
+            gamma_lam = np.asarray(
+                rng.gamma(shape=n_param[rem], scale=mu_arr[rem] / theta), dtype=np.float64
+            )
+            pois_ok = gamma_lam <= _POISSON_LAM_MAX
+            rem_draws = np.empty_like(gamma_lam, dtype=np.float64)
+            if bool(np.any(pois_ok)):
+                rem_draws[pois_ok] = np.asarray(
+                    rng.poisson(lam=gamma_lam[pois_ok]), dtype=np.float64
+                )
+            if bool(np.any(~pois_ok)):
+                lam_big = gamma_lam[~pois_ok]
+                rem_draws[~pois_ok] = np.maximum(
+                    0.0, np.rint(rng.normal(loc=lam_big, scale=np.sqrt(lam_big)))
+                )
+            draws[rem] = rem_draws
         return draws / weights if prior else draws
 
     if isinstance(family, Tweedie):
@@ -1040,7 +1089,6 @@ def _replicate_draw_valid(
 ) -> bool:
     """Whether a posterior replicate draw's predictor and means are valid and simulatable per row."""
     from superglm._family_link import pair_of
-    from superglm._tweedie import _POISSON_LAM_MAX
     from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
 
     carried = active_weights > 0.0
@@ -1053,19 +1101,16 @@ def _replicate_draw_valid(
     w_c = sim_weights[carried]
     if not bool(np.all(np.isfinite(mu_c))):
         return False
-    lam_limit = 0.95 * _POISSON_LAM_MAX
     if isinstance(family, Poisson):
-        return bool(np.all(mu_c >= 0.0) and np.all(mu_c * w_c <= lam_limit))
+        return bool(np.all(mu_c >= 0.0) and np.all(mu_c * np.maximum(1.0, w_c) <= 1e150))
     if isinstance(family, NegativeBinomial):
         theta = float(family.theta)
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            nb_bound = (w_c + 10.0 * np.sqrt(w_c / theta)) * mu_c
-            p_nb = theta / (mu_c + theta)
+            scale = mu_c / theta
         return bool(
             np.all(mu_c >= 0.0)
-            and np.all(np.isfinite(nb_bound))
-            and np.all(nb_bound <= lam_limit)
-            and np.all(p_nb > 0.0)
+            and np.all(np.isfinite(scale))
+            and np.all(mu_c * np.maximum(1.0, w_c) <= 1e150)
         )
     if isinstance(family, Tweedie):
         if not bool(
@@ -1093,21 +1138,16 @@ def _clamp_simulatable_mu(
     prior: bool,
 ) -> NDArray:
     """Clamp extreme fallback means per row so response simulation stays finite and in range."""
-    from superglm._tweedie import _POISSON_LAM_MAX
     from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
 
     out = np.array(mu, dtype=np.float64, copy=True)
-    lam_limit = 0.95 * _POISSON_LAM_MAX
     if isinstance(family, Poisson):
-        cap = lam_limit / np.maximum(sim_weights, 1e-300)
+        cap = 1e150 / np.maximum(sim_weights, 1.0)
         out = np.where(np.isfinite(out), out, cap)
         return np.clip(out, 0.0, cap)
     if isinstance(family, NegativeBinomial):
         theta = float(family.theta)
-        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            denom = np.maximum(sim_weights + 10.0 * np.sqrt(sim_weights / theta), 1e-300)
-            cap = np.minimum(lam_limit / denom, 1e12 * theta)
-        cap = np.where(np.isfinite(cap) & (cap > 0.0), cap, 0.0)
+        cap = np.minimum(1e150 / np.maximum(sim_weights, 1.0), 1e150 * theta)
         out = np.where(np.isfinite(out), out, cap)
         return np.clip(out, 0.0, cap)
     if isinstance(family, Tweedie):

@@ -190,18 +190,15 @@ def _has_custom_clip_eta(link: Any) -> bool:
 
 
 def clip_working_mu(raw_mu: NDArray, family: Any, link: Any) -> NDArray:
-    """Clip ``raw_mu`` to the working band, preserving valid lower-tail probabilities on overridden ``LogLink`` subclasses."""
+    """Clip ``raw_mu`` to the working band, using a continuous ``1e-15`` lower floor on overridden ``LogLink`` subclasses."""
     arr = np.asarray(raw_mu, dtype=np.float64)
-    mu = np.asarray(clip_mu(arr, family), dtype=np.float64)
     if (
         isinstance(family, Binomial)
         and isinstance(link, LogLink)
         and _inverse_owner(link) not in SHIPPED_LINKS
     ):
-        keep_lower = np.isfinite(arr) & (arr >= 1e-15) & (arr < _BINOMIAL_CLIP_MU_EPS)
-        if np.any(keep_lower):
-            mu = np.where(keep_lower, arr, mu)
-    return mu
+        return np.clip(arr, 1e-15, 1.0 - _BINOMIAL_CLIP_MU_EPS)
+    return np.asarray(clip_mu(arr, family), dtype=np.float64)
 
 
 def working_mean(family: Any, link: Any, eta: NDArray) -> NDArray:
