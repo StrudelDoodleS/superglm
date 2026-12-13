@@ -413,6 +413,20 @@ class PassTables:
             yield key, contract(table, cache)
 
 
+def _active_support_rows(gm, n_bins: int) -> NDArray | None:
+    """Sorted unique active bin indices for ``gm`` in O(n_bins) scratch, or None if all active."""
+    bin_idx = getattr(gm, "bin_idx", None)
+    if bin_idx is None:
+        bin_idx = getattr(gm, "bin_idx_level", None)
+    if bin_idx is None or not isinstance(bin_idx, np.ndarray) or bin_idx.size == 0:
+        return None
+    seen = np.zeros(n_bins, dtype=bool)
+    seen[bin_idx] = True
+    if bool(np.all(seen)):
+        return None
+    return np.flatnonzero(seen)
+
+
 def _support_table_bounds(gm) -> tuple[int, int, int] | None:
     """Factor bounds ``(proj_exp, raw_exp, s_lo)`` for ``gm.B_unique @ gm.R_inv``, or None."""
     B = getattr(gm, "B_unique", None)
@@ -433,14 +447,20 @@ def _support_table_bounds(gm) -> tuple[int, int, int] | None:
         return raw_exp, raw_exp, b_lo + r_lo
     if b_lo >= -128 and b_hi <= 128 and r_lo >= -128 and r_hi <= 128:
         return raw_exp, raw_exp, b_lo + r_lo
-    n_bins = B.shape[0]
+    active = _active_support_rows(gm, B.shape[0])
+    n_rows = B.shape[0] if active is None else int(active.size)
     p = R.shape[1]
     chunk_rows = max(1, (64 << 10) // max(8 * p, 8))
     s_lo = 0
     s_hi = 0
     any_nz = False
-    for start in range(0, n_bins, chunk_rows):
-        sub = B[start : start + chunk_rows] @ R
+    for start in range(0, n_rows, chunk_rows):
+        b_slice = (
+            B[start : start + chunk_rows]
+            if active is None
+            else B[active[start : start + chunk_rows]]
+        )
+        sub = b_slice @ R
         lo, hi = _operand_exponent_bounds(sub)
         if hi >= 1024:
             return None
@@ -599,19 +619,21 @@ def _table_projects(cache, table: NDArray, *gms) -> bool:
             and ranges[0][0] + table_lo < -1022
             and s_j_mag - 1075 > table_lo - 53
         ):
-            # Only decline projection when the raw fallback neither overflows nor
-            # underflows the dominant histogram entries worse than ``S_0' H``.
+            # Only decline projection when every multiplication of the raw
+            # fallback ``R_0' (B_0' H B_1) R_1`` stays finite and does not
+            # underflow dominant histogram entries worse than ``S_0' H``.
             b_lo_0, b_hi_0 = _cross_operand_bounds(gms[0].B_unique)
-            _, b_hi_1 = _cross_operand_bounds(gms[1].B_unique)
-            r_lo_0 = _cross_operand_bounds(gms[0].R_inv)[0]
+            b_lo_1, b_hi_1 = _cross_operand_bounds(gms[1].B_unique)
+            r_lo_0, r_hi_0 = _cross_operand_bounds(gms[0].R_inv)
+            _, r_hi_1 = _cross_operand_bounds(gms[1].R_inv)
             _, table_max_exp = _operand_exponent_bounds(table)
             table_hi = table_max_exp + sum((max(1, size) - 1).bit_length() for size in table.shape)
             b_j_mag = max(0, _operand_exponent_bounds(gms[1].B_unique)[1] - 1)
             if (
                 b_lo_0 > ranges[0][0]
-                and b_lo_0 + (table_max_exp - 1) >= -1022
+                and b_lo_0 + b_lo_1 + (table_max_exp - 1) >= -1022
                 and b_lo_0 + (table_max_exp - 1) + b_j_mag + r_lo_0 >= -1022
-                and b_hi_0 + b_hi_1 + table_hi <= 1022
+                and b_hi_0 + b_hi_1 + table_hi + r_hi_0 + r_hi_1 <= 1022
             ):
                 return False
     return True

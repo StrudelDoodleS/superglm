@@ -1125,12 +1125,15 @@ def test_pass_table_reserve_avoids_materializing_supports_and_declines_non_float
     peak, pt_ord = own_traced_peak(reserve_fresh, wide, partner)
     assert len(pt_ord._entries) == 1 and peak < 1 << 20
 
-    # Extreme-but-formable (2**-511, 2**511) streams in <= 64 KiB chunks, reads the last chunk,
-    # and stays reserved.
+    # Extreme-but-formable (2**-511, 2**511) streams all 65,536 active bins in <= 64 KiB chunks,
+    # reads the last chunk, and stays reserved.
+    bins_all = np.arange(65_536, dtype=np.intp)
     B_ext = np.full((65_536, 1), 2.0**-511)
     B_ext[-1, 0] = 2.0**-311  # last chunk projects to 2**200
-    wide_ext = DiscretizedSSPGroupMatrix(B_ext, np.full((1, 256), 2.0**511), bins0)
-    partner_ext = DiscretizedSSPGroupMatrix(np.array([[2.0**-511]]), np.array([[2.0**511]]), bins0)
+    wide_ext = DiscretizedSSPGroupMatrix(B_ext, np.full((1, 256), 2.0**511), bins_all)
+    partner_ext = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**-511]]), np.array([[2.0**511]]), np.zeros(65_536, dtype=np.intp)
+    )
     peak_ext, pt_ext = own_traced_peak(reserve_fresh, wide_ext, partner_ext)
     assert len(pt_ext._entries) == 1 and peak_ext < 1 << 20
     assert getattr(pt_ext, "max_factor_exp", 0) >= 200
@@ -1323,3 +1326,122 @@ def test_table_projects_keeps_projection_when_raw_fallback_would_underflow(
     assert result.converged
     assert result.terminal_curvature.rank == 2
     assert float(result.terminal_data_curvature[0, 1]) > 0.0
+
+
+def test_raw_fallback_guards_all_four_factors_and_active_bins_and_case2_variant(monkeypatch):
+    """Joint-table guards protect all four raw factors, ignore unused bins, and split Case 2 variants.
+
+    Covers:
+    A. Small right basis ``B_1 = 2**-480`` keeps projection (avoids raw right-basis underflow).
+    B. Large left transform ``R_0 = [2**-4, 2**460]'`` keeps projection (avoids left-transform overflow).
+    C. Unused bins ``0.5`` and ``2.0`` beside active ``2**-510`` keep table reservation and avoid splitting.
+    D. Case 2 variant ``(2**600, 2**-600)`` x ``(2**440, 2**-440)`` splits multi-chunk blocks cleanly.
+    """
+    import math
+
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DesignMatrix
+    from superglm.types import GroupSlice
+
+    family = GaussianLS(scale_floor=0.0)
+    signs = np.array([-1.0, 1.0, -1.0, 1.0])
+    z = np.zeros(4, dtype=np.intp)
+    bins = np.array([0, 0, 1, 1], dtype=np.intp)
+
+    def run_fit(left, right, y_vec, w_vec, *, force=False, case2=False):
+        n = len(y_vec)
+        weights = resolve_likelihood_weights(
+            w_vec, n_observations=n, contract=WeightContract(semantics="prior")
+        )
+        plan = family.bind_likelihood(y_vec, weights, COMPLETE_OBSERVATION)
+        layout = StackedLayout(
+            predictors=(
+                PredictorState(
+                    name="location",
+                    parameter_index=0,
+                    link=family.parameters[0].default_link,
+                    design=DesignMatrix([left, right], n, 2),
+                    groups=(GroupSlice("a", 0, 1), GroupSlice("b", 1, 2)),
+                    coefficient_slice=slice(0, 2),
+                    intercept_index=None,
+                    offset=np.zeros(n),
+                    penalties=(),
+                ),
+                PredictorState(
+                    name="scale",
+                    parameter_index=1,
+                    link=family.parameters[1].default_link,
+                    design=DesignMatrix([], n, 0),
+                    groups=(),
+                    coefficient_slice=slice(2, 3),
+                    intercept_index=2,
+                    offset=np.zeros(n),
+                    penalties=(),
+                ),
+            ),
+            n_coefficients=3,
+            coefficient_names=("location:a", "location:b", "scale:intercept"),
+            term_slices={"location:a": slice(0, 1), "location:b": slice(1, 2)},
+            penalties=(),
+        )
+        init = np.array([0.0, 0.0, 16.0 * math.log(2.0)]) if case2 else np.zeros(3)
+        pen = np.diag([1.0, 1.0, 0.0]) if case2 else np.zeros((3, 3))
+        if force:
+            monkeypatch.setattr(chunks, "contraction_block_rows", lambda n_, rb, rows: rows)
+        else:
+            monkeypatch.undo()
+        with np.errstate(over="ignore", invalid="ignore"):
+            return fit_dense_fixed_lambda(
+                family, layout, y_vec, plan, pen, initial=init, chunk_size=32_768 if case2 else 2
+            )
+
+    # A. Raw right basis underflows -> must stay projected.
+    left_a = DiscretizedSSPGroupMatrix(np.ones((1, 1)), np.array([[2.0**-4]]), z)
+    right_a = DiscretizedSSPGroupMatrix(np.full((2, 1), 2.0**-480), np.array([[2.0**484]]), bins)
+    H_a = np.array([[2.0**-1023, 2.0**-600]])
+    cache_a = algebra._BlockWeightCache(None, algebra.PassFactors())
+    assert algebra._table_projects(cache_a, H_a, left_a, right_a)
+    assert float(algebra._joint_block("supports", left_a, right_a, H_a, cache_a)[0, 0]) == 2.0**-600
+    res_a = run_fit(left_a, right_a, signs * 2.0**300, np.repeat(H_a.ravel() / 2.0, 2), force=True)
+    assert res_a.converged and res_a.terminal_curvature.rank == 2
+
+    # B. Left transform overflows -> must stay projected.
+    left_b = DiscretizedSSPGroupMatrix(np.eye(2), np.array([[2.0**-4], [2.0**460]]), bins)
+    right_b = DiscretizedSSPGroupMatrix(np.array([[2.0**600]]), np.array([[2.0**-596]]), z)
+    H_b = np.array([[2.0**-1023], [1.0]])
+    cache_b = algebra._BlockWeightCache(None, algebra.PassFactors())
+    assert algebra._table_projects(cache_b, H_b, left_b, right_b)
+    assert float(algebra._joint_block("supports", left_b, right_b, H_b, cache_b)[0, 0]) == 2.0**464
+    res_b = run_fit(left_b, right_b, signs, np.repeat(H_b.ravel() / 2.0, 2), force=True)
+    assert res_b.converged and res_b.terminal_curvature.rank == 2
+
+    # C. Unused bins do not inflate active contraction bounds or refuse reservation.
+    for unused in (0.5, 2.0):
+        g_l = DiscretizedSSPGroupMatrix(
+            np.array([[2.0**-510], [unused]]), np.array([[2.0**510]]), z
+        )
+        g_r = DiscretizedSSPGroupMatrix(
+            np.array([[2.0**-510], [unused]]), np.array([[2.0**510]]), z
+        )
+        assert algebra._pass_table(g_l, g_r) is not None
+        for force in (False, True):
+            res_c = run_fit(g_l, g_r, signs * 2.0**28, np.full(4, 2.0**-56), force=force)
+            assert res_c.converged and res_c.terminal_curvature.rank == 2
+            assert float(res_c.terminal_data_curvature[0, 1]) == 2.0**-54
+
+    # D. Item I case 2 variant splits multi-chunk buffered blocks cleanly (fails on origin/master).
+    n = 65_538
+    g_d1 = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**600], [0.0], [0.0]]), np.array([[2.0**-600]]), np.zeros(n, dtype=np.intp)
+    )
+    g_d2 = DiscretizedSSPGroupMatrix(
+        np.array([[2.0**440], [0.0], [0.0]]), np.array([[2.0**-440]]), np.zeros(n, dtype=np.intp)
+    )
+    y_d = np.tile(signs[:2], n // 2) * 2.0**16
+    for force in (False, True):
+        res_d = run_fit(g_d1, g_d2, y_d, np.ones(n), force=force, case2=True)
+        assert res_d.converged and res_d.terminal_curvature.rank == 3
+        assert np.isclose(res_d.terminal_data_curvature[0, 1], n * 2.0**-32, rtol=1e-12, atol=0.0)

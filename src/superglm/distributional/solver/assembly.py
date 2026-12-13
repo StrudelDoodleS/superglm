@@ -467,49 +467,74 @@ def _accumulation_groups(plan: PredictorExecutionPlan, panel: PredictorPanel | N
     return [placeholder, *(plan.design.group_matrices[i] for i in panel.rest)]
 
 
-def _group_upper_exp(group) -> int:
-    """Upper contraction exponent bound for one group (zero-allocation on ordinary splines)."""
+def _group_factor_exps(group) -> tuple[int, int, int]:
+    """``(proj_exp, b_signed_hi, s_signed_hi)`` for one group (active rows, zero-alloc on splines)."""
     if hasattr(group, "B_unique") and hasattr(group, "R_inv"):
         if _is_native_float64(group.B_unique) and _is_native_float64(group.R_inv):
+            from superglm._group_matrix._group_matrix_algebra import _active_support_rows
+
+            B = group.B_unique
+            R = group.R_inv
+            active = _active_support_rows(group, B.shape[0])
+            B_act = B if active is None else B[active]
+            _, b_hi = _operand_exponent_bounds(B_act)
+            _, r_hi = _operand_exponent_bounds(R)
+            k_bits = (max(1, B.shape[1]) - 1).bit_length()
+            b_signed = b_hi + k_bits
+            s_signed = b_hi + r_hi + k_bits
             if type(group) in (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix):
                 bounds = _support_table_bounds(group)
                 if bounds is not None:
-                    return bounds[0]
-            _, b_hi = _operand_exponent_bounds(group.B_unique)
-            _, r_hi = _operand_exponent_bounds(group.R_inv)
-            return max(0, b_hi) + max(0, r_hi) + (max(1, group.B_unique.shape[1]) - 1).bit_length()
-        return 0
+                    return bounds[0], b_signed, max(bounds[0], s_signed)
+            raw = max(0, b_hi) + max(0, r_hi) + k_bits
+            return raw, b_signed, s_signed
+        return 0, 0, 0
     if isinstance(group, OrdinaryPanelGroupMatrix) and group._column_upper_bound is not None:
-        return max(0, group._column_upper_bound)
+        u = max(0, group._column_upper_bound)
+        return u, u, u
     if isinstance(group, DenseGroupMatrix):
         if _is_native_float64(group.M):
             _lo, hi = _operand_exponent_bounds(group.M)
-            return max(0, hi)
-        return 0
+            u = max(0, hi)
+            return u, u, u
+        return 0, 0, 0
     if hasattr(group, "B") and hasattr(group, "R_inv"):
         data = getattr(group.B, "data", None)
         if _is_native_float64(data) and _is_native_float64(group.R_inv):
             b_hi = _operand_exponent_bounds(data.reshape(-1, 1))[1] if data.size else 0
             _, r_hi = _operand_exponent_bounds(group.R_inv)
-            return max(0, b_hi) + max(0, r_hi) + (max(1, group.R_inv.shape[0]) - 1).bit_length()
-        return 0
-    return 1
+            k_bits = (max(1, group.R_inv.shape[0]) - 1).bit_length()
+            u = max(0, b_hi) + max(0, r_hi) + k_bits
+            return u, b_hi + k_bits, b_hi + r_hi + k_bits
+        return 0, 0, 0
+    return 1, 1, 1
+
+
+def _pair_upper_exp(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+    """Upper intermediate exponent across projected and raw chains of a group pair."""
+    return max(
+        0,
+        a[0] + b[0],
+        a[1] + b[1],
+        a[2] + b[1],
+        a[1] + b[2],
+        a[2] + b[2],
+    )
 
 
 def layout_max_factor_exp(layout: StackedLayout, panels: tuple[PredictorPanel | None, ...]) -> int:
-    """Largest factor exponent sum ``exp_i + exp_j`` across channel pairs of ``layout``."""
+    """Largest factor intermediate exponent across channel pairs of ``layout``."""
     plans = _grouped_predictor_plans(layout)
     groups = [_accumulation_groups(plan, panel) for plan, panel in zip(plans, panels, strict=True)]
-    exps = [[_group_upper_exp(g) for g in pred_groups] for pred_groups in groups]
+    exps = [[_group_factor_exps(g) for g in pred_groups] for pred_groups in groups]
+    for idx, (plan, panel) in enumerate(zip(plans, panels, strict=True)):
+        if plan.intercept and panel is None:
+            exps[idx].append((1, 1, 1))
     max_exp = 0
     for left, right in packed_pairs(len(plans)):
-        left_max = max(exps[left], default=0)
-        right_max = max(exps[right], default=0)
-        if plans[left].intercept and panels[left] is None:
-            left_max = max(left_max, 1)
-        if plans[right].intercept and panels[right] is None:
-            right_max = max(right_max, 1)
-        max_exp = max(max_exp, left_max + right_max)
+        for a in exps[left]:
+            for b in exps[right]:
+                max_exp = max(max_exp, _pair_upper_exp(a, b))
     return max_exp
 
 
