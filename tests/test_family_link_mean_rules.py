@@ -3409,3 +3409,81 @@ def test_nonconvex_power_link_null_search_refines_interior_basin_too() -> None:
             null_dev = float(met.null_deviance)
     assert null_dev == pytest.approx(16.48828196, rel=1e-6)
     assert abs(float(met.explained_deviance)) < 1e-4
+
+
+@pytest.mark.pins_behaviour
+def test_bounded_null_search_margin_scales_by_endpoint_not_domain_width() -> None:
+    """Round 14 P2 #1: Pins that bounded null-search open margins scale by ``abs(endpoint)``, not width.
+
+    Fails on Round 13 (``931bb134b``) where ``margin = 1e-12 * width = 1.0`` on ``(0, 1e12)``
+    discarded the interior optimum ``0.15``; passes on ``origin/master`` because master had no
+    bounded-domain null search.
+    """
+    lk = IdentityLink()
+    lk.eta_domain = (0.0, 1e12)  # type: ignore[attr-defined]
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([0.1, 0.2])
+    off2 = np.array([1.0, 1.0])
+    model = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
+        X2, y2, offset=off2
+    )
+    met = model.metrics(X2, y2, offset=off2)
+    assert float(met.null_deviance) == pytest.approx(0.005, rel=1e-10)
+    assert float(met.explained_deviance) == pytest.approx(0.0, abs=1e-10)
+
+
+@pytest.mark.pins_behaviour
+def test_power_link_null_search_full_log_ladder_reaches_large_interior_minimum() -> None:
+    """Round 14 P2 #2: Pins that ``PowerLink`` null search spans ``10**-12 .. 10**+12`` for large interior minima.
+
+    Fails on Round 13 (``931bb134b``) where the lower ladder stopped at ``1.0`` and skipped the
+    interior minimum at ``221,280.60``; passes on ``origin/master`` because master had no lower
+    ``PowerLink`` ladder.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([0.0, 151.75])
+    off2 = np.array([0.0, 125_000.0])
+    model = SuperGLM(family="gaussian", link=PowerLink(3), features={}, selection_penalty=0.0).fit(
+        X2, y2, offset=off2
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            met = model.metrics(X2, y2, offset=off2)
+            null_dev = float(met.null_deviance)
+    assert null_dev == pytest.approx(10305.17622689, rel=1e-6)
+    assert abs(float(met.explained_deviance)) < 1e-4
+
+
+def test_tail_rows_null_state_anchors_on_order_statistic_when_neither_bound_is_tight() -> None:
+    """Round 14 P2 #3: Wide finite domains anchor on the order statistic instead of an untight bound."""
+    lk = LogitLink()
+    lk.eta_domain = (-2e16, 1.5e16)  # type: ignore[attr-defined]
+    X4 = pd.DataFrame(index=range(4))
+    y4 = np.array([1.0, 0.0, 0.0, 1.0])
+    off4 = np.array([0.0, 0.0, 0.0, 1e16])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X4, y4, offset=off4
+        )
+        null_dev = float(model.metrics(X4, y4, offset=off4).null_deviance)
+    expected = float(-2.0 * (np.log(1.0 / 3.0) + 2.0 * np.log(2.0 / 3.0)))
+    assert null_dev == pytest.approx(expected, rel=1e-8)
+
+
+def test_tail_rows_null_state_handles_huge_negative_domain_without_brentq_exhaustion() -> None:
+    """Round 14 P2 #4: Geometric anchors and bracket shrinking prevent ``brentq`` exhaustion on huge domains."""
+    lk = LogitLink()
+    lk.eta_domain = (-1e100, 0.5)  # type: ignore[attr-defined]
+    X6 = pd.DataFrame(index=range(6))
+    y6 = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    off6 = np.array([-1e20, -1e20, -1e20, 0.0, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X6, y6, offset=off6
+        )
+        null_dev = float(model.metrics(X6, y6, offset=off6).null_deviance)
+    expected = float(-2.0 * (np.log(1.0 / 3.0) + 2.0 * np.log(2.0 / 3.0)))
+    assert null_dev == pytest.approx(expected, rel=1e-8)

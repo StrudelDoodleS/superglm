@@ -724,9 +724,10 @@ def _compute_null_mu(
         from scipy.optimize import minimize_scalar
 
         width = u_hi - u_lo
-        margin = min(1e-12 * max(1.0, width, abs(u_lo), abs(u_hi)), 0.25 * width)
-        u_lo_in = max(float(np.nextafter(u_lo, np.inf)), u_lo + margin)
-        u_hi_in = min(float(np.nextafter(u_hi, -np.inf)), u_hi - margin)
+        margin_lo = min(max(1e-12 * abs(u_lo), 1e-15), 0.25 * width)
+        margin_hi = min(max(1e-12 * abs(u_hi), 1e-15), 0.25 * width)
+        u_lo_in = max(float(np.nextafter(u_lo, np.inf)), u_lo + margin_lo)
+        u_hi_in = min(float(np.nextafter(u_hi, -np.inf)), u_hi - margin_hi)
 
         u_start = eta_bar - float(np.average(rel_offset, weights=weights))
         cand_list: list[float] = [0.5 * (u_lo + u_hi)]
@@ -735,6 +736,11 @@ def _compute_null_mu(
             for frac in (*(10.0 ** (-k) for k in range(1, 13)), 0.25):
                 cand_list.append(u_lo + frac * width)
                 cand_list.append(u_hi - frac * width)
+        if isinstance(link, PowerLink) and link.power != 1.0:
+            for k in range(-12, 13):
+                pt = 10.0**k
+                if u_lo < pt < u_hi:
+                    cand_list.append(pt)
         if np.isfinite(u_start):
             if u_lo < u_start < u_hi:
                 cand_list.append(u_start)
@@ -745,10 +751,7 @@ def _compute_null_mu(
             qf = float(q_pt)
             if u_lo < qf < u_hi:
                 cand_list.append(qf)
-        if u_lo_in < u_hi_in:
-            cand_filtered = [c for c in cand_list if u_lo_in <= c <= u_hi_in]
-        else:
-            cand_filtered = [c for c in cand_list if u_lo < c < u_hi]
+        cand_filtered = [c for c in cand_list if u_lo < c < u_hi]
         cand_arr = np.unique(np.array(cand_filtered, dtype=np.float64))
         cand_devs = np.array([dev_u(float(c)) for c in cand_arr], dtype=np.float64)
         kind = _null_curvature_kind(distribution, link)
@@ -765,8 +768,6 @@ def _compute_null_mu(
                     kind,
                 )
                 if u_cvx is not None and u_lo < u_cvx < u_hi:
-                    if u_lo_in < u_hi_in:
-                        u_cvx = float(np.clip(u_cvx, u_lo_in, u_hi_in))
                     cand_arr = np.unique(np.append(cand_arr, u_cvx))
                     cand_devs = np.array([dev_u(float(c)) for c in cand_arr], dtype=np.float64)
         if not cand_arr.size or not np.any(np.isfinite(cand_devs)):
@@ -801,12 +802,12 @@ def _compute_null_mu(
                 right = idx
                 while right + 1 < cand_arr.size and cand_devs[right + 1] == cand_devs[idx]:
                     right += 1
-                br_lo = float(cand_arr[left - 1]) if left > 0 else float(cand_arr[0])
+                br_lo = float(cand_arr[left - 1]) if left > 0 else min(u_lo_in, float(cand_arr[0]))
                 br_hi = (
-                    float(cand_arr[right + 1]) if right + 1 < cand_arr.size else float(cand_arr[-1])
+                    float(cand_arr[right + 1])
+                    if right + 1 < cand_arr.size
+                    else max(u_hi_in, float(cand_arr[-1]))
                 )
-                br_lo = max(br_lo, u_lo_in)
-                br_hi = min(br_hi, u_hi_in)
                 if br_lo < br_hi:
                     br_w = br_hi - br_lo
                     res = minimize_scalar(
@@ -844,10 +845,12 @@ def _compute_null_mu(
         extra_pts.append(np.array([eta_bar_stable - rel_mean], dtype=np.float64))
     if isinstance(link, PowerLink) and link.power != 1.0 and rel_carried.size:
         min_rel = float(np.min(rel_carried))
-        ladder = np.array([1e-12 * (10.0**k) - min_rel for k in range(13)], dtype=np.float64)
+        max_rel = float(np.max(rel_carried))
+        max_exp = min(300, max(12, int(math.ceil(math.log10(max(1.0, abs(max_rel))))) + 2))
+        ladder = np.array([10.0**k - min_rel for k in range(-12, max_exp + 1)], dtype=np.float64)
         extra_pts.append(ladder)
         if eta_bar_stable != eta_bar or y_bar <= 0.0:
-            extra_pts.append(np.array([1e12 - float(np.max(rel_carried))], dtype=np.float64))
+            extra_pts.append(np.array([1e12 - max_rel], dtype=np.float64))
     if bounds is not None and rel_carried.size:
         extra_pts.append(
             np.array(
@@ -977,11 +980,14 @@ def _null_state(
             elif float(np.ptp(off_c)) <= 1e6:
                 offset_shift = float(np.median(off_c))
             elif dom is not None and np.isfinite(dom[0]) and np.isfinite(dom[1]):
-                offset_shift = (
-                    float(np.max(off_c))
-                    if abs(float(dom[1])) <= abs(float(dom[0]))
-                    else float(np.min(off_c))
-                )
+                ptp_off = float(np.ptp(off_c))
+                d_lo, d_hi = abs(float(dom[0])), abs(float(dom[1]))
+                if d_hi <= d_lo and d_hi < 1e-3 * ptp_off:
+                    offset_shift = float(np.max(off_c))
+                elif d_lo < d_hi and d_lo < 1e-3 * ptp_off:
+                    offset_shift = float(np.min(off_c))
+                else:
+                    offset_shift = float(np.sort(off_c)[off_c.size // 2])
             else:
                 offset_shift = float(np.sort(off_c)[off_c.size // 2])
             rel_offset: NDArray | None = offset_arr - offset_shift
@@ -1029,6 +1035,29 @@ def _null_state(
                 def _tail_score(u_val: float) -> float:
                     return float(np.sum(w_c * tail_rows(link, y_c, u_val + rel_c)[1]))
 
+                def _monotone_brentq(a: float, b: float) -> float:
+                    # Strictly decreasing score: _tail_score(a) >= 0 >= _tail_score(b).
+                    for _ in range(32):
+                        scale = max(1.0, min(abs(a), abs(b)))
+                        if not (b - a > 1e6 * scale):
+                            break
+                        if a < 0.0 < b:
+                            mid = 0.0
+                        elif abs(a) > abs(b):
+                            mid = math.copysign(math.sqrt(abs(a)) * math.sqrt(max(1.0, abs(b))), a)
+                        else:
+                            mid = math.copysign(math.sqrt(abs(b)) * math.sqrt(max(1.0, abs(a))), b)
+                        if not (a < mid < b):
+                            break
+                        s_mid = _tail_score(mid)
+                        if s_mid == 0.0:
+                            return mid
+                        if s_mid > 0.0:
+                            a = mid
+                        else:
+                            b = mid
+                    return float(brentq(_tail_score, a, b, xtol=1e-12, rtol=1e-12, maxiter=500))
+
                 u_lo_in: float | None = None
                 if np.isfinite(u_lo):
                     step_lo = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
@@ -1039,6 +1068,10 @@ def _null_state(
                     u_hi_in = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step_hi)
 
                 anchor_list: list[float] = [0.0]
+                for exp in (0, 1, 2, 4, 8, 16, 32, 64, 128, 256):
+                    probe = 10.0**exp
+                    anchor_list.append(probe)
+                    anchor_list.append(-probe)
                 if u_lo_in is not None:
                     anchor_list.append(u_lo_in)
                 if u_hi_in is not None:
@@ -1072,15 +1105,8 @@ def _null_state(
                     if u_opt is None:
                         for idx in range(anchors.size - 1):
                             if scores[idx] > 0.0 and scores[idx + 1] < 0.0:
-                                u_opt = float(
-                                    brentq(
-                                        _tail_score,
-                                        float(anchors[idx]),
-                                        float(anchors[idx + 1]),
-                                        xtol=1e-12,
-                                        rtol=1e-12,
-                                        maxiter=200,
-                                    )
+                                u_opt = _monotone_brentq(
+                                    float(anchors[idx]), float(anchors[idx + 1])
                                 )
                                 break
                     if u_opt is None:
@@ -1095,16 +1121,7 @@ def _null_state(
                                     if not np.isfinite(hi_e):
                                         break
                                     if _tail_score(hi_e) <= 0.0:
-                                        u_opt = float(
-                                            brentq(
-                                                _tail_score,
-                                                lo_e,
-                                                hi_e,
-                                                xtol=1e-12,
-                                                rtol=1e-12,
-                                                maxiter=200,
-                                            )
-                                        )
+                                        u_opt = _monotone_brentq(lo_e, hi_e)
                                         break
                                     lo_e = hi_e
                                     step_e *= 2.0
@@ -1119,16 +1136,7 @@ def _null_state(
                                     if not np.isfinite(lo_e):
                                         break
                                     if _tail_score(lo_e) >= 0.0:
-                                        u_opt = float(
-                                            brentq(
-                                                _tail_score,
-                                                lo_e,
-                                                hi_e,
-                                                xtol=1e-12,
-                                                rtol=1e-12,
-                                                maxiter=200,
-                                            )
-                                        )
+                                        u_opt = _monotone_brentq(lo_e, hi_e)
                                         break
                                     hi_e = lo_e
                                     step_e *= 2.0
