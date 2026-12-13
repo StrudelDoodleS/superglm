@@ -816,3 +816,161 @@ def test_open_validates_all_model_columns_even_when_terms_is_subset():
     model = sg.SuperGLM(family="gamma", terms=[sg.cat("area"), sg.s("x", k=5)]).fit(X, y)
     with pytest.raises(EditorValueError, match=r"missing column\(s\).*'x'"):
         EditorSession.from_model(model, terms=["area"], train_data=(X[["area"]], y))
+
+
+@pytest.mark.parametrize("when", ["before_collapse", "between_collapse_and_ungroup"])
+def test_pre_collapse_reuse_refuses_in_place_mutated_training_offset(when):
+    """In-place mutation of ``train_data.offset`` disables pre-collapse model reuse."""
+    import superglm as sg
+
+    X, y, base_offset = _offset_book(n=400)
+    offset = base_offset.copy()
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    if when == "before_collapse":
+        offset += 3.0
+    session.select_levels("area", ["b", "c"])
+    session.replace_with_collapsed_levels("area", method="fit")
+    if when == "between_collapse_and_ungroup":
+        offset += 3.0
+    session.select_levels("area", ["b", "c"])
+    session.replace_with_ungrouped_levels("area", method="fit")
+
+    expected = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+    np.testing.assert_allclose(
+        session.model.predict(X, offset=offset),
+        expected.predict(X, offset=offset),
+        rtol=1e-7,
+    )
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+
+
+def test_revert_to_reference_model_restores_initial_training_dataset():
+    """``revert_to_reference_model`` restores the opened training dataset (explicit and retained)."""
+    import superglm as sg
+
+    X, y, offset = _offset_book(n=400)
+    shifted = offset + 3.0
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    # Explicit train_data: collapse -> refit(o+3) -> revert restores o and exposure.
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    orig_weights = session.terms[sg.OFFSET].weights.copy()
+    session.stage_structural("collapse", "area", {"levels": ["b", "c"]})
+    session.refit_pending(offset=shifted, method="fit")
+    session.revert_to_reference_model()
+
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, offset)
+    np.testing.assert_allclose(session.terms[sg.OFFSET].weights, orig_weights)
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+    session.select_levels("area", ["b", "c"])
+    session.replace_with_collapsed_levels("area", method="fit")
+    session.select_levels("area", ["b", "c"])
+    session.replace_with_ungrouped_levels("area", method="fit")
+    np.testing.assert_allclose(
+        session.model.predict(X, offset=offset),
+        model.predict(X, offset=offset),
+        rtol=1e-7,
+    )
+
+    # Retained fit data (no explicit train_data): refit(o+3) -> revert removes override train_data.
+    retained = EditorSession.from_model(model)
+    retained_weights = retained.terms[sg.OFFSET].weights.copy()
+    retained.stage_structural("basis", sg.OFFSET, {"select": False})
+    retained.refit_pending(offset=shifted, method="fit")
+    assert "train" in retained._evaluation_data
+    retained.revert_to_reference_model()
+    assert retained._evaluation_data.get("train") is None
+    np.testing.assert_allclose(retained.terms[sg.OFFSET].weights, retained_weights)
+
+
+def test_warm_widget_metrics_recompute_original_after_override_offset_and_undo():
+    """Warm widget metrics invalidate cached ``original`` train scores when train data changes."""
+    import superglm as sg
+
+    X, y, offset = _offset_book(n=400)
+    shifted = offset + 3.0
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    warm = session.widget()
+    try:
+        # Warm the original train metrics cache before refitting with an override offset.
+        before = warm._metrics("deviance", dataset="train")
+        assert before["original"] is not None
+
+        session.stage_structural("basis", sg.OFFSET, {"select": False})
+        session.refit_pending(offset=shifted, method="fit")
+
+        warm_after = warm._metrics("deviance", dataset="train")
+        fresh_after = session.widget()
+        try:
+            expected_after = fresh_after._metrics("deviance", dataset="train")
+        finally:
+            fresh_after.close()
+        assert warm_after["original"] == pytest.approx(expected_after["original"], rel=1e-12)
+        assert warm_after["delta"] == pytest.approx(expected_after["delta"], rel=1e-12)
+
+        session.undo()
+        warm_undone = warm._metrics("deviance", dataset="train")
+        fresh_undone = session.widget()
+        try:
+            expected_undone = fresh_undone._metrics("deviance", dataset="train")
+        finally:
+            fresh_undone.close()
+        assert warm_undone["original"] == pytest.approx(expected_undone["original"], rel=1e-12)
+        assert warm_undone["delta"] == pytest.approx(expected_undone["delta"], rel=1e-12)
+    finally:
+        warm.close()
+
+
+def test_reprofile_distribution_carries_override_offset_into_session_state():
+    """``reprofile_distribution(..., offset=...)`` updates session train data and exposure."""
+    import pandas as pd
+
+    import superglm as sg
+
+    rng = np.random.default_rng(11)
+    n = 400
+    x = rng.uniform(0, 1, n)
+    offset = x**2 - 0.5
+    shifted = offset + 3.0
+    mu = np.exp(0.3 * x + 0.4 * offset)
+    theta_true = 2.0
+    y = rng.poisson(rng.gamma(theta_true, mu / theta_true)).astype(float)
+    X = pd.DataFrame({"x": x})
+
+    model = sg.SuperGLM(
+        family=sg.NegativeBinomial(theta=2.0),
+        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    session.reprofile_distribution(
+        "theta",
+        offset=shifted,
+        fit_mode="fit",
+        theta_bounds=(0.5, 10.0),
+        xatol=0.2,
+    )
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, shifted)
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))
+
+    # A subsequent structural refit uses the override offset carried by the session.
+    session.stage_structural("basis", sg.OFFSET, {"select": False})
+    session.refit_pending(method="fit")
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, shifted)
+    assert float(np.sum(session.terms[sg.OFFSET].weights)) == pytest.approx(float(len(X)))

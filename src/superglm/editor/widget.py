@@ -742,11 +742,12 @@ class EditorWidget:
             if not source.describes(self.session):
                 return None
             revision = self.session.model_revision
+            dataset_epoch = self.session.dataset_epoch if dataset.name == "train" else 0
             self._evaluation_cache.advance_current_revision(revision)
             key = EvaluationKey(
                 role=role,
                 model_revision=0 if role == "original" else revision,
-                dataset_epoch=0,
+                dataset_epoch=dataset_epoch,
                 split=dataset.name,
                 metric_signature=model_metric_signature(model),
             )
@@ -758,7 +759,7 @@ class EditorWidget:
         evidence_key = EvidenceKey(
             source.token,
             "score",
-            f"{role}:{dataset.name}:{request.key.metric_signature!r}",
+            f"{role}:{dataset.name}:{dataset_epoch}:{request.key.metric_signature!r}",
         )
 
         def compute_metrics(request: DatasetMetricRequest = request) -> dict[str, Any]:
@@ -793,13 +794,14 @@ class EditorWidget:
             if not source.describes(self.session):
                 return None
             revision = self.session.model_revision
+            dataset_epoch = self.session.dataset_epoch if dataset.name == "train" else 0
             self._evaluation_cache.advance_current_revision(revision)
             scores = tuple(
                 self._evaluation_cache.scores(
                     EvaluationKey(
                         role=role,
                         model_revision=0 if role == "original" else revision,
-                        dataset_epoch=0,
+                        dataset_epoch=dataset_epoch,
                         split=dataset.name,
                         metric_signature=model_metric_signature(model),
                     )
@@ -809,7 +811,7 @@ class EditorWidget:
             key = EvaluationKey(
                 role="current",
                 model_revision=revision,
-                dataset_epoch=0,
+                dataset_epoch=dataset_epoch,
                 split=dataset.name,
                 metric_signature=(
                     "paired",
@@ -821,7 +823,7 @@ class EditorWidget:
             if cached is not None:
                 return cached
         evidence_key = EvidenceKey(
-            source.token, "paired", f"{dataset.name}:{key.metric_signature!r}"
+            source.token, "paired", f"{dataset.name}:{dataset_epoch}:{key.metric_signature!r}"
         )
 
         def compute_paired() -> dict[str, Any]:

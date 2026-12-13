@@ -627,7 +627,7 @@ def _apply_pending(
         state=before,
         term=term,
         changes=changes,
-        train_data=train_data,
+        **({"train_data": train_data} if train_data is not None else {}),
         **identity,
     )
 
