@@ -11,9 +11,13 @@ name: Refresh test durations
 # ci/refresh-test-durations. When coverage is already >= 99.5%, it exits
 # without downloading artifacts or touching any branch or pull request.
 #
-# Pull requests opened with GITHUB_TOKEN do not trigger pull_request CI runs
-# automatically (GitHub's loop guard); close/reopen or push to run checks if
-# needed, or review and merge once verified.
+# Token split:
+# - GH_TOKEN uses github.token (which holds actions: read from job permissions)
+#   so gh api / gh run download work even if TEST_DURATIONS_BOT_TOKEN is scoped
+#   only to Contents: write and Pull requests: write.
+# - PR_TOKEN and actions/checkout's token use TEST_DURATIONS_BOT_TOKEN when
+#   configured (so opened PRs trigger required pull_request CI checks), falling
+#   back to github.token otherwise (in which case close/reopen triggers checks).
 on:
   workflow_run:
     workflows: [CI]
@@ -73,7 +77,8 @@ jobs:
 
       - name: Refresh .test_durations and sync PR if below coverage threshold
         env:
-          GH_TOKEN: ${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run-id || github.event.workflow_run.id }}
           MIN_COVERAGE: ${{ inputs.min-coverage || '0.995' }}
@@ -84,6 +89,7 @@ jobs:
           args=(
             --repo "$GH_REPO"
             --if-coverage-below "$MIN_COVERAGE"
+            --require-green-master-run
             --open-pr
           )
           if [[ -n "$RUN_ID" ]]; then

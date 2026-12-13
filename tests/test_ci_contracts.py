@@ -1464,7 +1464,11 @@ def test_refresh_durations_workflow_contract_and_safety() -> None:
     refresh_step = next(
         step for step in job["steps"] if "update_test_durations.py" in step.get("run", "")
     )
-    assert {"GH_TOKEN", "GH_REPO", "RUN_ID", "MIN_COVERAGE", "DRY_RUN"} <= set(refresh_step["env"])
-    assert (
-        refresh_step["env"]["GH_TOKEN"] == "${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}"
+    assert {"GH_TOKEN", "PR_TOKEN", "GH_REPO", "RUN_ID", "MIN_COVERAGE", "DRY_RUN"} <= set(
+        refresh_step["env"]
     )
+    assert refresh_step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert (
+        refresh_step["env"]["PR_TOKEN"] == "${{ secrets.TEST_DURATIONS_BOT_TOKEN || github.token }}"
+    )
+    assert "--require-green-master-run" in refresh_step["run"]

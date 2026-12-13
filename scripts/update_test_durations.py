@@ -186,10 +186,76 @@ def render_pr_body(
     return "\n".join(lines) + "\n"
 
 
+def _pr_gh_env() -> dict[str, str] | None:
+    """Environment for ``gh pr`` commands, preferring ``PR_TOKEN`` over ``GH_TOKEN``."""
+    pr_token = os.environ.get("PR_TOKEN", "").strip()
+    if not pr_token:
+        return None
+    return {**os.environ, "GH_TOKEN": pr_token}
+
+
+def _resolve_repo(repo: str | None) -> str:
+    """Return ``OWNER/NAME`` from ``repo`` or the checkout's default GitHub repository."""
+    if repo:
+        return repo
+    resolved = subprocess.run(
+        ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    ).stdout.strip()
+    if not resolved or "/" not in resolved:
+        raise RuntimeError(f"could not determine repository name: {resolved!r}")
+    return resolved
+
+
+def validate_green_master_run(
+    run_id: str,
+    *,
+    repo: str | None = None,
+    base_branch: str = "master",
+) -> None:
+    """Ensure ``run_id`` is a completed successful push run of ``ci.yml`` on ``base_branch``
+    in the target repository (never a failed, PR, fork, or other-workflow run)."""
+    target_repo = _resolve_repo(repo)
+    data = json.loads(
+        subprocess.run(
+            ["gh", "api", f"repos/{target_repo}/actions/runs/{run_id}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+        ).stdout
+    )
+    problems: list[str] = []
+    if data.get("path") != ".github/workflows/ci.yml":
+        problems.append(
+            f"workflow path is {data.get('path')!r}, expected '.github/workflows/ci.yml'"
+        )
+    head_repo = (data.get("head_repository") or {}).get("full_name")
+    if not isinstance(head_repo, str) or head_repo.lower() != target_repo.lower():
+        problems.append(f"head_repository is {head_repo!r}, expected {target_repo!r}")
+    if data.get("head_branch") != base_branch:
+        problems.append(f"head_branch is {data.get('head_branch')!r}, expected {base_branch!r}")
+    if data.get("event") != "push":
+        problems.append(f"event is {data.get('event')!r}, expected 'push'")
+    if data.get("status") != "completed" or data.get("conclusion") != "success":
+        problems.append(
+            f"status/conclusion is {data.get('status')!r}/{data.get('conclusion')!r}, "
+            "expected 'completed'/'success'"
+        )
+    if problems:
+        raise RuntimeError(
+            f"run {run_id} is not a green {base_branch} CI push run in {target_repo}: "
+            + "; ".join(problems)
+        )
+
+
 def _open_refresh_prs(repo: str | None, base_branch: str, pr_branch: str) -> list[dict]:
-    """Return open pull requests targeting ``base_branch`` from ``pr_branch``."""
+    """Return same-repository open pull requests targeting ``base_branch`` from ``pr_branch``."""
     scope = ["--repo", repo] if repo else []
-    return json.loads(
+    prs = json.loads(
         subprocess.run(
             [
                 "gh",
@@ -203,14 +269,16 @@ def _open_refresh_prs(repo: str | None, base_branch: str, pr_branch: str) -> lis
                 "--state",
                 "open",
                 "--json",
-                "number,url",
+                "number,url,isCrossRepository,headRepositoryOwner,headRepository",
             ],
             check=True,
             capture_output=True,
             text=True,
             cwd=ROOT,
+            env=_pr_gh_env(),
         ).stdout
     )
+    return [pr for pr in prs if not pr.get("isCrossRepository", True)]
 
 
 def _remote_branch_durations(pr_branch: str, rel_path: str) -> dict[str, float] | None:
@@ -220,7 +288,6 @@ def _remote_branch_durations(pr_branch: str, rel_path: str) -> dict[str, float] 
             "git",
             "fetch",
             "--no-tags",
-            "--depth=1",
             "origin",
             f"refs/heads/{pr_branch}:refs/remotes/origin/{pr_branch}",
         ],
@@ -247,6 +314,20 @@ def _remote_branch_durations(pr_branch: str, rel_path: str) -> dict[str, float] 
     return data if isinstance(data, dict) else None
 
 
+def _remote_head_sha(branch: str) -> str:
+    """Return the current SHA of ``refs/heads/<branch>`` on ``origin``, or ``""`` if absent."""
+    listed = subprocess.run(
+        ["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    ).stdout.strip()
+    if not listed:
+        return ""
+    return listed.splitlines()[0].split()[0]
+
+
 def close_stale_refresh_pr(
     *,
     repo: str | None = None,
@@ -255,7 +336,7 @@ def close_stale_refresh_pr(
     coverage: CoverageReport | None = None,
     min_coverage: float | None = None,
 ) -> str:
-    """Close any open automated refresh PR on ``pr_branch`` once ``base_branch`` has recovered."""
+    """Close any same-repo open automated refresh PR on ``pr_branch`` once ``base_branch`` recovers."""
     existing = _open_refresh_prs(repo, base_branch, pr_branch)
     if not existing:
         return "none"
@@ -278,6 +359,7 @@ def close_stale_refresh_pr(
             ["gh", "pr", "close", *scope, number, "--comment", comment],
             check=True,
             cwd=ROOT,
+            env=_pr_gh_env(),
         )
         print(f"closed stale open PR #{number} ({pr.get('url', pr_branch)})")
     return "closed"
@@ -297,7 +379,8 @@ def sync_refresh_pr(
     dry_run: bool = False,
     server_url: str = "https://github.com",
 ) -> str:
-    """Commit ``output_path`` to ``pr_branch``, push it, and create or update one open PR."""
+    """Create a commit on ``origin/<base_branch>`` touching only ``output_path``, push it to
+    ``pr_branch`` with ``--force-with-lease``, and create or update one same-repo open PR."""
     if dry_run:
         print(
             f"dry run: would commit {output_path.name} on {pr_branch} and sync PR to {base_branch}"
@@ -309,15 +392,35 @@ def sync_refresh_pr(
         if output_path.resolve().is_relative_to(ROOT)
         else str(output_path)
     )
-    status = subprocess.run(
-        ["git", "status", "--porcelain", "--", rel_path],
+
+    subprocess.run(
+        [
+            "git",
+            "fetch",
+            "--no-tags",
+            "origin",
+            f"refs/heads/{base_branch}:refs/remotes/origin/{base_branch}",
+        ],
+        check=True,
+        cwd=ROOT,
+    )
+    base_commit = subprocess.run(
+        ["git", "rev-parse", f"refs/remotes/origin/{base_branch}"],
         check=True,
         capture_output=True,
         text=True,
         cwd=ROOT,
     ).stdout.strip()
-    if not status:
-        print(f"no changes to {rel_path}; skipping PR")
+
+    base_blob = subprocess.run(
+        ["git", "show", f"{base_commit}:{rel_path}"],
+        check=False,
+        capture_output=True,
+        cwd=ROOT,
+    )
+    new_bytes = output_path.read_bytes()
+    if base_blob.returncode == 0 and base_blob.stdout == new_bytes:
+        print(f"no changes to {rel_path} vs origin/{base_branch}; skipping PR")
         return "unchanged"
 
     existing = _open_refresh_prs(repo, base_branch, pr_branch)
@@ -339,29 +442,63 @@ def sync_refresh_pr(
     pr_title = "CI: refresh .test_durations"
     pr_body = render_pr_body(run_ids, before, after, repo=repo, server_url=server_url)
 
-    subprocess.run(["git", "checkout", "-B", pr_branch], check=True, cwd=ROOT)
-    subprocess.run(["git", "add", "--", rel_path], check=True, cwd=ROOT)
-    subprocess.run(
+    # Build a single-file commit parented strictly on origin/<base_branch> via a temporary index
+    # so unrelated local commits, staged files, and the caller's checked-out branch are untouched.
+    with tempfile.TemporaryDirectory() as tmp:
+        index_env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        subprocess.run(["git", "read-tree", base_commit], check=True, cwd=ROOT, env=index_env)
+        blob_sha = subprocess.run(
+            ["git", "hash-object", "-w", "--", str(output_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{rel_path}"],
+            check=True,
+            cwd=ROOT,
+            env=index_env,
+        )
+        tree_sha = subprocess.run(
+            ["git", "write-tree"],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+            env=index_env,
+        ).stdout.strip()
+
+    commit_sha = subprocess.run(
         [
             "git",
             "-c",
             f"user.name={BOT_NAME}",
             "-c",
             f"user.email={BOT_EMAIL}",
-            "commit",
+            "commit-tree",
+            tree_sha,
+            "-p",
+            base_commit,
             "-m",
             commit_message,
         ],
         check=True,
+        capture_output=True,
+        text=True,
         cwd=ROOT,
-    )
+    ).stdout.strip()
+
+    expected_remote_sha = _remote_head_sha(pr_branch)
+    lease = f"--force-with-lease=refs/heads/{pr_branch}:{expected_remote_sha}"
     subprocess.run(
-        ["git", "push", "--force", "origin", f"HEAD:refs/heads/{pr_branch}"],
+        ["git", "push", lease, "origin", f"{commit_sha}:refs/heads/{pr_branch}"],
         check=True,
         cwd=ROOT,
     )
 
     scope = ["--repo", repo] if repo else []
+    pr_env = _pr_gh_env()
     if existing:
         number = str(existing[0]["number"])
         subprocess.run(
@@ -378,6 +515,7 @@ def sync_refresh_pr(
             ],
             check=True,
             cwd=ROOT,
+            env=pr_env,
         )
         print(f"updated open PR #{number} ({existing[0].get('url', pr_branch)})")
         return "updated"
@@ -399,6 +537,7 @@ def sync_refresh_pr(
         ],
         check=True,
         cwd=ROOT,
+        env=pr_env,
     )
     print(f"created PR from {pr_branch} -> {base_branch}")
     return "created"
@@ -477,6 +616,11 @@ def main(argv: list[str] | None = None) -> int:
         help="commit .test_durations to --pr-branch and open or update one PR against --base-branch",
     )
     parser.add_argument(
+        "--require-green-master-run",
+        action="store_true",
+        help="validate each --run id is a green push run of ci.yml on --base-branch before downloading",
+    )
+    parser.add_argument(
         "--pr-branch",
         default=PR_BRANCH,
         help=f"branch name used with --open-pr (default: {PR_BRANCH})",
@@ -505,6 +649,10 @@ def main(argv: list[str] | None = None) -> int:
     before: CoverageReport | None = None
     if args.if_coverage_below is not None:
         collected = collect_non_browser_nodeids(ROOT)
+        if not collected:
+            raise RuntimeError(
+                "pytest collected zero non-browser tests; refusing to evaluate coverage"
+            )
         before = duration_coverage(collected, recorded)
         if before.meets(args.if_coverage_below):
             print(
@@ -536,6 +684,10 @@ def main(argv: list[str] | None = None) -> int:
     if not runs and not files and args.latest_master_run:
         runs = [latest_master_ci_run(args.repo)]
 
+    if args.require_green_master_run or args.open_pr:
+        for run in runs:
+            validate_green_master_run(run, repo=args.repo, base_branch=args.base_branch)
+
     with tempfile.TemporaryDirectory() as tmp:
         for run in runs:
             files += download(run, args.repo, Path(tmp))
@@ -548,6 +700,19 @@ def main(argv: list[str] | None = None) -> int:
     merged = {**recorded, **refreshed}
     after = duration_coverage(collected, merged) if collected is not None else None
     elsewhere = sorted(name for name in unmapped if not name.startswith("::"))
+    if (
+        args.open_pr
+        and args.if_coverage_below is not None
+        and after is not None
+        and not after.meets(args.if_coverage_below)
+    ):
+        print(
+            f"refusing to publish PR: post-refresh coverage {after.ratio:.2%} "
+            f"({after.covered}/{after.collected}, {len(after.missing)} missing) "
+            f"is still below {args.if_coverage_below:.2%}; waiting for a newer "
+            f"{args.base_branch} CI run"
+        )
+        return 0
     action = "would be written (dry run)" if args.dry_run else "written"
     if not args.dry_run:
         args.output.write_text(
