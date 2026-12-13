@@ -59,6 +59,7 @@ from superglm.solvers.irls_state import (
     _irls_objective_relative_change,
     _irls_objective_scale,
     _IRLSState,
+    _link_domain_halving_budget,
     _mean_space_halving_budget,
     _poisson_sqrt_halving_budget,
     _select_irls_trial,
@@ -1789,14 +1790,24 @@ def _fit_pirls_inner(
             )
 
         def _pirls_extended_halving() -> int:
-            budget = _poisson_sqrt_halving_budget(
-                committed=committed,
-                proposal=proposal,
-                y=y,
-                weights=weights,
-                family=family,
-                link=link,
-                default=max_halving,
+            budget = max(
+                _poisson_sqrt_halving_budget(
+                    committed=committed,
+                    proposal=proposal,
+                    y=y,
+                    weights=weights,
+                    family=family,
+                    link=link,
+                    default=max_halving,
+                ),
+                _link_domain_halving_budget(
+                    committed=committed,
+                    proposal=proposal,
+                    weights=weights,
+                    family=family,
+                    link=link,
+                    default=max_halving,
+                ),
             )
             if mean_space_active and start_lowered:
                 budget = max(

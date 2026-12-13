@@ -3629,3 +3629,98 @@ def test_convex_null_intercept_steps_to_one_sided_wall_neighbor_instead_of_stopp
         )
         null_dev = float(model.metrics(X2, y_eval).null_deviance)
         assert null_dev == pytest.approx(2.0004883110523224, rel=1e-10)
+
+
+def test_gaussian_power_link_slightly_positive_mean_and_explicit_tiny_start_converge() -> None:
+    """Round 17 P1: Slightly positive ``y_bar << rms_y`` re-seeds at ``rms_y``, and link-domain halving extends."""
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+    from superglm.solvers.irls_direct import fit_irls_direct
+    from superglm.types import GroupSlice
+
+    X3 = pd.DataFrame({"x": [-1.0, 0.0, 1.0]})
+    for scale in (1.0, 1e-6):
+        y3 = np.array([1.0, 1.0, -1.99999999]) * scale
+        model = SuperGLM(
+            family="gaussian",
+            link=PowerLink(0.5),
+            features={"x": Numeric()},
+            selection_penalty=0.0,
+        ).fit(X3, y3)
+        assert model.result.converged
+        assert float(model.result.deviance) / (scale**2) == pytest.approx(4.49259, rel=1e-4)
+
+    dm = DesignMatrix([DenseGroupMatrix(np.array([[-1.0], [0.0], [1.0]]))], n=3, p=1)
+    groups = [GroupSlice(name="x", start=0, end=1, weight=0.0, penalized=False)]
+    res, _ = fit_irls_direct(
+        dm,
+        np.array([1.0, 1.0, -1.99999999]),
+        np.ones(3),
+        Gaussian(),
+        PowerLink(0.5),
+        groups,
+        0.0,
+        intercept_init=5.77e-5,
+        weight_semantics="prior",
+    )
+    assert res.converged
+    assert float(res.deviance) == pytest.approx(4.49259, rel=1e-4)
+
+
+def test_tail_rows_null_state_handles_float64_wall_rounding_at_extreme_offset() -> None:
+    """Round 17 P2 #1: ``_solve_for_shift`` bisects wall-rounded upper bounds to the exact feasible float64 limit."""
+    lk = LogitLink()
+    lk.eta_domain = (-np.inf, 1e16 + 2.0)  # type: ignore[attr-defined]
+    X5 = pd.DataFrame(index=range(5))
+    y5 = np.array([1.0, 1.0, 1.0, 0.0, 1.0])
+    off5 = np.array([0.0, 0.0, 0.0, 0.0, 1e16])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X5, y5, offset=off5
+        )
+        null_dev = float(model.metrics(X5, y5, offset=off5).null_deviance)
+    assert null_dev == pytest.approx(4.506093500146, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_power_link_null_search_score_sign_change_finds_narrow_valley() -> None:
+    """Pin narrow-valley PowerLink null deviance (Round 17 P2 #2).
+
+    Pins the exact null deviance on a narrow Gaussian + PowerLink(0.25) valley
+    that failed on commit c3441ce40 (before the 10-point/decade ladder and
+    exact 1D ``score_u`` sign-change bracketing) while already passing on
+    unconstrained ``origin/master``.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([120.0, -20.0])
+    off2 = np.array([0.0, 0.6])
+    model = SuperGLM(
+        family="gaussian", link=PowerLink(0.25), features={}, selection_penalty=0.0
+    ).fit(X2, y2, offset=off2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            null_dev = float(model.metrics(X2, y2, offset=off2).null_deviance)
+    assert null_dev == pytest.approx(14755.79527732, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_binomial_sqrt_null_search_partitions_disconnected_zero_crossing_intervals() -> None:
+    """Pin disconnected-branch Binomial + SqrtLink null deviance (Round 17 P2 #3).
+
+    Pins the exact null deviance across disconnected zero-crossing intervals
+    (``u = -rel_carried``) that failed on commit c3441ce40 (before partitioning
+    ``(u_lo, u_hi)`` across zero crossings) while passing on unconstrained
+    ``origin/master``.
+    """
+    X4 = pd.DataFrame(index=range(4))
+    y4 = np.array([0.0, 1.0, 0.0, 1.0])
+    for d, expected in ((1.5, 5.6081708724), (0.7, 8.9212902906)):
+        off4 = np.array([0.0, 0.0, d, d])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperGLM(
+                family="binomial", link=SqrtLink(), features={}, selection_penalty=0.0
+            ).fit(X4, y4, offset=off4)
+            null_dev = float(model.metrics(X4, y4, offset=off4).null_deviance)
+        assert null_dev == pytest.approx(expected, rel=1e-8)

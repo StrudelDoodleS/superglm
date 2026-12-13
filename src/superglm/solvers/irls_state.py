@@ -420,16 +420,56 @@ def interior_start_intercept(
     pair = pair_of(family, link)
     violates = pair.mean_space_violation
     both_outside = pair.predictor_violation
-    if both_outside is None or not both_outside(eta, weights):
+    if both_outside is None:
         return float(intercept)
     carried = eta[weights > 0.0]
     if not carried.size:
+        return float(intercept)
+    bounds = pair.bounded_eta_range
+    # For Gaussian + positive-domain links (e.g. PowerLink(0.5)), a tiny
+    # positive y_bar << rms_y puts eta near the singular 0+ wall even though
+    # it is technically feasible; re-seed at link(rms_y) when mu_0 << rms_y.
+    if not both_outside(eta, weights):
+        if (
+            bounds is None
+            and isinstance(family, Gaussian)
+            and y is not None
+            and pair.link_domain_violation is not None
+        ):
+            w_arr = np.asarray(weights, dtype=np.float64)
+            y_arr = np.asarray(y, dtype=np.float64)
+            w_sum = float(np.sum(w_arr))
+            with np.errstate(over="ignore", invalid="ignore"):
+                y2_sum = float(np.sum(w_arr * y_arr * y_arr, dtype=np.float64))
+                y_bar = (
+                    float(np.sum(w_arr * y_arr, dtype=np.float64)) / w_sum if w_sum > 0.0 else 0.0
+                )
+            rms_y = (
+                math.sqrt(y2_sum / w_sum)
+                if (w_sum > 0.0 and np.isfinite(y2_sum) and y2_sum > 0.0)
+                else 0.0
+            )
+            if rms_y > 0.0 and y_bar < 0.05 * rms_y:
+                with np.errstate(all="ignore"):
+                    mu_0 = working_mean(family, link, working_eta(family, link, eta, weights))
+                pos_mask = w_arr > 0.0
+                if (
+                    np.all(np.isfinite(mu_0[pos_mask]))
+                    and float(np.max(np.abs(mu_0[pos_mask]))) < 0.05 * rms_y
+                ):
+                    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                        cand_level = float(link.link(np.atleast_1d(rms_y))[0])
+                    if math.isfinite(cand_level) and not both_outside(
+                        np.array([cand_level]), np.ones(1)
+                    ):
+                        shift = cand_level - float(np.min(carried))
+                        if math.isfinite(shift) and not both_outside(eta + shift, weights):
+                            return float(intercept) + shift
         return float(intercept)
     bottom = float(np.min(carried))
     top = float(np.max(carried))
     if not (math.isfinite(bottom) and math.isfinite(top)):
         return float(intercept)
-    bounds = pair.bounded_eta_range
     if bounds is None and violates is not None and violates(eta, weights):
         shift = -(top - float(level))
         if math.isfinite(shift) and not both_outside(eta + shift, weights):
@@ -1382,6 +1422,104 @@ def _mean_space_halving_budget(
         return default
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         fraction = float(np.min(-eta[rising] / step[rising]))
+    if not (math.isfinite(fraction) and 0.0 < fraction <= 2.0**-default):
+        return default
+    depth = math.floor(-math.log2(fraction)) + 1
+    return min(depth + default, _MAX_FLOAT64_HALVING_DEPTH)
+
+
+def _link_domain_halving_budget(
+    *,
+    committed: _IRLSState,
+    proposal: _IRLSState,
+    weights: NDArray,
+    family: Distribution,
+    link: Link,
+    default: int,
+) -> int:
+    """Extend backtracking when a proposal from an interior state crosses a link-domain wall."""
+    pair = pair_of(family, link)
+    violates = pair.predictor_violation
+    if violates is None or violates(committed.eta_unclipped, weights):
+        return default
+    if not violates(proposal.eta_unclipped, weights):
+        return default
+    if not np.array_equal(committed.eta, committed.eta_unclipped):
+        return default
+    eta = np.asarray(committed.eta_unclipped, dtype=np.float64)
+    step = np.asarray(proposal.eta_unclipped, dtype=np.float64) - eta
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    if not np.any(carried) or not np.all(np.isfinite(step[carried])):
+        return default
+    lo_wall = -np.inf
+    hi_wall = np.inf
+    dom = declared_eta_domain(link)
+    if dom is not None:
+        lo_wall = max(lo_wall, float(dom[0]))
+        hi_wall = min(hi_wall, float(dom[1]))
+    bounds = pair.bounded_eta_range
+    if bounds is not None:
+        lo_wall = max(lo_wall, float(bounds[0]))
+        hi_wall = min(hi_wall, float(bounds[1]))
+    inv_owner = _inverse_owner(link)
+    if inv_owner in (InverseLink, InverseSquaredLink) or (
+        inv_owner is PowerLink and getattr(link, "power", 1.0) != 1.0
+    ):
+        lo_wall = max(lo_wall, 0.0)
+    elif inv_owner is NegativeBinomialLink:
+        hi_wall = min(hi_wall, 0.0)
+    fractions: list[float] = []
+    # Only extend halving past ``default`` for singular-derivative step blowups
+    # (|step| >> max(max|eta|, span, |wall|)), never for ordinary boundary creep
+    # where halving down to 2**-53 would mask boundary stops as interior convergence.
+    eta_scale = float(np.max(np.abs(eta[carried])))
+    if bounds is not None and math.isfinite(bounds[1] - bounds[0]):
+        eta_scale = max(eta_scale, float(bounds[1] - bounds[0]))
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        if math.isfinite(lo_wall):
+            ref_lo = max(eta_scale, abs(lo_wall))
+            falling = (
+                carried
+                & (step < 0.0)
+                & (eta > lo_wall)
+                & ((eta - lo_wall) >= 1e-3 * ref_lo)
+                & (np.abs(step) > 1e3 * ref_lo)
+            )
+            if np.any(falling):
+                fractions.append(float(np.min((lo_wall - eta[falling]) / step[falling])))
+        if math.isfinite(hi_wall):
+            ref_hi = max(eta_scale, abs(hi_wall))
+            rising = (
+                carried
+                & (step > 0.0)
+                & (eta < hi_wall)
+                & ((hi_wall - eta) >= 1e-3 * ref_hi)
+                & (np.abs(step) > 1e3 * ref_hi)
+            )
+            if np.any(rising):
+                fractions.append(float(np.min((hi_wall - eta[rising]) / step[rising])))
+        if inv_owner is SqrtLink:
+            neg_cross = (
+                carried
+                & (eta > 0.0)
+                & (eta >= 1e-3 * eta_scale)
+                & (step < 0.0)
+                & (np.abs(step) > 1e3 * eta_scale)
+            )
+            if np.any(neg_cross):
+                fractions.append(float(np.min(-eta[neg_cross] / step[neg_cross])))
+            pos_cross = (
+                carried
+                & (eta < 0.0)
+                & (-eta >= 1e-3 * eta_scale)
+                & (step > 0.0)
+                & (np.abs(step) > 1e3 * eta_scale)
+            )
+            if np.any(pos_cross):
+                fractions.append(float(np.min(-eta[pos_cross] / step[pos_cross])))
+    if not fractions:
+        return default
+    fraction = min(fractions)
     if not (math.isfinite(fraction) and 0.0 < fraction <= 2.0**-default):
         return default
     depth = math.floor(-math.log2(fraction)) + 1
