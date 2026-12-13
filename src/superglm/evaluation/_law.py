@@ -278,7 +278,6 @@ def _lss_law(
         _scoring_rows,
     )
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
-    from superglm.distributional.families.tweedie import TweedieLSS
     from superglm.distributional.response import require_scalar_response
 
     family = fitted.family
@@ -294,18 +293,8 @@ def _lss_law(
     if rows.bounds is not None:
         flags[np.asarray(rows.bounds.censored_rows(), dtype=np.intp)] = True
     cdf = _lss_cdf(family, theta, prior)
-    support = getattr(family, "response_support", None)
-    lower = getattr(support, "lower", None)
-    lower = -np.inf if lower is None else float(lower)
-    # The count and Tweedie families declare no support object; their outcomes, and so their
-    # laws and default thresholds, start at 0.
-    floor = 0.0 if isinstance(family, NegativeBinomialLS | TweedieLSS) else lower
-    _refuse_outside_support(
-        type(family).__name__,
-        rows.response,
-        np.asarray(rows.positions, dtype=np.intp),
-        floor,
-        np.inf,
+    floor = _refuse_lss_outside_support(
+        family, rows.response, np.asarray(rows.positions, dtype=np.intp)
     )
     return RowLaw(
         kind="law",
@@ -510,6 +499,31 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
         _log_score=log_score,
         _crps=crps,
     )
+
+
+def _lss_support_lower(family: Any) -> float:
+    """Lower endpoint of a scalar SuperLSS family's response support, or ``-inf``.
+
+    The count and Tweedie families declare no ``response_support`` object; their outcomes,
+    and so their laws and default thresholds, start at 0.
+    """
+    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+    from superglm.distributional.families.tweedie import TweedieLSS
+
+    if isinstance(family, NegativeBinomialLS | TweedieLSS):
+        return 0.0
+    support = getattr(family, "response_support", None)
+    lower = getattr(support, "lower", None)
+    return -np.inf if lower is None else float(lower)
+
+
+def _refuse_lss_outside_support(
+    family: Any, response: NDArray, positions: NDArray[np.intp]
+) -> float:
+    """Refuse retained outcomes below a scalar SuperLSS family's support and return its floor."""
+    floor = _lss_support_lower(family)
+    _refuse_outside_support(type(family).__name__, response, positions, floor, np.inf)
+    return floor
 
 
 def _refuse_outside_support(
