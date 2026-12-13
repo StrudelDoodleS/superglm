@@ -353,7 +353,7 @@ def _fetch_base_commit(base_branch: str) -> str:
 
 
 def _verified_base_commit(base_branch: str) -> str:
-    """Fetch ``origin/<base_branch>`` and verify the checkout's ``HEAD`` matches it."""
+    """Fetch ``origin/<base_branch>`` and verify a clean checkout whose ``HEAD`` matches it."""
     base_commit = _fetch_base_commit(base_branch)
     head_commit = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -366,6 +366,18 @@ def _verified_base_commit(base_branch: str) -> str:
         raise RuntimeError(
             f"refusing --open-pr: checkout HEAD ({head_commit[:12]}) does not match "
             f"origin/{base_branch} ({base_commit[:12]}); check out origin/{base_branch} first"
+        )
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    ).stdout.strip()
+    if dirty:
+        raise RuntimeError(
+            f"refusing --open-pr: checkout has local modifications; "
+            f"run from a clean checkout of origin/{base_branch}"
         )
     return base_commit
 
@@ -399,10 +411,24 @@ def _remote_head_sha(branch: str) -> str:
     return listed.splitlines()[0].split()[0]
 
 
+def _remote_base_matches(base_branch: str, base_commit: str, action: str) -> bool:
+    """Verify ``origin/<base_branch>`` still exists and points to ``base_commit`` (fail closed)."""
+    current_base = _remote_head_sha(base_branch)
+    if not current_base or current_base != base_commit:
+        observed = current_base[:12] if current_base else "missing"
+        print(
+            f"origin/{base_branch} moved or is missing ({base_commit[:12]} -> {observed}); "
+            f"skipping {action}"
+        )
+        return False
+    return True
+
+
 def close_stale_refresh_pr(
     *,
     repo: str | None = None,
     base_branch: str = "master",
+    base_commit: str | None = None,
     pr_branch: str = PR_BRANCH,
     coverage: CoverageReport | None = None,
     min_coverage: float | None = None,
@@ -411,6 +437,10 @@ def close_stale_refresh_pr(
     existing = _open_refresh_prs(repo, base_branch, pr_branch)
     if not existing:
         return "none"
+    if base_commit is not None and not _remote_base_matches(
+        base_branch, base_commit, "stale PR closure"
+    ):
+        return "stale-base"
 
     scope = ["--repo", repo] if repo else []
     if coverage is not None and min_coverage is not None:
@@ -467,14 +497,8 @@ def sync_refresh_pr(
 
     if base_commit is None:
         base_commit = _fetch_base_commit(base_branch)
-    else:
-        current_base = _remote_head_sha(base_branch)
-        if current_base and current_base != base_commit:
-            print(
-                f"origin/{base_branch} moved ({base_commit[:12]} -> {current_base[:12]}) "
-                "during refresh; skipping PR publication"
-            )
-            return "stale-base"
+    elif not _remote_base_matches(base_branch, base_commit, "PR publication"):
+        return "stale-base"
 
     base_blob = subprocess.run(
         ["git", "show", f"{base_commit}:{rel_path}"],
@@ -488,19 +512,24 @@ def sync_refresh_pr(
         return "unchanged"
 
     existing = _open_refresh_prs(repo, base_branch, pr_branch)
-    expected_remote_sha: str | None = None
-    if existing:
-        expected_remote_sha, remote_recorded = _remote_branch_state(pr_branch, rel_path)
-        if collected is not None and min_coverage is not None and remote_recorded is not None:
-            remote_cov = duration_coverage(collected, remote_recorded)
-            if remote_cov.meets(min_coverage):
-                number = str(existing[0]["number"])
-                print(
-                    f"open PR #{number} already covers {remote_cov.ratio:.2%} "
-                    f"({remote_cov.covered}/{remote_cov.collected}) >= {min_coverage:.2%}; "
-                    "keeping open PR untouched"
-                )
-                return "kept"
+    # Inspect the remote branch state unconditionally before deciding to publish so the
+    # --force-with-lease expectation is always pinned to what we inspected ("" if absent).
+    expected_remote_sha, remote_recorded = _remote_branch_state(pr_branch, rel_path)
+    if (
+        existing
+        and collected is not None
+        and min_coverage is not None
+        and remote_recorded is not None
+    ):
+        remote_cov = duration_coverage(collected, remote_recorded)
+        if remote_cov.meets(min_coverage):
+            number = str(existing[0]["number"])
+            print(
+                f"open PR #{number} already covers {remote_cov.ratio:.2%} "
+                f"({remote_cov.covered}/{remote_cov.collected}) >= {min_coverage:.2%}; "
+                "keeping open PR untouched"
+            )
+            return "kept"
 
     run_suffix = f" from master run {run_ids[0]}" if len(run_ids) == 1 else ""
     commit_message = f"CI: refresh .test_durations{run_suffix}"
@@ -554,8 +583,9 @@ def sync_refresh_pr(
         cwd=ROOT,
     ).stdout.strip()
 
-    if expected_remote_sha is None:
-        expected_remote_sha = _remote_head_sha(pr_branch)
+    if not _remote_base_matches(base_branch, base_commit, "PR publication before push"):
+        return "stale-base"
+
     lease = f"--force-with-lease=refs/heads/{pr_branch}:{expected_remote_sha}"
     subprocess.run(
         ["git", "push", lease, "origin", f"{commit_sha}:refs/heads/{pr_branch}"],
@@ -713,13 +743,15 @@ def main(argv: list[str] | None = None) -> int:
     base_commit: str | None = None
     if args.open_pr and not args.dry_run:
         base_commit = _verified_base_commit(args.base_branch)
-        if args.output.resolve().is_relative_to(ROOT):
-            rel_out = args.output.resolve().relative_to(ROOT).as_posix()
-            recorded = _durations_at_commit(base_commit, rel_out)
-        else:
-            recorded = (
-                json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {}
+        resolved_output = args.output.resolve()
+        resolved_root = ROOT.resolve()
+        if not resolved_output.is_relative_to(resolved_root):
+            raise RuntimeError(
+                f"refusing --open-pr: --output ({args.output}) must be inside "
+                f"repository checkout {ROOT}"
             )
+        rel_out = resolved_output.relative_to(resolved_root).as_posix()
+        recorded = _durations_at_commit(base_commit, rel_out)
     else:
         recorded = (
             json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {}
@@ -743,6 +775,7 @@ def main(argv: list[str] | None = None) -> int:
                 close_stale_refresh_pr(
                     repo=args.repo,
                     base_branch=args.base_branch,
+                    base_commit=base_commit,
                     pr_branch=args.pr_branch,
                     coverage=before,
                     min_coverage=args.if_coverage_below,
