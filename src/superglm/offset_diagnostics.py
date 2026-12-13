@@ -509,7 +509,7 @@ def _glm_recalibration(
     from superglm._family_link import _inverse_owner, pair_of
     from superglm.distributions import Binomial, clip_mu
     from superglm.inference.sandwich import _observed_score_and_curvature
-    from superglm.links import NegativeBinomialLink, stabilize_eta
+    from superglm.links import NegativeBinomialLink, interior_eta, stabilize_eta
     from superglm.solvers.clip_rows import tail_rows
     from superglm.solvers.irls_state import (
         _log_one_minus_exp,
@@ -536,6 +536,7 @@ def _glm_recalibration(
     nb_log_theta = math.log(nb_theta) if nb_binomial else 0.0
     nb_log_1p_theta = math.log1p(nb_theta) if nb_binomial else 0.0
     unit_weights = np.ones_like(weights)
+    stand_in = interior_eta(link)
 
     def evaluate(params: NDArray):
         """The trial's state, ``-deviance / 2`` and ``sum |w l|``; None where it has no likelihood."""
@@ -563,9 +564,11 @@ def _glm_recalibration(
             value = float(np.dot(weights, rows_ll))
             size = float(np.dot(weights, np.abs(rows_ll)))
             return (raw, value, size) if math.isfinite(value) else None
-        eta = stabilize_eta(raw, link)
+        safe_raw = np.where(weighted, raw, stand_in)
+        eta = stabilize_eta(safe_raw, link)
         mu = clip_mu(link.inverse(eta), distribution)
-        half = 0.5 * distribution.deviance_unit(y, mu)
+        half = np.zeros(len(y), dtype=np.float64)
+        half[weighted] = 0.5 * distribution.deviance_unit(y[weighted], mu[weighted])
         value, size = -float(np.dot(weights, half)), float(np.dot(weights, np.abs(half)))
         return ((eta, mu), value, size) if math.isfinite(value) else None
 
@@ -592,9 +595,13 @@ def _glm_recalibration(
         eta, mu = state
         observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
         if observed is not None:
-            return observed[0], observed[1], True
+            return np.where(weighted, observed[0], 0.0), np.where(weighted, observed[1], 0.0), True
         slope_mu, variance = link.deriv_inverse(eta), distribution.variance(mu)
-        return (y - mu) * slope_mu / variance, slope_mu**2 / variance, False
+        return (
+            np.where(weighted, (y - mu) * slope_mu / variance, 0.0),
+            np.where(weighted, slope_mu**2 / variance, 0.0),
+            False,
+        )
 
     def derivatives(state) -> tuple[NDArray, NDArray]:
         score, curvature, _ = rows(state)
@@ -658,8 +665,7 @@ def _lss_recalibration(
             bad = outside(moved)
             if np.any(bad & weighted):
                 return None
-            if np.any(bad):
-                moved = np.where(bad, interior_eta(link), moved)
+        moved = np.where(weighted, moved, interior_eta(link))
         trial = base.copy()
         try:
             with np.errstate(over="ignore", under="ignore"):

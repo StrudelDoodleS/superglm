@@ -1759,11 +1759,7 @@ def _fit_pirls_inner(
             trial_cache[alpha] = candidate
             return candidate
 
-        active_guards = tuple(
-            g
-            for g in (outside_mean_space, outside_link_domain)
-            if g is not None and not g(committed.eta_unclipped, weights)
-        )
+        active_guards = tuple(g for g in (outside_mean_space, outside_link_domain) if g is not None)
         rep_rejected = False
 
         def _pirls_invalid_state(candidate: _IRLSState) -> bool:
@@ -2444,7 +2440,7 @@ def _fit_pirls_inner(
                 weights,
                 representability=bool(rep_boundary_rows),
             )
-            if termination_reason == "mean_space_boundary"
+            if termination_reason in ("mean_space_boundary", "clip_held")
             else None
         ),
         clip_rows=clip_rows.state,

@@ -2243,7 +2243,8 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                     weights,
                     representability=bool(self._representability_boundary_rows),
                 )
-                if self.termination_reason == "mean_space_boundary" and mean_space is None
+                if (self.termination_reason == "mean_space_boundary" and mean_space is None)
+                or self.termination_reason == "clip_held"
                 else None
             ),
             mean_space_true_mode=bool(

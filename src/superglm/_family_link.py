@@ -58,6 +58,7 @@ from superglm.links import (
     declared_eta_domain,
     interior_eta,
     outside_eta_domain,
+    stabilize_eta,
 )
 
 _CANONICAL = frozenset(
@@ -168,6 +169,23 @@ def _intersect_intervals(
     if b is None:
         return a
     return (max(a[0], b[0]), min(a[1], b[1]))
+
+
+def _predictor_clipped(link: Any, eta: NDArray) -> NDArray:
+    """Rows where ``stabilize_eta`` moves the linear predictor or where ``eta`` is non-finite."""
+    arr = np.asarray(eta, dtype=np.float64)
+    stable = np.asarray(stabilize_eta(arr, link), dtype=np.float64)
+    return ~np.isfinite(arr) | (stable != arr)
+
+
+def _has_custom_clip_eta(link: Any) -> bool:
+    """Whether ``link`` overrides ``clip_eta`` on the instance or a non-shipped class."""
+    if "clip_eta" in getattr(link, "__dict__", {}):
+        return True
+    for cls in type(link).__mro__:
+        if "clip_eta" in cls.__dict__:
+            return cls not in SHIPPED_LINKS
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,58 +399,91 @@ class FamilyLinkPair:
         Data Anal. 80).
         """
         owner = _inverse_owner(self.link)
+        link = self.link
+        custom_clip = _has_custom_clip_eta(link)
         if not isinstance(self.distribution, Binomial):
-            if owner is PowerLink and self.link.power != 1.0:
-                return _open_interval_outside(1e-12, 1e12)
-            if owner is NegativeBinomialLink:
-                return _open_interval_outside(-30.0, -1e-10)
-            if owner in (InverseLink, InverseSquaredLink):
-                return _open_interval_outside(1e-12, 1e12)
+            if (
+                (owner is PowerLink and self.link.power != 1.0)
+                or owner in (NegativeBinomialLink, InverseLink, InverseSquaredLink)
+                or custom_clip
+            ):
+                return lambda eta: _predictor_clipped(link, eta)
             return None
         eps = _BINOMIAL_CLIP_MU_EPS
         cap = 1.0 - eps
+
+        def _with_custom_clip(
+            base_fn: Callable[[NDArray], NDArray],
+        ) -> Callable[[NDArray], NDArray]:
+            if not custom_clip:
+                return base_fn
+            return lambda eta: base_fn(eta) | _predictor_clipped(link, eta)
+
         if owner is LogLink:
-            return lambda eta: ~(np.asarray(eta, dtype=np.float64) < _BINOMIAL_LOG_CAP_ETA)
+            return _with_custom_clip(
+                lambda eta: ~(np.asarray(eta, dtype=np.float64) < _BINOMIAL_LOG_CAP_ETA)
+            )
         if owner is IdentityLink or (owner is PowerLink and self.link.power == 1.0):
-            return _open_interval_outside(eps, cap)
+            return _with_custom_clip(_open_interval_outside(eps, cap))
         if owner is InverseLink:
-            return _open_interval_outside(1.0 / cap, np.inf)
+            return _with_custom_clip(_open_interval_outside(1.0 / cap, np.inf))
         if owner is InverseSquaredLink:
-            return _open_interval_outside(1.0 / (cap * cap), np.inf)
+            return _with_custom_clip(_open_interval_outside(1.0 / (cap * cap), np.inf))
         if owner is PowerLink:
             p = float(self.link.power)
             if p < 0.0:
-                return _open_interval_outside(float(cap**p), np.inf)
-            return _open_interval_outside(max(1e-12, float(eps**p)), float(cap**p))
+                return _with_custom_clip(_open_interval_outside(float(cap**p), np.inf))
+            mean_bound = _open_interval_outside(float(eps**p), float(cap**p))
+            return lambda eta: mean_bound(eta) | _predictor_clipped(link, eta)
         if owner is SqrtLink:
             low, high = math.sqrt(eps), math.sqrt(cap)
-            return lambda eta: (
-                ~(
-                    (np.abs(np.asarray(eta, dtype=np.float64)) > low)
-                    & (np.abs(np.asarray(eta, dtype=np.float64)) < high)
+            return _with_custom_clip(
+                lambda eta: (
+                    ~(
+                        (np.abs(np.asarray(eta, dtype=np.float64)) > low)
+                        & (np.abs(np.asarray(eta, dtype=np.float64)) < high)
+                    )
                 )
             )
         if owner is NegativeBinomialLink:
-            hi = min(-1e-10, -math.log1p(float(self.link.theta) / cap))
-            return _open_interval_outside(-np.inf, hi)
+            hi = -math.log1p(float(self.link.theta) / cap)
+            mean_bound = _open_interval_outside(-np.inf, hi)
+            if custom_clip:
+                return lambda eta: mean_bound(eta) | _predictor_clipped(link, eta)
+
+            def nb_boundary(eta: NDArray) -> NDArray:
+                arr = np.asarray(eta, dtype=np.float64)
+                stable = np.asarray(stabilize_eta(arr, link), dtype=np.float64)
+                return mean_bound(arr) | (stable < arr)
+
+            return nb_boundary
         if owner in SHIPPED_LINKS:
+            if custom_clip:
+                return lambda eta: _predictor_clipped(link, eta)
             return None
         if isinstance(self.link, SHIPPED_LINKS):
-            link = self.link
             declared = outside_eta_domain(link)
             stand_in = interior_eta(link)
+            upper_only = isinstance(link, LogLink)
 
             def overridden_boundary(eta: NDArray) -> NDArray:
                 arr = np.array(eta, dtype=np.float64, copy=True)
+                clipped = (
+                    _predictor_clipped(link, arr)
+                    if custom_clip
+                    else np.zeros(arr.shape, dtype=bool)
+                )
                 if declared is not None:
                     bad = declared(arr)
                     safe = np.where(bad, stand_in, arr)
                     with np.errstate(all="ignore"):
                         mean = np.asarray(link.inverse(safe), dtype=np.float64)
-                    return bad | ~((mean > eps) & (mean < cap))
+                    bound = ~(mean < cap) if upper_only else ~((mean > eps) & (mean < cap))
+                    return bad | clipped | bound
                 with np.errstate(all="ignore"):
                     mean = np.asarray(link.inverse(arr), dtype=np.float64)
-                return ~((mean > eps) & (mean < cap))
+                bound = ~(mean < cap) if upper_only else ~((mean > eps) & (mean < cap))
+                return clipped | bound
 
             return overridden_boundary
         return None
@@ -458,6 +509,8 @@ class FamilyLinkPair:
         if owner is PowerLink and float(self.link.power) > 0.0:
             return False
         if owner in SHIPPED_LINKS:
+            return True
+        if isinstance(self.link, LogLink):
             return True
         return self.mean_space_boundary is None
 
@@ -528,8 +581,12 @@ class FamilyLinkPair:
                 if domain.positive and domain.bounded_above:
                     low, high = np.sort(self.link.link(np.array([0.0, domain.upper])))
                     interval = _intersect_intervals((float(low), float(high)), declared)
+                else:
+                    interval = declared
             elif _inverse_owner(self.link) not in SHIPPED_LINKS:
                 interval = declared
+        if self.mean_space_violation is not None:
+            interval = _intersect_intervals(interval, (-np.inf, 0.0))
         if (
             interval is not None
             and math.isfinite(interval[0])

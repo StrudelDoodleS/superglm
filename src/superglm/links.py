@@ -888,13 +888,14 @@ def _is_shifted_log_link(link: Any) -> bool:
             else:
                 probe = hi_safe - np.linspace(3.25, 0.25, 7)
     try:
-        values = np.asarray(link.inverse(probe), dtype=np.float64)
-        derivative = np.asarray(link.deriv_inverse(probe), dtype=np.float64)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            values = np.asarray(link.inverse(probe), dtype=np.float64)
+            derivative = np.asarray(link.deriv_inverse(probe), dtype=np.float64)
+            exp_probe = np.exp(probe)
     except (AttributeError, TypeError, ValueError, ArithmeticError):
         return False
     if values.shape != probe.shape or derivative.shape != probe.shape:
         return False
-    exp_probe = np.exp(probe)
     if not (
         np.all(np.isfinite(values))
         and np.all(np.isfinite(derivative))
@@ -903,6 +904,4 @@ def _is_shifted_log_link(link: Any) -> bool:
         return False
     if not bool(np.allclose(derivative, exp_probe, rtol=1.0e-10, atol=0.0)):
         return False
-    shifts = values - exp_probe
-    scale = np.maximum(1.0, np.maximum(np.abs(values), exp_probe))
-    return bool(np.all(np.abs(shifts - shifts[0]) <= 1.0e-10 * scale))
+    return bool(np.allclose(values - values[0], exp_probe - exp_probe[0], rtol=1.0e-10, atol=0.0))

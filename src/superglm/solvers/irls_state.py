@@ -10,7 +10,12 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._family_link import _intersect_intervals, _inverse_owner, pair_of
+from superglm._family_link import (
+    _intersect_intervals,
+    _inverse_owner,
+    _open_interval_outside,
+    pair_of,
+)
 from superglm._utils import weighted_row_sum
 from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
 from superglm.group_matrix import DesignMatrix
@@ -158,7 +163,16 @@ def _evaluate_irls_state(
             eta_clock(time.perf_counter() - started)
         retained_deviance = math.inf if deviance is None else float(deviance)
     else:
-        mu = clip_mu(link.inverse(eta), family)
+        raw_mu = np.asarray(link.inverse(eta), dtype=np.float64)
+        mu = clip_mu(raw_mu, family)
+        if (
+            isinstance(family, Binomial)
+            and isinstance(link, LogLink)
+            and _inverse_owner(link) not in SHIPPED_LINKS
+        ):
+            keep_lower = np.isfinite(raw_mu) & (raw_mu >= 1e-15) & (raw_mu < _BINOMIAL_CLIP_MU_EPS)
+            if np.any(keep_lower):
+                mu = np.where(keep_lower, raw_mu, mu)
         if eta_clock is not None:
             eta_clock(time.perf_counter() - started)
         retained_deviance = (
@@ -408,68 +422,66 @@ def interior_start_intercept(
     eta = np.asarray(eta_unclipped, dtype=float)
     pair = pair_of(family, link)
     violates = pair.mean_space_violation
-    if violates is not None and violates(eta, weights):
-        top = float(np.max(eta[weights > 0.0]))
-        if not math.isfinite(top):
-            return float(intercept)
-        return float(intercept) - (top - float(level))
-    outside = pair.link_domain_violation
-    if outside is not None and outside(eta, weights):
-        carried = eta[weights > 0.0]
-        if not carried.size:
-            return float(intercept)
-        bottom = float(np.min(carried))
-        top = float(np.max(carried))
-        if not (math.isfinite(bottom) and math.isfinite(top)):
-            return float(intercept)
-        bounds = pair.bounded_eta_range
-        target_level = float(level)
-        if not math.isfinite(target_level) or outside(np.array([target_level]), np.ones(1)):
-            target_level = (
-                0.5 * (bounds[0] + bounds[1]) if bounds is not None else interior_eta(link)
-            )
-        if bounds is not None:
-            # Two-sided bounded domain: align bottom with target_level, or centre
-            # symmetrically in (low, high) so a wide offset never crowds a wall.
-            candidates = [
-                target_level - bottom,
-                0.5 * (bounds[0] + bounds[1]) - 0.5 * (bottom + top),
-            ]
-        else:
-            s_lo_shift = target_level - bottom
-            s_hi_shift = target_level - top
-            candidates = [
-                s_lo_shift,
-                float(np.nextafter(s_lo_shift, np.inf)),
-                s_hi_shift,
-                float(np.nextafter(s_hi_shift, -np.inf)),
-            ]
-            if _inverse_owner(link) is SqrtLink:
-                # Disconnected domain (-limit, 0) U (0, limit): search widest open
-                # shift gap inside outer bounds excluding zero-crossing shifts.
-                s_lo, s_hi = -np.inf, np.inf
-                domain = mean_domain(family)
-                if domain.bounded_above:
-                    limit = 1.0 if domain.upper == 1.0 else math.sqrt(domain.upper)
-                    s_lo, s_hi = -limit - bottom, limit - top
-                declared = declared_eta_domain(link)
-                if declared is not None:
-                    s_lo = max(s_lo, declared[0] - bottom)
-                    s_hi = min(s_hi, declared[1] - top)
-                if math.isfinite(s_lo) and math.isfinite(s_hi) and s_lo < s_hi:
-                    cuts = np.unique(-carried)
-                    cuts = cuts[(cuts > s_lo) & (cuts < s_hi)]
-                    edges = np.concatenate(([s_lo], cuts, [s_hi]))
-                    best = int(np.argmax(np.diff(edges)))
-                    candidates.append(0.5 * float(edges[best] + edges[best + 1]))
-            with np.errstate(all="ignore"):
-                mid = float(link.link(np.array([0.5]))[0])
-            if math.isfinite(mid):
-                candidates.append(mid - 0.5 * (bottom + top))
-        for shift in candidates:
-            if math.isfinite(shift) and not outside(eta + shift, weights):
-                return float(intercept) + shift
+    both_outside = pair.predictor_violation
+    if both_outside is None or not both_outside(eta, weights):
         return float(intercept)
+    carried = eta[weights > 0.0]
+    if not carried.size:
+        return float(intercept)
+    bottom = float(np.min(carried))
+    top = float(np.max(carried))
+    if not (math.isfinite(bottom) and math.isfinite(top)):
+        return float(intercept)
+    bounds = pair.bounded_eta_range
+    if bounds is None and violates is not None and violates(eta, weights):
+        shift = -(top - float(level))
+        if math.isfinite(shift) and not both_outside(eta + shift, weights):
+            return float(intercept) + shift
+    target_level = float(level)
+    if not math.isfinite(target_level) or both_outside(np.array([target_level]), np.ones(1)):
+        target_level = 0.5 * (bounds[0] + bounds[1]) if bounds is not None else interior_eta(link)
+    if bounds is not None:
+        # Two-sided bounded domain: align bottom with target_level, or centre
+        # symmetrically in (low, high) so a wide offset never crowds a wall.
+        candidates = [
+            target_level - bottom,
+            0.5 * (bounds[0] + bounds[1]) - 0.5 * (bottom + top),
+            target_level - top,
+        ]
+    else:
+        s_lo_shift = target_level - bottom
+        s_hi_shift = target_level - top
+        candidates = [
+            s_lo_shift,
+            float(np.nextafter(s_lo_shift, np.inf)),
+            s_hi_shift,
+            float(np.nextafter(s_hi_shift, -np.inf)),
+        ]
+        if _inverse_owner(link) is SqrtLink:
+            # Disconnected domain (-limit, 0) U (0, limit): search widest open
+            # shift gap inside outer bounds excluding zero-crossing shifts.
+            s_lo, s_hi = -np.inf, np.inf
+            domain = mean_domain(family)
+            if domain.bounded_above:
+                limit = 1.0 if domain.upper == 1.0 else math.sqrt(domain.upper)
+                s_lo, s_hi = -limit - bottom, limit - top
+            declared = declared_eta_domain(link)
+            if declared is not None:
+                s_lo = max(s_lo, declared[0] - bottom)
+                s_hi = min(s_hi, declared[1] - top)
+            if math.isfinite(s_lo) and math.isfinite(s_hi) and s_lo < s_hi:
+                cuts = np.unique(-carried)
+                cuts = cuts[(cuts > s_lo) & (cuts < s_hi)]
+                edges = np.concatenate(([s_lo], cuts, [s_hi]))
+                best = int(np.argmax(np.diff(edges)))
+                candidates.append(0.5 * float(edges[best] + edges[best + 1]))
+        with np.errstate(all="ignore"):
+            mid = float(link.link(np.array([0.5]))[0])
+        if math.isfinite(mid):
+            candidates.append(mid - 0.5 * (bottom + top))
+    for shift in candidates:
+        if math.isfinite(shift) and not both_outside(eta + shift, weights):
+            return float(intercept) + shift
     return float(intercept)
 
 
@@ -743,12 +755,15 @@ def boundary_disclosure_detail(
     carried = np.asarray(weights, dtype=np.float64) > 0.0
     if not np.any(carried):
         return None
+    raw_all = np.asarray(eta_unclipped, dtype=np.float64)
+    clipped_all = np.asarray(eta, dtype=np.float64)
+    eta_clipped_all = carried & (raw_all != clipped_all)
     boundary = pair_of(family, link).mean_space_boundary
-    active = carried & boundary(eta_unclipped) if boundary is not None else carried
+    active = (carried & boundary(raw_all)) | eta_clipped_all if boundary is not None else carried
     if not np.any(active):
         return None
-    raw = np.asarray(eta_unclipped, dtype=np.float64)[active]
-    clipped = np.asarray(eta, dtype=np.float64)[active]
+    raw = raw_all[active]
+    clipped = clipped_all[active]
     eta_clipped = raw != clipped
     if not isinstance(family, Binomial):
         if bool(np.any(eta_clipped)):
@@ -945,6 +960,16 @@ def phase_one_domain_start(
     )
 
 
+def _predictor_outside_rows(pair) -> Callable[[NDArray], NDArray] | None:
+    """Combined per-row predictor violation covering both mean-space and link domains."""
+    link_rows = pair.link_domain_rows
+    if pair.mean_space_violation is None:
+        return link_rows
+    if link_rows is None:
+        return lambda eta: ~(np.asarray(eta, dtype=np.float64) < 0.0)
+    return lambda eta: ~(np.asarray(eta, dtype=np.float64) < 0.0) | link_rows(eta)
+
+
 def interior_start(
     dm: DesignMatrix,
     offset: NDArray,
@@ -957,15 +982,18 @@ def interior_start(
     """Coefficients and an intercept that put every positive-weight row inside a bounded link domain.
 
     Covers bounded single-interval domains (identity and positive power links on
-    bounded families, plus declared ``eta_domain``) and the disconnected
-    ``(-limit, 0) U (0, limit)`` branches of ``SqrtLink`` on a bounded family.
+    bounded families, plus declared ``eta_domain`` intersected with mean-space
+    domains) and the disconnected ``(-limit, 0) U (0, limit)`` branches of
+    ``SqrtLink`` on a bounded family (including mixed-sign feasible starts).
     Returns ``None`` when the start is already inside or no interior start exists.
     """
-    bounds = bounded_identity_range(family, link)
-    outside = pair_of(family, link).link_domain_rows
+    pair = pair_of(family, link)
+    bounds = pair.bounded_eta_range
+    outside = _predictor_outside_rows(pair)
     if not dm.p or outside is None:
         return None
     intervals: list[tuple[float, float]] = []
+    sqrt_outer: tuple[float, float] | None = None
     if bounds is not None:
         intervals.append(bounds)
     elif _inverse_owner(link) is SqrtLink:
@@ -977,7 +1005,15 @@ def interior_start(
                 clipped = _intersect_intervals(branch, declared)
                 if clipped is not None and clipped[0] < clipped[1]:
                     intervals.append(clipped)
-    if not intervals:
+            outer = _intersect_intervals((-limit, limit), declared)
+            if (
+                outer is not None
+                and math.isfinite(outer[0])
+                and math.isfinite(outer[1])
+                and outer[0] < outer[1]
+            ):
+                sqrt_outer = outer
+    if not intervals and sqrt_outer is None:
         return None
     carried = np.flatnonzero(weights > 0.0)
     if not carried.size:
@@ -989,6 +1025,29 @@ def interior_start(
         found = _phase_one_interval(dm, offset, carried, start, outside, low, high)
         if found is not None:
             return found
+    if sqrt_outer is not None:
+        outer_low, outer_high = sqrt_outer
+        outer_outside = _open_interval_outside(outer_low, outer_high)
+        found = _phase_one_interval(
+            dm, offset, carried, start, outer_outside, outer_low, outer_high
+        )
+        if found is not None:
+            beta_cand, intercept_cand = found
+            eta_cand = (
+                (dm.matvec(beta_cand) if np.any(beta_cand) else 0.0) + intercept_cand + offset
+            )[carried]
+            if not np.any(outside(eta_cand)):
+                return beta_cand, intercept_cand
+            s_lo = outer_low - float(np.min(eta_cand))
+            s_hi = outer_high - float(np.max(eta_cand))
+            if math.isfinite(s_lo) and math.isfinite(s_hi) and s_lo < s_hi:
+                cuts = np.unique(-eta_cand)
+                cuts = cuts[(cuts > s_lo) & (cuts < s_hi)]
+                edges = np.concatenate(([s_lo], cuts, [s_hi]))
+                best = int(np.argmax(np.diff(edges)))
+                shift = 0.5 * float(edges[best] + edges[best + 1])
+                if math.isfinite(shift) and not np.any(outside(eta_cand + shift)):
+                    return beta_cand, intercept_cand + shift
     return None
 
 

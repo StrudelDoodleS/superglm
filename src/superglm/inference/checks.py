@@ -983,26 +983,60 @@ def _simulate_total(family, mu, phi, weights, rng, row_scale) -> NDArray:
 
 
 def _replicate_mean(family, link, eta: NDArray) -> NDArray:
-    """The mean each replicate draws its responses at: the link's inverse of the unclipped
-    predictor where the pair reads tail rows from the likelihood (a binomial under the logit,
-    probit or cloglog link, as ``predict`` returns it), else the solver's guarded mean."""
+    """The mean each replicate draws its responses at: unclipped on tail-row pairs, else guarded."""
     from superglm._family_link import pair_of
     from superglm.distributions import clip_mu
-    from superglm.links import declared_eta_domain, outside_eta_domain, stabilize_eta
+    from superglm.links import interior_eta, outside_eta_domain, stabilize_eta
 
     eta_arr = np.asarray(eta, dtype=np.float64)
     if pair_of(family, link).tail_rows:
         return np.asarray(link.inverse(eta_arr), dtype=np.float64)
-    stable = np.asarray(stabilize_eta(eta_arr, link), dtype=np.float64)
     outside = outside_eta_domain(link)
-    if outside is not None and np.any(outside(stable)):
-        domain = declared_eta_domain(link)
-        if domain is not None:
-            lo, hi = domain
-            lo_in = float(np.nextafter(lo, np.inf)) if math.isfinite(lo) else -np.inf
-            hi_in = float(np.nextafter(hi, -np.inf)) if math.isfinite(hi) else np.inf
-            stable = np.clip(stable, lo_in, hi_in)
-    return np.asarray(clip_mu(link.inverse(stable), family), dtype=np.float64)
+    if outside is not None:
+        bad = outside(eta_arr)
+        if np.any(bad):
+            eta_arr = np.where(bad, interior_eta(link), eta_arr)
+    stable = np.asarray(stabilize_eta(eta_arr, link), dtype=np.float64)
+    if outside is not None:
+        bad_stable = outside(stable)
+        if np.any(bad_stable):
+            stable = np.where(bad_stable, interior_eta(link), stable)
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        return np.asarray(clip_mu(link.inverse(stable), family), dtype=np.float64)
+
+
+def _replicate_draw_valid(
+    family, link, eta: NDArray, mu: NDArray, weights: NDArray, max_weight: float, phi: float
+) -> bool:
+    """Whether a posterior replicate draw's predictor and means are valid and simulatable."""
+    from superglm._family_link import pair_of
+    from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
+
+    carried = weights > 0.0
+    if not np.any(carried):
+        return True
+    violates = pair_of(family, link).predictor_violation
+    if violates is not None and violates(eta, weights):
+        return False
+    mu_c = mu[carried]
+    if not bool(np.all(np.isfinite(mu_c))):
+        return False
+    if isinstance(family, Poisson):
+        return bool(np.all(mu_c >= 0.0) and np.all(mu_c * max_weight <= 1e15))
+    if isinstance(family, NegativeBinomial):
+        theta = float(family.theta)
+        return bool(
+            np.all(mu_c >= 0.0)
+            and np.all(mu_c * max_weight <= 1e15)
+            and np.all(theta / (mu_c + theta) > 0.0)
+        )
+    if isinstance(family, Tweedie):
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            lam = np.power(mu_c, 2.0 - family.p) * max_weight / max(phi * (2.0 - family.p), 1e-300)
+        return bool(np.all(mu_c > 0.0) and np.all(np.isfinite(lam)) and np.all(lam <= 1e15))
+    if isinstance(family, Binomial):
+        return bool(np.all((mu_c >= 0.0) & (mu_c <= 1.0)))
+    return bool(np.all(np.abs(mu_c) * max_weight <= 1e150))
 
 
 def glm_null_replicates(
@@ -1062,12 +1096,14 @@ def glm_null_replicates(
         if uncertain
         else None
     )
+    coef_rng = np.random.default_rng(coefficient_stream)
+    coef_frame = offset_frame(model, X, rows._input_offset) if uncertain else None
     shifts = (
         _coefficient_shifts(
             model,
-            offset_frame(model, X, rows._input_offset),
+            coef_frame,
             count,
-            np.random.default_rng(coefficient_stream),
+            coef_rng,
             None if ratios is None else np.sqrt(ratios),
         )
         if uncertain
@@ -1095,10 +1131,43 @@ def glm_null_replicates(
     totals_rng = np.random.default_rng(total_stream)
     quantile = np.empty((count, rows.n_rows))
     totals = np.zeros((count, len(weights)))
+    max_weight = max(1.0, float(np.max(weights, initial=1.0)))
     for b in range(count):
-        eta = rows._input_eta if shifts is None else rows._input_eta + shifts[b]
-        mu = _replicate_mean(family, link, eta)
         ratio = 1.0 if ratios is None else float(ratios[b])
+        draw_phi = float(scale.phi) * ratio
+        if shifts is None:
+            eta = rows._input_eta
+            mu = _replicate_mean(family, link, eta)
+        else:
+            shift = shifts[b]
+            eta = rows._input_eta + shift
+            mu = _replicate_mean(family, link, eta)
+            if not _replicate_draw_valid(family, link, eta, mu, weights, max_weight, draw_phi):
+                valid = False
+                draw_scale = None if ratios is None else np.sqrt(ratios[b : b + 1])
+                for _ in range(32):
+                    shift_try = _coefficient_shifts(model, coef_frame, 1, coef_rng, draw_scale)[0]
+                    eta_try = rows._input_eta + shift_try
+                    mu_try = _replicate_mean(family, link, eta_try)
+                    if _replicate_draw_valid(
+                        family, link, eta_try, mu_try, weights, max_weight, draw_phi
+                    ):
+                        eta, mu, valid = eta_try, mu_try, True
+                        break
+                if not valid:
+                    step = 0.5
+                    for _ in range(64):
+                        eta_try = rows._input_eta + step * shift
+                        mu_try = _replicate_mean(family, link, eta_try)
+                        if _replicate_draw_valid(
+                            family, link, eta_try, mu_try, weights, max_weight, draw_phi
+                        ):
+                            eta, mu, valid = eta_try, mu_try, True
+                            break
+                        step *= 0.5
+                if not valid:
+                    eta = rows._input_eta
+                    mu = _replicate_mean(family, link, eta)
         drawn = _simulate_response(
             family,
             mu[rows.index],

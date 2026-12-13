@@ -398,13 +398,25 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
     ``_NULL_MAX_ITER`` points: Brent's method then takes over.
     """
     from superglm.distributions import clip_mu
+    from superglm.links import interior_eta, outside_eta_domain
     from superglm.solvers.irls_state import working_eta
+
+    outside = outside_eta_domain(link)
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
 
     def means(b):
         eta = working_eta(distribution, link, b + offset, weights)
+        if outside is not None:
+            bad = outside(eta)
+            if np.any(bad & carried):
+                return eta, None
+            if np.any(bad):
+                eta = np.where(bad, interior_eta(link), eta)
         return eta, clip_mu(link.inverse(eta), distribution)
 
     def deviance(mu):
+        if mu is None:
+            return np.inf
         value = weighted_row_sum(weights, distribution.deviance_unit, y, mu)
         return value if np.isfinite(value) else np.inf
 
@@ -412,6 +424,11 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
     accepted = accepted_sign = accepted_deviance = None
     for _ in range(_NULL_MAX_ITER):
         eta, mu = means(b)
+        if mu is None:
+            if accepted is None:
+                return None
+            b = 0.5 * (accepted + b)
+            continue
         dmu = link.deriv_inverse(eta)
         V = distribution.variance(mu)
         residual = weights * (y - mu)
@@ -443,7 +460,7 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
         if abs(step) * float(np.sum(weights * np.abs(dmu))) <= 1e-8 * float(
             np.sum(weights * np.abs(mu))
         ):
-            return b + step
+            return b if outside is not None and means(b + step)[1] is None else b + step
         b += step
         if np.isfinite(below) and np.isfinite(above) and not below < b < above:
             b = 0.5 * (below + above)
@@ -505,19 +522,31 @@ def _compute_null_mu(
 
     assert offset is not None
 
+    from superglm.links import declared_eta_domain, interior_eta, outside_eta_domain
     from superglm.solvers.irls_state import working_eta
 
+    outside = outside_eta_domain(link)
+    carried_mask = np.asarray(weights, dtype=np.float64) > 0.0
+
     def means(b: float) -> NDArray:
+        eta = working_eta(distribution, link, b + offset, weights)
+        if outside is not None:
+            bad = outside(eta)
+            if np.any(bad & carried_mask):
+                return np.full(len(y), np.nan, dtype=np.float64)
+            if np.any(bad):
+                eta = np.where(bad, interior_eta(link), eta)
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            return clip_mu(
-                link.inverse(working_eta(distribution, link, b + offset, weights)), distribution
-            )
+            return clip_mu(link.inverse(eta), distribution)
 
     def deviance(b: float) -> float:
-        value = weighted_row_sum(weights, distribution.deviance_unit, y, means(b))
+        mu = means(b)
+        if not np.all(np.isfinite(mu[carried_mask])):
+            return np.inf
+        value = weighted_row_sum(weights, distribution.deviance_unit, y, mu)
         return value if np.isfinite(value) else np.inf
 
-    carried = offset[weights > 0.0]
+    carried = offset[carried_mask]
     with np.errstate(divide="ignore", invalid="ignore"):
         eta_bar = float(link.link(np.atleast_1d(y_bar))[0])
     if not np.isfinite(eta_bar):
@@ -533,7 +562,23 @@ def _compute_null_mu(
             return means(b)
     centres = (eta_bar, -eta_bar) if isinstance(link, SqrtLink) else (eta_bar,)
     quantiles = np.quantile(carried, np.linspace(0.0, 1.0, 5))
-    points = np.concatenate([[start]] + [centre - quantiles for centre in centres])
+    extra_pts: list[NDArray] = [np.array([start], dtype=np.float64)]
+    declared = declared_eta_domain(link)
+    if (
+        declared is not None
+        and np.isfinite(declared[0])
+        and np.isfinite(declared[1])
+        and carried.size
+    ):
+        extra_pts.append(
+            np.array(
+                [
+                    0.5 * (declared[0] + declared[1])
+                    - 0.5 * (float(np.min(carried)) + float(np.max(carried)))
+                ]
+            )
+        )
+    points = np.concatenate(extra_pts + [centre - quantiles for centre in centres])
     bracket = _null_bracket(deviance, points[np.isfinite(points)])
     if bracket is not None:
         b, converged = _null_brent(deviance, bracket)
