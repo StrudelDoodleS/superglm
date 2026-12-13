@@ -394,6 +394,96 @@ def _safe_nonneg_fsum(values: NDArray) -> float:
         return math.inf
 
 
+def _shewchuk_add_f64(partials: list[float], x: float) -> None:
+    """Insert ``x`` into non-overlapping exact float64 expansion ``partials`` (Shewchuk 1997)."""
+    if x == 0.0:
+        return
+    i = 0
+    for y in partials:
+        if abs(x) < abs(y):
+            x, y = y, x
+        hi = x + y
+        lo = y - (hi - x)
+        if lo != 0.0:
+            partials[i] = lo
+            i += 1
+        x = hi
+    if x != 0.0:
+        partials[i:] = [x]
+    else:
+        del partials[i:]
+
+
+def _deflate_fsum_f64(partials: list[float], vals: list[float]) -> None:
+    """Extract the exact float64 expansion of ``sum(vals)`` into ``partials`` via ``math.fsum``."""
+    while vals:
+        s = math.fsum(vals)
+        if s == 0.0:
+            return
+        if not math.isfinite(s):
+            partials[:] = [s]
+            return
+        _shewchuk_add_f64(partials, s)
+        vals.append(-s)
+
+
+def _retired_scaled_decided(retired: list[tuple[float, int]], max_rem_e: int) -> bool:
+    """Whether ``retired`` already determines the correctly rounded sum above ``max_rem_e``."""
+    if not retired:
+        return False
+    top_e = max(e for _, e in retired)
+    if top_e - max_rem_e <= 120:
+        return False
+    floor_e = top_e - 900
+    vals = [math.ldexp(m, e - top_e) for m, e in retired if e >= floor_e]
+    s = math.fsum(vals)
+    if s == 0.0:
+        return False
+    _m_s, e_s = math.frexp(s)
+    if (top_e + e_s) - max_rem_e <= 120:
+        return False
+    vals.append(-s)
+    r = math.fsum(vals)
+    if r == 0.0:
+        return True
+    m_r, e_r = math.frexp(r)
+    return not (abs(e_s - e_r) in (53, 54) and abs(m_r) == 0.5)
+
+
+def _collapse_scaled_expansion(comps: list[tuple[float, int]]) -> tuple[float, int]:
+    """Round an exact ``(mantissa, exp)`` expansion to one correctly rounded ``(m, e)``."""
+    if not comps:
+        return 0.0, 0
+    comps_sorted = sorted(comps, key=lambda pair: pair[1], reverse=True)
+    top_e = comps_sorted[0][1]
+    floor_e = top_e - 900
+    vals = [math.ldexp(m, e - top_e) for m, e in comps_sorted if e >= floor_e]
+    tail = [pair for pair in comps_sorted if pair[1] < floor_e]
+    if tail:
+        head_s = math.fsum(vals)
+        if head_s == 0.0:
+            return _collapse_scaled_expansion(tail)
+        _mh, de_h = math.frexp(head_s)
+        if (top_e + de_h) - tail[0][1] <= 120:
+            head_partials: list[float] = []
+            _deflate_fsum_f64(head_partials, list(vals))
+            merged = [
+                (math.frexp(x)[0], top_e + math.frexp(x)[1]) for x in head_partials if x != 0.0
+            ]
+            merged.extend(tail)
+            return _collapse_scaled_expansion(merged)
+        tm, _te = _collapse_scaled_expansion(tail)
+        if tm != 0.0:
+            vals.append(math.copysign(math.ldexp(1.0, max(de_h - 100, -1000)), tm))
+    s = math.fsum(vals)
+    if s == 0.0:
+        if tail:
+            return _collapse_scaled_expansion(tail)
+        return 0.0, 0
+    m_s, de_s = math.frexp(s)
+    return m_s, top_e + de_s
+
+
 def _fsum_scaled_terms(vals: NDArray, exps: NDArray) -> tuple[float, int]:
     """Exact permutation-invariant ``sum(vals * 2**exps)`` as ``(mantissa, exp)`` in float64."""
     nz = vals != 0.0
@@ -407,31 +497,41 @@ def _fsum_scaled_terms(vals: NDArray, exps: NDArray) -> tuple[float, int]:
     m_s = m_in[order]
     e_s = e_in[order]
     n_nz = int(m_s.size)
+    retired: list[tuple[float, int]] = []
+    carry: list[tuple[float, int]] = []
     idx = 0
-    acc_m = 0.0
-    acc_e = 0
     while idx < n_nz:
         cur_e = int(e_s[idx])
-        if acc_m != 0.0:
-            if acc_e - cur_e > 850:
-                break
-            win_e = max(cur_e, acc_e)
-            chunk = [math.ldexp(acc_m, acc_e - win_e)]
-        else:
-            win_e = cur_e
-            chunk = []
-        floor_e = win_e - 850
+        active_carry: list[tuple[float, int]] = []
+        for pair in carry:
+            if pair[1] > cur_e + 700:
+                retired.append(pair)
+            else:
+                active_carry.append(pair)
+        max_rem_e = max(cur_e, max((e for _, e in active_carry), default=cur_e))
+        if _retired_scaled_decided(retired, max_rem_e):
+            carry = active_carry
+            break
+        win_e = max_rem_e
+        floor_e = win_e - 800
+        partials: list[float] = []
+        carry_below: list[tuple[float, int]] = []
+        chunk: list[float] = []
+        for m_c, e_c in active_carry:
+            if e_c >= floor_e:
+                chunk.append(math.ldexp(m_c, e_c - win_e))
+            else:
+                carry_below.append((m_c, e_c))
         while idx < n_nz and int(e_s[idx]) >= floor_e:
             chunk.append(math.ldexp(float(m_s[idx]), int(e_s[idx]) - win_e))
             idx += 1
-        s = math.fsum(chunk)
-        if s == 0.0:
-            acc_m = 0.0
-            acc_e = 0
-        else:
-            acc_m, de = math.frexp(s)
-            acc_e = win_e + de
-    return acc_m, acc_e
+        _deflate_fsum_f64(partials, chunk)
+        carry = carry_below
+        for x in partials:
+            if x != 0.0:
+                m_x, de_x = math.frexp(x)
+                carry.append((m_x, win_e + de_x))
+    return _collapse_scaled_expansion(retired + carry)
 
 
 def _weighted_median_canonical(values: NDArray, weights: NDArray) -> float:
@@ -540,13 +640,50 @@ def _gaussian_sqrt_stationary_u(
         scales.add(d0 - d1)
 
     def _scaled_ldexp(m: float, e: int) -> float:
-        if m == 0.0 or e < -1074:
+        # Terms more than 250 binades below the dominant scale cannot affect O(1)
+        # companion eigenvalues and would overflow companion-matrix normalization.
+        if m == 0.0 or e < -250:
             return 0.0
         if e > 1023:
             return math.copysign(math.inf, m)
         return math.ldexp(m, e)
 
+    def _full_cubic_accept(u_val: float) -> bool:
+        """Verify residual and non-negative curvature on the unscaled original cubic."""
+        if not math.isfinite(u_val):
+            return False
+        if u_val == 0.0:
+            return mc0 == 0.0 and mc1 >= 0.0
+        mu, eu = math.frexp(u_val)
+        mu2 = mu * mu
+        mu3 = mu2 * mu
+        p_vals = np.array([mc3 * mu3, mc2 * mu2, mc1 * mu, mc0], dtype=np.float64)
+        p_exps = np.array([ec3 + 3 * eu, ec2 + 2 * eu, ec1 + eu, ec0], dtype=np.int32)
+        pm, pe = _fsum_scaled_terms(p_vals, p_exps)
+        ps_m, ps_e = _fsum_scaled_terms(np.abs(p_vals), p_exps)
+        if not (math.isfinite(pm) and math.isfinite(ps_m)):
+            return False
+        if ps_m > 0.0 and pm != 0.0:
+            rel_e = pe - ps_e
+            if rel_e > -16 or (rel_e >= -60 and abs(math.ldexp(pm, rel_e)) > 1e-5 * ps_m):
+                return False
+        dp_vals = np.array([3.0 * mc3 * mu2, 2.0 * mc2 * mu, mc1], dtype=np.float64)
+        dp_exps = np.array([ec3 + 2 * eu, ec2 + eu, ec1], dtype=np.int32)
+        dpm, dpe = _fsum_scaled_terms(dp_vals, dp_exps)
+        dps_m, dps_e = _fsum_scaled_terms(np.abs(dp_vals), dp_exps)
+        if not (math.isfinite(dpm) and math.isfinite(dps_m)):
+            return False
+        if dps_m > 0.0 and dpm < 0.0:
+            rel_de = dpe - dps_e
+            if rel_de > -40 or (
+                rel_de >= -80 and math.ldexp(dpm, rel_de) < -64.0 * _FLOAT64.eps * dps_m
+            ):
+                return False
+        return True
+
     raw_roots: list[float] = []
+    if _full_cubic_accept(0.0):
+        raw_roots.append(0.0)
     for s_exp in sorted(scales):
         exps_s = [
             0,
@@ -562,50 +699,45 @@ def _gaussian_sqrt_stationary_u(
         if not all(math.isfinite(c) for c in (p3, p2, p1, p0)):
             continue
         coeffs = np.array([p3, p2, p1, p0], dtype=np.float64)
-        if not np.any(coeffs != 0.0):
+        nz_pos = np.flatnonzero(coeffs != 0.0)
+        if nz_pos.size < 2:
+            continue
+        sub_coeffs = coeffs[int(nz_pos[0]) :]
+        if sub_coeffs.size < 2:
+            continue
+        lead_exp = math.frexp(abs(float(sub_coeffs[0])))[1]
+        rest_max = float(np.max(np.abs(sub_coeffs[1:])))
+        if rest_max > 0.0 and math.frexp(rest_max)[1] - lead_exp > 250:
             continue
         try:
-            roots = np.roots(coeffs)
-        except np.linalg.LinAlgError:
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                roots = np.roots(sub_coeffs)
+        except (np.linalg.LinAlgError, FloatingPointError):
             continue
         for z in roots:
             if abs(float(z.imag)) > 1e-6 * max(1.0, abs(float(z.real))):
                 continue
             t = float(z.real)
-            for _ in range(8):
-                p_val = ((p3 * t + p2) * t + p1) * t + p0
-                dp_val = (3.0 * p3 * t + 2.0 * p2) * t + p1
-                if not (math.isfinite(p_val) and math.isfinite(dp_val)) or dp_val == 0.0:
-                    break
-                dt = p_val / dp_val
-                t_next = t - dt
-                if not math.isfinite(t_next):
-                    break
-                t = t_next
-                if abs(dt) <= 4.0 * _FLOAT64.eps * max(1.0, abs(t)):
-                    break
-            p_final = ((p3 * t + p2) * t + p1) * t + p0
-            p_scale = abs(p3 * t * t * t) + abs(p2 * t * t) + abs(p1 * t) + abs(p0)
-            if not math.isfinite(p_final) or (p_scale > 0.0 and abs(p_final) > 1e-5 * p_scale):
-                continue
-            dp_final = (3.0 * p3 * t + 2.0 * p2) * t + p1
-            dp_scale = 3.0 * abs(p3 * t * t) + 2.0 * abs(p2 * t) + abs(p1)
-            if not math.isfinite(dp_final) or (
-                dp_scale > 0.0 and dp_final < -64.0 * _FLOAT64.eps * dp_scale
-            ):
-                continue
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                for _ in range(8):
+                    p_val = ((p3 * t + p2) * t + p1) * t + p0
+                    dp_val = (3.0 * p3 * t + 2.0 * p2) * t + p1
+                    if not (math.isfinite(p_val) and math.isfinite(dp_val)) or dp_val == 0.0:
+                        break
+                    dt = p_val / dp_val
+                    t_next = t - dt
+                    if not math.isfinite(t_next):
+                        break
+                    t = t_next
+                    if abs(dt) <= 4.0 * _FLOAT64.eps * max(1.0, abs(t)):
+                        break
             try:
                 u = math.ldexp(t, s_exp) if s_exp else t
             except OverflowError:
                 continue
-            if math.isfinite(u):
+            if _full_cubic_accept(u):
                 raw_roots.append(u)
-    raw_roots.sort()
-    out: list[float] = []
-    for u in raw_roots:
-        if not out or abs(u - out[-1]) > 1e-12 * max(abs(u), abs(out[-1])):
-            out.append(u)
-    return tuple(out)
+    return tuple(sorted(set(raw_roots)))
 
 
 def interior_start_intercept(
@@ -618,6 +750,8 @@ def interior_start_intercept(
     *,
     y: NDArray | None = None,
     base_eta: NDArray | None = None,
+    add_offset: NDArray | None = None,
+    has_features: bool = False,
 ) -> float:
     """An intercept that puts a starting state inside the mean space and the link's domain.
 
@@ -654,12 +788,19 @@ def interior_start_intercept(
     carried = eta[pos_mask]
     use_base = base_eta is not None
     base_arr = np.asarray(base_eta, dtype=np.float64) if base_eta is not None else eta
-    base_carried = base_arr[pos_mask]
+    add_off_arr = np.asarray(add_offset, dtype=np.float64) if add_offset is not None else None
+    base_carried = (
+        (base_arr + add_off_arr)[pos_mask] if add_off_arr is not None else base_arr[pos_mask]
+    )
     bounds = pair.bounded_eta_range
     y_arr = np.asarray(y, dtype=np.float64) if y is not None else None
 
     def _cand_eta(val: float) -> NDArray:
-        return base_arr + val if use_base else eta + val
+        if use_base:
+            if add_off_arr is not None:
+                return (val + base_arr) + add_off_arr
+            return base_arr + val
+        return eta + val
 
     def _cand_intercept(val: float) -> float:
         return float(val) if use_base else float(intercept) + float(val)
@@ -721,9 +862,12 @@ def interior_start_intercept(
         b_hi = float(bounds[1]) - cur_hi
         mid = 0.5 * b_lo + 0.5 * b_hi
         out = [mid]
-        for nb in (float(np.nextafter(mid, np.inf)), float(np.nextafter(mid, -np.inf))):
-            if nb != mid and math.isfinite(nb):
-                out.append(nb)
+        for direction in (np.inf, -np.inf):
+            nb = mid
+            for _ in range(2):
+                nb = float(np.nextafter(nb, direction))
+                if nb != mid and math.isfinite(nb) and nb not in out:
+                    out.append(nb)
         return out
 
     def _gaussian_shift_invariant_start(cur_bottom: float, cur_top: float) -> float | None:
@@ -882,7 +1026,7 @@ def interior_start_intercept(
                 if not usable:
                     continue
                 if not clipped and dev_val <= sat_cap:
-                    tier = 0 if not dead_deriv else 1
+                    tier = 0 if (not has_features or not dead_deriv) else 1
                 else:
                     tier = 2
                 if tier > best_tier:

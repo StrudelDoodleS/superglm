@@ -1887,22 +1887,25 @@ class TestDeviance:
         assert rescaled_deviance == pytest.approx(reference_deviance, rel=gamma(n), abs=0.0)
         np.testing.assert_allclose(rescaled, reference, rtol=np.sqrt(np.finfo(float).eps), atol=0.0)
 
+    @pytest.mark.pins_behaviour
     def test_constant_response_null_within_eight_ulps_is_the_exact_null(self):
-        """The 8-ulp exact-null branch of ``_explained_deviance``, both ways.
+        """Pin the 8-ulp exact-null branch of ``_explained_deviance``, both ways.
 
         A constant response under a constant offset still reaches it: the
-        null intercept ``0.3 - 0.1`` plus the offset rounds a few ulps from
-        0.3, so the null deviance is roundoff-positive and the convention
-        must read the null as exact (explained 0).  A null mean 16 ulps away
-        is outside the convention and keeps the ratio.  Mutations:
-        ``numerically_exact`` forced False fails the first two asserts,
-        forced True the last.
+        null intercept ``0.3 - 1.0`` plus the offset rounds 1 ulp from 0.3
+        (``(-0.7) + 1.0 == 0.30000000000000004`` in IEEE binary64, whereas
+        ``(0.3 - 0.1) + 0.1 == 0.3`` is exact once the constant-offset path
+        uses the compensated weighted mean), so the null deviance is
+        roundoff-positive and the convention must read the null as exact
+        (explained 0).  A null mean 16 ulps away is outside the convention
+        and keeps the ratio.  Mutations: ``numerically_exact`` forced False
+        fails the first two asserts, forced True the last.
         """
         from superglm._utils import _explained_deviance
 
         X = pd.DataFrame({"x": np.linspace(-1.0, 1.0, 41)})
         y = np.full(len(X), 0.3)
-        offset = np.full(len(X), 0.1)
+        offset = np.full(len(X), 1.0)
         model = SuperGLM(
             family="gaussian",
             selection_penalty=0.0,

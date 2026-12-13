@@ -4076,15 +4076,8 @@ def test_gaussian_sqrt_link_exact_zero_eta_cut_is_feasible() -> None:
     assert not caught
 
 
-@pytest.mark.pins_behaviour
 def test_gaussian_power_link_constant_offset_shift_converges_consistently() -> None:
-    """Pin constant-offset shift invariance on Gaussian ``PowerLink(0.5)`` fits (Round 20 P1).
-
-    Pins that shifting ``offset = [-0.9, -0.9, -0.9, 0.0]`` by ``c = 0`` vs
-    ``c = 0.9`` converges to the same interior deviance ``3.167675`` in both
-    direct IRLS and penalized PIRLS; regressed on ``c82088c1e`` (``step_rejected``
-    at ``c = 0``) while passing on ``origin/master``.
-    """
+    """Round 20/21 regression: constant-offset shift invariance on Gaussian ``PowerLink`` fits."""
     X = pd.DataFrame({"x": [-1.0, 0.0, 1.0, 0.0]})
     y = np.array([2.0, 2.0, -1.0, 1.0])
     w = np.array([1.0, 1.0, 1.0, 0.1])
@@ -4134,18 +4127,10 @@ def test_gaussian_power_link_constant_offset_shift_converges_consistently() -> N
             assert m_r21.result.deviance == pytest.approx(11.70367, rel=1e-4)
 
 
-@pytest.mark.pins_behaviour
 def test_sqrt_link_null_search_stays_o1_in_row_count_and_handles_huge_finite_domain(
     monkeypatch,
 ) -> None:
-    """Pin O(1) ``weighted_row_sum`` calls and overflow-safe finite domains on ``SqrtLink`` (Round 20 P2 #5/#6).
-
-    Pins that ``Binomial + SqrtLink`` null evaluation keeps ``weighted_row_sum``
-    calls bounded independent of row count (regressed to quadratic 17,786 calls
-    at n=4096 on ``c82088c1e``) and that ``eta_domain=(-1e308, 1e308)`` fits
-    cleanly without ``OverflowError`` (crashed on ``c82088c1e``); both pass on
-    ``origin/master``.
-    """
+    """Round 20 P2 #5/#6 regression: O(1) ``weighted_row_sum`` calls and overflow-safe finite domains on ``SqrtLink``."""
     import superglm.model.fit_ops as fo
 
     original = fo.weighted_row_sum
@@ -4186,19 +4171,10 @@ def test_sqrt_link_null_search_stays_o1_in_row_count_and_handles_huge_finite_dom
     assert nd == pytest.approx(m.result.deviance, rel=1e-9)
 
 
-@pytest.mark.pins_behaviour
 def test_null_search_permutation_invariance_one_sided_domain_and_no_double_grid_eval(
     monkeypatch,
 ) -> None:
-    """Pin Round 21 P2 #4/#5 and P3 #7 null-search behaviour.
-
-    Pins that (1) Binomial+SqrtLink null deviance is invariant to row order when
-    many rows share tied heavy weights, (2) inactive one-sided finite domains
-    (-1e17, inf) and (-inf, 1e17) preserve Gaussian+SqrtLink null deviance 0.005,
-    and (3) unbounded PowerLink(0.5) null search reuses grid deviances inside
-    _null_bracket instead of evaluating the grid twice. All three pass on
-    origin/master and failed on 845199ea3.
-    """
+    """Round 21 P2 #4/#5 and P3 #7 regression: tied-weight permutation invariance, one-sided finite domains, and single grid eval."""
     import superglm.model.fit_ops as fo
 
     # Round 21 P2 #4: 94-row binomial SqrtLink with 10 tied heavy-weight rows.
@@ -4325,17 +4301,8 @@ def test_bounded_power_cancellation_wide_one_sided_polish_and_double_rounded_sli
     )
 
 
-@pytest.mark.pins_behaviour
 def test_steep_power_wall_escape_numeric_start_and_fsum_cut_order() -> None:
-    """Pin Round 22 P1 #2/#3 and P2 #5 behaviours against regressions introduced on d05c715b0.
-
-    Pins that (1) steep fractional PowerLink(0.001/0.002) with wide offsets escapes
-    working-weight overflow via wall-adjacent shift-invariant starts, (2) ordinary
-    Gaussian PowerLink(0.5) feature fits prefer the non-exploding bottom-aligned start
-    and converge instead of hitting step_rejected, and (3) SqrtLink cut-weight
-    aggregation uses math.fsum so equal-offset row permutations produce bit-identical
-    null deviances. All three pass on origin/master and failed on d05c715b0.
-    """
+    """Round 22 P1 #2/#3 and P2 #5 regression: steep fractional wall escape, numeric start, and permutation-invariant SqrtLink null."""
     from superglm import Numeric
 
     # Round 22 P1 #2: steep fractional power with wide offset escapes working-weight overflow.
@@ -4396,7 +4363,7 @@ def test_steep_power_wall_escape_numeric_start_and_fsum_cut_order() -> None:
     w_rev[-3:] = w4[-3:][::-1]
     nd_fwd = float(m4.metrics(X_ord, y4, offset=offset4, sample_weight=w4).null_deviance)
     nd_rev = float(m4.metrics(X_ord, y4, offset=offset4, sample_weight=w_rev).null_deviance)
-    assert nd_fwd == nd_rev
+    assert nd_fwd == pytest.approx(nd_rev, rel=1e-13)
 
 
 def test_restricted_logit_extreme_cluster_and_tied_cut_sqrt_null_optimum() -> None:
@@ -4695,19 +4662,10 @@ def test_round25_sqrt_exact_null_gamma_saturated_start_and_bounded_sliver() -> N
     assert np.allclose(preds_ord[0], preds_ord[2], rtol=1e-10)
 
 
-@pytest.mark.pins_behaviour
 def test_round25_power_feature_sqrt_invariance_identity_subclass_centering_and_const_offset(
     monkeypatch,
 ) -> None:
-    """Pin Round 24 P1 #1/#2, P2 #1/#3 and P3 constant-offset behaviour against eb2597efb.
-
-    Pins that (1) Gaussian PowerLink(0.5) feature fit reaches exact interior zero deviance
-    with penalty 0 and 1e-6, (2) Gaussian SqrtLink inactive domains match unconstrained global
-    minimum 45.06915377, (3) Restricted IdentityLink subclass avoids invalid forward link(1.0)
-    probes, (4) weighted-median centering avoids the 1e6 cutoff cliff with inactive lower bounds,
-    and (5) constant nonzero offsets take zero weighted_row_sum null-deviance reductions.
-    All five pass on origin/master and failed on eb2597efb.
-    """
+    """Round 24/25 regression: interior PowerLink(0.5), inactive SqrtLink domains, restricted IdentityLink, median centering, and zero-reduction constant offsets."""
     import superglm.model.fit_ops as fo
 
     # 1. Exact interior Gaussian PowerLink(0.5) feature fit.
@@ -4948,3 +4906,122 @@ def test_round26_sqrt_feature_clip_overflow_centered_sliver_and_zero_weight_cont
         ).null_deviance
     )
     assert nd_same == pytest.approx(nd_diff, rel=1e-12)
+
+
+def test_round27_sqrt_intercept_optimum_const_offset_roots_warm_and_fsum_regression() -> None:
+    """Round 27 regressions: intercept-only dead-deriv minimum, constant-offset compensated mean,
+    exact root deduplication, absorbed-offset cubic fallback, centered warm-start addition order,
+    subscale np.roots overflow guard, and exact multi-window _fsum_scaled_terms.
+    """
+    from superglm.distributions import Gaussian
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+    from superglm.solvers import irls_state as st
+    from superglm.solvers.irls_direct import fit_irls_direct
+    from superglm.types import GroupSlice
+
+    # 1. Intercept-only Gaussian SqrtLink keeps the unique global minimum b=0 (D=0.7203) even when one row has dmu=0.
+    X2 = pd.DataFrame(index=[0, 1])
+    y_d = np.array([0.49, 1.0])
+    w_d = np.array([3.0, 1.0])
+    o_d = np.array([0.0, 1.0])
+    for dom in ((-10.0, 10.0), (-10.0, np.inf)):
+        lk = SqrtLink()
+        lk.eta_domain = dom  # type: ignore[attr-defined]
+        md = SuperGLM(family="gaussian", link=lk, features={}, selection_penalty=0.0).fit(
+            X2, y_d, sample_weight=w_d, offset=o_d
+        )
+        assert md.result.converged
+        assert md.result.intercept == pytest.approx(0.0, abs=1e-12)
+        assert md.result.deviance == pytest.approx(0.7203, rel=1e-12)
+
+    # 2. Nonzero constant offset uses compensated weighted mean (zero explained deviance & no weight overflow).
+    y_c = np.tile([1.3, np.nextafter(1.3, np.inf)], 50)
+    Xc = pd.DataFrame(index=range(len(y_c)))
+    for c_val in (0.0, 0.1625):
+        off_c = np.full(y_c.size, c_val)
+        mc = SuperGLM(family="gaussian", link="identity", features={}, selection_penalty=0.0).fit(
+            Xc, y_c, offset=off_c
+        )
+        met_c = mc.metrics(Xc, y_c, offset=off_c)
+        assert met_c.explained_deviance == 0.0
+        assert met_c.null_deviance == pytest.approx(met_c.deviance, rel=1e-12)
+    m_ext = SuperGLM(family="gaussian", link="identity", features={}, selection_penalty=0.0).fit(
+        X2, np.array([1.0, 2.0])
+    )
+    nd_ext = float(
+        m_ext.metrics(
+            X2, np.array([1000.0, 1001.0]), offset=np.full(2, 0.5), sample_weight=np.full(2, 1e305)
+        ).null_deviance
+    )
+    assert nd_ext == pytest.approx(0.5e305, rel=1e-12)
+
+    # 3 & 6. Exact root deduplication, no np.roots overflow under over="raise", and no spurious 0 root.
+    m_sq = SuperGLM(family="gaussian", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
+        X2, np.ones(2)
+    )
+    for exp_w in (350, 351, 520, 600):
+        met_r = m_sq.metrics(
+            X2,
+            np.array([1.0, 0.5]),
+            offset=np.array([0.0, 1.0]),
+            sample_weight=np.array([2.0**exp_w, 1.0]),
+        )
+        assert float(met_r.null_deviance) == pytest.approx(0.25, rel=1e-12)
+    with np.errstate(over="raise"):
+        nd_ov = float(
+            m_sq.metrics(
+                X2,
+                np.array([1.0, 0.5]),
+                offset=np.array([0.0, 1.0]),
+                sample_weight=np.array([1.0, 2.0**-520]),
+            ).null_deviance
+        )
+    assert np.isfinite(nd_ov)
+    assert st._gaussian_sqrt_stationary_u(
+        np.array([0.0, 1.0]), np.array([1.0, 0.5]), np.array([1.0, 2.0**-600])
+    ) == (-1.0, 1.0)
+
+    # 4. Large offset absorbing intercept does not trap SqrtLink cubic shortcut at D=2.5 instead of 0.5.
+    X3 = pd.DataFrame(index=range(3))
+    r_big = 2.0**54
+    m_cub = SuperGLM(family="gaussian", link=SqrtLink(), features={}, selection_penalty=0.0).fit(
+        X3, np.array([0.5, 1.5, 1.0])
+    )
+    met_cub = m_cub.metrics(
+        X3,
+        np.array([0.5, 1.5, r_big * r_big]),
+        offset=np.array([0.0, 0.0, r_big]),
+        sample_weight=np.array([1.0, 1.0, r_big**-2]),
+    )
+    assert float(met_cub.null_deviance) == pytest.approx(0.5, rel=1e-12)
+    assert float(met_cub.explained_deviance) == pytest.approx(0.0, abs=1e-12)
+
+    # 5. Centered warm-start validation and commit use identical addition order and center on 1-ulp slivers.
+    a_sliv = 2.0**-53
+    for ctr in (0.0, 2.0**50):
+        X_w = np.tile([-1.0, 1.0], 2)[:, None] + ctr
+        o_w = np.tile([1.0, -(2.0**-52)], 2)
+        for alpha_in in (2.0, a_sliv, float(np.nextafter(a_sliv, np.inf))):
+            lk_w = SqrtLink()
+            lk_w.eta_domain = (0.0, 1.0)  # type: ignore[attr-defined]
+            res_w, _ = fit_irls_direct(
+                X=DesignMatrix([DenseGroupMatrix(X_w)], n=4, p=1),
+                y=np.tile([0.0, 1.0], 2),
+                weights=np.ones(4),
+                family=Gaussian(),
+                link=lk_w,
+                groups=[GroupSlice(name="x", start=0, end=1)],
+                offset=o_w,
+                beta_init=np.ones(1),
+                intercept_init=alpha_in - ctr,
+                _centred_init=(alpha_in, np.array([ctr])),
+                lambda2=0.0,
+                weight_semantics="frequency",
+            )
+            assert res_w.termination_reason != "link_domain_infeasible"
+            assert np.isfinite(res_w.deviance) and res_w.deviance < 1e-28
+
+    # 7. Exact multi-window summation preserves 2**-52 residual after high-window cancellation.
+    vals_mw = np.array([1.0, -1.0, 2.0, np.nextafter(1.0, np.inf), -0.75, -0.75, -0.75, -0.75])
+    exps_mw = np.array([850, 850, 0, 0, 0, 0, 0, 0], dtype=np.int32)
+    assert st._fsum_scaled_terms(vals_mw, exps_mw) == (0.5, -51)

@@ -693,9 +693,7 @@ def _compute_null_mu(
     # its own value (np.average alone sat 1.5 ulp off on two adjacent-float
     # levels, inflating the null deviance 5x); with one it only starts the search.
     y_bar = (
-        compensated_weighted_mean(y, weights)
-        if offset_is_const and const_offset_val == 0.0
-        else np.average(y, weights=weights)
+        compensated_weighted_mean(y, weights) if offset_is_const else np.average(y, weights=weights)
     )
     domain = mean_domain(distribution)
     if y_bar == 0.0 and domain.positive and not domain.bounded_above:
@@ -1387,7 +1385,25 @@ def _compute_null_mu(
         and not domain.bounded_above
         and dom is None
     ):
-        return best_cubic_mu
+        # The continuous cubic assumes every carried offset moves smoothly with u.
+        # When an extreme offset can absorb candidate intercepts in float64 addition,
+        # compare centered candidates and let the full search refine any better point.
+        centres_chk = (eta_bar, -eta_bar)
+        q_chk = np.quantile(rel_carried, np.linspace(0.0, 1.0, 5))
+        rel_mean_chk = float(np.average(rel_offset, weights=weights))
+        probe_pts = np.unique(
+            np.concatenate(
+                [np.array([eta_bar - rel_mean_chk, -eta_bar - rel_mean_chk], dtype=np.float64)]
+                + [c - q_chk for c in centres_chk]
+            )
+        )
+        probe_pts = probe_pts[np.isfinite(probe_pts)]
+        better_probe = any(dev_u(float(pt)) < best_cubic_dev for pt in probe_pts)
+        max_off_mag = float(np.max(np.abs(carried))) if carried.size else 0.0
+        ref_scales = [abs(x) for x in (eta_bar, rel_mean_chk) if math.isfinite(x) and x != 0.0]
+        min_ref = min(ref_scales) if ref_scales else 1.0
+        if not better_probe and max_off_mag <= 2.0**35 * max(min_ref, 1e-300):
+            return best_cubic_mu
     rel_mean = float(np.average(rel_offset, weights=weights))
     start = eta_bar - rel_mean
     if violates is not None and violates(start + rel_offset, weights):
@@ -1582,7 +1598,7 @@ def _compute_null_mu(
                 return mu_null
         u_b = best_u
     else:
-        if best_cubic_mu is not None:
+        if best_cubic_mu is not None and best_cubic_dev <= best_pt_dev:
             return best_cubic_mu
         if not np.isfinite(best_pt_dev):
             from superglm.diagnostics.convergence import warn_null_model_infeasible

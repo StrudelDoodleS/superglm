@@ -1182,6 +1182,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 level=intercept,
                 y=self.y,
                 base_eta=base_eta,
+                has_features=bool(p > 0),
             )
             interior = interior_start(dm, offset, weights, family, link, beta, start_intercept)
             if interior is not None:
@@ -1199,14 +1200,40 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # cancelling X beta against the raw intercept.
             _centred_init = self._centred_init
             is_centred_warm = _centred_init is not None and np.shape(_centred_init[1]) == beta.shape
-            warm_alpha = 0.0
-            warm_centre_arr: NDArray | None = None
-            if is_centred_warm:
-                assert _centred_init is not None
-                warm_alpha = float(_centred_init[0])
-                warm_centre_arr = np.asarray(_centred_init[1], dtype=np.float64)
-                base_eta_warm = centred_matvec(dm, beta, warm_centre_arr) + offset
-                start_eta = warm_alpha + base_eta_warm
+            if (
+                _state_center is None
+                and not _use_structured
+                and hasattr(dm, "group_matrices")
+                and (is_centred_warm or np.any(beta))
+            ):
+                _state_center = prior_weighted_centre(dm, weights)
+            use_centred_eval = is_centred_warm or (
+                _state_center is not None and _state_center.shape == beta.shape and np.any(beta)
+            )
+            eval_centre: NDArray | None = None
+            eval_alpha = float(intercept)
+            if use_centred_eval:
+                if is_centred_warm:
+                    assert _centred_init is not None
+                    warm_alpha = float(_centred_init[0])
+                    warm_centre_arr = np.asarray(_centred_init[1], dtype=np.float64)
+                    eval_centre = (
+                        _state_center
+                        if (_state_center is not None and _state_center.shape == beta.shape)
+                        else warm_centre_arr
+                    )
+                    eval_alpha = warm_alpha + (
+                        0.0
+                        if eval_centre is warm_centre_arr
+                        else math.fsum((eval_centre - warm_centre_arr) * beta)
+                    )
+                else:
+                    assert _state_center is not None
+                    eval_centre = _state_center
+                    eval_alpha = float(intercept) + math.fsum(eval_centre * beta)
+                x_centred_warm = centred_matvec(dm, beta, eval_centre)
+                # Evaluate in the exact addition order and centre used at commit.
+                start_eta = (eval_alpha + x_centred_warm) + offset
             else:
                 base_eta_warm = dm.matvec(beta) + offset if np.any(beta) else offset
                 start_eta = intercept + base_eta_warm
@@ -1216,17 +1243,19 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                     link,
                     start_eta,
                     weights,
-                    warm_alpha if is_centred_warm else intercept,
+                    eval_alpha if use_centred_eval else intercept,
                     level=coefficient_initial_intercept(
                         distribution=family, link=link, y=self.y, sample_weight=weights
                     ),
                     y=self.y,
-                    base_eta=base_eta_warm,
+                    base_eta=x_centred_warm if use_centred_eval else base_eta_warm,
+                    add_offset=offset if use_centred_eval else None,
+                    has_features=bool(p > 0),
                 )
-                if is_centred_warm:
-                    assert warm_centre_arr is not None
-                    self._centred_init = (new_anchor, warm_centre_arr)
-                    intercept = new_anchor - math.fsum(warm_centre_arr * beta)
+                if use_centred_eval:
+                    assert eval_centre is not None
+                    self._centred_init = (new_anchor, eval_centre)
+                    intercept = new_anchor - math.fsum(eval_centre * beta)
                     self._centred_init_intercept = intercept
                 else:
                     intercept = new_anchor
