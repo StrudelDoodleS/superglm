@@ -281,8 +281,8 @@ def _open_refresh_prs(repo: str | None, base_branch: str, pr_branch: str) -> lis
     return [pr for pr in prs if not pr.get("isCrossRepository", True)]
 
 
-def _remote_branch_durations(pr_branch: str, rel_path: str) -> dict[str, float] | None:
-    """Read ``rel_path`` from ``origin/<pr_branch>`` if fetchable and valid JSON, else None."""
+def _remote_branch_state(pr_branch: str, rel_path: str) -> tuple[str, dict[str, float] | None]:
+    """Fetch ``origin/<pr_branch>`` once and return ``(remote_sha, parsed_durations_or_none)``."""
     fetched = subprocess.run(
         [
             "git",
@@ -297,21 +297,92 @@ def _remote_branch_durations(pr_branch: str, rel_path: str) -> dict[str, float] 
         cwd=ROOT,
     )
     if fetched.returncode != 0:
-        return None
+        return "", None
+    rev = subprocess.run(
+        ["git", "rev-parse", f"refs/remotes/origin/{pr_branch}"],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    if rev.returncode != 0:
+        return "", None
+    remote_sha = rev.stdout.strip()
     shown = subprocess.run(
-        ["git", "show", f"origin/{pr_branch}:{rel_path}"],
+        ["git", "show", f"{remote_sha}:{rel_path}"],
         check=False,
         capture_output=True,
         text=True,
         cwd=ROOT,
     )
     if shown.returncode != 0:
-        return None
+        return remote_sha, None
     try:
         data = json.loads(shown.stdout)
     except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
+        return remote_sha, None
+    return remote_sha, (data if isinstance(data, dict) else None)
+
+
+def _remote_branch_durations(pr_branch: str, rel_path: str) -> dict[str, float] | None:
+    """Read ``rel_path`` from ``origin/<pr_branch>`` if fetchable and valid JSON, else None."""
+    _, data = _remote_branch_state(pr_branch, rel_path)
+    return data
+
+
+def _fetch_base_commit(base_branch: str) -> str:
+    """Fetch ``origin/<base_branch>`` and return its commit SHA."""
+    subprocess.run(
+        [
+            "git",
+            "fetch",
+            "--no-tags",
+            "origin",
+            f"refs/heads/{base_branch}:refs/remotes/origin/{base_branch}",
+        ],
+        check=True,
+        cwd=ROOT,
+    )
+    return subprocess.run(
+        ["git", "rev-parse", f"refs/remotes/origin/{base_branch}"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    ).stdout.strip()
+
+
+def _verified_base_commit(base_branch: str) -> str:
+    """Fetch ``origin/<base_branch>`` and verify the checkout's ``HEAD`` matches it."""
+    base_commit = _fetch_base_commit(base_branch)
+    head_commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    ).stdout.strip()
+    if head_commit != base_commit:
+        raise RuntimeError(
+            f"refusing --open-pr: checkout HEAD ({head_commit[:12]}) does not match "
+            f"origin/{base_branch} ({base_commit[:12]}); check out origin/{base_branch} first"
+        )
+    return base_commit
+
+
+def _durations_at_commit(commit: str, rel_path: str) -> dict[str, float]:
+    """Read JSON duration manifest at ``commit:rel_path`` (or ``{}`` if absent)."""
+    shown = subprocess.run(
+        ["git", "show", f"{commit}:{rel_path}"],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    if shown.returncode != 0:
+        return {}
+    data = json.loads(shown.stdout)
+    return data if isinstance(data, dict) else {}
 
 
 def _remote_head_sha(branch: str) -> str:
@@ -375,6 +446,7 @@ def sync_refresh_pr(
     min_coverage: float | None = None,
     repo: str | None = None,
     base_branch: str = "master",
+    base_commit: str | None = None,
     pr_branch: str = PR_BRANCH,
     dry_run: bool = False,
     server_url: str = "https://github.com",
@@ -393,24 +465,16 @@ def sync_refresh_pr(
         else str(output_path)
     )
 
-    subprocess.run(
-        [
-            "git",
-            "fetch",
-            "--no-tags",
-            "origin",
-            f"refs/heads/{base_branch}:refs/remotes/origin/{base_branch}",
-        ],
-        check=True,
-        cwd=ROOT,
-    )
-    base_commit = subprocess.run(
-        ["git", "rev-parse", f"refs/remotes/origin/{base_branch}"],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-    ).stdout.strip()
+    if base_commit is None:
+        base_commit = _fetch_base_commit(base_branch)
+    else:
+        current_base = _remote_head_sha(base_branch)
+        if current_base and current_base != base_commit:
+            print(
+                f"origin/{base_branch} moved ({base_commit[:12]} -> {current_base[:12]}) "
+                "during refresh; skipping PR publication"
+            )
+            return "stale-base"
 
     base_blob = subprocess.run(
         ["git", "show", f"{base_commit}:{rel_path}"],
@@ -424,9 +488,10 @@ def sync_refresh_pr(
         return "unchanged"
 
     existing = _open_refresh_prs(repo, base_branch, pr_branch)
-    if existing and collected is not None and min_coverage is not None:
-        remote_recorded = _remote_branch_durations(pr_branch, rel_path)
-        if remote_recorded is not None:
+    expected_remote_sha: str | None = None
+    if existing:
+        expected_remote_sha, remote_recorded = _remote_branch_state(pr_branch, rel_path)
+        if collected is not None and min_coverage is not None and remote_recorded is not None:
             remote_cov = duration_coverage(collected, remote_recorded)
             if remote_cov.meets(min_coverage):
                 number = str(existing[0]["number"])
@@ -489,7 +554,8 @@ def sync_refresh_pr(
         cwd=ROOT,
     ).stdout.strip()
 
-    expected_remote_sha = _remote_head_sha(pr_branch)
+    if expected_remote_sha is None:
+        expected_remote_sha = _remote_head_sha(pr_branch)
     lease = f"--force-with-lease=refs/heads/{pr_branch}:{expected_remote_sha}"
     subprocess.run(
         ["git", "push", lease, "origin", f"{commit_sha}:refs/heads/{pr_branch}"],
@@ -644,7 +710,20 @@ def main(argv: list[str] | None = None) -> int:
         if not re.fullmatch(r"\d+", run):
             parser.error(f"invalid --run id: {run!r}")
 
-    recorded = json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {}
+    base_commit: str | None = None
+    if args.open_pr and not args.dry_run:
+        base_commit = _verified_base_commit(args.base_branch)
+        if args.output.resolve().is_relative_to(ROOT):
+            rel_out = args.output.resolve().relative_to(ROOT).as_posix()
+            recorded = _durations_at_commit(base_commit, rel_out)
+        else:
+            recorded = (
+                json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {}
+            )
+    else:
+        recorded = (
+            json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {}
+        )
     collected: set[str] | None = None
     before: CoverageReport | None = None
     if args.if_coverage_below is not None:
@@ -740,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
             min_coverage=args.if_coverage_below,
             repo=args.repo,
             base_branch=args.base_branch,
+            base_commit=base_commit,
             pr_branch=args.pr_branch,
             dry_run=args.dry_run,
             server_url=os.environ.get("GITHUB_SERVER_URL", "https://github.com"),

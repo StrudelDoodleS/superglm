@@ -298,6 +298,8 @@ def test_sync_refresh_pr_deduplicates_keeps_sufficient_and_skips_unchanged(
     def fake_run(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess:
         calls.append(cmd)
         if cmd[:2] == ["git", "rev-parse"]:
+            if "refresh-test-durations" in cmd[2]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="oldsha\n", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout="base123\n", stderr="")
         if cmd[:2] == ["git", "show"]:
             if cmd[2].startswith("base123:"):
@@ -380,6 +382,8 @@ def test_fork_pr_with_same_branch_name_is_ignored_for_sync_and_close(
         if cmd[:3] == ["gh", "pr", "list"]:
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(fork_pr), stderr="")
         if cmd[:2] == ["git", "rev-parse"]:
+            if "refresh-test-durations" in cmd[2]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="oldsha\n", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout="base123\n", stderr="")
         if cmd[:2] == ["git", "show"]:
             return subprocess.CompletedProcess(cmd, 0, stdout=b"{}\n", stderr=b"")
@@ -488,6 +492,7 @@ def test_stale_artifacts_or_empty_collection_never_publish_broken_pr(
         encoding="utf-8",
     )
     monkeypatch.setattr(refresh, "collect_non_browser_nodeids", lambda _root=None: collected)
+    monkeypatch.setattr(refresh, "_verified_base_commit", lambda _base: "base123")
     monkeypatch.setattr(refresh, "validate_green_master_run", lambda *_a, **_kw: None)
     monkeypatch.setattr(refresh, "download", lambda _run, _repo, _into: [junit])
 
@@ -669,3 +674,120 @@ def test_sync_refresh_pr_publishes_only_durations_from_origin_master_without_clo
     ).stdout.splitlines()
     assert current_branch == "feature/wip"
     assert staged_files == ["unrelated.txt"]
+
+
+def test_sync_refresh_pr_uses_inspected_remote_sha_for_force_with_lease(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``--force-with-lease`` pins the exact remote SHA whose coverage was inspected, not a fresh read."""
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / ".test_durations"
+    out.write_text('{"tests/a.py::t1": 0.1, "tests/a.py::t2": 0.2}\n', encoding="utf-8")
+
+    push_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps([{"number": 77, "url": "u", "isCrossRepository": False}]),
+                stderr="",
+            )
+        if cmd[:2] == ["git", "ls-remote"]:
+            # Simulate a concurrent refresh updating both master (unchanged) or pr_branch (changed!)
+            if "refs/heads/master" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="base0001\trefs/heads/master\n", stderr=""
+                )
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="concurrent999\trefs/heads/ci/refresh-test-durations\n", stderr=""
+            )
+        if cmd[:2] == ["git", "show"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=b'{"tests/a.py::t1": 0.1}\n', stderr=b""
+            )
+        if cmd[:2] == ["git", "hash-object"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="blob111\n", stderr="")
+        if cmd[:2] == ["git", "write-tree"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="tree222\n", stderr="")
+        if cmd[0] == "git" and "commit-tree" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="commit333\n", stderr="")
+        if cmd[:2] == ["git", "push"]:
+            push_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(refresh, "ROOT", work)
+    monkeypatch.setattr(refresh.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        refresh,
+        "_remote_branch_state",
+        lambda pr_branch, rel_path: ("inspected_sha_123", {"tests/a.py::t1": 0.1}),
+    )
+
+    action = refresh.sync_refresh_pr(
+        output_path=out,
+        run_ids=["48975721957"],
+        before=None,
+        after=None,
+        collected={"tests/a.py::t1", "tests/a.py::t2"},
+        min_coverage=0.995,
+        repo="owner/repo",
+        base_commit="base0001",
+    )
+    assert action == "updated"
+    assert len(push_cmds) == 1
+    assert f"--force-with-lease=refs/heads/{refresh.PR_BRANCH}:inspected_sha_123" in push_cmds[0]
+
+
+def test_open_pr_refuses_when_checkout_head_differs_from_origin_base(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``--open-pr`` refuses to evaluate or close PRs when checkout HEAD != ``origin/<base>``."""
+    out = tmp_path / ".test_durations"
+    out.write_text('{"tests/a.py::t1": 0.1}\n', encoding="utf-8")
+
+    monkeypatch.setattr(refresh, "_fetch_base_commit", lambda base_branch: "remote_master_aaa")
+
+    def fake_run(cmd: list[str], **kwargs):
+        if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="stale_local_bbb\n", stderr="")
+        raise AssertionError(f"unexpected subprocess call: {cmd}")
+
+    monkeypatch.setattr(refresh.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="does not match origin/master"):
+        refresh.main(
+            [
+                "--output",
+                str(out),
+                "--if-coverage-below",
+                "0.995",
+                "--open-pr",
+                "--run",
+                "48975721957",
+            ]
+        )
+
+
+def test_sync_refresh_pr_aborts_if_origin_base_moved_during_refresh(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """If ``origin/<base>`` advances while artifacts are processed, no stale commit is pushed."""
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / ".test_durations"
+    out.write_text('{"tests/a.py::t1": 0.1, "tests/a.py::t2": 0.2}\n', encoding="utf-8")
+
+    monkeypatch.setattr(refresh, "ROOT", work)
+    monkeypatch.setattr(refresh, "_remote_head_sha", lambda branch: "newer_master_999")
+    action = refresh.sync_refresh_pr(
+        output_path=out,
+        run_ids=["48975721957"],
+        before=None,
+        after=None,
+        repo="owner/repo",
+        base_commit="older_master_111",
+    )
+    assert action == "stale-base"
