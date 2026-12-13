@@ -776,16 +776,21 @@ def test_joint_pass_table_declines_projection_when_sj_amplifies_underflow(monkey
     assert algebra._joint_block("supports", gi, gj, H1, cache)[0, 0] == 2.0**-300
     assert algebra._joint_block("supports", gi, gj, 4.0 * H1, cache)[0, 0] == 4.0 * 2.0**-300
 
-    # Case 1b: R_i=2**-100, B_j=2**100, W=2**-950 stays kept by PassTables and contracts raw exact.
+    # Case 1b: R_i=2**-100, B_j=2**100, W=(1+2**-35)*2**-950 stays kept and contracts raw exact
+    # (projected S_i' H loses the 2**-35 mantissa bit in subnormal rounding).
     gi_b = DiscretizedSSPGroupMatrix(np.array([[1.0]]), np.array([[2.0**-100]]), bins0)
     gj_b = DiscretizedSSPGroupMatrix(np.array([[2.0**100]]), np.array([[1.0]]), bins0)
+    w_1b = np.full(4, (1.0 + 2.0**-35) * 2.0**-950)
     tables_b = algebra.PassTables(1 << 20)
     tables_b.reserve((0, 0, 1), gi_b, gj_b)
-    assert tables_b.add(
-        (0, 0, 1), gi_b, gj_b, np.full(4, 2.0**-950), algebra._BlockWeightCache(None)
-    )
+    assert tables_b.add((0, 0, 1), gi_b, gj_b, w_1b, algebra._BlockWeightCache(None))
     ((key_b, blk_b),) = tables_b.contracted(None)
-    assert key_b == (0, 0, 1) and blk_b[0, 0] == 4.0 * 2.0**-950
+    assert key_b == (0, 0, 1) and blk_b[0, 0] == 4.0 * (1.0 + 2.0**-35) * 2.0**-950
+
+    # Round 19 P1 #3: projected S_i = 1.0 (B_i=2**-500, R_i=2**500) projects against S_j = 2.0.
+    gi_p3 = DiscretizedSSPGroupMatrix(np.array([[2.0**-500]]), np.array([[2.0**500]]), bins0)
+    gj_p3 = DiscretizedSSPGroupMatrix(np.array([[2.0]]), np.array([[1.0]]), bins0)
+    assert algebra._table_projects(cache, np.array([[2.0**-598]]), gi_p3, gj_p3)
 
     # Case 1c: support-cancellation amplified underflow declines projection directly.
     gi_c = DiscretizedSSPGroupMatrix(
@@ -942,9 +947,9 @@ def test_chunked_raw_contraction_avoids_summed_histogram_overflow(monkeypatch, p
     )
 
 
-@pytest.mark.parametrize("kind", ["joint", "dense", "panel"])
+@pytest.mark.parametrize("kind", ["joint", "dense", "panel", "projected"])
 def test_keep_tables_in_range_releases_early_for_large_factor_exponents(monkeypatch, kind):
-    """Factor-aware keep_tables_in_range releases before rows * peak * 2**factor_exp > 2**1022."""
+    """Factor-aware keep_tables_in_range releases on large projected factors, never on S=1 pairs."""
     from superglm.distributional.layout import PredictorState, StackedLayout
     from superglm.group_matrix import DesignMatrix
     from superglm.types import GroupSlice
@@ -953,7 +958,31 @@ def test_keep_tables_in_range_releases_early_for_large_factor_exponents(monkeypa
     bins = np.zeros(n, dtype=np.intp)
     family = GaussianLS(scale_floor=0.0)
     g1 = DiscretizedSSPGroupMatrix(np.array([[2.0**400]]), np.array([[1.0]]), bins)
-    if kind == "joint":
+    weight_val = 2.0**217
+    if kind == "projected":
+        g1 = DiscretizedSSPGroupMatrix(np.array([[2.0**-510]]), np.array([[2.0**510]]), bins)
+        g2 = DiscretizedSSPGroupMatrix(np.array([[2.0**-510]]), np.array([[2.0**510]]), bins)
+        weight_val = 2.0**-56
+        layout = StackedLayout(
+            predictors=(
+                PredictorState(
+                    name="location",
+                    parameter_index=0,
+                    link=family.parameters[0].default_link,
+                    design=DesignMatrix([g1, g2], n, 2),
+                    groups=(GroupSlice("g1", 0, 1), GroupSlice("g2", 1, 2)),
+                    coefficient_slice=slice(0, 2),
+                    intercept_index=None,
+                    offset=np.zeros(n),
+                    penalties=(),
+                ),
+            ),
+            n_coefficients=2,
+            coefficient_names=("location:g1", "location:g2"),
+            term_slices={"location:g1": slice(0, 1), "location:g2": slice(1, 2)},
+            penalties=(),
+        )
+    elif kind == "joint":
         g2 = DiscretizedSSPGroupMatrix(np.array([[2.0**400]]), np.array([[1.0]]), bins)
         layout = StackedLayout(
             predictors=(
@@ -996,26 +1025,33 @@ def test_keep_tables_in_range_releases_early_for_large_factor_exponents(monkeypa
             penalties=(),
         )
     else:
+        # Two packable dense groups so predictor_panels genuinely builds an OrdinaryPanelGroupMatrix.
         g2 = _group_matrix_core.DenseGroupMatrix(np.full((n, 1), 2.0**400))
+        g3 = _group_matrix_core.DenseGroupMatrix(np.ones((n, 1)))
         layout = StackedLayout(
             predictors=(
                 PredictorState(
                     name="location",
                     parameter_index=0,
                     link=family.parameters[0].default_link,
-                    design=DesignMatrix([g1, g2], n, 2),
-                    groups=(GroupSlice("g1", 0, 1), GroupSlice("g2", 1, 2)),
-                    coefficient_slice=slice(0, 3),
+                    design=DesignMatrix([g1, g2, g3], n, 3),
+                    groups=(GroupSlice("g1", 0, 1), GroupSlice("g2", 1, 2), GroupSlice("g3", 2, 3)),
+                    coefficient_slice=slice(0, 4),
                     intercept_index=0,
                     offset=np.zeros(n),
                     penalties=(),
                 ),
             ),
-            n_coefficients=3,
-            coefficient_names=("location:intercept", "location:g1", "location:g2"),
-            term_slices={"location:g1": slice(1, 2), "location:g2": slice(2, 3)},
+            n_coefficients=4,
+            coefficient_names=("location:intercept", "location:g1", "location:g2", "location:g3"),
+            term_slices={
+                "location:g1": slice(1, 2),
+                "location:g2": slice(2, 3),
+                "location:g3": slice(3, 4),
+            },
             penalties=(),
         )
+        assert any(p is not None for p in chunks.predictor_panels(layout))
 
     monkeypatch.setattr(chunks, "contraction_block_rows", lambda n_, rb, rows: rows)
     released_at = []
@@ -1041,15 +1077,15 @@ def test_keep_tables_in_range_releases_early_for_large_factor_exponents(monkeypa
             [
                 SimpleNamespace(
                     score_eta=np.zeros((4, 1)),
-                    curvature_packed=np.full((4, 1), 2.0**216),
+                    curvature_packed=np.full((4, 1), weight_val),
                 ),
                 SimpleNamespace(
                     score_eta=np.zeros((4, 1)),
-                    curvature_packed=np.full((4, 1), 2.0**216),
+                    curvature_packed=np.full((4, 1), weight_val),
                 ),
                 SimpleNamespace(
                     score_eta=np.zeros((4, 1)),
-                    curvature_packed=np.full((4, 1), 2.0**216),
+                    curvature_packed=np.full((4, 1), weight_val),
                 ),
             ]
         ),
@@ -1064,19 +1100,40 @@ def test_keep_tables_in_range_releases_early_for_large_factor_exponents(monkeypa
         chunk_size=4,
         curvature_source="observed",
     )
-    # Chunk 0 stays below 2**1022; an early release triggers before the final chunk.
-    assert len(released_at) == 1 and 1 <= released_at[0][0] < 3 and released_at[0][1] >= 800
-    assert geom.data_curvature[-2, -1] == 12.0 * 2.0**1016
+    if kind == "projected":
+        # Balanced S = 1.0 stays kept through all 3 chunks and only contracts at finish().
+        assert released_at == [(3, 2)]
+        assert geom.data_curvature[0, 1] == 12.0 * 2.0**-56
+    else:
+        # Chunk 0 stays below 2**1022; an early release triggers before the final chunk.
+        assert len(released_at) == 1 and 1 <= released_at[0][0] < 3 and released_at[0][1] >= 800
+        i, j = (1, 2) if kind == "panel" else (0, 1)
+        assert geom.data_curvature[i, j] == 12.0 * 2.0**1017
 
 
 def test_pass_table_reserve_avoids_materializing_supports_and_declines_non_float64():
-    """PassTables.reserve never projects B @ R and safely declines non-native float64 dtypes."""
+    """PassTables.reserve never projects full B @ R and safely declines non-native float64."""
     bins0 = np.zeros(4, dtype=np.intp)
     wide = DiscretizedSSPGroupMatrix(np.ones((65_536, 1)), np.ones((1, 256)), bins0)
     partner = DiscretizedSSPGroupMatrix(np.ones((1, 1)), np.ones((1, 1)), bins0)
-    tables = algebra.PassTables(1 << 20)
-    peak, _ = own_traced_peak(tables.reserve, (0, 0, 1), wide, partner)
-    assert peak < 1 << 20
+
+    def reserve_fresh(left, right):
+        pt = algebra.PassTables(1 << 20)
+        pt.reserve((0, 0, 1), left, right)
+        return pt
+
+    peak, pt_ord = own_traced_peak(reserve_fresh, wide, partner)
+    assert len(pt_ord._entries) == 1 and peak < 1 << 20
+
+    # Extreme-but-formable (2**-511, 2**511) streams in <= 64 KiB chunks, reads the last chunk,
+    # and stays reserved.
+    B_ext = np.full((65_536, 1), 2.0**-511)
+    B_ext[-1, 0] = 2.0**-311  # last chunk projects to 2**200
+    wide_ext = DiscretizedSSPGroupMatrix(B_ext, np.full((1, 256), 2.0**511), bins0)
+    partner_ext = DiscretizedSSPGroupMatrix(np.array([[2.0**-511]]), np.array([[2.0**511]]), bins0)
+    peak_ext, pt_ext = own_traced_peak(reserve_fresh, wide_ext, partner_ext)
+    assert len(pt_ext._entries) == 1 and peak_ext < 1 << 20
+    assert getattr(pt_ext, "max_factor_exp", 0) >= 200
 
     dense_f64 = _group_matrix_core.DenseGroupMatrix(np.ones((4, 1)))
     disc_f64 = DiscretizedSSPGroupMatrix(np.ones((2, 1)), np.ones((1, 1)), bins0)
@@ -1091,3 +1148,96 @@ def test_pass_table_reserve_avoids_materializing_supports_and_declines_non_float
         cache = algebra._BlockWeightCache(None)
         assert not t_dt.add((0, 0, 1), disc_dt, dense_f64, np.ones(4), cache)
         assert not t_dt.add((0, 0, 2), disc_f64, dense_dt, np.ones(4), cache)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    "first,second,k,force_pass,dense",
+    [
+        ((-510, 510), (-510, 510), 28, False, False),
+        ((-510, 510), (-510, 510), 28, True, False),
+        ((-511, 511), (-511, 511), 27, True, False),
+        ((-600, 400), (-300, 500), 100, True, False),
+        ((600, -600), (450, -450), 0, True, False),
+        ((-500, 500), (1, 0), 300, True, False),
+        ((-650, 650), (400, 0), 450, True, True),
+    ],
+    ids=[
+        "default-split",
+        "early-release",
+        "reserve-budget",
+        "reserve-amplification",
+        "reserve-overflow",
+        "projection",
+        "by-bin-budget",
+    ],
+)
+def test_projected_support_bounds_keep_balanced_extreme_pairs(
+    monkeypatch, first, second, k, force_pass, dense
+):
+    """Control: balanced extreme factor pairs whose S = B @ R forms in range stay kept and projected.
+
+    Pins that the pass-table exponent bounds and chunk-block split guard use projected S = B @ R
+    exponents whenever S forms in range, matching origin/master's rank-2 exact cross-curvature
+    without spurious reserve refusals, early table release, or raw-chain fallback.
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DesignMatrix
+    from superglm.types import GroupSlice
+
+    family = GaussianLS(scale_floor=0.0)
+    y = np.array([-1.0, 1.0, -1.0, 1.0]) * 2.0**k
+    weights = resolve_likelihood_weights(
+        np.full(4, 2.0 ** (-2 * k)), n_observations=4, contract=WeightContract(semantics="prior")
+    )
+    plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+    bins0 = np.zeros(4, dtype=np.intp)
+    groups = [
+        DiscretizedSSPGroupMatrix(np.array([[2.0**b]]), np.array([[2.0**r]]), bins0)
+        for b, r in (first, second)
+    ]
+    if dense:
+        groups[1] = _group_matrix_core.DenseGroupMatrix(np.full((4, 1), 2.0 ** sum(second)))
+    layout = StackedLayout(
+        predictors=(
+            PredictorState(
+                name="location",
+                parameter_index=0,
+                link=family.parameters[0].default_link,
+                design=DesignMatrix(groups, 4, 2),
+                groups=(GroupSlice("a", 0, 1), GroupSlice("b", 1, 2)),
+                coefficient_slice=slice(0, 2),
+                intercept_index=None,
+                offset=np.zeros(4),
+                penalties=(),
+            ),
+            PredictorState(
+                name="scale",
+                parameter_index=1,
+                link=family.parameters[1].default_link,
+                design=DesignMatrix([], 4, 0),
+                groups=(),
+                coefficient_slice=slice(2, 3),
+                intercept_index=2,
+                offset=np.zeros(4),
+                penalties=(),
+            ),
+        ),
+        n_coefficients=3,
+        coefficient_names=("location:a", "location:b", "scale:intercept"),
+        term_slices={"location:a": slice(0, 1), "location:b": slice(1, 2)},
+        penalties=(),
+    )
+    if force_pass:
+        monkeypatch.setattr(chunks, "contraction_block_rows", lambda n_, rb, rows: rows)
+    expected = 2.0 ** (2 + sum(first) + sum(second) - 2 * k)
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = fit_dense_fixed_lambda(
+            family, layout, y, plan, np.zeros((3, 3)), initial=np.zeros(3), chunk_size=2
+        )
+    assert result.converged
+    assert result.terminal_curvature.rank == 2
+    assert float(result.terminal_data_curvature[0, 1]) == expected

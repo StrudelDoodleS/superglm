@@ -493,6 +493,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_support_support_raw_cross_expanded": (
         "test_chunk_boundaries_design.py::test_expanded_support_cross_sums_every_row_chunk"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_support_table_bounds": (
+        "test_distributional_grouped_literal_design.py::test_pass_table_reserve_avoids_materializing_supports_and_declines_non_float64"
+    ),
     "_group_matrix/_group_matrix_centered.py::_compact_centered_rmatvec": (
         "test_chunk_boundaries_design.py::test_centred_right_hand_sides_sum_every_row_chunk"
     ),

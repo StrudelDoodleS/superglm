@@ -18,8 +18,13 @@ from superglm._group_matrix._group_matrix_algebra import (
     _is_native_float64,
     _operand_exponent_bounds,
     _pass_table,
+    _support_table_bounds,
 )
 from superglm._group_matrix._group_matrix_core import DenseGroupMatrix, OrdinaryPanelGroupMatrix
+from superglm._group_matrix._group_matrix_discretized import (
+    DiscretizedSSPGroupMatrix,
+    SupportCompressedSSPGroupMatrix,
+)
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import PredictorExecutionPlan
 from superglm.distributional.solver._formation import CurvatureFormation, dense_formation
@@ -463,9 +468,13 @@ def _accumulation_groups(plan: PredictorExecutionPlan, panel: PredictorPanel | N
 
 
 def _group_upper_exp(group) -> int:
-    """Upper contraction exponent bound for one group (zero-allocation, dtype-safe)."""
+    """Upper contraction exponent bound for one group (zero-allocation on ordinary splines)."""
     if hasattr(group, "B_unique") and hasattr(group, "R_inv"):
         if _is_native_float64(group.B_unique) and _is_native_float64(group.R_inv):
+            if type(group) in (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix):
+                bounds = _support_table_bounds(group)
+                if bounds is not None:
+                    return bounds[0]
             _, b_hi = _operand_exponent_bounds(group.B_unique)
             _, r_hi = _operand_exponent_bounds(group.R_inv)
             return max(0, b_hi) + max(0, r_hi) + (max(1, group.B_unique.shape[1]) - 1).bit_length()

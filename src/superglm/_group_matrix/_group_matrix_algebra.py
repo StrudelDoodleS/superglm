@@ -414,7 +414,7 @@ class PassTables:
 
 
 def _support_table_bounds(gm) -> tuple[int, int, int] | None:
-    """Factor bounds ``(s_lo, s_hi, contraction_exp)`` of ``gm.B_unique @ gm.R_inv``, or None."""
+    """Factor bounds ``(proj_exp, raw_exp, s_lo)`` for ``gm.B_unique @ gm.R_inv``, or None."""
     B = getattr(gm, "B_unique", None)
     R = getattr(gm, "R_inv", None)
     if not (_is_native_float64(B) and _is_native_float64(R)):
@@ -423,11 +423,35 @@ def _support_table_bounds(gm) -> tuple[int, int, int] | None:
     r_raw_lo, r_raw_hi = _operand_exponent_bounds(R)
     if b_raw_hi >= 1024 or r_raw_hi >= 1024:
         return None
+    b_lo, b_hi = _cross_operand_bounds(B)
+    r_lo, r_hi = _cross_operand_bounds(R)
+    if b_hi + r_hi > 1022:
+        return None
     k_bits = (max(1, B.shape[1]) - 1).bit_length()
-    s_lo = b_raw_lo + r_raw_lo
-    s_hi = b_raw_hi + r_raw_hi + k_bits
-    contraction_exp = max(0, b_raw_hi) + max(0, r_raw_hi) + k_bits
-    return s_lo, s_hi, contraction_exp
+    raw_exp = max(0, b_raw_hi) + max(0, r_raw_hi) + k_bits
+    if b_lo + r_lo < -1022:
+        return raw_exp, raw_exp, b_lo + r_lo
+    if b_lo >= -128 and b_hi <= 128 and r_lo >= -128 and r_hi <= 128:
+        return raw_exp, raw_exp, b_lo + r_lo
+    n_bins = B.shape[0]
+    p = R.shape[1]
+    chunk_rows = max(1, (64 << 10) // max(8 * p, 8))
+    s_lo = 0
+    s_hi = 0
+    any_nz = False
+    for start in range(0, n_bins, chunk_rows):
+        sub = B[start : start + chunk_rows] @ R
+        lo, hi = _operand_exponent_bounds(sub)
+        if hi >= 1024:
+            return None
+        if lo != 0 or hi != 0 or np.any(sub != 0.0):
+            if not any_nz:
+                s_lo, s_hi = lo, hi
+                any_nz = True
+            else:
+                s_lo = min(s_lo, lo)
+                s_hi = max(s_hi, hi)
+    return max(0, s_hi), raw_exp, min(0, s_lo)
 
 
 def _other_column_upper(other) -> int | None:
@@ -466,7 +490,7 @@ def _pass_table(gm_i, gm_j):
             other_upper = _other_column_upper(other)
             if disc_bounds is None or other_upper is None:
                 return None
-            factor_exp = disc_bounds[2] + other_upper
+            factor_exp = disc_bounds[0] + other_upper
             if factor_exp > 1022:
                 return None
             nbytes = 8 * int(disc.n_bins) * _agg_by_bin_width(other)
@@ -490,10 +514,8 @@ def _pass_table(gm_i, gm_j):
     bj = _support_table_bounds(gm_j)
     if bi is None or bj is None:
         return None
-    (lo_i, hi_i, exp_i), (lo_j, hi_j, exp_j) = bi, bj
-    if (lo_i < -128 and hi_j > 128) or (lo_j < -128 and hi_i > 128):
-        return None
-    factor_exp = exp_i + exp_j
+    # ``supports`` projects S = B @ R when in range; ``level``/``level_t`` contracts raw.
+    factor_exp = (bi[0] + bj[0]) if kind == "supports" else (bi[1] + bj[1])
     if factor_exp > 1022:
         return None
     nbytes = 8 * int(gm_i.n_bins) * int(gm_j.n_bins)
@@ -571,12 +593,18 @@ def _table_projects(cache, table: NDArray, *gms) -> bool:
         return False
     if len(ranges) == 2:
         s_j_mag = max(0, _operand_exponent_bounds(supports[1])[1] - 1)
-        lo_0 = _cross_operand_bounds(gms[0].B_unique)[0] + _cross_operand_bounds(gms[0].R_inv)[0]
-        if s_j_mag > 0 and (
-            lo_0 + table_lo < -1022
-            or (ranges[0][0] + table_lo < -1022 and s_j_mag - 1075 > table_lo - 53)
-        ):
-            return False
+        if s_j_mag > 0 and ranges[0][0] + table_lo < -1022 and s_j_mag - 1075 > table_lo - 53:
+            # Only decline projection if the raw fallback stays finite.
+            table_hi = _operand_exponent_bounds(table)[1] + sum(
+                (max(1, size) - 1).bit_length() for size in table.shape
+            )
+            raw_hi = (
+                _cross_operand_bounds(gms[0].B_unique)[1]
+                + _cross_operand_bounds(gms[1].B_unique)[1]
+                + table_hi
+            )
+            if raw_hi <= 1022:
+                return False
     return True
 
 
