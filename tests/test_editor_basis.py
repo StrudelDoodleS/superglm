@@ -672,3 +672,107 @@ def test_interaction_view_reads_offset_column_when_offset_is_not_in_opened_terms
         ref_views["o:area"]["x"],
         rtol=1e-9,
     )
+
+
+def test_refit_pending_with_override_offset_updates_exposure_shape_support_and_undo_redo():
+    """Refitting with an override ``offset=`` updates weights, ``shape_support``, and undo/redo."""
+    import superglm as sg
+
+    X, y, offset = _offset_book()
+    shifted = offset + 3.0
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    orig_weights = session.terms[sg.OFFSET].weights.copy()
+
+    session.stage_structural("basis", sg.OFFSET, {"select": False})
+    session.refit_pending(offset=shifted)
+
+    X_shifted = X.assign(o=shifted)
+    ref = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.s("o", k=7, select=False)],
+    ).fit(X_shifted, y, offset=shifted)
+    ref_session = EditorSession.from_model(ref, train_data=(X_shifted, y, None, shifted))
+
+    np.testing.assert_allclose(session.terms[sg.OFFSET].weights, ref_session.terms["o"].weights)
+    assert (
+        session.terms[sg.OFFSET].metadata["shape_support"]
+        == ref_session.terms["o"].metadata["shape_support"]
+    )
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, shifted)
+
+    # Undo restores the original training offset and exposure weights.
+    session.undo()
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, offset)
+    np.testing.assert_allclose(session.terms[sg.OFFSET].weights, orig_weights)
+
+    # Redo restores the override offset, exposure weights, and shape_support.
+    session.redo()
+    np.testing.assert_array_equal(session._evaluation_data["train"].offset, shifted)
+    np.testing.assert_allclose(session.terms[sg.OFFSET].weights, ref_session.terms["o"].weights)
+    assert (
+        session.terms[sg.OFFSET].metadata["shape_support"]
+        == ref_session.terms["o"].metadata["shape_support"]
+    )
+
+
+def test_widget_refit_share_passes_base_offset_for_edited_offset_smooth():
+    """Widget's Refit offsets share calculation passes ``offset`` when ``OFFSET`` is edited."""
+    import superglm as sg
+    from superglm.editor.widget import _refit_share
+
+    X, y, offset = _offset_book()
+    X_copy = X.assign(o=offset)
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+    ref = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.s("o", k=7, select=True)],
+    ).fit(X_copy, y, offset=offset)
+
+    session = EditorSession.from_model(model, train_data=(X, y, None, offset))
+    ref_session = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
+    session.select_x(sg.OFFSET, 0.2, 0.8).shift(sg.OFFSET, 0.15)
+    ref_session.select_x("o", 0.2, 0.8).shift("o", 0.15)
+
+    refit_model = session.refit_with_edited_offset(terms=[sg.OFFSET], method="fit")
+    ref_refit = ref_session.refit_with_edited_offset(terms=["o"], method="fit")
+    share = _refit_share(session, refit_model, [sg.OFFSET])
+    ref_share = _refit_share(ref_session, ref_refit, ["o"])
+    assert share is not None and ref_share is not None
+    assert share["n_rows"] == ref_share["n_rows"] == len(X)
+    assert share["share"] == pytest.approx(ref_share["share"], rel=1e-9)
+    assert share["se"] == pytest.approx(ref_share["se"], rel=1e-9)
+
+
+def test_open_refuses_explicit_train_data_missing_fitted_spline_column():
+    """Explicit ``train_data`` missing a fitted term's column is refused with EditorValueError."""
+    import superglm as sg
+
+    X, y, _ = _offset_book(n=400)
+    model = sg.SuperGLM(family="gamma", terms=[sg.s("x", k=5), sg.cat("area")]).fit(X, y)
+    renamed = X.rename(columns={"x": "z"})
+    with pytest.raises(EditorValueError, match=r"missing column\(s\).*'x'"):
+        EditorSession.from_model(model, train_data=(renamed, y))
+
+
+def test_open_refuses_caller_supplied_reserved_offset_column_in_train_data():
+    """A caller frame carrying the reserved ``'(offset)'`` column is refused on open."""
+    import superglm as sg
+
+    X, y, offset = _offset_book(n=400)
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+    with_reserved = X.assign(**{sg.OFFSET: offset})
+    with pytest.raises(EditorValueError, match=r"already has a column named '\(offset\)'"):
+        EditorSession.from_model(model, train_data=(with_reserved, y))
+    with pytest.raises(EditorValueError, match=r"already has a column named '\(offset\)'"):
+        EditorSession.from_model(model, train_data=(with_reserved, y, None, offset))

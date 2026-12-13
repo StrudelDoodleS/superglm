@@ -2214,7 +2214,9 @@ def _refit_share(session, refit_model, terms) -> dict[str, Any] | None:
     from superglm.evaluation.refit import refit_undo
 
     X_ref, _, w_ref, base_offset = session._resolve_refit_data(None, None, None, None)
-    held = np.asarray(session.edited_offset(list(terms), X=X_ref), dtype=np.float64)
+    held = np.asarray(
+        session.edited_offset(list(terms), X=X_ref, offset=base_offset), dtype=np.float64
+    )
     if base_offset is not None:
         held = np.asarray(base_offset, dtype=np.float64).ravel() + held
     edited = model_for_split_scoring(
