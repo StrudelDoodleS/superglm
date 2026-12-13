@@ -21,7 +21,6 @@ from superglm.distributional.families._base import (
     typed_plan,
     validated_observation_response,
 )
-from superglm.distributional.families._compiled_rows import compiled_link_eligible
 from superglm.distributional.families._predictors import (
     MeanPredictor,
     ThetaPredictor,
@@ -76,7 +75,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import Link, LogLink
+from superglm.links import Link, LogLink, compiled_link_eligible
 
 _FLOAT = np.float64
 _MAX_EXACT_COUNT = 2**53

@@ -469,8 +469,12 @@ def _expected_domain_rows(family: Case, link: Case) -> tuple[bool, ...] | None:
 
 
 def _expected_boundary_rows(family: Case, link: Case) -> int:
-    """Rows at the binomial mean-space boundary at eta = -1e-9, -3, 0.5 and 0.25."""
+    """Rows at the mean-space or predictor-clipping boundary at eta = -1e-9, -3, 0.5 and 0.25."""
     if family.lineage != "binomial":
+        if link.lineage in ("inverse", "inverse_squared", "nb_link") or (
+            link.lineage == "power" and link.obj.power != 1.0
+        ):
+            return 2
         return 0
     if link.lineage in ("log", "nb_link"):
         return 3

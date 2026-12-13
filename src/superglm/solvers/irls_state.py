@@ -10,12 +10,13 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._family_link import _inverse_owner, pair_of
+from superglm._family_link import _intersect_intervals, _inverse_owner, pair_of
 from superglm._utils import weighted_row_sum
-from superglm.distributions import Distribution, clip_mu, mean_domain
+from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
     _BINOMIAL_CLIP_MU_EPS,
+    SHIPPED_LINKS,
     IdentityLink,
     InverseLink,
     InverseSquaredLink,
@@ -26,6 +27,7 @@ from superglm.links import (
     SqrtLink,
     declared_eta_domain,
     interior_eta,
+    outside_eta_domain,
     stabilize_eta,
 )
 
@@ -142,14 +144,28 @@ def _evaluate_irls_state(
         if eta_unclipped.shape != (dm.n,):
             raise ValueError(f"eta_unclipped must have shape {(dm.n,)}, got {eta_unclipped.shape}")
     eta = working_eta(family, link, eta_unclipped, weights)
-    mu = clip_mu(link.inverse(eta), family)
-    if eta_clock is not None:
-        eta_clock(time.perf_counter() - started)
-    retained_deviance = (
-        weighted_row_sum(weights, family.deviance_unit, y, mu)
-        if deviance is None
-        else float(deviance)
+    outside_domain = outside_eta_domain(link)
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    domain_bad = (
+        outside_domain is not None
+        and bool(np.any(carried))
+        and bool(np.any(outside_domain(eta) & carried))
     )
+    if domain_bad:
+        eta = np.where(outside_domain(eta), interior_eta(link), eta)
+        mu = np.full(eta_unclipped.shape, np.nan, dtype=np.float64)
+        if eta_clock is not None:
+            eta_clock(time.perf_counter() - started)
+        retained_deviance = math.inf if deviance is None else float(deviance)
+    else:
+        mu = clip_mu(link.inverse(eta), family)
+        if eta_clock is not None:
+            eta_clock(time.perf_counter() - started)
+        retained_deviance = (
+            weighted_row_sum(weights, family.deviance_unit, y, mu)
+            if deviance is None
+            else float(deviance)
+        )
     eta_unclipped = _freeze_owned_array(eta_unclipped)
     eta = _freeze_owned_array(eta)
     mu = _freeze_owned_array(mu)
@@ -497,6 +513,13 @@ def _lower_binomial_clip_rows(link: Link, eta_unclipped: NDArray) -> NDArray | N
         eta = np.asarray(eta_unclipped, dtype=np.float64)
         low = max(-30.0, -math.log1p(float(link.theta) / eps))
         return ~(eta > low)
+    if owner not in SHIPPED_LINKS:
+        arr = np.array(eta_unclipped, dtype=np.float64, copy=True)
+        declared = outside_eta_domain(link)
+        safe = np.where(declared(arr), interior_eta(link), arr) if declared is not None else arr
+        with np.errstate(all="ignore"):
+            mean = np.asarray(link.inverse(safe), dtype=np.float64)
+        return ~(mean > eps)
     return None
 
 
@@ -585,6 +608,8 @@ def unclipped_binomial_deviance_delta(
     ``clip_mu``'s ``1e-7`` cap never masks an overshoot against an outcome
     during line search.
     """
+    if not isinstance(family, Binomial):
+        return None
     pair = pair_of(family, link)
     boundary = pair.mean_space_boundary
     if boundary is None:
@@ -652,6 +677,111 @@ def _near_domain_edge(
     return True
 
 
+def published_representability_rows(
+    link: Link,
+    dm: DesignMatrix,
+    offset: NDArray | None,
+    weights: NDArray,
+    beta: NDArray,
+    intercept: float,
+    *,
+    eta_unclipped: NDArray | None = None,
+    centred_intercept: float | None = None,
+    factor: float = 1.0,
+) -> NDArray:
+    """Positive-weight rows whose published predictor sits within ``factor * 16 u * scale`` of a finite ``declared_eta_domain`` wall."""
+    declared = declared_eta_domain(link)
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    hit = np.zeros(carried.shape, dtype=bool)
+    if declared is None or not np.any(carried):
+        return hit
+    lo, hi = declared
+    if not (math.isfinite(lo) or math.isfinite(hi)):
+        return hit
+    if centred_intercept is not None and eta_unclipped is not None:
+        published = np.asarray(eta_unclipped, dtype=np.float64)
+        off = np.zeros_like(published) if offset is None else offset
+        centered_linear = published - float(centred_intercept) - off
+        scale = np.maximum(
+            1.0,
+            np.abs(centered_linear[carried]) + abs(float(centred_intercept)) + np.abs(off[carried]),
+        )
+    else:
+        linear = dm.matvec(beta)
+        off = np.zeros_like(linear) if offset is None else offset
+        published = linear + float(intercept) + off
+        scale = np.maximum(
+            1.0,
+            np.abs(linear[carried]) + abs(float(intercept)) + np.abs(off[carried]),
+        )
+    pub_c = published[carried]
+    pad = (float(factor) * 16.0 * (2.0**-53)) * scale
+    bad_c = np.zeros(pub_c.shape, dtype=bool)
+    if math.isfinite(lo):
+        bad_c |= ~(pub_c > lo + pad)
+    if math.isfinite(hi):
+        bad_c |= ~(pub_c < hi - pad)
+    hit[carried] = bad_c
+    return hit
+
+
+def boundary_disclosure_detail(
+    family: Distribution,
+    link: Link,
+    eta_unclipped: NDArray,
+    eta: NDArray,
+    weights: NDArray,
+    *,
+    representability: bool = False,
+) -> str | None:
+    """Human-readable boundary detail when a non-1e-7 clip or representability guard stopped the fit."""
+    if representability:
+        return (
+            f"the floating-point representability boundary of the {type(link).__name__} domain, "
+            "where prediction rounding prevents stepping closer to the open-domain wall"
+        )
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    if not np.any(carried):
+        return None
+    boundary = pair_of(family, link).mean_space_boundary
+    active = carried & boundary(eta_unclipped) if boundary is not None else carried
+    if not np.any(active):
+        return None
+    raw = np.asarray(eta_unclipped, dtype=np.float64)[active]
+    clipped = np.asarray(eta, dtype=np.float64)[active]
+    eta_clipped = raw != clipped
+    if not isinstance(family, Binomial):
+        if bool(np.any(eta_clipped)):
+            edge_eta = clipped[eta_clipped]
+            with np.errstate(all="ignore"):
+                edge_mu = np.asarray(link.inverse(edge_eta), dtype=np.float64)
+            lo_mu = float(np.nanmin(edge_mu))
+            hi_mu = float(np.nanmax(edge_mu))
+            mu_desc = (
+                f"{lo_mu:.5g}"
+                if math.isclose(lo_mu, hi_mu, rel_tol=1e-9, abs_tol=1e-15)
+                else f"[{lo_mu:.5g}, {hi_mu:.5g}]"
+            )
+            return f"the {type(link).__name__} predictor clipping boundary (clipped mean {mu_desc})"
+        return f"the {type(link).__name__} predictor clipping boundary"
+    if bool(np.any(eta_clipped)):
+        edge_eta = clipped[eta_clipped]
+        with np.errstate(all="ignore"):
+            edge_mu = np.asarray(link.inverse(edge_eta), dtype=np.float64)
+        eps = _BINOMIAL_CLIP_MU_EPS
+        interior_clip = (edge_mu > eps) & (edge_mu < 1.0 - eps)
+        if bool(np.any(interior_clip)):
+            lo_mu = float(np.nanmin(edge_mu[interior_clip]))
+            hi_mu = float(np.nanmax(edge_mu[interior_clip]))
+            mu_desc = (
+                f"{lo_mu:.5g}"
+                if math.isclose(lo_mu, hi_mu, rel_tol=1e-9, abs_tol=1e-15)
+                else f"[{lo_mu:.5g}, {hi_mu:.5g}]"
+            )
+            return f"the {type(link).__name__} predictor clipping boundary (clipped mean {mu_desc})"
+    return None
+
+
 def published_predictor_violates(
     outside: Callable[[NDArray, NDArray], bool],
     family: Distribution,
@@ -677,26 +807,25 @@ def published_predictor_violates(
         candidate.centred_intercept,
     ):
         return False
-    linear = dm.matvec(candidate.beta)
-    published = linear + candidate.intercept + offset
-    if outside(published, weights):
-        return True
-    declared = declared_eta_domain(link)
-    if declared is not None:
-        carried = np.asarray(weights, dtype=np.float64) > 0.0
-        if np.any(carried):
-            lo, hi = declared
-            pub_c = published[carried]
-            scale = np.maximum(
-                1.0,
-                np.abs(linear[carried]) + abs(float(candidate.intercept)) + np.abs(offset[carried]),
+    if candidate.centred_intercept is None:
+        linear = dm.matvec(candidate.beta)
+        published = linear + candidate.intercept + offset
+        if outside(published, weights):
+            return True
+    return bool(
+        np.any(
+            published_representability_rows(
+                link,
+                dm,
+                offset,
+                weights,
+                candidate.beta,
+                candidate.intercept,
+                eta_unclipped=candidate.eta_unclipped,
+                centred_intercept=candidate.centred_intercept,
             )
-            pad = (16.0 * (2.0**-53)) * scale
-            if math.isfinite(lo) and bool(np.any(pub_c <= lo + pad)):
-                return True
-            if math.isfinite(hi) and bool(np.any(pub_c >= hi - pad)):
-                return True
-    return False
+        )
+    )
 
 
 # Dense entries one block of the phase-one program's rows may take while it is
@@ -723,6 +852,99 @@ def _sparse_design_rows(dm: DesignMatrix, rows: NDArray):
     )
 
 
+def _phase_one_interval(
+    dm: DesignMatrix,
+    offset: NDArray,
+    carried: NDArray,
+    start: NDArray,
+    outside: Callable[[NDArray], NDArray],
+    low: float,
+    high: float,
+    *,
+    has_intercept: bool = True,
+) -> tuple[NDArray, float] | None:
+    """Phase-one LP placing ``X beta + a + offset`` strictly inside ``(low, high)``."""
+    import scipy.sparse
+    from scipy.optimize import linprog
+
+    has_lo = math.isfinite(low)
+    has_hi = math.isfinite(high)
+    if not (has_lo or has_hi) or (has_lo and has_hi and not low < high):
+        return None
+    n_vars = dm.p + (2 if has_intercept else 1)
+    width = dm.p + 2
+    order = carried[np.argsort(start, kind="stable")]
+    working = np.union1d(order[:width], order[-width:])
+    cost = np.zeros(n_vars)
+    cost[-1] = -1.0
+    max_slack = 0.5 * (high - low) if (has_lo and has_hi) else 1.0
+    box = [(None, None)] * (n_vars - 1) + [(None, max_slack)]
+    while True:
+        rows = _sparse_design_rows(dm, working)
+        ones = scipy.sparse.csr_array(np.ones((working.size, 1)))
+        shift = np.zeros(dm.p, dtype=np.float64)
+        if has_intercept:
+            floor = rows.min(axis=0).toarray().ravel()
+            ceiling = rows.max(axis=0).toarray().ravel()
+            shift = np.where(floor > 0.0, floor, np.where(ceiling < 0.0, ceiling, 0.0))
+            if np.any(shift):
+                rows = rows - ones @ scipy.sparse.csr_array(shift[None, :])
+        scale = abs(rows).max(axis=0).toarray().ravel()
+        scale[scale == 0.0] = 1.0
+        scaled_rows = rows @ scipy.sparse.diags_array(1.0 / scale)
+        block = scipy.sparse.hstack([scaled_rows, ones]) if has_intercept else scaled_rows
+        a_parts = []
+        b_parts = []
+        if has_hi:
+            a_parts.append(scipy.sparse.hstack([block, ones]))
+            b_parts.append(high - offset[working])
+        if has_lo:
+            a_parts.append(scipy.sparse.hstack([-block, ones]))
+            b_parts.append(offset[working] - low)
+        program = linprog(
+            cost,
+            A_ub=scipy.sparse.vstack(a_parts, format="csr"),
+            b_ub=np.concatenate(b_parts),
+            bounds=box,
+            method="highs",
+        )
+        if program.status != 0 or not program.x[-1] > 0.0:
+            return None
+        beta = np.array(program.x[: dm.p], dtype=np.float64) / scale
+        intercept = float(program.x[dm.p]) - float(shift @ beta) if has_intercept else 0.0
+        slack = float(program.x[-1])
+        eta = (dm.matvec(beta) + intercept + offset)[carried]
+        if has_lo and has_hi:
+            shortfall = np.maximum(low - eta, eta - high) + 0.5 * slack
+        elif has_lo:
+            shortfall = (low - eta) + 0.5 * slack
+        else:
+            shortfall = (eta - high) + 0.5 * slack
+        past = np.flatnonzero(shortfall > 0.0)
+        added = np.setdiff1d(carried[past[np.argsort(shortfall[past])[-width:]]], working)
+        if not added.size:
+            return None if np.any(outside(eta)) else (beta, intercept)
+        working = np.union1d(working, added)
+
+
+def phase_one_domain_start(
+    dm: DesignMatrix,
+    offset: NDArray,
+    outside: Callable[[NDArray], NDArray],
+    low: float,
+    high: float,
+    *,
+    has_intercept: bool = True,
+) -> tuple[NDArray, float] | None:
+    """Find ``(beta, intercept)`` placing every row of ``X beta + intercept + offset`` inside ``(low, high)``."""
+    if not dm.p or not dm.n:
+        return None
+    carried = np.arange(dm.n, dtype=np.intp)
+    return _phase_one_interval(
+        dm, offset, carried, offset, outside, low, high, has_intercept=has_intercept
+    )
+
+
 def interior_start(
     dm: DesignMatrix,
     offset: NDArray,
@@ -732,81 +954,42 @@ def interior_start(
     beta: NDArray,
     intercept: float,
 ) -> tuple[NDArray, float] | None:
-    """Coefficients and an intercept that put every positive-weight row inside an identity link's bounded mean range.
+    """Coefficients and an intercept that put every positive-weight row inside a bounded link domain.
 
-    ``None`` unless the link is the identity on a family whose means lie in a
-    bounded interval, the binomial's ``(0, 1)``, and the start ``beta``,
-    ``intercept`` leaves it; ``None`` too when no coefficients put every row
-    strictly inside, or none but the intercept, which
-    ``interior_start_intercept`` places.  An intercept cannot when the offset
-    spans the interval, and the line search keeps a state inside only from a
-    start inside (``trial_refusal``).  Phase one (Boyd &
-    Vandenberghe 2004, *Convex Optimization*, section 11.4.1) maximises the
-    slack ``s`` under ``low + s <= x_i' beta + a + o_i <= high - s``, ``s <=
-    (high - low) / 2``: a strictly interior start exists exactly when its
-    optimum is positive.  The rows enter by constraint generation (Kelley
-    1960, J. SIAM 8(4)): each round solves the program on a working set, reads
-    every row's predictor with one matvec, and adds the ``p + 2`` rows furthest
-    past ``s / 2`` from an end.  A working set's optimum bounds the full one
-    above, so one at ``s <= 0`` proves no start exists; each round adds a row,
-    and only working rows are formed, sparse.  Each design column is divided by
-    its largest magnitude on the working rows before the solve and its
-    coefficient by the same after (column equilibration, Nocedal & Wright
-    2006, *Numerical Optimization*, section 13.3), so a column's units do not
-    decide whether the solver's small-entry tolerance drops it; a column of
-    one sign is first shifted to start at zero, the intercept taking the
-    shift, so its origin does not make it a copy of the intercept.
+    Covers bounded single-interval domains (identity and positive power links on
+    bounded families, plus declared ``eta_domain``) and the disconnected
+    ``(-limit, 0) U (0, limit)`` branches of ``SqrtLink`` on a bounded family.
+    Returns ``None`` when the start is already inside or no interior start exists.
     """
     bounds = bounded_identity_range(family, link)
     outside = pair_of(family, link).link_domain_rows
-    if not dm.p or bounds is None or outside is None:
+    if not dm.p or outside is None:
+        return None
+    intervals: list[tuple[float, float]] = []
+    if bounds is not None:
+        intervals.append(bounds)
+    elif _inverse_owner(link) is SqrtLink:
+        domain = mean_domain(family)
+        if domain.bounded_above:
+            limit = 1.0 if domain.upper == 1.0 else math.sqrt(domain.upper)
+            declared = declared_eta_domain(link)
+            for branch in ((0.0, limit), (-limit, 0.0)):
+                clipped = _intersect_intervals(branch, declared)
+                if clipped is not None and clipped[0] < clipped[1]:
+                    intervals.append(clipped)
+    if not intervals:
         return None
     carried = np.flatnonzero(weights > 0.0)
+    if not carried.size:
+        return None
     start = ((dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset)[carried]
     if not np.any(outside(start)):
         return None
-    import scipy.sparse
-    from scipy.optimize import linprog
-
-    low, high = bounds
-    width = dm.p + 2
-    order = carried[np.argsort(start, kind="stable")]
-    working = np.union1d(order[:width], order[-width:])
-    cost = np.zeros(width)
-    cost[-1] = -1.0
-    box = [(None, None)] * (width - 1) + [(None, 0.5 * (high - low))]
-    while True:
-        rows = _sparse_design_rows(dm, working)
-        ones = scipy.sparse.csr_array(np.ones((working.size, 1)))
-        floor = rows.min(axis=0).toarray().ravel()
-        ceiling = rows.max(axis=0).toarray().ravel()
-        shift = np.where(floor > 0.0, floor, np.where(ceiling < 0.0, ceiling, 0.0))
-        if np.any(shift):
-            rows = rows - ones @ scipy.sparse.csr_array(shift[None, :])
-        scale = abs(rows).max(axis=0).toarray().ravel()
-        scale[scale == 0.0] = 1.0
-        block = scipy.sparse.hstack([rows @ scipy.sparse.diags_array(1.0 / scale), ones])
-        program = linprog(
-            cost,
-            A_ub=scipy.sparse.vstack(
-                [scipy.sparse.hstack([block, ones]), scipy.sparse.hstack([-block, ones])],
-                format="csr",
-            ),
-            b_ub=np.concatenate([high - offset[working], offset[working] - low]),
-            bounds=box,
-            method="highs",
-        )
-        if program.status != 0 or not program.x[-1] > 0.0:
-            return None
-        beta = np.array(program.x[:-2]) / scale
-        intercept, slack = float(program.x[-2]) - float(shift @ beta), program.x[-1]
-        eta = (dm.matvec(beta) + intercept + offset)[carried]
-        shortfall = np.maximum(low - eta, eta - high) + 0.5 * slack
-        past = np.flatnonzero(shortfall > 0.0)
-        added = np.setdiff1d(carried[past[np.argsort(shortfall[past])[-width:]]], working)
-        if not added.size:
-            return None if np.any(outside(eta)) else (beta, intercept)
-        working = np.union1d(working, added)
+    for low, high in intervals:
+        found = _phase_one_interval(dm, offset, carried, start, outside, low, high)
+        if found is not None:
+            return found
+    return None
 
 
 StateInvalid = Callable[[_IRLSState], bool]

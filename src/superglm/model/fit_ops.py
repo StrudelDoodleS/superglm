@@ -398,9 +398,10 @@ def _convex_null_intercept(b, y, weights, offset, distribution, link, kind) -> f
     ``_NULL_MAX_ITER`` points: Brent's method then takes over.
     """
     from superglm.distributions import clip_mu
+    from superglm.solvers.irls_state import working_eta
 
     def means(b):
-        eta = stabilize_eta(b + offset, link)
+        eta = working_eta(distribution, link, b + offset, weights)
         return eta, clip_mu(link.inverse(eta), distribution)
 
     def deviance(mu):
@@ -568,7 +569,11 @@ def _null_state(
     if likelihood_rows:
         null_eta = likelihood_null_eta(distribution, link, y, weights, offset)
         if null_eta is not None:
-            null_mu = clip_mu(link.inverse(stabilize_eta(null_eta, link)), distribution)
+            from superglm.solvers.irls_state import working_eta
+
+            null_mu = clip_mu(
+                link.inverse(working_eta(distribution, link, null_eta, weights)), distribution
+            )
             return null_mu, held_likelihood_rows(distribution, link, y, null_eta)
     null_mu = _compute_null_mu(
         y, weights, offset, distribution, link, weight_semantics=weight_semantics
@@ -1253,11 +1258,16 @@ def _prime_fit_caches(
     guard_columns = [name for name in dict.fromkeys(guard_columns) if name != OFFSET]
 
     if mu is None:
+        from superglm.solvers.irls_state import working_eta
+
         fit_space_result = (
             model._solver_pirls_result() if model._solver_result is not None else model.result
         )
-        eta = stabilize_eta(
-            linear_predictor(model._dm, fit_space_result, model._fit_offset), model._link
+        eta = working_eta(
+            model._distribution,
+            model._link,
+            linear_predictor(model._dm, fit_space_result, model._fit_offset),
+            model._fit_weights,
         )
         mu = clip_mu(model._link.inverse(eta), model._distribution)
     if null_mu is None:

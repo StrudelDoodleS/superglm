@@ -34,7 +34,6 @@ from superglm.group_matrix import DesignMatrix
 from superglm.links import (
     LogLink,
     _own_deriv4_inverse,
-    stabilize_eta,
 )
 from superglm.reml.penalty_algebra import (
     penalty_component_magnitude_matvec,
@@ -1062,8 +1061,10 @@ def build_observed_reml_geometry(
     if not np.isfinite(result.intercept):
         raise ObservedGeometryInfeasibleError("result.intercept must be finite")
 
+    from superglm.solvers.irls_state import working_eta
+
     eta_unclipped = linear_predictor(dm, result, offset_arr)
-    eta = stabilize_eta(eta_unclipped, link)
+    eta = working_eta(distribution, link, eta_unclipped, sample_weight)
     mu = link.inverse(eta)
     # A binomial/log mode certified on the model's own score
     # (``mean_space_true_mode``) is read at the unclipped mean; only its

@@ -17,7 +17,6 @@ from numpy.typing import NDArray
 from superglm._roundoff import gamma
 from superglm.distributions import Poisson, clip_mu, scale_is_known
 from superglm.group_matrix import DesignMatrix
-from superglm.links import stabilize_eta
 from superglm.reml.penalty_algebra import (
     build_penalty_matrix,
     cached_logdet_s_plus,
@@ -152,8 +151,10 @@ def reml_laml_objective(
         and (S_override is not None or reml_penalties is not None)
     )
     if XtWX is None and not retained_geometry_complete:
+        from superglm.solvers.irls_state import working_eta
+
         eta_unclipped = linear_predictor(dm, result, offset_arr)
-        eta = stabilize_eta(eta_unclipped, link)
+        eta = working_eta(distribution, link, eta_unclipped, sample_weight)
         mu = clip_mu(link.inverse(eta), distribution)
         W = fisher_working_weights(
             distribution=distribution,
@@ -282,8 +283,13 @@ def reml_laml_objective(
     # and the clipped rows as the family's likelihood and deviance read them.
     true_mode_gain: float | None = None
     if getattr(result, "mean_space_true_mode", False):
+        from superglm.solvers.irls_state import working_eta
+
         eta_unclipped = linear_predictor(dm, result, offset_arr)
-        mu_clipped = clip_mu(link.inverse(stabilize_eta(eta_unclipped, link)), distribution)
+        mu_clipped = clip_mu(
+            link.inverse(working_eta(distribution, link, eta_unclipped, sample_weight)),
+            distribution,
+        )
         true_rows = mean_space_log_likelihood_rows(y, sample_weight, eta_unclipped)
         clipped_rows = np.asarray(sample_weight, dtype=np.float64) * (
             y * np.log(mu_clipped) + (1.0 - y) * np.log1p(-mu_clipped)
@@ -391,7 +397,11 @@ def reml_laml_objective(
         nll = 0.5 * result.deviance
     else:
         if mu is None:
-            eta = stabilize_eta(linear_predictor(dm, result, offset_arr), link)
+            from superglm.solvers.irls_state import working_eta
+
+            eta = working_eta(
+                distribution, link, linear_predictor(dm, result, offset_arr), sample_weight
+            )
             mu = clip_mu(link.inverse(eta), distribution)
         nll = -distribution.log_likelihood(y, mu, sample_weight, phi=1.0)
     if true_mode_gain is not None:

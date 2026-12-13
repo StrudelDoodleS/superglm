@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from superglm._family_link import pair_of
+from superglm.links import declared_eta_domain
 from superglm.solvers.constrained_qp import _homogeneous_feasible_start
 from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
 from superglm.solvers.irls_state import (
@@ -24,6 +25,7 @@ from superglm.solvers.irls_state import (
     interior_start_intercept,
     mean_space_intercept_shift,
     published_predictor_violates,
+    published_representability_rows,
     unclipped_binomial_deviance_delta,
 )
 from superglm.solvers.working_rows import coefficient_initial_intercept
@@ -48,6 +50,7 @@ def trial_refusal(
     *,
     dm: Any = None,
     offset: NDArray | None = None,
+    on_representability_reject: Callable[[], None] | None = None,
 ) -> StateInvalid | None:
     """The line search's refusal of a trial that leaves what the committed state is inside, else ``other``.
 
@@ -63,7 +66,16 @@ def trial_refusal(
     for outside in (pair.mean_space_violation, pair.link_domain_violation):
         if outside is not None and not outside(committed.eta_unclipped, weights):
             if dm is not None and offset is not None:
-                refusal = _refuses_published(outside, family, link, dm, offset, weights, refusal)
+                refusal = _refuses_published(
+                    outside,
+                    family,
+                    link,
+                    dm,
+                    offset,
+                    weights,
+                    refusal,
+                    on_representability_reject=on_representability_reject,
+                )
             else:
                 refusal = _refuses(outside, weights, refusal)
     return refusal
@@ -193,13 +205,17 @@ def _refuses_published(
     offset: NDArray,
     weights: NDArray,
     other: StateInvalid | None,
+    *,
+    on_representability_reject: Callable[[], None] | None = None,
 ) -> StateInvalid:
     def invalid(candidate: _IRLSState) -> bool:
-        return (
-            outside(candidate.eta_unclipped, weights)
-            or published_predictor_violates(outside, family, link, dm, offset, weights, candidate)
-            or (other is not None and other(candidate))
-        )
+        if outside(candidate.eta_unclipped, weights):
+            return True
+        if published_predictor_violates(outside, family, link, dm, offset, weights, candidate):
+            if on_representability_reject is not None:
+                on_representability_reject()
+            return True
+        return other is not None and other(candidate)
 
     return invalid
 
@@ -302,6 +318,12 @@ class _IRLSDirectTrialSearch:
             def constraint_trial_is_invalid(candidate: _IRLSState) -> bool:
                 return not qp.feasible(candidate.beta)
 
+        rep_rejected = False
+
+        def mark_rep_rejected() -> None:
+            nonlocal rep_rejected
+            rep_rejected = True
+
         trial_is_invalid = trial_refusal(
             family,
             link,
@@ -310,6 +332,7 @@ class _IRLSDirectTrialSearch:
             constraint_trial_is_invalid,
             dm=fit.dm,
             offset=fit.offset,
+            on_representability_reject=mark_rep_rejected,
         )
         # the mean space's hooks (``_IRLSDirectMeanSpaceOverlay.line_search``):
         # its first halving, a lowered start's budget and, under Newton steps,
@@ -517,3 +540,25 @@ class _IRLSDirectTrialSearch:
             )
         fit.proposal_state = proposal
         fit.step_rejected = step_rejected
+        fit.representability_guard_rejected = bool(
+            rep_rejected
+            or (
+                (decision.step_halvings > 0 or step_rejected)
+                and declared_eta_domain(link) is not None
+                and bool(
+                    np.any(
+                        published_representability_rows(
+                            link,
+                            fit.dm,
+                            fit.offset,
+                            weights,
+                            retained.beta,
+                            retained.intercept,
+                            eta_unclipped=retained.eta_unclipped,
+                            centred_intercept=retained.centred_intercept,
+                            factor=2.0,
+                        )
+                    )
+                )
+            )
+        )

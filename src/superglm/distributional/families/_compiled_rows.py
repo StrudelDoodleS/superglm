@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from superglm.distributional.families._links import ROW_LINKS
 from superglm.distributional.family import FamilyLikelihoodPlan, ParameterSpec, ParameterSupport
 from superglm.distributional.kernels._predictor_rows import LawRows, PredictorRows, predictor_rows
-from superglm.links import Link, declared_eta_domain
+from superglm.links import Link, compiled_link_eligible
 
 
 class _Host(Protocol):
@@ -19,11 +19,6 @@ class _Host(Protocol):
     def parameters(self) -> tuple[ParameterSpec, ...]: ...
 
     def _law_rows(self, y: NDArray[np.float64], plan: FamilyLikelihoodPlan) -> LawRows: ...
-
-
-def compiled_link_eligible(link: Link) -> bool:
-    """Whether ``link`` keeps its class's inverse and declares no ``eta_domain``."""
-    return declared_eta_domain(link) is None and "inverse" not in getattr(link, "__dict__", {})
 
 
 def _row_link(link: Link, support: ParameterSupport) -> tuple[str, float, float] | None:

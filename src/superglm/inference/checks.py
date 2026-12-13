@@ -988,24 +988,21 @@ def _replicate_mean(family, link, eta: NDArray) -> NDArray:
     probit or cloglog link, as ``predict`` returns it), else the solver's guarded mean."""
     from superglm._family_link import pair_of
     from superglm.distributions import clip_mu
-    from superglm.links import interior_eta, outside_eta_domain, stabilize_eta
+    from superglm.links import declared_eta_domain, outside_eta_domain, stabilize_eta
 
-    outside = outside_eta_domain(link)
-    missing = None if outside is None else outside(eta)
-    safe = (
-        np.where(missing, interior_eta(link), eta)
-        if missing is not None and np.any(missing)
-        else eta
-    )
+    eta_arr = np.asarray(eta, dtype=np.float64)
     if pair_of(family, link).tail_rows:
-        mu = np.array(link.inverse(safe), dtype=np.float64, copy=True)
-    else:
-        mu = np.array(
-            clip_mu(link.inverse(stabilize_eta(safe, link)), family), dtype=np.float64, copy=True
-        )
-    if missing is not None and np.any(missing):
-        mu[missing] = np.nan
-    return mu
+        return np.asarray(link.inverse(eta_arr), dtype=np.float64)
+    stable = np.asarray(stabilize_eta(eta_arr, link), dtype=np.float64)
+    outside = outside_eta_domain(link)
+    if outside is not None and np.any(outside(stable)):
+        domain = declared_eta_domain(link)
+        if domain is not None:
+            lo, hi = domain
+            lo_in = float(np.nextafter(lo, np.inf)) if math.isfinite(lo) else -np.inf
+            hi_in = float(np.nextafter(hi, -np.inf)) if math.isfinite(hi) else np.inf
+            stable = np.clip(stable, lo_in, hi_in)
+    return np.asarray(clip_mu(link.inverse(stable), family), dtype=np.float64)
 
 
 def glm_null_replicates(

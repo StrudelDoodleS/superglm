@@ -26,7 +26,6 @@ from superglm._tweedie import (
     weighted_deviance,
 )
 from superglm.distributions import Tweedie, clip_mu
-from superglm.links import stabilize_eta
 from superglm.model.base import (
     model_build_design_matrix,
     model_has_lambda1_targets,
@@ -232,8 +231,13 @@ class _PowerProfile:
         )
         if warm:
             self.warm_beta, self.warm_intercept = result.beta, result.intercept
+        from superglm.solvers.irls_state import working_eta
+
         eta = linear_predictor(clone._dm, result, self.offset)
-        mu = clip_mu(clone._link.inverse(stabilize_eta(eta, clone._link)), clone._distribution)
+        mu = clip_mu(
+            clone._link.inverse(working_eta(clone._distribution, clone._link, eta, self.w)),
+            clone._distribution,
+        )
         return mu, bool(result.converged), None
 
     def _prepare_reml(self, X, y, sample_weight, offset) -> None:

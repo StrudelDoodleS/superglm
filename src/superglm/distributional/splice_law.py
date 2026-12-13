@@ -157,7 +157,6 @@ def exceedance_chances(
     """
     from superglm._family_link import pair_of
     from superglm.inference.checks import _delta_shifts, _replicate_mean
-    from superglm.links import interior_eta, outside_eta_domain
     from superglm.model.base import predict_eta_raw_exact
     from superglm.offset_input import offset_frame
     from superglm.solvers.clip_rows import tail_complement
@@ -166,16 +165,6 @@ def exceedance_chances(
     eta = predict_eta_raw_exact(model, frame, offset, warn=warn) + shifts
     q = _replicate_mean(model._distribution, model._link, eta)
     if pair_of(model._distribution, model._link).tail_rows:
-        outside = outside_eta_domain(model._link)
-        missing = None if outside is None else outside(eta)
-        if missing is not None and np.any(missing):
-            comp = np.array(
-                tail_complement(model._link, np.where(missing, interior_eta(model._link), eta)),
-                dtype=np.float64,
-                copy=True,
-            )
-            comp[missing] = np.nan
-            return q, comp
         return q, tail_complement(model._link, eta)
     return q, 1.0 - q
 

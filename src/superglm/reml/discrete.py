@@ -39,7 +39,6 @@ from superglm.group_matrix import (
     FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
 )
-from superglm.links import stabilize_eta
 from superglm.reml.convergence import (
     FLAT_DIRECTION_FREEZE_FLOOR,
     bound_held_directions,
@@ -2146,7 +2145,9 @@ def optimize_discrete_reml_cached_w(
                 step *= 0.5
                 halving_count += 1
                 continue
-            eta_trial = stabilize_eta(eta_unclipped_trial, link)
+            from superglm.solvers.irls_state import working_eta
+
+            eta_trial = working_eta(distribution, link, eta_unclipped_trial, sample_weight)
             mu_trial = clip_mu(link.inverse(eta_trial), distribution)
             dev_trial = weighted_row_sum(sample_weight, distribution.deviance_unit, y, mu_trial)
             if clip_rows.state == "likelihood":

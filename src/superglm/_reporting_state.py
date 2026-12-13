@@ -10,7 +10,6 @@ from numpy.typing import NDArray
 
 from superglm.distributions import clip_mu
 from superglm.group_matrix import FactorSmoothGroupMatrix, RandomEffectGroupMatrix
-from superglm.links import stabilize_eta
 from superglm.solvers.working_rows import fisher_working_weights
 
 if TYPE_CHECKING:
@@ -103,10 +102,11 @@ def build_reporting_support_state(
         return None
 
     from superglm.solvers.clip_rows import likelihood_information
+    from superglm.solvers.irls_state import working_eta
     from superglm.solvers.mode_score import linear_predictor
 
     eta_unclipped = linear_predictor(dm, result, offset)
-    full_eta = stabilize_eta(eta_unclipped, link)
+    full_eta = working_eta(distribution, link, eta_unclipped, sample_weight)
     mu = clip_mu(link.inverse(full_eta), distribution)
     working_weights = fisher_working_weights(
         distribution=distribution,

@@ -17,7 +17,6 @@ from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._roundoff import gamma
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional._score import ScoreUnits
-from superglm.distributional.families._compiled_rows import compiled_link_eligible
 from superglm.distributional.family import (
     DistributionalFamily,
     ExpectedInformationFamily,
@@ -88,6 +87,7 @@ from superglm.links import (
     IdentityLink,
     Link,
     LogLink,
+    compiled_link_eligible,
     declared_eta_domain,
     interior_eta,
     outside_eta_domain,
@@ -802,45 +802,84 @@ def _repair_initial_domains(
     coefficients: NDArray[np.float64],
     initialized_theta: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """Shift an automatic start's intercept inside each predictor's declared ``eta_domain``."""
+    """Place an automatic start inside each predictor's declared ``eta_domain``."""
+    from superglm.solvers.irls_state import phase_one_domain_start
+
     repaired: NDArray[np.float64] | None = None
     for parameter_index, (state, link) in enumerate(
         zip(context.layout.predictors, context.links, strict=True)
     ):
         domain = declared_eta_domain(link)
         outside = outside_eta_domain(link)
-        if domain is None or outside is None or state.intercept_index is None:
+        if domain is None or outside is None:
             continue
         local = (repaired if repaired is not None else coefficients)[state.coefficient_slice]
         eta_k = predictor_values(state, local) + state.offset
         if not np.any(outside(eta_k)):
             continue
-        bottom = float(np.min(eta_k))
-        top = float(np.max(eta_k))
-        if not (math.isfinite(bottom) and math.isfinite(top)):
-            continue
         lo, hi = domain
-        with np.errstate(all="ignore"):
-            raw_target = np.asarray(
-                link.link(initialized_theta[:, parameter_index]), dtype=np.float64
+        fixed = False
+        if state.intercept_index is not None:
+            with np.errstate(all="ignore"):
+                raw_target = np.asarray(
+                    link.link(initialized_theta[:, parameter_index]), dtype=np.float64
+                )
+                finite_target = raw_target[np.isfinite(raw_target)]
+                level = (
+                    float(np.median(finite_target)) if finite_target.size else interior_eta(link)
+                )
+            if not math.isfinite(level) or bool(outside(np.array([level]))[0]):
+                level = interior_eta(link)
+
+            def _shift_candidates(vals: NDArray[np.float64]) -> list[float]:
+                bottom = float(np.min(vals))
+                top = float(np.max(vals))
+                if not (math.isfinite(bottom) and math.isfinite(top)):
+                    return []
+                if math.isfinite(lo) and math.isfinite(hi):
+                    return [level - bottom, 0.5 * (lo + hi) - 0.5 * (bottom + top)]
+                if math.isfinite(lo):
+                    return [level - bottom, float(np.nextafter(level - bottom, np.inf))]
+                if math.isfinite(hi):
+                    return [level - top, float(np.nextafter(level - top, -np.inf))]
+                return []
+
+            for shift in _shift_candidates(eta_k):
+                if math.isfinite(shift) and not np.any(outside(eta_k + shift)):
+                    if repaired is None:
+                        repaired = np.array(coefficients, dtype=np.float64, copy=True)
+                    repaired[state.intercept_index] += shift
+                    fixed = True
+                    break
+            if not fixed and state.design.p > 0:
+                for shift in _shift_candidates(state.offset):
+                    if math.isfinite(shift) and not np.any(outside(state.offset + shift)):
+                        if repaired is None:
+                            repaired = np.array(coefficients, dtype=np.float64, copy=True)
+                        repaired[state.coefficient_slice] = 0.0
+                        repaired[state.intercept_index] = shift
+                        fixed = True
+                        break
+        if not fixed and state.design.p > 0:
+            found = phase_one_domain_start(
+                state.design,
+                state.offset,
+                outside,
+                lo,
+                hi,
+                has_intercept=state.intercept_index is not None,
             )
-            finite_target = raw_target[np.isfinite(raw_target)]
-            level = float(np.median(finite_target)) if finite_target.size else interior_eta(link)
-        if not math.isfinite(level) or bool(outside(np.array([level]))[0]):
-            level = interior_eta(link)
-        candidates: list[float] = []
-        if math.isfinite(lo) and math.isfinite(hi):
-            candidates.extend([level - bottom, 0.5 * (lo + hi) - 0.5 * (bottom + top)])
-        elif math.isfinite(lo):
-            candidates.append(level - bottom)
-        elif math.isfinite(hi):
-            candidates.append(level - top)
-        for shift in candidates:
-            if math.isfinite(shift) and not np.any(outside(eta_k + shift)):
+            if found is not None:
+                beta_p, intercept_p = found
                 if repaired is None:
                     repaired = np.array(coefficients, dtype=np.float64, copy=True)
-                repaired[state.intercept_index] += shift
-                break
+                if state.intercept_index is not None:
+                    repaired[state.intercept_index] = intercept_p
+                    repaired[state.coefficient_slice.start + 1 : state.coefficient_slice.stop] = (
+                        beta_p
+                    )
+                else:
+                    repaired[state.coefficient_slice] = beta_p
     return _readonly(repaired if repaired is not None else coefficients)
 
 

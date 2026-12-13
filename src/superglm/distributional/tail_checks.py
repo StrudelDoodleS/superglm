@@ -1159,21 +1159,24 @@ def _posterior_chances(
             offset = splice._exceedance_offset(frame, supplied)
             selected = _drawn_columns(exceedance)
             delta = _coefficient_deltas(exceedance, selected, count, np.random.default_rng(seed))
-            return exceedance_chances(exceedance, frame, offset, selected, delta)[0]
-        fitted = splice.body_._require_fitted()
-        draws = posterior_draws(fitted, count, covariance="fixed", seed=seed)
-        chances = np.empty((count, len(positions)))
-        blocks = posterior_parameters(
-            fitted,
-            frame,
-            draws,
-            offsets=piece_offsets(offsets, "body", positions),
-            name_levels=False,
-        )
-        for span, theta in blocks:
-            width = theta.shape[1]
-            flat = theta.reshape(-1, theta.shape[-1])
-            chances[:, span] = layer_chance(family, splice.threshold, flat).reshape(count, width)
+            chances = exceedance_chances(exceedance, frame, offset, selected, delta)[0]
+        else:
+            fitted = splice.body_._require_fitted()
+            draws = posterior_draws(fitted, count, covariance="fixed", seed=seed)
+            chances = np.empty((count, len(positions)))
+            blocks = posterior_parameters(
+                fitted,
+                frame,
+                draws,
+                offsets=piece_offsets(offsets, "body", positions),
+                name_levels=False,
+            )
+            for span, theta in blocks:
+                width = theta.shape[1]
+                flat = theta.reshape(-1, theta.shape[-1])
+                chances[:, span] = layer_chance(family, splice.threshold, flat).reshape(
+                    count, width
+                )
     except ValueError as refused:
         raise _Unsampled(_UNSAMPLED) from refused
     if not np.all(np.isfinite(chances)):

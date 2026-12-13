@@ -43,7 +43,7 @@ from superglm.group_matrix import (
     SparseSSPGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm.links import Link, LogLink, stabilize_eta
+from superglm.links import Link, LogLink
 from superglm.solvers._structured.selection import (
     resolve_structured_backend,
 )
@@ -78,9 +78,12 @@ from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _irls_objective_scale,
     _IRLSState,
+    boundary_disclosure_detail,
     interior_start,
     interior_start_intercept,
     mean_space_boundary_rows,
+    published_representability_rows,
+    working_eta,
 )
 from superglm.solvers.mode_score import (
     MODE_CERTIFICATION_BAR,
@@ -740,6 +743,7 @@ class _IRLSDirectFitFields:
         " stop_rule trial_search"
         " eta_unclipped eta mu max_halving _consecutive_svd"
         " termination_reason mode_bar committed"
+        " representability_guard_rejected _representability_boundary_rows"
         # _working
         " rank_truncated used_rank_certification proposal_centred_intercept"
         " working_eta_unclipped working_eta working_mu working_rows W z newton_score"
@@ -1810,6 +1814,8 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # switch on the field cannot be handed a string they have never been shown.
         self.termination_reason: TerminationReason
         self.mode_bar, self.committed = mode_bar, committed
+        self.representability_guard_rejected = False
+        self._representability_boundary_rows = 0
 
     @property
     def working_response_eta(self) -> NDArray:
@@ -1931,7 +1937,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             if centred_intercept_lo is not None:
                 contribution += centred_intercept_lo
                 eta_unclipped = (retained.centred_intercept + contribution) + self.offset
-                eta = stabilize_eta(eta_unclipped, link)
+                eta = working_eta(family, link, eta_unclipped, weights)
                 mu = clip_mu(link.inverse(eta), family)
                 dev = weighted_row_sum(weights, family.deviance_unit, self.y, mu)
 
@@ -2001,13 +2007,34 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 # fit_irls_direct's frame: _finish, run, _fit_irls_direct_once, it
                 warnings.warn(self.separation_message, SeparationWarning, stacklevel=4)
 
-        # A binomial/identity state holding rows at a clipped probability is on the
+        # A state holding rows at a clipped probability or link predictor clip floor is on the
         # mean-space boundary, whatever stopped the loop
         # (``mean_space_boundary_rows``); a broken shape constraint names its own stop.
         if self.mean_space is None and mean_space_boundary_rows(
             family, link, eta_unclipped, weights
         ):
             converged, termination_reason = False, "mean_space_boundary"
+
+        rep_boundary_rows = 0
+        if self.representability_guard_rejected and not converged:
+            rep_boundary_rows = int(
+                np.count_nonzero(
+                    published_representability_rows(
+                        link,
+                        self.dm,
+                        self.offset,
+                        weights,
+                        beta,
+                        self.intercept,
+                        eta_unclipped=eta_unclipped,
+                        centred_intercept=retained.centred_intercept,
+                        factor=2.0,
+                    )
+                )
+            )
+            if rep_boundary_rows:
+                converged, termination_reason = False, "mean_space_boundary"
+        self._representability_boundary_rows = rep_boundary_rows
 
         if qp is not None:
             if not qp.feasible(beta):
@@ -2034,7 +2061,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         outside_link_domain = self.pair.link_domain_violation
         published_eta = (
             self.dm.matvec(beta) + self.intercept + self.offset
-            if outside_link_domain is not None
+            if outside_link_domain is not None and retained.centred_intercept is None
             else None
         )
         if outside_link_domain is not None and (
@@ -2200,9 +2227,24 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             mean_space_boundary_rows=(
                 mean_space.boundary_rows
                 if mean_space is not None
-                else mean_space_boundary_rows(self.family, self.link, self.eta_unclipped, weights)
+                else max(
+                    mean_space_boundary_rows(self.family, self.link, self.eta_unclipped, weights),
+                    self._representability_boundary_rows,
+                )
                 if self.termination_reason == "mean_space_boundary"
                 else 0
+            ),
+            mean_space_boundary_detail=(
+                boundary_disclosure_detail(
+                    self.family,
+                    self.link,
+                    self.eta_unclipped,
+                    self.eta,
+                    weights,
+                    representability=bool(self._representability_boundary_rows),
+                )
+                if self.termination_reason == "mean_space_boundary" and mean_space is None
+                else None
             ),
             mean_space_true_mode=bool(
                 self.converged and mean_space is not None and mean_space.true_confirmed

@@ -789,6 +789,11 @@ _CLOGLOG_PROBABILITY_EPS = 2.0 * _BINOMIAL_CLIP_MU_EPS
 _CLOGLOG_LINK_ETA_MAX = float(CloglogLink().link(np.array([1.0 - _CLOGLOG_PROBABILITY_EPS]))[0])
 
 
+def compiled_link_eligible(link: Link) -> bool:
+    """Whether ``link`` keeps its class's inverse and declares no ``eta_domain``."""
+    return declared_eta_domain(link) is None and "inverse" not in getattr(link, "__dict__", {})
+
+
 def stabilize_eta(eta: NDArray, link: Link) -> NDArray:
     """Clip eta only where the inverse link needs protection: the link's own ``clip_eta``.
 
@@ -855,30 +860,49 @@ def _is_shifted_log_link(link: Any) -> bool:
     That is the whole family for which adding an effect on the link scale
     multiplies the natural parameter (above its floor) by ``exp(effect)``, so
     it is the exact condition under which a ``multiplier`` view means anything.
-    Probing ``deriv_inverse`` -- a required method of the ``Link`` protocol --
-    tests the property itself rather than a list of class names that a new
-    family would have to remember to join.
+    Probing ``inverse`` and ``deriv_inverse`` -- required methods of the
+    ``Link`` protocol -- tests the property itself rather than a list of class
+    names that a new family would have to remember to join.
     """
-    if type(link) is LogLink:
-        return True
-    if type(link) in SHIPPED_LINKS:
-        return False
+    own = getattr(link, "__dict__", {})
+    instance_override = "inverse" in own or "deriv_inverse" in own
+    if not instance_override:
+        if type(link) is LogLink:
+            return True
+        if type(link) in SHIPPED_LINKS:
+            return False
     probe = _LOG_LINK_PROBE
     domain = declared_eta_domain(link)
     if domain is not None:
         lo, hi = domain
-        if not (np.all(probe > lo) and np.all(probe < hi)):
-            if math.isfinite(lo) and math.isfinite(hi):
-                span = hi - lo
-                probe = np.linspace(lo + 0.1 * span, hi - 0.1 * span, 7)
+        # Keep probes inside the declared domain and strictly below float64 exp overflow.
+        hi_safe = min(hi, 700.0)
+        if not (lo < hi_safe):
+            return False
+        if not (np.all(probe > lo) and np.all(probe < hi_safe)):
+            if math.isfinite(lo) and math.isfinite(hi_safe):
+                span = hi_safe - lo
+                probe = np.linspace(lo + 0.1 * span, hi_safe - 0.1 * span, 7)
             elif math.isfinite(lo):
-                probe = lo + np.linspace(0.25, 3.25, 7)
+                probe = lo + np.linspace(0.25, min(3.25, 0.9 * (hi_safe - lo)), 7)
             else:
-                probe = hi - np.linspace(3.25, 0.25, 7)
+                probe = hi_safe - np.linspace(3.25, 0.25, 7)
     try:
+        values = np.asarray(link.inverse(probe), dtype=np.float64)
         derivative = np.asarray(link.deriv_inverse(probe), dtype=np.float64)
     except (AttributeError, TypeError, ValueError, ArithmeticError):
         return False
-    if derivative.shape != probe.shape:
+    if values.shape != probe.shape or derivative.shape != probe.shape:
         return False
-    return bool(np.allclose(derivative, np.exp(probe), rtol=1.0e-10, atol=0.0))
+    exp_probe = np.exp(probe)
+    if not (
+        np.all(np.isfinite(values))
+        and np.all(np.isfinite(derivative))
+        and np.all(np.isfinite(exp_probe))
+    ):
+        return False
+    if not bool(np.allclose(derivative, exp_probe, rtol=1.0e-10, atol=0.0)):
+        return False
+    shifts = values - exp_probe
+    scale = np.maximum(1.0, np.maximum(np.abs(values), exp_probe))
+    return bool(np.all(np.abs(shifts - shifts[0]) <= 1.0e-10 * scale))

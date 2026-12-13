@@ -38,7 +38,7 @@ from superglm._group_matrix._lookup_tables import (
 from superglm._parallel import pooled_map
 from superglm.distributions import _VARIANCE_FLOOR, Binomial, Gamma, clip_mu
 from superglm.group_matrix import DesignMatrix
-from superglm.links import LogLink, stabilize_eta
+from superglm.links import LogLink
 from superglm.reml._leverage_rows import (
     _BLAS_PENALTY_WIDTH,
     _penalty_row_products,
@@ -709,8 +709,10 @@ def reml_w_correction(
     # clip holds a row (``solvers.clip_rows``): the weight derivatives read the same rows.
     eta_unclipped = None
     if geometry is None:
+        from superglm.solvers.irls_state import working_eta
+
         eta_unclipped = linear_predictor(dm, pirls_result, offset_arr)
-        eta = stabilize_eta(eta_unclipped, link)
+        eta = working_eta(distribution, link, eta_unclipped, sample_weight)
         mu = clip_mu(link.inverse(eta), distribution)
         dW_deta = compute_dW_deta(link, distribution, mu, eta, sample_weight)
         if on_likelihood_rows(pirls_result):

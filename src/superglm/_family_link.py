@@ -112,6 +112,27 @@ def _eta_reaches_one(eta_unclipped: NDArray, weights: NDArray) -> bool:
     return bool(np.any((eta_unclipped >= 0.0) & (weights > 0.0)))
 
 
+_LINK_OVERRIDE_ATTRS = frozenset(
+    {
+        "link",
+        "inverse",
+        "deriv",
+        "deriv_inverse",
+        "deriv2_inverse",
+        "deriv3_inverse",
+        "deriv4_inverse",
+        "clip_eta",
+        "eta_domain",
+    }
+)
+
+
+def _has_instance_override(link: object) -> bool:
+    """Whether ``link`` overrides link arithmetic or domain on the instance itself."""
+    inst = getattr(link, "__dict__", None)
+    return bool(inst) and bool(_LINK_OVERRIDE_ATTRS.intersection(inst))
+
+
 def _inverse_owner(link: object) -> type | None:
     """The class in ``link``'s MRO that defines ``inverse``, or ``None`` if set on the instance."""
     if "inverse" in getattr(link, "__dict__", {}):
@@ -158,7 +179,8 @@ class FamilyLinkPair:
 
     @property
     def _exact(self) -> tuple[type, type]:
-        return type(self.distribution), type(self.link)
+        link_type = object if _has_instance_override(self.link) else type(self.link)
+        return type(self.distribution), link_type
 
     # ── Exact facts ──────────────────────────────────────────────
 
@@ -168,7 +190,7 @@ class FamilyLinkPair:
 
     @property
     def link_is_shipped(self) -> bool:
-        return type(self.link) in SHIPPED_LINKS
+        return type(self.link) in SHIPPED_LINKS and not _has_instance_override(self.link)
 
     @property
     def is_shipped(self) -> bool:
@@ -358,11 +380,17 @@ class FamilyLinkPair:
         at a finite-predictor end (Donoghoe & Marschner 2014, Comput. Stat.
         Data Anal. 80).
         """
+        owner = _inverse_owner(self.link)
         if not isinstance(self.distribution, Binomial):
+            if owner is PowerLink and self.link.power != 1.0:
+                return _open_interval_outside(1e-12, 1e12)
+            if owner is NegativeBinomialLink:
+                return _open_interval_outside(-30.0, -1e-10)
+            if owner in (InverseLink, InverseSquaredLink):
+                return _open_interval_outside(1e-12, 1e12)
             return None
         eps = _BINOMIAL_CLIP_MU_EPS
         cap = 1.0 - eps
-        owner = _inverse_owner(self.link)
         if owner is LogLink:
             return lambda eta: ~(np.asarray(eta, dtype=np.float64) < _BINOMIAL_LOG_CAP_ETA)
         if owner is IdentityLink or (owner is PowerLink and self.link.power == 1.0):
@@ -393,7 +421,6 @@ class FamilyLinkPair:
             link = self.link
             declared = outside_eta_domain(link)
             stand_in = interior_eta(link)
-            upper_only = isinstance(link, LogLink)
 
             def overridden_boundary(eta: NDArray) -> NDArray:
                 arr = np.array(eta, dtype=np.float64, copy=True)
@@ -402,10 +429,10 @@ class FamilyLinkPair:
                     safe = np.where(bad, stand_in, arr)
                     with np.errstate(all="ignore"):
                         mean = np.asarray(link.inverse(safe), dtype=np.float64)
-                    return bad | (~(mean < cap) if upper_only else ~((mean > eps) & (mean < cap)))
+                    return bad | ~((mean > eps) & (mean < cap))
                 with np.errstate(all="ignore"):
                     mean = np.asarray(link.inverse(arr), dtype=np.float64)
-                return ~(mean < cap) if upper_only else ~((mean > eps) & (mean < cap))
+                return ~((mean > eps) & (mean < cap))
 
             return overridden_boundary
         return None

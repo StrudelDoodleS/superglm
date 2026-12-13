@@ -21,7 +21,6 @@ from superglm._weight_units import likelihood_scale
 from superglm.diagnostics.separation import refuse_published_separation
 from superglm.distributions import Gamma, Gaussian, Tweedie, clip_mu, scale_is_known
 from superglm.features.constraint import rules_of
-from superglm.links import stabilize_eta
 from superglm.model import change_point_ops
 from superglm.model.base import rebuild_dm_with_lambdas
 from superglm.model.reml_setup import restore_qp_constraints
@@ -1261,8 +1260,10 @@ def finalize_reml_fit(
     profile["converged"] = converged
     model._reml_profile = profile
 
+    from superglm.solvers.irls_state import working_eta
+
     eta_unclipped = linear_predictor(model._dm, model._result, offset)
-    eta = stabilize_eta(eta_unclipped, model._link)
+    eta = working_eta(model._distribution, model._link, eta_unclipped, sample_weight)
     mu = clip_mu(model._link.inverse(eta), model._distribution)
 
     model._fit_stats = compute_fit_stats(

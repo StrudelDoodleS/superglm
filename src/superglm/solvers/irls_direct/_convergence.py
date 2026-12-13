@@ -226,6 +226,16 @@ class _IRLSDirectConvergence:
         ):
             # a change stop on a damped step or a pinned row needs the step's model to agree
             converged_this_iter = False
+        if (
+            converged_this_iter
+            and not (convergence == "mode_score" and fit._score_centre is not None)
+            and getattr(fit, "representability_guard_rejected", False)
+        ):
+            # A step damped by the published-predictor representability guard
+            # cannot certify convergence on a small objective/coefficient move.
+            converged_this_iter = False
+            step_rejected = True
+            fit.step_rejected = True
         if step_rejected:
             # a rejected step never stops the fit
             converged_this_iter = False

@@ -51,7 +51,6 @@ from superglm.links import (
     LogLink,
     SqrtLink,
     _declared_with,
-    stabilize_eta,
 )
 from superglm.model.fit_state import fitted_lambda2, fitted_penalty
 from superglm.model.report_ops import shape_repaired_feature_names
@@ -998,7 +997,9 @@ def compute_superglm_sandwich_covariance(
         # 2002): logit, probit and cloglog in closed forms in the unclipped eta, accurate
         # in both tails, and the other links at the unclipped mean of their band.  A fit
         # holding such a row forms its own bread below.
-        eta = stabilize_eta(eta_raw, model._link)
+        from superglm.solvers.irls_state import working_eta
+
+        eta = working_eta(model._distribution, model._link, eta_raw, w_phys)
         mu = np.asarray(model._link.inverse(eta), dtype=np.float64)
         clipped = clip_mu(mu, model._distribution)
         binomial = mean_domain(model._distribution).bounded_above

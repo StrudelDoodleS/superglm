@@ -1031,10 +1031,17 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
             "or all 1 can also be merged. See model.diagnostics()['_model'] for affected rows."
         )
     if reason == "mean_space_boundary":
-        # rows held in clip_mu's band: a certified verdict on the likelihood
-        # without the cap places the maximum in the band or on the boundary,
-        # and without one the fit has not placed it
+        # rows held in clip_mu's band or at a link predictor clipping / representability
+        # boundary: a certified verdict on the likelihood without the cap places the
+        # maximum in the band or on the boundary, and without one the fit has not placed it
         rows = fit_result.mean_space_boundary_rows
+        detail = getattr(fit_result, "mean_space_boundary_detail", None)
+        if detail:
+            return (
+                f"The fit stopped with {rows} row(s) pinned at {detail}, rather than at an "
+                "interior maximum. The fit is reported as not converged and its standard errors "
+                "there are not reliable. See model.diagnostics()['_model'] for affected rows."
+            )
         if getattr(fit_result, "mean_space_wall_verdict", False):
             where = (
                 f"The fit stopped with {rows} row(s) at a fitted probability within 1e-7 of 1, "

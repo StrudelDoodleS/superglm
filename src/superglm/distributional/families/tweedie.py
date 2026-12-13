@@ -27,7 +27,6 @@ from superglm.distributional.families._base import (
     validated_float_response,
     validated_observation_response,
 )
-from superglm.distributional.families._compiled_rows import compiled_link_eligible
 from superglm.distributional.families._predictors import TweediePredictors
 from superglm.distributional.families._response_bounds import (
     ResponseBounds,
@@ -72,7 +71,7 @@ from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
 )
-from superglm.links import Link, LogLink, between_walls
+from superglm.links import Link, LogLink, between_walls, compiled_link_eligible
 
 
 def _tweedie_variance(

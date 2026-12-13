@@ -6772,7 +6772,9 @@ def test_the_block_coordinate_boundary_verdict_moves_no_coefficient(
     monkeypatch.setattr(pirls, "mean_space_boundary_rows", lambda *args, **kwargs: 0)
     undemoted = fitted()
     assert demoted.result.termination_reason == "mean_space_boundary"
-    assert undemoted.result.converged
+    assert not undemoted.result.converged
+    assert undemoted.result.termination_reason == "step_rejected"
+    assert np.all(demoted._predict_eta_raw_exact(frame) < 0.0)
     np.testing.assert_array_equal(demoted.result.beta, undemoted.result.beta)
     assert demoted.result.intercept == undemoted.result.intercept
     assert demoted.result.n_iter == undemoted.result.n_iter

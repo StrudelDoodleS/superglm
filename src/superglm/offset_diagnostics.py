@@ -506,12 +506,13 @@ def _glm_recalibration(
     ``h`` (``_observed_score_and_curvature``), else ``(dmu/deta)^2 / V(mu)``. The meat sums
     each row's squared score times ``meat_factor`` (``w^2`` prior, ``w`` frequency weights).
     """
-    from superglm._family_link import pair_of
-    from superglm.distributions import clip_mu
+    from superglm._family_link import _inverse_owner, pair_of
+    from superglm.distributions import Binomial, clip_mu
     from superglm.inference.sandwich import _observed_score_and_curvature
-    from superglm.links import stabilize_eta
+    from superglm.links import NegativeBinomialLink, stabilize_eta
     from superglm.solvers.clip_rows import tail_rows
     from superglm.solvers.irls_state import (
+        _log_one_minus_exp,
         mean_space_log_likelihood_rows,
         mean_space_score_rows,
     )
@@ -526,6 +527,14 @@ def _glm_recalibration(
     weighted = weights > 0.0
     unclipped = pair.tail_rows
     log_binomial = pair.mean_space_violation is not None
+    nb_binomial = (
+        isinstance(distribution, Binomial)
+        and _inverse_owner(link) is NegativeBinomialLink
+        and isinstance(link, NegativeBinomialLink)
+    )
+    nb_theta = float(link.theta) if nb_binomial else 0.0
+    nb_log_theta = math.log(nb_theta) if nb_binomial else 0.0
+    nb_log_1p_theta = math.log1p(nb_theta) if nb_binomial else 0.0
     unit_weights = np.ones_like(weights)
 
     def evaluate(params: NDArray):
@@ -544,6 +553,16 @@ def _glm_recalibration(
             value = float(np.sum(rows_ll))
             size = float(np.sum(np.abs(rows_ll)))
             return (raw, value, size) if math.isfinite(value) else None
+        if nb_binomial:
+            with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
+                e = np.where(weighted, raw, -1.0)
+                log_q = np.log(-np.expm1(e))
+                log_mu = nb_log_theta + e - log_q
+                log_comp = _log_one_minus_exp(e + nb_log_1p_theta) - log_q
+                rows_ll = np.where(weighted, y * log_mu + (1.0 - y) * log_comp, 0.0)
+            value = float(np.dot(weights, rows_ll))
+            size = float(np.dot(weights, np.abs(rows_ll)))
+            return (raw, value, size) if math.isfinite(value) else None
         eta = stabilize_eta(raw, link)
         mu = clip_mu(link.inverse(eta), distribution)
         half = 0.5 * distribution.deviance_unit(y, mu)
@@ -560,6 +579,16 @@ def _glm_recalibration(
             with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
                 curvature = np.where(weighted, (1.0 - y) * odds / -np.expm1(raw), 0.0)
             return np.where(weighted, score, 0.0), curvature, True
+        if nb_binomial:
+            raw = state
+            with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
+                e = np.where(weighted, raw, -1.0)
+                u = np.exp(e)
+                q = -np.expm1(e)
+                r = -np.expm1(e + nb_log_1p_theta)
+                score = y / q - (1.0 - y) * nb_theta * u / (q * r)
+                curvature = (1.0 - y) * (1.0 + nb_theta) * u / (r * r) - u / (q * q)
+            return np.where(weighted, score, 0.0), np.where(weighted, curvature, 0.0), True
         eta, mu = state
         observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
         if observed is not None:
@@ -700,10 +729,9 @@ def _glm_check(
     edges,
     alpha: float,
 ) -> OffsetCheck:
-    from superglm._family_link import pair_of
     from superglm._utils import contract_weights
     from superglm.distributions import Poisson, scale_is_known
-    from superglm.model.base import predict_eta_exact, predict_eta_raw_exact, predict_priced
+    from superglm.model.base import predict_eta_raw_exact, predict_priced
     from superglm.model.input_validation import validate_prediction_offset
     from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, model_weight_semantics
 
@@ -732,11 +760,9 @@ def _glm_check(
     # capped one is named; a row of weight zero adds nothing and may have none.
     mu = predict_priced(model, frame, o, weights, "offset_check")
     mu = np.where(weights > 0.0, mu, 0.0)
-    # pairs with tail rows or exact log-binomial likelihood read the unclipped predictor
-    pair = pair_of(distribution, link)
-    unclipped = pair.tail_rows or pair.mean_space_violation is not None
-    reader = predict_eta_raw_exact if unclipped else predict_eta_exact
-    eta = np.asarray(reader(model, frame, o, warn=False), dtype=np.float64)
+    # Read the unclipped predictor so offset variation past clip_eta (log, negative binomial,
+    # power, tail links) is preserved in ``eta_hat + a + gamma * o``.
+    eta = np.asarray(predict_eta_raw_exact(model, frame, o, warn=False), dtype=np.float64)
 
     source = None if offset_source is None else _source_relation(o, frame, offset_source, weights)
     codes = _band_codes(o, weights, source, n_bins, edges)
