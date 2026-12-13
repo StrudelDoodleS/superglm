@@ -313,9 +313,13 @@ def _null_bracket(
 
 def _weighted_median_canonical(values: NDArray, weights: NDArray) -> float:
     """Row-order-invariant weighted median via exact per-value ``math.fsum`` aggregation."""
-    order = np.lexsort((weights, values))
+    w_arr = np.asarray(weights, dtype=np.float64)
+    w_max = float(np.max(w_arr)) if w_arr.size else 0.0
+    if math.isfinite(w_max) and w_max > 0.0:
+        w_arr = np.ldexp(w_arr, -math.frexp(w_max)[1])
+    order = np.lexsort((w_arr, values))
     s_vals = values[order]
-    s_w = weights[order]
+    s_w = w_arr[order]
     uniq, starts = np.unique(s_vals, return_index=True)
     ends = np.append(starts[1:], s_vals.size)
     u_w = [
@@ -656,11 +660,21 @@ def _compute_null_mu(
 
     pair = pair_of(distribution, link)
     violates = pair.predictor_violation
-    offset_is_const = (
-        offset is None
-        or offset.size == 0
-        or (bool(np.all(np.isfinite(offset))) and float(np.min(offset)) == float(np.max(offset)))
-    )
+    carried_mask = np.asarray(weights, dtype=np.float64) > 0.0
+    const_offset_val = 0.0
+    if offset is None or offset.size == 0:
+        offset_is_const = True
+    else:
+        carried_off = np.asarray(offset, dtype=np.float64)[carried_mask]
+        if carried_off.size == 0:
+            offset_is_const = True
+        elif bool(np.all(np.isfinite(carried_off))) and float(np.min(carried_off)) == float(
+            np.max(carried_off)
+        ):
+            offset_is_const = True
+            const_offset_val = float(carried_off[0])
+        else:
+            offset_is_const = False
     has_offset = not offset_is_const
     if has_offset:
         assert offset is not None
@@ -678,7 +692,11 @@ def _compute_null_mu(
     # Without a varying offset the weighted mean is the null mean, to the rounding of
     # its own value (np.average alone sat 1.5 ulp off on two adjacent-float
     # levels, inflating the null deviance 5x); with one it only starts the search.
-    y_bar = np.average(y, weights=weights) if has_offset else compensated_weighted_mean(y, weights)
+    y_bar = (
+        compensated_weighted_mean(y, weights)
+        if offset_is_const and const_offset_val == 0.0
+        else np.average(y, weights=weights)
+    )
     domain = mean_domain(distribution)
     if y_bar == 0.0 and domain.positive and not domain.bounded_above:
         # An all-zero response of a positive family has no positive mean in
@@ -696,9 +714,14 @@ def _compute_null_mu(
         with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
             eta_arr = np.asarray(link.link(np.atleast_1d(y_bar)), dtype=np.float64)
             eta_null = float(eta_arr[0])
-            eta_vec = np.full(len(y), eta_null, dtype=np.float64)
+            if const_offset_val != 0.0 and math.isfinite(eta_null):
+                eta_reached = (eta_null - const_offset_val) + const_offset_val
+                eta_arr = np.array([eta_reached], dtype=np.float64)
+            else:
+                eta_reached = eta_null
+            eta_vec = np.full(len(y), eta_reached, dtype=np.float64)
         if (
-            np.isfinite(eta_null)
+            np.isfinite(eta_reached)
             and (violates is None or not violates(eta_vec, weights))
             and (_outside is None or not bool(np.any(_outside(eta_arr))))
         ):
@@ -713,7 +736,8 @@ def _compute_null_mu(
                 and np.isfinite(roundtrip)
                 and math.isclose(roundtrip, y_bar, rel_tol=1e-7, abs_tol=1e-12)
             ):
-                return np.full(len(y), y_bar)
+                mu_out = y_bar if const_offset_val == 0.0 else roundtrip
+                return np.full(len(y), mu_out)
         if offset is None:
             offset = np.zeros(len(y), dtype=np.float64)
 
@@ -1358,6 +1382,8 @@ def _compute_null_mu(
     if (
         best_cubic_mu is not None
         and best_cubic_unclipped
+        and type(link) is SqrtLink
+        and "clip_eta" not in getattr(link, "__dict__", ())
         and not domain.bounded_above
         and dom is None
     ):

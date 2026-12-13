@@ -942,6 +942,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
     _mode_bar: float | None = None
     _compensate_centred_intercept: bool = True
     _centred_init: tuple[float, NDArray] | None = None
+    _centred_init_intercept: float | None = None
     _defer_rank_info: list[Callable[[], RankInfo]] | None = None
     # Shared by the PIRLS solves of one REML fit: which rows a binomial fit reads where the working
     # clip holds one (``solvers.clip_rows``). A solve ending on a row held against its outcome moves
@@ -1197,30 +1198,38 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # carries its centred state is read in it (design §3.8), not by
             # cancelling X beta against the raw intercept.
             _centred_init = self._centred_init
-            base_eta_warm: NDArray | None = None
-            if _centred_init is not None and np.shape(_centred_init[1]) == beta.shape:
-                warm_alpha, warm_centre = _centred_init
-                start_eta = (
-                    float(warm_alpha)
-                    + centred_matvec(dm, beta, np.asarray(warm_centre, dtype=np.float64))
-                    + offset
-                )
+            is_centred_warm = _centred_init is not None and np.shape(_centred_init[1]) == beta.shape
+            warm_alpha = 0.0
+            warm_centre_arr: NDArray | None = None
+            if is_centred_warm:
+                assert _centred_init is not None
+                warm_alpha = float(_centred_init[0])
+                warm_centre_arr = np.asarray(_centred_init[1], dtype=np.float64)
+                base_eta_warm = centred_matvec(dm, beta, warm_centre_arr) + offset
+                start_eta = warm_alpha + base_eta_warm
             else:
                 base_eta_warm = dm.matvec(beta) + offset if np.any(beta) else offset
                 start_eta = intercept + base_eta_warm
             if pair.link_domain_violation(start_eta, weights):
-                intercept = interior_start_intercept(
+                new_anchor = interior_start_intercept(
                     family,
                     link,
                     start_eta,
                     weights,
-                    intercept,
+                    warm_alpha if is_centred_warm else intercept,
                     level=coefficient_initial_intercept(
                         distribution=family, link=link, y=self.y, sample_weight=weights
                     ),
                     y=self.y,
                     base_eta=base_eta_warm,
                 )
+                if is_centred_warm:
+                    assert warm_centre_arr is not None
+                    self._centred_init = (new_anchor, warm_centre_arr)
+                    intercept = new_anchor - math.fsum(warm_centre_arr * beta)
+                    self._centred_init_intercept = intercept
+                else:
+                    intercept = new_anchor
                 self._deviance_init = None
 
         # Dense paths retain the existing p x p penalty oracle. Structured paths
@@ -1780,7 +1789,12 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             and _state_center is not None
             and self.beta_init is not None
             and self.intercept_init is not None
-            and self.intercept == self.intercept_init
+            and self.intercept
+            == (
+                self._centred_init_intercept
+                if self._centred_init_intercept is not None
+                else self.intercept_init
+            )
         ):
             warm_alpha, warm_centre = self._centred_init
             warm_centre = np.asarray(warm_centre, dtype=np.float64)

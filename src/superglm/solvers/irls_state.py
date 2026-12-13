@@ -384,6 +384,56 @@ def mean_space_intercept_shift(
     return None
 
 
+def _safe_nonneg_fsum(values: NDArray) -> float:
+    """Permutation-invariant sum of nonnegative float64 values without ``fsum`` OverflowError."""
+    if not bool(np.all(np.isfinite(values))):
+        return math.inf if bool(np.all(values >= 0.0)) else math.nan
+    try:
+        return math.fsum(values.tolist())
+    except OverflowError:
+        return math.inf
+
+
+def _fsum_scaled_terms(vals: NDArray, exps: NDArray) -> tuple[float, int]:
+    """Exact permutation-invariant ``sum(vals * 2**exps)`` as ``(mantissa, exp)`` in float64."""
+    nz = vals != 0.0
+    if not np.any(nz):
+        return 0.0, 0
+    m_in, de_in = np.frexp(vals[nz])
+    e_in = exps[nz].astype(np.int32) + de_in.astype(np.int32)
+    if m_in.size == 1:
+        return float(m_in[0]), int(e_in[0])
+    order = np.argsort(e_in)[::-1]
+    m_s = m_in[order]
+    e_s = e_in[order]
+    n_nz = int(m_s.size)
+    idx = 0
+    acc_m = 0.0
+    acc_e = 0
+    while idx < n_nz:
+        cur_e = int(e_s[idx])
+        if acc_m != 0.0:
+            if acc_e - cur_e > 850:
+                break
+            win_e = max(cur_e, acc_e)
+            chunk = [math.ldexp(acc_m, acc_e - win_e)]
+        else:
+            win_e = cur_e
+            chunk = []
+        floor_e = win_e - 850
+        while idx < n_nz and int(e_s[idx]) >= floor_e:
+            chunk.append(math.ldexp(float(m_s[idx]), int(e_s[idx]) - win_e))
+            idx += 1
+        s = math.fsum(chunk)
+        if s == 0.0:
+            acc_m = 0.0
+            acc_e = 0
+        else:
+            acc_m, de = math.frexp(s)
+            acc_e = win_e + de
+    return acc_m, acc_e
+
+
 def _weighted_median_canonical(values: NDArray, weights: NDArray) -> float:
     """Permutation-invariant, constant-shift-equivariant weighted median."""
     v = np.asarray(values, dtype=np.float64).ravel()
@@ -393,6 +443,9 @@ def _weighted_median_canonical(values: NDArray, weights: NDArray) -> float:
         return float(np.median(v)) if v.size else 0.0
     v = v[pos]
     w = w[pos]
+    w_max = float(np.max(w))
+    if math.isfinite(w_max) and w_max > 0.0:
+        w = np.ldexp(w, -math.frexp(w_max)[1])
     order = np.lexsort((w, v))
     v_s = v[order]
     w_s = w[order]
@@ -422,9 +475,11 @@ def _weighted_median_canonical(values: NDArray, weights: NDArray) -> float:
 def _gaussian_sqrt_stationary_u(
     rel_offset: NDArray, y: NDArray, weights: NDArray
 ) -> tuple[float, ...]:
-    """Real stationary points of ``sum_i w_i ((u + r_i)^2 - y_i)^2`` in centered coordinates.
+    """Real minimizer stationary points of ``sum_i w_i ((u + r_i)^2 - y_i)^2``.
 
-    Permutation-invariant via power-of-two weight/coordinate normalization and ``math.fsum``.
+    Computes each cubic coefficient in per-row exponent-scaled ``(mantissa, exp)``
+    form so extreme inactive rows never underflow active response scales, and
+    filters strict local maxima with a purely relative second-derivative check.
     """
     r = np.asarray(rel_offset, dtype=np.float64).ravel()
     yv = np.asarray(y, dtype=np.float64).ravel()
@@ -437,55 +492,119 @@ def _gaussian_sqrt_stationary_u(
     wv = wv[pos]
     if not (np.all(np.isfinite(r)) and np.all(np.isfinite(yv)) and np.all(np.isfinite(wv))):
         return ()
-    w_max = float(np.max(wv))
-    if not (math.isfinite(w_max) and w_max > 0.0):
-        return ()
-    w_exp = math.frexp(w_max)[1]
-    ws = np.ldexp(wv, -w_exp)
-    r_max = float(np.max(np.abs(r)))
-    y_max = float(np.max(np.abs(yv)))
-    s_exp = 0
-    scale_ref = max(r_max, math.sqrt(y_max) if math.isfinite(y_max) else 0.0)
-    if math.isfinite(scale_ref) and (scale_ref > 2.0**80 or (0.0 < scale_ref < 2.0**-80)):
-        s_exp = math.frexp(scale_ref)[1]
-    rs = np.ldexp(r, -s_exp) if s_exp else r
-    ys = np.ldexp(yv, -2 * s_exp) if s_exp else yv
+    m_w, e_w_raw = np.frexp(wv)
+    e_w = e_w_raw.astype(np.int32)
+    m_r, e_r_raw = np.frexp(r)
+    e_r = e_r_raw.astype(np.int32)
+    _, e_y_raw = np.frexp(yv)
+    e_y = e_y_raw.astype(np.int32)
+    r_nz = r != 0.0
+    y_nz = yv != 0.0
+    # Per-row power-of-two scale k_i keeps r_s^2 and y_s in [-2, 2] with exact cancellation.
+    k_r = np.where(r_nz, e_r, np.int32(-20_000))
+    k_y = np.where(y_nz, (e_y + np.int32(1)) // np.int32(2), np.int32(-20_000))
+    k_i = np.where(r_nz | y_nz, np.maximum(k_r, k_y), np.int32(0))
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        c3 = math.fsum(ws.tolist())
-        c2 = 3.0 * math.fsum((ws * rs).tolist())
-        c1 = math.fsum((ws * (3.0 * rs * rs - ys)).tolist())
-        c0 = math.fsum((ws * rs * (rs * rs - ys)).tolist())
-    if not (c3 > 0.0 and all(math.isfinite(c) for c in (c3, c2, c1, c0))):
+        r_s = np.ldexp(r, -k_i)
+        y_s = np.ldexp(yv, -np.int32(2) * k_i)
+        mc3, ec3 = _fsum_scaled_terms(m_w, e_w)
+        if np.any(r_nz):
+            mc2, ec2 = _fsum_scaled_terms(3.0 * m_w[r_nz] * m_r[r_nz], e_w[r_nz] + e_r[r_nz])
+        else:
+            mc2, ec2 = 0.0, 0
+        t1 = m_w * (3.0 * r_s * r_s - y_s)
+        mc1, ec1 = _fsum_scaled_terms(t1, e_w + np.int32(2) * k_i)
+        t0 = m_w * (r_s * (r_s * r_s - y_s))
+        mc0, ec0 = _fsum_scaled_terms(t0, e_w + np.int32(3) * k_i)
+    if not (mc3 > 0.0 and all(math.isfinite(m) for m in (mc3, mc2, mc1, mc0))):
         return ()
-    try:
-        roots = np.roots(np.array([c3, c2, c1, c0], dtype=np.float64))
-    except np.linalg.LinAlgError:
-        return ()
+    if mc2 == 0.0 and mc1 == 0.0 and mc0 == 0.0:
+        return (0.0,)
+    d2 = ec2 - ec3
+    d1 = ec1 - ec3
+    d0 = ec0 - ec3
+    scales: set[int] = set()
+    cauchy_terms: list[int] = []
+    if mc2 != 0.0:
+        cauchy_terms.append(d2)
+    if mc1 != 0.0:
+        cauchy_terms.append(d1 // 2)
+    if mc0 != 0.0:
+        cauchy_terms.append(d0 // 3)
+    scales.add(max(cauchy_terms))
+    if mc2 != 0.0 and mc1 != 0.0:
+        scales.add(d1 - d2)
+    if mc2 != 0.0 and mc0 != 0.0:
+        scales.add((d0 - d2) // 2)
+    if mc1 != 0.0 and mc0 != 0.0:
+        scales.add(d0 - d1)
+
+    def _scaled_ldexp(m: float, e: int) -> float:
+        if m == 0.0 or e < -1074:
+            return 0.0
+        if e > 1023:
+            return math.copysign(math.inf, m)
+        return math.ldexp(m, e)
+
+    raw_roots: list[float] = []
+    for s_exp in sorted(scales):
+        exps_s = [
+            0,
+            d2 - s_exp if mc2 != 0.0 else -(10**9),
+            d1 - 2 * s_exp if mc1 != 0.0 else -(10**9),
+            d0 - 3 * s_exp if mc0 != 0.0 else -(10**9),
+        ]
+        top_pe = max(exps_s)
+        p3 = _scaled_ldexp(mc3, -top_pe)
+        p2 = _scaled_ldexp(mc2, d2 - s_exp - top_pe) if mc2 != 0.0 else 0.0
+        p1 = _scaled_ldexp(mc1, d1 - 2 * s_exp - top_pe) if mc1 != 0.0 else 0.0
+        p0 = _scaled_ldexp(mc0, d0 - 3 * s_exp - top_pe) if mc0 != 0.0 else 0.0
+        if not all(math.isfinite(c) for c in (p3, p2, p1, p0)):
+            continue
+        coeffs = np.array([p3, p2, p1, p0], dtype=np.float64)
+        if not np.any(coeffs != 0.0):
+            continue
+        try:
+            roots = np.roots(coeffs)
+        except np.linalg.LinAlgError:
+            continue
+        for z in roots:
+            if abs(float(z.imag)) > 1e-6 * max(1.0, abs(float(z.real))):
+                continue
+            t = float(z.real)
+            for _ in range(8):
+                p_val = ((p3 * t + p2) * t + p1) * t + p0
+                dp_val = (3.0 * p3 * t + 2.0 * p2) * t + p1
+                if not (math.isfinite(p_val) and math.isfinite(dp_val)) or dp_val == 0.0:
+                    break
+                dt = p_val / dp_val
+                t_next = t - dt
+                if not math.isfinite(t_next):
+                    break
+                t = t_next
+                if abs(dt) <= 4.0 * _FLOAT64.eps * max(1.0, abs(t)):
+                    break
+            p_final = ((p3 * t + p2) * t + p1) * t + p0
+            p_scale = abs(p3 * t * t * t) + abs(p2 * t * t) + abs(p1 * t) + abs(p0)
+            if not math.isfinite(p_final) or (p_scale > 0.0 and abs(p_final) > 1e-5 * p_scale):
+                continue
+            dp_final = (3.0 * p3 * t + 2.0 * p2) * t + p1
+            dp_scale = 3.0 * abs(p3 * t * t) + 2.0 * abs(p2 * t) + abs(p1)
+            if not math.isfinite(dp_final) or (
+                dp_scale > 0.0 and dp_final < -64.0 * _FLOAT64.eps * dp_scale
+            ):
+                continue
+            try:
+                u = math.ldexp(t, s_exp) if s_exp else t
+            except OverflowError:
+                continue
+            if math.isfinite(u):
+                raw_roots.append(u)
+    raw_roots.sort()
     out: list[float] = []
-    for z in roots:
-        if abs(float(z.imag)) > 1e-6 * max(1.0, abs(float(z.real))):
-            continue
-        t = float(z.real)
-        for _ in range(6):
-            p_val = ((c3 * t + c2) * t + c1) * t + c0
-            dp_val = (3.0 * c3 * t + 2.0 * c2) * t + c1
-            if not (math.isfinite(p_val) and math.isfinite(dp_val)) or dp_val == 0.0:
-                break
-            dt = p_val / dp_val
-            t_next = t - dt
-            if not math.isfinite(t_next):
-                break
-            t = t_next
-            if abs(dt) <= 4.0 * _FLOAT64.eps * max(1.0, abs(t)):
-                break
-        dp_final = (3.0 * c3 * t + 2.0 * c2) * t + c1
-        dp_scale = 3.0 * c3 * t * t + 2.0 * abs(c2 * t) + abs(c1)
-        if not math.isfinite(dp_final) or dp_final < -1e-12 * max(1.0, dp_scale):
-            continue
-        u = math.ldexp(t, s_exp) if s_exp else t
-        if math.isfinite(u):
+    for u in raw_roots:
+        if not out or abs(u - out[-1]) > 1e-12 * max(abs(u), abs(out[-1])):
             out.append(u)
-    out.sort()
     return tuple(out)
 
 
@@ -545,9 +664,9 @@ def interior_start_intercept(
     def _cand_intercept(val: float) -> float:
         return float(val) if use_base else float(intercept) + float(val)
 
-    def _start_usable_deviance(eta_cand: NDArray) -> tuple[bool, bool, float]:
+    def _start_usable_deviance(eta_cand: NDArray) -> tuple[bool, bool, bool, float]:
         if both_outside(eta_cand, weights):
-            return False, True, math.inf
+            return False, True, True, math.inf
         with np.errstate(all="ignore"):
             w_eta = working_eta(family, link, eta_cand, weights)
             mu_c = working_mean(family, link, w_eta)
@@ -565,24 +684,26 @@ def interior_start_intercept(
                 and bool(np.any(w_work[pos_mask] > 0.0))
             )
             if not ok:
-                return False, True, math.inf
+                return False, True, True, math.inf
             clipped = (
                 not np.array_equal(w_eta[pos_mask], eta_cand[pos_mask])
                 or not bool(np.all(np.isfinite(mu_raw[pos_mask])))
                 or not np.array_equal(mu_raw[pos_mask], mu_c[pos_mask])
             )
+            dead_deriv = not bool(np.all(w_work[pos_mask] > 0.0))
             if y_arr is None:
-                return True, clipped, 0.0
+                return True, clipped, dead_deriv, 0.0
             dev_u = np.asarray(
                 family.deviance_unit(y_arr[pos_mask], mu_c[pos_mask]), dtype=np.float64
             )
             terms = w_arr[pos_mask] * dev_u
             if not bool(np.all(np.isfinite(terms))):
-                return False, clipped, math.inf
-            dev_val = math.fsum(terms.tolist())
+                return False, clipped, dead_deriv, math.inf
+            dev_val = _safe_nonneg_fsum(terms)
             return (
                 math.isfinite(dev_val),
                 clipped,
+                dead_deriv,
                 dev_val if math.isfinite(dev_val) else math.inf,
             )
 
@@ -590,11 +711,7 @@ def interior_start_intercept(
     if y_arr is not None:
         with np.errstate(over="ignore", invalid="ignore"):
             y_scale_terms = w_arr[pos_mask] * (1.0 + y_arr[pos_mask] * y_arr[pos_mask])
-            y_scale = (
-                math.fsum(y_scale_terms.tolist())
-                if bool(np.all(np.isfinite(y_scale_terms)))
-                else math.inf
-            )
+            y_scale = _safe_nonneg_fsum(y_scale_terms)
         if math.isfinite(y_scale) and y_scale > 0.0:
             sat_cap = 1e12 * y_scale
 
@@ -614,14 +731,14 @@ def interior_start_intercept(
         assert y_arr is not None
         w_pos = w_arr[pos_mask]
         y_pos = y_arr[pos_mask]
-        w_sum = math.fsum(w_pos.tolist())
+        w_sum = _safe_nonneg_fsum(w_pos)
         with np.errstate(over="ignore", invalid="ignore"):
             abs_terms = w_pos * np.abs(y_pos)
-            abs_sum = (
-                math.fsum(abs_terms.tolist()) if bool(np.all(np.isfinite(abs_terms))) else math.inf
-            )
+            abs_sum = _safe_nonneg_fsum(abs_terms)
         mean_abs_y = (
-            abs_sum / w_sum if (w_sum > 0.0 and math.isfinite(abs_sum) and abs_sum > 0.0) else 0.0
+            abs_sum / w_sum
+            if (math.isfinite(w_sum) and w_sum > 0.0 and math.isfinite(abs_sum) and abs_sum > 0.0)
+            else 0.0
         )
         target = float(level)
         raw_lvl = float(level)
@@ -705,36 +822,6 @@ def interior_start_intercept(
             return float(intercept)
         wmed = _weighted_median_canonical(base_carried, w_pos)
         is_sqrt = _inverse_owner(link) is SqrtLink
-        # For Gaussian SqrtLink, the intercept-only deviance is a quartic whose
-        # exact stationary points are the real roots of a cubic: evaluate them in
-        # weighted-median-centered coordinates so branch choice is invariant to
-        # row order, constant offset shifts, and inactive declared domains.
-        if is_sqrt:
-            rel_b = base_carried - wmed
-            sqrt_roots = _gaussian_sqrt_stationary_u(rel_b, y_pos, w_pos)
-            best_rt: float | None = None
-            best_rt_dev = math.inf
-            best_rt_u = -math.inf
-            for u_rt in sqrt_roots:
-                cand_val = u_rt - wmed
-                if not math.isfinite(cand_val):
-                    continue
-                usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
-                if not usable or clipped or dev_val > sat_cap:
-                    continue
-                if (
-                    best_rt is None
-                    or dev_val < best_rt_dev - 1e-12 * max(1.0, best_rt_dev)
-                    or (
-                        abs(dev_val - best_rt_dev) <= 1e-12 * max(1.0, best_rt_dev)
-                        and u_rt > best_rt_u
-                    )
-                ):
-                    best_rt_dev = dev_val
-                    best_rt = cand_val
-                    best_rt_u = u_rt
-            if best_rt is not None:
-                return _cand_intercept(best_rt)
         # Candidate anchors are strictly invariant to adding any constant c to offset
         # and to permuting rows.
         if bounds is not None and math.isfinite(raw_lvl) and raw_lvl >= float(bounds[1]):
@@ -743,39 +830,7 @@ def interior_start_intercept(
             core_cands = [target - cur_bottom, target - wmed, target - cur_top]
         if is_sqrt:
             core_cands.extend([-target - cur_bottom, -target - wmed, -target - cur_top])
-        best_cand: float | None = None
-        best_dev = math.inf
-        best_unclipped: float | None = None
-        best_unclipped_dev = math.inf
-        primary_cand = core_cands[0]
-        primary_usable = False
-        primary_clipped = True
-        primary_dev = math.inf
-        for idx, cand_val in enumerate(core_cands):
-            if not math.isfinite(cand_val):
-                continue
-            usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
-            if not usable:
-                continue
-            if idx == 0:
-                primary_usable = True
-                primary_clipped = clipped
-                primary_dev = dev_val
-            if not clipped and (
-                best_unclipped is None
-                or dev_val < best_unclipped_dev - 1e-12 * max(1.0, best_unclipped_dev)
-            ):
-                best_unclipped_dev = dev_val
-                best_unclipped = cand_val
-            if best_cand is None or dev_val < best_dev - 1e-12 * max(1.0, best_dev):
-                best_dev = dev_val
-                best_cand = cand_val
-        if not is_sqrt and primary_usable and not primary_clipped and primary_dev <= sat_cap:
-            return _cand_intercept(primary_cand)
-        if best_unclipped is not None and best_unclipped_dev <= sat_cap:
-            return _cand_intercept(best_unclipped)
-        # Overflow / wide-offset / bounded-sliver escape: probe shift-invariant
-        # midpoint and wall-adjacent starts from the interior outward.
+        # Overflow / wide-offset / bounded-sliver wall probes from the interior outward.
         wall_cands: list[float] = []
         if bounds is None:
             lo_wall: float | None = None
@@ -799,20 +854,94 @@ def interior_start_intercept(
             wall_cands.extend(_bounded_midpoint_cands(cur_bottom, cur_top))
             gap_lo = target - float(bounds[0])
             gap_hi = float(bounds[1]) - target
+            with np.errstate(over="ignore"):
+                span_w = float(bounds[1]) - float(bounds[0])
             for frac in (1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12):
                 if math.isfinite(gap_lo) and gap_lo > 0.0:
                     wall_cands.append((float(bounds[0]) + frac * gap_lo) - cur_bottom)
                 if math.isfinite(gap_hi) and gap_hi > 0.0:
                     wall_cands.append((float(bounds[1]) - frac * gap_hi) - cur_top)
+                if is_sqrt and math.isfinite(span_w) and span_w > 0.0:
+                    wall_cands.append((float(bounds[0]) + frac * span_w) - cur_bottom)
+                    wall_cands.append((float(bounds[1]) - frac * span_w) - cur_top)
+        if is_sqrt:
+            # Evaluate exact cubic minimizers alongside core and wall starts in one
+            # scale-, permutation-, and shift-invariant pool: prefer active-derivative
+            # unclipped starts (avoiding zero-derivative saddle points on feature fits),
+            # and pick the lowest deviance using purely relative tie-breaking.
+            rel_b = base_carried - wmed
+            sqrt_cands = [u_rt - wmed for u_rt in _gaussian_sqrt_stationary_u(rel_b, y_pos, w_pos)]
+            best_tier = 3
+            best_sq_cand: float | None = None
+            best_sq_dev = math.inf
+            best_sq_u = -math.inf
+            for cand_val in (*sqrt_cands, *core_cands, *wall_cands):
+                if not math.isfinite(cand_val):
+                    continue
+                usable, clipped, dead_deriv, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+                if not usable:
+                    continue
+                if not clipped and dev_val <= sat_cap:
+                    tier = 0 if not dead_deriv else 1
+                else:
+                    tier = 2
+                if tier > best_tier:
+                    continue
+                u_cand = cand_val + wmed
+                rel_eps = 1e-12 * max(best_sq_dev, dev_val) if best_sq_cand is not None else 0.0
+                if (
+                    tier < best_tier
+                    or best_sq_cand is None
+                    or dev_val < best_sq_dev - rel_eps
+                    or (abs(dev_val - best_sq_dev) <= rel_eps and u_cand > best_sq_u)
+                ):
+                    best_tier = tier
+                    best_sq_cand = cand_val
+                    best_sq_dev = dev_val
+                    best_sq_u = u_cand
+            if best_sq_cand is not None:
+                return _cand_intercept(best_sq_cand)
+            return None
+        best_cand: float | None = None
+        best_dev = math.inf
+        best_unclipped: float | None = None
+        best_unclipped_dev = math.inf
+        primary_cand = core_cands[0]
+        primary_usable = False
+        primary_clipped = True
+        primary_dev = math.inf
+        for idx, cand_val in enumerate(core_cands):
+            if not math.isfinite(cand_val):
+                continue
+            usable, clipped, _dead_deriv, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+            if not usable:
+                continue
+            if idx == 0:
+                primary_usable = True
+                primary_clipped = clipped
+                primary_dev = dev_val
+            if not clipped and (
+                best_unclipped is None
+                or dev_val < best_unclipped_dev - 1e-12 * max(best_unclipped_dev, dev_val)
+            ):
+                best_unclipped_dev = dev_val
+                best_unclipped = cand_val
+            if best_cand is None or dev_val < best_dev - 1e-12 * max(best_dev, dev_val):
+                best_dev = dev_val
+                best_cand = cand_val
+        if primary_usable and not primary_clipped and primary_dev <= sat_cap:
+            return _cand_intercept(primary_cand)
+        if best_unclipped is not None and best_unclipped_dev <= sat_cap:
+            return _cand_intercept(best_unclipped)
         for cand_val in wall_cands:
             if not math.isfinite(cand_val):
                 continue
-            usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+            usable, clipped, _dead_deriv, dev_val = _start_usable_deviance(_cand_eta(cand_val))
             if not usable:
                 continue
             if not clipped and dev_val <= sat_cap:
                 return _cand_intercept(cand_val)
-            if dev_val < best_dev:
+            if best_cand is None or dev_val < best_dev:
                 best_dev = dev_val
                 best_cand = cand_val
         if best_cand is not None:
@@ -831,7 +960,7 @@ def interior_start_intercept(
         if chosen is not None:
             return chosen
     if not both_outside(eta, weights):
-        cur_usable, cur_clipped, cur_dev = _start_usable_deviance(eta)
+        cur_usable, cur_clipped, _cur_dead, cur_dev = _start_usable_deviance(eta)
         # For a constant nonzero offset on a domain-guarded link (e.g. steep
         # PowerLink on Poisson/Gamma), align the starting predictor to ``level``
         # when that yields a strictly better unclipped interior state, matching
@@ -846,7 +975,7 @@ def interior_start_intercept(
         ):
             const_cand = float(level) - bottom
             if math.isfinite(const_cand) and not both_outside(_cand_eta(const_cand), weights):
-                c_usable, c_clipped, c_dev = _start_usable_deviance(_cand_eta(const_cand))
+                c_usable, c_clipped, _c_dead, c_dev = _start_usable_deviance(_cand_eta(const_cand))
                 if (
                     c_usable
                     and not c_clipped
@@ -963,7 +1092,7 @@ def interior_start_intercept(
             continue
         if first_feasible is None:
             first_feasible = cand_val
-        usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+        usable, clipped, _dead_deriv, dev_val = _start_usable_deviance(_cand_eta(cand_val))
         if usable:
             if not clipped and dev_val <= sat_cap:
                 return _cand_intercept(cand_val)
@@ -1008,7 +1137,7 @@ def interior_start_intercept(
             continue
         if first_feasible is None:
             first_feasible = cand_val
-        usable, clipped, dev_val = _start_usable_deviance(_cand_eta(cand_val))
+        usable, clipped, _dead_deriv, dev_val = _start_usable_deviance(_cand_eta(cand_val))
         if usable:
             if not clipped and dev_val <= sat_cap:
                 return _cand_intercept(cand_val)
