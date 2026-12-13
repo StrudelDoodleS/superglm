@@ -1241,3 +1241,85 @@ def test_projected_support_bounds_keep_balanced_extreme_pairs(
     assert result.converged
     assert result.terminal_curvature.rank == 2
     assert float(result.terminal_data_curvature[0, 1]) == expected
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("b_i_exp", "r_i_exp", "expected_cross"),
+    [(-500, 500, 2.0**-100), (-501, 500, 2.0**-101)],
+    ids=["unit-projected-S0", "half-projected-S0"],
+)
+def test_table_projects_keeps_projection_when_raw_fallback_would_underflow(
+    monkeypatch, b_i_exp, r_i_exp, expected_cross
+):
+    """Control: mixed-scale ``H = [[2**-1023, 2**-600]]`` keeps projection when raw ``B_0' H`` underflows.
+
+    Pins origin/master's projected exactness and certified rank 2 for proportional supports
+    ``B_i = [[2**b_i_exp]], R_i = [[2**r_i_exp]]`` and ``B_j = [[1], [1]], R_j = [[2**500]]``
+    so a tiny cell ``2**-1023`` in ``H`` never forces fallback into a raw contraction whose
+    ``B_i' H`` underflows the dominant ``2**-600`` cell to zero (regressed on 140cc497b).
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.layout import PredictorState, StackedLayout
+    from superglm.distributional.solver import fit_dense_fixed_lambda
+    from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.group_matrix import DesignMatrix
+    from superglm.types import GroupSlice
+
+    # Direct joint pass-table contraction check (exact reproducer of PR #991 thread r4901292399).
+    bins_i = np.zeros(4, dtype=np.intp)
+    bins_j = np.array([0, 0, 1, 1], dtype=np.intp)
+    gi = DiscretizedSSPGroupMatrix(np.array([[2.0**b_i_exp]]), np.array([[2.0**r_i_exp]]), bins_i)
+    gj = DiscretizedSSPGroupMatrix(np.array([[1.0], [1.0]]), np.array([[2.0**500]]), bins_j)
+    H = np.array([[2.0**-1023, 2.0**-600]])
+    cache = algebra._BlockWeightCache(None, algebra.PassFactors())
+    assert algebra._table_projects(cache, H, gi, gj)
+    block = algebra._joint_block("supports", gi, gj, H, cache)
+    assert float(block[0, 0]) == expected_cross
+
+    # Complete four-row GaussianLS fit in forced pass-table mode: proportional columns keep rank 2.
+    family = GaussianLS(scale_floor=0.0)
+    y = np.array([-1.0, 1.0, -1.0, 1.0]) * 2.0**300
+    w_prior = np.array([2.0**-1024, 2.0**-1024, 2.0**-601, 2.0**-601])
+    weights = resolve_likelihood_weights(
+        w_prior, n_observations=4, contract=WeightContract(semantics="prior")
+    )
+    plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+    layout = StackedLayout(
+        predictors=(
+            PredictorState(
+                name="location",
+                parameter_index=0,
+                link=family.parameters[0].default_link,
+                design=DesignMatrix([gi, gj], 4, 2),
+                groups=(GroupSlice("a", 0, 1), GroupSlice("b", 1, 2)),
+                coefficient_slice=slice(0, 2),
+                intercept_index=None,
+                offset=np.zeros(4),
+                penalties=(),
+            ),
+            PredictorState(
+                name="scale",
+                parameter_index=1,
+                link=family.parameters[1].default_link,
+                design=DesignMatrix([], 4, 0),
+                groups=(),
+                coefficient_slice=slice(2, 3),
+                intercept_index=2,
+                offset=np.zeros(4),
+                penalties=(),
+            ),
+        ),
+        n_coefficients=3,
+        coefficient_names=("location:a", "location:b", "scale:intercept"),
+        term_slices={"location:a": slice(0, 1), "location:b": slice(1, 2)},
+        penalties=(),
+    )
+    monkeypatch.setattr(chunks, "contraction_block_rows", lambda n_, rb, rows: rows)
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = fit_dense_fixed_lambda(
+            family, layout, y, plan, np.zeros((3, 3)), initial=np.zeros(3), chunk_size=2
+        )
+    assert result.converged
+    assert result.terminal_curvature.rank == 2
+    assert float(result.terminal_data_curvature[0, 1]) > 0.0

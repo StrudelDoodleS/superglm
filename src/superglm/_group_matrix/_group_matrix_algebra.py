@@ -593,17 +593,26 @@ def _table_projects(cache, table: NDArray, *gms) -> bool:
         return False
     if len(ranges) == 2:
         s_j_mag = max(0, _operand_exponent_bounds(supports[1])[1] - 1)
-        if s_j_mag > 0 and ranges[0][0] + table_lo < -1022 and s_j_mag - 1075 > table_lo - 53:
-            # Only decline projection if the raw fallback stays finite.
-            table_hi = _operand_exponent_bounds(table)[1] + sum(
-                (max(1, size) - 1).bit_length() for size in table.shape
-            )
-            raw_hi = (
-                _cross_operand_bounds(gms[0].B_unique)[1]
-                + _cross_operand_bounds(gms[1].B_unique)[1]
-                + table_hi
-            )
-            if raw_hi <= 1022:
+        if (
+            ranges[0][0] < 0
+            and s_j_mag > 0
+            and ranges[0][0] + table_lo < -1022
+            and s_j_mag - 1075 > table_lo - 53
+        ):
+            # Only decline projection when the raw fallback neither overflows nor
+            # underflows the dominant histogram entries worse than ``S_0' H``.
+            b_lo_0, b_hi_0 = _cross_operand_bounds(gms[0].B_unique)
+            _, b_hi_1 = _cross_operand_bounds(gms[1].B_unique)
+            r_lo_0 = _cross_operand_bounds(gms[0].R_inv)[0]
+            _, table_max_exp = _operand_exponent_bounds(table)
+            table_hi = table_max_exp + sum((max(1, size) - 1).bit_length() for size in table.shape)
+            b_j_mag = max(0, _operand_exponent_bounds(gms[1].B_unique)[1] - 1)
+            if (
+                b_lo_0 > ranges[0][0]
+                and b_lo_0 + (table_max_exp - 1) >= -1022
+                and b_lo_0 + (table_max_exp - 1) + b_j_mag + r_lo_0 >= -1022
+                and b_hi_0 + b_hi_1 + table_hi <= 1022
+            ):
                 return False
     return True
 
