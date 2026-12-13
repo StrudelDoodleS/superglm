@@ -738,11 +738,7 @@ class EditorWidget:
         The scores are cached for the revision they were asked at, and returned while their
         model is in force even after the revision moved on.
         """
-        if dataset.offset is not None and not is_lss(model) and not is_splice(model):
-            from superglm._frame import as_eager_frame
-            from superglm.model.input_validation import check_offset_index
-
-            check_offset_index(dataset.offset, as_eager_frame(dataset.X))
+        self._validate_dataset_offset(dataset, model=model)
         with self._lock:
             if not source.describes(self.session):
                 return None
@@ -783,6 +779,16 @@ class EditorWidget:
                 self._evaluation_cache.put(request.key, values, outcome.payload.get("scores"))
             return dict(values)
 
+    def _validate_dataset_offset(self, dataset, *, model=None) -> None:
+        """Refuse a cached or live read when a SuperGLM split's Series offset was mutated out of order."""
+        target = self.session.model if model is None else model
+        if dataset is None or dataset.offset is None or is_lss(target) or is_splice(target):
+            return
+        from superglm._frame import as_eager_frame
+        from superglm.model.input_validation import check_offset_index
+
+        check_offset_index(dataset.offset, as_eager_frame(dataset.X))
+
     def _paired_for_evidence(
         self, edited, reference, dataset, source: InForce
     ) -> dict[str, Any] | None:
@@ -794,6 +800,7 @@ class EditorWidget:
         per-row scores the two models' scalars were summed from, where the cache holds them,
         are paired rather than scored again.
         """
+        self._validate_dataset_offset(dataset, model=edited)
         with self._lock:
             if not source.describes(self.session):
                 return None
@@ -1261,6 +1268,7 @@ class EditorWidget:
         statistics against them. A refit has a covariance of its own, and so a simulation of
         its own, which the hand edits made on it read.
         """
+        self._validate_dataset_offset(dataset, model=model)
         key = (_check_signature(fit), inputs)
         for held, held_fit, held_dataset, replicates in self._check_replicates.values():
             if held == key and held_fit is fit and held_dataset is dataset:
@@ -1285,6 +1293,7 @@ class EditorWidget:
         """A threshold view's bodies for ``key``: kept ones while their fit, ``reference_fit``
         (the opened model's, captured under the lock), and their split stand, else ``compute``'s,
         kept while that fit is still the opened model's. Run only inside a threshold job."""
+        self._validate_dataset_offset(dataset, model=reference)
         held = self._threshold_bodies.get(key)
         if held is not None and held[0] is reference_fit and held[1] is dataset:
             self._threshold_bodies.move_to_end(key)
@@ -1311,6 +1320,7 @@ class EditorWidget:
         ``reference_fit``, that model's fit as captured under the lock, statistics and band
         alike, and kept while that fit, the split and the inputs stand. Run only inside a check
         job."""
+        self._validate_dataset_offset(dataset, model=reference)
         fitted = _check_signature(reference_fit)
         arguments = _argument_key(report, graph_inputs)
         held = self._original_checks.get((report, arguments, dataset.name))
@@ -1473,6 +1483,7 @@ class EditorWidget:
 
         _refuse_for_splice(self.session.model, "free_levels")
         with self._lock:
+            self._validate_dataset_offset(self.session._evaluation_data.get("train"))
             token = self._current_fit_token()
             if term not in self._free_levels:
                 self._free_levels[term] = free_level_comparison(self.session, term)
@@ -1489,6 +1500,7 @@ class EditorWidget:
 
         _refuse_for_splice(self.session.model, "unsmoothed")
         with self._lock:
+            self._validate_dataset_offset(self.session._evaluation_data.get("train"))
             token = self._current_fit_token()
             found = self._unsmoothed.get(term)
             job = None if found is not None else unsmoothed_job(self.session, term)
@@ -1552,6 +1564,11 @@ class EditorWidget:
                 raise EditorKeyError(f"Unknown editable term: {term!r}")
             revision = self.session.model_revision
             preview = self._rating_preview
+            try:
+                self._validate_dataset_offset(training_export_dataset(self.session))
+            except ValueError:
+                preview = None
+                self._rating_preview = None
         if preview is None or preview.model_revision != revision:
             preview = self._build_rating_preview(revision)
             with self._lock:

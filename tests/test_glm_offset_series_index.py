@@ -514,3 +514,79 @@ def test_editor_final_fit_widget_apply_staging_and_persistence_offset_index_guar
     session.select_levels("g", ["b", "c"])
     session.stage_structural("collapse", "g", {"levels": ["b", "c"]}, offset=aligned_override)
     assert session.pending
+
+
+def test_editor_widget_warm_caches_refuse_mutated_offset_index():
+    """Warm _free_level_comparison, _unsmoothed_line, _rating_table, and _paired_for_evidence
+    caches do not bypass offset-index validation after in-place Series index mutation."""
+    from superglm.editor import EditorSession
+    from superglm.editor.widget import EditorWidget, InForce
+
+    rng = np.random.default_rng(12)
+    n = 160
+    index = np.arange(200, 200 + n)
+    levels = ["b0", "b1", "b2", "b3", "b4"]
+    X = pd.DataFrame(
+        {
+            "x": rng.normal(size=n),
+            "band": rng.choice(levels, size=n),
+            "g": rng.choice(["a", "b", "c"], size=n),
+        },
+        index=index,
+    )
+    off_arr = rng.normal(0.0, 0.35, size=n)
+    eta = -0.2 + 0.3 * X["x"].to_numpy() + off_arr
+    y = rng.poisson(np.exp(eta)).astype(float)
+
+    s_train = pd.Series(off_arr, index=X.index)
+    s_val = pd.Series(off_arr, index=X.index)
+    model = sg.SuperGLM(
+        family="poisson",
+        terms=[
+            sg.s("x", k=6),
+            sg.term("band", sg.OrderedCategorical(order=levels, basis=sg.Spline(k=4))),
+            sg.cat("g"),
+        ],
+    ).fit_reml(X, y, offset=s_train)
+
+    session = EditorSession.from_model(
+        model,
+        train_data=(X, y, None, s_train),
+        validation_data=(X, y, None, s_val),
+    )
+    session.select_levels("g", ["b"]).set_value("g", 1.1)
+    widget = EditorWidget(session, mode="notebook")
+    try:
+        source = InForce.of(session)
+        # Warm every widget cache while indices match.
+        free_warm = widget._free_level_comparison("band")
+        assert "fit_token" in free_warm
+        unsmoothed_warm = widget._unsmoothed_line("x")
+        assert "fit_token" in unsmoothed_warm
+        table_warm = widget._rating_table("g")
+        assert table_warm["available"] is True
+        edited_model = session.to_model()
+        paired_warm = widget._paired_for_evidence(
+            edited_model, model, session._evaluation_data["validation"], source
+        )
+        assert paired_warm is not None
+
+        # Mutate validation offset index in place -> warm _paired_for_evidence refuses.
+        s_val.sort_index(ascending=False, inplace=True)
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            widget._paired_for_evidence(
+                edited_model, model, session._evaluation_data["validation"], source
+            )
+
+        # Mutate training offset index in place -> warm comparison curves refuse and
+        # warm rating-table preview drops availability to match a fresh widget.
+        s_train.sort_index(ascending=False, inplace=True)
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            widget._free_level_comparison("band")
+        with pytest.raises(ValueError, match=_INDEX_MSG):
+            widget._unsmoothed_line("x")
+
+        table_after = widget._rating_table("g")
+        assert table_after["available"] is False
+    finally:
+        widget.close()
