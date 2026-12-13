@@ -732,7 +732,7 @@ def _compute_null_mu(
         cand_list: list[float] = [0.5 * (u_lo + u_hi)]
         if u_lo_in < u_hi_in:
             cand_list.extend([u_lo_in, u_hi_in])
-            for frac in (1e-12, 1e-9, 1e-6, 1e-3, 1e-2, 0.1, 0.25):
+            for frac in (*(10.0 ** (-k) for k in range(1, 13)), 0.25):
                 cand_list.append(u_lo + frac * width)
                 cand_list.append(u_hi - frac * width)
         if np.isfinite(u_start):
@@ -745,7 +745,11 @@ def _compute_null_mu(
             qf = float(q_pt)
             if u_lo < qf < u_hi:
                 cand_list.append(qf)
-        cand_arr = np.unique(np.array([c for c in cand_list if u_lo < c < u_hi], dtype=np.float64))
+        if u_lo_in < u_hi_in:
+            cand_filtered = [c for c in cand_list if u_lo_in <= c <= u_hi_in]
+        else:
+            cand_filtered = [c for c in cand_list if u_lo < c < u_hi]
+        cand_arr = np.unique(np.array(cand_filtered, dtype=np.float64))
         cand_devs = np.array([dev_u(float(c)) for c in cand_arr], dtype=np.float64)
         kind = _null_curvature_kind(distribution, link)
         if kind is not None and cand_arr.size:
@@ -761,6 +765,8 @@ def _compute_null_mu(
                     kind,
                 )
                 if u_cvx is not None and u_lo < u_cvx < u_hi:
+                    if u_lo_in < u_hi_in:
+                        u_cvx = float(np.clip(u_cvx, u_lo_in, u_hi_in))
                     cand_arr = np.unique(np.append(cand_arr, u_cvx))
                     cand_devs = np.array([dev_u(float(c)) for c in cand_arr], dtype=np.float64)
         if not cand_arr.size or not np.any(np.isfinite(cand_devs)):
@@ -771,28 +777,50 @@ def _compute_null_mu(
         best_idx = int(np.argmin(cand_devs))
         best_u = float(cand_arr[best_idx])
         best_dev = float(cand_devs[best_idx])
-        if u_lo_in < u_hi_in:
-            br_lo = float(cand_arr[best_idx - 1]) if best_idx > 0 else u_lo_in
-            br_hi = float(cand_arr[best_idx + 1]) if best_idx + 1 < cand_arr.size else u_hi_in
-            br_lo = max(br_lo, u_lo_in)
-            br_hi = min(br_hi, u_hi_in)
-            if br_lo < br_hi:
-                br_w = br_hi - br_lo
-                xatol = min(1e-12 * max(1.0, abs(best_u), width), 1e-4 * br_w)
-                res = minimize_scalar(
-                    dev_u,
-                    bounds=(br_lo, br_hi),
-                    method="bounded",
-                    options={
-                        "xatol": max(xatol, 4.0 * np.finfo(np.float64).eps * max(1.0, abs(best_u)))
-                    },
+        if u_lo_in < u_hi_in and cand_arr.size >= 2:
+            refine_indices: list[int] = [best_idx]
+            if isinstance(link, PowerLink) and link.power != 1.0:
+                best_int_idx: int | None = None
+                best_int_dev = np.inf
+                for k in range(1, cand_arr.size - 1):
+                    if (
+                        k != best_idx
+                        and np.isfinite(cand_devs[k])
+                        and cand_devs[k] <= cand_devs[k - 1]
+                        and cand_devs[k] <= cand_devs[k + 1]
+                        and cand_devs[k] < best_int_dev
+                    ):
+                        best_int_idx = k
+                        best_int_dev = float(cand_devs[k])
+                if best_int_idx is not None:
+                    refine_indices.append(best_int_idx)
+            for idx in refine_indices:
+                left = idx
+                while left > 0 and cand_devs[left - 1] == cand_devs[idx]:
+                    left -= 1
+                right = idx
+                while right + 1 < cand_arr.size and cand_devs[right + 1] == cand_devs[idx]:
+                    right += 1
+                br_lo = float(cand_arr[left - 1]) if left > 0 else float(cand_arr[0])
+                br_hi = (
+                    float(cand_arr[right + 1]) if right + 1 < cand_arr.size else float(cand_arr[-1])
                 )
-                if res.success:
-                    cand_u = float(res.x)
-                    cand_dev = dev_u(cand_u)
-                    if cand_dev < best_dev:
-                        best_u = cand_u
-                        best_dev = cand_dev
+                br_lo = max(br_lo, u_lo_in)
+                br_hi = min(br_hi, u_hi_in)
+                if br_lo < br_hi:
+                    br_w = br_hi - br_lo
+                    res = minimize_scalar(
+                        lambda t, _lo=br_lo, _w=br_w: dev_u(_lo + t * _w),
+                        bounds=(0.0, 1.0),
+                        method="bounded",
+                        options={"xatol": 1e-12, "maxiter": _NULL_MAX_ITER},
+                    )
+                    if res.success:
+                        cand_u = br_lo + float(res.x) * br_w
+                        cand_dev = dev_u(cand_u)
+                        if cand_dev < best_dev:
+                            best_u = cand_u
+                            best_dev = cand_dev
         mu_null = means_u(best_u)
         if np.all(np.isfinite(mu_null[carried_mask])):
             return mu_null
@@ -830,20 +858,68 @@ def _compute_null_mu(
             )
         )
     points = np.concatenate(extra_pts + [centre - quantiles for centre in centres])
-    point_vals = points[np.isfinite(points)]
-    point_devs = [dev_u(float(x)) for x in point_vals]
+    point_vals = np.unique(points[np.isfinite(points)])
+    point_devs = np.array([dev_u(float(x)) for x in point_vals], dtype=np.float64)
     best_pt_idx = int(np.argmin(point_devs)) if point_vals.size else -1
     best_pt_u = float(point_vals[best_pt_idx]) if best_pt_idx >= 0 else start
     best_pt_dev = float(point_devs[best_pt_idx]) if best_pt_idx >= 0 else np.inf
     bracket = _null_bracket(dev_u, point_vals)
+    alt_brackets: list[tuple[float, float, float]] = []
+    if isinstance(link, PowerLink) and link.power != 1.0 and point_vals.size >= 3:
+        best_int_idx: int | None = None
+        best_int_dev = np.inf
+        for k in range(1, point_vals.size - 1):
+            if (
+                k != best_pt_idx
+                and np.isfinite(point_devs[k])
+                and point_devs[k] <= point_devs[k - 1]
+                and point_devs[k] <= point_devs[k + 1]
+                and point_devs[k] < best_int_dev
+            ):
+                best_int_idx = k
+                best_int_dev = float(point_devs[k])
+        if best_int_idx is not None:
+            alt_brackets.append(
+                (
+                    float(point_vals[best_int_idx - 1]),
+                    float(point_vals[best_int_idx]),
+                    float(point_vals[best_int_idx + 1]),
+                )
+            )
+        if np.isfinite(start):
+            s_idx = int(np.argmin(np.abs(point_vals - start)))
+            if (
+                s_idx != best_pt_idx
+                and s_idx != best_int_idx
+                and 0 < s_idx < point_vals.size - 1
+                and np.isfinite(point_devs[s_idx])
+            ):
+                alt_brackets.append(
+                    (
+                        float(point_vals[s_idx - 1]),
+                        float(point_vals[s_idx]),
+                        float(point_vals[s_idx + 1]),
+                    )
+                )
     if bracket is not None:
         u_b, converged = _null_brent(dev_u, bracket)
+        best_u = u_b
+        best_dev = dev_u(u_b)
+        if best_dev > best_pt_dev:
+            best_u = best_pt_u
+            best_dev = best_pt_dev
+        for alt_br in alt_brackets:
+            u_alt, conv_alt = _null_brent(dev_u, alt_br)
+            d_alt = dev_u(u_alt)
+            if d_alt < best_dev:
+                best_u = u_alt
+                best_dev = d_alt
+                converged = converged or conv_alt
         if converged:
-            if dev_u(u_b) > best_pt_dev:
-                u_b = best_pt_u
-            mu_null = means_u(u_b)
+            mu_null = means_u(best_u)
             if np.all(np.isfinite(mu_null[carried_mask])):
                 return mu_null
+        u_b = best_u
     else:
         if not np.isfinite(best_pt_dev):
             from superglm.diagnostics.convergence import warn_null_model_infeasible
@@ -900,6 +976,12 @@ def _null_state(
                 offset_shift = float(np.min(off_c))
             elif float(np.ptp(off_c)) <= 1e6:
                 offset_shift = float(np.median(off_c))
+            elif dom is not None and np.isfinite(dom[0]) and np.isfinite(dom[1]):
+                offset_shift = (
+                    float(np.max(off_c))
+                    if abs(float(dom[1])) <= abs(float(dom[0]))
+                    else float(np.min(off_c))
+                )
             else:
                 offset_shift = float(np.sort(off_c)[off_c.size // 2])
             rel_offset: NDArray | None = offset_arr - offset_shift
@@ -939,23 +1021,117 @@ def _null_state(
                     step = min(1e-12 * max(1.0, abs(u_hi)), 0.25 * span)
                     u_opt = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step)
             else:
-                if np.isfinite(u_lo) and np.isfinite(u_hi):
-                    u_mid = 0.5 * (u_lo + u_hi)
-                elif np.isfinite(u_lo):
-                    u_mid = u_lo + 1.0
-                elif np.isfinite(u_hi):
-                    u_mid = u_hi - 1.0
+                from scipy.optimize import brentq
+
+                w_c = weights[carried]
+                y_c = y[carried]
+
+                def _tail_score(u_val: float) -> float:
+                    return float(np.sum(w_c * tail_rows(link, y_c, u_val + rel_c)[1]))
+
+                u_lo_in: float | None = None
+                if np.isfinite(u_lo):
+                    step_lo = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
+                    u_lo_in = max(float(np.nextafter(u_lo, np.inf)), u_lo + step_lo)
+                u_hi_in: float | None = None
+                if np.isfinite(u_hi):
+                    step_hi = min(1e-12 * max(1.0, abs(u_hi)), 0.25 * span)
+                    u_hi_in = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step_hi)
+
+                anchor_list: list[float] = [0.0]
+                if u_lo_in is not None:
+                    anchor_list.append(u_lo_in)
+                if u_hi_in is not None:
+                    anchor_list.append(u_hi_in)
+                if u_lo_in is not None and u_hi_in is not None:
+                    anchor_list.append(0.5 * (u_lo_in + u_hi_in))
+                elif u_lo_in is not None:
+                    anchor_list.append(u_lo_in + 1.0)
+                elif u_hi_in is not None:
+                    anchor_list.append(u_hi_in - 1.0)
+                neg_rel = -rel_c
+                if neg_rel.size <= 64:
+                    anchor_list.extend(float(v) for v in np.unique(neg_rel))
                 else:
-                    u_mid = 0.0
-                score_mid = float(
-                    np.sum(weights[carried] * tail_rows(link, y[carried], u_mid + rel_c)[1])
+                    anchor_list.extend(
+                        float(v) for v in np.quantile(neg_rel, np.linspace(0.0, 1.0, 33))
+                    )
+                    anchor_list.append(float(np.median(neg_rel)))
+                anchors = np.unique(
+                    np.array(
+                        [a for a in anchor_list if np.isfinite(a) and u_lo < a < u_hi],
+                        dtype=np.float64,
+                    )
                 )
-                if score_mid > 0.0 and np.isfinite(u_hi):
-                    step = min(1e-12 * max(1.0, abs(u_hi)), 0.25 * span)
-                    u_opt = min(float(np.nextafter(u_hi, -np.inf)), u_hi - step)
-                elif score_mid < 0.0 and np.isfinite(u_lo):
-                    step = min(1e-12 * max(1.0, abs(u_lo)), 0.25 * span)
-                    u_opt = max(float(np.nextafter(u_lo, np.inf)), u_lo + step)
+                if anchors.size:
+                    scores = [_tail_score(float(a)) for a in anchors]
+                    for a_val, s_val in zip(anchors, scores, strict=True):
+                        if s_val == 0.0:
+                            u_opt = float(a_val)
+                            break
+                    if u_opt is None:
+                        for idx in range(anchors.size - 1):
+                            if scores[idx] > 0.0 and scores[idx + 1] < 0.0:
+                                u_opt = float(
+                                    brentq(
+                                        _tail_score,
+                                        float(anchors[idx]),
+                                        float(anchors[idx + 1]),
+                                        xtol=1e-12,
+                                        rtol=1e-12,
+                                        maxiter=200,
+                                    )
+                                )
+                                break
+                    if u_opt is None:
+                        if scores[-1] > 0.0:
+                            if u_hi_in is not None:
+                                u_opt = u_hi_in
+                            else:
+                                lo_e = float(anchors[-1])
+                                step_e = max(1.0, abs(lo_e))
+                                for _ in range(80):
+                                    hi_e = lo_e + step_e
+                                    if not np.isfinite(hi_e):
+                                        break
+                                    if _tail_score(hi_e) <= 0.0:
+                                        u_opt = float(
+                                            brentq(
+                                                _tail_score,
+                                                lo_e,
+                                                hi_e,
+                                                xtol=1e-12,
+                                                rtol=1e-12,
+                                                maxiter=200,
+                                            )
+                                        )
+                                        break
+                                    lo_e = hi_e
+                                    step_e *= 2.0
+                        elif scores[0] < 0.0:
+                            if u_lo_in is not None:
+                                u_opt = u_lo_in
+                            else:
+                                hi_e = float(anchors[0])
+                                step_e = max(1.0, abs(hi_e))
+                                for _ in range(80):
+                                    lo_e = hi_e - step_e
+                                    if not np.isfinite(lo_e):
+                                        break
+                                    if _tail_score(lo_e) >= 0.0:
+                                        u_opt = float(
+                                            brentq(
+                                                _tail_score,
+                                                lo_e,
+                                                hi_e,
+                                                xtol=1e-12,
+                                                rtol=1e-12,
+                                                maxiter=200,
+                                            )
+                                        )
+                                        break
+                                    hi_e = lo_e
+                                    step_e *= 2.0
             if u_opt is not None:
                 cand_eta = u_opt + rel_offset
                 if not violates(cand_eta, weights):

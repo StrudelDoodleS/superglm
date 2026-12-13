@@ -3332,3 +3332,80 @@ def test_log_power_null_intercept_skips_instance_overridden_log_link() -> None:
     )
     null_dev = float(model.metrics(X2, y2, offset=off2).null_deviance)
     assert null_dev == pytest.approx(0.0, abs=1e-10)
+
+
+def test_tail_rows_null_state_anchors_asymmetric_finite_domain_on_tight_bound() -> None:
+    """Round 13 P2 #1: ``_null_state`` anchors asymmetric finite domains on the smaller-magnitude bound."""
+    lk = LogitLink()
+    lk.eta_domain = (-2e16, 0.5)  # type: ignore[attr-defined]
+    X5 = pd.DataFrame(index=range(5))
+    y5 = np.array([0.0, 0.0, 0.0, 1.0, 0.0])
+    off5 = np.array([-1e16, -1e16, -1e16, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X5, y5, offset=off5
+        )
+        null_dev = float(model.metrics(X5, y5, offset=off5).null_deviance)
+    assert null_dev == pytest.approx(4.0 * np.log(2.0), rel=1e-8)
+
+
+def test_tail_rows_null_state_brackets_monotone_score_at_extreme_offset() -> None:
+    """Round 13 P2 #2: ``_null_state`` uses monotone active-offset score bracketing when expansion exhausts."""
+    lk = LogitLink()
+    lk.eta_domain = (-np.inf, 0.5)  # type: ignore[attr-defined]
+    X4 = pd.DataFrame(index=range(4))
+    y4 = np.array([0.0, 0.0, 1.0, 0.0])
+    off4 = np.array([-1e20, -1e20, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="binomial", link=lk, features={}, selection_penalty=0.0).fit(
+            X4, y4, offset=off4
+        )
+        null_dev = float(model.metrics(X4, y4, offset=off4).null_deviance)
+    assert null_dev == pytest.approx(4.0 * np.log(2.0), rel=1e-8)
+
+
+def test_bounded_power_link_null_search_does_not_collapse_tied_lower_candidates() -> None:
+    """Round 13 P2 #3: Bounded ``PowerLink`` null search deduplicates candidates and refines off tied lower plateaus."""
+    X4 = pd.DataFrame(index=range(4))
+    y4 = np.array([1.0, 0.0, 1.0, 0.0])
+    w4 = np.array([1.0, 59.0, 1.0, 3.0])
+    off4 = np.array([0.0, 0.0, 0.25**6, 0.25**6])
+    model = SuperGLM(
+        family="binomial",
+        link=PowerLink(6),
+        features={},
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+    ).fit(X4, y4, sample_weight=w4, offset=off4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            met = model.metrics(X4, y4, sample_weight=w4, offset=off4)
+            null_dev = float(met.null_deviance)
+    assert null_dev == pytest.approx(14.67061024273, rel=1e-8)
+    assert abs(float(met.explained_deviance)) < 1e-8
+
+
+@pytest.mark.pins_behaviour
+def test_nonconvex_power_link_null_search_refines_interior_basin_too() -> None:
+    """Round 13 P2 #4: Pins that non-convex ``PowerLink`` null search refines interior minima too.
+
+    Fails on Round 12 (``568234be6``) where the lower geometric ladder selected the clipping
+    plateau (``16.5649``) and skipped the better interior minimum (``16.48828``); passes on
+    ``origin/master`` because master had no lower ``PowerLink`` ladder.
+    """
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([0.0, 6.07])
+    off2 = np.array([0.0, 8.0])
+    model = SuperGLM(family="gaussian", link=PowerLink(3), features={}, selection_penalty=0.0).fit(
+        X2, y2, offset=off2
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with np.errstate(invalid="raise"):
+            met = model.metrics(X2, y2, offset=off2)
+            null_dev = float(met.null_deviance)
+    assert null_dev == pytest.approx(16.48828196, rel=1e-6)
+    assert abs(float(met.explained_deviance)) < 1e-4
