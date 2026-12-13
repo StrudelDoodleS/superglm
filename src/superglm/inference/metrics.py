@@ -1156,7 +1156,7 @@ class ModelMetrics:
         """
         from scipy import special
         from scipy.stats import gamma as gamma_dist
-        from scipy.stats import nbinom, norm, poisson
+        from scipy.stats import norm, poisson
 
         from superglm.distributions import (
             Binomial,
@@ -1281,54 +1281,44 @@ class ModelMetrics:
             saturated = ~np.isfinite(count)
             w_eff = np.broadcast_to(w if prior else 1.0, y.shape)
             n_param = np.broadcast_to(w_eff * theta, y.shape)
-            lam_nb = w_eff * mu
-            # When mu < 1e-10 * theta, 1 - p = mu / (mu + theta) cancels inside
-            # p = theta / (mu + theta), while NB2(w mu, w theta) agrees with
-            # Poisson(w mu) to > 10 digits.
-            pois_limit = mu < 1e-10 * theta
-            if bool(np.any(pois_limit)):
-                a = np.empty_like(mu, dtype=np.float64)
-                b = np.empty_like(mu, dtype=np.float64)
-                a[pois_limit] = poisson.cdf(count[pois_limit] - 1, lam_nb[pois_limit])
-                b[pois_limit] = np.maximum(
-                    a[pois_limit], poisson.cdf(count[pois_limit], lam_nb[pois_limit])
-                )
-                if bool(np.any(~pois_limit)):
-                    p_nb = theta / (mu[~pois_limit] + theta)
-                    a[~pois_limit] = nbinom.cdf(
-                        count[~pois_limit] - 1, n=n_param[~pois_limit], p=p_nb
+            # Beta-symmetry NB2 CDF/SF without p -> 1 or q -> 1 cancellation:
+            # P(K <= k) = betaincc(k + 1, n, q) for mu <= theta (q = mu / (mu + theta) <= 0.5)
+            #           = betainc(n, k + 1, p)  for mu >  theta (p = theta / (mu + theta) < 0.5).
+            use_q = mu <= theta
+            q_nb = mu / (mu + theta)
+            p_nb = theta / (mu + theta)
+
+            def nb_cdf(k, size, q, p, q_side):
+                with np.errstate(invalid="ignore"):
+                    k_pos = np.maximum(k, 0.0)
+                    val = np.where(
+                        q_side,
+                        special.betaincc(k_pos + 1.0, size, q),
+                        special.betainc(size, k_pos + 1.0, p),
                     )
-                    b[~pois_limit] = np.maximum(
-                        a[~pois_limit],
-                        nbinom.cdf(count[~pois_limit], n=n_param[~pois_limit], p=p_nb),
+                    return np.where(k < 0.0, 0.0, val)
+
+            def nb_survival(k, size, q, p, q_side):
+                with np.errstate(invalid="ignore"):
+                    k_pos = np.maximum(k, 0.0)
+                    val = np.where(
+                        q_side,
+                        special.betainc(k_pos + 1.0, size, q),
+                        special.betaincc(size, k_pos + 1.0, p),
                     )
-            else:
-                p_nb = theta / (mu + theta)
-                a = nbinom.cdf(count - 1, n=n_param, p=p_nb)
-                b = np.maximum(a, nbinom.cdf(count, n=n_param, p=p_nb))
+                    return np.where(k < 0.0, 1.0, val)
+
+            a = nb_cdf(count - 1.0, n_param, q_nb, p_nb, use_q)
+            b = np.maximum(a, nb_cdf(count, n_param, q_nb, p_nb, use_q))
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
-            # P(K > k) = I_x(k + 1, size) at x = mu / (mu + theta), formed on its own side: at a
-            # mean far below theta, theta / (mu + theta) rounds to 1 and SciPy's sf to 0.
-            x_nb = mu / (mu + theta)
-
-            def nb_survival(k, size, x, lam, use_pois):
-                with np.errstate(invalid="ignore"):
-                    nb_sf = np.where(k < 0.0, 1.0, special.betainc(k + 1.0, size, x))
-                    if bool(np.any(use_pois)):
-                        return np.where(use_pois, np.where(k < 0.0, 1.0, poisson.sf(k, lam)), nb_sf)
-                    return nb_sf
-
             def tails(rows):
-                k, size, x = count[rows], n_param[rows], x_nb[rows]
-                lam, use_pois = lam_nb[rows], pois_limit[rows]
-                return (
-                    log(a[rows]),
-                    log(b[rows]),
-                    log(nb_survival(k - 1, size, x, lam, use_pois)),
-                    log(nb_survival(k, size, x, lam, use_pois)),
-                )
+                k, size = count[rows], n_param[rows]
+                q, p, q_side = q_nb[rows], p_nb[rows], use_q[rows]
+                at_or_above = nb_survival(k - 1.0, size, q, p, q_side)
+                above = np.minimum(at_or_above, nb_survival(k, size, q, p, q_side))
+                return log(a[rows]), log(b[rows]), log(at_or_above), log(above)
 
         elif isinstance(self._family, Gamma):
             # log(x / a) at x = a y / mu; -inf where y / mu rounds to zero, where P = 0.

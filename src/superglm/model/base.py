@@ -661,16 +661,28 @@ def response_mean(model, eta: NDArray[np.floating]) -> NDArray[np.float64]:
     return _response_mean_and_missing(model, eta)[0]
 
 
+def _stabilize_in_domain(eta: NDArray, link: Link) -> NDArray:
+    """Stabilize ``eta`` without pushing valid predictors outside ``declared_eta_domain``."""
+    arr = np.asarray(eta, dtype=np.float64)
+    stable = np.asarray(stabilize_eta(arr, link), dtype=np.float64)
+    outside_declared = outside_eta_domain(link)
+    if outside_declared is not None:
+        pushed_out = ~outside_declared(arr) & outside_declared(stable)
+        if np.any(pushed_out):
+            stable = np.where(pushed_out, arr, stable)
+    return stable
+
+
 def _response_mean_and_missing(model, eta) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """``response_mean`` and the ``_no_mean_rows`` mask it was formed with."""
     missing = _no_mean_rows(model, eta)
     if not np.any(missing):
-        return _eta_to_mu(model, stabilize_eta(eta, model._link)), missing
+        return _eta_to_mu(model, _stabilize_in_domain(eta, model._link)), missing
     # The rows with no mean are inverted at a stand-in inside the domain and then set to
     # NaN: at their clipped predictor a power near zero would overflow and warn.
     stand_in = interior_eta(model._link)
     mu = np.array(
-        _eta_to_mu(model, stabilize_eta(np.where(missing, stand_in, eta), model._link)),
+        _eta_to_mu(model, _stabilize_in_domain(np.where(missing, stand_in, eta), model._link)),
         dtype=np.float64,
         copy=True,
     )

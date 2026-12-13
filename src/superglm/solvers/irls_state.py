@@ -113,7 +113,13 @@ def working_eta(
         )
     else:
         eta_work = eta_unclipped
-    return stabilize_eta(eta_work, link)
+    eta = stabilize_eta(eta_work, link)
+    outside_declared = outside_eta_domain(link)
+    if outside_declared is not None and not pair_of(family, link).tail_rows:
+        pushed_out = ~outside_declared(eta_work) & outside_declared(eta)
+        if np.any(pushed_out):
+            eta = np.where(pushed_out, eta_work, eta)
+    return eta
 
 
 def _evaluate_irls_state(

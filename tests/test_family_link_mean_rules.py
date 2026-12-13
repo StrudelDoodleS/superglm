@@ -2881,3 +2881,183 @@ def test_outside_mean_range_does_not_call_inverse_outside_eta_domain() -> None:
     assert pred[0] == pytest.approx(1e-15, rel=1e-12)
     assert np.isnan(pred[1])
     assert np.isfinite(met.deviance)
+
+
+def test_null_bracket_relative_step_handles_large_power_link_predictor() -> None:
+    """Round 9 P1 #1: Relative step in ``_null_bracket`` prevents ``ZeroDivisionError`` on ``PowerLink(8)``."""
+    X = pd.DataFrame(index=range(2))
+    y = np.array([100.0, 200.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="gaussian", link=PowerLink(8), features={}, selection_penalty=0.0
+        ).fit(X, y)
+        met = model.metrics(X, y)
+    assert float(met.null_deviance) == pytest.approx(float(met.deviance), rel=1e-8)
+    assert abs(float(met.explained_deviance)) < 1e-8
+
+
+def test_power_link_null_model_includes_lower_clip_endpoint_on_negative_gaussian_y() -> None:
+    """Round 9 P2 #2: Null candidate grid includes ``clip_eta`` endpoints so negative Gaussian ``PowerLink(6)`` avoids upper plateau."""
+    X = pd.DataFrame(index=range(2))
+    y = np.array([-100.0, -200.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="gaussian", link=PowerLink(6), features={}, selection_penalty=0.0
+        ).fit(X, y)
+        met = model.metrics(X, y)
+    assert float(met.null_deviance) == pytest.approx(50006.0002, rel=1e-6)
+    assert abs(float(met.explained_deviance)) < 1e-6
+
+
+def test_no_offset_null_shortcut_checks_domain_before_calling_inverse() -> None:
+    """Round 9 P2 #3: No-offset null shortcut checks ``predictor_violation`` before calling custom ``link.inverse``."""
+
+    class GuardedId(IdentityLink):
+        eta_domain = (0.0, 1.0)
+
+        def inverse(self, eta):
+            arr = np.asarray(eta, dtype=np.float64)
+            if np.any((arr <= 0.0) | (arr >= 1.0)):
+                raise AssertionError(f"inverse called outside (0, 1): {arr}")
+            return arr
+
+    X = pd.DataFrame(index=range(2))
+    y = np.array([1.0, 2.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="gaussian", link=GuardedId(), features={}, selection_penalty=0.0
+        ).fit(X, y)
+        met = model.metrics(X, y)
+    assert float(met.null_deviance) == pytest.approx(1.0, rel=1e-5)
+
+
+def test_custom_logit_subclass_with_deep_eta_domain_never_invokes_inverse_out_of_domain() -> None:
+    """Round 9 P2 #4: Stabilization never pushes an in-domain custom link outside ``declared_eta_domain``."""
+
+    class GuardedLogit(LogitLink):
+        eta_domain = (-30.0, -20.0)
+
+        def inverse(self, eta):
+            arr = np.asarray(eta, dtype=np.float64)
+            if np.any((arr <= -30.0) | (arr >= -20.0)):
+                raise AssertionError(f"inverse called outside (-30, -20): {arr}")
+            return super().inverse(arr)
+
+    class ShiftedGuardedLogit(LogitLink):
+        eta_domain = (-30.0, -20.0)
+
+        def link(self, mu):
+            return super().link(mu) - 25.0
+
+        def inverse(self, eta):
+            arr = np.asarray(eta, dtype=np.float64)
+            if np.any((arr <= -30.0) | (arr >= -20.0)):
+                raise AssertionError(f"inverse called outside (-30, -20): {arr}")
+            return super().inverse(arr + 25.0)
+
+        def deriv(self, mu):
+            return super().deriv(mu)
+
+        def deriv_inverse(self, eta):
+            arr = np.asarray(eta, dtype=np.float64)
+            if np.any((arr <= -30.0) | (arr >= -20.0)):
+                raise AssertionError(f"deriv_inverse called outside (-30, -20): {arr}")
+            return super().deriv_inverse(arr + 25.0)
+
+    X = pd.DataFrame(index=range(2))
+    y = np.array([1.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m_deep = SuperGLM(
+            family="binomial",
+            link=GuardedLogit(),
+            features={},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(X, y, sample_weight=np.array([1.0, 1e10]))
+        p_deep = m_deep.predict(X)
+    eta_deep = m_deep._predict_eta_raw_exact(X)
+    assert np.all((eta_deep > -30.0) & (eta_deep < -20.0))
+    assert np.all(np.isfinite(p_deep))
+
+    m_shift = SuperGLM(
+        family="binomial",
+        link=ShiftedGuardedLogit(),
+        features={},
+        selection_penalty=0.0,
+    ).fit(X, y)
+    assert m_shift.result.converged
+    assert float(m_shift._predict_eta_raw_exact(X)[0]) == pytest.approx(-25.0, abs=1e-4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        p_out = m_shift.predict(pd.DataFrame(index=range(1)), offset=np.array([-10.0]))
+    assert np.isnan(p_out[0])
+
+
+def test_tail_rows_null_state_ignores_zero_weight_extreme_offset_and_constant_shift() -> None:
+    """Round 9 P2 #5 & #6: ``_null_state`` uses active-only shifted coordinates ``u = b + min(offset[w > 0])``."""
+    X2 = pd.DataFrame(index=range(2))
+    y2 = np.array([1.0, 0.0])
+
+    lk5 = LogitLink()
+    lk5.eta_domain = (-50.0, 1.0)  # type: ignore[attr-defined]
+    m5 = SuperGLM(family="binomial", link=lk5, features={}, selection_penalty=0.0).fit(X2, y2)
+    met5 = m5.metrics(
+        pd.DataFrame(index=range(3)),
+        np.array([0.0, 1.0, 0.0]),
+        sample_weight=np.array([0.0, 1.0, 1.0]),
+        offset=np.array([1e18, -20.0, 0.0]),
+    )
+    assert float(met5.null_deviance) == pytest.approx(40.62652339, rel=1e-6)
+
+    lk6 = LogitLink()
+    lk6.eta_domain = (-1.0, 5.0)  # type: ignore[attr-defined]
+    w6 = np.array([1.0, 99.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m6_0 = SuperGLM(
+            family="binomial",
+            link=lk6,
+            features={},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(X2, y2, sample_weight=w6, offset=np.array([0.0, 0.0]))
+        m6_12 = SuperGLM(
+            family="binomial",
+            link=lk6,
+            features={},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(X2, y2, sample_weight=w6, offset=np.array([1e12, 1e12]))
+        d0 = float(
+            m6_0.metrics(X2, y2, sample_weight=w6, offset=np.array([0.0, 0.0])).null_deviance
+        )
+        d12 = float(
+            m6_12.metrics(X2, y2, sample_weight=w6, offset=np.array([1e12, 1e12])).null_deviance
+        )
+    assert d0 == pytest.approx(64.65233750, rel=1e-6)
+    assert d12 == pytest.approx(64.65233750, rel=1e-6)
+
+
+def test_nb_pit_cdf_uses_exact_beta_symmetry_across_moderate_and_small_mu_over_theta() -> None:
+    """Round 9 P2 #7: Exact Beta-symmetry ``betaincc(k+1, n, q)`` preserves NB2 variance and avoids ``p -> 1`` loss."""
+    from superglm.distributions import NegativeBinomial
+    from superglm.inference.checks import glm_residual_rows
+
+    X10 = pd.DataFrame(index=range(10))
+    model = SuperGLM(family=NegativeBinomial(theta=1e6), features={}, selection_penalty=0.0).fit(
+        X10, np.ones(10)
+    )
+    rows = glm_residual_rows(
+        model,
+        pd.DataFrame(index=range(2)),
+        np.array([50035355.0, 110000000.0]) / 1e12,
+        sample_weight=np.array([1e12, 1e12]),
+        offset=np.log(np.array([5e-5, 1.1e-4])),
+        seed=42,
+    )
+    assert 0.999999712330 <= float(rows.pit[0]) <= 0.999999712540
+    assert 0.499987320783 <= float(rows.pit[1]) <= 0.500025358437
