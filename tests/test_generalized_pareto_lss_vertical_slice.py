@@ -598,6 +598,82 @@ def test_a_group_code_far_from_zero_fits_the_shapes_of_the_centred_code(discrete
     assert shapes[0] == pytest.approx(reference[0], abs=1.0e-6)  # both pressed onto the wall
 
 
+@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "chunked"])
+def test_gpd_dropped_shape_slope_on_offset_group_code_is_disclosed(monkeypatch, discrete):
+    """A converged GPD fit that drops a nonzero shape slope without a wall disclosure warns.
+
+    Started at the centred interior optimum for ``g = 3e7 + z``, the fit converges with rank
+    2 of 3 and no wall disclosure, publishing nonzero ``shape:g`` beside SE 0. Without the
+    dropped-direction disclosure the fit converges silently with ``result_.warnings == ()``.
+    """
+    import superglm.distributional.solver.solver as solver
+
+    rng = np.random.default_rng(8)
+    z = rng.standard_normal(2_000)
+    shape = 0.25 + 0.15 * np.tanh(0.5 * z)
+    y = np.expm1(-shape * np.log(rng.random(2_000))) / shape
+    origin = 3e7
+    centred_model = model_from_templates(
+        family=GeneralizedParetoLSS(),
+        predictors=(Predictor("scale", {}), Predictor("shape", {"g": Numeric()})),
+        discrete=discrete,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        centred_model.fit(pd.DataFrame({"g": z}), y)
+    centred = centred_model._require_fitted().fit_state.solver_result
+    start = solver._initial_coefficients
+
+    def at_optimum(context):
+        coefficients = np.array(start(context))
+        if context.layout.n_coefficients == 3:
+            s0, b0, b1 = centred.coefficients
+            coefficients[:] = (s0, b0 - origin * b1, b1)
+        return coefficients
+
+    monkeypatch.setattr(solver, "_initial_coefficients", at_optimum)
+    model = model_from_templates(
+        family=GeneralizedParetoLSS(),
+        predictors=(Predictor("scale", {}), Predictor("shape", {"g": Numeric()})),
+        discrete=discrete,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        model.fit(pd.DataFrame({"g": origin + z}), y)
+    assert model.result_.coefficient_converged
+    se = np.sqrt(np.diag(np.asarray(model.covariance_)))
+    assert model.result_.coefficients[2] != 0.0 and se[2] == 0.0
+    assert not _wall_messages(model)
+    assert len(model.result_.warnings) == 1
+    message = model.result_.warnings[0]
+    assert "'shape:g'" in message
+    assert "standard error of zero" in message
+    assert "Centre" in message
+    assert any(str(item.message) == message for item in caught)
+
+
+@pytest.mark.pins_behaviour
+def test_gpd_wall_dropped_shape_keeps_only_wall_disclosure():
+    """Pins that a GPD wall-dropped shape direction emits only its wall disclosure, not centring advice."""
+    rng = np.random.default_rng(8)
+    pressed = np.expm1(-1.5 * np.log(rng.random(1_000))) / 1.5
+    interior = np.expm1(-0.3 * np.log(rng.random(1_000))) / 0.3
+    frame = pd.DataFrame({"g": np.repeat([1.0, 0.7], 1_000), "x": rng.uniform(size=2_000)})
+    model = model_from_templates(
+        family=GeneralizedParetoLSS(),
+        predictors=(
+            Predictor("scale", {"x": Spline(kind="cr", k=6), "g": Numeric()}),
+            Predictor("shape", {"g": Numeric()}),
+        ),
+    )
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        model.fit_reml(frame, np.concatenate([pressed, interior]), inner_tol=1.0e-12)
+    assert model.result_.rank < len(model.result_.coefficients)
+    assert len(_wall_messages(model)) == 1
+    assert not any("dropped nonzero" in m or "Centre" in m for m in model.result_.warnings)
+
+
 def test_near_collinear_shape_covariates_at_an_interior_optimum_are_not_disclosed():
     # the rank decision drops the direction in which the two columns nearly cancel; the design,
     # not the link, loses its curvature there

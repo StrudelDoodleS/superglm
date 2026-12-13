@@ -1424,6 +1424,7 @@ def _fit_once(
         result = smoothing.terminal_fit
     shape_fit = None
     rule_free_covariance = None
+    rule_free_solver_result = None
     rule_free = result
     shape = shape_rows(layout, compiled)
     if shape is not None:
@@ -1465,6 +1466,7 @@ def _fit_once(
         # The rows that bind are estimated, so the fit reports the covariance it had
         # before the rules, not the one conditional on those rows.
         rule_free_covariance = rule_free.terminal_pseudo_inverse()
+        rule_free_solver_result = rule_free
     with measure_phase(phase_recorder, "inference_edf"):
         candidate = prepare_distributional_fit_state(
             family,
@@ -1483,6 +1485,7 @@ def _fit_once(
             requested_chunk_size=chunk_size,
             shape_fit=shape_fit,
             rule_free_covariance=rule_free_covariance,
+            rule_free_solver_result=rule_free_solver_result,
             change_points=placements,
         )
     disclose_predictor_separation(separation_findings, compiled, given_weights)

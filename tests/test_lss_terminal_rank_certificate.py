@@ -815,10 +815,10 @@ def test_a_scaled_copy_of_a_column_is_refitted_as_an_alias(monkeypatch, discrete
     np.testing.assert_allclose(result.coefficients[[0, 1, 3]], reference.coefficients, atol=1e-6)
 
 
-def _square_far_from_zero(monkeypatch, discrete, units, response):
+def _square_far_from_zero(monkeypatch, discrete, units, response, *, with_model=False):
     """``x = c (1e4 + z)`` beside ``x^2``, fitted with ``y`` scaled by ``response``.
 
-    Returns the solver result and whether a reduced run ran.
+    Returns the solver result and whether a reduced run ran (and the model if asked).
     """
     import superglm.distributional.solver.solver as solver
 
@@ -836,7 +836,10 @@ def _square_far_from_zero(monkeypatch, discrete, units, response):
     family = GaussianLS(scale_floor=0)
     location = family.location(term("x", Numeric()), term("x2", Numeric()))
     model = SuperLSS(family, location, family.scale(), discrete=discrete)
-    return _fit(model, pd.DataFrame({"x": x, "x2": x**2}), y), any(reduced)
+    result = _fit(model, pd.DataFrame({"x": x, "x2": x**2}), y)
+    if with_model:
+        return model, result, any(reduced)
+    return result, any(reduced)
 
 
 @pytest.mark.parametrize(("units", "response"), [(1.0, 1.0), (1e-4, 1.0), (1.0, 100.0)])
@@ -873,13 +876,20 @@ def test_a_refit_the_dropped_multiplier_refuses_keeps_the_stopped_state(
     """
     import superglm.distributional.solver.solver as solver
 
-    monkeypatch.setattr(solver, "_drops_design_aliases", lambda layout, rank: True)
-    result, reduced = _square_far_from_zero(monkeypatch, discrete, units, 1.0)
+    monkeypatch.setattr(solver, "_drops_design_aliases", lambda *_, **__: True)
+    model, result, reduced = _square_far_from_zero(
+        monkeypatch, discrete, units, 1.0, with_model=True
+    )
     assert reduced
-    monkeypatch.setattr(solver, "_drops_design_aliases", lambda layout, rank: False)
+    monkeypatch.setattr(solver, "_drops_design_aliases", lambda *_, **__: False)
     unreduced, _ = _square_far_from_zero(monkeypatch, discrete, units, 1.0)
     assert np.all(result.coefficients[:3] != 0.0)
     np.testing.assert_array_equal(result.coefficients, unreduced.coefficients)
+    disclosures = [m for m in model.result_.warnings if "dropped nonzero" in m]
+    assert len(disclosures) == 1
+    assert "'location:x2'" in disclosures[0]
+    assert "partners" in disclosures[0] and "estimates" in disclosures[0]
+    assert "Centre" in disclosures[0]
 
 
 def test_an_ill_conditioned_fixed_lambda_fit_that_stops_short_warns_and_names_the_cause():
@@ -1487,3 +1497,395 @@ def test_a_dense_block_statistic_holds_one_copy_of_its_rows():
     peak, squares = own_traced_peak(absolute.square_partial, 0, len(matrix), weights)
     np.testing.assert_allclose(squares, (matrix * matrix).T @ weights, rtol=1e-12)
     assert peak < 1.5 * matrix.nbytes
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "chunked"])
+def test_dropped_nonzero_coefficient_is_disclosed_even_when_converged(monkeypatch, discrete):
+    """A converged offset fit whose terminal rank drops a nonzero slope warns and names it.
+
+    Started at the centred optimum for ``x = 3e7 + z``, the fit converges with rank 2 of 3,
+    publishes the nonzero slope beside SE 0, and must disclose in ``result_.warnings`` and via
+    ``ConvergenceWarning`` that neither its SE nor its partners' are estimates and to centre
+    the column. A kept alias refit (dropped coefficient zeroed) emits no such disclosure.
+    """
+    import superglm.distributional.solver.solver as solver
+    from superglm.diagnostics.convergence import ConvergenceWarning
+
+    rng = np.random.default_rng(11)
+    z = rng.standard_normal(3000)
+    y = 1.0 + 0.7 * z + rng.normal(0.0, 0.5, 3000)
+    origin = 3e7
+
+    family = GaussianLS(scale_floor=0)
+    centred_model = SuperLSS(
+        family, family.location(term("x", Numeric())), family.scale(), discrete=discrete
+    )
+    centred = _fit(centred_model, pd.DataFrame({"x": z}), y)
+    start = solver._initial_coefficients
+
+    def at_optimum(context):
+        coefficients = np.array(start(context))
+        if context.layout.n_coefficients == 3:
+            level, slope, scale = centred.coefficients
+            coefficients[:] = (level - origin * slope, slope, scale)
+        return coefficients
+
+    monkeypatch.setattr(solver, "_initial_coefficients", at_optimum)
+    offset_model = SuperLSS(
+        family, family.location(term("x", Numeric())), family.scale(), discrete=discrete
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        offset_model.fit(pd.DataFrame({"x": origin + z}), y)
+    sr = offset_model._require_fitted().fit_state.solver_result
+    se = np.sqrt(np.diag(np.asarray(offset_model.covariance_)))
+    assert sr.converged and sr.terminal_rank.rank == 2
+    assert sr.coefficients[1] != 0.0 and se[1] == 0.0
+    assert len(offset_model.result_.warnings) == 1
+    message = offset_model.result_.warnings[0]
+    assert "'location:x'" in message
+    assert "standard error of zero" in message
+    assert "partners" in message and "estimates" in message
+    assert "Centre" in message
+    assert any(str(item.message) == message for item in caught)
+
+    # Control: a kept alias refit zeros the dropped coefficient and stays silent.
+    monkeypatch.setattr(solver, "_initial_coefficients", start)
+    alias_model, alias_frame, alias_y = _near_alias(discrete)
+    with warnings.catch_warnings(record=True) as alias_caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        alias_model.fit(alias_frame, alias_y)
+    assert alias_model.result_.warnings == ()
+    assert alias_caught == []
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "chunked"])
+def test_near_alias_past_bare_tolerance_discloses_dropped_nonzero_coefficient(discrete):
+    """A near-alias past the strict ``1e-7`` bar skips the refit and discloses nonzero drift.
+
+    With ``x = 5 + N(0, 1)`` beside ``z = x + 2e-7 h``, the centred ratio ``rho_c`` is about
+    1.43e-7 (> 1e-7), so the strict alias bar skips the reduced refit and leaves nonzero
+    ``location:z`` beside SE 0. Follow-up 10 discloses that dropped nonzero coefficient
+    rather than leaving it silent.
+    """
+    from superglm.diagnostics.convergence import ConvergenceWarning
+
+    rng = np.random.default_rng(11)
+    n = 3000
+    h = rng.standard_normal(n)
+    x = 5.0 + rng.standard_normal(n)
+    z = x + 2e-7 * h
+    y = 1.0 + 0.5 * (x - 5.0) + 3e-6 * h + 0.5 * rng.standard_normal(n)
+
+    family = GaussianLS(scale_floor=0)
+    model = SuperLSS(
+        family,
+        family.location(term("x", Numeric()), term("z", Numeric())),
+        family.scale(),
+        discrete=discrete,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        model.fit(pd.DataFrame({"x": x, "z": z}), y)
+    sr = model._require_fitted().fit_state.solver_result
+    se = np.sqrt(np.diag(np.asarray(model.covariance_)))
+    assert sr.converged and sr.terminal_rank.rank == 3
+    assert sr.coefficients[2] != 0.0 and se[2] == 0.0
+    assert len(model.result_.warnings) == 1
+    message = model.result_.warnings[0]
+    assert "'location:z'" in message
+    assert "standard error of zero" in message
+    assert "Centre" in message
+    assert any(str(item.message) == message for item in caught)
+
+
+def test_dropped_nonzero_coefficient_on_exact_penalty_face_is_disclosed():
+    """On an exact penalty face, dropped nonzero reduced coordinates disclose accurately across bases.
+
+    Tests an explicit coordinate-aligned face basis (zero published SE on one coordinate),
+    swapping the two basis columns (zero SE follows the representative), and an orthogonal
+    rotation of ``(location:(intercept), location:x)`` (both lifted variances stay positive
+    and both coordinates are disclosed with pseudo-inverse wording).
+    """
+    from dataclasses import replace as dc_replace
+
+    from superglm.distributional.fit_state import _curvature_disclosures
+    from superglm.distributional.solver.solver import fit_dense_fixed_lambda
+
+    rng = np.random.default_rng(11)
+    n = 3000
+    u = rng.uniform(0.0, 1.0, n)
+    z = rng.standard_normal(n)
+    y = 1.0 + 0.7 * z + rng.normal(0.0, 0.5, n)
+    family = GaussianLS(scale_floor=0)
+    model = SuperLSS(
+        family,
+        family.location(s("u", kind="cr", k=6), term("x", Numeric())),
+        family.scale(),
+        discrete=False,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(pd.DataFrame({"u": u, "x": 3e7 + z}), y, lambdas={"location:u#wiggle": 1.0})
+    fit_state = model._require_fitted().fit_state
+    layout = fit_state.layout
+    face = build_penalty_face(layout, ("location:u#wiggle",))
+    plan = family.bind_likelihood(
+        y, fit_state.retained_rows.likelihood_weights, fit_state.retained_rows.observation
+    )
+    zero_penalty = np.zeros((layout.n_coefficients, layout.n_coefficients))
+
+    # Construct an explicit coordinate-aligned basis on the unpenalized coordinates
+    # (intercept, x, scale) so LAPACK SVD rotations cannot make this check platform-dependent.
+    i_int = layout.coefficient_names.index("location:(intercept)")
+    i_x = layout.coefficient_names.index("location:x")
+    i_scale = layout.coefficient_names.index("scale:(intercept)")
+    unpenalized = {i_int, i_x, i_scale}
+    u_rows = [i for i in range(layout.n_coefficients) if i not in unpenalized]
+    u_block = face.null_basis[u_rows, :]
+    u_cols, u_svals, _ = np.linalg.svd(u_block, full_matrices=False)
+    u_null_dim = int(np.count_nonzero(u_svals > 1e-12))
+    aligned_cols: list[np.ndarray] = []
+    for idx in (i_int, i_x, i_scale):
+        col = np.zeros(layout.n_coefficients, dtype=np.float64)
+        col[idx] = 1.0
+        aligned_cols.append(col)
+    for k in range(u_null_dim):
+        col = np.zeros(layout.n_coefficients, dtype=np.float64)
+        col[u_rows] = u_cols[:, k]
+        aligned_cols.append(col)
+    aligned_basis = np.column_stack(aligned_cols)
+    assert aligned_basis.shape == face.null_basis.shape
+    aligned_face = dc_replace(face, null_basis=aligned_basis)
+    aligned_face.validate_layout(layout)
+
+    # 1. Coordinate-aligned basis: exactly one of (intercept, x) receives zero published SE.
+    sr = fit_dense_fixed_lambda(
+        family, layout, y, plan, zero_penalty, coefficient_face=aligned_face
+    )
+    assert sr.terminal_reduced_rank is not None
+    assert sr.terminal_reduced_rank.rank < sr.terminal_reduced_rank.width
+    cov_diag = np.diag(np.asarray(sr.terminal_pseudo_inverse()))
+    expected_indices = [
+        i
+        for i in range(layout.n_coefficients)
+        if sr.coefficients[i] != 0.0
+        and cov_diag[i] == 0.0
+        and not sr.terminal_reduced_rank.is_estimable(aligned_face.null_basis[i])
+    ]
+    assert len(expected_indices) == 1
+    expected_name = layout.coefficient_names[expected_indices[0]]
+    assert expected_name in ("location:(intercept)", "location:x")
+    messages = _curvature_disclosures(family, sr, y, plan, layout)
+    assert any(
+        f"{expected_name!r}" in m and "dropped nonzero" in m and "standard error of zero" in m
+        for m in messages
+    )
+
+    # 2. Swapping the (intercept, x) basis columns flips the representative.
+    swapped_basis = aligned_basis.copy()
+    swapped_basis[:, [0, 1]] = swapped_basis[:, [1, 0]]
+    swapped_face = dc_replace(face, null_basis=swapped_basis)
+    sr_swapped = fit_dense_fixed_lambda(
+        family, layout, y, plan, zero_penalty, coefficient_face=swapped_face
+    )
+    assert sr_swapped.terminal_reduced_rank is not None
+    swapped_diag = np.diag(np.asarray(sr_swapped.terminal_pseudo_inverse()))
+    swapped_expected = [
+        layout.coefficient_names[i]
+        for i in range(layout.n_coefficients)
+        if sr_swapped.coefficients[i] != 0.0
+        and swapped_diag[i] == 0.0
+        and not sr_swapped.terminal_reduced_rank.is_estimable(swapped_face.null_basis[i])
+    ]
+    assert len(swapped_expected) == 1
+    assert swapped_expected[0] in ("location:(intercept)", "location:x")
+    swapped_messages = _curvature_disclosures(family, sr_swapped, y, plan, layout)
+    assert any(
+        f"{swapped_expected[0]!r}" in m and "dropped nonzero" in m and "standard error of zero" in m
+        for m in swapped_messages
+    )
+
+    # 3. Orthogonal rotation of (intercept, x): both lifted variances stay positive and
+    # both coordinates are disclosed with pseudo-inverse wording (no false SE 0 claim).
+    rotated_basis = aligned_basis.copy()
+    rotated_basis[:, [0, 1]] = rotated_basis[:, [0, 1]] @ np.array([[0.6, -0.8], [0.8, 0.6]])
+    rotated_face = dc_replace(face, null_basis=rotated_basis)
+    sr_rot = fit_dense_fixed_lambda(
+        family, layout, y, plan, zero_penalty, coefficient_face=rotated_face
+    )
+    assert sr_rot.terminal_reduced_rank is not None
+    assert sr_rot.terminal_reduced_rank.rank < sr_rot.terminal_reduced_rank.width
+    rot_diag = np.diag(np.asarray(sr_rot.terminal_pseudo_inverse()))
+    assert rot_diag[i_int] > 0.0 and rot_diag[i_x] > 0.0
+    rot_messages = _curvature_disclosures(family, sr_rot, y, plan, layout)
+    dropped_rot = [m for m in rot_messages if "without a kept reduced refit" in m]
+    assert len(dropped_rot) == 1
+    assert "'location:(intercept)'" in dropped_rot[0]
+    assert "'location:x'" in dropped_rot[0]
+    assert "pseudo-inverse" in dropped_rot[0]
+    assert "standard error of zero" not in dropped_rot[0]
+    assert "such as the intercept" not in dropped_rot[0]
+
+
+def test_dropped_nonzero_direction_on_gram_eigh_fallback_is_disclosed(monkeypatch):
+    """Spectral ``gram_eigh`` fallback with nonzero coefficients on the null space discloses it.
+
+    Forces ``_conditioned_representatives`` to decline, so the terminal decomposition falls
+    back to ``gram_eigh`` (``structural_aliases`` all False, pseudo-inverse SEs positive).
+    The disclosure must name the loaded nonzero coefficients without falsely claiming SE 0
+    or redundantly saying 'such as the intercept' when an intercept is among them.
+    """
+    import superglm.distributional.solver.solver as solver
+    import superglm.solvers.rank as rank_module
+    from superglm.diagnostics.convergence import ConvergenceWarning
+
+    rng = np.random.default_rng(11)
+    z = rng.standard_normal(3000)
+    y = 1.0 + 0.7 * z + rng.normal(0.0, 0.5, 3000)
+    origin = 3e7
+
+    family = GaussianLS(scale_floor=0)
+    centred_model = SuperLSS(
+        family, family.location(term("x", Numeric())), family.scale(), discrete=False
+    )
+    centred = _fit(centred_model, pd.DataFrame({"x": z}), y)
+    start = solver._initial_coefficients
+
+    def at_optimum(context):
+        coefficients = np.array(start(context))
+        if context.layout.n_coefficients == 3:
+            level, slope, scale = centred.coefficients
+            coefficients[:] = (level - origin * slope, slope, scale)
+        return coefficients
+
+    monkeypatch.setattr(solver, "_initial_coefficients", at_optimum)
+    monkeypatch.setattr(rank_module, "_conditioned_representatives", lambda *args, **kwargs: None)
+    model = SuperLSS(family, family.location(term("x", Numeric())), family.scale(), discrete=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        model.fit(pd.DataFrame({"x": origin + z}), y)
+    sr = model._require_fitted().fit_state.solver_result
+    se = np.sqrt(np.diag(np.asarray(model.covariance_)))
+    assert sr.converged
+    assert sr.terminal_rank.method == "gram_eigh"
+    assert sr.terminal_rank.rank == 2
+    assert not np.any(sr.terminal_rank.structural_aliases)
+    assert np.all(se > 0.0)
+    assert len(model.result_.warnings) == 1
+    message = model.result_.warnings[0]
+    assert "'location:(intercept)'" in message and "'location:x'" in message
+    assert "pseudo-inverse" in message and "estimates" in message
+    assert "standard error of zero" not in message
+    assert "such as the intercept" not in message
+    assert any(str(item.message) == message for item in caught)
+
+
+def test_binding_shape_rule_with_rule_free_alias_discloses_zero_se_nonzero_coefficient():
+    """Binding shape rules publish the rule-free covariance: nonzero aliased slopes must disclose.
+
+    With ``x`` and ``z`` identical categorical indicators and a binding cap on ``x``, the
+    constrained face has full rank and moves ``mean:z`` away from zero, while the published
+    rule-free covariance drops ``mean:z`` to SE 0. The disclosure must read the rank behind
+    the published covariance and name ``mean:z``.
+    """
+    from superglm import Constraint, GammaLS
+    from superglm.diagnostics.convergence import ConvergenceWarning
+
+    rng = np.random.default_rng(42)
+    g = np.repeat(["a", "b"], 100)
+    frame = pd.DataFrame({"x": g, "z": g})
+    y = rng.gamma(5.0, np.where(g == "a", 1.0, 3.0) / 5.0)
+    family = GammaLS()
+    model = SuperLSS(
+        family,
+        family.mean(
+            cat("x", base="a", constraint=Constraint.fit.cap(0.9, 1.1)),
+            cat("z", base="a"),
+        ),
+        family.scale(),
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        model.fit(frame, y)
+    idx_z = model.result_.coefficient_names.index("mean:z")
+    se = np.sqrt(np.diag(np.asarray(model.covariance_)))
+    assert model.result_.converged
+    assert model.result_.coefficients[idx_z] != 0.0
+    assert se[idx_z] == 0.0
+    dropped = [m for m in model.result_.warnings if "'mean:z'" in m and "dropped nonzero" in m]
+    assert len(dropped) == 1
+    assert "standard error of zero" in dropped[0]
+    assert any(str(item.message) == dropped[0] for item in caught)
+
+
+def _aligned_re_face(layout, face, prefix: str):
+    """Build an explicit coordinate-aligned face basis for a full-rank random-effect penalty."""
+    from dataclasses import replace as dc_replace
+
+    free_indices = [
+        i for i, name in enumerate(layout.coefficient_names) if not name.startswith(prefix)
+    ]
+    basis = np.zeros((layout.n_coefficients, len(free_indices)), dtype=np.float64)
+    for col, row in enumerate(free_indices):
+        basis[row, col] = 1.0
+    assert basis.shape == face.null_basis.shape
+    aligned = dc_replace(face, null_basis=basis)
+    aligned.validate_layout(layout)
+    return aligned
+
+
+def test_exact_alias_zeroed_on_unrelated_penalty_face_does_not_warn_retained_partner():
+    """An exact alias zeroed on an unrelated penalty face stays silent; a nonzero alias discloses only itself."""
+    from dataclasses import replace as dc_replace
+
+    from superglm.distributional.fit_state import _curvature_disclosures
+    from superglm.distributional.solver.solver import fit_dense_fixed_lambda
+
+    rng = np.random.default_rng(19)
+    n = 200
+    x = rng.standard_normal(n)
+    frame = pd.DataFrame({"x": x, "z": x.copy(), "f": np.tile([f"g{i}" for i in range(5)], n // 5)})
+    y = 1.0 + 0.5 * x + 0.5 * rng.standard_normal(n)
+    fam = GaussianLS(scale_floor=0)
+    model = SuperLSS(
+        fam,
+        fam.location(term("x", Numeric()), term("z", Numeric()), re("f")),
+        fam.scale(),
+        discrete=False,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(frame, y, lambdas={"location:f#wiggle": 1.0})
+    fs = model._require_fitted().fit_state
+    layout = fs.layout
+    face = _aligned_re_face(
+        layout, build_penalty_face(layout, ("location:f#wiggle",)), "location:f"
+    )
+    plan = fam.bind_likelihood(y, fs.retained_rows.likelihood_weights, fs.retained_rows.observation)
+    sr = fit_dense_fixed_lambda(
+        fam,
+        layout,
+        y,
+        plan,
+        np.zeros((layout.n_coefficients, layout.n_coefficients)),
+        coefficient_face=face,
+    )
+    idx_x = layout.coefficient_names.index("location:x")
+    idx_z = layout.coefficient_names.index("location:z")
+    cov_diag = np.diag(np.asarray(sr.terminal_pseudo_inverse()))
+    assert sr.converged
+    assert sr.coefficients[idx_z] == 0.0 and cov_diag[idx_z] == 0.0
+    assert sr.coefficients[idx_x] != 0.0 and cov_diag[idx_x] > 0.0
+    assert _curvature_disclosures(fam, sr, y, plan, layout) == ()
+
+    # Twin: if the zero-SE alias coordinate itself is nonzero, only location:z is disclosed.
+    nonzero_coefs = sr.coefficients.copy()
+    nonzero_coefs[idx_z] = 0.25
+    sr_nz = dc_replace(sr, coefficients=nonzero_coefs)
+    msgs_nz = _curvature_disclosures(fam, sr_nz, y, plan, layout)
+    dropped = [m for m in msgs_nz if "without a kept reduced refit" in m]
+    assert len(dropped) == 1
+    assert "'location:z'" in dropped[0]
+    assert "'location:x'" not in dropped[0]
+    assert "standard error of zero" in dropped[0]

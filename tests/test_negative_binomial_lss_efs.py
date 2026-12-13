@@ -1071,3 +1071,235 @@ def test_size_at_the_poisson_limit_is_disclosed_with_its_row_count() -> None:
         warnings.simplefilter("ignore")
         overdispersed = _fit_reml(_model(), frame, response)
     assert not any("rows have a size at the" in m for m in overdispersed.result_.warnings)
+
+
+def test_nb_poisson_limit_dropped_theta_does_not_add_centring_disclosure() -> None:
+    """A Poisson-limit NB fit excludes its boundary-disclosed size block from centring advice.
+
+    Forces the limit rows and singular rank directly (as the gate tests above do)
+    so the check never depends on BLAS trajectory: a dropped nonzero size
+    coefficient emits only the Poisson-limit boundary disclosure, while an
+    additional dropped nonzero mean coefficient still triggers dropped-direction
+    disclosure naming only the mean term.
+    """
+    from types import SimpleNamespace
+
+    from superglm.distributional.fit_state import _curvature_disclosures
+    from superglm.solvers.rank import decompose_gram
+
+    frame, fit_state = _gate_fit((cat("g"),))
+    solved = fit_state.solver_result
+    at_limit = (frame["g"] == "a").to_numpy()
+    n = len(at_limit)
+    theta = np.column_stack([np.ones(n), np.where(at_limit, 1e17, 2.0)])
+    width = fit_state.layout.n_coefficients
+    size_col = _size_state(fit_state).coefficient_slice.start + 1
+    mean_col = fit_state.layout.predictors[0].coefficient_slice.start + 1
+
+    def disclose(null_cols: tuple[int, ...]) -> tuple[str, ...]:
+        diag = np.ones(width)
+        diag[list(null_cols)] = 0.0
+        coefs = np.array(solved.coefficients, dtype=np.float64, copy=True)
+        coefs[list(null_cols)] = 1.5
+        result = SimpleNamespace(
+            converged=solved.converged,
+            coefficients=coefs,
+            terminal_curvature=solved.terminal_curvature,
+            coefficient_face=None,
+            terminal_reduced_rank=None,
+            theta=theta,
+            terminal_rank=decompose_gram(np.diag(diag)),
+            terminal_data_curvature=np.eye(width),
+        )
+        return _curvature_disclosures(
+            NegativeBinomialLS(), result, np.zeros(n), _forced_plan(n), fit_state.layout
+        )
+
+    size_only = disclose((size_col,))
+    assert any("rows have a size at the Poisson limit" in m for m in size_only)
+    assert not any("dropped nonzero" in m or "Centre" in m for m in size_only)
+
+    both = disclose((mean_col, size_col))
+    assert any("rows have a size at the Poisson limit" in m for m in both)
+    (dropped_msg,) = [m for m in both if "dropped nonzero" in m]
+    assert fit_state.layout.coefficient_names[mean_col] in dropped_msg
+    assert fit_state.layout.coefficient_names[size_col] not in dropped_msg
+
+
+def _rotated_size_smooth_face(layout, face, mean_col: int, indicator: int):
+    """Explicit coordinate-aligned face basis rotated only on ``(mean_col, indicator)``."""
+    from dataclasses import replace as dc_replace
+
+    penalized_rows = [
+        i for i, name in enumerate(layout.coefficient_names) if name.startswith("theta:x_theta")
+    ]
+    unpenalized_rows = [i for i in range(layout.n_coefficients) if i not in set(penalized_rows)]
+    pen_u, pen_s, _ = np.linalg.svd(face.null_basis[penalized_rows, :], full_matrices=False)
+    pen_null_dim = int(np.count_nonzero(pen_s > 1e-12))
+    aligned_cols = []
+    for row in unpenalized_rows:
+        col = np.zeros(layout.n_coefficients, dtype=np.float64)
+        col[row] = 1.0
+        aligned_cols.append(col)
+    for k in range(pen_null_dim):
+        col = np.zeros(layout.n_coefficients, dtype=np.float64)
+        col[penalized_rows] = pen_u[:, k]
+        aligned_cols.append(col)
+    rotated_basis = np.column_stack(aligned_cols)
+    assert rotated_basis.shape == face.null_basis.shape
+    k_mean = unpenalized_rows.index(mean_col)
+    k_ind = unpenalized_rows.index(indicator)
+    rotation = np.array([[0.6, -0.8], [0.8, 0.6]])
+    rotated_basis[:, [k_mean, k_ind]] = rotated_basis[:, [k_mean, k_ind]] @ rotation
+    rotated_face = dc_replace(face, null_basis=rotated_basis)
+    rotated_face.validate_layout(layout)
+    return rotated_face, rotated_basis
+
+
+def test_rotated_penalty_face_excludes_boundary_disclosed_parameter_cleanly() -> None:
+    """Rotating a penalty face's basis must not leak a singular size direction onto an estimable mean term.
+
+    Rotates the two free coordinates carrying ``mean:x_mean[0]`` and ``theta:g`` by an
+    orthogonal ``Q``, with only ``theta:g`` singular in full curvature. ``mean:x_mean[0]``
+    remains estimable with variance 1, so with Poisson-limit rows on ``theta`` no centring
+    warning may fire; without limit rows, only ``theta:g`` is disclosed with SE 0.
+    """
+    from dataclasses import replace as dc_replace
+
+    from superglm.distributional.fit_state import _curvature_disclosures
+    from superglm.solvers.rank import decompose_gram
+
+    frame, fit_state, face, indicator = _face_over_the_size_smooth()
+    mean_col = fit_state.layout.predictors[0].coefficient_slice.start + 1
+    rotated_face, rotated_basis = _rotated_size_smooth_face(
+        fit_state.layout, face, mean_col, indicator
+    )
+
+    full_curvature = np.eye(fit_state.layout.n_coefficients)
+    full_curvature[indicator, indicator] = 0.0
+    reduced_rank = decompose_gram(rotated_basis.T @ full_curvature @ rotated_basis)
+    lifted_rank = rotated_face.lift_rank_decomposition(reduced_rank)
+    coefficients = np.zeros(fit_state.layout.n_coefficients)
+    coefficients[mean_col] = 1.0
+    coefficients[indicator] = 2.0
+
+    family = NegativeBinomialLS()
+    plan = family.bind_likelihood(
+        fit_state.retained_rows.response,
+        fit_state.retained_rows.likelihood_weights,
+        fit_state.retained_rows.observation,
+    )
+    at_limit = (frame["g"] == "a").to_numpy()
+
+    # 1. With Poisson-limit rows on theta: theta is disclosed by the limit-row gate;
+    # mean:x_mean[0] is estimable and must not receive a spurious centring warning.
+    theta_limit = np.array(fit_state.solver_result.theta, copy=True)
+    theta_limit[at_limit, 1] = 1e20
+    sr_limit = dc_replace(
+        fit_state.solver_result,
+        coefficients=coefficients,
+        theta=theta_limit,
+        coefficient_face=rotated_face,
+        terminal_rank=lifted_rank,
+        terminal_reduced_rank=reduced_rank,
+    )
+    msgs_limit = _curvature_disclosures(
+        family, sr_limit, fit_state.retained_rows.response, plan, fit_state.layout
+    )
+    assert any("rows have a size at the Poisson limit" in m for m in msgs_limit)
+    assert not any("dropped nonzero" in m or "Centre" in m for m in msgs_limit)
+
+    # 2. Without limit rows: only theta:g is singular and disclosed (not mean:x_mean[0]);
+    # its lifted covariance is nonzero (0.8**2 / 0.6**2), so the wording must not claim SE 0.
+    theta_interior = np.array(fit_state.solver_result.theta, copy=True)
+    theta_interior[:, 1] = 2.0
+    sr_interior = dc_replace(sr_limit, theta=theta_interior)
+    msgs_interior = _curvature_disclosures(
+        family, sr_interior, fit_state.retained_rows.response, plan, fit_state.layout
+    )
+    dropped = [m for m in msgs_interior if "without a kept reduced refit" in m]
+    assert len(dropped) == 1
+    assert f"{fit_state.layout.coefficient_names[indicator]!r}" in dropped[0]
+    assert f"{fit_state.layout.coefficient_names[mean_col]!r}" not in dropped[0]
+    assert "pseudo-inverse" in dropped[0]
+    assert "standard error of zero" not in dropped[0]
+
+
+def test_rotated_penalty_face_discloses_independent_positive_se_drop_beside_zero_se_alias() -> None:
+    """A zero-SE dropped alias on a face must not suppress an independent rotated positive-SE drop.
+
+    Extends the rotated ``(mean:x_mean[0], theta:g)`` face with an independent zero-curvature
+    alias on ``mean:x_mean[1]`` (published variance 0) beside the rotated ``theta:g`` null
+    direction (published variance ``0.8**2 / 0.6**2``). With interior sizes both dropped
+    coordinates are disclosed with pseudo-inverse wording; with Poisson-limit rows on ``theta``,
+    ``theta:g`` is excluded by the boundary gate and only ``mean:x_mean[1]`` is disclosed with SE 0.
+    """
+    from dataclasses import replace as dc_replace
+
+    from superglm.distributional.fit_state import _curvature_disclosures
+    from superglm.solvers.rank import decompose_gram
+
+    frame, fit_state, face, indicator = _face_over_the_size_smooth()
+    layout = fit_state.layout
+    mean_col = layout.predictors[0].coefficient_slice.start + 1
+    mean_col2 = mean_col + 1
+    rotated_face, rotated_basis = _rotated_size_smooth_face(layout, face, mean_col, indicator)
+
+    full_curvature = np.eye(fit_state.layout.n_coefficients)
+    full_curvature[indicator, indicator] = 0.0
+    full_curvature[mean_col2, mean_col2] = 0.0
+    reduced_rank = decompose_gram(rotated_basis.T @ full_curvature @ rotated_basis)
+    lifted_rank = rotated_face.lift_rank_decomposition(reduced_rank)
+    coefficients = np.zeros(fit_state.layout.n_coefficients)
+    coefficients[mean_col] = 1.0
+    coefficients[mean_col2] = 3.0
+    coefficients[indicator] = 2.0
+
+    family = NegativeBinomialLS()
+    plan = family.bind_likelihood(
+        fit_state.retained_rows.response,
+        fit_state.retained_rows.likelihood_weights,
+        fit_state.retained_rows.observation,
+    )
+    theta_interior = np.array(fit_state.solver_result.theta, copy=True)
+    theta_interior[:, 1] = 2.0
+    sr_interior = dc_replace(
+        fit_state.solver_result,
+        coefficients=coefficients,
+        theta=theta_interior,
+        coefficient_face=rotated_face,
+        terminal_rank=lifted_rank,
+        terminal_reduced_rank=reduced_rank,
+    )
+    cov_diag = np.diag(np.asarray(sr_interior.terminal_pseudo_inverse()))
+    assert cov_diag[mean_col] == pytest.approx(1.0)
+    assert cov_diag[mean_col2] == 0.0
+    assert cov_diag[indicator] == pytest.approx(0.8**2 / 0.6**2)
+
+    # 1. Interior sizes: both mean:x_mean[1] (var 0) and theta:g (var > 0) must be disclosed.
+    msgs_interior = _curvature_disclosures(
+        family, sr_interior, fit_state.retained_rows.response, plan, fit_state.layout
+    )
+    dropped_int = [m for m in msgs_interior if "without a kept reduced refit" in m]
+    assert len(dropped_int) == 1
+    assert f"{fit_state.layout.coefficient_names[mean_col2]!r}" in dropped_int[0]
+    assert f"{fit_state.layout.coefficient_names[indicator]!r}" in dropped_int[0]
+    assert f"{fit_state.layout.coefficient_names[mean_col]!r}" not in dropped_int[0]
+    assert "pseudo-inverse" in dropped_int[0]
+    assert "standard error of zero" not in dropped_int[0]
+
+    # 2. Poisson-limit rows on theta: theta:g is boundary-disclosed, leaving only mean:x_mean[1] (SE 0).
+    at_limit = (frame["g"] == "a").to_numpy()
+    theta_limit = np.array(fit_state.solver_result.theta, copy=True)
+    theta_limit[at_limit, 1] = 1e20
+    sr_limit = dc_replace(sr_interior, theta=theta_limit)
+    msgs_limit = _curvature_disclosures(
+        family, sr_limit, fit_state.retained_rows.response, plan, fit_state.layout
+    )
+    assert any("rows have a size at the Poisson limit" in m for m in msgs_limit)
+    dropped_lim = [m for m in msgs_limit if "without a kept reduced refit" in m]
+    assert len(dropped_lim) == 1
+    assert f"{fit_state.layout.coefficient_names[mean_col2]!r}" in dropped_lim[0]
+    assert f"{fit_state.layout.coefficient_names[indicator]!r}" not in dropped_lim[0]
+    assert f"{fit_state.layout.coefficient_names[mean_col]!r}" not in dropped_lim[0]
+    assert "standard error of zero" in dropped_lim[0]
