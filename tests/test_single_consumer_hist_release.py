@@ -323,21 +323,29 @@ def test_custom_subclass_and_mismatched_n_bins_fall_back_to_full_retention(
     g0 = _support_group(rng, n, 11, 3)
     g1 = _support_group(rng, n, 13, 3)
     g_custom = _support_group(rng, n, 17, 3, cls=CustomSupport)
+    W = rng.uniform(0.2, 1.5, size=n)
 
-    assert algebra._HistRetention.for_symmetric([g0, g1]) is not None
-    assert algebra._HistRetention.for_symmetric([g0, g_custom]) is None
-    assert algebra._HistRetention.for_cross([g0], [g_custom]) is None
+    # Built-in single-consumer pair releases its histogram from _hist2d.
+    stats_builtin = _track_hist2d(monkeypatch)
+    MatrixExecutionPlan([g0, g1], n=n, ordinary_tabmat=False).moments(W)
+    assert stats_builtin["calls"] == 1
+    assert stats_builtin["max_live_entries"] == 0
 
-    # Mismatched n_bins after mutation also falls back safely to full retention.
+    # Custom subclass plan falls back safely to full retention in _hist2d.
+    stats_custom = _track_hist2d(monkeypatch)
+    MatrixExecutionPlan([g0, g_custom], n=n, ordinary_tabmat=False).moments(W)
+    assert stats_custom["calls"] == 1
+    assert stats_custom["max_live_entries"] == 1
+
+    # Mismatched n_bins after mutation also falls back safely to full retention in cross plans.
     g1.n_bins = 99
-    assert algebra._HistRetention.for_symmetric([g0, g1]) is None
-
-    # Custom subclass plan keeps full retention in _hist2d.
-    plan = MatrixExecutionPlan([g0, g_custom], n=n, ordinary_tabmat=False)
-    stats = _track_hist2d(monkeypatch)
-    plan.moments(rng.uniform(0.2, 1.5, size=n))
-    assert stats["calls"] == 1
-    assert stats["max_live_entries"] == 1
+    stats_mismatch = _track_hist2d(monkeypatch)
+    CrossMatrixExecutionPlan(
+        MatrixExecutionPlan([g0], n=n, ordinary_tabmat=False),
+        MatrixExecutionPlan([g1], n=n, ordinary_tabmat=False),
+    ).cross_moment(W)
+    assert stats_mismatch["calls"] == 1
+    assert stats_mismatch["max_live_entries"] == 1
 
 
 def test_batched_channels_keep_multichannel_hist_while_fixed_support_releases(
