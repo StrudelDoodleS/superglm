@@ -139,12 +139,15 @@ def test_lss_dense_assembly_uses_dot_not_matmul() -> None:
         "_gram_channel_tasks",
         "_assemble_dense_geometry_from_matrices",
     }
+    found: set[str] = set()
     hits: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name in checked:
+            found.add(node.name)
             for sub in ast.walk(node):
                 if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.MatMult):
                     hits.append(f"assembly.py:{sub.lineno} in {node.name}")
+    assert found == checked
     assert hits == []
 
 

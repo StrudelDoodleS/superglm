@@ -447,8 +447,8 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
         + _basis_kernels._POOLED_ROW_KERNELS
         + _joint_tables._POOLED_ROW_KERNELS
         + _threshold_kernels._POOLED_ROW_KERNELS
-        + _exact_sums._POOLED_ROW_KERNELS
     )
+    assert _exact_sums.unscaled_exact_sum.targetoptions.get("nogil") is True
     for kernel in pooled_kernels:
         assert kernel.targetoptions.get("nogil") is True
         assert not kernel.targetoptions.get("parallel")

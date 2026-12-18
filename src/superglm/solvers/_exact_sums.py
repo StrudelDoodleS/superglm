@@ -411,19 +411,6 @@ def native_operand(values) -> np.ndarray:
     return array
 
 
-_POOLED_ROW_KERNELS = (
-    _mantissa_product,
-    _raw_product,
-    _two_sum,
-    _add_partial,
-    _round_partials,
-    _partials_finite,
-    _stage_product,
-    _merge,
-)
-"""The exact-sum kernels pooled passes call: ``nogil``, never ``prange``."""
-
-
 def _warmup_exact_sums() -> None:
     """Compile the kernels for the operands their callers pass.
 

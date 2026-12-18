@@ -1622,7 +1622,7 @@ def _safe_support_projection(
 ) -> NDArray:
     """Compute ``B @ R`` with portable exact cancellation recovery on extreme-range factors."""
     if not (_is_native_float64(B) and _is_native_float64(R)):
-        return np.dot(B, R)
+        return B @ R
     if B.size == 0 or R.size == 0:
         return np.zeros((B.shape[0], R.shape[1]), dtype=np.float64)
     if (
@@ -2817,7 +2817,7 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
                 rj_raw_bounds=None if sb is None else sb(gm_j.R_inv)[0],
             )
         raw = np.dot(np.dot(gm_i.B_unique.T, H), gm_j.B_unique)
-        return np.dot(np.dot(gm_i.R_inv.T, raw), gm_j.R_inv)
+        return gm_i.R_inv.T @ raw @ gm_j.R_inv
     disc, level = (gm_i, gm_j) if kind == "level" else (gm_j, gm_i)
     if (
         _is_native_float64(disc.B_unique)
@@ -2840,7 +2840,7 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
         )
     else:
         raw = np.dot(np.dot(disc.B_unique.T, H), level.B_unique)
-        result = np.dot(np.dot(disc.R_inv.T, raw), level.R_inv)
+        result = disc.R_inv.T @ raw @ level.R_inv
     return result if kind == "level" else result.T
 
 

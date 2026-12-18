@@ -75,7 +75,6 @@ numba_event.register("numba:compile", _MarkCompile())
 
 _close_lock = threading.Lock()
 _closed: set[int] = set()
-_compiled_sigs: set[tuple[int, tuple]] = set()
 
 
 def compile_closed(*kernels) -> None:
@@ -99,19 +98,3 @@ def compile_closed(*kernels) -> None:
                 kernel.compile(signature)
                 kernel.disable_compile()
                 _closed.add(id(kernel))
-
-
-def compile_signature(kernel, signature: tuple) -> None:
-    """Ensure ``kernel`` has compiled ``signature`` (loading from disk cache if present).
-
-    Used for multi-signature dispatchers (multi-family ``@overload`` and ``uint8``/``uint16``
-    code kernels) where each signature compiles lazily on first use without blocking sibling
-    signatures from compiling later.
-    """
-    key = (id(kernel), signature)
-    if key in _compiled_sigs:
-        return
-    with _close_lock:
-        if key not in _compiled_sigs:
-            kernel.compile(signature)
-            _compiled_sigs.add(key)
