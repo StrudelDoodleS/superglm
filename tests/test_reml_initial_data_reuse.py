@@ -9,8 +9,9 @@ import pytest
 from scipy import sparse
 
 from superglm import SuperGLM
+from superglm._fit_trace import TraceRun
 from superglm._group_matrix import _lookup_tables
-from superglm.distributions import Poisson
+from superglm.distributions import Gaussian, Poisson
 from superglm.features.categorical import Categorical
 from superglm.features.spline import Spline
 from superglm.group_matrix import (
@@ -20,11 +21,11 @@ from superglm.group_matrix import (
     SparseSSPGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm.links import LogLink
+from superglm.links import IdentityLink, LogLink
 from superglm.reml import direct, observed_geometry
 from superglm.solvers import centered_system
 from superglm.solvers.irls_direct import _fit as irls_direct
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, LinearConstraintSet
 
 
 @pytest.mark.parametrize(
@@ -525,3 +526,452 @@ def test_an_exact_reml_fit_builds_no_centred_system_twice_at_the_same_weights(
     systems = [(W.tobytes(), z.tobytes()) for W, z in zip(recorded_builds, responses, strict=True)]
     assert len(systems) > 5
     assert len(set(systems)) == len(systems)
+
+
+@pytest.mark.parametrize(
+    "kind", ["dense", "sparse_ssp", "support_compressed", "mixed_categorical", "custom_categorical"]
+)
+def test_gaussian_identity_initial_data_is_reused_across_penalties_without_final_rebuild(
+    monkeypatch, kind
+):
+    x = np.array([[-1.0], [0.0], [1.0]])
+    mixed = kind in ("mixed_categorical", "custom_categorical")
+    if mixed:
+        x = np.tile(x, (2, 1))
+    if kind == "dense" or mixed:
+        group = DenseGroupMatrix(x)
+    elif kind == "sparse_ssp":
+        group = SparseSSPGroupMatrix(sparse.csr_matrix(x), np.ones((1, 1)))
+    else:
+        group = SupportCompressedSSPGroupMatrix(x, np.ones((1, 1)), np.arange(3))
+    matrix_groups = [group]
+    groups = [GroupSlice(name="x", start=0, end=1)]
+    if mixed:
+
+        class CustomCategorical(CategoricalGroupMatrix):
+            pass
+
+        categorical = CustomCategorical if kind == "custom_categorical" else CategoricalGroupMatrix
+        matrix_groups.append(categorical(np.array([0, 0, 0, -1, -1, -1]), n_levels=1))
+        groups.append(GroupSlice(name="category", start=1, end=2))
+    dm = DesignMatrix(matrix_groups, n=len(x), p=len(matrix_groups))
+    y = np.tile([-1.5, 0.5, 2.5], 2 if mixed else 1)
+    weights = np.ones(dm.n)
+    family, link = Gaussian(), IdentityLink()
+    builds = []
+    original = irls_direct.build_centered_system
+
+    def counted(**kwargs):
+        result = original(**kwargs)
+        builds.append(result)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted)
+    owner = centered_system._InitialDataReuse()
+    for penalty in (1.0, 2.0):
+        S = np.diag([penalty, 2.0 * penalty]) if mixed else np.array([[penalty]])
+        result, inverse, gram = irls_direct.fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=weights,
+            family=family,
+            link=link,
+            groups=groups,
+            lambda2=penalty,
+            S_override=S,
+            direct_solve="gram",
+            return_xtwx=True,
+            weight_semantics="prior",
+            _initial_data_reuse=owner,
+        )
+        fresh, fresh_inv, fresh_gram = irls_direct.fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=weights,
+            family=family,
+            link=link,
+            groups=groups,
+            lambda2=penalty,
+            S_override=S,
+            direct_solve="gram",
+            return_xtwx=True,
+            weight_semantics="prior",
+            _initial_data_reuse=None,
+        )
+        assert result.converged
+        np.testing.assert_array_equal(result.beta, fresh.beta)
+        assert result.intercept == fresh.intercept
+        np.testing.assert_array_equal(inverse, fresh_inv)
+        np.testing.assert_array_equal(gram, fresh_gram)
+        # Verify the second fit attaches its own penalty rather than the first fit's.
+        expected_inverse = (
+            np.diag([1.0 / (4.0 + penalty), 1.0 / (1.5 + 2.0 * penalty)])
+            if mixed
+            else np.array([[1.0 / (2.0 + penalty)]])
+        )
+        np.testing.assert_allclose(inverse, expected_inverse, rtol=8 * np.finfo(float).eps)
+    # 2 fresh reference fits always build once each (+2); with reuse enabled, built-in
+    # designs build once across both cached penalties (3 total vs 4 for custom_categorical).
+    assert len(builds) == (4 if kind == "custom_categorical" else 3)
+
+
+@pytest.mark.parametrize("n, expected_builds", [(900, 3), (6000, 2)])
+def test_gaussian_identity_reml_reuses_within_optimizer_and_keeps_fresh_final_validation_build(
+    monkeypatch, n, expected_builds
+):
+    rng = np.random.default_rng(77)
+    x = np.round(rng.uniform(-1.0, 1.0, size=n), 2)
+    z = rng.uniform(-1.0, 1.0, size=n)
+    level = rng.choice(list("abcd"), size=n)
+    y = 1.2 + np.sin(3.0 * x) + 0.4 * z**2 + 0.3 * (level == "b") + rng.normal(scale=0.35, size=n)
+    frame = pd.DataFrame({"x": x, "z": z, "level": level})
+
+    reused_builds = []
+    original = irls_direct.build_centered_system
+
+    def counted(**kwargs):
+        result = original(**kwargs)
+        reused_builds.append(result)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted)
+    model = SuperGLM(
+        family="gaussian",
+        selection_penalty=0.0,
+        discrete=False,
+        features={"x": Spline(n_knots=6), "z": Spline(n_knots=6), "level": Categorical()},
+    )
+    model.fit_reml(frame, y)
+
+    # For n=6000 (n*p >= 100k, raw-moment centering accepted on Fit 1): 1 optimizer build +
+    # 1 fresh final validation build = 2. For n=900 (raw-moment declines below cell cutoff and
+    # flips raw_moment_eligible None -> False on Fit 1): Fit 2 builds once under False, Fits 3+
+    # hit, plus 1 fresh final validation build = 3.
+    assert model._reml_result.n_reml_iter >= 2
+    assert len(reused_builds) == expected_builds
+
+    # Compare bitwise against a run with _InitialDataReuse disabled in direct REML.
+    fresh_builds = []
+
+    def counted_fresh(**kwargs):
+        result = original(**kwargs)
+        fresh_builds.append(result)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted_fresh)
+    monkeypatch.setattr(direct, "_InitialDataReuse", lambda: None)
+    baseline = SuperGLM(
+        family="gaussian",
+        selection_penalty=0.0,
+        discrete=False,
+        features={"x": Spline(n_knots=6), "z": Spline(n_knots=6), "level": Categorical()},
+    )
+    baseline.fit_reml(frame, y)
+
+    assert len(fresh_builds) > 3
+    assert model._reml_result.n_reml_iter == baseline._reml_result.n_reml_iter
+    assert model._reml_result.objective == baseline._reml_result.objective
+    assert model.result.intercept == baseline.result.intercept
+    assert model.result.effective_df == baseline.result.effective_df
+    assert model._reml_result.lambdas == baseline._reml_result.lambdas
+    np.testing.assert_array_equal(model.result.beta, baseline.result.beta)
+    np.testing.assert_array_equal(model.predict(frame), baseline.predict(frame))
+    assert str(model.summary()) == str(baseline.summary())
+
+
+def test_gaussian_identity_reused_hit_propagates_only_negative_raw_moment_policy(monkeypatch):
+    # Huge mean shift triggers raw-moment rejection (raw_moment_eligible: None -> False).
+    n = 15_000
+    x = 1e6 + np.linspace(-1.0, 1.0, n)
+    col = sparse.csr_matrix(np.column_stack([x, x - np.mean(x)]))
+    dm = DesignMatrix([SparseSSPGroupMatrix(col, np.eye(2))], n=n, p=2)
+    groups = [GroupSlice(name="x", start=0, end=2)]
+    y = 0.5 + 0.2 * (x - 1e6)
+    W = np.ones(n)
+    family, link = Gaussian(), IdentityLink()
+    owner = centered_system._InitialDataReuse()
+
+    # First fit populates owner without a shared policy; raw moments reject on this shifted design.
+    builds = []
+    original = irls_direct.build_centered_system
+
+    def counted(**kwargs):
+        result = original(**kwargs)
+        builds.append(result)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted)
+
+    irls_direct.fit_irls_direct(
+        X=dm,
+        y=y,
+        weights=W,
+        family=family,
+        link=link,
+        groups=groups,
+        lambda2=1.0,
+        S_override=np.eye(2),
+        direct_solve="gram",
+        weight_semantics="prior",
+        _initial_data_reuse=owner,
+    )
+    assert len(builds) == 1
+    assert owner.base is not None and owner.base.after.raw_moment_eligible is False
+
+    # Second fit hits owner and must propagate the negative rejection to its _raw_moment_policy.
+    policy = centered_system.TabmatCenteringState()
+    irls_direct.fit_irls_direct(
+        X=dm,
+        y=y,
+        weights=W,
+        family=family,
+        link=link,
+        groups=groups,
+        lambda2=2.0,
+        S_override=2.0 * np.eye(2),
+        direct_solve="gram",
+        weight_semantics="prior",
+        _initial_data_reuse=owner,
+        _raw_moment_policy=policy,
+    )
+    assert len(builds) == 1
+    assert policy.raw_moment_eligible is False
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "qr",
+        "constraints",
+        "debug",
+        "trace",
+        "custom_family",
+        "custom_link",
+        "eta_domain",
+        "weight_semantics",
+        "replaced_group",
+        "changed_weights",
+        "changed_y",
+        "changed_offset",
+    ],
+)
+def test_gaussian_identity_exclusions_and_key_invalidation_miss_reuse(monkeypatch, change):
+    x = np.array([[-1.0], [0.0], [1.0], [2.0]])
+    dm = DesignMatrix([DenseGroupMatrix(x)], n=4, p=1)
+    groups = [GroupSlice(name="x", start=0, end=1)]
+    y = np.array([-1.0, 0.2, 0.8, 2.1])
+    weights = np.ones(4)
+    offset = np.zeros(4)
+    family, link = Gaussian(), IdentityLink()
+    owner = centered_system._InitialDataReuse()
+
+    builds = []
+    hits = []
+    original = irls_direct.build_centered_system
+    original_take = centered_system._InitialDataReuse.take
+
+    def counted(**kwargs):
+        result = original(**kwargs)
+        builds.append(result)
+        return result
+
+    def counted_take(self, *args, **kwargs):
+        result = original_take(self, *args, **kwargs)
+        hits.append(result is not None)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted)
+    monkeypatch.setattr(centered_system._InitialDataReuse, "take", counted_take)
+
+    base_kwargs = dict(
+        X=dm,
+        y=y,
+        weights=weights,
+        offset=offset,
+        family=family,
+        link=link,
+        groups=groups,
+        lambda2=1.0,
+        S_override=np.array([[1.0]]),
+        direct_solve="gram",
+        return_xtwx=True,
+        weight_semantics="prior",
+        _initial_data_reuse=owner,
+    )
+
+    # Fit 1 seeds the owner; Fit 2 (identical eligible contract, new penalty) must HIT.
+    irls_direct.fit_irls_direct(**base_kwargs)
+    assert len(builds) == 1
+    assert hits == [False]
+    irls_direct.fit_irls_direct(**{**base_kwargs, "lambda2": 2.0, "S_override": np.array([[2.0]])})
+    assert len(builds) == 1
+    assert hits == [False, True]
+
+    # Fit 3 introduces the excluded or invalidated contract and must MISS (not serve stale data).
+    mut = dict(base_kwargs)
+    if change == "qr":
+        mut["direct_solve"] = "qr"
+    elif change == "constraints":
+        mut["groups"] = [
+            GroupSlice(
+                name="x",
+                start=0,
+                end=1,
+                constraints=LinearConstraintSet(np.array([[1.0]]), np.array([0.0])),
+            )
+        ]
+    elif change == "debug":
+        mut["debug_recorder"] = object()
+    elif change == "trace":
+        mut["trace_run"] = TraceRun("no-reuse")
+    elif change == "custom_family":
+
+        class CustomGaussian(Gaussian):
+            pass
+
+        mut["family"] = CustomGaussian()
+    elif change == "custom_link":
+
+        class CustomIdentity(IdentityLink):
+            pass
+
+        mut["link"] = CustomIdentity()
+    elif change == "eta_domain":
+        guarded_link = IdentityLink()
+        guarded_link.eta_domain = (-100.0, 100.0)
+        mut["link"] = guarded_link
+    elif change == "weight_semantics":
+        mut["weight_semantics"] = "frequency"
+    elif change == "replaced_group":
+        # Replace group_matrices on the same DesignMatrix without rebuilding _execution_plan:
+        # ``*gms`` in ``_initial_data_key`` must still miss by group identity.
+        dm.group_matrices = (DenseGroupMatrix(2.0 * x),)
+    elif change == "changed_weights":
+        mut["weights"] = np.array([1.0, 2.0, 1.0, 1.0])
+    elif change == "changed_y":
+        mut["y"] = np.array([-1.0, 0.2, 0.8, 3.5])
+    elif change == "changed_offset":
+        mut["offset"] = np.array([0.0, 0.5, 0.0, 0.0])
+
+    hits_before = len(hits)
+    builds_before = len(builds)
+    result, inverse, gram = irls_direct.fit_irls_direct(**mut)
+    assert len(builds) > builds_before
+    # Either Fit 3 bypassed reuse altogether or missed on take(); it must never hit.
+    assert not any(hits[hits_before:])
+
+    # Compare against a fresh uncached fit under the exact same mutated arguments.
+    fresh_args = {**mut, "_initial_data_reuse": None}
+    if change == "trace":
+        fresh_args["trace_run"] = TraceRun("no-reuse-fresh")
+    fresh, fresh_inv, fresh_gram = irls_direct.fit_irls_direct(**fresh_args)
+    np.testing.assert_array_equal(result.beta, fresh.beta)
+    assert result.intercept == fresh.intercept
+    np.testing.assert_array_equal(inverse, fresh_inv)
+    np.testing.assert_array_equal(gram, fresh_gram)
+
+
+def test_gaussian_identity_rank_deficient_fits_preserve_rank_evidence(monkeypatch):
+    # Exact collinearity forces rank deficiency / factor certification across penalties.
+    x = np.linspace(-1.0, 1.0, 40)
+    collinear = np.column_stack([x, 2.0 * x])
+    dm = DesignMatrix([DenseGroupMatrix(collinear)], n=len(x), p=2)
+    groups = [GroupSlice(name="x", start=0, end=2)]
+    y = 1.0 + 0.5 * x
+    weights = np.ones(len(x))
+    family, link = Gaussian(), IdentityLink()
+    owner = centered_system._InitialDataReuse()
+
+    builds = []
+    original = irls_direct.build_centered_system
+
+    def counted(**kwargs):
+        result = original(**kwargs)
+        builds.append(result)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted)
+
+    for penalty in (0.0, 1.5):
+        S = penalty * np.eye(2)
+        res, inv, gram = irls_direct.fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=weights,
+            family=family,
+            link=link,
+            groups=groups,
+            lambda2=penalty,
+            S_override=S,
+            direct_solve="gram",
+            return_xtwx=True,
+            compute_rank_info=True,
+            weight_semantics="prior",
+            _initial_data_reuse=owner,
+        )
+        fresh, fresh_inv, fresh_gram = irls_direct.fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=weights,
+            family=family,
+            link=link,
+            groups=groups,
+            lambda2=penalty,
+            S_override=S,
+            direct_solve="gram",
+            return_xtwx=True,
+            compute_rank_info=True,
+            weight_semantics="prior",
+            _initial_data_reuse=None,
+        )
+        assert res.rank_info is not None and fresh.rank_info is not None
+        assert res.rank_info.data.rank == fresh.rank_info.data.rank == 1
+        assert res.rank_info.augmented.rank == fresh.rank_info.augmented.rank
+        assert res.rank_info.coefficient.rank == fresh.rank_info.coefficient.rank
+        np.testing.assert_array_equal(res.rank_info.feature_edf, fresh.rank_info.feature_edf)
+        np.testing.assert_array_equal(res.beta, fresh.beta)
+        assert res.intercept == fresh.intercept
+        np.testing.assert_array_equal(inv, fresh_inv)
+        np.testing.assert_array_equal(gram, fresh_gram)
+    # 1 build across both reused penalties + 2 fresh reference builds = 3 total.
+    assert len(builds) == 3
+
+
+def test_gaussian_identity_non_interned_weight_semantics_reuses_same_contract(monkeypatch):
+    dm = DesignMatrix([DenseGroupMatrix(np.array([[-1.0], [0.0], [1.0]]))], n=3, p=1)
+    groups = [GroupSlice(name="x", start=0, end=1)]
+    y = np.array([-0.5, 0.2, 1.1])
+    weights = np.ones(3)
+    family, link = Gaussian(), IdentityLink()
+    owner = centered_system._InitialDataReuse()
+
+    builds = []
+    original = irls_direct.build_centered_system
+
+    def counted(**kwargs):
+        result = original(**kwargs)
+        builds.append(result)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted)
+
+    s1 = "".join(["pri", "or"])
+    s2 = "".join(["pri", "or"])
+    assert s1 is not s2 and s1 == s2
+
+    for penalty, sem in ((1.0, s1), (2.0, s2), (3.0, "frequency")):
+        irls_direct.fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=weights,
+            family=family,
+            link=link,
+            groups=groups,
+            lambda2=penalty,
+            S_override=np.array([[penalty]]),
+            direct_solve="gram",
+            weight_semantics=sem,
+            _initial_data_reuse=owner,
+        )
+    # Fit 1 builds, Fit 2 hits despite distinct string object, Fit 3 misses on changed contract.
+    assert len(builds) == 2
