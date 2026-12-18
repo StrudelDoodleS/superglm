@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
@@ -2843,6 +2843,163 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
     return result if kind == "level" else result.T
 
 
+def _hist_pair_key(
+    idx_a: NDArray, idx_b: NDArray, n_a: int, n_b: int
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Order-independent index/size key matching :meth:`_BlockWeightCache.disc_disc_hist`."""
+    a = (id(idx_a), int(n_a))
+    b = (id(idx_b), int(n_b))
+    return (a, b) if a <= b else (b, a)
+
+
+class _HistRetention:
+    """Which 2D scalar weight histograms an assembly may request more than once.
+
+    Owner: one assembly's :class:`_BlockWeightCache`; lifetime: that assembly.
+    Computed from the live group matrices right before tasks run, so a mutated
+    group attribute is observed and every referenced index array remains alive
+    through the assembly.  When any group is not a known built-in type (a
+    subclass could request histograms dynamically) or its ``n_bins`` disagrees
+    with its basis row count, construction returns ``None`` and the cache keeps
+    every histogram.
+    """
+
+    __slots__ = ("_symmetric", "_left_counts", "_right_counts", "_tensor_pairs")
+
+    def __init__(
+        self,
+        *,
+        symmetric: bool,
+        left_counts: dict[tuple[int, int], int],
+        right_counts: dict[tuple[int, int], int],
+        tensor_pairs: frozenset[tuple[tuple[int, int], tuple[int, int]]],
+    ) -> None:
+        self._symmetric = symmetric
+        self._left_counts = left_counts
+        self._right_counts = right_counts
+        self._tensor_pairs = tensor_pairs
+
+    @staticmethod
+    def _collect(
+        groups: Sequence[Any],
+    ) -> tuple[dict[tuple[int, int], int], set[tuple[tuple[int, int], tuple[int, int]]]] | None:
+        from ..group_matrix import (
+            CategoricalGroupMatrix,
+            DenseGroupMatrix,
+            DiscretizedSCOPGroupMatrix,
+            DiscretizedSplineCategoricalGroupMatrix,
+            DiscretizedSSPGroupMatrix,
+            DiscretizedTensorGroupMatrix,
+            FactorSmoothGroupMatrix,
+            RandomEffectGroupMatrix,
+            SparseGroupMatrix,
+            SparseSSPGroupMatrix,
+            SplineCategoricalGroupMatrix,
+            SupportCompressedSplineCategoricalGroupMatrix,
+            SupportCompressedSSPGroupMatrix,
+        )
+        from ._group_matrix_core import OrdinaryPanelGroupMatrix
+
+        non_hist_types = (
+            DenseGroupMatrix,
+            OrdinaryPanelGroupMatrix,
+            SparseGroupMatrix,
+            CategoricalGroupMatrix,
+            RandomEffectGroupMatrix,
+            FactorSmoothGroupMatrix,
+            SparseSSPGroupMatrix,
+            SplineCategoricalGroupMatrix,
+            DiscretizedSplineCategoricalGroupMatrix,
+            SupportCompressedSplineCategoricalGroupMatrix,
+        )
+        counts: dict[tuple[int, int], int] = {}
+        tensor_pairs: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+        for gm in groups:
+            gm_type = type(gm)
+            if gm_type in (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix):
+                n_rows = int(gm.B_unique.shape[0])
+                if int(gm.n_bins) != n_rows:
+                    return None
+                token = (id(gm.bin_idx), n_rows)
+                counts[token] = counts.get(token, 0) + 1
+            elif gm_type is DiscretizedSCOPGroupMatrix:
+                n_rows = int(gm.B_scop_unique.shape[0])
+                if int(gm.n_bins) != n_rows:
+                    return None
+                token = (id(gm.bin_idx), n_rows)
+                counts[token] = counts.get(token, 0) + 1
+            elif gm_type is DiscretizedTensorGroupMatrix:
+                n_rows = int(gm.B_unique.shape[0])
+                if (
+                    int(gm.n_bins) != n_rows
+                    or int(gm.n_bins1) != int(gm.B1_unique_t.shape[0])
+                    or int(gm.n_bins2) != int(gm.B2_unique_t.shape[0])
+                ):
+                    return None
+                token = (id(gm.bin_idx), n_rows)
+                counts[token] = counts.get(token, 0) + 1
+                tensor_pairs.add(_hist_pair_key(gm.idx1, gm.idx2, gm.n_bins1, gm.n_bins2))
+            elif gm_type not in non_hist_types:
+                return None
+        return counts, tensor_pairs
+
+    @classmethod
+    def for_symmetric(cls, groups: Sequence[Any]) -> _HistRetention | None:
+        collected = cls._collect(groups)
+        if collected is None:
+            return None
+        counts, tensor_pairs = collected
+        return cls(
+            symmetric=True,
+            left_counts=counts,
+            right_counts=counts,
+            tensor_pairs=frozenset(tensor_pairs),
+        )
+
+    @classmethod
+    def for_cross(
+        cls, left_groups: Sequence[Any], right_groups: Sequence[Any]
+    ) -> _HistRetention | None:
+        left_collected = cls._collect(left_groups)
+        if left_collected is None:
+            return None
+        right_collected = cls._collect(right_groups)
+        if right_collected is None:
+            return None
+        left_counts, left_tensors = left_collected
+        right_counts, right_tensors = right_collected
+        return cls(
+            symmetric=False,
+            left_counts=left_counts,
+            right_counts=right_counts,
+            tensor_pairs=frozenset(left_tensors | right_tensors),
+        )
+
+    def retains(self, idx_a: NDArray, idx_b: NDArray, n_a: int, n_b: int) -> bool:
+        a = (id(idx_a), int(n_a))
+        b = (id(idx_b), int(n_b))
+        pair = (a, b) if a <= b else (b, a)
+        if pair in self._tensor_pairs:
+            return True
+        if self._symmetric:
+            ca = self._left_counts.get(a, 0)
+            if ca == 0:
+                return True
+            if a == b:
+                return ca >= 3
+            cb = self._left_counts.get(b, 0)
+            if cb == 0:
+                return True
+            return ca > 1 or cb > 1
+        if a == b:
+            consumers = self._left_counts.get(a, 0) * self._right_counts.get(a, 0)
+        else:
+            consumers = self._left_counts.get(a, 0) * self._right_counts.get(
+                b, 0
+            ) + self._left_counts.get(b, 0) * self._right_counts.get(a, 0)
+        return consumers == 0 or consumers > 1
+
+
 class _BlockWeightCache:
     """Per-block-assembly cache for weighted discrete summaries.
 
@@ -2851,9 +3008,11 @@ class _BlockWeightCache:
     its scratch, so no array is written by two workers. Weighted entries are
     keyed by their weights' identity, so one cache serves several weight
     channels. ``factors`` shares the fixed-factor products of a whole
-    assembly (:class:`PassFactors`), and ``tables`` (:meth:`PassTables.add`)
-    keeps the tables of the pairs it reserved, each written by its own task;
-    views for new weights keep no tables.
+    assembly (:class:`PassFactors`), ``tables`` (:meth:`PassTables.add`)
+    keeps the tables of the pairs it reserved, each written by its own task,
+    and ``hist_retention`` (:class:`_HistRetention`) skips storing scalar 2D
+    histograms whose unordered index pair has at most one consumer in this
+    assembly; views for new weights keep no tables.
     """
 
     __slots__ = (
@@ -2861,6 +3020,7 @@ class _BlockWeightCache:
         "_channel",
         "_hist2d",
         "_hist_orientation",
+        "_hist_retention",
         "_profile",
         "_channel_scratch",
         "_cell_weights",
@@ -2882,11 +3042,14 @@ class _BlockWeightCache:
         profile: dict[str, Any] | None = None,
         factors: PassFactors | None = None,
         tables: Callable[..., bool] | None = None,
+        *,
+        hist_retention: _HistRetention | None = None,
     ) -> None:
         self._batch: _ChannelBatch | None = None
         self._channel = 0
         self._hist2d: dict[tuple[int, int, int, int, int], NDArray] = {}
         self._hist_orientation: dict[tuple[int, int, int, int, int], bool] = {}
+        self._hist_retention = hist_retention
         self._profile = profile
         self._channel_scratch = np.empty(0)
         self._cell_weights: dict[tuple[int, int], NDArray] = {}
@@ -2916,6 +3079,7 @@ class _BlockWeightCache:
         for name in (
             "_hist2d",
             "_hist_orientation",
+            "_hist_retention",
             "_cell_weights",
             "_supports",
             "_sparse_grams",
@@ -2954,7 +3118,11 @@ class _BlockWeightCache:
         return self._queue.run_parts(count, part)
 
     def for_new_weights(
-        self, batch: _ChannelBatch | None = None, channel: int = 0
+        self,
+        batch: _ChannelBatch | None = None,
+        channel: int = 0,
+        *,
+        hist_retention: _HistRetention | None = None,
     ) -> _BlockWeightCache:
         """Share only fixed factors within one synchronous derivative call.
 
@@ -2962,7 +3130,7 @@ class _BlockWeightCache:
         products, range checks and scratch are fresh for every direction.
         A batched call also names the direction's channel in ``batch``.
         """
-        child = _BlockWeightCache(self._profile)
+        child = _BlockWeightCache(self._profile, hist_retention=hist_retention)
         child._supports = self._supports
         child._support_ranges = self._support_ranges
         child._factors = self._factors
@@ -3183,8 +3351,6 @@ class _BlockWeightCache:
         what reaches the contractions does not depend on which block formed
         the grid first, in a serial assembly or a pooled one.
         """
-        key = self._key(idx_a, idx_b, W, n_a, n_b)
-        rev_key = self._key(idx_b, idx_a, W, n_b, n_a)
 
         def form() -> NDArray:
             t0 = perf_counter() if self._profile is not None else 0.0
@@ -3192,6 +3358,16 @@ class _BlockWeightCache:
             _profile_elapsed(self._profile, "block_hist2d_s", t0)
             _profile_count(self._profile, "block_hist2d_builds")
             return hist
+
+        if (
+            self._batch is None
+            and self._hist_retention is not None
+            and not self._hist_retention.retains(idx_a, idx_b, n_a, n_b)
+        ):
+            return form()
+
+        key = self._key(idx_a, idx_b, W, n_a, n_b)
+        rev_key = self._key(idx_b, idx_a, W, n_b, n_a)
 
         if self._shared is not None:
             found, hist, formed = self._shared.once(self._hist2d, key, form, alternate=rev_key)
