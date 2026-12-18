@@ -1917,7 +1917,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         terms = [form(second_rows, False), None if error_rows is None else form(error_rows, True)]
         if norm_rows is not None:
             local = np.abs(directions[:, rows.start - base : rows.stop - base])
-            terms += [local[q].T @ norm_rows[q, rows] for q in range(k_parameters)]
+            terms += [np.dot(local[q].T, norm_rows[q, rows]) for q in range(k_parameters)]
         return terms
 
     def add(terms: list) -> None:

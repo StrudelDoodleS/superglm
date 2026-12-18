@@ -1475,7 +1475,7 @@ class JointTables:
         dense = self.plan.dense
         if len(dense):
             rows = dense[:, row_start + first : row_start + last]
-            self._shard_products[shard] += stack[:, first:last] @ rows.T
+            self._shard_products[shard] += np.dot(stack[:, first:last], rows.T)
 
     def add_by_table(self, stack, first, last, row_start) -> None:
         """Columns ``first..last``, prepared, into the one set of tables: a task per table and one

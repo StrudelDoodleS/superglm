@@ -27,7 +27,6 @@ from ._group_matrix_kernels import (
     _disc_disc_2d_hist,
     _disc_disc_2d_hist_add,
     _disc_disc_2d_hist_channels,
-    _ensure_disc_channels_compiled,
     _float64_operand_exponent_bounds,
     _fused_2d_bincount_2,
     _gather_cell_order,
@@ -1633,7 +1632,7 @@ def _safe_support_projection(
         and r_cross_bounds[0] >= -128
         and r_cross_bounds[1] <= 128
     ):
-        return np.dot(B, R)
+        return B @ R
     b_lo, b_hi = (
         _operand_exponent_bounds(_collapse_broadcast(B)) if b_raw_bounds is None else b_raw_bounds
     )
@@ -1641,12 +1640,12 @@ def _safe_support_projection(
         _operand_exponent_bounds(_collapse_broadcast(R)) if r_raw_bounds is None else r_raw_bounds
     )
     if _has_nonfinite(B, b_lo, b_hi) or _has_nonfinite(R, r_lo, r_hi):
-        return np.dot(B, R)
+        return B @ R
     if (b_lo == 0 and b_hi == 0) or (r_lo == 0 and r_hi == 0):
         return np.zeros((B.shape[0], R.shape[1]), dtype=np.float64)
     k_bits = (max(1, B.shape[1]) - 1).bit_length()
     if b_lo >= -128 and b_hi + k_bits <= 128 and r_lo >= -128 and r_hi <= 128:
-        return np.dot(B, R)
+        return B @ R
     m_s, e_s = _safe_support_mantissa_exp(
         B,
         R,
@@ -3758,7 +3757,9 @@ def _tensor_channel_histogram(
         if raw and chan._current_raw_channels() is None:
             continue
         if not raw:
-            H = _call_disc_channels(grid.idx1, grid.idx2, chan.bin_idx, W, chan.B_unique, n1, n2)
+            H = _disc_disc_2d_hist_channels(
+                grid.idx1, grid.idx2, chan.bin_idx, W, chan.B_unique, n1, n2
+            )
             return H, chan.R_inv
         assert band is not None
         ptr, order = grid.cell_csr() if cache is None else cache.cell_csr(grid)
@@ -3898,28 +3899,6 @@ def _cross_gram_tensor_tensor_channels(
     return result
 
 
-def _call_disc_channels(
-    bin_idx_i: NDArray,
-    bin_idx_j: NDArray,
-    chan_idx: NDArray,
-    W: NDArray,
-    chan_vals: NDArray,
-    n_bins_i: int,
-    n_bins_j: int,
-) -> NDArray:
-    """Normalize index/channel operands to match the closed ``_disc_disc_2d_hist_channels`` signature."""
-    _ensure_disc_channels_compiled()
-    return _disc_disc_2d_hist_channels(
-        np.ascontiguousarray(bin_idx_i, dtype=np.intp),
-        np.ascontiguousarray(bin_idx_j, dtype=np.intp),
-        np.ascontiguousarray(chan_idx, dtype=np.intp),
-        np.asarray(W, dtype=np.float64),
-        np.asarray(chan_vals, dtype=np.float64),
-        int(n_bins_i),
-        int(n_bins_j),
-    )
-
-
 def _cross_gram_tensor_main(
     gm_tensor: DiscretizedTensorGroupMatrix,
     gm_main: DiscretizedSSPGroupMatrix,
@@ -3947,7 +3926,7 @@ def _cross_gram_tensor_main(
     n_cells = n_cells_b2 if channel_over_b2 else n_cells_b1
     if n_cells <= _MAX_DISC_DISC_CHANNEL_HIST_CELLS:
         if not channel_over_b2:
-            H_flat = _call_disc_channels(
+            H_flat = _disc_disc_2d_hist_channels(
                 gm_main.bin_idx,
                 gm_tensor.idx2,
                 gm_tensor.idx1,
@@ -3964,7 +3943,7 @@ def _cross_gram_tensor_main(
                 result_raw[:, j1 * K2 : (j1 + 1) * K2] = tmp_3d[:, :, j1] @ B2
             return (result_raw if R_main is None else R_main.T @ result_raw) @ gm_tensor.R_inv
 
-        H_flat = _call_disc_channels(
+        H_flat = _disc_disc_2d_hist_channels(
             gm_main.bin_idx,
             gm_tensor.idx1,
             gm_tensor.idx2,

@@ -816,22 +816,6 @@ def _weighted_hist_channels(idx_a, idx_b, W, start, width, n_a, n_b):
     return result
 
 
-_DISC_CHANNELS_SIG = (
-    types.Array(types.intp, 1, "C", readonly=True),
-    types.Array(types.intp, 1, "C", readonly=True),
-    types.Array(types.intp, 1, "C", readonly=True),
-    types.Array(types.float64, 1, "A", readonly=True),
-    types.Array(types.float64, 2, "A", readonly=True),
-    types.int64,
-    types.int64,
-)
-
-
-def _ensure_disc_channels_compiled() -> None:
-    """Compile ``_disc_disc_2d_hist_channels`` once for both writable and frozen index arrays."""
-    compile_closed((_disc_disc_2d_hist_channels, _DISC_CHANNELS_SIG))
-
-
 @njit(cache=True, nogil=True)
 def _disc_disc_2d_hist_channels(bin_idx_i, bin_idx_j, chan_idx, W, chan_vals, n_bins_i, n_bins_j):
     """Fused multi-channel 2D histogram: tensor-main cross-grams and the dense
@@ -1475,7 +1459,7 @@ def _warmup_group_matrix_kernels() -> None:
     _rows_disc_disc_2d_hist_add(
         np.zeros((2, 2)), frozen_codes, frozen_codes, frozen_codes, frozen_values
     )
-    _ensure_disc_channels_compiled()
+    _disc_disc_2d_hist_channels(codes, codes, codes, values, matrix, 2, 2)
     cell_ptr, cell_order = _cell_csr(codes, codes, 2, 2)
     _cell_csr_matches(cell_ptr, cell_order, codes, codes, 2, 2)
     bin1, bin2 = _gather_cell_order(cell_order, codes, codes)

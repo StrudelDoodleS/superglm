@@ -406,6 +406,7 @@ def test_categorical_blocks_sum_their_levels_without_np_bincount(monkeypatch):
 
 
 def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
+    """Every loaded compiled kernel releases the GIL and none uses Numba's ``parallel``."""
     from superglm._group_matrix import _group_matrix_support
     from superglm.distributional.kernels import (
         _declared,
@@ -1180,3 +1181,55 @@ def test_binned_spline_by_category_blocks_are_the_per_channel_blocks_bitwise(mon
     old, _ = _moments(plan, W, z, workers=1)
     _assert_bitwise(new.gram, old.gram)
     _assert_bitwise(pooled.gram, old.gram)
+
+
+@pytest.mark.pins_behaviour
+def test_strided_discretized_support_matches_materialized_moments():
+    """Pins that strided support projection in MatrixExecutionPlan matches materialized B @ R."""
+    B = np.zeros((2, 8), dtype=np.float64)[:, ::2]
+    B[:, :2] = 1.0
+    B[:, 2] = [1.0, -1.0]
+    R = np.array([2.0**54, -(2.0**54), 1.0, 0.0], dtype=np.float64)[:, None]
+    group = DiscretizedSSPGroupMatrix(B, R, np.arange(2, dtype=np.intp))
+    rhs = np.array([1.0, -1.0], dtype=np.float64)
+    dense = group.toarray()
+    moments = MatrixExecutionPlan([group], n=2).moments(np.ones(2), rhs=(rhs,))
+    np.testing.assert_allclose(moments.gram, dense.T @ dense, rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(moments.xt_rhs[0], dense.T @ rhs, rtol=0.0, atol=0.0)
+
+
+@pytest.mark.pins_behaviour
+def test_strided_tensor_channel_histogram_avoids_copying_index_arrays(monkeypatch):
+    """Pins that _tensor_channel_histogram does not copy O(n) strided intp index arrays."""
+    import tracemalloc
+
+    from superglm.group_matrix import DiscretizedTensorGroupMatrix
+
+    rng = np.random.default_rng(7)
+    n = 65_536
+    idx1 = np.repeat(rng.integers(0, 4, n, dtype=np.intp), 2)[::2]
+    idx2 = np.repeat(rng.integers(0, 4, n, dtype=np.intp), 2)[::2]
+    bin_idx = np.repeat(rng.integers(0, 4, n, dtype=np.intp), 2)[::2]
+    B1 = rng.normal(size=(4, 2))
+    B2 = rng.normal(size=(4, 2))
+    B_joint = rng.normal(size=(16, 4))
+    R_inv = rng.normal(size=(4, 3))
+    left = DiscretizedTensorGroupMatrix(B1, B2, idx1, idx2, B_joint, R_inv, bin_idx, tensor_id=1)
+    right = DiscretizedTensorGroupMatrix(B1, B2, idx1, idx2, B_joint, R_inv, bin_idx, tensor_id=2)
+    W = rng.normal(size=n)
+    budget = 256 << 10
+    monkeypatch.setattr(algebra, "_MAX_CROSS_EXPANSION_BYTES", budget)
+    # Warm compilation outside the trace so only per-call allocations are measured.
+    algebra._tensor_channel_histogram(left, right, W, None, None)
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        result = algebra._tensor_channel_histogram(left, right, W, None, None)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+    assert result is not None
+    assert peak < budget

@@ -1,8 +1,9 @@
 """Static and runtime guards against GIL-holding calls in parallel solver paths.
 
 In NumPy 2.x, ``@`` (``np.matmul``) holds the GIL whenever its output has at
-most ~500 entries, whereas ``np.dot`` releases the GIL at all sizes with
-identical floating-point results.  SciPy's f2py LAPACK wrappers and
+most ~500 entries, whereas ``np.dot`` releases the GIL at all sizes (note that
+``np.dot`` copies strided inputs into BLAS, so its floating-point reduction
+order can differ from strided ``@``).  SciPy's f2py LAPACK wrappers and
 ``np.bincount`` also hold the GIL, and Numba ``@njit`` kernels hold the GIL
 unless ``nogil=True`` is declared.
 """
@@ -79,41 +80,135 @@ def _is_scipy_linalg_call(node: ast.Call) -> bool:
     return False
 
 
+def _nested_defs(func: ast.FunctionDef) -> dict[str, ast.FunctionDef]:
+    """Direct nested ``def``s inside ``func`` (including inside ``if``/``for``/``try``/``with``)."""
+    found: dict[str, ast.FunctionDef] = {}
+
+    def _walk_stmts(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.FunctionDef):
+                found[stmt.name] = stmt
+            elif isinstance(stmt, ast.ClassDef):
+                continue
+            else:
+                for field in ("body", "orelse", "finalbody"):
+                    branch = getattr(stmt, field, None)
+                    if isinstance(branch, list):
+                        _walk_stmts(branch)
+                for handler in getattr(stmt, "handlers", ()):
+                    _walk_stmts(handler.body)
+
+    _walk_stmts(func.body)
+    return found
+
+
 def _pooled_task_gil_hazards(path: Path) -> list[str]:
     src = path.read_text(encoding="utf-8")
     if "pooled_for" not in src and "pooled_row_blocks" not in src:
         return []
     tree = ast.parse(src, filename=str(path))
     rel = path.relative_to(SOURCE)
-    fdefs: dict[str, list[ast.FunctionDef]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            fdefs.setdefault(node.name, []).append(node)
-
     hits: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        fn = node.func
-        fn_name = (
-            fn.id
-            if isinstance(fn, ast.Name)
-            else (fn.attr if isinstance(fn, ast.Attribute) else "")
-        )
-        if fn_name not in {"pooled_for", "pooled_row_blocks"} or not node.args:
-            continue
-        target = node.args[0]
-        targets = fdefs.get(target.id, []) if isinstance(target, ast.Name) else [target]
-        for body in targets:
-            for sub in ast.walk(body):
-                if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.MatMult):
-                    hits.append(f"{rel}:{sub.lineno} uses `@` inside {fn_name} target")
-                elif isinstance(sub, ast.Attribute) and sub.attr == "bincount":
-                    hits.append(f"{rel}:{sub.lineno} uses `bincount` inside {fn_name} target")
-                elif isinstance(sub, ast.Call) and _is_scipy_linalg_call(sub):
-                    hits.append(
-                        f"{rel}:{sub.lineno} uses SciPy LAPACK `{ast.unparse(sub.func)}` inside {fn_name} target"
-                    )
+    seen_hits: set[tuple[int, str]] = set()
+    top_defs = {item.name: item for item in tree.body if isinstance(item, ast.FunctionDef)}
+    all_methods: dict[str, list[ast.FunctionDef]] = {}
+    for item in tree.body:
+        if isinstance(item, ast.ClassDef):
+            for member in item.body:
+                if isinstance(member, ast.FunctionDef):
+                    all_methods.setdefault(member.name, []).append(member)
+
+    def _visit(
+        node: ast.AST,
+        nested_defs: dict[str, ast.FunctionDef],
+        class_methods: dict[str, ast.FunctionDef],
+    ) -> None:
+        if isinstance(node, ast.ClassDef):
+            methods = {item.name: item for item in node.body if isinstance(item, ast.FunctionDef)}
+            for item in node.body:
+                _visit(item, nested_defs, methods)
+            return
+        if isinstance(node, ast.FunctionDef):
+            nested = {**nested_defs, **_nested_defs(node)}
+            for item in node.body:
+                _visit(item, nested, class_methods)
+            return
+        if isinstance(node, ast.Call):
+            fn = node.func
+            fn_name = (
+                fn.id
+                if isinstance(fn, ast.Name)
+                else (fn.attr if isinstance(fn, ast.Attribute) else "")
+            )
+            if fn_name in {"pooled_for", "pooled_row_blocks"} and node.args:
+                target = node.args[0]
+                # (ast node, check_bincount): same-class/nested helpers check all hazards;
+                # cross-class method calls (e.g. products.fill) check `@` and SciPy LAPACK.
+                queue: list[tuple[ast.AST, bool]] = []
+                if isinstance(target, ast.Name) and target.id in nested_defs:
+                    queue.append((nested_defs[target.id], True))
+                elif isinstance(target, ast.Name) and target.id in top_defs:
+                    queue.append((top_defs[target.id], True))
+                elif (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                    and target.attr in class_methods
+                ):
+                    queue.append((class_methods[target.attr], True))
+                else:
+                    queue.append((target, True))
+                visited: set[tuple[int, bool]] = set()
+                while queue:
+                    body, check_bincount = queue.pop()
+                    state = (id(body), check_bincount)
+                    if state in visited:
+                        continue
+                    visited.add(state)
+                    for sub in ast.walk(body):
+                        if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.MatMult):
+                            key = (sub.lineno, "@")
+                            if key not in seen_hits:
+                                seen_hits.add(key)
+                                hits.append(f"{rel}:{sub.lineno} uses `@` inside {fn_name} target")
+                        elif (
+                            check_bincount
+                            and isinstance(sub, ast.Attribute)
+                            and sub.attr == "bincount"
+                        ):
+                            key = (sub.lineno, "bincount")
+                            if key not in seen_hits:
+                                seen_hits.add(key)
+                                hits.append(
+                                    f"{rel}:{sub.lineno} uses `bincount` inside {fn_name} target"
+                                )
+                        elif isinstance(sub, ast.Call) and _is_scipy_linalg_call(sub):
+                            label = ast.unparse(sub.func)
+                            key = (sub.lineno, label)
+                            if key not in seen_hits:
+                                seen_hits.add(key)
+                                hits.append(
+                                    f"{rel}:{sub.lineno} uses SciPy LAPACK `{label}` inside {fn_name} target"
+                                )
+                        if isinstance(sub, ast.Call):
+                            callee = sub.func
+                            if isinstance(callee, ast.Name) and callee.id in nested_defs:
+                                queue.append((nested_defs[callee.id], check_bincount))
+                            elif isinstance(callee, ast.Attribute):
+                                if (
+                                    isinstance(callee.value, ast.Name)
+                                    and callee.value.id == "self"
+                                    and callee.attr in class_methods
+                                ):
+                                    queue.append((class_methods[callee.attr], check_bincount))
+                                elif callee.attr in all_methods:
+                                    for method in all_methods[callee.attr]:
+                                        queue.append((method, False))
+        for child in ast.iter_child_nodes(node):
+            _visit(child, nested_defs, class_methods)
+
+    for item in tree.body:
+        _visit(item, {}, {})
     return hits
 
 

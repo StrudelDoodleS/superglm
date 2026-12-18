@@ -23,7 +23,8 @@ four.  With ``z = xi t``, ``a = 1/(1 + z)`` and ``v = t a``:
 
 ``upper`` must be true: the family reads every window from the survival
 function.  ``t = inf`` is ``log S = -inf``, and a row outside ``t >= 0``,
-``1 + z > 0`` writes NaN. Plain ``njit``: the generated callers hold the GIL.
+``1 + z > 0`` writes NaN. Compiled with ``nogil=True`` so generated callers
+can run on the worker pool.
 """
 
 from __future__ import annotations
