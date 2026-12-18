@@ -79,22 +79,22 @@ def _initial_range(rate):
     return first, last
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _up(x):
     return np.nextafter(x, np.inf)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _add(x, y):
     return _up(x + y)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _mul(x, y):
     return _up(x * y)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _log_tail(rate, k, upper):
     """Chernoff upper bound on P(N>=k) or P(N<=k), including rounding.
 
@@ -116,7 +116,7 @@ def _log_tail(rate, k, upper):
     return min(0.0, _up(value + _up(allowance)))
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _log_omitted_moments(rate, first, last):
     logs = []
     for degree in range(3):
@@ -128,7 +128,7 @@ def _log_omitted_moments(rate, first, last):
     return np.asarray(logs)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _relative_remainder(rate, a, first, last, log_probability):
     """M0, |D P|, |D2 P| divided by the retained probability, in (L,a,B)."""
     moments = _log_omitted_moments(rate, first, last)
@@ -202,7 +202,7 @@ def _admitted(jet, row, rate, a, first, last, jac, second, order):
     )
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _admitted_core(value, g, h, rate, a, first, last, jac, second, order):
     """The same outward-rounded bound, without per-operation Python dispatch.
 

@@ -133,7 +133,7 @@ def _bincount_levels(codes: NDArray, weights: NDArray, length: int) -> NDArray:
     codes = np.asarray(codes)
     weights = np.asarray(weights, dtype=np.float64)
     if codes.dtype == np.intp and codes.ndim == 1 and weights.ndim == 1:
-        sums, ok = _level_sums(codes, _native(weights), int(length))
+        sums, ok = _level_sums(_native(codes), _native(weights), int(length))
         if ok:
             return sums
     return np.bincount(codes, weights=weights, minlength=length)

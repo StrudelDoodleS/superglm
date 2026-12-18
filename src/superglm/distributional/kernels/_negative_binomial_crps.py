@@ -75,7 +75,7 @@ _TINY = 2.0**-1022
 _SMALL_DROP = 2.0**-53
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _expm1_less_identity(z: float) -> float:
     """``e^z - 1 - z``, by its Taylor series where the difference would cancel."""
     if abs(z) < 0.5:
@@ -86,7 +86,7 @@ def _expm1_less_identity(z: float) -> float:
     return math.expm1(z) - z
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _node(
     s: float, centre: float, spread: float, size: float, w: float, rho: float, size_w: float
 ) -> tuple[float, float, float, float]:
@@ -111,7 +111,7 @@ def _node(
     return x, z, inverse_v, spread * 0.5 * (grow + shrink)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _node_term(
     s: float, centre: float, spread: float, size: float, w: float, rho: float, size_w: float
 ) -> tuple[float, float]:
@@ -120,7 +120,7 @@ def _node_term(
     return x, _expm1_less_identity(z) * inverse_v * jacobian
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _half_side(
     sign: float,
     offset: float,
@@ -153,7 +153,7 @@ def _half_side(
     return half
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _zero_score(mean: float, size: float) -> tuple[float, float]:
     """``(CRPS(0), E|Y - Y'| / 2)``; the second is NaN unless it is the smaller.
 
@@ -210,7 +210,7 @@ def _zero_score(mean: float, size: float) -> tuple[float, float]:
     return zero, 0.5 * (half + middle) * step * (1.0 + r) / (_TWO_PI * q)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _shortfall(mean: float, size: float, response: float, cells: int) -> float:
     """``sum_{j < cells} (y - j) f(j)`` from ``f(0) = (size / (mean + size))^size``.
 

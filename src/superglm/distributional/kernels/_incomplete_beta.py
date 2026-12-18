@@ -23,14 +23,14 @@ from superglm.distributional.kernels._severity_primitives import gnorm, psires_0
 
 # Compiled callees' source/constant digest; the generator's caller list is
 # maintained by the integration owner. Numba otherwise keys only this file.
-_CALLEE_DIGEST = "b51ca08b6124df2a6867c9dafbb618962377ba619a33115b1ce694b305921446"
+_CALLEE_DIGEST = "6440a9213ea9a73256d4df07e89ce3a96c864f8d6298c661e80aeca706f36edd"
 
 MAX_TERMS = 100_000
 _U = 2.0**-53
 _PAIRS = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log1pmx(x):
     if abs(x) > 0.125:
         return math.log1p(x) - x
@@ -44,7 +44,7 @@ def _log1pmx(x):
     return value
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _logistic(z):
     e = math.exp(-abs(z))
     small = e / (1.0 + e)
@@ -55,7 +55,7 @@ def _logistic(z):
     return small, large, z - soft, -soft
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _deviance_parts(a, b, z):
     """``a log(A/x)+b log(B/y)`` and the two log ratios, A=a/(a+b).
 
@@ -81,14 +81,14 @@ def _deviance_parts(a, b, z):
     return deviance, lx, ly
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _constant(value):
     out = np.zeros(10)
     out[0] = value
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _mul(f, g, order):
     out = _constant(f[0] * g[0])
     if order >= 1:
@@ -102,7 +102,7 @@ def _mul(f, g, order):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _unary(f, value, first, second, order):
     out = _constant(value)
     if order >= 1:
@@ -113,7 +113,7 @@ def _unary(f, value, first, second, order):
     return out
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _inverse(f, order):
     # Express derivatives as ratios, avoiding cubed subnormal denominators.
     out = _constant(1.0 / f[0])
@@ -125,7 +125,7 @@ def _inverse(f, order):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log(f, order):
     out = _constant(math.log(f[0]))
     if order >= 1:
@@ -136,7 +136,7 @@ def _log(f, order):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _prefactor(a, b, z, order):
     t = a + b
     x, y, _, _ = _logistic(z)
@@ -166,7 +166,7 @@ def _prefactor(a, b, z, order):
     return out
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _fraction(a, b, z, order, max_terms):
     aa, bb = _constant(a), _constant(b)
     aa[1], aa[4] = a, a
@@ -209,7 +209,7 @@ def _fraction(a, b, z, order, max_terms):
     return np.full(10, np.nan), max_terms
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _complement(f, order):
     # The measured fraction envelope does not resolve a complement whose
     # amplification exceeds 1e4. A count-law consumer has a positive-sum
@@ -222,7 +222,7 @@ def _complement(f, order):
     return _unary(f, value, -ratio, -ratio * (1 + ratio), order)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _beta_log_shape_row(a, b, z, upper, order, max_terms):
     """Raw log-shape/log-odds jet and fraction work count (no Python state)."""
     if not (math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0 and math.isfinite(z)):

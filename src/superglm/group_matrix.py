@@ -101,7 +101,9 @@ def _disc_disc_2d_hist(
     """Compatibility wrapper for the fused discretized 2D histogram kernel."""
     return cast(
         NDArray,
-        _kernel_disc_disc_2d_hist(bin_idx_i, bin_idx_j, _native(W), n_bins_i, n_bins_j),
+        _kernel_disc_disc_2d_hist(
+            _native(bin_idx_i), _native(bin_idx_j), _native(W), n_bins_i, n_bins_j
+        ),
     )
 
 

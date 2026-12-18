@@ -257,7 +257,7 @@ def declared_window_jets(
     )
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, inline="always", nogil=True)
 def _same_window(lower, upper, theta, weight, left, right):
     """Compare uint64 views of the inputs, including the signs of zeros."""
     if lower[left] != lower[right] or upper[left] != upper[right]:
@@ -268,7 +268,7 @@ def _same_window(lower, upper, theta, weight, left, right):
     return weight is None or weight[left] == weight[right]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _shared_window_rows(lower, upper, theta, weight):
     """Return the representative count, row indices and inverse map for one window batch.
 

@@ -31,14 +31,14 @@ from superglm.distributional.kernels._severity_primitives import (
 
 # Digest of the compiled callee above, stamped by ``tools/generate_severity_families.py``:
 # Numba's on-disk cache keys a compiled caller on its own file only.
-_CALLEE_DIGEST = "f6068a5dd908fe413f9ecf508c664f2820c01736d63753c706486b04a76a399d"
+_CALLEE_DIGEST = "f334d099878c37ff1642faf0eedae093f4fb5cb290f44878db4dc23fdcd7cc3b"
 
 # Stirling's series start here, where ten terms leave a rounding of each sum.
 _ASYMPTOTIC = 10.0
 _LOG_GAMMA, _DIGAMMA, _TRIGAMMA, _TETRAGAMMA = (series[:10] for series in (_GNORM, *_SRES[:3]))
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _stirling(a, order):
     """``a log a - a - log Gamma(a)`` and, to ``order``, ``a (psi(a) - log a)``,
     ``a^2 psi'(a) - a`` and ``a^3 psi''(a) + a``.

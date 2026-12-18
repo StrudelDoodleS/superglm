@@ -239,7 +239,7 @@ class RowProducts:
             for term, offset in zip(self._lookups, self._offsets[:-1], strict=True):
                 out += self._values[offset + _table_codes(term, start, stop)]
         for matrix, local in self._dense:
-            out += matrix[start:stop] @ local
+            out += np.dot(matrix[start:stop], local)
 
 
 class BinnedRows:

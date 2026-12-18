@@ -46,7 +46,7 @@ _TAIL_INVERSE_RTOL = 64.0 * math.sqrt(_EPS)
 _ORIGIN_ZETA = readonly(special.zeta(np.arange(2.0, 82.0), 1.0))
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def _small_shape_series(values: NDArray, channel: int) -> NDArray[np.float64]:
     """Evaluate one origin combination in bounded, serial float64 arithmetic.
 
@@ -238,7 +238,7 @@ def _scaled_digamma_residual(shape: NDArray) -> NDArray[np.float64]:
 _POLYGAMMA_SHAPES = (0.25, 32.0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _polygamma_123(values: NDArray) -> NDArray[np.float64]:
     """Trigamma, tetragamma and pentagamma of each value, as three columns.
 
@@ -1365,7 +1365,7 @@ def gamma_predictor_curvature_directional(
     return readonly(result)
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def _small_shape_jdd_series(values: NDArray) -> NDArray[np.float64]:
     """``a d/da[a d/da J]`` near the origin, ``J = a (a psi'(a) - 1)``.
 

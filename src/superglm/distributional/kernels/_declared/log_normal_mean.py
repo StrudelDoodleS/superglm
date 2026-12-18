@@ -22,7 +22,7 @@ DATA = ()
 COORDINATES = 'natural'
 LAWS = ('density',)
 MAX_ORDER = 3
-PRIMITIVES_DIGEST = "1552c0bc633fbef0125de686969af008e7e5a9adc32e1446b8ed23cccbb36d2f"
+PRIMITIVES_DIGEST = "05e442692b6bf01817d6e8025c74c21b76bc3d262a955441220b4ad114d97a63"
 ENGINES_DIGEST = ""
 
 @njit(cache=True, nogil=True, error_model='numpy')

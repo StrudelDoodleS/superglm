@@ -142,13 +142,13 @@ _MAX_DENSE = 2.0**128
 
 # One kernel per table width, each channel's row vector its own operand, so a row reads its
 # channels and writes one cell's entries with no lookup in between.
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rows_1(table, left, right, n_right, a):
     for row in range(left.shape[0]):
         table[left[row] * n_right + right[row]] += a[row]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rows_2(table, left, right, n_right, a, b):
     for row in range(left.shape[0]):
         cell = (left[row] * n_right + right[row]) * 2
@@ -156,7 +156,7 @@ def _rows_2(table, left, right, n_right, a, b):
         table[cell + 1] += b[row]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rows_3(table, left, right, n_right, a, b, c):
     for row in range(left.shape[0]):
         cell = (left[row] * n_right + right[row]) * 3
@@ -165,7 +165,7 @@ def _rows_3(table, left, right, n_right, a, b, c):
         table[cell + 2] += c[row]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rows_4(table, left, right, n_right, a, b, c, d):
     for row in range(left.shape[0]):
         cell = (left[row] * n_right + right[row]) * 4
@@ -178,7 +178,7 @@ def _rows_4(table, left, right, n_right, a, b, c, d):
 _MAX_TABLE_CHANNELS = 4
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rows_onto(table, left, right, width, low, high, support, a):
     """Each row's ``a`` times its row of ``support``, onto the ``width`` columns of its left level.
 
@@ -222,7 +222,7 @@ def _predictor_rows(
         stack[k, first:last] += constants[k]
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _majorant_weights(stack, first, last, diagonal, cross_channel, cross_left, cross_right, base):
     """Columns ``first..last`` of rows ``base + k`` take ``channel_weights``'s weight of predictor k.
 
@@ -1475,7 +1475,7 @@ class JointTables:
         dense = self.plan.dense
         if len(dense):
             rows = dense[:, row_start + first : row_start + last]
-            self._shard_products[shard] += stack[:, first:last] @ rows.T
+            self._shard_products[shard] += np.dot(stack[:, first:last], rows.T)
 
     def add_by_table(self, stack, first, last, row_start) -> None:
         """Columns ``first..last``, prepared, into the one set of tables: a task per table and one

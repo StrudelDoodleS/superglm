@@ -12,7 +12,7 @@ _SPLITTER = float(2**27 + 1)
 _TINY = np.finfo(np.float64).tiny
 
 
-@njit(cache=True, fastmath=False, inline="always")
+@njit(cache=True, fastmath=False, inline="always", nogil=True)
 def _two_product_split(left, right):
     """Return a normal-range TwoProduct or request the caller's fallback."""
     if not math.isfinite(left) or not math.isfinite(right):
@@ -45,7 +45,7 @@ def _two_product_split(left, right):
     return product, error, math.isfinite(error)
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def _dot2_value(x, y):
     """Evaluate float64 vectors in the caller's existing Dot2 order.
 
@@ -85,7 +85,7 @@ def _dot2_value(x, y):
     return value, math.isfinite(value)
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def _dot2_selected(left, right_t, indices):
     """Batch selected entries of ``left @ right`` through the unchanged scalar recurrence.
 
@@ -140,7 +140,7 @@ def _warmup_compensated() -> None:
     _dot2_quadratic_form(*_nonzero_entries(matrix), matrix[0])
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def _dot2_quadratic_form(rows, columns, entries, vector):
     """Evaluate ``x' A x`` as ``Dot2(x, A x)`` with each row of ``A x`` from Dot2.
 

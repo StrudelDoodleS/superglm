@@ -1,11 +1,10 @@
 """Private numba kernels shared by group-matrix helpers.
 
 The kernels a Gram block can reach (``_POOLED_BLOCK_KERNELS``) and those that
-write a TSQR leaf's rows on its worker (``_POOLED_LEAF_KERNELS``) are compiled
-``nogil=True``, because the block queue runs blocks on worker threads.  Every
-one is nopython, uses no ``prange`` and writes only arrays it allocates or
-scratch its caller owns, never shared between workers.  Other kernels keep
-numba's default and hold the GIL.
+write a TSQR leaf's rows on its worker (``_POOLED_LEAF_KERNELS``) — along with
+all other ``@njit`` kernels here — are compiled ``nogil=True`` with no
+``prange``, writing only arrays they allocate or scratch their caller owns,
+never shared between workers.
 
 The histogram passes of a discrete Gram (``_disc_disc_2d_hist``,
 ``_fused_bincount_2``, ``_pattern_support_summaries``) read each code as
@@ -39,7 +38,7 @@ def _native(values: np.ndarray) -> np.ndarray:
     return view
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _uninitialised(size):  # pragma: no cover - compiled
     return np.empty(size)
 
@@ -518,7 +517,7 @@ def _csr_weighted_gram(data, indices, indptr, W, p, absolute_weights=False):
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _csr_weighted_gram_channels(data, indices, indptr, W, start, width, p, absolute_weights):
     """``_csr_weighted_gram`` of ``W[:, start + c]`` in ``result[:, :, c]``.
 
@@ -569,7 +568,7 @@ def _csr_weighted_cross(data, indices, indptr, other_data, other_indices, other_
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _csr_weighted_cross_channels(
     data, indices, indptr, other_data, other_indices, other_indptr, W, start, width, p, q
 ):
@@ -680,7 +679,7 @@ def _csr_weighted_bincount(data, indices, indptr, n_cols, bin_idx, W, n_bins):
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _csr_weighted_bincount_channels(
     data, indices, indptr, n_cols, bin_idx, W, start, width, n_bins
 ):
@@ -792,7 +791,7 @@ def _rows_disc_disc_2d_hist_add(out, rows, bin_idx_i, bin_idx_j, W):
         out[np.uint64(bin_idx_i[r]), np.uint64(bin_idx_j[k])] += W[r]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _weighted_hist_channels(idx_a, idx_b, W, start, width, n_a, n_b):
     """Weighted 2-D histograms of ``W[:, start + c]`` in ``result[:, :, c]``.
 
@@ -833,7 +832,7 @@ def _disc_disc_2d_hist_channels(bin_idx_i, bin_idx_j, chan_idx, W, chan_vals, n_
     return result
 
 
-@njit(inline="always")
+@njit(inline="always", nogil=True)
 def _add_raw_row(acc, w, bin1, bin2, offsets1, values1, offsets2, values2, k2_raw):
     """Add ``w * kron(raw1[bin1], raw2[bin2])`` to one accumulator row, band by band."""
     origin = offsets1[bin1] * k2_raw + offsets2[bin2]
@@ -1108,7 +1107,7 @@ def _factor_smooth_support_dense_cross(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _factor_smooth_support_dense_cell_aggregates(
     bin_idx,
     codes,
@@ -1129,7 +1128,7 @@ def _factor_smooth_support_dense_cell_aggregates(
     return cells
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dense_small_weighted_moments(X, W, Wz):
     """Fuse ``X'WX``, ``X'W``, and ``X'Wz`` for a narrow dense Schur block."""
     n, width = X.shape
@@ -1166,7 +1165,7 @@ def _fused_2d_bincount_2(idx1, idx2, W, Wz, n_bins1, n_bins2):
     return W_grid, Wz_grid
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _pattern_support_summaries(
     row_patterns,
     unique_codes,
@@ -1290,7 +1289,7 @@ def _weighted_centred_one_hot(out, column, codes, n_levels, first, center, cente
             out[i, column + j] = value * scale
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gather_table_rows(out, table, codes, first):
     """``out[i, :] += table[codes[first + i], :]``: one support's projected rows into a block."""
     for i in range(out.shape[0]):
@@ -1299,7 +1298,7 @@ def _gather_table_rows(out, table, codes, first):
             out[i, j] += source[j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _scatter_table_rows(accumulator, block, codes, first):
     """``accumulator[codes[first + i], :] += block[i, :]``: a block's rows summed per support row."""
     for i in range(block.shape[0]):
@@ -1308,7 +1307,7 @@ def _scatter_table_rows(accumulator, block, codes, first):
             target[j] += block[i, j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gather_table_rows_at(out, table, rows, codes, first, last, offset):
     """``out[rows[i] - offset, :] += table[codes[i], :]`` for ``i`` in ``[first, last)``."""
     for i in range(first, last):
@@ -1318,7 +1317,7 @@ def _gather_table_rows_at(out, table, rows, codes, first, last, offset):
             target[j] += source[j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _scatter_table_rows_at(accumulator, block, rows, codes, first, last, offset):
     """``accumulator[codes[i], :] += block[rows[i] - offset, :]`` for ``i`` in ``[first, last)``."""
     for i in range(first, last):
@@ -1340,15 +1339,19 @@ _POOLED_BLOCK_KERNELS = (
     _operand_exponent_bounds,
     _indexed_row_dot,
     _csr_weighted_gram,
+    _csr_weighted_gram_channels,
     _csr_weighted_cross,
+    _csr_weighted_cross_channels,
     _weighted_bincount_2d,
     _rows_weighted_bincount_2d,
     _level_weighted_bincount_2d,
     _support_weighted_bincount_2d,
     _csr_weighted_bincount,
+    _csr_weighted_bincount_channels,
     _disc_disc_2d_hist,
     _disc_disc_2d_hist_add,
     _rows_disc_disc_2d_hist_add,
+    _weighted_hist_channels,
     _disc_disc_2d_hist_channels,
     _gather_cell_order,
     _cell_hist_raw_kron,
@@ -1392,14 +1395,14 @@ def _warmup_group_matrix_kernels() -> None:
     # A TSQR leaf writes its block whole (no response) or less its last column.
     for block in (np.empty((2, 2)), np.empty((2, 3))[:, :2]):
         for centre in (values, values[:0]):
-            _weighted_centred_rows(block, 0, matrix, codes, 0, centre, values[:0], values)
-            _weighted_centred_one_hot(block, 0, codes, 2, 0, centre, values[:0], values)
+            _weighted_centred_rows(block, 0, matrix, frozen_codes, 0, centre, values[:0], values)
+            _weighted_centred_one_hot(block, 0, frozen_codes, 2, 0, centre, values[:0], values)
     # The data rank's grey-subspace projection (``grouped_projected_factor``).
     projected = np.zeros((2, 2))
-    _gather_table_rows(projected, matrix, codes, 0)
-    _scatter_table_rows(projected, matrix, codes, 0)
-    _gather_table_rows_at(projected, matrix, codes, codes, 0, 2, 0)
-    _scatter_table_rows_at(projected, matrix, codes, codes, 0, 2, 0)
+    _gather_table_rows(projected, matrix, frozen_codes, 0)
+    _scatter_table_rows(projected, matrix, frozen_codes, 0)
+    _gather_table_rows_at(projected, matrix, frozen_codes, frozen_codes, 0, 2, 0)
+    _scatter_table_rows_at(projected, matrix, frozen_codes, frozen_codes, 0, 2, 0)
     row_patterns = np.array([0, 1], dtype=np.int32)
     unique_codes = np.array([[0, 0], [1, 1]], dtype=np.int32)
     marginal_offsets = np.array([0, 2, 4], dtype=np.intp)
@@ -1435,10 +1438,13 @@ def _warmup_group_matrix_kernels() -> None:
     _csr_weighted_cross_channels(
         values, csr_indices, csr_indptr, values, csr_indices, csr_indptr, matrix, 0, 2, 2, 2
     )
-    _csr_weighted_bincount_channels(values, csr_indices, csr_indptr, 2, codes, matrix, 0, 2, 2)
-    _weighted_hist_channels(codes, None, matrix, 0, 2, 2, 1)
-    _weighted_hist_channels(codes, codes, matrix, 0, 2, 2, 2)
-    _weighted_bincount_2d(codes, frozen_values, frozen_matrix, 2)
+    _csr_weighted_bincount_channels(
+        values, csr_indices, csr_indptr, 2, frozen_codes, matrix, 0, 2, 2
+    )
+    for hist_codes in (codes, frozen_codes):
+        _weighted_hist_channels(hist_codes, None, matrix, 0, 2, 2, 1)
+        _weighted_hist_channels(hist_codes, hist_codes, matrix, 0, 2, 2, 2)
+    _weighted_bincount_2d(frozen_codes, frozen_values, frozen_matrix, 2)
     # Panel crosses pass every operand read-only (``_native``).
     _rows_weighted_bincount_2d(frozen_codes, frozen_codes, frozen_values, frozen_matrix, 2)
     _level_weighted_bincount_2d(frozen_codes, frozen_values, frozen_matrix, 2)
@@ -1446,8 +1452,8 @@ def _warmup_group_matrix_kernels() -> None:
     _support_weighted_bincount_2d(
         np.zeros((2, 2)), frozen_codes, frozen_values, frozen_matrix, frozen_codes, 0
     )
-    _csr_weighted_bincount(values, csr_indices, csr_indptr, 2, codes, values, 2)
-    _disc_disc_2d_hist(codes, codes, frozen_values, 2, 2)
+    _csr_weighted_bincount(values, csr_indices, csr_indptr, 2, frozen_codes, values, 2)
+    _disc_disc_2d_hist(frozen_codes, frozen_codes, frozen_values, 2, 2)
     # Pass tables add a block's read-only rows into the table they own.
     _disc_disc_2d_hist_add(np.zeros((2, 2)), frozen_codes, frozen_codes, frozen_values)
     _rows_disc_disc_2d_hist_add(
@@ -1463,7 +1469,7 @@ def _warmup_group_matrix_kernels() -> None:
     _cell_hist_raw_kron(
         cell_ptr, bin1, bin2, w, starts, matrix, starts, matrix, 2, np.empty((4, 4))
     )
-    _fused_bincount_2(codes, frozen_values, frozen_values, 2)
+    _fused_bincount_2(frozen_codes, frozen_values, frozen_values, 2)
     _factor_smooth_csr_matvec(values, csr_indices, csr_indptr, codes, matrix)
     _factor_smooth_support_matvec(matrix, codes, codes, matrix)
     _factor_smooth_csr_rmatvec(values, csr_indices, csr_indptr, codes, values, 2, 2)
@@ -1483,6 +1489,6 @@ def _warmup_group_matrix_kernels() -> None:
         pair_offsets,
         pair_right_sizes,
     )
-    _cat_weighted_bincount(codes, codes, frozen_values, 2, 2)
-    _cat_cat_weighted_crosstab(codes, codes, frozen_values, 2, 2)
-    _level_sums(codes, frozen_values, 3)
+    _cat_weighted_bincount(frozen_codes, frozen_codes, frozen_values, 2, 2)
+    _cat_cat_weighted_crosstab(frozen_codes, frozen_codes, frozen_values, 2, 2)
+    _level_sums(frozen_codes, frozen_values, 3)

@@ -247,7 +247,7 @@ def one_hot_blocks(dm: DesignMatrix) -> tuple[tuple[int, CategoricalGroupMatrix]
     return tuple(found)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _factor_smooth_level_sums(
     data, indices, indptr, basis, bin_idx, codes, natural_map, centre, rows
 ):

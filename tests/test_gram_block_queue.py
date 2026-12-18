@@ -209,8 +209,24 @@ def _kernel_calls():
         "_operand_exponent_bounds": lambda: kernels._operand_exponent_bounds(dense),
         "_indexed_row_dot": lambda: kernels._indexed_row_dot(table1, table2, idx1, idx2),
         "_csr_weighted_gram": lambda: kernels._csr_weighted_gram(data, indices, indptr, W, 6),
+        "_csr_weighted_gram_channels": lambda: kernels._csr_weighted_gram_channels(
+            data, indices, indptr, np.column_stack((W, Wz)), 0, 2, 6, False
+        ),
         "_csr_weighted_cross": lambda: kernels._csr_weighted_cross(
             data, indices, indptr, other.data, other.indices, other.indptr, W, 6, 4
+        ),
+        "_csr_weighted_cross_channels": lambda: kernels._csr_weighted_cross_channels(
+            data,
+            indices,
+            indptr,
+            other.data,
+            other.indices,
+            other.indptr,
+            np.column_stack((W, Wz)),
+            0,
+            2,
+            6,
+            4,
         ),
         "_weighted_bincount_2d": lambda: kernels._weighted_bincount_2d(idx1, W, dense, n1),
         "_rows_weighted_bincount_2d": lambda: kernels._rows_weighted_bincount_2d(
@@ -228,6 +244,9 @@ def _kernel_calls():
         "_csr_weighted_bincount": lambda: kernels._csr_weighted_bincount(
             data, indices, indptr, 6, idx1, W, n1
         ),
+        "_csr_weighted_bincount_channels": lambda: kernels._csr_weighted_bincount_channels(
+            data, indices, indptr, 6, idx1, np.column_stack((W, Wz)), 0, 2, n1
+        ),
         "_disc_disc_2d_hist": lambda: kernels._disc_disc_2d_hist(idx1, idx2, W, n1, n2),
         "_disc_disc_2d_hist_add": lambda: (
             kernels._disc_disc_2d_hist_add(out := np.zeros((n1, n2)), idx1, idx2, W) or out
@@ -237,6 +256,9 @@ def _kernel_calls():
                 out := np.zeros((n1, n2)), rows_b, idx1, idx2[rows_b], W
             )
             or out
+        ),
+        "_weighted_hist_channels": lambda: kernels._weighted_hist_channels(
+            idx1, idx2, np.column_stack((W, Wz)), 0, 2, n1, n2
         ),
         "_disc_disc_2d_hist_channels": lambda: kernels._disc_disc_2d_hist_channels(
             idx1, idx2, idx2, W, table2, n1, n2
@@ -384,6 +406,7 @@ def test_categorical_blocks_sum_their_levels_without_np_bincount(monkeypatch):
 
 
 def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
+    """Every loaded compiled kernel releases the GIL and none uses Numba's ``parallel``."""
     from superglm._group_matrix import _group_matrix_support
     from superglm.distributional.kernels import (
         _declared,
@@ -399,6 +422,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
     from superglm.evaluation import _threshold_kernels
     from superglm.features import _basis_kernels, interaction
     from superglm.reml import _leverage_rows
+    from superglm.solvers import _exact_sums
 
     declared_modules = [
         importlib.import_module(f"{_declared.__name__}.{module.name}")
@@ -425,20 +449,20 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
         + _joint_tables._POOLED_ROW_KERNELS
         + _threshold_kernels._POOLED_ROW_KERNELS
     )
-    pooled = {id(kernel) for kernel in pooled_kernels}
+    assert _exact_sums.unscaled_exact_sum.targetoptions.get("nogil") is True
     for kernel in pooled_kernels:
         assert kernel.targetoptions.get("nogil") is True
         assert not kernel.targetoptions.get("parallel")
-    released = {
+    # Every loaded compiled kernel releases the GIL so worker threads never
+    # stall behind a stray GIL-holding helper, and none starts Numba's own threads.
+    holding_gil = {
         f"{module.__name__}.{name}"
         for module in list(sys.modules.values())
         if module is not None and module.__name__.startswith("superglm")
         for name, value in list(vars(module).items())
-        if type(value).__name__ == "CPUDispatcher"
-        and value.targetoptions.get("nogil")
-        and id(value) not in pooled
+        if type(value).__name__ == "CPUDispatcher" and not value.targetoptions.get("nogil")
     }
-    assert not released
+    assert not holding_gil
     # One parallelism level: no kernel starts numba's own threads (SuperLSS's
     # row kernels and Gram block queues run on the worker pool).
     parallel = {
@@ -1157,3 +1181,55 @@ def test_binned_spline_by_category_blocks_are_the_per_channel_blocks_bitwise(mon
     old, _ = _moments(plan, W, z, workers=1)
     _assert_bitwise(new.gram, old.gram)
     _assert_bitwise(pooled.gram, old.gram)
+
+
+@pytest.mark.pins_behaviour
+def test_strided_discretized_support_matches_materialized_moments():
+    """Pins that strided support projection in MatrixExecutionPlan matches materialized B @ R."""
+    B = np.zeros((2, 8), dtype=np.float64)[:, ::2]
+    B[:, :2] = 1.0
+    B[:, 2] = [1.0, -1.0]
+    R = np.array([2.0**54, -(2.0**54), 1.0, 0.0], dtype=np.float64)[:, None]
+    group = DiscretizedSSPGroupMatrix(B, R, np.arange(2, dtype=np.intp))
+    rhs = np.array([1.0, -1.0], dtype=np.float64)
+    dense = group.toarray()
+    moments = MatrixExecutionPlan([group], n=2).moments(np.ones(2), rhs=(rhs,))
+    np.testing.assert_allclose(moments.gram, dense.T @ dense, rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(moments.xt_rhs[0], dense.T @ rhs, rtol=0.0, atol=0.0)
+
+
+@pytest.mark.pins_behaviour
+def test_strided_tensor_channel_histogram_avoids_copying_index_arrays(monkeypatch):
+    """Pins that _tensor_channel_histogram does not copy O(n) strided intp index arrays."""
+    import tracemalloc
+
+    from superglm.group_matrix import DiscretizedTensorGroupMatrix
+
+    rng = np.random.default_rng(7)
+    n = 65_536
+    idx1 = np.repeat(rng.integers(0, 4, n, dtype=np.intp), 2)[::2]
+    idx2 = np.repeat(rng.integers(0, 4, n, dtype=np.intp), 2)[::2]
+    bin_idx = np.repeat(rng.integers(0, 4, n, dtype=np.intp), 2)[::2]
+    B1 = rng.normal(size=(4, 2))
+    B2 = rng.normal(size=(4, 2))
+    B_joint = rng.normal(size=(16, 4))
+    R_inv = rng.normal(size=(4, 3))
+    left = DiscretizedTensorGroupMatrix(B1, B2, idx1, idx2, B_joint, R_inv, bin_idx, tensor_id=1)
+    right = DiscretizedTensorGroupMatrix(B1, B2, idx1, idx2, B_joint, R_inv, bin_idx, tensor_id=2)
+    W = rng.normal(size=n)
+    budget = 256 << 10
+    monkeypatch.setattr(algebra, "_MAX_CROSS_EXPANSION_BYTES", budget)
+    # Warm compilation outside the trace so only per-call allocations are measured.
+    algebra._tensor_channel_histogram(left, right, W, None, None)
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        result = algebra._tensor_channel_histogram(left, right, W, None, None)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+    assert result is not None
+    assert peak < budget

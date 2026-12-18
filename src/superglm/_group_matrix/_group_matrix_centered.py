@@ -817,7 +817,7 @@ def _anchor_center_support(
     projection that cancels the anchor then exposes.
     """
     values = np.asarray(values, dtype=np.float64)
-    mass, weighted_z = _fused_bincount_2(codes, _native(W), _native(Wz), len(values))
+    mass, weighted_z = _fused_bincount_2(_native(codes), _native(W), _native(Wz), len(values))
     anchor = int(np.argmax(mass))
     differences = values - values[anchor]
     mean_difference = mass @ differences / sum_w
@@ -1065,8 +1065,8 @@ def _anchor_support_gram_rhs(
             sl_j = slice(starts[j], starts[j + 1])
             n_j = len(support_j.values)
             joint_mass = _disc_disc_2d_hist(
-                support_i.codes,
-                support_j.codes,
+                _native(support_i.codes),
+                _native(support_j.codes),
                 _native(W),
                 len(support_i.values),
                 n_j,
@@ -1152,7 +1152,11 @@ def _add_family_cross(
             continue
         if index < parent:
             joint = _disc_disc_2d_hist(
-                support.codes, tensor.codes, _native(W), len(support.values), len(tensor.values)
+                _native(support.codes),
+                _native(tensor.codes),
+                _native(W),
+                len(support.values),
+                len(tensor.values),
             )
             projected = support.values.T @ joint
             put(index, parent, projected @ tensor.values)
@@ -1160,7 +1164,11 @@ def _add_family_cross(
                 put(index, child, projected @ values)
         else:
             joint = _disc_disc_2d_hist(
-                tensor.codes, support.codes, _native(W), len(tensor.values), len(support.values)
+                _native(tensor.codes),
+                _native(support.codes),
+                _native(W),
+                len(tensor.values),
+                len(support.values),
             )
             put(parent, index, tensor.values.T @ joint @ support.values)
             projected = joint @ support.values

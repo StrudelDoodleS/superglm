@@ -31,14 +31,14 @@ MAX_ROW_TERMS = 1_000_000
 _TABLE_LIMIT = 1 << 20
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _term(j: int, log_t: float, a: float, log_base: NDArray) -> float:
     if j < log_base.size:
         return j * log_t - log_base[j]
     return j * log_t - (math.lgamma(j + 1.0) + math.lgamma(a * j))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _row_moments(log_t: float, a: float, mode: int, log_base: NDArray):
     """(ok, log W, E[J], Var[J]) for one row, summed outward from the peak term.
 
@@ -89,7 +89,7 @@ def log_peak_index(log_t: NDArray, a: float) -> NDArray:
     return (np.asarray(log_t, dtype=np.float64) - a * math.log(a)) / (a + 1.0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series_moments_kernel(log_t, log_mode, a, log_max_mode, ok, log_w, mean_j, var_j) -> None:
     a_plus_one = a + 1.0
     modes = np.zeros(log_t.size, dtype=np.int64)  # 0 marks a row past log_max_mode

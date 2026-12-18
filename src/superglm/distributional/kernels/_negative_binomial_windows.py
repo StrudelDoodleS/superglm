@@ -32,7 +32,7 @@ from superglm.distributional.kernels._severity_primitives import gnorm, psires_0
 
 # Compiled callees' source/constant digest, including the beta fraction. This
 # invalidates Numba's caller cache when an imported numerical helper changes.
-_CALLEE_DIGEST = "317a1d711f9baa7561b3ee096986247a4ec5f74f43a843678e68197f161bfc5d"
+_CALLEE_DIGEST = "a0f7cebbda27e366651becc6d4412481727f599a7a445217c0932384c1cbb73f"
 
 _MAX_EXACT_COUNT = 2**53
 _MAX_RECURRENCE_CELLS = 200_000_000
@@ -122,7 +122,7 @@ def _refused_boundary_row(lo, hi, weights):
             raise CountWindowRepresentationError(f"{exc} (boundary row {row})") from exc
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _pmf_log_jet(k, mean, size, order):
     """Full log PMF, with derivatives in log(mean), log(size); no surrogate."""
     out = np.zeros(6)
@@ -173,7 +173,7 @@ def _pmf_log_jet(k, mean, size, order):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_ratio(k, mean, size, order):
     """Jet of log(P(k+1)/P(k)), keeping small mean/size derivatives."""
     total = mean + size
@@ -193,7 +193,7 @@ def _log_ratio(k, mean, size, order):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_add(a, b, order):
     if a[0] == -np.inf:
         return b.copy()
@@ -218,7 +218,7 @@ def _log_add(a, b, order):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _upper_remainder_small(term, accumulated, k, anchor, mean, size, order):
     """Geometric omitted mass and degree-1/2 derivative moment envelopes.
 
@@ -246,7 +246,7 @@ def _upper_remainder_small(term, accumulated, k, anchor, mean, size, order):
     return term[0] - accumulated[0] + math.log(envelope * scale) < math.log(64 * _U)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _relative_sums(L, U, OL, OU, mean, size, order, budget):
     """Denominator and subset numerator, using one shared zero log-PMF anchor."""
     # Keep an unbounded mode floating until it is clipped to the finite
@@ -285,7 +285,7 @@ def _relative_sums(L, U, OL, OU, mean, size, order, budget):
     return den, num, anchor, cells
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _beta_tail(k, mean, size, upper, order, max_terms):
     if k < 0:
         out = np.zeros(6)
@@ -315,7 +315,7 @@ def _beta_tail(k, mean, size, upper, order, max_terms):
     return out, work
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_difference(near, far, order):
     if far[0] == -np.inf:
         return near.copy()
@@ -337,7 +337,7 @@ def _log_difference(near, far, order):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _survival_from_zero(k, mean, size, order, budget):
     """P(N>k) from -expm1(log P(0)) and a positive finite body.
 
@@ -360,7 +360,7 @@ def _survival_from_zero(k, mean, size, order, budget):
     return np.full(6, np.nan), cells + seed_work + 1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _window_log_row(L, U, mean, size, order, budget, max_terms):
     """Log jet, work, route (1 sum, 2 beta, 3 fallback, 4 stable complement)."""
     if L > U:
@@ -447,7 +447,7 @@ def _window_log_row(L, U, mean, size, order, budget, max_terms):
     return np.full(6, np.nan), work, 3
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _normalized_log_row(L, U, OL, OU, mean, size, order, budget, max_terms):
     if L == OL and U == OU:
         return np.zeros(6), 0

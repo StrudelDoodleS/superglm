@@ -180,7 +180,7 @@ def _anchor_centred_columns(
             values = values[:, local]
         else:
             transform = np.asarray(transform[:, local], dtype=np.float64)
-    mass, response = _fused_bincount_2(codes, _native(W), _native(weighted_z), rows)
+    mass, response = _fused_bincount_2(_native(codes), _native(W), _native(weighted_z), rows)
     anchor = np.asarray(values[int(np.argmax(mass))], dtype=np.float64)
     step = max(1, _SUPPORT_CHUNK_BYTES // (8 * max(values.shape[1], 1)))
     shift = np.zeros(values.shape[1], dtype=np.float64)

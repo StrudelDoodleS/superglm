@@ -561,6 +561,7 @@ def _fill_centred_chunk(
 ) -> NDArray:
     """Fill ``row_scale[:, None] * ((X[start:stop] - center) - center_lo)`` without full X."""
     from superglm._group_matrix._group_matrix_kernels import (
+        _native,
         _weighted_centred_one_hot,
         _weighted_centred_rows,
     )
@@ -574,13 +575,13 @@ def _fill_centred_chunk(
     scale = np.ascontiguousarray(row_scale, dtype=np.float64)
     for col, kind, first, second in parts:
         if kind == "one_hot":
-            _weighted_centred_one_hot(buf, col, first, second, start, c_hi, c_lo, scale)
+            _weighted_centred_one_hot(buf, col, _native(first), second, start, c_hi, c_lo, scale)
         elif kind == "gather":
-            _weighted_centred_rows(buf, col, first, second, start, c_hi, c_lo, scale)
+            _weighted_centred_rows(buf, col, first, _native(second), start, c_hi, c_lo, scale)
         else:
             rows = np.arange(start, stop, dtype=np.intp)
             values = np.array(first.row_subset(rows).toarray(), dtype=np.float64, order="C")
-            _weighted_centred_rows(buf, col, values, rows - start, 0, c_hi, c_lo, scale)
+            _weighted_centred_rows(buf, col, values, _native(rows - start), 0, c_hi, c_lo, scale)
     return buf
 
 

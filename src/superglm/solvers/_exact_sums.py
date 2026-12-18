@@ -47,7 +47,7 @@ _TINY_SHIFT = 1126
 _MERGE_FLOOR = 2.0**-968
 
 
-@njit(cache=True, fastmath=False, inline="always")
+@njit(cache=True, nogil=True, fastmath=False, inline="always")
 def _mantissa_product(left, right):
     """TwoProduct of two ``frexp`` mantissas, ``left * right = product + error`` exactly.
 
@@ -67,7 +67,7 @@ def _mantissa_product(left, right):
     return product, error
 
 
-@njit(cache=True, fastmath=False, inline="always")
+@njit(cache=True, nogil=True, fastmath=False, inline="always")
 def _raw_product(left, right):
     """TwoProduct of two finite floats; a non-finite part flags overflow."""
     product = left * right
@@ -83,7 +83,7 @@ def _raw_product(left, right):
     return product, error, math.isfinite(product) and math.isfinite(error)
 
 
-@njit(cache=True, fastmath=False, inline="always")
+@njit(cache=True, nogil=True, fastmath=False, inline="always")
 def _two_sum(left, right):
     """Knuth's TwoSum: ``left + right = total + error`` exactly for finite operands."""
     total = left + right
@@ -91,7 +91,7 @@ def _two_sum(left, right):
     return total, (left - (total - recovered)) + (right - recovered)
 
 
-@njit(cache=True, fastmath=False, inline="always")
+@njit(cache=True, nogil=True, fastmath=False, inline="always")
 def _add_partial(partials, count, value):
     """Shewchuk's grow-expansion step, as ``math.fsum`` takes it: the partials stay exact.
 
@@ -116,7 +116,7 @@ def _add_partial(partials, count, value):
     return kept
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, nogil=True, fastmath=False)
 def _round_partials(partials, count):
     """The correctly rounded sum of non-overlapping partials, as ``math.fsum`` rounds it."""
     if count == 0:
@@ -142,7 +142,7 @@ def _round_partials(partials, count):
     return high
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, nogil=True, fastmath=False)
 def _partials_finite(partials, count):
     for index in range(count):
         if not math.isfinite(partials[index]):
@@ -150,7 +150,7 @@ def _partials_finite(partials, count):
     return True
 
 
-@njit(cache=True, fastmath=False, inline="always")
+@njit(cache=True, nogil=True, fastmath=False, inline="always")
 def _stage_product(pieces, sets, staged, left, right):
     """Stage ``left * right`` exactly as up to two pieces after ``staged``; -1 on overflow.
 
@@ -187,7 +187,7 @@ def _stage_product(pieces, sets, staged, left, right):
     return staged
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, nogil=True, fastmath=False)
 def _merge(big, big_count, tiny, tiny_count):
     """``(S, K, ok)``: both sets of partials as one sum ``S 2^K``, at the scale it needs.
 
@@ -217,7 +217,7 @@ def _merge(big, big_count, tiny, tiny_count):
     return total, -_TINY_SHIFT, True
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def unscaled_exact_sum(weights, values, shift, mode):
     """``(S, K, ok)``: the rows' exact contributions summed and rounded once, in one pass.
 
@@ -276,7 +276,7 @@ def unscaled_exact_sum(weights, values, shift, mode):
     return _merge(big, big_count, tiny, tiny_count)
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def weighted_residual_sum(weights, response, offset, has_offset, alpha, contribution):
     """``(S, K, ok)``: ``sum w (y - o - alpha - t)`` with every residual split exactly, ``S 2^K``.
 
@@ -326,7 +326,7 @@ def weighted_residual_sum(weights, response, offset, has_offset, alpha, contribu
     return _merge(big, big_count, tiny, tiny_count)
 
 
-@njit(cache=True, fastmath=False, inline="always")
+@njit(cache=True, fastmath=False, inline="always", nogil=True)
 def _row_pieces(weight, value, shift, mode):
     """A row's exact contribution as up to four mantissa products and their exponents.
 
@@ -359,7 +359,7 @@ def _row_pieces(weight, value, shift, mode):
     )
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def scaled_exact_sum(weights, values, shift, mode):
     """``(S, K, ok)``: the overflow fallback, every piece scaled by the sum's largest power of two.
 

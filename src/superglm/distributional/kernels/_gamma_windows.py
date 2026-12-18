@@ -56,7 +56,7 @@ _LOG_SMALL_POINT = -708.0
 # at r = x/a (Chernoff), so P's partials to order 2 are 0 in float64.
 _LOG_LARGE_POINT = 709.0
 _LOG_TWO = math.log(2.0)
-_CALLEE_DIGEST = "74fe629b7c4372c1fb8a1471c38d4baa7a66775a6a183ae4167acd0348828e16"
+_CALLEE_DIGEST = "8f69dffe56d037e5df1a3f6c819fd1ec9b44b47e4709b96ace5d23acfc524af1"
 
 
 @dataclass
@@ -139,7 +139,7 @@ def _as_jet(flat, order):
     return (flat[:, 0], flat[:, 1:3], flat[:, 3:6])[: order + 1]
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _log_window_core(near, far, order):
     """Packed two-parameter specialization of the log-tail difference.
 
@@ -164,7 +164,7 @@ def _log_window_core(near, far, order):
     return result
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _quadrature_mix_add(state, term, order):
     """Two-score centered positive mixture, with the shared accumulator's scaling.
 
@@ -217,7 +217,7 @@ def _quadrature_mix_add(state, term, order):
 
 # The generated callee digest invalidates this module's code cache when a
 # shared primitive changes; Numba alone does not track imported callees.
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _quadrature_core(lower, upper, shape, log_scale, order):
     width = math.log1p((upper - lower) / lower)
     log_left = math.log(lower) - log_scale
