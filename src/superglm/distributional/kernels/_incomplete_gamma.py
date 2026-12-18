@@ -80,7 +80,7 @@ from superglm.distributional.kernels._severity_primitives import (
 
 # Digest of the primitives above, stamped by ``tools/generate_severity_families.py``:
 # Numba's on-disk cache keys a compiled caller on its own file only.
-_CALLEE_DIGEST = "5cd32f3a51cbb0fe894696d9a384e1aca3c041a93662447b007fb3ca53b4a778"
+_CALLEE_DIGEST = "67e31d5bbf0f812efa974cf580779e6fd542f1742380a4db21232d8bd55f2f98"
 
 MAX_ORDER = 4
 MAX_TERMS = 100_000
@@ -176,7 +176,7 @@ _SMOOTH = 7 * _N  # log D + log S, or log D + log h
 WORK_SIZE = 8 * _N
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _jet_mul(w, f, g, h, n):
     for r in range(n):
         total = 0.0
@@ -190,7 +190,7 @@ def _jet_mul(w, f, g, h, n):
 jet_mul = _jet_mul
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _jet_inv(w, f, g, n):
     inverse = 1.0 / w[f]
     w[g] = inverse
@@ -202,7 +202,7 @@ def _jet_inv(w, f, g, n):
         w[g + r] = -total * inverse
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _jet_log(w, f, g, n):
     """``g = log f`` by the Euler-operator recurrence ``k g_r f_0 = k f_r - ...``."""
     w[g] = math.log(w[f])
@@ -216,7 +216,7 @@ def _jet_log(w, f, g, n):
         w[g + r] = total / (_DEG[r] * w[f])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _jet_exp(w, f, g, n):
     w[g] = math.exp(w[f])
     for r in range(1, n):
@@ -228,7 +228,7 @@ def _jet_exp(w, f, g, n):
         w[g + r] = total / _DEG[r]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _jet_linear(w, f, h, c0, ca, ce, n):
     """``h = (c0 + ca da + ce e) f``; ``h`` may alias ``f``."""
     for r in range(n - 1, -1, -1):
@@ -240,7 +240,7 @@ def _jet_linear(w, f, h, c0, ca, ce, n):
         w[h + r] = total
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _is_one_to_rounding(w, f, g, h, n):
     """Whether the product ``h = f g`` is one to :data:`_STEP_FACTOR_STOP` in every coefficient.
 
@@ -256,14 +256,14 @@ def _is_one_to_rounding(w, f, g, h, n):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log1mexp(value):
     if value > _LOG_HALF:
         return math.log(-math.expm1(value))
     return math.log1p(-math.exp(value))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_scale(w, f, r):
     """``max |f_p f_q|/|f_0|`` over ``p + q = r``, ``p, q != 0``: the scale of ``r`` in ``log f``."""
     best = 0.0
@@ -275,7 +275,7 @@ def _log_scale(w, f, r):
     return best / abs(w[f])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_prefactor(a, x, k_max, n, w, along_ratio):
     """``log D = a log x - x - lgamma(a + 1)`` on the jet, into ``w[_PRE]``."""
     for r in range(n):
@@ -315,7 +315,7 @@ def _log_prefactor(a, x, k_max, n, w, along_ratio):
         w[_PRE + 4] = -t
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _along_ratio_prefactor(a, x, p0, polygamma, k_max, w):
     """The ``da^k`` coefficients of ``log D`` at fixed ``x/a``.
 
@@ -344,7 +344,7 @@ def _along_ratio_prefactor(a, x, p0, polygamma, k_max, w):
             ) / _FACTORIAL[k]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series_log_sum(a, x, k_max, n, w, along_ratio):
     """``log S`` into ``w[_TMP2]``; returns the term count, or -1 at the cap.
 
@@ -389,7 +389,7 @@ def _series_log_sum(a, x, k_max, n, w, along_ratio):
     return -1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _continued_fraction_log_h(a, x, n, w, along_ratio):
     """``log h`` into ``w[_TMP2]``; returns the iteration count, or -1 at the cap.
 
@@ -476,7 +476,7 @@ def _continued_fraction_log_h(a, x, n, w, along_ratio):
     return -1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _jet_complement(w, a, scaled, n):
     """``log(1 - T)`` into ``w[_TMP2]``, with ``log T`` in ``w[_LOG]``.
 
@@ -492,13 +492,13 @@ def _jet_complement(w, a, scaled, n):
     w[_TMP2] = _log1mexp(w[_LOG])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fill_nan(out):
     for i in range(out.shape[0]):
         out[i] = np.nan
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _lgamma1p(a):
     """``ln Gamma(1 + a)``, relative-accurate as ``a`` goes to zero, where ``1 + a`` rounds."""
     if a >= 0.5:
@@ -512,7 +512,7 @@ def _lgamma1p(a):
     return a * total + a * (1.0 - _EULER) - math.log1p(a)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_power_jet(a, log_x, k_max, n, w, f, along_ratio):
     """Jet of ``L = a log x - ln Gamma(a + 1)`` into ``w[f:]``.
 
@@ -544,7 +544,7 @@ def _log_power_jet(a, log_x, k_max, n, w, f, along_ratio):
             w[f + (j + 1) * (j + 2) // 2 + j] = log_coefficient
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _small_shape_log_q(a, x, k_max, n, w, along_ratio):
     """``log Q`` into ``w[_LOG]``, and ``Q`` into ``w[_TMP1]``, by ``Q = u + v`` for small ``a``.
 
@@ -615,7 +615,7 @@ def _small_shape_log_q(a, x, k_max, n, w, along_ratio):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log_gamma_tail_small_x_jet_into(a, log_x, upper, order, along_ratio, jet, w):
     """:func:`log_gamma_tail_jet_into` at ``x = exp(log_x)`` too small to form, from ``log x``.
 
@@ -645,7 +645,7 @@ def log_gamma_tail_small_x_jet_into(a, log_x, upper, order, along_ratio, jet, w)
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log_gamma_tail_jet_into(a, x, upper, order, along_ratio, jet, w):
     """Taylor coefficients of the log tail into ``jet``; ``False`` (and NaN) off the domain.
 
@@ -718,7 +718,7 @@ def log_gamma_tail_jet_into(a, x, upper, order, along_ratio, jet, w):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log_gamma_tail_scaled_into(a, x, upper, order, out, w):
     """The scaled partials ``x^j d^(i+j) log T/(da^i dx^j)`` into ``out``, packed as the output.
 
@@ -734,14 +734,14 @@ def log_gamma_tail_scaled_into(a, x, upper, order, out, w):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _scale_jet(out, order):
     """The jet's coefficients times ``i! j!``: the scaled partials."""
     for r in range((order + 1) * (order + 2) // 2):
         out[r] *= _FACTORIAL[_A_DEG[r]] * _FACTORIAL[_X_DEG[r]]
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def log_gamma_tail_ratio_scaled_into(a, y, m, upper, order, out, w):
     """:func:`log_gamma_tail_scaled_into` at the point ``x = a (y/m)``, formed here.
 

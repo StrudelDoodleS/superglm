@@ -209,8 +209,24 @@ def _kernel_calls():
         "_operand_exponent_bounds": lambda: kernels._operand_exponent_bounds(dense),
         "_indexed_row_dot": lambda: kernels._indexed_row_dot(table1, table2, idx1, idx2),
         "_csr_weighted_gram": lambda: kernels._csr_weighted_gram(data, indices, indptr, W, 6),
+        "_csr_weighted_gram_channels": lambda: kernels._csr_weighted_gram_channels(
+            data, indices, indptr, np.column_stack((W, Wz)), 0, 2, 6, False
+        ),
         "_csr_weighted_cross": lambda: kernels._csr_weighted_cross(
             data, indices, indptr, other.data, other.indices, other.indptr, W, 6, 4
+        ),
+        "_csr_weighted_cross_channels": lambda: kernels._csr_weighted_cross_channels(
+            data,
+            indices,
+            indptr,
+            other.data,
+            other.indices,
+            other.indptr,
+            np.column_stack((W, Wz)),
+            0,
+            2,
+            6,
+            4,
         ),
         "_weighted_bincount_2d": lambda: kernels._weighted_bincount_2d(idx1, W, dense, n1),
         "_rows_weighted_bincount_2d": lambda: kernels._rows_weighted_bincount_2d(
@@ -228,6 +244,9 @@ def _kernel_calls():
         "_csr_weighted_bincount": lambda: kernels._csr_weighted_bincount(
             data, indices, indptr, 6, idx1, W, n1
         ),
+        "_csr_weighted_bincount_channels": lambda: kernels._csr_weighted_bincount_channels(
+            data, indices, indptr, 6, idx1, np.column_stack((W, Wz)), 0, 2, n1
+        ),
         "_disc_disc_2d_hist": lambda: kernels._disc_disc_2d_hist(idx1, idx2, W, n1, n2),
         "_disc_disc_2d_hist_add": lambda: (
             kernels._disc_disc_2d_hist_add(out := np.zeros((n1, n2)), idx1, idx2, W) or out
@@ -237,6 +256,9 @@ def _kernel_calls():
                 out := np.zeros((n1, n2)), rows_b, idx1, idx2[rows_b], W
             )
             or out
+        ),
+        "_weighted_hist_channels": lambda: kernels._weighted_hist_channels(
+            idx1, idx2, np.column_stack((W, Wz)), 0, 2, n1, n2
         ),
         "_disc_disc_2d_hist_channels": lambda: kernels._disc_disc_2d_hist_channels(
             idx1, idx2, idx2, W, table2, n1, n2
@@ -399,6 +421,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
     from superglm.evaluation import _threshold_kernels
     from superglm.features import _basis_kernels, interaction
     from superglm.reml import _leverage_rows
+    from superglm.solvers import _exact_sums
 
     declared_modules = [
         importlib.import_module(f"{_declared.__name__}.{module.name}")
@@ -424,21 +447,21 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
         + _basis_kernels._POOLED_ROW_KERNELS
         + _joint_tables._POOLED_ROW_KERNELS
         + _threshold_kernels._POOLED_ROW_KERNELS
+        + _exact_sums._POOLED_ROW_KERNELS
     )
-    pooled = {id(kernel) for kernel in pooled_kernels}
     for kernel in pooled_kernels:
         assert kernel.targetoptions.get("nogil") is True
         assert not kernel.targetoptions.get("parallel")
-    released = {
+    # Every loaded compiled kernel releases the GIL so worker threads never
+    # stall behind a stray GIL-holding helper, and none starts Numba's own threads.
+    holding_gil = {
         f"{module.__name__}.{name}"
         for module in list(sys.modules.values())
         if module is not None and module.__name__.startswith("superglm")
         for name, value in list(vars(module).items())
-        if type(value).__name__ == "CPUDispatcher"
-        and value.targetoptions.get("nogil")
-        and id(value) not in pooled
+        if type(value).__name__ == "CPUDispatcher" and not value.targetoptions.get("nogil")
     }
-    assert not released
+    assert not holding_gil
     # One parallelism level: no kernel starts numba's own threads (SuperLSS's
     # row kernels and Gram block queues run on the worker pool).
     parallel = {

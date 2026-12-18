@@ -204,7 +204,9 @@ class DiscretizedSSPGroupMatrix:
             )
             return gram, cast(NDArray, xtw), cast(NDArray, xtwz)
         if _bin_sums is None:
-            W_agg, Wz_agg = _fused_bincount_2(self.bin_idx, _native(W), _native(Wz), self.n_bins)
+            W_agg, Wz_agg = _fused_bincount_2(
+                _native(self.bin_idx), _native(W), _native(Wz), self.n_bins
+            )
         else:
             W_agg = Wz_agg = _bin_sums
         if self.B_unique.dtype != np.float64 or self.R_inv.dtype != np.float64:
@@ -270,7 +272,9 @@ class DiscretizedSCOPGroupMatrix:
         return self.B_scop_unique.T @ (self.B_scop_unique * W_agg[:, None])
 
     def gram_rmatvec(self, W: NDArray, Wz: NDArray) -> tuple[NDArray, NDArray, NDArray]:
-        W_agg, Wz_agg = _fused_bincount_2(self.bin_idx, _native(W), _native(Wz), self.n_bins)
+        W_agg, Wz_agg = _fused_bincount_2(
+            _native(self.bin_idx), _native(W), _native(Wz), self.n_bins
+        )
         BtW_agg = self.B_scop_unique.T @ W_agg
         BtWz_agg = self.B_scop_unique.T @ Wz_agg
         BtWB = self.B_scop_unique.T @ (self.B_scop_unique * W_agg[:, None])
@@ -426,7 +430,7 @@ class DiscretizedSplineCategoricalGroupMatrix:
     def gram_rmatvec(self, W: NDArray, Wz: NDArray) -> tuple[NDArray, NDArray, NDArray]:
         if self.row_idx.size:
             W_agg, Wz_agg = _fused_bincount_2(
-                self.bin_idx_level,
+                _native(self.bin_idx_level),
                 _native(W[self.row_idx]),
                 _native(Wz[self.row_idx]),
                 self.n_bins,
@@ -643,7 +647,9 @@ class DiscretizedTensorGroupMatrix(DiscretizedSSPGroupMatrix):
         return G_K1K1_K2K2.reshape(K1, K1, K2, K2).transpose(0, 2, 1, 3).reshape(K1 * K2, K1 * K2)
 
     def gram(self, W: NDArray, *, _support: NDArray | None = None) -> NDArray:
-        w_grid = _disc_disc_2d_hist(self.idx1, self.idx2, _native(W), self.n_bins1, self.n_bins2)
+        w_grid = _disc_disc_2d_hist(
+            _native(self.idx1), _native(self.idx2), _native(W), self.n_bins1, self.n_bins2
+        )
         G_raw = self._factored_gram_raw(w_grid)
         return self.R_inv.T @ G_raw @ self.R_inv
 
@@ -696,7 +702,9 @@ class DiscretizedTensorGroupMatrix(DiscretizedSSPGroupMatrix):
 
     def rmatvec(self, w: NDArray) -> NDArray:
         B1, B2 = self.B1_unique_t, self.B2_unique_t
-        w_grid = _disc_disc_2d_hist(self.idx1, self.idx2, _native(w), self.n_bins1, self.n_bins2)
+        w_grid = _disc_disc_2d_hist(
+            _native(self.idx1), _native(self.idx2), _native(w), self.n_bins1, self.n_bins2
+        )
         return self.R_inv.T @ (B1.T @ w_grid @ B2).ravel()
 
     def row_subset(self, idx: NDArray) -> DiscretizedTensorGroupMatrix:

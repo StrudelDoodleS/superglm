@@ -27,6 +27,7 @@ from ._group_matrix_kernels import (
     _disc_disc_2d_hist,
     _disc_disc_2d_hist_add,
     _disc_disc_2d_hist_channels,
+    _ensure_disc_channels_compiled,
     _float64_operand_exponent_bounds,
     _fused_2d_bincount_2,
     _gather_cell_order,
@@ -1621,7 +1622,7 @@ def _safe_support_projection(
 ) -> NDArray:
     """Compute ``B @ R`` with portable exact cancellation recovery on extreme-range factors."""
     if not (_is_native_float64(B) and _is_native_float64(R)):
-        return B @ R
+        return np.dot(B, R)
     if B.size == 0 or R.size == 0:
         return np.zeros((B.shape[0], R.shape[1]), dtype=np.float64)
     if (
@@ -1632,7 +1633,7 @@ def _safe_support_projection(
         and r_cross_bounds[0] >= -128
         and r_cross_bounds[1] <= 128
     ):
-        return B @ R
+        return np.dot(B, R)
     b_lo, b_hi = (
         _operand_exponent_bounds(_collapse_broadcast(B)) if b_raw_bounds is None else b_raw_bounds
     )
@@ -1640,12 +1641,12 @@ def _safe_support_projection(
         _operand_exponent_bounds(_collapse_broadcast(R)) if r_raw_bounds is None else r_raw_bounds
     )
     if _has_nonfinite(B, b_lo, b_hi) or _has_nonfinite(R, r_lo, r_hi):
-        return B @ R
+        return np.dot(B, R)
     if (b_lo == 0 and b_hi == 0) or (r_lo == 0 and r_hi == 0):
         return np.zeros((B.shape[0], R.shape[1]), dtype=np.float64)
     k_bits = (max(1, B.shape[1]) - 1).bit_length()
     if b_lo >= -128 and b_hi + k_bits <= 128 and r_lo >= -128 and r_hi <= 128:
-        return B @ R
+        return np.dot(B, R)
     m_s, e_s = _safe_support_mantissa_exp(
         B,
         R,
@@ -2679,9 +2680,9 @@ def _contract_raw_joint(
     if nonfinite:
         raw = np.dot(np.dot(B_i.T, H), B_j)
         if R_i is not None:
-            raw = R_i.T @ raw
+            raw = np.dot(R_i.T, raw)
         if R_j is not None:
-            raw = raw @ R_j
+            raw = np.dot(raw, R_j)
         return raw
     p_i = B_i.shape[1] if R_i is None else R_i.shape[1]
     p_j = B_j.shape[1] if R_j is None else R_j.shape[1]
@@ -2731,9 +2732,9 @@ def _contract_raw_joint(
     if overflow_safe and underflow_safe and raw_scratch_small:
         raw = np.dot(np.dot(B_i.T, H), B_j)
         if R_i is not None:
-            raw = R_i.T @ raw
+            raw = np.dot(R_i.T, raw)
         if R_j is not None:
-            raw = raw @ R_j
+            raw = np.dot(raw, R_j)
         if R_i is None and R_j is None:
             return raw
         raw_abs = _abs_mat_mul(_abs_mat_mul(B_i, H, trans_a=True), B_j)
@@ -2816,7 +2817,7 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
                 rj_raw_bounds=None if sb is None else sb(gm_j.R_inv)[0],
             )
         raw = np.dot(np.dot(gm_i.B_unique.T, H), gm_j.B_unique)
-        return gm_i.R_inv.T @ raw @ gm_j.R_inv
+        return np.dot(np.dot(gm_i.R_inv.T, raw), gm_j.R_inv)
     disc, level = (gm_i, gm_j) if kind == "level" else (gm_j, gm_i)
     if (
         _is_native_float64(disc.B_unique)
@@ -2839,7 +2840,7 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
         )
     else:
         raw = np.dot(np.dot(disc.B_unique.T, H), level.B_unique)
-        result = disc.R_inv.T @ raw @ level.R_inv
+        result = np.dot(np.dot(disc.R_inv.T, raw), level.R_inv)
     return result if kind == "level" else result.T
 
 
@@ -3188,7 +3189,7 @@ class _BlockWeightCache:
 
         def form() -> NDArray:
             t0 = perf_counter() if self._profile is not None else 0.0
-            hist = _disc_disc_2d_hist(idx_a, idx_b, _native(W), n_a, n_b)
+            hist = _disc_disc_2d_hist(_native(idx_a), _native(idx_b), _native(W), n_a, n_b)
             _profile_elapsed(self._profile, "block_hist2d_s", t0)
             _profile_count(self._profile, "block_hist2d_builds")
             return hist
@@ -3236,7 +3237,7 @@ class _BlockWeightCache:
             W,
             n_a,
             n_b,
-            lambda: _disc_disc_2d_hist(idx_a, idx_b, _native(W), n_a, n_b),
+            lambda: _disc_disc_2d_hist(_native(idx_a), _native(idx_b), _native(W), n_a, n_b),
         )
         return np.ascontiguousarray(hist.T) if transposed else hist
 
@@ -3400,7 +3401,9 @@ def _agg_by_bin(
             W,
             n_bins,
             gm.n_levels,
-            lambda: _cat_weighted_bincount(gm.codes, bin_idx, _native(W), n_bins, gm.n_levels),
+            lambda: _cat_weighted_bincount(
+                _native(gm.codes), _native(bin_idx), _native(W), n_bins, gm.n_levels
+            ),
         )
     if isinstance(gm, SparseGroupMatrix):
         return _csr_weighted_bincount(
@@ -3408,7 +3411,7 @@ def _agg_by_bin(
             gm.M.indices,
             gm.M.indptr,
             gm.M.shape[1],
-            bin_idx,
+            _native(bin_idx),
             W,
             n_bins,
         )
@@ -3424,9 +3427,11 @@ def _agg_by_bin(
             ("csr_bins", id(data), id(indices), id(indptr), id(bin_idx), int(n_bins)),
             (data, indices, indptr, bin_idx),
             int(n_bins) * gm._p_b,
-            lambda: _csr_weighted_bincount(data, indices, indptr, gm._p_b, bin_idx, W, n_bins),
+            lambda: _csr_weighted_bincount(
+                data, indices, indptr, gm._p_b, _native(bin_idx), W, n_bins
+            ),
             lambda block, start, width: _csr_weighted_bincount_channels(
-                data, indices, indptr, gm._p_b, bin_idx, block, start, width, n_bins
+                data, indices, indptr, gm._p_b, _native(bin_idx), block, start, width, n_bins
             ),
         )
         return B_agg @ gm.R_inv
@@ -3447,7 +3452,7 @@ def _agg_by_bin(
             gm._indices,
             gm._indptr,
             gm._p_b,
-            bin_idx[rows],
+            _native(bin_idx[rows]),
             W[rows],
             n_bins,
         )
@@ -3456,8 +3461,8 @@ def _agg_by_bin(
         n_cells = n_bins * gm.n_bins
         if n_cells <= _MAX_DISC_DISC_HIST_CELLS:
             weight_grid = _disc_disc_2d_hist(
-                bin_idx,
-                gm.bin_idx,
+                _native(bin_idx),
+                _native(gm.bin_idx),
                 _native(W),
                 n_bins,
                 gm.n_bins,
@@ -3468,8 +3473,8 @@ def _agg_by_bin(
         n_cells = n_bins * gm.n_bins
         if n_cells <= _MAX_DISC_DISC_HIST_CELLS:
             weight_grid = _disc_disc_2d_hist(
-                bin_idx,
-                gm.bin_idx,
+                _native(bin_idx),
+                _native(gm.bin_idx),
                 _native(W),
                 n_bins,
                 gm.n_bins,
@@ -3479,7 +3484,7 @@ def _agg_by_bin(
     if isinstance(gm, FactorSmoothGroupMatrix):
         return _aggregate_group_matrix_columns(gm, bin_idx, W, n_bins)
     X = gm.toarray()
-    return _weighted_bincount_2d(bin_idx, _native(W), _native(X), n_bins)
+    return _weighted_bincount_2d(_native(bin_idx), _native(W), _native(X), n_bins)
 
 
 def _aggregate_group_matrix_columns(
@@ -3515,7 +3520,9 @@ def _cross_gram_tensor_tensor(
     the same B1_unique, B2_unique, idx1, idx2 but have different R_inv.
     """
     if cache is None:
-        w_grid = _disc_disc_2d_hist(gm_i.idx1, gm_i.idx2, _native(W), gm_i.n_bins1, gm_i.n_bins2)
+        w_grid = _disc_disc_2d_hist(
+            _native(gm_i.idx1), _native(gm_i.idx2), _native(W), gm_i.n_bins1, gm_i.n_bins2
+        )
     else:
         cache.release_channel_buffers()
         w_grid = cache.tensor_w_grid(gm_i, W)
@@ -3751,9 +3758,7 @@ def _tensor_channel_histogram(
         if raw and chan._current_raw_channels() is None:
             continue
         if not raw:
-            H = _disc_disc_2d_hist_channels(
-                grid.idx1, grid.idx2, chan.bin_idx, W, chan.B_unique, n1, n2
-            )
+            H = _call_disc_channels(grid.idx1, grid.idx2, chan.bin_idx, W, chan.B_unique, n1, n2)
             return H, chan.R_inv
         assert band is not None
         ptr, order = grid.cell_csr() if cache is None else cache.cell_csr(grid)
@@ -3893,6 +3898,28 @@ def _cross_gram_tensor_tensor_channels(
     return result
 
 
+def _call_disc_channels(
+    bin_idx_i: NDArray,
+    bin_idx_j: NDArray,
+    chan_idx: NDArray,
+    W: NDArray,
+    chan_vals: NDArray,
+    n_bins_i: int,
+    n_bins_j: int,
+) -> NDArray:
+    """Normalize index/channel operands to match the closed ``_disc_disc_2d_hist_channels`` signature."""
+    _ensure_disc_channels_compiled()
+    return _disc_disc_2d_hist_channels(
+        np.ascontiguousarray(bin_idx_i, dtype=np.intp),
+        np.ascontiguousarray(bin_idx_j, dtype=np.intp),
+        np.ascontiguousarray(chan_idx, dtype=np.intp),
+        np.asarray(W, dtype=np.float64),
+        np.asarray(chan_vals, dtype=np.float64),
+        int(n_bins_i),
+        int(n_bins_j),
+    )
+
+
 def _cross_gram_tensor_main(
     gm_tensor: DiscretizedTensorGroupMatrix,
     gm_main: DiscretizedSSPGroupMatrix,
@@ -3920,7 +3947,7 @@ def _cross_gram_tensor_main(
     n_cells = n_cells_b2 if channel_over_b2 else n_cells_b1
     if n_cells <= _MAX_DISC_DISC_CHANNEL_HIST_CELLS:
         if not channel_over_b2:
-            H_flat = _disc_disc_2d_hist_channels(
+            H_flat = _call_disc_channels(
                 gm_main.bin_idx,
                 gm_tensor.idx2,
                 gm_tensor.idx1,
@@ -3937,7 +3964,7 @@ def _cross_gram_tensor_main(
                 result_raw[:, j1 * K2 : (j1 + 1) * K2] = tmp_3d[:, :, j1] @ B2
             return (result_raw if R_main is None else R_main.T @ result_raw) @ gm_tensor.R_inv
 
-        H_flat = _disc_disc_2d_hist_channels(
+        H_flat = _call_disc_channels(
             gm_main.bin_idx,
             gm_tensor.idx1,
             gm_tensor.idx2,
@@ -3959,8 +3986,8 @@ def _cross_gram_tensor_main(
         for j1 in range(K1):
             w_col = W * B1[gm_tensor.idx1, j1]
             H = _disc_disc_2d_hist(
-                gm_main.bin_idx,
-                gm_tensor.idx2,
+                _native(gm_main.bin_idx),
+                _native(gm_tensor.idx2),
                 _native(w_col),
                 gm_main.n_bins,
                 gm_tensor.n_bins2,
@@ -3973,8 +4000,8 @@ def _cross_gram_tensor_main(
         w_col = W * B2[gm_tensor.idx2, j2]
         # 2D histogram: (n_bins_main, n_bins1)
         H = _disc_disc_2d_hist(
-            gm_main.bin_idx,
-            gm_tensor.idx1,
+            _native(gm_main.bin_idx),
+            _native(gm_tensor.idx1),
             _native(w_col),
             gm_main.n_bins,
             gm_tensor.n_bins1,
@@ -4021,8 +4048,8 @@ def _cross_gram_tensor_own_margin(
     result_raw = np.empty((K_main_raw, K1 * K2), dtype=np.float64)
     if cache is None:
         w_grid = _disc_disc_2d_hist(
-            gm_tensor.idx1,
-            gm_tensor.idx2,
+            _native(gm_tensor.idx1),
+            _native(gm_tensor.idx2),
             _native(W),
             gm_tensor.n_bins1,
             gm_tensor.n_bins2,
@@ -4154,7 +4181,9 @@ def _cross_gram_tensor_spline_categorical(
             for j2 in range(K2):
                 if channels is None:
                     w_col = W_rows * B2[idx2, j2]
-                    H = _disc_disc_2d_hist(idx1, bin_cat, _native(w_col), gm_tensor.n_bins1, n_cat)
+                    H = _disc_disc_2d_hist(
+                        _native(idx1), _native(bin_cat), _native(w_col), gm_tensor.n_bins1, n_cat
+                    )
                 else:
                     H = channels[j2]
                 result_raw[j2::K2, :] = B1.T @ H @ gm_spline_cat.B_unique
@@ -4181,7 +4210,7 @@ def _cross_gram_tensor_spline_categorical(
                 for j2 in range(K2):
                     w_col = W_rows[start:stop] * B2[idx2[start:stop], j2]
                     agg[j2] += _weighted_bincount_2d(
-                        idx1_chunk, _native(w_col), _native(block), gm_tensor.n_bins1
+                        _native(idx1_chunk), _native(w_col), _native(block), gm_tensor.n_bins1
                     )
                 del block  # next expansion is evaluated before the rebind
             for j2 in range(K2):
@@ -4201,7 +4230,10 @@ def _cross_gram_tensor_spline_categorical(
                     block = _expand_support_rows(columns, bin_cat[start:stop])
                     w_col = W_rows[start:stop] * B2[idx2[start:stop], j2]
                     channel += _weighted_bincount_2d(
-                        idx1[start:stop], _native(w_col), _native(block), gm_tensor.n_bins1
+                        _native(idx1[start:stop]),
+                        _native(w_col),
+                        _native(block),
+                        gm_tensor.n_bins1,
                     )
                     del block
                 result_raw[j2::K2, first:last] = B1.T @ channel
@@ -4214,7 +4246,7 @@ def _cross_gram_tensor_spline_categorical(
             gm_spline_cat._indices,
             gm_spline_cat._indptr,
             K_cat,
-            idx1,
+            _native(idx1),
             w_col,
             gm_tensor.n_bins1,
         )
@@ -4274,7 +4306,10 @@ def _chunked_support_bincount_2d(
         stop = min(start + chunk, n_rows)
         block = _expand_support_rows(B_unique, support_idx[start:stop])
         out += _weighted_bincount_2d(
-            bin_idx[start:stop], _native(weights[start:stop]), _native(block), int(n_bins)
+            _native(bin_idx[start:stop]),
+            _native(weights[start:stop]),
+            _native(block),
+            int(n_bins),
         )
         # The next expansion is evaluated before the name is rebound, so
         # without this the ceiling is 2x the budget.
@@ -4503,7 +4538,7 @@ def _cross_gram_categorical_spline_categorical(
         gm_spline_cat._indices,
         gm_spline_cat._indptr,
         gm_spline_cat._p_b,
-        gm_cat.codes[gm_spline_cat.row_idx],
+        _native(gm_cat.codes[gm_spline_cat.row_idx]),
         W[gm_spline_cat.row_idx],
         gm_cat.n_levels + 1,
     )
@@ -4542,8 +4577,8 @@ def _cross_gram_spline_categorical_spline_categorical(
         if i_discrete and j_discrete:
             if gm_i.n_bins * gm_j.n_bins <= _MAX_DISC_DISC_HIST_CELLS:
                 H = _disc_disc_2d_hist(
-                    gm_i.bin_idx_level,
-                    gm_j.bin_idx_level,
+                    _native(gm_i.bin_idx_level),
+                    _native(gm_j.bin_idx_level),
                     _native(W[rows]),
                     gm_i.n_bins,
                     gm_j.n_bins,
@@ -4579,8 +4614,8 @@ def _cross_gram_spline_categorical_spline_categorical(
     if i_discrete and j_discrete:
         if gm_i.n_bins * gm_j.n_bins <= _MAX_DISC_DISC_HIST_CELLS:
             H = _disc_disc_2d_hist(
-                gm_i.bin_idx_level[pos_i],
-                gm_j.bin_idx_level[pos_j],
+                _native(gm_i.bin_idx_level[pos_i]),
+                _native(gm_j.bin_idx_level[pos_j]),
                 _native(W[common_rows]),
                 gm_i.n_bins,
                 gm_j.n_bins,
@@ -4629,8 +4664,8 @@ def _cross_gram_discrete_spline_categorical(
     if n_joint > _MAX_DISC_DISC_HIST_CELLS:
         return None
     H = _disc_disc_2d_hist(
-        gm_disc.bin_idx[rows],
-        gm_spline_cat.bin_idx_level,
+        _native(gm_disc.bin_idx[rows]),
+        _native(gm_spline_cat.bin_idx_level),
         _native(W[rows]),
         gm_disc.n_bins,
         gm_spline_cat.n_bins,
@@ -5391,7 +5426,9 @@ def _cross_gram(
                 _profile_count(profile, "block_cross_disc_disc_rows_calls")
             else:
                 W_2d = (
-                    _disc_disc_2d_hist(gm_i.bin_idx, gm_j.bin_idx, _native(W), n_i, n_j)
+                    _disc_disc_2d_hist(
+                        _native(gm_i.bin_idx), _native(gm_j.bin_idx), _native(W), n_i, n_j
+                    )
                     if cache is None
                     else cache.disc_disc_hist(gm_i.bin_idx, gm_j.bin_idx, W, n_i, n_j)
                 )
@@ -5553,7 +5590,7 @@ def _cross_gram(
             gm_i.n_levels,
             gm_j.n_levels,
             lambda: _cat_cat_weighted_crosstab(
-                gm_i.codes, gm_j.codes, _native(W), gm_i.n_levels, gm_j.n_levels
+                _native(gm_i.codes), _native(gm_j.codes), _native(W), gm_i.n_levels, gm_j.n_levels
             ),
         )
         _profile_elapsed(profile, "block_cross_cat_cat_s", t0)

@@ -16,7 +16,7 @@ import numpy.random
 from numba import njit  # type: ignore[import-untyped]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _coded_rows(
     out,
     codes,
@@ -47,7 +47,7 @@ def _coded_rows(
                 out[row, column + level] = 1.0 - center[column + level]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sparse_rows(out, column, indptr, indices, data, basis, lo, hi, center):  # pragma: no cover
     """Rows ``lo:hi`` of ``B @ basis`` from ``B``'s CSR arrays, entries in stored order, less the centre."""
     width = basis.shape[1]
@@ -63,7 +63,7 @@ def _sparse_rows(out, column, indptr, indices, data, basis, lo, hi, center):  # 
             out[row, column + j] -= center[column + j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _segment_means(rows, a, bounds, reference, total, means):  # pragma: no cover - compiled
     """Each segment's mean ``x_ref + sum_r a_r (x_r - x_ref) / W`` (0 where ``W == 0``) into ``means``."""
     width = rows.shape[1]
@@ -81,7 +81,7 @@ def _segment_means(rows, a, bounds, reference, total, means):  # pragma: no cove
             means[segment, j] = rows[ref, j] + means[segment, j] / total[segment]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _center_rows(
     rows, weighted, split, a, error, bounds, means, absolute, sums, negative
 ):  # pragma: no cover - compiled
@@ -131,7 +131,7 @@ def _center_rows(
     return positive, negative_count
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _shifted_sums(rows, a, reference, out):  # pragma: no cover - compiled
     """``out += sum_r a_r (x_r - x_ref)`` over the rows, left to right, skipping zero weights."""
     width = rows.shape[1]
@@ -154,7 +154,7 @@ def _shifted_sums(rows, a, reference, out):  # pragma: no cover - compiled
 # pair, never formed as the leaf total less ``Y_j``.  A sum of weights meets one
 # of its two factors before the other, as a row's ``(a d_j) d_k`` does: the
 # product of two means underflows where the entry itself does not.
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _pair_sums(own, bounds, spare, a, error, weighted, sums):  # pragma: no cover - compiled
     """Add each row of a chunk to its pair's sums: one entry a row.
 
@@ -181,7 +181,7 @@ def _pair_sums(own, bounds, spare, a, error, weighted, sums):  # pragma: no cove
                 sums[pair, width + 2] -= weight
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _other_sums(sums, spare, count, width, rest, carry):  # pragma: no cover - compiled
     """``rest[t] = spare + sum_{s != t} sums[s]`` over the first ``count`` rows and ``width`` columns.
 
@@ -203,7 +203,7 @@ def _other_sums(sums, spare, count, width, rest, carry):  # pragma: no cover - c
             carry[j] += sums[t, j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _center_pairs(
     sums, pair_bounds, spare, column, mean, deviation, mass, out
 ):  # pragma: no cover - compiled
@@ -236,7 +236,7 @@ def _center_pairs(
                 deviation[t, j] = u * sums[t, width + j] - m * other[width + j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _pair_block(
     pair_bounds, spare, column, mean, weight, offset, out
 ):  # pragma: no cover - compiled
@@ -272,7 +272,7 @@ def _pair_block(
             before += wj
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _crossed_blocks(
     bounds, a, own_x, bounds_x, column_x, mean_x, own_y, bounds_y, column_y, mean_y, offset, out
 ):  # pragma: no cover - compiled
@@ -323,7 +323,7 @@ def _crossed_blocks(
                 out[row_y, offset + row_x] += value
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _absent_levels(absent, shift, piece, width, out):  # pragma: no cover - compiled
     """Add to ``out`` a piece's scatter on the indicator columns none of its rows takes.
 
@@ -342,7 +342,7 @@ def _absent_levels(absent, shift, piece, width, out):  # pragma: no cover - comp
                 out[t, width + i] += value * shift[i]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _first_distinct_level_rows(
     data, indices, indptr, codes, weights, n_levels, cap
 ):  # pragma: no cover
@@ -383,7 +383,7 @@ def _first_distinct_level_rows(
     return count, first
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _first_distinct_level_bins(bins, codes, weights, n_levels, cap):  # pragma: no cover
     """``_first_distinct_level_rows`` for a discrete term, whose distinct rows are its bins."""
     width = max(cap, 1)
@@ -407,7 +407,7 @@ def _first_distinct_level_bins(bins, codes, weights, n_levels, cap):  # pragma: 
     return count, first
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _distinct_level_rows(data, indices, indptr, starts, weights, cap):  # pragma: no cover
     """Each level's count of distinct basis rows of positive weight, stopped at ``cap``.
 
@@ -450,7 +450,7 @@ def _distinct_level_rows(data, indices, indptr, starts, weights, cap):  # pragma
 # Entry-by-entry updates of a 2-D block for the FactorSmooth kernels: numba
 # compiles array expressions and sliced assignments into costly broadcasting
 # loops, and these give the same operations in the same order, bit for bit.
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _assign(target, source):  # pragma: no cover - compiled
     """``target[:] = source``."""
     for i in range(target.shape[0]):
@@ -458,7 +458,7 @@ def _assign(target, source):  # pragma: no cover - compiled
             target[i, j] = source[i, j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _add(target, source):  # pragma: no cover - compiled
     """``target += source``."""
     for i in range(target.shape[0]):
@@ -466,7 +466,7 @@ def _add(target, source):  # pragma: no cover - compiled
             target[i, j] += source[i, j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _add_scaled(target, factor, source):  # pragma: no cover - compiled
     """``target += factor * source``."""
     for i in range(target.shape[0]):
@@ -474,7 +474,7 @@ def _add_scaled(target, factor, source):  # pragma: no cover - compiled
             target[i, j] += factor * source[i, j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _absolute(A):  # pragma: no cover - compiled
     """``np.abs(A)`` of a 2-D block, without compiling the ufunc."""
     out = np.empty_like(A)

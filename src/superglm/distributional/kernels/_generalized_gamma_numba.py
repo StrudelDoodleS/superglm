@@ -26,7 +26,7 @@ from superglm.distributional.kernels._tweedie_numba import _digamma_positive
 
 # Digest of the compiled callee above, stamped by ``tools/generate_severity_families.py``:
 # Numba's on-disk cache keys a compiled caller on its own file only.
-_CALLEE_DIGEST = "4eae5ae0add65ab2f88b8b9f7ad2466fcf605ce46e6a7588e1db21207c7245d7"
+_CALLEE_DIGEST = "79f0412b4868010bba032fde6f924eb5b5dd6dd1279481829cf155a3cb20f352"
 
 # Int64 values, not Python ints: numba would type each Python int constant as its own literal.
 KERNEL_OK = np.int64(0)
@@ -85,7 +85,7 @@ _NO_SCORE = (0.0, 0.0, 0.0)
 _NO_HESSIAN = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _u_series(u, order):
     """``(R2, E1, T3, U2, T3')`` for ``|u| < 1`` by Horner's rule in ``u``, only what ``order`` reads."""
     last = _U_SERIES_TERMS - 1
@@ -113,7 +113,7 @@ def _u_series(u, order):
     return r2, e1, t3, u2, t3d
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _l_series(v):
     """``(L1, L1', L2)`` for ``|v| < 1/4`` by Horner's rule in ``v``."""
     last = _V_SERIES_TERMS - 1
@@ -127,7 +127,7 @@ def _l_series(v):
     return l1, l1d, l2
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _m3_series(t2):
     """``(A(t2), B(t2))``, the atanh series of ``M3`` and of its derivative, by Horner's rule in ``t2``."""
     last = _M3_SERIES_TERMS - 1
@@ -139,7 +139,7 @@ def _m3_series(t2):
     return a, b
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _all_finite(values):
     for value in values:
         if not math.isfinite(value):
@@ -147,7 +147,7 @@ def _all_finite(values):
     return True
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _stirling_d2_series(x):
     """The Bernoulli series for ``trigamma(x) - 1/x - 1/(2x^2)``, valid for ``x >= 8``."""
     inv = 1.0 / x
@@ -160,7 +160,7 @@ def _stirling_d2_series(x):
     return acc
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _stirling_triplet(x):
     """``(S(x), S'(x), S''(x))`` of the Stirling remainder; series for ``x >= 8``.
 
@@ -191,7 +191,7 @@ def _stirling_triplet(x):
     return s0, s1, _stirling_d2_series(x + _STIRLING_SWITCH) + steps
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _shape_terms(q):
     """``(k, S(k), S'(k), S''(k), s0, k^2 S'(k), k^3 S''(k))``, including ``Q = 0``.
 
@@ -206,7 +206,7 @@ def _shape_terms(q):
     return k, s0k, s1k, s2k, s0k, k * k * s1k, k * k * k * s2k
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _u_channels(u, e, order):
     """``(R2, E1, T3, U2, T3')`` of ``u = Q w``; inside the series, only what ``order`` reads."""
     if abs(u) < _U_SERIES_RADIUS:
@@ -223,7 +223,7 @@ def _u_channels(u, e, order):
     )
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _dekker_split(x):
     """``x = high + low`` with 26 significant bits in each part."""
     c = _DEKKER_FACTOR * x
@@ -231,7 +231,7 @@ def _dekker_split(x):
     return high, x - high
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _one_plus_product(a, b):
     """``1 + a b`` with one rounding where ``fl(a b)`` lies in ``[-1, -1/2]``, else ``1 + fl(a b)``.
 
@@ -251,7 +251,7 @@ def _one_plus_product(a, b):
     return (1.0 + math.ldexp(head, exponent)) + math.ldexp(tail, exponent)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _log_mean_loading(sigma, q, k, s0k, s1k, s2k):
     """``(log C, C_sigma, C_Q, C_sigma_sigma, C_sigma_Q, C_QQ)``, with their ``Q = 0`` limits.
 
@@ -317,7 +317,7 @@ def _log_mean_loading(sigma, q, k, s0k, s1k, s2k):
     return logc, c_s, c_q, c_ss, c_sq, c_qq
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _location_row(y, mu, sigma, log_sigma, q, m, s0, k2s1, k3s2, order):
     """``(valid, optimizing, score, hessian)`` of one ``(mu, sigma, Q)`` row, unit carrier left out."""
     w = (math.log(y) - mu) / sigma
@@ -354,7 +354,7 @@ def _location_row(y, mu, sigma, log_sigma, q, m, s0, k2s1, k3s2, order):
     return valid, optimizing, score, hessian
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _mean_chain(me, score, hessian, c_s, c_q, c_ss, c_sq, c_qq, order):
     """Score and packed Hessian in ``(m, sigma, Q)`` through ``mu = log m - log C``."""
     s_mu, s_sig, s_q = score
@@ -372,7 +372,7 @@ def _mean_chain(me, score, hessian, c_s, c_q, c_ss, c_sq, c_qq, order):
     )
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def distinct_pairs(first_key, second_key, limit):
     """``(count, rows, inverse)``: the first row of each distinct bit pattern of ``(first, second)``.
 
@@ -418,7 +418,7 @@ def distinct_pairs(first_key, second_key, limit):
     return count, rows[:count], inverse
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _loading_slot(bits, stamp, keys, generation):
     """``(slot, found)``: where ``bits`` sits in the live table, or the empty slot it would take."""
     slot = np.int64((np.uint64(bits) * _HASH_MULTIPLIER) >> _HASH_SHIFT)
@@ -609,7 +609,7 @@ def mean_direction_rows(
     return KERNEL_OK, np.int64(-1)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _stirling_remainder(x):
     """``S(x)`` alone, as :func:`_stirling_triplet`."""
     if x < _STIRLING_SWITCH:

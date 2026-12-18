@@ -68,7 +68,7 @@ _BERNOULLI = (
 # Keep these two small special-function dependencies in this module.  Numba's
 # on-disk cache does not invalidate a cached caller when an imported compiled
 # callee changes in another file.
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _digamma_positive(value: float) -> float:
     """Return digamma(value) for a finite positive scalar."""
     if not math.isfinite(value) or value <= 0.0:
@@ -99,7 +99,7 @@ def _digamma_positive(value: float) -> float:
     return result + math.log(x) - 0.5 * inverse - correction
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _digamma_trigamma_positive(value: float) -> tuple[float, float]:
     """Return digamma(value) and trigamma(value) with one recurrence."""
     if not math.isfinite(value) or value <= 0.0:
@@ -157,7 +157,7 @@ def _digamma_trigamma_positive(value: float) -> tuple[float, float]:
     return digamma, trigamma_result + trigamma_tail
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _compensated_add(total: float, correction: float, value: float) -> tuple[float, float]:
     updated = total + value
     if abs(total) >= abs(value):
@@ -167,14 +167,14 @@ def _compensated_add(total: float, correction: float, value: float) -> tuple[flo
     return updated, correction
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sum2(first: float, second: float) -> float:
     total, correction = _compensated_add(0.0, 0.0, first)
     total, correction = _compensated_add(total, correction, second)
     return total + correction
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sum3(first: float, second: float, third: float) -> float:
     total, correction = _compensated_add(0.0, 0.0, first)
     total, correction = _compensated_add(total, correction, second)
@@ -182,7 +182,7 @@ def _sum3(first: float, second: float, third: float) -> float:
     return total + correction
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _bernoulli_polynomial(order: int, value: float) -> float:
     total = 0.0
     correction = 0.0
@@ -195,7 +195,7 @@ def _bernoulli_polynomial(order: int, value: float) -> float:
     return total + correction
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fill_log_gamma_increment_coefficients(alpha: float, coefficients: NDArray[np.float64]) -> None:
     for order in range(1, 11):
         sign = 1.0 if order % 2 == 1 else -1.0
@@ -206,7 +206,7 @@ def _fill_log_gamma_increment_coefficients(alpha: float, coefficients: NDArray[n
         )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_gamma_increment(
     x: float,
     alpha: float,
@@ -236,7 +236,7 @@ def _log_gamma_increment(
     return alpha * math.log(x) + correction
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_adjacent_ratio(
     j: _Int,
     zeta: float,
@@ -247,7 +247,7 @@ def _log_adjacent_ratio(
     return zeta - math.log(float(j + 1)) - increment
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _locate_series_mode(
     zeta: float,
     alpha: float,
@@ -290,7 +290,7 @@ def _locate_series_mode(
     return KERNEL_OK, upper, before, after
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _term_derivative_channels(
     j: _Int,
     zeta_p: float,
@@ -320,7 +320,7 @@ def _term_derivative_channels(
 
 # Series tuples are (status, log_sum, mean_q_rho, mean_q_p, mean_q_rho_p,
 # mean_q_pp, variance_q_rho, covariance_q_rho_p, variance_q_p, terms).
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series_failure(status: _Int, terms: _Int):
     return (
         status,
@@ -336,7 +336,7 @@ def _series_failure(status: _Int, terms: _Int):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series_summary(
     zeta: float,
     zeta_p: float,
@@ -537,7 +537,7 @@ def _series_summary(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _mean_score_channel(y: float, mean: float, rho: float, power: float) -> tuple[_Int, float]:
     exponent = -rho - power * math.log(mean)
     scale = math.exp(exponent)
@@ -553,7 +553,7 @@ def _mean_score_channel(y: float, mean: float, rho: float, power: float) -> tupl
     return KERNEL_OK, score
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _mean_hessian_channel(
     y: float,
     mean: float,
@@ -577,7 +577,7 @@ def _mean_hessian_channel(
 
 # Row tuples are status, value, score (mu, phi, p), packed Hessian
 # (mu-mu, mu-phi, mu-p, phi-phi, phi-p, p-p), then terms.
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _row_failure(status: _Int):
     return (
         status,
@@ -595,7 +595,7 @@ def _row_failure(status: _Int):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _natural_scale_hessian(hessian_log_scale: float, score_log_scale: float, scale: float):
     """Apply (H_log-scale - s_log-scale)/scale² without losing the square."""
     difference = hessian_log_scale - score_log_scale
@@ -611,7 +611,7 @@ def _natural_scale_hessian(hessian_log_scale: float, score_log_scale: float, sca
     return (hessian_log_scale / scale) / scale - (score_log_scale / scale) / scale
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _zero_row(
     mean: float,
     modeled_phi: float,
@@ -696,7 +696,7 @@ def _zero_row(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _positive_row(
     y: float,
     mean: float,
@@ -883,7 +883,7 @@ def _positive_row(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _evaluate_tweedie_batch_row(
     y: NDArray[np.float64],
     mean: NDArray[np.float64],
@@ -953,7 +953,7 @@ def _evaluate_tweedie_batch_row(
     return KERNEL_OK
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _complete_batch_status(
     values: NDArray[np.float64],
     scores: NDArray[np.float64],
@@ -1035,7 +1035,7 @@ _CHAIN_UPPER = float(np.finfo(np.float64).max) / 2.0
 _VALUE_FOLD = 256
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _chain_term(x: float, y: float, z: float) -> float:
     """``x y z`` as the natural route's chain rule forms it; NaN where it would rescale."""
     if x == 0.0 or y == 0.0 or z == 0.0:
@@ -1190,7 +1190,7 @@ def _tweedie_predictor_rows(
 # then central moments about them.
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _polygamma_012(value: float) -> tuple[float, float, float]:
     """digamma, trigamma and tetragamma of a finite positive scalar."""
     digamma_result = 0.0
@@ -1253,7 +1253,7 @@ def _polygamma_012(value: float) -> tuple[float, float, float]:
     return digamma, trigamma, tetragamma
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _third_term_channels(
     j: _Int, zeta_p: float, zeta_pp: float, zeta_ppp: float, inverse_r: float
 ) -> tuple[float, float, float]:
@@ -1274,7 +1274,7 @@ def _third_term_channels(
     return q_p, q_pp, q_ppp
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series_third_cumulants(
     zeta: float,
     zeta_p: float,
@@ -1440,7 +1440,7 @@ def _series_third_cumulants(
     return KERNEL_OK, (w_r, mean_p, w_rr, w_rp, w_pp, w_rrr, w_rrp, w_rpp, w_ppp)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tweedie_third_row(
     y: float,
     mean: float,
@@ -1634,7 +1634,7 @@ _THIRD_ROW_HIGH = math.exp(_THIRD_ROW_WINDOW)
 _MAX_EXACT_COUNT = 2.0**53
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _zero_third_naturals(eta_mu: float, eta_phi: float, weight: float, s: float, inverse_s: float):
     """A zero row's derivatives in ``(m, rho, p)`` (see :func:`_write_predictor_thirds`).
 
@@ -1665,7 +1665,7 @@ def _zero_third_naturals(eta_mu: float, eta_phi: float, weight: float, s: float,
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _positive_third_naturals(
     y: float,
     m: float,
@@ -1759,7 +1759,7 @@ def _positive_third_naturals(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _write_predictor_thirds(
     naturals, dp: float, ddp: float, dddp: float, multiplier: float, values, row: _Int
 ) -> bool:
@@ -1918,16 +1918,16 @@ def _tweedie_third_predictor_rows(
 _FOURTH_GENERATED_DIGEST = "94dfd057670ec60498fdf6535ea203284de57f7d483f0c697493ae031f821c6a"
 # The same for the shared primitives these kernels call, which
 # ``tools/generate_severity_families.py`` stamps.
-_CALLEE_DIGEST = "07075ab812071e5ff3c85dccae9b91cf41ddfe7556e5daf9f0dd6da98f803123"
+_CALLEE_DIGEST = "0eae4f75a40838b91c5fc5d1e6af6acf595bcdbbfb7d9690f30be4e02a16206a"
 
-_positive_closed = njit(cache=True)(_generated.tweedie_positive_closed)
-_zero_closed = njit(cache=True)(_generated.tweedie_zero_closed)
-_zeta_derivatives = njit(cache=True)(_generated.tweedie_zeta_derivatives)
-_term_derivatives = njit(cache=True)(_generated.tweedie_term_derivatives)
-_series_cumulants = njit(cache=True)(_generated.tweedie_series_cumulants)
+_positive_closed = njit(cache=True, nogil=True)(_generated.tweedie_positive_closed)
+_zero_closed = njit(cache=True, nogil=True)(_generated.tweedie_zero_closed)
+_zeta_derivatives = njit(cache=True, nogil=True)(_generated.tweedie_zeta_derivatives)
+_term_derivatives = njit(cache=True, nogil=True)(_generated.tweedie_term_derivatives)
+_series_cumulants = njit(cache=True, nogil=True)(_generated.tweedie_series_cumulants)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fourth_term_channels(
     j: _Int, zeta1: float, zeta2: float, zeta3: float, zeta4: float, r: float
 ) -> tuple[float, float, float, float]:
@@ -1937,7 +1937,7 @@ def _fourth_term_channels(
     return _term_derivatives(j_float, r, zeta1, zeta2, zeta3, zeta4, p0, p1, p2, p3)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series_fourth_cumulants(
     zeta: float,
     zeta1: float,
@@ -2157,7 +2157,7 @@ def _series_fourth_cumulants(
 _SERIES_POSITIONS = np.array([1, 2, 6, 7, 8, 15, 16, 17, 18, 29, 30, 31, 32, 33])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tweedie_fourth_row(
     y: float,
     mean: float,

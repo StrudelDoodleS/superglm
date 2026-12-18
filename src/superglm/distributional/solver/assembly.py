@@ -222,7 +222,7 @@ def _evaluate_predictors_from_matrices(
                 f"dense matrix for predictor {state.name!r} has shape {matrix.shape}; "
                 f"expected {expected_shape}"
             )
-        eta[:, parameter_index] = matrix @ values[state.coefficient_slice] + state.offset
+        eta[:, parameter_index] = np.dot(matrix, values[state.coefficient_slice]) + state.offset
     return _readonly(eta)
 
 
@@ -295,7 +295,7 @@ def _gram_channel_tasks(left: NDArray, right: NDArray, weights: NDArray, block_r
     n_rows = weights.shape[0]
     cells = left.shape[1] * right.shape[1]
     if n_rows <= block_rows or n_rows * cells < _GRAM_POOL_COST:
-        whole = left.T @ (weights[:, None] * right)
+        whole = np.dot(left.T, weights[:, None] * right)
         return [], lambda: whole
     spans = [(start, min(start + block_rows, n_rows)) for start in range(0, n_rows, block_rows)]
     parts: list[NDArray | None] = [None] * len(spans)
@@ -394,7 +394,7 @@ def _assemble_dense_geometry_from_matrices(
         dtype=np.float64,
     )
     for state, matrix in zip(layout.predictors, matrices, strict=True):
-        score_data[state.coefficient_slice] = matrix.T @ score[:, state.parameter_index]
+        score_data[state.coefficient_slice] = np.dot(matrix.T, score[:, state.parameter_index])
 
     channels = packed_pairs(k_parameters)
     blocks = _dense_channel_blocks(matrices, curvature, channels)
@@ -407,7 +407,7 @@ def _assemble_dense_geometry_from_matrices(
 
     return DenseJointGeometry.taking(
         score_data=score_data,
-        score_penalized=score_data - penalty_matrix @ coefficient_values,
+        score_penalized=score_data - np.dot(penalty_matrix, coefficient_values),
         data_curvature=_symmetric_part(data_curvature),
         penalty=penalty_matrix,
         formation=partial(dense_formation, layout, matrices, curvature),

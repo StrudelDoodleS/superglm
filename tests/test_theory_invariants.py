@@ -1001,8 +1001,9 @@ class TestBackendLinearAlgebraInvariants:
         assert first_call_count > 0
         assert calls == first_call_count
 
+    @pytest.mark.pins_behaviour
     def test_block_xtwx_rhs_reuses_tensor_w_grid_for_own_margins(self, monkeypatch):
-        """One block assembly should share a tensor W-grid across both parent crosses."""
+        """Pins that one block assembly shares a tensor W-grid across both parent crosses."""
         import superglm._group_matrix._group_matrix_algebra as algebra
         from superglm.types import GroupSlice
 
@@ -1042,9 +1043,11 @@ class TestBackendLinearAlgebraInvariants:
 
         def counting_hist(a, b, weights, n_a, n_b):
             nonlocal calls
-            # The kernel receives a read-only view of W (``_native``): same memory, same shape.
+            # The kernel receives read-only views via ``_native``: same memory, same shape.
+            same_a = a.shape == tensor.idx1.shape and np.shares_memory(a, tensor.idx1)
+            same_b = b.shape == tensor.idx2.shape and np.shares_memory(b, tensor.idx2)
             same_weights = weights.shape == W.shape and np.shares_memory(weights, W)
-            if a is tensor.idx1 and b is tensor.idx2 and same_weights:
+            if same_a and same_b and same_weights:
                 calls += 1
             return real_hist(a, b, weights, n_a, n_b)
 

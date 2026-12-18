@@ -73,14 +73,14 @@ _GAMMA_8 = _gamma(8)
 _GAMMA_SERIES = _gamma(2 * (2 * SERIES_ORDER + 2))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gamma_bound(operations: float) -> float:
     """``n eps / (1 - n eps)``, the kernel's ``_gamma`` (written in ``eps = 2u``)."""
     scaled = operations * _EPS
     return scaled / (1.0 - scaled)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _unit_or_pow(base: float, exponent: float) -> float:
     """libm ``pow``, skipped at a unit base, where C99 (F.9.4.4) fixes it at 1 for every exponent.
 
@@ -90,7 +90,7 @@ def _unit_or_pow(base: float, exponent: float) -> float:
     return 1.0 if base == 1.0 else math.pow(base, exponent)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _scaled_power_sums(
     count: int,
     bernoulli: NDArray[np.float64],
@@ -125,7 +125,7 @@ def _scaled_power_sums(
         errors[power] = _gamma_bound(float(4 * power + 8)) * absolute / denominator + _SUBNORMAL
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series_row(
     count: int,
     row_mean: float,
@@ -308,14 +308,14 @@ def theta_series_serial(
             use[row, 1] = use_hessian
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tail_moment_one(ratio: float, start: float) -> float:
     """``sum_{m >= M} m r^m = r^M (M/(1-r) + r/(1-r)^2)`` for ``0 <= r < 1``."""
     rest = 1.0 - ratio
     return math.pow(ratio, start) * (start / rest + ratio / (rest * rest))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tail_moment_two(ratio: float, start: float) -> float:
     """``sum_{m >= M} m^2 r^m = r^M (M^2/(1-r) + 2M r/(1-r)^2 + r(1+r)/(1-r)^3)``."""
     rest = 1.0 - ratio
@@ -326,7 +326,7 @@ def _tail_moment_two(ratio: float, start: float) -> float:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_third_row(
     count: int,
     row_mean: float,
@@ -498,7 +498,7 @@ def log_third_derivatives(
     return third, error, used_series
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tail_moment_three(ratio: float, start: float) -> float:
     """``sum_{m >= M} m^3 r^m = r^M (M^3/(1-r) + 3M^2 r/(1-r)^2 + 3M r(1+r)/(1-r)^3 + r(1+4r+r^2)/(1-r)^4)``."""
     rest = 1.0 - ratio
@@ -510,7 +510,7 @@ def _tail_moment_three(ratio: float, start: float) -> float:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_fourth_row(
     row: int,
     counts: NDArray[np.int64],
@@ -703,7 +703,7 @@ _RESCALE_ABOVE = 2.0**300
 _RESCALE_BY = 2.0**-300
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _size_information_row(mean: float, size: float, max_terms: int) -> tuple[float, int]:
     """``theta**2 I_theta_theta`` of one NB2 law, and the series terms it took.
 
@@ -787,13 +787,13 @@ def expected_size_information(
     return information, terms
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ratio_remainder_row(ratio: float):
     """``(x/(1+x) - log1p(x), error, scale)`` by the lower-error direct or Horner route."""
     return _ratio_remainder_from(ratio, math.log1p(ratio))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ratio_remainder_from(ratio: float, logarithm: float):
     """``_ratio_remainder_row`` given ``logarithm = log1p(ratio)``, which a caller may hold."""
     rational = ratio / (1.0 + ratio) if ratio <= 1.0 else 1.0 - 1.0 / (1.0 + ratio)
@@ -816,7 +816,7 @@ def _ratio_remainder_from(ratio: float, logarithm: float):
     return result, error, scale
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fold(total: float, carry: float, block: float):
     """``total + block`` rounded, and the rounding's error (``TwoSum``) added to ``carry``."""
     folded = total + block
@@ -824,7 +824,7 @@ def _fold(total: float, carry: float, block: float):
     return folded, carry + ((total - (folded - shift)) + (block - shift))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _recurrence_row(count: int, mean: float, theta: float, order: int, derivatives: bool):
     """The recurrence's sums over ``j < count``: ``(value, natural score, natural Hessian,
     direct score, direct Hessian)``; the derivative sums only where ``derivatives``.
@@ -878,7 +878,7 @@ def _recurrence_row(count: int, mean: float, theta: float, order: int, derivativ
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _returns_to(reconstructed: float, target: float, scale: float, bound: float, floor: float):
     """Whether ``reconstructed`` is finite and within ``bound`` of ``target``, in units of the channel's ``scale``."""
     return math.isfinite(reconstructed) and abs(reconstructed - target) <= (
@@ -886,7 +886,7 @@ def _returns_to(reconstructed: float, target: float, scale: float, bound: float,
     )
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _effective_row(row_mean: float, row_theta: float, weight: float, prior: bool, past_one: float):
     """One row of ``_domain``: ``(served, effective mean, effective size, at its Poisson limit)``.
 
@@ -912,13 +912,13 @@ def _effective_row(row_mean: float, row_theta: float, weight: float, prior: bool
     return served, effective_mean, effective_theta, poisson
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _declined():
     """``_row``'s answer for a row it does not serve."""
     return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _row(
     count: int,
     row_mean: float,
@@ -1191,7 +1191,7 @@ _ZERO_ROW_WEIGHT_LOWER = math.exp(-_ZERO_ROW_WINDOW)
 _ZERO_ROW_WEIGHT_UPPER = math.exp(_ZERO_ROW_WINDOW)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, error_model="numpy", nogil=True)
 def _zero_count_row(row_mean: float, row_theta: float, weight: float, prior: bool, order: int):
     """A count-0 row: ``(served, value, direct score (mean, size), direct packed Hessian)``.
 

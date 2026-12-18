@@ -64,7 +64,7 @@ _SERIES = np.array([(-1.0) ** k / ((k + 1) * (k + 2)) for k in range(_CENTRED_TE
 _CHUNK = 1 << 15
 
 
-@njit(cache=True, error_model="numpy", inline="always")
+@njit(cache=True, nogil=True, error_model="numpy", inline="always")
 def _split(count: float, mean: float, theta: float):
     """``(positive, r, t, centred, delta, cross_direct)`` for one row."""
     positive = count > 0.0
@@ -75,7 +75,7 @@ def _split(count: float, mean: float, theta: float):
     return positive, r, t, centred, delta, -0.5 < delta < 1.0
 
 
-@njit(cache=True, error_model="numpy", inline="always")
+@njit(cache=True, nogil=True, error_model="numpy", inline="always")
 def _log1p_from_log(x: float, log_w: float) -> float:
     """``log1p(x)`` from ``log_w = log(fl(1 + x))``, plus the exact rounding error over ``w``.
 
@@ -87,12 +87,12 @@ def _log1p_from_log(x: float, log_w: float) -> float:
     return corrected if 0.0 < w < math.inf else log_w
 
 
-@njit(cache=True, error_model="numpy", inline="always")
+@njit(cache=True, nogil=True, error_model="numpy", inline="always")
 def _is_normal(value: float) -> bool:
     return _MIN_NORMAL <= value < math.inf
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, nogil=True, error_model="numpy")
 def _plan_rows(count, mean, theta, out, cross, shifted) -> int:
     """Write each row's centred deviance and its two logarithm arguments.
 
@@ -134,7 +134,7 @@ def _plan_rows(count, mean, theta, out, cross, shifted) -> int:
     return exceptional
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, nogil=True, error_model="numpy")
 def _combine_rows(count, mean, theta, out, cross, shifted) -> None:
     """Form every row the series did not from its two logarithms."""
     for row in range(count.size):
@@ -151,7 +151,7 @@ def _combine_rows(count, mean, theta, out, cross, shifted) -> None:
         out[row] = out[row] if centred else value
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, nogil=True, error_model="numpy")
 def _log_of_quotient(numerator: float, denominator: float) -> float:
     quotient = numerator / denominator
     if _is_normal(quotient):
@@ -159,7 +159,7 @@ def _log_of_quotient(numerator: float, denominator: float) -> float:
     return math.log(numerator) - math.log(denominator)
 
 
-@njit(cache=True, error_model="numpy")
+@njit(cache=True, nogil=True, error_model="numpy")
 def _repair_rows(count, mean, theta, out) -> None:
     """Evaluate by the scalar formula each row whose quotient is not a finite normal number."""
     for row in range(count.size):

@@ -155,14 +155,14 @@ _NDTR_ASYMPTOTIC = 2.0**64
 _POLYGAMMA_BERNOULLI = tuple(p / q for p, q in _BERNOULLI[:7])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def softplus(z):
     if z > 0.0:
         return z + math.log1p(math.exp(-z))
     return math.log1p(math.exp(z))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def expit(z):
     if z >= 0.0:
         return 1.0 / (1.0 + math.exp(-z))
@@ -170,14 +170,14 @@ def expit(z):
     return e / (1.0 + e)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log1mexp(t):
     if t <= _LOG_TWO:
         return math.log(-math.expm1(-t))
     return math.log1p(-math.exp(-t))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def invexpm1(t):
     if t > 1.0:
         e = math.exp(-t)
@@ -185,17 +185,17 @@ def invexpm1(t):
     return 1.0 / math.expm1(t)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def side(z):
     return -1.0 if z < 0.0 else 1.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def at_least(x, low):
     return 0.0 if x >= low else math.nan
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gdev(y, m):
     if m < _GDEV_TINY:
         y, m = y * _GDEV_LIFT, m * _GDEV_LIFT
@@ -220,7 +220,7 @@ def gdev(y, m):
     return (r - 1.0) - log_r
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def logratio(y, m):
     """``log(y/m)``, relative-accurate for exact inputs, and exactly 0 at ``y = m``."""
     if 0.5 * m <= y <= 2.0 * m:
@@ -231,7 +231,7 @@ def logratio(y, m):
     return math.log(y) - math.log(m)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _series(coefficients, x):
     """``sum_k c_k x^k``, ``k = 1..len(c)``, by Horner's rule."""
     total = 0.0
@@ -240,7 +240,7 @@ def _series(coefficients, x):
     return total
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _logcdf_log_hazard_derivatives(t, order):
     """Derivatives of log(1-exp(-t)) in log(t), starting with t/expm1(t)."""
     d1 = d2 = d3 = d4 = math.nan
@@ -280,7 +280,7 @@ def _logcdf_log_hazard_derivatives(t, order):
     return d1, d2, d3, d4
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log1mexp_exp_01234(w, order):
     """The log CDF and its log-hazard derivatives. The value tends to w on the left."""
     if w > math.log(800.0):
@@ -291,7 +291,7 @@ def log1mexp_exp_01234(w, order):
     return value, d1, d2, d3, d4
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def logsoftplus_01234(z, order):
     """Log softplus and derivatives by inversion of z = t + log(1-exp(-t))."""
     t = softplus(z)
@@ -314,7 +314,7 @@ def logsoftplus_01234(z, order):
     return value, d1, d2, d3, d4
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gnorm(a):
     if a >= _ASYMPTOTIC:
         inverse = 1.0 / a
@@ -322,7 +322,7 @@ def gnorm(a):
     return a * math.log(a) - a - math.lgamma(a)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def polygamma_0123(value):
     """Digamma, trigamma, tetragamma and pentagamma of a finite positive scalar.
 
@@ -365,7 +365,7 @@ def polygamma_0123(value):
     return digamma, trigamma, tetragamma, pentagamma
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def psires_0123(a):
     """``psi^(n)(a) - d^n log(a)/da^n`` for ``n = 0, 1, 2, 3``."""
     inverse = 1.0 / a
@@ -381,7 +381,7 @@ def psires_0123(a):
     return p0 - math.log(a), p1 - inverse, p2 + x, p3 - 2.0 * x * inverse
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sres_0123(a):
     """``a^(n+1) (psi^(n)(a) - d^n log(a)/da^n)`` for ``n = 0, 1, 2, 3``."""
     if a < _ORIGIN:
@@ -412,7 +412,7 @@ def sres_0123(a):
     return a * r0, a2 * r1, a2 * a * r2, a2 * a2 * r3
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _mills_fraction(t, scaled_depth):
     """Scaled ratios ``q_n = t rho_n`` and ``e_n = t delta_n``, ``n = 1..4``, by the backward sweep.
 
@@ -442,7 +442,7 @@ def _mills_fraction(t, scaled_depth):
     return q1, q2, q3, q4, e1, e2
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log_ndtr_01234(x, order):
     """``log Phi(x)`` and its derivatives of orders 1-4, for finite ``x``.
 

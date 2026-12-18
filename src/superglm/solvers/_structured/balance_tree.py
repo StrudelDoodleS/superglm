@@ -314,7 +314,7 @@ def balance_tree(n_levels: int) -> BalanceTree:
 _REFLECTOR_FLOOR = _TINY / _UNIT
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _norm(A, lo, hi, c):  # pragma: no cover - compiled
     """Scaled 2-norm of ``A[lo:hi, c]`` (no overflow or underflow of the squares)."""
     scale = 0.0
@@ -331,7 +331,7 @@ def _norm(A, lo, hi, c):  # pragma: no cover - compiled
     return scale * math.sqrt(total)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _reflect(A, row, c, columns, v):  # pragma: no cover - compiled
     """Householder reflector zeroing ``A[row + 1:, c]``, applied to ``columns``.  Returns
     ``tau``: ``0.0`` exactly when the column is already zero (no reflection); otherwise
@@ -368,7 +368,7 @@ def _reflect(A, row, c, columns, v):  # pragma: no cover - compiled
     return tau
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _reflect_signed(A, row, c, columns, v, M):  # pragma: no cover - compiled
     """``_reflect``, then ``M <- H M H`` with ``H = I - tau v v'`` on rows/columns ``row..m``.
 
@@ -399,7 +399,7 @@ def _reflect_signed(A, row, c, columns, v, M):  # pragma: no cover - compiled
     return tau
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _mm(A, B):  # pragma: no cover - compiled
     """``A @ B`` by fixed-order loops (no BLAS: the result does not depend on a thread count)."""
     m, inner = A.shape
@@ -415,7 +415,7 @@ def _mm(A, B):  # pragma: no cover - compiled
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _others(n, used):  # pragma: no cover - compiled
     count = 0
     for c in range(n):
@@ -430,7 +430,7 @@ def _others(n, used):  # pragma: no cover - compiled
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _leaf_exports(R_acc, roots, k, w_pos, Es, Ex, Qx):  # pragma: no cover - compiled
     """Fisher leaves: ``QR([[R_l[:k]], [sqrt(P_l), 0]])``; ``[E^s | E^x]`` and ``Qx += T'T``.
 
@@ -467,7 +467,7 @@ def _leaf_exports(R_acc, roots, k, w_pos, Es, Ex, Qx):  # pragma: no cover - com
                     Qx[w_pos[a], w_pos[b]] += ta * A[r, k + b]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _decide(Es, child, h, k, sqrt_tau, node_scale, deferred, Es_internal):  # pragma: no cover
     """First pass: the deferral decisions from the ``[z | s]`` columns alone.
 
@@ -522,7 +522,7 @@ def _decide(Es, child, h, k, sqrt_tau, node_scale, deferred, Es_internal):  # pr
                 Es_internal[node, i, j] = A[rank + i, k + j] if j >= i else 0.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _stack(node, child, h, k, root, deferred, carry_pos, E_leaf, E_int, rows_per, n_ext):
     """The merge's stacked matrix ``[z_e | s | ext]``, deferred ``z`` columns moved to ext.
 
@@ -558,7 +558,7 @@ def _stack(node, child, h, k, root, deferred, carry_pos, E_leaf, E_int, rows_per
     return A, rank
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fisher_sweep(E_leaf, child, h, k, deferred, carry_pos, E_int, Rzz, Rzx, rank_out, Qx):
     """Second pass, Fisher rows: every merge with every column, the decisions fixed.
 
@@ -600,7 +600,7 @@ def _fisher_sweep(E_leaf, child, h, k, deferred, carry_pos, E_int, Rzz, Rzx, ran
                     Qx[a, b] += ta * A[r, offset + b]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _signed_leaf_exports(B, signature, roots, k, w_pos, R_out, M_out):  # pragma: no cover
     """Signed leaves: ``QR([[B_l], [sqrt(P_l), 0]])`` with its middle factor ``Q'JQ``.
 
@@ -639,7 +639,7 @@ def _signed_leaf_exports(B, signature, roots, k, w_pos, R_out, M_out):  # pragma
                 M_out[level, position[i], position[j]] = 0.5 * (M[i, j] + M[j, i])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _signed_sweep(
     R_leaf,
     M_leaf,
@@ -788,7 +788,7 @@ def _signed_sweep(
     return -1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _down_sweep(
     child, h, k, rank, Rzz, Rzx, deferred, carry_pos, S, sigma, Zx, z0, G_all, Y_all, Psi
 ):  # pragma: no cover - compiled
@@ -890,7 +890,7 @@ def _leaf_column_norms2(leaf) -> NDArray:
     return a2
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _node_column_norms(child, h, level_a2):  # pragma: no cover - compiled
     """Squared node-coordinate column norms ``sum_side h^2 sum_{l in side} a_l^2`` (bottom-up)."""
     n_int = child.shape[0]
@@ -911,7 +911,7 @@ def _node_column_norms(child, h, level_a2):  # pragma: no cover - compiled
 # ------------------------------------------------------ inference kernels --
 # Fixed-order recursions over the tree with the node transfer A_c = I - h_c G_v
 # and the whitened innovation map h_c y_v (module docstring).
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _transfer(G, factor, k):  # pragma: no cover - compiled
     A = np.eye(k)
     for i in range(k):
@@ -920,7 +920,7 @@ def _transfer(G, factor, k):  # pragma: no cover - compiled
     return A
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _up_vectors(child, h, G_all, Y_all, U_leaf):  # pragma: no cover - compiled
     """Innovation weights ``w_v = sum_c h_c y_v' pi_c`` of level vectors ``U_leaf`` ``(K, k, m)``.
 
@@ -942,7 +942,7 @@ def _up_vectors(child, h, G_all, Y_all, U_leaf):  # pragma: no cover - compiled
     return w
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _down_vectors(child, h, G_all, Y_all, w):  # pragma: no cover - compiled
     """Level values ``t_l = sum_{v in anc(l)} T_lv w_v`` of innovation weights ``w`` ``(n_int, k, m)``."""
     n_int, k, m = w.shape
@@ -961,7 +961,7 @@ def _down_vectors(child, h, G_all, Y_all, w):  # pragma: no cover - compiled
     return t_leaf, t_node
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _operator_aggregates(child, h, G_all, Y_all, D_leaf, Xi_leaf):  # pragma: no cover - compiled
     """``Lambda_v = sum_c h_c A_c' Omega_c``, ``X_vv = y_v' (sum_c h_c^2 Omega_c) y_v`` and
     ``X_vx = y_v' sum_c h_c Xi_c`` of a level-space operator.
@@ -999,7 +999,7 @@ def _operator_aggregates(child, h, G_all, Y_all, D_leaf, Xi_leaf):  # pragma: no
     return Lam, Xvv, Xvx
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _descendant_sums(child, h, G_all, Y_all, Lam, w):  # pragma: no cover - compiled
     """``sum_{a in desc(v)} X_va w_a = sum_c h_c y_v' mu_c`` with ``mu_v = Lambda_v y_v w_v +
     sum_d A_d' mu_d`` aggregated upward."""
@@ -1020,7 +1020,7 @@ def _descendant_sums(child, h, G_all, Y_all, Lam, w):  # pragma: no cover - comp
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _path_quadratics(child, h, G_all, Y_all, Psi_node, Lam, Xvv, Xvx):  # pragma: no cover
     """At every level, ``Q_l = sum_{a, b in anc(l)} T_lb X_ba T_la'`` and ``rho_l = sum_b T_lb X_bx``.
 
@@ -1057,7 +1057,7 @@ def _path_quadratics(child, h, G_all, Y_all, Psi_node, Lam, Xvv, Xvx):  # pragma
     return Q_leaf, r_leaf
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _leaf_path_row_forms(
     levels, B, leaf_parent, leaf_side, node_parent, node_side, h, Rzz, Rzx, rank, deferred, out
 ):  # pragma: no cover - compiled

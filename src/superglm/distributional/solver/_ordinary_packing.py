@@ -25,7 +25,7 @@ from superglm._numba_compile import compile_closed
 from superglm.group_matrix import DesignMatrix
 
 
-@njit(cache=True, fastmath=False)
+@njit(cache=True, fastmath=False, nogil=True)
 def _write_categorical_block(panel, codes, start, width):
     """Write the complete zero/one block, including every sink/base row.
 

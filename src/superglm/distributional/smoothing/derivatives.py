@@ -664,7 +664,7 @@ def _absolute_contraction(
         for first in range(start, stop, chunk):
             rows = slice(first, min(first + chunk, stop))
             local = products[q](rows)
-            sums.append(np.abs(local, out=local).T @ row_weights[rows, q])
+            sums.append(np.dot(np.abs(local, out=local).T, row_weights[rows, q]))
         return sums
 
     held = 8 * max(1, width) * (span // chunk)
@@ -756,7 +756,7 @@ def _second_contractions(
         if norm_rows is None:
             return
         for q in range(k_parameters):
-            norm_rows[q, rows] = (p.first_certificate[q][rows] @ p.weights) * trace
+            norm_rows[q, rows] = np.dot(p.first_certificate[q][rows], p.weights) * trace
         size = np.sqrt(sum(p.first[q][rows] * p.first[q][rows] for q in range(k_parameters)))
         _row_dots(absolute, size, shares[rows])
         shares[rows] *= np.sqrt(trace)
@@ -1988,9 +1988,9 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         matrix[block, block] = lambda_values[k] * component.penalty
         hessian = matrix + crosses[k]
         if not measured:
-            return hessian, inverse @ hessian, 0.0
-        spectrum = np.linalg.eigvalsh(root @ hessian @ root)
-        return hessian, inverse @ hessian, float(np.max(np.abs(spectrum), initial=0.0))
+            return hessian, np.dot(inverse, hessian), 0.0
+        spectrum = np.linalg.eigvalsh(np.dot(np.dot(root, hessian), root))
+        return hessian, np.dot(inverse, hessian), float(np.max(np.abs(spectrum), initial=0.0))
 
     if by_blocks:
         hessians = [

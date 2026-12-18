@@ -458,6 +458,7 @@ class _DesignLeaf:
 
     def fill_weighted_rows(self, out, sqrt_weights, center, center_lo) -> None:
         from superglm._group_matrix._group_matrix_kernels import (
+            _native,
             _weighted_centred_one_hot,
             _weighted_centred_rows,
         )
@@ -468,17 +469,17 @@ class _DesignLeaf:
         for column, kind, first, second in self._parts:
             if kind == "one_hot":
                 _weighted_centred_one_hot(
-                    out, column, first, second, self.start, centre, centre_lo, scale
+                    out, column, _native(first), second, self.start, centre, centre_lo, scale
                 )
             elif kind == "gather":
                 _weighted_centred_rows(
-                    out, column, first, second, self.start, centre, centre_lo, scale
+                    out, column, first, _native(second), self.start, centre, centre_lo, scale
                 )
             else:
                 rows = np.arange(self.start, self.stop, dtype=np.intp)
                 values = np.array(first.row_subset(rows).toarray(), dtype=np.float64, order="C")
                 _weighted_centred_rows(
-                    out, column, values, rows - self.start, 0, centre, centre_lo, scale
+                    out, column, values, _native(rows - self.start), 0, centre, centre_lo, scale
                 )
 
 
@@ -1095,11 +1096,13 @@ def grouped_projected_factor(
             spans = []
             for columns, kind, table, _, first, second in plans:
                 if kind == "full":
-                    _gather_table_rows(projected, table, first, start)
+                    _gather_table_rows(projected, table, _native(first), start)
                 elif kind == "level":
                     low, high = np.searchsorted(first, (start, stop))
                     spans.append((int(low), int(high)))
-                    _gather_table_rows_at(projected, table, first, second, low, high, start)
+                    _gather_table_rows_at(
+                        projected, table, _native(first), _native(second), low, high, start
+                    )
                 else:
                     rows = np.arange(start, stop, dtype=np.intp)
                     values = _centred_support(
@@ -1122,10 +1125,12 @@ def grouped_projected_factor(
                 # over one span's rows plus one add per span.
                 local = locals_[id(accumulator)]
                 if kind == "full":
-                    _scatter_table_rows(local, weighted, first, start)
+                    _scatter_table_rows(local, weighted, _native(first), start)
                 else:
                     low, high = next(level)
-                    _scatter_table_rows_at(local, weighted, first, second, low, high, start)
+                    _scatter_table_rows_at(
+                        local, weighted, _native(first), _native(second), low, high, start
+                    )
                 if flush:
                     accumulator += local
                     local[...] = 0.0
@@ -1632,7 +1637,9 @@ def dense_split_cross(
         cross[:, start:stop] = _bounded_transpose_products(split.bounded, rows, W, formed)
         cross[:, start:stop] -= np.outer(mean_bounded, first[start:stop])
         for group in recentred:
-            sums = _weighted_bincount_2d(group.codes, _native(W), rows, group.values.shape[0])
+            sums = _weighted_bincount_2d(
+                _native(group.codes), _native(W), _native(rows), group.values.shape[0]
+            )
             cross[group.columns, start:stop] = group.values.T @ sums
     return cross
 
@@ -1649,6 +1656,7 @@ def _bounded_transpose_products(
     group takes its ``rmatvec`` of each weighted column.
     """
     W = _native(W)
+    rows_ro = _native(rows)
     products = np.empty((dm.p, rows.shape[1]), dtype=np.float64)
     weighted = None
     offset = 0
@@ -1663,13 +1671,19 @@ def _bounded_transpose_products(
                 )
                 formed[gm] = gm.B_unique @ gm.R_inv if in_range else None
             if formed[gm] is not None:
-                target[:] = formed[gm].T @ _weighted_bincount_2d(gm.bin_idx, W, rows, gm.n_bins)
+                bin_idx = gm.bin_idx
+                assert bin_idx is not None
+                target[:] = formed[gm].T @ _weighted_bincount_2d(
+                    _native(bin_idx), W, rows_ro, gm.n_bins
+                )
                 continue
         elif type(gm) in ONE_HOT_CODE_TYPES:
-            target[:] = _weighted_bincount_2d(gm.codes, W, rows, gm.n_levels + 1)[: gm.n_levels]
+            target[:] = _weighted_bincount_2d(_native(gm.codes), W, rows_ro, gm.n_levels + 1)[
+                : gm.n_levels
+            ]
             continue
         elif type(gm) is DiscretizedSCOPGroupMatrix:
-            sums = _weighted_bincount_2d(gm.bin_idx, W, rows, gm.n_bins)
+            sums = _weighted_bincount_2d(_native(gm.bin_idx), W, rows_ro, gm.n_bins)
             target[:] = gm.B_scop_unique.T @ sums
             continue
         if weighted is None:

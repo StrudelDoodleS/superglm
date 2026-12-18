@@ -1145,7 +1145,7 @@ def _gather_leverages(
 
 
 # Called only from the gathers below, which release the GIL for them.
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _channel_rows(out, start, stop):  # pragma: no cover - compiled
     """``out[start:stop]`` channel-major, ``(channels, rows)``: one contiguous run a channel."""
     held = np.empty((out.shape[1], stop - start))
@@ -1155,7 +1155,7 @@ def _channel_rows(out, start, stop):  # pragma: no cover - compiled
     return held
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _store_channel_rows(held, out, start):  # pragma: no cover - compiled
     for channel in range(held.shape[0]):
         for i in range(held.shape[1]):
@@ -1343,7 +1343,7 @@ def _acc_columns(cx, cy, W, Y, out):  # pragma: no cover - compiled
                 out[k, j, c] += w * Y[y, c]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _cross_weights(start, stop, first, eta, channel, out):  # pragma: no cover - compiled
     """Row ``r`` of ``[start, stop)``'s weights ``sum_q first[q, r, channel] eta[q, r]`` in ``out``'s
     row ``r - start``, the predictors added in order; whether all are plain: zero or in
@@ -1374,7 +1374,7 @@ CROSS_DIAGONAL, CROSS_TABLE, CROSS_ACCUMULATE, CROSS_ROWS = 0, 1, 2, 3
 CROSS_BLOCK_ROWS = 1024
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _relabelled(counts, cell_map, cells):  # pragma: no cover - compiled
     """``counts``' rows moved to the cells ``cell_map`` names, ``(cells, J)``; ``-1`` rows drop.
 
@@ -1389,7 +1389,7 @@ def _relabelled(counts, cell_map, cells):  # pragma: no cover - compiled
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _first_appearance(codes, size):  # pragma: no cover - compiled
     """Each code's rank of first appearance in ``codes`` (``-1`` if absent), and the codes in it.
 
@@ -1408,7 +1408,7 @@ def _first_appearance(codes, size):  # pragma: no cover - compiled
     return rank, order[:seen].copy()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _row_cell_map(
     lead_x, lead_y, lead_rows, member_x, member_y, member_rows, cells
 ):  # pragma: no cover - compiled
@@ -1423,7 +1423,7 @@ def _row_cell_map(
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _joint_cells(codes_a, rank_a, size_a, codes_b, rank_b, size_b):  # pragma: no cover - compiled
     """Each row's cell of the partition two columns make together, numbered by first appearance,
     and each cell's ranks of first appearance in the two columns (``size_a``, ``size_b`` ranks).
@@ -1471,7 +1471,7 @@ def _joint_cells(codes_a, rank_a, size_a, codes_b, rank_b, size_b):  # pragma: n
     return cell_of_row, labels
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _same_partition(codes_a, rank_a, codes_b, rank_b):  # pragma: no cover - compiled
     """Whether two index columns give every row the same rank of first appearance."""
     for r in range(codes_a.shape[0]):
@@ -1480,7 +1480,7 @@ def _same_partition(codes_a, rank_a, codes_b, rank_b):  # pragma: no cover - com
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _add_weighted(X, W, Y, out):  # pragma: no cover - compiled
     """``out[b J + j] += sum_a X[a, b] W[a, j] Y[a]`` for ``W``'s ``J`` columns, as one GEMM."""
     rows, width = X.shape
@@ -1493,7 +1493,7 @@ def _add_weighted(X, W, Y, out):  # pragma: no cover - compiled
     out += np.dot(weighted.T, Y)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _place_accumulated(
     summed, Tx, wx, hot_x, x_left, out, left, right, mirror
 ):  # pragma: no cover - compiled
@@ -1511,7 +1511,7 @@ def _place_accumulated(
                     out[j, column, row] += value
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _place_product(result, n_sets, out, left, right, mirror):  # pragma: no cover - compiled
     """Add ``result[a J + j]``, the row ``a`` of set ``j``'s block, into ``out[j]``."""
     for a in range(result.shape[0] // n_sets):
@@ -1576,7 +1576,7 @@ def _pair_cross(
     _place_product(result, n_sets, out, left, right, mirror)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _codes_of(codes, cell_codes, term, offset, length):  # pragma: no cover - compiled
     """A term's index column (``term >= 0``), else ``length`` cell codes from ``offset``."""
     if term >= 0:
@@ -1584,7 +1584,7 @@ def _codes_of(codes, cell_codes, term, offset, length):  # pragma: no cover - co
     return cell_codes[offset : offset + length]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _table_of(tables, meta, term):  # pragma: no cover - compiled
     """Term ``term``'s table from the packed ``tables`` (``meta``: offset, rows, width, one-hot)."""
     if meta[term, 3]:
@@ -1595,7 +1595,7 @@ def _table_of(tables, meta, term):  # pragma: no cover - compiled
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _add_cross_rows(
     head, pair, start, stop, codes, cell_codes, tables, meta, weights, sums
 ):  # pragma: no cover - compiled
@@ -1619,7 +1619,7 @@ def _add_cross_rows(
         _add_weighted(Tx, weights, Ty[start:stop], sums.reshape((meta[x, 2] * n_sets, meta[y, 2])))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _add_cross_pair(
     head, pair, codes, cell_codes, cell_maps, tables, meta, sums, out
 ):  # pragma: no cover - compiled
@@ -1819,7 +1819,7 @@ def table_row_bound(
     return total
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _scatter_margins(
     start, stop, codes, values, m_off, total, compensation, dense_values, dense_total, dense_comp
 ):  # pragma: no cover - compiled

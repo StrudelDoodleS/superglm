@@ -58,7 +58,7 @@ _SERIES_STOP = np.array(
 )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _shape_factors(z, order):
     """``L(z) = log1p(z)/z`` and its derivatives to ``order``; higher entries are zero.
 
@@ -92,7 +92,7 @@ def _shape_factors(z, order):
     return l0, -d, -e, -f, -(6.0 * a**4 - 4.0 * f) / z
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tail_numerators(z, order):
     """``(L, N_2, .., N_(order+1))`` at ``u = z/(1 + z)``, ``L = log1p(z)``, for ``z >= 1/2``.
 
@@ -134,7 +134,7 @@ def _tail_numerators(z, order):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gpd_log_survival_into(t, xi, upper, order, out):
     """``log S`` of the generalized Pareto at scaled point ``t``, shape ``xi``, with partials."""
     z = xi * t

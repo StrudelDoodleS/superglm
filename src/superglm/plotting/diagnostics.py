@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 # ── LOWESS smoother (Numba-accelerated) ───────────────────────────
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _lowess_core(x_s, y_s, k, n_steps):
     """Numba-accelerated LOWESS with tricube kernel and sliding window."""
     n = len(x_s)

@@ -83,7 +83,7 @@ from superglm.distributional.kernels._incomplete_gamma import (
 
 # Digest of the compiled callees above, stamped by ``tools/generate_severity_families.py``:
 # Numba's on-disk cache keys a compiled caller on its own file only.
-_CALLEE_DIGEST = "ea2e51236d24d1eb5a3419c1ca4d3ffc9bc3eb4859affb12d180a83926f17098"
+_CALLEE_DIGEST = "7e3019b995bbe2f2d6d611d27fc840df8dea3aa9488942a32bd68200393ed6de"
 
 ORDER_MAX = 4
 _LOG_MIN_NORMAL = math.log(2.0**-1022)
@@ -106,18 +106,18 @@ if _UNIFORM_SCRATCH_SHAPE[1] != _N:
     raise ImportError("the uniform engine's scratch rows must hold one order-4 jet")
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, inline="always", nogil=True)
 def _index(i, j):
     return (i + j) * (i + j + 1) // 2 + j
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fill_nan(out):
     for r in range(out.shape[0]):
         out[r] = np.nan
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _map_jets(flat, w, q, a, order, n):
     """Jets of ``da`` and ``e`` in ``(dw, dq)`` into ``flat[_DA]`` and ``flat[_E]``."""
     for r in range(n):
@@ -144,7 +144,7 @@ def _map_jets(flat, w, q, a, order, n):
     flat[_E] = 0.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _composed_log_tail(w, q, upper, order, out, flat):
     """The incomplete-gamma route for any row, its ``(da, e)`` jet composed into ``(w, q)``."""
     a = 1.0 / (q * q)
@@ -179,7 +179,7 @@ def _composed_log_tail(w, q, upper, order, out, flat):
     _compose_into(flat, w, q, a, order, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _compose_into(flat, w, q, a, order, out):
     """Compose the ``(da, e)`` jet in ``flat[_JET:]`` into plain ``(w, q)`` partials in ``out``."""
     n = (order + 1) * (order + 2) // 2
@@ -207,7 +207,7 @@ def _compose_into(flat, w, q, a, order, out):
             out[r] = flat[_OUTER + r] * _FACTORIAL[k - j] * _FACTORIAL[j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gg_log_tail(w, q, upper, order, out, scratch):
     """``log S`` (``upper``) or ``log F`` of the Prentice GG at ``(w, q)``, then its partials.
 
@@ -229,7 +229,7 @@ def gg_log_tail(w, q, upper, order, out, scratch):
     _composed_log_tail(w, q, upper, order, out, scratch.reshape(_ROWS * _N))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _log_tail_rows(w, q, upper, order, out):
     scratch = np.empty((_ROWS, _N))
     for row in range(w.shape[0]):
