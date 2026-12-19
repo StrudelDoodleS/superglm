@@ -207,12 +207,13 @@ def test_generalized_gamma_compiled_third_rows_match_array_and_workers_bitwise(f
             sat_t[row_idx].view(np.uint64), one_t[row_idx].view(np.uint64)
         )
 
-    # Agreement against the array-route natural third derivatives.
+    # Agreement against the array-route natural third derivatives, scaled per row so the
+    # near-wall (1 + sigma*Q = 1e-12, O(1e37)) row cannot mask ordinary-row discrepancies.
     ref_third, _ = (gg.mean_third_fourth if mean_form else gg.location_third_fourth)(
         y, first, sigma, q, multiplier
     )
-    scale = np.maximum(np.max(np.abs(ref_third), axis=0), 1.0)
-    assert np.max(np.abs(third - ref_third) / scale) < 512 * U
+    row_scale = np.maximum(np.max(np.abs(ref_third), axis=1, keepdims=True), 1.0)
+    assert np.max(np.abs(third - ref_third) / row_scale) < 16384 * U
 
     # Compiled predictor_third_rows against predictor_curvature_directional_derivative.
     family = GeneralizedGammaLSS(parametrisation=form)
@@ -246,8 +247,8 @@ def test_generalized_gamma_compiled_third_rows_match_array_and_workers_bitwise(f
     for axis in range(3):
         unit[axis, :, axis] = 1.0
     ref_pred = family.predictor_curvature_directional_derivative(y, eta, unit, links, plan)
-    pred_scale = np.maximum(np.max(np.abs(ref_pred), axis=(0, 1)), 1.0)
-    assert np.max(np.abs(out_1 - ref_pred) / pred_scale) < 512 * U
+    pred_row_scale = np.maximum(np.max(np.abs(ref_pred), axis=(0, 2), keepdims=True), 1.0)
+    assert np.max(np.abs(out_1 - ref_pred) / pred_row_scale) < 16384 * U
 
 
 def test_generalized_gamma_compiled_third_rows_refusals_and_fallbacks():
@@ -489,8 +490,10 @@ def test_gamma_ls_bounded_evaluate_natural_pools_blocks_bitwise_and_avoids_nesti
     mixed_side[n // 3 : 2 * n // 3] = 1  # right-censored
     mixed_lo = np.full(n, -np.inf)
     mixed_hi = np.full(n, np.inf)
-    mixed_lo[2 * n // 3 :] = y[2 * n // 3 :] * 0.99  # narrow two-ended truncation
-    mixed_hi[2 * n // 3 :] = y[2 * n // 3 :] * 1.01
+    # 6,000 truncated rows (>= PARALLEL_MIN_ROWS=5,000) overlapping right-censored rows on
+    # [n // 2 : 2 * n // 3], so both channels pool and mixed censored+truncated rows are tested.
+    mixed_lo[n // 2 :] = y[n // 2 :] * 0.99  # narrow two-ended truncation
+    mixed_hi[n // 2 :] = y[n // 2 :] * 1.01
     mixed_plan = family.bind_likelihood(
         y,
         resolve_likelihood_weights(
