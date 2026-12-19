@@ -486,9 +486,6 @@ def _predictor_chunk(
             if (
                 support_predictions is not None
                 and type(state.design) is DesignMatrix
-                and not (
-                    design._tabmat_vector_candidate and design._tabmat_holder.split is not None
-                )
                 and any(
                     type(group)
                     in (DiscretizedSSPGroupMatrix, DiscretizedSplineCategoricalGroupMatrix)
@@ -650,13 +647,7 @@ def iter_likelihood_chunks(
     links = tuple(state.link for state in layout.predictors)
     support_predictions = _SupportPredictions()
     range_plans = None
-    if _range_geometry and all(
-        type(state.design) is DesignMatrix
-        and not (
-            state.design._tabmat_vector_candidate and state.design._tabmat_holder.split is not None
-        )
-        for state in layout.predictors
-    ):
+    if _range_geometry and all(type(state.design) is DesignMatrix for state in layout.predictors):
         range_plans = tuple(
             PredictorExecutionPlan(state.design, state.intercept_index is not None)
             for state in layout.predictors
@@ -1058,13 +1049,7 @@ def _exact_spline_category_chunk_floats(design) -> int:
 
 def _streams_in_ranges(layout: StackedLayout) -> bool:
     """Whether the likelihood stream evaluates every predictor in row ranges, building no designs."""
-    return all(
-        type(state.design) is DesignMatrix
-        and not (
-            state.design._tabmat_vector_candidate and state.design._tabmat_holder.split is not None
-        )
-        for state in layout.predictors
-    )
+    return all(type(state.design) is DesignMatrix for state in layout.predictors)
 
 
 # Groups whose range product (``group_range_matvec``) holds one row vector.

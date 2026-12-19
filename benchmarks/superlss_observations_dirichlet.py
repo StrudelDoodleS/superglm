@@ -966,7 +966,6 @@ def fingerprints():
             "scipy",
             "numba",
             "pandas",
-            "tabmat",
             "narwhals",
             "scikit-learn",
             "joblib",

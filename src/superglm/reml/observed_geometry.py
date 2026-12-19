@@ -78,7 +78,7 @@ from superglm.solvers._structured.state import (
 )
 from superglm.solvers.centered_system import (
     CenteredSystem,
-    TabmatCenteringState,
+    CenteringState,
     _InitialDataReuse,
     build_centered_system,
     grouped_augmented_factor,
@@ -962,7 +962,7 @@ def _observed_centered_system(
     dm: DesignMatrix,
     weights: NDArray,
     penalty: NDArray,
-    tabmat_state: TabmatCenteringState | None,
+    centering_state: CenteringState | None,
     reuse: _InitialDataReuse | None,
 ) -> CenteredSystem:
     """The centred system at the observed weights, its data served by ``reuse`` when it holds them.
@@ -972,23 +972,22 @@ def _observed_centered_system(
     geometry at the same coefficients read the same system.
     """
     zero = np.zeros(dm.n, dtype=np.float64)
-    keep = reuse is not None and tabmat_state is not None and serves_initial_data(dm)
+    keep = reuse is not None and centering_state is not None and serves_initial_data(dm)
     key = (dm, dm.execution_plan)
     if keep:
-        served = reuse.take(key, weights, zero, tabmat_state, penalty)
+        served = reuse.take(key, weights, zero, centering_state, penalty)
         if served is not None:
             return served
-        before = dataclasses.replace(tabmat_state)
+        before = dataclasses.replace(centering_state)
     system = build_centered_system(
         dm=dm,
         W=weights,
         z_off=zero,
         penalty=penalty,
-        tabmat_split=dm.tabmat_centering_split,
-        tabmat_state=tabmat_state,
+        centering_state=centering_state,
     )
     if keep:
-        reuse.remember(key, weights, zero, before, tabmat_state, system)
+        reuse.remember(key, weights, zero, before, centering_state, system)
     return system
 
 
@@ -1002,7 +1001,7 @@ def build_observed_reml_geometry(
     offset_arr: NDArray,
     result: PIRLSResult,
     penalty: NDArray | None,
-    tabmat_state: TabmatCenteringState | None = None,
+    centering_state: CenteringState | None = None,
     compute_inverse: bool = True,
     derivative_order: int = 0,
     groups: list[GroupSlice] | None = None,
@@ -1293,7 +1292,9 @@ def build_observed_reml_geometry(
         # The preamble has validated every caller input this call checks, so
         # what it can still refuse belongs to the iterate; retyping is safe.
         try:
-            centered = _observed_centered_system(dm, observed_w, penalty, tabmat_state, _data_reuse)
+            centered = _observed_centered_system(
+                dm, observed_w, penalty, centering_state, _data_reuse
+            )
         except ValueError as error:
             raise ObservedGeometryInfeasibleError(
                 "observed working weights do not define a centered system at these coefficients"

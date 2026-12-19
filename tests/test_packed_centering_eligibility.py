@@ -283,7 +283,7 @@ def test_a_rejected_tensor_raw_rung_is_paid_once_per_fit(monkeypatch):
     """
     from superglm._group_matrix import _group_matrix_centered as centered
     from superglm.group_matrix import DiscretizedTensorGroupMatrix
-    from superglm.solvers.centered_system import TabmatCenteringState
+    from superglm.solvers.centered_system import CenteringState
 
     rng = np.random.default_rng(20261004)
     n = 200
@@ -309,7 +309,7 @@ def test_a_rejected_tensor_raw_rung_is_paid_once_per_fit(monkeypatch):
         return pattern(**kwargs)
 
     monkeypatch.setattr(centered, "_try_pattern_tensor_centering", counted)
-    state = TabmatCenteringState()
+    state = CenteringState()
     first = centered.packed_centered_gram_rhs(dm=dm, W=W, z_centered=z_centered, state=state)
     second = centered.packed_centered_gram_rhs(dm=dm, W=W, z_centered=z_centered, state=state)
 
@@ -332,7 +332,7 @@ def test_a_rejected_tensor_raw_rung_stays_live_when_the_anchor_route_declines(mo
     """
     from superglm._group_matrix import _group_matrix_centered as centered
     from superglm.group_matrix import DiscretizedTensorGroupMatrix
-    from superglm.solvers.centered_system import TabmatCenteringState
+    from superglm.solvers.centered_system import CenteringState
 
     rng = np.random.default_rng(20261005)
     n = 20_000
@@ -360,7 +360,7 @@ def test_a_rejected_tensor_raw_rung_stays_live_when_the_anchor_route_declines(mo
         return attempted, result
 
     monkeypatch.setattr(centered, "_try_pattern_tensor_centering", counted)
-    state = TabmatCenteringState()
+    state = CenteringState()
     first = centered.packed_centered_gram_rhs(dm=dm, W=W, z_centered=z_centered, state=state)
     second = centered.packed_centered_gram_rhs(dm=dm, W=W, z_centered=z_centered, state=state)
 

@@ -82,26 +82,3 @@ def test_design_builder_dispatches_random_effect_group_info_to_compact_type():
     np.testing.assert_array_equal(gm.codes, [1, 0, 2, 1])
     assert r_inv is None
     assert n_cols == 3
-
-
-def test_tabmat_represents_every_random_effect_level_without_drop_first():
-    codes = np.arange(101, dtype=np.intp)
-    gm = group_matrix.RandomEffectGroupMatrix(codes, n_levels=101)
-
-    split = group_matrix.DesignMatrix([gm], n=101, p=101).tabmat_split
-    categorical = split.matrices[0]
-
-    assert categorical.drop_first is False
-    np.testing.assert_array_equal(categorical.categories, np.arange(101))
-    np.testing.assert_array_equal(categorical.toarray(), gm.toarray())
-
-
-def test_tabmat_keeps_ordinary_categorical_drop_first_representation():
-    codes = np.arange(101, dtype=np.intp)
-    gm = group_matrix.CategoricalGroupMatrix(codes, n_levels=101)
-
-    split = group_matrix.DesignMatrix([gm], n=101, p=101).tabmat_split
-    categorical = split.matrices[0]
-
-    assert categorical.drop_first is True
-    np.testing.assert_array_equal(categorical.toarray(), gm.toarray())

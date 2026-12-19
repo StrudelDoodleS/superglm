@@ -4653,7 +4653,7 @@ def test_a_geometry_at_the_weights_of_the_last_one_reads_that_one_s_centred_data
     # An accepted trial's geometry and the next candidate's at the same coefficients form one
     # centred system; removing the owner's hand-over forms it twice, a pass over every row.
     import superglm.reml.observed_geometry as geometry_module
-    from superglm.solvers.centered_system import TabmatCenteringState, _InitialDataReuse
+    from superglm.solvers.centered_system import CenteringState, _InitialDataReuse
 
     x = np.linspace(-1.0, 1.0, 30)
     dm = DesignMatrix([DenseGroupMatrix(np.column_stack([x, x**2]))], n=len(x), p=2)
@@ -4666,7 +4666,7 @@ def test_a_geometry_at_the_weights_of_the_last_one_reads_that_one_s_centred_data
         return original(**kwargs)
 
     monkeypatch.setattr(geometry_module, "build_centered_system", counted)
-    owner, state = _InitialDataReuse(), TabmatCenteringState()
+    owner, state = _InitialDataReuse(), CenteringState()
 
     def geometry(penalty, beta=(0.3, -0.2), reuse=True):
         return build_observed_reml_geometry(
@@ -4678,7 +4678,7 @@ def test_a_geometry_at_the_weights_of_the_last_one_reads_that_one_s_centred_data
             offset_arr=np.zeros(len(x)),
             result=_result(np.array(beta), 0.1),
             penalty=penalty * np.eye(2),
-            tabmat_state=state,
+            centering_state=state,
             _data_reuse=owner if reuse else None,
         )
 
