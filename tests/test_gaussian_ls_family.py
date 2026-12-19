@@ -6,7 +6,6 @@ from dataclasses import FrozenInstanceError
 import numpy as np
 import pytest
 
-from superglm.distributional.derivatives import transform_natural_derivatives
 from superglm.distributional.families.gaussian import (
     GaussianLikelihoodPlan,
     GaussianLS,
@@ -17,6 +16,7 @@ from superglm.distributional.family import (
     ExpectedInformationFamily,
     validate_family,
 )
+from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.weights import (
     LikelihoodWeightError,
     WeightContract,
