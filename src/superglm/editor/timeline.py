@@ -7,7 +7,7 @@ redo-clearing invariants live in one place.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -21,7 +21,7 @@ RedoSnapshot = tuple[list[EditRecord], list[PendingStep], list[StructuralStep]]
 LiveSnapshot = tuple[list[EditRecord], list[EditRecord], list[PendingStep], list[PendingStep]]
 
 
-@dataclass
+@dataclass(eq=False)
 class Timeline:
     """The six undo/redo lists of an :class:`EditorSession` and every move across them."""
 
@@ -103,14 +103,18 @@ class Timeline:
         """Restore the exact live list objects saved by :meth:`snapshot_live`."""
         self.history, self.redo_stack, self.pending, self.pending_redo = saved
 
-    def commit_cleared_live(
-        self, old_history: list[EditRecord], old_redo_stack: list[EditRecord]
-    ) -> None:
-        """Clear ``old_history`` and ``old_redo_stack`` in place and re-attach them."""
+    def commit_cleared_live(self, saved: LiveSnapshot) -> None:
+        """Clear the saved ``history`` and ``redo_stack`` in place and re-attach them."""
+        old_history, old_redo_stack, _, _ = saved
         old_history.clear()
         old_redo_stack.clear()
         self.history = old_history
         self.redo_stack = old_redo_stack
+
+    def replace_edits(self, history: list[EditRecord], redo_stack: list[EditRecord]) -> None:
+        """Install rebuilt ``history`` and ``redo_stack`` lists after following a refit."""
+        self.history = history
+        self.redo_stack = redo_stack
 
     def restore_live_from_state(self, state: SessionState) -> None:
         """Restore live edit and waiting stacks from a saved :class:`SessionState`."""
@@ -175,25 +179,35 @@ class Timeline:
             None,
         )
 
-    def undo_edit(self, index: int) -> EditRecord:
-        """Remove ``history[index]``, shift waiting positions as undone, and push to redo."""
+    def undo_edit(
+        self, index: int, *, apply: Callable[[EditRecord], None] | None = None
+    ) -> EditRecord:
+        """Remove ``history[index]``, run optional ``apply``, then push onto ``redo_stack``."""
         record = self.history[index]
         self.rewrite_history(
             [None if i == index else kept for i, kept in enumerate(self.history)],
             undone=True,
         )
+        if apply is not None:
+            apply(record)
         self.redo_stack.append(record)
         return record
 
-    def redo_edit(self, term: str | None) -> EditRecord | None:
-        """Pop the latest redo edit (optionally for ``term``) and append it to ``history``."""
+    def redo_edit(
+        self, term: str | None, *, apply: Callable[[EditRecord], None] | None = None
+    ) -> EditRecord | None:
+        """Pop the latest redo edit, run optional ``apply``, then append to ``history``."""
         record = _pop_record(self.redo_stack, term)
         if record is None:
             return None
+        if apply is not None:
+            apply(record)
         self.history.append(record)
         return record
 
-    def rewrite_history(self, records: list[EditRecord | None], *, undone: bool = False) -> None:
+    def rewrite_history(
+        self, records: Sequence[EditRecord | None], *, undone: bool = False
+    ) -> None:
         """Keep ``records``' survivors as the history; waiting changes keep their place.
 
         ``records`` is the history with each dropped record replaced by None. A
@@ -236,7 +250,7 @@ class Timeline:
         trimmed = (_record_without_indices(record, term, reset) for record in self.redo_stack)
         self.redo_stack = [record for record in trimmed if record is not None]
 
-    def remap_term_indices(self, term: str, inverse: NDArray[np.intp]) -> None:
+    def remap_term_indices(self, term: str, inverse: Mapping[int, int]) -> None:
         """Re-index ``term``'s edit records after a display level reorder."""
         for stack in (self.history, self.redo_stack):
             for record in stack:
@@ -298,10 +312,12 @@ def _record_without_indices(record: EditRecord, term: str, reset: set[int]) -> E
     )
 
 
-def _in_time_order(records, waiting) -> list:
+def _in_time_order(
+    records: Sequence[EditRecord], waiting: Sequence[PendingStep]
+) -> list[EditRecord | PendingStep]:
     """Edits and waiting changes as they happened: one staged after k edits follows the k-th."""
     queue = list(waiting)
-    ordered: list = []
+    ordered: list[EditRecord | PendingStep] = []
     for index, record in enumerate(records):
         while queue and queue[0].history_position <= index:
             ordered.append(queue.pop(0))
@@ -309,19 +325,23 @@ def _in_time_order(records, waiting) -> list:
     return [*ordered, *queue]
 
 
-def _redo_order(n_live: int, records, waiting) -> list:
+def _redo_order(
+    n_live: int, records: Sequence[EditRecord], waiting: Sequence[PendingStep]
+) -> list[EditRecord | PendingStep]:
     """What Redo would put back, in order: ``redo_target``'s rule run forward."""
-    records, waiting, ordered = list(records), list(waiting), []
-    while records or waiting:
-        if waiting and (not records or waiting[-1].history_position <= n_live):
-            ordered.append(waiting.pop())
+    pending_edits = list(records)
+    pending_steps = list(waiting)
+    ordered: list[EditRecord | PendingStep] = []
+    while pending_edits or pending_steps:
+        if pending_steps and (not pending_edits or pending_steps[-1].history_position <= n_live):
+            ordered.append(pending_steps.pop())
         else:
-            ordered.append(records.pop())
+            ordered.append(pending_edits.pop())
             n_live += 1
     return ordered
 
 
-def _with_status(items, status: str) -> list[tuple[Any, str]]:
+def _with_status(items: Sequence[Any], status: str) -> list[tuple[Any, str]]:
     """Each item with its timeline status: an edit is an ``"edit"``, a change ``status``."""
     return [(item, "edit" if isinstance(item, EditRecord) else status) for item in items]
 

@@ -521,6 +521,7 @@ class EditorSession:
         self._eta_sizes: dict[str | None, tuple[Any, float]] = {}
 
     def __copy__(self) -> EditorSession:
+        """Shallow copy with an isolated ``Timeline`` so ``begin_refit`` cannot alias lists."""
         copied = object.__new__(type(self))
         copied.__dict__.update(self.__dict__)
         copied._timeline = self._timeline.copy()
@@ -767,8 +768,10 @@ class EditorSession:
             )
 
         self.model = self._on_its_source(self.model, rebuilt)
-        self.history = [renewed(record) for record in self.history]
-        self.redo_stack = [renewed(record) for record in self.redo_stack]
+        self._timeline.replace_edits(
+            [renewed(record) for record in self.history],
+            [renewed(record) for record in self.redo_stack],
+        )
 
     def _take_notice(self) -> str | None:
         """The notice a restart left for the page (``FitFollow.RESTARTED``), once."""
@@ -858,8 +861,7 @@ class EditorSession:
             return FitFollow.RESTARTED
         self._terms_fit = self._fit_identity(self.model)
         self._terms = {name: term for name, (term, _) in moved.items()}
-        self.history = history
-        self.redo_stack = redo_stack
+        self._timeline.replace_edits(history, redo_stack)
         self._advance_model_revision()
         return FitFollow.CARRIED
 
@@ -1457,12 +1459,17 @@ class EditorSession:
         index = self._timeline.latest_edit_index(term)
         if index is None:
             return self
-        record = self._timeline.undo_edit(index)
-        current = self.terms[record.term].edited_log_effect[record.indices].copy()
-        self.terms[record.term].edited_log_effect[record.indices] = record.before
+        current: NDArray | None = None
+
+        def apply_undo(rec: EditRecord) -> None:
+            nonlocal current
+            current = self.terms[rec.term].edited_log_effect[rec.indices].copy()
+            self.terms[rec.term].edited_log_effect[rec.indices] = rec.before
+
+        record = self._timeline.undo_edit(index, apply=apply_undo)
         if isinstance(record, UnseenChoice):
             unseen.step_across(self, record, undo=True)
-        elif not np.array_equal(current, record.before):
+        elif current is not None and not np.array_equal(current, record.before):
             self._advance_model_revision()
         return self
 
@@ -1479,14 +1486,19 @@ class EditorSession:
             return self
         if term is not None:
             self._require_term(term)
-        record = self._timeline.redo_edit(term)
+        current: NDArray | None = None
+
+        def apply_redo(rec: EditRecord) -> None:
+            nonlocal current
+            current = self.terms[rec.term].edited_log_effect[rec.indices].copy()
+            self.terms[rec.term].edited_log_effect[rec.indices] = rec.after
+
+        record = self._timeline.redo_edit(term, apply=apply_redo)
         if record is None:
             return self
-        current = self.terms[record.term].edited_log_effect[record.indices].copy()
-        self.terms[record.term].edited_log_effect[record.indices] = record.after
         if isinstance(record, UnseenChoice):
             unseen.step_across(self, record, undo=False)
-        elif not np.array_equal(current, record.after):
+        elif current is not None and not np.array_equal(current, record.after):
             self._advance_model_revision()
         return self
 
@@ -2454,7 +2466,7 @@ class EditorSession:
             self._dataset_epoch = old_dataset_epoch
             raise
 
-        self._timeline.commit_cleared_live(old_live[0], old_live[1])
+        self._timeline.commit_cleared_live(old_live)
         self._advance_model_revision()
         return self
 

@@ -90,11 +90,15 @@ def test_timeline_interleaved_undo_redo_and_items_order():
 
     # Undo walks e2 -> p1 -> e1.
     assert tl.undo_target() is e2
-    assert tl.undo_edit(tl.latest_edit_index(None)) is e2  # type: ignore[arg-type]
+    idx = tl.latest_edit_index(None)
+    assert idx is not None
+    assert tl.undo_edit(idx) is e2
     assert tl.undo_target() is p1
     assert tl.undo_pending() is p1
     assert tl.undo_target() is e1
-    assert tl.undo_edit(tl.latest_edit_index(None)) is e1  # type: ignore[arg-type]
+    idx = tl.latest_edit_index(None)
+    assert idx is not None
+    assert tl.undo_edit(idx) is e1
     assert tl.undo_target() is None
 
     done, undone = tl.items()
@@ -229,3 +233,58 @@ def test_editor_session_shallow_copy_does_not_alias_timeline():
     assert copied._timeline is not session._timeline
     copied.pending = []
     assert len(session.pending) == 1
+
+
+def test_timeline_remap_term_indices_and_live_identity():
+    """``remap_term_indices`` accepts a dict mapping and live clear keeps list identity."""
+    tl = Timeline()
+    e_g = _edit("g", idx=(0, 2))
+    e_other = _edit("x", idx=(0, 1))
+    r_g = _edit("g", idx=(1,))
+    tl.record_edit(e_g)
+    tl.record_edit(e_other)
+    tl.redo_stack.append(r_g)
+
+    tl.remap_term_indices("g", {0: 2, 1: 0, 2: 1})
+    assert e_g.indices.tolist() == [2, 1]
+    assert r_g.indices.tolist() == [0]
+    assert e_other.indices.tolist() == [0, 1]
+
+    assert tl.latest_edit_index("g") == 0
+    assert tl.redo_edit("x") is None
+    assert tl.redo_edit("g") is r_g
+
+    saved = tl.snapshot_live()
+    old_history_id, old_redo_id, old_pending_id = (
+        id(tl.history),
+        id(tl.redo_stack),
+        id(tl.pending),
+    )
+    tl.begin_fresh_live()
+    tl.commit_cleared_live(saved)
+    assert id(tl.history) == old_history_id and tl.history == []
+    assert id(tl.redo_stack) == old_redo_id and tl.redo_stack == []
+    assert id(tl.pending) != old_pending_id and tl.pending == []
+
+
+def test_timeline_undo_and_redo_defer_append_until_apply_succeeds():
+    """If ``apply`` raises, the destination stack does not receive the failed record."""
+    tl = Timeline()
+    e1 = _edit("x")
+    tl.record_edit(e1)
+
+    def boom(_record: EditRecord) -> None:
+        raise IndexError("out of range")
+
+    try:
+        tl.undo_edit(0, apply=boom)
+    except IndexError:
+        pass
+    assert tl.redo_stack == []
+
+    tl.redo_stack.append(e1)
+    try:
+        tl.redo_edit(None, apply=boom)
+    except IndexError:
+        pass
+    assert tl.history == []
