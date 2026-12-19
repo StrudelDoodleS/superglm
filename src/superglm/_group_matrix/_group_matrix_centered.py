@@ -19,6 +19,7 @@ from ._group_matrix_kernels import (
     _pattern_support_summaries,
 )
 from ._group_matrix_tabmat import _tabmat_vector
+from ._raw_gemm import try_raw_gemm_moments
 
 _MAX_PACKED_HIST_CELLS = 5_000_000
 _MAX_PATTERN_SUMMARY_CELLS = 5_000_000
@@ -291,6 +292,7 @@ def try_raw_moment_centering(
     weighted_z: NDArray,
     sum_w: float,
     rejected: RawMomentRejection | None = None,
+    profile: dict | None = None,
 ) -> tuple[NDArray, NDArray, NDArray] | None:
     """Centre from raw per-block moments, for any design the plan can dispatch.
 
@@ -314,6 +316,21 @@ def try_raw_moment_centering(
         sum_weighted_z = float(np.sum(weighted_z, dtype=np.float64))
     if not np.isfinite(sum_weighted_z):
         return None
+
+    gemm_moments = try_raw_gemm_moments(dm=dm, W=W, weighted_z=weighted_z, profile=profile)
+    if gemm_moments is not None:
+        raw_gram, xtw, raw_rhs = gemm_moments
+        return _certify_or_record(
+            rejected,
+            "raw_moment",
+            supports=None,
+            raw_gram=raw_gram,
+            xtw=xtw,
+            raw_rhs=raw_rhs,
+            weighted_z=weighted_z,
+            sum_w=sum_w,
+            sum_weighted_z=sum_weighted_z,
+        )
 
     # Raw moments can overflow on ill-scaled designs.  The certificate below
     # rejects non-finite intermediates, but the accumulation itself must not

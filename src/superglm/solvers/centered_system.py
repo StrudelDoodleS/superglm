@@ -33,6 +33,7 @@ from superglm._group_matrix._group_matrix_kernels import (
     _weighted_bincount_2d,
 )
 from superglm._group_matrix._lookup_tables import table_centred_system, table_gram_plan
+from superglm._group_matrix._raw_gemm import raw_gemm_cache_scope
 from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT
 from superglm._roundoff import gamma as _gamma
@@ -568,9 +569,18 @@ def reuse_data_factors() -> Iterator[None]:
 
     reuse = _DataFactorReuse()
     token = _DATA_FACTOR_REUSE.set(reuse)
-    retained = _parallel._retained.set(reuse.retained_bytes)
+    prev_retained = _parallel._retained.get()
+    if prev_retained is None:
+        retained_fn = reuse.retained_bytes
+    else:
+
+        def retained_fn() -> int:
+            return int(prev_retained()) + reuse.retained_bytes()
+
+    retained = _parallel._retained.set(retained_fn)
     try:
-        yield
+        with raw_gemm_cache_scope():
+            yield
     finally:
         _parallel._retained.reset(retained)
         _DATA_FACTOR_REUSE.reset(token)
@@ -1470,6 +1480,7 @@ def _raw_rung_system(
                 weighted_z=W * z_centered,
                 sum_w=sum_w,
                 rejected=rejected,
+                profile=profile,
             )
         )
         if tabmat_state is not None:
