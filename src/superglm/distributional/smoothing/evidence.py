@@ -67,7 +67,12 @@ def _fresh_raw_evidence(
     components = (
         inputs.components
         if inputs is not None
-        else _component_states(layout, lambdas, held=states)
+        else _component_states(
+            layout,
+            lambdas,
+            evaluation=None if penalty_memo is None else penalty_memo.get(layout, lambdas, None),
+            held=states,
+        )
         if face is None
         else projected_component_states(
             layout=layout,
