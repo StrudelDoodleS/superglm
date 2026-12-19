@@ -117,6 +117,7 @@ def test_arrow_binned_crosses_reuses_direction_rows_without_duplicate_gather(mon
         )
     assert batched_kept is None
     assert dir_calls == [1, 1, 1]
+    assert rp_calls == [(q, 1) for _ in range(count) for q in range(len(slices))]
     for got, expected in zip(batched_arrows, ref_arrows, strict=True):
         np.testing.assert_allclose(got.A, expected.A, rtol=1e-13, atol=1e-13)
         np.testing.assert_allclose(got.d, expected.d, rtol=1e-13, atol=1e-13)
@@ -175,6 +176,30 @@ def test_arrow_inverse_product_traces_empty_and_multiworker_bitwise() -> None:
     )
     np.testing.assert_allclose(four, expected, rtol=1e-12, atol=1e-12)
     assert width == dense_inv.shape[0]
+
+    # Rectangular P from principal() (retaining 1 of 2 effects -> P.shape == (1, n_levels, 2)).
+    principal_inv = inv.principal(slice(0, border + n_levels))
+    assert principal_inv.P.shape == (1, n_levels, k)
+    sub_arrows = [
+        Arrow.at(
+            m.A.copy(),
+            m.C[:1].copy(),
+            m.d[:1, :, :1].copy(),
+            [border],
+        )
+        for m in others[:3]
+    ]
+    with parallel_config(n_jobs=1):
+        p_one = principal_inv.product_traces(sub_arrows)
+    with parallel_config(n_jobs=4):
+        p_four = principal_inv.product_traces(sub_arrows)
+    np.testing.assert_array_equal(p_one, p_four)
+    dense_p_inv = np.asarray(principal_inv)
+    dense_sub = [np.asarray(m) for m in sub_arrows]
+    p_expected = np.array(
+        [[np.trace(dense_p_inv @ a @ dense_p_inv @ b) for b in dense_sub] for a in dense_sub]
+    )
+    np.testing.assert_allclose(p_four, p_expected, rtol=1e-12, atol=1e-12)
 
 
 def _large_leaf_case(
@@ -275,15 +300,44 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
     np.testing.assert_allclose(s4.absolute, s1.absolute, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(s4.deviation, s1.deviation, rtol=1e-12, atol=1e-12)
 
+    # Warm leaf kernels and verify crossed-RE pipelined passes add zero extra signatures
+    # and never pass conditional _absent_levels (or _segment_means on signed passes) to pooled_for.
+    from superglm.solvers._structured import leaf_kernels
+
+    leaf_kernels._warmup_leaf_kernels()
+    seg_sigs_before = len(leaf_kernels._segment_means.signatures)
+    ctr_sigs_before = len(leaf_kernels._center_rows_readonly.signatures)
+    seen_kernels: list[tuple] = []
+    orig_pooled = moments_module.pooled_for
+
+    def spy_pooled(fn, items, *args, **kwargs):
+        seen_kernels.append(tuple(kwargs.get("kernels", ())))
+        return orig_pooled(fn, items, *args, **kwargs)
+
+    monkeypatch.setattr(moments_module, "pooled_for", spy_pooled)
+
     # Signed derivative pass about frozen data means preserves shared mean object and values.
     signed_w = rng.normal(size=18_000) * np.abs(weights)
+    explicit_err = np.abs(signed_w) * 1.5 + 0.05
     with parallel_config(n_jobs=1):
         d1, _, dw1 = moments_module._nested_pass(
-            layout, matrices, signed_w, mean=s1.mean, center=s1.center, chunk_size=chunk_size
+            layout,
+            matrices,
+            signed_w,
+            mean=s1.mean,
+            center=s1.center,
+            chunk_size=chunk_size,
+            error=explicit_err,
         )
     with parallel_config(n_jobs=4):
         d4, _, dw4 = moments_module._nested_pass(
-            layout, matrices, signed_w, mean=s1.mean, center=s1.center, chunk_size=chunk_size
+            layout,
+            matrices,
+            signed_w,
+            mean=s1.mean,
+            center=s1.center,
+            chunk_size=chunk_size,
+            error=explicit_err,
         )
     assert d4.mean is s1.mean
     np.testing.assert_array_equal(dw4, dw1)
@@ -292,6 +346,12 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
     np.testing.assert_allclose(d4.within, d1.within, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(d4.absolute, d1.absolute, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(d4.deviation, d1.deviation, rtol=1e-12, atol=1e-12)
+    assert seen_kernels
+    for ks in seen_kernels:
+        assert leaf_kernels._absent_levels not in ks
+        assert leaf_kernels._segment_means not in ks
+    assert len(leaf_kernels._segment_means.signatures) == seg_sigs_before
+    assert len(leaf_kernels._center_rows_readonly.signatures) == ctr_sigs_before
 
 
 def test_pipelined_leaf_pass_memory_is_capped_by_window_not_total_chunks(monkeypatch) -> None:
@@ -314,7 +374,7 @@ def test_pipelined_leaf_pass_memory_is_capped_by_window_not_total_chunks(monkeyp
 
     chunk_buf_bytes = chunk * width * 8
     # Cap max_memory so window <= 2 slots (4 buffers = 2 MiB), far below 24 chunks (~12 MiB).
-    item_bytes = 2 * chunk_buf_bytes + 8 * width * width
+    item_bytes = 2 * chunk_buf_bytes + 8 * width * width + leaves * width * 8
     tight_mem = 4 * (2 * item_bytes + 65_536)
     with parallel_config(n_jobs=4, max_memory=tight_mem):
         tracemalloc.start()
@@ -326,3 +386,104 @@ def test_pipelined_leaf_pass_memory_is_capped_by_window_not_total_chunks(monkeyp
     assert seen_workers == [2]
     # Peak must stay well below holding all 24 chunks at once (24 * 512 KiB = 12 MiB).
     assert peak < 12 * chunk_buf_bytes + 16 * n
+
+    # Many short leaves + wide crossed indicators: item_bytes must charge chunk_mean and cap workers.
+    rng = np.random.default_rng(123)
+    n_short, w_short, n_leaves_short, n_ind = 16_384, 8, 8_192, 256
+    leaf_codes = np.repeat(np.arange(n_leaves_short), 2)
+    X_short = rng.normal(size=(n_short, w_short))
+    ind_codes = rng.integers(0, n_ind, size=n_short)
+    mats_short = [
+        DenseGroupMatrix(X_short),
+        RandomEffectGroupMatrix(ind_codes, n_ind),
+        RandomEffectGroupMatrix(leaf_codes, n_leaves_short),
+    ]
+    grps_short = [
+        GroupSlice(name="dense", start=0, end=w_short, penalized=False),
+        GroupSlice(name="ind", start=w_short, end=w_short + n_ind, penalized=True),
+        GroupSlice(
+            name="leaf",
+            start=w_short + n_ind,
+            end=w_short + n_ind + n_leaves_short,
+            penalized=True,
+        ),
+    ]
+    dm_short = DesignMatrix(mats_short, n=n_short, p=w_short + n_ind + n_leaves_short)
+    layout_short = get_structured_layout(
+        dm_short, grps_short, dominant_group_index=2, chain_group_indices=(2,)
+    )
+    seen_workers.clear()
+    # 20 MiB budget (quarter = 5 MiB) is well below ~18 MiB chunk_mean per 8192-row slot -> serial!
+    with parallel_config(n_jobs=4, max_memory=20 << 20):
+        moments_module._nested_pass(
+            layout_short, mats_short, rng.exponential(size=n_short), chunk_size=8192
+        )
+    assert seen_workers == []
+
+
+def test_pipelined_leaf_pass_multi_indicator_absent_levels_and_huge_leaf(monkeypatch) -> None:
+    """Two crossed indicators (_crossed_blocks), cut pieces with absent crossed levels
+    (_absent_pairs), whole-leaf chunks (huge leaf spanning >3 chunks), and all-zero pieces
+    dispatch through the pipeline and match serial."""
+    rng = np.random.default_rng(314)
+    n, width, chunk = 16_384, 32, 2048
+    # Leaf 0 spans 7,000 rows (> 3 chunks, so middle chunks are wholly inside leaf 0).
+    leaf_codes = np.concatenate(
+        (np.zeros(7_000, dtype=np.intp), rng.integers(1, 9, size=n - 7_000))
+    )
+    # Crossed indicator 1 only uses level 0 in the first half and level 1 in the second half of
+    # leaf 0 -> cut pieces of leaf 0 deterministically have absent crossed levels in signed passes!
+    c1 = np.zeros(n, dtype=np.intp)
+    c1[3_500:7_000] = 1
+    c1[7_000:] = rng.integers(0, 4, size=n - 7_000)
+    c2 = rng.integers(0, 5, size=n, dtype=np.intp)
+    X = rng.normal(size=(n, width))
+    mats = [
+        DenseGroupMatrix(X),
+        RandomEffectGroupMatrix(c1, 4),
+        RandomEffectGroupMatrix(c2, 5),
+        RandomEffectGroupMatrix(leaf_codes, 9),
+    ]
+    grps = [
+        GroupSlice(name="dense", start=0, end=width, penalized=False),
+        GroupSlice(name="c1", start=width, end=width + 4, penalized=True),
+        GroupSlice(name="c2", start=width + 4, end=width + 9, penalized=True),
+        GroupSlice(name="leaf", start=width + 9, end=width + 18, penalized=True),
+    ]
+    dm = DesignMatrix(mats, n=n, p=width + 18)
+    layout = get_structured_layout(dm, grps, dominant_group_index=3, chain_group_indices=(3,))
+    weights = rng.exponential(size=n)
+    weights[2_048:4_096] = 0.0  # all-zero chunk inside huge leaf 0
+
+    pipe_calls: list[int] = []
+    orig_pipe = moments_module._pipelined_leaf_chunks
+
+    def spy_pipe(*args, **kwargs):
+        pipe_calls.append(args[-2])
+        return orig_pipe(*args, **kwargs)
+
+    monkeypatch.setattr(moments_module, "_pipelined_leaf_chunks", spy_pipe)
+
+    with parallel_config(n_jobs=1):
+        s1, _, w1 = moments_module._nested_pass(layout, mats, weights, chunk_size=chunk)
+    with parallel_config(n_jobs=4):
+        s4, _, w4 = moments_module._nested_pass(layout, mats, weights, chunk_size=chunk)
+    np.testing.assert_array_equal(s4.mean, s1.mean)
+    np.testing.assert_array_equal(w4, w1)
+    np.testing.assert_allclose(s4.within, s1.within, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(s4.absolute, s1.absolute, rtol=1e-13, atol=1e-13)
+
+    signed_w = rng.normal(size=n)
+    with parallel_config(n_jobs=1):
+        d1, _, dw1 = moments_module._nested_pass(
+            layout, mats, signed_w, mean=s1.mean, center=s1.center, chunk_size=chunk
+        )
+    with parallel_config(n_jobs=4):
+        d4, _, dw4 = moments_module._nested_pass(
+            layout, mats, signed_w, mean=s1.mean, center=s1.center, chunk_size=chunk
+        )
+    assert len(pipe_calls) == 2 and all(w > 1 for w in pipe_calls)
+    np.testing.assert_array_equal(dw4, dw1)
+    np.testing.assert_allclose(d4.within, d1.within, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(d4.deviation, d1.deviation, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(d4.absolute, d1.absolute, rtol=1e-13, atol=1e-13)
