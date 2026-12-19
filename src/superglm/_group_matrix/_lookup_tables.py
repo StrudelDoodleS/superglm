@@ -18,10 +18,11 @@ row pass reduces to sweeps over the term index columns:
 
 Consecutive spline-by-category levels with disjoint rows merge into one term
 (their table stacks the levels' rows; a row outside every level reads a zero
-row).  The structural plan (:func:`lookup_plan`) depends on the design only; it
-is held in the design's ``_structured_layout_cache`` (owner: the
-``DesignMatrix``; lifetime: one fit, released by :func:`release_lookup_plan`;
-invalidated, checked by identity, when any group matrix, its basis, transform
+row).  The structural plan (:func:`lookup_plan`) depends on the design and the
+effective memory budget (``resolve_max_memory``); it is held in the design's
+``_structured_layout_cache`` (owner: the ``DesignMatrix``; lifetime: one fit,
+released by :func:`release_lookup_plan`; invalidated when the memory budget
+changes or, checked by identity, when any group matrix, its basis, transform
 or index array, or a dense group's values are replaced).  Weights, centre and
 inverse enter per call.
 
@@ -109,6 +110,7 @@ _MIN_TABLE_GRAM_ROWS = 20_000
 _TABLE_GRAM_COLUMNS_PER_SWEEP = 6
 
 _gram_override: ContextVar[bool | None] = ContextVar("superglm_table_gram", default=None)
+_plan_budget: ContextVar[int | None] = ContextVar("superglm_lookup_plan_budget", default=None)
 
 
 @contextmanager
@@ -225,19 +227,26 @@ def lookup_plan(dm) -> LookupPlan | None:
     when the index and tables would not fit a quarter of ``max_memory``.  A
     zero-width group (an empty categorical) reads no column and is no term.
     """
+    from superglm._parallel import resolve_max_memory
     from superglm.group_matrix import DesignMatrix
 
     if type(dm) is not DesignMatrix:
         return None
+    max_memory = resolve_max_memory()
     cache = dm._structured_layout_cache
     entry = cache.get(_CACHE_KEY)
     if entry is not None:
-        owners, plan = entry
-        current = _owners(dm)
-        if len(owners) == len(current) and all(a is b for a, b in zip(owners, current)):
-            return plan
-    plan = _build_plan(dm)
-    cache[_CACHE_KEY] = (_owners(dm), plan)
+        owners, cached_budget, plan = entry
+        if cached_budget == max_memory:
+            current = _owners(dm)
+            if len(owners) == len(current) and all(a is b for a, b in zip(owners, current)):
+                return plan
+    token = _plan_budget.set(max_memory)
+    try:
+        plan = _build_plan(dm)
+    finally:
+        _plan_budget.reset(token)
+    cache[_CACHE_KEY] = (_owners(dm), max_memory, plan)
     return plan
 
 
@@ -323,6 +332,9 @@ def _build_plan(dm) -> LookupPlan | None:
     from superglm._parallel import resolve_max_memory
     from superglm.group_matrix import DenseGroupMatrix
 
+    snapshotted = _plan_budget.get()
+    effective_budget = resolve_max_memory() if snapshotted is None else snapshotted
+
     # A zero-width group reads nothing: no term, no table, no window.
     groups = [gm for gm in dm.group_matrices if gm.shape[1]]
     parts = []
@@ -349,7 +361,7 @@ def _build_plan(dm) -> LookupPlan | None:
         for part, gm in zip(parts, groups, strict=True)
         if part is not None
     )
-    if 4 * n * len(parts) + 8 * table_rows * dm.p > resolve_max_memory() // 4:
+    if 4 * n * len(parts) + 8 * table_rows * dm.p > effective_budget // 4:
         return None
 
     terms: list[_Term] = []
@@ -445,7 +457,7 @@ def _build_plan(dm) -> LookupPlan | None:
     index = np.empty((len(terms), n), dtype=np.int32)
     for t, term_code in enumerate(term_codes):
         index[t] = term_code
-    tab_pairs, acc_pairs = _choose_pairs(terms, index)
+    tab_pairs, acc_pairs = _choose_pairs(terms, index, max_memory=effective_budget)
     return LookupPlan(
         n=n,
         p=dm.p,
@@ -461,7 +473,11 @@ def _build_plan(dm) -> LookupPlan | None:
 
 
 def _choose_pairs(
-    terms: list[_Term] | tuple, codes: NDArray, centred: bool = False
+    terms: list[_Term] | tuple,
+    codes: NDArray,
+    centred: bool = False,
+    *,
+    max_memory: int | None = None,
 ) -> tuple[NDArray, NDArray]:
     """Per term pair, a full table or an accumulation (Li & Wood 2020's choice, as a cost model).
 
@@ -482,7 +498,7 @@ def _choose_pairs(
             continue
         counts = np.bincount(codes[t], minlength=term.raw.shape[0]).astype(np.float64)
         avg_window.append(float(counts @ (term.hi - term.lo)) / max(n, 1))
-    budget = resolve_max_memory() // 4
+    budget = (resolve_max_memory() if max_memory is None else max_memory) // 4
     tab, acc = [], []
     for a in range(len(terms)):
         for b in range(a + 1, len(terms)):
