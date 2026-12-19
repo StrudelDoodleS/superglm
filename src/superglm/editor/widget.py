@@ -294,9 +294,6 @@ class EditorWidget:
         # The share of the edit the refit undid (``_refit_share``), with the refit's lifetime.
         self._offset_refit_undo: dict[str, Any] | None = None
         self._offset_refit_revision: int | None = None
-        self._profile_jobs: dict[str, dict[str, Any]] = {}
-        self._profile_job_counter = 0
-        self._profile_condition = threading.Condition(threading.RLock())
         # The Cross-validation tab's results, each kept with the revision it
         # ran on: a newer revision marks them stale rather than dropping them.
         self._cv_run: CVRun | None = None
@@ -308,9 +305,9 @@ class EditorWidget:
         # reports read their outcome but no other part of the state shows it, so a page that
         # missed a job's end sees this move.
         self._results_generation = 0
-        # Run CV, Final fit and Refit: one background job of each kind at a time.
-        # A starter captures a job's inputs under the widget lock and returns
-        # its work (run off the lock) and its publish step (which re-takes it).
+        # Run CV, Final fit, Refit and distribution profiling: one background job of each kind at
+        # a time. A starter captures a job's inputs under the widget lock and returns its work
+        # (run off the lock) and its publish step (which re-takes it).
         self._jobs = JobRunner(name=f"editor-{id(self):x}")
         self._job_starters: dict[
             str,
@@ -1791,15 +1788,33 @@ class EditorWidget:
             if progress_callback is not None:
                 profile_options["progress_callback"] = progress_callback
             result = self.session.reprofile_distribution(parameter, **profile_options)
-            estimate = _profile_estimate_payload(result, parameter)
-            if progress_callback is not None:
-                progress_callback("finalizing", {"profile_estimate": estimate})
-            if self.selected_term not in self.session.terms:
-                self.selected_term = next(iter(self.session.terms), "")
-            payload = summary_payload(self, "in_force", level_display=level_display)
-            payload["profile_trace"] = _profile_trace_rows(result)
-            payload["profile_estimate"] = estimate
-            return payload
+            return self._finalise_profile_payload(
+                result,
+                parameter,
+                level_display=level_display,
+                progress_callback=progress_callback,
+            )
+
+    def _finalise_profile_payload(
+        self,
+        result: Any,
+        parameter: str,
+        *,
+        level_display: str,
+        progress_callback=None,
+    ) -> dict[str, Any]:
+        """Build the summary and trace payload after a profile lands; caller holds ``_lock``."""
+        estimate = _profile_estimate_payload(result, parameter)
+        if progress_callback is not None:
+            progress_callback("finalizing", {"profile_estimate": estimate})
+        if self.selected_term not in self.session.terms:
+            self.selected_term = next(iter(self.session.terms), "")
+        self._invalidate_refit()
+        self._chart_generation += 1
+        payload = summary_payload(self, "in_force", level_display=level_display)
+        payload["profile_trace"] = _profile_trace_rows(result)
+        payload["profile_estimate"] = estimate
+        return payload
 
     def _start_profile_distribution_job(
         self,
@@ -1808,109 +1823,76 @@ class EditorWidget:
         level_display: str = "expanded",
         **options: Any,
     ) -> dict[str, Any]:
-        """Start a distribution-parameter profile job and return its status payload."""
+        """Start a distribution-parameter profile job on the shared runner."""
         _refuse_for_splice(self.session.model, "profile_distribution")
         require_available(self.session.model, "profile_distribution")
         level_display = validate_level_display(level_display)
-        with self._profile_condition:
-            self._profile_job_counter += 1
-            job_id = str(self._profile_job_counter)
-            job = {
-                "job_id": job_id,
-                "parameter": parameter,
-                "level_display": level_display,
-                "options": jsonable(dict(options)),
-                "status": "running",
-                "phase": "profiling",
-                "trace": [],
-                "result": None,
-                "error": None,
-                "started_at": time.time(),
-                "finished_at": None,
-            }
-            self._profile_jobs[job_id] = job
+        profile_options = dict(options)
+        meta = {
+            "parameter": parameter,
+            "level_display": level_display,
+            "options": jsonable(profile_options),
+        }
 
-        thread = threading.Thread(
-            target=self._run_profile_distribution_job,
-            args=(job_id, parameter, level_display, dict(options)),
-            name=f"superglm-profile-{job_id}",
-            daemon=True,
-        )
-        thread.start()
+        def make_progress(context: JobContext, *, check_cancel: bool):
+            def callback(phase: str, payload: dict[str, Any] | None = None) -> None:
+                if check_cancel:
+                    context.check()
+                details: dict[str, Any] = {}
+                if payload:
+                    if payload.get("profile_estimate") is not None:
+                        details["profile_estimate"] = _normalise_profile_estimate(
+                            payload["profile_estimate"]
+                        )
+                    rows = payload.get("profile_trace")
+                    if rows:
+                        details["profile_trace"] = list(rows)
+                context.progress(phase, **details)
+
+            return callback
+
+        def work(context: JobContext) -> tuple[Any, Any, JobContext]:
+            context.check()
+            with self._lock:
+                search, apply = self.session._begin_reprofile(
+                    parameter,
+                    progress_callback=make_progress(context, check_cancel=True),
+                    **profile_options,
+                )
+            result = search()
+            context.check()
+            return apply, result, context
+
+        def publish(outcome: tuple[Any, Any, JobContext]) -> dict[str, Any]:
+            apply, result, context = outcome
+            with self._lock:
+                apply(result)
+                payload = self._finalise_profile_payload(
+                    result,
+                    parameter,
+                    level_display=level_display,
+                    progress_callback=make_progress(context, check_cancel=False),
+                )
+            self._notify_changed()
+            return payload
+
+        job_id = self._jobs.start("profile", work, publish, meta=meta)
         return self._profile_distribution_status(job_id)
 
     def _profile_distribution_status(self, job_id: str, *, wait: bool = False) -> dict[str, Any]:
         """Return the current profile job status, optionally waiting for completion."""
-        with self._profile_condition:
-            job = self._profile_jobs.get(str(job_id))
-            if job is None:
-                raise EditorKeyError(f"Unknown profile job: {job_id!r}")
-            if wait:
-                deadline = time.monotonic() + 30.0
-                while job["status"] == "running":
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._profile_condition.wait(timeout=min(remaining, 0.25))
-            return jsonable(dict(job))
-
-    def _run_profile_distribution_job(
-        self,
-        job_id: str,
-        parameter: str,
-        level_display: str,
-        options: dict[str, Any],
-    ) -> None:
-        def progress_callback(phase: str, payload: dict[str, Any] | None = None) -> None:
-            payload = payload or {}
-            with self._profile_condition:
-                job = self._profile_jobs[job_id]
-                job["phase"] = phase
-                if "profile_estimate" in payload:
-                    job["profile_estimate"] = _normalise_profile_estimate(
-                        payload["profile_estimate"]
-                    )
-                # Live rows count the feasible candidates in search order, as
-                # the completed trace does.
-                trace = job["trace"]
-                for row in payload.get("profile_trace", ()):
-                    trace.append(jsonable({"step": len(trace), **row}))
-                self._profile_condition.notify_all()
-
         try:
-            payload = self._profile_distribution(
-                parameter,
-                level_display=level_display,
-                progress_callback=progress_callback,
-                **options,
-            )
-        except BaseException as exc:
-            if isinstance(exc, EditorClientError):
-                message = exc.public_message
-            else:
-                _LOGGER.exception("Unhandled SuperGLM editor profile error.")
-                message = "internal editor error"
-            with self._profile_condition:
-                job = self._profile_jobs[job_id]
-                job["status"] = "error"
-                job["phase"] = "error"
-                job["error"] = message
-                job["finished_at"] = time.time()
-                self._profile_condition.notify_all()
-            return
-
-        with self._profile_condition:
-            job = self._profile_jobs[job_id]
-            job["trace"] = payload["profile_trace"]
-            job["status"] = "complete"
-            job["phase"] = "complete"
-            job["result"] = payload
-            if "profile_estimate" in payload:
-                job["profile_estimate"] = _normalise_profile_estimate(payload["profile_estimate"])
-            job["finished_at"] = time.time()
-            self._profile_condition.notify_all()
-        # The profile replaced the in-force model, its selection and history.
-        self._notify_changed()
+            job = self._jobs.status(str(job_id), wait=False)
+        except EditorKeyError as exc:
+            raise EditorKeyError(f"Unknown profile job: {job_id!r}") from exc
+        if job["kind"] != "profile":
+            raise EditorKeyError(f"Unknown profile job: {job_id!r}")
+        if wait and job["status"] == "running":
+            try:
+                job = self._jobs.status(str(job_id), wait=True)
+            except EditorKeyError as exc:
+                raise EditorKeyError(f"Unknown profile job: {job_id!r}") from exc
+        return _format_profile_job_status(job)
 
     def _notify_changed(self) -> None:
         """Tell every in-notebook view that a job changed what they show."""
@@ -2473,6 +2455,63 @@ def _normalise_profile_estimate(estimate: dict[str, Any]) -> dict[str, Any]:
     payload.setdefault("objective_label", "loss")
     payload.setdefault("lower_is_better", True)
     return jsonable(payload)
+
+
+def _format_profile_job_status(job: dict[str, Any]) -> dict[str, Any]:
+    """Translate a shared ``JobRunner`` record into the profile-status payload."""
+    meta = job.get("meta") or {}
+    phase = "profiling"
+    trace: list[dict[str, Any]] = []
+    profile_estimate: dict[str, Any] | None = None
+    for entry in job.get("progress") or ():
+        phase = entry.get("phase") or phase
+        if "profile_estimate" in entry:
+            profile_estimate = entry["profile_estimate"]
+        for row in entry.get("profile_trace") or ():
+            trace.append({"step": len(trace), **row})
+
+    raw_status = job["status"]
+    if raw_status == "done":
+        payload = job["result"] or {}
+        trace = payload.get("profile_trace", trace)
+        if payload.get("profile_estimate") is not None:
+            profile_estimate = _normalise_profile_estimate(payload["profile_estimate"])
+        status = "complete"
+        phase = "complete"
+        result = payload
+        error = None
+    elif raw_status == "cancelled":
+        status = "error"
+        phase = "cancelled"
+        result = None
+        error = "Profile search was cancelled."
+    elif raw_status == "failed":
+        status = "error"
+        phase = "error"
+        result = None
+        error = job["error"]
+    else:
+        status = "running"
+        result = None
+        error = None
+
+    formatted: dict[str, Any] = {
+        "job_id": job["job_id"],
+        "parameter": meta.get("parameter", ""),
+        "level_display": meta.get("level_display", "expanded"),
+        "options": meta.get("options", {}),
+        "status": status,
+        "phase": phase,
+        "trace": trace,
+        "result": result,
+        "error": error,
+        "cancel_requested": bool(job.get("cancel_requested", False)),
+        "started_at": job["started_at"],
+        "finished_at": job["finished_at"],
+    }
+    if profile_estimate is not None:
+        formatted["profile_estimate"] = profile_estimate
+    return jsonable(formatted)
 
 
 def _elapsed_ms(start: float, end: float) -> float:

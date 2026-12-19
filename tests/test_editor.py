@@ -3688,9 +3688,11 @@ def test_nb_editor_profile_payload_keeps_a_censored_side_without_a_warning():
     )
 
 
+@pytest.mark.pins_behaviour
 def test_widget_profile_distribution_job_reports_live_trace(
     editor_model, editor_frame, monkeypatch
 ):
+    """Pins live trace and option reporting as a profile job runs on ``JobRunner``."""
     X, y = editor_frame
     session = EditorSession.from_model(
         editor_model,
@@ -3705,12 +3707,13 @@ def test_widget_profile_distribution_job_reports_live_trace(
         {"p": 1.5, "nll": 0.1, "phi": 0.2, "fit_converged": True},
     ]
 
-    def fake_reprofile(parameter, **kwargs):
+    def fake_estimate_p(self, X_fit, y_fit, *args, **kwargs):
         progress = kwargs["progress_callback"]
         progress("profiling", {"profile_trace": [rows[0]]})
         first_row_sent.set()
         assert release_search.wait(timeout=2.0)
         progress("profiling", {"profile_trace": [rows[1]]})
+        self.fit(X_fit, y_fit)
         return _fake_tweedie_result({key: [row[key] for row in rows] for key in rows[0]})
 
     def fake_summary(_widget, source, *, level_display="expanded"):
@@ -3721,7 +3724,7 @@ def test_widget_profile_distribution_job_reports_live_trace(
             "compact": {"model": {}},
         }
 
-    monkeypatch.setattr(session, "reprofile_distribution", fake_reprofile)
+    monkeypatch.setattr(SuperGLM, "estimate_p", fake_estimate_p)
     monkeypatch.setattr("superglm.editor.widget.summary_payload", fake_summary)
 
     try:
@@ -3749,9 +3752,11 @@ def test_widget_profile_distribution_job_reports_live_trace(
     assert status["result"]["level_display"] == "grouped"
 
 
+@pytest.mark.pins_behaviour
 def test_widget_profile_distribution_job_reports_finalizing_phase(
     editor_model, editor_frame, monkeypatch
 ):
+    """Pins that the finalizing summary phase stays ``running`` during publication."""
     X, y = editor_frame
     session = EditorSession.from_model(
         editor_model,
@@ -3762,8 +3767,9 @@ def test_widget_profile_distribution_job_reports_finalizing_phase(
     summary_started = threading.Event()
     release_summary = threading.Event()
 
-    def fake_reprofile(parameter, **kwargs):
+    def fake_estimate_p(self, X_fit, y_fit, *args, **kwargs):
         kwargs["progress_callback"]("profiling", {"profile_trace": [{"p": 1.3, "nll": 0.14}]})
+        self.fit(X_fit, y_fit)
         return _fake_tweedie_result({"p": [1.3], "nll": [0.14]})
 
     def blocking_summary(_widget, source, *, level_display="expanded"):
@@ -3772,7 +3778,7 @@ def test_widget_profile_distribution_job_reports_finalizing_phase(
         assert release_summary.wait(timeout=2.0)
         return {"available": True, "source": source, "compact": {"model": {}}}
 
-    monkeypatch.setattr(session, "reprofile_distribution", fake_reprofile)
+    monkeypatch.setattr(SuperGLM, "estimate_p", fake_estimate_p)
     monkeypatch.setattr("superglm.editor.widget.summary_payload", blocking_summary)
 
     try:
@@ -3793,9 +3799,11 @@ def test_widget_profile_distribution_job_reports_finalizing_phase(
     assert complete["phase"] == "complete"
 
 
+@pytest.mark.pins_behaviour
 def test_widget_profile_distribution_job_reports_best_parameter_and_refit_phase(
     editor_model, editor_frame, monkeypatch
 ):
+    """Pins ``best_found`` and ``final_refit`` phase progress and final estimate fields."""
     X, y = editor_frame
     session = EditorSession.from_model(
         editor_model,
@@ -3806,7 +3814,7 @@ def test_widget_profile_distribution_job_reports_best_parameter_and_refit_phase(
     refit_started = threading.Event()
     release_refit = threading.Event()
 
-    def fake_reprofile(parameter, **kwargs):
+    def fake_estimate_p(self, X_fit, y_fit, *args, **kwargs):
         kwargs["progress_callback"]("profiling", {"profile_trace": [{"p": 1.3, "nll": 0.14}]})
         kwargs["progress_callback"](
             "best_found",
@@ -3824,12 +3832,13 @@ def test_widget_profile_distribution_job_reports_best_parameter_and_refit_phase(
         kwargs["progress_callback"]("final_refit")
         refit_started.set()
         assert release_refit.wait(timeout=2.0)
+        self.fit(X_fit, y_fit)
         return _fake_tweedie_result(
             {"p": [1.3, 1.5], "nll": [0.14, 0.1]},
             ci_cache={0.05: Interval(1.4, 1.6, False, False)},
         )
 
-    monkeypatch.setattr(session, "reprofile_distribution", fake_reprofile)
+    monkeypatch.setattr(SuperGLM, "estimate_p", fake_estimate_p)
     monkeypatch.setattr(
         "superglm.editor.widget.summary_payload",
         lambda _widget, source, *, level_display="expanded": {
@@ -4358,10 +4367,12 @@ def test_invalid_level_display_cannot_commit_structural_mutations(editor_model, 
         widget.close()
 
 
+@pytest.mark.pins_behaviour
 def test_invalid_level_display_is_rejected_before_other_editor_mutations(
     editor_model,
     monkeypatch,
 ):
+    """Pins that invalid ``level_display`` values are rejected before starting profile jobs."""
     import superglm.editor.widget as widget_module
 
     session = EditorSession.from_model(editor_model, terms=["region"])
@@ -4391,7 +4402,7 @@ def test_invalid_level_display_is_rejected_before_other_editor_mutations(
         assert profile_called is False
         assert thread_started is False
         assert widget._offset_refit_model is None
-        assert widget._profile_jobs == {}
+        assert widget._jobs.latest("profile") is None
     finally:
         widget.close()
 

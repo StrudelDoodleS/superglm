@@ -87,16 +87,18 @@ def test_state_backend_error_uses_private_json_response(security_widget, monkeyp
     assert detail in caplog.text
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("exception_type", [ValueError, FileNotFoundError, RuntimeError])
 def test_background_profile_errors_are_private(
     security_widget, monkeypatch, caplog, exception_type
 ):
+    """Pins that unexpected profile-search exceptions stay private on ``JobRunner``."""
     detail = "synthetic profile failure /internal/model.bin"
 
     def fail(*_args, **_kwargs):
         raise exception_type(detail)
 
-    monkeypatch.setattr(security_widget, "_profile_distribution", fail)
+    monkeypatch.setattr(SuperGLM, "estimate_p", fail)
     status, started = request_json(
         security_widget, "/profile_distribution/start", {"parameter": "tweedie_p"}
     )
