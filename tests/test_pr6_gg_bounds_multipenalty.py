@@ -56,8 +56,10 @@ def _gg_switch_inputs(form: str):
             0.4,
             0.4,
             0.4,
+            0.4,
             -0.35,
             -0.35,
+            -0.5,
             1.4,
             -0.8,
             2.2,
@@ -79,10 +81,12 @@ def _gg_switch_inputs(form: str):
             0.9,
             0.9,
             0.55,
+            1.1,  # A, B, A at fixed Q=0.4 forces genuine third_entries hash-table reuse
             0.55,
             1.1,
             1.2,
             2.6,  # v = -0.91 (near -1 mean wall, still exists!)
+            2.0 * (1.0 - 1.0e-12),  # 1 + sigma*Q = 1e-12 (one_plus_product regime)
             0.7,
             1.1,  # v = -0.88
             0.45,
@@ -148,6 +152,60 @@ def test_generalized_gamma_compiled_third_rows_match_array_and_workers_bitwise(f
         )
         assert st == gg_compiled.KERNEL_OK and bool(s_valid[i])
     np.testing.assert_array_equal(third, alone_third)
+
+    # Hash-table saturation (> 384 distinct sigma values at fixed Q) at order=3 matches single-row bits.
+    n_sat = 420
+    sat_y = np.full(n_sat, 1.7, dtype=np.float64)
+    sat_first = np.full(n_sat, 1.2 if mean_form else 0.2, dtype=np.float64)
+    sat_sigma = np.linspace(0.3, 1.5, n_sat, dtype=np.float64)
+    sat_q = np.full(n_sat, 0.4, dtype=np.float64)
+    sat_mult = np.ones(n_sat, dtype=np.float64)
+    sat_opt, sat_sc, sat_h, sat_t, sat_v = (
+        np.zeros(n_sat),
+        np.zeros((n_sat, 3)),
+        np.zeros((n_sat, 6)),
+        np.zeros((n_sat, 10)),
+        np.zeros(n_sat, dtype=np.bool_),
+    )
+    sat_st, _ = gg_compiled._evaluate_rows(
+        sat_y,
+        sat_first,
+        sat_sigma,
+        sat_q,
+        sat_mult,
+        mean_form,
+        3,
+        0,
+        n_sat,
+        sat_opt,
+        sat_sc,
+        sat_h,
+        sat_t,
+        sat_v,
+    )
+    assert sat_st == gg_compiled.KERNEL_OK
+    for row_idx in (0, 383, 384, n_sat - 1):
+        one_t = np.zeros((n_sat, 10))
+        st1, _ = gg_compiled._evaluate_rows(
+            sat_y,
+            sat_first,
+            sat_sigma,
+            sat_q,
+            sat_mult,
+            mean_form,
+            3,
+            row_idx,
+            row_idx + 1,
+            np.zeros(n_sat),
+            np.zeros((n_sat, 3)),
+            np.zeros((n_sat, 6)),
+            one_t,
+            np.zeros(n_sat, dtype=np.bool_),
+        )
+        assert st1 == gg_compiled.KERNEL_OK
+        np.testing.assert_array_equal(
+            sat_t[row_idx].view(np.uint64), one_t[row_idx].view(np.uint64)
+        )
 
     # Agreement against the array-route natural third derivatives.
     ref_third, _ = (gg.mean_third_fourth if mean_form else gg.location_third_fourth)(
@@ -385,7 +443,8 @@ def test_gamma_ls_bounded_evaluate_natural_pools_blocks_bitwise_and_avoids_nesti
     )
     np.testing.assert_array_equal(pooled.valid, serial.valid)
 
-    # Inside an active pool thread, blocked_rows must run serially (no nested pool).
+    # Inside an active pooled_for section, EVERY thread (workers AND caller) must run blocked_rows
+    # serially without nesting a second crew or re-entering fit_pool.
     monkeypatch.setattr(declared_bounds, "_gamma_window_jets", original)
     local_calls = threading.local()
 
@@ -396,27 +455,67 @@ def test_gamma_ls_bounded_evaluate_natural_pools_blocks_bitwise_and_avoids_nesti
         return original(lo_a, hi_a, th_a, w_a, **kw)
 
     monkeypatch.setattr(declared_bounds, "_gamma_window_jets", count_calls)
-    gate = threading.Barrier(2)
-    gate_slots = [gate, gate]
     with parallel_config(n_jobs=4), fit_pool():
-        from superglm._parallel import on_pool_thread
 
         def inner_eval(_idx):
-            if gate_slots:
-                try:
-                    gate_slots.pop().wait(timeout=30)
-                except IndexError:
-                    pass
-            if on_pool_thread():
-                local_calls.sizes = []
-                family.evaluate_natural(y, theta, plan, derivative_order=0)
-                return list(local_calls.sizes)
-            return None
+            local_calls.sizes = []
+            family.evaluate_natural(y, theta, plan, derivative_order=0)
+            return list(local_calls.sizes)
 
         results = pooled_for(inner_eval, list(range(8)), 1 << 12, long_items=True)
-    worker_calls = [r for r in results if r is not None]
-    assert worker_calls and all(r == [n] for r in worker_calls)
+    assert len(results) == 8 and all(r == [n] for r in results)
 
+    # Order-4 two-ended window workspace budgeting: intermediate max_memory admits 1 worker under
+    # the conservative (16 + 14*4)=72 doubles/row estimate (where the old 44-double estimate admitted 2).
+    local_calls.sizes = []
+    # At block_rows=4096, order=4: old item_bytes = 4096*8*44 = 1.44 MiB (2 workers < 3.0 MiB);
+    # new item_bytes = 4096*8*72 = 2.36 MiB (2 workers = 4.72 MiB > 3.0 MiB -> 1 worker!).
+    with parallel_config(n_jobs=4, max_memory=3 << 20):
+        declared_bounds.gamma_window_jets(
+            np.full(n, 0.2),
+            np.full(n, 8.0),
+            theta,
+            np.ones(n),
+            order=4,
+            block_rows=4096,
+        )
+    assert local_calls.sizes == [n]
+
+    # Mixed E1 window parity: left-censored, narrow two-ended, mixed censored+truncated, order=1,
+    # and _bounded_predictor_share at orders 3 and 4 across n_jobs=1 vs n_jobs=4.
+    monkeypatch.setattr(declared_bounds, "_gamma_window_jets", original)
+    mixed_side = np.zeros(n, dtype=np.int8)
+    mixed_side[: n // 3] = -1  # left-censored
+    mixed_side[n // 3 : 2 * n // 3] = 1  # right-censored
+    mixed_lo = np.full(n, -np.inf)
+    mixed_hi = np.full(n, np.inf)
+    mixed_lo[2 * n // 3 :] = y[2 * n // 3 :] * 0.99  # narrow two-ended truncation
+    mixed_hi[2 * n // 3 :] = y[2 * n // 3 :] * 1.01
+    mixed_plan = family.bind_likelihood(
+        y,
+        resolve_likelihood_weights(
+            np.ones(n), n_observations=n, contract=WeightContract(semantics="prior")
+        ),
+        bounded_observation(ResponseBounds.from_arrays(mixed_lo, mixed_hi, mixed_side)),
+    )
+    from superglm.distributional.families.gamma import _bounded_predictor_share
+
+    eta = np.log(theta)
+    with parallel_config(n_jobs=1):
+        m1 = family.evaluate_natural(y, theta, mixed_plan, derivative_order=1)
+        s3_1, v3_1 = _bounded_predictor_share(mixed_plan, eta, order=3)
+        s4_1, v4_1 = _bounded_predictor_share(mixed_plan, eta, order=4)
+    with parallel_config(n_jobs=4), fit_pool():
+        m4 = family.evaluate_natural(y, theta, mixed_plan, derivative_order=1)
+        s3_4, v3_4 = _bounded_predictor_share(mixed_plan, eta, order=3)
+        s4_4, v4_4 = _bounded_predictor_share(mixed_plan, eta, order=4)
+    np.testing.assert_array_equal(m4.score.view(np.uint64), m1.score.view(np.uint64))
+    np.testing.assert_array_equal(v3_4, v3_1)
+    np.testing.assert_array_equal(s3_4.view(np.uint64), s3_1.view(np.uint64))
+    np.testing.assert_array_equal(v4_4, v4_1)
+    np.testing.assert_array_equal(s4_4.view(np.uint64), s4_1.view(np.uint64))
+
+    monkeypatch.setattr(declared_bounds, "_gamma_window_jets", count_calls)
     # Tight max_memory caps workers to 1 and runs as one serial call cleanly.
     local_calls.sizes = []
     with parallel_config(n_jobs=4, max_memory=1024):
@@ -453,12 +552,14 @@ def test_gamma_ls_bounded_evaluate_natural_pools_blocks_bitwise_and_avoids_nesti
         family.evaluate_natural(shared_y, shared_theta, shared_plan, derivative_order=2)
     assert local_calls.sizes == [2]
 
-    # Chunk-level vs row-level routing: dense/single-chunk bounds pool rows internally;
-    # sparse censoring across multiple chunks keeps chunk-level parallelism.
+    # Chunk-level vs row-level routing: dense single-channel bounds with chunk_rows >= 5000
+    # pool rows internally; small chunks (< 5000), sparse censoring, or split channels keep
+    # chunk-level parallelism so multi-chunk fits never go 100% serial.
     from superglm.distributional.solver.chunks import _pools_rows
 
     assert _pools_rows(family, plan, n, chunk_rows=65_536) is True
-    assert _pools_rows(family, plan, n, chunk_rows=4_096) is True
+    assert _pools_rows(family, plan, n, chunk_rows=8_000) is True
+    assert _pools_rows(family, plan, n, chunk_rows=4_096) is False
     sparse_side = np.zeros(n, dtype=np.int8)
     sparse_side[: n // 10] = 1
     sparse_plan = family.bind_likelihood(
@@ -470,8 +571,21 @@ def test_gamma_ls_bounded_evaluate_natural_pools_blocks_bitwise_and_avoids_nesti
             ResponseBounds.from_arrays(np.full(n, -np.inf), np.full(n, np.inf), sparse_side)
         ),
     )
-    assert _pools_rows(family, sparse_plan, n, chunk_rows=4_096) is False
+    assert _pools_rows(family, sparse_plan, n, chunk_rows=8_000) is False
     assert _pools_rows(family, sparse_plan, n, chunk_rows=n) is True
+    # 30% censored + 30% truncated: max channel is 30% < 50% -> keeps chunk-level pooling.
+    split_side = np.zeros(n, dtype=np.int8)
+    split_side[: (3 * n) // 10] = 1
+    split_lo = np.full(n, -np.inf)
+    split_lo[(3 * n) // 10 : (6 * n) // 10] = y[(3 * n) // 10 : (6 * n) // 10] * 0.5
+    split_plan = family.bind_likelihood(
+        y,
+        resolve_likelihood_weights(
+            np.ones(n), n_observations=n, contract=WeightContract(semantics="prior")
+        ),
+        bounded_observation(ResponseBounds.from_arrays(split_lo, np.full(n, np.inf), split_side)),
+    )
+    assert _pools_rows(family, split_plan, n, chunk_rows=8_000) is False
 
 
 def _exact_direct_sum_logdet(roots, weights) -> Decimal:
@@ -578,17 +692,42 @@ def test_direct_sum_summary_promotes_and_caches_certified_unit_with_invalidation
     assert geom_calls == [(2.0, 3.0, 5.0)]
     assert np.any(ov_summary.hessian != 0.0)
 
-    # Failed unit geometry must NOT poison cache.
+    # Failed unit geometry must NOT poison cache, and if the general route succeeds at lambda,
+    # it still returns a valid summary with cache untouched.
     fresh = _penalty_support_from_roots(
         [null, wiggle],
         resolution_limited=[False, False],
         input_error_bounds=[np.zeros_like(null), np.zeros_like(wiggle)],
     )
+    refused_calls: list[tuple[float, ...]] = []
 
-    def failing_geom(*args, **kwargs):
-        raise PenaltyNumericalError("forced unit failure")
+    def fail_unit_only(sup, lambdas, eps_rank, *, summary_only, _native_candidate=False):
+        vals = tuple(float(v) for v in lambdas)
+        refused_calls.append(vals)
+        if vals == (1.0, 1.0):
+            raise PenaltyNumericalError("forced unit failure")
+        return orig_geom(
+            sup, lambdas, eps_rank, summary_only=summary_only, _native_candidate=_native_candidate
+        )
 
-    monkeypatch.setattr(multi_penalty, "_evaluate_penalty_geometry", failing_geom)
-    with pytest.raises(PenaltyNumericalError, match="forced unit failure"):
-        multi_penalty._evaluate_penalty_summary(fresh, np.array([2.0, 3.0]))
+    monkeypatch.setattr(multi_penalty, "_evaluate_penalty_geometry", fail_unit_only)
+    fallback_summary = multi_penalty._evaluate_penalty_summary(fresh, np.array([2.0, 3.0]))
+    assert refused_calls == [(1.0, 1.0), (2.0, 3.0)]
     assert fresh._direct_sum_unit_evidence is None
+    assert math.isfinite(fallback_summary.logdet_s_plus)
+
+    # Single-component extreme-exponent fallback: weighted inverse root overflows for
+    # root=2**-530 and weight=2**-1000, while unit geometry + affine shift stays finite.
+    monkeypatch.setattr(multi_penalty, "_evaluate_penalty_geometry", orig_geom)
+    single_root = np.array([[2.0**-530]], dtype=np.float64)
+    single_support = _penalty_support_from_roots(
+        [single_root],
+        resolution_limited=[False],
+        input_error_bounds=[np.zeros_like(single_root)],
+    )
+    single_summary = multi_penalty._evaluate_penalty_summary(
+        single_support, np.array([2.0**-1000], dtype=np.float64)
+    )
+    expected_logdet = -2060.0 * math.log(2.0)
+    assert single_summary.logdet_s_plus == pytest.approx(expected_logdet, rel=1e-13)
+    np.testing.assert_array_equal(single_summary.gradient, [1.0])

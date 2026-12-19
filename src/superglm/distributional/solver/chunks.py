@@ -46,7 +46,7 @@ from superglm.distributional.family import (
     FamilyLikelihoodPlan,
     LikelihoodPlanValidatingFamily,
 )
-from superglm.distributional.kernels._common import _NumericalEvaluationError
+from superglm.distributional.kernels._common import PARALLEL_MIN_ROWS, _NumericalEvaluationError
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import PredictorExecutionPlan
 from superglm.distributional.response import response_spec, validated_response_array
@@ -594,10 +594,14 @@ def _pools_rows(
         return False
     if n_observations <= chunk_rows:
         return True
-    bounded = int(
-        np.count_nonzero((bounds.side != 0) | np.isfinite(bounds.lower) | np.isfinite(bounds.upper))
+    if chunk_rows < PARALLEL_MIN_ROWS:
+        return False
+    n_censored = int(np.count_nonzero(bounds.side != 0))
+    n_truncated = int(np.count_nonzero(np.isfinite(bounds.lower) | np.isfinite(bounds.upper)))
+    bounded = max(n_censored, n_truncated)
+    return (
+        bounded * 2 >= n_observations and bounded * chunk_rows >= PARALLEL_MIN_ROWS * n_observations
     )
-    return bounded * 2 >= n_observations
 
 
 def _evaluated_chunks(
