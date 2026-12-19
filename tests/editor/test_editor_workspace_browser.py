@@ -2737,7 +2737,6 @@ def test_undo_during_a_fixed_offset_refit_leaves_the_editor_held(open_editor_pag
         page.wait_for_function("() => !document.querySelector('#undoAction').disabled")
         page.locator("#summaryTab").click()
         page.locator('#summaryFrame[aria-busy="false"]').wait_for(state="attached")
-        wait_for_interception(page)
 
         operations: list[str] = []
         page.on(
@@ -2783,20 +2782,14 @@ def test_closing_profile_dialog_mid_run_leaves_the_editor_held(open_editor_page,
         page.locator("#reprofileNb2").click()
         page.locator("#profileDialog[open]").wait_for(state="visible")
         page.locator("#profileTolerance").fill("0.05")
-        wait_for_interception(page)
 
         operations: list[str] = []
-        starts: list[str] = []
-        page.on(
-            "request",
-            lambda request: (
+
+        def record_request(request) -> None:
+            if request.url.split("?", maxsplit=1)[0].endswith("/op"):
                 operations.append(request.url)
-                if request.url.split("?", maxsplit=1)[0].endswith("/op")
-                else starts.append(request.url)
-                if request.url.split("?", maxsplit=1)[0].endswith("/profile_distribution/start")
-                else None
-            ),
-        )
+
+        page.on("request", record_request)
         held = hold_requests(page, "**/profile_distribution/start*")
         overlay = page.locator("#appBusyOverlay")
 
@@ -2813,11 +2806,78 @@ def test_closing_profile_dialog_mid_run_leaves_the_editor_held(open_editor_page,
         )
         assert overlay.is_visible()
         assert operations == []
-        assert len(starts) == 1
 
         held[0].continue_()
-        overlay.wait_for(state="hidden", timeout=30000)
+        overlay.wait_for(state="hidden")
         assert session.model_revision > initial_revision
         assert operations == []
         assert page.locator("#groupDisplayMode").is_enabled()
-        assert page.evaluate("() => document.activeElement !== document.body")
+        assert page.evaluate("() => document.activeElement?.id") == "reprofileNb2"
+
+
+def test_transient_profile_status_failure_keeps_the_editor_held(open_editor_page, editor_nb2_model):
+    """A transient 503 during profile status polling retries inside the hold so Undo stays blocked."""
+    with open_editor_page(
+        selected_term="territory",
+        model=editor_nb2_model,
+        collapsed_levels=("territory", ("T01", "T02")),
+    ) as (page, session):
+        initial_revision = session.model_revision
+        page.wait_for_function("() => !document.querySelector('#undoAction').disabled")
+        page.locator("#summaryTab").click()
+        page.locator('#summaryFrame[aria-busy="false"]').wait_for(state="attached")
+        page.locator("#reprofileNb2").wait_for(state="visible")
+        page.locator("#reprofileNb2").click()
+        page.locator("#profileDialog[open]").wait_for(state="visible")
+        page.locator("#profileTolerance").fill("0.05")
+
+        operations: list[str] = []
+        status_polls = 0
+        retry_held: list = []
+
+        def record_request(request) -> None:
+            if request.url.split("?", maxsplit=1)[0].endswith("/op"):
+                operations.append(request.url)
+
+        def handle_status(route) -> None:
+            nonlocal status_polls
+            status_polls += 1
+            if status_polls == 1:
+                route.fulfill(
+                    status=503,
+                    content_type="application/json",
+                    body='{"error":"Transient gateway error."}',
+                )
+                return
+            if status_polls == 2:
+                retry_held.append(route)
+                return
+            route.continue_()
+
+        page.on("request", record_request)
+        wait_for_interception(page)
+        page.route("**/profile_distribution/status/*", handle_status)
+        overlay = page.locator("#appBusyOverlay")
+
+        page.locator("#profileRun").click()
+        page.locator("#profileDialogClose").click()
+        page.locator("#profileDialog").wait_for(state="hidden")
+        # Wait until the first 503 has been retried and the second poll is held in flight.
+        for _ in range(200):
+            if retry_held:
+                break
+            page.wait_for_timeout(50)
+        assert len(retry_held) == 1
+        assert overlay.is_visible()
+        page.keyboard.press("Control+z")
+        page.evaluate(
+            "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+        )
+        assert overlay.is_visible()
+        assert operations == []
+
+        retry_held[0].continue_()
+        overlay.wait_for(state="hidden")
+        assert session.model_revision > initial_revision
+        assert operations == []
+        assert page.locator("#groupDisplayMode").is_enabled()

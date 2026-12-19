@@ -907,3 +907,103 @@ test("after Refit offsets the header gains the share of the edit the refit undid
     assert.doesNotMatch(hidden.summaryTiles.innerHTML, /Undone by the refit/);
   }
 });
+
+test("distribution profile retries transient status poll errors before completing", async () => {
+  const nodes = profileTraceNodes();
+  const result = { available: false, label: "Profiled model", error: "No compact summary" };
+  /** @type {number[]} */
+  const pauses = [];
+  let statusCalls = 0;
+  let uncertainCalls = 0;
+  /** @param {string} path */
+  const request = async (path) => {
+    if (path.endsWith("/start")) return { status: "running", job_id: "job-retry", trace: [] };
+    statusCalls += 1;
+    if (statusCalls === 1) throw new TypeError("Failed to fetch");
+    if (statusCalls === 2) {
+      const error = /** @type {Error & {status?: number}} */ (new Error("Service Unavailable"));
+      error.status = 503;
+      throw error;
+    }
+    return { status: "complete", parameter: "nb2_theta", trace: [], result };
+  };
+
+  const payload = await runDistributionProfile(
+    nodes,
+    "nb2_theta",
+    async () => {},
+    {
+      request,
+      pause: async (/** @type {number} */ ms) => { pauses.push(ms); },
+      pollRetries: 3,
+      onUncertain: async () => { uncertainCalls += 1; }
+    }
+  );
+
+  assert.strictEqual(payload, result);
+  assert.equal(statusCalls, 3);
+  assert.deepEqual(pauses, [250, 1000, 1000]);
+  assert.equal(uncertainCalls, 0);
+});
+
+test("distribution profile reconciles uncertain outcomes when status retries are exhausted", async () => {
+  const nodes = profileTraceNodes();
+  let statusCalls = 0;
+  /** @type {string[]} */
+  const reconciled = [];
+  /** @param {string} path */
+  const request = async (path) => {
+    if (path.endsWith("/start")) return { status: "running", job_id: "job-lost", trace: [] };
+    statusCalls += 1;
+    throw new TypeError("Network down");
+  };
+
+  const payload = await runDistributionProfile(
+    nodes,
+    "nb2_theta",
+    async () => {},
+    {
+      request,
+      pause: async () => {},
+      pollRetries: 2,
+      onUncertain: async (/** @type {Error} */ error) => { reconciled.push(error.message); }
+    }
+  );
+
+  assert.equal(payload, null);
+  assert.equal(statusCalls, 3);
+  assert.deepEqual(reconciled, ["Network down"]);
+  assert.equal(nodes.profileTraceStatus.textContent, "error");
+});
+
+test("distribution profile skips uncertain reconciliation on clean refusals and job errors", async () => {
+  for (const kind of ["refusal", "job_error"]) {
+    const nodes = profileTraceNodes();
+    let uncertainCalls = 0;
+    /** @param {string} path */
+    const request = async (path) => {
+      if (kind === "refusal") {
+        const error = /** @type {Error & {status?: number}} */ (new Error("Pending manual edits."));
+        error.status = 400;
+        throw error;
+      }
+      if (path.endsWith("/start")) return { status: "running", job_id: "job-err", trace: [] };
+      return { status: "error", parameter: "nb2_theta", error: "Profile search failed.", trace: [] };
+    };
+
+    const payload = await runDistributionProfile(
+      nodes,
+      "nb2_theta",
+      async () => {},
+      {
+        request,
+        pause: async () => {},
+        onUncertain: async () => { uncertainCalls += 1; }
+      }
+    );
+
+    assert.equal(payload, null);
+    assert.equal(uncertainCalls, 0);
+    assert.equal(nodes.profileTraceStatus.textContent, "error");
+  }
+});

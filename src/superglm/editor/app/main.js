@@ -958,7 +958,13 @@ function selectSummaryMarks(state) {
 }
 
 function focusBusyAnnouncement() {
-  if (appBusyActive && appBusyAnnouncement) {
+  if (!appBusyActive) return;
+  if (profileDialog && appBusyOpener && profileDialog.contains(appBusyOpener)) {
+    const parameter = profileDialog.dataset.parameter || "tweedie_p";
+    const opener = parameter === "nb2_theta" ? reprofileNb2 : reprofileTweedie;
+    if (opener) appBusyOpener = opener;
+  }
+  if (appBusyAnnouncement) {
     appBusyAnnouncement.focus({ preventScroll: true });
   }
 }
@@ -983,6 +989,8 @@ async function runProfileFromDialog() {
   const label = parameter === "nb2_theta" ? "NB2 theta" : "Tweedie p";
   stopContributionBuild();
   let acceptedSnapshot = null;
+  let uncertainMessage = null;
+  const previousRevision = store.getState().remote.snapshot?.model_revision ?? -1;
   // The profile holds Python's lock for the whole search, so hold the editor as a refit
   // does: closing the dialog mid-run leaves the busy overlay up and blocks other changes.
   const result = await actions.holdEditor(
@@ -990,16 +998,40 @@ async function runProfileFromDialog() {
       name: `Profiling ${label}`,
       detail: `Re-estimating ${label} on the current model`
     },
-    () => {
+    async () => {
       summarySource.value = "selected";
-      return runDistributionProfile(summaryNodes(), parameter, async () => {
+      const payload = await runDistributionProfile(
+        summaryNodes(),
+        parameter,
+        async () => {},
+        {
+          onUncertain: async (error) => {
+            uncertainMessage = error instanceof Error
+              ? error.message
+              : "Profile status was lost.";
+            acceptedSnapshot = await actions.initialize();
+          }
+        }
+      );
+      if (payload) {
         acceptedSnapshot = await actions.initialize();
-      });
+      }
+      return payload;
     }
   );
   if (result.ok && acceptedSnapshot) {
-    if (acceptedSnapshot.notice) actions.showNotice(acceptedSnapshot.notice);
-    scheduleVisibleEvidence(acceptedSnapshot.model_revision, { immediate: true });
+    if (acceptedSnapshot.notice) {
+      actions.showNotice(acceptedSnapshot.notice);
+    } else if (uncertainMessage) {
+      actions.showNotice(
+        acceptedSnapshot.model_revision !== previousRevision
+          ? `${uncertainMessage} Reloaded the updated model state.`
+          : `${uncertainMessage} Reconciled with Python.`
+      );
+    }
+    if (acceptedSnapshot.model_revision !== previousRevision || result.value) {
+      scheduleVisibleEvidence(acceptedSnapshot.model_revision, { immediate: true });
+    }
   } else if (!result.ok && !result.skipped) {
     actions.showNotice(result.error.message);
   }
