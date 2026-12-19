@@ -16,11 +16,15 @@ from numpy.typing import NDArray
 
 from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import SMALLEST_SUBNORMAL, UNIT_ROUNDOFF
-from superglm.solvers.rank import SHARED_RANK_POLICY, decompose_gram
+from superglm.solvers.rank import SHARED_RANK_POLICY, _IndefiniteGramError, decompose_gram
 
 
 class PenaltyNumericalError(np.linalg.LinAlgError):
     """Finite penalty geometry could not meet its numerical contract."""
+
+
+class _InvalidPenaltyGeometryError(ValueError):
+    """Penalty matrix is not symmetric positive semidefinite."""
 
 
 def _readonly(value: NDArray) -> NDArray:
@@ -78,9 +82,9 @@ def _validated_matrix(matrix: NDArray) -> NDArray:
         normalized = values / scale
         allowance = 4 * max(len(values), 1) * _EPS
         if np.max(np.abs(normalized - normalized.T), initial=0) > allowance:
-            raise ValueError("penalty matrices must be symmetric")
+            raise _InvalidPenaltyGeometryError("penalty matrices must be symmetric")
         if np.min(np.diag(normalized), initial=0) < -allowance:
-            raise ValueError("penalty matrices must be positive semidefinite")
+            raise _InvalidPenaltyGeometryError("penalty matrices must be positive semidefinite")
     # Equal entries need no arithmetic: halving a subnormal before adding it
     # back can erase or change an exactly symmetric input. For unequal pairs,
     # sum first when safe; the other branch cannot overflow its partial sum.
@@ -129,8 +133,10 @@ def _component_root(
     values = _validated_matrix(matrix)
     try:
         d = decompose_gram(values, allow_indefinite=False, fallback_factor=None)
-    except ValueError as exc:
-        raise ValueError("penalty matrices must be positive semidefinite") from exc
+    except _IndefiniteGramError as exc:
+        raise _InvalidPenaltyGeometryError(
+            "penalty matrices must be positive semidefinite"
+        ) from exc
     if d.rank == 0:
         root = np.empty((0, d.width))
     elif d.method == "cholesky":

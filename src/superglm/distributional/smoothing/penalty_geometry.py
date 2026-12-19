@@ -82,6 +82,7 @@ def _finite_penalty_evaluation_from_components(
     from superglm.reml.penalty_support import (
         PenaltyNumericalError,
         _component_root,
+        _InvalidPenaltyGeometryError,
         _penalty_support_from_roots,
     )
 
@@ -134,9 +135,7 @@ def _finite_penalty_evaluation_from_components(
                 raise EndpointLaplaceError(
                     f"retained penalty {component.name!r} could not be decomposed"
                 ) from exc
-            except ValueError as exc:
-                if "positive semidefinite" not in str(exc) and "symmetric" not in str(exc):
-                    raise
+            except _InvalidPenaltyGeometryError as exc:
                 raise EndpointLaplaceError(
                     f"retained penalty {component.name!r} has invalid PSD geometry: {exc}"
                 ) from exc

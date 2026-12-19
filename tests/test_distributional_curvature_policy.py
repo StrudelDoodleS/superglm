@@ -345,3 +345,16 @@ def test_zero_diagonal_with_coupling_is_indefinite_not_a_policy_crash() -> None:
     second = resolve_curvature("observed", observed, fisher_matrix=np.eye(2), state=first.state)
     assert second.telemetry.actual_source == "fisher"
     np.testing.assert_array_equal(second.matrix, np.eye(2))
+
+
+def test_curvature_does_not_classify_plain_value_error_by_message_text(monkeypatch) -> None:
+    """Only typed ``_IndefiniteGramError`` triggers the indefinite fallback; plain ``ValueError``
+    whose text happens to mention 'materially' or 'zero diagonal' raises ``CurvaturePolicyError``."""
+    import superglm.distributional.solver.curvature as curvature_mod
+
+    def fake_decompose(*_args, **_kwargs):
+        raise ValueError("synthetic bug mentioning materially and zero diagonal")
+
+    monkeypatch.setattr(curvature_mod, "_decompose_gram", fake_decompose)
+    with pytest.raises(CurvaturePolicyError, match="curvature rank analysis failed"):
+        resolve_curvature("observed", np.eye(2))

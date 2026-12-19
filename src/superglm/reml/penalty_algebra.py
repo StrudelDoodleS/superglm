@@ -3377,11 +3377,12 @@ def _compute_penalty_logdet_evaluation(
     """
     from superglm.reml.multi_penalty import (
         _evaluate_penalty_support,
+        _UnrepresentablePenaltyInverseError,
         logdet_s_gradient,
         logdet_s_hessian,
         similarity_transform_logdet,
     )
-    from superglm.reml.penalty_support import PenaltyNumericalError, _penalty_support
+    from superglm.reml.penalty_support import _penalty_support
 
     values = np.asarray([lambdas.get(component.name, 1.0) for component in penalties], dtype=float)
     if not np.all(np.isfinite(values)) or np.any(values < 0):
@@ -3454,9 +3455,7 @@ def _compute_penalty_logdet_evaluation(
                     result, volume, volume_error = geometry.evaluate(np.ones(1))
                 else:
                     result = _evaluate_penalty_support(support, np.ones(1))
-            except PenaltyNumericalError as exc:
-                if str(exc) != "required dense penalty inverse is not representable":
-                    raise
+            except _UnrepresentablePenaltyInverseError:
                 # The actual weighted system may have a representable inverse
                 # even when a component's arbitrary units make P^-1 overflow.
                 if geometry is not None:
