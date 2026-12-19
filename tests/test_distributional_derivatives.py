@@ -6,9 +6,9 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from superglm.distributional.derivatives import transform_natural_derivatives
 from superglm.distributional.family import NaturalLikelihoodEvaluation
-from superglm.distributional.packing import packed_pairs
+from superglm.distributional.solver.derivatives import transform_natural_derivatives
+from superglm.distributional.solver.packing import packed_pairs
 from superglm.links import IdentityLink, InverseLink, LogitLink, LogLink
 
 

@@ -4,7 +4,7 @@ from typing import Any, cast
 
 import pytest
 
-from superglm.distributional.packing import packed_pairs
+from superglm.distributional.solver.packing import packed_pairs
 
 
 @pytest.mark.parametrize("k_parameters", range(1, 5))

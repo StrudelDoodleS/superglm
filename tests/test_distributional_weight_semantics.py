@@ -7,10 +7,6 @@ import pytest
 from superglm import SuperGLM, SuperLSS
 from superglm._frame import as_eager_frame
 from superglm.distributional import GammaLS, GaussianLS, Predictor
-from superglm.distributional.derivatives import (
-    transform_natural_derivatives,
-    transform_natural_information,
-)
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.layout import build_stacked_layout
@@ -18,6 +14,10 @@ from superglm.distributional.model import fit_dense_distributional, refit_dense_
 from superglm.distributional.prediction_design import build_joint_prediction_design
 from superglm.distributional.predictor import compile_predictors
 from superglm.distributional.results.solver import DenseSolverConfig
+from superglm.distributional.solver.derivatives import (
+    transform_natural_derivatives,
+    transform_natural_information,
+)
 from superglm.distributional.weights import (
     LikelihoodWeightError,
     WeightContract,

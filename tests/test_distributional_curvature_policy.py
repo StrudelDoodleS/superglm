@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from superglm.distributional.curvature import (
+from superglm.distributional.solver.curvature import (
     CurvaturePolicyError,
     CurvaturePolicyState,
     RepeatedCurvatureIndefinitenessError,
