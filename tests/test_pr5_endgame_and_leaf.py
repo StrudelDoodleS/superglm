@@ -261,6 +261,14 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
 
     monkeypatch.setattr(moments_module, "_pipelined_leaf_chunks", spy_pipe)
 
+    # Warm leaf kernels BEFORE any pipelined pass runs so a non-contiguous `means` layout
+    # regression cannot hide behind an already-compiled signature.
+    from superglm.solvers._structured import leaf_kernels
+
+    leaf_kernels._warmup_leaf_kernels()
+    seg_sigs_before = len(leaf_kernels._segment_means.signatures)
+    ctr_sigs_before = len(leaf_kernels._center_rows_readonly.signatures)
+
     with parallel_config(n_jobs=1):
         s1, rhs1, w1 = moments_module._nested_pass(
             layout, matrices, weights, chunk_size=chunk_size, rhs=rhs
@@ -300,13 +308,8 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
     np.testing.assert_allclose(s4.absolute, s1.absolute, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(s4.deviation, s1.deviation, rtol=1e-12, atol=1e-12)
 
-    # Warm leaf kernels and verify crossed-RE pipelined passes add zero extra signatures
+    # Verify crossed-RE pipelined passes add zero extra signatures, keep `means` C-contiguous,
     # and never pass conditional _absent_levels (or _segment_means on signed passes) to pooled_for.
-    from superglm.solvers._structured import leaf_kernels
-
-    leaf_kernels._warmup_leaf_kernels()
-    seg_sigs_before = len(leaf_kernels._segment_means.signatures)
-    ctr_sigs_before = len(leaf_kernels._center_rows_readonly.signatures)
     seen_kernels: list[tuple] = []
     orig_pooled = moments_module.pooled_for
 
@@ -352,6 +355,7 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
         assert leaf_kernels._segment_means not in ks
     assert len(leaf_kernels._segment_means.signatures) == seg_sigs_before
     assert len(leaf_kernels._center_rows_readonly.signatures) == ctr_sigs_before
+    assert all(sig[6].layout == "C" for sig in leaf_kernels._center_rows_readonly.signatures)
 
 
 def test_pipelined_leaf_pass_memory_is_capped_by_window_not_total_chunks(monkeypatch) -> None:
