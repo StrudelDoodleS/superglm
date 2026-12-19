@@ -521,7 +521,12 @@ def shape_likelihood(
 
 
 def _book_excess(
-    u: float, thresholds: NDArray[np.float64], law: tuple, counts: NDArray[np.float64]
+    u: float,
+    thresholds: NDArray[np.float64],
+    law: tuple,
+    counts: NDArray[np.float64],
+    *,
+    method: str,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """The expected count above each threshold ``v``, ``sum_i w_i S_i(v)``, and the rows'
     mean excess there, ``sum_i w_i S_i e_i / sum_i w_i S_i``, from one prediction of their laws.
@@ -533,10 +538,16 @@ def _book_excess(
     family, body, valid = law[0], law[2], law[-1]
     log_norm = np.full(rows, np.nan)
     log_norm[valid] = _log_window(family, 0.0, u, body[valid])
+    log_q: NDArray[np.float64] | None = None
+    if method == "layer":
+        log_q = np.full(rows, np.nan)
+        log_q[valid] = _log_window(family, u, np.inf, body[valid])
     above = np.empty(len(thresholds))
     mean = np.empty(len(thresholds))
     for j, v in enumerate(thresholds):
-        log_survival, excess = _log_survival_and_mean_excess(u, np.full(rows, v), law, log_norm)
+        log_survival, excess = _log_survival_and_mean_excess(
+            u, np.full(rows, v), law, log_norm, method=method, log_q=log_q
+        )
         with np.errstate(invalid="ignore", over="ignore"):
             weight = counts * np.exp(log_survival - np.max(log_survival))
             mean[j] = np.where(weight > 0.0, weight * excess, 0.0).sum() / weight.sum()
@@ -778,7 +789,7 @@ def splice_mean_excess(
         data = mean_excess(rows.response, rows.counts, thresholds=grid, min_above=2)
         enough = float(rows.counts[rows.response > u].sum()) >= min_above
         figure = data.figure(u if enough else None, few_claims=few_claims)
-    expected, curve = _book_excess(u, grid, rows.law, rows.counts)
+    expected, curve = _book_excess(u, grid, rows.law, rows.counts, method=splice.method)
 
     values = rows.response[literal]
     if non_unit_case:

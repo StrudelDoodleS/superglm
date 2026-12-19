@@ -57,7 +57,7 @@ from superglm.distributional.splice import (
     _revision,
     _window_probability,
 )
-from superglm.distributional.splice_scores import splice_variance
+from superglm.distributional.splice_scores import _splice_log_window, splice_variance
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -98,42 +98,6 @@ def _probability(log_probability: NDArray) -> NDArray[np.float64]:
     ``[0, 1]`` before anything reads it."""
     with np.errstate(under="ignore"):
         return np.exp(np.minimum(log_probability, 0.0))
-
-
-def _log1mexp(d: NDArray) -> NDArray[np.float64]:
-    """``log(1 - exp(-d))`` for ``d >= 0``: ``log(-expm1(-d))`` up to ``log 2``, where
-    ``1 - exp(-d)`` would cancel, ``log1p(-exp(-d))`` beyond, where ``expm1`` would round to
-    ``-1`` (Maechler, *Accurately Computing log(1 - exp(-|a|))*, Rmpfr vignette, 2012)."""
-    with np.errstate(divide="ignore", under="ignore"):
-        return np.where(d <= np.log(2.0), np.log(-np.expm1(-d)), np.log1p(-np.exp(-d)))
-
-
-def _log_excess_window(
-    family: GeneralizedParetoLSS, start: NDArray, width: NDArray, tail: NDArray
-) -> NDArray[np.float64]:
-    """``log P(start < Z <= start + width)`` of each row's generalized Pareto excess ``Z``.
-
-    The window is read from its start and its width, never from two translated ends, whose
-    roundings can erase or double a width far below the start's spacing. With
-    ``S(z) = (1 + xi z / sigma)^(-1/xi)``,
-    ``log S(start) - log S(start + width) = d = log1p(xi r) / xi``, ``r = width / (sigma + xi
-    start)``, the scale at the start, so the log window is ``log S(start) + log(1 - e^-d)``.
-    ``d`` is read as ``r log1p(v) / v``, ``v = xi r``, with its limit ``r (1 - v / 2)`` where
-    ``v`` is too small to divide by, the exponential excess's ``width / sigma`` at ``xi = 0``;
-    an open window has ``d = inf``. ``log S(start)`` is the family's own upper window.
-    """
-    scale, shape = tail.T
-    log_start = family.log_window_probability(start, np.inf, tail)
-    with np.errstate(over="ignore", invalid="ignore"):
-        r = width / (scale + shape * start)
-        v = shape * r
-        small = np.abs(v) < 1e-8
-        safe = np.where(small, 1.0, v)
-        d = r * np.where(small, 1.0 - 0.5 * v, np.log1p(safe) / safe)
-    # An open window, or a width so far beyond the start's scale that ``r`` overflows, holds
-    # the whole tail above the start: ``e^-d`` is 0 well before ``r`` reaches the overflow.
-    d[(width == np.inf) | np.isinf(r)] = np.inf
-    return np.where(log_start == -np.inf, -np.inf, log_start + _log1mexp(d))
 
 
 def exceedance_chances(
@@ -285,12 +249,13 @@ class SplicedLaw:
         ``mass / P_body(0 < Y <= u)`` and taken whole in the layer method, whose body below
         ``u`` is the whole body's. Above it the tail's part is ``q`` times the excess law's
         window from ``max(lower, u) - u`` of width ``upper - max(lower, u)``, both taken in the
-        original amounts (:func:`_log_excess_window`), the layer method's ``log q`` being the
-        body's log survival at ``u`` from the body's parameters. The parts add in log space, so
-        a window narrower than its ends' survivals can tell apart keeps its mass, and a
-        survival beyond float64's range keeps its log. Every value is at most zero, a sum
-        rounded above it read as zero, and the whole support is zero exactly. A splice's rows
-        carry counts, never prior weights, so ``weights`` must be ``None``.
+        original amounts (:func:`~superglm.distributional.splice_scores._log_excess_window`),
+        the layer method's ``log q`` being the body's log survival at ``u`` from the body's
+        parameters. The parts add in log space, so a window narrower than its ends' survivals can
+        tell apart keeps its mass, and a survival beyond float64's range keeps its log. Every
+        value is at most zero, a sum rounded above it read as zero, and the whole support is zero
+        exactly. A splice's rows carry counts, never prior weights, so ``weights`` must be
+        ``None``.
         """
         if weights is not None:
             raise ValueError(
@@ -298,32 +263,8 @@ class SplicedLaw:
                 "not prior weights); pass weights=None for the unit row law"
             )
         law = self.law(theta)
-        family, tail_family, body, tail, q, mass, valid = law
-        u = self.threshold
         low, high = _per_row(lower, law), _per_row(upper, law)
-        body_low, body_high = np.maximum(low, 0.0), np.minimum(high, u)
-        log_body = np.full(len(q), -np.inf)
-        rows = valid & (body_low < body_high)
-        if np.any(rows):
-            log_body[rows] = _log_window(family, body_low[rows], body_high[rows], body[rows])
-            if self.method == "split":
-                share = log_body[rows] - _log_window(family, 0.0, u, body[rows])
-                with np.errstate(divide="ignore"):
-                    log_body[rows] = np.log(mass[rows]) + np.minimum(share, 0.0)
-        log_tail = np.full(len(q), -np.inf)
-        rows = valid & (np.maximum(low, u) < high)
-        if np.any(rows):
-            if self.method == "split":
-                with np.errstate(divide="ignore"):
-                    log_q = np.log(q[rows])
-            else:
-                log_q = _log_window(family, u, np.inf, body[rows])
-            start = np.maximum(low[rows], u)
-            excess = _log_excess_window(tail_family, start - u, high[rows] - start, tail[rows])
-            log_tail[rows] = log_q + excess
-        out = np.where(valid, np.minimum(np.logaddexp(log_body, log_tail), 0.0), np.nan)
-        out[valid & (low <= 0.0) & (high == np.inf)] = 0.0
-        return out
+        return _splice_log_window(law, self.threshold, self.method, low, high)
 
     def bind_likelihood(self, y: Any, weights: ResolvedLikelihoodWeights, observation: Any) -> Any:
         """Check weight contract compatibility for check-code callers (unit prior, frequency, or case)."""

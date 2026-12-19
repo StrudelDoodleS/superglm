@@ -465,6 +465,270 @@ def test_a_censored_log_score_deep_in_a_body_with_no_tail_is_its_log_survival(fl
         np.testing.assert_allclose(scores, reference, rtol=64 * 2.0**-53, atol=0)
 
 
+@pytest.fixture(scope="module")
+def layer_splice():
+    """An intercept-only Gamma layer splice for log-space survival regression checks."""
+    rng = np.random.default_rng(91)
+    n = 400
+    y = _amounts(rng, n, np.full(n, "b"))
+    X = pd.DataFrame({"g": np.zeros(n)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return sg.Splice(sg.GammaLS(), threshold=U, method="layer").fit(X, y), X, y
+
+
+def _shift_for_log_q(family, base_body: np.ndarray, u: float, target_log_q: float) -> float:
+    """Bisect a log-mean offset so ``family.log_window_probability(u, inf) == target_log_q``."""
+    lo, hi = -25.0, 5.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        shifted = base_body.copy()
+        shifted[:, 0] *= np.exp(mid)
+        val = float(family.log_window_probability(np.array([u]), np.array([np.inf]), shifted)[0])
+        if val < target_log_q:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def test_layer_log_scores_keep_log_survival_when_q_underflows(layer_splice):
+    """In a layer splice whose body survival at ``u`` underflows float64 (``q == 0``),
+    complete tail log scores and censored log scores still read ``log q`` in log space."""
+    from superglm.distributional.splice_law import SplicedFit
+    from superglm.evaluation._law import row_law
+
+    splice, X_fit, _ = layer_splice
+    rows = X_fit.iloc[:4].reset_index(drop=True)
+    offsets = {"body.mean": np.full(4, -8.0)}
+    law = splice._law(rows, offsets)
+    family, _, body, tail, q, _, valid = law
+    assert valid.all() and np.all(q == 0.0)
+
+    log_q = family.log_window_probability(np.full(4, U), np.full(4, np.inf), body)
+    assert np.all(np.isfinite(log_q)) and np.all(log_q < -1000.0)
+
+    # Complete tail log scores match -(log_q + log g(y - u)) against independent SciPy GPD logpdf.
+    y_tail = np.array([U + 500.0, U + 2000.0, U + 1.0e4, U + 5.0e4])
+    expected_complete = -(log_q + stats.genpareto.logpdf(y_tail - U, tail[:, 1], scale=tail[:, 0]))
+    table = splice.scores(rows, y_tail, which=("log",), offsets=offsets)
+    rl = row_law(splice, rows, y_tail, offsets=offsets)
+    for got in (table["log"].to_numpy(), rl.log_score()):
+        assert np.all(np.isfinite(got))
+        np.testing.assert_allclose(got, expected_complete, rtol=1e-12, atol=0.0)
+
+    # Censored log scores below, at, and above u match independent body/tail log survivals
+    # and agree with SplicedLaw.log_window_probability.
+    c = np.array([0.5 * U, U, 1.5 * U, 5.0 * U])
+    censored = np.ones(4, dtype=bool)
+    expected_censored = np.empty(4, dtype=np.float64)
+    expected_censored[0] = -float(
+        family.log_window_probability(np.array([c[0]]), np.array([np.inf]), body[:1])[0]
+    )
+    expected_censored[1:] = -(
+        log_q[1:] + stats.genpareto.logsf(c[1:] - U, tail[1:, 1], scale=tail[1:, 0])
+    )
+    assert np.all(np.isfinite(expected_censored)) and np.all(expected_censored > 1000.0)
+    reading = SplicedFit.of(splice)
+    theta = reading.predict_eta(rows, offsets=offsets)
+    law_win = -reading.family.log_window_probability(c, np.inf, theta)
+    cens_table = splice.scores(rows, c, which=("log",), censored=censored, offsets=offsets)
+    cens_rl = row_law(splice, rows, c, offsets=offsets, censored=censored)
+    for got in (cens_table["log"].to_numpy(), cens_rl.log_score(), law_win):
+        np.testing.assert_allclose(got, expected_censored, rtol=1e-12, atol=0.0)
+
+
+def test_layer_predict_pdf_and_predict_layer_keep_log_q_when_q_underflows(layer_splice):
+    """When ``q`` underflows to 0 in a layer splice, ``predict_pdf`` and ``predict_layer``
+    keep representable tail densities and tail layer costs via ``log_q``."""
+    splice, X_fit, _ = layer_splice
+    row = X_fit.iloc[:1].reset_index(drop=True)
+    family, _, base_body, base_tail, _, _, _ = splice._law(row, None)
+
+    # Target log_q = -755 (q == 0.0 in float64) independently of fitted CV.
+    mean_shift = _shift_for_log_q(family, base_body, U, -755.0)
+    scale_shift = np.log(1e-12 / base_tail[0, 0])
+    pdf_offsets = {"body.mean": np.array([mean_shift]), "tail.scale": np.array([scale_shift])}
+    pdf_law = splice._law(row, pdf_offsets)
+    assert pdf_law[4][0] == 0.0
+    log_q_pdf = float(
+        family.log_window_probability(np.array([U]), np.array([np.inf]), pdf_law[2])[0]
+    )
+    assert abs(log_q_pdf - (-755.0)) < 1e-6
+
+    y_pdf = np.array([np.nextafter(U, np.inf)])
+    log_g_pdf = float(
+        stats.genpareto.logpdf(y_pdf - U, pdf_law[3][0, 1], scale=pdf_law[3][0, 0])[0]
+    )
+    expected_pdf = np.exp(log_q_pdf + log_g_pdf)
+    assert expected_pdf > 0.0 and np.isfinite(expected_pdf)
+    got_pdf = splice.predict_pdf(row, y_pdf, offsets=pdf_offsets)
+    assert got_pdf[0] > 0.0
+    np.testing.assert_allclose(
+        got_pdf, [expected_pdf], rtol=1e-12, atol=8.0 * np.spacing(expected_pdf)
+    )
+
+    # predict_layer above u with log_q = -750, scale = limit = 1e308, shape = 0.5:
+    # closed-form integral of (1 + 0.5 * t / s)^(-2) from 0 to s is s * (2/3), times exp(-750).
+    mean_shift_layer = _shift_for_log_q(family, base_body, U, -750.0)
+    layer_offsets = {
+        "body.mean": np.array([mean_shift_layer]),
+        "tail.scale": np.array([np.log(1e308 / base_tail[0, 0])]),
+        "tail.shape": np.array([0.0 - np.log(base_tail[0, 1] / (1.0 - base_tail[0, 1]))]),
+    }
+    layer_law = splice._law(row, layer_offsets)
+    assert layer_law[4][0] == 0.0
+    scale_l, shape_l = layer_law[3][0]
+    assert np.isclose(shape_l, 0.5, rtol=1e-12)
+    # Exact layer cost for GPD(s, xi=0.5) on [0, L] is q * s / (1 - xi) * (1 - (1 + xi L / s)^((xi-1)/xi))
+    # = exp(-750) * 2 * s * (1 - 1 / (1 + 0.5 * L / s)) = exp(-750) * (2/3) * 1e308 when L == s.
+    expected_layer = np.exp(-750.0 + np.log(2.0 / 3.0) + np.log(scale_l))
+    got_layer = splice.predict_layer(row, attachment=U, limit=scale_l, offsets=layer_offsets)
+    assert got_layer[0] > 0.0 and np.isfinite(got_layer[0])
+    np.testing.assert_allclose(got_layer, [expected_layer], rtol=1e-11, atol=0.0)
+
+
+def test_book_excess_and_mean_excess_stay_finite_with_underflowed_rows(layer_splice):
+    """Deep-tail rows below and above ``u`` keep finite mean excess and never poison
+    ``_book_excess`` with ``0 / 0 = NaN``."""
+    from superglm.distributional.splice import _log_survival_and_mean_excess
+    from superglm.distributional.tail_checks import _book_excess
+
+    splice, X_fit, _ = layer_splice
+    rows = X_fit.iloc[:2].reset_index(drop=True)
+    family, tail_family, base_body, base_tail, _, _, _ = splice._law(rows, None)
+
+    # Mixed exponential bodies (Gamma cv=1, means 8 and 1) at u=1000, v=800:
+    # row 1 has survival ~ exp(-800) == 0 in float64 while row 0 has survival ~ exp(-100).
+    u_exp = 1000.0
+    body_exp = np.array([[8.0, 1.0], [1.0, 1.0]], dtype=np.float64)
+    tail_exp = np.array([[50.0, 0.2], [50.0, 0.2]], dtype=np.float64)
+    q_exp = np.exp(family.log_window_probability(np.full(2, u_exp), np.full(2, np.inf), body_exp))
+    mass_exp = np.exp(family.log_window_probability(np.zeros(2), np.full(2, u_exp), body_exp))
+    assert q_exp[0] > 0.0 and q_exp[1] == 0.0
+    law_exp = (family, tail_family, body_exp, tail_exp, q_exp, mass_exp, np.array([True, True]))
+
+    # Public predict_mean_excess on row 1 alone (where linear survival underflows below u)
+    # via the splice's own below-threshold solver.
+    offsets_deep = {
+        "body.mean": np.array([np.log(1.0 / base_body[0, 0])]),
+        "body.scale": np.array([np.log(1.0 / base_body[0, 1])]),
+    }
+    got_me = splice.predict_mean_excess(rows.iloc[:1], 800.0, offsets=offsets_deep)
+    assert np.isfinite(got_me[0]) and got_me[0] == pytest.approx(1.0, rel=1e-6)
+
+    # Mixed-row _book_excess below u must stay ~8.0 (row 1 must not poison with 0 / 0 = NaN).
+    above_b, mean_b = _book_excess(
+        u_exp, np.array([800.0]), law_exp, np.ones(2, dtype=np.float64), method="layer"
+    )
+    assert np.isfinite(mean_b[0]) and mean_b[0] == pytest.approx(8.0, rel=1e-6)
+    assert above_b[0] > 0.0
+
+    # Layer _log_survival_and_mean_excess and _book_excess above u when q == 0 on every row.
+    rows4 = X_fit.iloc[:4].reset_index(drop=True)
+    offsets4 = {"body.mean": np.full(4, -8.0)}
+    law4 = splice._law(rows4, offsets4)
+    _, _, body4, tail4, q4, _, _ = law4
+    assert np.all(q4 == 0.0)
+    log_q4 = family.log_window_probability(np.full(4, U), np.full(4, np.inf), body4)
+    log_surv, excess = _log_survival_and_mean_excess(U, np.full(4, 1.5 * U), law4, method="layer")
+    expected_log_surv = log_q4 + stats.genpareto.logsf(0.5 * U, tail4[:, 1], scale=tail4[:, 0])
+    np.testing.assert_allclose(log_surv, expected_log_surv, rtol=1e-12, atol=0.0)
+    expected_excess = (tail4[:, 0] + tail4[:, 1] * (0.5 * U)) / (1.0 - tail4[:, 1])
+    np.testing.assert_allclose(excess, expected_excess, rtol=1e-12, atol=0.0)
+
+    grid = np.array([U, 1.5 * U, 3.0 * U])
+    above, book_mean = _book_excess(U, grid, law4, np.ones(4, dtype=np.float64), method="layer")
+    assert np.all(above == 0.0) and np.all(np.isfinite(book_mean))
+    ref_book = (tail4[0, 0] + tail4[0, 1] * (grid - U)) / (1.0 - tail4[0, 1])
+    np.testing.assert_allclose(book_mean, ref_book, rtol=1e-12, atol=0.0)
+
+
+def test_gpd_log_survival_crps_and_tail_windows_across_extreme_scales(flat_splice):
+    """Range-safe ``_gpd_log_survival`` and ``_log_excess_window`` keep CRPS and log windows
+    finite on extreme scales, reject invalid tail parameters, and propagate ``NaN`` ends."""
+    from superglm.distributional.splice_law import SplicedFit
+    from superglm.distributional.splice_scores import _gpd_log_survival, _tail_term, splice_crps
+
+    # Overflowed t / scale with moderate shape: finite log survival and finite CRPS.
+    t_big = np.array([1e305])
+    scale_small = np.array([1e-4])
+    shape_mod = np.array([0.25])
+    log_s = _gpd_log_survival(t_big, scale_small, shape_mod)
+    expected_log_s = -(np.log(0.25) + np.log(1e305) - np.log(1e-4)) / 0.25
+    np.testing.assert_allclose(log_s, [expected_log_s], rtol=1e-13, atol=0.0)
+
+    crps_tail = _tail_term(t_big, np.array([0.2]), scale_small, shape_mod)
+    assert np.all(np.isfinite(crps_tail))
+    np.testing.assert_allclose(crps_tail, t_big, rtol=1e-13, atol=0.0)
+
+    # Overflowed t / scale with tiny shape where xi * t / s = 1e4 is still O(1): finite log S.
+    log_s_mid = _gpd_log_survival(t_big, scale_small, np.array([1e-305]))
+    np.testing.assert_allclose(log_s_mid, [-np.log1p(1e4) / 1e-305], rtol=1e-12, atol=0.0)
+
+    # Overflowed t / scale with xi == 0 gives -inf (never NaN) and finite _tail_term.
+    assert np.array_equal(_gpd_log_survival(t_big, scale_small, np.array([0.0])), [-np.inf])
+    np.testing.assert_allclose(
+        _tail_term(t_big, np.array([0.2]), scale_small, np.array([0.0])),
+        t_big,
+        rtol=1e-13,
+        atol=0.0,
+    )
+
+    # Boundary t == 0, t == inf, and invalid domain inputs (scale <= 0 or t < 0 -> NaN).
+    assert np.array_equal(_gpd_log_survival(np.array([0.0]), scale_small, shape_mod), [0.0])
+    assert np.array_equal(_gpd_log_survival(np.array([np.inf]), scale_small, shape_mod), [-np.inf])
+    assert np.isnan(_gpd_log_survival(np.array([1.0]), np.array([-10.0]), shape_mod)[0])
+    assert np.isnan(_gpd_log_survival(np.array([-1.0]), scale_small, shape_mod)[0])
+
+    # End-to-end splice_crps (plain and threshold >= u) and SplicedLaw.log_window_probability.
+    splice, X, _ = flat_splice
+    rows = X.iloc[:1].reset_index(drop=True)
+    family, tail_family, body, _, q, mass, valid = splice._law(rows, None)
+    law = (family, tail_family, body, np.array([[1e-4, 0.25]]), q, mass, valid)
+    y_huge = np.array([U + 1e305])
+    np.testing.assert_allclose(splice_crps(law, U, y_huge), [1e305], rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(
+        splice_crps(law, U, y_huge, threshold=U + 1e304), [9e304], rtol=1e-12, atol=0.0
+    )
+
+    reading = SplicedFit.of(splice)
+    theta = reading.predict_eta(rows).copy()
+    theta[0, 2], theta[0, 3] = 1e-4, 0.25
+    got_win = reading.family.log_window_probability(U + 1e305, np.inf, theta)
+    np.testing.assert_allclose(
+        got_win, [np.log(theta[0, 4]) + expected_log_s], rtol=1e-13, atol=0.0
+    )
+
+    # Narrow positive tail window whose width / scale is subnormal or underflows to 0 keeps
+    # full log-mass precision (both subnormal d at U=1e4 and exact zero d at width=eps).
+    from superglm.distributional.splice_scores import _log_excess_window
+
+    theta_wide = theta.copy()
+    theta_wide[0, 2], theta_wide[0, 3], theta_wide[0, 4], theta_wide[0, 5] = 1e308, 0.25, 0.5, 0.5
+    hi_narrow = np.nextafter(U, np.inf)
+    got_narrow = reading.family.log_window_probability(U, hi_narrow, theta_wide)
+    expected_narrow = np.log(0.5) + np.log(hi_narrow - U) - np.log(1e308)
+    np.testing.assert_allclose(got_narrow, [expected_narrow], rtol=1e-13, atol=0.0)
+
+    eps_width = np.array([np.nextafter(1.0, np.inf) - 1.0])
+    got_zero_d = np.log(0.5) + _log_excess_window(
+        np.array([0.0]), eps_width, np.array([[1e308, 0.25]])
+    )
+    expected_zero_d = np.log(0.5) + np.log(eps_width[0]) - np.log(1e308)
+    np.testing.assert_allclose(got_zero_d, [expected_zero_d], rtol=1e-13, atol=0.0)
+
+    # NaN window ends propagate NaN rather than -inf.
+    assert np.isnan(reading.family.log_window_probability(np.nan, np.inf, theta)[0])
+    assert np.isnan(reading.family.log_window_probability(U, np.nan, theta)[0])
+
+    # Invalid tail scale (<= 0) is still rejected by GeneralizedParetoLSS validation.
+    theta_bad = theta.copy()
+    theta_bad[0, 2] = -1.0
+    with pytest.raises(ValueError):
+        reading.family.log_window_probability(U + 1.0, np.inf, theta_bad)
+
+
 # --------------------------------------------------------------------------- #
 # The lessons' own numbers (slow: the gallery book's fits)
 # --------------------------------------------------------------------------- #
