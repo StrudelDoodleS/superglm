@@ -238,6 +238,17 @@ def test_raw_gemm_cache_invalidates_on_in_place_mutations_and_layout_swaps():
         assert profile["centered_raw_gemm_builds"] == 8
         np.testing.assert_allclose(g5, _reference_gram(), rtol=1e-12, atol=1e-12)
 
+        # 4b. Mutate sparse structure (indices/indptr) in place on both SparseSSP and SparseGroup.
+        ssp.B.indices[0] = (int(ssp.B.indices[0]) + 1) % ssp.B.shape[1]
+        g5b, _, _ = try_raw_gemm_moments(dm=dm, W=W, weighted_z=wz, profile=profile)
+        assert profile["centered_raw_gemm_builds"] == 9
+        np.testing.assert_allclose(g5b, _reference_gram(), rtol=1e-12, atol=1e-12)
+
+        spg.M.indices[0] = 1 - int(spg.M.indices[0])
+        g5c, _, _ = try_raw_gemm_moments(dm=dm, W=W, weighted_z=wz, profile=profile)
+        assert profile["centered_raw_gemm_builds"] == 10
+        np.testing.assert_allclose(g5c, _reference_gram(), rtol=1e-12, atol=1e-12)
+
         # 5. Swap a square R_inv to its Fortran-order transpose view (same bytes, new layout).
         sq_base = np.eye(sc.B_unique.shape[1], dtype=np.float64)
         sq_base[0, 1] = 2.0
@@ -310,8 +321,8 @@ def test_raw_gemm_rejects_extreme_exponents_and_preserves_exact_cross_product():
     stock = dm_probe.execution_plan._moments_prevalidated(
         W_probe, rhs=(wz_probe,), include_xtw=True
     )
-    assert stock.gram[0, 1] == pytest.approx(1e-305, rel=1e-12)
-    assert stock.gram[1, 0] == pytest.approx(1e-305, rel=1e-12)
+    assert stock.gram[0, 1] == pytest.approx(1e-305, rel=1e-12, abs=0.0)
+    assert stock.gram[1, 0] == pytest.approx(1e-305, rel=1e-12, abs=0.0)
 
     # Full-size eligible design: reject negative, NaN, Inf, tiny, huge W/wz under errstate(all='raise').
     dm = _make_mixed_lossless_design(n=3_000, seed=410)
@@ -358,8 +369,12 @@ def test_raw_gemm_rejects_extreme_exponents_and_preserves_exact_cross_product():
             )
 
 
-def test_raw_gemm_respects_max_memory_and_is_bitwise_invariant_across_workers():
-    """Tight max_memory declines raw GEMM; admitted runs are bitwise identical across n_jobs=1,2,4."""
+def test_raw_gemm_respects_max_memory_and_is_bitwise_invariant_across_workers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Tight max_memory and _MAX_RAW_GEMM_BYTES decline raw GEMM; multi-chunk pooled runs are bitwise invariant."""
+    from superglm._group_matrix import _raw_gemm
+
     _, _, raw_gemm_cache_scope, try_raw_gemm_moments = _raw_gemm_api()
     dm = _make_mixed_lossless_design(n=3_000, seed=412)
     rng = np.random.default_rng(413)
@@ -376,6 +391,12 @@ def test_raw_gemm_respects_max_memory_and_is_bitwise_invariant_across_workers():
     assert tight_profile.get("centered_raw_gemm_hits", 0) == 0
     assert np.all(np.isfinite(sys_tight.data_gram))
 
+    # _MAX_RAW_GEMM_BYTES hard cap declines even under a generous max_memory budget.
+    with monkeypatch.context() as cap_patch:
+        cap_patch.setattr(_raw_gemm, "_MAX_RAW_GEMM_BYTES", 1024)
+        with parallel_config(n_jobs=1, max_memory="256M"), raw_gemm_cache_scope():
+            assert try_raw_gemm_moments(dm=dm, W=W, weighted_z=wz) is None
+
     # Same design under sufficient budget dispatches raw GEMM and matches tight fallback.
     generous_profile: dict = {}
     with parallel_config(n_jobs=1, max_memory="256M"), raw_gemm_cache_scope():
@@ -383,9 +404,12 @@ def test_raw_gemm_respects_max_memory_and_is_bitwise_invariant_across_workers():
             dm=dm, W=W, z_off=wz, penalty=penalty, profile=generous_profile
         )
     assert generous_profile.get("centered_raw_gemm_hits", 0) == 1
+    assert generous_profile.get("centered_raw_gemm_digest_s", 0.0) >= 0.0
     np.testing.assert_allclose(sys_gen.data_gram, sys_tight.data_gram, rtol=1e-11, atol=1e-11)
 
-    # Bitwise determinism across n_jobs = 1, 2, 4 (and tight-pooling serial fallback).
+    # Bitwise determinism across n_jobs = 1, 2, 4 with multiple chunks so pooling actually runs.
+    monkeypatch.setattr(_raw_gemm, "_RAW_GEMM_CHUNK_BYTES", 128 << 10)
+    assert _raw_gemm._raw_gemm_chunk_rows(dm.n, dm.p) < dm.n
     results = []
     for n_jobs in (1, 2, 4):
         with parallel_config(n_jobs=n_jobs, max_memory="256M"), raw_gemm_cache_scope():
@@ -574,3 +598,174 @@ def test_raw_gemm_chunk_boundaries_match_single_chunk(monkeypatch: pytest.Monkey
             np.testing.assert_array_equal(a, b)
         for a, b in zip(chunked_serial, whole, strict=True):
             np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
+
+
+def test_raw_gemm_ineligible_types_refusal_latch_strided_hash_and_rank_parity(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Exact-type eligibility rejects lossy/dense/subclass/float32 groups, post-projection
+    refusals latch per digest, strided hashing streams without mismatch, nested retention
+    chains in both orders, and near-collinear fits preserve rank, EDF, and predictions."""
+    import hashlib
+
+    from superglm._group_matrix import _raw_gemm
+    from superglm.group_matrix import DiscretizedSSPGroupMatrix
+    from superglm.solvers.centered_system import reuse_data_factors
+
+    _, _, raw_gemm_cache_scope, try_raw_gemm_moments = _raw_gemm_api()
+    dm = _make_mixed_lossless_design(n=3_000, seed=423)
+    rng = np.random.default_rng(424)
+    W = rng.uniform(0.3, 2.0, size=dm.n)
+    wz = rng.normal(size=dm.n)
+
+    class _SubSSP(SparseSSPGroupMatrix):
+        pass
+
+    ssp0 = dm.group_matrices[0]
+    sc2 = dm.group_matrices[2]
+    assert type(ssp0) is SparseSSPGroupMatrix and type(sc2) is SupportCompressedSSPGroupMatrix
+    ineligible_designs = [
+        # Lossy DiscretizedSSPGroupMatrix
+        DesignMatrix(
+            [
+                DiscretizedSSPGroupMatrix(sc2.B_unique, sc2.R_inv, sc2.bin_idx),
+                *dm.group_matrices[1:],
+            ],
+            n=dm.n,
+            p=dm.p,
+        ),
+        # Non-empty DenseGroupMatrix
+        DesignMatrix(
+            [DenseGroupMatrix(rng.normal(size=(dm.n, 2))), *dm.group_matrices],
+            n=dm.n,
+            p=dm.p + 2,
+        ),
+        # Custom subclass (exact type check, not isinstance)
+        DesignMatrix(
+            [_SubSSP(ssp0.B, ssp0.R_inv), *dm.group_matrices[1:]],
+            n=dm.n,
+            p=dm.p,
+        ),
+        # Non-float64 R_inv
+        DesignMatrix(
+            [
+                SparseSSPGroupMatrix(ssp0.B, ssp0.R_inv.astype(np.float32)),
+                *dm.group_matrices[1:],
+            ],
+            n=dm.n,
+            p=dm.p,
+        ),
+    ]
+    with raw_gemm_cache_scope():
+        for bad_dm in ineligible_designs:
+            assert try_raw_gemm_moments(dm=bad_dm, W=W, weighted_z=wz) is None
+
+    # Post-projection refusal latches on digest so repeated calls do not re-materialize X.
+    B_tiny = np.full((2, 2), 2.0**-100, dtype=np.float64)
+    R_tiny = np.eye(2, dtype=np.float64) * (2.0**-100)
+    dm_tiny = DesignMatrix(
+        [SupportCompressedSSPGroupMatrix(B_tiny, R_tiny, np.array([0, 1], dtype=np.intp))],
+        n=2,
+        p=2,
+    )
+    mat_calls = [0]
+    orig_mat = _raw_gemm._materialize_raw_matrix
+
+    def counted_mat(*args, **kwargs):
+        mat_calls[0] += 1
+        return orig_mat(*args, **kwargs)
+
+    monkeypatch.setattr(_raw_gemm, "_materialize_raw_matrix", counted_mat)
+    with raw_gemm_cache_scope():
+        assert (
+            try_raw_gemm_moments(
+                dm=dm_tiny, W=np.ones(2), weighted_z=np.ones(2), min_groups=1, min_width=1
+            )
+            is None
+        )
+        assert (
+            try_raw_gemm_moments(
+                dm=dm_tiny, W=np.ones(2), weighted_z=np.ones(2), min_groups=1, min_width=1
+            )
+            is None
+        )
+    assert mat_calls[0] == 1
+    monkeypatch.setattr(_raw_gemm, "_materialize_raw_matrix", orig_mat)
+
+    # Chunked hashing of 1D and 2D strided arrays (> 256 KiB, crossing chunk boundaries)
+    # matches contiguous hashing byte for byte.
+    wide_buf = rng.normal(size=(1_200, 128))
+    strided_view = wide_buf[::2, ::2]  # 600 x 64 x 8 = 307,200 > 262,144 bytes
+    strided_1d = rng.normal(size=80_000)[::2]  # 40,000 x 8 = 320,000 > 262,144 bytes
+    for arr in (strided_view, strided_1d):
+        assert not arr.flags.c_contiguous and not arr.flags.f_contiguous
+        d_strided, d_contig = hashlib.sha256(), hashlib.sha256()
+        _raw_gemm._hash_array(d_strided, b"Bu", arr)
+        _raw_gemm._hash_array(d_contig, b"Bu", np.ascontiguousarray(arr))
+        assert d_strided.digest() == d_contig.digest()
+
+    # Reverse scope nesting preserves raw GEMM retained_bytes accounting.
+    with raw_gemm_cache_scope() as cache:
+        assert try_raw_gemm_moments(dm=dm, W=W, weighted_z=wz) is not None
+        with reuse_data_factors():
+            assert retained_bytes() >= cache.retained_bytes() == 8 * dm.n * dm.p
+
+    # Rank-sensitive near-collinear end-to-end fit: exact duplicate column gives rank = p - 1.
+    dup_sc = SupportCompressedSSPGroupMatrix(
+        sc2.B_unique.copy(), sc2.R_inv.copy(), sc2.bin_idx.copy()
+    )
+    dm_rank = DesignMatrix([*dm.group_matrices, dup_sc], n=dm.n, p=dm.p + dup_sc.shape[1])
+    groups = []
+    off = 0
+    for idx, gm in enumerate(dm_rank.group_matrices):
+        w = gm.shape[1]
+        groups.append(GroupSlice(name=f"g{idx}", start=off, end=off + w))
+        off += w
+    y = (
+        0.5
+        + dm_rank.matvec(rng.normal(scale=0.05, size=dm_rank.p))
+        + rng.normal(scale=0.1, size=dm_rank.n)
+    )
+    prof_gemm: dict = {}
+    res_gemm, _ = fit_irls_direct(
+        X=dm_rank,
+        y=y,
+        weights=np.ones(dm_rank.n),
+        family=Gaussian(),
+        link=IdentityLink(),
+        groups=groups,
+        lambda2=0.05,
+        S_override=0.05 * np.eye(dm_rank.p),
+        profile=prof_gemm,
+        compute_rank_info=True,
+        weight_semantics="frequency",
+    )
+    prof_ref: dict = {}
+    with parallel_config(n_jobs=1, max_memory="256K"):
+        res_ref, _ = fit_irls_direct(
+            X=dm_rank,
+            y=y,
+            weights=np.ones(dm_rank.n),
+            family=Gaussian(),
+            link=IdentityLink(),
+            groups=groups,
+            lambda2=0.05,
+            S_override=0.05 * np.eye(dm_rank.p),
+            profile=prof_ref,
+            compute_rank_info=True,
+            weight_semantics="frequency",
+        )
+    assert prof_gemm.get("centered_raw_gemm_hits", 0) >= 1
+    assert prof_ref.get("centered_raw_gemm_hits", 0) == 0
+    assert res_gemm.rank_info is not None and res_ref.rank_info is not None
+    assert res_gemm.rank_info.data.rank == res_ref.rank_info.data.rank < dm_rank.p
+    assert res_gemm.rank_info.coefficient.rank == res_ref.rank_info.coefficient.rank
+    np.testing.assert_allclose(
+        res_gemm.rank_info.feature_edf, res_ref.rank_info.feature_edf, rtol=1e-10, atol=1e-10
+    )
+    np.testing.assert_allclose(
+        dm_rank.matvec(res_gemm.beta) + res_gemm.intercept,
+        dm_rank.matvec(res_ref.beta) + res_ref.intercept,
+        rtol=1e-10,
+        atol=1e-10,
+    )

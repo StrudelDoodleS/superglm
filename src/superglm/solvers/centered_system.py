@@ -569,7 +569,15 @@ def reuse_data_factors() -> Iterator[None]:
 
     reuse = _DataFactorReuse()
     token = _DATA_FACTOR_REUSE.set(reuse)
-    retained = _parallel._retained.set(reuse.retained_bytes)
+    prev_retained = _parallel._retained.get()
+    if prev_retained is None:
+        retained_fn = reuse.retained_bytes
+    else:
+
+        def retained_fn() -> int:
+            return int(prev_retained()) + reuse.retained_bytes()
+
+    retained = _parallel._retained.set(retained_fn)
     try:
         with raw_gemm_cache_scope():
             yield
