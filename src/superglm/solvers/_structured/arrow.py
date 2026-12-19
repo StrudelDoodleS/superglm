@@ -720,10 +720,16 @@ class ArrowInverse(_Blocks):
 
         def fill(index: int) -> None:
             matrix = matrices[index]
-            image = matrix @ self.W
+            small = self.W[matrix.small_indices]
+            large = self.W[matrix.structured_indices]
+            image = np.empty(self.W.shape)
+            image[matrix.small_indices] = np.dot(matrix.A, small) + np.tensordot(
+                matrix.C, large, ((0, 1), (0, 1))
+            )
+            image[matrix.structured_indices] = np.dot(matrix.C, small) + _times(matrix.d, large)
             own = _times(self.P.T, _times(matrix.d, self.P))
             beside = sqrt2 * _times(self.P.T, image[self.structured_indices])
-            inner = self.W.T @ image
+            inner = np.dot(self.W.T, image)
             row = held[index]
             row[:n_own] = own.ravel()
             row[n_own : n_own + n_beside] = beside.ravel()
