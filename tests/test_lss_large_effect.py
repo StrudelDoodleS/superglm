@@ -1752,9 +1752,10 @@ def test_arrow_sum_whole_run_shortcut_preserves_partial_symmetry_and_spans(monke
         for b, sl_b in enumerate(levels):
             blk = np.diag(np.diag(whole_sym[sl_a, sl_b]))
             whole_sym[sl_a, sl_b] = blk
+    span_calls = parts_calls[0]
     total.add(slice(0, width), slice(0, width), whole_sym)
     full += whole_sym
-    assert parts_calls[0] > 0
+    assert parts_calls[0] > span_calls
 
     np.testing.assert_allclose(total.arrow().toarray(), full, rtol=1e-13, atol=1e-13)
 
