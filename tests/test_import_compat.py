@@ -1301,7 +1301,17 @@ _FIRST_USE: dict[str, str] = {
                     "_series_cumulants",
                 )
             ),
-            *(_NB + name for name in ("_log_fourth_rows", "_log_fourth_row", "_tail_moment_three")),
+            *(
+                _NB + name
+                for name in (
+                    "_log_fourth_rows",
+                    "_log_fourth_row",
+                    "_log_fourth_scalar",
+                    "_nb_fourth_closed",
+                    "fourth_predictor_rows",
+                    "_tail_moment_three",
+                )
+            ),
             "superglm.distributional.kernels.gamma._small_shape_jdd_series",
         ],
         "a SuperLSS Newton finish's exact fourth derivatives (an exact Hessian pass: Tweedie, "

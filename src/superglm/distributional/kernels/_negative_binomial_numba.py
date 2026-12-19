@@ -510,28 +510,54 @@ def _tail_moment_three(ratio: float, start: float) -> float:
     )
 
 
+@njit(cache=True, nogil=True, error_model="numpy")
+def _nb_fourth_closed(y: float, theta: float, q: float, p: float):
+    """Unit-mass closed-form ``(l_aaaa, l_aaab, l_aabb, l_abbb)`` matching ``_fourth_generated``."""
+    t_0 = p * p * p * p
+    t_1 = q * q
+    t_2 = 4.0 * p
+    t_3 = t_1 * t_2
+    t_4 = p * p
+    t_5 = 4.0 * q
+    t_6 = p * p * p
+    t_7 = 2.0 * q * t_6
+    t_8 = t_1 * t_4
+    t_9 = t_0 + t_1 - t_3 - t_4 * t_5 + t_7 + t_8
+    t_10 = 1.0 / ((q * q * q * q) + (q * q * q) * t_2 + t_0 + t_5 * t_6 + 6.0 * t_8)
+    t_11 = p * q
+    t_12 = t_10 * t_11
+    t_13 = t_1 * theta
+    t_14 = 2.0 * t_13
+    t_15 = q * theta
+    t_16 = t_15 * t_4
+    t_17 = t_1 * y
+    t_18 = t_4 * y
+    t_19 = t_0 * y - t_17 * t_2 + t_17 - t_18 * t_5 + t_7 * y + t_8 * y
+    return (
+        -t_12 * t_9 * (theta + y),
+        t_12 * (t_14 - 4.0 * t_16 + t_19 - t_3 * theta),
+        -t_12 * (-p * t_14 + 4.0 * t_13 - 2.0 * t_16 + t_19),
+        q * t_10 * t_9 * (t_11 * y - t_15 + t_18),
+    )
+
+
 @njit(cache=True, nogil=True)
-def _log_fourth_row(
-    row: int,
-    counts: NDArray[np.int64],
-    mean: NDArray[np.float64],
-    theta: NDArray[np.float64],
-    remainder: NDArray[np.float64],
-    remainder_error: NDArray[np.float64],
-    remainder_scale: NDArray[np.float64],
+def _log_fourth_scalar(
+    count: int,
+    row_mean: float,
+    row_theta: float,
+    remainder: float,
+    remainder_error: float,
+    remainder_scale: float,
     series_ratio: float,
     series_order: int,
     exponents: NDArray[np.float64],
     bernoulli: NDArray[np.float64],
-    fourth: NDArray[np.float64],
-    error: NDArray[np.float64],
     sums: NDArray[np.float64],
     sum_errors: NDArray[np.float64],
     coefficients: NDArray[np.float64],
-) -> None:
-    count = counts[row]
-    row_mean = mean[row]
-    row_theta = theta[row]
+) -> tuple[float, float]:
+    """One row's unit-mass ``(l_bbbb, error)`` in ``b = log theta``."""
     total = row_mean + row_theta
     q = row_mean / total
     p = row_theta / total
@@ -544,11 +570,11 @@ def _log_fourth_row(
     bracket_scale = (1.0 + q) ** 3 + 3.0 * (1.0 + q) * (0.25 + p * q) + 0.25 + p * q
     remainder_polynomial = q * q * (1.0 + 4.0 * q + 6.0 * q * q)
     recurrence_scale = count * ((row_mean + shifted) / total) * bracket_scale + row_theta * (
-        remainder_scale[row] + remainder_polynomial
+        remainder_scale + remainder_polynomial
     )
     recurrence_error = _gamma_bound(float(count + 40)) * recurrence_scale + (
         1.0 + _gamma_bound(4.0)
-    ) * (row_theta * remainder_error[row])
+    ) * (row_theta * remainder_error)
 
     candidate = max(row_mean, float(shifted)) / row_theta <= series_ratio
     series_value = 0.0
@@ -600,9 +626,7 @@ def _log_fourth_row(
         )
 
     if series_error < recurrence_error:
-        fourth[row] = series_value
-        error[row] = (1.0 + _gamma_bound(64.0)) * series_error
-        return
+        return series_value, (1.0 + _gamma_bound(64.0)) * series_error
     value = 0.0
     pq = p * q
     pq_slope = pq * (q - p)
@@ -615,9 +639,46 @@ def _log_fourth_row(
         e = alpha * beta + pq
         e_slope = alpha * beta * (beta - alpha) + pq_slope
         value += alpha * ((row_mean - offset_value) / total) * (d * d * d - 3.0 * d * e - e_slope)
-    value += row_theta * (remainder[row] + q * q * (1.0 - 4.0 * q + 6.0 * q * q))
+    value += row_theta * (remainder + q * q * (1.0 - 4.0 * q + 6.0 * q * q))
+    return value, (1.0 + _gamma_bound(64.0)) * recurrence_error
+
+
+@njit(cache=True, nogil=True)
+def _log_fourth_row(
+    row: int,
+    counts: NDArray[np.int64],
+    mean: NDArray[np.float64],
+    theta: NDArray[np.float64],
+    remainder: NDArray[np.float64],
+    remainder_error: NDArray[np.float64],
+    remainder_scale: NDArray[np.float64],
+    series_ratio: float,
+    series_order: int,
+    exponents: NDArray[np.float64],
+    bernoulli: NDArray[np.float64],
+    fourth: NDArray[np.float64],
+    error: NDArray[np.float64],
+    sums: NDArray[np.float64],
+    sum_errors: NDArray[np.float64],
+    coefficients: NDArray[np.float64],
+) -> None:
+    value, bound = _log_fourth_scalar(
+        counts[row],
+        mean[row],
+        theta[row],
+        remainder[row],
+        remainder_error[row],
+        remainder_scale[row],
+        series_ratio,
+        series_order,
+        exponents,
+        bernoulli,
+        sums,
+        sum_errors,
+        coefficients,
+    )
     fourth[row] = value
-    error[row] = (1.0 + _gamma_bound(64.0)) * recurrence_error
+    error[row] = bound
 
 
 @njit(cache=True, nogil=True)
@@ -1391,6 +1452,96 @@ def third_predictor_rows(
     return True
 
 
+@njit(cache=True, nogil=True, error_model="numpy")
+def fourth_predictor_rows(
+    counts: NDArray[np.int64],
+    weights: NDArray[np.float64],
+    prior: bool,
+    eta: NDArray[np.float64],
+    first: int,
+    last: int,
+    exponents: NDArray[np.float64],
+    bernoulli: NDArray[np.float64],
+    values: NDArray[np.float64],
+    error: NDArray[np.float64],
+) -> bool:
+    """Rows ``first..last`` of ``eta`` ``(n, 2)`` into ``values`` ``(3, n, 3)``: completed.
+
+    ``values[p, i]`` is row ``i``'s packed predictor curvature (mean-mean, mean-size,
+    size-size) differentiated twice along axis pair ``p`` in ``((0, 0), (0, 1), (1, 1))``:
+    closed-form mixed channels plus ``_log_fourth_scalar`` for ``l_bbbb``, at the Poisson
+    limit ``l_aaaa`` alone, times a frequency weight. ``error[i]`` bounds ``values[2, i, 2]``,
+    the one non-closed-form entry. Refused rows leave ``completed`` False.
+    """
+    rows = eta.shape[0]
+    if not (
+        counts.shape[0] == rows
+        and weights.shape[0] == rows
+        and eta.shape[1] == 2
+        and values.shape[0] == 3
+        and values.shape[1] == rows
+        and values.shape[2] == 3
+        and error.shape[0] == rows
+        and 0 <= first <= last <= rows
+    ):
+        return False
+    sums = np.empty(SERIES_ORDER)
+    sum_errors = np.empty(SERIES_ORDER)
+    coefficients = np.empty(SERIES_ORDER)
+    for i in range(first, last):
+        count = counts[i]
+        weight = weights[i]
+        row_theta = math.exp(eta[i, 1])
+        if not row_theta < math.inf:
+            return False
+        served, effective_mean, effective_theta, poisson = _effective_row(
+            math.exp(eta[i, 0]), row_theta, weight, prior, max(float(count) - 1.0, 0.0)
+        )
+        if not served:
+            return False
+        total = effective_mean + effective_theta
+        q = effective_mean / total
+        p = effective_theta / total
+        l_aaaa, l_aaab, l_aabb, l_abbb = _nb_fourth_closed(float(count), effective_theta, q, p)
+        remainder, remainder_error, remainder_scale = _ratio_remainder_row(
+            effective_mean / effective_theta
+        )
+        l_bbbb, bound = _log_fourth_scalar(
+            count, effective_mean, effective_theta, remainder, remainder_error, remainder_scale,
+            SERIES_RATIO, SERIES_ORDER, exponents, bernoulli, sums, sum_errors, coefficients,
+        )  # fmt: skip
+        if poisson:  # ``_poisson_limit_theta_channels``
+            bound = np.nextafter(bound + abs(l_bbbb), math.inf)
+            l_aaab = l_aabb = l_abbb = l_bbbb = 0.0
+        multiplier = 1.0 if prior else weight
+        l_aaaa *= multiplier
+        l_aaab *= multiplier
+        l_aabb *= multiplier
+        l_abbb *= multiplier
+        l_bbbb *= multiplier
+        bound = np.nextafter((1.0 + _GAMMA_4) * (bound * multiplier), math.inf)
+        if not (
+            math.isfinite(l_aaaa)
+            and math.isfinite(l_aaab)
+            and math.isfinite(l_aabb)
+            and math.isfinite(l_abbb)
+            and math.isfinite(l_bbbb)
+            and math.isfinite(bound)
+        ):
+            return False
+        values[0, i, 0] = -l_aaaa
+        values[0, i, 1] = -l_aaab
+        values[0, i, 2] = -l_aabb
+        values[1, i, 0] = -l_aaab
+        values[1, i, 1] = -l_aabb
+        values[1, i, 2] = -l_abbb
+        values[2, i, 0] = -l_aabb
+        values[2, i, 1] = -l_abbb
+        values[2, i, 2] = -l_bbbb
+        error[i] = bound
+    return True
+
+
 # The kernels the worker pool runs (``nogil``, never ``prange``), each writing
 # only its own rows' outputs.
 _POOLED_ROW_KERNELS = (
@@ -1398,6 +1549,7 @@ _POOLED_ROW_KERNELS = (
     evaluate_rows,
     predictor_rows,
     third_predictor_rows,
+    fourth_predictor_rows,
     _log_third_rows,
     _log_fourth_rows,
     _size_information_rows,
@@ -1407,6 +1559,7 @@ _POOLED_ROW_KERNELS = (
 __all__ = [
     "evaluate_rows",
     "expected_size_information",
+    "fourth_predictor_rows",
     "log_fourth_derivative",
     "log_third_derivatives",
     "predictor_rows",
