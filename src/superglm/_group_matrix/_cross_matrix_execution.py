@@ -13,6 +13,7 @@ from ._block_queue import BlockTask, block_bytes, block_cost, split_bytes
 from ._group_matrix_algebra import (
     _BlockWeightCache,
     _cross_gram,
+    _HistRetention,
     _profile_add,
     _profile_count,
     _profile_elapsed,
@@ -105,7 +106,13 @@ class CrossMatrixExecutionPlan:
             _profile_count(profile, key, 0)
         started = perf_counter() if profile is not None else 0.0
         result = np.zeros(self.shape, dtype=np.float64)
-        cache = _BlockWeightCache(profile, _factors)
+        cache = _BlockWeightCache(
+            profile,
+            _factors,
+            hist_retention=_HistRetention.for_cross(
+                self.left.group_matrices, self.right.group_matrices
+            ),
+        )
         for pair, left_group, right_group in self._pair_entries:
             category = f"{type(left_group).__name__}__{type(right_group).__name__}"
             _profile_count(profile, f"cross_pair_{category}_calls")
