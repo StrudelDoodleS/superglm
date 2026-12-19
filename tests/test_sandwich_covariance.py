@@ -2265,3 +2265,109 @@ class TestFitsThatAreRegularAfterAll:
         np.testing.assert_allclose(
             cov.covariance, free.sandwich_covariance().covariance, rtol=1e-10
         )
+
+
+class TestBreadMatrixSolve:
+    def test_solve_matrix_delegates_rank_decomposition_to_solve(self, monkeypatch):
+        """``_solve_matrix`` delegates every non-empty ``RankDecomposition`` branch to ``solve``."""
+        from superglm.inference.sandwich import _solve_matrix
+        from superglm.solvers.rank import RankDecomposition, decompose_factor, decompose_gram
+
+        rhs = np.array([[1.0, -2.0, 0.5], [3.0, 4.0, -1.5]], dtype=np.float64)
+        tiny_scale = 2.0**-1030
+        cases = [
+            (decompose_gram(np.array([[4.0, 1.0], [1.0, 3.0]])), rhs),
+            (decompose_gram(np.array([[1.0, 2.0], [2.0, 1.0]]), allow_indefinite=True), rhs),
+            (
+                decompose_factor(tiny_scale * np.array([[1.0, 1.0], [1.0, -1.0]])),
+                (2.0**-1045) * np.eye(2),
+            ),
+            (decompose_gram(np.zeros((2, 2))), rhs),
+        ]
+        assert cases[0][0].cholesky_factor is not None
+        assert cases[1][0].cholesky_factor is None and cases[1][0].solution_basis is not None
+        assert cases[2][0].equilibrated_solution_basis is not None
+        assert cases[3][0].rank == 0
+
+        calls = 0
+        original_solve = RankDecomposition.solve
+
+        def traced_solve(self, b):
+            nonlocal calls
+            calls += 1
+            return original_solve(self, b)
+
+        monkeypatch.setattr(RankDecomposition, "solve", traced_solve)
+        for decomp, b in cases:
+            out = _solve_matrix(decomp, b)
+            assert out.shape == b.shape
+            assert out.dtype == np.float64
+        assert calls == len(cases)
+
+    @pytest.mark.pins_behaviour
+    def test_solve_matrix_preserves_rank_branches_empty_shapes_and_input_immutability(self):
+        """Pins ``_solve_matrix`` and ``RankDecomposition.solve`` against reference solves."""
+        from superglm.inference.sandwich import _solve_matrix
+        from superglm.solvers.rank import decompose_factor, decompose_gram
+
+        rhs = np.asfortranarray(np.array([[1.0, -2.0, 0.5], [3.0, 4.0, -1.5]], dtype=np.float64))
+        rhs_snapshot = rhs.copy()
+
+        # Cholesky full-rank Gram (preserves Fortran layout for transposed score matrices)
+        gram = np.array([[4.0, 1.0], [1.0, 3.0]])
+        d_chol = decompose_gram(gram)
+        assert d_chol.cholesky_factor is not None
+        out_chol = _solve_matrix(d_chol, rhs)
+        assert out_chol.flags.f_contiguous
+        np.testing.assert_allclose(out_chol, np.linalg.solve(gram, rhs), rtol=1e-13, atol=1e-14)
+
+        # Partial-active Cholesky (structural zero column)
+        d_partial = decompose_gram(np.array([[4.0, 0.0], [0.0, 0.0]]))
+        assert d_partial.cholesky_factor is not None and len(d_partial.active_columns) == 1
+        out_partial = _solve_matrix(d_partial, rhs)
+        assert out_partial.flags.f_contiguous
+        np.testing.assert_allclose(
+            out_partial, np.vstack([rhs[0] / 4.0, np.zeros(rhs.shape[1])]), rtol=1e-13, atol=1e-14
+        )
+
+        # Spectral-only decomposition (exercises in-place coordinate scaling on 1-D and 2-D RHS)
+        spec_gram = np.array([[1.0, 2.0], [2.0, 1.0]])
+        d_spec = decompose_gram(spec_gram, allow_indefinite=True)
+        assert d_spec.cholesky_factor is None and d_spec.solution_basis is not None
+        expected_spec = np.linalg.solve(spec_gram, rhs)
+        np.testing.assert_allclose(
+            _solve_matrix(d_spec, rhs), expected_spec, rtol=1e-13, atol=1e-14
+        )
+        np.testing.assert_allclose(
+            d_spec.solve(rhs[:, 0]), expected_spec[:, 0], rtol=1e-13, atol=1e-14
+        )
+        np.testing.assert_array_equal(rhs, rhs_snapshot)
+
+        # Deferred inverse-scale factor (exact power-of-two Gram)
+        tiny = (2.0**-1030) * np.array([[1.0, 1.0], [1.0, -1.0]])
+        d_def = decompose_factor(tiny)
+        assert d_def.equilibrated_solution_basis is not None
+        out_def = _solve_matrix(d_def, (2.0**-1045) * np.eye(2))
+        np.testing.assert_allclose(np.ldexp(out_def, -1014), np.eye(2), rtol=0.0, atol=1e-13)
+
+        # Duck-typed non-RankDecomposition solver
+        class _LinearSolver:
+            def solve(self, b):
+                return 0.5 * b
+
+        np.testing.assert_allclose(_solve_matrix(_LinearSolver(), rhs), 0.5 * rhs, rtol=0, atol=0)
+
+        # Zero-rank and empty shapes (via _solve_matrix and direct RankDecomposition.solve)
+        d_zero = decompose_gram(np.zeros((2, 2)))
+        np.testing.assert_array_equal(_solve_matrix(d_zero, rhs), np.zeros_like(rhs))
+        empty_cols = np.empty((2, 0), dtype=np.float64)
+        for decomp in (d_chol, d_partial, d_spec, d_def, d_zero):
+            out_empty = _solve_matrix(decomp, empty_cols)
+            assert out_empty.shape == (2, 0) and out_empty.dtype == np.float64
+            out_direct = decomp.solve(empty_cols)
+            assert out_direct.shape == (2, 0) and out_direct.dtype == np.float64
+        d_empty = decompose_gram(np.zeros((0, 0)))
+        out_empty_rows = _solve_matrix(d_empty, np.empty((0, 3)))
+        assert out_empty_rows.shape == (0, 3) and out_empty_rows.dtype == np.float64
+        assert d_empty.solve(np.empty((0, 3))).shape == (0, 3)
+        assert d_empty.solve(np.empty((0,))).shape == (0,)

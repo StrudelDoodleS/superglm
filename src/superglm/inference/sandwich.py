@@ -9,7 +9,6 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 import numpy as np
-import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
@@ -519,32 +518,9 @@ def _undetermined_directions(
 
 
 def _solve_matrix(bread_solver: Any, rhs: NDArray) -> NDArray:
-    """Solve ``H_c^+ rhs`` for a 2-D ``(p, m)`` matrix in BLAS-3."""
+    """Solve ``H_c^+ rhs`` for a 2-D ``(p, m)`` matrix via ``bread_solver.solve``."""
     if rhs.shape[0] == 0 or rhs.shape[1] == 0:
         return np.zeros_like(rhs, dtype=np.float64)
-
-    if isinstance(bread_solver, RankDecomposition):
-        if bread_solver.rank == 0:
-            return np.zeros_like(rhs, dtype=np.float64)
-        if bread_solver.equilibrated_solution_basis is not None:
-            return bread_solver._solve_deferred(rhs)
-        if bread_solver.cholesky_factor is not None:
-            active = bread_solver.active_columns
-            scale = bread_solver.column_scale[active][:, None]
-            active_rhs = rhs[active] / scale
-            solved = scipy.linalg.cho_solve(
-                (bread_solver.cholesky_factor, True), active_rhs, check_finite=False
-            )
-            out = np.zeros_like(rhs, dtype=np.float64)
-            out[active] = solved / scale
-            return out
-        if bread_solver.solution_basis is None or bread_solver.retained_values is None:
-            raise RuntimeError("retained spectral basis is unavailable")
-        proj = bread_solver.solution_basis.T @ rhs
-        proj /= bread_solver.retained_values[:, None]
-        return bread_solver.solution_basis @ proj
-
-    # Structured profiled factor: solve() natively accepts 2-D (p, m).
     return np.asarray(bread_solver.solve(rhs), dtype=np.float64)
 
 

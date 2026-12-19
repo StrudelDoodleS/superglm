@@ -1004,7 +1004,7 @@ class RankDecomposition:
         rhs = np.asarray(rhs, dtype=float)
         if rhs.ndim not in (1, 2) or rhs.shape[0] != self.width:
             raise ValueError("rhs width does not match decomposition")
-        if self.rank == 0:
+        if self.rank == 0 or rhs.size == 0:
             return np.zeros_like(rhs)
         if self.equilibrated_solution_basis is not None:
             return self._solve_deferred(rhs.reshape(self.width, -1)).reshape(rhs.shape)
@@ -1014,12 +1014,14 @@ class RankDecomposition:
             active_solution = scipy.linalg.cho_solve(
                 (self.cholesky_factor, True), rhs[self.active_columns] / scale, check_finite=False
             )
-            result = np.zeros(rhs.shape)
-            result[self.active_columns] = active_solution / scale
+            active_solution /= scale
+            result = np.zeros_like(rhs)
+            result[self.active_columns] = active_solution
             return result
         if self.solution_basis is None or self.retained_values is None:
             raise RuntimeError("retained spectral basis is unavailable")
-        coordinates = (self.solution_basis.T @ rhs) / self.retained_values.reshape(by_row)
+        coordinates = self.solution_basis.T @ rhs
+        coordinates /= self.retained_values.reshape(by_row)
         return self.solution_basis @ coordinates
 
     def solve_factor_rhs(self, transformed_rhs: NDArray) -> NDArray:
