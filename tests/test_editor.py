@@ -6211,6 +6211,69 @@ def test_widget_export_file_discards_superseded_build(
     assert not target.exists()
 
 
+def test_widget_http_superseded_export_returns_409_conflict(
+    editor_model,
+    tmp_path,
+    monkeypatch,
+):
+    """Superseded export routes return HTTP 409 with the real reason instead of HTTP 500."""
+    from superglm.editor import widget as widget_module
+
+    session = EditorSession.from_model(editor_model, terms=["x_spline"])
+    widget = session.widget()
+    original = widget_module.persistence.serialize_validated_model
+
+    def supersede_during_build(*args, **kwargs):
+        result = original(*args, **kwargs)
+        session._advance_model_revision()
+        return result
+
+    monkeypatch.setattr(
+        widget_module.persistence,
+        "serialize_validated_model",
+        supersede_during_build,
+    )
+    try:
+        download_req = urllib.request.Request(
+            f"{widget.url}/download_export?format=joblib&filename=superseded.joblib",
+            headers=_editor_token_header(widget.url),
+        )
+        with pytest.raises(urllib.error.HTTPError) as download_error:
+            urllib.request.urlopen(download_req, timeout=10)
+        download_payload = json.loads(download_error.value.read().decode("utf-8"))
+
+        save_body = json.dumps(
+            {"format": "joblib", "directory": str(tmp_path), "filename": "superseded.joblib"}
+        ).encode("utf-8")
+        save_req = urllib.request.Request(
+            f"{widget.url}/export_file",
+            data=save_body,
+            headers={**_editor_token_header(widget.url), "Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as save_error:
+            urllib.request.urlopen(save_req, timeout=10)
+        save_payload = json.loads(save_error.value.read().decode("utf-8"))
+
+        assert download_error.value.code == 409
+        assert "superseded" in download_payload["error"]
+        assert "internal editor error" not in download_payload["error"]
+        assert save_error.value.code == 409
+        assert "superseded" in save_payload["error"]
+        assert "internal editor error" not in save_payload["error"]
+
+        from superglm.editor.errors import EditorSupersededError
+
+        with pytest.raises(EditorSupersededError, match="superseded") as direct_error:
+            widget._export_file("joblib", path=str(tmp_path / "direct.joblib"))
+        assert isinstance(direct_error.value, RuntimeError)
+    finally:
+        widget.close()
+
+    assert not (tmp_path / "superseded.joblib").exists()
+    assert not (tmp_path / "direct.joblib").exists()
+
+
 def test_widget_http_download_export_joblib_uses_session_train_data_without_retained_fit_state():
     import io
 

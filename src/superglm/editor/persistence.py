@@ -250,7 +250,9 @@ def save_model(session, path: str | Path, *, model_override=None) -> Path:
         dataset=dataset,
     )
     if revision != session.model_revision:
-        raise RuntimeError("Export request was superseded by a newer model revision.")
+        from superglm.editor.errors import EditorSupersededError
+
+        raise EditorSupersededError("Export request was superseded by a newer model revision.")
     target.parent.mkdir(exist_ok=True, parents=True)
     target.write_bytes(data)
     return target
@@ -265,7 +267,9 @@ def edited_model_for_export(session, *, model_override=None):
         return session.model
     model = session._materialize_current_statistics(request)
     if not session.materialization_request_is_current(request):
-        raise RuntimeError("Export request was superseded by a newer model revision.")
+        from superglm.editor.errors import EditorSupersededError
+
+        raise EditorSupersededError("Export request was superseded by a newer model revision.")
     return model
 
 

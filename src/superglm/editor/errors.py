@@ -4,6 +4,8 @@
 class EditorClientError(Exception):
     """Only construct this with an intentional message, never backend exception text."""
 
+    status_code: int = 400
+
     def __init__(self, public_message: str):
         super().__init__(public_message)
         self.public_message = public_message
@@ -23,6 +25,12 @@ class EditorTypeError(EditorClientError, TypeError):
 
 class EditorIndexError(EditorClientError, IndexError):
     """Out-of-range editor selection; remains an IndexError for Python callers."""
+
+
+class EditorSupersededError(EditorClientError, RuntimeError):
+    """Request overtaken by a newer model revision; remains a RuntimeError for Python callers."""
+
+    status_code: int = 409
 
 
 def no_quote_message(error, *, counted: str | None = None) -> str:
