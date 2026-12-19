@@ -89,8 +89,8 @@ class REMLResult:
 
     A result saved from a model fitted on the retired SCOP engine may also
     carry that engine's legacy fields, such as ``scop_newton_fallback``, which
-    diagnostics read via ``getattr``. Subclass :class:`~superglm.ncv.result.NCVResult`
-    stores NCV stop reasons (``ncv.result.STOP_REASONS``) in ``termination_reason``.
+    diagnostics read via ``getattr``. Subclass ``NCVResult`` stores NCV stop
+    reasons (``ncv.result.STOP_REASONS``) in ``termination_reason``.
     """
 
     lambdas: dict[str, float]  # group_name -> estimated lambda_j
