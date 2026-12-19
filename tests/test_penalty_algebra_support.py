@@ -399,3 +399,31 @@ def test_scalar_rejects_invalid_weights(bad):
     penalty = _component("a", np.eye(2), rank=2)
     with pytest.raises(ValueError, match="finite.*non.?negative"):
         algebra.compute_logdet_s_plus({"a": bad}, [penalty])
+
+
+def test_singleton_penalty_evaluation_does_not_retry_plain_numerical_error_by_message_text(
+    monkeypatch,
+):
+    """Only typed ``_UnrepresentablePenaltyInverseError`` retries at weighted lambdas;
+    a plain ``PenaltyNumericalError`` with identical text propagates without retry."""
+    import superglm.reml.multi_penalty as mp_mod
+    from superglm.reml.penalty_support import PenaltyNumericalError
+
+    # Genuine unrepresentable unit-weight inverse retries on group_values and succeeds.
+    sub_penalty = _component("a", np.diag([1.0e-309, 1.0e-309]), rank=2)
+    res = algebra._compute_penalty_logdet_evaluation({"a": 1.0e308}, [sub_penalty])
+    assert res.rank == 2
+    assert res.logdet == pytest.approx(2.0 * np.log(0.1), rel=1e-6)
+
+    # A plain PenaltyNumericalError with the exact historical message must NOT trigger retry.
+    calls = 0
+
+    def fake_eval(_support, _values):
+        nonlocal calls
+        calls += 1
+        raise PenaltyNumericalError("required dense penalty inverse is not representable")
+
+    monkeypatch.setattr(mp_mod, "_evaluate_penalty_support", fake_eval)
+    with pytest.raises(PenaltyNumericalError, match="required dense penalty inverse"):
+        algebra._compute_penalty_logdet_evaluation({"a": 2.0}, [_component("a", np.eye(2), rank=2)])
+    assert calls == 1

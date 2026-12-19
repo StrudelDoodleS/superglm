@@ -94,6 +94,10 @@ class _PenaltySummary:
     _correction_count: int
 
 
+class _UnrepresentablePenaltyInverseError(PenaltyNumericalError):
+    """Required dense penalty inverse is not representable in float64."""
+
+
 class _AccuracyGoalMissedError(PenaltyNumericalError):
     """A certified geometry whose bounds exceed the gamma_k goal but meet admission.
 
@@ -1605,9 +1609,13 @@ def _evaluate_penalty_geometry(
     try:
         inverse, inverse_error = _inverse_gram_enclosed(J, eta)
     except PenaltyNumericalError as exc:
-        raise PenaltyNumericalError("required dense penalty inverse is not representable") from exc
+        raise _UnrepresentablePenaltyInverseError(
+            "required dense penalty inverse is not representable"
+        ) from exc
     if np.any((np.diag(inverse) == 0) & np.any(J != 0, axis=1)):
-        raise PenaltyNumericalError("required dense penalty inverse is not representable")
+        raise _UnrepresentablePenaltyInverseError(
+            "required dense penalty inverse is not representable"
+        )
     # The exact Gram is symmetric. Copying one computed triangle and its
     # enclosure makes it symmetric without another rounding/underflow step.
     upper = np.triu_indices(width, k=1)

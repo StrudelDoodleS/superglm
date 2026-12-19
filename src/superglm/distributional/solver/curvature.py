@@ -28,6 +28,7 @@ from superglm.solvers.rank import (
     RankDecomposition,
     RankPolicy,
     _decompose_gram,
+    _IndefiniteGramError,
     _validated_symmetric,
     decompose_gram,
 )
@@ -172,12 +173,7 @@ def _analyze_curvature(
         decomposition = _decompose_gram(symmetric, policy=policy, spectrum=spectrum, validated=True)
         if decomposition is None:  # pragma: no cover - omit_uncertifiable is off
             raise RuntimeError("gram decomposition omitted its subspace without being asked to")
-    except ValueError as exc:
-        # A zero diagonal with a nonzero off-diagonal entry is indefinite: a
-        # semidefinite matrix with a zero diagonal entry has that row zero.
-        message = str(exc).lower()
-        if "materially" not in message and "zero diagonal" not in message:
-            raise CurvaturePolicyError(f"{label} curvature rank analysis failed: {exc}") from exc
+    except _IndefiniteGramError:
         materially_indefinite = True
         try:
             decomposition = decompose_gram(
@@ -189,6 +185,8 @@ def _analyze_curvature(
             raise CurvaturePolicyError(
                 f"{label} indefinite-curvature diagnostics failed: {fallback_exc}"
             ) from fallback_exc
+    except ValueError as exc:
+        raise CurvaturePolicyError(f"{label} curvature rank analysis failed: {exc}") from exc
 
     try:
         minimum_eigenvalue = _smallest_eigenvalue(

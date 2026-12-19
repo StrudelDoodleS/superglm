@@ -913,3 +913,54 @@ def test_chunked_random_effect_face_matches_dense_execution() -> None:
     assert np.linalg.norm(face.constraint_matrix @ chunked.coefficients, ord=2) <= (
         face.null_residual_bound
     )
+
+
+def test_projected_penalty_does_not_classify_plain_value_error_by_message_text(
+    monkeypatch,
+) -> None:
+    """Only typed ``_InvalidPenaltyGeometryError`` converts to ``EndpointLaplaceError``;
+    a plain ``ValueError`` mentioning 'symmetric' or 'positive semidefinite' propagates."""
+    import superglm.reml.penalty_support as support_mod
+    from superglm.distributional.smoothing.penalty_geometry import (
+        EndpointLaplaceError,
+        _finite_penalty_evaluation_from_components,
+    )
+
+    layout = _numeric_layout()
+    x_comp = _dense_component(
+        "location:x#identity",
+        "location:x",
+        0,
+        layout.term_slices["location:x"],
+        np.ones((1, 1)),
+        rank=1.0,
+    )
+    z_comp = _dense_component(
+        "location:z#identity",
+        "location:z",
+        1,
+        layout.term_slices["location:z"],
+        np.ones((1, 1)),
+        rank=1.0,
+    )
+    # Use a non-Arrow face with an explicit dense null_basis so the dense loop runs.
+    face = build_penalty_face(replace(layout, penalties=(x_comp, z_comp)), (x_comp.name,))
+    dense_face = replace(face, null_basis=np.asarray(face.null_basis, dtype=np.float64))
+
+    # Genuine invalid PSD penalty still converts cleanly to EndpointLaplaceError.
+    bad_z = replace(z_comp, omega_ssp=np.array([[-1.0]]), omega_raw=np.array([[-1.0]]))
+    with pytest.raises(EndpointLaplaceError, match="invalid PSD geometry"):
+        _finite_penalty_evaluation_from_components(
+            components=(x_comp, bad_z), resolved={z_comp.name: 1.0}, face=dense_face
+        )
+
+    # A plain ValueError carrying those substrings must NOT be swallowed into EndpointLaplaceError.
+    def fake_root(_local, **_kwargs):
+        raise ValueError("synthetic bug mentioning symmetric and positive semidefinite")
+
+    monkeypatch.setattr(support_mod, "_component_root", fake_root)
+    with pytest.raises(ValueError, match="synthetic bug") as exc_info:
+        _finite_penalty_evaluation_from_components(
+            components=(x_comp, z_comp), resolved={z_comp.name: 1.0}, face=dense_face
+        )
+    assert not isinstance(exc_info.value, EndpointLaplaceError)
