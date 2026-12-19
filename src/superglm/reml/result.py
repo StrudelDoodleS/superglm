@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Literal, get_args
 
 import numpy as np
 from numpy.typing import NDArray
@@ -40,6 +41,36 @@ class PenaltyCache:
     _source: PenaltyComponent | None = field(default=None, repr=False, compare=False)
 
 
+# Terminal conditions recorded on ``REMLResult.termination_reason``.
+# Includes every live REML search stop (``reml.direct``, ``reml.discrete``,
+# ``reml.convergence``), the post-fit edit marker (``model.fit_state``), and
+# legacy stops still carried by saved models from the retired SCOP engine
+# (``lambda_tolerance``, ``objective_plateau``, ``line_search_stalled``,
+# ``bootstrap_uncertified``).
+type REMLTerminationReason = Literal[
+    "active_set_stationary",
+    "bootstrap_uncertified",
+    "coefficients_revised",
+    "converged_at_precision",
+    "fixed_lambdas",
+    "lambda_tolerance",
+    "line_search_failed",
+    "line_search_stalled",
+    "max_reml_iter",
+    "mean_space_boundary",
+    "mean_space_wall_optimum",
+    "newton_step_tolerance",
+    "objective_plateau",
+    "overflow_guard",
+    "score_objective_tolerance",
+    "start_objective_tolerance",
+]
+
+# Runtime vocabulary matching :type:`REMLTerminationReason` (PEP 695 aliases
+# resolve lazily, so ``get_args`` reads ``__value__``).
+REML_TERMINATION_REASONS: frozenset[str] = frozenset(get_args(REMLTerminationReason.__value__))
+
+
 @dataclass
 class REMLResult:
     """Result of REML smoothing parameter estimation.
@@ -58,7 +89,7 @@ class REMLResult:
     reml_penalties: list | None = None  # merged PenaltyComponents
     objective_history: list[float] | None = None  # REML objective per outer step
     curvature_source: str | None = None  # retained coefficient-Hessian geometry
-    termination_reason: str | None = None  # outer-optimizer terminal condition
+    termination_reason: REMLTerminationReason | None = None  # outer-optimizer terminal condition
     # The final refit's termination reason when it missed its convergence
     # certificate (``converged`` is then False), else None.
     terminal_refit_termination: str | None = None

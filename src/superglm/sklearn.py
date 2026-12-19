@@ -468,8 +468,6 @@ def _fit_common(
         fitting=True,
     )
     X_frame = as_eager_frame(X_native)
-    wrapper._resolved_columns_ = columns
-    wrapper._synthetic_names_ = synthetic
 
     y = np.asarray(y, dtype=np.float64)
 
@@ -481,7 +479,6 @@ def _fit_common(
         synthetic,
         fitting=True,
     )
-    wrapper._offset_cols_ = offset_cols
 
     # Resolve penalty
     penalty, resolved_sel, resolved_spl = _resolve_wrapper_penalty(
@@ -597,21 +594,29 @@ def _fit_common(
         raise ValueError(
             f"smoothing must be one of {tuple(_SMOOTHING_METHODS)}, got {wrapper.smoothing!r}"
         )
-    wrapper._model = SuperGLM(**model_kwargs)
-    getattr(wrapper._model, _SMOOTHING_METHODS[wrapper.smoothing])(
+    model = SuperGLM(**model_kwargs)
+    getattr(model, _SMOOTHING_METHODS[wrapper.smoothing])(
         _select_feature_frame(X_frame, feature_cols),
         y,
         sample_weight=sample_weight,
         offset=offset_array,
     )
 
-    # sklearn attributes
-    wrapper.n_features_in_ = len(feature_cols)
+    # Install all fitted attributes together only after the fit succeeds, so a
+    # failed fit or refit never mixes new columns/metadata with an old model.
     # A 1-D object array keeps each label as it is: np.array would turn [0, "z"]
     # into strings and unpack a tuple label into a second dimension.
-    wrapper.feature_names_in_ = np.fromiter(feature_cols, dtype=object, count=len(feature_cols))
-    wrapper.intercept_ = wrapper._model.result.intercept
-    wrapper.coef_ = wrapper._model.result.beta
+    feature_names_in = np.fromiter(feature_cols, dtype=object, count=len(feature_cols))
+    intercept = model.result.intercept
+    coef = model.result.beta
+    wrapper._resolved_columns_ = columns
+    wrapper._synthetic_names_ = synthetic
+    wrapper._offset_cols_ = offset_cols
+    wrapper._model = model
+    wrapper.n_features_in_ = len(feature_cols)
+    wrapper.feature_names_in_ = feature_names_in
+    wrapper.intercept_ = intercept
+    wrapper.coef_ = coef
 
 
 def _prepare_predict(
@@ -1013,13 +1018,14 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         y = np.asarray(y, dtype=np.float64)
         validate_response(y, Binomial())
 
-        self.classes_ = np.unique(y)
-        if len(self.classes_) < 2:
+        classes = np.unique(y)
+        if len(classes) < 2:
             raise ValueError(
-                f"SuperGLMClassifier requires both classes in y, but got only {self.classes_}."
+                f"SuperGLMClassifier requires both classes in y, but got only {classes}."
             )
 
         _fit_common(self, X, y, sample_weight, family="binomial")
+        self.classes_ = classes
         return self
 
     def predict_proba(self, X) -> NDArray:
