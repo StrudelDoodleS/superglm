@@ -508,3 +508,62 @@ def test_a_categorical_dominated_by_one_bin_keeps_the_chunked_gram():
             assert np.array_equal(system.data_gram, chunked.data_gram)
             assert np.all(np.diag(system.data_gram)[1:] == 0.0)  # those levels carry no weight
             assert system.data_gram[0, 0] > 0.0
+
+
+def test_lookup_plan_cache_invalidates_when_memory_budget_changes():
+    """Reusing a live ``DesignMatrix`` across ``parallel_config(max_memory=...)`` must neither
+    return a plan built for a larger budget nor stick on a ``None`` refusal from a tiny budget."""
+    from superglm.group_matrix import (
+        CategoricalGroupMatrix,
+        DesignMatrix,
+        SupportCompressedSSPGroupMatrix,
+    )
+
+    rng = np.random.default_rng(42)
+    n, k1, k2 = 4096, 64, 64
+    dm = DesignMatrix(
+        [
+            CategoricalGroupMatrix(rng.integers(-1, k1, n), k1),
+            CategoricalGroupMatrix(rng.integers(-1, k2, n), k2),
+        ],
+        n=n,
+        p=k1 + k2,
+    )
+
+    # 1. Tiny -> large: cached refusal must not stick once the budget increases.
+    with parallel_config(max_memory=1024):
+        assert lookup_tables.lookup_plan(dm) is None
+    with parallel_config(max_memory=64 << 20):
+        plan_large = lookup_tables.lookup_plan(dm)
+        assert plan_large is not None
+        assert lookup_tables.lookup_plan(dm) is plan_large  # same budget still hits cache
+
+    # 2. Large -> tiny: cached plan must not survive under a budget too small to admit it.
+    with parallel_config(max_memory=1024):
+        assert lookup_tables.lookup_plan(dm) is None
+
+    # 3. Large -> intermediate -> large: pair-table budget switches between tab_pairs and acc_pairs.
+    # Two support-compressed terms (m=200, width=4, n=20_000):
+    # - plan footprint: 4 * 20_000 * 2 + 8 * 402 * 8 = 185_728 B (fits max_memory=1 MiB, quarter=256 KiB)
+    # - pair table: 8 * 200 * 200 = 320_000 B (> 256 KiB quarter budget, < 8 MiB quarter budget).
+    n_pair, m, width = 20_000, 200, 4
+    B1 = rng.normal(size=(m, width))
+    B2 = rng.normal(size=(m, width))
+    R = np.eye(width)
+    dm_pair = DesignMatrix(
+        [
+            SupportCompressedSSPGroupMatrix(B1, R, rng.integers(0, m, n_pair)),
+            SupportCompressedSSPGroupMatrix(B2, R, rng.integers(0, m, n_pair)),
+        ],
+        n=n_pair,
+        p=2 * width,
+    )
+    with parallel_config(max_memory=32 << 20):
+        plan_tab = lookup_tables.lookup_plan(dm_pair)
+        assert plan_tab is not None and plan_tab.tab_pairs.size > 0
+    with parallel_config(max_memory=1 << 20):
+        plan_acc = lookup_tables.lookup_plan(dm_pair)
+        assert plan_acc is not None and plan_acc.tab_pairs.size == 0 and plan_acc.acc_pairs.size > 0
+    with parallel_config(max_memory=32 << 20):
+        plan_tab_again = lookup_tables.lookup_plan(dm_pair)
+        assert plan_tab_again is not None and plan_tab_again.tab_pairs.size > 0
