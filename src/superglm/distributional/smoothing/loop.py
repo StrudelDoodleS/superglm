@@ -607,12 +607,18 @@ class _SmoothingSearch:
                 lambdas=current_lambdas,
                 face=current_face,
                 objective_tolerance=self.outer_config.objective_tolerance,
+                penalty_memo=self.penalty_memo,
             )
         self.initial_objective = current_objective
         del initial_fit  # current_fit and history own it until their live window ends.
         with measure_phase(self.phase_recorder, "efs_update_backtracking"):
             terminal_evidence = _fresh_raw_evidence(
-                self.layout, current_lambdas, current_fit, self.outer_config, face=current_face
+                self.layout,
+                current_lambdas,
+                current_fit,
+                self.outer_config,
+                face=current_face,
+                penalty_memo=self.penalty_memo,
             )
         self.state = EndgameState(
             lambdas=current_lambdas,
@@ -713,7 +719,7 @@ class _SmoothingSearch:
         if not self.cap_held:
             return False
         self.cap_held = frozenset()
-        self.state = replace(self.state, evidence=self._evidence())
+        self.state = replace(self.state, evidence=self._evidence(self.penalty_memo))
         self.caps_final = bool(self.state.evidence.unresolved_upper_bound)
         return self.caps_final
 
@@ -738,7 +744,7 @@ class _SmoothingSearch:
         self.plateau_earned = self.plateau_earned and held_promoted
         self.fall = self.previous_fall = math.inf
         self._forget_endgame()  # its derivatives named the old set's components
-        self.state = replace(self.state, evidence=self._evidence())
+        self.state = replace(self.state, evidence=self._evidence(self.penalty_memo))
         self.estimated_names = self.state.evidence.estimated_names
         self._restart_windows()
 
@@ -887,7 +893,7 @@ class _SmoothingSearch:
         if not self.mode.has_endgame and not self.caps_final:
             self.refused_fit = self.state.fit
             self.cap_held |= frozenset(self.state.evidence.unresolved_upper_bound)
-            self.state = replace(self.state, evidence=self._evidence())
+            self.state = replace(self.state, evidence=self._evidence(self.penalty_memo))
             return None
         return self._result(converged=False, reason="lambda_cap_unresolved")
 
@@ -1006,6 +1012,7 @@ class _SmoothingSearch:
                 chunk_size=self.chunk_size,
                 phase_recorder=self.phase_recorder,
                 reuse_session=self.reuse_session,
+                penalty_memo=self.penalty_memo,
             )
             if found is not None:
                 return found
@@ -1030,6 +1037,7 @@ class _SmoothingSearch:
             release.fit,
             self.outer_config,
             face=self.state.face,
+            penalty_memo=self.penalty_memo,
             states=self.state.evidence.components,
         )
         self.history.append(
@@ -1216,7 +1224,7 @@ class _SmoothingSearch:
             self.state, fit=endpoint_fit, objective=indexed_direction.endpoint_objective
         )
         terminal_endpoint_directions = dict(indexed_direction.component_directions)
-        self.state = replace(self.state, evidence=self._evidence())
+        self.state = replace(self.state, evidence=self._evidence(self.penalty_memo))
         return self._stop_after_revalidation(terminal_endpoint_directions)
 
     def _joint_retraction(
@@ -1250,6 +1258,7 @@ class _SmoothingSearch:
             lambdas=self.state.lambdas,
             face=None,
             objective_tolerance=self.outer_config.objective_tolerance,
+            penalty_memo=self.penalty_memo,
         )
         rollback_fits = (*joint_attempt.assessment_fits, rollback_fit)
         assessment_indices = self._append_fits(rollback_fits)
@@ -1325,7 +1334,7 @@ class _SmoothingSearch:
             )
         )
         self.state = replace(self.state, fit=check.endpoint_fit, objective=check.endpoint_objective)
-        self.state = replace(self.state, evidence=self._evidence())
+        self.state = replace(self.state, evidence=self._evidence(self.penalty_memo))
         return direction
 
     def _scalar_retraction(
@@ -1371,7 +1380,7 @@ class _SmoothingSearch:
         if _direction_leaves_face(retraction.direction):
             self._active_set_changed()
             return None
-        self.state = replace(self.state, evidence=self._evidence())
+        self.state = replace(self.state, evidence=self._evidence(self.penalty_memo))
         return self._result(converged=False, reason="endpoint_revalidation_failed")
 
     def _stop_after_revalidation(
@@ -1558,6 +1567,7 @@ class _SmoothingSearch:
             cap_tolerance=self.outer_config.tolerance,
             endpoint_trial=self._endpoint_names,
             entry=self._take_entry(),
+            penalty_memo=self.penalty_memo,
         )
 
     def _take_entry(self) -> EntryGradient | None:

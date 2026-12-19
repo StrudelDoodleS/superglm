@@ -5155,3 +5155,73 @@ def test_projected_penalty_result_is_immutable_and_refuses_malformed_values() ->
         ProjectedPenaltyLogDet(component_names=("retained",), rank=0, log_pdet=1.0)
     with pytest.raises((TypeError, ValueError)):
         ProjectedPenaltyLogDet(component_names=("retained",), rank=1, log_pdet=np.nan)
+
+
+def test_evaluate_endpoint_laplace_reuses_memo_and_skips_caching_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``evaluate_endpoint_laplace`` hits ``_PenaltyEvaluationMemo`` and caches only after construction."""
+    from superglm.distributional.smoothing.penalty_geometry import _PenaltyEvaluationMemo
+
+    layout, face, lambdas, result = _scalar_endpoint_fit(0.5)
+    calls = 0
+    original = endpoint_laml_module._projected_finite_penalty_evaluation
+
+    def counted(**kwargs):
+        nonlocal calls
+        calls += 1
+        return original(**kwargs)
+
+    monkeypatch.setattr(endpoint_laml_module, "_projected_finite_penalty_evaluation", counted)
+    memo = _PenaltyEvaluationMemo()
+    first = evaluate_endpoint_laplace(
+        result, layout=layout, lambdas=lambdas, face=face, penalty_memo=memo
+    )
+    second = evaluate_endpoint_laplace(
+        result, layout=layout, lambdas=lambdas, face=face, penalty_memo=memo
+    )
+    assert calls == 1
+    assert second == first
+
+    # Admission still runs on warm hits, and rejected misses neither cache nor evict.
+    def reject_admission(_evaluation, _objective, _tol):
+        raise penalty_support.PenaltyNumericalError("rejected")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(endpoint_laml_module, "_admit_penalty_logdet", reject_admission)
+        with pytest.raises(penalty_support.PenaltyNumericalError, match="rejected"):
+            evaluate_endpoint_laplace(
+                result, layout=layout, lambdas=lambdas, face=face, penalty_memo=memo
+            )
+        assert calls == 1
+        assert memo.get(layout, lambdas, face) is not None
+
+        fresh_memo = _PenaltyEvaluationMemo()
+        with pytest.raises(penalty_support.PenaltyNumericalError, match="rejected"):
+            evaluate_endpoint_laplace(
+                result, layout=layout, lambdas=lambdas, face=face, penalty_memo=fresh_memo
+            )
+        assert fresh_memo.get(layout, lambdas, face) is None
+
+    # Failed EndpointLaplaceEvaluation construction does not evict a prior valid entry.
+    other_layout, other_face, other_lambdas, other_result = _scalar_endpoint_fit(0.8)
+    assert other_result.terminal_reduced_rank is not None
+    bad_rank = replace(other_result.terminal_reduced_rank, rank=other_face.reduced_width + 1)
+    bad_result = replace(other_result, terminal_reduced_rank=bad_rank)
+    with pytest.raises(ValueError, match="hessian_rank"):
+        evaluate_endpoint_laplace(
+            bad_result,
+            layout=other_layout,
+            lambdas=other_lambdas,
+            face=other_face,
+            penalty_memo=memo,
+        )
+    assert memo.get(layout, lambdas, face) is not None
+    assert memo.get(other_layout, other_lambdas, other_face) is None
+    assert (
+        evaluate_endpoint_laplace(
+            result, layout=layout, lambdas=lambdas, face=face, penalty_memo=memo
+        )
+        == first
+    )
+    assert calls == 3

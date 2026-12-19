@@ -4471,3 +4471,179 @@ def test_rank_matched_restriction_compares_a_near_orthogonal_pair_as_computed():
         current, current_objective, trial, trial_objective
     )
     assert reference == current_objective
+
+
+def test_non_projected_efs_reuses_penalty_logdet_across_objective_and_evidence(
+    monkeypatch,
+) -> None:
+    """Non-projected ``_laplace_objective`` populates ``_PenaltyEvaluationMemo`` so back-to-back
+    ``_fresh_raw_evidence`` and EFS iterations do not recompute the certified penalty logdet."""
+    from decimal import Decimal
+
+    from superglm.distributional.smoothing.penalty_geometry import _PenaltyEvaluationMemo
+    from superglm.reml.penalty_support import PenaltyNumericalError
+
+    fixture = _semantic_efs_fixture()
+    model = fit_dense_distributional(
+        fixture.frame,
+        fixture.response,
+        family=GaussianLS(),
+        weight_contract=WeightContract(semantics="prior"),
+        predictors=_semantic_efs_predictors(),
+        sample_weight=fixture.prior_weights,
+        lambdas={_EFS_LAMBDA_NAME: 0.3},
+        config=DenseSolverConfig(tolerance=1.0e-10, max_iterations=80),
+    )
+
+    calls = 0
+    original = smoothing_objective._compute_penalty_logdet_evaluation
+
+    def counted(lambdas, penalties):
+        nonlocal calls
+        calls += 1
+        return original(lambdas, penalties)
+
+    memo = _PenaltyEvaluationMemo()
+    cfg = DistributionalEFSConfig(outer="efs")
+    with monkeypatch.context() as patch:
+        patch.setattr(smoothing_objective, "_compute_penalty_logdet_evaluation", counted)
+        obj = smoothing_objective._laplace_objective(
+            model.result,
+            layout=model.layout,
+            lambdas=model.lambdas,
+            face=None,
+            objective_tolerance=cfg.objective_tolerance,
+            penalty_memo=memo,
+        )
+        ev_memo = _fresh_raw_evidence(
+            model.layout,
+            model.lambdas,
+            model.result,
+            cfg,
+            face=None,
+            penalty_memo=memo,
+        )
+        assert calls == 1
+
+        # A repeat objective call at the same state hits the memo and returns the identical value.
+        obj_again = smoothing_objective._laplace_objective(
+            model.result,
+            layout=model.layout,
+            lambdas=model.lambdas,
+            face=None,
+            objective_tolerance=cfg.objective_tolerance,
+            penalty_memo=memo,
+        )
+        assert obj_again == obj
+        assert calls == 1
+
+        # Fresh un-memoised evidence matches bit-for-bit.
+        ev_fresh = _fresh_raw_evidence(model.layout, model.lambdas, model.result, cfg, face=None)
+        assert calls == 2
+        assert len(ev_memo.components) == len(ev_fresh.components)
+        for left, right in zip(ev_memo.components, ev_fresh.components, strict=True):
+            assert (left.name, left.rank, left.lambda_value) == (
+                right.name,
+                right.rank,
+                right.lambda_value,
+            )
+        assert ev_memo.maximum == ev_fresh.maximum
+
+        # Different lambdas miss the memo.
+        other_lambdas = {_EFS_LAMBDA_NAME: 0.6}
+        ev_other = _fresh_raw_evidence(
+            model.layout, other_lambdas, model.result, cfg, face=None, penalty_memo=memo
+        )
+        assert calls == 3 and ev_other.components[0].lambda_value == pytest.approx(0.6)
+
+        # Admission still runs on warm hits, and failed admission on a miss does not evict or cache.
+        def reject_admission(_evaluation, _objective, _tol):
+            raise PenaltyNumericalError("rejected")
+
+        patch.setattr(smoothing_objective, "_admit_penalty_logdet", reject_admission)
+        with pytest.raises(PenaltyNumericalError, match="rejected"):
+            smoothing_objective._laplace_objective(
+                model.result,
+                layout=model.layout,
+                lambdas=model.lambdas,
+                face=None,
+                objective_tolerance=cfg.objective_tolerance,
+                penalty_memo=memo,
+            )
+        assert calls == 3
+        assert memo.get(model.layout, model.lambdas, None) is not None
+
+        other_model = fit_dense_distributional(
+            fixture.frame,
+            fixture.response,
+            family=GaussianLS(),
+            weight_contract=WeightContract(semantics="prior"),
+            predictors=_semantic_efs_predictors(),
+            sample_weight=fixture.prior_weights,
+            lambdas=other_lambdas,
+            config=DenseSolverConfig(tolerance=1.0e-10, max_iterations=80),
+        )
+        with pytest.raises(PenaltyNumericalError, match="rejected"):
+            smoothing_objective._laplace_objective(
+                other_model.result,
+                layout=other_model.layout,
+                lambdas=other_lambdas,
+                face=None,
+                objective_tolerance=cfg.objective_tolerance,
+                penalty_memo=memo,
+            )
+        assert memo.get(model.layout, model.lambdas, None) is not None
+        assert memo.get(other_model.layout, other_lambdas, None) is None
+
+    # Memo keys canonicalise to finite plain floats and never alias mixed scalar/non-real types.
+    key_memo = _PenaltyEvaluationMemo()
+    sentinel = object()
+    key_memo.put(model.layout, {_EFS_LAMBDA_NAME: np.float32(0.3)}, None, sentinel)  # type: ignore[arg-type]
+    assert key_memo.get(model.layout, {_EFS_LAMBDA_NAME: 0.3}, None) is None
+    assert key_memo.get(model.layout, {_EFS_LAMBDA_NAME: float(np.float32(0.3))}, None) is sentinel
+    assert key_memo.get(model.layout, {_EFS_LAMBDA_NAME: float(np.float32(0.3))}, object()) is None
+
+    key_memo.put(model.layout, {_EFS_LAMBDA_NAME: np.float32(0.0)}, None, sentinel)  # type: ignore[arg-type]
+    assert key_memo.get(model.layout, {_EFS_LAMBDA_NAME: 1.0e-80}, None) is None
+
+    key_memo.put(model.layout, {_EFS_LAMBDA_NAME: 1.0}, None, sentinel)  # type: ignore[arg-type]
+    for bad in (
+        True,
+        np.bool_(True),
+        Decimal("1.0"),
+        1.0 + 0.0j,
+        np.array(1.0),
+        np.array([1.0, 2.0]),
+        float("nan"),
+    ):
+        assert key_memo.get(model.layout, {_EFS_LAMBDA_NAME: bad}, None) is None
+        key_memo.put(model.layout, {_EFS_LAMBDA_NAME: bad}, None, object())  # type: ignore[arg-type]
+    assert key_memo.get(model.layout, "not-a-mapping", None) is None
+    assert key_memo.get(model.layout, {_EFS_LAMBDA_NAME: 1.0}, None) is sentinel
+    shared_nan = float("nan")
+    nan_dict = {_EFS_LAMBDA_NAME: shared_nan}
+    key_memo.put(model.layout, nan_dict, None, object())  # type: ignore[arg-type]
+    assert key_memo.get(model.layout, nan_dict, None) is None
+    assert key_memo.get(model.layout, {_EFS_LAMBDA_NAME: 1.0}, None) is sentinel
+
+    # End-to-end EFS fit calls the objective module's evaluator at most once per coefficient fit.
+    fit_calls = 0
+
+    def counted_fit(lambdas, penalties):
+        nonlocal fit_calls
+        fit_calls += 1
+        return original(lambdas, penalties)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(smoothing_objective, "_compute_penalty_logdet_evaluation", counted_fit)
+        fitted = _fit_semantic_efs(
+            family=GaussianLS(),
+            semantics="prior",
+            frame=fixture.frame,
+            response=fixture.response,
+            weights=fixture.prior_weights,
+            efs_config=DistributionalEFSConfig(outer="efs"),
+        )
+    assert fitted.smoothing is not None and fitted.smoothing.converged
+    assert len(fitted.smoothing.coefficient_fits) >= 2
+    assert fit_calls <= len(fitted.smoothing.coefficient_fits)

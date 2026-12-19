@@ -59,6 +59,7 @@ from superglm.distributional.smoothing.objective import (
     rank_matched_objectives,
 )
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
+from superglm.distributional.smoothing.penalty_geometry import _PenaltyEvaluationMemo
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.solver import _DenseObservedReuseSession
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
@@ -540,6 +541,7 @@ class _TrialFitter:
         chunk_size: ChunkSize | None,
         phase_recorder: FitPhaseRecorder | None,
         reuse_session: _DenseObservedReuseSession,
+        penalty_memo: _PenaltyEvaluationMemo | None = None,
     ) -> None:
         self.family = family
         self.layout = layout
@@ -551,6 +553,7 @@ class _TrialFitter:
         self.chunk_size = chunk_size
         self.phase_recorder = phase_recorder
         self.reuse_session = reuse_session
+        self.penalty_memo = penalty_memo
 
     @property
     def tolerance(self) -> float:
@@ -606,6 +609,7 @@ class _TrialFitter:
                     lambdas=lambdas,
                     face=self.face,
                     objective_tolerance=self.objective_tolerance,
+                    penalty_memo=self.penalty_memo,
                 )
         except ValueError:
             return result, None
@@ -959,6 +963,7 @@ def run_newton_endgame(
     endpoint_trial: Callable[[EndgameState, Mapping[str, float], tuple[str, ...]], tuple[str, ...]]
     | None = None,
     entry: EntryGradient | None = None,
+    penalty_memo: _PenaltyEvaluationMemo | None = None,
 ) -> NewtonEndgameOutcome:
     """Damped Newton on the exact LAML gradient from an accepted smoothing state.
 
@@ -1043,6 +1048,7 @@ def run_newton_endgame(
         chunk_size=chunk_size,
         phase_recorder=phase_recorder,
         reuse_session=reuse_session,
+        penalty_memo=penalty_memo,
     )
     if entry is not None and entry.fit is not state.fit:
         entry = None
@@ -1160,6 +1166,7 @@ def run_newton_endgame(
             trial_fit,
             config,
             face=current.face,
+            penalty_memo=penalty_memo,
             states=current.evidence.components,
         )
 
@@ -1738,6 +1745,7 @@ def run_newton_endgame(
                     accepted_fit,
                     config,
                     face=current.face,
+                    penalty_memo=penalty_memo,
                     inputs=accepted_inputs,
                     states=current.evidence.components,
                 )
@@ -1863,6 +1871,7 @@ def bracket_refused_component(
     chunk_size: ChunkSize | None,
     phase_recorder: FitPhaseRecorder | None,
     reuse_session: _DenseObservedReuseSession,
+    penalty_memo: _PenaltyEvaluationMemo | None = None,
 ) -> BracketRelease | BracketAttempt | None:
     """Search ``(lambda_cap, maximum_lambda_conditioning]`` for the optimum of one refused cap.
 
@@ -1891,6 +1900,7 @@ def bracket_refused_component(
         chunk_size=chunk_size,
         phase_recorder=phase_recorder,
         reuse_session=reuse_session,
+        penalty_memo=penalty_memo,
     )
     dense = (
         bounded_predictor_matrices(layout, chunk_size=min(state.fit.resolved_chunk_size, 4096))
