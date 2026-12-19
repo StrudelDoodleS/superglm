@@ -50,10 +50,10 @@ The store's shape and every status string are unchanged.
 | Lifecycle | Where it lives | Encoded as | Standing |
 |---|---|---|---|
 | The editor's hold and its alert | `request.mutation`, `request.recovery` | was seven object literals written in `actions.js`, and the overlay set directly from `main.js` | **Done here** |
-| Profile dialog (Tweedie p, NB theta) | `runDistributionProfile` in `summary.js` | dialog open, a disabled button, a polled status | **Next.** Runs outside the hold while Python keeps its lock for the whole profile, so closing the dialog mid-run leaves a page that looks idle and answers nothing. Run it through `holdEditor`. |
-| Fixed-offset refit | `runOffsetRefit` in `summary.js` | a disabled button and `aria-busy` | **Next**, with the profile dialog: the same case. |
-| Distribution panel | 13 module variables in `main.js` (`distributionPayload`, `...Drawn`, `...Shown`, `...Stale`, `...InView`, `...RequestDue`, `...Replies`, ...) | request, display, in-view, drag preview and reply cache, all as loose variables in a file the type checker does not read | **Next.** Move to a typed module with its client and drawing passed in, so node tests can drive it. The 16 browser tests guard the move. |
-| Evidence panels (metrics, summary, report) | `request.evidence[panel]` | `status` of five strings with revision and sequence | Already one writer (six pure functions in `state/store.js`). What is scattered is the display: "never asked" is `idle` with no payload in three places, and the summary works out its own status in `renderSummaryEvidence`. **Next:** one `evidenceDisplay` selector for the three panels. |
+| Profile dialog (Tweedie p, NB theta) | `runDistributionProfile` in `summary.js` | routed through `actions.holdEditor` and `JobRunner` | **Done** (#1009, #1011). Runs through `holdEditor` on the front end (with mid-run close focus handoff and transient status retries) and `JobRunner` (`kind="profile"`) off-lock on the back end. |
+| Fixed-offset refit | `runOffsetRefit` in `summary.js` | routed through `actions.holdEditor` | **Done** (#1009). Runs through `holdEditor`. |
+| Distribution panel | `views/distribution_controller.js` | `DISTRIBUTION_PANEL` machine (`defineMachine`) with injected client and render callbacks | **Done** (#1014). Moved out of `main.js` into a strictly type-checked module walked by 11 Node tests. |
+| Evidence panels (metrics, summary, report) | `request.evidence[panel]`, `state/evidence_display.js` | `status` of five strings plus typed display selectors | **Done** (#1014). Display state consolidated into `evidenceDisplay`, `selectMetricsDisplay`, `selectReportDisplay` and `selectSummaryDisplay` (6 Node tests). |
 | Retry in progress | `retryInProgress`, `retryRecovery` in `main.js` | two variables beside the store | The alert stays up, disabled, while a retry runs. A `retrying` state in the table would replace both, and changes a status string tests read. Later. |
 | Background jobs in the Cross-validation tab | `state.jobs`, `starting`, `polling`, `errors` in `views/cv_tab.js`; `pillSeenJob` in `main.js` | a server status plus three client sets | One tagged phase per job kind. Later. |
 | Pointer gestures | `GESTURE` in `interactions.js` | made explicit: one `gesture` value with a `kind`, moved only by `moveGesture`; walked in `interactions.test.js` | Done. |
@@ -78,9 +78,9 @@ Read by a sub-agent; those marked *checked* I confirmed in the code myself. None
 
 | Lifecycle | Where it lives | Problem | Smallest explicit form |
 |---|---|---|---|
-| Profile job | `_profile_jobs` in `widget.py` | A second job runner with its own words (`complete`, `error` against `done`, `failed`). No guard against a second run, no cancel, ignored by `close()`, and it holds the widget lock for the whole profile (*checked*). | Make it a `JobRunner` kind. |
-| "Superseded" replies | 20 `return _superseded_payload(...)` sites in `widget.py` | Four causes share one string. Export raises `RuntimeError` for the same case, which the server answers as "internal editor error" (*checked*). | One private exception raised at each checkpoint and turned into the reply in one place. |
-| Edit, waiting and applied timeline | six lists on `EditorSession` (`history`, `redo_stack`, `pending`, `pending_redo`, `structure_history`, `structure_redo`) | "A new action ends what was undone" is written by hand in about five places. | A `Timeline` class that owns the lists. About 250 lines moved, none added. |
+| Profile job | `JobRunner` (`kind="profile"`) in `widget.py` / `session.py` | Was a second job runner holding `widget._lock` with no cancel or concurrency guard. | **Done** (#1011): folded into `JobRunner` with off-lock search, cancellation, concurrent-run refusal and stale-publication guard. |
+| "Superseded" replies | `_RequestSupersededError`, `@_catch_superseded` (`widget.py`), `EditorSupersededError` (`errors.py`, `persistence.py`, `server.py`) | Were 30 `return _superseded_payload(...)` sites and HTTP 500 on superseded exports. | **Done** (#1007): one private exception and boundary for evidence routes, plus HTTP 409 `EditorSupersededError` on exports. |
+| Edit, waiting and applied timeline | `Timeline` in `editor/timeline.py` | Were six loose lists on `EditorSession`. | **Done** (#1012): extracted into a dedicated `Timeline` owner (9 unit tests). |
 | Live or stale results | `model_revision` compared in `widget.py`, `cv.py`, `reports.py` | The same comparison written five times. | One `freshness(stamped, session)` helper. |
 | Background jobs | `JobRunner` in `jobs.py` | A superseded job ends as `failed` with a sentence; the page can tell only by the text. | A typed status with a `superseded` end. |
 | Open or closed | four separate `_closed` flags (`widget.py`, `jobs.py`, `evidence.py`, `notebook.py`) | After `close()` a direct call raises `RuntimeError` from whichever part notices first. The server has stopped by then, so a user is unlikely to see it. | One state on the widget and one check in the route wrapper. |
@@ -97,10 +97,10 @@ Read by a sub-agent. Items 4 and 5 I confirmed by reading; none was run.
 | # | Lifecycle | Problem | Smallest explicit form | On the fit's hot path |
 |---|---|---|---|---|
 | 1 | SuperGLM fitted, released, revised | At least 11 wordings of "not fitted" across `model/`. Installing a fit is already one atomic swap. | One `_require_fitted(model, what)`. Changes message text, so tests change. | No |
-| 2 | REML stop reason | `REMLResult.termination_reason` is a bare string written at about 20 sites; the PIRLS one is already a `Literal`. No test compares the writers with the tables that read them. | A `Literal` with today's strings, and a test that the reader tables cover it. No runtime change. | No |
-| 3 | Inference caches after a refit | The list of caches to drop is written out at 8 sites with different subsets. | One `drop_fit_inference_caches(model)`. | No |
-| 4 | SuperLSS fit | `_model` is assigned, then warnings are raised, then `_fit_settings` is assigned by the caller. With warnings turned into errors, the object holds the new fit and the old settings. | Assign all four attributes together, before the warnings. | No |
-| 5 | sklearn wrapper | Attributes ending in `_` are set before the fit runs, so a failed refit leaves new columns beside old coefficients. | Assign them at the end of `_fit_common`. | No |
+| 2 | REML stop reason | `REMLResult.termination_reason` was an untyped string with no reader-coverage guard. | **Done** (#1015): `REMLTerminationReason` `Literal`, `REML_TERMINATION_REASONS`, reader-coverage test, and missing `mean_space_boundary` / NCV `rounds=None` wording in `editor/diagnose.py`. | No |
+| 3 | Inference caches after a refit | The list of caches to drop is written out at 8 sites with different subsets. | One `drop_fit_inference_caches(model)`. Deferred to Track B after `glm-fit-threads`. | No |
+| 4 | SuperLSS fit | `_model` was assigned before warnings while `_fit_settings` was assigned afterwards. | **Done** (#1015): `_model`, `_fit_phase_snapshot`, `_training_frame` and `_fit_settings` installed together before warnings. | No |
+| 5 | sklearn wrapper | Fitted attributes were mutated before fitting finished and prediction offsets read live `self.offset`. | **Done** (#1015): atomic `_FittedWrapper` publication in `_fit_common` / `fit` and prediction offsets resolved solely from stored fitted columns. | No |
 | 6 | Private mode flags on clones (`_in_power_search`, `_nb_theta_search`, `_defer_rank_info`, ...) | Bare attributes read with `getattr(model, "_x", False)`. | One frozen `FitRole` on the workspace. | Read once per fit |
 | 7 | SuperLSS outer search, REML outer search, IRLS curvature switch, centring rungs, screening route ladder | Loose variables inside long loops. | **Leave.** Each change here needs timing evidence and moves nothing a user reads. | Yes |
 
@@ -110,12 +110,11 @@ solver-route inventory in `tests/test_no_auto_fallback.py`.
 
 ## Order of work
 
-1. Profile and fixed-offset refit through `holdEditor` (front end), then the profile job as a
-   `JobRunner` kind (back end). Same defect class as the two fixed here.
-2. Distribution panel into a typed, node-tested module.
-3. One `evidenceDisplay` selector.
-4. The back end's superseded exception, then the `Timeline` class.
-5. Library items 2 to 5, each its own small change.
+1. **Done** (#1009, #1011) — Profile and fixed-offset refit through `holdEditor` (front end), then the profile job as a `JobRunner` kind (back end). Same defect class as the two fixed here.
+2. **Done** (#1014) — Distribution panel into a typed, node-tested module.
+3. **Done** (#1014) — One `evidenceDisplay` selector.
+4. **Done** (#1007, #1012) — The back end's superseded exception, then the `Timeline` class.
+5. **Partially done** (#1015) — Library items 2, 4 and 5 done; item 3 (`drop_fit_inference_caches`) deferred to Track B after `glm-fit-threads`.
 
 ## How this was found
 
