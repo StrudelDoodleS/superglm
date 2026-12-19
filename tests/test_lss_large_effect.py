@@ -1604,13 +1604,22 @@ def test_serial_arrow_times_matmul_and_solve_edge_cases():
         empty3 = np.empty((k, n_levels, 0), dtype=np.float64)
         assert arrow_mod._times(d, empty3).shape == (m, n_levels, 0)
 
-    # Non-float64 rows must not be narrowed by an empty_like(rows) allocation.
+    # Non-float64 rows, empty n_levels=0, and NaN/Inf propagation in _times.
     d2 = rng.normal(size=(2, 6, 2))
     int_rows = rng.integers(-5, 6, size=(2, 6), dtype=np.int64)
     got_int = arrow_mod._times(d2, int_rows)
     ref_int = np.einsum("alb,bl...->al...", d2, int_rows)
     assert got_int.dtype == np.float64
     np.testing.assert_allclose(got_int, ref_int, rtol=1e-14, atol=1e-14)
+    assert arrow_mod._times(np.empty((2, 0, 2)), np.empty((2, 0))).shape == (2, 0)
+    assert arrow_mod._times(np.empty((2, 0, 2)), np.empty((2, 0, 3))).shape == (2, 0, 3)
+    rows_nf = rng.normal(size=(2, 6))
+    rows_nf[0, 1] = np.nan
+    rows_nf[1, 3] = np.inf
+    got_nf = arrow_mod._times(d2, rows_nf)
+    ref_nf = np.einsum("alb,bl...->al...", d2, rows_nf)
+    assert np.all(np.isnan(got_nf[:, 1]))
+    np.testing.assert_array_equal(np.isinf(got_nf), np.isinf(ref_nf))
 
     # 2. Non-diagonal SPD k=1,2,3,5, interleaved effects, transpose RHS, zero-column RHS, tiny pivot.
     for k in (1, 2, 3, 5):
@@ -1652,11 +1661,15 @@ def test_serial_arrow_times_matmul_and_solve_edge_cases():
             assert got_s.shape == rhs.shape
             if rhs.size:
                 np.testing.assert_allclose(got_s, np.linalg.solve(full, rhs), rtol=1e-9, atol=1e-10)
+                res_norm = np.linalg.norm(full @ got_s - rhs)
+                assert res_norm <= 1e-11 * (
+                    np.linalg.norm(full) * np.linalg.norm(got_s) + np.linalg.norm(rhs)
+                )
         np.testing.assert_allclose(
             fac.inverse.toarray(), np.linalg.inv(full), rtol=1e-9, atol=1e-10
         )
 
-    # 3. Zero-border arrow (q == 0): reshape(-1, 0) would fail without explicit dimensions.
+    # 3. Zero-border arrow (q == 0): matmul, solve, inverse, and decompose_arrow pseudo_inverse.
     zero_border = Arrow.at(
         np.zeros((0, 0), dtype=np.float64),
         np.zeros((2, 6, 0), dtype=np.float64),
@@ -1673,6 +1686,11 @@ def test_serial_arrow_times_matmul_and_solve_edge_cases():
         assert got_zb.shape == rhs.shape
         if rhs.size:
             np.testing.assert_allclose(got_zb, np.linalg.solve(full_zb, rhs), rtol=1e-12)
+    inv_zb = np.linalg.inv(full_zb)
+    np.testing.assert_allclose(fac_zb.inverse.toarray(), inv_zb, rtol=1e-12, atol=1e-12)
+    rank_zb = decompose_arrow(zero_border)
+    assert rank_zb is not None
+    np.testing.assert_allclose(rank_zb.pseudo_inverse().toarray(), inv_zb, rtol=1e-12, atol=1e-12)
 
 
 def test_arrow_sum_whole_run_shortcut_preserves_partial_symmetry_and_spans(monkeypatch):
@@ -1707,6 +1725,7 @@ def test_arrow_sum_whole_run_shortcut_preserves_partial_symmetry_and_spans(monke
         (levels[0], slice(0, 2), rng.normal(size=(6, 2))),  # level-by-border
         (slice(16, 19), levels[1], rng.normal(size=(3, 6))),  # border-by-level (transposed)
         (slice(0, 2), slice(0, 2), sym_border),  # diagonal border self-block (no double mirror)
+        (slice(0, 2), slice(0, 2), rng.normal(size=2)),  # 1D diagonal border self-block
         (slice(0, 2), slice(16, 19), rng.normal(size=(2, 3))),  # asymmetric border
         (slice(16, 19), slice(0, 2), rng.normal(size=(3, 2))),  # reverse asymmetric border
     ]
@@ -1717,6 +1736,13 @@ def test_arrow_sum_whole_run_shortcut_preserves_partial_symmetry_and_spans(monke
         if rows != cols:
             full[cols, rows] += dense_val.T
     assert parts_calls[0] == 0
+
+    # Misaligned partial effect slices (at != to) fall back cleanly to _parts.
+    misaligned = ArrowSum(width, levels)
+    mis_calls = parts_calls[0]
+    misaligned.add(slice(3, 6), slice(12, 15), np.diag([1.0, 2.0, 3.0]))
+    assert parts_calls[0] > mis_calls
+    np.testing.assert_array_equal(misaligned.arrow().d[0, 1:4, 1], np.array([1.0, 2.0, 3.0]))
 
     # Spanning slice and whole self-block fall back cleanly to _parts.
     whole_sym = rng.normal(size=(width, width))
@@ -1763,6 +1789,57 @@ def test_serial_arrow_row_counts_preserves_dtype_and_consumers():
         assert got.dtype == np.float64
         np.testing.assert_array_equal(got, expected.astype(np.float64))
 
+    # Zero-border arrow (q == 0): row_counts, row_maxima, and column_totals match dense.
+    zero_border = Arrow.at(
+        np.zeros((0, 0), dtype=np.float64),
+        np.zeros((2, 4, 0), dtype=np.float64),
+        np.ascontiguousarray(np.repeat(np.array([[2.0, 0.0], [0.0, -3.0]])[:, None, :], 4, axis=1)),
+        [0, 4],
+    )
+    zb_dense = zero_border.toarray()
+    got_zb_counts = row_counts(zero_border)
+    assert got_zb_counts.dtype == np.float64
+    np.testing.assert_array_equal(got_zb_counts, np.count_nonzero(zb_dense, axis=1).astype(float))
+    np.testing.assert_array_equal(zero_border.row_maxima(), np.max(np.abs(zb_dense), axis=1))
+    np.testing.assert_array_equal(zero_border.column_totals(), np.sum(zb_dense, axis=0))
+
+    # Signed column_totals retries pairwise NumPy on sequential overflow and propagates NaN/Inf.
+    cancel_vals = np.array([1e308, 0.0, 1e308, -1e308, -1e308, 0.0, 0.0, 0.0], dtype=np.float64)
+    cancel_c = np.zeros((1, 8, 8), dtype=np.float64)
+    cancel_c[0, 0, :] = cancel_vals
+    cancel_c[0, :, 0] = cancel_vals
+    cancel_arrow = Arrow.at(
+        np.zeros((8, 8), dtype=np.float64),
+        cancel_c,
+        np.zeros((1, 8, 1), dtype=np.float64),
+        [8],
+    )
+    with np.errstate(over="ignore"):
+        got_cancel = cancel_arrow.column_totals()
+        ref_cancel = np.empty(len(cancel_arrow), dtype=np.float64)
+        ref_cancel[cancel_arrow.small_indices] = np.sum(cancel_arrow.A, axis=0) + np.sum(
+            cancel_arrow.C, axis=(0, 1)
+        )
+        ref_cancel[cancel_arrow.structured_indices] = np.sum(cancel_arrow.d, axis=2) + np.sum(
+            cancel_arrow.C, axis=2
+        )
+    np.testing.assert_array_equal(got_cancel, ref_cancel)
+    assert got_cancel[8] == 0.0
+    nan_c = cancel_c.copy()
+    nan_c[0, 1, 2] = np.nan
+    nan_c[0, 3, 4] = -np.inf
+    nan_arrow = cancel_arrow._with(cancel_arrow.A, nan_c, cancel_arrow.d)
+    with np.errstate(over="ignore", invalid="ignore"):
+        got_nan = nan_arrow.column_totals()
+        ref_nan = np.empty(len(nan_arrow), dtype=np.float64)
+        ref_nan[nan_arrow.small_indices] = np.sum(nan_arrow.A, axis=0) + np.sum(
+            nan_arrow.C, axis=(0, 1)
+        )
+        ref_nan[nan_arrow.structured_indices] = np.sum(nan_arrow.d, axis=2) + np.sum(
+            nan_arrow.C, axis=2
+        )
+    np.testing.assert_array_equal(got_nan, ref_nan)
+
 
 def test_serial_arrow_row_maxima_nan_and_equilibrated_division_association():
     """Compiled ``row_maxima`` propagates NaN in C/A/d identically to NumPy (never dropping
@@ -1786,15 +1863,28 @@ def test_serial_arrow_row_maxima_nan_and_equilibrated_division_association():
     assert np.isnan(got_max[mat_nan.structured_indices[0, 2]])
     np.testing.assert_array_equal(got_max, ref_max)
 
-    # 2. Extreme-scale exact division association: large=1e-300, small=1e300, C=1e-200 -> 1e-200.
-    c_ext = np.array([[[1e-200, 0.0, 1.0, np.nan]]], dtype=np.float64)
+    # 2. Extreme-scale exact division association: large=1e-300, small=1e300, C=1e-200 -> 1e-200,
+    # plus underflowing unit*small == 0.0 (error_model="numpy" produces inf/nan, never ZeroDivisionError).
+    c_ext = np.array([[[1e-200, 0.0, 1.0, np.nan, 1.0]]], dtype=np.float64)
     large_ext = np.array([[1e-300]], dtype=np.float64)
-    small_ext = np.array([1e300, 0.0, 0.0, 1.0], dtype=np.float64)
+    small_ext = np.array([1e300, 0.0, 0.0, 1.0, 1e-300], dtype=np.float64)
     scaled_c, _, _ = arrow_mod._scale_strip_and_abs_totals(c_ext, large_ext, small_ext)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         ref_c = c_ext / (large_ext[..., None] * small_ext)
     assert scaled_c[0, 0, 0] == 1e-200
+    assert np.isinf(scaled_c[0, 0, 4])
     np.testing.assert_array_equal(scaled_c, ref_c)
+
+    # Malformed strip shape must raise ValueError instead of out-of-bounds native indexing.
+    bad_strip = Arrow(
+        A=np.array([[1.0]]),
+        C=np.ones((1, 1, 2), dtype=np.float64),
+        d=np.array([[[1.0]]]),
+        small_indices=np.array([0], dtype=np.intp),
+        structured_indices=np.array([[1]], dtype=np.intp),
+    )
+    with pytest.raises(ValueError, match="arrow strip shape"):
+        arrow_mod._equilibrated(bad_strip)
 
     # Full _equilibrated parity on extreme diagonal ratio (1e-300 vs 1e300 -> scales 1e-150, 1e150)
     # and NaN propagation into the returned 1-norm.
