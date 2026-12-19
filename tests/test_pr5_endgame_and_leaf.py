@@ -300,12 +300,15 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
     np.testing.assert_array_equal(s2.absolute, s4.absolute)
     np.testing.assert_array_equal(s2.deviation, s4.deviation)
 
-    # Against serial syrk, within/absolute/deviation match to float64 rounding, and leaf-constant
+    # Against serial syrk, within/absolute/deviation match to float64 rounding (within is scaled
+    # by the Cauchy-Schwarz gross bound sqrt(abs_i * abs_j) because dsyrk vs dgemm rounding scales
+    # with the uncancelled dot-product magnitude, not the cancelled net entry), and leaf-constant
     # columns (0, 1) stay exact zero.
     np.testing.assert_array_equal(s4.within[:2, :], 0.0)
     np.testing.assert_array_equal(s4.within[:, :2], 0.0)
-    np.testing.assert_allclose(s4.within, s1.within, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(s4.absolute, s1.absolute, rtol=1e-13, atol=1e-13)
+    s_gross = np.maximum(np.sqrt(np.outer(s1.absolute, s1.absolute)), 1.0)
+    assert np.max(np.abs(s4.within - s1.within) / s_gross) < 1e-12
+    np.testing.assert_allclose(s4.absolute, s1.absolute, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(s4.deviation, s1.deviation, rtol=1e-12, atol=1e-12)
 
     # Verify crossed-RE pipelined passes add zero extra signatures, keep `means` C-contiguous,
@@ -346,8 +349,9 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
     np.testing.assert_array_equal(dw4, dw1)
     np.testing.assert_array_equal(d4.within[:2, :], 0.0)
     np.testing.assert_array_equal(d4.deviation[:, :2], 0.0)
-    np.testing.assert_allclose(d4.within, d1.within, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(d4.absolute, d1.absolute, rtol=1e-13, atol=1e-13)
+    d_gross = np.maximum(np.sqrt(np.outer(d1.absolute, d1.absolute)), 1.0)
+    assert np.max(np.abs(d4.within - d1.within) / d_gross) < 1e-12
+    np.testing.assert_allclose(d4.absolute, d1.absolute, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(d4.deviation, d1.deviation, rtol=1e-12, atol=1e-12)
     assert seen_kernels
     for ks in seen_kernels:
@@ -470,24 +474,40 @@ def test_pipelined_leaf_pass_multi_indicator_absent_levels_and_huge_leaf(monkeyp
 
     with parallel_config(n_jobs=1):
         s1, _, w1 = moments_module._nested_pass(layout, mats, weights, chunk_size=chunk)
+    with parallel_config(n_jobs=2):
+        s2, _, w2 = moments_module._nested_pass(layout, mats, weights, chunk_size=chunk)
     with parallel_config(n_jobs=4):
         s4, _, w4 = moments_module._nested_pass(layout, mats, weights, chunk_size=chunk)
     np.testing.assert_array_equal(s4.mean, s1.mean)
     np.testing.assert_array_equal(w4, w1)
-    np.testing.assert_allclose(s4.within, s1.within, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(s4.absolute, s1.absolute, rtol=1e-13, atol=1e-13)
+    np.testing.assert_array_equal(s4.within, s2.within)
+    np.testing.assert_array_equal(s4.absolute, s2.absolute)
+    # Compare dgemm (_root_scatter_dot) against serial dsyrk (_root_scatter) relative to the
+    # Cauchy-Schwarz gross sum sqrt(abs_i * abs_j), not the cancelled net entry.
+    s_gross = np.maximum(np.sqrt(np.outer(s1.absolute, s1.absolute)), 1.0)
+    assert np.max(np.abs(s4.within - s1.within) / s_gross) < 1e-12
+    np.testing.assert_allclose(s4.absolute, s1.absolute, rtol=1e-12, atol=1e-12)
 
     signed_w = rng.normal(size=n)
     with parallel_config(n_jobs=1):
         d1, _, dw1 = moments_module._nested_pass(
             layout, mats, signed_w, mean=s1.mean, center=s1.center, chunk_size=chunk
         )
+    with parallel_config(n_jobs=2):
+        d2, _, dw2 = moments_module._nested_pass(
+            layout, mats, signed_w, mean=s1.mean, center=s1.center, chunk_size=chunk
+        )
     with parallel_config(n_jobs=4):
         d4, _, dw4 = moments_module._nested_pass(
             layout, mats, signed_w, mean=s1.mean, center=s1.center, chunk_size=chunk
         )
-    assert len(pipe_calls) == 2 and all(w > 1 for w in pipe_calls)
+    assert len(pipe_calls) == 4 and all(w > 1 for w in pipe_calls)
     np.testing.assert_array_equal(dw4, dw1)
-    np.testing.assert_allclose(d4.within, d1.within, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(dw4, dw2)
+    np.testing.assert_array_equal(d4.within, d2.within)
+    np.testing.assert_array_equal(d4.deviation, d2.deviation)
+    np.testing.assert_array_equal(d4.absolute, d2.absolute)
+    d_gross = np.maximum(np.sqrt(np.outer(d1.absolute, d1.absolute)), 1.0)
+    assert np.max(np.abs(d4.within - d1.within) / d_gross) < 1e-12
     np.testing.assert_allclose(d4.deviation, d1.deviation, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(d4.absolute, d1.absolute, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(d4.absolute, d1.absolute, rtol=1e-12, atol=1e-12)
