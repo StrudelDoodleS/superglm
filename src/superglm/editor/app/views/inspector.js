@@ -101,7 +101,9 @@ export function bindInspector({
 
   /** @param {KeyboardEvent} event */
   function onDocumentKeyDown(event) {
-    if (event.key !== "Escape" || !isOpen() || !isNarrow()) return;
+    if (event.key !== "Escape" || !isOpen() || !isNarrow() || document.querySelector("dialog[open]")) {
+      return;
+    }
     event.preventDefault();
     close();
   }

@@ -957,6 +957,18 @@ function selectSummaryMarks(state) {
   return JSON.stringify([edited, waitingCounts(snapshot.pending ?? [])]);
 }
 
+function focusBusyAnnouncement() {
+  if (!appBusyActive) return;
+  if (profileDialog && appBusyOpener && profileDialog.contains(appBusyOpener)) {
+    const parameter = profileDialog.dataset.parameter || "tweedie_p";
+    const opener = parameter === "nb2_theta" ? reprofileNb2 : reprofileTweedie;
+    if (opener) appBusyOpener = opener;
+  }
+  if (appBusyAnnouncement) {
+    appBusyAnnouncement.focus({ preventScroll: true });
+  }
+}
+
 if (profileDialogClose && profileDialog) {
   profileDialogClose.addEventListener("click", () => {
     if (typeof profileDialog.close === "function") {
@@ -964,18 +976,65 @@ if (profileDialogClose && profileDialog) {
     } else {
       profileDialog.removeAttribute("open");
     }
+    focusBusyAnnouncement();
   });
+}
+if (profileDialog) {
+  profileDialog.addEventListener("close", focusBusyAnnouncement);
 }
 
 async function runProfileFromDialog() {
-  if (!profileDialog) return;
+  if (!profileDialog || editorOccupied()) return;
   const parameter = profileDialog.dataset.parameter || "tweedie_p";
+  const label = parameter === "nb2_theta" ? "NB2 theta" : "Tweedie p";
   stopContributionBuild();
-  summarySource.value = "selected";
-  await runDistributionProfile(summaryNodes(), parameter, async () => {
-    const snapshot = await actions.initialize();
-    scheduleVisibleEvidence(snapshot.model_revision, { immediate: true });
-  });
+  let acceptedSnapshot = null;
+  let uncertainMessage = null;
+  const previousRevision = store.getState().remote.snapshot?.model_revision ?? -1;
+  // The profile holds Python's lock for the whole search, so hold the editor as a refit
+  // does: closing the dialog mid-run leaves the busy overlay up and blocks other changes.
+  const result = await actions.holdEditor(
+    {
+      name: `Profiling ${label}`,
+      detail: `Re-estimating ${label} on the current model`
+    },
+    async () => {
+      summarySource.value = "selected";
+      const payload = await runDistributionProfile(
+        summaryNodes(),
+        parameter,
+        async () => {},
+        {
+          onUncertain: async (error) => {
+            uncertainMessage = error instanceof Error
+              ? error.message
+              : "Profile status was lost.";
+            acceptedSnapshot = await actions.initialize();
+          }
+        }
+      );
+      if (payload) {
+        acceptedSnapshot = await actions.initialize();
+      }
+      return payload;
+    }
+  );
+  if (result.ok && acceptedSnapshot) {
+    if (acceptedSnapshot.notice) {
+      actions.showNotice(acceptedSnapshot.notice);
+    } else if (uncertainMessage) {
+      actions.showNotice(
+        acceptedSnapshot.model_revision !== previousRevision
+          ? `${uncertainMessage} Reloaded the updated model state.`
+          : `${uncertainMessage} Reconciled with Python.`
+      );
+    }
+    if (acceptedSnapshot.model_revision !== previousRevision || result.value) {
+      scheduleVisibleEvidence(acceptedSnapshot.model_revision, { immediate: true });
+    }
+  } else if (!result.ok && !result.skipped) {
+    actions.showNotice(result.error.message);
+  }
 }
 
 async function saveBlobToFile(blob, filename, fileType) {
@@ -3476,14 +3535,30 @@ checkRetry.addEventListener("click", () => {
 checkUpdate.addEventListener("click", askOpenView);
 summarySource.addEventListener("change", refreshSummaryView);
 refitOffset.addEventListener("click", async () => {
-  const payload = await runOffsetRefit(summaryNodes(), refreshMetricsView);
-  if (payload) {
-    await actions.initialize();
+  if (editorOccupied()) return;
+  stopContributionBuild();
+  let snapshot = null;
+  const result = await actions.holdEditor(
+    {
+      name: "Refitting fixed offsets",
+      detail: "Refitting unedited terms around the edited offset"
+    },
+    async () => {
+      const payload = await runOffsetRefit(summaryNodes(), refreshMetricsView);
+      if (payload) snapshot = await actions.initialize();
+      return payload;
+    }
+  );
+  if (result.ok && result.value) {
+    if (snapshot?.notice) actions.showNotice(snapshot.notice);
     refreshVisibleReports();
+  } else if (!result.ok && !result.skipped) {
+    actions.showNotice(result.error.message);
   }
 });
 if (reprofileTweedie) {
   reprofileTweedie.addEventListener("click", () => {
+    if (editorOccupied()) return;
     stopContributionBuild();
     summarySource.value = "selected";
     showDistributionProfileDialog(summaryNodes(), "tweedie_p");
@@ -3491,6 +3566,7 @@ if (reprofileTweedie) {
 }
 if (reprofileNb2) {
   reprofileNb2.addEventListener("click", () => {
+    if (editorOccupied()) return;
     stopContributionBuild();
     summarySource.value = "selected";
     showDistributionProfileDialog(summaryNodes(), "nb2_theta");

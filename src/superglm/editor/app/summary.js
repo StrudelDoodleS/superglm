@@ -76,11 +76,24 @@ export async function runOffsetRefit(
   }
 }
 
+const TRANSIENT_POLL_STATUSES = new Set([502, 503, 504]);
+const PROFILE_POLL_RETRIES = 30;
+
+function isTransientPollError(error) {
+  return !(error && typeof error === "object" && "status" in error) ||
+    TRANSIENT_POLL_STATUSES.has(Number(error.status));
+}
+
 export async function runDistributionProfile(
   nodes,
   parameter,
   acceptProfile = async () => {},
-  { request = requestJSON, pause = sleep } = {}
+  {
+    request = requestJSON,
+    pause = sleep,
+    pollRetries = PROFILE_POLL_RETRIES,
+    onUncertain = null
+  } = {}
 ) {
   const { summaryStatus, summaryFrame, reprofileTweedie, reprofileNb2, profileRun } = nodes;
   const button = parameter === "tweedie_p" ? reprofileTweedie : reprofileNb2;
@@ -98,6 +111,9 @@ export async function runDistributionProfile(
     trace: [],
     options: profileOptionsPayload(nodes)
   }, nodes);
+  let startedJob = false;
+  let jobFailed = false;
+  let lastStatus = null;
   try {
     const started = await request("/profile_distribution/start", {
       method: "POST",
@@ -108,14 +124,28 @@ export async function runDistributionProfile(
         ...profileOptionsPayload(nodes)
       })
     });
+    startedJob = Boolean(started && started.job_id);
     let status = started;
+    lastStatus = status;
     renderProfileTrace(status, nodes);
+    let transientFailures = 0;
     while (status.status === "running") {
-      await pause(250);
-      status = await request(`/profile_distribution/status/${encodeURIComponent(started.job_id)}`);
+      await pause(transientFailures > 0 ? 1000 : 250);
+      try {
+        status = await request(`/profile_distribution/status/${encodeURIComponent(started.job_id)}`);
+        transientFailures = 0;
+      } catch (error) {
+        if (!isTransientPollError(error) || transientFailures >= pollRetries) {
+          throw error;
+        }
+        transientFailures += 1;
+        continue;
+      }
+      lastStatus = status;
       renderProfileTrace(status, nodes);
     }
     if (status.status === "error") {
+      jobFailed = true;
       throw new Error(status.error || "Profile search failed.");
     }
     const payload = status.result || {};
@@ -126,7 +156,17 @@ export async function runDistributionProfile(
     await acceptProfile(payload);
     return payload;
   } catch (error) {
-    summaryStatus.textContent = error.message;
+    summaryStatus.textContent = error instanceof Error ? error.message : String(error);
+    if (!jobFailed) {
+      renderProfileTrace({
+        status: "error",
+        parameter,
+        trace: Array.isArray(lastStatus?.trace) ? lastStatus.trace : []
+      }, nodes);
+      if ((startedJob || isTransientPollError(error)) && typeof onUncertain === "function") {
+        await onUncertain(error);
+      }
+    }
     return null;
   } finally {
     summaryFrame.setAttribute("aria-busy", "false");
