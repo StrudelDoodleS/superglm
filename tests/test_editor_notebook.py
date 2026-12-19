@@ -7,6 +7,7 @@ import json
 import queue
 import re
 import threading
+from types import SimpleNamespace
 
 import joblib
 import numpy as np
@@ -293,24 +294,46 @@ def test_a_change_tells_every_view_and_a_read_does_not(notebook_widget):
         view.notices.get(timeout=0.5)
 
 
+@pytest.mark.pins_behaviour
 def test_a_finished_profile_tells_every_view_and_a_failed_one_does_not(
     notebook_widget, monkeypatch
 ):
-    """A profile job replaces the in-force model; its start request is only a read."""
-    widget, view = notebook_widget
-    monkeypatch.setattr(widget, "_profile_distribution", lambda *a, **k: {"profile_trace": []})
+    """Pins that a finished profile job on ``JobRunner`` notifies notebook views and a failed one does not."""
+    _widget, view = notebook_widget
+
+    def fake_estimate_p(self, X, y, *_args, **_kwargs):
+        self.fit(X, y)
+        return SimpleNamespace(
+            p_hat=1.4,
+            phi_hat=0.5,
+            nll=0.1,
+            evaluations=pd.DataFrame({"p": [1.4], "nll": [0.1]}),
+            _ci_cache={},
+            _caution=None,
+            _ci_cautions={},
+        )
+
+    monkeypatch.setattr(SuperGLM, "estimate_p", fake_estimate_p)
     _request(view, 30, "POST", "/profile_distribution/start", {"parameter": "tweedie_p"})
-    assert _reply(view)[0]["status"] == 200
+    reply, body = _reply(view)
+    assert reply["status"] == 200
+    first_id = json.loads(body)["job_id"]
     assert view.notices.get(timeout=60.0) == {"type": notebook.CHANGED, "origin": None}
+    _request(view, 31, "GET", f"/profile_distribution/status/{first_id}?wait=true")
+    reply, body = _reply(view)
+    assert reply["status"] == 200
+    assert json.loads(body)["status"] == "complete"
 
     def refuse(*_args, **_kwargs):
         raise EditorValueError("no profile for this family")
 
-    monkeypatch.setattr(widget, "_profile_distribution", refuse)
-    _request(view, 31, "POST", "/profile_distribution/start", {"parameter": "tweedie_p"})
-    assert _reply(view)[0]["status"] == 200
-    _request(view, 32, "GET", "/profile_distribution/status/2?wait=true")
-    content, body = _reply(view)
+    monkeypatch.setattr(SuperGLM, "estimate_p", refuse)
+    _request(view, 32, "POST", "/profile_distribution/start", {"parameter": "tweedie_p"})
+    reply, body = _reply(view)
+    assert reply["status"] == 200
+    second_id = json.loads(body)["job_id"]
+    _request(view, 33, "GET", f"/profile_distribution/status/{second_id}?wait=true")
+    _content, body = _reply(view)
     assert json.loads(body)["status"] == "error"
     with pytest.raises(queue.Empty):
         view.notices.get(timeout=0.5)

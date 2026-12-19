@@ -106,6 +106,9 @@ from superglm.solvers.dispersion import model_weight_semantics
 # Re-profiling replaces the model and cannot be undone, so it would drop
 # waiting changes with no way back.
 _PROFILE_WHILE_WAITING = "Refit or undo the waiting changes before re-profiling."
+_PROFILE_MOVED_ON = (
+    "The model moved on while the profile ran, so its result was not kept. Run it again."
+)
 # A splice opens as its pieces, each in a session of its own, under ``SpliceSession``.
 OPEN_SPLICE = "Open a splice with superglm.editor.edit(splice, train_data=…)."
 
@@ -1875,7 +1878,7 @@ class EditorSession:
                 or self.pending
                 or self.edited_terms()
             ):
-                raise EditorValueError("The model moved on while the profile ran.")
+                raise EditorValueError(_PROFILE_MOVED_ON)
             if override_train is None:
                 self.replace_in_force_model(profile_model)
             else:

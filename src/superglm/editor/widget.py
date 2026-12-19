@@ -261,9 +261,9 @@ class EditorWidget:
         # reports read their outcome but no other part of the state shows it, so a page that
         # missed a job's end sees this move.
         self._results_generation = 0
-        # Run CV, Final fit and Refit: one background job of each kind at a time.
-        # A starter captures a job's inputs under the widget lock and returns
-        # its work (run off the lock) and its publish step (which re-takes it).
+        # Run CV, Final fit, Refit and distribution profiling: one background job of each kind at
+        # a time. A starter captures a job's inputs under the widget lock and returns its work
+        # (run off the lock) and its publish step (which re-takes it).
         self._jobs = JobRunner(name=f"editor-{id(self):x}")
         self._job_starters: dict[
             str,
@@ -1769,16 +1769,6 @@ class EditorWidget:
             "level_display": level_display,
             "options": jsonable(profile_options),
         }
-        # Tests patch ``widget._profile_distribution`` or ``session.reprofile_distribution``
-        # to drive synthetic progress or errors; real fits run search off ``self._lock``.
-        reprofile_fn = getattr(type(self.session), "reprofile_distribution", None)
-        use_patched_path = (
-            type(self)._profile_distribution is not EditorWidget._profile_distribution
-            or "_profile_distribution" in self.__dict__
-            or "reprofile_distribution" in self.session.__dict__
-            or not callable(getattr(self.session, "_begin_reprofile", None))
-            or getattr(reprofile_fn, "__qualname__", None) != "EditorSession.reprofile_distribution"
-        )
 
         def make_progress(context: JobContext, *, check_cancel: bool):
             def callback(phase: str, payload: dict[str, Any] | None = None) -> None:
@@ -1786,7 +1776,7 @@ class EditorWidget:
                     context.check()
                 details: dict[str, Any] = {}
                 if payload:
-                    if "profile_estimate" in payload:
+                    if payload.get("profile_estimate") is not None:
                         details["profile_estimate"] = _normalise_profile_estimate(
                             payload["profile_estimate"]
                         )
@@ -1797,46 +1787,30 @@ class EditorWidget:
 
             return callback
 
-        if use_patched_path:
-
-            def work(context: JobContext) -> dict[str, Any]:
-                context.check()
-                return self._profile_distribution(
+        def work(context: JobContext) -> tuple[Any, Any, JobContext]:
+            context.check()
+            with self._lock:
+                search, apply = self.session._begin_reprofile(
                     parameter,
-                    level_display=level_display,
                     progress_callback=make_progress(context, check_cancel=True),
                     **profile_options,
                 )
+            result = search()
+            context.check()
+            return apply, result, context
 
-            def publish(payload: dict[str, Any]) -> dict[str, Any]:
-                self._notify_changed()
-                return payload
-        else:
-
-            def work(context: JobContext):
-                context.check()
-                with self._lock:
-                    search, apply = self.session._begin_reprofile(
-                        parameter,
-                        progress_callback=make_progress(context, check_cancel=True),
-                        **profile_options,
-                    )
-                result = search()
-                context.check()
-                return apply, result, context
-
-            def publish(outcome: Any) -> dict[str, Any]:
-                apply, result, context = outcome
-                with self._lock:
-                    apply(result)
-                    payload = self._finalise_profile_payload(
-                        result,
-                        parameter,
-                        level_display=level_display,
-                        progress_callback=make_progress(context, check_cancel=False),
-                    )
-                self._notify_changed()
-                return payload
+        def publish(outcome: tuple[Any, Any, JobContext]) -> dict[str, Any]:
+            apply, result, context = outcome
+            with self._lock:
+                apply(result)
+                payload = self._finalise_profile_payload(
+                    result,
+                    parameter,
+                    level_display=level_display,
+                    progress_callback=make_progress(context, check_cancel=False),
+                )
+            self._notify_changed()
+            return payload
 
         job_id = self._jobs.start("profile", work, publish, meta=meta)
         return self._profile_distribution_status(job_id)
@@ -2436,7 +2410,7 @@ def _format_profile_job_status(job: dict[str, Any]) -> dict[str, Any]:
     if raw_status == "done":
         payload = job["result"] or {}
         trace = payload.get("profile_trace", trace)
-        if "profile_estimate" in payload:
+        if payload.get("profile_estimate") is not None:
             profile_estimate = _normalise_profile_estimate(payload["profile_estimate"])
         status = "complete"
         phase = "complete"

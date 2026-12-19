@@ -87,21 +87,14 @@ def test_profile_job_runs_off_the_widget_lock_and_refuses_moved_model(monkeypatc
 
     monkeypatch.setattr(SuperGLM, "estimate_theta", blocking_theta)
     widget = session.widget()
-    state_done = threading.Event()
-    state_holder: list[dict] = []
-    state_thread: threading.Thread | None = None
     try:
         started = widget._start_profile_distribution_job("nb2_theta")
         assert entered.wait(timeout=5.0)
-
-        def read_state() -> None:
-            state_holder.append(widget._state())
-            state_done.set()
-
-        state_thread = threading.Thread(target=read_state, daemon=True)
-        state_thread.start()
-        assert state_done.wait(timeout=0.5), "widget._state() blocked on the running profile search"
-        assert state_holder[0]["model_revision"] == session.model_revision
+        assert widget._lock.acquire(blocking=False), (
+            "widget._lock was held by the running profile search"
+        )
+        widget._lock.release()
+        assert widget._state()["model_revision"] == session.model_revision
 
         # Mutate the session while the search runs off-lock; publishing must refuse it.
         session.select_indices("g", [0])
@@ -114,8 +107,6 @@ def test_profile_job_runs_off_the_widget_lock_and_refuses_moved_model(monkeypatc
         assert session.edited_terms() == ["g"]
     finally:
         release.set()
-        if state_thread is not None:
-            state_thread.join(timeout=5.0)
         widget.close()
 
 
@@ -206,6 +197,7 @@ def test_profile_status_rejects_non_profile_job_id():
         assert entered.wait(timeout=5.0)
         with pytest.raises(EditorKeyError, match="Unknown profile job"):
             widget._profile_distribution_status(cv_id, wait=True)
+        assert widget._job_status(cv_id)["status"] == "running"
     finally:
         release.set()
         widget.close()
@@ -222,9 +214,10 @@ def test_profile_job_evicts_older_finished_jobs(monkeypatch):
     monkeypatch.setattr(SuperGLM, "estimate_theta", quick_theta)
     widget = session.widget()
     try:
-        assert not hasattr(widget, "_profile_jobs")
+        before_chart_gen = widget._chart_generation
         first = widget._start_profile_distribution_job("nb2_theta")["job_id"]
         assert widget._profile_distribution_status(first, wait=True)["status"] == "complete"
+        assert widget._chart_generation > before_chart_gen
         second = widget._start_profile_distribution_job("nb2_theta")["job_id"]
         assert widget._profile_distribution_status(second, wait=True)["status"] == "complete"
         with pytest.raises(EditorKeyError, match="Unknown profile job"):
