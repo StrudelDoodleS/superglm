@@ -505,10 +505,11 @@ def _compiled_rows(
     optimizing = np.zeros(n, dtype=_FLOAT)
     score = np.zeros((n if order >= 1 else 0, 3), dtype=_FLOAT)
     hessian = np.zeros((n if order == 2 else 0, 6), dtype=_FLOAT)
+    third = np.zeros((0, 10), dtype=_FLOAT)
     valid = np.zeros(n, dtype=np.bool_)
     status, _ = pooled_rows(
         lambda start, stop: _compiled._evaluate_rows(
-            *inputs, mean_form, order, start, stop, optimizing, score, hessian, valid
+            *inputs, mean_form, order, start, stop, optimizing, score, hessian, third, valid
         ),
         n,
     )
@@ -523,9 +524,9 @@ def _warmup_generalized_gamma() -> None:
     """Compile the row kernels on no rows; every helper they call compiles with them."""
     values = np.zeros(0, dtype=_FLOAT)
     _compiled._evaluate_rows(
-        values, values, values, values, values, True, 2, 0, 0, values,
+        values, values, values, values, values, True, 3, 0, 0, values,
         np.zeros((0, 3), dtype=_FLOAT), np.zeros((0, 6), dtype=_FLOAT),
-        np.zeros(0, dtype=np.bool_),
+        np.zeros((0, 10), dtype=_FLOAT), np.zeros(0, dtype=np.bool_),
     )  # fmt: skip
     _compiled.distinct_pairs(values, values, 0)
     _compiled.log_mean_loading_rows(values, values)

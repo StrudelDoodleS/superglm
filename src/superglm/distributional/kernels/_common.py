@@ -14,7 +14,7 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._parallel import pool_workers, pooled_row_blocks, section_threads
+from superglm._parallel import on_pool_thread, pool_workers, pooled_row_blocks, section_threads
 
 WeightSemantics = Literal["prior", "frequency", "case"]
 DerivativeOrder = Literal[0, 1, 2]
@@ -143,18 +143,27 @@ def pooled_rows(kernel: Callable[[int, int], tuple[int, int]], n_rows: int) -> t
 
 
 def blocked_rows(
-    kernel: Callable[[int, int], object], n_rows: int, block_rows: int = PARALLEL_BLOCK
+    kernel: Callable[[int, int], object],
+    n_rows: int,
+    block_rows: int = PARALLEL_BLOCK,
+    *,
+    item_bytes: int = 1 << 12,
+    long_items: bool = False,
 ) -> None:
     """Run ``kernel(start, stop)``, which reads and writes each row alone, over the rows: in one
-    call below ``PARALLEL_MIN_ROWS`` rows or where one worker would run them, else in blocks of
-    ``block_rows`` on the worker pool. A row's output never depends on the rows it is read
-    with, so the outputs are the same at any thread setting."""
+    call below ``PARALLEL_MIN_ROWS`` rows, inside a pool thread, or where one worker would run
+    them, else in blocks of ``block_rows`` on the worker pool. A row's output never depends on
+    the rows it is read with, so the outputs are the same at any thread setting."""
     blocks = -(-n_rows // block_rows)
-    if n_rows < PARALLEL_MIN_ROWS or min(pool_workers(blocks, 1 << 12), section_threads()) <= 1:
+    if (
+        n_rows < PARALLEL_MIN_ROWS
+        or on_pool_thread()
+        or min(pool_workers(blocks, item_bytes), section_threads()) <= 1
+    ):
         if n_rows:
             kernel(0, n_rows)
         return
-    pooled_row_blocks(kernel, n_rows, block_rows)
+    pooled_row_blocks(kernel, n_rows, block_rows, item_bytes=item_bytes, long_items=long_items)
 
 
 def one_plus_product(a: NDArray, b: NDArray) -> NDArray[np.float64]:

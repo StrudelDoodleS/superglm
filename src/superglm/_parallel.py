@@ -86,6 +86,11 @@ def _mark_pool_thread() -> None:
     _on_pool_thread.inside = True
 
 
+def on_pool_thread() -> bool:
+    """Whether the caller is executing inside an active pooled section."""
+    return bool(getattr(_on_pool_thread, "inside", False))
+
+
 class _Crew:
     """Worker threads that run posted jobs, started on demand and ended with :meth:`close`.
 
@@ -654,7 +659,9 @@ def pooled_for(
                     return
 
         posted = 0
+        was_inside = bool(getattr(_on_pool_thread, "inside", False))
         try:
+            _on_pool_thread.inside = True
             claim(alone=True)
             for slot in range(helpers):
                 crew.post(partial(contextvars.copy_context().run, claim), finished, slot)
@@ -664,6 +671,7 @@ def pooled_for(
             failures.setdefault(-1, exc)
             raise
         finally:
+            _on_pool_thread.inside = was_inside
             try:
                 for _ in range(posted):  # only the jobs that were queued will report
                     finished.get()
@@ -686,7 +694,13 @@ def even_rows(n_rows: int, least: int, most: int) -> int:
 
 
 def pooled_row_blocks(
-    fn: Callable[[int, int], object], n_rows: int, block_rows: int, *, kernels: tuple = ()
+    fn: Callable[[int, int], object],
+    n_rows: int,
+    block_rows: int,
+    *,
+    kernels: tuple = (),
+    item_bytes: int = 1 << 12,
+    long_items: bool = False,
 ) -> list:
     """``[fn(start, stop), ...]`` over consecutive blocks of ``block_rows`` rows, in row order.
 
@@ -694,11 +708,15 @@ def pooled_row_blocks(
     worker count, so a kernel whose rows write only their own outputs gives
     the same bits whichever worker runs a block and however many there are.
     The kernels run on :func:`pooled_for` (they must release the GIL to run
-    side by side); a block's working set is its kernel's scratch, a few
-    hundred bytes, against outputs the caller already holds. ``kernels`` are the
-    compiled kernels every block calls (:func:`pooled_for`).
+    side by side); a block's working set is ``item_bytes`` (defaults to a
+    few hundred bytes of kernel scratch against outputs the caller already
+    holds). ``kernels`` are the compiled kernels every block calls.
     """
     starts = list(range(0, n_rows, block_rows))
     return pooled_for(
-        lambda start: fn(start, min(start + block_rows, n_rows)), starts, 1 << 12, kernels=kernels
+        lambda start: fn(start, min(start + block_rows, n_rows)),
+        starts,
+        item_bytes,
+        kernels=kernels,
+        long_items=long_items,
     )
