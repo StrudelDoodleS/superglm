@@ -139,30 +139,14 @@ from superglm.features.categorical import Categorical
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
 from superglm.model.base import NoPredictedMeanError
-from superglm.stats._check_scores import (
-    QQ_DISPLAY_POINTS,
-)
-from superglm.stats._check_scores import (
-    QQ_ENDS as _QQ_ENDS,
-)
-from superglm.stats._check_scores import (
-    ae_interval as _ae_interval,
-)
-from superglm.stats._check_scores import (
-    ae_read as _ae_read,
-)
-from superglm.stats._check_scores import (
-    ae_scores as _ae_scores,
-)
-from superglm.stats._check_scores import (
-    bin_moments as _bin_moments,
-)
-from superglm.stats._check_scores import (
-    q_table as _q_table,
-)
-from superglm.stats._check_scores import (
-    shown_order_statistics as _shown,
-)
+from superglm.stats._check_scores import QQ_DISPLAY_POINTS
+from superglm.stats._check_scores import QQ_ENDS as _QQ_ENDS
+from superglm.stats._check_scores import ae_interval as _ae_interval
+from superglm.stats._check_scores import ae_read as _ae_read
+from superglm.stats._check_scores import ae_scores as _ae_scores
+from superglm.stats._check_scores import bin_moments as _bin_moments
+from superglm.stats._check_scores import q_table as _q_table
+from superglm.stats._check_scores import shown_order_statistics as _shown
 from superglm.stats.bands import (
     _LOG_BELOW,
     MOMENT_MIN_ROWS,

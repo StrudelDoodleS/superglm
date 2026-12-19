@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from superglm.distributional import tail_checks
 from superglm.editor import checks as editor_checks
 from superglm.editor import display as editor_display
 from superglm.inference import checks as inference_checks
@@ -31,6 +32,12 @@ def test_plotting_package_does_not_import_editor():
                 module = node.module or ""
                 if module == "superglm.editor" or module.startswith("superglm.editor."):
                     offenders.append(f"{path.name}:{node.lineno} ({module})")
+                elif node.level >= 2 and (
+                    module == "editor"
+                    or module.startswith("editor.")
+                    or any(alias.name == "editor" for alias in node.names)
+                ):
+                    offenders.append(f"{path.name}:{node.lineno} (relative {module or 'editor'})")
     assert offenders == [], f"plotting imports superglm.editor: {offenders}"
 
 
@@ -77,9 +84,12 @@ def test_link_display_transforms_and_editor_reexports():
     assert _link_display.transform_for_link(LogLink(), reciprocal=True) == (
         _link_display.INVERSE_THETA
     )
-    assert _link_display.transform_for_link(_FloorLogLink(2.0), reciprocal=True) == (
-        _link_display.DisplayTransform("relativity", "floored_log")
-    )
+    floored = _link_display.transform_for_link(_FloorLogLink(2.0), reciprocal=True)
+    assert floored == _link_display.DisplayTransform("relativity", "floored_log")
+    assert floored.link == "floored_log"
+    logit = _link_display.transform_for_link(LogitLink())
+    assert logit == _link_display.DisplayTransform("relativity", "logit")
+    assert logit.link == "logit"
     assert _link_display.transform_for_link(IdentityLink()) == _link_display.ADDITIVE
 
     # Bounded display clips extreme exponents instead of overflowing to inf.
@@ -97,12 +107,12 @@ def test_link_display_transforms_and_editor_reexports():
 
 
 def test_ae_scores_and_intervals_agree_on_outside_boundary():
-    """Gamma-matched A/E intervals exclude 1 if and only if ``ae_scores > z``."""
+    """Gamma-matched A/E intervals exclude 1 if and only if ``ae_scores > z`` on both sides."""
     from superglm.stats import _check_scores
 
-    ratios = np.array([0.0, 0.4, 0.9, 1.0, 1.25, 2.5, 1.5])
-    se = np.array([0.5, 0.3, 0.2, 0.25, 0.15, 0.4, 0.0])
-    log_zero = np.array([-2.0, -4.0, -8.0, np.nan, -10.0, -5.0, -1.0])
+    ratios = np.array([0.0, 0.2, 0.9, 1.0, 1.25, 2.5, 1.5])
+    se = np.array([0.5, 0.2, 0.2, 0.25, 0.15, 0.4, 0.0])
+    log_zero = np.array([-2.0, -25.0, -8.0, np.nan, -10.0, -5.0, -1.0])
     z = 2.5
 
     read = _check_scores.ae_read(se)
@@ -114,6 +124,7 @@ def test_ae_scores_and_intervals_agree_on_outside_boundary():
     assert np.isnan(lower[-1]) and np.isnan(upper[-1])
     outside_by_interval = (lower[read] > 1.0) | (upper[read] < 1.0)
     outside_by_score = scores > z
+    assert np.any(lower[read] > 1.0) and np.any(upper[read] < 1.0)
     assert np.array_equal(outside_by_interval, outside_by_score)
     # Non-negative outcomes (finite log_zero) keep lower >= 0.
     non_neg = read & ~np.isnan(log_zero)
@@ -126,6 +137,8 @@ def test_bin_moments_anscombe_glynn_and_q_table():
 
     rng = np.random.default_rng(123)
     z = rng.standard_normal((2, 60))
+    # Shift one bin into a skewed positive distribution so skewness is well away from 0.
+    z[0, :20] = np.exp(0.6 * z[0, :20])
     codes = np.repeat(np.arange(3, dtype=np.intp), 20)
 
     n, mean, sd, skew = _check_scores.bin_moments(z, codes, width=3)
@@ -154,24 +167,33 @@ def test_bin_moments_anscombe_glynn_and_q_table():
 
 
 def test_shown_order_statistics_preserves_tails_farthest_and_reexports():
-    """Shared Q-Q thinning preserves tails and worst outliers, and is shared by all check modules."""
+    """Shared Q-Q thinning preserves tails and worst outliers even when outside exceeds budget."""
     from superglm.stats import _check_scores
 
-    n = 100
+    n = 120
     z = np.linspace(-3.0, 3.0, n)
     lower = z - 0.5
     upper = z + 0.5
-    z[25] = lower[25] - 2.0  # farthest below
-    z[75] = upper[75] + 3.0  # farthest above
+    # Create 40 outside points (well above budget=5) so evenly-spaced thinning skips interior indices.
+    z[20:40] = lower[20:40] - 0.8
+    z[27] = lower[27] - 5.0  # farthest below, between evenly spaced outside samples
+    z[70:90] = upper[70:90] + 0.8
+    z[78] = upper[78] + 6.0  # farthest above, between evenly spaced outside samples
     outside = (z < lower) | (z > upper)
+    assert int(np.count_nonzero(outside)) == 40
 
-    idx = _check_scores.shown_order_statistics(z, lower, upper, outside, budget=10, ends=3)
+    idx = _check_scores.shown_order_statistics(z, lower, upper, outside, budget=5, ends=3)
     assert np.all(np.diff(idx) > 0)
     assert set(range(3)).issubset(idx)
     assert set(range(n - 3, n)).issubset(idx)
-    assert 25 in idx and 75 in idx
+    # Neither 27 nor 78 is picked by evenly_spaced(np.arange(120), 5) or evenly_spaced(outside, 5).
+    assert 27 not in _check_scores.evenly_spaced(np.flatnonzero(outside), 5)
+    assert 78 not in _check_scores.evenly_spaced(np.flatnonzero(outside), 5)
+    assert 27 in idx and 78 in idx
 
     assert editor_checks._shown is _check_scores.shown_order_statistics
     assert inference_checks._shown is _check_scores.shown_order_statistics
+    assert tail_checks._shown is _check_scores.shown_order_statistics
     assert editor_checks.QQ_DISPLAY_POINTS == _check_scores.QQ_DISPLAY_POINTS
     assert inference_checks.QQ_DISPLAY_POINTS == _check_scores.QQ_DISPLAY_POINTS
+    assert tail_checks.QQ_DISPLAY_POINTS == _check_scores.QQ_DISPLAY_POINTS

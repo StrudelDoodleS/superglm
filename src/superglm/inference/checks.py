@@ -104,15 +104,9 @@ from superglm.solvers.dispersion import (
     PRIOR_WEIGHTS,
     model_weight_semantics,
 )
-from superglm.stats._check_scores import (
-    QQ_DISPLAY_POINTS,
-)
-from superglm.stats._check_scores import (
-    QQ_ENDS as _QQ_ENDS,
-)
-from superglm.stats._check_scores import (
-    shown_order_statistics as _shown,
-)
+from superglm.stats._check_scores import QQ_DISPLAY_POINTS
+from superglm.stats._check_scores import QQ_ENDS as _QQ_ENDS
+from superglm.stats._check_scores import shown_order_statistics as _shown
 from superglm.stats.bands import (
     _LOG_BELOW,
     _beta_tail_levels,

@@ -93,15 +93,9 @@ from superglm.inference.checks import (
     _coefficient_deltas,
     _drawn_columns,
 )
-from superglm.stats._check_scores import (
-    QQ_DISPLAY_POINTS,
-)
-from superglm.stats._check_scores import (
-    QQ_ENDS as _QQ_ENDS,
-)
-from superglm.stats._check_scores import (
-    shown_order_statistics as _shown,
-)
+from superglm.stats._check_scores import QQ_DISPLAY_POINTS
+from superglm.stats._check_scores import QQ_ENDS as _QQ_ENDS
+from superglm.stats._check_scores import shown_order_statistics as _shown
 from superglm.stats.bands import (
     _LEAST_ALPHA,
     _LOG_BELOW,
