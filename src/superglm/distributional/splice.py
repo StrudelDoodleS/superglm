@@ -50,7 +50,12 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
-from superglm.distributional.splice_scores import _body_layer
+from superglm.distributional.splice_scores import (
+    _body_layer,
+    _gpd_log_survival,
+    _log_chance_above,
+    _splice_log_window_parts,
+)
 from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     WeightContract,
@@ -140,11 +145,20 @@ def _survival(body: SuperLSS, X: FrameLike, offsets: Mapping[str, Any], u: float
     return q
 
 
-def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDArray, q: NDArray):
+def _tail_layer(
+    family: GeneralizedParetoLSS,
+    a: NDArray,
+    w: NDArray,
+    theta: NDArray,
+    q: NDArray,
+    *,
+    log_q: NDArray | None = None,
+):
     """Integrate q*S over [a, a+w] after shifting the GPD scale to a."""
-    scale, shape = theta.T
+    values = family._theta(theta, None)
+    scale, shape = values[:, 0], values[:, 1]
     log_width = np.log(w)
-    with np.errstate(divide="ignore", over="ignore"):
+    with np.errstate(divide="ignore", over="ignore", under="ignore"):
         log_xi = np.log(shape)
         log_scale = np.logaddexp(np.log(scale), log_xi + np.log(a))
         log_r = log_width - log_scale
@@ -160,8 +174,9 @@ def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDA
             np.where(ordinary, log_scale + log_h, log_width),
             log_scale - log_decay + np.log(-np.expm1(-np.exp(log_k))),
         )
-        log_survival = family.log_window_probability(a, np.inf, theta)
-        return np.minimum(np.exp(np.log(q) + log_survival + log_area), w)
+        log_survival = _gpd_log_survival(a, scale, shape)
+        log_chance = np.log(q) if log_q is None else log_q
+        return np.minimum(np.exp(log_chance + log_survival + log_area), w)
 
 
 def _law_rows(law: tuple, rows: NDArray) -> tuple:
@@ -231,17 +246,21 @@ def _window_probability(u: float, y: NDArray, survival: bool, law: tuple) -> NDA
 
 
 def _below_excess(
-    u: float, a: NDArray, law: tuple, rows: NDArray, log_norm: NDArray | None = None
+    u: float,
+    a: NDArray,
+    law: tuple,
+    rows: NDArray,
+    log_norm: NDArray | None = None,
+    log_mass: NDArray | None = None,
 ) -> tuple[NDArray, NDArray]:
     """``P(Y > a)`` and ``E (Y - a)+`` on ``rows`` of predicted components ``law``, ``a`` in
     ``[0, u)``: the body's layer from ``a`` to ``u`` and the tail's whole mean excess, each
-    weighted by its piece's mass. ``log_norm``, the body's log window from 0 to ``u`` on
-    ``rows``, is read where a caller already holds it."""
+    weighted by its piece's mass. ``log_norm`` and ``log_mass`` are reused when supplied."""
     family, _, body, tail, q, mass, _ = law
     params, p, body_mass = body[rows], q[rows], mass[rows]
     scale, shape = tail[rows].T
     log_norm = _log_window(family, 0.0, u, params) if log_norm is None else log_norm
-    log_mass = _log_window(family, a, u, params)
+    log_mass = _log_window(family, a, u, params) if log_mass is None else log_mass
     survival = body_mass * np.exp(np.minimum(log_mass - log_norm, 0.0)) + p
     layer = (
         body_mass * _body_layer(family, a, u - a, u, params, log_norm, log_mass)
@@ -251,35 +270,97 @@ def _below_excess(
     return survival, layer
 
 
-def _log_survival_and_mean_excess(
-    u: float, v: NDArray, law: tuple, log_norm: NDArray | None = None
-) -> tuple[NDArray, NDArray]:
-    """``log P(Y > v)`` and the mean excess ``E (Y - v | Y > v)`` per row, ``v >= 0``.
+def _below_mean_excess_deep(
+    u: float,
+    a: NDArray,
+    family: Any,
+    body: NDArray,
+    tail: NDArray,
+    log_survival: NDArray,
+    log_body: NDArray,
+    log_tail: NDArray,
+) -> NDArray[np.float64]:
+    """Conditional mean excess below ``u`` in log-normalised weights when linear survival underflows."""
+    with np.errstate(under="ignore"):
+        p_body = np.exp(log_body - log_survival)
+        p_tail = np.exp(log_tail - log_survival)
+    body_part = np.zeros(len(a), dtype=np.float64)
+    has_body = p_body > 0.0
+    if np.any(has_body):
+        with np.errstate(over="ignore", under="ignore"):
+            body_part[has_body] = p_body[has_body] * np.exp(
+                family.log_window_mean_excess(a[has_body], u - a[has_body], body[has_body])
+            )
+    scale, shape = tail.T
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        tail_excess = (u - a) + scale / (1.0 - shape)
+        tail_part = np.where(p_tail > 0.0, p_tail * tail_excess, 0.0)
+    return body_part + tail_part
 
-    At or above ``u`` both are the tail's closed forms: ``log q - log(1 + xi x / sigma) / xi``
-    and ``(sigma + xi x) / (1 - xi)``, ``x = v - u``, infinite at a shape of 1. The log keeps a
-    survival float64 cannot hold, so a weighted mean over rows formed from it stays finite.
-    Below ``u`` they are :meth:`Splice.predict_mean_excess`'s denominator and the ratio of its
-    numerator to it. A row with no valid law is NaN. ``log_norm``, each row's log body window
-    from 0 to ``u``, is read where a caller already holds it.
+
+def _log_survival_and_mean_excess(
+    u: float,
+    v: NDArray,
+    law: tuple,
+    log_norm: NDArray | None = None,
+    *,
+    method: str,
+    log_q: NDArray | None = None,
+) -> tuple[NDArray, NDArray]:
+    """``log P(Y > v)`` and mean excess ``E (Y - v | Y > v)`` per row, ``v >= 0``.
+
+    Log survival is read from :func:`_splice_log_window_parts`, preserving sub-float64
+    survivals for both split and layer splices. Above ``u`` the mean excess is the tail's
+    closed form; below ``u`` it falls back to log-normalised body/tail weights whenever
+    linear survival underflows so deep-tail rows never produce ``0 / 0 = NaN``.
     """
-    family, tail_family, body, tail, q, mass, valid = law
-    log_survival = np.full(len(q), np.nan)
+    family, _, body, tail, q, _, valid = law
+    below = valid & (v < u)
+    log_body_window: NDArray | None = None
+    if np.any(below):
+        log_body_window = np.full(len(q), -np.inf, dtype=np.float64)
+        a_below = np.maximum(v[below], 0.0)
+        log_body_window[below] = _log_window(family, a_below, u, body[below])
+    log_survival, log_body, log_tail = _splice_log_window_parts(
+        law,
+        u,
+        method,
+        v,
+        np.inf,
+        log_norm=log_norm,
+        log_q=log_q,
+        log_body_window=log_body_window,
+    )
     excess = np.full(len(q), np.nan)
     above = valid & (v >= u)
     if np.any(above):
         x = v[above] - u
         scale, shape = tail[above].T
-        log_sf = tail_family.log_window_probability(x, np.inf, tail[above])
-        with np.errstate(divide="ignore", invalid="ignore"):
-            log_survival[above] = np.log(q[above]) + log_sf
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
             excess[above] = (scale + shape * x) / (1.0 - shape)
-    below = valid & (v < u)
     if np.any(below):
+        assert log_body_window is not None
         norm = None if log_norm is None else log_norm[below]
-        survival, layer = _below_excess(u, v[below], law, below, norm)
+        a_below = np.maximum(v[below], 0.0)
+        survival, layer = _below_excess(
+            u, a_below, law, below, norm, log_mass=log_body_window[below]
+        )
         with np.errstate(divide="ignore", invalid="ignore"):
-            log_survival[below], excess[below] = np.log(survival), layer / survival
+            ex_below = layer / survival
+        ls_below = log_survival[below]
+        deep = (survival < 1e-300) & np.isfinite(ls_below)
+        if np.any(deep):
+            ex_below[deep] = _below_mean_excess_deep(
+                u,
+                a_below[deep],
+                family,
+                body[below][deep],
+                tail[below][deep],
+                ls_below[deep],
+                log_body[below][deep],
+                log_tail[below][deep],
+            )
+        excess[below] = ex_below
     return log_survival, excess
 
 
@@ -1730,7 +1811,8 @@ class Splice:
         w = _row_values(X, limit, "limit")
         if np.any(~np.isfinite(a) | ~np.isfinite(w) | (w < 0.0)):
             raise ValueError("attachment and limit must be finite and limit nonnegative")
-        family, tail_family, body, tail, q, mass, valid = self._law(X, offsets)
+        law = self._law(X, offsets)
+        family, tail_family, body, tail, q, mass, valid = law
         u = self.threshold
         # Keep widths explicitly: a small layer can have a+limit rounded to a.
         certain = np.minimum(np.maximum(-a, 0.0), w)
@@ -1744,10 +1826,24 @@ class Splice:
             out[below] += mass[below] * _body_layer(
                 family, a[below], below_u[below], u, body[below]
             )
-        above = valid & (tail_width > 0.0) & (q > 0.0)
+        if self.method == "layer":
+            underflow_below = valid & (below_u > 0.0) & (q == 0.0)
+            if np.any(underflow_below):
+                log_q_below = _log_chance_above(law, u, self.method, underflow_below)
+                with np.errstate(over="ignore", under="ignore"):
+                    out[underflow_below] += np.exp(log_q_below + np.log(below_u[underflow_below]))
+            above = valid & (tail_width > 0.0)
+        else:
+            above = valid & (tail_width > 0.0) & (q > 0.0)
         if np.any(above):
+            log_q_above = _log_chance_above(law, u, self.method, above)
             out[above] += _tail_layer(
-                tail_family, np.maximum(a[above] - u, 0.0), tail_width[above], tail[above], q[above]
+                tail_family,
+                np.maximum(a[above] - u, 0.0),
+                tail_width[above],
+                tail[above],
+                q[above],
+                log_q=log_q_above,
             )
         return np.minimum(out, w)
 
@@ -2370,33 +2466,68 @@ class Splice:
             log_f = row_log_density(family, y[rows], body[rows], positions=rows)
             if self.method == "layer":
                 # 1 - q is F_body(u) itself, so the body side is the body's own density.
-                out[rows] = np.exp(log_f)
+                with np.errstate(over="ignore", under="ignore"):
+                    out[rows] = np.exp(log_f)
             else:
                 log_body = log_f - _log_window(family, 0.0, u, body[rows])
-                with np.errstate(over="ignore"):
-                    out[rows] = mass[rows] * np.exp(log_body)
+                with np.errstate(divide="ignore", over="ignore", under="ignore", invalid="ignore"):
+                    out[rows] = np.where(
+                        mass[rows] > 0.0, np.exp(np.log(mass[rows]) + log_body), 0.0
+                    )
         above = valid & in_tail & np.isfinite(y)
         if np.any(above):
             rows = np.flatnonzero(above)
             log_g = row_log_density(tail_family, y[rows] - u, tail[rows], positions=rows)
-            with np.errstate(over="ignore"):
-                out[rows] = q[rows] * np.exp(log_g)
+            log_q = _log_chance_above(law, u, self.method, rows)
+            with np.errstate(over="ignore", under="ignore"):
+                out[rows] = np.where(log_q == -np.inf, 0.0, np.exp(log_q + log_g))
         return out
 
     def _mean_excess(self, v: NDArray, law: tuple) -> NDArray:
         """``E[Y - v | Y > v]``: the tail's line from the threshold, a ratio of positive terms below."""
-        family, _, body, tail, q, mass, valid = law
+        family, _, body, tail, q, _, valid = law
         u = self.threshold
         scale, shape = tail.T
         out = np.full(len(q), np.nan)
         above = valid & (v >= u)
-        with np.errstate(over="ignore"):
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
             out[above] = (scale[above] + shape[above] * (v[above] - u)) / (1.0 - shape[above])
         below = valid & (v < u)
         if np.any(below):
             # S(v) = 1 for v below 0, so e(v) = e(0) - v there.
-            survival, layer = _below_excess(u, np.maximum(v[below], 0.0), law, below)
-            out[below] = layer / survival + np.maximum(-v[below], 0.0)
+            a_below = np.maximum(v[below], 0.0)
+            log_mass = _log_window(family, a_below, u, body[below])
+            survival, layer = _below_excess(u, a_below, law, below, log_mass=log_mass)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ex_below = layer / survival
+            deep = survival < 1e-300
+            if np.any(deep):
+                below_idx = np.flatnonzero(below)
+                deep_idx = below_idx[deep]
+                sub_law = _law_rows(law, deep_idx)
+                a_deep = a_below[deep]
+                ls, lb, lt = _splice_log_window_parts(
+                    sub_law,
+                    u,
+                    self.method,
+                    a_deep,
+                    np.inf,
+                    log_body_window=log_mass[deep],
+                )
+                finite_deep = np.isfinite(ls)
+                if np.any(finite_deep):
+                    deep_pos = np.flatnonzero(deep)[finite_deep]
+                    ex_below[deep_pos] = _below_mean_excess_deep(
+                        u,
+                        a_deep[finite_deep],
+                        family,
+                        body[deep_idx[finite_deep]],
+                        tail[deep_idx[finite_deep]],
+                        ls[finite_deep],
+                        lb[finite_deep],
+                        lt[finite_deep],
+                    )
+            out[below] = ex_below + np.maximum(-v[below], 0.0)
         return out
 
     def _curve(

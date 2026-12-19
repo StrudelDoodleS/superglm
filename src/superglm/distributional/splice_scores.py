@@ -161,13 +161,211 @@ def body_spread(
     return (width * total)[inverse.ravel()]
 
 
+def _log1mexp(d: NDArray) -> NDArray[np.float64]:
+    """``log(1 - exp(-d))`` for ``d >= 0``: ``log(-expm1(-d))`` up to ``log 2`` to avoid
+    cancellation in ``1 - exp(-d)``, ``log1p(-exp(-d))`` beyond where ``expm1`` rounds to
+    ``-1`` (Maechler, *Accurately Computing log(1 - exp(-|a|))*, Rmpfr vignette, 2012)."""
+    with np.errstate(divide="ignore", under="ignore"):
+        return np.where(d <= np.log(2.0), np.log(-np.expm1(-d)), np.log1p(-np.exp(-d)))
+
+
 def _gpd_log_survival(t: NDArray, scale: NDArray, shape: NDArray) -> NDArray[np.float64]:
-    """``log S(t) = -log1p(xi t / s) / xi``, read as ``-(t / s) log1p(v) / v`` with its limit
-    ``1 - v / 2`` where ``v = xi t / s`` is too small to divide by."""
-    ratio = shape * (t / scale)
-    small = ratio < 1e-8
-    safe = np.where(small, 1.0, ratio)
-    return -(t / scale) * np.where(small, 1.0 - 0.5 * ratio, np.log1p(safe) / safe)
+    """``log S(t) = -log1p(xi t / s) / xi``, range-safe when ``t / s`` overflows."""
+    t, scale, shape = np.broadcast_arrays(
+        np.asarray(t, dtype=np.float64),
+        np.asarray(scale, dtype=np.float64),
+        np.asarray(shape, dtype=np.float64),
+    )
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        scaled = t / scale
+        ratio = shape * scaled
+        small = np.abs(ratio) < 1e-8
+        safe = np.where(small, 1.0, ratio)
+        out = np.asarray(
+            -scaled * np.where(small, 1.0 - 0.5 * ratio, np.log1p(safe) / safe),
+            dtype=np.float64,
+        )
+        overflowed = (
+            np.isfinite(t)
+            & (t > 0.0)
+            & np.isfinite(scale)
+            & (scale > 0.0)
+            & np.isfinite(shape)
+            & (shape >= 0.0)
+            & (~np.isfinite(scaled) | ~np.isfinite(ratio))
+        )
+        if np.any(overflowed):
+            ot, os_, oxi = t[overflowed], scale[overflowed], shape[overflowed]
+            res = np.full(ot.shape, -np.inf, dtype=np.float64)
+            pos_xi = oxi > 0.0
+            if np.any(pos_xi):
+                mt, et = np.frexp(ot[pos_xi])
+                ms, es = np.frexp(os_[pos_xi])
+                mx, ex = np.frexp(oxi[pos_xi])
+                sm = mt / ms
+                se = et.astype(np.int64) - es.astype(np.int64)
+                rm = mx * sm
+                re = ex.astype(np.int64) + se
+                # Exponent cut-offs for v = rm * 2**re with rm in (0.25, 2.0):
+                # - re >= 58  => v > 2**56  => log1p(v) - log(v) < 2**-56 << u * log(v).
+                # - re < -27  => v < 2**-26 => omitted v**2 / 3 term in log1p(v)/v is below u.
+                huge = re >= 58
+                mid = (~huge) & (re >= -27)
+                log_v = re * np.log(2.0) + np.log(rm)
+                v_mid = np.ldexp(rm, np.clip(re, -1074, 60).astype(np.int32))
+                v_tiny = np.ldexp(rm, np.clip(re, -1074, -20).astype(np.int32))
+                res[pos_xi] = np.where(
+                    huge,
+                    -log_v / oxi[pos_xi],
+                    np.where(
+                        mid,
+                        -np.log1p(v_mid) / oxi[pos_xi],
+                        -np.ldexp(
+                            sm * (1.0 - 0.5 * v_tiny), np.clip(se, -1074, 2048).astype(np.int32)
+                        ),
+                    ),
+                )
+            out = np.array(out, dtype=np.float64, copy=True)
+            out[overflowed] = res
+        inf_t = (
+            (t == np.inf) & np.isfinite(scale) & (scale > 0.0) & np.isfinite(shape) & (shape >= 0.0)
+        )
+        if np.any(inf_t):
+            out = np.array(out, dtype=np.float64, copy=True)
+            out[inf_t] = -np.inf
+        invalid = ~(
+            np.isfinite(scale) & (scale > 0.0) & np.isfinite(shape) & (shape >= 0.0) & (t >= 0.0)
+        )
+        if np.any(invalid):
+            out = np.array(out, dtype=np.float64, copy=True)
+            out[invalid] = np.nan
+    return out
+
+
+def _log_excess_window(start: NDArray, width: NDArray, tail: NDArray) -> NDArray[np.float64]:
+    """``log P(start < Z <= start + width)`` for each row's generalized Pareto excess ``Z``.
+
+    Read from ``start`` and ``width`` (never two translated ends, which cancel when narrow):
+    with ``d = log S(start) - log S(start + width) = log1p(xi r) / xi``,
+    ``r = width / (sigma + xi start)``, the log window is ``log S(start) + log(1 - exp(-d))``.
+    """
+    scale, shape = tail[:, 0], tail[:, 1]
+    log_start = _gpd_log_survival(start, scale, shape)
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        scale_at_start = scale + shape * start
+        overflow_scale = (
+            ~np.isfinite(scale_at_start)
+            & np.isfinite(scale)
+            & np.isfinite(start)
+            & np.isfinite(shape)
+        )
+        if np.any(overflow_scale):
+            eff_width = np.where(overflow_scale, 0.5 * width, width)
+            eff_scale = np.where(
+                overflow_scale, 0.5 * scale + (0.5 * shape) * start, scale_at_start
+            )
+        else:
+            eff_width, eff_scale = width, scale_at_start
+        d = np.maximum(-_gpd_log_survival(eff_width, eff_scale, shape), 0.0)
+        log_mass = _log1mexp(d)
+        # Positive width whose ratio width / eff_scale underflows below normal float64 loses
+        # mantissa bits (or rounds to 0); its small-d limit is log(eff_width) - log(eff_scale).
+        underflowed = (
+            (d < np.finfo(np.float64).tiny)
+            & np.isfinite(eff_width)
+            & (eff_width > 0.0)
+            & np.isfinite(eff_scale)
+            & (eff_scale > 0.0)
+        )
+        if np.any(underflowed):
+            log_mass = np.array(log_mass, dtype=np.float64, copy=True)
+            log_mass[underflowed] = np.log(eff_width[underflowed]) - np.log(eff_scale[underflowed])
+    return np.where(log_start == -np.inf, -np.inf, log_start + log_mass)
+
+
+def _log_chance_above(
+    law: tuple, u: float, method: str, rows: NDArray[np.intp] | NDArray[np.bool_]
+) -> NDArray[np.float64]:
+    """``log P(Y > u)`` on ``rows``: the body's upper window in ``layer``, ``log q`` in ``split``."""
+    family, _, body, _, q, _, _ = law
+    if method == "split":
+        with np.errstate(divide="ignore"):
+            return np.log(q[rows])
+    if method == "layer":
+        return _log_window(family, u, np.inf, body[rows])
+    raise ValueError(f"unknown splice method {method!r}")
+
+
+def _splice_log_window_parts(
+    law: tuple,
+    u: float,
+    method: str,
+    low: Any,
+    high: Any,
+    *,
+    log_norm: NDArray | None = None,
+    log_q: NDArray | None = None,
+    log_body_window: NDArray | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """``(log_total, log_body, log_tail)`` for ``low < Y <= high`` per row."""
+    if method not in ("split", "layer"):
+        raise ValueError(f"unknown splice method {method!r}")
+    family, tail_family, body, tail, q, mass, valid = law
+    n = len(q)
+    low_arr = np.broadcast_to(np.asarray(low, dtype=np.float64), (n,))
+    high_arr = np.broadcast_to(np.asarray(high, dtype=np.float64), (n,))
+    nan_end = np.isnan(low_arr) | np.isnan(high_arr)
+    usable = valid & ~nan_end
+    body_low, body_high = np.maximum(low_arr, 0.0), np.minimum(high_arr, u)
+    log_body = np.full(n, -np.inf, dtype=np.float64)
+    body_rows = usable & (body_low < body_high)
+    if np.any(body_rows):
+        if log_body_window is not None:
+            log_body[body_rows] = log_body_window[body_rows]
+        else:
+            log_body[body_rows] = _log_window(
+                family, body_low[body_rows], body_high[body_rows], body[body_rows]
+            )
+        if method == "split":
+            norm = (
+                _log_window(family, 0.0, u, body[body_rows])
+                if log_norm is None
+                else log_norm[body_rows]
+            )
+            share = log_body[body_rows] - norm
+            with np.errstate(divide="ignore"):
+                log_body[body_rows] = np.log(mass[body_rows]) + np.minimum(share, 0.0)
+    log_tail = np.full(n, -np.inf, dtype=np.float64)
+    tail_rows = usable & (np.maximum(low_arr, u) < high_arr)
+    if np.any(tail_rows):
+        tail_params = tail_family._theta(tail[tail_rows], None)
+        tail_log_q = (
+            _log_chance_above(law, u, method, tail_rows) if log_q is None else log_q[tail_rows]
+        )
+        start = np.maximum(low_arr[tail_rows], u)
+        width = high_arr[tail_rows] - start
+        if np.all(width == np.inf):
+            excess = _gpd_log_survival(start - u, tail_params[:, 0], tail_params[:, 1])
+        else:
+            excess = _log_excess_window(start - u, width, tail_params)
+        log_tail[tail_rows] = tail_log_q + excess
+    out = np.where(usable, np.minimum(np.logaddexp(log_body, log_tail), 0.0), np.nan)
+    out[usable & (low_arr <= 0.0) & (high_arr == np.inf)] = 0.0
+    return out, log_body, log_tail
+
+
+def _splice_log_window(
+    law: tuple,
+    u: float,
+    method: str,
+    low: Any,
+    high: Any,
+    *,
+    log_norm: NDArray | None = None,
+    log_q: NDArray | None = None,
+) -> NDArray[np.float64]:
+    """``log P(low < Y <= high)`` per row, adding each piece's own log window."""
+    return _splice_log_window_parts(law, u, method, low, high, log_norm=log_norm, log_q=log_q)[0]
 
 
 def _tail_term(t: NDArray, q: NDArray, scale: NDArray, shape: NDArray) -> NDArray[np.float64]:
@@ -213,7 +411,9 @@ def splice_log_score(
     """``-log f(y)`` per complete row and ``-log P(Y > y)`` per censored row."""
     from superglm.distributional.row_law import row_log_density
 
-    family, tail_family, body, tail, q, mass, _ = law
+    if method not in ("split", "layer"):
+        raise ValueError(f"unknown splice method {method!r}")
+    family, tail_family, body, tail, _, mass, _ = law
     out = np.empty(len(y))
     complete = ~censored
     in_body = complete & (y <= u)
@@ -221,7 +421,8 @@ def splice_log_score(
         rows = np.flatnonzero(in_body)
         log_f = row_log_density(family, y[rows], body[rows], caller="scores", positions=rows)
         if method == "split":
-            log_f = log_f + np.log(mass[rows]) - _log_window(family, 0.0, u, body[rows])
+            with np.errstate(divide="ignore"):
+                log_f = log_f + np.log(mass[rows]) - _log_window(family, 0.0, u, body[rows])
         out[rows] = -log_f
     in_tail = complete & (y > u)
     if np.any(in_tail):
@@ -229,35 +430,20 @@ def splice_log_score(
         log_g = row_log_density(
             tail_family, y[rows] - u, tail[rows], caller="scores", positions=rows
         )
-        out[rows] = -(np.log(q[rows]) + log_g)
+        out[rows] = -(_log_chance_above(law, u, method, rows) + log_g)
     if np.any(censored):
         rows = np.flatnonzero(censored)
-        out[rows] = -_log_survival(law, u, y[rows], rows)
+        out[rows] = -_log_survival(law, u, method, y[rows], rows)
     return out
 
 
-def _log_survival(law: tuple, u: float, c: NDArray, rows: NDArray[np.intp]) -> NDArray[np.float64]:
-    """``log P(Y > c)``: the tail's own log survival above ``u``, the mixture below it.
-
-    Below ``u`` the body's part ``m P_B(c < Y <= u) / B(u)`` and the tail's ``q`` are added
-    in logs, so a body part below the smallest float still gives its log where ``q`` is 0.
-    """
-    family, tail_family, body, tail, q, mass, _ = law
-    out = np.empty(len(c))
-    above = c > u
-    if np.any(above):
-        at = rows[above]
-        out[above] = np.log(q[at]) + _log_window(tail_family, c[above] - u, np.inf, tail[at])
-    if np.any(~above):
-        at = rows[~above]
-        params = body[at]
-        log_rest = _log_window(family, np.maximum(c[~above], 0.0), u, params) - _log_window(
-            family, 0.0, u, params
-        )
-        with np.errstate(divide="ignore"):
-            log_body, log_tail = np.log(mass[at]) + np.minimum(log_rest, 0.0), np.log(q[at])
-        out[~above] = np.logaddexp(log_body, log_tail)
-    return out
+def _log_survival(
+    law: tuple, u: float, method: str, c: NDArray, rows: NDArray[np.intp]
+) -> NDArray[np.float64]:
+    """``log P(Y > c)`` on ``rows``, via :func:`_splice_log_window`."""
+    family, tail_family, body, tail, q, mass, valid = law
+    sub_law = (family, tail_family, body[rows], tail[rows], q[rows], mass[rows], valid[rows])
+    return _splice_log_window(sub_law, u, method, c, np.inf)
 
 
 def splice_variance(law: tuple, u: float, *, n_nodes: int = DEFAULT_NODES) -> NDArray[np.float64]:
