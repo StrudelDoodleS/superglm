@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -20,7 +21,6 @@ from superglm.features._spline_identifiability import (
     null_explicit_coordinates,
     term_null_basis,
 )
-from superglm.features._spline_multi_penalty import build_multi_m_components
 from superglm.features._spline_penalties import _gapped_rank, structural_penalty_ranks
 from superglm.features._spline_select import build_select
 from superglm.features._spline_subclass_ops import prepare_shape_rules
@@ -28,6 +28,26 @@ from superglm.features._stretch import stretch_rows
 from superglm.features.constraint import postfit_token, reaches_interactions, rules_of
 from superglm.features.points import columns, points_of
 from superglm.types import GroupInfo, LinearConstraintSet, NullCoordinates, TensorMarginalInfo
+
+
+def build_multi_m_components(
+    *,
+    x: NDArray,
+    m_orders: tuple[int, ...],
+    build_penalty_for_order: Callable[[int], NDArray],
+    apply_constraints: Callable[[Any, NDArray], tuple[Any, NDArray, int, NDArray | None]],
+    apply_identifiability: Callable[
+        [NDArray, NDArray, NDArray | None], tuple[NDArray, int, NDArray | None]
+    ],
+) -> list[tuple[str, NDArray]]:
+    """Build per-order penalty components through shared constraint projections."""
+    components: list[tuple[str, NDArray]] = []
+    for order in m_orders:
+        omega_raw = build_penalty_for_order(order)
+        _, omega_c, _, constraint_proj = apply_constraints(None, omega_raw)
+        omega_c, _, _ = apply_identifiability(x, omega_c, constraint_proj)
+        components.append((f"d{order}", omega_c))
+    return components
 
 
 def _uses_fit_time_shape_constraints(spec: Any) -> bool:

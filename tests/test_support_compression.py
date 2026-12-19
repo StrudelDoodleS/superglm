@@ -7,6 +7,7 @@ must leave every fitted quantity unchanged.  It is unrelated to ``discrete=True`
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import scipy.sparse as sp
 
 from superglm._group_matrix._group_matrix_support import (
@@ -2717,30 +2718,33 @@ def _force_margin_rows_to_repeat(monkeypatch):
     monkeypatch.setattr(interaction.TensorInteraction, "_prepare_centered_marginals", repeated)
 
 
+@pytest.mark.pins_behaviour
 def test_exact_build_never_forms_a_basis_over_every_row(monkeypatch):
+    """Pin that exact support-compressed spline builds evaluate fewer than ``n`` rows after inlining cardinal spec helpers."""
     from superglm._group_matrix import _group_matrix_support
     from superglm._group_matrix._group_matrix_discretized import (
         SupportCompressedSplineCategoricalGroupMatrix,
         SupportCompressedSSPGroupMatrix,
     )
-    from superglm.features import _spline_cardinal_spec, _spline_runtime, interaction
+    from superglm.features import _spline_runtime, interaction, spline
 
     frame, y, weight, offset, model = _distinct_build_case()
     _force_margin_rows_to_repeat(monkeypatch)
     evaluated, kronecker_rows, scanned_rows, cell_rows = [], [], [], []
 
-    def spy(module, name, record, rows_of):
-        original = getattr(module, name)
+    def spy(target, name, record, rows_of):
+        original = getattr(target, name)
 
         def counted(*args, **kwargs):
             record.append(rows_of(*args))
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(module, name, counted)
+        monkeypatch.setattr(target, name, counted)
 
-    for module in (_spline_runtime, _spline_cardinal_spec):
-        for name in ("basis_matrix", "raw_basis_matrix"):
-            spy(module, name, evaluated, lambda spec, x: np.size(x))
+    for name in ("basis_matrix", "raw_basis_matrix"):
+        spy(_spline_runtime, name, evaluated, lambda spec, x: np.size(x))
+    for name in ("_basis_matrix", "_raw_basis_matrix"):
+        spy(spline.CardinalCRSpline, name, evaluated, lambda spec, x: np.size(x))
     spy(interaction, "_row_kron", kronecker_rows, lambda b1, b2: b1.shape[0])
     spy(_group_matrix_support, "detect_row_support", scanned_rows, lambda b: b.shape[0])
     spy(_group_matrix_support, "detect_cell_support", cell_rows, lambda b, index: b.shape[0])
