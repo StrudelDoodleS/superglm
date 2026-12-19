@@ -2726,3 +2726,98 @@ def test_identity_link_chart_draws_effects_around_zero(open_editor_page, editor_
             }""",
             arg=last,
         )
+
+
+def test_undo_during_a_fixed_offset_refit_leaves_the_editor_held(open_editor_page):
+    """Fixed-offset refit holds the editor under the busy overlay so Undo cannot race it."""
+    with open_editor_page(selected_term="age_band") as (page, session):
+        session.select_levels("age_band", ["25-34"])
+        session.shift("age_band", 0.05)
+        page.locator("#refreshAction").click()
+        page.wait_for_function("() => !document.querySelector('#undoAction').disabled")
+        page.locator("#summaryTab").click()
+        page.locator('#summaryFrame[aria-busy="false"]').wait_for(state="attached")
+        wait_for_interception(page)
+
+        operations: list[str] = []
+        page.on(
+            "request",
+            lambda request: (
+                request.url.split("?", maxsplit=1)[0].endswith("/op")
+                and operations.append(request.url)
+            ),
+        )
+        held = hold_requests(page, "**/refit_offset*")
+        overlay = page.locator("#appBusyOverlay")
+
+        page.locator("#refitOffset").click()
+        held.wait()
+        assert overlay.is_visible()
+        page.keyboard.press("Control+z")
+        page.evaluate(
+            "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+        )
+        assert overlay.is_visible()
+        assert operations == []
+
+        held[0].continue_()
+        overlay.wait_for(state="hidden")
+        page.locator(".summary-tile-refit").wait_for(state="visible")
+        assert page.locator("#undoAction").is_enabled()
+        assert session.edited_terms() == ["age_band"]
+
+
+def test_closing_profile_dialog_mid_run_leaves_the_editor_held(open_editor_page, editor_nb2_model):
+    """Closing the profile dialog mid-run leaves the busy overlay up and blocks Undo."""
+    with open_editor_page(
+        selected_term="territory",
+        model=editor_nb2_model,
+        collapsed_levels=("territory", ("T01", "T02")),
+    ) as (page, session):
+        initial_revision = session.model_revision
+        page.wait_for_function("() => !document.querySelector('#undoAction').disabled")
+        assert page.locator("#groupDisplayMode").is_enabled()
+        page.locator("#summaryTab").click()
+        page.locator('#summaryFrame[aria-busy="false"]').wait_for(state="attached")
+        page.locator("#reprofileNb2").wait_for(state="visible")
+        page.locator("#reprofileNb2").click()
+        page.locator("#profileDialog[open]").wait_for(state="visible")
+        page.locator("#profileTolerance").fill("0.05")
+        wait_for_interception(page)
+
+        operations: list[str] = []
+        starts: list[str] = []
+        page.on(
+            "request",
+            lambda request: (
+                operations.append(request.url)
+                if request.url.split("?", maxsplit=1)[0].endswith("/op")
+                else starts.append(request.url)
+                if request.url.split("?", maxsplit=1)[0].endswith("/profile_distribution/start")
+                else None
+            ),
+        )
+        held = hold_requests(page, "**/profile_distribution/start*")
+        overlay = page.locator("#appBusyOverlay")
+
+        page.locator("#profileRun").click()
+        held.wait()
+        page.locator("#profileDialogClose").click()
+        page.locator("#profileDialog").wait_for(state="hidden")
+
+        assert overlay.is_visible()
+        assert page.evaluate("() => document.activeElement?.id") == "appBusyAnnouncement"
+        page.keyboard.press("Control+z")
+        page.evaluate(
+            "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+        )
+        assert overlay.is_visible()
+        assert operations == []
+        assert len(starts) == 1
+
+        held[0].continue_()
+        overlay.wait_for(state="hidden", timeout=30000)
+        assert session.model_revision > initial_revision
+        assert operations == []
+        assert page.locator("#groupDisplayMode").is_enabled()
+        assert page.evaluate("() => document.activeElement !== document.body")
