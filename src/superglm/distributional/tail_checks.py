@@ -90,12 +90,12 @@ from superglm.distributional.thresholds import (
 from superglm.evaluation.forecast import _UNIFORM_MARGIN
 from superglm.evaluation.reliability import directional_envelope
 from superglm.inference.checks import (
-    _QQ_ENDS,
-    QQ_DISPLAY_POINTS,
     _coefficient_deltas,
     _drawn_columns,
-    _evenly,
 )
+from superglm.stats._check_scores import QQ_DISPLAY_POINTS
+from superglm.stats._check_scores import QQ_ENDS as _QQ_ENDS
+from superglm.stats._check_scores import shown_order_statistics as _shown
 from superglm.stats.bands import (
     _LEAST_ALPHA,
     _LOG_BELOW,
@@ -1115,11 +1115,7 @@ def tail_qq(
     )
     outside = np.zeros(n, dtype=bool)
     outside[screened[tails]] = True
-    ends = np.r_[np.arange(min(_QQ_ENDS, n)), np.arange(max(n - _QQ_ENDS, 0), n)]
-    farthest = [int(np.argmax(gap)) for gap in (lower - e, e - upper) if np.any(gap > 0.0)]
-    shown = np.r_[_evenly(np.flatnonzero(outside), int(max_points)), np.asarray(farthest, np.intp)]
-    index = np.union1d(np.union1d(_evenly(np.arange(n), int(max_points)), ends), shown)
-    index = index.astype(np.intp)
+    index = _shown(e, lower, upper, outside, budget=int(max_points), ends=_QQ_ENDS)
     return TailQQ(
         n=n,
         threshold=u,

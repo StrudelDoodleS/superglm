@@ -104,6 +104,9 @@ from superglm.solvers.dispersion import (
     PRIOR_WEIGHTS,
     model_weight_semantics,
 )
+from superglm.stats._check_scores import QQ_DISPLAY_POINTS
+from superglm.stats._check_scores import QQ_ENDS as _QQ_ENDS
+from superglm.stats._check_scores import shown_order_statistics as _shown
 from superglm.stats.bands import (
     _LOG_BELOW,
     _beta_tail_levels,
@@ -132,9 +135,6 @@ _ENVELOPE_CAP = 50_000
 _ENVELOPE_SIM_CAP = 50
 #: Literal occurrences a frequency-weighted set expands to, else a sample of this many.
 _FREQUENCY_EXPANSION_CAP = 100_000
-#: Order statistics a Q-Q payload sends evenly, besides the ends and those outside its band.
-QQ_DISPLAY_POINTS = 800
-_QQ_ENDS = 10
 #: Groups of the residuals against the predicted mean.
 FITTED_BINS = 30
 #: The label of a group whose value is missing.
@@ -1533,13 +1533,6 @@ class QQCheck:
         )
 
 
-def _evenly(positions: NDArray[np.intp], budget: int) -> NDArray[np.intp]:
-    """``positions``, or ``budget`` of them evenly by rank, the first and last kept."""
-    if len(positions) <= budget:
-        return positions
-    return positions[np.rint(np.linspace(0, len(positions) - 1, budget)).astype(np.intp)]
-
-
 def _normal_band(
     n: int, level: _Level, alpha: float
 ) -> tuple[NDArray, NDArray, NDArray, Callable[[NDArray, NDArray, NDArray], NDArray]]:
@@ -1627,13 +1620,7 @@ def qq_check(
         below = _beta_tail_levels(pit[read], read + 1.0, n, np.exp(log_q[read])) < level.value
     outside = np.zeros(n, dtype=bool)
     outside[read[below]] = True
-    tails = np.r_[np.arange(min(_QQ_ENDS, n)), np.arange(max(n - _QQ_ENDS, 0), n)]
-    farthest = [np.argmax(gap) for gap in (lower - z, z - upper) if np.any(gap > 0.0)]
-    shown = np.r_[
-        _evenly(np.flatnonzero(outside), int(max_points)), np.asarray(farthest, dtype=np.intp)
-    ]
-    index = np.union1d(np.union1d(_evenly(np.arange(n), int(max_points)), tails), shown)
-    index = index.astype(np.intp)
+    index = _shown(z, lower, upper, outside, budget=int(max_points), ends=_QQ_ENDS)
     count = int(np.count_nonzero(outside))
     return QQCheck(
         n=n,
