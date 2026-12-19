@@ -1804,7 +1804,7 @@ class EditorSession:
         )
         return refit_model
 
-    def reprofile_distribution(
+    def _begin_reprofile(
         self,
         parameter: str,
         *,
@@ -1816,7 +1816,7 @@ class EditorSession:
         progress_callback=None,
         **profile_kwargs: Any,
     ):
-        """Explicitly re-estimate a distribution parameter for the in-force model."""
+        """Split :meth:`reprofile_distribution` into off-lock search and locked apply."""
         require_available(self.model, "profile_distribution")
         if self.model is None:
             raise RuntimeError("Cannot reprofile without a source model.")
@@ -1836,46 +1836,80 @@ class EditorSession:
         if y_ref is None:
             raise RuntimeError("Fit response data was not retained on the source model.")
 
-        profile_model = self.model._clone_without_features(set())
-        fit_method.copy_record(self.model, profile_model)
-
         key = parameter.lower().replace("-", "_")
         if key in {"tweedie", "tweedie_p", "p"}:
-            profile_kwargs.setdefault("fit_mode", fit_mode)
-            if progress_callback is not None:
-                profile_kwargs.setdefault("progress_callback", progress_callback)
-            result = profile_model.estimate_p(
-                X_ref,
-                y_ref,
-                sample_weight=sample_weight_ref,
-                offset=base_offset,
-                **profile_kwargs,
-            )
+            method_name = "estimate_p"
         elif key in {"nb2", "nb2_theta", "negative_binomial", "theta"}:
-            profile_kwargs.setdefault("fit_mode", fit_mode)
-            if progress_callback is not None:
-                profile_kwargs.setdefault("progress_callback", progress_callback)
-            result = profile_model.estimate_theta(
-                X_ref,
-                y_ref,
-                sample_weight=sample_weight_ref,
-                offset=base_offset,
-                **profile_kwargs,
-            )
+            method_name = "estimate_theta"
         else:
             raise EditorValueError("parameter must be 'tweedie_p' or 'nb2_theta'.")
 
+        begun_model = self.model
+        begun_revision = self.model_revision
+        begun_terms_fit = self._fit_identity(self.model)
+        profile_model = self.model._clone_without_features(set())
+        fit_method.copy_record(self.model, profile_model)
         override_train = staging._refit_train_dataset(
             self,
             {"X": X, "y": y, "sample_weight": sample_weight, "offset": offset},
         )
-        if override_train is None:
-            self.replace_in_force_model(profile_model)
-        else:
-            self.replace_in_force_model(profile_model, train_data=override_train)
-        self.structure_history.clear()
-        self.structure_redo.clear()
-        return result
+        kwargs = dict(profile_kwargs)
+        kwargs.setdefault("fit_mode", fit_mode)
+        if progress_callback is not None:
+            kwargs.setdefault("progress_callback", progress_callback)
+
+        def search():
+            return getattr(profile_model, method_name)(
+                X_ref,
+                y_ref,
+                sample_weight=sample_weight_ref,
+                offset=base_offset,
+                **kwargs,
+            )
+
+        def apply(result):
+            if (
+                self.model is not begun_model
+                or self.model_revision != begun_revision
+                or self._fit_identity(self.model) is not begun_terms_fit
+                or self.pending
+                or self.edited_terms()
+            ):
+                raise EditorValueError("The model moved on while the profile ran.")
+            if override_train is None:
+                self.replace_in_force_model(profile_model)
+            else:
+                self.replace_in_force_model(profile_model, train_data=override_train)
+            self.structure_history.clear()
+            self.structure_redo.clear()
+            return result
+
+        return search, apply
+
+    def reprofile_distribution(
+        self,
+        parameter: str,
+        *,
+        X=None,
+        y=None,
+        sample_weight=None,
+        offset=None,
+        fit_mode: str = "inherit",
+        progress_callback=None,
+        **profile_kwargs: Any,
+    ):
+        """Explicitly re-estimate a distribution parameter for the in-force model."""
+        search, apply = self._begin_reprofile(
+            parameter,
+            X=X,
+            y=y,
+            sample_weight=sample_weight,
+            offset=offset,
+            fit_mode=fit_mode,
+            progress_callback=progress_callback,
+            **profile_kwargs,
+        )
+        return apply(search())
 
     def refit_with_collapsed_levels(
         self,

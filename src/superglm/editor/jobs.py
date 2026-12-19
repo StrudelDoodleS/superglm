@@ -83,6 +83,8 @@ class JobRunner:
         work: Callable[[JobContext], Any],
         publish: Callable[[Any], dict[str, Any]],
         unpublished: Callable[[], None] | None = None,
+        *,
+        meta: Mapping[str, Any] | None = None,
     ) -> str:
         """Run ``work`` on a new thread, then ``publish`` its value; return the job id.
 
@@ -106,7 +108,7 @@ class JobRunner:
             job_id = f"{kind}-{self._counter}"
             flag = threading.Event()
             self._flags[job_id] = flag
-            self._jobs[job_id] = {
+            record: dict[str, Any] = {
                 "job_id": job_id,
                 "kind": kind,
                 "status": "running",
@@ -116,6 +118,9 @@ class JobRunner:
                 "started_at": time.time(),
                 "finished_at": None,
             }
+            if meta is not None:
+                record["meta"] = jsonable(dict(meta))
+            self._jobs[job_id] = record
         threading.Thread(
             target=self._run,
             args=(job_id, work, publish, flag, unpublished),
