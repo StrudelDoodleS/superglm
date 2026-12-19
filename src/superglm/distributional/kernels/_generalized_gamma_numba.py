@@ -33,12 +33,16 @@ KERNEL_OK = np.int64(0)
 KERNEL_MEAN_LOADING = np.int64(1)
 
 _STIRLING_SWITCH = 8.0
+_STIRLING_D3_SWITCH = 16.0
+_SHAPE_SERIES_K = 30.0
 _U_SERIES_RADIUS = 1.0
 _U_SERIES_TERMS = 25
 _V_SERIES_RADIUS = 0.25
 _V_SERIES_TERMS = 40
 _M3_SERIES_RADIUS = 0.8
 _M3_SERIES_TERMS = 48
+_PHI_SERIES_RADIUS = 0.5
+_PHI_SERIES_TERMS = 80
 _ZERO_SHAPE = 1.0e-8
 _HALF_LOG_TWO_PI = 0.5 * math.log(2.0 * math.pi)
 _DEKKER_FACTOR = 2.0**27 + 1.0
@@ -63,15 +67,22 @@ _E1 = tuple(1.0 / math.factorial(j + 1) for j in range(_U_SERIES_TERMS))
 _U2 = tuple((j + 1) / math.factorial(j + 2) for j in range(_U_SERIES_TERMS))
 _T3 = tuple(-(j + 1) / math.factorial(j + 3) for j in range(_U_SERIES_TERMS))
 _T3_D1 = tuple(-(j + 1) * (j + 2) / math.factorial(j + 4) for j in range(_U_SERIES_TERMS))
+_V2 = tuple((j + 1) * (j + 2) / math.factorial(j + 3) for j in range(_U_SERIES_TERMS))
+_T3_D2 = tuple(-(j + 1) * (j + 2) * (j + 3) / math.factorial(j + 5) for j in range(_U_SERIES_TERMS))
 _L1 = tuple((-1.0) ** j / (j + 1) for j in range(_V_SERIES_TERMS))
 _L1_D1 = tuple((-1.0) ** (j + 1) * (j + 1) / (j + 2) for j in range(_V_SERIES_TERMS))
 _L2 = tuple((-1.0) ** (j + 1) / (j + 2) for j in range(_V_SERIES_TERMS))
+_PHI_BASE = tuple((-1.0) ** j / ((j + 1) * (j + 2)) for j in range(_PHI_SERIES_TERMS))
+_PHI_D2 = tuple(j * (j - 1) * _PHI_BASE[j] for j in range(2, _PHI_SERIES_TERMS))
+_PHI_D3 = tuple(j * (j - 1) * (j - 2) * _PHI_BASE[j] for j in range(3, _PHI_SERIES_TERMS))
 
 # One row per power of the argument, one column per function: the fused Horner loops run the
 # independent chains of a function family side by side, each in the order of a loop alone.
-_U_COEFFICIENTS = np.array([_R2, _E1, _T3, _U2, _T3_D1]).T.copy()
+_U_COEFFICIENTS = np.array([_R2, _E1, _T3, _U2, _T3_D1, _V2, _T3_D2]).T.copy()
 _L_COEFFICIENTS = np.array([_L1, _L1_D1, _L2]).T.copy()
 _M3_COEFFICIENTS = np.array([_M3_A_COEFFICIENTS, _M3_B_COEFFICIENTS]).T.copy()
+_PHI_D2_COEFFICIENTS = np.array(_PHI_D2, dtype=np.float64)
+_PHI_D3_COEFFICIENTS = np.array(_PHI_D3, dtype=np.float64)
 
 # The per-block table of mean loadings: open addressing on a multiplicative hash of the bits of
 # sigma, never fuller than three quarters, so a probe always reaches an empty slot.
@@ -83,17 +94,18 @@ _HASH_SHIFT = np.uint64(64 - 9)
 
 _NO_SCORE = (0.0, 0.0, 0.0)
 _NO_HESSIAN = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+_NO_THIRD = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 @njit(cache=True, error_model="numpy", nogil=True)
 def _u_series(u, order):
-    """``(R2, E1, T3, U2, T3')`` for ``|u| < 1`` by Horner's rule in ``u``, only what ``order`` reads."""
+    """``(R2, E1, T3, U2, T3', V2, T3'')`` for ``|u| < 1`` by Horner's rule, up to ``order``."""
     last = _U_SERIES_TERMS - 1
     r2 = _U_COEFFICIENTS[last, 0]
     if order == 0:
         for j in range(last - 1, -1, -1):
             r2 = r2 * u + _U_COEFFICIENTS[j, 0]
-        return r2, 0.0, 0.0, 0.0, 0.0
+        return r2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     e1 = _U_COEFFICIENTS[last, 1]
     t3 = _U_COEFFICIENTS[last, 2]
     if order == 1:
@@ -101,16 +113,28 @@ def _u_series(u, order):
             r2 = r2 * u + _U_COEFFICIENTS[j, 0]
             e1 = e1 * u + _U_COEFFICIENTS[j, 1]
             t3 = t3 * u + _U_COEFFICIENTS[j, 2]
-        return r2, e1, t3, 0.0, 0.0
+        return r2, e1, t3, 0.0, 0.0, 0.0, 0.0
     u2 = _U_COEFFICIENTS[last, 3]
     t3d = _U_COEFFICIENTS[last, 4]
+    if order == 2:
+        for j in range(last - 1, -1, -1):
+            r2 = r2 * u + _U_COEFFICIENTS[j, 0]
+            e1 = e1 * u + _U_COEFFICIENTS[j, 1]
+            t3 = t3 * u + _U_COEFFICIENTS[j, 2]
+            u2 = u2 * u + _U_COEFFICIENTS[j, 3]
+            t3d = t3d * u + _U_COEFFICIENTS[j, 4]
+        return r2, e1, t3, u2, t3d, 0.0, 0.0
+    v2 = _U_COEFFICIENTS[last, 5]
+    t4 = _U_COEFFICIENTS[last, 6]
     for j in range(last - 1, -1, -1):
         r2 = r2 * u + _U_COEFFICIENTS[j, 0]
         e1 = e1 * u + _U_COEFFICIENTS[j, 1]
         t3 = t3 * u + _U_COEFFICIENTS[j, 2]
         u2 = u2 * u + _U_COEFFICIENTS[j, 3]
         t3d = t3d * u + _U_COEFFICIENTS[j, 4]
-    return r2, e1, t3, u2, t3d
+        v2 = v2 * u + _U_COEFFICIENTS[j, 5]
+        t4 = t4 * u + _U_COEFFICIENTS[j, 6]
+    return r2, e1, t3, u2, t3d, v2, t4
 
 
 @njit(cache=True, error_model="numpy", nogil=True)
@@ -207,20 +231,66 @@ def _shape_terms(q):
 
 
 @njit(cache=True, error_model="numpy", nogil=True)
+def _stirling_d3_series(x):
+    """Bernoulli series for ``S'''(x)``, valid for ``x >= 16``."""
+    inv2 = 1.0 / (x * x)
+    acc = 0.0
+    power = inv2 * inv2
+    for j in range(len(_BERNOULLI)):
+        acc = acc - (2 * j + 1) * (2 * j + 2) * (2 * j + 3) * _BERNOULLI[j] * power
+        power = power * inv2
+    return acc
+
+
+@njit(cache=True, error_model="numpy", nogil=True)
+def _stirling_d3(x):
+    """Third derivative of the Stirling remainder; series for ``x >= 16``, recurrence below."""
+    if x >= _STIRLING_D3_SWITCH:
+        return _stirling_d3_series(x)
+    steps = 0.0
+    for j in range(int(_STIRLING_D3_SWITCH)):
+        lower = x + j
+        upper = lower + 1.0
+        l3 = lower * lower * lower
+        u3 = upper * upper * upper
+        steps = steps - (2.0 * lower + 1.0) / (l3 * u3)
+    return _stirling_d3_series(x + _STIRLING_D3_SWITCH) + steps
+
+
+@njit(cache=True, error_model="numpy", nogil=True)
+def _shape_term_d1(q, k, s1k, s2k):
+    """Derivative in ``Q`` of the Hessian's shape term ``-4 k^3 S2 - 6 k^2 S1``."""
+    q2 = q * q
+    if q2 <= 1.0 / _SHAPE_SERIES_K:
+        q4 = q2 * q2
+        acc = 0.0
+        power = q2 * q
+        for j in range(1, len(_BERNOULLI)):
+            acc = acc - 2.0 * _BERNOULLI[j] * (2 * j + 1) * (4 * j + 1) * (4 * j) * power
+            power = power * q4
+        return acc
+    s3k = _stirling_d3(k)
+    return 2.0 * (18.0 * k * k * s2k + 4.0 * k * k * k * s3k + 12.0 * k * s1k) / (q2 * q)
+
+
+@njit(cache=True, error_model="numpy", nogil=True)
 def _u_channels(u, e, order):
-    """``(R2, E1, T3, U2, T3')`` of ``u = Q w``; inside the series, only what ``order`` reads."""
+    """``(R2, E1, T3, U2, T3', V2, T3'')`` of ``u = Q w``; inside the series, up to ``order``."""
     if abs(u) < _U_SERIES_RADIUS:
         return _u_series(u, order)
     em1 = math.expm1(u)
     square = u * u
     cube = square * u
-    return (
-        (em1 - u) / square,
-        em1 / u,
-        (2.0 * (em1 - u) - u * em1) / cube,
-        (u * e - em1) / square,
-        (4.0 * u * em1 - square * e - 6.0 * em1 + 6.0 * u) / (cube * u),
-    )
+    r2 = (em1 - u) / square
+    e1 = em1 / u
+    t3 = (2.0 * (em1 - u) - u * em1) / cube
+    u2 = (u * e - em1) / square
+    t3d = (4.0 * u * em1 - square * e - 6.0 * em1 + 6.0 * u) / (cube * u)
+    if order < 3:
+        return r2, e1, t3, u2, t3d, 0.0, 0.0
+    v2 = (e - 2.0 * u2) / u
+    t4 = (2.0 * u * e - square * e - 2.0 * em1) / (cube * u) - 4.0 * t3d / u
+    return r2, e1, t3, u2, t3d, v2, t4
 
 
 @njit(cache=True, error_model="numpy", nogil=True)
@@ -318,16 +388,128 @@ def _log_mean_loading(sigma, q, k, s0k, s1k, s2k):
 
 
 @njit(cache=True, error_model="numpy", nogil=True)
-def _location_row(y, mu, sigma, log_sigma, q, m, s0, k2s1, k3s2, order):
-    """``(valid, optimizing, score, hessian)`` of one ``(mu, sigma, Q)`` row, unit carrier left out."""
+def _phi_d23(v, one):
+    """``(Phi'', Phi''')`` for ``Phi(v) = ((1 + v) log1p(v) - v)/v^2``."""
+    if abs(v) < _PHI_SERIES_RADIUS:
+        d2 = _PHI_D2_COEFFICIENTS[len(_PHI_D2_COEFFICIENTS) - 1]
+        for j in range(len(_PHI_D2_COEFFICIENTS) - 2, -1, -1):
+            d2 = d2 * v + _PHI_D2_COEFFICIENTS[j]
+        d3 = _PHI_D3_COEFFICIENTS[len(_PHI_D3_COEFFICIENTS) - 1]
+        for j in range(len(_PHI_D3_COEFFICIENTS) - 2, -1, -1):
+            d3 = d3 * v + _PHI_D3_COEFFICIENTS[j]
+        return d2, d3
+    a2 = v * v
+    log_one = math.log(one) if v <= -0.5 else math.log1p(v)
+    phi = (one * log_one - v) / a2
+    d1 = (log_one - 2.0 * v * phi) / a2
+    d2 = (1.0 / one - 2.0 * phi - 4.0 * v * d1) / a2
+    d3 = (-1.0 / (one * one) - 6.0 * d1 - 6.0 * v * d2) / a2
+    return d2, d3
+
+
+@njit(cache=True, error_model="numpy", nogil=True)
+def _log_mean_loading_third(sigma, q, k, s1k, s2k):
+    """``(C_sss, C_ssQ, C_sQQ, C_QQQ)`` of ``log C``, matching ``generalized_gamma._log_mean_loading_third``."""
+    v = sigma * q
+    one = _one_plus_product(sigma, q)
+    phi2, phi3 = _phi_d23(v, one)
+    one2 = one * one
+    b2 = 0.5 / one2
+    b3 = -1.0 / (one2 * one)
+    sig2 = sigma * sigma
+    sig3 = sig2 * sigma
+    c_sss = -q / one2 + q * q * q * b3
+    c_ssq = -sigma / one2 + 2.0 * q * b2 + q * v * b3
+    c_sqq = sig3 * (4.0 * phi2 + v * phi3) + sigma * (2.0 * b2 + v * b3)
+    c_qqq = sig3 * sig2 * phi3 + sig3 * b3
+    q2 = q * q
+    k_val = 1.0 / q2
+    x_val = one * k_val
+    if k_val >= _SHAPE_SERIES_K and x_val >= _SHAPE_SERIES_K:
+        log_one = math.log(one) if v <= -0.5 else math.log1p(v)
+        t0 = t1 = t2 = t3 = 0.0
+        q4 = q2 * q2
+        q_n3 = 0.0
+        q_n2 = 1.0
+        q_n1 = q
+        q_n = q2
+        q_np1 = q2 * q
+        q_np2 = q4
+        q_np3 = q4 * q
+        for j in range(len(_BERNOULLI)):
+            coeff = _BERNOULLI[j]
+            n = 4 * j + 2
+            power = 2 * j + 1
+            g0 = math.expm1(-power * log_one)
+            g1 = -power * math.exp(-(power + 1) * log_one)
+            g2 = power * (power + 1) * math.exp(-(power + 2) * log_one)
+            g3 = -power * (power + 1) * (power + 2) * math.exp(-(power + 3) * log_one)
+            t0 += coeff * q_np3 * g3
+            t1 += coeff * ((n + 2) * q_np1 * g2 + sigma * q_np2 * g3)
+            t2 += coeff * (
+                n * (n + 1) * q_n1 * g1 + 2.0 * (n + 1) * sigma * q_n * g2 + sig2 * q_np1 * g3
+            )
+            t3 += coeff * (
+                n * (n - 1) * (n - 2) * q_n3 * g0
+                + 3.0 * n * (n - 1) * sigma * q_n2 * g1
+                + 3.0 * n * sig2 * q_n1 * g2
+                + sig3 * q_n * g3
+            )
+            q_n3 = q_np1
+            q_n2 = q_np2
+            q_n1 = q_np3
+            q_n *= q4
+            q_np1 *= q4
+            q_np2 *= q4
+            q_np3 *= q4
+        return c_sss + t0, c_ssq + t1, c_sqq + t2, c_qqq + t3
+    if abs(q) < _ZERO_SHAPE:
+        _, s1k_d, s2k_d = _stirling_triplet(k_val)
+    else:
+        s1k_d, s2k_d = s1k, s2k
+    _, s1x, s2x = _stirling_triplet(x_val)
+    s3x = _stirling_d3(x_val)
+    s3k = _stirling_d3(k_val)
+    two_v = 2.0 + v
+    half_v = 1.0 + 0.5 * v
+    d_s1 = s1x - s1k_d
+    p_term = two_v * s2x - 2.0 * s2k_d
+    q3 = q2 * q
+    q4 = q2 * q2
+    q5 = q4 * q
+    q6 = q3 * q3
+    q7 = q6 * q
+    q8 = q4 * q4
+    q9 = q8 * q
+    c_sss += s3x / q3
+    c_ssq += -two_v * s3x / q5 - 2.0 * s2x / q3
+    c_sqq += two_v * two_v * s3x / q7 - sigma * s2x / q4 + 5.0 * two_v * s2x / q5 + 2.0 * s1x / q3
+    c_qqq += (
+        6.0 * sigma * d_s1 / q4
+        - 24.0 * half_v * d_s1 / q5
+        - 18.0 * half_v * p_term / q7
+        + 2.0 * sigma * p_term / q6
+        + 2.0 * half_v * sigma * s2x / q6
+        + 2.0 * half_v * (-two_v * two_v * s3x + 4.0 * s3k) / q9
+        - 4.0 * sigma * s3k / q8
+        - 14.0 * sigma * s2k_d / q6
+        - 6.0 * sigma * s1k_d / q4
+    )
+    return c_sss, c_ssq, c_sqq, c_qqq
+
+
+@njit(cache=True, error_model="numpy", nogil=True)
+def _location_row(y, mu, sigma, log_sigma, q, m, s0, k2s1, k3s2, f1, order):
+    """``(valid, optimizing, score, hessian, third)`` of one ``(mu, sigma, Q)`` row."""
     w = (math.log(y) - mu) / sigma
     u = q * w
     e = math.exp(u)
-    r2, e1, t3, u2, t3d = _u_channels(u, e, order)
+    r2, e1, t3, u2, t3d, v2, t4 = _u_channels(u, e, order)
     w2 = w * w
     optimizing = m * (-log_sigma - s0 - w2 * r2)
     score = _NO_SCORE
     hessian = _NO_HESSIAN
+    third = _NO_THIRD
     if order >= 1:
         w3 = w2 * w
         score = (
@@ -335,7 +517,7 @@ def _location_row(y, mu, sigma, log_sigma, q, m, s0, k2s1, k3s2, order):
             m * (w2 * e1 - 1.0) / sigma,
             m * (2.0 * q * k2s1 + w3 * t3),
         )
-        if order == 2:
+        if order >= 2:
             s2 = sigma * sigma
             hessian = (
                 m * (-e / s2),
@@ -345,13 +527,28 @@ def _location_row(y, mu, sigma, log_sigma, q, m, s0, k2s1, k3s2, order):
                 m * (w3 * u2 / sigma),
                 m * (-4.0 * k3s2 - 6.0 * k2s1 + w3 * w * t3d),
             )
+            if order == 3:
+                s3 = s2 * sigma
+                third = (
+                    m * (q * e / s3),
+                    m * (e * (u + 2.0) / s3),
+                    m * (-w * e / s2),
+                    m * (w * (4.0 * e + 2.0 * e1 + u * e) / s3),
+                    m * (-w2 * (e + u2) / s2),
+                    m * (w3 * v2 / sigma),
+                    m * ((6.0 * w2 * e1 + 6.0 * w2 * e + w2 * u * e - 2.0) / s3),
+                    m * (-w3 * (2.0 * u2 + e) / s2),
+                    m * (w3 * w * v2 / sigma),
+                    m * (f1 + w3 * w2 * t4),
+                )
     valid = (
         math.isfinite(e)
         and math.isfinite(optimizing)
         and _all_finite(score)
         and _all_finite(hessian)
+        and _all_finite(third)
     )
-    return valid, optimizing, score, hessian
+    return valid, optimizing, score, hessian, third
 
 
 @njit(cache=True, error_model="numpy", nogil=True)
@@ -369,6 +566,58 @@ def _mean_chain(me, score, hessian, c_s, c_q, c_ss, c_sq, c_qq, order):
         h_ss - 2.0 * h_ms * c_s + h_mm * c_s * c_s - s_mu * c_ss,
         h_sq - h_ms * c_q - h_mq * c_s + h_mm * c_s * c_q - s_mu * c_sq,
         h_qq - 2.0 * h_mq * c_q + h_mm * c_q * c_q - s_mu * c_qq,
+    )
+
+
+@njit(cache=True, error_model="numpy", nogil=True)
+def _mean_chain_third(
+    me,
+    s_mu,
+    h_mm,
+    h_ms,
+    h_mq,
+    third,
+    c_s,
+    c_q,
+    c_ss,
+    c_sq,
+    c_qq,
+    c_sss,
+    c_ssq,
+    c_sqq,
+    c_qqq,
+):
+    """Packed third derivatives in ``(m, sigma, Q)`` from location-form ``(s_mu, H_0*, T)``."""
+    t_000, t_001, t_002, t_011, t_012, t_022, t_111, t_112, t_122, t_222 = third
+    inv_m = 1.0 / me
+    inv_m2 = inv_m * inv_m
+    inv_m3 = inv_m2 * inv_m
+    g_0 = h_mm * inv_m
+    g_1 = h_ms - h_mm * c_s
+    g_2 = h_mq - h_mm * c_q
+    d1_00 = t_001 - c_s * t_000
+    d2_00 = t_002 - c_q * t_000
+    d1_01 = t_011 - c_s * t_001
+    d1_02 = t_012 - c_s * t_002
+    d2_02 = t_022 - c_q * t_002
+    p_11 = d1_01 - c_s * d1_00
+    p_12 = d1_02 - c_q * d1_00
+    p_22 = d2_02 - c_q * d2_00
+    l_111 = (t_111 - c_s * t_011) - c_s * d1_01 - c_s * p_11
+    l_112 = (t_112 - c_q * t_011) - c_s * (t_012 - c_q * t_001) - c_s * p_12
+    l_122 = (t_122 - c_s * t_022) - c_q * d1_02 - c_q * p_12
+    l_222 = (t_222 - c_q * t_022) - c_q * d2_02 - c_q * p_22
+    return (
+        (t_000 - 3.0 * h_mm + 2.0 * s_mu) * inv_m3,
+        (d1_00 - g_1) * inv_m2,
+        (d2_00 - g_2) * inv_m2,
+        p_11 * inv_m - c_ss * g_0,
+        p_12 * inv_m - c_sq * g_0,
+        p_22 * inv_m - c_qq * g_0,
+        l_111 - 3.0 * c_ss * g_1 - c_sss * s_mu,
+        l_112 - c_ss * g_2 - 2.0 * c_sq * g_1 - c_ssq * s_mu,
+        l_122 - 2.0 * c_sq * g_2 - c_qq * g_1 - c_sqq * s_mu,
+        l_222 - 3.0 * c_qq * g_2 - c_qqq * s_mu,
     )
 
 
@@ -441,6 +690,7 @@ def _evaluate_rows(
     optimizing: NDArray[np.float64],
     score: NDArray[np.float64],
     hessian: NDArray[np.float64],
+    third: NDArray[np.float64],
     valid: NDArray[np.bool_],
 ):
     """Rows ``start..stop`` into zeroed outputs: ``(status, failing row)``.
@@ -453,13 +703,16 @@ def _evaluate_rows(
     """
     q_previous = 0.0
     k, s0k, s1k, s2k, s0, k2s1, k3s2 = _shape_terms(q_previous)
+    f1 = 0.0
     sigma_previous = math.nan
     log_sigma = 0.0
     logc = c_s = c_q = c_ss = c_sq = c_qq = 0.0
+    c_sss = c_ssq = c_sqq = c_qqq = 0.0
     slots = _TABLE_SLOTS if mean_form else 1
     stamp = np.zeros(slots, dtype=np.int64)
     keys = np.empty(slots, dtype=np.int64)
     entries = np.empty((slots, 7), dtype=np.float64)
+    third_entries = np.empty((slots if (mean_form and order == 3) else 1, 4), dtype=np.float64)
     sigma_bits = sigma.view(np.int64)
     generation = 1
     live = 0
@@ -468,6 +721,8 @@ def _evaluate_rows(
         row_sigma = sigma[row]
         if q != q_previous:
             k, s0k, s1k, s2k, s0, k2s1, k3s2 = _shape_terms(q)
+            if order == 3:
+                f1 = _shape_term_d1(q, k, s1k, s2k)
             q_previous = q
             sigma_previous = math.nan
             generation += 1  # the table's loadings belong to the shape before
@@ -482,12 +737,23 @@ def _evaluate_rows(
                     logc, c_s, c_q = entries[slot, 0], entries[slot, 1], entries[slot, 2]
                     c_ss, c_sq, c_qq = entries[slot, 3], entries[slot, 4], entries[slot, 5]
                     log_sigma = entries[slot, 6]
+                    if order == 3:
+                        c_sss = third_entries[slot, 0]
+                        c_ssq = third_entries[slot, 1]
+                        c_sqq = third_entries[slot, 2]
+                        c_qqq = third_entries[slot, 3]
                 else:
                     logc, c_s, c_q, c_ss, c_sq, c_qq = _log_mean_loading(
                         row_sigma, q, k, s0k, s1k, s2k
                     )
                     if not _all_finite((logc, c_s, c_q, c_ss, c_sq, c_qq)):
                         return KERNEL_MEAN_LOADING, row
+                    if order == 3:
+                        c_sss, c_ssq, c_sqq, c_qqq = _log_mean_loading_third(
+                            row_sigma, q, k, s1k, s2k
+                        )
+                        if not _all_finite((c_sss, c_ssq, c_sqq, c_qqq)):
+                            return KERNEL_MEAN_LOADING, row
                     log_sigma = math.log(row_sigma)
                     if live < _TABLE_LIVE:
                         stamp[slot] = generation
@@ -495,28 +761,63 @@ def _evaluate_rows(
                         entries[slot, 0], entries[slot, 1], entries[slot, 2] = logc, c_s, c_q
                         entries[slot, 3], entries[slot, 4], entries[slot, 5] = c_ss, c_sq, c_qq
                         entries[slot, 6] = log_sigma
+                        if order == 3:
+                            third_entries[slot, 0] = c_sss
+                            third_entries[slot, 1] = c_ssq
+                            third_entries[slot, 2] = c_sqq
+                            third_entries[slot, 3] = c_qqq
                         live += 1
                 sigma_previous = row_sigma
             location = math.log(location) - logc
         elif row_sigma != sigma_previous:
             log_sigma = math.log(row_sigma)
             sigma_previous = row_sigma
-        row_valid, row_value, row_score, row_hessian = _location_row(
-            response[row], location, row_sigma, log_sigma, q, multiplier[row], s0, k2s1, k3s2, order
+        row_valid, row_value, row_score, row_hessian, row_third = _location_row(
+            response[row],
+            location,
+            row_sigma,
+            log_sigma,
+            q,
+            multiplier[row],
+            s0,
+            k2s1,
+            k3s2,
+            f1,
+            order,
         )
         if not row_valid:
             continue
         if mean_form and order >= 1:
+            s_mu = row_score[0]
+            h_mm, h_ms, h_mq = row_hessian[0], row_hessian[1], row_hessian[2]
             row_score, row_hessian = _mean_chain(
                 first[row], row_score, row_hessian, c_s, c_q, c_ss, c_sq, c_qq, order
             )
-            if not (_all_finite(row_score) and _all_finite(row_hessian)):
+            if order == 3:
+                row_third = _mean_chain_third(
+                    first[row],
+                    s_mu,
+                    h_mm,
+                    h_ms,
+                    h_mq,
+                    row_third,
+                    c_s,
+                    c_q,
+                    c_ss,
+                    c_sq,
+                    c_qq,
+                    c_sss,
+                    c_ssq,
+                    c_sqq,
+                    c_qqq,
+                )
+            if not (_all_finite(row_score) and _all_finite(row_hessian) and _all_finite(row_third)):
                 continue
         optimizing[row] = row_value
         valid[row] = True
         if order >= 1:
             score[row, 0], score[row, 1], score[row, 2] = row_score
-            if order == 2:
+            if order >= 2:
                 (
                     hessian[row, 0],
                     hessian[row, 1],
@@ -525,6 +826,19 @@ def _evaluate_rows(
                     hessian[row, 4],
                     hessian[row, 5],
                 ) = row_hessian
+                if order == 3:
+                    (
+                        third[row, 0],
+                        third[row, 1],
+                        third[row, 2],
+                        third[row, 3],
+                        third[row, 4],
+                        third[row, 5],
+                        third[row, 6],
+                        third[row, 7],
+                        third[row, 8],
+                        third[row, 9],
+                    ) = row_third
     return KERNEL_OK, np.int64(-1)
 
 

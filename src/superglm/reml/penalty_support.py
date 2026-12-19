@@ -51,6 +51,9 @@ class _PenaltySupport:
     support_projection_bounds: tuple[NDArray, ...]
     component_root_error_bounds: tuple[NDArray, ...]
     _basis_gram_evidence: object | None = field(default=None, init=False, repr=False, compare=False)
+    _direct_sum_unit_evidence: object | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @property
     def rank(self) -> int:
@@ -61,6 +64,7 @@ class _PenaltySupport:
         # Reconstructed or copied support must acquire its own evidence.
         state = self.__dict__.copy()
         state["_basis_gram_evidence"] = None
+        state["_direct_sum_unit_evidence"] = None
         return state
 
 
