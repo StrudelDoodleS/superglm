@@ -491,6 +491,7 @@ def _binned_crosses(
                     ok = False
                     break
                 arrows.append(arrow)
+            eta = None
             if not ok:
                 break
         if ok:
@@ -527,6 +528,7 @@ def _binned_crosses(
         crosses[start:stop] = block
         if stop - start == count:
             kept = eta
+        eta = None
     if pending is not None:
         value = pending()
     return crosses, kept, value

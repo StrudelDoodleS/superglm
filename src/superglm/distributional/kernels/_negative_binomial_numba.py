@@ -510,7 +510,7 @@ def _tail_moment_three(ratio: float, start: float) -> float:
     )
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, error_model="numpy")
 def _nb_fourth_closed(y: float, theta: float, q: float, p: float):
     """Unit-mass closed-form ``(l_aaaa, l_aaab, l_aabb, l_abbb)`` matching ``_fourth_generated``."""
     t_0 = p * p * p * p

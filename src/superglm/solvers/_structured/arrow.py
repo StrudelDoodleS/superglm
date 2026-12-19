@@ -479,8 +479,9 @@ class ArrowInverse(_Blocks):
         count = len(matrices)
         if not count:
             return np.zeros((0, 0), dtype=np.float64)
-        n_own = self.P.size
-        n_beside = self.P.shape[0] * self.P.shape[1] * self.W.shape[1]
+        k_p = self.P.shape[2]
+        n_own = k_p * self.P.shape[1] * k_p
+        n_beside = k_p * self.P.shape[1] * self.W.shape[1]
         n_inner = self.W.shape[1] * self.W.shape[1]
         held = np.empty((count, n_own + n_beside + n_inner), dtype=np.float64)
         sqrt2 = np.sqrt(2.0)
@@ -489,11 +490,18 @@ class ArrowInverse(_Blocks):
             matrix = matrices[index]
             small = self.W[matrix.small_indices]
             large = self.W[matrix.structured_indices]
-            image = np.empty(self.W.shape)
-            image[matrix.small_indices] = np.dot(matrix.A, small) + np.tensordot(
-                matrix.C, large, ((0, 1), (0, 1))
+            n_large, q = matrix.structured_indices.size, len(matrix.A)
+            c_2d = (
+                matrix.C.reshape(n_large, q)
+                if matrix.C.flags.c_contiguous and matrix.C.dtype == np.float64
+                else np.ascontiguousarray(matrix.C, dtype=np.float64).reshape(n_large, q)
             )
-            image[matrix.structured_indices] = np.dot(matrix.C, small) + _times(matrix.d, large)
+            large_2d = large.reshape(n_large, self.W.shape[1])
+            image = np.empty(self.W.shape, dtype=np.float64)
+            image[matrix.small_indices] = np.dot(matrix.A, small) + np.dot(c_2d.T, large_2d)
+            image[matrix.structured_indices] = np.dot(c_2d, small).reshape(large.shape) + _times(
+                matrix.d, large
+            )
             own = _times(self.P.T, _times(matrix.d, self.P))
             beside = sqrt2 * _times(self.P.T, image[self.structured_indices])
             inner = np.dot(self.W.T, image)
@@ -502,7 +510,7 @@ class ArrowInverse(_Blocks):
             row[n_own : n_own + n_beside] = beside.ravel()
             row[n_own + n_beside :] = inner.ravel()
 
-        item_bytes = 8 * (self.W.size + n_own + 2 * n_beside + n_inner)
+        item_bytes = 8 * (4 * self.W.size + 2 * n_own + 2 * n_beside + 2 * n_inner)
         pooled_for(fill, list(range(count)), item_bytes, long_items=True)
         return held @ held.T
 

@@ -456,7 +456,16 @@ def _centered_leaf_pass(
     starts_list = list(range(0, n, chunk_size))
     leaf_rows = layout.leaf_rows
     chunk_rows = min(chunk_size, n)
-    item_bytes = (2 + int(q > width)) * chunk_rows * width * 8 + 8 * q * q
+    max_chunk_leaves = min(len(present), chunk_rows)
+    indicator_bytes = (
+        max_chunk_leaves * q * 8 + (chunk_rows + 1) * (width + 3) * 8 if indicators else 0
+    )
+    item_bytes = (
+        (2 + int(q > width)) * chunk_rows * width * 8
+        + 8 * q * q
+        + max_chunk_leaves * width * 8
+        + indicator_bytes
+    )
     workers = 1
     if (
         len(starts_list) >= 2
@@ -671,15 +680,15 @@ def _pipelined_leaf_chunks(
     ``split``/``weighted`` before returning. The caller reduces each window in exact chunk order
     for continuous shifted sums, compensated scatter, leaf means, deviations and cut-leaf pieces.
     """
-    kernels: list = [_coded_rows, _segment_means, _center_rows_readonly]
+    kernels: list = [_coded_rows, _center_rows_readonly]
+    if data_pass:
+        kernels.append(_segment_means)
     if layout.leaf_rows.sparse:
         kernels.append(_sparse_rows)
     if indicators:
         kernels.extend((_pair_sums, _center_pairs, _pair_block))
         if len(indicators) > 1:
             kernels.append(_crossed_blocks)
-        if not data_pass:
-            kernels.append(_absent_levels)
     kernel_tuple = tuple(kernels)
     no_cut_pos = np.empty(0, dtype=np.int64)
     no_cut_res = np.zeros((0, width))
@@ -713,12 +722,11 @@ def _pipelined_leaf_chunks(
             first_weighted = nonzero[np.searchsorted(nonzero, segment)]
             reference = np.minimum(first_weighted, segment + counts - 1)
             total = np.where(cut, np.add.reduceat(magnitude, segment), leaf_magnitude[leaves])
-            chunk_mean = (
-                np.zeros((len(leaves), q)) if indicators else np.empty((len(leaves), width))
-            )
-            means = chunk_mean[:, :width]
+            means = np.empty((len(leaves), width), dtype=np.float64)
             _segment_means(centered, magnitude, bounds, reference, total, means)
             if indicators:
+                chunk_mean = np.zeros((len(leaves), q), dtype=np.float64)
+                chunk_mean[:, :width] = means
                 _indicator_means(
                     indicators,
                     chunk_mean,
@@ -732,10 +740,12 @@ def _pipelined_leaf_chunks(
                     total,
                     target_rows=local_rows,
                 )
+            else:
+                chunk_mean = means
         else:
             total = None
             chunk_mean = mean[leaves] if indicators else mean[leaves, :width]
-            means = chunk_mean[:, :width]
+            means = np.ascontiguousarray(mean[leaves, :width]) if indicators else chunk_mean
         sums = no_rows if data_pass else np.zeros((len(leaves), width))
         negative = np.zeros((len(leaves), width)) if signed_chunk else no_rows
         has_cut = data_pass and bool(np.any(cut))
