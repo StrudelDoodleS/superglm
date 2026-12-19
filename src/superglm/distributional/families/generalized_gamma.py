@@ -22,7 +22,7 @@ from superglm.distributional.families._base import (
     validated_observation_response,
 )
 from superglm.distributional.families._compiled_rows import (
-    CompiledRows,
+    CompiledThirdRows,
     LawRows,
     multiplied_rows,
 )
@@ -256,7 +256,7 @@ class GeneralizedGammaLikelihoodPlan:
 
 @dataclass(frozen=True)
 class GeneralizedGammaLSS(
-    CompiledRows, MeanPredictor, LocationPredictor, ScalePredictor, ShapePredictor
+    CompiledThirdRows, MeanPredictor, LocationPredictor, ScalePredictor, ShapePredictor
 ):
     """Generalized gamma with natural parameters ``(mean | location, scale, shape)``.
 

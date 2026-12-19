@@ -1317,11 +1317,12 @@ def test_a_custom_familys_derivatives_run_on_the_calling_thread(monkeypatch) -> 
     assert set(threads) == {threading.get_ident()}
 
 
+@pytest.mark.pins_behaviour
 def test_a_built_in_familys_row_blocks_run_on_lanes_of_the_crew_at_one_level(monkeypatch) -> None:
-    """A built-in family's third and fourth derivatives run in row blocks on lanes that are
-    items of the leverage and cross-product sections, each block at one parallelism level: its
-    kernels run their row blocks on the lane's thread rather than start helpers of their own.
-    The first two blocks wait for each other, so a dispatcher that runs the lanes one after
+    """Pins that a built-in family's uncompiled third and fourth derivatives run in row blocks on
+    lanes that are items of the leverage and cross-product sections, each block at one parallelism
+    level: its kernels run their row blocks on the lane's thread rather than start helpers of their
+    own. The first two blocks wait for each other, so a dispatcher that runs the lanes one after
     another fails here rather than passing on its bookkeeping.
     Mutation check: on the base the family's evaluation was one item, its kernels at the
     section's four workers."""
@@ -1334,6 +1335,7 @@ def test_a_built_in_familys_row_blocks_run_on_lanes_of_the_crew_at_one_level(mon
 
     monkeypatch.setattr(curvature_kernels, "STACKED_ROW_CHUNK", 97)
     family, layout, y, plan, options = _binned_case("K3-lookup")
+    monkeypatch.setattr(type(family), "predictor_third_rows", lambda *args: None, raising=False)
     widths: list[int] = []
     first, second = (
         derivatives_module.analytic_curvature_direction,
@@ -1400,6 +1402,7 @@ def test_one_block_beside_jobs_keeps_its_kernels_row_parallelism() -> None:
 
     matrices = bounded_predictor_matrices(layout)
     with pytest.MonkeyPatch.context() as patch, parallel_config(n_jobs=4):
+        patch.setattr(type(family), "predictor_third_rows", lambda *args: None, raising=False)
         patch.setattr(derivatives_module, "analytic_curvature_direction", first_block)
         patch.setattr(derivatives_module, "analytic_curvature_second_direction", second_block)
         laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
@@ -1583,6 +1586,7 @@ def test_the_first_failing_row_block_in_row_order_decides_the_family_derivatives
     from superglm.distributional.smoothing import derivatives as derivatives_module
 
     family = GeneralizedGammaLSS()
+    monkeypatch.setattr(type(family), "predictor_third_rows", lambda *args: None, raising=False)
     y, eta = _stacked_rows(family, 400, np.random.default_rng(7))
     links = tuple(spec.default_link for spec in family.parameters)
     weights = resolve_likelihood_weights(None, n_observations=400, contract=WeightContract("prior"))

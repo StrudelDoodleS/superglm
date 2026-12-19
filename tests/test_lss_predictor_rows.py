@@ -44,7 +44,7 @@ FAMILIES = {
     "generalized_gamma_location": GeneralizedGammaLSS(parametrisation="location"),
 }
 # The laws whose kernels carry third derivatives.
-THIRD = tuple(list(FAMILIES)[:7])
+THIRD = (*list(FAMILIES)[:7], "generalized_gamma", "generalized_gamma_location")
 # More than one block, so a block's rows are read from its own place.
 N = _predictor_rows.BLOCK_ROWS + 500
 

@@ -267,6 +267,16 @@ def _bounded_predictor_share(
     predictors = np.asarray(eta, dtype=np.float64)
 
     def window_jets(lower: NDArray, upper: NDArray, rows: NDArray, jet_order: int):
+        if len(rows) > _WINDOW_BLOCK_ROWS:
+            return gamma_window_jets(
+                lower,
+                upper,
+                predictors[rows],
+                prior[rows],
+                order=jet_order,
+                coordinates="log",
+                block_rows=_WINDOW_BLOCK_ROWS,
+            )
         return gamma_window_jets(
             lower, upper, predictors[rows], prior[rows], order=jet_order, coordinates="log"
         )
@@ -301,6 +311,8 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
 
     # Its curvature directions take stacked (m, n, K) directions on one state evaluation.
     stacked_curvature_directions: ClassVar[bool] = True
+    # Bounded observations pool their declared window blocks directly on the fit pool.
+    pools_bounded_rows: ClassVar[bool] = True
     # The response is strictly positive.
     response_support: ClassVar[ParameterSupport] = ParameterSupport(lower=0.0)
 
@@ -512,7 +524,19 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
             prior, multiplier = _row_law(gamma_plan)
 
             def window(lower: NDArray, upper: NDArray, rows: NDArray) -> TailChannels:
-                jets = gamma_window_jets(lower, upper, parameters[rows], prior[rows], order=order)
+                if len(rows) > _WINDOW_BLOCK_ROWS:
+                    jets = gamma_window_jets(
+                        lower,
+                        upper,
+                        parameters[rows],
+                        prior[rows],
+                        order=order,
+                        block_rows=_WINDOW_BLOCK_ROWS,
+                    )
+                else:
+                    jets = gamma_window_jets(
+                        lower, upper, parameters[rows], prior[rows], order=order
+                    )
                 return jets[0], *(jets[k] if order >= k else None for k in (1, 2))
 
             optimizing, score, hessian, valid = bounded_channels(

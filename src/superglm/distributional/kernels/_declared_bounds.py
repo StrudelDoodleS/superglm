@@ -343,7 +343,9 @@ def _evaluate_shared_windows(
                 lo[rows], hi[rows], theta[rows], *(c[rows] for c in data), **options
             )
 
-        blocked_rows(block, len(at), block_rows)
+        order = int(options.get("order", 0))
+        item_bytes = block_rows * 8 * (12 + 8 * order)
+        blocked_rows(block, len(at), block_rows, item_bytes=item_bytes, long_items=True)
         ordered = [parts[start] for start in sorted(parts)]
         return tuple(
             None if jet is None else np.concatenate([part[k] for part in ordered])
