@@ -144,7 +144,7 @@ def _structured_evaluation_allowance(max_cells, n_a, k_s, n_levels):
 
     This is a count of passes, not a certified floating-operation budget.
     Variance passes add contractions and a QR tree to the ordinary pass;
-    their cost is measured separately in the reference-variance report.
+    see ``notes/research/2026-09-psst-reference-variance.md``.
     """
     max_cells, n_a, k_s, n_levels = (
         int(max_cells),
@@ -541,7 +541,7 @@ class _MarginStore:
         self._contrast_cache: dict[str, np.ndarray] = {}
 
     def attach_geometry(self, weights: np.ndarray) -> None:
-        """Store positive-row geometry weights for support binning and spline marginals."""
+        """Store positive-row geometry weights and clear support/marginal caches."""
         geometry_weight = knot_geometry_weight(weights, model_weight_semantics(self.model))
         positive_rows = geometry_weight > 0.0
         if np.all(positive_rows):
@@ -550,6 +550,8 @@ class _MarginStore:
             self.positive_rows = positive_rows
             geometry_weight = geometry_weight[positive_rows]
         self.geometry_weight = None if np.all(geometry_weight == 1.0) else geometry_weight
+        self._support_cache.clear()
+        self._marginal_cache.clear()
 
     def prefetch_pairs(self, pairs) -> None:
         """Read and validate every feature referenced by ``pairs`` ahead of scoring."""

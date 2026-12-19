@@ -65,6 +65,7 @@ from superglm.distributional.solver.solver import _DenseObservedReuseSession
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
 from superglm.reml.convergence import (
     FLAT_DIRECTION_FREEZE_FLOOR,
+    FlatDirectionDecision,
     evaluate_reml_candidate,
     freeze_flat_directions,
     project_reml_gradient,
@@ -1307,7 +1308,7 @@ class _NewtonEndgame:
         estimated_mask: NDArray[np.bool_],
         *,
         objective: float,
-    ):
+    ) -> FlatDirectionDecision:
         """Freeze flat directions under WPS16 step 4(b) for the active schedule."""
         return freeze_flat_directions(
             projected,
@@ -2159,15 +2160,16 @@ def run_newton_endgame(
     entry: EntryGradient | None = None,
     penalty_memo: _PenaltyEvaluationMemo | None = None,
 ) -> NewtonEndgameOutcome:
-    """Refine an accepted smoothing state by minimising LAML in bounded ``rho = log(lambda)``.
+    """Refine an accepted smoothing state by minimising negative LAML ``V(rho)`` in bounded ``rho = log(lambda)``.
 
     Each smoothing component ``j`` is constrained to the box
     ``[log(lower_j), log(upper_j)]``, where ``lower_j = efs_config.lower(j)``
-    and ``upper_j = upper_bounds.get(j, efs_config.upper(j))`` (``upper_bounds``
-    raises the ceiling for components released beyond the nominal cap).
-    Projecting the exact gradient onto this box zeroes outward components at
-    bounds — negative gradient at an upper bound, positive at a lower bound —
-    giving the KKT stationarity test for box-constrained minimisation.
+    and ``upper_j`` is ``upper_bounds[j]`` when supplied, else
+    ``efs_config.upper(j)`` (``upper_bounds`` raises the ceiling for components
+    released beyond the nominal cap). Projecting the exact gradient onto this
+    box zeroes outward components at bounds — negative gradient at an upper
+    bound, positive at a lower bound — giving the KKT stationarity test for
+    box-constrained minimisation.
 
     **Curvature sources, cheapest first**
 
@@ -2177,8 +2179,8 @@ def run_newton_endgame(
     * Secant memory: a Powell-damped BFGS inverse Hessian updated on every
       accepted step. Reused to step only when seeded from a certified, positive
       definite exact Hessian and until a step from it is refused.
-    * Exact Hessian pass on the gradient pass's stencils. Only an exact pass is
-      ever published; ``B`` steers steps only.
+    * Exact Hessian pass on the gradient pass's stencils. Only an exact Hessian
+      is ever published (or none); ``B`` steers steps only.
 
     **Per-iteration loop**
 
@@ -2189,12 +2191,14 @@ def run_newton_endgame(
     2. *Classify & stop test:* project the gradient onto the box, freeze flat
        directions (``freeze_flat_directions``, WPS16 step 4(b)) and resolved
        outward-bound terms, and keep sign-uncertain free terms
-       (``certificate >= |g|``) on their Fellner–Schall log steps. Stop when
-       Wood's compound criterion, active positive definiteness (no shoulder, not
-       contradicted by the last exact pass) and the Newton decrement
-       ``0.5 * g' H^-1 g <= tol * (1 + |V|)`` all hold. Under
-       ``outer="efs+stationary"``, inward-pulling frozen terms and the final stop
-       are verified against an exact Hessian pass.
+       (``certificate >= |g|``) on their Fellner–Schall log steps. With
+       ``tol = efs_config.stationarity_tolerance``, stop when Wood's compound
+       criterion, active positive definiteness (no shoulder, not contradicted by
+       the last exact pass) and the capped Newton decrement
+       ``-0.5 * g' p <= tol * (1 + |V|)`` (with ``p`` from ``newton_direction``)
+       all hold. Under ``outer="efs+stationary"``, an all-frozen point converges
+       outright (after any endpoint landing), while inward-pulling frozen terms
+       and regular stops are verified against an exact Hessian pass.
     3. *Step ladder:* pick the first applicable direction — (a) cubic overshoot
        interpolation along the previous step (``overshoot_minimiser``);
        (b) unmodified Cholesky Newton on ``B`` (only under
@@ -2209,39 +2213,52 @@ def run_newton_endgame(
        (interpolation -> next source; ``B`` or reused memory -> exact pass;
        mixed or modified Newton -> full BFGS on the same pass).
 
-    **When ``B`` may step**
+    **When ``B`` may step and judge curvature**
 
     ``B`` omits the mode-response terms carrying third and fourth likelihood
-    derivatives, which grow where data curvature cancels penalty curvature. So
-    ``B`` steps, and judges the stop's positive-definite arm, only when the fit
-    retains more than half its penalty curvature in every retained direction
-    (``_admits_penalty_hessian``, enforced on trial fits too), its scaled active
-    block factors by Cholesky, and it has not been refuted since the last exact
-    pass. ``newton_hessian="exact"`` (every schedule except ``"efs+finish"``)
-    never steps on ``B``.
+    derivatives, which grow where data curvature cancels penalty curvature.
+    Under ``newton_hessian="penalty"``, ``B`` steps (requiring an unmodified
+    scaled Cholesky factor) and judges the stop's eigenvalue positive-definite
+    arm only when the fit retains more than half its penalty curvature in every
+    retained direction (``_admits_penalty_hessian``, enforced on trial fits of a
+    ``B`` step too) and ``B`` has not been refuted since the last exact pass.
+    Under ``newton_hessian="exact"`` (every schedule except ``"efs+finish"``),
+    ``B`` never steps, and the stop judges curvature on reusable secant memory,
+    else on ``B`` (without the admission gate) beside the last exact Hessian's
+    verdict.
 
     **Endpoint landing**
 
-    On an infinite tail ``V + c exp(-rho)``, Newton moves roughly one unit per
-    iteration; bound-constrained Newton reaches the bound by landing on it
-    (Mishchenko, Holmgren and Ronnegard, arXiv 0711.2619, sec. 4.3).
-    ``endpoint_trial(state, log_steps, names)`` selects flat tails to snap onto
-    their upper bounds (each once per search) before backtracking and before a
-    converged point is returned. A kept landing drops the secant memory so the
-    next pass reassesses the bound with an exact gradient.
+    On an infinite tail ``V(rho) = V_inf + c exp(-rho)``, Newton moves roughly
+    one unit per iteration; bound-constrained Newton reaches the bound by
+    landing on it (Mishchenko, Holmgren and Ronnegard, arXiv 0711.2619,
+    sec. 4.3). ``endpoint_trial(state, log_steps, names)`` selects flat tails to
+    snap onto their upper bounds (each once per search) before backtracking and
+    before a converged point is returned. A kept landing drops the secant memory
+    so the next pass reassesses the bound with an exact gradient.
 
     **Side effects & return value**
 
     Appends trial records to ``history`` and trial fits to ``coefficient_fits``,
     compacting old fits as configured; a convergence check that runs no trial
-    leaves both unchanged. ``budget`` caps step attempts (including retries and
-    endpoint trials), and ``cap_tolerance`` sets the outward-gradient bar for
-    ``"cap_pressure"`` outside ``"efs+stationary"``. Returns a
-    ``NewtonEndgameOutcome`` whose ``kind`` is one of ``"stationary"``,
-    ``"cap_pressure"``, ``"gradient_unresolved"``, ``"derivative_unavailable"``,
-    ``"max_iterations"`` or ``"objective_rejected"``.
+    appends no records to either list. ``budget`` caps step attempts (including
+    retries and endpoint trials), and ``cap_tolerance`` sets the outward-gradient
+    bar for ``"cap_pressure"`` outside ``"efs+stationary"`` (``None`` reads
+    ``efs_config.tolerance``). Returns a ``NewtonEndgameOutcome`` whose ``kind``
+    is one of:
+
+    * ``"stationary"``: the stop test passed with no material cap pressure.
+    * ``"cap_pressure"``: stationary, but at least one upper-bound component has
+      a materially outward gradient (named in ``cap_pressure``).
+    * ``"gradient_unresolved"``: gradient certificates block the stop or all
+      certified progress, provenance switched twice consecutively, or a required
+      exact Hessian under ``"efs+stationary"`` failed or curved downward along
+      an unsigned free term.
+    * ``"derivative_unavailable"``: the gradient pass failed (caller resumes EFS).
+    * ``"max_iterations"``: ``budget`` step attempts were exhausted.
+    * ``"objective_rejected"``: no step could be accepted or formed.
     """
-    return _NewtonEndgame(
+    runner = _NewtonEndgame(
         family,
         layout,
         y,
@@ -2260,7 +2277,11 @@ def run_newton_endgame(
         endpoint_trial=endpoint_trial,
         entry=entry,
         penalty_memo=penalty_memo,
-    ).run()
+    )
+    # Release the caller-passed EntryGradient (and its O(n K^2) workspace)
+    # once ownership has moved to runner so it does not stay live across run().
+    del entry
+    return runner.run()
 
 
 @dataclass(frozen=True)
