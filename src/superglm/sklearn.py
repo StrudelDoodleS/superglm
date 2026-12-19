@@ -25,6 +25,7 @@ auto-upgrades a missing penalty to ``"group_lasso"``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from numbers import Real
 from typing import Any, Literal, cast
 
@@ -198,18 +199,18 @@ def _resolve_offset(
     stored_cols: list[str] | None = None,
 ) -> tuple[NDArray | None, list[str]]:
     """Extract offset array and resolved column names."""
-    if offset_param is None:
-        return None, []
-
-    if isinstance(offset_param, str | int | np.integer):
-        raw_refs = [offset_param]
+    if not fitting:
+        if not stored_cols:
+            return None, []
+        resolved = list(stored_cols)
     else:
-        raw_refs = list(offset_param)
-
-    if fitting:
+        if offset_param is None:
+            return None, []
+        if isinstance(offset_param, str | int | np.integer):
+            raw_refs = [offset_param]
+        else:
+            raw_refs = list(offset_param)
         resolved = cast(list[str], _resolve_refs(raw_refs, columns, synthetic, "offset"))
-    else:
-        resolved = cast(list[str], stored_cols)
 
     missing = [c for c in resolved if c not in X.columns]
     if missing:
@@ -429,6 +430,49 @@ def _select_feature_frame(X: EagerFrame, feature_cols: list[str]) -> FrameLike:
 _SMOOTHING_METHODS = {"fixed": "fit", "reml": "fit_reml"}
 
 
+@dataclass(frozen=True)
+class _FittedWrapper:
+    """Validated fit state ready for atomic installation on an sklearn wrapper."""
+
+    model: SuperGLM
+    resolved_columns: list[str]
+    synthetic_names: bool
+    offset_cols: list[str]
+    n_features_in: int
+    feature_names_in: NDArray
+    intercept: float
+    coef: NDArray
+
+
+def _build_feature_types(model: SuperGLM) -> dict[str, str]:
+    """Build backward-compatible feature type descriptions from a fitted model."""
+    from superglm.features.spline import _SplineBase
+
+    feature_types: dict[str, str] = {}
+    for name in model._feature_order:
+        spec = model._specs[name]
+        if isinstance(spec, _SplineBase):
+            cls_name = type(spec).__name__
+            feature_types[name] = f"{cls_name}(n_knots={spec.n_knots}, degree={spec.degree})"
+        elif type(spec).__name__ == "Categorical":
+            feature_types[name] = f"Categorical(base={spec.base})"
+        else:
+            feature_types[name] = "Numeric()"
+    return feature_types
+
+
+def _publish_fit(wrapper, fitted: _FittedWrapper) -> None:
+    """Install all shared fitted attributes on *wrapper* together."""
+    wrapper._resolved_columns_ = fitted.resolved_columns
+    wrapper._synthetic_names_ = fitted.synthetic_names
+    wrapper._offset_cols_ = fitted.offset_cols
+    wrapper._model = fitted.model
+    wrapper.n_features_in_ = fitted.n_features_in
+    wrapper.feature_names_in_ = fitted.feature_names_in
+    wrapper.intercept_ = fitted.intercept
+    wrapper.coef_ = fitted.coef
+
+
 def _fit_common(
     wrapper,
     X,
@@ -436,13 +480,8 @@ def _fit_common(
     sample_weight: NDArray | None,
     *,
     family: str | Distribution,
-) -> None:
-    """Shared fit logic for both wrapper classes.
-
-    Validates feature config, normalizes inputs, resolves offset/penalty/
-    features, instantiates and fits the core SuperGLM model, and sets
-    common sklearn fitted attributes on *wrapper*.
-    """
+) -> _FittedWrapper:
+    """Validate inputs, fit a fresh SuperGLM and return its state without mutating *wrapper*."""
     # ── Validate feature config ──────────────────────────────
     _validate_wrapper_feature_config(
         wrapper.features,
@@ -468,8 +507,6 @@ def _fit_common(
         fitting=True,
     )
     X_frame = as_eager_frame(X_native)
-    wrapper._resolved_columns_ = columns
-    wrapper._synthetic_names_ = synthetic
 
     y = np.asarray(y, dtype=np.float64)
 
@@ -481,7 +518,6 @@ def _fit_common(
         synthetic,
         fitting=True,
     )
-    wrapper._offset_cols_ = offset_cols
 
     # Resolve penalty
     penalty, resolved_sel, resolved_spl = _resolve_wrapper_penalty(
@@ -597,21 +633,29 @@ def _fit_common(
         raise ValueError(
             f"smoothing must be one of {tuple(_SMOOTHING_METHODS)}, got {wrapper.smoothing!r}"
         )
-    wrapper._model = SuperGLM(**model_kwargs)
-    getattr(wrapper._model, _SMOOTHING_METHODS[wrapper.smoothing])(
+    model = SuperGLM(**model_kwargs)
+    getattr(model, _SMOOTHING_METHODS[wrapper.smoothing])(
         _select_feature_frame(X_frame, feature_cols),
         y,
         sample_weight=sample_weight,
         offset=offset_array,
     )
 
-    # sklearn attributes
-    wrapper.n_features_in_ = len(feature_cols)
+    # Return the complete fitted bundle; callers compute any subclass-specific
+    # metadata before calling _publish_fit so a failed fit never mutates wrapper.
     # A 1-D object array keeps each label as it is: np.array would turn [0, "z"]
     # into strings and unpack a tuple label into a second dimension.
-    wrapper.feature_names_in_ = np.fromiter(feature_cols, dtype=object, count=len(feature_cols))
-    wrapper.intercept_ = wrapper._model.result.intercept
-    wrapper.coef_ = wrapper._model.result.beta
+    feature_names_in = np.fromiter(feature_cols, dtype=object, count=len(feature_cols))
+    return _FittedWrapper(
+        model=model,
+        resolved_columns=columns,
+        synthetic_names=synthetic,
+        offset_cols=offset_cols,
+        n_features_in=len(feature_cols),
+        feature_names_in=feature_names_in,
+        intercept=model.result.intercept,
+        coef=model.result.beta,
+    )
 
 
 def _prepare_predict(
@@ -787,24 +831,10 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
     ) -> SuperGLMRegressor:
         """Fit the regression model to ``X`` and ``y`` and return ``self``."""
         _validate_regressor_family(self.family)
-        _fit_common(self, X, y, sample_weight, family=self.family)
-
-        # Expose feature types for backward compat
-        from superglm.features.spline import _SplineBase
-
-        self._feature_types = {}
-        for name in self._model._feature_order:
-            spec = self._model._specs[name]
-            if isinstance(spec, _SplineBase):
-                cls_name = type(spec).__name__
-                self._feature_types[name] = (
-                    f"{cls_name}(n_knots={spec.n_knots}, degree={spec.degree})"
-                )
-            elif type(spec).__name__ == "Categorical":
-                self._feature_types[name] = f"Categorical(base={spec.base})"
-            else:
-                self._feature_types[name] = "Numeric()"
-
+        fitted = _fit_common(self, X, y, sample_weight, family=self.family)
+        feature_types = _build_feature_types(fitted.model)
+        _publish_fit(self, fitted)
+        self._feature_types = feature_types
         return self
 
     def predict(self, X) -> NDArray:
@@ -1013,13 +1043,15 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         y = np.asarray(y, dtype=np.float64)
         validate_response(y, Binomial())
 
-        self.classes_ = np.unique(y)
-        if len(self.classes_) < 2:
+        classes = np.unique(y)
+        if len(classes) < 2:
             raise ValueError(
-                f"SuperGLMClassifier requires both classes in y, but got only {self.classes_}."
+                f"SuperGLMClassifier requires both classes in y, but got only {classes}."
             )
 
-        _fit_common(self, X, y, sample_weight, family="binomial")
+        fitted = _fit_common(self, X, y, sample_weight, family="binomial")
+        _publish_fit(self, fitted)
+        self.classes_ = classes
         return self
 
     def predict_proba(self, X) -> NDArray:

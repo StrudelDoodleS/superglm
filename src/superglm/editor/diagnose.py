@@ -110,6 +110,8 @@ _STOP_TEXT = {
     "gradient_unresolved": "the search could not tell the slope of the REML score from zero",
     "derivative_unavailable": "a slope the search needs could not be computed",
     "score_objective_tolerance": "the REML score is flat to within the set tolerance",
+    "mean_space_boundary": "the coefficient fit ended with fitted means at or near the boundary "
+    "of the family's mean space, where the REML score is not defined",
     "mean_space_wall_optimum": "the REML score is lowest where a fitted probability reaches 1, "
     "and the search reached that edge to within the set tolerance",
     "newton_step_tolerance": "the next step would change the smoothing parameters by less than "
@@ -134,7 +136,11 @@ def _stop_text(
     if lss and reason in _LSS_STOP_TEXT:
         return _LSS_STOP_TEXT[reason]
     if ncv and reason == "max_iter":
-        count = f"{rounds} smoothing round{'' if rounds == 1 else 's'}"
+        count = (
+            "its smoothing rounds"
+            if rounds is None
+            else f"{rounds} smoothing round{'' if rounds == 1 else 's'}"
+        )
         return f"it reached its limit of {count} (max_ncv_iter) before settling"
     if ncv:
         return _NCV_STOP_TEXT.get(reason, reason.replace("_", " "))
