@@ -483,11 +483,12 @@ class Arrow(_Blocks):
     def column_totals(self) -> NDArray:
         """The sum of each column."""
         if self.C.dtype == np.float64 and self.C.ndim == 3:
-            totals = np.empty(len(self), dtype=np.float64)
             small_c, large_c = _strip_column_totals(_native(self.C))
-            totals[self.small_indices] = np.sum(self.A, axis=0) + small_c
-            totals[self.structured_indices] = np.sum(self.d, axis=2) + large_c
-            return totals
+            if np.all(np.isfinite(small_c)) and np.all(np.isfinite(large_c)):
+                totals = np.empty(len(self), dtype=np.float64)
+                totals[self.small_indices] = np.sum(self.A, axis=0) + small_c
+                totals[self.structured_indices] = np.sum(self.d, axis=2) + large_c
+                return totals
         totals = np.empty(len(self))
         totals[self.small_indices] = np.sum(self.A, axis=0) + np.sum(self.C, axis=(0, 1))
         totals[self.structured_indices] = np.sum(self.d, axis=2) + np.sum(self.C, axis=2)
@@ -1040,14 +1041,24 @@ class _Factor:
 
     @cached_property
     def inverse(self) -> ArrowInverse:
+        small, large = self.matrix.small_indices, self.matrix.structured_indices
+        q = len(self.border)
+        if q == 0:
+            return ArrowInverse(
+                np.empty((0, 0), dtype=np.float64),
+                np.empty(self.strip.shape, dtype=np.float64),
+                small,
+                large,
+                W=np.empty((len(self.matrix), 0), dtype=np.float64),
+                P=self.whitening.T,
+            )
         triangle, info = scipy.linalg.get_lapack_funcs("potri", (self.border,))(
             self.border, lower=1
         )
         if info:
             raise np.linalg.LinAlgError("inverse of a singular Cholesky factor")
         border = np.tril(triangle) + np.tril(triangle, -1).T
-        small, large = self.matrix.small_indices, self.matrix.structured_indices
-        n_large, q = large.size, len(border)
+        n_large = large.size
         columns = np.empty((len(self.matrix), q))
         root = scipy.linalg.get_lapack_funcs("trtri", (self.border,))(self.border, lower=1)[0].T
         whitened_strip = _times(self._whitening_t, self.strip)
@@ -1147,6 +1158,10 @@ def _equilibrated(matrix: Arrow) -> tuple[NDArray, Arrow, float]:
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         if matrix.C.dtype == np.float64 and matrix.C.ndim == 3 and scale.dtype == np.float64:
             small, large = scale[matrix.small_indices], scale[matrix.structured_indices]
+            if matrix.C.shape != (*large.shape, small.size):
+                raise ValueError(
+                    f"arrow strip shape {matrix.C.shape} does not match ({large.shape}, {small.size})"
+                )
             border = matrix.A / np.outer(small, small)
             d = matrix.d / (large[..., None] * large.T)
             strip, small_c, large_c = _scale_strip_and_abs_totals(
