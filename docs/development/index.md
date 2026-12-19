@@ -7,6 +7,7 @@ repository under [`notes/`](https://github.com/StrudelDoodleS/superglm/tree/mast
 ```{toctree}
 :maxdepth: 1
 
+glossary
 releases
 cost-and-timing
 benchmark-baselines

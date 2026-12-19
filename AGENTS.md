@@ -127,6 +127,47 @@ check's table in its pull request; both run untimed on one core, the smoke fit t
 about 5 s, and each command spends about 2 minutes reading benchboard's history
 ([benchmark baselines](docs/development/benchmark-baselines.md)).
 
+## Vocabulary, docstrings and module headers
+
+Use UK English in new or edited prose, docstrings, module headers and developer
+docs; do not rename existing Python identifiers for spelling. Words with a fixed
+meaning here live in [docs/development/glossary.md](docs/development/glossary.md).
+Use them as defined: disambiguate the four overloaded technical terms (`exact`,
+`weights`, `penalty`, `PIRLS`) and qualify the ordinary words (`cap`, `floor`,
+`ceiling`, `bound`, `window`, `support`, `hold`, `band`) with their noun on
+first use in a module where they name one of the glossary's senses.
+
+Write a docstring for someone who can read the code but has not seen this file.
+Its first sentence says what the function returns, decides or changes (for a
+class, what it is). After that, say only what the body does not show:
+
+- the idea or citation that makes the code obvious once known;
+- the steps, when their order matters, one clause each;
+- what a caller can get wrong: units, coordinates, mutation, preconditions,
+  what `None` means, and what a certificate proves or leaves open.
+
+Omit anything that has nothing to add — most functions need one sentence, and
+none needs boilerplate headings (public API docstrings keep their NumPyDoc
+sections; these rules govern the prose before them). Omit what the signature
+says, how the code came to be this way, benchmark measurements and tuned
+implementation constants (tile sizes, buffer caps, heuristic thresholds: explain
+constants where defined, measurements in tests or pull requests). Preserve
+mathematical contracts and policy thresholds where they define caller behaviour.
+A private name's docstring stays within 12 physical source lines, quote lines
+included (`tests/test_private_docstring_length.py`, which includes enclosing
+private names, excludes standalone dunders and ratchets existing allowlist
+entries — any edited allowlisted docstring updates its recorded count in the
+same commit); as a writing rule, a public function's prose stays within 35 lines
+before any NumPyDoc section. Anything longer belongs in the module header, or
+the function does two things.
+
+Non-trivial modules (more than one entry point, or large files) open with a
+short module docstring: one sentence naming what the module is in glossary
+terms, a brief prose map (up to ~10 lines naming entry points only), and — only
+when there is something to say — plain paragraph leads `Not here:` (for anything
+a reader would plausibly look for in this file) and `Method:` (for published
+derivations and citations). Leave out any part with nothing to say.
+
 ## Performance evidence
 
 Changes to solver logic, REML, numerical kernels, or anything else that can
