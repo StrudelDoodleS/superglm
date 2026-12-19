@@ -44,8 +44,8 @@ class PenaltyCache:
 # Terminal conditions recorded on ``REMLResult.termination_reason``.
 # Includes every live REML search stop (``reml.direct``, ``reml.discrete``,
 # ``reml.convergence``), the post-fit edit marker (``model.fit_state``), and
-# legacy stops still carried by saved models from the retired SCOP engine
-# (``lambda_tolerance``, ``objective_plateau``, ``line_search_stalled``,
+# legacy stops still carried by saved models from retired engines (scalar EFS
+# and SCOP: ``lambda_tolerance``, ``objective_plateau``, ``line_search_stalled``,
 # ``bootstrap_uncertified``).
 type REMLTerminationReason = Literal[
     "active_set_stationary",
@@ -66,6 +66,18 @@ type REMLTerminationReason = Literal[
     "start_objective_tolerance",
 ]
 
+# Stop reasons written by subclass ``NCVResult`` (``ncv.result.StopReason``).
+type _NCVStopReason = Literal[
+    "gradient",
+    "no_smoothing_parameters",
+    "criterion_settled",
+    "max_iter",
+    "line_search",
+    "no_finite_criterion",
+]
+
+type SmoothingTerminationReason = REMLTerminationReason | _NCVStopReason
+
 # Runtime vocabulary matching :type:`REMLTerminationReason` (PEP 695 aliases
 # resolve lazily, so ``get_args`` reads ``__value__``).
 REML_TERMINATION_REASONS: frozenset[str] = frozenset(get_args(REMLTerminationReason.__value__))
@@ -77,7 +89,8 @@ class REMLResult:
 
     A result saved from a model fitted on the retired SCOP engine may also
     carry that engine's legacy fields, such as ``scop_newton_fallback``, which
-    diagnostics read via ``getattr``.
+    diagnostics read via ``getattr``. Subclass :class:`~superglm.ncv.result.NCVResult`
+    stores NCV stop reasons (``ncv.result.STOP_REASONS``) in ``termination_reason``.
     """
 
     lambdas: dict[str, float]  # group_name -> estimated lambda_j
@@ -89,7 +102,7 @@ class REMLResult:
     reml_penalties: list | None = None  # merged PenaltyComponents
     objective_history: list[float] | None = None  # REML objective per outer step
     curvature_source: str | None = None  # retained coefficient-Hessian geometry
-    termination_reason: REMLTerminationReason | None = None  # outer-optimizer terminal condition
+    termination_reason: SmoothingTerminationReason | None = None  # outer-optimiser stop reason
     # The final refit's termination reason when it missed its convergence
     # certificate (``converged`` is then False), else None.
     terminal_refit_termination: str | None = None

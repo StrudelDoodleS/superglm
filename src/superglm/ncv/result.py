@@ -105,8 +105,6 @@ class NCVResult(REMLResult):
     """
 
     criterion: str = "ncv"
-    #: Why the NCV search stopped (or ``"coefficients_revised"`` after a post-fit edit).
-    termination_reason: StopReason | Literal["coefficients_revised"] | None = None
     #: The criterion over the likelihood size of the scored rows.
     criterion_mean: float | None = None
     #: Criterion evaluations, the infeasible ones included.

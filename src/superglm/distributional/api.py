@@ -659,7 +659,7 @@ class SuperLSS:
         solver_config: DenseSolverConfig,
         efs_config: DistributionalEFSConfig | None,
         retain_rows: bool,
-        fit_settings: Mapping[str, Any] | None = None,
+        settings: Mapping[str, Any],
         phase_recorder: FitPhaseRecorder | None = None,
         truncation: BoundPair = None,
         censored: CensoredRows = None,
@@ -699,7 +699,7 @@ class SuperLSS:
                 _input_positions=positions,
             )
         phase_snapshot = window.snapshot()
-        # Only a smoothing search can miss the smoothing; ``fit_reml`` warns this note.
+        # Only a smoothing search can miss the smoothing; warned below after install.
         counts = (
             None if efs_config is None else smoothing_identification_counts(candidate.fit_state)
         )
@@ -712,7 +712,7 @@ class SuperLSS:
         self._model = candidate
         self._fit_phase_snapshot = phase_snapshot
         self._training_frame = training_frame
-        self._fit_settings = fit_settings
+        self._fit_settings = settings
         # A fit whose final curvature fell back, or whose size has rows at the
         # Poisson limit it cannot estimate, records why in result_.warnings and
         # warns the same text, whichever method fitted it.
@@ -846,7 +846,7 @@ class SuperLSS:
                 ),
                 efs_config=None,
                 retain_rows=retain_rows,
-                fit_settings=settings,
+                settings=settings,
                 truncation=truncation,
                 censored=censored,
             )
@@ -1049,7 +1049,7 @@ class SuperLSS:
                     outer=outer,
                 ),
                 retain_rows=retain_rows,
-                fit_settings=settings,
+                settings=settings,
                 phase_recorder=phase_recorder,
                 truncation=truncation,
                 censored=censored,
