@@ -106,8 +106,9 @@ export function selectMetricsDisplay(evidence) {
 
 /**
  * Display state for an open report tab (Validation, Cross-validation, Diagnose).
- * Before this tab's first matching report arrives, `loadingStatus` carries "Loading report..."
- * once and `statusText` stays empty so "Updating report..." belongs only to a report on screen.
+ * Before this tab's first matching report arrives, `reportStatusText` carries "Loading report..."
+ * while loading/updating (and clears to "" on error/stale) while `statusText` stays empty on
+ * loading/updating so "Updating report..." belongs only to a report on screen.
  * @param {EvidenceState} evidence
  * @param {string} activeView
  */
@@ -120,13 +121,15 @@ export function selectReportDisplay(evidence, activeView) {
     : null;
   const payloadMatchesView = payload !== null;
   const display = evidenceDisplay(evidence, REPORT_EVIDENCE_COPY);
-  const loadingStatus = !payloadMatchesView && display.phase !== "error" && display.phase !== "stale"
-    ? "Loading report..."
-    : null;
+  const reportStatusText = payloadMatchesView
+    ? null
+    : display.phase !== "error" && display.phase !== "stale"
+      ? "Loading report..."
+      : "";
   const statusText = !payloadMatchesView && (evidence.status === "updating" || evidence.status === "idle")
     ? ""
     : display.statusText;
-  return { ...display, payload, payloadMatchesView, loadingStatus, statusText };
+  return { ...display, payload, payloadMatchesView, reportStatusText, statusText };
 }
 
 /** @param {unknown} payload @returns {boolean} */
@@ -144,6 +147,41 @@ function payloadLevelDisplay(payload) {
   return "expanded";
 }
 
+const SUMMARY_PLACEHOLDERS = new Set([
+  "Loading summary...",
+  "Updating summary...",
+  "Summary unavailable."
+]);
+const SUMMARY_SUFFIX = /\s*·\s*(?:Updating\.\.\.|Summary may be stale\.)$/;
+
+/**
+ * Strip previously appended freshness suffixes and transient placeholders so
+ * repeated status renders do not chain suffixes.
+ * @param {string | null | undefined} label
+ * @returns {string}
+ */
+function baseSummaryHeading(label) {
+  let heading = (label || "").trim();
+  while (SUMMARY_SUFFIX.test(heading)) heading = heading.replace(SUMMARY_SUFFIX, "").trim();
+  if (!heading || SUMMARY_PLACEHOLDERS.has(heading)) return "Summary";
+  return heading;
+}
+
+/**
+ * @param {string} heading
+ * @param {boolean} clearingForLevelDisplay
+ * @returns {EvidenceCopy}
+ */
+function summaryCopy(heading, clearingForLevelDisplay) {
+  return {
+    loading: "Loading summary...",
+    updating: clearingForLevelDisplay ? "Updating summary..." : `${heading} · Updating...`,
+    stale: `${heading} · Summary may be stale.`,
+    error: "Summary unavailable.",
+    keepCurrentText: true
+  };
+}
+
 /**
  * Display state for the Summary tab, reconciling the evidence's model revision and categorical
  * level display against the active editor state.
@@ -156,7 +194,10 @@ function payloadLevelDisplay(payload) {
  *   retained payload carried over from a prior revision while updating)
  */
 export function selectSummaryDisplay(evidence, { revision, levelDisplay, previous = null }) {
-  const evidenceMatchesRevision = evidence.revision === revision;
+  const isInitialIdle = evidence.status === "idle" &&
+    evidence.revision === null &&
+    evidence.payload === null;
+  const evidenceMatchesRevision = isInitialIdle || evidence.revision === revision;
   const retainedPayloadIsFromPriorRevision = evidence.status === "updating" &&
     previous !== null && previous.revision !== evidence.revision;
   const splicePayload = isSpliceSummaryPayload(evidence.payload);
@@ -188,29 +229,20 @@ export function selectSummaryDisplay(evidence, { revision, levelDisplay, previou
   const emptyErrorText = effectiveEvidence.status === "error" || effectiveEvidence.status === "stale"
     ? effectiveEvidence.error || "Summary unavailable."
     : null;
+  const base = evidenceDisplay(effectiveEvidence, summaryCopy("Summary", clearingForLevelDisplay));
   /**
    * Status wording for `#summaryStatus`, incorporating the rendered heading `label`.
+   * When `emptyFrame` is true and the effective status is `error` or `stale`, returns
+   * `emptyErrorText` directly without appending a stale suffix onto it.
    * @param {string} [label]
+   * @param {boolean} [emptyFrame]
    * @returns {string | null}
    */
-  function statusTextFor(label = "Summary") {
-    if (clearingForLevelDisplay) return "Updating summary...";
-    const heading = label || "Summary";
-    return evidenceDisplay(effectiveEvidence, {
-      loading: "Loading summary...",
-      updating: `${heading} · Updating...`,
-      stale: `${heading} · Summary may be stale.`,
-      error: "Summary unavailable.",
-      keepCurrentText: true
-    }).statusText;
+  function statusTextFor(label = "Summary", emptyFrame = false) {
+    if (emptyFrame && emptyErrorText !== null) return emptyErrorText;
+    const heading = baseSummaryHeading(label);
+    return evidenceDisplay(effectiveEvidence, summaryCopy(heading, clearingForLevelDisplay)).statusText;
   }
-  const base = evidenceDisplay(effectiveEvidence, {
-    loading: "Loading summary...",
-    updating: clearingForLevelDisplay ? "Updating summary..." : "Summary · Updating...",
-    stale: "Summary · Summary may be stale.",
-    error: "Summary unavailable.",
-    keepCurrentText: true
-  });
   return {
     ...base,
     effectiveEvidence,

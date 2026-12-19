@@ -91,15 +91,15 @@ test("selectMetricsDisplay supplies emptyMessage only when stale or error with n
   );
 });
 
-test("selectReportDisplay suppresses duplicate freshness text before a matching report arrives", () => {
+test("selectReportDisplay manages reportStatusText and suppresses duplicate freshness text", () => {
   const initial = selectReportDisplay(ev({ status: "idle" }), "validation");
   assert.equal(initial.payload, null);
-  assert.equal(initial.loadingStatus, "Loading report...");
+  assert.equal(initial.reportStatusText, "Loading report...");
   assert.equal(initial.statusText, "");
 
   const loadingFirst = selectReportDisplay(ev({ status: "updating" }), "validation");
   assert.equal(loadingFirst.busy, true);
-  assert.equal(loadingFirst.loadingStatus, "Loading report...");
+  assert.equal(loadingFirst.reportStatusText, "Loading report...");
   assert.equal(loadingFirst.statusText, "");
 
   const wrongReport = selectReportDisplay(
@@ -107,7 +107,7 @@ test("selectReportDisplay suppresses duplicate freshness text before a matching 
     "validation"
   );
   assert.equal(wrongReport.payloadMatchesView, false);
-  assert.equal(wrongReport.loadingStatus, "Loading report...");
+  assert.equal(wrongReport.reportStatusText, "Loading report...");
   assert.equal(wrongReport.statusText, "");
 
   const updatingShown = selectReportDisplay(
@@ -115,19 +115,36 @@ test("selectReportDisplay suppresses duplicate freshness text before a matching 
     "validation"
   );
   assert.equal(updatingShown.payloadMatchesView, true);
-  assert.equal(updatingShown.loadingStatus, null);
+  assert.equal(updatingShown.reportStatusText, null);
   assert.equal(updatingShown.statusText, "Updating report...");
 
   const failedEmpty = selectReportDisplay(
     ev({ status: "error", error: "Validation failed." }),
     "validation"
   );
-  assert.equal(failedEmpty.loadingStatus, null);
+  assert.equal(failedEmpty.reportStatusText, "");
   assert.equal(failedEmpty.retryable, true);
   assert.equal(failedEmpty.statusText, "Validation failed.");
+
+  const staleEmpty = selectReportDisplay(ev({ status: "stale" }), "validation");
+  assert.equal(staleEmpty.reportStatusText, "");
+  assert.equal(staleEmpty.retryable, true);
+  assert.equal(staleEmpty.statusText, "Report may be stale.");
 });
 
-test("selectSummaryDisplay reconciles revision mismatch, prior-revision updating and level display", () => {
+test("selectSummaryDisplay keeps never-asked idle summary in loading state without retrying", () => {
+  for (const revision of [0, undefined]) {
+    const initial = selectSummaryDisplay(ev(), { revision, levelDisplay: "expanded" });
+    assert.equal(initial.phase, "loading");
+    assert.equal(initial.freshness, "idle");
+    assert.equal(initial.busy, false);
+    assert.equal(initial.retryable, false);
+    assert.equal(initial.emptyErrorText, null);
+    assert.equal(initial.statusTextFor("Loading summary...", true), "Loading summary...");
+  }
+});
+
+test("selectSummaryDisplay reconciles revision mismatch, prior-revision updating, level display and status suffixes", () => {
   const expandedPayload = { available: true, level_display: "expanded" };
   const splicePayload = { kind: "splice", available: true };
 
@@ -139,6 +156,7 @@ test("selectSummaryDisplay reconciles revision mismatch, prior-revision updating
   assert.equal(current.bodyAction, "render_summary");
   assert.strictEqual(current.payload, expandedPayload);
   assert.equal(current.freshness, "current");
+  assert.equal(current.emptyErrorText, null);
   assert.equal(current.statusTextFor("In-force summary"), null);
 
   // A revision mismatch marks the summary stale with no payload to re-render and clears stale error text.
@@ -150,9 +168,12 @@ test("selectSummaryDisplay reconciles revision mismatch, prior-revision updating
   assert.equal(mismatch.payload, null);
   assert.equal(mismatch.freshness, "stale");
   assert.equal(mismatch.retryable, true);
+  assert.equal(mismatch.emptyErrorText, "Summary unavailable.");
   assert.equal(mismatch.statusTextFor("In-force summary"), "In-force summary · Summary may be stale.");
+  assert.equal(mismatch.statusTextFor("Summary", true), "Summary unavailable.");
 
-  // While updating after a revision bump, the retained payload from the prior revision is not re-rendered.
+  // While updating after a revision bump, the retained payload from the prior revision is not re-rendered,
+  // and previously appended stale suffixes or placeholders are stripped instead of chained.
   const updatingNewRev = selectSummaryDisplay(
     ev({ status: "updating", revision: 3, payload: expandedPayload }),
     {
@@ -164,7 +185,12 @@ test("selectSummaryDisplay reconciles revision mismatch, prior-revision updating
   assert.equal(updatingNewRev.bodyAction, "retain");
   assert.equal(updatingNewRev.payload, null);
   assert.equal(updatingNewRev.busy, true);
-  assert.equal(updatingNewRev.statusTextFor("In-force summary"), "In-force summary · Updating...");
+  assert.equal(updatingNewRev.emptyErrorText, null);
+  assert.equal(
+    updatingNewRev.statusTextFor("In-force summary · Summary may be stale."),
+    "In-force summary · Updating..."
+  );
+  assert.equal(updatingNewRev.statusTextFor("Loading summary..."), "Summary · Updating...");
 
   // Switching level display while updating clears the body and shows a single updating line.
   const switchingLevel = selectSummaryDisplay(
@@ -184,7 +210,9 @@ test("selectSummaryDisplay reconciles revision mismatch, prior-revision updating
   assert.equal(failedGrouped.bodyAction, "retain");
   assert.equal(failedGrouped.freshness, "stale");
   assert.equal(failedGrouped.retryable, true);
+  assert.equal(failedGrouped.emptyErrorText, "Grouped summary unavailable.");
   assert.equal(failedGrouped.statusTextFor("Summary"), "Grouped summary unavailable.");
+  assert.equal(failedGrouped.statusTextFor("Summary", true), "Grouped summary unavailable.");
 
   // A splice summary ignores levelDisplay because it has no coefficient rows.
   const splice = selectSummaryDisplay(

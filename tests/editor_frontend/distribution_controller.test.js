@@ -138,7 +138,7 @@ test("the lifecycle table names every state and event of the distribution panel"
   assert.equal(DISTRIBUTION_PANEL.initial, "idle");
 });
 
-test("every move lands where the table says, and unlisted moves change nothing", () => {
+test("every move lands where the table says, preserves field invariants, and unlisted moves change nothing", () => {
   for (const status of DISTRIBUTION_PANEL.states) {
     const events = eventsFor(status);
     for (const type of DISTRIBUTION_PANEL.events) {
@@ -147,8 +147,27 @@ test("every move lands where the table says, and unlisted moves change nothing",
       const target = DISTRIBUTION_PANEL.next(status, type);
       if (target === null) {
         assert.strictEqual(after, before, `${status} takes no ${type}`);
-      } else {
-        assert.equal(after.status, target, `${status} --${type}--> ${target}`);
+        continue;
+      }
+      assert.equal(after.status, target, `${status} --${type}--> ${target}`);
+      if (type === "hide") {
+        assert.equal(after.preview, null);
+        assert.equal(after.message, null);
+        assert.equal(after.retry, false);
+        assert.equal(after.sequence, before.sequence + 1);
+      } else if (type === "cache" || type === "answer") {
+        assert.notEqual(after.payload, null);
+        assert.equal(after.preview, null);
+        assert.equal(after.message, null);
+        assert.equal(after.retry, false);
+      } else if (type === "fail") {
+        assert.equal(after.payload, null);
+        assert.equal(after.payloadRequest, null);
+        assert.equal(after.preview, null);
+        assert.equal(after.message, DISTRIBUTION_FAILED);
+        assert.equal(after.retry, true);
+      } else if (type === "endPreview") {
+        assert.equal(after.preview, null);
       }
     }
   }
@@ -292,10 +311,16 @@ test("a failed request over a drawn panel forces a redraw when returning to a ca
 
   await h.controller.sync(req({ term: "scale:region" }));
   assert.equal(h.controller.state().status, "failed");
+  assert.equal(h.controller.state().payload, null);
   assert.equal(h.controller.surface(), "message");
   const lastMsg = h.messages.at(-1);
   assert.equal(lastMsg?.message, DISTRIBUTION_FAILED);
   assert.equal(typeof lastMsg?.onRetry, "function");
+
+  // An unrelated workspace render while failed must not redraw the prior panel over the error.
+  h.controller.render();
+  assert.equal(h.draws.length, 1);
+  assert.equal(h.controller.surface(), "message");
 
   // Going back to the cached age feature at the same width and theme MUST redraw over the message.
   await h.controller.sync(req({ term: "scale:age" }));
@@ -343,17 +368,26 @@ test("a late reply for an overtaken sequence is dropped and never pollutes the n
   const resolvers = [];
   const oldAge = panelFixture("age");
   const newAge = panelFixture("age");
+  const newRegion = panelFixture("region");
   const h = makeHarness(() => new Promise((resolve) => { resolvers.push(resolve); }));
 
   h.controller.setInView(true);
-  const first = h.controller.sync(req({ revision: 0 }));
-  const second = h.controller.sync(req({ revision: 1 }));
+  const first = h.controller.sync(req({ term: "scale:age", revision: 0 }));
+  const second = h.controller.sync(req({ term: "scale:age", revision: 1 }));
   resolvers[1](newAge);
   await second;
   resolvers[0](oldAge);
   await first;
 
   assert.strictEqual(h.controller.state().payload, newAge);
+  assert.strictEqual(h.draws.at(-1)?.panel, newAge);
+
+  // Switch away and back within revision 1 to confirm the cache still serves newAge, not oldAge.
+  const third = h.controller.sync(req({ term: "scale:region", revision: 1 }));
+  resolvers[2](newRegion);
+  await third;
+  await h.controller.sync(req({ term: "scale:age", revision: 1 }));
+  assert.equal(resolvers.length, 3, "returning to scale:age is served from cache");
   assert.strictEqual(h.draws.at(-1)?.panel, newAge);
 });
 
@@ -396,6 +430,12 @@ test("below-the-fold deferral waits for scroll into view for both requests and r
   h.flushFrames();
   assert.equal(h.draws.length, 3);
   assert.equal(h.draws[2].width, 640);
+
+  // Switching to a hidden tab reports clientWidth 0; setWidth(0) preserves the measured width and skips redraws.
+  h.controller.setWidth(0);
+  assert.equal(h.draws.length, 3);
+  h.controller.setWidth(640);
+  assert.equal(h.draws.length, 3);
 });
 
 test("drag preview draws on frame, cancels back to edited, and stays frozen during a refetch", async () => {
@@ -427,6 +467,26 @@ test("drag preview draws on frame, cancels back to edited, and stays frozen duri
   h.controller.endPreview(r0);
   assert.equal(h.draws.at(-1)?.etaSet, "edited");
 
+  // Out-of-view drag frames are ignored, and switching to a cached feature clears any active preview.
+  h.controller.setInView(false);
+  h.controller.preview(r0, "scale:age", committed, dragged1);
+  assert.equal(h.controller.state().preview, null);
+  assert.equal(h.frames.length, 0);
+  h.controller.setInView(true);
+
+  const region0 = panelFixture("region");
+  const loadRegion = h.controller.sync(req({ term: "scale:region", revision: 0 }));
+  resolvers[1](region0);
+  await loadRegion;
+  await h.controller.sync(r0);
+  h.controller.preview(r0, "scale:age", committed, dragged1);
+  h.flushFrames();
+  assert.notEqual(h.controller.state().preview, null);
+  await h.controller.sync(req({ term: "scale:region", revision: 0 }));
+  assert.equal(h.controller.state().preview, null);
+  assert.equal(h.draws.at(-1)?.etaSet, "edited");
+  await h.controller.sync(r0);
+
   // Dragging, committing (starting refetch r1), and starting a second drag mid-refetch keeps preview1.
   h.controller.preview(r0, "scale:age", committed, dragged1);
   h.flushFrames();
@@ -437,7 +497,7 @@ test("drag preview draws on frame, cancels back to edited, and stays frozen duri
   h.flushFrames();
   assert.deepEqual(h.controller.state().preview, preview1, "second drag mid-refetch leaves preview untouched");
 
-  resolvers[1](age1);
+  resolvers[2](age1);
   await load1;
   assert.equal(h.controller.state().status, "ready");
   assert.equal(h.controller.state().preview, null);

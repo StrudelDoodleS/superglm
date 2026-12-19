@@ -383,8 +383,8 @@ export function createDistributionController({
       return;
     }
     const panel = /** @type {AnyPanel} */ (response);
-    replies.set(request.term, panel);
     if (move({ type: "answer", sequence, payload: panel, request })) {
+      replies.set(request.term, panel);
       line ??= defaultLineState(panel);
       render();
     }
@@ -415,9 +415,9 @@ export function createDistributionController({
     if (move({ type: "endPreview" })) render();
   }
 
-  /** Update the measured panel width and redraw when it changes. @param {number} nextWidth */
+  /** Update the measured positive panel width and redraw when it changes. @param {number} nextWidth */
   function setWidth(nextWidth) {
-    if (nextWidth === width) return;
+    if (!(nextWidth > 0) || nextWidth === width) return;
     width = nextWidth;
     render();
   }

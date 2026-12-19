@@ -1950,7 +1950,9 @@ function renderRisk() {
   const want = selectRiskWant(store.getState());
   if (!want.active) return;
   const view = riskController.view();
-  if (view.reply) distributionController.seedLine(defaultRiskLine(view.reply));
+  if (view.reply && distributionController.line() === null) {
+    distributionController.seedLine(defaultRiskLine(view.reply));
+  }
   try {
     renderRiskPanel(
       riskPanel,
@@ -2354,9 +2356,9 @@ function renderReportEvidence(evidence, activeView) {
   } else {
     reportTitle.textContent = title;
     reportFrame.innerHTML = "";
-  }
-  if (display.loadingStatus !== null) {
-    reportStatus.textContent = display.loadingStatus;
+    if (display.reportStatusText !== null) {
+      reportStatus.textContent = display.reportStatusText;
+    }
   }
   applyEvidenceFreshness(display, reportFreshness, reportRetry);
 }
@@ -2385,12 +2387,11 @@ function renderSummaryEvidence(evidence, previous = null) {
     // The splice summary held on screen while its answer is out of date: its
     // share arrow is redrawn for the model now in force, never left saying "now".
     renderSpliceSummary(spliceSummaryPayload);
-  } else if (summaryFrame.innerHTML.trim().length === 0 && display.emptyErrorText !== null) {
-    summaryStatus.textContent = display.emptyErrorText;
   }
+  const emptyFrame = summaryFrame.innerHTML.trim().length === 0;
   const summaryLabel = summaryStatus.textContent || "Summary";
   applyEvidenceFreshness(
-    { ...display, statusText: display.statusTextFor(summaryLabel) },
+    { ...display, statusText: display.statusTextFor(summaryLabel, emptyFrame) },
     summaryStatus,
     summaryRetry
   );
