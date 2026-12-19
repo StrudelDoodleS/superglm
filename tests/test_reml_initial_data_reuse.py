@@ -615,15 +615,27 @@ def test_gaussian_identity_initial_data_is_reused_across_penalties_without_final
     assert len(builds) == (4 if kind == "custom_categorical" else 3)
 
 
-@pytest.mark.parametrize("n, expected_builds", [(900, 3), (6000, 2)])
+@pytest.mark.parametrize(
+    "n, expected_builds, with_weights_offset",
+    [(900, 3, False), (900, 3, True), (6000, 2, False)],
+)
 def test_gaussian_identity_reml_reuses_within_optimizer_and_keeps_fresh_final_validation_build(
-    monkeypatch, n, expected_builds
+    monkeypatch, n, expected_builds, with_weights_offset
 ):
     rng = np.random.default_rng(77)
     x = np.round(rng.uniform(-1.0, 1.0, size=n), 2)
     z = rng.uniform(-1.0, 1.0, size=n)
     level = rng.choice(list("abcd"), size=n)
-    y = 1.2 + np.sin(3.0 * x) + 0.4 * z**2 + 0.3 * (level == "b") + rng.normal(scale=0.35, size=n)
+    offset = rng.normal(scale=0.25, size=n) if with_weights_offset else None
+    sample_weight = rng.uniform(0.4, 2.2, size=n) if with_weights_offset else None
+    y = (
+        1.2
+        + np.sin(3.0 * x)
+        + 0.4 * z**2
+        + 0.3 * (level == "b")
+        + (0.0 if offset is None else offset)
+        + rng.normal(scale=0.35, size=n)
+    )
     frame = pd.DataFrame({"x": x, "z": z, "level": level})
 
     reused_builds = []
@@ -641,14 +653,15 @@ def test_gaussian_identity_reml_reuses_within_optimizer_and_keeps_fresh_final_va
         discrete=False,
         features={"x": Spline(n_knots=6), "z": Spline(n_knots=6), "level": Categorical()},
     )
-    model.fit_reml(frame, y)
+    model.fit_reml(frame, y, sample_weight=sample_weight, offset=offset)
 
     # For n=6000 (n*p >= 100k, raw-moment centering accepted on Fit 1): 1 optimizer build +
     # 1 fresh final validation build = 2. For n=900 (raw-moment declines below cell cutoff and
     # flips raw_moment_eligible None -> False on Fit 1): Fit 2 builds once under False, Fits 3+
     # hit, plus 1 fresh final validation build = 3.
     assert model._reml_result.n_reml_iter >= 2
-    assert len(reused_builds) == expected_builds
+    full_reused_builds = [s for s in reused_builds if s.data_gram.shape[0] > 0]
+    assert len(full_reused_builds) == expected_builds
 
     # Compare bitwise against a run with _InitialDataReuse disabled in direct REML.
     fresh_builds = []
@@ -666,7 +679,7 @@ def test_gaussian_identity_reml_reuses_within_optimizer_and_keeps_fresh_final_va
         discrete=False,
         features={"x": Spline(n_knots=6), "z": Spline(n_knots=6), "level": Categorical()},
     )
-    baseline.fit_reml(frame, y)
+    baseline.fit_reml(frame, y, sample_weight=sample_weight, offset=offset)
 
     assert len(fresh_builds) > 3
     assert model._reml_result.n_reml_iter == baseline._reml_result.n_reml_iter
@@ -675,13 +688,15 @@ def test_gaussian_identity_reml_reuses_within_optimizer_and_keeps_fresh_final_va
     assert model.result.effective_df == baseline.result.effective_df
     assert model._reml_result.lambdas == baseline._reml_result.lambdas
     np.testing.assert_array_equal(model.result.beta, baseline.result.beta)
-    np.testing.assert_array_equal(model.predict(frame), baseline.predict(frame))
+    np.testing.assert_array_equal(
+        model.predict(frame, offset=offset), baseline.predict(frame, offset=offset)
+    )
     assert str(model.summary()) == str(baseline.summary())
 
 
 def test_gaussian_identity_reused_hit_propagates_only_negative_raw_moment_policy(monkeypatch):
-    # Huge mean shift triggers raw-moment rejection (raw_moment_eligible: None -> False).
-    n = 15_000
+    # n * p = 110_000 >= 100_000 so try_raw_moment_centering runs and rejects on cancellation.
+    n = 55_000
     x = 1e6 + np.linspace(-1.0, 1.0, n)
     col = sparse.csr_matrix(np.column_stack([x, x - np.mean(x)]))
     dm = DesignMatrix([SparseSSPGroupMatrix(col, np.eye(2))], n=n, p=2)
@@ -975,3 +990,91 @@ def test_gaussian_identity_non_interned_weight_semantics_reuses_same_contract(mo
         )
     # Fit 1 builds, Fit 2 hits despite distinct string object, Fit 3 misses on changed contract.
     assert len(builds) == 2
+
+
+def test_gaussian_identity_reused_hit_normalizes_and_validates_penalty(monkeypatch):
+    """A Gaussian cache hit converts non-float64 ``S_override`` (e.g. ``int8`` ``[[100]]``,
+    which would overflow on ``penalty + penalty.T``) and rejects bad shapes like a fresh build."""
+    dm = DesignMatrix([DenseGroupMatrix(np.array([[-1.0], [0.0], [1.0]]))], n=3, p=1)
+    groups = [GroupSlice(name="x", start=0, end=1)]
+    y = np.array([-0.5, 0.2, 1.1])
+    weights = np.ones(3)
+    family, link = Gaussian(), IdentityLink()
+    owner = centered_system._InitialDataReuse()
+
+    builds = []
+    original = irls_direct.build_centered_system
+
+    def counted(**kwargs):
+        result = original(**kwargs)
+        builds.append(result)
+        return result
+
+    monkeypatch.setattr(irls_direct, "build_centered_system", counted)
+
+    # Fit 1 populates owner.
+    irls_direct.fit_irls_direct(
+        X=dm,
+        y=y,
+        weights=weights,
+        family=family,
+        link=link,
+        groups=groups,
+        lambda2=1.0,
+        S_override=np.array([[1.0]]),
+        direct_solve="gram",
+        weight_semantics="prior",
+        _initial_data_reuse=owner,
+    )
+    assert len(builds) == 1
+
+    # Fit 2 hits owner with an int8 penalty that wraps if symmetrized before float64 conversion.
+    int8_penalty = np.array([[100]], dtype=np.int8)
+    reused, reused_inv, _ = irls_direct.fit_irls_direct(
+        X=dm,
+        y=y,
+        weights=weights,
+        family=family,
+        link=link,
+        groups=groups,
+        lambda2=100.0,
+        S_override=int8_penalty,
+        direct_solve="gram",
+        return_xtwx=True,
+        weight_semantics="prior",
+        _initial_data_reuse=owner,
+    )
+    fresh, fresh_inv, _ = irls_direct.fit_irls_direct(
+        X=dm,
+        y=y,
+        weights=weights,
+        family=family,
+        link=link,
+        groups=groups,
+        lambda2=100.0,
+        S_override=int8_penalty,
+        direct_solve="gram",
+        return_xtwx=True,
+        weight_semantics="prior",
+        _initial_data_reuse=None,
+    )
+    assert len(builds) == 2  # 1 initial + 1 fresh reference (Fit 2 was a cache hit)
+    np.testing.assert_array_equal(reused.beta, fresh.beta)
+    assert reused.intercept == fresh.intercept
+    np.testing.assert_array_equal(reused_inv, fresh_inv)
+
+    # Fit 3 hits owner with a bad penalty shape and must raise ValueError just like a fresh build.
+    with pytest.raises(ValueError):
+        irls_direct.fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=weights,
+            family=family,
+            link=link,
+            groups=groups,
+            lambda2=1.0,
+            S_override=np.eye(2),
+            direct_solve="gram",
+            weight_semantics="prior",
+            _initial_data_reuse=owner,
+        )

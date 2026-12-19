@@ -3004,10 +3004,11 @@ class _BlockWeightCache:
     """Per-block-assembly cache for weighted discrete summaries.
 
     A pooled assembly gives each worker a view (:meth:`worker_view`) that shares
-    entries via :class:`_SharedEntries` and owns its scratch. Weighted entries
-    key on their weights' identity. ``factors`` shares fixed-factor products
-    (:class:`PassFactors`), ``tables`` (:meth:`PassTables.add`) keeps reserved
-    pair tables, and ``hist_retention`` (:class:`_HistRetention`) skips storing
+    entries via :class:`_SharedEntries` and owns its scratch, so no array is
+    written by two workers. Weighted entries key on their weights' identity.
+    ``factors`` shares fixed-factor products (:class:`PassFactors`), ``tables``
+    (:meth:`PassTables.add`) keeps reserved pair tables, each written by its own
+    task, and ``hist_retention`` (:class:`_HistRetention`) skips storing
     single-consumer 2D histograms; views for new weights keep no tables.
     """
 

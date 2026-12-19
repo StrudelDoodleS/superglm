@@ -1706,9 +1706,10 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             FREQUENCY_WEIGHTS: FREQUENCY_WEIGHTS,
             CASE_WEIGHTS: CASE_WEIGHTS,
         }.get(self.weight_semantics, self.weight_semantics)
-        # An entry compares these objects by identity, and holds them for the owner's run. A new
-        # design or replaced group matrix cannot consume an entry from the previous coordinates;
-        # the weights and response an entry serves are compared bit for bit (``_SystemData``).
+        # An entry compares these objects by identity, and holds them for the owner's run. It
+        # relies on the synchronous fixed-coordinate optimizer contract (in-place edits to a
+        # group's underlying arrays are outside the contract, matching ``_FisherDataReuse``); a
+        # new design or replaced group matrix misses, and weights/response compare bit for bit.
         self._initial_data_key = (
             (
                 dm,
@@ -1746,12 +1747,15 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         self._initial_data_pending = False
         before = replace(_tabmat_centering_state) if reuse is not None else None
         if initial:
+            penalty = np.asarray(self.S, dtype=float)
+            if penalty.shape != (self.dm.p, self.dm.p):
+                raise ValueError("penalty must have shape (p, p)")
             reused = reuse.take(
                 self._initial_data_key,
                 W_current,
                 z_off_current,
                 _tabmat_centering_state,
-                np.asarray(self.S),
+                penalty,
             )
             if reused is not None:
                 system = replace(reused, penalty_rows=self.penalty_rows)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -45,12 +47,14 @@ def _support_group(
 
 def _track_hist2d(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     stats = {"calls": 0, "max_live_entries": 0}
+    lock = threading.Lock()
     original = algebra._BlockWeightCache.disc_disc_hist
 
     def tracked(self, idx_a, idx_b, W, n_a, n_b):
-        stats["calls"] += 1
         result = original(self, idx_a, idx_b, W, n_a, n_b)
-        stats["max_live_entries"] = max(stats["max_live_entries"], len(self._hist2d))
+        with lock:
+            stats["calls"] += 1
+            stats["max_live_entries"] = max(stats["max_live_entries"], len(self._hist2d))
         return result
 
     monkeypatch.setattr(algebra._BlockWeightCache, "disc_disc_hist", tracked)
@@ -140,7 +144,8 @@ def test_mixed_shared_and_distinct_producers_retains_only_shared_pairs(
     monkeypatch: pytest.MonkeyPatch, workers: int
 ) -> None:
     rng = np.random.default_rng(1002)
-    n = 500
+    # Large enough for total task cost to exceed _TINY_COST so workers=2 actually pools.
+    n = 15_000
     shared_idx = rng.integers(0, 19, size=n, dtype=np.intp)
     # g0 and g1 share shared_idx:
     # - (g0, g1) is the sole cross pair for (shared_idx, shared_idx) -> single-consumer, not retained.
@@ -163,6 +168,7 @@ def test_mixed_shared_and_distinct_producers_retains_only_shared_pairs(
 
     _assert_bitwise(actual.gram, expected.gram)
     _assert_bitwise(actual.xtw, expected.xtw)
+    assert profile.get("block_pool_workers", 1) == workers
     assert stats["calls"] == 6
     assert profile["block_hist2d_builds"] == 4
     assert profile["block_hist2d_reuses"] == 2
@@ -308,8 +314,8 @@ def test_tensor_own_margin_grids_retained_while_unrelated_pairs_release(
     _assert_bitwise(actual.xt_rhs[0], expected.xt_rhs[0])
     # Only the tensor's (idx1, idx2) grids (W and Wz) enter _hist2d; the 5 unrelated
     # disc-disc pairs (main1/main2/main3/main4) stay out of _hist2d.
-    assert stats["max_live_entries"] <= 2
-    assert profile["block_hist2d_reuses"] >= 2
+    assert stats["max_live_entries"] == 2
+    assert profile["block_hist2d_reuses"] == 2
 
 
 def test_custom_subclass_and_mismatched_n_bins_fall_back_to_full_retention(
