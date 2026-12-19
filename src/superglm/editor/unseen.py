@@ -116,8 +116,7 @@ def set_unseen(session: EditorSession, term: str, policy: Any) -> UnseenChoice |
         model_after=model_with_unseen(before, term, policy),
     )
     session._note_copy_of(record.model_after, before, term, policy)
-    session.history.append(record)
-    session._end_redo()
+    session._timeline.record_edit(record)
     session.model = record.model_after
     session._advance_model_revision()
     return record
