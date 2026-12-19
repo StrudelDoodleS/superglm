@@ -680,6 +680,12 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
         """
         return self.predictor_rows(y, plan, links, shared_last=False)
 
+    def predictor_fourth_rows(self, y: NDArray, plan: FamilyLikelihoodPlan, links: Sequence[Link]):
+        """Compiled fourth derivatives in predictor coordinates for a Hessian pass: the same
+        rows, where :meth:`predictor_rows` gives any.
+        """
+        return self.predictor_rows(y, plan, links, shared_last=False)
+
     def predictor_curvature_directional_derivative(
         self,
         y: NDArray,

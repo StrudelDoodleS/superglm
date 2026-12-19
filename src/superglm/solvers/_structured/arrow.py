@@ -49,6 +49,7 @@ import scipy.linalg
 import scipy.sparse
 from numpy.typing import NDArray
 
+from superglm._parallel import pooled_for
 from superglm._row_arrays import frozen
 from superglm.solvers.rank import (
     SHARED_RANK_POLICY,
@@ -475,14 +476,28 @@ class ArrowInverse(_Blocks):
         + tr(W' A_k W W' A_l W)``, each an inner product of something of ``A_k``'s and the same
         of ``A_l``'s.
         """
-        parts = []
-        for matrix in matrices:
+        count = len(matrices)
+        if not count:
+            return np.zeros((0, 0), dtype=np.float64)
+        n_own = self.P.size
+        n_beside = self.P.shape[0] * self.P.shape[1] * self.W.shape[1]
+        n_inner = self.W.shape[1] * self.W.shape[1]
+        held = np.empty((count, n_own + n_beside + n_inner), dtype=np.float64)
+        sqrt2 = np.sqrt(2.0)
+
+        def fill(index: int) -> None:
+            matrix = matrices[index]
             image = matrix @ self.W
             own = _times(self.P.T, _times(matrix.d, self.P))
-            beside = np.sqrt(2.0) * _times(self.P.T, image[self.structured_indices])
+            beside = sqrt2 * _times(self.P.T, image[self.structured_indices])
             inner = self.W.T @ image
-            parts.append(np.concatenate((own.ravel(), beside.ravel(), inner.ravel())))
-        held = np.array(parts)
+            row = held[index]
+            row[:n_own] = own.ravel()
+            row[n_own : n_own + n_beside] = beside.ravel()
+            row[n_own + n_beside :] = inner.ravel()
+
+        item_bytes = 8 * (self.W.size + n_own + 2 * n_beside + n_inner)
+        pooled_for(fill, list(range(count)), item_bytes, long_items=True)
         return held @ held.T
 
     def relative_norm(self, matrix: Arrow) -> float:
