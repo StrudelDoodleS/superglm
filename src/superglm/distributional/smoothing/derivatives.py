@@ -458,34 +458,61 @@ def _binned_crosses(
     batch = max(1, min(count, resolve_max_memory() // 4 // (8 * n_observations * len(first))))
     factors = PassFactors()
 
-    def row_weights(k: int) -> NDArray[np.float64]:
+    def row_weights(
+        k: int, eta: NDArray[np.float64] | None = None, local: int = 0
+    ) -> NDArray[np.float64]:
         """Direction ``k``'s ``V_k``, packed."""
         weights = np.zeros((n_channels, n_observations), dtype=np.float64)
         for q, derivative in enumerate(first):
-            rows = tables.row_products(q, directions[slices[q], k : k + 1])
-            with np.errstate(over="ignore", invalid="ignore"):
-                weights += derivative.T * rows(slice(0, n_observations))[:, 0]
+            if eta is not None:
+                column = eta[q, :, local : local + 1]
+                with np.errstate(over="ignore", invalid="ignore"):
+                    weights += (derivative * column).T
+            else:
+                rows = tables.row_products(q, directions[slices[q], k : k + 1])
+                with np.errstate(over="ignore", invalid="ignore"):
+                    weights += derivative.T * rows(slice(0, n_observations))[:, 0]
         if not np.all(np.isfinite(weights)):
             raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
         return weights
 
+    kept_levels: NDArray[np.float64] | None = None
     if levels:
-        arrows = [joint_curvature(layout, row_weights(k), levels, factors) for k in range(count)]
-        if all(arrow is not None for arrow in arrows):
-            kept = tables.direction_rows(directions, slices) if batch == count else None
-            return arrows, kept, None if beside is None else beside()
+        arrows: list[Matrix] = []
+        ok = True
+        for start in range(0, count, batch):
+            stop = min(start + batch, count)
+            eta = tables.direction_rows(directions[:, start:stop], slices)
+            if stop - start == count:
+                kept_levels = eta
+            for k in range(start, stop):
+                arrow = joint_curvature(layout, row_weights(k, eta, k - start), levels, factors)
+                if arrow is None:
+                    ok = False
+                    break
+                arrows.append(arrow)
+            if not ok:
+                break
+        if ok:
+            return arrows, kept_levels, None if beside is None else beside()
     crosses = np.empty((count, width, width), dtype=np.float64)
     if stacked is None:
         stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
 
-    def grouped(k: int) -> NDArray[np.float64]:
+    def grouped(
+        k: int, eta: NDArray[np.float64] | None = None, local: int = 0
+    ) -> NDArray[np.float64]:
         """Direction ``k``'s ``X' V_k X`` on the group route."""
-        return grouped_curvature(layout, row_weights(k), factors=factors)
+        return grouped_curvature(layout, row_weights(k, eta, local), factors=factors)
 
     kept, value, pending = None, None, beside
     for start in range(0, count, batch):
         stop = min(start + batch, count)
-        eta = tables.direction_rows(directions[:, start:stop], slices)
+        eta = (
+            kept_levels
+            if kept_levels is not None and start == 0 and stop == count
+            else tables.direction_rows(directions[:, start:stop], slices)
+        )
         section = None if eta is None else tables.cross_jobs(stacked, eta, slices, width)
         block = None
         if section is not None:
@@ -496,7 +523,7 @@ def _binned_crosses(
                 value, pending = pending(_Section(jobs, job_bytes, CROSS_KERNELS)), None
             block = finish()
         if block is None:
-            block = np.stack([grouped(k) for k in range(start, stop)])
+            block = np.stack([grouped(k, eta, k - start) for k in range(start, stop)])
         crosses[start:stop] = block
         if stop - start == count:
             kept = eta
@@ -1127,6 +1154,76 @@ def _analytic_first_derivative(
     return cast("_AnalyticFirst | None", _beside(family, work, section, links))
 
 
+def _compiled_fourth_rows(
+    family: DistributionalFamily, y: NDArray, links: tuple, likelihood_plan: FamilyLikelihoodPlan
+) -> object | None:
+    """The family's compiled fourth-derivative rows for these links, or None.
+
+    Only a built-in family's own class, checked before its hook is read: a subclass may
+    override the derivatives they compute.
+    """
+    if type(family) not in _BUILTIN_FAMILIES:
+        return None
+    hook = getattr(family, "predictor_fourth_rows", None)
+    return None if hook is None else hook(y, likelihood_plan, links)
+
+
+def _compiled_second_derivative(
+    rows, eta: NDArray[np.float64], section: _Section
+) -> (
+    tuple[
+        dict[tuple[int, int], NDArray[np.float64]],
+        dict[tuple[int, int], NDArray[np.float64]],
+    ]
+    | None
+):
+    """Every axis pair's second derivative from compiled rows, or None where a row declines.
+
+    Mirrors :func:`_compiled_first_derivative`: blocks of ``_THIRD_ROW_BLOCK`` rows run beside
+    ``section``'s jobs on the fit's crew, and each row writes only its own outputs.
+    """
+    n_observations, k_parameters = eta.shape
+    pairs = [(q, r) for q in range(k_parameters) for r in range(q, k_parameters)]
+    channels = len(pairs)
+    values = row_array(channels, n_observations, channels)
+    certificates = [_no_error(values[index]) for index in range(channels)]
+    certified = getattr(rows, "fourth_certified", None)
+    planes = row_array(channels, n_observations if certified is not None else 0)
+    error = None
+    if certified is not None:
+        pair_index, channel = certified
+        certificates[pair_index], error = planes.T, planes[channel]
+    try:
+        evaluate = rows.fourth_blocks(eta, values, error)
+    except _REFUSALS:
+        _beside(None, None, section)
+        return None
+    declined = [False]
+
+    def block(start: int) -> None:
+        if declined[0]:
+            return
+        stop = min(start + _THIRD_ROW_BLOCK, n_observations)
+        planes[:, start:stop] = 0.0
+        try:
+            completed = evaluate(start, stop)
+        except _REFUSALS:
+            completed = False
+        if not completed:
+            declined[0] = True
+
+    blocks = [partial(block, start) for start in range(0, n_observations, _THIRD_ROW_BLOCK)]
+    items = [*blocks[:1], *section.jobs, *blocks[1:]]
+    kernels = (*(section.kernels if section.jobs else ()), *rows.fourth_kernels)
+    pooled_for(_call, items, max(section.job_bytes, 1 << 12), kernels=kernels)
+    if declined[0]:
+        return None
+    return (
+        {pair: values[index] for index, pair in enumerate(pairs)},
+        {pair: certificates[index] for index, pair in enumerate(pairs)},
+    )
+
+
 def _analytic_second_derivatives(
     family: DistributionalFamily,
     y: NDArray,
@@ -1162,6 +1259,15 @@ def _analytic_second_derivatives(
     ):
         _beside(family, None, section)
         return None
+    try:
+        fourth_rows = _compiled_fourth_rows(family, y, links, likelihood_plan)
+    except _REFUSALS:
+        fourth_rows = None
+    if fourth_rows is not None:
+        compiled = _compiled_second_derivative(fourth_rows, eta, section)
+        if compiled is not None:
+            return compiled
+        section = _NO_SECTION  # its jobs ran beside the rows that declined
     n_observations, k_parameters = eta.shape
     pairs = [(q, r) for q in range(k_parameters) for r in range(q, k_parameters)]
     # Axis pairs are the same on every row, so they broadcast over the rows.
