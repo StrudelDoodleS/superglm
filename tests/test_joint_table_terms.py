@@ -382,6 +382,196 @@ def test_a_curve_over_a_tensors_cells_reads_what_the_group_routes_form(monkeypat
     _check_geometry(problem, monkeypatch, compiled=False)
 
 
+def test_packed_multi_curve_tensor_cells_contract_stays_in_bounds(monkeypatch):
+    """Two disjoint curves packed onto one index column under a 48-cell Gamma tensor produce
+    slices ``[1, 17)`` and ``[17, 33)`` so cell codes up to 32 reach the first curve's
+    ``_cells_contract``. The compiled kernel must filter to ``[low, limit)`` without calling
+    ``np.bincount`` or writing out of bounds under ``boundscheck=True``, and match group
+    routes and workers ``1, 2, 4`` bit-for-bit."""
+    from numba import njit
+
+    scatter = getattr(_joint_tables, "_cells_scatter", None)
+    assert scatter is not None, "_cells_scatter compiled kernel missing"
+    guarded = njit(boundscheck=True, nogil=True)(scatter.py_func)
+
+    frame, _ = _frame()
+    held = frame.native.copy()
+    cell = np.arange(N) % 48
+    held["x"], held["z"] = cell // 6 + 0.0, cell % 6 + 0.0
+    held["u"], held["h"] = cell % 16 + 0.0, np.array(["p", "q", "r"])[cell // 16]
+    monkeypatch.setitem(
+        globals(), "_frame", lambda: (as_eager_frame(held), np.random.default_rng(3))
+    )
+    surface = _surfaces({"x": _spline(3), "z": _spline(3)}, ("x", "z"))
+    curve = _curves({"u": _spline(4), "h": Categorical(base="p")}, ("u", "h"))
+    problem = _problem(GammaLS, (surface, curve))
+    plan = joint_table_plan(problem[1], BUDGET)
+    curve_sides = [s for s in plan.sides[1] if s.levels.start > 0]
+    assert len(curve_sides) == 2
+    assert curve_sides[0].column == curve_sides[1].column
+    assert (curve_sides[0].levels, curve_sides[1].levels) == (slice(1, 17), slice(17, 33))
+
+    orig_cells = _joint_tables._cells_contract
+    seen_overrun = [0]
+
+    def checked_cells(tensor, side, sums, in_cells):
+        if in_cells.size and int(in_cells.max()) >= side.levels.stop:
+            seen_overrun[0] += 1
+        with monkeypatch.context() as inner:
+            inner.setattr(
+                _joint_tables.np,
+                "bincount",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    AssertionError("_cells_contract must not call GIL-holding np.bincount")
+                ),
+            )
+            return orig_cells(tensor, side, sums, in_cells)
+
+    monkeypatch.setattr(_joint_tables, "_cells_scatter", guarded)
+    monkeypatch.setattr(_joint_tables, "_cells_contract", checked_cells)
+    _check_geometry(problem, monkeypatch, compiled=False)
+    assert seen_overrun[0] > 0
+
+    results = []
+    for workers in (1, 2, 4):
+        with parallel_config(n_jobs=workers):
+            results.append(_geometry(problem, monkeypatch))
+    for got in results[1:]:
+        np.testing.assert_array_equal(got.data_curvature, results[0].data_curvature)
+        np.testing.assert_array_equal(got.score_data, results[0].score_data)
+
+
+def test_cells_scatter_range_order_stride_and_warmup(monkeypatch):
+    """Direct adversarial checks on ``_cells_scatter`` and ``_cells_contract``: GIL-free
+    registration, contiguous and strided warmup, bounds-checked filtering of out-of-range
+    and ``NaN`` cells, categorical sink exclusion, binary64 round-then-add order without FMA
+    reassociation, empty/zero-width edges, and C-contiguous outputs."""
+    from numba import njit
+
+    scatter = getattr(_joint_tables, "_cells_scatter", None)
+    assert scatter is not None, "_cells_scatter compiled kernel missing"
+    assert scatter in _joint_tables._POOLED_ROW_KERNELS
+    assert scatter.targetoptions.get("nogil") is True
+    assert not scatter.targetoptions.get("parallel")
+
+    _joint_tables._warmup_joint_tables()
+    sig_layouts = {sig[1].layout for sig in scatter.signatures}
+    assert {"C", "A"}.issubset(sig_layouts)
+
+    guarded = njit(boundscheck=True, nogil=True)(scatter.py_func)
+    rng = np.random.default_rng(20261219)
+
+    # Packed multi-curve and categorical sink slices, contiguous and strided sums, plus NaN
+    # in out-of-range cells (must not poison in-range accumulations).
+    sup = rng.standard_normal((48, 9))
+    buf = rng.standard_normal(48 * 4)
+    ic = (np.arange(48) % 33).astype(np.intp)
+    for step in (1, 4):
+        for low, high, sw, has_sup in (
+            (1, 17, 5, True),
+            (17, 33, 5, True),
+            (0, 10, 9, False),
+            (50, 60, 4, False),
+            (5, 5, 4, True),
+        ):
+            work = buf.copy()
+            sums = work[:48] if step == 1 else work[::4]
+            assert sums.strides == (step * sums.itemsize,)
+            limit = min(high, low + sw) if not has_sup else high
+            ref_sums = sums.copy()
+            out_of_range = (ic < low) | (ic >= limit)
+            sums[out_of_range] = np.nan
+            ref_sums[out_of_range] = 0.0
+
+            got = guarded(sup, sums, ic, low, limit)
+            ref = np.array(
+                [
+                    np.bincount(ic, weights=col, minlength=high)
+                    for col in (sup * ref_sums[:, None]).T
+                ]
+            )[:, low:high]
+            if not has_sup:
+                ref = ref[:, :sw]
+            assert got.flags.c_contiguous
+            assert got.shape == ref.shape
+            np.testing.assert_array_equal(got, ref)
+
+    # Exact binary64 round-then-add (no FMA contraction):
+    # (1 + 2^-27) * (1 - 2^-27) = 1 - 2^-54 rounds to 1.0 before adding to -1.0 -> exact 0.0.
+    fma_sup = np.array([[-1.0, 2.0], [1.0 + 2.0**-27, -2.0]], dtype=np.float64)
+    fma_sums = np.array([1.0, 1.0 - 2.0**-27], dtype=np.float64)
+    fma_ic = np.array([0, 0], dtype=np.intp)
+    fma_ref = np.array(
+        [np.bincount(fma_ic, weights=col, minlength=1) for col in (fma_sup * fma_sums[:, None]).T]
+    )
+    fma_got = guarded(fma_sup, fma_sums, fma_ic, 0, 1)
+    np.testing.assert_array_equal(fma_got, fma_ref)
+
+    # Empty cells, reversed range, and zero-width support.
+    assert guarded(np.zeros((0, 5)), np.zeros(0), np.zeros(0, dtype=np.intp), 1, 10).shape == (5, 9)
+    assert guarded(np.zeros((0, 5)), np.zeros(0), np.zeros(0, dtype=np.intp), 10, 5).shape == (5, 0)
+    assert guarded(np.zeros((4, 0)), np.ones(4), np.arange(4, dtype=np.intp), 0, 4).shape == (0, 4)
+
+    # End-to-end _cells_contract for both support and one-hot sides without np.bincount.
+    tensor_side = _joint_tables._Side(0, slice(0, 48), sup, 9, slice(0, 9), None, 0)
+    side_sup_mat = rng.standard_normal((16, 6))
+    spline_side = _joint_tables._Side(1, slice(1, 17), side_sup_mat, 6, slice(9, 15), None, 1)
+    cat_side = _joint_tables._Side(1, slice(0, 10), None, 9, slice(9, 18), None, 1)
+    strided_sums = buf[::4]
+    with monkeypatch.context() as inner:
+        inner.setattr(
+            _joint_tables.np,
+            "bincount",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("np.bincount called")),
+        )
+        got_sp = _joint_tables._cells_contract(tensor_side, spline_side, strided_sums, ic)
+        got_cat = _joint_tables._cells_contract(tensor_side, cat_side, strided_sums, ic)
+    assert got_sp.flags.c_contiguous and got_cat.flags.c_contiguous
+    w = sup * strided_sums[:, None]
+    ref_sp = (
+        np.array([np.bincount(ic, weights=c, minlength=17) for c in w.T])[:, 1:17] @ side_sup_mat
+    )
+    ref_cat = np.array([np.bincount(ic, weights=c, minlength=10) for c in w.T])[:, :9]
+    np.testing.assert_allclose(got_sp, ref_sp, rtol=1e-14, atol=1e-14)
+    np.testing.assert_array_equal(got_cat, ref_cat)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    "make, spec, expect_n_sharded_zero",
+    [
+        (TweedieLSS, TENSORS["beside_every_group"], False),
+        (GammaLS, DENSE["dense_alone"], True),
+    ],
+    ids=("one_set_tensor", "n_sharded_zero_dense"),
+)
+def test_one_set_tensor_and_empty_sharded_bits_do_not_depend_on_workers(
+    monkeypatch, make, spec, expect_n_sharded_zero
+):
+    """Pins worker-count bitwise determinism on one-set joint-table plans covering both a
+    multi-channel tensor plan (exercising ``_cells_contract`` and ``add_by_table``) and a
+    legal ``n_sharded == 0`` dense-only plan."""
+    problem = _problem(make, spec, offsets=not expect_n_sharded_zero)
+    plan = joint_table_plan(problem[1], BUDGET)
+    assert plan is not None and plan.one_table_set
+    assert (plan.n_sharded == 0) is expect_n_sharded_zero
+    if not expect_n_sharded_zero:
+        assert any(getattr(b, "in_cells", None) is not None for b in plan.blocks)
+
+    outputs = []
+    for workers in (1, 2, 4):
+        sums = [0.0, 0.0]
+        with parallel_config(n_jobs=workers):
+            geom = _geometry(problem, monkeypatch, sums=sums)
+        outputs.append((geom, sums))
+    ref_geom, ref_sums = outputs[0]
+    for geom, sums in outputs[1:]:
+        np.testing.assert_array_equal(geom.data_curvature, ref_geom.data_curvature)
+        np.testing.assert_array_equal(geom.score_data, ref_geom.score_data)
+        np.testing.assert_array_equal(geom.formed().majorant, ref_geom.formed().majorant)
+        assert sums == ref_sums
+
+
 def test_a_tensors_sums_merge_into_its_first_pieces():
     """Mutation check: a merge that holds the pieces and their sum at once."""
     plan = joint_table_plan(_problem(GammaLS, TENSORS["sharing_none"])[1], BUDGET)
