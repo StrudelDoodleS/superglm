@@ -21,7 +21,6 @@ from superglm.distributional.binding import bind_predictor
 from superglm.distributional.families import _predictors
 from superglm.editor.knots import STRATEGIES as EDITOR_KNOT_STRATEGIES
 from superglm.features import (
-    _spline_factory,
     categorical,
     factor_smooth,
     piecewise,
@@ -54,7 +53,7 @@ _KNOT_STRATEGIES = set(KNOT_STRATEGIES)
 
 # (callables, option, the runtime's set, whether other strings are also taken)
 _CASES = [
-    ((superglm.s, superglm.Spline), "kind", set(_spline_factory._VALID_SPLINE_KINDS), False),
+    ((superglm.s, superglm.Spline), "kind", set(spline._VALID_SPLINE_KINDS), False),
     ((superglm.s, superglm.Spline, *_SPLINE_KINDS), "knot_strategy", _KNOT_STRATEGIES, False),
     ((superglm.s, superglm.Spline, *_SPLINE_KINDS), "penalty", set(PENALTIES), False),
     ((superglm.s, superglm.Spline, *_SPLINE_KINDS), "extrapolation", set(EXTRAPOLATIONS), False),

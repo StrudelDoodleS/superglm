@@ -8,6 +8,8 @@ penalty controls smoothness, not the knot count.
 
 from __future__ import annotations
 
+import os
+import warnings
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
@@ -15,10 +17,10 @@ from numpy.typing import ArrayLike, NDArray
 
 from superglm.features import (
     _spline_build,
-    _spline_cardinal_spec,
+    _spline_cardinal,
     _spline_config,
     _spline_constraints,
-    _spline_factory,
+    _spline_knots,
     _spline_penalties,
     _spline_ranges,
     _spline_runtime,
@@ -175,8 +177,8 @@ class _SplineBase:
     # pickled before the field existed.
     _lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None
 
-    # Configuration and build-time state, assigned by ``_spline_config`` and by the
-    # build helpers in ``_spline_runtime`` and ``_spline_cardinal_spec``. Annotations
+    # Configuration and build-time state, assigned by ``_spline_config``,
+    # ``_spline_runtime``, and ``CardinalCRSpline``. Annotations
     # only: they declare the types for the checker and add no class attribute, so
     # runtime lookups are unchanged.
     n_knots: int
@@ -1320,7 +1322,41 @@ class CardinalCRSpline(_SplineBase):
 
         ``n_bins`` certifies polynomial ranges, which this kind refuses.
         """
-        _spline_cardinal_spec.place_knots(self, x, sample_weight)
+        del n_bins
+        x, sample_weight = _spline_knots.knot_geometry_data(x, sample_weight)
+        if self._explicit_boundary is not None:
+            self._lo, self._hi = self._explicit_boundary
+        else:
+            self._lo, self._hi = float(x.min()), float(x.max())
+        self._require_range()
+        self._basis_lo = None
+        self._basis_hi = None
+        self._basis_d1_lo = None
+        self._basis_d1_hi = None
+
+        interior, self._knot_strategy_actual = _spline_knots.resolve_interior_knots(
+            x,
+            lo=self._lo,
+            hi=self._hi,
+            n_knots=self.n_knots,
+            knot_strategy=self.knot_strategy,
+            knot_alpha=self.knot_alpha,
+            explicit_knots=self._explicit_knots,
+            explicit_boundary=self._explicit_boundary,
+            sample_weight=sample_weight,
+        )
+        # The cardinal system needs distinct knots: a quantile knot on the boundary
+        # (all rows at one end of an explicit range) falls back to uniform knots.
+        if self._knot_strategy_actual in _spline_knots.QUANTILE_STRATEGIES and not np.all(
+            (interior > self._lo) & (interior < self._hi)
+        ):
+            interior = np.linspace(self._lo, self._hi, self.n_knots + 2)[1:-1]
+            self._knot_strategy_actual = "uniform"
+
+        self._cr_knots = np.concatenate([[self._lo], interior, [self._hi]])
+        self._n_basis = len(self._cr_knots)
+        self._knots = self._cr_knots
+        self._cr_M, self._cr_S = _spline_cardinal.build_cr_penalty_matrices(self._cr_knots)
 
     def _build_penalty(self) -> NDArray:
         return self._cr_S
@@ -1328,7 +1364,7 @@ class CardinalCRSpline(_SplineBase):
     def _structural_penalty_for_order(self, order: int) -> NDArray:
         """The fixed penalty's null space without its spread (``structural_cr_penalty``)."""
         del order
-        return _spline_cardinal_spec.structural_penalty(self)
+        return _spline_cardinal.structural_cr_penalty(cast(NDArray, self._cr_knots))
 
     def _penalty_null_basis(self, order: int) -> NDArray:
         """The straight lines: a cardinal coefficient is the curve's value at its knot."""
@@ -1341,14 +1377,29 @@ class CardinalCRSpline(_SplineBase):
     def _penalty_root_for_order(self, order: int) -> NDArray:
         """The fixed penalty's factor ``L^{-1} B_u`` (``cr_penalty_root``)."""
         del order
-        return _spline_cardinal_spec.penalty_root(self)
+        return _spline_cardinal.cr_penalty_root(cast(NDArray, self._cr_knots))
 
     def _basis_matrix(self, x: NDArray):
         """Evaluate the cardinal CR basis at data points."""
-        return _spline_cardinal_spec.basis_matrix(self, x)
+        x_eval, extrapolate = _spline_runtime.prepare_eval_points(self, x)
+        knots = cast(NDArray, self._cr_knots)
+        cr_M = cast(NDArray, self._cr_M)
+        if not extrapolate:
+            return _spline_cardinal.eval_cardinal_basis(x_eval, knots, cr_M)
+        return _spline_cardinal.linear_tail_cardinal_basis(
+            x_eval,
+            lo=self._lo,
+            hi=self._hi,
+            knots=knots,
+            M=cr_M,
+        )
 
     def _raw_basis_matrix(self, x: NDArray) -> NDArray:
-        return _spline_cardinal_spec.raw_basis_matrix(self, x)
+        x = np.asarray(x, dtype=np.float64).ravel()
+        x_clip = np.clip(x, self._lo, self._hi)
+        return _spline_cardinal.eval_cardinal_dense(
+            x_clip, cast(NDArray, self._cr_knots), cast(NDArray, self._cr_M)
+        )
 
     @property
     def fitted_knots(self) -> NDArray | None:
@@ -1381,6 +1432,29 @@ _BUILT_IN_SPLINES = frozenset(
 # ═══════════════════════════════════════════════════════════════════
 
 
+_VALID_SPLINE_KINDS = ("bs", "ps", "ns", "cr", "cr_cardinal")
+
+_SPLINE_KIND_MAP: dict[str, type[_SplineBase]] = {
+    "bs": BSplineSmooth,
+    "ps": PSpline,
+    "ns": NaturalSpline,
+    "cr": CubicRegressionSpline,
+    "cr_cardinal": CardinalCRSpline,
+}
+
+
+def _warn_kindless_ps(reason: str, prefix: str = "", built: str = "kind='ps'") -> None:
+    """Warn that a spline with no kind builds as ``built``, at the caller's line outside superglm."""
+    message = (
+        f"{prefix}This spline names no kind, and the default kind='cr' {reason}. It builds as "
+        f"{built}, the P-spline a spline with no kind was before 0.40. Pass kind= to "
+        f"choose the kind and silence this warning; {built} keeps this fit."
+    )
+    here = os.path.dirname(os.path.abspath(__file__))
+    package = os.path.dirname(here) + os.sep
+    warnings.warn(message, UserWarning, skip_file_prefixes=(package,))
+
+
 def n_knots_from_k(kind: str, k: int, degree: int = 3) -> int:
     """Convert basis dimension ``k`` to the interior knot count for a spline ``kind``.
 
@@ -1400,7 +1474,27 @@ def n_knots_from_k(kind: str, k: int, degree: int = 3) -> int:
     int
         Number of interior knots corresponding to ``k``.
     """
-    return cast(int, _spline_factory.n_knots_from_k(kind, k, degree))
+    if kind not in _VALID_SPLINE_KINDS:
+        raise ValueError(
+            f"Unknown spline kind {kind!r}, expected one of {sorted(_VALID_SPLINE_KINDS)}"
+        )
+
+    if kind in ("bs", "ps"):
+        n_knots = k - degree - 1
+        min_k = degree + 2
+    elif kind == "cr_cardinal":
+        n_knots = k - 2
+        min_k = 3
+    else:
+        n_knots = k - degree + 1
+        min_k = degree
+
+    if k < min_k:
+        raise ValueError(
+            f"k={k} is too small for kind={kind!r} with degree={degree}. Minimum k is {min_k}."
+        )
+
+    return n_knots
 
 
 def Spline(
@@ -1495,12 +1589,134 @@ def Spline(
     _SplineBase
         Configured spline specification instance matching ``kind``.
     """
+    if shape_engine not in _spline_config.SHAPE_ENGINES:
+        raise ValueError(
+            f"shape_engine must be one of {_spline_config.SHAPE_ENGINES}, got {shape_engine!r}"
+        )
+    if shape_engine == "scop" and kind not in (None, "ps"):
+        # A P-spline warns itself, knowing its constraint; no other basis ever fitted on SCOP.
+        _spline_config.warn_scop_retired(moves_fit=False)
+        shape_engine = "qp"
+    if kind is None:
+        declared = {name: value for name, value in locals().items() if name != "kind"}
+        cap = CubicRegressionSpline._max_penalty_order
+        order = max((m,) if isinstance(m, int) else tuple(m))
+        if degree != 3:
+            reason = f"is always cubic, so it cannot take degree={degree}"
+        elif order > cap:
+            reason = f"takes penalty orders up to {cap}, so it cannot take m={order}"
+        else:
+            reason = None
+        if reason is not None:
+            _warn_kindless_ps(reason)
+        spec = Spline(kind="cr" if reason is None else "ps", **declared)
+        setattr(spec, "_kindless_args", declared)
+        return spec
+
+    if kind not in _SPLINE_KIND_MAP:
+        raise ValueError(
+            f"Unknown spline kind {kind!r}, expected one of {sorted(_VALID_SPLINE_KINDS)}"
+        )
+
+    if k is not None and n_knots is not None:
+        raise ValueError(
+            "Cannot specify both k and n_knots. Use k (public basis size) or n_knots (interior knots), not both."
+        )
+
+    if polynomial_ranges and kind not in ("bs", "cr"):
+        raise ValueError(
+            f"polynomial_ranges needs kind='bs' or kind='cr', got kind={kind!r}: range edges "
+            "repeat knots, which the equal-spacing difference penalties of 'ps' and 'ns' and "
+            "the knot-gap penalty of 'cr_cardinal' cannot take."
+        )
+    # Only the two supporting classes take the keyword; the others never see it.
+    range_kwargs = {"polynomial_ranges": polynomial_ranges} if polynomial_ranges else {}
+
+    if kind in ("cr", "cr_cardinal") and degree != 3:
+        raise ValueError(
+            f"A cubic regression spline (kind={kind!r}) is always cubic, "
+            f"so degree={degree} cannot apply. Pass kind='ps' or kind='bs' for a "
+            f"degree-{degree} spline."
+        )
+
+    if kind in ("cr", "cr_cardinal"):
+        # The cap is the class's own, so the refusal moves with it.
+        cap = _SPLINE_KIND_MAP[kind]._max_penalty_order
+        orders = (m,) if isinstance(m, int) else tuple(m)
+        worst = max((order for order in orders if isinstance(order, int)), default=0)
+        if worst > cap:
+            raise ValueError(
+                f"A cubic regression spline (kind={kind!r}) takes penalty "
+                f"orders up to {cap}, so m={worst} cannot apply. Pass kind='ps' for a penalty "
+                f"of order {worst}."
+            )
+
+    if constraint is not None and kind == "ns":
+        raise NotImplementedError(
+            "constraint is not supported for kind='ns'. "
+            "Use kind='cr', kind='ps', or remove the constraint."
+        )
+
+    if k is not None:
+        if kind in ("cr", "cr_cardinal"):
+            resolved_n_knots = n_knots_from_k(kind, k, degree=3)
+        else:
+            resolved_n_knots = n_knots_from_k(kind, k, degree)
+    elif n_knots is not None:
+        resolved_n_knots = n_knots
+    else:
+        resolved_n_knots = 10
+
+    cls = _SPLINE_KIND_MAP[kind]
+
+    if kind in ("bs", "ps"):
+        # Only a P-spline takes the keyword; ``bs`` never sees it.
+        engine_kwargs = {"shape_engine": shape_engine} if kind == "ps" else {}
+        return cast(
+            "_SplineBase",
+            cls(
+                n_knots=resolved_n_knots,
+                degree=degree,
+                knot_strategy=knot_strategy,
+                penalty=penalty,
+                select=select,
+                knots=knots,
+                discrete=discrete,
+                n_bins=n_bins,
+                extrapolation=extrapolation,
+                boundary=boundary,
+                knot_alpha=knot_alpha,
+                constraint=constraint,
+                m=m,
+                lambda_policy=lambda_policy,
+                **range_kwargs,
+                **engine_kwargs,
+            ),
+        )
+    if kind in ("cr", "cr_cardinal"):
+        return cast(
+            "_SplineBase",
+            cls(
+                n_knots=resolved_n_knots,
+                knot_strategy=knot_strategy,
+                penalty=penalty,
+                select=select,
+                knots=knots,
+                discrete=discrete,
+                n_bins=n_bins,
+                extrapolation=extrapolation,
+                boundary=boundary,
+                knot_alpha=knot_alpha,
+                constraint=constraint,
+                m=m,
+                lambda_policy=lambda_policy,
+                **range_kwargs,
+            ),
+        )
     return cast(
-        _SplineBase,
-        _spline_factory.Spline(
-            kind=kind,
-            k=k,
-            n_knots=n_knots,
+        "_SplineBase",
+        cls(
+            n_knots=resolved_n_knots,
             degree=degree,
             knot_strategy=knot_strategy,
             penalty=penalty,
@@ -1511,11 +1727,8 @@ def Spline(
             extrapolation=extrapolation,
             boundary=boundary,
             knot_alpha=knot_alpha,
-            constraint=constraint,
             m=m,
             lambda_policy=lambda_policy,
-            polynomial_ranges=polynomial_ranges,
-            shape_engine=shape_engine,
         ),
     )
 
