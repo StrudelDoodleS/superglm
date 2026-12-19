@@ -1402,9 +1402,16 @@ def _level_contract(left: _Side, right: _Side, sums: NDArray) -> NDArray:
 
 def _cells_contract(tensor: _Side, side: _Side, sums: NDArray, in_cells: NDArray) -> NDArray:
     """``X_t' diag(c) X_side`` from ``c``'s sums over the tensor's cells, each on one ``side`` level."""
+    support = tensor.support
+    assert support is not None
+    n_cells = support.shape[0]
+    if len(sums) != n_cells or len(in_cells) != n_cells:
+        raise ValueError(
+            f"cell lengths must match support rows ({n_cells}), got sums={len(sums)}, in_cells={len(in_cells)}"
+        )
     low, high = side.levels.start, side.levels.stop
     limit = min(high, low + side.width) if side.support is None else high
-    by_level = _cells_scatter(tensor.support, sums, in_cells, low, limit)
+    by_level = _cells_scatter(support, sums, in_cells, low, limit)
     return by_level if side.support is None else np.dot(by_level, side.support)
 
 

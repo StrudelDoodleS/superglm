@@ -417,21 +417,20 @@ def test_packed_multi_curve_tensor_cells_contract_stays_in_bounds(monkeypatch):
     def checked_cells(tensor, side, sums, in_cells):
         if in_cells.size and int(in_cells.max()) >= side.levels.stop:
             seen_overrun[0] += 1
-        with monkeypatch.context() as inner:
-            inner.setattr(
-                _joint_tables.np,
-                "bincount",
-                lambda *_a, **_kw: (_ for _ in ()).throw(
-                    AssertionError("_cells_contract must not call GIL-holding np.bincount")
-                ),
-            )
-            return orig_cells(tensor, side, sums, in_cells)
+        return orig_cells(tensor, side, sums, in_cells)
+
+    _joint_tables._warmup_joint_tables()
+    warm_sigs = len(scatter.signatures)
 
     monkeypatch.setattr(_joint_tables, "_cells_scatter", guarded)
     monkeypatch.setattr(_joint_tables, "_cells_contract", checked_cells)
-    _check_geometry(problem, monkeypatch, compiled=False)
+    with parallel_config(n_jobs=1):
+        _check_geometry(problem, monkeypatch, compiled=False)
     assert seen_overrun[0] > 0
 
+    # Restore production _cells_scatter and verify multi-worker determinism and no extra compiles.
+    monkeypatch.setattr(_joint_tables, "_cells_scatter", scatter)
+    monkeypatch.setattr(_joint_tables, "_cells_contract", orig_cells)
     results = []
     for workers in (1, 2, 4):
         with parallel_config(n_jobs=workers):
@@ -439,6 +438,7 @@ def test_packed_multi_curve_tensor_cells_contract_stays_in_bounds(monkeypatch):
     for got in results[1:]:
         np.testing.assert_array_equal(got.data_curvature, results[0].data_curvature)
         np.testing.assert_array_equal(got.score_data, results[0].score_data)
+    assert len(scatter.signatures) == warm_sigs
 
 
 def test_cells_scatter_range_order_stride_and_warmup(monkeypatch):
@@ -512,12 +512,34 @@ def test_cells_scatter_range_order_stride_and_warmup(monkeypatch):
     assert guarded(np.zeros((0, 5)), np.zeros(0), np.zeros(0, dtype=np.intp), 10, 5).shape == (5, 0)
     assert guarded(np.zeros((4, 0)), np.ones(4), np.arange(4, dtype=np.intp), 0, 4).shape == (0, 4)
 
+    # Negative codes are filtered safely, and in-range NaN/-inf propagate as bincount does.
+    ic_neg = ic.copy()
+    ic_neg[0], ic_neg[7] = -1, -5
+    sums_nf = buf[:48].copy()
+    sums_nf[1] = np.nan
+    sums_nf[2] = -np.inf
+    got_neg = guarded(sup, sums_nf, ic_neg, 1, 17)
+    keep = (ic_neg >= 1) & (ic_neg < 17)
+    ref_neg = np.array(
+        [
+            np.bincount(ic_neg[keep], weights=col[keep], minlength=17)
+            for col in (sup * sums_nf[:, None]).T
+        ]
+    )[:, 1:17]
+    np.testing.assert_array_equal(got_neg, ref_neg)
+    assert np.all(np.isnan(got_neg[:, 0]))
+    assert np.all(np.isinf(got_neg[:, 1]))
+
     # End-to-end _cells_contract for both support and one-hot sides without np.bincount.
     tensor_side = _joint_tables._Side(0, slice(0, 48), sup, 9, slice(0, 9), None, 0)
     side_sup_mat = rng.standard_normal((16, 6))
     spline_side = _joint_tables._Side(1, slice(1, 17), side_sup_mat, 6, slice(9, 15), None, 1)
     cat_side = _joint_tables._Side(1, slice(0, 10), None, 9, slice(9, 18), None, 1)
     strided_sums = buf[::4]
+    with pytest.raises(ValueError, match="cell lengths"):
+        _joint_tables._cells_contract(tensor_side, spline_side, strided_sums[:-1], ic)
+    with pytest.raises(ValueError, match="cell lengths"):
+        _joint_tables._cells_contract(tensor_side, spline_side, strided_sums, ic[:-1])
     with monkeypatch.context() as inner:
         inner.setattr(
             _joint_tables.np,
