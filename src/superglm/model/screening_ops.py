@@ -50,7 +50,12 @@ import scipy.sparse as sp
 
 from superglm._frame import as_eager_frame
 from superglm.distributions import prior_weights_in_normalizer, validate_response
-from superglm.dm_builder import interaction_parent_has_ranges, knot_geometry_weight
+from superglm.dm_builder import (
+    interaction_parent_has_ranges,
+    knot_geometry_weight,
+    resolve_discrete_n_bins,
+    should_discretize,
+)
 from superglm.features._spline_knots import row_quantile_knots
 from superglm.features.categorical import (
     Categorical,
@@ -126,7 +131,7 @@ _PENALIZED_LADDER_COST = 2
 # refused by them is retried through the arrow kernel (screening/_structured.py),
 # whose cost is linear in the level count.  _within_structured_budget and
 # _within_structured_cells bound allocations, which grow as k_s^2, and
-# _structured_evaluation_budget limits factor passes using a cubic work proxy.
+# _structured_evaluation_allowance limits factor passes using a cubic work proxy.
 # The stable profiled-trace setup is deducted from that work ceiling before any
 # endpoint evaluations are admitted, and two level-sized stacks (the persistent
 # curvature blocks and one additive suffix stack) are charged explicitly.
@@ -139,7 +144,7 @@ def _structured_evaluation_allowance(max_cells, n_a, k_s, n_levels):
 
     This is a count of passes, not a certified floating-operation budget.
     Variance passes add contractions and a QR tree to the ordinary pass;
-    their cost is measured separately in the reference-variance report.
+    see ``notes/research/2026-09-psst-reference-variance.md``.
     """
     max_cells, n_a, k_s, n_levels = (
         int(max_cells),
@@ -394,6 +399,678 @@ def _marginal_width_estimate(spec) -> int:
     return 1
 
 
+def _select_flag(specs, name) -> bool:
+    """Whether a parent smooth carries a double-penalty ``select=True`` flag."""
+    # Only spline margins carry a double-penalty flag; an OC margin's lives on its
+    # inner spline.  Unwrapped rather than resolved, so an unbuildable parent is
+    # named before any covariate is read.
+    spec = specs[name]
+    if isinstance(spec, OrderedCategorical):
+        spec = spec._spline
+    return bool(getattr(spec, "select", False))
+
+
+def _pair_on_own_bases(specs, feat_a, feat_b) -> bool:
+    """Whether the pair's refit builds its margins on its parents' own bases.
+
+    It does when either parent's rules reach its interactions
+    (``interaction_spline_spec``), and the probe spans what the refit builds.
+    """
+    return any(reaches_interactions(specs[name]) for name in (feat_a, feat_b))
+
+
+def _pair_penalty(S_a, S_b, k_a: int, k_b: int):
+    """A factor of the pair's block penalty, or None when it has none.
+
+    ``tensor_penalty_root(S, 0)`` factors ``kron(S, I)``, the per-level penalty a
+    varying-coefficient refit applies.  The root is used rather than the assembly
+    because an eigendecomposition of the assembly resolves an exactly-null
+    direction only to the assembled dimension's round-off.
+    """
+    if S_a is None and S_b is None:
+        return None
+    return tensor_penalty_root(
+        np.zeros((k_a, k_a)) if S_a is None else S_a,
+        np.zeros((k_b, k_b)) if S_b is None else S_b,
+    )
+
+
+def _within_budget(max_cells: int, n_a: int, n_b: int, k_a: int, k_b: int) -> bool:
+    """Whether a gridded pair's cell table and curvature intermediates fit ``max_cells``."""
+    cells_ok = n_a * n_b <= max_cells
+    inter_ok = n_a * k_b * k_b + n_b * k_a * k_a <= _INTERMEDIATE_BUDGET_FACTOR * max_cells
+    return cells_ok and inter_ok
+
+
+def _numeric_margin_within_budget(max_cells: int, k_g: int) -> bool:
+    """Budget a numeric x gridded pair before its contrast menu is built.
+
+    A z-moment pair allocates no cell grid; holding the ``(k_g + 2)^2`` overlap
+    block to ``max_cells`` bounds its factor and merge temporaries.
+    """
+    return (k_g + 2) ** 2 <= max_cells
+
+
+def _within_cubic_budget(max_cells: int, k: int, penalized: bool) -> bool:
+    """Budget the pair's cubic ``(k, k)`` solve time against ``max_cells``.
+
+    A penalised block is charged ``_PENALIZED_LADDER_COST`` times the work; the
+    constants are documented at the top of this module.
+    """
+    work = (_PENALIZED_LADDER_COST if penalized else 1) * int(k) ** 3
+    return work <= _CUBIC_BUDGET_FACTOR * max_cells
+
+
+def _within_structured_budget(max_cells: int, k_s: int, n_levels: int) -> bool:
+    """Budget the arrow kernel's persistent and suffix ``(n_levels, k_s + 1, k_s + 1)`` stacks."""
+    live_stack_cells = 2 * int(n_levels) * (int(k_s) + 1) ** 2
+    return live_stack_cells <= _STRUCTURED_BUDGET_FACTOR * max_cells
+
+
+def _within_structured_cells(max_cells: int, n_a: int, n_levels: int, k_s: int) -> bool:
+    """Budget a structured pair's cell table and ``(n_a, k_s, k_s)`` curvature stack."""
+    cells_ok = int(n_a) * int(n_levels) <= max_cells
+    inter_ok = int(n_a) * int(k_s) ** 2 <= _INTERMEDIATE_BUDGET_FACTOR * max_cells
+    return cells_ok and inter_ok
+
+
+def _sort_binnable(binnable: list) -> list:
+    """Order candidate margins largest-first with the 0.40 label tie-break."""
+    try:
+        # A size tie breaks on the labels' own order, as on 0.40.
+        return sorted(binnable, reverse=True)
+    except TypeError:
+        # Labels that do not order (0 and "z") break it on their text.
+        return sorted(binnable, key=lambda item: (item[0], str(item[1])), reverse=True)
+
+
+def _nan_row(feat_a, feat_b, kind: str, n_cells: int, approx: bool) -> tuple:
+    """Refused or degenerate candidate row with NaN scores."""
+    return (feat_a, feat_b, kind, np.nan, np.nan, np.nan, np.nan, n_cells, approx)
+
+
+def _best_rung_row(
+    feat_a,
+    feat_b,
+    kind: str,
+    results,
+    *,
+    phi_hat: float,
+    n_cells: int,
+    approx: bool,
+) -> tuple:
+    """Select the highest-``z`` valid rung on the ``T / phi`` scale, or return a NaN row."""
+    best_z, best = -np.inf, None
+    for result in results:
+        if not result.edf0 > 0.0 or not result.reference_variance > 0.0:
+            # A rung that resolved no direction has no test to run, and the normalisation
+            # would report z = inf and sort an uninformative pair to the top.  This is a
+            # pure arithmetic guard (rank 0), not a weak-identification threshold.
+            continue
+        statistic = result.statistic / phi_hat
+        z = (statistic - result.edf0) / np.sqrt(result.reference_variance)
+        if z > best_z:
+            best_z, best = z, (statistic, result.edf0, result.lambda0)
+    if best is None:
+        return _nan_row(feat_a, feat_b, kind, n_cells, approx)
+    return (feat_a, feat_b, kind, best[0], best_z, best[1], best[2], n_cells, approx)
+
+
+class _MarginStore:
+    """Per-sweep cache of screening columns, supports, menus and penalties."""
+
+    def __init__(self, model, frame, margin_kinds: dict, *, screen_bins: int) -> None:
+        self.model = model
+        self.frame = frame
+        self.n_rows = len(frame)
+        self.margin_kinds = margin_kinds
+        self.screen_bins = screen_bins
+        # Discretisation is decided per spec (spec.discrete overrides the model flag)
+        # and is lossless when a margin's cardinality fits its bin count, so approx
+        # flags only a refit whose basis differs from the probe.
+        self.model_discrete = bool(getattr(model, "_discrete", False))
+        self.n_bins_config = getattr(model, "_n_bins", 256)
+        self.geometry_weight: np.ndarray | None = None
+        self.positive_rows: np.ndarray | None = None
+        self._raw_x: dict[str, np.ndarray] = {}
+        self._raw_labels: dict[str, np.ndarray] = {}
+        self._source_cache: dict[str, tuple] = {}
+        self._support_cache: dict[tuple[str, bool], dict] = {}
+        self._marginal_cache: dict[tuple[str, bool, bool], tuple[np.ndarray, np.ndarray]] = {}
+        self._level_cache: dict[str, tuple[np.ndarray, int]] = {}
+        self._contrast_cache: dict[str, np.ndarray] = {}
+
+    def attach_geometry(self, weights: np.ndarray) -> None:
+        """Store positive-row geometry weights and clear support/marginal caches."""
+        geometry_weight = knot_geometry_weight(weights, model_weight_semantics(self.model))
+        positive_rows = geometry_weight > 0.0
+        if np.all(positive_rows):
+            self.positive_rows = None
+        else:
+            self.positive_rows = positive_rows
+            geometry_weight = geometry_weight[positive_rows]
+        self.geometry_weight = None if np.all(geometry_weight == 1.0) else geometry_weight
+        self._support_cache.clear()
+        self._marginal_cache.clear()
+
+    def prefetch_pairs(self, pairs) -> None:
+        """Read and validate every feature referenced by ``pairs`` ahead of scoring."""
+        for name in sorted({name for pair in pairs for name in pair}, key=repr):
+            # Categorical margins are read through their level labels, others through their
+            # resolved source; reading all here keeps validation ahead of every statistic.
+            if self.margin_kinds[name] == "categorical":
+                self.raw_object(name)
+            else:
+                self.source(name)
+
+    def raw_numeric(self, name) -> np.ndarray:
+        """Cached finite float64 column array for a numeric or spline feature."""
+        if name not in self._raw_x:
+            x = self.frame.column_array(name, dtype=np.float64)
+            if not np.all(np.isfinite(x)):
+                raise ValueError(
+                    f"screen_interactions requires finite covariates; {name!r} contains "
+                    "non-finite values"
+                )
+            self._raw_x[name] = x
+        return self._raw_x[name]
+
+    def raw_object(self, name) -> np.ndarray:
+        """Cached column in native labels without float cast or finiteness gate."""
+        if name not in self._raw_labels:
+            self._raw_labels[name] = np.asarray(self.frame.column_array(name)).ravel()
+        return self._raw_labels[name]
+
+    def source(self, name) -> tuple:
+        """Cached ``(effective_spec, x_values)`` for a spline or numeric margin."""
+        if name not in self._source_cache:
+            spec = self.model._specs[name]
+            if isinstance(spec, OrderedCategorical):
+                eff_spec, x = resolve_interaction_parent(spec, self.raw_object(name))
+                if not np.all(np.isfinite(x)):
+                    raise ValueError(
+                        f"screen_interactions requires finite covariates; {name!r} "
+                        "maps to non-finite scores"
+                    )
+                self._source_cache[name] = (eff_spec, x)
+            else:
+                self._source_cache[name] = (spec, self.raw_numeric(name))
+        return self._source_cache[name]
+
+    def spec(self, name):
+        """Effective spec whose geometry this margin's block is built from."""
+        if self.margin_kinds[name] == "categorical":
+            return self.model._specs[name]
+        return self.source(name)[0]
+
+    def support(self, name, binned: bool) -> dict:
+        """Compact unique support, row codes and geometry counts for one spline margin."""
+        key = (name, binned)
+        if key not in self._support_cache:
+            x = self.source(name)[1]
+            if self.positive_rows is not None:
+                x = x[self.positive_rows]
+            if binned:
+                x = _quantile_binned(x, self.screen_bins, self.geometry_weight)
+            uniq, codes, counts = np.unique(x, return_inverse=True, return_counts=True)
+            if self.geometry_weight is not None:
+                counts = np.bincount(codes, weights=self.geometry_weight)
+            if self.positive_rows is not None:
+                # The moment kernels need one code per row. Zero-weight rows
+                # carry no moments, so they can point at the first support.
+                full_codes = np.zeros(self.n_rows, dtype=codes.dtype)
+                full_codes[self.positive_rows] = codes
+                codes = full_codes
+            self._support_cache[key] = {
+                "x": x,
+                "uniq": uniq,
+                "codes": codes,
+                "counts": counts,
+                "n": len(uniq),
+            }
+        return self._support_cache[key]
+
+    def refit_support_size(self, name) -> int:
+        """Full-column unique count used to check whether a refit discretises lossily."""
+        support = self.support(name, False)
+        if self.positive_rows is None:
+            return support["n"]
+        if "refit_n" not in support:
+            # Fit-time interaction discretisation bins the full column.
+            support["refit_n"] = np.unique(self.source(name)[1]).size
+        return support["refit_n"]
+
+    def spline_marginal(self, name, binned: bool, own_basis: bool) -> tuple[np.ndarray, np.ndarray]:
+        """Cached ``(menu, penalty)`` built on the margin's compact support."""
+        key = (name, binned, own_basis)
+        if key not in self._marginal_cache:
+            from superglm.features.interaction import TensorInteraction, _normalize_tensor_penalty
+
+            s = self.support(name, binned)
+            m = TensorInteraction._marginal_from_spec(
+                self.spec(name),
+                s["x"],
+                None,
+                support=s["uniq"],
+                counts=s["counts"],
+                geometry_weight=self.geometry_weight,
+                # The ladder's high edge reads the formed penalty's null residue.
+                root_coordinates=False,
+                own_basis=own_basis,
+            )
+            S = _normalize_tensor_penalty(m.penalty) if m.normalize_penalty else m.penalty
+            basis = m.basis
+            menu = np.asarray(basis.todense() if sp.issparse(basis) else basis, dtype=np.float64)
+            self._marginal_cache[key] = (menu, S)
+        return self._marginal_cache[key]
+
+    def categorical_levels(self, name) -> tuple[np.ndarray, int]:
+        """Cached 0-based level codes and universe size for a categorical margin."""
+        if name not in self._level_cache:
+            self._level_cache[name] = _categorical_codes(
+                self.model._specs[name], self.raw_object(name)
+            )
+        return self._level_cache[name]
+
+    def categorical_contrast(self, name) -> np.ndarray:
+        """Cached treatment-contrast menu for a categorical margin."""
+        if name not in self._contrast_cache:
+            self._contrast_cache[name] = _contrast_menu(self.model._specs[name])
+        return self._contrast_cache[name]
+
+    def margin_support(self, name, binned: bool) -> tuple[np.ndarray, int]:
+        """``(codes, support_size)`` for one margin without building its menu."""
+        if self.margin_kinds[name] == "categorical":
+            return self.categorical_levels(name)
+        s = self.support(name, binned)
+        return s["codes"], s["n"]
+
+    def margin(self, name, binned: bool, own_basis: bool = False) -> tuple:
+        """``(codes, support_size, menu, penalty)`` for one margin."""
+        codes, n = self.margin_support(name, binned)
+        if self.margin_kinds[name] == "categorical":
+            return codes, n, self.categorical_contrast(name), None
+        menu, S = self.spline_marginal(name, binned, own_basis)
+        return codes, n, menu, S
+
+    def refit_binned_margins(self, kind: str, feat_a, feat_b) -> list:
+        """Margins whose basis the confirmatory refit would discretise."""
+        # By design: a numeric margin has no basis to bin, so numeric_cat and
+        # numeric_numeric can never contribute a binned margin.
+        if kind not in ("ti", "spline_cat"):
+            return []
+        splines = [
+            name
+            for name in (feat_a, feat_b)
+            if self.margin_kinds[name] == "spline"
+            and should_discretize(self.spec(name), self.model_discrete)
+        ]
+        if kind == "ti" and len(splines) < 2:
+            return []
+        return splines
+
+    def pair_refits_discrete(self, kind: str, feat_a, feat_b) -> bool:
+        """Whether the confirmatory refit would discretise at least one margin lossily."""
+        # An OrderedCategorical parent refuses fit-time discretisation: it already lives
+        # on at most n_levels score points, so the refit sees the probe's own basis.
+        if any(
+            isinstance(self.model._specs[name], OrderedCategorical) for name in (feat_a, feat_b)
+        ):
+            return False
+        return any(
+            self.refit_support_size(name)
+            > resolve_discrete_n_bins(name, self.spec(name), self.n_bins_config)
+            for name in self.refit_binned_margins(kind, feat_a, feat_b)
+        )
+
+
+class _InteractionScreener:
+    """Scores candidate interaction pairs against one fitted mains working state."""
+
+    def __init__(
+        self,
+        margins: _MarginStore,
+        *,
+        score: np.ndarray,
+        working_weights: np.ndarray,
+        phi_hat: float,
+        budgets: tuple[float, ...],
+        max_cells: int,
+    ) -> None:
+        self.margins = margins
+        self.score = score
+        self.working_weights = working_weights
+        self.phi_hat = phi_hat
+        self.budgets = budgets
+        self.max_cells = max_cells
+
+    def score_pair(self, feat_a, feat_b) -> tuple:
+        """Route and score one validated candidate pair, returning its result row."""
+        # Dispatch before any raw-column or support access, so a deferred kind
+        # surfaces as its own error rather than a dtype failure downstream.
+        kind = _pair_kind(self.margins.margin_kinds[feat_a], self.margins.margin_kinds[feat_b])
+        assert kind is not None
+        if kind in ("numeric_cat", "numeric_numeric"):
+            return self._score_numeric_pair(feat_a, feat_b, kind)
+        return self._score_gridded_pair(feat_a, feat_b, kind)
+
+    def _finish_pair(
+        self,
+        feat_a,
+        feat_b,
+        kind: str,
+        *,
+        factor,
+        S_root,
+        structured_results,
+        n_cells: int,
+        approx: bool,
+    ) -> tuple:
+        """Evaluate the dense ladder when needed and pick the highest-``z`` rung."""
+        # An unpenalised block has no bandwidth to scan: every rung returns the same
+        # rank, statistic and lambda0=0, so one rung is the ladder.  A penalty whose
+        # directions are all round-off arrives as an empty root.
+        penalized = structured_results is None and S_root is not None and S_root.size > 0
+        # The whole ladder shares one decomposition, clamped rungs included.  The pencil
+        # that turns edf(lambda) and T(lambda) into closed forms depends on neither
+        # lambda nor edf0, so every rung after the first costs O(k).  Recomputing rungs
+        # that clamp to an identical triple cannot displace the incumbent, since the
+        # comparison below is strict.
+        results = structured_results
+        if results is None:
+            results = penalized_score_statistic_ladder(
+                factor,
+                S_root,
+                budgets=tuple(float(b) for b in (self.budgets if penalized else self.budgets[:1])),
+            )
+        return _best_rung_row(
+            feat_a,
+            feat_b,
+            kind,
+            results,
+            phi_hat=self.phi_hat,
+            n_cells=n_cells,
+            approx=approx,
+        )
+
+    def _score_numeric_pair(self, feat_a, feat_b, kind: str) -> tuple:
+        """Score a ``numeric_numeric`` or ``numeric_cat`` pair from exact z-moments."""
+        # A numeric margin enters the probe linearly: z-weighted moments over the other
+        # margin's cells are exact sufficient statistics, with no grid to bin or budget
+        # and no penalty, so one rung is the ladder.  Refusal (a factor too wide for its
+        # own blocks) is the only degradation.
+        approx = False
+        if kind == "numeric_numeric":
+            factor = numeric_numeric_factor(
+                self.margins.raw_numeric(feat_a),
+                self.margins.raw_numeric(feat_b),
+                self.score,
+                self.working_weights,
+            )
+            # Two numerics contract to a five-column design whatever the
+            # supports, so no cell table stands behind them.
+            n_cells = 1
+        else:
+            num_name, cat_name = (
+                (feat_a, feat_b)
+                if self.margins.margin_kinds[feat_a] == "numeric"
+                else (feat_b, feat_a)
+            )
+            codes_g, n_g = self.margins.margin_support(cat_name, False)
+            # The factor's levels are the cells: the numeric side contributes
+            # z-moments within them rather than cells of its own.
+            n_cells = n_g
+            # Exact, not an estimate: a factor margin's contrast menu is
+            # (L, L-1) wide, so the gate needs no post-menu recheck.
+            k_g = _marginal_width_estimate(self.margins.spec(cat_name))
+            if not (
+                _numeric_margin_within_budget(self.max_cells, k_g)
+                # ... and the (L-1)-wide blocks must be solvable in
+                # bounded time, not merely allocatable: the pair's own
+                # factorisations are cubic in the same width.
+                and _within_cubic_budget(self.max_cells, k_g, False)
+            ):
+                return _nan_row(feat_a, feat_b, kind, n_cells, approx)
+            _, _, menu_g, _ = self.margins.margin(cat_name, False)
+            factor = numeric_cat_factor(
+                codes_g,
+                n_g,
+                menu_g,
+                self.margins.raw_numeric(num_name),
+                self.score,
+                self.working_weights,
+            )
+        return self._finish_pair(
+            feat_a,
+            feat_b,
+            kind,
+            factor=factor,
+            S_root=None,
+            structured_results=None,
+            n_cells=n_cells,
+            approx=approx,
+        )
+
+    def _score_gridded_pair(self, feat_a, feat_b, kind: str) -> tuple:
+        """Route a gridded pair between dense factors and the ``spline_cat`` arrow kernel."""
+        # Assemble with the categorical margin last so a mixed pair's penalty is
+        # kron(S_spline, I), the varying-coefficient layout.  The statistic is invariant
+        # to the column permutation; reported feature_a/feature_b keep the caller's order.
+        margins_store = self.margins
+        left, right = feat_a, feat_b
+        if (
+            margins_store.margin_kinds[left] == "categorical"
+            and margins_store.margin_kinds[right] != "categorical"
+        ):
+            left, right = right, left
+        k_l = _marginal_width_estimate(margins_store.spec(left))
+        k_r = _marginal_width_estimate(margins_store.spec(right))
+        own_basis = _pair_on_own_bases(margins_store.model._specs, left, right)
+        bin_flag = {left: False, right: False}
+        built_margins = None
+        structured = False
+        structured_results = None
+        arrow_budget = 0
+        # The dense path gets first refusal, so nothing it can already
+        # score exactly changes.  Cleared when it runs out of exact moves,
+        # which hands a spline_cat pair to the arrow kernel below.
+        allow_dense = True
+        # Set when the handoff was taken speculatively on a width estimate biased low:
+        # if the true width falls outside the arrow budgets, the dense path regains its
+        # binning fallback instead of the pair becoming a NaN row.
+        arrow_lookahead = False
+        # A failed handoff cannot repeat on the same support. Keep
+        # numerical certification refusals latched for the whole pair.
+        arrow_refused = False
+        # Budget refusals are local to the support whose work was too
+        # expensive; binning can make another attempt affordable.
+        arrow_budget_refused = False
+        while True:
+            codes_l, n_l = margins_store.margin_support(left, bin_flag[left])
+            codes_r, n_r = margins_store.margin_support(right, bin_flag[right])
+            # Both gates below bound a dense (k_l*k_r, k_l*k_r) block: its
+            # allocation, and the cubic solve it feeds.  Binning can shrink
+            # neither, since neither depends on the support.
+            dense_ok = allow_dense and (
+                (k_l * k_r) ** 2 <= _INTERMEDIATE_BUDGET_FACTOR * self.max_cells
+                and _within_cubic_budget(self.max_cells, k_l * k_r, kind in ("ti", "spline_cat"))
+            )
+            # A spline x categorical pair never has to form the dense block: grouped by
+            # level its bordered system is an arrow matrix, factorised in time and memory
+            # linear in the level count.  A pair the dense gates refuse is retried against
+            # the structured gate.
+            structured = kind == "spline_cat" and not dense_ok
+            structured_setup_ok = True
+            if not (dense_ok or structured):
+                break
+            if structured:
+                # The block stacks do not depend on support, but the profiled-trace setup does
+                # scale with n_l, so an unaffordable exact support must reach the spline-binning
+                # fallback below.
+                arrow_budget = _structured_evaluation_allowance(self.max_cells, n_l, k_l, n_r)
+                if not _within_structured_budget(self.max_cells, k_l, n_r):
+                    if arrow_lookahead:
+                        # Speculation did not survive the true width; put
+                        # the dense path back on the track it was on.
+                        allow_dense, arrow_lookahead = True, False
+                        continue
+                    break
+                structured_setup_ok = arrow_budget >= 2
+                if not structured_setup_ok and arrow_lookahead:
+                    allow_dense, arrow_lookahead = True, False
+                    continue
+            # Both paths build the (n_l, n_r) cell tables and a curvature
+            # intermediate that scales with the support -- transposed
+            # between them, so each has its own second term.
+            fits = (
+                structured_setup_ok and _within_structured_cells(self.max_cells, n_l, n_r, k_l)
+                if structured
+                else _within_budget(self.max_cells, n_l, n_r, k_l, k_r)
+            )
+            if fits:
+                _, _, menu_l, S_l = margins_store.margin(left, bin_flag[left], own_basis)
+                if structured:
+                    # The contrast menu is one-hot, so the kernel takes the
+                    # rows it indicates rather than the menu itself — the
+                    # menu is the one allocation that is quadratic in L.
+                    level_rows = _contrast_rows(margins_store.model._specs[right])
+                    if (menu_l.shape[1], level_rows.size) != (k_l, k_r):
+                        k_l, k_r = menu_l.shape[1], int(level_rows.size)
+                        continue
+                    # The ladder runs here because whether the arrow path can score a pair is a
+                    # routing question: its cost depends on the penalty's null space, so no gate can
+                    # predict it.  A refused speculative handoff hands the dense track back.
+                    try:
+                        # Two endpoints and a final variance pass are a lower bound for any
+                        # penalised ladder; reject before allocating cell tables.
+                        if arrow_budget < 3 and np.any(S_l):
+                            raise _StructuredBudgetExceededError
+                        S_cell, W_cell = pair_cell_moments(
+                            codes_l,
+                            codes_r,
+                            n_l,
+                            n_r,
+                            self.score,
+                            self.working_weights,
+                            max_cells=self.max_cells,
+                        )
+                        structured_results = structured_ladder(
+                            spline_cat_moments(menu_l, S_l, S_cell, W_cell, level_rows),
+                            budgets=self.budgets,
+                            max_evaluations=arrow_budget,
+                            raise_on_budget=True,
+                        )
+                    except _StructuredBudgetExceededError:
+                        # Binning can free work for search and variance passes.  A speculative
+                        # refusal must latch, or the unchanged dense state retries the same handoff.
+                        if arrow_lookahead:
+                            allow_dense, arrow_lookahead = True, False
+                            arrow_budget_refused = True
+                            continue
+                    else:
+                        if structured_results is None and arrow_lookahead:
+                            allow_dense, arrow_lookahead = True, False
+                            arrow_refused = True
+                            continue
+                        built_margins = ((menu_l, S_l), (level_rows, None))
+                        break
+                else:
+                    _, _, menu_r, S_r = margins_store.margin(right, bin_flag[right], own_basis)
+                    if (menu_l.shape[1], menu_r.shape[1]) != (k_l, k_r):
+                        # Re-run the gates with the built menus' dimensions.
+                        k_l, k_r = menu_l.shape[1], menu_r.shape[1]
+                        continue
+                    built_margins = ((menu_l, S_l), (menu_r, S_r))
+                    break
+            # Bin the largest not-yet-binned margin that binning can shrink;
+            # a categorical margin is never binnable, whatever its level count.
+            binnable = _sort_binnable(
+                [
+                    (n, name)
+                    for n, name in ((n_l, left), (n_r, right))
+                    if margins_store.margin_kinds[name] == "spline"
+                    and not bin_flag[name]
+                    and n > margins_store.screen_bins
+                ]
+            )
+            if not binnable:
+                if arrow_lookahead:
+                    # The speculative handoff has run out of support fallback too.  Hand the dense
+                    # track back rather than trading a scored (approximate) row for a NaN; the same
+                    # restore the width recheck above performs.
+                    allow_dense, arrow_lookahead = True, False
+                    continue
+                # The dense path has no moves left.  Try the arrow kernel for a spline_cat pair
+                # before giving up: the dense-track width estimate is biased low by design.
+                if (
+                    allow_dense
+                    and not structured
+                    and kind == "spline_cat"
+                    and not (arrow_refused or arrow_budget_refused)
+                ):
+                    allow_dense = False
+                    continue
+                break
+            if allow_dense and not structured and kind == "spline_cat":
+                # About to compress the spline margin, after which the dense path can no longer
+                # score the pair exactly.  The arrow path may still: its intermediate is the
+                # transpose of the one that failed.  Prefer an exact score to an approximate one.
+                # `left` is the spline margin for spline_cat, by the swap above.
+                if (
+                    not (arrow_refused or arrow_budget_refused)
+                    and _within_structured_budget(self.max_cells, k_l, n_r)
+                    and _structured_evaluation_allowance(self.max_cells, n_l, k_l, n_r) >= 2
+                    and _within_structured_cells(self.max_cells, n_l, n_r, k_l)
+                ):
+                    allow_dense, arrow_lookahead = False, True
+                    continue
+            bin_flag[binnable[0][1]] = True
+            # The refusal applies only to the unchanged support. Binning
+            # frees structured work even when the dense intermediate
+            # still does not fit, so allow a fresh handoff on this state.
+            arrow_budget_refused = False
+
+        approx = (
+            bin_flag[left]
+            or bin_flag[right]
+            or margins_store.pair_refits_discrete(kind, feat_a, feat_b)
+        )
+        n_cells = n_l * n_r
+        if built_margins is None:
+            return _nan_row(feat_a, feat_b, kind, n_cells, approx)
+
+        (menu_l, S_l), (menu_r, S_r) = built_margins
+        if structured:
+            if structured_results is None:
+                # Numerical certification refused every rung. Budget
+                # refusals already tried binning inside the routing loop.
+                # A speculative refusal restores the dense track above.
+                return _nan_row(feat_a, feat_b, kind, n_cells, approx)
+            factor, S_root = None, None
+        else:
+            S_cell, W_cell = pair_cell_moments(
+                codes_l,
+                codes_r,
+                n_l,
+                n_r,
+                self.score,
+                self.working_weights,
+                max_cells=self.max_cells,
+            )
+            factor = pair_design_factor(menu_l, menu_r, S_cell, W_cell)
+            S_root = _pair_penalty(S_l, S_r, menu_l.shape[1], menu_r.shape[1])
+        return self._finish_pair(
+            feat_a,
+            feat_b,
+            kind,
+            factor=factor,
+            S_root=S_root,
+            structured_results=structured_results,
+            n_cells=n_cells,
+            approx=approx,
+        )
+
+
 def screen_interactions(
     model,
     X,
@@ -468,7 +1145,6 @@ def screen_interactions(
     """
     if getattr(model, "_result", None) is None:
         raise RuntimeError("screen_interactions requires a fitted model; call fit_reml first")
-    from superglm.features.interaction import TensorInteraction, _normalize_tensor_penalty
 
     frame = as_eager_frame(X)
     n_rows = len(frame)
@@ -549,77 +1225,16 @@ def screen_interactions(
     }
     pairs = _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features)
 
-    def _select_flag(name):
-        # Only spline margins carry a double-penalty flag; an OC margin's lives on its
-        # inner spline.  Unwrapped rather than resolved, so an unbuildable parent is
-        # named before any covariate is read.
-        spec = model._specs[name]
-        if isinstance(spec, OrderedCategorical):
-            spec = spec._spline
-        return getattr(spec, "select", False)
-
-    selected = sorted({name for pair in pairs for name in pair if _select_flag(name)}, key=repr)
+    selected = sorted(
+        {name for pair in pairs for name in pair if _select_flag(model._specs, name)},
+        key=repr,
+    )
     if selected:
         raise ValueError(
             f"screen_interactions requires single-penalty parent smooths, but {selected} were "
             "fitted with select=True; ti() terms cannot be built on such parents either — "
             "refit the mains without select"
         )
-
-    raw_x: dict[str, np.ndarray] = {}
-    raw_labels: dict[str, np.ndarray] = {}
-    margin_source_cache: dict[str, tuple] = {}
-
-    def _raw_numeric(name):
-        if name not in raw_x:
-            x = frame.column_array(name, dtype=np.float64)
-            if not np.all(np.isfinite(x)):
-                raise ValueError(
-                    f"screen_interactions requires finite covariates; {name!r} contains "
-                    "non-finite values"
-                )
-            raw_x[name] = x
-        return raw_x[name]
-
-    def _raw_object(name):
-        """The column as its native labels — no float cast, no finiteness gate.
-
-        Missing labels are rejected by the level validation in
-        ``_categorical_codes``, which reports them in the fitted spec's terms.
-        """
-        if name not in raw_labels:
-            raw_labels[name] = np.asarray(frame.column_array(name)).ravel()
-        return raw_labels[name]
-
-    def _margin_source(name):
-        """(effective spec, x values) for a margin that grids on a spline.
-
-        A spline-mode OrderedCategorical contributes its inner spline on the mapped
-        level scores, as its refit does; every other spec contributes itself.
-        """
-        if name not in margin_source_cache:
-            spec = model._specs[name]
-            if isinstance(spec, OrderedCategorical):
-                eff_spec, x = resolve_interaction_parent(spec, _raw_object(name))
-                if not np.all(np.isfinite(x)):
-                    raise ValueError(
-                        f"screen_interactions requires finite covariates; {name!r} "
-                        "maps to non-finite scores"
-                    )
-                margin_source_cache[name] = (eff_spec, x)
-            else:
-                margin_source_cache[name] = (spec, _raw_numeric(name))
-        return margin_source_cache[name]
-
-    def _margin_spec(name):
-        """The spec whose geometry this margin's block is built from.
-
-        A categorical margin is its own spec (resolving it would read labels as
-        numbers); any other margin is its effective spec.
-        """
-        if margin_kinds[name] == "categorical":
-            return model._specs[name]
-        return _margin_source(name)[0]
 
     distribution, link = model._distribution, model._link
     offset_inherited = False
@@ -658,13 +1273,8 @@ def screen_interactions(
             raise ValueError("offset must contain only finite values")
     # A margin on the model's own offset reads it as the model does (``offset_frame``).
     frame = as_eager_frame(offset_frame(model, frame, offset))
-    for name in sorted({name for pair in pairs for name in pair}, key=repr):
-        # Categorical margins are read through their level labels, others through their
-        # resolved source; reading all here keeps validation ahead of every statistic.
-        if margin_kinds[name] == "categorical":
-            _raw_object(name)
-        else:
-            _margin_source(name)
+    margins = _MarginStore(model, frame, margin_kinds, screen_bins=screen_bins)
+    margins.prefetch_pairs(pairs)
 
     # Use the stabilized predictor directly, not link(predict(X)): for a
     # non-injective link (sqrt) the round trip flips the sign of negative-eta rows.
@@ -710,518 +1320,16 @@ def screen_interactions(
         phi_hat = pearson_chi2(distribution=distribution, y=y, mu=mu, sample_weight=weights) / denom
         phi_hat = max(phi_hat, float(np.finfo(np.float64).tiny))
 
-    support_cache: dict[tuple[str, bool], dict] = {}
-    marginal_cache: dict[tuple[str, bool, bool], tuple[np.ndarray, np.ndarray]] = {}
-    level_cache: dict[str, tuple[np.ndarray, int]] = {}
-    contrast_cache: dict[str, np.ndarray] = {}
-    geometry_weight = knot_geometry_weight(weights, model_weight_semantics(model))
-    positive_rows = geometry_weight > 0.0
-    if np.all(positive_rows):
-        positive_rows = None
-    else:
-        geometry_weight = geometry_weight[positive_rows]
-    if np.all(geometry_weight == 1.0):
-        geometry_weight = None
-
-    def _support(name, binned):
-        key = (name, binned)
-        if key not in support_cache:
-            x = _margin_source(name)[1]
-            if positive_rows is not None:
-                x = x[positive_rows]
-            if binned:
-                x = _quantile_binned(x, screen_bins, geometry_weight)
-            uniq, codes, counts = np.unique(x, return_inverse=True, return_counts=True)
-            if geometry_weight is not None:
-                counts = np.bincount(codes, weights=geometry_weight)
-            if positive_rows is not None:
-                # The moment kernels need one code per row. Zero-weight rows
-                # carry no moments, so they can point at the first support.
-                full_codes = np.zeros(n_rows, dtype=codes.dtype)
-                full_codes[positive_rows] = codes
-                codes = full_codes
-            support_cache[key] = {
-                "x": x,
-                "uniq": uniq,
-                "codes": codes,
-                "counts": counts,
-                "n": len(uniq),
-            }
-        return support_cache[key]
-
-    def _refit_support_size(name):
-        support = _support(name, False)
-        if positive_rows is None:
-            return support["n"]
-        if "refit_n" not in support:
-            # Fit-time interaction discretization bins the full column.
-            support["refit_n"] = np.unique(_margin_source(name)[1]).size
-        return support["refit_n"]
-
-    def _one_marginal(name, binned, own_basis):
-        """Build (menu, penalty) for a single feature; each side independently.
-
-        Built from the margin's effective spec on the compact support (``support=``/
-        ``counts=``), so a million-row feature with few distinct values never
-        materializes an (n, K) basis.  ``own_basis`` is the pair's choice of margin
-        (``_pair_on_own_bases``): a feature in a pair of each kind has one of each.
-        """
-        key = (name, binned, own_basis)
-        if key not in marginal_cache:
-            s = _support(name, binned)
-            m = TensorInteraction._marginal_from_spec(
-                _margin_spec(name),
-                s["x"],
-                None,
-                support=s["uniq"],
-                counts=s["counts"],
-                geometry_weight=geometry_weight,
-                # The ladder's high edge reads the formed penalty's null residue.
-                root_coordinates=False,
-                own_basis=own_basis,
-            )
-            S = _normalize_tensor_penalty(m.penalty) if m.normalize_penalty else m.penalty
-            basis = m.basis
-            menu = np.asarray(basis.todense() if sp.issparse(basis) else basis, dtype=np.float64)
-            marginal_cache[key] = (menu, S)
-        return marginal_cache[key]
-
-    def _levels_of(name):
-        if name not in level_cache:
-            level_cache[name] = _categorical_codes(model._specs[name], _raw_object(name))
-        return level_cache[name]
-
-    def _contrast_of(name):
-        if name not in contrast_cache:
-            contrast_cache[name] = _contrast_menu(model._specs[name])
-        return contrast_cache[name]
-
-    def _margin_support(name, binned):
-        """(codes, support size) for one margin, WITHOUT building its menu.
-
-        Allocation gates run before menu construction, so a wide factor need not
-        allocate its dense (L, L-1) contrast block.
-        """
-        if margin_kinds[name] == "categorical":
-            return _levels_of(name)
-        s = _support(name, binned)
-        return s["codes"], s["n"]
-
-    def _margin(name, binned, own_basis=False):
-        """(codes, support size, menu, penalty) for one margin.
-
-        ``binned`` and ``own_basis`` apply to spline margins only.  A categorical
-        margin's penalty is None: its contrast block is unpenalized.
-        """
-        codes, n = _margin_support(name, binned)
-        if margin_kinds[name] == "categorical":
-            return codes, n, _contrast_of(name), None
-        menu, S = _one_marginal(name, binned, own_basis)
-        return codes, n, menu, S
-
-    def _pair_on_own_bases(feat_a, feat_b):
-        """Whether the pair's refit builds its margins on its parents' own bases.
-
-        It does when either parent's rules reach its interactions
-        (``interaction_spline_spec``), and the probe spans what the refit builds.
-        """
-        return any(reaches_interactions(model._specs[name]) for name in (feat_a, feat_b))
-
-    def _pair_penalty(S_a, S_b, k_a, k_b):
-        """A factor of the pair's block penalty, or None when it has none.
-
-        ``tensor_penalty_root(S, 0)`` factors ``kron(S, I)``, the per-level penalty a
-        varying-coefficient refit applies.  The root is used rather than the assembly
-        because an eigendecomposition of the assembly resolves an exactly-null
-        direction only to the assembled dimension's round-off.
-        """
-        if S_a is None and S_b is None:
-            return None
-        return tensor_penalty_root(
-            np.zeros((k_a, k_a)) if S_a is None else S_a,
-            np.zeros((k_b, k_b)) if S_b is None else S_b,
-        )
-
-    def _within_budget(n_a, n_b, k_a, k_b):
-        cells_ok = n_a * n_b <= max_cells
-        inter_ok = n_a * k_b * k_b + n_b * k_a * k_a <= _INTERMEDIATE_BUDGET_FACTOR * max_cells
-        return cells_ok and inter_ok
-
-    def _numeric_margin_within_budget(k_g):
-        """Budget a numeric x gridded pair BEFORE its menu is built.
-
-        A z-moment pair allocates no cell grid; what it allocates scales with the
-        gridded margin's width (one joint factor of width ``2 k_g + 3`` plus merge
-        temporaries), so holding the ``(k_g + 2)^2`` overlap block to ``max_cells``
-        bounds it.  Runs on the level count alone.
-        """
-        return (k_g + 2) ** 2 <= max_cells
-
-    def _within_cubic_budget(k, penalized):
-        """Budget the pair's SOLVE TIME, which the allocation gates do not.
-
-        Scoring decomposes a ``(k, k)`` system, so time grows as ``k^3`` where the
-        gates above grow as ``k^2``.  A penalized block is charged
-        ``_PENALIZED_LADDER_COST`` times the work.  Runs on the block dimension alone;
-        the constants are documented at the top of this module.
-        """
-        work = (_PENALIZED_LADDER_COST if penalized else 1) * int(k) ** 3
-        return work <= _CUBIC_BUDGET_FACTOR * max_cells
-
-    def _within_structured_budget(k_s, n_levels):
-        """Budget the block stacks of a spline_cat pair scored through the arrow kernel.
-
-        The pair allocates a handful of ``(n_levels, k_s + 1, k_s + 1)`` stacks; the
-        persistent curvature stack and one additive suffix stack coexist during the
-        profiled-trace assembly and both are charged.  The cell intermediate is
-        bounded by ``_within_structured_cells`` and factor passes by
-        ``_structured_evaluation_budget``.
-        """
-        live_stack_cells = 2 * int(n_levels) * (int(k_s) + 1) ** 2
-        return live_stack_cells <= _STRUCTURED_BUDGET_FACTOR * max_cells
-
-    def _within_structured_cells(n_a, n_levels, k_s):
-        """Budget a structured pair's cell table and its curvature intermediate.
-
-        The structured counterpart of ``_within_budget``.  The kernel forms one
-        ``(n_a, k_s, k_s)`` stack of the spline menu's outer products, which scales
-        with the support and which no other gate bounds.  Failing either term bins the
-        spline margin first and refuses only when binning runs out.
-        """
-        cells_ok = int(n_a) * int(n_levels) <= max_cells
-        inter_ok = int(n_a) * int(k_s) ** 2 <= _INTERMEDIATE_BUDGET_FACTOR * max_cells
-        return cells_ok and inter_ok
-
-    def _structured_evaluation_budget(n_a, k_s, n_levels):
-        """Factor-pass allowance after paying for structured setup.
-
-        Each arrow factorization scales cubically in spline width.  The work estimate
-        deducts compressed-cell QR setup and per-level merges, then converts the
-        remainder to a factor-pass count, reserving the worst-case search cost plus a
-        final variance pass per distinct emitted lambda (three for a ladder clamped to
-        one edge).  The count is neither a flop bound nor a wall-clock guarantee; see
-        ``notes/research/2026-09-psst-reference-variance.md``.
-        """
-        return _structured_evaluation_allowance(max_cells, n_a, k_s, n_levels)
-
-    rows = []
-    from superglm.dm_builder import resolve_discrete_n_bins, should_discretize
-
-    # Discretization is decided per SPEC (spec.discrete overrides the model flag)
-    # and is lossless when a margin's cardinality fits its bin count, so approx
-    # flags only a refit whose basis differs from the probe.
-    model_discrete = bool(getattr(model, "_discrete", False))
-    n_bins_config = getattr(model, "_n_bins", 256)
-
-    def _refit_binned_margins(kind, feat_a, feat_b):
-        """The margins whose basis the confirmatory refit would discretize.
-
-        Mirrors the builder's gates: ti() bins only when BOTH parents discretize, a
-        SplineCategorical refit when its ONE spline parent does.  Categorical margins
-        never appear.
-        """
-        # By design: a numeric margin has no basis to bin, so numeric_cat and
-        # numeric_numeric can never contribute a binned margin.
-        if kind not in ("ti", "spline_cat"):
-            return []
-        splines = [
-            name
-            for name in (feat_a, feat_b)
-            if margin_kinds[name] == "spline"
-            and should_discretize(_margin_spec(name), model_discrete)
-        ]
-        if kind == "ti" and len(splines) < 2:
-            return []
-        return splines
-
-    def _pair_refits_discrete(kind, feat_a, feat_b):
-        # An OrderedCategorical parent refuses fit-time discretization: it already lives
-        # on at most n_levels score points, so the refit sees the probe's own basis.
-        if any(isinstance(model._specs[name], OrderedCategorical) for name in (feat_a, feat_b)):
-            return False
-        return any(
-            _refit_support_size(name)
-            > resolve_discrete_n_bins(name, _margin_spec(name), n_bins_config)
-            for name in _refit_binned_margins(kind, feat_a, feat_b)
-        )
-
-    for feat_a, feat_b in pairs:
-        # Dispatch before any raw-column or support access, so a deferred kind
-        # surfaces as its own error rather than a dtype failure downstream.
-        kind = _pair_kind(margin_kinds[feat_a], margin_kinds[feat_b])
-        # Set only by the spline_cat arrow path below; every other pair leaves
-        # it None and is scored from its own design factor.
-        structured_results = None
-        if kind in ("numeric_cat", "numeric_numeric"):
-            # A numeric margin enters the probe linearly: z-weighted moments over the other
-            # margin's cells are exact sufficient statistics, with no grid to bin or budget
-            # and no penalty, so one rung is the ladder.  Refusal (a factor too wide for its
-            # own blocks) is the only degradation.
-            S_root, approx = None, False
-            if kind == "numeric_numeric":
-                factor = numeric_numeric_factor(
-                    _raw_numeric(feat_a), _raw_numeric(feat_b), score, working_weights
-                )
-                # Two numerics contract to a five-column design whatever the
-                # supports, so no cell table stands behind them.
-                n_cells = 1
-            else:
-                num_name, cat_name = (
-                    (feat_a, feat_b) if margin_kinds[feat_a] == "numeric" else (feat_b, feat_a)
-                )
-                codes_g, n_g = _margin_support(cat_name, False)
-                # The factor's levels ARE the cells: the numeric side contributes
-                # z-moments within them rather than cells of its own.
-                n_cells = n_g
-                # Exact, not an estimate: a factor margin's contrast menu is
-                # (L, L-1) wide, so the gate needs no post-menu recheck.
-                k_g = _marginal_width_estimate(_margin_spec(cat_name))
-                if not (
-                    _numeric_margin_within_budget(k_g)
-                    # ... and the (L-1)-wide blocks must be SOLVABLE in
-                    # bounded time, not merely allocatable: the pair's own
-                    # factorizations are cubic in the same width.
-                    and _within_cubic_budget(k_g, False)
-                ):
-                    rows.append(
-                        (feat_a, feat_b, kind, np.nan, np.nan, np.nan, np.nan, n_cells, approx)
-                    )
-                    continue
-                _, _, menu_g, _ = _margin(cat_name, False)
-                factor = numeric_cat_factor(
-                    codes_g, n_g, menu_g, _raw_numeric(num_name), score, working_weights
-                )
-        else:
-            # Assemble with the categorical margin LAST so a mixed pair's penalty is
-            # kron(S_spline, I), the varying-coefficient layout.  The statistic is invariant
-            # to the column permutation; reported feature_a/feature_b keep the caller's order.
-            left, right = feat_a, feat_b
-            if margin_kinds[left] == "categorical" and margin_kinds[right] != "categorical":
-                left, right = right, left
-            k_l = _marginal_width_estimate(_margin_spec(left))
-            k_r = _marginal_width_estimate(_margin_spec(right))
-            own_basis = _pair_on_own_bases(left, right)
-            bin_flag = {left: False, right: False}
-            margins = None
-            structured = False
-            arrow_budget = 0
-            # The dense path gets first refusal, so nothing it can already
-            # score EXACTLY changes.  Cleared when it runs out of exact moves,
-            # which hands a spline_cat pair to the arrow kernel below.
-            allow_dense = True
-            # Set when the handoff was taken speculatively on a width estimate biased low:
-            # if the true width falls outside the arrow budgets, the dense path regains its
-            # binning fallback instead of the pair becoming a NaN row.
-            arrow_lookahead = False
-            # A failed handoff cannot repeat on the same support. Keep
-            # numerical certification refusals latched for the whole pair.
-            arrow_refused = False
-            # Budget refusals are local to the support whose work was too
-            # expensive; binning can make another attempt affordable.
-            arrow_budget_refused = False
-            while True:
-                codes_l, n_l = _margin_support(left, bin_flag[left])
-                codes_r, n_r = _margin_support(right, bin_flag[right])
-                # Both gates below bound a DENSE (k_l*k_r, k_l*k_r) block: its
-                # allocation, and the cubic solve it feeds.  Binning can shrink
-                # neither, since neither depends on the support.
-                dense_ok = allow_dense and (
-                    (k_l * k_r) ** 2 <= _INTERMEDIATE_BUDGET_FACTOR * max_cells
-                    and _within_cubic_budget(k_l * k_r, kind in ("ti", "spline_cat"))
-                )
-                # A spline x categorical pair never has to form the dense block: grouped by
-                # level its bordered system is an arrow matrix, factorized in time and memory
-                # linear in the level count.  A pair the dense gates refuse is retried against
-                # the structured gate.
-                structured = kind == "spline_cat" and not dense_ok
-                structured_setup_ok = True
-                if not (dense_ok or structured):
-                    break
-                if structured:
-                    # The block stacks do not depend on support, but the profiled-trace setup does
-                    # scale with n_l, so an unaffordable exact support must reach the spline-binning
-                    # fallback below.
-                    arrow_budget = _structured_evaluation_budget(n_l, k_l, n_r)
-                    if not _within_structured_budget(k_l, n_r):
-                        if arrow_lookahead:
-                            # Speculation did not survive the true width; put
-                            # the dense path back on the track it was on.
-                            allow_dense, arrow_lookahead = True, False
-                            continue
-                        break
-                    structured_setup_ok = arrow_budget >= 2
-                    if not structured_setup_ok and arrow_lookahead:
-                        allow_dense, arrow_lookahead = True, False
-                        continue
-                # Both paths build the (n_l, n_r) cell tables and a curvature
-                # intermediate that scales with the support -- transposed
-                # between them, so each has its own second term.
-                fits = (
-                    structured_setup_ok and _within_structured_cells(n_l, n_r, k_l)
-                    if structured
-                    else _within_budget(n_l, n_r, k_l, k_r)
-                )
-                if fits:
-                    _, _, menu_l, S_l = _margin(left, bin_flag[left], own_basis)
-                    if structured:
-                        # The contrast menu is one-hot, so the kernel takes the
-                        # rows it indicates rather than the menu itself — the
-                        # menu is the one allocation that is quadratic in L.
-                        level_rows = _contrast_rows(model._specs[right])
-                        if (menu_l.shape[1], level_rows.size) != (k_l, k_r):
-                            k_l, k_r = menu_l.shape[1], int(level_rows.size)
-                            continue
-                        # The ladder runs here because whether the arrow path can score a pair is a
-                        # routing question: its cost depends on the penalty's null space, so no gate can
-                        # predict it.  A refused speculative handoff hands the dense track back.
-                        try:
-                            # Two endpoints and a final variance pass are a lower bound for any penalized
-                            # ladder; reject before allocating cell tables.
-                            if arrow_budget < 3 and np.any(S_l):
-                                raise _StructuredBudgetExceededError
-                            S_cell, W_cell = pair_cell_moments(
-                                codes_l,
-                                codes_r,
-                                n_l,
-                                n_r,
-                                score,
-                                working_weights,
-                                max_cells=max_cells,
-                            )
-                            structured_results = structured_ladder(
-                                spline_cat_moments(menu_l, S_l, S_cell, W_cell, level_rows),
-                                budgets=budgets,
-                                max_evaluations=arrow_budget,
-                                raise_on_budget=True,
-                            )
-                        except _StructuredBudgetExceededError:
-                            # Binning can free work for search and variance passes.  A speculative refusal
-                            # must latch, or the unchanged dense state retries the same handoff.
-                            if arrow_lookahead:
-                                allow_dense, arrow_lookahead = True, False
-                                arrow_budget_refused = True
-                                continue
-                        else:
-                            if structured_results is None and arrow_lookahead:
-                                allow_dense, arrow_lookahead = True, False
-                                arrow_refused = True
-                                continue
-                            margins = ((menu_l, S_l), (level_rows, None))
-                            break
-                    else:
-                        _, _, menu_r, S_r = _margin(right, bin_flag[right], own_basis)
-                        if (menu_l.shape[1], menu_r.shape[1]) != (k_l, k_r):
-                            # Re-run the gates with the built menus' dimensions.
-                            k_l, k_r = menu_l.shape[1], menu_r.shape[1]
-                            continue
-                        margins = ((menu_l, S_l), (menu_r, S_r))
-                        break
-                # bin the largest not-yet-binned margin that binning can shrink;
-                # a categorical margin is never binnable, whatever its level count
-                binnable = [
-                    (n, name)
-                    for n, name in ((n_l, left), (n_r, right))
-                    if margin_kinds[name] == "spline" and not bin_flag[name] and n > screen_bins
-                ]
-                try:
-                    # A size tie breaks on the labels' own order, as on 0.40.
-                    binnable = sorted(binnable, reverse=True)
-                except TypeError:
-                    # Labels that do not order (0 and "z") break it on their text.
-                    binnable = sorted(
-                        binnable, key=lambda item: (item[0], str(item[1])), reverse=True
-                    )
-                if not binnable:
-                    if arrow_lookahead:
-                        # The speculative handoff has run out of support fallback too.  Hand the dense
-                        # track back rather than trading a scored (approximate) row for a NaN; the same
-                        # restore the width recheck above performs.
-                        allow_dense, arrow_lookahead = True, False
-                        continue
-                    # The dense path has no moves left.  Try the arrow kernel for a spline_cat pair
-                    # before giving up: the dense-track width estimate is biased low by design.
-                    if (
-                        allow_dense
-                        and not structured
-                        and kind == "spline_cat"
-                        and not (arrow_refused or arrow_budget_refused)
-                    ):
-                        allow_dense = False
-                        continue
-                    break
-                if allow_dense and not structured and kind == "spline_cat":
-                    # About to compress the spline margin, after which the dense path can no longer
-                    # score the pair exactly.  The arrow path may still: its intermediate is the
-                    # transpose of the one that failed.  Prefer an exact score to an approximate one.
-                    # `left` is the spline margin for spline_cat, by the swap above.
-                    if (
-                        not (arrow_refused or arrow_budget_refused)
-                        and _within_structured_budget(k_l, n_r)
-                        and _structured_evaluation_budget(n_l, k_l, n_r) >= 2
-                        and _within_structured_cells(n_l, n_r, k_l)
-                    ):
-                        allow_dense, arrow_lookahead = False, True
-                        continue
-                bin_flag[binnable[0][1]] = True
-                # The refusal applies only to the unchanged support. Binning
-                # frees structured work even when the dense intermediate
-                # still does not fit, so allow a fresh handoff on this state.
-                arrow_budget_refused = False
-            approx = (
-                bin_flag[left] or bin_flag[right] or _pair_refits_discrete(kind, feat_a, feat_b)
-            )
-            n_cells = n_l * n_r
-            if margins is None:
-                rows.append((feat_a, feat_b, kind, np.nan, np.nan, np.nan, np.nan, n_cells, approx))
-                continue
-
-            (menu_l, S_l), (menu_r, S_r) = margins
-            if structured:
-                if structured_results is None:
-                    # Numerical certification refused every rung. Budget
-                    # refusals already tried binning inside the routing loop.
-                    # A speculative refusal restores the dense track above.
-                    rows.append(
-                        (feat_a, feat_b, kind, np.nan, np.nan, np.nan, np.nan, n_cells, approx)
-                    )
-                    continue
-            else:
-                S_cell, W_cell = pair_cell_moments(
-                    codes_l, codes_r, n_l, n_r, score, working_weights, max_cells=max_cells
-                )
-                factor = pair_design_factor(menu_l, menu_r, S_cell, W_cell)
-                S_root = _pair_penalty(S_l, S_r, menu_l.shape[1], menu_r.shape[1])
-        # An unpenalized block has no bandwidth to scan: every rung returns the same
-        # rank, statistic and lambda0=0, so one rung is the ladder.  A penalty whose
-        # directions are all round-off arrives as an empty root.
-        penalized = structured_results is None and S_root is not None and S_root.size > 0
-        # The whole ladder shares ONE decomposition, clamped rungs included.  The pencil
-        # that turns edf(lambda) and T(lambda) into closed forms depends on neither
-        # lambda nor edf0, so every rung after the first costs O(k).  Recomputing rungs
-        # that clamp to an identical triple cannot displace the incumbent, since the
-        # comparison below is strict.
-        results = structured_results
-        if results is None:
-            results = penalized_score_statistic_ladder(
-                factor,
-                S_root,
-                budgets=tuple(float(b) for b in (budgets if penalized else budgets[:1])),
-            )
-        best_z, best = -np.inf, None
-        for result in results:
-            if not result.edf0 > 0.0 or not result.reference_variance > 0.0:
-                # A rung that resolved no direction has no test to run, and the normalization
-                # would report z = inf and sort an uninformative pair to the top.  This is a
-                # pure arithmetic guard (rank 0), not a weak-identification threshold.
-                continue
-            statistic = result.statistic / phi_hat
-            z = (statistic - result.edf0) / np.sqrt(result.reference_variance)
-            if z > best_z:
-                best_z, best = z, (statistic, result.edf0, result.lambda0)
-        if best is None:
-            rows.append((feat_a, feat_b, kind, np.nan, np.nan, np.nan, np.nan, n_cells, approx))
-        else:
-            rows.append((feat_a, feat_b, kind, best[0], best_z, best[1], best[2], n_cells, approx))
+    margins.attach_geometry(weights)
+    screener = _InteractionScreener(
+        margins,
+        score=score,
+        working_weights=working_weights,
+        phi_hat=phi_hat,
+        budgets=budgets,
+        max_cells=max_cells,
+    )
+    rows = [screener.score_pair(feat_a, feat_b) for feat_a, feat_b in pairs]
 
     table = pd.DataFrame(rows, columns=_RESULT_COLUMNS)
     table = table.sort_values("z", ascending=False, ignore_index=True)
