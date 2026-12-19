@@ -6689,7 +6689,9 @@ def test_editor_summary_has_view_only_categorical_levels_control():
     assert "payload: {" in main_js
     assert "...descriptor.payload," in main_js
     assert "level_display: selectSummaryLevelDisplay(store.getState())" in main_js
-    assert 'payload.level_display || "expanded"' in main_js
+    assert "selectSummaryDisplay" in main_js
+    evidence_display_js = (root / "state/evidence_display.js").read_text()
+    assert "payloadLevelDisplay" in evidence_display_js
     assert 'summaryFrame.innerHTML = ""' in main_js
 
 
