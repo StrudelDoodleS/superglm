@@ -29,8 +29,6 @@ from superglm._roundoff import PENALTY_RANK_CUT, SMALLEST_SUBNORMAL, UNIT_ROUNDO
 from superglm.factor_smooth_geometry import (
     adjoint_sum_to_zero_blocks,
     expand_sum_to_zero_blocks,
-    sum_to_zero_contrast,
-    sum_to_zero_penalty,
 )
 from superglm.group_matrix import (
     DiscretizedSplineCategoricalGroupMatrix,
@@ -44,6 +42,12 @@ from superglm.group_matrix import (
     penalty_coordinate_map,
 )
 from superglm.reml.result import PenaltyCache
+from superglm.solvers.hessian_factor import (
+    _component_trace_with_omega,
+    _expanded_component_omega,
+    _repeated_penalty_geometry,
+    _sum_to_zero_penalty_geometry,
+)
 from superglm.types import GroupSlice, PenaltyComponent
 
 
@@ -1186,80 +1190,17 @@ def _cached_component_root(cache: PenaltyCache):
     return None
 
 
-def _repeated_penalty_geometry(
-    component: PenaltyComponent,
-) -> tuple[int, int]:
-    """Return and validate ``(repeat_count, local_width)`` metadata."""
-    if component.penalty_kind != "repeated":
-        raise ValueError(f"Penalty component {component.name!r} is not repeated.")
-    repeat_count = int(component.repeat_count)
-    block_width = component.block_width
-    if repeat_count < 1 or block_width is None or int(block_width) < 1:
-        raise ValueError(f"Repeated penalty component {component.name!r} has invalid geometry.")
-    block_width = int(block_width)
-    group_width = component.group_sl.stop - component.group_sl.start
-    if repeat_count * block_width != group_width:
-        raise ValueError(
-            f"Repeated penalty component {component.name!r} geometry "
-            f"{repeat_count} x {block_width} does not match group width {group_width}."
-        )
-    return repeat_count, block_width
-
-
-def _sum_to_zero_penalty_geometry(
-    component: PenaltyComponent,
-) -> tuple[int, int]:
-    """Return and validate ``(raw_level_count, local_width)`` metadata."""
-    if component.penalty_kind != "sum_to_zero":
-        raise ValueError(f"Penalty component {component.name!r} is not sum-to-zero.")
-    n_levels = int(component.repeat_count)
-    block_width = component.block_width
-    if n_levels < 2 or block_width is None or int(block_width) < 1:
-        raise ValueError(f"Sum-to-zero penalty component {component.name!r} has invalid geometry.")
-    block_width = int(block_width)
-    group_width = component.group_sl.stop - component.group_sl.start
-    if (n_levels - 1) * block_width != group_width:
-        raise ValueError(
-            f"Sum-to-zero penalty component {component.name!r} geometry "
-            f"({n_levels} - 1) x {block_width} does not match group width {group_width}."
-        )
-    return n_levels, block_width
-
-
 def penalty_component_dense_matrix(
     component: PenaltyComponent,
     group_matrix: GroupMatrix | None = None,
 ) -> NDArray:
-    """Materialize one component for an explicitly dense reference path."""
+    """Materialise one component for an explicitly dense reference path."""
     width = component.group_sl.stop - component.group_sl.start
     if component.penalty_kind == "identity":
         return np.eye(width, dtype=np.float64)
-    omega = np.asarray(
-        _penalty_component_omega_ssp(component, group_matrix),
-        dtype=np.float64,
-    )
-    if component.penalty_kind == "sum_to_zero":
-        n_levels, block_width = _sum_to_zero_penalty_geometry(component)
-        if omega.shape != (block_width, block_width):
-            raise ValueError(
-                f"Sum-to-zero penalty component {component.name!r} has local shape "
-                f"{omega.shape}; expected {(block_width, block_width)}."
-            )
-        return sum_to_zero_penalty(omega, n_levels)
-    if component.penalty_kind == "repeated":
-        repeat_count, block_width = _repeated_penalty_geometry(component)
-        if omega.shape != (block_width, block_width):
-            raise ValueError(
-                f"Repeated penalty component {component.name!r} has local shape "
-                f"{omega.shape}; expected {(block_width, block_width)}."
-            )
-        return np.kron(np.eye(repeat_count, dtype=np.float64), omega)
-    if omega.shape != (width, width):
-        raise ValueError(
-            f"Dense penalty component {component.name!r} has shape {omega.shape}; "
-            f"expected {(width, width)}."
-        )
-    return omega
+    omega = _penalty_component_omega_ssp(component, group_matrix)
+    assert omega is not None  # identity components were handled above
+    return _expanded_component_omega(component, omega, width)
 
 
 def penalty_component_quadratic(
@@ -1468,51 +1409,10 @@ def penalty_component_trace(
         if inverse.ndim == 2:
             return float(np.trace(inverse))
         raise ValueError("Identity penalty trace requires an inverse diagonal or square block.")
-    if component.penalty_kind == "sum_to_zero":
-        n_levels, block_width = _sum_to_zero_penalty_geometry(component)
-        omega = _penalty_component_omega_ssp(component, group_matrix)
-        if inverse.ndim != 2 or inverse.shape != (
-            (n_levels - 1) * block_width,
-            (n_levels - 1) * block_width,
-        ):
-            raise ValueError("Sum-to-zero penalty trace requires its full selected inverse block.")
-        contrast_gram = sum_to_zero_contrast(n_levels).T @ sum_to_zero_contrast(n_levels)
-        blocks = inverse.reshape(
-            n_levels - 1,
-            block_width,
-            n_levels - 1,
-            block_width,
-        )
-        return float(
-            np.einsum(
-                "aibj,ba,ji->",
-                blocks,
-                contrast_gram,
-                omega,
-                optimize=True,
-            )
-        )
-    if component.penalty_kind == "repeated":
-        repeat_count, block_width = _repeated_penalty_geometry(component)
-        omega = _penalty_component_omega_ssp(component, group_matrix)
-        if inverse.shape != (
-            repeat_count * block_width,
-            repeat_count * block_width,
-        ):
-            raise ValueError("Repeated penalty trace requires its full selected inverse block.")
-        blocks = inverse.reshape(
-            repeat_count,
-            block_width,
-            repeat_count,
-            block_width,
-        )
-        return float(
-            sum(np.trace(blocks[level, :, level, :] @ omega) for level in range(repeat_count))
-        )
-    if inverse.ndim != 2:
-        raise ValueError("Dense penalty trace requires a selected inverse block.")
+    width = component.group_sl.stop - component.group_sl.start
     omega = _penalty_component_omega_ssp(component, group_matrix)
-    return float(np.trace(inverse @ omega))
+    assert omega is not None  # identity components were handled above
+    return _component_trace_with_omega(component, inverse, omega, width)
 
 
 def total_penalty_quadratic(

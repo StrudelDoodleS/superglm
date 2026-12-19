@@ -172,3 +172,127 @@ def test_dense_hessian_factor_repeated_traces_match_explicit_reference() -> None
         for right in components:
             expected = 1.3 * 0.7 * np.trace(inverse @ _expanded(left) @ inverse @ _expanded(right))
             assert factor.penalty_cross_trace(left, right, 1.3, 0.7) == pytest.approx(expected)
+
+
+def test_dense_hessian_factor_repeated_traces_stay_compact_and_validate_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compact repeated traces avoid materialising Kronecker blocks and unify geometry checks."""
+    from dataclasses import replace
+
+    from superglm.solvers import hessian_factor
+    from superglm.types import PenaltyComponent
+
+    gm, _group, components = _penalty_fixture()
+    offset = 3
+    width = gm.shape[1]
+    total = offset + width + 4
+    shifted = [
+        replace(component, group_sl=slice(offset, offset + width)) for component in components
+    ]
+    identity = PenaltyComponent(
+        name="ridge",
+        group_name="ridge",
+        group_index=1,
+        group_sl=slice(offset + width, total),
+        omega_raw=None,
+        omega_ssp=None,
+        penalty_kind="identity",
+    )
+    dense_omega = np.array([[2.0, 0.3, -0.1], [0.3, 1.5, 0.2], [-0.1, 0.2, 1.1]])
+    dense = PenaltyComponent(
+        name="dense",
+        group_name="dense",
+        group_index=2,
+        group_sl=slice(0, offset),
+        omega_raw=dense_omega,
+        omega_ssp=dense_omega,
+        penalty_kind="dense",
+    )
+
+    rng = np.random.default_rng(1047)
+    root = rng.normal(size=(total, total))
+    hessian = root.T @ root + np.eye(total)
+    inverse = np.linalg.inv(hessian)
+    log_det = float(np.linalg.slogdet(hessian)[1])
+
+    def embed(component: PenaltyComponent, block: np.ndarray) -> np.ndarray:
+        full = np.zeros((total, total), dtype=np.float64)
+        full[component.group_sl, component.group_sl] = block
+        return full
+
+    full_by_name = {c.name: embed(c, _expanded(orig)) for c, orig in zip(shifted, components)}
+    full_by_name[identity.name] = embed(identity, np.eye(total - offset - width))
+    full_by_name[dense.name] = embed(dense, dense_omega)
+
+    def forbid(*_args, **_kwargs):
+        raise AssertionError("compact trace path must not materialise dense penalty blocks")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hessian_factor, "_component_omega", forbid)
+        patch.setattr(hessian_factor, "_expanded_component_omega", forbid)
+
+        for order_inv in (inverse, np.asfortranarray(inverse)):
+            factor = DenseHessianFactor(inverse=order_inv, log_det=log_det)
+            for component in (*shifted, identity, dense):
+                expected = float(np.trace(inverse @ full_by_name[component.name]))
+                assert factor.trace_inverse_penalty(component) == pytest.approx(expected, rel=1e-12)
+            for left in (shifted[0], identity, dense):
+                for right in (shifted[1], identity, dense):
+                    expected = float(
+                        1.3
+                        * 0.7
+                        * np.trace(
+                            inverse @ full_by_name[left.name] @ inverse @ full_by_name[right.name]
+                        )
+                    )
+                    assert factor.penalty_cross_trace(left, right, 1.3, 0.7) == pytest.approx(
+                        expected, rel=1e-12
+                    )
+
+        # Unpenalised huge directions do not overflow across levels before multiplying by zero.
+        huge_inv = np.diag([1.0, 2.0**1022] * 4)
+        huge_omega = np.diag([1.0, 0.0])
+        huge_rep = PenaltyComponent(
+            name="huge_rep",
+            group_name="huge_rep",
+            group_index=0,
+            group_sl=slice(0, 8),
+            omega_raw=huge_omega,
+            omega_ssp=huge_omega,
+            penalty_kind="repeated",
+            repeat_count=4,
+            block_width=2,
+        )
+        assert DenseHessianFactor(inverse=huge_inv, log_det=0.0).trace_inverse_penalty(
+            huge_rep
+        ) == pytest.approx(4.0, rel=1e-12)
+
+    # Unified geometry validator rejects zero block_width and boolean repeat_count/block_width.
+    zero_block = PenaltyComponent(
+        name="bad_zero",
+        group_name="bad_zero",
+        group_index=0,
+        group_sl=slice(0, 0),
+        omega_raw=None,
+        omega_ssp=np.zeros((0, 0)),
+        penalty_kind="repeated",
+        repeat_count=2,
+        block_width=0,
+    )
+    bool_repeat = replace(
+        components[0],
+        group_sl=slice(0, components[0].block_width),
+        repeat_count=True,  # type: ignore[arg-type]
+    )
+    bool_block = replace(
+        components[0],
+        group_sl=slice(0, components[0].repeat_count),
+        omega_ssp=np.eye(1),
+        block_width=True,  # type: ignore[arg-type]
+    )
+    for bad in (zero_block, bool_repeat, bool_block):
+        with pytest.raises(ValueError, match="invalid geometry"):
+            hessian_factor._expanded_component_omega(
+                bad, bad.omega_ssp, bad.group_sl.stop - bad.group_sl.start
+            )
