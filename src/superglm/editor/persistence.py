@@ -449,8 +449,9 @@ def load_session(session_cls, path: str | Path, *, model):
         if name in session.terms:
             session.select_indices(name, indices)
 
-    session.history = [record_from_payload(record) for record in payload.get("history", [])]
-    session.redo_stack = []
+    session._timeline.load_history(
+        [record_from_payload(record) for record in payload.get("history", [])]
+    )
     left_out = [str(change) for change in payload.get("left_out", [])]
     if left_out:
         warnings.warn(_LEFT_OUT.format(changes="; ".join(left_out)), UserWarning, stacklevel=3)

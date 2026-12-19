@@ -282,8 +282,7 @@ def stage_structural(
         metadata=dict(metadata),
         predictor=predictor_of(session.model, term),
     )
-    session.pending.append(step)
-    session._end_redo()
+    session._timeline.stage_pending(step)
     return step
 
 
@@ -353,7 +352,7 @@ def stage_and_refit(
     (:func:`_restore_pre_collapse`).
     """
     before = session._capture_state()
-    future = (list(session.redo_stack), list(session.pending_redo), list(session.structure_redo))
+    future = session._timeline.snapshot_redo()
     change = None
     try:
         if operation == "ungroup":
@@ -381,9 +380,8 @@ def stage_and_refit(
             train_data=_refit_train_dataset(session, refit_kwargs),
         )
     except BaseException as exc:
-        if change is not None and session.pending and session.pending[-1] is change:
-            session.pending.pop()
-            session.redo_stack, session.pending_redo, session.structure_redo = future
+        if change is not None:
+            session._timeline.rollback_staged(change, future)
         refused = isinstance(exc, ValueError) and not isinstance(exc, EditorClientError)
         sentence = _range_refusal(exc, _STAGED_SENTENCES.get(operation, ())) if refused else None
         if sentence is None:
@@ -465,22 +463,12 @@ def selected_labels(session: EditorSession, term: str) -> list[str]:
 
 def undo_target(session: EditorSession) -> EditRecord | PendingStep | StructuralStep | None:
     """What a plain undo takes next: the latest edit or waiting change, else a step."""
-    if session.pending and session.pending[-1].history_position >= len(session.history):
-        return session.pending[-1]
-    if session.history:
-        return session.history[-1]
-    return session.structure_history[-1] if session.structure_history else None
+    return session._timeline.undo_target()
 
 
 def redo_target(session: EditorSession) -> EditRecord | PendingStep | StructuralStep | None:
     """What a plain redo puts back next, in the reverse of the order Undo took."""
-    if session.pending_redo and (
-        not session.redo_stack or session.pending_redo[-1].history_position <= len(session.history)
-    ):
-        return session.pending_redo[-1]
-    if session.redo_stack:
-        return session.redo_stack[-1]
-    return session.structure_redo[-1] if session.structure_redo else None
+    return session._timeline.redo_target()
 
 
 def timeline_items(
@@ -495,22 +483,7 @@ def timeline_items(
     step's id and is listed once, as the step. Statuses are ``"edit"``,
     ``"waiting"`` and ``"applied"``.
     """
-    done: list[tuple[Any, str]] = []
-    for step in session.structure_history:
-        applied = [change for change in step.changes if change.step_id != step.step_id]
-        done += _with_status(_in_time_order(step.state.history, applied), "applied")
-        done.append((step, "applied"))
-    done += _with_status(_in_time_order(session.history, session.pending), "waiting")
-    undone = _with_status(
-        _redo_order(len(session.history), session.redo_stack, session.pending_redo), "waiting"
-    )
-    for step in reversed(session.structure_redo):
-        undone.append((step, "applied"))
-        state = step.state
-        undone += _with_status(
-            _redo_order(len(state.history), state.redo_stack, state.pending_redo), "waiting"
-        )
-    return done, undone
+    return session._timeline.items()
 
 
 def set_step_note(session: EditorSession, step_id: str, note: str | None) -> None:
@@ -665,7 +638,7 @@ def _carry_edits(
     for name, curve in carried.items():
         session.terms[name].edited_log_effect = curve
     label = f"Hand edits carried over: {', '.join(carried)}"
-    session.structure_history.append(StructuralStep(refitted, "carry_edits", None, label))
+    session._timeline.push_step(StructuralStep(refitted, "carry_edits", None, label))
     session._advance_model_revision()
 
 
@@ -848,31 +821,3 @@ def _label_params(operation: str, metadata: dict[str, Any]) -> dict[str, Any]:
     if operation == "rules":
         return {name: metadata[name] for name in ("rules", "points")}
     return {name: metadata[name] for name in ("lo", "hi", "degree", "join")}
-
-
-def _in_time_order(records, waiting) -> list:
-    """Edits and waiting changes as they happened: one staged after k edits follows the k-th."""
-    queue = list(waiting)
-    ordered: list = []
-    for index, record in enumerate(records):
-        while queue and queue[0].history_position <= index:
-            ordered.append(queue.pop(0))
-        ordered.append(record)
-    return [*ordered, *queue]
-
-
-def _redo_order(n_live: int, records, waiting) -> list:
-    """What Redo would put back, in order: ``redo_target``'s rule run forward."""
-    records, waiting, ordered = list(records), list(waiting), []
-    while records or waiting:
-        if waiting and (not records or waiting[-1].history_position <= n_live):
-            ordered.append(waiting.pop())
-        else:
-            ordered.append(records.pop())
-            n_live += 1
-    return ordered
-
-
-def _with_status(items, status: str) -> list[tuple[Any, str]]:
-    """Each item with its timeline status: an edit is an ``"edit"``, a change ``status``."""
-    return [(item, "edit" if isinstance(item, EditRecord) else status) for item in items]
