@@ -7,6 +7,7 @@ avoids custom Jupyter widget modules, which are often unavailable in VS Code.
 from __future__ import annotations
 
 import atexit
+import functools
 import hashlib
 import html
 import io
@@ -59,7 +60,12 @@ from superglm.editor.cv import (
     run_final_fit,
 )
 from superglm.editor.display import directed_operation, display_for, spread_parameters
-from superglm.editor.errors import EditorClientError, EditorKeyError, EditorValueError
+from superglm.editor.errors import (
+    EditorClientError,
+    EditorKeyError,
+    EditorSupersededError,
+    EditorValueError,
+)
 from superglm.editor.evaluation import (
     default_metrics_dataset,
     evaluation_datasets,
@@ -221,6 +227,44 @@ class _FollowingLock:
     def _is_owned(self) -> bool:
         """Whether the calling thread holds the lock (``RLock``'s own private check)."""
         return getattr(self._lock, "_is_owned")()
+
+
+class _RequestSupersededError(Exception):
+    """Raised when a model-in-force checkpoint sees the request's model has moved on."""
+
+    def __init__(
+        self,
+        model_revision: int | None,
+        request_sequence: int | None,
+        in_force: str | None = None,
+        *,
+        status: str = "superseded",
+    ) -> None:
+        super().__init__(status)
+        self.model_revision = model_revision
+        self.request_sequence = request_sequence
+        self.in_force = in_force
+        self.status = status
+
+    def payload(self) -> dict[str, Any]:
+        """Turn this superseded checkpoint into the JSON reply the browser expects."""
+        reply = _superseded_payload(self.model_revision, self.request_sequence, self.in_force)
+        if self.status != "superseded":
+            reply["status"] = self.status
+        return reply
+
+
+def _catch_superseded[**P](fn: Callable[P, dict[str, Any]]) -> Callable[P, dict[str, Any]]:
+    """Convert any ``_RequestSupersededError`` raised inside ``fn`` into its reply payload."""
+
+    @functools.wraps(fn)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> dict[str, Any]:
+        try:
+            return fn(*args, **kwargs)
+        except _RequestSupersededError as exc:
+            return exc.payload()
+
+    return wrapped
 
 
 class EditorWidget:
@@ -640,6 +684,27 @@ class EditorWidget:
         with self._lock:
             return (model if source.describes(self.session) else None), source
 
+    def _require_asked_in_force(
+        self,
+        model_revision: int | None,
+        request_sequence: int | None,
+        in_force: str | None,
+    ) -> None:
+        """Raise ``_RequestSupersededError`` unless the asked revision or token is still in force."""
+        if not self._asked_is_in_force(model_revision, in_force):
+            raise _RequestSupersededError(model_revision, request_sequence, in_force)
+
+    def _require_source_in_force(
+        self,
+        source: InForce,
+        revision: int | None,
+        request_sequence: int | None = None,
+    ) -> None:
+        """Raise ``_RequestSupersededError`` if ``source`` no longer describes the session."""
+        if not source.describes(self.session):
+            raise _RequestSupersededError(revision, request_sequence, source.token)
+
+    @_catch_superseded
     def _metrics(
         self,
         metric: str,
@@ -664,8 +729,7 @@ class EditorWidget:
             return calm
         with self._lock:
             revision = self.session.model_revision
-            if not self._asked_is_in_force(model_revision, in_force):
-                return _superseded_payload(model_revision, request_sequence, in_force)
+            self._require_asked_in_force(model_revision, request_sequence, in_force)
             reference_model = getattr(self.session, "reference_model", self.session.model)
             model_source = InForce.of(self.session)
             eval_dataset = named_metrics_dataset(self.session, dataset)
@@ -689,11 +753,10 @@ class EditorWidget:
                 statistics=False, expected=model_source
             )
         if selected_model is None:
-            return _superseded_payload(revision, request_sequence, model_source.token)
+            raise _RequestSupersededError(revision, request_sequence, model_source.token)
 
         with self._lock:
-            if not model_source.describes(self.session):
-                return _superseded_payload(revision, request_sequence, model_source.token)
+            self._require_source_in_force(model_source, revision, request_sequence)
             # The reply is for the model checked here, so it carries that model's revision.
             revision = self.session.model_revision
 
@@ -701,7 +764,7 @@ class EditorWidget:
             "original", reference_model, eval_dataset, model_source
         )
         if original_metrics is None:
-            return _superseded_payload(revision, request_sequence, model_source.token)
+            raise _RequestSupersededError(revision, request_sequence, model_source.token)
         edited_metrics: dict[str, float | str]
         if selected_source == "original":
             edited_metrics = original_metrics
@@ -710,7 +773,7 @@ class EditorWidget:
                 "current", selected_model, eval_dataset, model_source
             )
             if current_metrics is None:
-                return _superseded_payload(revision, request_sequence, model_source.token)
+                raise _RequestSupersededError(revision, request_sequence, model_source.token)
             edited_metrics = current_metrics
         payload = metric_comparison_payload(
             metric,
@@ -721,8 +784,7 @@ class EditorWidget:
             request_sequence=request_sequence,
         )
         with self._lock:
-            if not model_source.describes(self.session):
-                return _superseded_payload(revision, request_sequence, model_source.token)
+            self._require_source_in_force(model_source, revision, request_sequence)
         payload["in_force"] = model_source.token
         return payload
 
@@ -855,6 +917,7 @@ class EditorWidget:
                 self._evaluation_cache.put(key, values)
             return dict(values)
 
+    @_catch_superseded
     def _summary(
         self,
         source: str,
@@ -890,8 +953,7 @@ class EditorWidget:
 
         with self._lock:
             current_revision = self.session.model_revision
-            if not self._asked_is_in_force(model_revision, in_force):
-                return _superseded_payload(model_revision, request_sequence, in_force)
+            self._require_asked_in_force(model_revision, request_sequence, in_force)
             asked = InForce.of(self.session)
             # A notebook-side edit advances the revision without passing through
             # this widget, so a stored fixed-offset refit can outlive its edits.
@@ -904,7 +966,7 @@ class EditorWidget:
         if source == "in_force":
             model, in_force_source = self._current_model_for_evidence(expected=asked)
             if model is None:
-                return _superseded_payload(revision, request_sequence, in_force_source.token)
+                raise _RequestSupersededError(revision, request_sequence, in_force_source.token)
         else:
             with self._lock:
                 in_force_source = InForce.of(self.session)
@@ -924,8 +986,7 @@ class EditorWidget:
             level_display=level_display,
         )
         with self._lock:
-            if not in_force_source.describes(self.session):
-                return _superseded_payload(revision, request_sequence, in_force_source.token)
+            self._require_source_in_force(in_force_source, revision, request_sequence)
             revision = self.session.model_revision
         payload["model_revision"] = revision
         payload["request_sequence"] = request_sequence
@@ -944,8 +1005,7 @@ class EditorWidget:
         too: the opened splice's figures and the share above the threshold of the splice in
         force, or of the opened splice for ``source="original"``."""
         with self._lock:
-            if not self._asked_is_in_force(model_revision, in_force):
-                return _superseded_payload(model_revision, request_sequence, in_force)
+            self._require_asked_in_force(model_revision, request_sequence, in_force)
             asked = InForce.of(self.session)
             view = self.session.model
         model = view
@@ -953,11 +1013,10 @@ class EditorWidget:
             # The share is the edited splice's; predictions alone give it.
             model, asked = self._current_model_for_evidence(statistics=False, expected=asked)
             if model is None:
-                return _superseded_payload(model_revision, request_sequence, asked.token)
+                raise _RequestSupersededError(model_revision, request_sequence, asked.token)
         payload = splice_summary_payload(view, model)
         with self._lock:
-            if not asked.describes(self.session):
-                return _superseded_payload(model_revision, request_sequence, asked.token)
+            self._require_source_in_force(asked, model_revision, request_sequence)
             revision = self.session.model_revision
         return {
             **payload,
@@ -967,6 +1026,7 @@ class EditorWidget:
             "in_force": asked.token,
         }
 
+    @_catch_superseded
     def _report(
         self,
         report: str = "validation",
@@ -981,8 +1041,7 @@ class EditorWidget:
         graph_inputs = _graph_inputs(report, inputs)
         with self._lock:
             revision = self.session.model_revision
-            if not self._asked_is_in_force(model_revision, in_force):
-                return _superseded_payload(model_revision, request_sequence, in_force)
+            self._require_asked_in_force(model_revision, request_sequence, in_force)
             asked = InForce.of(self.session)
         if report in CHECK_REPORTS or report in GRAPH_ARGUMENTS or report in GRAPH_FACETS:
             return self._check_report(
@@ -1000,7 +1059,7 @@ class EditorWidget:
             payload = report_payload(self, report, request_sequence=request_sequence)
             with self._lock:
                 if payload["in_force"] != InForce.of(self.session).token:
-                    return _superseded_payload(
+                    raise _RequestSupersededError(
                         payload["model_revision"], request_sequence, payload["in_force"]
                     )
             return payload
@@ -1008,11 +1067,10 @@ class EditorWidget:
             statistics=report == "final" and not is_lss(asked.model), expected=asked
         )
         if edited_model is None:
-            return _superseded_payload(revision, request_sequence, source.token)
+            raise _RequestSupersededError(revision, request_sequence, source.token)
 
         with self._lock:
-            if not source.describes(self.session):
-                return _superseded_payload(revision, request_sequence, source.token)
+            self._require_source_in_force(source, revision, request_sequence)
             revision = self.session.model_revision
             datasets = tuple(evaluation_datasets(self.session))
             final_fit = self._final_fit
@@ -1042,7 +1100,7 @@ class EditorWidget:
                 "original", reference_model, eval_dataset, source
             )
             if original is None:
-                return _superseded_payload(revision, request_sequence, source.token)
+                raise _RequestSupersededError(revision, request_sequence, source.token)
             # The model in force is the reference itself until something changes it: score it once.
             edited = (
                 original
@@ -1052,7 +1110,7 @@ class EditorWidget:
                 )
             )
             if edited is None:
-                return _superseded_payload(revision, request_sequence, source.token)
+                raise _RequestSupersededError(revision, request_sequence, source.token)
             metric_pairs[eval_dataset.name] = (original, edited)
         paired: dict[str, dict[str, Any]] = {}
         if compares_edit and edited_model is not reference_model:
@@ -1064,7 +1122,7 @@ class EditorWidget:
                     edited_model, reference_model, eval_dataset, source
                 )
                 if found is None:
-                    return _superseded_payload(revision, request_sequence, source.token)
+                    raise _RequestSupersededError(revision, request_sequence, source.token)
                 if found:  # a family whose Validation metrics compare cannot pair has no ±
                     paired[eval_dataset.name] = found
         splits = split_metrics_payload(
@@ -1082,8 +1140,7 @@ class EditorWidget:
             final_fit_stale=final_fit_stale,
         )
         with self._lock:
-            if not source.describes(self.session):
-                return _superseded_payload(revision, request_sequence, source.token)
+            self._require_source_in_force(source, revision, request_sequence)
         payload["in_force"] = source.token
         return payload
 
@@ -1112,8 +1169,7 @@ class EditorWidget:
                 note=SPLICE_UNAVAILABLE["final_fit"],
             )
         with self._lock:
-            if not asked.describes(self.session):
-                return _superseded_payload(revision, request_sequence, asked.token)
+            self._require_source_in_force(asked, revision, request_sequence)
         return {**payload, "in_force": asked.token}
 
     def _check_report(
@@ -1132,8 +1188,7 @@ class EditorWidget:
         threshold views run on their own lane, and keep their bodies (``_threshold_bodies``)."""
         named = graph_inputs if report in GRAPH_ARGUMENTS or report in GRAPH_FACETS else None
         with self._lock:
-            if not self._asked_is_in_force(model_revision, in_force):
-                return _superseded_payload(model_revision, request_sequence, in_force)
+            self._require_asked_in_force(model_revision, request_sequence, in_force)
             revision = self.session.model_revision
             asked = InForce.of(self.session)
             dataset = default_metrics_dataset(self.session)
@@ -1167,7 +1222,7 @@ class EditorWidget:
         # same calculation, and only the bodies run on the check lane.
         edited, source = self._current_model_for_evidence(statistics=False, expected=asked)
         if edited is None:
-            return _superseded_payload(revision, request_sequence, source.token)
+            raise _RequestSupersededError(revision, request_sequence, source.token)
 
         def compute_bodies() -> dict[str, Any]:
             # The mean cards and threshold views draw their own replicates, from the fit the edit
@@ -1204,7 +1259,7 @@ class EditorWidget:
         except ValueError:
             # A splice refitted outside the editor since this request was asked: its captured
             # reading refuses, so the request is superseded and the newer state asks again.
-            return _superseded_payload(revision, request_sequence, source.token)
+            raise _RequestSupersededError(revision, request_sequence, source.token) from None
         fitted = hashlib.blake2b(repr(signature).encode(), digest_size=16).hexdigest()
         fitted = f"{_fit_serial(reference_fit)}-{fitted}"
         # The arguments join the key: two graphs of one check read other inputs or thresholds.
@@ -1224,26 +1279,29 @@ class EditorWidget:
         # Admitted only while its model is in force: a request that fell behind an edit on its
         # way here would otherwise take the lane's one waiting place from the newer request.
         with self._lock:
-            if not source.describes(self.session):
-                return _superseded_payload(revision, request_sequence, source.token)
+            self._require_source_in_force(source, revision, request_sequence)
             work = lane.submit(key, compute)
         try:
             outcome = work.result()
         except SimulationCancelled:  # the widget closed during the simulation
-            return _superseded_payload(revision, request_sequence, source.token)
+            raise _RequestSupersededError(revision, request_sequence, source.token) from None
         if outcome.status == "superseded" or outcome.payload is None:
             # Another check took the lane's waiting place: while this one's model is in force,
             # the page asks it again rather than show it failed.
             with self._lock:
                 given_away = source.describes(self.session) and not self._closing.is_set()
-            answer = _superseded_payload(revision, request_sequence, source.token)
-            return {**answer, "status": "displaced"} if given_away else answer
+            raise _RequestSupersededError(
+                revision,
+                request_sequence,
+                source.token,
+                status="displaced" if given_away else "superseded",
+            )
         with self._lock:
             # The comparison stands only while both of its fits are in force: the edited
             # model's, which ``source`` names, and the opened model's, captured with it.
             stale = _fit_in_force(reference) is not reference_fit or self._closing.is_set()
             if stale or not source.describes(self.session):
-                return _superseded_payload(revision, request_sequence, source.token)
+                raise _RequestSupersededError(revision, request_sequence, source.token)
             revision = self.session.model_revision
         payload = check_report_payload(
             report,
@@ -1401,7 +1459,7 @@ class EditorWidget:
                 else self._current_model_for_evidence()
             )
             if model is None:
-                raise RuntimeError("Export request was superseded.")
+                raise EditorSupersededError("Export request was superseded.")
             with self._lock:
                 history = self.session.editor_history_records()
             data, validation = persistence.serialize_validated_model(
@@ -1412,14 +1470,16 @@ class EditorWidget:
         else:
             tables, _source = self._rating_table_payload()
             if tables is None:
-                raise RuntimeError("Export request was superseded.")
+                raise EditorSupersededError("Export request was superseded.")
             buffer = io.BytesIO()
             tables.write(buffer)
             data = buffer.getvalue()
 
         with self._lock:
             if revision != self.session.model_revision:
-                raise RuntimeError("Export request was superseded by a newer model revision.")
+                raise EditorSupersededError(
+                    "Export request was superseded by a newer model revision."
+                )
         return ExportResult(
             data=data,
             filename=safe_name,
@@ -1522,6 +1582,7 @@ class EditorWidget:
         assert found is not None
         return {**found, "fit_token": token}
 
+    @_catch_superseded
     def _distribution(self, feature: str) -> dict[str, Any]:
         """The distribution panel's data for ``feature``, the model in force beside the fitted one."""
         if is_splice(self.session.model):
@@ -1532,9 +1593,10 @@ class EditorWidget:
         model, source = self._current_model_for_evidence()
         with self._lock:
             if model is None or not source.describes(self.session):
-                return _superseded_payload(self.session.model_revision, None, source.token)
+                raise _RequestSupersededError(self.session.model_revision, None, source.token)
             return distribution_panel_payload(self.session, feature, edited=model)
 
+    @_catch_superseded
     def _risk(self, risks: list[Any], layer: dict[str, Any] | None = None) -> dict[str, Any]:
         """The one-risk view's data for ``risks``, the model in force beside the fitted one;
         for a splice, ``layer`` names the layer whose observed and expected it gives."""
@@ -1545,7 +1607,7 @@ class EditorWidget:
         model, source = self._current_model_for_evidence(statistics=not splice)
         with self._lock:
             if model is None or not source.describes(self.session):
-                return _superseded_payload(self.session.model_revision, None, source.token)
+                raise _RequestSupersededError(self.session.model_revision, None, source.token)
             if splice:
                 return splice_risk.risk_payload(self.session, risks, edited=model, layer=layer)
             return risk_payload(self.session, risks, edited=model)
@@ -1631,7 +1693,9 @@ class EditorWidget:
         result = self._export_bytes(canonical_format, target.name)
         with self._lock:
             if result.model_revision != self.session.model_revision:
-                raise RuntimeError("Export request was superseded by a newer model revision.")
+                raise EditorSupersededError(
+                    "Export request was superseded by a newer model revision."
+                )
             target.parent.mkdir(exist_ok=True, parents=True)
             target.write_bytes(result.data)
 
