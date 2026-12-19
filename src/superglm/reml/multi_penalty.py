@@ -1316,6 +1316,10 @@ def _evaluate_penalty_summary(
             _evaluate_penalty_geometry(support, values, eps_rank, summary_only=True),
         )
     except PenaltyNumericalError as exc:
+        if len(support.component_roots) == 1 and not np.all(values == 1.0):
+            fallback = _direct_sum_summary(support, values, eps_rank, allow_single=True)
+            if fallback is not None:
+                return fallback
         if isinstance(exc, _AccuracyGoalMissedError):
             missed.append(exc)
         if missed:
@@ -1324,21 +1328,26 @@ def _evaluate_penalty_summary(
 
 
 def _direct_sum_summary(
-    support: _PenaltySupport, values: NDArray, eps_rank: float | None
+    support: _PenaltySupport,
+    values: NDArray,
+    eps_rank: float | None,
+    *,
+    allow_single: bool = False,
 ) -> _PenaltySummary | None:
-    """The affine log-lambda identity for multi-component direct sums.
+    """The affine log-lambda identity for proved direct sums (and single-component fallback).
 
-    When two or more roots ``R_k`` (``r_k`` independent rows each) stack to the support rank,
-    ``R Q`` is square for the support basis ``Q`` and ``log|Q' S(lambda) Q| = sum_k r_k log(lambda_k)
-    + log|Q' S(1) Q|`` with exact derivatives ``r_k``, zero Hessian (Wood and Fasiolo 2017, sec. 2),
-    and the certified unit-weight error evidence cached on ``support``. Returns ``None`` when the
-    identity does not apply or the unit-weight geometry refuses.
+    When roots ``R_k`` (``r_k`` independent rows each) stack to the support rank, ``R Q`` is
+    square for the support basis ``Q`` and ``log|Q' S(lambda) Q| = sum_k r_k log(lambda_k)
+    + log|Q' S(1) Q|`` with exact derivatives ``r_k``, zero Hessian (Wood and Fasiolo 2017,
+    sec. 2), and certified unit-weight error evidence cached on ``support``. Returns ``None``
+    when the identity does not apply or the unit-weight geometry refuses.
     """
     if not isinstance(support, _PenaltySupport):
         return None
     roots = support.component_roots
+    min_roots = 1 if allow_single else 2
     if (
-        len(roots) < 2
+        len(roots) < min_roots
         or not np.all(values > 0)
         or any(len(root) == 0 for root in roots)
         or sum(len(root) for root in roots) != support.rank

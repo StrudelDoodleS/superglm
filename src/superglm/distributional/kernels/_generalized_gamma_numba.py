@@ -408,7 +408,7 @@ def _phi_d23(v, one):
 
 
 @njit(cache=True, error_model="numpy", nogil=True)
-def _log_mean_loading_third(sigma, q, k, s1k, s2k):
+def _log_mean_loading_third(sigma, q, s1k, s2k):
     """``(C_sss, C_ssQ, C_sQQ, C_QQQ)`` of ``log C``, matching ``generalized_gamma._log_mean_loading_third``."""
     v = sigma * q
     one = _one_plus_product(sigma, q)
@@ -749,9 +749,7 @@ def _evaluate_rows(
                     if not _all_finite((logc, c_s, c_q, c_ss, c_sq, c_qq)):
                         return KERNEL_MEAN_LOADING, row
                     if order == 3:
-                        c_sss, c_ssq, c_sqq, c_qqq = _log_mean_loading_third(
-                            row_sigma, q, k, s1k, s2k
-                        )
+                        c_sss, c_ssq, c_sqq, c_qqq = _log_mean_loading_third(row_sigma, q, s1k, s2k)
                         if not _all_finite((c_sss, c_ssq, c_sqq, c_qqq)):
                             return KERNEL_MEAN_LOADING, row
                     log_sigma = math.log(row_sigma)

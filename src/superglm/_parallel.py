@@ -87,7 +87,7 @@ def _mark_pool_thread() -> None:
 
 
 def on_pool_thread() -> bool:
-    """Whether the caller is running inside a worker pool thread."""
+    """Whether the caller is executing inside an active pooled section."""
     return bool(getattr(_on_pool_thread, "inside", False))
 
 
@@ -659,7 +659,9 @@ def pooled_for(
                     return
 
         posted = 0
+        was_inside = bool(getattr(_on_pool_thread, "inside", False))
         try:
+            _on_pool_thread.inside = True
             claim(alone=True)
             for slot in range(helpers):
                 crew.post(partial(contextvars.copy_context().run, claim), finished, slot)
@@ -669,6 +671,7 @@ def pooled_for(
             failures.setdefault(-1, exc)
             raise
         finally:
+            _on_pool_thread.inside = was_inside
             try:
                 for _ in range(posted):  # only the jobs that were queued will report
                     finished.get()
