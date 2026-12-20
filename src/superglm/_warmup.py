@@ -108,6 +108,7 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
         (),
     ),
     ("small_a", "superglm.solvers._structured.leaf_kernels", "_warmup_leaf_kernels", ()),
+    ("small_a", "superglm.solvers._structured.arrow", "_warmup_arrow", ()),
     (
         "factor_smooth",
         "superglm.solvers._structured.block_leaves",
