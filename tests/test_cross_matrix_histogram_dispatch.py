@@ -26,8 +26,8 @@ def _group(kind, *, n, bins, width, seed):
 
 def _plan(left, right, n):
     return CrossMatrixExecutionPlan(
-        MatrixExecutionPlan([left], n=n, ordinary_tabmat=False),
-        MatrixExecutionPlan([right], n=n, ordinary_tabmat=False),
+        MatrixExecutionPlan([left], n=n),
+        MatrixExecutionPlan([right], n=n),
     )
 
 

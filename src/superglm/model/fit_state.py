@@ -1288,17 +1288,10 @@ def capture_fit_state(
         if precision:
             warn_initial_precision(precision)
     design = getattr(workspace.model, "_dm", None)
-    release_raw_splines = getattr(design, "release_raw_spline_tabmat_plan", None)
-    if release_raw_splines is not None:
-        # The raw-basis Tabmat plan accelerates all coefficient/REML candidates
-        # in this workspace, but duplicates the durable sparse spline basis.
-        # Drop that rebuildable cache before ownership moves to the public fit.
-        release_raw_splines()
     if design is not None:
         from superglm.solvers.centered_system import release_dense_split
 
-        # Beside a dense column the bounded half of the design carries its own
-        # copies of those caches (``centered_system._DENSE_SPLITS``); they go too.
+        # Drop any cached bounded-design split held in ``centered_system._DENSE_SPLITS``.
         release_dense_split(design)
     return _capture_model_state(
         workspace.model,

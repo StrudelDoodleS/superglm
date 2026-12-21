@@ -216,7 +216,7 @@ def _process_facts() -> dict:
         except Exception:  # noqa: BLE001, S110 - no git on PATH leaves the commit unknown
             pass
     packages = {}
-    for name in ("superglm", "numpy", "scipy", "numba", "pandas", "tabmat", "threadpoolctl"):
+    for name in ("superglm", "numpy", "scipy", "numba", "pandas", "threadpoolctl"):
         try:
             packages[name] = importlib.metadata.version(name)
         except Exception:  # noqa: BLE001

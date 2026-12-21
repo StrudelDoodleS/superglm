@@ -122,7 +122,6 @@ def predictor_panels(layout) -> tuple[PredictorPanel | None, ...]:
     designs = [state.design for state in layout.predictors]
     if any(
         type(design) is not DesignMatrix
-        or (design._tabmat_vector_candidate and design._tabmat_holder.split is not None)
         or any(type(group) not in _PANEL_PARTNERS for group in design.group_matrices)
         for design in designs
     ):

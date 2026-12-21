@@ -193,11 +193,11 @@ def _generalized_gamma_law(mean_form: bool) -> _Law:
     def evaluate(count, columns, parameters, order, jets) -> bool:
         response, multiplier = columns
         first, sigma, shape = parameters
-        value, score, hessian = jets[:3]
+        value, score, hessian, third = jets[:4]
         valid = np.zeros(count, dtype=np.bool_)
         status, _ = kernels._evaluate_rows(
             response, first, sigma, shape, multiplier, mean_form, order, 0, count,
-            value, score, hessian, valid,
+            value, score, hessian, third, valid,
         )  # fmt: skip
         return status == kernels.KERNEL_OK and bool(valid.all())
 

@@ -326,6 +326,7 @@ def test_the_loading_table_serves_every_row_the_bits_of_forming_it_alone(order):
         np.zeros(len(y)),
         np.zeros((len(y), 3)),
         np.zeros((len(y), 6)),
+        np.zeros((len(y), 10)),
         np.zeros(len(y), bool),
     ]
     for row in range(len(y)):  # a block of one row starts with an empty table
@@ -333,7 +334,7 @@ def test_the_loading_table_serves_every_row_the_bits_of_forming_it_alone(order):
             y, first, sigma, q, multiplier, True, order, row, row + 1, *outputs
         )
         assert status == compiled.KERNEL_OK
-    alone = outputs[3]
+    alone = outputs[4]
     assert np.array_equal(together.valid, alone) and 0.5 < np.mean(alone) < 1.0
     assert np.array_equal(together.optimizing_log_likelihood, outputs[0])
     if order >= 1:

@@ -37,8 +37,8 @@ The feature compiler turns equivalent pandas and Polars columns into the same
 feature specs, penalties, solver slices, and `GroupMatrix` classes. From that
 point onward, backend choice is over. Dense arrays, sparse bases, categorical
 codes, compressed spline support, and tensor grids are the numerical contract.
-Construction-time execution plans then select specialised kernels, eligible
-Tabmat partitions, or stable fallbacks.
+Construction-time execution plans then select specialised block kernels or
+stable fallbacks.
 
 ## Where to make a change
 
@@ -63,8 +63,8 @@ whether any specialised matrix kernel is actually required.
 
 `design_summary()` creates a new pandas table from fitted, immutable metadata.
 It reports each solver span, physical representation, support-row count,
-compressed status, ordinary Tabmat partition membership, specialised discrete
-route, and the construction-time eligibility reason.
+compressed status, specialised discrete route, and the construction-time route
+reason.
 
 With pandas input:
 
@@ -94,11 +94,11 @@ print(model.design_summary())  # still a pandas DataFrame
 ```
 
 The summary reports immutable storage and construction-time eligibility. It
-does not build a SplitMatrix, run a kernel, or prove that an eligible route was
-used. Fit, REML, and profile traces—and benchmark kernel call counters—remain
-authoritative for actual execution, fallbacks, certification, convergence, and
-line-search decisions. With `retain_fit_state=False`, the fitted design is
-deliberately discarded, so no design summary is available.
+does not run a kernel or prove that an eligible route was used. Fit, REML, and
+profile traces—and benchmark kernel call counters—remain authoritative for
+actual execution, fallbacks, certification, convergence, and line-search
+decisions. With `retain_fit_state=False`, the fitted design is deliberately
+discarded, so no design summary is available.
 
 ## Conceptual path for a future AFT objective
 

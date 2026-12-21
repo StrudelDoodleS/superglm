@@ -359,11 +359,13 @@ def test_leaf_layout_is_reused_and_design_products_preserve_global_order() -> No
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("discrete", [False, True])
-def test_structured_moments_do_not_materialize_dominant_or_full_tabmat(
+def test_structured_moments_do_not_materialize_dominant_factor_smooth(
     monkeypatch: pytest.MonkeyPatch,
     discrete: bool,
 ) -> None:
+    """Pins that structured block-moment assembly never calls toarray on the dominant factor smooth."""
     rng, dm, groups, dominant_index = _design(discrete=discrete)
     W = rng.uniform(0.2, 1.4, size=dm.n)
     Wz = rng.normal(size=dm.n)
@@ -381,4 +383,3 @@ def test_structured_moments_do_not_materialize_dominant_or_full_tabmat(
     )
 
     assert system.operator.D.shape == (6, 4, 4)
-    assert not dm._tabmat_built

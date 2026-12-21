@@ -81,7 +81,6 @@ PROFILE_TIMING_KEYS = (
     "block_cross_cat_cat_s",
     "block_cross_fallback_s",
     "block_hist2d_s",
-    "block_tabmat_s",
 )
 
 

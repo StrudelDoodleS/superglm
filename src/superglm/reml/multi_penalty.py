@@ -163,6 +163,25 @@ class _BasisGramEvidence:
     error: NDArray
 
 
+@dataclass(frozen=True)
+class _DirectSumUnitEvidence:
+    owner: int
+    separation: float
+    basis: NDArray
+    basis_snapshot: NDArray
+    roots: tuple[NDArray, ...]
+    root_snapshots: tuple[NDArray, ...]
+    error_bounds: tuple[NDArray, ...]
+    error_snapshots: tuple[NDArray, ...]
+    arithmetic: tuple
+    logdet_s_plus: float
+    whitening_error: float
+    duality_error: float
+    logdet_error: float
+    resolution_limited: bool
+    correction_count: int
+
+
 def _evidence_copy(value: NDArray) -> NDArray:
     result = np.array(value, copy=True)
     result.setflags(write=False)
@@ -1270,6 +1289,9 @@ def _evaluate_penalty_summary(
 ) -> _PenaltySummary:
     """Admit the same geometry while omitting unused dense output matrices."""
     values = _weights(lambdas, len(support.component_roots))
+    direct_sum = _direct_sum_summary(support, values, eps_rank)
+    if direct_sum is not None:
+        return direct_sum
     # Certified results that missed only the gamma_k goal, kept in case no
     # construction below reaches it; the smallest excess is returned.
     missed: list[_AccuracyGoalMissedError] = []
@@ -1294,56 +1316,146 @@ def _evaluate_penalty_summary(
             _evaluate_penalty_geometry(support, values, eps_rank, summary_only=True),
         )
     except PenaltyNumericalError as exc:
+        if len(support.component_roots) == 1 and not np.all(values == 1.0):
+            fallback = _direct_sum_summary(support, values, eps_rank, allow_single=True)
+            if fallback is not None:
+                return fallback
         if isinstance(exc, _AccuracyGoalMissedError):
             missed.append(exc)
-        direct_sum = _direct_sum_summary(support, values, eps_rank)
-        if direct_sum is not None:
-            return direct_sum
         if missed:
             return cast(_PenaltySummary, min(missed, key=lambda item: item.excess).result)
         raise
 
 
 def _direct_sum_summary(
-    support: _PenaltySupport, values: NDArray, eps_rank: float | None
+    support: _PenaltySupport,
+    values: NDArray,
+    eps_rank: float | None,
+    *,
+    allow_single: bool = False,
 ) -> _PenaltySummary | None:
-    """The affine log-lambda identity for components whose ranges form a direct sum.
+    """The affine log-lambda identity for proved direct sums (and single-component fallback).
 
-    When the roots ``R_k`` (``r_k`` independent rows each) stack to the support rank, ``R Q`` is
-    square for the support basis ``Q`` and, by multiplicativity of the determinant,
-    ``log|Q' S(lambda) Q| = sum_k r_k log(lambda_k) + log|Q' S(1) Q|``: derivatives ``r_k``, a
-    zero Hessian (Wood and Fasiolo 2017, sec. 2) and the unit-weight root-error term. A
-    ``select=True`` pair (Marra and Wood 2011) is the standard case; at a large weight ratio the
-    general root's condition is the ratio's square root, which this avoids. ``None`` when the
-    identity does not apply, or at unit weights.
+    When roots ``R_k`` (``r_k`` independent rows each) stack to the support rank, ``R Q`` is
+    square for the support basis ``Q`` and ``log|Q' S(lambda) Q| = sum_k r_k log(lambda_k)
+    + log|Q' S(1) Q|`` with exact derivatives ``r_k``, zero Hessian (Wood and Fasiolo 2017,
+    sec. 2), and certified unit-weight error evidence cached on ``support``. Returns ``None``
+    when the identity does not apply or the unit-weight geometry refuses.
     """
+    if not isinstance(support, _PenaltySupport):
+        return None
     roots = support.component_roots
+    min_roots = 1 if allow_single else 2
     if (
-        not np.all(values > 0)
-        or np.all(values == 1)
+        len(roots) < min_roots
+        or not np.all(values > 0)
         or any(len(root) == 0 for root in roots)
         or sum(len(root) for root in roots) != support.rank
     ):
         return None
-    try:
-        unit = cast(
-            _PenaltySummary,
-            _evaluate_penalty_geometry(support, np.ones(len(roots)), eps_rank, summary_only=True),
-        )
-    except PenaltyNumericalError:
-        return None
-    ranks = np.array([len(root) for root in roots], dtype=np.float64)
-    terms = [unit.logdet_s_plus, *(float(rank * math.log(v)) for rank, v in zip(ranks, values))]
-    logdet = math.fsum(terms)
-    # Each log carries at most one ulp (2u), its integer multiple one more
-    # rounding, and the correctly rounded fsum one; gamma(4) covers them.
-    logdet_error = float(
-        _upper(
-            unit._certificate.logdet_error
-            + _gamma(4) * math.fsum(abs(term) for term in terms)
-            + _UNIT_ROUNDOFF * abs(logdet)
-        )
+    separation = _separation_parameter(eps_rank)
+    error_bounds = support.component_root_error_bounds
+    arithmetic = (
+        _EPS,
+        _UNIT_ROUNDOFF,
+        _SMALLEST_SUBNORMAL,
+        _evaluate_penalty_geometry,
+        _basis_gram,
+        _root_error_product,
+        _matmul_enclosed,
+        _native_product,
+        _positive_product,
+        _gamma,
+        _upper,
+        _finite_double,
     )
+    cached = support._direct_sum_unit_evidence
+    if (
+        isinstance(cached, _DirectSumUnitEvidence)
+        and cached.owner == id(support)
+        and cached.separation == separation
+        and cached.arithmetic == arithmetic
+        and cached.basis is support.Q_plus
+        and len(cached.roots) == len(roots)
+        and all(left is right for left, right in zip(cached.roots, roots, strict=True))
+        and len(cached.error_bounds) == len(error_bounds)
+        and all(
+            left is right for left, right in zip(cached.error_bounds, error_bounds, strict=True)
+        )
+        and np.array_equal(cached.basis_snapshot, support.Q_plus)
+        and all(
+            np.array_equal(snap, root)
+            for snap, root in zip(cached.root_snapshots, roots, strict=True)
+        )
+        and all(
+            np.array_equal(snap, bound)
+            for snap, bound in zip(cached.error_snapshots, error_bounds, strict=True)
+        )
+    ):
+        unit_logdet = cached.logdet_s_plus
+        unit_whitening = cached.whitening_error
+        unit_duality = cached.duality_error
+        unit_logdet_error = cached.logdet_error
+        unit_resolution_limited = cached.resolution_limited
+        unit_correction_count = cached.correction_count
+        unit_support = support
+    else:
+        try:
+            unit = cast(
+                _PenaltySummary,
+                _evaluate_penalty_geometry(
+                    support, np.ones(len(roots)), eps_rank, summary_only=True
+                ),
+            )
+        except PenaltyNumericalError:
+            return None
+        unit_logdet = unit.logdet_s_plus
+        unit_whitening = unit._certificate.whitening_error
+        unit_duality = unit._certificate.duality_error
+        unit_logdet_error = unit._certificate.logdet_error
+        unit_resolution_limited = unit._certificate.resolution_limited
+        unit_correction_count = unit._correction_count
+        unit_support = unit._support
+        if unit_support is support:
+            evidence = _DirectSumUnitEvidence(
+                id(support),
+                separation,
+                support.Q_plus,
+                _evidence_copy(support.Q_plus),
+                roots,
+                tuple(_evidence_copy(root) for root in roots),
+                error_bounds,
+                tuple(_evidence_copy(bound) for bound in error_bounds),
+                arithmetic,
+                unit_logdet,
+                unit_whitening,
+                unit_duality,
+                unit_logdet_error,
+                unit_resolution_limited,
+                unit_correction_count,
+            )
+            object.__setattr__(support, "_direct_sum_unit_evidence", evidence)
+    ranks = np.array([len(root) for root in roots], dtype=np.float64)
+    if np.all(values == 1.0):
+        logdet = unit_logdet
+        logdet_error = unit_logdet_error
+    else:
+        terms = [
+            unit_logdet,
+            *(float(rank * math.log(v)) for rank, v in zip(ranks, values, strict=True)),
+        ]
+        logdet = math.fsum(terms)
+        # Each log carries at most one ulp (2u), its integer multiple one more
+        # rounding, and the correctly rounded fsum one; gamma(4) covers them.
+        logdet_error = float(
+            _upper(
+                unit_logdet_error
+                + _gamma(4) * math.fsum(abs(term) for term in terms)
+                + _UNIT_ROUNDOFF * abs(logdet)
+            )
+        )
+    if not (math.isfinite(logdet) and math.isfinite(logdet_error)):
+        return None
     count = len(roots)
     gradient, hessian = _readonly(ranks), _readonly(np.zeros((count, count)))
     return _PenaltySummary(
@@ -1351,17 +1463,17 @@ def _direct_sum_summary(
         support.rank,
         gradient,
         hessian,
-        unit._support,
+        unit_support,
         _PenaltySummaryCertificate(
-            unit._certificate.whitening_error,
-            unit._certificate.duality_error,
+            unit_whitening,
+            unit_duality,
             logdet_error,
             _readonly(np.zeros(count)),
             _readonly(np.zeros((count, count))),
-            unit._certificate.resolution_limited,
+            unit_resolution_limited,
         ),
         _readonly(values),
-        unit._correction_count,
+        unit_correction_count,
     )
 
 

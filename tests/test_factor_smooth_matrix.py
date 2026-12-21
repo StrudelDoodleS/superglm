@@ -13,7 +13,6 @@ from superglm._group_matrix import _group_matrix_core
 from superglm.dm_builder import build_design_matrix
 from superglm.group_matrix import (
     DenseGroupMatrix,
-    DesignMatrix,
     FactorSmoothGroupMatrix,
 )
 
@@ -318,16 +317,3 @@ def test_large_factor_smooth_local_grams_are_exactly_symmetric() -> None:
     )
 
     np.testing.assert_array_equal(local_gram, local_gram.transpose(0, 2, 1))
-
-
-def test_factor_smooth_is_excluded_from_tabmat_but_small_blocks_remain_eligible() -> None:
-    gm, _reference = _matrix_fixture(discrete=False)
-    dense = DenseGroupMatrix(np.ones((gm.shape[0], 2)))
-    dm = DesignMatrix([dense, gm], gm.shape[0], dense.shape[1] + gm.shape[1])
-
-    from superglm._group_matrix._group_matrix_execution import MatrixExecutionPlan
-    from superglm._group_matrix._group_matrix_tabmat import _build_tabmat_split
-
-    plan = MatrixExecutionPlan(dm.group_matrices, n=dm.n, ordinary_tabmat=True)
-    assert plan.ordinary_indices == (0,)
-    assert _build_tabmat_split([gm]) is None

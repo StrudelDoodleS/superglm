@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
 
+from superglm._blas_threads import pooled_blas_threads
 from superglm._group_matrix._group_matrix_algebra import _cross_gram
 from superglm._group_matrix._group_matrix_centered import _compensated_add
 from superglm._group_matrix._group_matrix_kernels import _dense_small_weighted_moments
+from superglm._parallel import (
+    fit_pool,
+    pool_workers,
+    pooled_for,
+    resolve_max_memory,
+    section_threads,
+)
 from superglm.factor_smooth_geometry import adjoint_sum_to_zero_blocks
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
@@ -30,6 +39,7 @@ from superglm.solvers._structured.leaf_kernels import (
     _absent_levels,
     _center_pairs,
     _center_rows,
+    _center_rows_readonly,
     _coded_rows,
     _crossed_blocks,
     _pair_block,
@@ -56,6 +66,9 @@ from superglm.types import GroupSlice
 # The nested row pass's chunk length: its default, and the length its rounding bound
 # charges for any shorter chunk (``_nested_pass``).
 NOMINAL_CHUNK = 8192
+# Minimum dense entries per chunk (``chunk_rows * width``) to pipeline chunks across workers;
+# smaller chunks stay on the serial ``syrk`` loop to avoid dispatch overhead and extra buffers.
+_PIPELINE_MIN_ENTRIES = 65_536
 
 
 def leaf_rounding(
@@ -433,122 +446,186 @@ def _centered_leaf_pass(
     ordered = weights[order]
     # the caller's error scale in leaf order; without one each row is charged |a|
     error_ordered = None if error is None else np.asarray(error, np.float64)[order]
-    rows_buffer = np.empty((min(chunk_size, n), width))
-    split_buffer = np.empty_like(rows_buffer)
-    # a x for the indicator blocks' cross products, which only they read
-    weighted_buffer = np.empty_like(rows_buffer) if q > width else np.zeros((0, width))
-    no_rows = np.zeros((0, width))
-    pieces: list[tuple] = []
     rhs_sums = None if rhs is None else np.zeros(width)
     rhs_ordered = None if rhs is None else np.asarray(rhs, dtype=np.float64)[order]
     # X_b'a on the dense columns in the factor's centred coordinates, as rhs_sums
     weight_sums = np.zeros(width)
     no_shift = np.zeros(width)
-    for lo in range(0, n, chunk_size):
-        hi = min(lo + chunk_size, n)
-        # the present leaves with rows in [lo, hi) and their segments of the chunk
-        span = slice(np.searchsorted(edges, lo, side="right") - 1, np.searchsorted(edges, hi))
-        leaves, begin, end = present[span], edges[span], edges[span.start + 1 : span.stop + 1]
-        segment = np.maximum(begin, lo) - lo
-        counts = np.minimum(end, hi) - lo - segment
-        cut = (begin < lo) | (end > hi)
-        bounds = np.append(segment, hi - lo)
-        centered, split = rows_buffer[: hi - lo], split_buffer[: hi - lo]
-        weighted = weighted_buffer[: hi - lo]
-        _leaf_rows(layout, centered, lo, hi, center)
-        if rhs_sums is not None and rhs_ordered is not None:
-            # the border's normal-equations right-hand side in the factor's
-            # centred coordinates, from these rows before any other centring
-            _shifted_sums(centered, rhs_ordered[lo:hi], no_shift, rhs_sums)
-        a = ordered[lo:hi]
-        _shifted_sums(centered, a, no_shift, weight_sums)
-        magnitude = np.abs(a)
-        error_chunk = magnitude if error_ordered is None else error_ordered[lo:hi]
-        # exact-zero skip: a chunk without a negative row adds nothing to delta
-        signed_chunk = data_pass and bool(np.any(a < 0.0))
-        if data_pass:
-            # each segment's first weighted row (any row of a segment without one)
-            nonzero = np.append(np.flatnonzero(a), len(a))
-            first_weighted = nonzero[np.searchsorted(nonzero, segment)]
-            reference = np.minimum(first_weighted, segment + counts - 1)
-            # a cut leaf's piece is centred on the |a|-mean of its own rows
-            total = np.where(cut, np.add.reduceat(magnitude, segment), leaf_magnitude[leaves])
-            means = np.empty((len(leaves), width))
-            _segment_means(centered, magnitude, bounds, reference, total, means)
-            mean[leaves, :width] = means
-            _indicator_means(
-                indicators, mean, width, lo, magnitude, leaves, segment, counts, reference, total
+    no_rows = np.zeros((0, width))
+    pieces: list[tuple] = []
+    starts_list = list(range(0, n, chunk_size))
+    leaf_rows = layout.leaf_rows
+    chunk_rows = min(chunk_size, n)
+    max_chunk_leaves = min(len(present), chunk_rows)
+    indicator_bytes = (
+        max_chunk_leaves * q * 8 + (chunk_rows + 1) * (width + 3) * 8 if indicators else 0
+    )
+    item_bytes = (
+        (2 + int(q > width)) * chunk_rows * width * 8
+        + 8 * q * q
+        + max_chunk_leaves * width * 8
+        + indicator_bytes
+    )
+    workers = 1
+    if (
+        len(starts_list) >= 2
+        and width > 0
+        and chunk_rows * width >= _PIPELINE_MIN_ENTRIES
+        and not leaf_rows.generic
+    ):
+        admitted = min(pool_workers(len(starts_list), item_bytes), section_threads())
+        budget_cap = max(1, (resolve_max_memory() // 4) // max(item_bytes, 1))
+        workers = min(admitted, budget_cap)
+    if workers > 1:
+        _pipelined_leaf_chunks(
+            layout,
+            starts_list,
+            chunk_size,
+            n,
+            present,
+            edges,
+            indicators,
+            q,
+            width,
+            center,
+            data_pass,
+            flat,
+            ordered,
+            leaf_magnitude,
+            error_ordered,
+            rhs_ordered,
+            mean,
+            within,
+            compensation,
+            absolute,
+            deviation,
+            rhs_sums,
+            weight_sums,
+            no_shift,
+            no_rows,
+            pieces,
+            workers,
+            item_bytes,
+        )
+    else:
+        rows_buffer = np.empty((chunk_rows, width))
+        split_buffer = np.empty_like(rows_buffer)
+        # a x for the indicator blocks' cross products, which only they read
+        weighted_buffer = np.empty_like(rows_buffer) if q > width else np.zeros((0, width))
+        for lo in starts_list:
+            hi = min(lo + chunk_size, n)
+            # the present leaves with rows in [lo, hi) and their segments of the chunk
+            span = slice(np.searchsorted(edges, lo, side="right") - 1, np.searchsorted(edges, hi))
+            leaves, begin, end = present[span], edges[span], edges[span.start + 1 : span.stop + 1]
+            segment = np.maximum(begin, lo) - lo
+            counts = np.minimum(end, hi) - lo - segment
+            cut = (begin < lo) | (end > hi)
+            bounds = np.append(segment, hi - lo)
+            centered, split = rows_buffer[: hi - lo], split_buffer[: hi - lo]
+            weighted = weighted_buffer[: hi - lo]
+            _leaf_rows(layout, centered, lo, hi, center)
+            if rhs_sums is not None and rhs_ordered is not None:
+                # the border's normal-equations right-hand side in the factor's
+                # centred coordinates, from these rows before any other centring
+                _shifted_sums(centered, rhs_ordered[lo:hi], no_shift, rhs_sums)
+            a = ordered[lo:hi]
+            _shifted_sums(centered, a, no_shift, weight_sums)
+            magnitude = np.abs(a)
+            error_chunk = magnitude if error_ordered is None else error_ordered[lo:hi]
+            # exact-zero skip: a chunk without a negative row adds nothing to delta
+            signed_chunk = data_pass and bool(np.any(a < 0.0))
+            if data_pass:
+                # each segment's first weighted row (any row of a segment without one)
+                nonzero = np.append(np.flatnonzero(a), len(a))
+                first_weighted = nonzero[np.searchsorted(nonzero, segment)]
+                reference = np.minimum(first_weighted, segment + counts - 1)
+                # a cut leaf's piece is centred on the |a|-mean of its own rows
+                total = np.where(cut, np.add.reduceat(magnitude, segment), leaf_magnitude[leaves])
+                means = np.empty((len(leaves), width))
+                _segment_means(centered, magnitude, bounds, reference, total, means)
+                mean[leaves, :width] = means
+                _indicator_means(
+                    indicators,
+                    mean,
+                    width,
+                    lo,
+                    magnitude,
+                    leaves,
+                    segment,
+                    counts,
+                    reference,
+                    total,
+                )
+            else:
+                means = mean[leaves, :width]
+            sums = no_rows if data_pass else np.zeros((len(leaves), width))
+            negative = np.zeros((len(leaves), width)) if signed_chunk else no_rows
+            positive, negatives = _center_rows(
+                centered, weighted, split, a, error_chunk, bounds, means, absolute, sums, negative
             )
-        else:
-            means = mean[leaves, :width]
-        sums = no_rows if data_pass else np.zeros((len(leaves), width))
-        negative = np.zeros((len(leaves), width)) if signed_chunk else no_rows
-        positive, negatives = _center_rows(
-            centered, weighted, split, a, error_chunk, bounds, means, absolute, sums, negative
-        )
-        dense = (
-            np.zeros((width, width))
-            if flat
-            else _root_scatter(split[:positive], split[len(split) - negatives :])
-        )
-        scatter, owner, column, pair_deviation, mass = _indicator_pairs(
-            indicators, mean, width, lo, leaves, bounds, a, error_chunk, weighted
-        )
-        if indicators and not data_pass:
-            # a cut piece may miss levels of its leaf that the given mean is not zero on
-            owner, column, pair_deviation, mass = _absent_pairs(
-                scatter,
-                mean,
-                width,
-                leaves,
-                bounds,
-                np.flatnonzero(cut),
-                (owner, column, pair_deviation, mass),
-                a,
-                error_chunk,
-                weighted,
+            dense = (
+                np.zeros((width, width))
+                if flat
+                else _root_scatter(split[:positive], split[len(split) - negatives :])
             )
-        _compensated_add(within, compensation, _chunk_scatter(dense, scatter))
-        absolute[width:] += np.bincount(column, weights=mass, minlength=q - width)
-        if not data_pass:
-            deviation[leaves, :width] += sums
-            deviation[leaves[owner], width + column] += pair_deviation[:, 0]
-            continue
-        # the carried deviation of every segment about its own centre, -2 sum
-        # over its negative rows of |a| (x - mu)
-        piece_deviation = np.zeros((len(leaves), q))
-        negative_mass = np.zeros(len(leaves))
-        if signed_chunk:
-            negative_weight = np.maximum(-a, 0.0)
-            piece_deviation[:, :width] = -2.0 * negative
-            piece_deviation[owner, width + column] = -2.0 * pair_deviation[:, 2]
-            negative_mass = np.add.reduceat(negative_weight, segment)
-            deviation[leaves[~cut]] = piece_deviation[~cut]
-        if not np.any(cut):
-            continue
-        # a cut segment (the chunk's first or last) keeps its signed and absolute
-        # weights W_p, A_p, its centre mu_p, E_p = sum e, t_p = sum e (x - mu_p),
-        # its deviation and negative mass for the combination
-        cut_index = np.flatnonzero(cut)
-        residual_cut = np.zeros((len(cut_index), q))
-        for position, index in enumerate(cut_index):
-            rows = slice(segment[index], segment[index] + counts[index])
-            residual_cut[position, :width] = error_chunk[rows] @ centered[rows]
-        in_cut = cut[owner]
-        position = (np.cumsum(cut) - 1)[owner[in_cut]]
-        residual_cut[position, width + column[in_cut]] = pair_deviation[in_cut, 1]
-        pieces.append(
-            (
-                leaves[cut],
-                np.add.reduceat(a, segment)[cut],
-                total[cut],
-                mean[leaves[cut]],
-                np.add.reduceat(error_chunk, segment)[cut],
-                residual_cut,
-                piece_deviation[cut],
-                negative_mass[cut],
+            scatter, owner, column, pair_deviation, mass = _indicator_pairs(
+                indicators, mean, width, lo, leaves, bounds, a, error_chunk, weighted
             )
-        )
+            if indicators and not data_pass:
+                # a cut piece may miss levels of its leaf that the given mean is not zero on
+                owner, column, pair_deviation, mass = _absent_pairs(
+                    scatter,
+                    mean,
+                    width,
+                    leaves,
+                    bounds,
+                    np.flatnonzero(cut),
+                    (owner, column, pair_deviation, mass),
+                    a,
+                    error_chunk,
+                    weighted,
+                )
+            _compensated_add(within, compensation, _chunk_scatter(dense, scatter))
+            absolute[width:] += np.bincount(column, weights=mass, minlength=q - width)
+            if not data_pass:
+                deviation[leaves, :width] += sums
+                deviation[leaves[owner], width + column] += pair_deviation[:, 0]
+                continue
+            # the carried deviation of every segment about its own centre, -2 sum
+            # over its negative rows of |a| (x - mu)
+            piece_deviation = np.zeros((len(leaves), q))
+            negative_mass = np.zeros(len(leaves))
+            if signed_chunk:
+                negative_weight = np.maximum(-a, 0.0)
+                piece_deviation[:, :width] = -2.0 * negative
+                piece_deviation[owner, width + column] = -2.0 * pair_deviation[:, 2]
+                negative_mass = np.add.reduceat(negative_weight, segment)
+                deviation[leaves[~cut]] = piece_deviation[~cut]
+            if not np.any(cut):
+                continue
+            # a cut segment (the chunk's first or last) keeps its signed and absolute
+            # weights W_p, A_p, its centre mu_p, E_p = sum e, t_p = sum e (x - mu_p),
+            # its deviation and negative mass for the combination
+            cut_index = np.flatnonzero(cut)
+            residual_cut = np.zeros((len(cut_index), q))
+            for position, index in enumerate(cut_index):
+                rows = slice(segment[index], segment[index] + counts[index])
+                residual_cut[position, :width] = error_chunk[rows] @ centered[rows]
+            in_cut = cut[owner]
+            position = (np.cumsum(cut) - 1)[owner[in_cut]]
+            residual_cut[position, width + column[in_cut]] = pair_deviation[in_cut, 1]
+            pieces.append(
+                (
+                    leaves[cut],
+                    np.add.reduceat(a, segment)[cut],
+                    total[cut],
+                    mean[leaves[cut]],
+                    np.add.reduceat(error_chunk, segment)[cut],
+                    residual_cut,
+                    piece_deviation[cut],
+                    negative_mass[cut],
+                )
+            )
     if pieces:
         _combine_leaf_pieces(
             pieces, leaf_magnitude, mean, within, compensation, absolute, deviation
@@ -565,6 +642,289 @@ def _centered_leaf_pass(
         rhs_sums,
         weight_sums,
     )
+
+
+def _pipelined_leaf_chunks(
+    layout: NestedStructuredLayout,
+    starts_list: list[int],
+    chunk_size: int,
+    n: int,
+    present: NDArray,
+    edges: NDArray,
+    indicators: tuple[IndicatorCells, ...],
+    q: int,
+    width: int,
+    center: NDArray,
+    data_pass: bool,
+    flat: bool,
+    ordered: NDArray,
+    leaf_magnitude: NDArray,
+    error_ordered: NDArray | None,
+    rhs_ordered: NDArray | None,
+    mean: NDArray,
+    within: NDArray,
+    compensation: NDArray,
+    absolute: NDArray,
+    deviation: NDArray,
+    rhs_sums: NDArray | None,
+    weight_sums: NDArray,
+    no_shift: NDArray,
+    no_rows: NDArray,
+    pieces: list[tuple],
+    workers: int,
+    item_bytes: int,
+) -> None:
+    """Run independent chunk gather/scatter work in bounded windows and reduce in chunk order.
+
+    Workers write only chunk-private buffers (never shared ``mean`` or accumulators) and drop
+    ``split``/``weighted`` before returning. The caller reduces each window in exact chunk order
+    for continuous shifted sums, compensated scatter, leaf means, deviations and cut-leaf pieces.
+    """
+    kernels: list = [_coded_rows, _center_rows_readonly]
+    if data_pass:
+        kernels.append(_segment_means)
+    if layout.leaf_rows.sparse:
+        kernels.append(_sparse_rows)
+    if indicators:
+        kernels.extend((_pair_sums, _center_pairs, _pair_block))
+        if len(indicators) > 1:
+            kernels.append(_crossed_blocks)
+    kernel_tuple = tuple(kernels)
+    no_cut_pos = np.empty(0, dtype=np.int64)
+    no_cut_res = np.zeros((0, width))
+    chunk_rows = min(chunk_size, n)
+    # Fixed per-slot scratch reused across windows so chunks never churn mmap/munmap.
+    rows_slots = [np.empty((chunk_rows, width)) for _ in range(workers)]
+    split_slots = [np.empty((chunk_rows, width)) for _ in range(workers)]
+    weighted_slots = [
+        np.empty((chunk_rows, width)) if q > width else no_rows for _ in range(workers)
+    ]
+
+    def chunk_work(slot_and_lo: tuple[int, int]) -> tuple:
+        slot, lo = slot_and_lo
+        hi = min(lo + chunk_size, n)
+        m = hi - lo
+        span = slice(np.searchsorted(edges, lo, side="right") - 1, np.searchsorted(edges, hi))
+        leaves, begin, end = present[span], edges[span], edges[span.start + 1 : span.stop + 1]
+        segment = np.maximum(begin, lo) - lo
+        counts = np.minimum(end, hi) - lo - segment
+        cut = (begin < lo) | (end > hi)
+        bounds = np.append(segment, m)
+        centered = rows_slots[slot][:m]
+        _leaf_rows(layout, centered, lo, hi, center)
+        a = ordered[lo:hi]
+        magnitude = np.abs(a)
+        error_chunk = magnitude if error_ordered is None else error_ordered[lo:hi]
+        signed_chunk = data_pass and bool(np.any(a < 0.0))
+        local_rows = np.arange(len(leaves))
+        if data_pass:
+            nonzero = np.append(np.flatnonzero(a), len(a))
+            first_weighted = nonzero[np.searchsorted(nonzero, segment)]
+            reference = np.minimum(first_weighted, segment + counts - 1)
+            total = np.where(cut, np.add.reduceat(magnitude, segment), leaf_magnitude[leaves])
+            means = np.empty((len(leaves), width), dtype=np.float64)
+            _segment_means(centered, magnitude, bounds, reference, total, means)
+            if indicators:
+                chunk_mean = np.zeros((len(leaves), q), dtype=np.float64)
+                chunk_mean[:, :width] = means
+                _indicator_means(
+                    indicators,
+                    chunk_mean,
+                    width,
+                    lo,
+                    magnitude,
+                    leaves,
+                    segment,
+                    counts,
+                    reference,
+                    total,
+                    target_rows=local_rows,
+                )
+            else:
+                chunk_mean = means
+        else:
+            total = None
+            chunk_mean = mean[leaves] if indicators else mean[leaves, :width]
+            means = np.ascontiguousarray(mean[leaves, :width]) if indicators else chunk_mean
+        sums = no_rows if data_pass else np.zeros((len(leaves), width))
+        negative = np.zeros((len(leaves), width)) if signed_chunk else no_rows
+        has_cut = data_pass and bool(np.any(cut))
+        if has_cut:
+            cut_pos = np.where(cut, np.cumsum(cut, dtype=np.int64) - 1, -1)
+            cut_res_dense = np.zeros((int(np.count_nonzero(cut)), width))
+        else:
+            cut_pos = no_cut_pos
+            cut_res_dense = no_cut_res
+        chunk_absolute = np.zeros(width)
+        split = split_slots[slot][:m]
+        weighted = weighted_slots[slot][:m] if q > width else no_rows
+        positive, negatives = _center_rows_readonly(
+            centered,
+            weighted,
+            split,
+            a,
+            error_chunk,
+            bounds,
+            means,
+            chunk_absolute,
+            sums,
+            negative,
+            cut_pos,
+            cut_res_dense,
+        )
+        dense = (
+            np.zeros((width, width))
+            if flat
+            else _root_scatter_dot(split[:positive], split[m - negatives :])
+        )
+        if indicators:
+            scatter, owner, column, pair_deviation, mass = _indicator_pairs(
+                indicators,
+                chunk_mean,
+                width,
+                lo,
+                leaves,
+                bounds,
+                a,
+                error_chunk,
+                weighted,
+                target_rows=local_rows,
+            )
+            if not data_pass:
+                owner, column, pair_deviation, mass = _absent_pairs(
+                    scatter,
+                    chunk_mean,
+                    width,
+                    leaves,
+                    bounds,
+                    np.flatnonzero(cut),
+                    (owner, column, pair_deviation, mass),
+                    a,
+                    error_chunk,
+                    weighted,
+                    target_rows=local_rows,
+                )
+        else:
+            scatter = np.zeros((0, q))
+            owner = np.empty(0, np.intp)
+            column = np.empty(0, np.intp)
+            pair_deviation = np.empty((0, 3))
+            mass = np.empty(0)
+        chunk_scatter = _chunk_scatter(dense, scatter)
+        return (
+            lo,
+            hi,
+            leaves,
+            segment,
+            cut,
+            a,
+            error_chunk,
+            signed_chunk,
+            centered,
+            chunk_scatter,
+            owner,
+            column,
+            pair_deviation,
+            mass,
+            chunk_mean,
+            sums,
+            negative,
+            chunk_absolute,
+            total,
+            cut_res_dense,
+        )
+
+    with fit_pool(), pooled_blas_threads():
+        for window_starts in itertools.batched(starts_list, workers):
+            results = pooled_for(
+                chunk_work,
+                list(enumerate(window_starts)),
+                item_bytes,
+                max_workers=workers,
+                kernels=kernel_tuple,
+                long_items=True,
+            )
+            for idx in range(len(results)):
+                (
+                    lo,
+                    hi,
+                    leaves,
+                    segment,
+                    cut,
+                    a,
+                    error_chunk,
+                    signed_chunk,
+                    centered,
+                    chunk_scatter,
+                    owner,
+                    column,
+                    pair_deviation,
+                    mass,
+                    chunk_mean,
+                    sums,
+                    negative,
+                    chunk_absolute,
+                    total,
+                    cut_res_dense,
+                ) = results[idx]
+                results[idx] = None
+                if rhs_sums is not None and rhs_ordered is not None:
+                    _shifted_sums(centered, rhs_ordered[lo:hi], no_shift, rhs_sums)
+                _shifted_sums(centered, a, no_shift, weight_sums)
+                if data_pass:
+                    if indicators:
+                        mean[leaves] = chunk_mean
+                    else:
+                        mean[leaves, :width] = chunk_mean
+                _compensated_add(within, compensation, chunk_scatter)
+                absolute[:width] += chunk_absolute
+                if indicators:
+                    absolute[width:] += np.bincount(column, weights=mass, minlength=q - width)
+                if not data_pass:
+                    deviation[leaves, :width] += sums
+                    if indicators:
+                        deviation[leaves[owner], width + column] += pair_deviation[:, 0]
+                    continue
+                piece_deviation = np.zeros((len(leaves), q))
+                negative_mass = np.zeros(len(leaves))
+                if signed_chunk:
+                    negative_weight = np.maximum(-a, 0.0)
+                    piece_deviation[:, :width] = -2.0 * negative
+                    if indicators:
+                        piece_deviation[owner, width + column] = -2.0 * pair_deviation[:, 2]
+                    negative_mass = np.add.reduceat(negative_weight, segment)
+                    deviation[leaves[~cut]] = piece_deviation[~cut]
+                if not np.any(cut):
+                    continue
+                residual_cut = np.zeros((cut_res_dense.shape[0], q))
+                residual_cut[:, :width] = cut_res_dense
+                if indicators:
+                    in_cut = cut[owner]
+                    position = (np.cumsum(cut) - 1)[owner[in_cut]]
+                    residual_cut[position, width + column[in_cut]] = pair_deviation[in_cut, 1]
+                pieces.append(
+                    (
+                        leaves[cut],
+                        np.add.reduceat(a, segment)[cut],
+                        total[cut],
+                        chunk_mean[cut] if indicators else mean[leaves[cut]],
+                        np.add.reduceat(error_chunk, segment)[cut],
+                        residual_cut,
+                        piece_deviation[cut],
+                        negative_mass[cut],
+                    )
+                )
+
+
+def _root_scatter_dot(positive: NDArray, negative: NDArray) -> NDArray:
+    """``P'P - N'N`` via GIL-releasing ``np.dot``, upper triangle mirrored, for worker threads."""
+    width = positive.shape[1]
+    if not width:
+        return np.zeros((0, 0))
+    upper = np.triu(np.dot(positive.T, positive)) if positive.shape[0] else np.zeros((width, width))
+    if negative.shape[0]:
+        upper = upper - np.triu(np.dot(negative.T, negative))
+    return upper + np.triu(upper, 1).T
 
 
 def _root_scatter(positive: NDArray, negative: NDArray) -> NDArray:
@@ -612,6 +972,8 @@ def _indicator_means(
     counts: NDArray,
     reference: NDArray,
     total: NDArray,
+    *,
+    target_rows: NDArray | None = None,
 ) -> None:
     """Write a chunk's segment means of the sparse indicator columns into ``mean[:, width:]``.
 
@@ -621,6 +983,7 @@ def _indicator_means(
     level constant on the segment's weighted rows gives exactly 1 or 0.  The
     chunk's cells are those of its consecutive leaves, one contiguous run.
     """
+    dest = leaves if target_rows is None else target_rows
     offset = width
     for cells in indicators:
         own = cells.row_cell[lo : lo + len(a)]
@@ -635,7 +998,7 @@ def _indicator_means(
         shift = np.where(on_reference, -off_reference[owner], level_sum)
         weight = total[owner]
         ratio = np.divide(shift, weight, out=np.zeros(len(cell)), where=weight != 0.0)
-        mean[leaves[owner], offset + cells.level[cell]] = np.where(
+        mean[dest[owner], offset + cells.level[cell]] = np.where(
             weight != 0.0, on_reference + ratio, 0.0
         )
         offset += len(cells.columns)
@@ -651,6 +1014,8 @@ def _indicator_pairs(
     a: NDArray,
     error: NDArray,
     weighted: NDArray,
+    *,
+    target_rows: NDArray | None = None,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray, NDArray]:
     """A chunk's statistics of the sparse indicator columns, from its (leaf, level) pair sums.
 
@@ -664,6 +1029,7 @@ def _indicator_pairs(
     segment's ``sum_r v_r (x_rj - m_j)`` for ``v = a``, ``error`` and ``max(-a, 0)``, and ``mass``
     ``sum_r error_r (x_rj - m_j)^2``.
     """
+    dest = leaves if target_rows is None else target_rows
     scatter = np.zeros((mean.shape[1] - width, mean.shape[1]))
     segments = np.arange(len(leaves))
     held: list[tuple[NDArray, NDArray, NDArray, NDArray]] = []
@@ -683,7 +1049,7 @@ def _indicator_pairs(
         own, pair_bounds = position[cell], position[span - 1] + 1
         owner = np.repeat(segments, np.diff(pair_bounds))
         column = offset + cells.level[first + np.flatnonzero(taken)]
-        m = mean[leaves[owner], width + column]
+        m = mean[dest[owner], width + column]
         # a spare row for each segment with rows of no level; the others share a row of zeros
         spares, spare = 0, np.full(len(leaves), len(column))
         if none:
@@ -716,6 +1082,8 @@ def _absent_pairs(
     a: NDArray,
     error: NDArray,
     weighted: NDArray,
+    *,
+    target_rows: NDArray | None = None,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray]:
     """Add to a chunk's ``pairs`` the indicator columns that none of a cut piece's rows takes.
 
@@ -729,10 +1097,11 @@ def _absent_pairs(
     rows and columns.  For a signed pass about given means: a data pass
     centres a piece on its own rows, whose mean is zero on such a column.
     """
+    dest = leaves if target_rows is None else target_rows
     owner, column, deviation, mass = pairs
     for index in pieces:
         mine = owner == index
-        shift = -mean[leaves[index], width:]
+        shift = -mean[dest[index], width:]
         shift[column[mine]] = 0.0
         absent = np.flatnonzero(shift)
         if not absent.size:
@@ -1120,7 +1489,7 @@ def build_block_structured_system(
         xtwz_small = np.empty(0, dtype=np.float64)
 
     if dominant.factor_basis == "sz":
-        # Tabmat/BLAS assembly is mathematically symmetric but may leave
+        # Block/BLAS assembly is mathematically symmetric but may leave
         # opposite triangles a few ulps apart.  Canonicalize at the moment
         # boundary before the constrained factor's strict symmetry check.
         A = 0.5 * (A + A.T)

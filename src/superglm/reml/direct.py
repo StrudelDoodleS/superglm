@@ -112,7 +112,7 @@ from superglm.solvers._structured.selection import (
     select_structured_group,
 )
 from superglm.solvers.centered_system import (
-    TabmatCenteringState,
+    CenteringState,
     _FisherDataReuse,
     _InitialDataReuse,
 )
@@ -423,7 +423,7 @@ def optimize_direct_reml(
     sparse_leverage = not structured_alternative or reads_row_supports(dm)
     if use_observed_geometry:
         validate_observed_derivative_capability(distribution, link, w_correction_order)
-    observed_tabmat_state = TabmatCenteringState() if use_observed_geometry else None
+    observed_centering_state = CenteringState() if use_observed_geometry else None
     observed_pirls_tol = (
         min(pirls_tol, _OBSERVED_PIRLS_TOL_CEILING) if use_observed_geometry else pirls_tol
     )
@@ -509,7 +509,7 @@ def optimize_direct_reml(
     _n_linesearch_fits = 0
     _n_dead_search_refits = 0
     # Owned by this optimizer: only a rejected raw-centering route crosses fits.
-    raw_moment_policy = TabmatCenteringState()
+    raw_moment_policy = CenteringState()
     fisher_data_reuse = _FisherDataReuse()
     # Owned by this optimizer, dropped with it: the initial systems of fits that start where
     # another ended (``_InitialDataReuse``).
@@ -1044,7 +1044,7 @@ def optimize_direct_reml(
                     offset_arr=offset_arr,
                     result=pirls_result,
                     penalty=S_cand,
-                    tabmat_state=observed_tabmat_state,
+                    centering_state=observed_centering_state,
                     _data_reuse=geometry_data_reuse,
                     _same_point=_carried_geometry(carried, pirls_result),
                     derivative_order=w_correction_order,
@@ -2017,7 +2017,7 @@ def optimize_direct_reml(
                         offset_arr=offset_arr,
                         result=trial_result,
                         penalty=S_trial,
-                        tabmat_state=observed_tabmat_state,
+                        centering_state=observed_centering_state,
                         _data_reuse=geometry_data_reuse,
                         # the identified part rebuilds the structured factor returned here
                         compute_inverse=bool(identified),

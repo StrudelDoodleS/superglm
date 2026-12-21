@@ -4,15 +4,14 @@ The wall-time suite intentionally keeps data generation and model construction
 outside the timed fit call.  Each recorded sample runs in a fresh subprocess so
 ``ru_maxrss`` is a useful native-memory high-water mark.  Authoritative wall
 time and RSS come from an uninstrumented fit.  A second fresh model in the same
-worker supplies diagnostic ``tracemalloc`` and Tabmat-call counts, so neither
-instrument perturbs the timing gate.  ``tracemalloc`` does not include all
-NumPy, BLAS, or Tabmat native allocations.
+worker supplies diagnostic ``tracemalloc`` counts, so instrumentation does not
+perturb the timing gate.  ``tracemalloc`` does not include all NumPy or BLAS
+native allocations.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.metadata
 import json
 import math
 import os
@@ -23,14 +22,12 @@ import sys
 import tempfile
 import time
 import tracemalloc
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import tabmat
 
 from superglm import Categorical, Numeric, Spline, SuperGLM
 
@@ -108,7 +105,7 @@ def _dense_fit(scale: float) -> PreparedCase:
 
 def _categorical_fit(scale: float) -> PreparedCase:
     # Keep every level represented even in reduced-size smoke runs so this
-    # remains a high-cardinality Tabmat fixture at every supported scale.
+    # remains a high-cardinality categorical fixture at every supported scale.
     n = max(640, _scaled_rows(6_000, scale))
     rng = np.random.default_rng(1002)
     x = rng.normal(size=n)
@@ -192,40 +189,10 @@ def _execution_order(case_names: Sequence[str], repeat_index: int) -> tuple[str,
 def _matrix_backend_metadata(model: SuperGLM) -> dict[str, object]:
     """Describe the matrix backend already selected during the timed fit."""
     dm = getattr(model, "_dm", None)
-    tabmat_built = bool(getattr(dm, "_tabmat_built", False))
-    split = getattr(dm, "_tabmat_split", None) if tabmat_built else None
-    components = getattr(split, "matrices", ()) if split is not None else ()
+    groups = getattr(dm, "group_matrices", ()) if dm is not None else ()
     return {
-        "tabmat_built": tabmat_built,
-        "tabmat_prepared": split is not None,
-        "tabmat_split_type": None if split is None else type(split).__name__,
-        "tabmat_component_types": [type(component).__name__ for component in components],
+        "group_matrix_types": [type(group).__name__ for group in groups],
     }
-
-
-@contextmanager
-def _count_tabmat_kernel_calls() -> Iterator[dict[str, int]]:
-    """Count actual SplitMatrix kernel dispatch in one isolated worker."""
-    method_names = ("sandwich", "transpose_matvec")
-    originals = {name: getattr(tabmat.SplitMatrix, name) for name in method_names}
-    calls = dict.fromkeys(method_names, 0)
-
-    def counted_method(name: str):
-        original = originals[name]
-
-        def counted(self, *args, **kwargs):
-            calls[name] += 1
-            return original(self, *args, **kwargs)
-
-        return counted
-
-    for name in method_names:
-        setattr(tabmat.SplitMatrix, name, counted_method(name))
-    try:
-        yield calls
-    finally:
-        for name, original in originals.items():
-            setattr(tabmat.SplitMatrix, name, original)
 
 
 def compare_runs(
@@ -357,7 +324,6 @@ def _validate_worker_record(record: Mapping[str, object]) -> None:
         "reml_diagnostics",
         "profile",
         "matrix_backend",
-        "tabmat_kernel_calls",
     }
     missing = sorted(required - set(record))
     if missing:
@@ -565,16 +531,11 @@ def _cpu_model() -> str:
 
 def _version_metadata(*, environment: Mapping[str, str] | None = None) -> dict[str, object]:
     effective_environment: Mapping[str, str] = os.environ if environment is None else environment
-    try:
-        tabmat_version = importlib.metadata.version("tabmat")
-    except importlib.metadata.PackageNotFoundError:
-        tabmat_version = "not-installed"
     return {
         "python": sys.version,
         "python_executable": sys.executable,
         "numpy": np.__version__,
         "pandas": pd.__version__,
-        "tabmat": tabmat_version,
         "platform": sys.platform,
         "os_release": platform_module.platform(),
         "machine": platform_module.machine(),
@@ -675,19 +636,18 @@ def _run_worker_case(
     # model so it cannot perturb the production wall-time measurement above.
     allocation_prepared = CASES[case](case_scale)
     allocation_fit = getattr(allocation_prepared.model, allocation_prepared.fit_method)
-    with _count_tabmat_kernel_calls() as tabmat_kernel_calls:
-        tracemalloc.start()
-        try:
-            allocation_fit(
-                allocation_prepared.X,
-                allocation_prepared.y,
-                sample_weight=allocation_prepared.sample_weight,
-                offset=allocation_prepared.offset,
-                **allocation_prepared.fit_kwargs,
-            )
-            _, python_peak_bytes = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
+    tracemalloc.start()
+    try:
+        allocation_fit(
+            allocation_prepared.X,
+            allocation_prepared.y,
+            sample_weight=allocation_prepared.sample_weight,
+            offset=allocation_prepared.offset,
+            **allocation_prepared.fit_kwargs,
+        )
+        _, python_peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
 
     record: dict[str, object] = {
         "case": case,
@@ -723,8 +683,6 @@ def _run_worker_case(
         "reml_diagnostics": reml_diagnostics,
         "profile": profile,
         "matrix_backend": matrix_backend,
-        "tabmat_kernel_calls": dict(tabmat_kernel_calls),
-        "tabmat_kernel_calls_measurement": "python-memory-diagnostic-fit",
         "solver_calls": None,
         "evaluation_counts": {},
         "metadata": _version_metadata(),
@@ -862,7 +820,6 @@ def _validate_comparison_context(
         "python",
         "numpy",
         "pandas",
-        "tabmat",
         "platform",
         "os_release",
         "machine",
@@ -925,7 +882,7 @@ def _run_wall_time_suite(args: argparse.Namespace) -> dict[str, object]:
         "execution_orders": execution_orders,
         "measurement_contract": {
             "authoritative": ["wall_time_s", "rss_peak_bytes", "rss_peak_delta_bytes"],
-            "diagnostic": ["python_peak_bytes", "profile", "tabmat_kernel_calls"],
+            "diagnostic": ["python_peak_bytes", "profile"],
             "phase_timings_are_regression_gates": False,
         },
         "optimization_targets": {

@@ -21,7 +21,7 @@ from superglm.group_matrix import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm.links import IdentityLink
-from superglm.solvers.centered_system import TabmatCenteringState, build_centered_system
+from superglm.solvers.centered_system import CenteringState, build_centered_system
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.types import GroupSlice
 
@@ -439,12 +439,12 @@ def test_raw_gemm_preserves_centering_ladder_rejection_latch_and_fit_lifecycle()
     W = rng.uniform(0.3, 2.0, size=dm.n)
     z = rng.normal(size=dm.n)
     penalty = np.zeros((dm.p, dm.p))
-    state = TabmatCenteringState()
+    state = CenteringState()
     profile: dict = {}
 
     with raw_gemm_cache_scope():
         got = build_centered_system(
-            dm=dm_shifted, W=W, z_off=z, penalty=penalty, tabmat_state=state, profile=profile
+            dm=dm_shifted, W=W, z_off=z, penalty=penalty, centering_state=state, profile=profile
         )
         # Raw GEMM attempted, certificate rejected, state latched False, stable chunked fallback served it.
         assert state.raw_moment_eligible is False
@@ -453,7 +453,7 @@ def test_raw_gemm_preserves_centering_ladder_rejection_latch_and_fit_lifecycle()
 
         # Subsequent call skips raw_moment completely because raw_moment_eligible is latched False.
         got2 = build_centered_system(
-            dm=dm_shifted, W=W, z_off=z, penalty=penalty, tabmat_state=state, profile=profile
+            dm=dm_shifted, W=W, z_off=z, penalty=penalty, centering_state=state, profile=profile
         )
         assert profile.get("centered_raw_gemm_hits", 0) == 1
 
@@ -512,7 +512,7 @@ def test_raw_gemm_column_local_repair_works_with_supports_none():
     W = rng.uniform(0.3, 2.0, size=n)
     z = rng.normal(size=n)
     penalty = np.zeros((dm.p, dm.p))
-    state = TabmatCenteringState()
+    state = CenteringState()
     profile: dict = {}
 
     with raw_gemm_cache_scope():
@@ -532,7 +532,7 @@ def test_raw_gemm_column_local_repair_works_with_supports_none():
 
         # Full build_centered_system repairs the failing column via column_local_centering.
         got = build_centered_system(
-            dm=dm, W=W, z_off=z, penalty=penalty, tabmat_state=state, profile=profile
+            dm=dm, W=W, z_off=z, penalty=penalty, centering_state=state, profile=profile
         )
     assert profile.get("centered_column_local_hits", 0) == 1
     assert state.raw_moment_eligible is None

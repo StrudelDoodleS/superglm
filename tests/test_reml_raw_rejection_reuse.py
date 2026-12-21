@@ -78,7 +78,7 @@ def test_constrained_fits_reuse_only_rejection_and_rebuild_changed_weights(attem
     # Removing the negative handoff repeats raw attempts; stale data breaks the
     # independently known centered Gram/inverse when weights or penalty change.
     fixture = _fixture()
-    policy = centered_system.TabmatCenteringState()
+    policy = centered_system.CenteringState()
     systems = []
     original = irls_direct.build_centered_system
 
@@ -124,7 +124,7 @@ def test_bonus_malus_cubic_qp_representation_is_eligible(attempts):
     assert any(group.constraints is not None for group in groups)
     assert all(group.monotone_engine != "scop" for group in groups)
     family, link = Poisson(), LogLink()
-    policy = centered_system.TabmatCenteringState()
+    policy = centered_system.CenteringState()
     for penalty in (1.0, 2.0):
         result, _ = irls_direct.fit_irls_direct(
             dm,
@@ -209,16 +209,16 @@ def test_accepted_route_is_certified_with_fresh_fit_state(attempts, monkeypatch)
     # Carrying a positive/preflight state or skipping its fresh certificate is
     # forbidden even when two fits happen to use identical weights.
     fixture = _fixture((-1.0, 0.0, 1.0))
-    policy = centered_system.TabmatCenteringState()
+    policy = centered_system.CenteringState()
     original = irls_direct.build_centered_system
     starts = []
     states = []
 
     def recorded(**kwargs):
-        state = kwargs["tabmat_state"]
+        state = kwargs["centering_state"]
         if not states or state is not states[-1]:
             states.append(state)
-            starts.append((state.eligible, state.raw_spline_eligible, state.raw_moment_eligible))
+            starts.append((state.raw_moment_eligible, state.tensor_raw_eligible))
         return original(**kwargs)
 
     monkeypatch.setattr(irls_direct, "build_centered_system", recorded)
@@ -227,7 +227,7 @@ def test_accepted_route_is_certified_with_fresh_fit_state(attempts, monkeypatch)
         assert result.converged
         np.testing.assert_array_equal(result.beta, [0.0])
         np.testing.assert_allclose(inverse, [[1 / (2 + penalty)]], rtol=8 * np.finfo(float).eps)
-    assert starts == [(None, None, None), (None, None, None)]
+    assert starts == [(None, None), (None, None)]
     assert len(attempts) >= 2 and all(attempts)
     assert policy.raw_moment_eligible is None
 
@@ -236,7 +236,7 @@ def test_later_raw_eligibility_does_not_reuse_a_system_or_positive_policy(attemp
     # The first W rejects but uniform W restores raw eligibility. Remembering
     # the refusal may change the route, never the weighted answer.
     fixture = _fixture((-1.0, 0.0, 1.0))
-    policy = centered_system.TabmatCenteringState()
+    policy = centered_system.CenteringState()
     _fit(fixture, policy, weights=np.array([1.0, 1.0, 20.0]))
     assert attempts == [False]
     result, inverse, raw = _fit(fixture, policy)
@@ -267,7 +267,7 @@ def test_changed_or_unsupported_owner_drops_negative_policy(attempts, change):
     # Reusing the old refusal after leaving its supported owner suppresses a
     # fresh raw attempt when the original route returns.
     fixture = _fixture()
-    policy = centered_system.TabmatCenteringState()
+    policy = centered_system.CenteringState()
     if change == "qr":
         # A constrained fit always resolves to QP/Gram, even when QR is asked
         # for. Remove the constraint so this exercises a real backend change.
@@ -326,7 +326,7 @@ def test_positive_initial_data_reuse_remains_local_and_validated(attempts, monke
     # system, but must not turn that acceptance into a cross-fit raw policy.
     dm, groups, family, link = _fixture((-1.0, 0.0, 1.0))
     groups[0].constraints = None
-    policy = centered_system.TabmatCenteringState()
+    policy = centered_system.CenteringState()
     initial = centered_system._InitialDataReuse()
     hits = []
     original = centered_system._InitialDataReuse.take
@@ -363,7 +363,7 @@ def test_gamma_observed_geometry_does_not_share_fisher_policy(attempts, monkeypa
         return originals[0](**kwargs)
 
     def observed(**kwargs):
-        observed_states.append(kwargs["tabmat_state"])
+        observed_states.append(kwargs["centering_state"])
         system = originals[1](**kwargs)
         W = kwargs["W"]
         # This direct dense oracle uses no production centering helper.

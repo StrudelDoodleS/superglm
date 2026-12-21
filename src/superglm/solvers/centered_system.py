@@ -18,9 +18,6 @@ from superglm._group_matrix._column_local_centering import column_local_centerin
 from superglm._group_matrix._group_matrix_centered import (
     RawMomentRejection,
     _compensated_add,
-    _try_mixed_discrete_centering,
-    _try_raw_spline_tabmat_centering,
-    _try_tabmat_centering,
     anchor_support_centered_gram_rhs,
     centered_gram_rhs,
     packed_centered_gram_rhs,
@@ -102,11 +99,9 @@ class CenteredSystem:
 
 
 @dataclass
-class TabmatCenteringState:
-    """Fit-local safety decision for accelerated raw-moment centering."""
+class CenteringState:
+    """Fit-local safety decision for accelerated raw-moment centring."""
 
-    eligible: bool | None = None
-    raw_spline_eligible: bool | None = None
     raw_moment_eligible: bool | None = None
     # The tensor raw rungs of ``packed_centered_gram_rhs`` (pattern, factored):
     # ``False`` once their certificate rejected and the anchor-centred supports
@@ -115,17 +110,14 @@ class TabmatCenteringState:
     tensor_raw_eligible: bool | None = None
     _raw_moment_owners: tuple = ()
 
-    def routes_as(self, other: TabmatCenteringState) -> bool:
+    def routes_as(self, other: CenteringState) -> bool:
         """Whether a build under ``other`` takes the routes a build under ``self`` would.
 
         ``None`` and ``True`` of ``raw_moment_eligible`` both mean "try the rung" (only ``False``
-        skips it). ``eligible`` and ``raw_spline_eligible`` also decide whether a rung's preflight
-        runs, so ``None`` and ``True`` differ there, and ``tensor_raw_eligible`` is never ``True``.
+        skips it), and ``tensor_raw_eligible`` is never ``True``.
         """
         return (
-            self.eligible == other.eligible
-            and self.raw_spline_eligible == other.raw_spline_eligible
-            and (self.raw_moment_eligible is False) == (other.raw_moment_eligible is False)
+            (self.raw_moment_eligible is False) == (other.raw_moment_eligible is False)
             and self.tensor_raw_eligible == other.tensor_raw_eligible
             and self._raw_moment_owners == other._raw_moment_owners
         )
@@ -146,15 +138,15 @@ class _SystemData:
 
     The data are a function of the design, the weights, the working response and the routes the
     centring state selects, so an entry serves a build whose weights and response are bit for bit
-    these, whose state takes the same routes (``TabmatCenteringState.routes_as``) and whose design
+    these, whose state takes the same routes (``CenteringState.routes_as``) and whose design
     is the one the key names.
     """
 
     key: tuple | None = None
     weights: NDArray | None = None
     response: NDArray | None = None
-    before: TabmatCenteringState | None = None
-    after: TabmatCenteringState | None = None
+    before: CenteringState | None = None
+    after: CenteringState | None = None
     data: tuple | None = None
 
     def take(self, key, W, z_off, state, penalty):
@@ -172,8 +164,6 @@ class _SystemData:
                 or not np.array_equal(actual.view(np.uint64), saved.view(np.uint64))
             ):
                 return None
-        state.eligible = self.after.eligible
-        state.raw_spline_eligible = self.after.raw_spline_eligible
         state.raw_moment_eligible = self.after.raw_moment_eligible
         state.tensor_raw_eligible = self.after.tensor_raw_eligible
         *data, mean_hi, mean_lo = self.data
@@ -1266,8 +1256,7 @@ def build_centered_system(
     W: NDArray,
     z_off: NDArray,
     penalty: NDArray,
-    tabmat_split=None,
-    tabmat_state: TabmatCenteringState | None = None,
+    centering_state: CenteringState | None = None,
     profile: dict | None = None,
     _force_chunked: bool = False,
     _data: tuple | None = None,
@@ -1316,8 +1305,7 @@ def build_centered_system(
             W=W,
             z_centered=z_centered,
             sum_w=sum_w,
-            tabmat_split=tabmat_split,
-            tabmat_state=tabmat_state,
+            centering_state=centering_state,
             profile=profile,
             force_chunked=_force_chunked,
         )
@@ -1332,10 +1320,7 @@ def build_centered_system(
                 W=W,
                 z_centered=z_centered,
                 sum_w=sum_w,
-                tabmat_split=(
-                    None if tabmat_split is None else split.bounded.tabmat_centering_split
-                ),
-                tabmat_state=tabmat_state,
+                centering_state=centering_state,
                 profile=profile,
                 force_chunked=_force_chunked,
             )
@@ -1381,8 +1366,7 @@ def _raw_rung_system(
     W: NDArray,
     z_centered: NDArray,
     sum_w: float,
-    tabmat_split,
-    tabmat_state: TabmatCenteringState | None,
+    centering_state: CenteringState | None,
     profile: dict | None,
     force_chunked: bool,
 ) -> tuple[NDArray, NDArray, NDArray, tuple] | None:
@@ -1397,77 +1381,14 @@ def _raw_rung_system(
     """
     rejected = RawMomentRejection()
     packed = packed_centered_gram_rhs(
-        dm=dm, W=W, z_centered=z_centered, state=tabmat_state, rejected=rejected
+        dm=dm, W=W, z_centered=z_centered, state=centering_state, rejected=rejected
     )
-    if packed is None and (tabmat_state is None or tabmat_state.eligible is not False):
-        mixed_attempted, mixed = _try_mixed_discrete_centering(
-            dm=dm,
-            W=W,
-            z_centered=z_centered,
-            sum_w=sum_w,
-            preflight=tabmat_state is None or tabmat_state.eligible is None,
-        )
-        if mixed_attempted:
-            packed = mixed
-            if tabmat_state is not None:
-                # Only the first call pays for Tabmat's location/scale
-                # preflight. Every changed weight vector still receives the
-                # authoritative full-moment certificate, and a rejection
-                # permanently selects stable chunks for this inner fit.
-                tabmat_state.eligible = mixed is not None
-    # Raw-spline CSC construction is worthwhile only for a caller that owns a
-    # reusable fit-local policy state (direct PIRLS and REML do). One-shot
-    # inference/finalization calls retain the bounded stable-chunk path.
-    if (
-        packed is None
-        and tabmat_state is not None
-        and tabmat_state.raw_spline_eligible is not False
-    ):
-        raw_spline_plan = dm.get_raw_spline_tabmat_centering_plan(profile=profile)
-        if raw_spline_plan is not None:
-            packed = _try_raw_spline_tabmat_centering(
-                plan=raw_spline_plan,
-                W=W,
-                z_centered=z_centered,
-                sum_w=sum_w,
-                preflight=tabmat_state.raw_spline_eligible is None,
-                profile=profile,
-            )
-            tabmat_state.raw_spline_eligible = packed is not None
-            if packed is None and profile is not None:
-                profile["centered_spline_tabmat_stable_fallbacks"] = (
-                    profile.get("centered_spline_tabmat_stable_fallbacks", 0) + 1
-                )
-    if (
-        packed is None
-        and tabmat_split is not None
-        and (tabmat_state is None or tabmat_state.eligible is not False)
-    ):
-        packed = _try_tabmat_centering(
-            tabmat_split=tabmat_split,
-            W=W,
-            z_centered=z_centered,
-            sum_w=sum_w,
-            preflight=tabmat_state is None or tabmat_state.eligible is None,
-        )
-        if tabmat_state is not None:
-            # A rejection is permanent for this fit.  Later IRLS weights can
-            # change the centering ratio, but the stable path remains correct
-            # and avoids repeating rejected raw work.
-            tabmat_state.eligible = packed is not None
     # General raw-moment rung for designs the type-specific rungs above do not
     # take; a rejected certificate latches for the fit.
     if (
         packed is None
         and not force_chunked
-        and (
-            tabmat_state is None
-            # ``eligible is False``: a preflight already certified raw-moment
-            # subtraction unsafe for this design.
-            or (
-                tabmat_state.eligible is not False and tabmat_state.raw_moment_eligible is not False
-            )
-        )
+        and (centering_state is None or centering_state.raw_moment_eligible is not False)
     ):
         # The factored tensor rung forms and certifies these same moments, so
         # its rejection in this build is this rung's (the pattern rung's is not).
@@ -1483,8 +1404,8 @@ def _raw_rung_system(
                 profile=profile,
             )
         )
-        if tabmat_state is not None:
-            tabmat_state.raw_moment_eligible = packed is not None
+        if centering_state is not None:
+            centering_state.raw_moment_eligible = packed is not None
         if packed is not None and profile is not None:
             profile["centered_raw_moment_hits"] = profile.get("centered_raw_moment_hits", 0) + 1
     # Every raw rung declined: centre compact supports (discretized SCOP or
@@ -1510,11 +1431,11 @@ def _raw_rung_system(
                 profile["centered_column_local_columns"] = profile.get(
                     "centered_column_local_columns", 0
                 ) + sum(len(group.columns) for group in recentred)
-            if tabmat_state is not None and rejected.source == "raw_moment":
+            if centering_state is not None and rejected.source == "raw_moment":
                 # The rung's moments served this build through the repair, so
                 # its refusal does not latch: the next build needs them again,
                 # and a latched rung sent every later build to the chunked pass.
-                tabmat_state.raw_moment_eligible = None
+                centering_state.raw_moment_eligible = None
     return None if packed is None else (*packed, recentred)
 
 

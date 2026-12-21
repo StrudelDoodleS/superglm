@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 import pickle
-import weakref
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import scipy.sparse as sp
-import tabmat
 
 from superglm._group_matrix._group_matrix_execution import GroupSpan, MatrixExecutionPlan
-from superglm._group_matrix._group_matrix_tabmat import _build_tabmat_split
-from superglm.distributions import Poisson
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
@@ -20,10 +16,9 @@ from superglm.group_matrix import (
     DiscretizedTensorGroupMatrix,
     SparseGroupMatrix,
     SparseSSPGroupMatrix,
+    _LazyRawSplineTabmatPlan,
+    _LazyTabmatSplit,
 )
-from superglm.links import LogLink
-from superglm.solvers.irls_direct import fit_irls_direct
-from superglm.types import GroupSlice
 from tests import _block_gram as block_gram
 
 
@@ -72,295 +67,18 @@ def _mixed_groups(seed: int = 170):
     return rng, groups, X
 
 
-def _count_tabmat_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    calls = {"sandwich": 0, "transpose_matvec": 0}
-    original_sandwich = tabmat.SplitMatrix.sandwich
-    original_transpose = tabmat.SplitMatrix.transpose_matvec
-
-    def counted_sandwich(self, *args, **kwargs):
-        calls["sandwich"] += 1
-        return original_sandwich(self, *args, **kwargs)
-
-    def counted_transpose(self, *args, **kwargs):
-        calls["transpose_matvec"] += 1
-        return original_transpose(self, *args, **kwargs)
-
-    monkeypatch.setattr(tabmat.SplitMatrix, "sandwich", counted_sandwich)
-    monkeypatch.setattr(tabmat.SplitMatrix, "transpose_matvec", counted_transpose)
-    return calls
-
-
-def _count_tabmat_vector_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    calls = {"matvec": 0, "transpose_matvec": 0}
-    original_matvec = tabmat.SplitMatrix.matvec
-    original_transpose = tabmat.SplitMatrix.transpose_matvec
-
-    def counted_matvec(self, *args, **kwargs):
-        calls["matvec"] += 1
-        return original_matvec(self, *args, **kwargs)
-
-    def counted_transpose(self, *args, **kwargs):
-        calls["transpose_matvec"] += 1
-        return original_transpose(self, *args, **kwargs)
-
-    monkeypatch.setattr(tabmat.SplitMatrix, "matvec", counted_matvec)
-    monkeypatch.setattr(tabmat.SplitMatrix, "transpose_matvec", counted_transpose)
-    return calls
-
-
-def _ordinary_vector_groups(
-    *,
-    n: int,
-    dense_blocks: int,
-    seed: int,
-    categorical_blocks: int = 1,
-) -> tuple[np.random.Generator, list, np.ndarray]:
-    rng = np.random.default_rng(seed)
-    dense = [DenseGroupMatrix(rng.normal(size=n)) for _ in range(dense_blocks)]
-    categoricals = [
-        CategoricalGroupMatrix(
-            rng.integers(-1, 160, size=n, dtype=np.intp),
-            n_levels=160,
-        )
-        for _ in range(categorical_blocks)
-    ]
-    groups = [*dense, *categoricals]
-    return rng, groups, np.column_stack([group.toarray() for group in groups])
-
-
-@pytest.mark.parametrize("categorical_blocks", [0, 1, 2])
-def test_retained_tabmat_split_accelerates_many_block_design_vectors(
-    monkeypatch: pytest.MonkeyPatch,
-    categorical_blocks: int,
-) -> None:
-    rng, groups, X = _ordinary_vector_groups(
-        n=10_000,
-        dense_blocks=8,
-        categorical_blocks=categorical_blocks,
-        seed=190 + categorical_blocks,
-    )
-    dm = DesignMatrix(groups, n=X.shape[0], p=X.shape[1])
-    beta = rng.normal(size=X.shape[1])
-    rows = rng.normal(size=X.shape[0])
-    expected_eta = X @ beta
-    expected_score = X.T @ rows
-    beta.setflags(write=False)
-    rows.setflags(write=False)
-
-    assert dm.tabmat_split is not None
-    calls = _count_tabmat_vector_calls(monkeypatch)
-
-    np.testing.assert_allclose(dm.matvec(beta), expected_eta, rtol=2e-14, atol=2e-13)
-    np.testing.assert_allclose(dm.rmatvec(rows), expected_score, rtol=2e-14, atol=2e-11)
-    assert calls == {"matvec": 1, "transpose_matvec": 1}
-
-
-def test_retained_tabmat_split_rejects_category_heavy_vector_layout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng = np.random.default_rng(195)
-    n = 10_000
-    dense_groups = [DenseGroupMatrix(rng.normal(size=n)) for _ in range(8)]
-    categorical_groups = [
-        CategoricalGroupMatrix(
-            rng.integers(-1, 160, size=n, dtype=np.intp),
-            n_levels=160,
-        )
-        for _ in range(4)
-    ]
-    groups = [*dense_groups, *categorical_groups]
-    dm = DesignMatrix(groups, n=n, p=sum(group.shape[1] for group in groups))
-    beta = rng.normal(size=dm.p)
-    rows = rng.normal(size=n)
-    expected_eta = np.zeros(n)
-    expected_score = np.empty(dm.p)
-    column = 0
-    for group in groups:
-        width = group.shape[1]
-        expected_eta += group.matvec(beta[column : column + width])
-        expected_score[column : column + width] = group.rmatvec(rows)
-        column += width
-
-    assert dm.tabmat_split is not None
-    calls = _count_tabmat_vector_calls(monkeypatch)
-
-    np.testing.assert_allclose(dm.matvec(beta), expected_eta, rtol=2e-14, atol=2e-13)
-    np.testing.assert_allclose(dm.rmatvec(rows), expected_score, rtol=2e-14, atol=2e-11)
-    assert calls == {"matvec": 0, "transpose_matvec": 0}
-
-
-@pytest.mark.parametrize(
-    ("categorical_blocks", "levels"),
-    [(1, 2_000), (2, 1_000)],
-)
-def test_retained_tabmat_split_rejects_high_cardinality_vector_work(
-    monkeypatch: pytest.MonkeyPatch,
-    categorical_blocks: int,
-    levels: int,
-) -> None:
-    rng = np.random.default_rng(196 + categorical_blocks)
-    n = 10_000
-    dense_groups = [DenseGroupMatrix(rng.normal(size=n)) for _ in range(8)]
-    categorical_groups = [
-        CategoricalGroupMatrix(
-            rng.integers(-1, levels, size=n, dtype=np.intp),
-            n_levels=levels,
-        )
-        for _ in range(categorical_blocks)
-    ]
-    groups = [*dense_groups, *categorical_groups]
-    dm = DesignMatrix(groups, n=n, p=sum(group.shape[1] for group in groups))
-    beta = rng.normal(size=dm.p)
-    rows = rng.normal(size=n)
-    expected_eta = np.zeros(n)
-    expected_score = np.empty(dm.p)
-    column = 0
-    for group in groups:
-        width = group.shape[1]
-        expected_eta += group.matvec(beta[column : column + width])
-        expected_score[column : column + width] = group.rmatvec(rows)
-        column += width
-
-    assert dm.tabmat_split is not None
-    calls = _count_tabmat_vector_calls(monkeypatch)
-
-    np.testing.assert_allclose(dm.matvec(beta), expected_eta, rtol=2e-14, atol=2e-13)
-    np.testing.assert_allclose(dm.rmatvec(rows), expected_score, rtol=2e-14, atol=2e-11)
-    assert calls == {"matvec": 0, "transpose_matvec": 0}
-
-
-def test_design_vectors_do_not_build_an_eligible_tabmat_split() -> None:
-    rng, groups, X = _ordinary_vector_groups(n=10_000, dense_blocks=8, seed=191)
-    dm = DesignMatrix(groups, n=X.shape[0], p=X.shape[1])
-    beta = rng.normal(size=X.shape[1])
-    rows = rng.normal(size=X.shape[0])
-
-    assert not dm._tabmat_built
-    np.testing.assert_allclose(dm.matvec(beta), X @ beta, rtol=2e-14, atol=2e-13)
-    np.testing.assert_allclose(dm.rmatvec(rows), X.T @ rows, rtol=2e-14, atol=2e-11)
-    assert not dm._tabmat_built
-
-
-def test_retained_tabmat_split_keeps_one_dense_block_on_group_vectors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng = np.random.default_rng(192)
-    n = 10_000
-    groups = [
-        DenseGroupMatrix(rng.normal(size=(n, 8))),
-        CategoricalGroupMatrix(rng.integers(-1, 160, size=n), n_levels=160),
-    ]
-    X = np.column_stack([group.toarray() for group in groups])
-    dm = DesignMatrix(groups, n=n, p=X.shape[1])
-    beta = rng.normal(size=X.shape[1])
-    rows = rng.normal(size=n)
-
-    assert dm.tabmat_split is not None
-    calls = _count_tabmat_vector_calls(monkeypatch)
-
-    np.testing.assert_allclose(dm.matvec(beta), X @ beta, rtol=2e-14, atol=2e-13)
-    np.testing.assert_allclose(dm.rmatvec(rows), X.T @ rows, rtol=2e-14, atol=2e-11)
-    assert calls == {"matvec": 0, "transpose_matvec": 0}
-
-
-def test_discrete_design_vectors_keep_compressed_group_kernels(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng = np.random.default_rng(193)
-    n = 10_000
-    n_bins = 64
-    group = DiscretizedSSPGroupMatrix(
-        rng.normal(size=(n_bins, 6)),
-        rng.normal(size=(6, 4)),
-        rng.integers(0, n_bins, size=n, dtype=np.intp),
-    )
-    dm = DesignMatrix([group], n=n, p=4)
-    beta = rng.normal(size=4)
-    rows = rng.normal(size=n)
-    expected_eta = group.matvec(beta)
-    expected_score = group.rmatvec(rows)
-
-    assert dm.tabmat_split is None
-    calls = _count_tabmat_vector_calls(monkeypatch)
-
-    np.testing.assert_array_equal(dm.matvec(beta), expected_eta)
-    np.testing.assert_array_equal(dm.rmatvec(rows), expected_score)
-    assert calls == {"matvec": 0, "transpose_matvec": 0}
-
-
-def test_retained_tabmat_vectors_preserve_full_fit_state() -> None:
-    rng, groups, X = _ordinary_vector_groups(n=10_000, dense_blocks=8, seed=194)
-    eta = 0.2 + X[:, :8] @ rng.normal(scale=0.08, size=8)
-    y = rng.poisson(np.exp(eta))
-    starts = np.cumsum([0, *[group.shape[1] for group in groups]])
-    slices = [
-        GroupSlice(name=f"g{index}", start=int(starts[index]), end=int(starts[index + 1]))
-        for index in range(len(groups))
-    ]
-    penalty = 0.02 * np.eye(X.shape[1])
-    baseline_dm = DesignMatrix(groups, n=X.shape[0], p=X.shape[1])
-    candidate_dm = DesignMatrix(groups, n=X.shape[0], p=X.shape[1])
-    baseline_dm._tabmat_vector_candidate = False
-
-    baseline, _ = fit_irls_direct(
-        baseline_dm,
-        y,
-        np.ones(len(y)),
-        Poisson(),
-        LogLink(),
-        slices,
-        lambda2=0.02,
-        S_override=penalty,
-        max_iter=20,
-        tol=1e-10,
-        record_diagnostics=True,
-        compute_rank_info=False,
-        _compute_fit_statistics=False,
-        weight_semantics="frequency",
-    )
-    candidate, _ = fit_irls_direct(
-        candidate_dm,
-        y,
-        np.ones(len(y)),
-        Poisson(),
-        LogLink(),
-        slices,
-        lambda2=0.02,
-        S_override=penalty,
-        max_iter=20,
-        tol=1e-10,
-        record_diagnostics=True,
-        compute_rank_info=False,
-        _compute_fit_statistics=False,
-        weight_semantics="frequency",
-    )
-
-    assert candidate_dm._tabmat_vector_candidate is True
-    assert candidate.n_iter == baseline.n_iter
-    assert candidate.converged == baseline.converged
-    assert candidate.deviance == pytest.approx(baseline.deviance, rel=2e-14, abs=2e-11)
-    np.testing.assert_allclose(candidate.beta, baseline.beta, rtol=2e-13, atol=2e-13)
-    baseline_mu = np.exp(baseline_dm.matvec(baseline.beta) + baseline.intercept)
-    candidate_mu = np.exp(candidate_dm.matvec(candidate.beta) + candidate.intercept)
-    np.testing.assert_allclose(candidate_mu, baseline_mu, rtol=2e-13, atol=2e-13)
-    assert candidate.iteration_log is not None
-    assert baseline.iteration_log is not None
-    assert [row.accepted_alpha for row in candidate.iteration_log] == [
-        row.accepted_alpha for row in baseline.iteration_log
-    ]
-
-
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("signed", [False, True])
 def test_mixed_execution_plan_moments_match_dense_without_materializing_compressed_rows(
     signed: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that grouped execution-plan moments match dense products without calling toarray on compressed blocks."""
     rng, groups, X = _mixed_groups()
     W = rng.normal(size=X.shape[0]) if signed else rng.uniform(0.0, 2.0, size=X.shape[0])
     W[::41] = 0.0
     rhs = (rng.normal(size=X.shape[0]), rng.normal(size=X.shape[0]))
-    plan = MatrixExecutionPlan(groups, n=X.shape[0], ordinary_tabmat=True)
-    calls = _count_tabmat_calls(monkeypatch)
+    plan = MatrixExecutionPlan(groups, n=X.shape[0])
 
     monkeypatch.setattr(
         DiscretizedSSPGroupMatrix,
@@ -369,7 +87,6 @@ def test_mixed_execution_plan_moments_match_dense_without_materializing_compress
     )
     moments = plan.moments(W, rhs=rhs, include_xtw=True, signed=signed)
 
-    assert calls == {"sandwich": 1, "transpose_matvec": 3}
     np.testing.assert_allclose(moments.gram, X.T @ (W[:, None] * X), rtol=2e-12, atol=2e-10)
     assert moments.xtw is not None
     np.testing.assert_allclose(moments.xtw, X.T @ W, rtol=2e-12, atol=2e-11)
@@ -378,58 +95,11 @@ def test_mixed_execution_plan_moments_match_dense_without_materializing_compress
         np.testing.assert_allclose(actual, X.T @ vector, rtol=2e-12, atol=2e-11)
 
 
-@pytest.mark.parametrize("layout", ["strided", "readonly"])
-def test_execution_plan_normalizes_all_tabmat_vector_buffers(layout: str) -> None:
-    rng, groups, X = _mixed_groups(seed=171)
-    base_W = rng.uniform(0.0, 2.0, size=X.shape[0])
-    base_rhs = rng.normal(size=X.shape[0])
-    if layout == "strided":
-        W_storage = np.empty(2 * len(base_W))
-        rhs_storage = np.empty(2 * len(base_rhs))
-        W_storage[::2] = base_W
-        rhs_storage[::2] = base_rhs
-        W = W_storage[::2]
-        rhs = rhs_storage[::2]
-    else:
-        W = base_W.copy()
-        rhs = base_rhs.copy()
-        W.setflags(write=False)
-        rhs.setflags(write=False)
-
-    moments = MatrixExecutionPlan(groups, n=X.shape[0], ordinary_tabmat=True).moments(
-        W,
-        rhs=(rhs,),
-        include_xtw=True,
-    )
-
-    np.testing.assert_allclose(moments.gram, X.T @ (base_W[:, None] * X), atol=2e-10)
-    np.testing.assert_allclose(moments.xtw, X.T @ base_W, atol=2e-11)
-    np.testing.assert_allclose(moments.xt_rhs[0], X.T @ base_rhs, atol=2e-11)
-
-
-def test_auto_plan_keeps_faster_specialized_assembly_for_mixed_discrete_design(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng, groups, X = _mixed_groups(seed=173)
-    W = rng.uniform(0.0, 2.0, size=X.shape[0])
-    rhs = rng.normal(size=X.shape[0])
-    calls = _count_tabmat_calls(monkeypatch)
-
-    moments = MatrixExecutionPlan(groups, n=X.shape[0]).moments(
-        W,
-        rhs=(rhs,),
-        include_xtw=True,
-    )
-
-    assert calls == {"sandwich": 0, "transpose_matvec": 0}
-    np.testing.assert_allclose(moments.gram, X.T @ (W[:, None] * X), atol=2e-10)
-    np.testing.assert_allclose(moments.xtw, X.T @ W, atol=2e-11)
-    np.testing.assert_allclose(moments.xt_rhs[0], X.T @ rhs, atol=2e-11)
-
-
+@pytest.mark.pins_behaviour
 def test_execution_plan_fuses_compressed_gram_and_transpose_products(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that MatrixExecutionPlan dispatches compressed blocks through fused gram_rmatvec."""
     rng, groups, _X = _mixed_groups(seed=174)
     discrete = groups[3]
     X = discrete.toarray()
@@ -457,9 +127,11 @@ def test_execution_plan_fuses_compressed_gram_and_transpose_products(
     np.testing.assert_allclose(moments.xt_rhs[0], X.T @ rhs, atol=2e-11)
 
 
+@pytest.mark.pins_behaviour
 def test_execution_plan_never_materializes_sparse_support_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that SparseSSPGroupMatrix blocks remain factored during MatrixExecutionPlan.moments."""
     rng = np.random.default_rng(175)
     n = 720
     B = sp.random(n, 6, density=0.2, format="csr", random_state=rng)
@@ -476,173 +148,18 @@ def test_execution_plan_never_materializes_sparse_support_rows(
         "toarray",
         lambda _self: pytest.fail("support-space rows must remain factored"),
     )
-    moments = MatrixExecutionPlan(
-        [support, categorical],
-        n=n,
-        ordinary_tabmat=True,
-    ).moments(W, rhs=(rhs,), include_xtw=True)
+    moments = MatrixExecutionPlan([support, categorical], n=n).moments(
+        W, rhs=(rhs,), include_xtw=True
+    )
 
     np.testing.assert_allclose(moments.gram, X.T @ (W[:, None] * X), atol=2e-10)
     np.testing.assert_allclose(moments.xtw, X.T @ W, atol=2e-11)
     np.testing.assert_allclose(moments.xt_rhs[0], X.T @ rhs, atol=2e-11)
 
 
-def test_execution_plan_scatters_interleaved_columns_and_auto_rejects_small_ordinary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng, groups, _X = _mixed_groups(seed=176)
-    interleaved = [groups[index] for index in (0, 3, 1, 4, 2)]
-    X = np.column_stack([group.toarray() for group in interleaved])
-    W = rng.uniform(0.0, 2.0, size=X.shape[0])
-    rhs = rng.normal(size=X.shape[0])
-    calls = _count_tabmat_calls(monkeypatch)
-
-    forced = MatrixExecutionPlan(
-        interleaved,
-        n=X.shape[0],
-        ordinary_tabmat=True,
-    ).moments(W, rhs=(rhs,), include_xtw=True)
-
-    assert calls == {"sandwich": 1, "transpose_matvec": 2}
-    np.testing.assert_allclose(forced.gram, X.T @ (W[:, None] * X), atol=2e-10)
-    np.testing.assert_allclose(forced.xtw, X.T @ W, atol=2e-11)
-    np.testing.assert_allclose(forced.xt_rhs[0], X.T @ rhs, atol=2e-11)
-
-    calls.update(sandwich=0, transpose_matvec=0)
-    ordinary = [groups[index] for index in (0, 2, 1)]
-    MatrixExecutionPlan(ordinary, n=X.shape[0]).moments(W, rhs=(rhs,), include_xtw=True)
-    assert calls == {"sandwich": 0, "transpose_matvec": 0}
-
-
-def test_execution_plan_auto_accepts_large_measured_tabmat_moment_route(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng = np.random.default_rng(182)
-    n = 50_000
-    dense = DenseGroupMatrix(rng.normal(size=(n, 3)))
-    categorical = CategoricalGroupMatrix(np.resize(np.arange(120), n), n_levels=120)
-    W = rng.uniform(0.1, 2.0, size=n)
-    rhs = rng.normal(size=n)
-    calls = _count_tabmat_calls(monkeypatch)
-
-    MatrixExecutionPlan([dense, categorical], n=n).moments(
-        W,
-        rhs=(rhs,),
-        include_xtw=True,
-    )
-
-    assert calls == {"sandwich": 1, "transpose_matvec": 2}
-
-
-def test_execution_plan_auto_rejects_single_dense_column_even_at_large_n(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng = np.random.default_rng(183)
-    n = 50_000
-    dense = DenseGroupMatrix(rng.normal(size=(n, 1)))
-    categorical = CategoricalGroupMatrix(np.resize(np.arange(120), n), n_levels=120)
-    calls = _count_tabmat_calls(monkeypatch)
-
-    MatrixExecutionPlan([dense, categorical], n=n).moments(
-        np.ones(n),
-        rhs=(np.ones(n),),
-        include_xtw=True,
-    )
-
-    assert calls == {"sandwich": 0, "transpose_matvec": 0}
-
-
-def test_execution_plan_auto_rejects_additional_categorical_block(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng = np.random.default_rng(184)
-    n = 50_000
-    dense = DenseGroupMatrix(rng.normal(size=(n, 3)))
-    high = CategoricalGroupMatrix(np.resize(np.arange(120), n), n_levels=120)
-    low = CategoricalGroupMatrix(np.resize(np.arange(20), n), n_levels=20)
-    calls = _count_tabmat_calls(monkeypatch)
-
-    MatrixExecutionPlan([dense, high, low], n=n).moments(
-        np.ones(n),
-        rhs=(np.ones(n),),
-        include_xtw=True,
-    )
-
-    assert calls == {"sandwich": 0, "transpose_matvec": 0}
-
-
-def _ordinary_partition_case(case: str):
-    n = 49_999 if case == "row-threshold" else 50_000
-    dense_width = 2 if case == "dense-width" else 3
-    dense = DenseGroupMatrix(np.zeros((n, dense_width), dtype=np.float64))
-    category_levels = 100 if case == "low-cardinality" else 120
-    categorical = CategoricalGroupMatrix(np.zeros(n, dtype=np.intp), category_levels)
-    groups = [dense, categorical]
-    policy = None
-    expected = frozenset()
-
-    if case == "policy-disabled":
-        policy = False
-    elif case == "policy-forced":
-        policy = True
-        compressed = DiscretizedSSPGroupMatrix(
-            np.zeros((4, 3)),
-            np.zeros((3, 2)),
-            np.zeros(n, dtype=np.intp),
-        )
-        groups.append(compressed)
-        expected = frozenset({0, 1})
-    elif case == "contains-compressed-group":
-        groups.append(
-            DiscretizedSSPGroupMatrix(
-                np.zeros((4, 3)),
-                np.zeros((3, 2)),
-                np.zeros(n, dtype=np.intp),
-            )
-        )
-    elif case == "no-categorical":
-        groups = [dense]
-    elif case == "multiple-categoricals":
-        groups.append(CategoricalGroupMatrix(np.zeros(n, dtype=np.intp), 140))
-    elif case == "contains-sparse-group":
-        groups.append(SparseGroupMatrix(sp.csr_matrix((n, 1))))
-    elif case == "auto-certified":
-        expected = frozenset({0, 1})
-
-    return groups, n, policy, expected
-
-
-@pytest.mark.parametrize(
-    ("case", "reason"),
-    [
-        ("policy-disabled", "policy-disabled"),
-        ("policy-forced", "policy-forced"),
-        ("contains-compressed-group", "contains-compressed-group"),
-        ("no-categorical", "categorical-layout"),
-        ("multiple-categoricals", "categorical-layout"),
-        ("low-cardinality", "categorical-layout"),
-        ("dense-width", "dense-width"),
-        ("contains-sparse-group", "contains-sparse-group"),
-        ("row-threshold", "row-threshold"),
-        ("auto-certified", "auto-certified"),
-    ],
-)
-def test_ordinary_partition_reason_is_stable_and_does_not_build_split(case, reason):
-    groups, n, policy, expected = _ordinary_partition_case(case)
-    plan = MatrixExecutionPlan(groups, n=n, ordinary_tabmat=policy)
-
-    assert plan._ordinary_split_built is False
-    assert plan.ordinary_indices == tuple(sorted(expected))
-    assert plan.ordinary_partition_reason == reason
-    assert plan._ordinary_indices == expected
-    assert plan._ordinary_split_built is False
-    with pytest.raises(AttributeError):
-        plan.ordinary_indices = ()
-    with pytest.raises(AttributeError):
-        plan.ordinary_partition_reason = "changed"
-
-
+@pytest.mark.pins_behaviour
 def test_design_matrix_caches_one_immutable_execution_plan() -> None:
+    """Pins DesignMatrix.execution_plan caching and layout immutability."""
     _rng, groups, X = _mixed_groups(seed=172)
     dm = DesignMatrix(groups, n=X.shape[0], p=X.shape[1])
 
@@ -660,7 +177,7 @@ def test_design_matrix_caches_one_immutable_execution_plan() -> None:
         first.group_matrices = ()
 
 
-def test_design_matrix_pickle_round_trip_rebuilds_execution_plan() -> None:
+def test_design_matrix_pickle_round_trip_rebuilds_execution_plan_without_tabmat_state() -> None:
     rng = np.random.default_rng(185)
     n = 80
     groups = [
@@ -670,29 +187,37 @@ def test_design_matrix_pickle_round_trip_rebuilds_execution_plan() -> None:
     X = np.column_stack([group.toarray() for group in groups])
     dm = DesignMatrix(groups, n=X.shape[0], p=X.shape[1])
     original_plan = dm.execution_plan
-    original_split = dm.tabmat_split
 
     restored = pickle.loads(pickle.dumps(dm, protocol=pickle.HIGHEST_PROTOCOL))
 
     assert restored._execution_plan is None
     assert isinstance(restored.group_matrices, tuple)
-    assert restored._tabmat_built
-    assert restored.tabmat_split is restored._tabmat_holder.split
-    assert restored.tabmat_split is not original_split
+    assert "_tabmat_holder" not in restored.__dict__
+    assert "_raw_spline_tabmat_holder" not in restored.__dict__
     rebuilt_plan = restored.execution_plan
     assert rebuilt_plan is not original_plan
     assert rebuilt_plan.shape == dm.shape
     np.testing.assert_allclose(restored.toarray(), X)
 
 
-@pytest.mark.parametrize("split_built", [False, True])
-def test_design_matrix_restores_legacy_tabmat_pickle_state(split_built: bool) -> None:
+def test_design_matrix_restores_legacy_tabmat_pickle_state() -> None:
+    """Pre-0.46 DesignMatrix pickles carrying legacy tabmat holders unpickle cleanly and drop them."""
     rng = np.random.default_rng(186)
     n = 50
     groups = [
         DenseGroupMatrix(rng.normal(size=(n, 2))),
         CategoricalGroupMatrix(np.resize(np.arange(7), n), n_levels=7),
     ]
+    holder = _LazyTabmatSplit.__new__(_LazyTabmatSplit)
+    holder.group_matrices = tuple(groups)
+    holder.split = None
+    holder.built = False
+    raw_holder = _LazyRawSplineTabmatPlan.__new__(_LazyRawSplineTabmatPlan)
+    raw_holder.group_matrices = tuple(groups)
+    raw_holder.n = n
+    raw_holder.plan = None
+    raw_holder.built = False
+
     legacy = DesignMatrix.__new__(DesignMatrix)
     legacy.__dict__.update(
         {
@@ -700,9 +225,14 @@ def test_design_matrix_restores_legacy_tabmat_pickle_state(split_built: bool) ->
             "n": n,
             "p": 9,
             "shape": (n, 9),
-            "_tabmat_split": _build_tabmat_split(groups) if split_built else None,
-            "_tabmat_built": split_built,
+            "_tabmat_split": None,
+            "_tabmat_built": False,
+            "_tabmat_holder": holder,
+            "_raw_spline_tabmat_holder": raw_holder,
             "_tabmat_centering_candidate": None,
+            "_tabmat_vector_candidate": False,
+            "_mixed_bin_space_centering_plan": None,
+            "_mixed_bin_space_centering_plan_attempted": False,
             "_execution_plan": None,
             "_centered_pattern_plan": None,
             "_centered_solver_supports": None,
@@ -712,94 +242,182 @@ def test_design_matrix_restores_legacy_tabmat_pickle_state(split_built: bool) ->
     restored = pickle.loads(pickle.dumps(legacy, protocol=pickle.HIGHEST_PROTOCOL))
 
     assert isinstance(restored.group_matrices, tuple)
-    assert "_tabmat_split" not in restored.__dict__
-    assert "_tabmat_built" not in restored.__dict__
-    assert restored._tabmat_built is split_built
-    if split_built:
-        assert restored.tabmat_split is restored._tabmat_holder.split
-    else:
-        assert restored._tabmat_split is None
-        assert restored.tabmat_split is not None
-        assert restored._tabmat_built
+    for dropped in (
+        "_tabmat_split",
+        "_tabmat_built",
+        "_tabmat_holder",
+        "_raw_spline_tabmat_holder",
+        "_tabmat_centering_candidate",
+        "_tabmat_vector_candidate",
+        "_mixed_bin_space_centering_plan",
+        "_mixed_bin_space_centering_plan_attempted",
+    ):
+        assert dropped not in restored.__dict__
     assert restored.execution_plan.shape == restored.shape
     np.testing.assert_allclose(restored.toarray(), np.column_stack([g.toarray() for g in groups]))
 
+    # Hardening: legacy compatibility shells also absorb unknown dict/slot state.
+    holder.__setstate__({"unknown_legacy_attr": 123})
+    raw_holder.__setstate__((None, {"unknown_slot": 456}))
 
+
+def test_weighted_moments_handles_zero_width_group_beside_large_categorical() -> None:
+    """Zero-width groups produce empty cross-blocks instead of failing on stack()."""
+    rng = np.random.default_rng(20261220)
+    for n in (200, 50_000):
+        dense = DenseGroupMatrix(rng.normal(size=(n, 3)))
+        cat = CategoricalGroupMatrix(np.resize(np.arange(120, dtype=np.int32), n), n_levels=120)
+        empty = DenseGroupMatrix(np.empty((n, 0), dtype=np.float64))
+        dm = DesignMatrix([dense, cat, empty], n=n, p=123)
+        W = rng.uniform(0.2, 2.0, size=n)
+        v = rng.normal(size=n)
+
+        for signed in (False, True):
+            weights = W if not signed else rng.normal(size=n)
+            moments = dm.execution_plan.moments(weights, rhs=(v,), include_xtw=True, signed=signed)
+            expected = DesignMatrix([dense, cat], n=n, p=123).execution_plan.moments(
+                weights, rhs=(v,), include_xtw=True, signed=signed
+            )
+            np.testing.assert_allclose(moments.gram, expected.gram, rtol=1e-12, atol=1e-12)
+            assert moments.xtw is not None and expected.xtw is not None
+            np.testing.assert_allclose(moments.xtw, expected.xtw, rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(
+                moments.xt_rhs[0], expected.xt_rhs[0], rtol=1e-12, atol=1e-12
+            )
+
+
+def test_v045_built_split_fixture_migrates_without_tabmat_via_documented_unpickler() -> None:
+    """Genuine v0.45.0 built-split fixture migrates cleanly without tabmat using the guide's Unpickler."""
+    import lzma
+    import pickletools
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = repo_root / "tests" / "fixtures" / "saved_v0_45_0" / "tabmat_built_split.pkl.xz"
+    raw = lzma.open(fixture, "rb").read()
+    refs = {arg for _, arg, _ in pickletools.genops(raw) if isinstance(arg, str)}
+    assert "tabmat.split_matrix" in refs
+
+    script = (
+        "import io, lzma, pathlib, pickle, re, sys\n"
+        "class _BlockTabmat:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'tabmat' or fullname.startswith('tabmat.'):\n"
+        "            raise ModuleNotFoundError(\"No module named 'tabmat'\")\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockTabmat())\n"
+        "import numpy as np\n"
+        "fixture = pathlib.Path('tests/fixtures/saved_v0_45_0/tabmat_built_split.pkl.xz')\n"
+        "raw = lzma.open(fixture, 'rb').read()\n"
+        "try:\n"
+        "    pickle.loads(raw)\n"
+        "except ModuleNotFoundError as exc:\n"
+        "    assert 'tabmat' in str(exc)\n"
+        "else:\n"
+        "    raise AssertionError('plain pickle.loads should fail on a built split without tabmat')\n"
+        "doc = pathlib.Path('docs/development/migrations/tabmat-removal.md').read_text(encoding='utf-8')\n"
+        "blocks = re.findall(r'```python\\n(.*?)```', doc, flags=re.S)\n"
+        "unpickler_block = next(b for b in blocks if '_Pre046Unpickler' in b)\n"
+        "class_defs = unpickler_block.split('with Path(')[0]\n"
+        "ns = {}\n"
+        "exec(class_defs, ns)\n"
+        "record = ns['_Pre046Unpickler'](io.BytesIO(raw)).load()\n"
+        "assert record['version'] == '0.45.0'\n"
+        "model = record['model']\n"
+        "assert '_tabmat_holder' not in model._dm.__dict__\n"
+        "assert not any(isinstance(v, ns['_RetiredTabmatPlaceholder']) for v in model._dm.__dict__.values())\n"
+        "np.testing.assert_allclose(model.predict(record['quotes']), record['prediction'], rtol=1e-12, atol=1e-12)\n"
+        "migrated = pickle.dumps(model, protocol=pickle.HIGHEST_PROTOCOL)\n"
+        "reloaded = pickle.loads(migrated)\n"
+        "np.testing.assert_allclose(reloaded.predict(record['quotes']), record['prediction'], rtol=1e-12, atol=1e-12)\n"
+        "assert 'tabmat' not in sys.modules\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+
+
+def test_v045_built_split_fixture_loads_and_cleans_when_tabmat_installed() -> None:
+    """When tabmat is installed, plain pickle.load strips the retired split so re-saving needs no tabmat."""
+    import importlib.util
+    import lzma
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    if importlib.util.find_spec("tabmat") is None:
+        pytest.skip("tabmat not installed in this environment")
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = repo_root / "tests" / "fixtures" / "saved_v0_45_0" / "tabmat_built_split.pkl.xz"
+    with lzma.open(fixture, "rb") as handle:
+        record = pickle.load(handle)
+
+    assert record["version"] == "0.45.0"
+    model = record["model"]
+    assert "_tabmat_holder" not in model._dm.__dict__
+    np.testing.assert_allclose(
+        model.predict(record["quotes"]), record["prediction"], rtol=1e-12, atol=1e-12
+    )
+
+    payload = pickle.dumps(
+        (model, record["quotes"], record["prediction"]),
+        protocol=pickle.HIGHEST_PROTOCOL,
+    )
+    script = (
+        "import pickle, sys\n"
+        "class _BlockTabmat:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'tabmat' or fullname.startswith('tabmat.'):\n"
+        "            raise ModuleNotFoundError(\"No module named 'tabmat'\")\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockTabmat())\n"
+        "import numpy as np\n"
+        "model, quotes, expected = pickle.loads(sys.stdin.buffer.read())\n"
+        "assert '_tabmat_holder' not in model._dm.__dict__\n"
+        "np.testing.assert_allclose(model.predict(quotes), expected, rtol=1e-12, atol=1e-12)\n"
+        "assert 'tabmat' not in sys.modules\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        input=payload,
+        cwd=repo_root,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, (completed.stderr + completed.stdout).decode(
+        "utf-8", "replace"
+    )
+
+
+@pytest.mark.pins_behaviour
 def test_design_matrix_constructor_rejects_declared_width_mismatch() -> None:
+    """Pins DesignMatrix shape validation when declared p disagrees with grouped width."""
     _rng, groups, X = _mixed_groups(seed=173)
 
     with pytest.raises(ValueError, match="declared design shape"):
         DesignMatrix(groups, n=X.shape[0], p=X.shape[1] + 1)
 
 
+@pytest.mark.pins_behaviour
 def test_design_matrix_constructor_rejects_declared_row_mismatch() -> None:
+    """Pins DesignMatrix shape validation when declared n disagrees with grouped rows."""
     _rng, groups, X = _mixed_groups(seed=174)
 
     with pytest.raises(ValueError, match="declared design shape"):
         DesignMatrix(groups, n=X.shape[0] + 1, p=X.shape[1])
 
 
-def test_design_matrix_execution_plan_reuses_existing_tabmat_split() -> None:
-    rng = np.random.default_rng(174)
-    n = 50_000
-    dense = DenseGroupMatrix(rng.normal(size=(n, 3)))
-    categorical = CategoricalGroupMatrix(np.resize(np.arange(120), n), n_levels=120)
-    dm = DesignMatrix([dense, categorical], n=n, p=123)
-
-    split = dm.tabmat_split
-    plan = dm.execution_plan
-    plan.moments(np.ones(n))
-
-    assert split is not None
-    assert plan._ordinary_split is split
-
-
-def test_design_matrix_execution_plan_publishes_lazily_built_tabmat_split() -> None:
-    rng = np.random.default_rng(175)
-    n = 50_000
-    dense = DenseGroupMatrix(rng.normal(size=(n, 3)))
-    categorical = CategoricalGroupMatrix(np.resize(np.arange(120), n), n_levels=120)
-    dm = DesignMatrix([dense, categorical], n=n, p=123)
-    plan = dm.execution_plan
-
-    plan.moments(np.ones(n))
-
-    assert plan._ordinary_split is not None
-    assert dm.tabmat_split is plan._ordinary_split
-
-
-def test_execution_plan_split_factory_does_not_retain_design_matrix_owner() -> None:
-    rng = np.random.default_rng(181)
-    n = 50_000
-    dense = DenseGroupMatrix(rng.normal(size=(n, 3)))
-    categorical = CategoricalGroupMatrix(np.resize(np.arange(120), n), n_levels=120)
-    dm = DesignMatrix([dense, categorical], n=n, p=123)
-    owner_ref = weakref.ref(dm)
-    plan = dm.execution_plan
-
-    del dm
-
-    assert owner_ref() is None
-    assert plan.moments(np.ones(n)).gram.shape == (123, 123)
-
-
-@pytest.mark.parametrize("split_first", [False, True])
-def test_prebuilt_tabmat_storage_does_not_change_dense_only_auto_policy(split_first: bool) -> None:
-    rng = np.random.default_rng(176)
-    n = 100
-    dense = DenseGroupMatrix(rng.normal(size=(n, 3)))
-    dm = DesignMatrix([dense], n=n, p=3)
-    if split_first:
-        assert dm.tabmat_split is not None
-
-    plan = dm.execution_plan
-    plan.moments(np.ones(n))
-
-    assert plan._ordinary_indices == frozenset()
-    assert plan._ordinary_split is None
-
-
+@pytest.mark.pins_behaviour
 def test_execution_plan_keeps_validation_and_span_contracts() -> None:
+    """Pins MatrixExecutionPlan input domain validation and span checks."""
     rng = np.random.default_rng(180)
     n = 30
     group = DenseGroupMatrix(rng.normal(size=(n, 2)))
@@ -838,10 +456,12 @@ def test_execution_plan_keeps_validation_and_span_contracts() -> None:
         block_gram._block_xtwx([group], wrong_spans, W)
 
 
+@pytest.mark.pins_behaviour
 def test_execution_plan_public_moments_reject_invalid_vectors() -> None:
+    """Pins MatrixExecutionPlan.moments finiteness and sign validation."""
     rng, groups, _X = _mixed_groups(seed=178)
     n = groups[0].shape[0]
-    plan = MatrixExecutionPlan(groups, n=n, ordinary_tabmat=False)
+    plan = MatrixExecutionPlan(groups, n=n)
     nonfinite = rng.uniform(0.0, 2.0, size=n)
     nonfinite[3] = np.nan
     negative = rng.uniform(0.0, 2.0, size=n)
@@ -853,16 +473,14 @@ def test_execution_plan_public_moments_reject_invalid_vectors() -> None:
         plan.moments(negative)
 
 
+@pytest.mark.pins_behaviour
 def test_prevalidated_signed_compressed_moments_use_gram_only_assembly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that prevalidated signed Gram-only requests bypass general moment dispatch."""
     rng, groups, _X = _mixed_groups(seed=184)
     compressed_groups = [groups[0], groups[3], groups[4]]
-    plan = MatrixExecutionPlan(
-        compressed_groups,
-        n=compressed_groups[0].shape[0],
-        ordinary_tabmat=False,
-    )
+    plan = MatrixExecutionPlan(compressed_groups, n=compressed_groups[0].shape[0])
     W = rng.normal(size=plan.n)
     expected = np.full((plan.p, plan.p), 7.0)
     calls: list[tuple[np.ndarray, object]] = []
@@ -893,15 +511,13 @@ def test_prevalidated_signed_compressed_moments_use_gram_only_assembly(
     assert moments.xt_rhs == ()
 
 
+@pytest.mark.pins_behaviour
 def test_prevalidated_signed_compressed_fast_path_matches_dense_and_profiles_once() -> None:
+    """Pins signed compressed Gram accuracy and profile counters."""
     rng, groups, _X = _mixed_groups(seed=187)
     compressed_groups = [groups[0], groups[3]]
     X = np.column_stack([group.toarray() for group in compressed_groups])
-    plan = MatrixExecutionPlan(
-        compressed_groups,
-        n=X.shape[0],
-        ordinary_tabmat=False,
-    )
+    plan = MatrixExecutionPlan(compressed_groups, n=X.shape[0])
     W = rng.normal(size=plan.n)
     profile: dict[str, float | int] = {}
 
@@ -925,16 +541,14 @@ def test_prevalidated_signed_compressed_fast_path_matches_dense_and_profiles_onc
         assert profile[key] > 0.0
 
 
+@pytest.mark.pins_behaviour
 def test_public_signed_compressed_moments_validate_before_fast_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that public moments(signed=True) validate weights before calling _compressed_signed_gram."""
     rng, groups, _X = _mixed_groups(seed=188)
     compressed_groups = [groups[0], groups[3]]
-    plan = MatrixExecutionPlan(
-        compressed_groups,
-        n=compressed_groups[0].shape[0],
-        ordinary_tabmat=False,
-    )
+    plan = MatrixExecutionPlan(compressed_groups, n=compressed_groups[0].shape[0])
     W = rng.normal(size=plan.n)
     W[3] = np.nan
 
@@ -948,16 +562,14 @@ def test_public_signed_compressed_moments_validate_before_fast_path(
         plan.moments(W, signed=True)
 
 
+@pytest.mark.pins_behaviour
 def test_compressed_signed_gram_reuses_planned_column_slices(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that _compressed_signed_gram reads cached column slices instead of recomputing GroupSpan.columns."""
     rng, groups, _X = _mixed_groups(seed=185)
     compressed_groups = [groups[0], groups[3], groups[4]]
-    plan = MatrixExecutionPlan(
-        compressed_groups,
-        n=compressed_groups[0].shape[0],
-        ordinary_tabmat=False,
-    )
+    plan = MatrixExecutionPlan(compressed_groups, n=compressed_groups[0].shape[0])
     W = rng.normal(size=plan.n)
 
     monkeypatch.setattr(
@@ -969,29 +581,3 @@ def test_compressed_signed_gram_reuses_planned_column_slices(
     gram = plan._compressed_signed_gram(W, profile=None)
 
     assert gram.shape == (plan.p, plan.p)
-
-
-def test_full_ordinary_tabmat_plan_returns_before_group_dispatch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rng = np.random.default_rng(179)
-    n = 200
-    groups = [DenseGroupMatrix(rng.normal(size=(n, 2))) for _ in range(12)]
-    split = _build_tabmat_split(groups)
-    plan = MatrixExecutionPlan(
-        groups,
-        n=n,
-        ordinary_tabmat=True,
-        prepared_ordinary_split=split,
-    )
-    W = rng.uniform(0.1, 2.0, size=n)
-
-    monkeypatch.setattr(
-        "superglm._group_matrix._group_matrix_execution._runtime_group_matrix_types",
-        lambda: pytest.fail("a full Tabmat result must not enter grouped dispatch"),
-    )
-
-    moments = plan.moments(W, include_xtw=True)
-
-    assert moments.gram.shape == (plan.p, plan.p)
-    assert moments.xtw is not None

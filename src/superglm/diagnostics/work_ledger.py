@@ -343,7 +343,7 @@ _LSS_ASSEMBLY = "superglm.distributional.solver.assembly"
 #:
 #: * ``packed_centered_gram_rhs``: ``rejected`` is written, never read; ``state`` latches which
 #:   rung served an earlier build, and every rung forms the same centred Gram.
-#: * ``build_centered_system``: ``tabmat_state`` as above, ``profile`` is a counter dict.
+#: * ``build_centered_system``: ``centering_state`` as above, ``profile`` is a counter dict.
 #: * ``MatrixExecutionPlan.moments``: ``profile`` as above; ``_factors`` holds weight-free
 #:   products of fixed design factors.
 #: * ``_signed_moments_channels``: ``owner`` is a cache; its channels equal the no-owner ones bit
@@ -393,7 +393,7 @@ TARGETS: tuple[_Target, ...] = (
         "build_centered_system",
         _no_flops,
         COMPOSITE,
-        carriers=("tabmat_state", "profile"),
+        carriers=("centering_state", "profile"),
     ),
     _Target("superglm.group_matrix:DesignMatrix", "matvec", _matvec_pass, PASS),
     _Target("superglm.group_matrix:DesignMatrix", "rmatvec", _matvec_pass, PASS),

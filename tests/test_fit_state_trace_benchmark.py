@@ -7,12 +7,10 @@ from types import SimpleNamespace
 import benchmarks.benchmark_fit_state_trace as benchmark_module
 import numpy as np
 import pytest
-import tabmat
 from benchmarks.benchmark_fit_state_trace import (
     CASES,
     _build_parser,
     _comparison_report,
-    _count_tabmat_kernel_calls,
     _execution_order,
     _matrix_backend_metadata,
     _run_worker_case,
@@ -70,12 +68,8 @@ def _record(case: str, repeat: int, wall_time_s: float) -> dict[str, object]:
         "reml_diagnostics": None,
         "profile": {},
         "matrix_backend": {
-            "tabmat_built": True,
-            "tabmat_prepared": True,
-            "tabmat_split_type": "SplitMatrix",
-            "tabmat_component_types": ["DenseMatrix"],
+            "group_matrix_types": ["DenseGroupMatrix"],
         },
-        "tabmat_kernel_calls": {"sandwich": 1, "transpose_matvec": 2},
     }
 
 
@@ -83,7 +77,7 @@ def test_transaction_benchmark_covers_required_paths() -> None:
     assert REQUIRED_CASES <= set(CASES)
 
 
-def test_categorical_fixture_can_build_a_tabmat_categorical_component() -> None:
+def test_categorical_fixture_records_grouped_matrix_types() -> None:
     prepared = CASES["categorical_fit"](0.02)
     prepared.model._build_design_matrix(
         prepared.X,
@@ -91,32 +85,17 @@ def test_categorical_fixture_can_build_a_tabmat_categorical_component() -> None:
         prepared.sample_weight,
         prepared.offset,
     )
-    prepared.model._dm.tabmat_split
 
     backend = _matrix_backend_metadata(prepared.model)
 
-    assert backend["tabmat_built"] is True
-    assert backend["tabmat_prepared"] is True
-    assert backend["tabmat_split_type"] == "SplitMatrix"
-    assert "CategoricalMatrix" in backend["tabmat_component_types"]
+    assert set(backend) == {"group_matrix_types"}
+    assert "CategoricalGroupMatrix" in backend["group_matrix_types"]
     assert prepared.model._direct_solve == "gram"
 
 
-def test_tabmat_kernel_counter_records_actual_split_calls() -> None:
-    split = tabmat.SplitMatrix([tabmat.DenseMatrix(np.ones((3, 1)))])
-
-    with _count_tabmat_kernel_calls() as calls:
-        split.sandwich(np.ones(3))
-        split.transpose_matvec(np.ones(3))
-
-    assert calls == {"sandwich": 1, "transpose_matvec": 1}
-
-
+@pytest.mark.pins_behaviour
 def test_categorical_fit_keeps_the_categorical_off_dense_centering(monkeypatch) -> None:
-    # The Numeric column is a DenseGroupMatrix, centred about its exact pair and
-    # kept off every raw rung (issue #430); the 160-level categorical beside it
-    # is centred on its own compact packed path, so neither Tabmat nor the
-    # whole-design dense centring runs.
+    """Pins that a high-cardinality categorical beside a Numeric column stays off whole-design dense centring."""
     from superglm.solvers import centered_system
 
     prepared = CASES["categorical_fit"](0.02)
@@ -128,75 +107,15 @@ def test_categorical_fit_keeps_the_categorical_off_dense_centering(monkeypatch) 
         return original(*args, **kwargs)
 
     monkeypatch.setattr(centered_system, "weighted_mean_pair", counted)
-    with _count_tabmat_kernel_calls() as calls:
-        prepared.model.fit(prepared.X, prepared.y)
+    prepared.model.fit(prepared.X, prepared.y)
 
     assert prepared.model.result.converged
     assert whole_design_dense == []
-    assert calls == {"sandwich": 0, "transpose_matvec": 0}
-    assert prepared.model._dm._tabmat_centering_candidate is True
 
 
-def test_dense_fit_does_not_build_an_unused_tabmat_split() -> None:
-    prepared = CASES["dense_fit"](0.02)
-
-    prepared.model.fit(prepared.X, prepared.y)
-
-    assert prepared.model._dm._tabmat_built is False
-    assert prepared.model._dm._tabmat_centering_candidate is False
-
-
-def test_low_cardinality_categorical_fit_does_not_build_dense_tabmat_duplicate() -> None:
-    rng = np.random.default_rng(160)
-    n = 400
-    codes = np.resize(np.arange(20), n)
-    rng.shuffle(codes)
-    X = benchmark_module.pd.DataFrame(
-        {
-            "x": rng.normal(size=n),
-            "category": np.asarray([f"level_{code:02d}" for code in codes], dtype=object),
-        }
-    )
-    y = rng.poisson(1.0, size=n).astype(np.float64)
-    model = benchmark_module.SuperGLM(
-        family="poisson",
-        selection_penalty=0.0,
-        features={
-            "x": benchmark_module.Numeric(),
-            "category": benchmark_module.Categorical(base="first"),
-        },
-        direct_solve="gram",
-    )
-
-    model.fit(X, y)
-
-    assert model._dm._tabmat_built is False
-    assert model._dm._tabmat_centering_candidate is False
-
-
-def test_categorical_only_fit_keeps_compact_path_without_building_tabmat() -> None:
-    rng = np.random.default_rng(161)
-    n = 640
-    codes = np.resize(np.arange(120), n)
-    rng.shuffle(codes)
-    X = benchmark_module.pd.DataFrame(
-        {"category": np.asarray([f"level_{code:03d}" for code in codes], dtype=object)}
-    )
-    y = rng.poisson(1.0, size=n).astype(np.float64)
-    model = benchmark_module.SuperGLM(
-        family="poisson",
-        selection_penalty=0.0,
-        features={"category": benchmark_module.Categorical(base="first")},
-        direct_solve="gram",
-    )
-
-    model.fit(X, y)
-
-    assert model._dm._tabmat_built is False
-    assert model._dm._tabmat_centering_candidate is False
-
-
-def test_categorical_tabmat_fit_is_numerically_deterministic() -> None:
+@pytest.mark.pins_behaviour
+def test_categorical_fit_is_numerically_deterministic() -> None:
+    """Pins numerical determinism of repeated categorical_fit runs."""
     first = CASES["categorical_fit"](0.02)
     second = CASES["categorical_fit"](0.02)
 
@@ -521,6 +440,7 @@ def test_version_metadata_identifies_machine_and_git_state(monkeypatch) -> None:
     assert isinstance(metadata["git_dirty"], bool)
     assert metadata["pythonhashseed"] == "0"
     assert set(metadata["thread_environment"].values()) == {"1"}
+    assert "tabmat" not in metadata
 
 
 def test_comparison_context_rejects_different_case_scale() -> None:

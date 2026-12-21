@@ -49,7 +49,7 @@ The record holds:
 
 - provenance: the git SHA and dirty flag of the tree superglm was imported
   from, the dataset content hash, the case-spec hash, the environment (Python,
-  numpy, scipy, numba, pandas, tabmat, narwhals, scikit-learn, joblib,
+  numpy, scipy, numba, pandas, narwhals, scikit-learn, joblib,
   threadpoolctl and every BLAS threadpoolctl reports), the machine
   (CPU model, physical cores, RAM) and the thread setting;
 - measurements: wall and CPU time of the fit, peak RSS, the REML profile's phase

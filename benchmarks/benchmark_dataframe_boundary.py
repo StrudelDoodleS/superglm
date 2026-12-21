@@ -27,7 +27,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import tabmat
 
 from superglm import Categorical, Numeric, Spline, SuperGLM
 from superglm._group_matrix._group_matrix_discretized import (
@@ -250,9 +249,6 @@ def _run_operation(prepared: PreparedScenario):
 @contextmanager
 def _kernel_counts() -> Iterator[dict[str, int]]:
     calls = {
-        "sandwich": 0,
-        "matvec": 0,
-        "transpose_matvec": 0,
         "stable_grouped_moments": 0,
         "compressed_block_kernels": 0,
     }
@@ -268,14 +264,10 @@ def _kernel_counts() -> Iterator[dict[str, int]]:
         setattr(owner, name, counted)
         patched.append((owner, name, original))
 
-    for name in ("sandwich", "matvec", "transpose_matvec"):
-        patch_method(tabmat.SplitMatrix, name, name)
-
     original_moments = MatrixExecutionPlan._moments_impl
 
     def counted_moments(self, *args, **kwargs):
-        if not self._ordinary_indices:
-            calls["stable_grouped_moments"] += 1
+        calls["stable_grouped_moments"] += 1
         return original_moments(self, *args, **kwargs)
 
     MatrixExecutionPlan._moments_impl = counted_moments
@@ -306,7 +298,6 @@ def _matrix_metadata(model: SuperGLM) -> dict[str, object]:
         "group_types": [type(matrix).__name__ for matrix in matrices],
         "group_shapes": [list(matrix.shape) for matrix in matrices],
         "compressed": [isinstance(matrix, COMPRESSED_TYPES) for matrix in matrices],
-        "tabmat_built": bool(getattr(dm, "_tabmat_built", False)),
     }
 
 
@@ -379,7 +370,6 @@ def _metadata(backend: str) -> dict[str, object]:
         "pandas": pd.__version__,
         "polars": _package_version("polars"),
         "narwhals": _package_version("narwhals"),
-        "tabmat": _package_version("tabmat"),
         "numba": _package_version("numba"),
         "platform": platform.platform(),
         "machine": platform.machine(),

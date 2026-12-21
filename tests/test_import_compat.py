@@ -136,11 +136,10 @@ def test_a_population_level_warning_loads_no_fitting_code():
 def test_the_module_a_fitted_model_loads_through_needs_no_plotting_or_fitting_code():
     """Unpickling a ``SuperLSS`` imports ``superglm.distributional.api`` and what it imports.
 
-    Plotting, scikit-learn, the normal and chi-squared distributions of ``scipy.stats``, the
-    tabmat design backend, and the classic model, summary, diagnostic and profiling code are
-    read when a plot, a summary or a fit asks for them. Mutation checks: restoring
-    ``from scipy import stats`` at the top of ``distributional/posterior.py``, ``import
-    tabmat`` at the top of ``_group_matrix/_group_matrix_tabmat.py``, or the eager imports in
+    Plotting, scikit-learn, the normal and chi-squared distributions of ``scipy.stats``,
+    and the classic model, summary, diagnostic and profiling code are read when a plot,
+    a summary or a fit asks for them. Mutation checks: restoring ``from scipy import stats``
+    at the top of ``distributional/posterior.py`` or the eager imports in
     ``diagnostics/__init__.py`` puts one of them back and fails this.
     """
     libraries = ("matplotlib", "sklearn", "scipy.stats", "tabmat", "polars", "plotly")
@@ -156,6 +155,55 @@ def test_the_module_a_fitted_model_loads_through_needs_no_plotting_or_fitting_co
         )
     )
     assert _loaded_after("import superglm.distributional.api", libraries + code) == []
+
+
+def test_tabmat_is_not_a_runtime_dependency_and_never_imported_on_fit_or_unpickle() -> None:
+    """superglm declares no tabmat dependency and fits/unpickles without importing tabmat."""
+    import tomllib
+
+    repo_root = Path(__file__).resolve().parents[1]
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    deps = pyproject["project"]["dependencies"]
+    assert not any(dep.lower().startswith("tabmat") for dep in deps)
+
+    script = (
+        "import lzma, pathlib, pickle, sys\n"
+        "class _BlockTabmat:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'tabmat' or fullname.startswith('tabmat.'):\n"
+        "            raise ModuleNotFoundError('tabmat blocked by test')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockTabmat())\n"
+        "import numpy as np, pandas as pd\n"
+        "from superglm import Categorical, Numeric, Spline, SuperGLM\n"
+        "rng = np.random.default_rng(7)\n"
+        "n = 9000\n"
+        "X_cat = pd.DataFrame({\n"
+        "    'x0': rng.normal(size=n), 'x1': rng.normal(size=n), 'x2': rng.normal(size=n),\n"
+        "    'c0': pd.Categorical.from_codes(rng.integers(0, 140, size=n), [f'L{i}' for i in range(140)]),\n"
+        "})\n"
+        "y_cat = rng.poisson(1.0, size=n).astype(float)\n"
+        "SuperGLM(family='poisson', features={'x0': Numeric(), 'x1': Numeric(), 'x2': Numeric(), 'c0': Categorical()}, separation='ignore').fit(X_cat, y_cat, max_iter=3)\n"
+        "X_spl = pd.DataFrame({'s0': rng.uniform(0, 1, size=n), 's1': rng.uniform(0, 1, size=n)})\n"
+        "SuperGLM(family='poisson', features={'s0': Spline(n_knots=8), 's1': Spline(n_knots=8)}, discrete=False).fit(X_spl, y_cat, max_iter=3)\n"
+        "loaded = 0\n"
+        "for path in sorted(pathlib.Path('tests/fixtures').rglob('*.pkl')):\n"
+        "    with path.open('rb') as handle:\n"
+        "        pickle.load(handle)\n"
+        "    loaded += 1\n"
+        "with lzma.open('tests/fixtures/saved_v0_45_0/held_level.pkl.xz', 'rb') as handle:\n"
+        "    pickle.load(handle)\n"
+        "assert loaded >= 35, loaded\n"
+        "assert 'tabmat' not in sys.modules\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
 
 
 @pytest.mark.pins_behaviour
@@ -1301,7 +1349,17 @@ _FIRST_USE: dict[str, str] = {
                     "_series_cumulants",
                 )
             ),
-            *(_NB + name for name in ("_log_fourth_rows", "_log_fourth_row", "_tail_moment_three")),
+            *(
+                _NB + name
+                for name in (
+                    "_log_fourth_rows",
+                    "_log_fourth_row",
+                    "_log_fourth_scalar",
+                    "_nb_fourth_closed",
+                    "fourth_predictor_rows",
+                    "_tail_moment_three",
+                )
+            ),
             "superglm.distributional.kernels.gamma._small_shape_jdd_series",
         ],
         "a SuperLSS Newton finish's exact fourth derivatives (an exact Hessian pass: Tweedie, "

@@ -25,7 +25,7 @@ from superglm.group_matrix import (
     DiscretizedTensorGroupMatrix,
 )
 from superglm.solvers import centered_system
-from superglm.solvers.centered_system import TabmatCenteringState, build_centered_system
+from superglm.solvers.centered_system import CenteringState, build_centered_system
 
 
 def _tensor(rng, n, bins, k, p, tensor_id, offset=0.0):
@@ -96,14 +96,14 @@ def test_a_heavy_indicator_beside_two_tensors_takes_no_chunked_build(monkeypatch
     )
     if not repaired:
         monkeypatch.setattr(centered_system, "column_local_centering", lambda **_: None)
-    state, profile, builds = TabmatCenteringState(), {}, 3
+    state, profile, builds = CenteringState(), {}, 3
     for _ in range(builds):
         build_centered_system(
             dm=dm,
             W=rng.uniform(0.5, 2.0, n),
             z_off=rng.normal(size=n),
             penalty=np.zeros((dm.p, dm.p)),
-            tabmat_state=state,
+            centering_state=state,
             profile=profile,
         )
     if not repaired:
@@ -145,7 +145,7 @@ def test_the_repair_is_reached_only_where_the_chunked_pass_was(monkeypatch, rout
         W=rng.uniform(0.5, 2.0, n),
         z_off=rng.normal(size=n),
         penalty=np.zeros((dm.p, dm.p)),
-        tabmat_state=TabmatCenteringState(),
+        centering_state=CenteringState(),
     )
     assert len(anchored) == int(route == "anchor_support")
 
@@ -341,7 +341,7 @@ def test_a_dense_column_meets_a_recentred_column_through_its_centred_support(mon
         W=W,
         z_off=rng.normal(size=n),
         penalty=np.zeros((dm.p, dm.p)),
-        tabmat_state=TabmatCenteringState(),
+        centering_state=CenteringState(),
         profile=profile,
     )
     assert chunked == [] and profile["centered_column_local_columns"] == 1
@@ -414,7 +414,7 @@ def test_an_admitted_column_whose_projection_cancels_meets_a_recentred_one_as_it
         W=W,
         z_off=y,
         penalty=np.zeros((p, p)),
-        tabmat_state=TabmatCenteringState(),
+        centering_state=CenteringState(),
         profile=profile,
     )
     assert profile["centered_column_local_hits"] == 1
@@ -489,14 +489,14 @@ def test_a_projection_the_repair_forms_serves_every_chunk_of_failing_columns(mon
     monkeypatch.setattr(local, "_MAX_KEPT_PROJECTION_BYTES", 12 * n if kept else 0)
     projections = []
     monkeypatch.setattr(local, "_project", _counted(projections, local._project))
-    state, profile, builds = TabmatCenteringState(), {}, 2
+    state, profile, builds = CenteringState(), {}, 2
     for _ in range(builds):
         build_centered_system(
             dm=dm,
             W=rng.uniform(0.5, 2.0, n),
             z_off=rng.normal(size=n),
             penalty=np.zeros((dm.p, dm.p)),
-            tabmat_state=state,
+            centering_state=state,
             profile=profile,
         )
     assert profile["centered_column_local_hits"] == builds
@@ -538,14 +538,14 @@ def test_the_repair_projects_only_the_supports_the_rejected_build_did_not(monkey
             "record",
             lambda self, source, **moments: record(self, source, **{**moments, "supports": None}),
         )
-    state, profile, builds = TabmatCenteringState(), {}, 3
+    state, profile, builds = CenteringState(), {}, 3
     for _ in range(builds):
         build_centered_system(
             dm=dm,
             W=rng.uniform(0.5, 2.0, n),
             z_off=rng.normal(size=n),
             penalty=np.zeros((dm.p, dm.p)),
-            tabmat_state=state,
+            centering_state=state,
             profile=profile,
         )
     assert profile["centered_column_local_hits"] == builds
@@ -588,7 +588,7 @@ def _repaired_system(dm, y, columns):
         W=np.ones(dm.n),
         z_off=y,
         penalty=np.zeros((dm.p, dm.p)),
-        tabmat_state=TabmatCenteringState(),
+        centering_state=CenteringState(),
         profile=profile,
     )
     assert profile["centered_column_local_hits"] == 1

@@ -37,6 +37,7 @@ the order of elimination does not change. Anywhere else the caller decides on th
 from __future__ import annotations
 
 import itertools
+import math
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, fields, replace
@@ -45,10 +46,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import numpy.random
 import scipy.linalg
 import scipy.sparse
+from numba import njit
 from numpy.typing import NDArray
 
+from superglm._group_matrix._group_matrix_kernels import _native
+from superglm._parallel import pooled_for
 from superglm._row_arrays import frozen
 from superglm.solvers.rank import (
     SHARED_RANK_POLICY,
@@ -132,8 +137,159 @@ def kept(owner: Any, name: str) -> Any:
 # Rows of the levels, ``(k, L, ...)``, and their blocks, ``(k, L, k)``.
 
 
+@njit(cache=True, nogil=True)
+def _times_2d(d, rows):
+    """Serial ``einsum('alb,bl->al', d, rows)`` for binary64 ``(m, L, k)`` and ``(k, L)``."""
+    m, n_levels, k = d.shape
+    out = np.zeros((m, n_levels), dtype=np.float64)
+    if m == 1 and k == 1:
+        for level in range(n_levels):
+            out[0, level] = d[0, level, 0] * rows[0, level]
+    elif m == 2 and k == 2:
+        for level in range(n_levels):
+            r0, r1 = rows[0, level], rows[1, level]
+            out[0, level] = d[0, level, 0] * r0 + d[0, level, 1] * r1
+            out[1, level] = d[1, level, 0] * r0 + d[1, level, 1] * r1
+    else:
+        for a in range(m):
+            for level in range(n_levels):
+                total = 0.0
+                for b in range(k):
+                    total += d[a, level, b] * rows[b, level]
+                out[a, level] = total
+    return out
+
+
+@njit(cache=True, nogil=True)
+def _times_3d(d, rows):
+    """Serial ``einsum('alb,blj->alj', d, rows)`` for binary64 ``(m, L, k)`` and ``(k, L, q)``."""
+    m, n_levels, k = d.shape
+    q = rows.shape[2]
+    out = np.zeros((m, n_levels, q), dtype=np.float64)
+    if m == 1 and k == 1:
+        for level in range(n_levels):
+            v = d[0, level, 0]
+            for j in range(q):
+                out[0, level, j] = v * rows[0, level, j]
+    elif m == 2 and k == 2:
+        for level in range(n_levels):
+            d00, d01 = d[0, level, 0], d[0, level, 1]
+            d10, d11 = d[1, level, 0], d[1, level, 1]
+            for j in range(q):
+                r0, r1 = rows[0, level, j], rows[1, level, j]
+                out[0, level, j] = d00 * r0 + d01 * r1
+                out[1, level, j] = d10 * r0 + d11 * r1
+    else:
+        for a in range(m):
+            for level in range(n_levels):
+                for b in range(k):
+                    v = d[a, level, b]
+                    for j in range(q):
+                        out[a, level, j] += v * rows[b, level, j]
+    return out
+
+
+@njit(cache=True, nogil=True)
+def _strip_row_counts(strip):
+    """Nonzero entry counts per border column and per level row of ``strip``."""
+    k, n_levels, q = strip.shape
+    large_counts = np.empty((k, n_levels), dtype=np.int64)
+    small_counts = np.zeros(q, dtype=np.int64)
+    for a in range(k):
+        for level in range(n_levels):
+            count = 0
+            for j in range(q):
+                if strip[a, level, j] != 0.0:
+                    count += 1
+                    small_counts[j] += 1
+            large_counts[a, level] = count
+    return small_counts, large_counts
+
+
+@njit(cache=True, nogil=True)
+def _strip_row_maxima(strip):
+    """Maximum ``|entry|`` per border column and per level row of ``strip``, propagating NaN."""
+    k, n_levels, q = strip.shape
+    large_max = np.zeros((k, n_levels), dtype=np.float64)
+    small_max = np.zeros(q, dtype=np.float64)
+    for a in range(k):
+        for level in range(n_levels):
+            row_max = 0.0
+            for j in range(q):
+                val = abs(strip[a, level, j])
+                if val > row_max or math.isnan(val):
+                    row_max = val
+                if val > small_max[j] or math.isnan(val):
+                    small_max[j] = val
+            large_max[a, level] = row_max
+    return small_max, large_max
+
+
+@njit(cache=True, nogil=True)
+def _strip_column_totals(strip):
+    """Column and row sums of ``strip`` in a single pass."""
+    k, n_levels, q = strip.shape
+    large_sums = np.empty((k, n_levels), dtype=np.float64)
+    small_sums = np.zeros(q, dtype=np.float64)
+    for a in range(k):
+        for level in range(n_levels):
+            row_sum = 0.0
+            for j in range(q):
+                val = strip[a, level, j]
+                row_sum += val
+                small_sums[j] += val
+            large_sums[a, level] = row_sum
+    return small_sums, large_sums
+
+
+@njit(cache=True, error_model="numpy", nogil=True)
+def _scale_strip_and_abs_totals(strip, large, small):
+    """``strip[a, l, j] / (large[a, l] * small[j])`` and its ``|.|`` column and row totals."""
+    k, n_levels, q = strip.shape
+    out = np.empty((k, n_levels, q), dtype=np.float64)
+    large_sums = np.empty((k, n_levels), dtype=np.float64)
+    small_sums = np.zeros(q, dtype=np.float64)
+    for a in range(k):
+        for level in range(n_levels):
+            unit = large[a, level]
+            row_sum = 0.0
+            for j in range(q):
+                val = strip[a, level, j] / (unit * small[j])
+                out[a, level, j] = val
+                mag = abs(val)
+                row_sum += mag
+                small_sums[j] += mag
+            large_sums[a, level] = row_sum
+    return out, small_sums, large_sums
+
+
+def _warmup_arrow() -> None:
+    """Compile the arrow strip kernels for their read-only C-contiguous binary64 operands."""
+    d = _native(np.ones((2, 2, 2), dtype=np.float64))
+    rows_2d = _native(np.ones((2, 2), dtype=np.float64))
+    rows_3d = _native(np.ones((2, 2, 2), dtype=np.float64))
+    small = _native(np.ones(2, dtype=np.float64))
+    _times_2d(d, rows_2d)
+    _times_3d(d, rows_3d)
+    _strip_row_counts(rows_3d)
+    _strip_row_maxima(rows_3d)
+    _strip_column_totals(rows_3d)
+    _scale_strip_and_abs_totals(rows_3d, rows_2d, small)
+
+
 def _times(d: NDArray, rows: NDArray) -> NDArray:
     """Each level's block times its own rows; ``d.T`` holds the blocks' transposes."""
+    if (
+        d.dtype == np.float64
+        and rows.dtype == np.float64
+        and d.ndim == 3
+        and rows.ndim in (2, 3)
+        and d.shape[1] == rows.shape[1]
+        and d.shape[2] == rows.shape[0]
+    ):
+        if rows.ndim == 2:
+            return _times_2d(_native(d), _native(rows))
+        return _times_3d(_native(d), _native(rows))
     return np.einsum("alb,bl...->al...", d, rows)
 
 
@@ -281,6 +437,19 @@ class Arrow(_Blocks):
 
     def __matmul__(self, values: NDArray) -> NDArray:
         small, large = values[self.small_indices], values[self.structured_indices]
+        if values.ndim in (1, 2) and values.dtype == np.float64 and self.C.flags.c_contiguous:
+            n_large, q = self.structured_indices.size, len(self.A)
+            strip_2d = self.C.reshape(n_large, q)
+            large_2d = (
+                large.reshape(n_large)
+                if values.ndim == 1
+                else large.reshape(n_large, values.shape[1])
+            )
+            product = np.empty(values.shape, dtype=np.float64)
+            product[self.small_indices] = np.dot(self.A, small) + np.dot(strip_2d.T, large_2d)
+            projected = np.dot(strip_2d, small).reshape(large.shape)
+            product[self.structured_indices] = projected + _times(self.d, large)
+            return product
         product = np.empty(values.shape)
         product[self.small_indices] = self.A @ small + np.tensordot(self.C, large, ((0, 1), (0, 1)))
         product[self.structured_indices] = self.C @ small + _times(self.d, large)
@@ -314,6 +483,13 @@ class Arrow(_Blocks):
 
     def column_totals(self) -> NDArray:
         """The sum of each column."""
+        if self.C.dtype == np.float64 and self.C.ndim == 3:
+            small_c, large_c = _strip_column_totals(_native(self.C))
+            if np.all(np.isfinite(small_c)) and np.all(np.isfinite(large_c)):
+                totals = np.empty(len(self), dtype=np.float64)
+                totals[self.small_indices] = np.sum(self.A, axis=0) + small_c
+                totals[self.structured_indices] = np.sum(self.d, axis=2) + large_c
+                return totals
         totals = np.empty(len(self))
         totals[self.small_indices] = np.sum(self.A, axis=0) + np.sum(self.C, axis=(0, 1))
         totals[self.structured_indices] = np.sum(self.d, axis=2) + np.sum(self.C, axis=2)
@@ -321,6 +497,19 @@ class Arrow(_Blocks):
 
     def row_maxima(self) -> NDArray:
         """The largest magnitude in each row."""
+        if (
+            self.C.dtype == np.float64
+            and self.C.ndim == 3
+            and self.C.shape[0] > 0
+            and self.C.shape[1] > 0
+        ):
+            rows = np.empty(len(self), dtype=np.float64)
+            small_max, large_max = _strip_row_maxima(_native(self.C))
+            rows[self.small_indices] = np.maximum(
+                np.max(np.abs(self.A), axis=1, initial=0.0), small_max
+            )
+            rows[self.structured_indices] = np.maximum(np.max(np.abs(self.d), axis=2), large_max)
+            return rows
         rows, strip = np.empty(len(self)), np.abs(self.C)
         rows[self.small_indices] = np.maximum(
             np.max(np.abs(self.A), axis=1, initial=0.0), np.max(strip, axis=(0, 1))
@@ -366,6 +555,19 @@ class ArrowSum:
             *((a, at.start, at.stop, at.start) for a, at in enumerate(levels)),
             *((None, *run, a * count) for a, run in enumerate(beside)),
         ]
+        self._level_index = {at: a for a, at in enumerate(levels)}
+
+    def _single_run(self, columns: slice) -> tuple[int | None, slice] | None:
+        """``(effect or None, slice within its block)`` if ``columns`` lies in one run, else None."""
+        if columns.step is not None:
+            return None
+        start, stop = columns.start, columns.stop
+        if start is None or stop is None or start >= stop:
+            return None
+        for effect, low, high, before in self._runs:
+            if low <= start and stop <= high:
+                return effect, slice(start - before, stop - before)
+        return None
 
     def _parts(self, columns: slice) -> Iterator[tuple[int | None, slice, slice]]:
         """``columns`` split at the levels: ``(effect or None, within columns, within its levels or the border)``."""
@@ -378,8 +580,40 @@ class ArrowSum:
     def add(self, rows: slice, columns: slice, value: NDArray) -> None:
         """``value`` at ``rows`` by ``columns``; its mirror too, unless that block is its own."""
         own = rows == columns
-        if value.ndim == 1 and not (rows in self.levels and columns in self.levels):
+        matched_levels = rows in self._level_index and columns in self._level_index
+        if value.ndim == 1 and not matched_levels:
             value = np.diag(value)
+        if matched_levels:
+            a, b = self._level_index[rows], self._level_index[columns]
+            tied = value if value.ndim == 1 else np.diagonal(value)
+            self._d[a, :, b] += tied
+            if not own:
+                self._d[b, :, a] += tied
+            return
+        row_run = self._single_run(rows)
+        col_run = self._single_run(columns) if row_run is not None else None
+        if row_run is not None and col_run is not None:
+            a, at = row_run
+            b, to = col_run
+            if a is not None and b is not None:
+                if at == to:
+                    tied = np.diagonal(value)
+                    self._d[a, at, b] += tied
+                    if not own:
+                        self._d[b, at, a] += tied
+                    return
+            elif a is not None:
+                self._strip[a, at, to] += value
+                return
+            elif b is not None:
+                if not own:
+                    self._strip[b, to, at] += value.T
+                return
+            else:
+                self._border[at, to] += value
+                if not own:
+                    self._border[to, at] += value.T
+                return
         for a, row, at in self._parts(rows):
             for b, column, to in self._parts(columns):
                 if a is not None and b is not None:
@@ -475,14 +709,42 @@ class ArrowInverse(_Blocks):
         + tr(W' A_k W W' A_l W)``, each an inner product of something of ``A_k``'s and the same
         of ``A_l``'s.
         """
-        parts = []
-        for matrix in matrices:
-            image = matrix @ self.W
+        count = len(matrices)
+        if not count:
+            return np.zeros((0, 0), dtype=np.float64)
+        k_p = self.P.shape[2]
+        n_own = k_p * self.P.shape[1] * k_p
+        n_beside = k_p * self.P.shape[1] * self.W.shape[1]
+        n_inner = self.W.shape[1] * self.W.shape[1]
+        held = np.empty((count, n_own + n_beside + n_inner), dtype=np.float64)
+        sqrt2 = np.sqrt(2.0)
+
+        def fill(index: int) -> None:
+            matrix = matrices[index]
+            small = self.W[matrix.small_indices]
+            large = self.W[matrix.structured_indices]
+            n_large, q = matrix.structured_indices.size, len(matrix.A)
+            c_2d = (
+                matrix.C.reshape(n_large, q)
+                if matrix.C.flags.c_contiguous and matrix.C.dtype == np.float64
+                else np.ascontiguousarray(matrix.C, dtype=np.float64).reshape(n_large, q)
+            )
+            large_2d = large.reshape(n_large, self.W.shape[1])
+            image = np.empty(self.W.shape, dtype=np.float64)
+            image[matrix.small_indices] = np.dot(matrix.A, small) + np.dot(c_2d.T, large_2d)
+            image[matrix.structured_indices] = np.dot(c_2d, small).reshape(large.shape) + _times(
+                matrix.d, large
+            )
             own = _times(self.P.T, _times(matrix.d, self.P))
-            beside = np.sqrt(2.0) * _times(self.P.T, image[self.structured_indices])
-            inner = self.W.T @ image
-            parts.append(np.concatenate((own.ravel(), beside.ravel(), inner.ravel())))
-        held = np.array(parts)
+            beside = sqrt2 * _times(self.P.T, image[self.structured_indices])
+            inner = np.dot(self.W.T, image)
+            row = held[index]
+            row[:n_own] = own.ravel()
+            row[n_own : n_own + n_beside] = beside.ravel()
+            row[n_own + n_beside :] = inner.ravel()
+
+        item_bytes = 8 * (4 * self.W.size + 2 * n_own + 2 * n_beside + 2 * n_inner)
+        pooled_for(fill, list(range(count)), item_bytes, long_items=True)
         return held @ held.T
 
     def relative_norm(self, matrix: Arrow) -> float:
@@ -739,13 +1001,18 @@ class _Factor:
     @classmethod
     def of(cls, matrix: Arrow) -> _Factor | None:
         """The factor, None where a pivot is not positive: the border's own are the quicker to try."""
-        potrf = scipy.linalg.get_lapack_funcs("potrf", (matrix.A,))
         whitening = _whitening(matrix.d)
-        if whitening is None or potrf(matrix.A, lower=1)[1]:
+        if whitening is None:
+            return None
+        q = len(matrix.A)
+        if q == 0:
+            return cls(matrix, whitening, _times(whitening, matrix.C), np.empty((0, 0), order="F"))
+        potrf = scipy.linalg.get_lapack_funcs("potrf", (matrix.A,))
+        if potrf(matrix.A, lower=1)[1]:
             return None
         strip = _times(whitening, matrix.C)
         syrk = scipy.linalg.get_blas_funcs("syrk", (matrix.A,))
-        rows = strip.reshape(-1, len(matrix.A))
+        rows = strip.reshape(matrix.structured_indices.size, q)
         schur = syrk(-1.0, rows.T, beta=1.0, c=np.asfortranarray(matrix.A), lower=1)
         border, info = potrf(schur, lower=1, clean=1)
         return None if info else cls(matrix, whitening, strip, np.asfortranarray(border))
@@ -768,32 +1035,66 @@ class _Factor:
         largest = np.max(np.sum(self.whitening**2, axis=(0, 2)))
         return float((levels - small + np.trace(solved)) * largest)
 
+    @cached_property
+    def _whitening_t(self) -> NDArray:
+        return _native(self.whitening.T)
+
     def solve(self, rhs: NDArray) -> NDArray:
         small, large = self.matrix.small_indices, self.matrix.structured_indices
         forward = _times(self.whitening, rhs[large])
-        solved = np.empty(rhs.shape)
-        solved[small] = scipy.linalg.cho_solve(
-            (self.border, True),
-            rhs[small] - np.tensordot(self.strip, forward, ((0, 1), (0, 1))),
-            check_finite=False,
-        )
-        solved[large] = _times(self.whitening.T, forward - self.strip @ solved[small])
+        solved = np.empty(rhs.shape, dtype=np.float64)
+        if rhs.ndim in (1, 2) and rhs.dtype == np.float64 and self.strip.flags.c_contiguous:
+            n_large, q = large.size, len(self.border)
+            strip_2d = self.strip.reshape(n_large, q)
+            fwd_2d = (
+                forward.reshape(n_large)
+                if rhs.ndim == 1
+                else forward.reshape(n_large, rhs.shape[1])
+            )
+            rhs_small = rhs[small] - np.dot(strip_2d.T, fwd_2d)
+            solved[small] = (
+                rhs_small
+                if q == 0
+                else scipy.linalg.cho_solve((self.border, True), rhs_small, check_finite=False)
+            )
+            projected = np.dot(strip_2d, solved[small]).reshape(forward.shape)
+        else:
+            solved[small] = scipy.linalg.cho_solve(
+                (self.border, True),
+                rhs[small] - np.tensordot(self.strip, forward, ((0, 1), (0, 1))),
+                check_finite=False,
+            )
+            projected = self.strip @ solved[small]
+        solved[large] = _times(self._whitening_t, forward - projected)
         return solved
 
     @cached_property
     def inverse(self) -> ArrowInverse:
+        small, large = self.matrix.small_indices, self.matrix.structured_indices
+        q = len(self.border)
+        if q == 0:
+            return ArrowInverse(
+                np.empty((0, 0), dtype=np.float64),
+                np.empty(self.strip.shape, dtype=np.float64),
+                small,
+                large,
+                W=np.empty((len(self.matrix), 0), dtype=np.float64),
+                P=self.whitening.T,
+            )
         triangle, info = scipy.linalg.get_lapack_funcs("potri", (self.border,))(
             self.border, lower=1
         )
         if info:
             raise np.linalg.LinAlgError("inverse of a singular Cholesky factor")
         border = np.tril(triangle) + np.tril(triangle, -1).T
-        small, large = self.matrix.small_indices, self.matrix.structured_indices
-        columns = np.empty((len(self.matrix), len(border)))
+        n_large = large.size
+        columns = np.empty((len(self.matrix), q))
         root = scipy.linalg.get_lapack_funcs("trtri", (self.border,))(self.border, lower=1)[0].T
-        spread = -_times(self.whitening.T, self.strip) @ root
+        whitened_strip = _times(self._whitening_t, self.strip)
+        spread = (-np.dot(whitened_strip.reshape(n_large, q), root)).reshape(self.strip.shape)
         columns[small], columns[large] = root, spread
-        return ArrowInverse(border, spread @ root.T, small, large, W=columns, P=self.whitening.T)
+        inverse_strip = np.dot(spread.reshape(n_large, q), root.T).reshape(self.strip.shape)
+        return ArrowInverse(border, inverse_strip, small, large, W=columns, P=self.whitening.T)
 
 
 class ArrowRank(RankDecomposition, _Kept):
@@ -884,6 +1185,22 @@ def _equilibrated(matrix: Arrow) -> tuple[NDArray, Arrow, float]:
     """``(scale, matrix scaled to a unit diagonal, its 1-norm)`` for a positive diagonal."""
     scale = np.sqrt(matrix.diagonal())
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        if matrix.C.dtype == np.float64 and matrix.C.ndim == 3 and scale.dtype == np.float64:
+            small, large = scale[matrix.small_indices], scale[matrix.structured_indices]
+            if matrix.C.shape != (*large.shape, small.size):
+                raise ValueError(
+                    f"arrow strip shape {matrix.C.shape} does not match ({large.shape}, {small.size})"
+                )
+            border = matrix.A / np.outer(small, small)
+            d = matrix.d / (large[..., None] * large.T)
+            strip, small_c, large_c = _scale_strip_and_abs_totals(
+                _native(matrix.C), _native(large), _native(small)
+            )
+            equilibrated = matrix._with(border, strip, d)
+            tot_small = np.sum(np.abs(border), axis=0) + small_c
+            tot_large = np.sum(np.abs(d), axis=2) + large_c
+            norm = float(np.maximum(np.max(tot_small, initial=0.0), np.max(tot_large, initial=0.0)))
+            return scale, equilibrated, norm
         equilibrated = matrix.scaled(scale)
         return scale, equilibrated, float(np.max(abs(equilibrated).column_totals()))
 
@@ -1012,6 +1329,12 @@ def row_maxima(matrix: Matrix) -> NDArray:
 def row_counts(matrix: Matrix) -> NDArray:
     """The nonzeros in each row."""
     if isinstance(matrix, Arrow):
+        if matrix.C.dtype == np.float64 and matrix.C.ndim == 3:
+            totals = np.empty(len(matrix), dtype=np.float64)
+            small_c, large_c = _strip_row_counts(_native(matrix.C))
+            totals[matrix.small_indices] = np.count_nonzero(matrix.A, axis=0) + small_c
+            totals[matrix.structured_indices] = np.count_nonzero(matrix.d, axis=2) + large_c
+            return totals
         present = matrix._with(matrix.A != 0.0, matrix.C != 0.0, matrix.d != 0.0)
         return present.column_totals()
     return np.count_nonzero(matrix, axis=1)

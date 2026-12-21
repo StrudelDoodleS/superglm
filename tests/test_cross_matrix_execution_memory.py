@@ -97,7 +97,7 @@ def _support_groups(n: int) -> tuple[list[object], list[object]]:
 
 
 def _plan(groups: list[object], *, n: int) -> MatrixExecutionPlan:
-    return MatrixExecutionPlan(groups, n=n, ordinary_tabmat=False)
+    return MatrixExecutionPlan(groups, n=n)
 
 
 def _forbid_materialization(*_args, **_kwargs):

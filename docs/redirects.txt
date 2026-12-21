@@ -55,4 +55,5 @@ research/2026-09-psst-reference-variance/index.md     development/index.md
 research/2026-09-superglm-feature-roadmap-additions/index.md development/index.md
 research/2026-09-superglm-feature-roadmap-dossier/index.md development/index.md
 ROADMAP/index.md                                      development/index.md
-tabmat-integration-notes/index.md                     development/internals/tabmat-integration-notes.md
+tabmat-integration-notes/index.md                     development/internals/compiled-kernels.md
+development/internals/tabmat-integration-notes.md     development/internals/compiled-kernels.md
