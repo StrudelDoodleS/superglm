@@ -2787,6 +2787,37 @@ def _contract_raw_joint(
         return np.ldexp(val, exp)
 
 
+def _contract_level_joint(disc, level, H: NDArray, cache) -> NDArray:
+    """``S_disc' H S_level``, the supports projected first where their factors' range is ordinary.
+
+    There ``S = B R`` is formed once per assembly, as two crossed supports form it, and the
+    block rounds at ``|S_disc|' |H| |S_level|``.  Factors outside ``[2**-128, 2**128]`` keep the
+    raw contraction, whose cancelled entries are evaluated exactly.
+    """
+    factors = (disc.B_unique, disc.R_inv, level.B_unique, level.R_inv)
+    if not all(_is_native_float64(operand) for operand in (*factors, H)):
+        raw = np.dot(np.dot(disc.B_unique.T, H), level.B_unique)
+        return disc.R_inv.T @ raw @ level.R_inv
+    bounds = [cache.support_bounds(factor) for factor in factors]
+    if all(lower >= -128 and upper <= 128 for _raw, (lower, upper) in bounds):
+        S_i, S_j = cache.solver_support(disc), cache.solver_support(level)
+        return _contract_projected_joint(
+            S_i, H, S_j, cache.support_range(S_i), cache.support_range(S_j)
+        )
+    (bi_raw, _), (ri_raw, _), (bj_raw, _), (rj_raw, _) = bounds
+    return _contract_raw_joint(
+        disc.B_unique,
+        disc.R_inv,
+        H,
+        level.B_unique,
+        level.R_inv,
+        bi_raw_bounds=bi_raw,
+        ri_raw_bounds=ri_raw,
+        bj_raw_bounds=bj_raw,
+        rj_raw_bounds=rj_raw,
+    )
+
+
 def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
     """``S_i' H S_j``, associated as ``_cross_gram``'s histogram routes contract a block."""
     if kind == "supports":
@@ -2818,28 +2849,7 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
         raw = np.dot(np.dot(gm_i.B_unique.T, H), gm_j.B_unique)
         return gm_i.R_inv.T @ raw @ gm_j.R_inv
     disc, level = (gm_i, gm_j) if kind == "level" else (gm_j, gm_i)
-    if (
-        _is_native_float64(disc.B_unique)
-        and _is_native_float64(disc.R_inv)
-        and _is_native_float64(level.B_unique)
-        and _is_native_float64(level.R_inv)
-        and _is_native_float64(H)
-    ):
-        sb = getattr(cache, "support_bounds", None)
-        result = _contract_raw_joint(
-            disc.B_unique,
-            disc.R_inv,
-            H,
-            level.B_unique,
-            level.R_inv,
-            bi_raw_bounds=None if sb is None else sb(disc.B_unique)[0],
-            ri_raw_bounds=None if sb is None else sb(disc.R_inv)[0],
-            bj_raw_bounds=None if sb is None else sb(level.B_unique)[0],
-            rj_raw_bounds=None if sb is None else sb(level.R_inv)[0],
-        )
-    else:
-        raw = np.dot(np.dot(disc.B_unique.T, H), level.B_unique)
-        result = disc.R_inv.T @ raw @ level.R_inv
+    result = _contract_level_joint(disc, level, H, cache)
     return result if kind == "level" else result.T
 
 
@@ -4807,6 +4817,7 @@ def _cross_gram_discrete_spline_categorical(
     gm_disc: DiscretizedSSPGroupMatrix,
     gm_spline_cat: DiscretizedSplineCategoricalGroupMatrix,
     W: NDArray,
+    cache: _BlockWeightCache | None = None,
 ) -> NDArray | None:
     """Cross-gram X_disc.T W X_spline_cat from compressed support bins."""
     if not hasattr(gm_spline_cat, "B_unique"):
@@ -4822,18 +4833,9 @@ def _cross_gram_discrete_spline_categorical(
         gm_disc.n_bins,
         gm_spline_cat.n_bins,
     )
-    if (
-        _is_native_float64(gm_disc.B_unique)
-        and _is_native_float64(gm_disc.R_inv)
-        and _is_native_float64(gm_spline_cat.B_unique)
-        and _is_native_float64(gm_spline_cat.R_inv)
-        and _is_native_float64(H)
-    ):
-        return _contract_raw_joint(
-            gm_disc.B_unique, gm_disc.R_inv, H, gm_spline_cat.B_unique, gm_spline_cat.R_inv
-        )
-    raw = np.dot(np.dot(gm_disc.B_unique.T, H), gm_spline_cat.B_unique)
-    return gm_disc.R_inv.T @ raw @ gm_spline_cat.R_inv
+    return _contract_level_joint(
+        gm_disc, gm_spline_cat, H, _BlockWeightCache() if cache is None else cache
+    )
 
 
 def _support_support_cross_gram(
@@ -5434,7 +5436,7 @@ def _cross_gram(
         and isinstance(gm_j, DiscretizedSplineCategoricalGroupMatrix)
     ):
         t0 = perf_counter() if profile is not None else 0.0
-        result = _cross_gram_discrete_spline_categorical(gm_i, gm_j, W)
+        result = _cross_gram_discrete_spline_categorical(gm_i, gm_j, W, cache)
         if result is None:
             # Declined at the cell cap.  Contract over rows rather than reach
             # ``_agg_by_bin``, whose (gm_i.n_bins, p_j) output no support gate bounds.
@@ -5447,7 +5449,7 @@ def _cross_gram(
         and isinstance(gm_i, DiscretizedSplineCategoricalGroupMatrix)
     ):
         t0 = perf_counter() if profile is not None else 0.0
-        result = _cross_gram_discrete_spline_categorical(gm_j, gm_i, W)
+        result = _cross_gram_discrete_spline_categorical(gm_j, gm_i, W, cache)
         if result is None:
             result = _support_support_cross_gram(gm_j, gm_i, W)
         _profile_elapsed(profile, "block_cross_disc_other_s", t0)

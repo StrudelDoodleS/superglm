@@ -322,3 +322,116 @@ def test_a_kept_by_bin_table_keeps_the_raw_chain_where_projection_could_leave_th
     ((key, block),) = tables.contracted(None)
     u = np.finfo(np.float64).eps / 2
     assert key == (0, 0, 1) and abs(block[0, 0] - expected) <= 4 * u * expected
+
+
+def _cancelling_level_pair(exponents=(0, 0, 0, 0)):
+    """A binned spline and one level's, whose maps cancel most of their basis: ``(disc, level, W)``.
+
+    The bases' first two columns are nearly equal and the maps' first two rows nearly opposite, so
+    a support entry is a small difference. ``exponents`` size the spline's basis and map, then the
+    level's, by powers of two.
+    """
+    from superglm.group_matrix import (
+        DiscretizedSplineCategoricalGroupMatrix,
+        DiscretizedSSPGroupMatrix,
+    )
+
+    rng = np.random.default_rng(20261221)
+    n = 90
+    factors = []
+    for bins in (7, 6):
+        B = rng.uniform(0.5, 1.0, size=(bins, 4))
+        B[:, 1] = B[:, 0] * (1.0 + 2.0**-30 * rng.normal(size=bins))
+        R = rng.normal(size=(4, 3))
+        R[1] = -R[0] * (1.0 + 2.0**-28 * rng.normal(size=3))
+        R[2:] *= 2.0**-30
+        factors += [B, R]
+    factors = [np.ldexp(values, by) for values, by in zip(factors, exponents, strict=True)]
+    level_rows = np.flatnonzero(rng.random(n) < 0.6)
+    disc = DiscretizedSSPGroupMatrix(*factors[:2], rng.integers(0, 7, n))
+    level = DiscretizedSplineCategoricalGroupMatrix(*factors[2:], rng.integers(0, 6, n), level_rows)
+    return disc, level, rng.normal(size=n)
+
+
+def _exact_level_cross(disc, level, W):
+    """The pair's cross-Gram and its standard bound's scale, ``(|B||R|)' |W| (|B||R|)``, exactly."""
+    from fractions import Fraction
+
+    def support(gm, size):
+        B, R = (np.vectorize(Fraction)(size(values)) for values in (gm.B_unique, gm.R_inv))
+        return B @ R
+
+    found = []
+    for size in (np.asarray, np.abs):
+        rows = level.row_idx
+        S_i = support(disc, size)[disc.bin_idx[rows]]
+        S_j = support(level, size)[level.bin_idx_level]
+        found.append(S_i.T @ (np.vectorize(Fraction)(size(W[rows]))[:, None] * S_j))
+    return found
+
+
+@pytest.mark.parametrize("sign", ["positive", "signed"])
+def test_a_level_cross_projects_its_supports_where_their_factors_range_is_ordinary(
+    monkeypatch, sign
+):
+    """A spline against one level of a by-category term rounds as any other pair of supports does.
+
+    Each support is formed once in an assembly, in both orders of the pair and at every partner,
+    with no term-by-term exact sum. The block lies within
+    ``gamma_K (|B_i||R_i|)' |W| (|B_j||R_j|)`` of its exact value, ``K`` counting each entry's
+    additions and products (Higham 2002, sec. 3.5), through maps that cancel the bases.
+    """
+    from fractions import Fraction
+
+    disc, level, W = _cancelling_level_pair()
+    W = np.abs(W) if sign == "positive" else W
+
+    def refused(*_args, **_kwargs):
+        raise AssertionError("an ordinary block took the exact term-by-term route")
+
+    monkeypatch.setattr(algebra, "_exact_dot_mantissa_exp", refused)
+    projected = []
+    projection = algebra._safe_support_projection
+    monkeypatch.setattr(
+        algebra,
+        "_safe_support_projection",
+        lambda *args, **kwargs: projected.append(1) or projection(*args, **kwargs),
+    )
+    cache = algebra._BlockWeightCache()
+    block = algebra._cross_gram(disc, level, W, cache)
+    np.testing.assert_array_equal(algebra._cross_gram(level, disc, W, cache), block.T)
+    assert len(projected) == 2
+
+    exact, scale = _exact_level_cross(disc, level, W)
+    k = len(level.row_idx) + 7 + 6 + 2 * 4 + 6
+    gamma = Fraction(k, 2**53 - k)
+    for got, value, size in zip(block.ravel(), exact.ravel(), scale.ravel(), strict=True):
+        assert abs(Fraction(got) - value) <= gamma * size
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    "exponents",
+    [
+        (300, -300, 300, -300),
+        (-300, 300, -300, 300),
+        (600, 600, -600, -600),
+        (-600, -600, 600, 600),
+    ],
+    ids=["large bases", "large maps", "spline past the range", "level past the range"],
+)
+def test_a_level_cross_outside_the_ordinary_range_keeps_its_cancelled_entries(exponents):
+    """Pins the exact route where a factor leaves ``[2**-128, 2**128]``.
+
+    There a cancelled support entry is evaluated from its exact terms, so the block keeps a few
+    units of relative accuracy that the ordinary route's bound does not promise, and a support that
+    float64 cannot hold does not stop a block it can. The sizes cancel over the pair, so every case
+    has the block of the unscaled one.
+    """
+    from fractions import Fraction
+
+    disc, level, W = _cancelling_level_pair(exponents)
+    block = algebra._cross_gram(disc, level, W, algebra._BlockWeightCache())
+    exact, _scale = _exact_level_cross(*_cancelling_level_pair())
+    for got, value in zip(block.ravel(), exact.ravel(), strict=True):
+        assert abs(Fraction(got) - value) <= Fraction(1, 2**40) * abs(value)
