@@ -509,7 +509,7 @@ def test_tensor_margin_cross_grams_come_from_the_tensor_tables(monkeypatch, tens
 
     Two groups whose codes are the tensor's marginal bins, one other spline and
     a frequent indicator.  Per pair the Gram costs ten row passes; deriving the
-    margins' joint tables from the tensor's (``_add_family_cross``) needs one
+    margins' joint tables from the tensor's (``_pair_blocks``) needs one
     per other group plus the one pair outside the family: three.  The derived
     sums associate the same terms differently, so the check is against the
     exact Gram of the computed centred supports ``v``:

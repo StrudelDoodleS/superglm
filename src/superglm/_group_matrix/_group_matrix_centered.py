@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from superglm._blas_threads import release_for_serial_row_passes
+from superglm._parallel import pooled_passes
 
 from ._group_matrix_kernels import (
     _disc_disc_2d_hist,
@@ -781,11 +783,11 @@ def _anchor_support_gram_rhs(
 
     One row pass (``_disc_disc_2d_hist``) per pair of groups, except that a group whose codes
     are a function of a tensor's cell codes takes its cross-Grams from the tensor's tables
-    (``_derived_support_family``, ``_add_family_cross``). Either route forms each cross entry
+    (``_derived_support_family``, ``_pair_blocks``). Either route forms each cross entry
     ``sum_r W_r s(r)_j t(r)_k`` (``W >= 0``) within ``gamma_K sum_r W_r |s(r)_j| |t(r)_k|``, ``K``
     the two products plus at most ``n + n_t + n_c`` additions per term (Higham 2002, secs. 3.1
     and 4.2), so the routes differ by at most twice that. Everything outside the family is
-    bitwise the per-pair route.
+    bitwise the per-pair route, on any number of threads.
     """
     # Reject an oversized support BEFORE materialising it.  A categorical block's
     # anchor support is a dense ``(K+1, K)`` identity with an O(K^3) Gram, and for a
@@ -793,64 +795,92 @@ def _anchor_support_gram_rhs(
     # joint table, ``n_i n_j <= max(n_i, n_j)^2``, so no decline waits for a row pass.
     if not _compact_supports_fit(dm.group_matrices, lambda rows, width: rows * rows):
         return None
-    compact = [_compact_support(gm) for gm in dm.group_matrices]
+    compact = cast("list[tuple]", [_compact_support(gm) for gm in dm.group_matrices])
+    if any(
+        operand is not None and not _reads_as_float64(operand.dtype)
+        for values, _codes, transform in compact
+        for operand in (values, transform)
+    ):
+        return None
 
-    supports: list[_CenteredSupport] = []
-    for gm, (values, codes, transform) in zip(dm.group_matrices, compact, strict=True):
-        if any(
-            operand is not None and not _reads_as_float64(operand.dtype)
-            for operand in (values, transform)
-        ):
-            return None
-        supports.append(
-            _anchor_center_support(
-                values=values,
-                codes=codes,
-                W=W,
-                Wz=weighted_z,
-                sum_w=sum_w,
-                transform=transform,
-            )
+    def centre(index: int) -> tuple[_CenteredSupport, NDArray, NDArray]:
+        values, codes, transform = compact[index]
+        support = _anchor_center_support(
+            values=values, codes=codes, W=W, Wz=weighted_z, sum_w=sum_w, transform=transform
         )
-    widths = [gm.shape[1] for gm in dm.group_matrices]
+        own = np.dot(support.values.T, support.mass[:, None] * support.values)
+        return support, own, np.dot(support.values.T, support.weighted_z)
 
-    p = dm.p
-    gram = np.zeros((p, p), dtype=float)
-    rhs = np.zeros(p, dtype=float)
-    mean_x = (
-        np.concatenate([support.mean for support in supports])
-        if supports
-        else np.zeros(0, dtype=float)
-    )
-    starts = np.cumsum([0, *widths])
+    n_groups = len(compact)
+    centred = pooled_passes(centre, list(range(n_groups)), dm.n, kernels=(_fused_bincount_2,))
+    supports = [support for support, _own, _rhs in centred]
+    starts = np.cumsum([0, *(gm.shape[1] for gm in dm.group_matrices)])
+    gram = np.zeros((dm.p, dm.p), dtype=float)
+    mean_x = np.concatenate([np.zeros(0), *(support.mean for support in supports)])
+    rhs = np.concatenate([np.zeros(0), *(block for _support, _own, block in centred)])
 
-    family = _derived_support_family(dm, compact)
-    derived = set() if family is None else {family[0], *family[1]}
-    for i, support_i in enumerate(supports):
-        sl_i = slice(starts[i], starts[i + 1])
-        gram[sl_i, sl_i] = support_i.values.T @ (support_i.mass[:, None] * support_i.values)
-        rhs[sl_i] = support_i.values.T @ support_i.weighted_z
+    def put(left: int, right: int, block: NDArray) -> None:
+        rows = slice(starts[left], starts[left + 1])
+        columns = slice(starts[right], starts[right + 1])
+        gram[rows, columns] = block
+        gram[columns, rows] = block.T
 
-        for j in range(i + 1, len(supports)):
-            if i in derived or j in derived:
-                continue
-            support_j = supports[j]
-            sl_j = slice(starts[j], starts[j + 1])
-            n_j = len(support_j.values)
-            joint_mass = _disc_disc_2d_hist(
-                _native(support_i.codes),
-                _native(support_j.codes),
-                _native(W),
-                len(support_i.values),
-                n_j,
-            )
-            cross = support_i.values.T @ joint_mass @ support_j.values
-            gram[sl_i, sl_j] = cross
-            gram[sl_j, sl_i] = cross.T
+    for index, (_support, own, _rhs) in enumerate(centred):
+        put(index, index, own)
 
-    if family is not None:
-        _add_family_cross(gram, supports, starts, W, *family)
+    parent, children = _derived_support_family(dm, compact) or (None, {})
+    # Each child's rows read at the tensor's cells.
+    expanded = {child: supports[child].values[cells] for child, cells in children.items()}
+    if parent is not None:
+        _put_family(put, supports[parent], parent, expanded)
+
+    def cross(pair: tuple[int, int]) -> None:
+        for left, right, block in _pair_blocks(supports, *pair, W, parent, expanded):
+            put(left, right, block)
+
+    free = [index for index in range(n_groups) if index not in children]
+    pairs = [(left, right) for at, left in enumerate(free) for right in free[at + 1 :]]
+    table = max((len(supports[i].values) * len(supports[j].values) for i, j in pairs), default=0)
+    pooled_passes(cross, pairs, dm.n, item_bytes=8 * table, kernels=(_disc_disc_2d_hist,))
     return mean_x, gram, rhs
+
+
+def _pair_blocks(
+    supports: list[_CenteredSupport],
+    left: int,
+    right: int,
+    W: NDArray,
+    parent: int | None,
+    expanded: dict[int, NDArray],
+) -> list[tuple[int, int, NDArray]]:
+    """The cross-Grams one joint table gives: the pair's, and its tensor's children's with the other.
+
+    A child's codes are ``m(c)`` for tensor cell ``c``, so its joint table with any
+    group ``x`` is the tensor's summed over cells, ``H_ax = M' H_tx``, and ``S_a'
+    H_ax S_x = E' H_tx S_x`` with ``E = S_a[m]``.
+    """
+    one, other = supports[left], supports[right]
+    joint = _disc_disc_2d_hist(
+        _native(one.codes), _native(other.codes), _native(W), len(one.values), len(other.values)
+    )
+    projected = np.dot(one.values.T, joint)
+    blocks = [(left, right, np.dot(projected, other.values))]
+    if left == parent:
+        half = np.dot(joint, other.values)
+        blocks += [(child, right, np.dot(values.T, half)) for child, values in expanded.items()]
+    elif right == parent:
+        blocks += [(left, child, np.dot(projected, values)) for child, values in expanded.items()]
+    return blocks
+
+
+def _put_family(put, tensor: _CenteredSupport, parent: int, expanded: dict[int, NDArray]) -> None:
+    """The blocks among a tensor and its children: the tensor's cell mass on the maps' pattern."""
+    for child, values in expanded.items():
+        weighted = values * tensor.mass[:, None]
+        put(child, parent, weighted.T @ tensor.values)
+        for other, other_values in expanded.items():
+            if other > child:
+                put(child, other, weighted.T @ other_values)
 
 
 def _derived_support_family(dm, compact) -> tuple[int, dict[int, NDArray]] | None:
@@ -886,67 +916,6 @@ def _derived_support_family(dm, compact) -> tuple[int, dict[int, NDArray]] | Non
             break
     dm._centered_support_family = (groups, family)
     return family
-
-
-def _add_family_cross(
-    gram: NDArray,
-    supports: list[_CenteredSupport],
-    starts: NDArray,
-    W: NDArray,
-    parent: int,
-    children: dict[int, NDArray],
-) -> None:
-    """Every cross-Gram touching a tensor's derived family, one row pass per other group.
-
-    A child's codes are ``m(c)`` for tensor cell ``c``, so its joint table with any
-    group ``x`` is the tensor's summed over cells, ``H_ax = M' H_tx``, and ``S_a'
-    H_ax S_x = E' H_tx S_x`` with ``E = S_a[m]``.  Against the tensor and another
-    child the table is the tensor's cell mass on the map's pattern.  A tensor block
-    against another group is evaluated in the per-pair route's order, so it is
-    bitwise that route's.
-    """
-
-    def put(left: int, right: int, block: NDArray) -> None:
-        rows = slice(starts[left], starts[left + 1])
-        columns = slice(starts[right], starts[right + 1])
-        gram[rows, columns] = block
-        gram[columns, rows] = block.T
-
-    tensor = supports[parent]
-    expanded = {child: supports[child].values[cell_map] for child, cell_map in children.items()}
-    for child, values in expanded.items():
-        weighted = values * tensor.mass[:, None]
-        put(child, parent, weighted.T @ tensor.values)
-        for other, other_values in expanded.items():
-            if other > child:
-                put(child, other, weighted.T @ other_values)
-    for index, support in enumerate(supports):
-        if index == parent or index in children:
-            continue
-        if index < parent:
-            joint = _disc_disc_2d_hist(
-                _native(support.codes),
-                _native(tensor.codes),
-                _native(W),
-                len(support.values),
-                len(tensor.values),
-            )
-            projected = support.values.T @ joint
-            put(index, parent, projected @ tensor.values)
-            for child, values in expanded.items():
-                put(index, child, projected @ values)
-        else:
-            joint = _disc_disc_2d_hist(
-                _native(tensor.codes),
-                _native(support.codes),
-                _native(W),
-                len(tensor.values),
-                len(support.values),
-            )
-            put(parent, index, tensor.values.T @ joint @ support.values)
-            projected = joint @ support.values
-            for child, values in expanded.items():
-                put(child, index, values.T @ projected)
 
 
 def _compensated_add(total: NDArray, compensation: NDArray, value: NDArray) -> None:

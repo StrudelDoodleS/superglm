@@ -15,6 +15,7 @@ import pytest
 import scipy.sparse as sp
 
 from superglm import Categorical, Numeric, Spline, SuperGLM, Tweedie, _parallel
+from superglm._group_matrix import _group_matrix_centered as centered
 from superglm._group_matrix import _group_matrix_kernels as kernels
 from superglm._group_matrix import _row_products as products
 from superglm._group_matrix._level_partition import certify_level_partitions
@@ -311,6 +312,42 @@ def test_a_code_outside_its_table_is_refused_and_the_threads_serve_the_next_prod
         np.testing.assert_allclose(fine.matvec(beta), fine.toarray() @ beta, rtol=0, atol=1e-12)
 
 
+def _anchor_design(seed: int):
+    """A tensor with one of its margins, another spline and two factors: every kind of joint table."""
+    rng = np.random.default_rng(seed)
+    tensor = _tensor(rng, 6, 5, (4, 3))
+    groups = [
+        DiscretizedSSPGroupMatrix(tensor.B1_unique_t, rng.normal(size=(4, 3)), tensor.idx1),
+        CategoricalGroupMatrix(rng.integers(-1, 4, N), 4),
+        tensor,
+        DiscretizedSSPGroupMatrix(
+            rng.normal(size=(8, 4)), rng.normal(size=(4, 3)), rng.integers(0, 8, N)
+        ),
+        CategoricalGroupMatrix(rng.integers(-1, 2, N), 2),
+    ]
+    return DesignMatrix(groups, N, sum(g.shape[1] for g in groups)), rng
+
+
+def test_the_anchor_centred_gram_is_the_serial_one_on_several_threads(monkeypatch):
+    """Joint tables formed side by side give the mean, Gram and right-hand side to the bit."""
+    dm, rng = _anchor_design(7)
+    W, z = rng.uniform(0.2, 2.0, N), rng.normal(size=N)
+    z -= W @ z / W.sum()
+    with parallel_config(n_jobs=1):
+        serial = centered.anchor_support_centered_gram_rhs(dm=dm, W=W, z_centered=z)
+    threads = _recorded_threads(monkeypatch, (centered, "_disc_disc_2d_hist"))
+    with parallel_config(n_jobs=3), fit_pool():
+        pooled = centered.anchor_support_centered_gram_rhs(dm=dm, W=W, z_centered=z)
+    assert len(threads) >= 2
+    assert serial is not None and pooled is not None
+    for got, expected in zip(pooled, serial, strict=True):
+        np.testing.assert_array_equal(got, expected)
+    X = dm.toarray()
+    X = X - W @ X / W.sum()
+    scale = np.sqrt(np.outer(*(2 * [np.einsum("ij,i,ij->j", X, W, X)])))
+    assert np.max(np.abs(serial[1] - X.T @ (W[:, None] * X)) / scale) < 1e-12
+
+
 def _book(n: int = 900):
     rng = np.random.default_rng(20261222)
     frame = pd.DataFrame(
@@ -390,3 +427,36 @@ def test_a_fit_reads_the_same_on_one_thread_and_on_three(monkeypatch, case):
         np.testing.assert_array_equal(values, expected[name], err_msg=name)
     for name, values in _reads(unshared, frame).items():
         np.testing.assert_allclose(values, expected[name], rtol=1e-9, atol=1e-10, err_msg=name)
+
+
+def test_a_fit_starts_its_threads_once_and_ends_them_when_it_raises(monkeypatch):
+    """A GLM fit's sections share one crew, joined with the fit even when the fit fails part way."""
+    started: list[threading.Thread] = []
+    start = threading.Thread.start
+
+    def recorded(self):
+        if self.name.startswith("superglm"):
+            started.append(self)
+        return start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", recorded)
+    _fitted("poisson", 3)
+    # Two helpers beside the caller for the short sections, three workers for a Gram's queue.
+    assert 1 <= len(started) <= 5
+    assert not any(thread.is_alive() for thread in started)
+
+    started.clear()
+    gram = centered._disc_disc_2d_hist
+    calls: list[int] = []
+
+    def failing(*args):
+        calls.append(1)
+        if len(calls) > 25:
+            raise KeyboardInterrupt
+        return gram(*args)
+
+    failing.signatures = gram.signatures
+    monkeypatch.setattr(centered, "_disc_disc_2d_hist", failing)
+    with pytest.raises(KeyboardInterrupt):
+        _fitted("poisson", 3)
+    assert started and not any(thread.is_alive() for thread in started)
