@@ -19,7 +19,7 @@ from superglm import (
     Spline,
     SuperGLM,
 )
-from superglm._frame import as_eager_frame
+from superglm._frame import EagerFrame, as_eager_frame
 from superglm.distributions import (
     Binomial,
     Gamma,
@@ -523,6 +523,44 @@ def test_object_column_validation_runs_no_python_code_per_element() -> None:
     # Guards the guard: a profiler that recorded nothing would make this vacuous.
     assert small > 0
     assert large == small
+
+
+@pytest.mark.parametrize("entrypoint", ["fit", "fit_reml"])
+def test_a_fit_makes_no_python_string_for_an_arrow_string_row(
+    monkeypatch: pytest.MonkeyPatch, entrypoint: str
+) -> None:
+    """Validation, the design and the fit's digests all read Arrow strings where they lie."""
+    x = np.linspace(0.0, 1.0, 60)
+    X = pd.DataFrame({"x": x, "c": pd.Series(["a", "b", "c"] * 20, dtype="str")})
+    if not isinstance(X["c"].array, pd.arrays.ArrowStringArray):
+        pytest.skip("pandas holds these strings without pyarrow")
+    extracted, real_extract = [], EagerFrame._extract_column
+
+    def recorded(frame, name):
+        extracted.append(name)
+        return real_extract(frame, name)
+
+    monkeypatch.setattr(EagerFrame, "_extract_column", recorded)
+    model = SuperGLM(
+        family="gaussian",
+        selection_penalty=0.0,
+        features={"x": Spline(n_knots=4), "c": Categorical()},
+    )
+    _call_entrypoint(model, entrypoint, X, np.sin(6.0 * x) + 2.0 * (X["c"] == "b"))
+
+    assert set(extracted) == {"x"}
+
+
+@pytest.mark.parametrize(
+    ("feature", "message"),
+    [(Categorical(), "missing values"), (Numeric(), "convertible to numbers")],
+)
+def test_an_arrow_string_column_a_term_cannot_read_is_still_refused(feature, message) -> None:
+    """The build refuses what validation has never tested a string column for."""
+    X = pd.DataFrame({"x": pd.Series(["a", None, "b", "a"], dtype="str")})
+
+    with pytest.raises(ValueError, match=message):
+        SuperGLM(selection_penalty=0.0, features={"x": feature}).fit(X, np.arange(4.0))
 
 
 def test_hashable_tuple_categorical_levels_fit_and_predict() -> None:

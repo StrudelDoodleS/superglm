@@ -177,11 +177,17 @@ class EagerFrame:
 
         pandas codes Arrow strings where they lie, with no Python string for each row.
         """
-        if self.backend == "pandas":
-            labels = cast(pd.DataFrame, self.native)[cast(Any, name)].array
-            if isinstance(labels, pd.arrays.ArrowStringArray):
-                return labels
-        return self.column_array(name)
+        labels = self.arrow_strings(name)
+        return self.column_array(name) if labels is None else labels
+
+    def arrow_strings(self, name: object) -> pd.arrays.ArrowStringArray | None:
+        """One column as pandas' Arrow string array, or None when it is held any other way."""
+        if self.backend != "pandas":
+            return None
+        column = cast(pd.DataFrame, self.native)[cast(Any, name)]
+        # A label that selects several columns gives a frame, which ``column_array`` refuses.
+        values = column.array if isinstance(column, pd.Series) else None
+        return values if isinstance(values, pd.arrays.ArrowStringArray) else None
 
     def take_rows(self, indices: NDArray[np.integer]) -> FrameLike:
         """Return a positional native row selection in the same backend."""
@@ -220,7 +226,8 @@ class EagerFrame:
         if self.backend == "pandas":
             key = (None if columns is None else tuple(columns), include_index)
             if key not in self._pandas_digests:
-                self._pandas_digests[key] = self._pandas_digest(columns, include_index)
+                for with_index, found in self._pandas_digests_of(columns, include_index).items():
+                    self._pandas_digests[key[0], with_index] = found
             return self._pandas_digests[key]
 
         selected = self.columns if columns is None else tuple(columns)
@@ -235,22 +242,38 @@ class EagerFrame:
             self._polars_digests[selected] = digest.digest()
         return self._polars_digests[selected]
 
-    def _pandas_digest(self, columns: tuple[object, ...] | None, include_index: bool) -> bytes:
+    def _pandas_digests_of(
+        self, columns: tuple[object, ...] | None, include_index: bool
+    ) -> dict[bool, bytes]:
+        """The digest of *columns* without the frame's index and, if asked for, the one with it.
+
+        A fit stores both, and nearly all of either is hashing the columns, so one pass
+        over them forms the two. Without ``include_index`` the index is never read.
+        """
         native = cast(pd.DataFrame, self.native)
         # Every column in native order selects the frame itself, which hashes as the selection.
         whole = columns is None or tuple(columns) == tuple(native.columns)
         guarded = native if whole else _select_pandas_columns(native, cast(tuple, columns))
-        digest = hashlib.blake2b(digest_size=16, person=b"superglm-fit-v1")
         metadata = tuple((repr(name), str(dtype)) for name, dtype in guarded.dtypes.items())
-        digest.update(repr((guarded.shape, metadata)).encode("utf-8"))
-        if guarded.shape[1] or include_index:
-            row_hashes = pd.util.hash_pandas_object(
-                guarded,
-                index=include_index,
-                categorize=True,
-            ).to_numpy(dtype=np.uint64, copy=False)
-            digest.update(np.ascontiguousarray(row_hashes).data)
-        return digest.digest()
+        header = repr((guarded.shape, metadata)).encode("utf-8")
+        n_rows, width = guarded.shape
+        folds = {False: _RowHashes(n_rows, width)}
+        if include_index:
+            folds[True] = _RowHashes(n_rows, width + 1)
+        for _, column in guarded.items():
+            hashes = _pandas_column_hashes(column)
+            for fold in folds.values():
+                fold.add(hashes)
+            del hashes  # not held while the next column's are formed
+        if include_index:
+            folds[True].add(_pandas_hashes(guarded.index))
+        digests = {}
+        for with_index, fold in folds.items():
+            digest = hashlib.blake2b(header, digest_size=16, person=b"superglm-fit-v1")
+            if width or with_index:
+                digest.update(fold.finished().data)
+            digests[with_index] = digest.digest()
+        return digests
 
     @property
     def digest_scheme(self) -> str:
@@ -280,6 +303,60 @@ class EagerFrame:
             row_hashes = native.hash_rows(seed=0, seed_1=1, seed_2=2, seed_3=3).to_numpy()
             digest.update(np.ascontiguousarray(row_hashes, dtype=np.uint64).data)
         return digest.digest()
+
+
+class _RowHashes:
+    """A frame's row hashes as ``pd.util.hash_pandas_object`` gives them, formed a part at a time.
+
+    A part is one column, or the index after them all. pandas combines a row's parts as
+    CPython's tuple hash did before 3.8, and each multiplier depends on how many parts
+    follow. Saved digests hold the result, so the constants are part of ``pandas-hash-v1``
+    and never change.
+    """
+
+    def __init__(self, n_rows: int, parts: int) -> None:
+        self._values = np.full(n_rows, 0x345678, dtype=np.uint64)
+        self._left = parts
+        self._multiplier = 1000003
+
+    def add(self, hashes: NDArray[np.uint64]) -> None:
+        """Fold in the hashes of the next part, in the frame's order."""
+        self._values ^= hashes
+        self._values *= np.uint64(self._multiplier)
+        self._multiplier += 82520 + 2 * self._left
+        self._left -= 1
+
+    def finished(self) -> NDArray[np.uint64]:
+        """The row hashes, once every part is in."""
+        self._values += np.uint64(97531)
+        return self._values
+
+
+def _pandas_hashes(values: pd.Series | pd.Index) -> NDArray[np.uint64]:
+    """pandas' hash of every element."""
+    hashed = pd.util.hash_pandas_object(values, index=False, categorize=True)
+    return hashed.to_numpy(dtype=np.uint64, copy=False)
+
+
+def _pandas_column_hashes(column: pd.Series) -> NDArray[np.uint64]:
+    """:func:`_pandas_hashes`, without a Python string for every row of an Arrow string column.
+
+    pandas too hashes each distinct string once, but finds them among the rows' Python
+    strings; ``pd.factorize`` codes Arrow strings where they lie.
+    """
+    values = column.array
+    if not isinstance(values, pd.arrays.ArrowStringArray):
+        return _pandas_hashes(column)
+    codes, labels = pd.factorize(values)
+    distinct = np.asarray(labels, dtype=object)
+    if any("\0" in label for label in distinct):
+        # pandas reads a label only up to its NUL, and hashes those that agree so far as one.
+        return _pandas_hashes(column)
+    # A missing value is coded -1, which reads the last entry: the hash pandas gives it.
+    hashes = np.append(
+        pd.util.hash_array(distinct, categorize=False), np.uint64(np.iinfo(np.uint64).max)
+    )
+    return hashes[codes]
 
 
 class LegacyDigestUnavailableError(RuntimeError):
