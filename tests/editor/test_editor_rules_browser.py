@@ -212,3 +212,34 @@ def test_a_bar_shows_where_a_rule_binds_until_the_curve_is_edited(chromium_brows
         page.wait_for_function("() => !document.querySelector('#chart .rule-contact-span')")
         page.locator("#undoAction").click()
         bar.wait_for()
+
+
+def test_a_picked_rule_is_compared_with_the_model_without_it_and_nothing_moves(open_editor_page):
+    with open_editor_page() as (page, session):
+        _box_select_x(page, 3.0, 5.0)
+        _stage(page, page.locator('button[data-rule="increasing"]'))
+        bracket = page.locator("#chart .rule-bracket")
+        _press(page, bracket)
+        compare = page.get_by_role("button", name="Compare without rule")
+        assert compare.get_attribute("aria-disabled") == "true"
+        page.keyboard.press("Escape")
+        with page.expect_response(_posted("/refit_pending")):
+            page.locator("#refitPendingAction").click()
+        _settled_after_refit(page)
+        before = session.model, session.model_revision
+        _press(page, bracket)
+        with page.expect_response(_posted("/rule_cost")) as posted:
+            compare.click()
+        result = posted.value.json()
+        assert result["available"] and result["term"] == "curve" and result["index"] == 0
+        body = page.locator("#costBody")
+        body.locator("table").first.wait_for()
+        assert "Training deviance" in body.inner_text()
+        assert "Effective degrees of freedom" in body.inner_text()
+        assert "Weight moving over 1%" in body.inner_text()
+        assert ("Validation deviance" in body.inner_text()) == (result["validation"] is not None)
+        assert before == (session.model, session.model_revision)
+        assert not session.pending
+        page.keyboard.press("Escape")
+        page.locator("#costDialog").wait_for(state="hidden")
+        assert page.locator("#chart .rule-bracket").count() == 1

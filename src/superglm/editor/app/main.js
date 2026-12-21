@@ -199,6 +199,7 @@ import {
   renderRatingTable,
   renderTermViewToggle
 } from "./views/rating_table.js";
+import { costReader, costReason, showCost } from "./views/rule_cost.js";
 import { bindToolRail, renderToolRail } from "./views/tool_rail.js";
 import {
   assessWindowUrl,
@@ -2731,6 +2732,10 @@ function updateRuleActions(term, selection) {
   const pick = pickOf(subject);
   const item = pick && term.rule_tools?.available ? declaredOf(term)[pick.list][pick.index] : null;
   if (!item) return;
+  pickButtons.cost.hidden = pick.list !== "rules";
+  const uncompared = costReason(store.getState().remote.snapshot);
+  pickButtons.cost.setAttribute("aria-disabled", String(uncompared !== null));
+  renderShapeReason(pickButtons.cost, uncompared);
   const place = pick.side !== null && typeof item[pick.side] === "object";
   const found = item.kind === "max_step" ? term.rule_tools.say.found : null;
   pickButtons.found.hidden = pickButtons.pinned.hidden = pick.side === null;
@@ -3446,6 +3451,28 @@ for (const button of [pickButtons.found, pickButtons.pinned]) {
 }
 pickButtons.off.addEventListener("click", () => picked() && stageRuleChange(withoutPick(currentTerm(), picked())));
 pickButtons.copy.addEventListener("click", () => void copyPython());
+// Compare without rule: two refits in Python, and a dialog that goes with the model it is about.
+const costDialog = document.getElementById("costDialog");
+const costBody = document.getElementById("costBody");
+const comparison = costReader((request) => editorClient.postJSON("/rule_cost", request), (state, reply) => {
+  if (state === "closed") costDialog.close();
+  else if (state === "shown") showCost(costBody, reply);
+  else {
+    costBody.textContent = "Refitting with the rule and without it…";
+    costDialog.showModal();
+  }
+});
+pickButtons.cost.addEventListener("click", () => {
+  if (!offered(pickButtons.cost)) return;
+  const { index } = picked();
+  const { model_revision, in_force } = store.getState().remote.snapshot;
+  document.getElementById("costRule").textContent = `${selectedTerm()}: ${currentTerm().marks.rules.find((rule) => rule.index === index)?.text ?? "the picked rule"}`;
+  void comparison.ask({ term: selectedTerm(), index, model_revision, in_force });
+});
+document.getElementById("costClose").addEventListener("click", comparison.close);
+// A close event is told late: one from an earlier opening leaves the dialog now open.
+costDialog.addEventListener("close", () => { if (!costDialog.open) comparison.close(); });
+store.subscribe((state) => state.remote.snapshot?.in_force, comparison.close);
 for (const label of ruleNumbers) {
   label.lastElementChild.addEventListener("change", () => {
     const numbers = ruleNumbers.filter((each) => !each.hidden).map(({ lastElementChild: box }) => (box.value === "" ? null : Number(box.value)));

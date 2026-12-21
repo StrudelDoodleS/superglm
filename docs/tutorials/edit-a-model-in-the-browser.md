@@ -469,6 +469,25 @@ they are disabled, with the reason on hover:
 The summary, the Python `summary()` and the workbook note that shaped ranges were chosen in the
 editor from this data. Tests are conditional on them, so judge them on validation deviance.
 
+## Compare a Fitted Rule
+
+Pick a solid rule bracket and choose **Compare without rule**. The editor refits
+the model twice in private on the same data: once as it is, and once without the
+picked rule. Every other rule and setting stays. Neither fit replaces your model
+or adds an undo step. Refit waiting changes and undo hand edits first.
+
+**Change** is the model without the rule less the model with it. A training
+deviance change of −12 means the fit is 12 better on the training rows without
+the rule. Read the validation deviance too when you gave validation data. For
+SuperLSS the score is −2 log likelihood. The degrees of freedom are the whole
+model's.
+
+The second table says how far the predicted means move on the same rows. The
+largest move and the largest % move can be on different rows. The last column
+sums the sample weights of the rows whose mean moves by more than 1%, or counts
+the rows when there are no weights. On a distributional model a rule on the
+scale can change the likelihood while the means barely move.
+
 ## Move the Knots
 
 The knots of a spline are the points where its pieces join. The **Knots** tool moves them, adds

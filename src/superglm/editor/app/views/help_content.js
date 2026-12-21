@@ -106,6 +106,7 @@ const RULE_ROW_HELP = {
   rule_found: RULE("Found", "the fit finds the picked end, between the ends beside it. Ends at one position move together."),
   rule_pinned: RULE("Pinned", "the picked place stays where the last fit put it, or in the middle of its search."),
   rule_off: RULE("Take off", "the picked rule, jump or kink comes off. Delete does the same."),
+  rule_cost: Object.freeze({ title: "Compare without rule", body: "Refit twice in private, with this rule and without it, and compare the fits and their predictions. Your model stays as it is." }),
   rule_copy: Object.freeze({ title: "Copy Python", body: "Copy the term's declaration, as Python. Ctrl or Cmd+C does the same while a rule is picked." })
 };
 

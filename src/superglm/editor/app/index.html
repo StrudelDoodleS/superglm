@@ -597,6 +597,8 @@
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="rule-icon-place" d="m12 7 5 5-5 5-5-5z"></path></svg></button>
         <button class="selection-item" data-pick="off" data-help-operation="rule_off" type="button" aria-label="Take off">
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+        <button class="selection-item" data-pick="cost" data-help-operation="rule_cost" type="button" aria-label="Compare without rule">
+          <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M7 17v-6h4v6zM15 17V5h4v12z"></path></svg></button>
         <button class="selection-item" data-pick="copy" data-help-operation="rule_copy" type="button" aria-label="Copy Python">
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v11H9z"></path><path d="M15 9V4H5v11h4"></path></svg></button>
         <label class="rule-number" data-number="0" hidden><span></span><input type="number" step="any"></label>
@@ -925,6 +927,17 @@
     </div>
   </section>
   </div>
+
+  <dialog id="costDialog" class="profile-dialog" aria-labelledby="costTitle">
+    <div class="profile-dialog-head">
+      <div>
+        <h2 id="costTitle">Compare without rule</h2>
+        <p id="costRule"></p>
+      </div>
+      <button id="costClose" type="button" aria-label="Close rule comparison">Close</button>
+    </div>
+    <div id="costBody" role="status"></div>
+  </dialog>
 
   <dialog id="profileDialog" class="profile-dialog" aria-labelledby="profileDialogTitle">
     <div class="profile-dialog-head">

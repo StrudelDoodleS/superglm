@@ -744,6 +744,7 @@ def _requests(key: str) -> dict[str, tuple[str, str, dict | None]]:
         "/summary": ("post", {"source": "in_force"}),
         "/report": ("post", {"report": "validation"}),
         "/export_file": ("post", {"format": "xlsx", "directory": "."}),
+        "/rule_cost": ("post", {"term": key, "index": 0}),
         "/free_levels": ("post", {"term": key}),
         "/unsmoothed": ("post", {"term": "body.mean:age"}),
         "/rating_table": ("post", {"term": key}),
@@ -789,6 +790,7 @@ _ROUTE_STATUS = {
     "/summary": 200,
     "/report": 200,
     "/export_file": 400,
+    "/rule_cost": 400,
     "/free_levels": 400,
     "/unsmoothed": 400,
     "/rating_table": 400,
@@ -813,6 +815,7 @@ _ROUTE_STATUS = {
 #: The tool whose sentence each refusing route answers with on a splice.
 _ROUTE_REFUSAL = {
     "/export_file": "export_xlsx",
+    "/rule_cost": "refit",
     "/free_levels": "free_levels",
     "/unsmoothed": "unsmoothed",
     "/rating_table": "rating_table",

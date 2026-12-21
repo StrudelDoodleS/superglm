@@ -180,6 +180,19 @@ def create_editor_app(widget: Any) -> FastAPI:
             )
         )
 
+    @app.post("/rule_cost")
+    def rule_cost(payload: dict[str, Any] = Body(default_factory=dict)) -> Response:
+        return _guarded_json(
+            lambda: widget._rule_cost(
+                str(_required(payload, "term")),
+                _int(_required(payload, "index"), "index"),
+                model_revision=_optional_int(payload.get("model_revision"), "model_revision"),
+                request_sequence=_optional_int(payload.get("request_sequence"), "request_sequence"),
+                in_force=_optional_text(payload.get("in_force"), "in_force"),
+            ),
+            response_metadata=_evidence_metadata(payload),
+        )
+
     @app.post("/free_levels")
     def free_levels(payload: dict[str, Any] = Body(default_factory=dict)) -> Response:
         return _guarded_json(lambda: widget._free_level_comparison(str(_required(payload, "term"))))
