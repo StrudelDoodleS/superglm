@@ -29,8 +29,9 @@ import {
   riskScales,
   sampleLaw
 } from "../../src/superglm/editor/app/views/risk_panel.js";
-import { driversModel, parameterValue } from "../../src/superglm/editor/app/views/risk_drivers.js";
-import { countReach } from "../../src/superglm/editor/app/views/risk_counts.js";
+import { driversModel } from "../../src/superglm/editor/app/views/risk_drivers.js";
+import { countReach, nbCountLaw } from "../../src/superglm/editor/app/views/risk_counts.js";
+import { TABLE_PROBABILITY_MIN } from "../../src/superglm/editor/app/distribution/tabulated.js";
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').RiskProfiles} RiskProfiles */
 import { lawOf } from "../../src/superglm/editor/app/distribution/families.js";
 import { nbPmf, nbSf } from "../../src/superglm/editor/app/distribution/math.js";
@@ -52,6 +53,32 @@ import { installRiskDom, shownWords } from "./risk_dom.js";
 /** @typedef {import('../../src/superglm/editor/app/views/distribution_panel.js').LineState} LineState */
 
 const LOG = /** @type {const} */ ({ kind: "log" });
+/** @typedef {{mean: number | "infinite" | null, spread: number | "infinite" | null}} Moments */
+
+/**
+ * The reply with every risk's and the reference risk's natural parameters and moments, as the
+ * server sends them, worked out here from their predictors.
+ * @param {any} given a reply without them @param {(eta: number[]) => number[]} natural
+ * @param {(theta: number[]) => Moments} moments
+ * @returns {RiskResponse}
+ */
+function described(given, natural, moments) {
+  /** @param {{fitted: number[], edited: number[]}} eta */
+  const of = (eta) => {
+    const theta = { fitted: natural(eta.fitted), edited: natural(eta.edited) };
+    return { natural: theta, moments: { fitted: moments(theta.fitted), edited: moments(theta.edited) } };
+  };
+  return {
+    ...given,
+    reference: { fitted: given.reference.fitted, edited: given.reference.edited, ...of(given.reference) },
+    risks: given.risks.map((/** @type {any} */ risk) => ({ ...risk, ...of(risk.eta), law: risk.law ?? null })),
+  };
+}
+/** A gamma's natural parameters, the mean and the CV, and its moments. */
+const GAMMA = /** @type {const} */ ([
+  (/** @type {number[]} */ eta) => eta.map(Math.exp),
+  (/** @type {number[]} */ theta) => ({ mean: theta[0], spread: theta[1] }),
+]);
 /** @type {LineState} */
 const LINE = { mode: "amount", value: 1000, style: "percent" };
 
@@ -67,7 +94,7 @@ function reply({ fitted = [7, -0.5], edited = fitted, second } = {}) {
     const moved = [second.map((v, p) => v - fitted[p]), [0, 0]];
     risks.push({ values: { age: 22, region: "R4" }, eta: { fitted: second, edited: second }, effects: { fitted: moved, edited: moved } });
   }
-  return {
+  return described({
     family: "gamma",
     parameters: [
       { name: "mean", label: "Mean", role: "average", link: LOG },
@@ -81,8 +108,10 @@ function reply({ fitted = [7, -0.5], edited = fitted, second } = {}) {
     ],
     reference: { fitted, edited },
     risks,
-    amount_axis: { min_log10: 0, max_log10: 5, clipped_below: false }
-  };
+    atom: false,
+    amount_axis: { scale: "log10", min: 0, max: 5, clipped_below: false },
+    accuracy_note: null
+  }, ...GAMMA);
 }
 
 /** @param {number[]} eta the law the browser builds for these gamma predictors */
@@ -404,7 +433,7 @@ test("a percentile line at a column the table always has adds no second column",
  */
 function countsReply({ edited, second } = {}) {
   const base = reply({ fitted: [-3, LN2], edited: edited ?? [-3, LN2], second });
-  return {
+  return described({
     ...base,
     family: "negative_binomial",
     kind: "counts",
@@ -412,10 +441,14 @@ function countsReply({ edited, second } = {}) {
     amount_axis: null,
     parameters: [
       { name: "mean", label: "Mean", role: "average", link: LOG },
-      { name: "theta", label: "Overdispersion", role: "spread", link: LOG }
+      {
+        name: "theta", label: "Overdispersion", role: "spread", link: LOG,
+        display: { kind: "inverse_theta", link: "log" }, description: OVERDISPERSION,
+      }
     ]
-  };
+  }, (eta) => eta.map(Math.exp), (theta) => ({ mean: theta[0], spread: null }));
 }
+const OVERDISPERSION = "Overdispersion (1/θ): variance = mean + mean²/θ.";
 const LN2 = Math.log(2);
 
 test("a model of counts reads each risk's chance of a number of claims or more", () => {
@@ -425,8 +458,11 @@ test("a model of counts reads each risk's chance of a number of claims or more",
 
   assert.equal(model.empty, null);
   assert.deepEqual(model.curves, []);
-  assert.deepEqual(model.counts?.map((curve) => [curve.id, curve.inForce, curve.original]), [["a", a, null], ["b", b, null]]);
+  assert.deepEqual(model.counts?.map((curve) => [curve.id, curve.inForce?.mean, curve.inForce?.pmf(2), curve.original]), [
+    ["a", a.mean, nbPmf(2, a.mean, a.theta), null], ["b", b.mean, nbPmf(2, b.mean, b.theta), null],
+  ]);
   assert.deepEqual(model.table.columns.map((column) => column.label), ["Mean", "No claim", "1 or more", "2 or more", "3 or more", "Overdispersion"]);
+  assert.equal(model.table.columns[5].title, OVERDISPERSION);
   assert.equal(model.table.unit, null);
   assert.equal(cells.A.Mean, Math.exp(-3).toPrecision(3));
   assert.equal(cells.B["No claim"], `${(100 * nbPmf(0, b.mean, b.theta)).toFixed(1)}%`);
@@ -440,17 +476,19 @@ test("a model of counts reads each risk's chance of a number of claims or more",
 test("an edited model of counts is read beside the original, and in 1 in N where asked", () => {
   const model = riskModel(countsReply({ edited: [-3, 0] }), { ...LINE, style: "one_in" });
   assert.deepEqual(model.table.rows.map((row) => row.label), ["A, original", "A", "Edited ÷ original"]);
-  assert.deepEqual(model.counts?.[0].original, { mean: Math.exp(-3), theta: 2 });
+  const original = model.counts?.[0].original;
+  assert.equal(original?.mean, Math.exp(-3));
+  assert.equal(original?.sf(1), nbSf(1, Math.exp(-3), 2));
   assert.match(tableCells(model).A["1 or more"], /^1 in /);
 });
 
 test("the count plot reaches the last count some risk gives a chance above its floor, within its limits", () => {
-  const rare = { mean: 0.05, theta: 1 };
+  const rare = nbCountLaw(0.05, 1);
   assert.equal(countReach([rare], -4), 3);
-  const common = { mean: 1.5, theta: 1 };
+  const common = nbCountLaw(1.5, 1);
   const reach = countReach([rare, common], -4);
-  assert.ok(reach > 3 && nbPmf(reach, common.mean, common.theta) >= 1e-4);
-  assert.ok(reach === 12 || nbPmf(reach + 1, common.mean, common.theta) < 1e-4);
+  assert.ok(reach > 3 && common.pmf(reach) >= 1e-4);
+  assert.ok(reach === 12 || common.pmf(reach + 1) < 1e-4);
 });
 
 test("predictors the browser cannot compute say why instead of drawing", () => {
@@ -465,30 +503,31 @@ test("the plots span the risks' first percentile to their 1 in 10,000 amount, on
   const low = Math.min(...laws.map((law) => Math.log10(law.quantile(0.01))));
   const high = Math.max(...laws.map((law) => Math.log10(law.quantile(0.9999))));
 
-  assert.ok(axis.min_log10 <= Math.max(low, 0) && Math.max(low, 0) - axis.min_log10 < 0.25);
-  assert.ok(axis.max_log10 >= high && axis.max_log10 - high < 0.25);
-  assert.equal((axis.min_log10 * 4) % 1, 0);
-  assert.deepEqual(plotAxis(model.curves, { min_log10: 2.5, max_log10: 5, clipped_below: true }).min_log10, 2.5);
+  assert.equal(axis.scale, "log10");
+  assert.ok(axis.min <= Math.max(low, 0) && Math.max(low, 0) - axis.min < 0.25);
+  assert.ok(axis.max >= high && axis.max - high < 0.25);
+  assert.equal((axis.min * 4) % 1, 0);
+  assert.deepEqual(plotAxis(model.curves, { scale: "log10", min: 2.5, max: 5, clipped_below: true }).min, 2.5);
 });
 
 test("a wide decade is labelled at 1, 2 and 5, and a narrow one at the decades alone", () => {
-  const axis = { min_log10: 2, max_log10: 4, clipped_below: false };
+  const axis = /** @type {const} */ ({ scale: "log10", min: 2, max: 4, clipped_below: false });
 
   assert.deepEqual(amountTicks(axis, 600, "€").map((tick) => tick.label), ["€100", "€200", "€500", "€1k", "€2k", "€5k", "€10k"]);
   assert.deepEqual(amountTicks(axis, 200, "€").map((tick) => tick.label), ["€100", "€1k", "€10k"]);
 });
 
 test("a sampled law's chance falls as the amount rises and its density integrates to one", () => {
-  const axis = { min_log10: -2, max_log10: 6, clipped_below: false };
-  const { l, density, chance } = sampleLaw(gamma([7, -0.5]), axis, 800);
-  const step = l[1] - l[0];
+  const axis = /** @type {const} */ ({ scale: "log10", min: -2, max: 6, clipped_below: false });
+  const { t, density, chance } = sampleLaw(gamma([7, -0.5]), axis, 800);
+  const step = t[1] - t[0];
 
   assert.ok(chance.every((value, i) => i === 0 || value <= chance[i - 1]));
   assert.ok(Math.abs(density.reduce((sum, value) => sum + value * step, 0) - 1) < 1e-3);
 });
 
 test("a press on the plots sets the line to the amount, or to the chance on the lower plot", () => {
-  const axis = { min_log10: 2, max_log10: 4, clipped_below: false };
+  const axis = /** @type {const} */ ({ scale: "log10", min: 2, max: 4, clipped_below: false });
   const layout = riskLayout(600);
   const scales = riskScales(axis, layout, 1);
 
@@ -516,6 +555,164 @@ test("the line starts near risk A's 95th percentile where the panel has none", (
 });
 
 // ---------------------------------------------------------------------------------------------
+// Every family: laws from the payload, moments from the server, a linear axis
+
+/** A log-normal's CV, sqrt(exp(sigma^2) - 1), from its mean and sigma. */
+const LOGNORMAL_MOMENTS = (/** @type {number[]} */ [mean, sigma]) => ({ mean, spread: Math.sqrt(Math.expm1(sigma * sigma)) });
+const U_LIMIT = Math.log((1 - 1e-6) / 1e-6);
+const KNOTS = Array.from({ length: 29 }, (_, i) => -U_LIMIT + (2 * U_LIMIT * i) / 28);
+
+/**
+ * A law table whose axis coordinate is a + b u: exactly a log-logistic on log10 (a = log10 of its
+ * median, b = 1 / (beta ln 10)) and a logistic on linear (a its location, b its scale).
+ * @param {number} a @param {number} b
+ */
+const straightTable = (a, b) => ({
+  zero: 0, mean: null, u: KNOTS, t: KNOTS.map((u) => a + b * u), slope: KNOTS.map(() => b), error: 0, unchecked: 0,
+});
+
+/**
+ * A reply of a family the browser has no maths for: each risk's law is the table given, and its
+ * natural parameters and moments are as given.
+ * @param {{scale: "log10" | "linear", tables: Array<{fitted: object, edited: object | null}>, moments: Moments[],
+ *   natural?: number[][]}} given
+ * @returns {RiskResponse}
+ */
+function tabulatedReply({ scale, tables, moments, natural }) {
+  const base = reply({ second: tables.length > 1 ? [6.4, 0.1] : undefined });
+  return {
+    ...base,
+    family: null,
+    parameters: [
+      { name: "scale", label: "Scale", role: "average", link: LOG },
+      { name: "shape", label: "Shape", role: "spread", link: LOG }
+    ],
+    amount_axis: scale === "log10"
+      ? { scale, min: 0, max: 5, clipped_below: false }
+      : { scale, min: -800, max: 800, clipped_below: false },
+    risks: base.risks.map((risk, i) => ({
+      ...risk,
+      natural: { fitted: natural?.[i] ?? [1, 1], edited: natural?.[i] ?? [1, 1] },
+      moments: { fitted: moments[i], edited: moments[i] },
+      law: /** @type {any} */ (tables[i]),
+    })),
+  };
+}
+
+test("a tabulated risk reads its law from the payload", () => {
+  // A log-logistic with median 1,000 and beta 2: its quantile is 1000 (p / (1 - p))^(1/2).
+  const b = 1 / (2 * Math.LN10);
+  const model = riskModel(tabulatedReply({
+    scale: "log10", tables: [{ fitted: straightTable(3, b), edited: null }], moments: [{ mean: 1571, spread: "infinite" }],
+  }), LINE);
+  const law = model.curves[0].law;
+  assert.ok(Math.abs(law.quantile(0.9) / (1000 * 3) - 1) < 1e-9);
+  assert.ok(Math.abs(law.sf(1000) - 0.5) < 1e-9);
+  const cells = tableCells(model).A;
+  assert.equal(cells.Median, "1,000");
+  assert.equal(cells["99th"], NUMBER.format(1000 * Math.sqrt(99)));
+  assert.equal(cells["Above 1,000"], "50.0%");
+  assert.equal(cells.Mean, "1,570");
+  assert.equal(model.axis?.scale, "log10");
+  // A table spans one in a million either way, and a percentile line is pinned inside it.
+  const pinned = riskModel(tabulatedReply({
+    scale: "log10", tables: [{ fitted: straightTable(3, b), edited: null }], moments: [{ mean: 1571, spread: 1 }],
+  }), { mode: "percentile", value: 1 - 1e-8, style: "percent" });
+  assert.equal(pinned.line.p, 1 - TABLE_PROBABILITY_MIN);
+  assert.match(String(pinned.line.hint), /from the 0\.0001[a-z]+ to the 99\.9999th/);
+  assert.equal(tableCells(pinned).A[pinned.table.columns[5].label], NUMBER.format(1000 * Math.sqrt(1 / TABLE_PROBABILITY_MIN - 1)));
+  // The line the tab opens with is near the 95th percentile, read from the table.
+  const opened = tabulatedReply({ scale: "log10", tables: [{ fitted: straightTable(3, b), edited: null }], moments: [{ mean: 1571, spread: 1 }] });
+  assert.equal(defaultRiskLine(opened).value, Number((1000 * Math.sqrt(19)).toPrecision(1)));
+});
+
+test("the CV column reads the server's moments", () => {
+  // A log-normal at sigma 0.6: the CV is sqrt(exp(0.36) - 1), not sigma.
+  const floored = /** @type {const} */ ({ kind: "floored_log", floor: 0.01 });
+  const lognormal = described({
+    ...reply({ fitted: [7, Math.log(0.59)] }),
+    family: "lognormal_mean",
+    parameters: [
+      { name: "mean", label: "Mean", role: "average", link: LOG },
+      { name: "scale", label: "CV", role: "spread", link: floored, value_label: "σ" }
+    ],
+  }, (e) => [Math.exp(e[0]), 0.01 + Math.exp(e[1])], LOGNORMAL_MOMENTS);
+  const cells = tableCells(riskModel(lognormal, LINE)).A;
+  assert.equal(cells.CV, "0.658");
+  // A gamma's CV is whatever the server says it is, as is its mean.
+  const told = reply();
+  told.risks[0].moments = { fitted: { mean: 12345, spread: 0.25 }, edited: { mean: 12345, spread: 0.25 } };
+  assert.deepEqual([tableCells(riskModel(told, LINE)).A.Mean, tableCells(riskModel(told, LINE)).A.CV], ["12,300", "0.250"]);
+});
+
+test("a real-line risk heads its spread SD", () => {
+  // A logistic with location -20 and scale 50.
+  const model = riskModel(tabulatedReply({
+    scale: "linear", tables: [{ fitted: straightTable(-20, 50), edited: null }], moments: [{ mean: -20, spread: 90.7 }],
+  }), { mode: "amount", value: -20, style: "percent" });
+  const sd = model.table.columns[model.table.columns.length - 1];
+  assert.deepEqual([sd.label, sd.title], ["SD", "The standard deviation."]);
+  assert.ok(!model.table.columns.some((column) => column.label === "No claim"));
+  const cells = tableCells(model).A;
+  assert.deepEqual([cells.Mean, cells.Median, cells.SD, cells["Above −20"]], ["−20", "−20", "90.7", "50.0%"]);
+  assert.equal(cells["90th"], NUMBER.format(-20 + 50 * Math.log(9)));
+  // The plots span the 1 in 10,000 amount either way, on round steps of the linear axis.
+  const axis = /** @type {NonNullable<typeof model.axis>} */ (model.axis);
+  const tail = 50 * Math.log(9999);
+  assert.equal(axis.scale, "linear");
+  assert.ok(axis.min <= -20 - tail && axis.max >= -20 + tail && axis.max - axis.min < 2.5 * tail);
+  assert.ok(model.line.t === -20);
+  const sampled = sampleLaw(model.curves[0].law, axis, 2000);
+  const step = sampled.t[1] - sampled.t[0];
+  assert.ok(Math.abs(sampled.density.reduce((sum, d) => sum + d * step, 0) - 1) < 1e-3);
+  const ticks = amountTicks(axis, 600, null);
+  assert.ok(ticks.some((tick) => tick.label.startsWith("−")) && ticks.some((tick) => tick.t === 0));
+  assert.equal(lineAt(axis, riskLayout(600), { mode: "amount", value: 0, style: "percent" }, riskScales(axis, riskLayout(600), 1).x(-123.4), 40)?.value, -123);
+});
+
+test("infinite moments print as infinity, and unknown ones as a dash", () => {
+  const b = 1 / (2 * Math.LN10);
+  const model = riskModel(tabulatedReply({
+    scale: "log10",
+    tables: [{ fitted: straightTable(3, b), edited: null }, { fitted: straightTable(3.2, b), edited: null }],
+    moments: [{ mean: "infinite", spread: "infinite" }, { mean: null, spread: null }],
+  }), LINE);
+  const cells = tableCells(model);
+  assert.deepEqual([cells.A.Mean, cells.A.CV, cells.B.Mean, cells.B.CV], ["∞", "∞", "—", "—"]);
+  assert.deepEqual([cells["B ÷ A"].Mean, cells["B ÷ A"].CV], ["", ""]);
+});
+
+test("an off-path count family draws its tabulated bars", () => {
+  // A Poisson with mean 0.5 that the browser has no maths for.
+  const pmf = Array.from({ length: 14 }, (_, k) => Math.exp(-0.5) * 0.5 ** k / [1, 1, 2, 6, 24, 120, 720, 5040, 40320, 362880, 3628800, 39916800, 479001600, 6227020800][k]);
+  const sf = pmf.map((_, k) => 1 - pmf.slice(0, k).reduce((sum, p) => sum + p, 0));
+  const base = countsReply({ second: [-2, 0] });
+  const counts = /** @type {RiskResponse} */ ({
+    ...base,
+    family: null,
+    parameters: [
+      { name: "rate", label: "Rate", role: "average", link: LOG },
+      { name: "inflation", label: "Excess zeros", role: "spread", link: { kind: "logit" }, description: "The share of extra zeros." }
+    ],
+    risks: [
+      { ...base.risks[0], natural: { fitted: [0.5, 0.1], edited: [0.5, 0.1] },
+        moments: { fitted: { mean: 0.5, spread: null }, edited: { mean: 0.5, spread: null } }, law: { fitted: { pmf, sf }, edited: null } },
+      // Far from the training data: no parameters, no law.
+      { ...base.risks[1], natural: { fitted: null, edited: null },
+        moments: { fitted: null, edited: null }, law: { fitted: { pmf: [], sf: [] }, edited: null } },
+    ],
+  });
+  const model = riskModel(counts, { ...LINE, style: "percent" });
+  assert.deepEqual(model.table.columns.map((column) => [column.label, column.title]).slice(5), [["Excess zeros", "The share of extra zeros."]]);
+  const cells = tableCells(model);
+  assert.deepEqual(Object.values(cells.A), ["0.500", `${(100 * pmf[0]).toFixed(1)}%`, `${(100 * sf[1]).toFixed(1)}%`, `${(100 * sf[2]).toFixed(1)}%`, `${(100 * sf[3]).toFixed(1)}%`, "0.100"]);
+  assert.deepEqual(Object.values(cells.B), ["—", "—", "—", "—", "—", "—"]);
+  assert.equal(model.counts?.[0].inForce?.pmf(2), pmf[2]);
+  assert.equal(model.counts?.[1].inForce, null);
+  assert.equal(countReach([/** @type {NonNullable<typeof model.counts>} */ (model.counts)[0].inForce].flatMap((law) => (law ? [law] : [])), -4), 5);
+});
+
+// ---------------------------------------------------------------------------------------------
 // The walk from the starting risk
 
 const BASE = [7, -0.5];
@@ -531,7 +728,7 @@ const LN = Math.log;
 function walked(risks) {
   /** @param {number[][]} moves @param {number[]} joint */
   const sum = (moves, joint) => BASE.map((v, p) => v + moves[0][p] + moves[1][p] + joint[p]);
-  return {
+  return described({
     ...reply(),
     reference: { fitted: BASE, edited: BASE },
     risks: risks.map(({ values, fitted, edited = fitted, joint = [0, 0] }) => ({
@@ -539,7 +736,7 @@ function walked(risks) {
       eta: { fitted: sum(fitted, joint), edited: sum(edited, joint) },
       effects: { fitted, edited }
     }))
-  };
+  }, ...GAMMA);
 }
 
 test("the first risk is walked from the reference risk, a feature at a time", () => {
@@ -678,7 +875,6 @@ test("theta is read as the overdispersion 1/theta, and a log-normal's scale as i
     ],
     features: [{ ...reply().features[0], terms: { mean: "mean:age", theta: "theta:age" } }, reply().features[1]]
   });
-  assert.equal(parameterValue(counts, 1, LN(4)), 0.25);
   // Doubling theta halves the overdispersion.
   const step = driversModel(counts).rows[0].steps[1];
   assert.deepEqual([step.text, step.move], ["×0.500", -LN(2)]);
@@ -694,22 +890,44 @@ test("theta is read as the overdispersion 1/theta, and a log-normal's scale as i
   });
   // A log-normal's walk is in sigma, the quantity its steps multiply above the floor, not in the
   // CV the table shows: a x2 step must read as x2 on the column it sits in.
-  assert.equal(parameterValue(lognormal, 1, -0.5), 0.01 + Math.exp(-0.5));
-  const moved = driversModel({
+  const moved = driversModel(described({
     ...lognormal,
     features: [{ ...reply().features[0], terms: { mean: "mean:age", scale: "scale:age" } }, reply().features[1]],
     risks: [{ ...lognormal.risks[0], eta: { fitted: [0, LN(2)], edited: [0, LN(2)] },
       effects: { fitted: [[0, LN(2)], [0, 0]], edited: [[0, LN(2)], [0, 0]] } }],
     reference: { fitted: [0, 0], edited: [0, 0] },
-  });
+  }, (e) => [Math.exp(e[0]), 0.01 + Math.exp(e[1])], LOGNORMAL_MOMENTS));
   assert.deepEqual(moved.columns, ["Mean", "σ"]);
   const [start, end] = [moved.start.values[1].text, moved.end.values[1].text];
   assert.deepEqual([moved.rows[0].steps[1].text, start, end], ["×2.00", "1.01", "2.01"]);
 });
 
-test("an additive parameter's step reads as the amount added, and an uninverted link leaves its value blank", () => {
+test("the walk reads natural values from the payload", () => {
+  // The predictors say nothing about the values shown: the server's natural parameters do.
   const base = walked([{ values: { age: 22, region: "R0" }, fitted: [[150, 0.2], [0, 0]] }]);
-  const gaussian = /** @type {RiskResponse} */ ({
+  const shown = /** @type {RiskResponse} */ ({
+    ...base,
+    family: null,
+    parameters: [
+      { name: "location", label: "Location", role: "average", link: { kind: "identity" }, display: { kind: "additive", link: "identity" } },
+      { name: "theta", label: "Overdispersion", role: "spread", link: { kind: "other" }, display: { kind: "inverse_theta", link: "log" } }
+    ],
+    features: [{ ...reply().features[0], terms: { location: "location:age", theta: "theta:age" } }, reply().features[1]],
+    amount_unit: null,
+    reference: { ...base.reference, natural: { fitted: [10, 4], edited: [10, 4] } },
+    risks: [{ ...base.risks[0], natural: { fitted: [-3, 2], edited: [-3, 2] } }],
+  });
+  const model = driversModel(shown);
+  assert.deepEqual(model.start.values.map((value) => value.text), ["10", "0.250"]);
+  assert.deepEqual(model.end.values.map((value) => value.text), ["−3", "0.500"]);
+  // A model whose parameters cannot be formed for a risk leaves its figures blank.
+  const far = driversModel({ ...shown, risks: [{ ...shown.risks[0], natural: { fitted: null, edited: null } }] });
+  assert.deepEqual(far.end.values, [{ text: "—", was: null }, { text: "—", was: null }]);
+});
+
+test("an additive parameter's step reads as the amount added, its value the server's", () => {
+  const base = walked([{ values: { age: 22, region: "R0" }, fitted: [[150, 0.2], [0, 0]] }]);
+  const gaussian = described({
     ...base,
     family: null,
     kind: "unavailable",
@@ -723,19 +941,17 @@ test("an additive parameter's step reads as the amount added, and an uninverted 
     reference: { fitted: [1000, 1], edited: [1000, 1] },
     risks: [{ ...base.risks[0], eta: { fitted: [1150, 1.2], edited: [1150, 1.2] },
       effects: { fitted: [[150, 0.2], [0, 0]], edited: [[150, 0.2], [0, 0]] } }]
-  });
-  assert.equal(parameterValue(gaussian, 0, 1150), 1150);
-  assert.ok(Number.isNaN(parameterValue(gaussian, 1, 1.2)));
+  }, (e) => [e[0], 1 / e[1]], () => ({ mean: null, spread: null }));
   const model = driversModel(gaussian);
   assert.deepEqual(model.rows[0].steps.map((step) => [step.text, step.move]), [["+150", 150], ["+0.200", 0.2]]);
-  assert.deepEqual(model.end.values.map((value) => value.text), ["€1,150", ""]);
+  assert.deepEqual(model.end.values.map((value) => value.text), ["€1,150", "0.833"]);
   // A full bar is a quarter of the parameter's own value, or its largest step where that is
   // larger: an amount added has no fixed unit, as a factor of x1.25 is.
   assert.deepEqual(model.reach, [0.25 * 1150, 0.25 * 1.2]);
   // A step of 3e-4 on an inverse link whose value is 1e-3 is most of a full bar, not none of it.
   const tiny = driversModel({
     ...gaussian,
-    reference: { fitted: [1000, 1e-3], edited: [1000, 1e-3] },
+    reference: { ...gaussian.reference, fitted: [1000, 1e-3], edited: [1000, 1e-3] },
     risks: [{ ...gaussian.risks[0], eta: { fitted: [1150, 1.3e-3], edited: [1150, 1.3e-3] },
       effects: { fitted: [[150, 3e-4], [0, 0]], edited: [[150, 3e-4], [0, 0]] } }]
   });
@@ -758,9 +974,10 @@ const WALLS = /** @type {const} */ ({ kind: "bounded_logit", lower: 1.05, upper:
 function tweedieReply(second) {
   const eta = [LN(100), LN(20), 0];
   const base = reply({ fitted: eta, second });
-  return {
+  return described({
     ...base,
     family: "tweedie",
+    atom: true,
     parameters: [
       { name: "mean", label: "Mean", role: "average", link: LOG },
       { name: "dispersion", label: "Dispersion", role: "spread", link: LOG },
@@ -775,8 +992,9 @@ function tweedieReply(second) {
       id: /** @type {const} */ (["a", "b"])[i],
       effects: { fitted: risk.effects.fitted.map((row) => [...row, 0].slice(0, 3)), edited: risk.effects.edited.map((row) => [...row, 0].slice(0, 3)) }
     })),
-    amount_axis: { min_log10: 0, max_log10: 4, clipped_below: false }
-  };
+    amount_axis: { scale: "log10", min: 0, max: 4, clipped_below: false }
+  }, (e) => [Math.exp(e[0]), Math.exp(e[1]), 1.05 + 0.9 / (1 + Math.exp(-e[2]))],
+  ([mean, dispersion, power]) => ({ mean, spread: Math.sqrt(dispersion * mean ** (power - 2)) }));
 }
 
 test("a Tweedie risk reads its chance of no claim, and its CV from mean, dispersion and power", () => {
@@ -791,9 +1009,8 @@ test("a Tweedie risk reads its chance of no claim, and its CV from mean, dispers
   assert.equal(cells["No claim"], `${(100 * law.zero).toFixed(1)}%`);
   // Variance = dispersion x mean^power, so CV = sqrt(20 x 100^-0.5).
   assert.equal(cells.CV, Math.sqrt(20 / 10).toFixed(2));
-  assert.equal(parameterValue(tweedieReply(), 2, 0), 1.5);
   // The plots start from the amounts above zero, and so does the line the tab opens with.
-  assert.ok(model.axis && model.axis.min_log10 >= 0);
+  assert.ok(model.axis && model.axis.min >= 0);
   const line = defaultRiskLine(tweedieReply());
   assert.equal(line.value, Number(law.quantile(law.zero + 0.95 * (1 - law.zero)).toPrecision(1)));
 });
@@ -810,11 +1027,11 @@ test("a Tweedie's walk has no column for its constant power", () => {
 });
 
 test("a Tweedie's curve is its density given a claim, so its area is one whatever its chance of a claim", () => {
-  const axis = { min_log10: -3, max_log10: 5, clipped_below: false };
+  const axis = /** @type {const} */ ({ scale: "log10", min: -3, max: 5, clipped_below: false });
   for (const eta of [[LN(100), LN(20), 0], [LN(400), LN(60), 0]]) {
     const law = lawOf("tweedie", eta, [LOG, LOG, WALLS]);
     const sampled = sampleLaw(law, axis, 4000);
-    const step = (axis.max_log10 - axis.min_log10) / 4000;
+    const step = (axis.max - axis.min) / 4000;
     const area = sampled.density.reduce((sum, d) => sum + d * step, 0);
     assert.ok(law.zero > 0.05 && law.zero < 0.95);
     assert.ok(Math.abs(area - 1) < 2e-3, `area ${area} at chance of zero ${law.zero}`);
@@ -863,7 +1080,7 @@ function spliceReply(splice, { two = false, edited, layer = null } = {}) {
       tail_links: splice.tail_links,
       exceedance_link: splice.exceedance_link,
     },
-    amount_axis: { min_log10: 0, max_log10: 6, clipped_below: false },
+    amount_axis: { scale: "log10", min: 0, max: 6, clipped_below: false },
     amount_unit: null,
     layer_check: layer,
   };
@@ -922,7 +1139,7 @@ test("a splice risk the session's edits moved is read beside the opened splice's
 });
 
 test("the threshold is marked on both plots at its amount, and the layer shaded on both", () => {
-  const axis = { min_log10: 1, max_log10: 6, clipped_below: false };
+  const axis = { scale: /** @type {const} */ ("log10"), min: 1, max: 6, clipped_below: false };
   const layout = riskLayout(640);
   const x = riskScales(axis, layout, 1).x;
   const places = spliceMarkPlaces({ threshold: 10_000, layer: { attachment: 20_000, end: 50_000 }, check: null, source: "" }, axis, layout);
@@ -1114,7 +1331,7 @@ test("the threshold is drawn on both plots even where every risk's amounts end s
   const u = LAYER.threshold;
   const law = /** @type {any} */ (riskModel(reply, LINE).curves[0].law);
   assert.ok(Math.log10(law.quantile(1 - 1e-4)) < Math.log10(u) - 0.25);
-  assert.ok(plotAxis([{ ...riskModel(reply, LINE).curves[0] }], { min_log10: 0, max_log10: 1, clipped_below: false }).max_log10 < Math.log10(u));
+  assert.ok(plotAxis([{ ...riskModel(reply, LINE).curves[0] }], { scale: "log10", min: 0, max: 1, clipped_below: false }).max < Math.log10(u));
   const { root } = drawSplice(t, reply);
   const marks = root.querySelectorAll('line[data-mark="threshold"]');
   assert.deepEqual(marks.map((/** @type {any} */ mark) => mark.getAttribute("data-plot")), ["density", "chance"]);
@@ -1125,12 +1342,12 @@ test("the threshold is drawn on both plots even where every risk's amounts end s
   }
   // The axis holds u at least a quarter decade inside either end, and is left alone where it already does.
   const { withThreshold } = riskPanel;
-  assert.deepEqual(withThreshold({ min_log10: 1, max_log10: 3.75, clipped_below: false }, 1e4),
-    { min_log10: 1, max_log10: 4.25, clipped_below: false });
-  assert.deepEqual(withThreshold({ min_log10: 4.5, max_log10: 7, clipped_below: false }, 1e4),
-    { min_log10: 3.75, max_log10: 7, clipped_below: false });
-  assert.deepEqual(withThreshold({ min_log10: 1, max_log10: 6, clipped_below: false }, 1e4),
-    { min_log10: 1, max_log10: 6, clipped_below: false });
+  assert.deepEqual(withThreshold({ scale: "log10", min: 1, max: 3.75, clipped_below: false }, 1e4),
+    { scale: "log10", min: 1, max: 4.25, clipped_below: false });
+  assert.deepEqual(withThreshold({ scale: "log10", min: 4.5, max: 7, clipped_below: false }, 1e4),
+    { scale: "log10", min: 3.75, max: 7, clipped_below: false });
+  assert.deepEqual(withThreshold({ scale: "log10", min: 1, max: 6, clipped_below: false }, 1e4),
+    { scale: "log10", min: 1, max: 6, clipped_below: false });
 });
 
 test("a splice's density is drawn up to the threshold from each side and never joined across it", (t) => {
@@ -1164,7 +1381,7 @@ test("a tail that falls away within a sliver of a grid step past u is sampled as
   // 0.014; the grid's step is 0.025. Joined straight to the next grid point the first drew an
   // area of 1.45 for a chance of 0.073.
   const u = 9500;
-  const axis = { min_log10: 2, max_log10: 6, clipped_below: false };
+  const axis = { scale: /** @type {const} */ ("log10"), min: 2, max: 6, clipped_below: false };
   for (const [shape, scale] of [-2, 0, 2].flatMap((s) => [[s, 12.243], [s, 300]])) {
     const law = splicedLaw({
       u,
@@ -1173,10 +1390,10 @@ test("a tail that falls away within a sliver of a grid step past u is sampled as
       tail: { eta: [Math.log(scale), shape], links: [{ kind: "log" }, { kind: "bounded_logit", lower: 0, upper: 1 }] },
       q: exceedanceChance(Math.log(0.073 / 0.927), { kind: "logit" }),
     });
-    const { l, density, cut } = sampleLaw(law, axis, 160, Math.log10(u));
+    const { t: l, density, cut } = sampleLaw(law, axis, 160, Math.log10(u));
     let area = 0;
     for (let i = /** @type {number} */ (cut) + 1; i < l.length; i++) area += 0.5 * (density[i] + density[i - 1]) * (l[i] - l[i - 1]);
-    const chance = law.sf(u) - law.sf(10 ** axis.max_log10);
+    const chance = law.sf(u) - law.sf(10 ** axis.max);
     // A line through samples of a falling, convex density lies above it: by 2% here, unseen.
     assert.ok(Math.abs(area / chance - 1) <= 0.05, `shape eta ${shape}, scale ${scale}: ${area} against ${chance}`);
   }

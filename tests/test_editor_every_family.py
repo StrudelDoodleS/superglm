@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import io
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +29,8 @@ from superglm.editor import edit
 from superglm.editor.cv import capture_cv_view, fold_log_curves, fold_term_items
 from superglm.editor.display import display_for
 from superglm.editor.free_levels import free_level_comparison
+from superglm.editor.lss.laws import TOLERANCE, draws_counts
+from superglm.editor.lss.panel import COUNTS_NOT_DRAWN
 from superglm.editor.payloads import session_payload
 from superglm.editor.unsmoothed import unsmoothed_job
 from tests._lss_editor_fixtures import (
@@ -184,6 +187,39 @@ def _job(widget, kind):
     return status
 
 
+def _assert_the_panel_draws(session, panel) -> None:
+    """A count family's panel says it is not drawn; any other draws, from tables off a fast path."""
+    json.dumps(panel, allow_nan=False)
+    assert panel["parameters"]
+    if draws_counts(session.model.family):
+        assert (panel["kind"], panel["empty_reason"]) == ("empty", COUNTS_NOT_DRAWN), panel
+        return
+    assert panel["kind"] in ("numeric", "levels"), panel["empty_reason"]
+    axis = panel["amount_axis"]
+    assert axis["min"] < axis["max"], axis
+    if panel["family"] is not None:
+        assert panel["laws"] is None
+        return
+    # The walk's edits are in force, so the edited model has tables of its own.
+    assert panel["laws"]["edited"] is not None
+    for which in ("fitted", "edited"):
+        for table in panel["laws"][which]["rows"]:
+            assert table["u"] and table["error"] <= TOLERANCE, table["error"]
+
+
+def _assert_the_risks_draw(risk) -> None:
+    json.dumps(risk, allow_nan=False)
+    assert risk["kind"] in ("risk", "counts"), risk["reason"]
+    assert (risk["amount_axis"] is not None) == (risk["kind"] == "risk")
+    for entry in [risk["reference"], *risk["risks"]]:
+        assert len(entry["natural"]["fitted"]) == len(risk["parameters"])
+        assert set(entry["moments"]) == {"fitted", "edited"}
+    for each in risk["risks"]:
+        assert (each["law"] is None) == (risk["family"] is not None)
+        if each["law"] is not None:
+            assert each["law"]["edited"] is not None
+
+
 def _walk(
     session, *, lss: bool, cv_rows=None, rating_tables: bool = True, shift: float = 0.05
 ) -> None:
@@ -224,10 +260,11 @@ def _walk(
         scores = train["metrics"]["edited"]
         assert np.isfinite(scores.get("log_score", scores.get("deviance"))), scores
         if lss:
-            column = "age"
-            assert widget._distribution(column)["parameters"]
+            for column in [column for column in ("age", "region") if column in X.columns]:
+                _assert_the_panel_draws(session, widget._distribution(column))
+            _assert_the_risks_draw(widget._risk([{}, {"age": 30.0}]))
             row = widget._risk_row(None)
-            assert column in row["values"]
+            assert "age" in row["values"]
         for key in session.terms if rating_tables else ():
             if display_for(session.model, key).to_payload() == LOG_RELATIVITY:
                 table = widget._rating_table(key)

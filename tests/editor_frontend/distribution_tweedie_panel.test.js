@@ -24,7 +24,7 @@ const LOG = { kind: "log" };
 const WALLS = { kind: "bounded_logit", lower: 1.05, upper: 1.95 };
 const AMOUNT = { mode: "amount", value: 2000, style: "percent" };
 const percentile = (value) => ({ mode: "percentile", value, style: "percent" });
-const AXIS = { min_log10: -1, max_log10: 5, clipped_below: false };
+const AXIS = { scale: "log10", min: -1, max: 5, clipped_below: false };
 const PARAMETERS = [
   { name: "mean", label: "Mean", role: "average", link: LOG },
   { name: "dispersion", label: "Dispersion", role: "spread", link: LOG },
@@ -101,7 +101,7 @@ test("the law helpers take a payload-like object for every continuous family", (
   const { law, spreadPinned } = clampedLaw(tweedie, inputs, etaOf(50, 0.95));
   assert.equal(spreadPinned, false);
   close(law.zero, 0.95, 1e-9);
-  assert.equal(lineModel(tweedie, AMOUNT).log10, Math.log10(AMOUNT.value));
+  assert.equal(lineModel(tweedie, AMOUNT).t, Math.log10(AMOUNT.value));
 
   const pair = (family, spread) => ({
     family,
@@ -205,14 +205,14 @@ test("the default line is a decade of the amounts when the middle row is mostly 
   const decade = 10 ** Math.round(Math.log10(expected));
   // The decade is the axis's top edge, where no tail past the line would be drawn and the slider
   // could not move right: the line starts at the round amount just inside it.
-  assert.equal(decade, 10 ** AXIS.max_log10);
-  assert.equal(value, 5 * 10 ** (AXIS.max_log10 - 1));
+  assert.equal(decade, 10 ** AXIS.max);
+  assert.equal(value, 5 * 10 ** (AXIS.max - 1));
   // With the middle row's 95th percentile above zero it is that decade, as for the other families.
   const usual = tweediePanel();
   const row = lawOf("tweedie", usual.eta.edited.rows[1], [LOG, LOG, WALLS]);
   const usualDecade = 10 ** Math.round(Math.log10(row.quantile(0.95)));
   assert.equal(defaultLineState(usual).value, amountInsideAxis(usualDecade, AXIS));
-  assert.ok(Math.log10(defaultLineState(usual).value) < AXIS.max_log10);
+  assert.ok(Math.log10(defaultLineState(usual).value) < AXIS.max);
 });
 
 test("a row whose predictors leave the law's range makes the guarded model a message", () => {

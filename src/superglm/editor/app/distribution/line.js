@@ -6,20 +6,25 @@
  * The line is either an amount or a percentile. A typed percentile or amount is recognised in
  * either mode; only a bare number follows the mode the panel is in.
  *
- * Grammar, after lower-casing and removing whitespace and commas, then the unit as a leading or
- * trailing token, then one currency symbol (`€`, `£`, `$`) at each end:
+ * Grammar, after lower-casing, removing whitespace and commas and writing a minus sign `−` as `-`,
+ * then, for a signed amount, one leading `-` before or after the unit or symbol, then the unit as a
+ * leading or trailing token, then one currency symbol (`€`, `£`, `$`) at each end:
  *  - `1inN`          the percentile p = 1 - 1/N, written (N - 1) / N so that it is rounded once;
  *  - `v` + `st|nd|rd|th|%|pct`   the percentile p = v / 100;
  *  - `v` + `k|m`     the amount v * 1e3 or v * 1e6;
- *  - `v`             an amount if a currency symbol or the unit was removed, otherwise per mode.
+ *  - `v`             an amount if a currency symbol, the unit or a sign was removed, otherwise
+ *                    per mode.
  * The unit is matched before the symbols so that a unit made of letters and a symbol (`US$`, `R$`)
  * is found, and neither is removed from the middle of the text, so `2€5` is not 25.
- * An amount must be positive and finite, and p must lie strictly between 0 and 1.
+ * An amount must be finite, and positive unless it is signed: on a linear axis it may be zero or
+ * negative. p must lie strictly between 0 and 1, and a percentile refuses a sign.
  */
+
+import { niceTicks } from "../chart/fan.js";
 
 /** @typedef {"amount" | "percentile"} LineMode */
 /** @typedef {{ok: true, mode: LineMode, value: number} | {ok: false, hint: string}} LineParse */
-/** @typedef {{min_log10: number, max_log10: number}} AmountAxis */
+/** @typedef {import('../chart/amount_axis.js').AmountAxis} AmountAxis */
 
 const HINT = "Type an amount such as 25k or a percentile such as 99.5th or 1 in 200.";
 const ONE_IN_N_HINT = "Type N as a number above 1, such as 200 or 10k.";
@@ -28,6 +33,7 @@ const ONE_IN = new RegExp(`^1in${NUMBER}$`);
 const PERCENTILE = new RegExp(`^${NUMBER}(st|nd|rd|th|%|pct)$`);
 const AMOUNT = new RegExp(`^${NUMBER}([km]?)$`);
 const EDGE_CURRENCY_SYMBOLS = /^[€£$]|[€£$]$/g;
+const MINUS = "−";
 /** @type {Record<string, number>} */
 const AMOUNT_SCALE = { "": 1, k: 1e3, m: 1e6 };
 
@@ -51,10 +57,18 @@ const asPercentile = (p) =>
 
 /**
  * @param {number} v
+ * @param {boolean} [signed] zero and negative amounts are allowed
  * @returns {LineParse}
  */
-const asAmount = (v) =>
-  v > 0 && Number.isFinite(v) ? { ok: true, mode: "amount", value: v } : refused();
+const asAmount = (v, signed = false) =>
+  (signed || v > 0) && Number.isFinite(v) ? { ok: true, mode: "amount", value: v + 0 } : refused();
+
+/**
+ * The text without one leading "-", and whether it had one.
+ * @param {string} text
+ * @returns {[string, boolean]}
+ */
+const unsigned = (text) => (text.startsWith("-") ? [text.slice(1), true] : [text, false]);
 
 /**
  * Removes the unit when it opens or closes the text, and nowhere else.
@@ -73,27 +87,33 @@ function withoutEdgeUnit(text, unit) {
  * @param {string} raw
  * @param {LineMode} mode  what a bare number means
  * @param {string | null} unit  the panel's amount unit, read like a currency symbol
+ * @param {boolean} [signed]  an amount may carry a sign and be zero or negative, as on a linear axis
  * @returns {LineParse}
  */
-export function parseLine(raw, mode, unit) {
-  const typed = raw.toLowerCase().replace(/[\s,]/g, "");
+export function parseLine(raw, mode, unit, signed = false) {
+  const typed = raw.toLowerCase().replace(/[\s,]/g, "").replaceAll(MINUS, "-");
   const bareUnit = unit ? unit.toLowerCase().replace(/[\s,]/g, "") : "";
-  const text = withoutEdgeUnit(typed, bareUnit).replace(EDGE_CURRENCY_SYMBOLS, "");
+  // One sign, before the unit or symbol ("-£50") or after it ("£-50").
+  const [outer, signedOutside] = signed ? unsigned(typed) : [typed, false];
+  const stripped = withoutEdgeUnit(outer, bareUnit).replace(EDGE_CURRENCY_SYMBOLS, "");
+  const [text, signedInside] = signed && !signedOutside ? unsigned(stripped) : [stripped, false];
+  const negative = signedOutside || signedInside;
   const markedAsAmount = text.length < typed.length;
 
   const oneIn = ONE_IN.exec(text);
   if (oneIn) {
     const n = Number(oneIn[1]);
-    return asPercentile((n - 1) / n);
+    return negative ? refused() : asPercentile((n - 1) / n);
   }
   const percentile = PERCENTILE.exec(text);
-  if (percentile) return asPercentile(Number(percentile[1]) / 100);
+  if (percentile) return negative ? refused() : asPercentile(Number(percentile[1]) / 100);
 
   const amount = AMOUNT.exec(text);
   if (!amount) return refused();
   const [, digits, suffix] = amount;
   if (suffix || markedAsAmount || mode === "amount") {
-    return asAmount(Number(digits) * AMOUNT_SCALE[suffix]);
+    const size = Number(digits) * AMOUNT_SCALE[suffix];
+    return asAmount(negative ? -size : size, signed);
   }
   return asPercentile(Number(digits) / 100);
 }
@@ -148,13 +168,15 @@ export function formatChance(p, style) {
 }
 
 /**
- * An amount to three significant figures, grouped in thousands, behind the unit with no space.
+ * An amount to three significant figures, grouped in thousands, behind the unit with no space; a
+ * negative amount's minus sign stands before the unit, as "−£1,200".
  * @param {number} v
  * @param {string | null} unit
  * @returns {string}
  */
 export function formatAmount(v, unit) {
-  return `${unit ?? ""}${THREE_SIGNIFICANT.format(v)}`;
+  if (v < 0) return `${MINUS}${unit ?? ""}${THREE_SIGNIFICANT.format(-v)}`;
+  return `${unit ?? ""}${THREE_SIGNIFICANT.format(v + 0)}`;
 }
 
 const ORDINAL_SUFFIX = ["th", "st", "nd", "rd"];
@@ -190,28 +212,39 @@ export function ordinal(p) {
   return `${digits}${suffix}`;
 }
 
+// A starting amount keeps this share of the axis clear below its top: 0.05 decades on log10.
+const TOP_ROOM = 0.05;
+
 /**
  * A starting amount that lies inside the axis, so some of the tail past it is drawn and the slider
- * can move right: a value on or past the axis's top becomes the largest 1, 2 or 5 times a power of
- * ten just below the top.
+ * can move right. On log10 a value on or past the axis's top becomes the largest 1, 2 or 5 times a
+ * power of ten just below the top; on linear, the largest multiple of the axis's 1-2-5 step for
+ * five ticks that lies below it.
  * @param {number} value
  * @param {AmountAxis} axis
  * @returns {number}
  */
 export function amountInsideAxis(value, axis) {
-  const room = axis.max_log10 - 0.05;
+  if (axis.scale === "linear") {
+    const room = axis.max - TOP_ROOM * (axis.max - axis.min);
+    if (value < room) return value;
+    const ticks = niceTicks(axis.min, room, 5);
+    return ticks[ticks.length - 1];
+  }
+  const room = axis.max - TOP_ROOM;
   if (Math.log10(value) < room) return value;
   const decade = Math.floor(room);
   return [5, 2, 1].map((m) => m * 10 ** decade).find((v) => Math.log10(v) <= room) ?? 10 ** decade;
 }
 
 /**
- * Clamps a log10 amount onto the axis; `pinned` is true when the clamp moved it.
- * @param {number} log10v
- * @param {AmountAxis} axis
- * @returns {{log10: number, pinned: boolean}}
+ * Clamps a point in the axis coordinate (log10 of the amount, or the amount on a linear axis) onto
+ * the axis; `pinned` is true when the clamp moved it.
+ * @param {number} t
+ * @param {Pick<AmountAxis, "min" | "max">} axis
+ * @returns {{t: number, pinned: boolean}}
  */
-export function pinToAxis(log10v, axis) {
-  const log10 = Math.min(Math.max(log10v, axis.min_log10), axis.max_log10);
-  return { log10, pinned: log10 !== log10v };
+export function pinToAxis(t, axis) {
+  const at = Math.min(Math.max(t, axis.min), axis.max);
+  return { t: at, pinned: at !== t };
 }

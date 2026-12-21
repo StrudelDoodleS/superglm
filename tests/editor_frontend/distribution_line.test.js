@@ -393,48 +393,48 @@ test("ordinal text parses back to the percentile it names", () => {
 });
 
 test("a starting amount on the axis's top edge moves to the round amount just inside it", () => {
-  const axis = { min_log10: -1, max_log10: 4 };
+  const axis = { scale: "log10", min: -1, max: 4 };
   assert.equal(amountInsideAxis(1e4, axis), 5e3);
   assert.equal(amountInsideAxis(1e5, axis), 5e3);
   assert.equal(amountInsideAxis(1e3, axis), 1e3);
   assert.equal(amountInsideAxis(5e3, axis), 5e3);
   // The result is a 1, 2 or 5 times a power of ten, whatever the top is.
-  assert.equal(amountInsideAxis(1e5, { min_log10: 0, max_log10: 5 }), 5e4);
-  assert.equal(amountInsideAxis(1e3, { min_log10: -1, max_log10: 3.3 }), 1e3);
-  assert.equal(amountInsideAxis(2e3, { min_log10: -1, max_log10: 3.3 }), 1e3);
+  assert.equal(amountInsideAxis(1e5, { scale: "log10", min: 0, max: 5 }), 5e4);
+  assert.equal(amountInsideAxis(1e3, { scale: "log10", min: -1, max: 3.3 }), 1e3);
+  assert.equal(amountInsideAxis(2e3, { scale: "log10", min: -1, max: 3.3 }), 1e3);
   for (const top of [1, 2, 2.3, 3.7, 4, 5.25]) {
-    const value = amountInsideAxis(10 ** Math.ceil(top), { min_log10: -1, max_log10: top });
+    const value = amountInsideAxis(10 ** Math.ceil(top), { scale: "log10", min: -1, max: top });
     assert.ok(Math.log10(value) < top, `top ${top}`);
     assert.match(String(value), /^[125]0*$|^0\.[125]$|^[125]e/, `top ${top}: ${value}`);
   }
 });
 
 test("pinToAxis leaves a value on the axis alone and reports pinned: false", () => {
-  const axis = { min_log10: 2, max_log10: 5, clipped_below: false };
-  assert.deepEqual(pinToAxis(3.5, axis), { log10: 3.5, pinned: false });
-  assert.deepEqual(pinToAxis(2, axis), { log10: 2, pinned: false });
-  assert.deepEqual(pinToAxis(5, axis), { log10: 5, pinned: false });
+  const axis = { scale: "log10", min: 2, max: 5, clipped_below: false };
+  assert.deepEqual(pinToAxis(3.5, axis), { t: 3.5, pinned: false });
+  assert.deepEqual(pinToAxis(2, axis), { t: 2, pinned: false });
+  assert.deepEqual(pinToAxis(5, axis), { t: 5, pinned: false });
 });
 
 test("pinToAxis clamps a value off either end to the edge and reports pinned: true", () => {
-  const axis = { min_log10: 2, max_log10: 5, clipped_below: false };
-  assert.deepEqual(pinToAxis(1.2, axis), { log10: 2, pinned: true });
-  assert.deepEqual(pinToAxis(6, axis), { log10: 5, pinned: true });
-  assert.deepEqual(pinToAxis(-Infinity, axis), { log10: 2, pinned: true });
-  assert.deepEqual(pinToAxis(Infinity, axis), { log10: 5, pinned: true });
+  const axis = { scale: "log10", min: 2, max: 5, clipped_below: false };
+  assert.deepEqual(pinToAxis(1.2, axis), { t: 2, pinned: true });
+  assert.deepEqual(pinToAxis(6, axis), { t: 5, pinned: true });
+  assert.deepEqual(pinToAxis(-Infinity, axis), { t: 2, pinned: true });
+  assert.deepEqual(pinToAxis(Infinity, axis), { t: 5, pinned: true });
 });
 
 test("pinToAxis ignores clipped_below", () => {
-  const clipped = { min_log10: 2, max_log10: 5, clipped_below: true };
-  assert.deepEqual(pinToAxis(3, clipped), { log10: 3, pinned: false });
-  assert.deepEqual(pinToAxis(1, clipped), { log10: 2, pinned: true });
+  const clipped = { scale: "log10", min: 2, max: 5, clipped_below: true };
+  assert.deepEqual(pinToAxis(3, clipped), { t: 3, pinned: false });
+  assert.deepEqual(pinToAxis(1, clipped), { t: 2, pinned: true });
 });
 
 test("a typed amount outside the axis keeps its value for the readouts and pins the line", () => {
-  const axis = { min_log10: 2, max_log10: 5, clipped_below: false };
+  const axis = { scale: "log10", min: 2, max: 5, clipped_below: false };
   const typed = parseLine("2m", "amount", null);
   assert.equal(typed.value, 2000000);
-  assert.deepEqual(pinToAxis(Math.log10(typed.value), axis), { log10: 5, pinned: true });
+  assert.deepEqual(pinToAxis(Math.log10(typed.value), axis), { t: 5, pinned: true });
   assert.equal(formatAmount(typed.value, "€"), "€2,000,000");
 });
 
@@ -476,4 +476,57 @@ test("the N of a chance is what formatChance writes after 1 in", () => {
   }
   assert.equal(formatOneInN(0.005), "200");
   assert.equal(formatOneInN(1e-7), ">1,000,000");
+});
+
+const MINUS = "−";
+const LINEAR = { scale: "linear", min: -400, max: 600, clipped_below: false };
+
+test("a linear axis line takes a negative amount", () => {
+  for (const text of [`${MINUS}50`, "-50", "£-50", "-£50", `${MINUS}£50`, "- 50"]) {
+    assert.deepEqual(parseLine(text, "amount", "£", true), amount(-50), text);
+  }
+  // A sign marks an amount, as a currency symbol does, so a bare signed number is one in either mode.
+  assert.deepEqual(parseLine("-50", "percentile", null, true), amount(-50));
+  assert.deepEqual(parseLine("-2.5k", "percentile", null, true), amount(-2500));
+  assert.deepEqual(parseLine("0", "amount", null, true), amount(0));
+  assert.deepEqual(parseLine("-0", "amount", null, true), amount(0));
+  assert.ok(Object.is(parseLine("-0", "amount", null, true).value, 0));
+  // A percentile or a 1 in N still refuses a sign, and only one sign is read.
+  for (const text of ["-5%", `${MINUS}99.5th`, "-1 in 200", "--50", "-£-50", "5-", "£5-"]) {
+    assert.deepEqual(parseLine(text, "amount", "£", true), refused, text);
+  }
+  // Without `signed`, an amount stays positive.
+  expectRefused([`${MINUS}50`, "-50", "£-50", "-£50"], "amount", "£");
+  for (const v of [-1234.5, -0.5, 0, 7]) {
+    const shown = formatAmount(v, null);
+    const back = parseLine(shown, "amount", null, true);
+    assert.equal(back.ok, true, shown);
+    assert.equal(back.mode, "amount", shown);
+    assert.equal(formatAmount(back.value, null), shown);
+    assert.equal(back.value, Number(shown.replace(MINUS, "-").replace(/,/g, "")));
+  }
+});
+
+test("negative amounts print the sign before the unit", () => {
+  assert.equal(formatAmount(-1200, "£"), `${MINUS}£1,200`);
+  assert.equal(formatAmount(-0.5, null), `${MINUS}0.5`);
+  assert.equal(formatAmount(-1234.5, "€"), `${MINUS}€1,230`);
+  assert.equal(formatAmount(0, "£"), "£0");
+  assert.equal(formatAmount(-0, "£"), "£0");
+  assert.equal(formatAmount(1200, "£"), "£1,200");
+});
+
+test("on a linear axis the line pins and starts in the amount itself", () => {
+  assert.deepEqual(pinToAxis(-50, LINEAR), { t: -50, pinned: false });
+  assert.deepEqual(pinToAxis(-500, LINEAR), { t: -400, pinned: true });
+  assert.deepEqual(pinToAxis(700, LINEAR), { t: 600, pinned: true });
+  assert.equal(amountInsideAxis(-300, LINEAR), -300);
+  assert.equal(amountInsideAxis(500, LINEAR), 500);
+  // On or past the top, the largest round step just inside it.
+  for (const value of [600, 580, 2000]) {
+    const inside = amountInsideAxis(value, LINEAR);
+    assert.ok(inside < 600 - 0.05 * 1000 + 1e-9, `${value}: ${inside}`);
+    assert.ok(inside >= 400, `${value}: ${inside}`);
+  }
+  assert.equal(amountInsideAxis(600, LINEAR), 400);
 });

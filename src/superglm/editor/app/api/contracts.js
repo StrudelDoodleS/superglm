@@ -517,11 +517,31 @@
  *   1/theta, or an added amount; a relativity where absent
  * @property {string} [value_label] what the Explain tab's walk gives the value of; the label
  *   where absent
+ * @property {string|null} [description] one sentence saying what the parameter is
  */
 /**
  * Link-scale predictors, one row per panel row or fan column, in `parameters` order.
  * @typedef {{rows:number[][], columns:number[][]}} DistributionEta
  */
+/**
+ * The panel's amount axis: log10 of the amount, with `min` and `max` in decades, or the amount
+ * itself on "linear". `clipped_below` says the cap on decades raised the lower end.
+ * @typedef {{scale:"log10"|"linear", min:number, max:number, clipped_below:boolean}} DistributionAxis
+ */
+/**
+ * One law as a table (editor/lss/laws.py): knots `u` in logit p' and `t`, the axis coordinate of
+ * the quantile, with the slopes dT/du; `error` is the largest checked error and `unchecked` the
+ * intervals that could not be checked. A mean is a number, "infinite" or null where unknown.
+ * @typedef {Object} DistributionLawTable
+ * @property {number} zero
+ * @property {number|"infinite"|null} mean
+ * @property {number[]} u
+ * @property {number[]} t
+ * @property {number[]} slope
+ * @property {number} error
+ * @property {number} unchecked
+ */
+/** @typedef {{rows:DistributionLawTable[], columns:DistributionLawTable[]}} DistributionLawSet */
 /**
  * The /distribution response (SuperLSS sessions only): one feature's rows and
  * fan columns with every other feature at the reference row, each with the
@@ -531,7 +551,7 @@
  * @typedef {Object} DistributionPanelResponse
  * @property {string} feature
  * @property {"lognormal_mean"|"gamma"|"tweedie"|"negative_binomial"|null} family the browser
- *   maths that draws it, null where it has none and the panel is empty
+ *   maths that draws it from `eta`; null where it has none, and the panel draws `laws`
  * @property {"numeric"|"levels"|"empty"} kind
  * @property {string|null} empty_reason
  * @property {Array<{label:string, x:number|null, level:string|null}>} rows
@@ -539,7 +559,12 @@
  * @property {DistributionParameter[]} parameters
  * @property {Record<string, string>} term_keys each parameter's term for this feature
  * @property {{fitted:DistributionEta, edited:DistributionEta}} eta
- * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis
+ * @property {DistributionAxis|null} amount_axis
+ * @property {{fitted:DistributionLawSet, edited:DistributionLawSet|null}|null} laws each row's and
+ *   fan column's law where `family` is null: the fitted model's, and the edited one's where an
+ *   edit moved them; null for the browser's own maths
+ * @property {string|null} accuracy_note what to make of readouts the tables could not hold to
+ *   the printed precision
  * @property {string|null} amount_unit
  * @property {Array<{column:string, value:unknown}>} reference the other features' values
  * @property {string|null} cap_note
@@ -570,11 +595,45 @@
  * @typedef {{risks:Array<{id:RiskId, values:RiskValues}>, selected:RiskId}} RiskProfiles
  */
 /**
+ * A law's mean and spread (editor/lss/laws.py `law_moments`): each a number, "infinite", or null
+ * where the family does not give it. The spread is the CV on a log10 axis and the standard
+ * deviation on a linear one, or with no axis.
+ * @typedef {{mean:number|"infinite"|null, spread:number|"infinite"|null}} RiskMoments
+ */
+/**
+ * A count law as a table: P(Y = k) and P(Y >= k) for k from 0 to COUNT_REACH; both empty where
+ * the row could not be tabulated.
+ * @typedef {{pmf:number[], sf:number[]}} RiskCountTable
+ */
+/**
+ * What a risk, or the reference risk, is under the fitted and the edited model, besides its
+ * predictors: its natural parameters in `parameters` order and its moments, each null where the
+ * model's parameters cannot be formed for it.
+ * @typedef {Object} RiskDescription
+ * @property {{fitted:number[]|null, edited:number[]|null}} natural
+ * @property {{fitted:RiskMoments|null, edited:RiskMoments|null}} moments
+ */
+/**
+ * One risk of a /risk reply (`RiskRow`, with its `RiskDescription`).
+ * @typedef {Object} RiskRowOwn
+ * @property {RiskId} [id] the letter the browser asked under, which it puts on the reply
+ * @property {RiskValues} values
+ * @property {{fitted:number[], edited:number[]}} eta
+ * @property {{fitted:number[][], edited:number[][]}} effects
+ * @property {{fitted:DistributionLawTable|RiskCountTable|null,
+ *   edited:DistributionLawTable|RiskCountTable|null}|null} law where `family` is null, the
+ *   risk's law as a table, of its amounts on a "risk" reply and of its counts on a "counts" one:
+ *   the fitted model's, and the edited one's where an edit moved the model (null where the
+ *   parameters cannot be formed); null for the browser's own maths
+ */
+/** @typedef {RiskRowOwn & RiskDescription} RiskRow */
+/**
  * The /risk response (SuperLSS sessions only): each risk asked for, completed with the reference
  * row's values, and its link-scale predictors under the fitted and the edited model, in
- * `parameters` order and with every offset at zero. `kind` is "counts" for a negative binomial,
- * which has no amount axis, and "unavailable", with its `reason`, where the browser has no maths
- * for the family (`family` null).
+ * `parameters` order and with every offset at zero. `kind` is "counts" for a family of counts,
+ * which has no amount axis, and "unavailable", with its `reason`, where the family has no
+ * distribution function. A family the browser has maths for is named in `family`; for every
+ * other, `family` is null and each risk carries its `law`.
  * `reference` is the reference risk's predictors, and a risk's `effects` how far each feature,
  * in `features` order, moves them when it alone takes the risk's value.
  * A reply overtaken by a newer model revision is `{status:"superseded", model_revision}` instead.
@@ -584,12 +643,13 @@
  * @property {string|null} amount_unit
  * @property {"risk"|"counts"|"unavailable"} kind
  * @property {string|null} [reason] why an "unavailable" reply draws no distribution
+ * @property {boolean} atom the law has a chance of exactly zero, which the table reads
  * @property {RiskFeature[]} features
- * @property {{fitted:number[], edited:number[]}} reference
- * @property {Array<{id?:RiskId, values:RiskValues, eta:{fitted:number[], edited:number[]},
- *   effects:{fitted:number[][], edited:number[][]}}>} risks `id` is the letter the browser asked
- *   under, which it puts on the reply
- * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis
+ * @property {{fitted:number[], edited:number[]} & RiskDescription} reference
+ * @property {RiskRow[]} risks
+ * @property {DistributionAxis|null} amount_axis
+ * @property {string|null} accuracy_note what to make of readouts the tables could not hold to
+ *   the printed precision
  */
 /**
  * One model's answer to a check. An unavailable body carries only the first five fields, with
@@ -866,7 +926,7 @@
  * @property {{threshold:number, method:SpliceMethod, body_family:"gamma"|"lognormal_mean",
  *   body_links:DistributionLink[], tail_links:DistributionLink[],
  *   exceedance_link:SpliceExceedanceLink|null}} splice
- * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis
+ * @property {DistributionAxis|null} amount_axis
  * @property {string|null} amount_unit
  * @property {{split:string, label:string, attachment:number, end:number, observed:number|null,
  *   expected:number|null, rows_reaching:number|null, reason?:string|null,
@@ -887,7 +947,7 @@
  * term moves, for the drag preview. `sweep` says how the term's column is swept, as a SuperLSS
  * panel's `kind` does, null where nothing is drawn; `splice` holds the facts each row's law is
  * built from, as Explain's.
- * @typedef {Omit<DistributionPanelResponse, "eta"|"family"|"kind"> & {
+ * @typedef {Omit<DistributionPanelResponse, "eta"|"family"|"kind"|"laws"|"accuracy_note"> & {
  *   kind: "splice"|"unavailable",
  *   sweep: "numeric"|"levels"|null,
  *   splice: SpliceRiskResponse["splice"],

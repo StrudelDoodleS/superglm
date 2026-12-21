@@ -350,7 +350,7 @@ def _theta(splice: Any, pieces: Mapping[str, Any], frame: pd.DataFrame) -> np.nd
 
 def _amount_axis(laws: list[tuple[Any, np.ndarray]]) -> dict[str, Any]:
     """Whole decades around the rows' 0.001 and 0.999 quantiles, at most ``MAX_AXIS_DECADES``
-    wide, as the SuperLSS panel's axis (``lss.panel._amount_axis``)."""
+    wide, as the SuperLSS panel's axis (``lss.panel.amount_axis``)."""
     from superglm.distributional.splice_law import SplicedLaw
 
     lows, highs = [], []
@@ -368,7 +368,12 @@ def _amount_axis(laws: list[tuple[Any, np.ndarray]]) -> dict[str, Any]:
     lowest = float(low.min())
     wanted = math.floor(math.log10(lowest)) if lowest > 0.0 else -math.inf
     floor = top - MAX_AXIS_DECADES
-    return {"min_log10": max(wanted, floor), "max_log10": top, "clipped_below": wanted < floor}
+    return {
+        "scale": "log10",
+        "min": max(wanted, floor),
+        "max": top,
+        "clipped_below": wanted < floor,
+    }
 
 
 def _row_pieces(pieces: Mapping[str, Any], i: int) -> dict[str, Any]:

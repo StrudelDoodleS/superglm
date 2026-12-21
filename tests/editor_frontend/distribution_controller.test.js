@@ -51,7 +51,9 @@ function panelFixture(feature = "age") {
     ],
     term_keys: { mean: `mean:${feature}`, scale: `scale:${feature}` },
     eta: { fitted: { rows: fitted, columns: fitted }, edited: { rows: edited, columns: edited } },
-    amount_axis: { min_log10: 1, max_log10: 6, clipped_below: false },
+    amount_axis: { scale: "log10", min: 1, max: 6, clipped_below: false },
+    laws: null,
+    accuracy_note: null,
     amount_unit: "€",
     reference: [],
     cap_note: null
@@ -503,6 +505,24 @@ test("drag preview draws on frame, cancels back to edited, and stays frozen duri
   assert.equal(h.controller.state().preview, null);
   assert.equal(h.draws.at(-1)?.etaSet, "edited");
   assert.strictEqual(h.draws.at(-1)?.panel, age1);
+});
+
+test("a panel drawn from the server's tables does not preview a drag, and redraws once when the edit lands", async () => {
+  const table = { zero: 0, mean: 1, u: [-1, 1], t: [0, 1], slope: [0.5, 0.5], error: 0, unchecked: 0 };
+  const tables = { rows: [table, table, table], columns: [table, table, table] };
+  /** @returns {DistributionPanelResponse} */
+  const tabulated = () => ({ ...panelFixture("age"), family: null, laws: { fitted: tables, edited: null } });
+  const replies = [tabulated(), tabulated()];
+  let asked = 0;
+  const h = makeHarness(async () => replies[asked++]);
+  h.controller.setInView(true);
+  await h.controller.sync(req());
+  h.controller.preview(req(), "scale:age", curve([1, 1, 1]), curve([1, 1.5, 1]));
+  assert.equal(h.controller.state().preview, null);
+  assert.deepEqual([h.frames.length, h.draws.length, asked], [0, 1, 1]);
+  await h.controller.sync(req({ revision: 1 }));
+  assert.deepEqual([h.draws.length, asked], [2, 2]);
+  assert.strictEqual(h.draws.at(-1)?.panel, replies[1]);
 });
 
 test("shared line state, hiding for non-LSS/interactions and undrawable errors are handled cleanly", async () => {

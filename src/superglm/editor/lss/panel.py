@@ -11,15 +11,21 @@ and its fan columns are those rows.
 
 The payload carries each parameter's link-scale predictor, for the fitted model
 and for the edited one, in ``parameter_names_`` order, together with the link
-that maps it to the family's natural parameter. The browser rebuilds every law
-from those, so a dragged curve redraws without a request. It has that maths for
-a few families on their default links, the fast paths (``_FAST_PATHS``, the only
-place the editor names a family); any other model's panel says, in
-``NOT_DRAWN_YET``, that it is not drawn yet.
+that maps it to the family's natural parameter. For a few families on their
+default links, the fast paths (``_FAST_PATHS``, the only place the editor names a
+family), the browser rebuilds every law from those, so a dragged curve redraws
+without a request. Any other family with a cdf and a quantile is drawn from
+``laws``: tables of each row's and fan column's law, made from the family's own
+maths (:mod:`superglm.editor.lss.laws`), for the fitted model and, when it
+differs, the edited one. A count family's panel is empty (``COUNTS_NOT_DRAWN``),
+and so is the panel of a family with no distribution function
+(``NO_DISTRIBUTION``).
 
 The amount axis covers the 0.001 to 0.999 quantiles of the fitted and the edited
-rows, capped at ``MAX_AXIS_DECADES`` below its upper end; ``clipped_below`` says
-when the cap raised the lower end.
+rows. It is log10 for a family whose amounts are bounded below by 0, widened to
+whole decades and capped at ``MAX_AXIS_DECADES`` below its upper end
+(``clipped_below`` says when the cap raised the lower end), and linear otherwise,
+widened to a multiple of a 1-2-5 step of about a fifth of its span.
 """
 
 from __future__ import annotations
@@ -54,6 +60,16 @@ from superglm.editor.display import (
 )
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import _native_levels
+from superglm.editor.lss.laws import (
+    DRAWING_TOLERANCE,
+    TOLERANCE,
+    Scale,
+    amount_scale,
+    draws_amounts,
+    draws_counts,
+    law_moments,
+    law_tables,
+)
 from superglm.editor.lss.view import LSSModelView, lss_key
 from superglm.links import IdentityLink, Link, LogitLink, LogLink
 
@@ -64,6 +80,8 @@ MAX_LEVELS = 12
 AXIS_QUANTILES = (0.001, 0.999)
 # A CV or overdispersion edit can put the lower quantile many decades below the rest, so the axis stops here.
 MAX_AXIS_DECADES = 10
+# A linear axis ends on a multiple of the 1-2-5 step nearest to this share of its span.
+LINEAR_STEP_SHARE = 0.2
 
 NOT_SUPERLSS = (
     "The distribution panel is for SuperLSS models; this editor holds a SuperGLM model. "
@@ -75,9 +93,17 @@ NO_SWEEP = (
     "not draw its distribution."
 )
 
-NOT_DRAWN_YET = (
-    "The distribution panel does not draw {family} models yet; the rest of the editor works "
-    "for them."
+NO_DISTRIBUTION = (
+    "{family} has no distribution function, so the panel cannot draw its distributions; the "
+    "rest of the editor works for it."
+)
+OUT_OF_RANGE = (
+    "The edited curves put a parameter of this model outside the values it can take. Undo the "
+    "last edit or make it smaller."
+)
+FAR_FROM_TRAINING = (
+    "A value far outside the training data takes the fitted model outside the values one of "
+    "its parameters can take. Choose a value nearer the training data."
 )
 
 
@@ -155,9 +181,96 @@ def _view_fast_path(view: LSSModelView) -> _FastPath | None:
     return _fast_path(view.family, [state.link for state in view._fitted.layout.predictors])
 
 
-def not_drawn_yet(view: LSSModelView) -> str:
-    """``NOT_DRAWN_YET`` for ``view``'s family."""
-    return NOT_DRAWN_YET.format(family=type(view.family).__name__)
+def no_distribution(view: LSSModelView) -> str:
+    """``NO_DISTRIBUTION`` for ``view``'s family."""
+    return NO_DISTRIBUTION.format(family=type(view.family).__name__)
+
+
+def draws_amount_laws(family: Any) -> bool:
+    """Whether the panel can draw ``family``'s amounts: it has a cdf and a quantile, and an
+    atom at zero only where its amounts are bounded below by 0, at the bottom of the axis."""
+    if not draws_amounts(family):
+        return False
+    return not isinstance(family, AtomFamily) or amount_scale(family) == "log10"
+
+
+def natural_parameters(view: LSSModelView, eta: NDArray, *, edited: bool) -> NDArray:
+    """Each row's natural parameters from its link-scale predictors, by the fit's own links.
+
+    A row the links take outside a parameter's support is refused, with ``OUT_OF_RANGE``
+    for the edited model and ``FAR_FROM_TRAINING`` for the fitted one.
+    """
+    try:
+        return view._fitted.parameters_from_eta(np.asarray(eta, dtype=np.float64))
+    except ValueError as error:
+        raise EditorValueError(OUT_OF_RANGE if edited else FAR_FROM_TRAINING) from error
+
+
+def natural_rows(view: LSSModelView, eta: NDArray) -> tuple[NDArray, NDArray[np.bool_]]:
+    """``natural_parameters`` without the refusal: NaN rows, and ``False`` in the mask, where
+    a row's parameters cannot be formed."""
+    eta = np.asarray(eta, dtype=np.float64)
+    try:
+        return view._fitted.parameters_from_eta(eta), np.ones(len(eta), dtype=bool)
+    except ValueError:
+        pass
+    theta = np.full(eta.shape, np.nan)
+    formed = np.zeros(len(eta), dtype=bool)
+    for index in range(len(eta)):
+        try:
+            theta[index] = view._fitted.parameters_from_eta(eta[index : index + 1])[0]
+        except ValueError:
+            continue
+        formed[index] = True
+    return theta, formed
+
+
+def tabulate(
+    family: Any,
+    theta: NDArray,
+    edited: NDArray | None,
+    *,
+    scale: Scale,
+    tolerance: float,
+) -> tuple[list[dict], list[dict] | None]:
+    """Law tables, each with its ``"mean"``, for the fitted rows ``theta`` and the edited rows.
+
+    Both sets go to the family in one call; ``edited`` is ``None`` when the model in force
+    is the fitted one, and so is its answer.
+    """
+    stacked = theta if edited is None else np.vstack([theta, edited])
+    tables = law_tables(family, stacked, scale=scale, tolerance=tolerance)
+    for table, moments in zip(tables, law_moments(family, stacked, scale=scale), strict=True):
+        table["mean"] = moments["mean"]
+    return tables[: len(theta)], None if edited is None else tables[len(theta) :]
+
+
+def _percent_up(error: float) -> str:
+    """``error`` as a percentage rounded up to two significant figures."""
+    percent = 100.0 * error
+    exponent = math.floor(math.log10(percent)) - 1
+    # The slack keeps a percentage that is already two figures from rounding up a step.
+    rounded = math.ceil(percent / 10.0**exponent * (1.0 - 1e-12)) * 10.0**exponent
+    return f"{rounded:.{max(0, -exponent)}f}"
+
+
+def accuracy_note(tables: Sequence[dict]) -> str | None:
+    """A sentence when a table whose numbers are printed missed ``TOLERANCE`` or has
+    intervals that could not be checked, else ``None``."""
+    worst = max((table["error"] for table in tables), default=0.0)
+    notes = []
+    if worst > TOLERANCE:
+        notes.append(
+            f"Some readouts may be off by up to {_percent_up(worst)}% here: this family's "
+            "distribution is interpolated between the points the editor computes."
+        )
+    # A row with no knots could not be tabulated at all.
+    if any(table["unchecked"] or not table["u"] for table in tables):
+        notes.append(
+            "Some readouts could not be checked against this family's distribution, so read "
+            "them as approximate."
+        )
+    return " ".join(notes) or None
 
 
 def _value_label(spec: ParameterSpec, label: str, transform: DisplayTransform) -> str:
@@ -190,6 +303,7 @@ def _parameters(view: LSSModelView) -> list[dict[str, Any]]:
                 "link": link_spec(state.link),
                 "display": transform.to_payload(),
                 "value_label": _value_label(spec, shown.label, transform),
+                "description": spec.description,
             }
         )
     return parameters
@@ -272,17 +386,26 @@ def _eta_of_frame(model: SuperLSS, frame: pd.DataFrame) -> NDArray:
     return fitted._predict_eta_resolved(fitted.prediction_coefficients, frame, offsets)
 
 
-def _amount_axis(view: LSSModelView, rows: NDArray) -> dict[str, Any]:
-    """Whole decades around the rows' quantiles, at most ``MAX_AXIS_DECADES`` wide.
+def _linear_step(span: float) -> float:
+    """The 1-2-5 step nearest, in ratio, to ``LINEAR_STEP_SHARE`` of ``span``."""
+    target = LINEAR_STEP_SHARE * span
+    power = 10.0 ** math.floor(math.log10(target))
+    return min((m * power for m in (1.0, 2.0, 5.0, 10.0)), key=lambda s: abs(math.log(s / target)))
 
-    A law with a point mass at zero (the Tweedie) draws its positive part on this axis,
-    so a row's levels are quantiles of the amount given that it is above zero: the lower
-    end is the 0.001 quantile of that part, and the upper end is the 0.999 quantile of
-    the law unless the law's mass at zero reaches it, when it is the positive part's.
+
+def amount_axis(view: LSSModelView, theta: NDArray) -> dict[str, Any]:
+    """The axis that holds the 0.001 to 0.999 quantiles of the laws at the rows ``theta``.
+
+    On log10 it is whole decades, at most ``MAX_AXIS_DECADES`` wide. A law with a point
+    mass at zero (the Tweedie) draws its positive part there, so a row's levels are
+    quantiles of the amount given that it is above zero: the lower end is the 0.001
+    quantile of that part, and the upper end is the 0.999 quantile of the law unless the
+    law's mass at zero reaches it, when it is the positive part's. On linear it is the
+    quantiles widened outward to multiples of ``_linear_step`` of their span.
     """
-    theta = view._fitted.parameters_from_eta(rows)
+    scale = amount_scale(view.family)
     zero = np.zeros(len(theta))
-    if isinstance(view.family, AtomFamily):
+    if scale == "log10" and isinstance(view.family, AtomFamily):
         zero = view.family.cdf(zero, theta) - view.family.cdf_left_limit(zero, theta)
     levels = (
         zero + AXIS_QUANTILES[0] * (1.0 - zero),
@@ -299,15 +422,29 @@ def _amount_axis(view: LSSModelView, rows: NDArray) -> dict[str, Any]:
     )
     if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
         raise EditorValueError(
-            "The distribution panel cannot draw this feature: a row's amounts leave the "
-            "range of float64. Check the edited curves of its CV or overdispersion."
+            "These distributions cannot be drawn: their amounts are too large or too small "
+            "for float64. Undo the last edit, or choose values nearer the training data."
         )
-    top = math.ceil(math.log10(float(high.max())))
-    lowest = float(low.min())
+    lowest, highest = float(low.min()), float(high.max())
+    if scale == "linear":
+        span = highest - lowest
+        step = _linear_step(span if span > 0.0 else max(abs(highest), 1.0))
+        return {
+            "scale": "linear",
+            "min": math.floor(lowest / step) * step,
+            "max": math.ceil(highest / step) * step,
+            "clipped_below": False,
+        }
+    top = math.ceil(math.log10(highest))
     # A lower quantile can underflow to zero, which no decade reaches.
     wanted = math.floor(math.log10(lowest)) if lowest > 0.0 else -math.inf
     floor = top - MAX_AXIS_DECADES
-    return {"min_log10": max(wanted, floor), "max_log10": top, "clipped_below": wanted < floor}
+    return {
+        "scale": "log10",
+        "min": max(wanted, floor),
+        "max": top,
+        "clipped_below": wanted < floor,
+    }
 
 
 def _reference(view: LSSModelView, column: str) -> list[dict[str, Any]]:
@@ -329,6 +466,8 @@ def _empty_panel() -> dict[str, Any]:
             "edited": {"rows": [], "columns": []},
         },
         "amount_axis": None,
+        "laws": None,
+        "accuracy_note": None,
         "reference": [],
         "cap_note": None,
     }
@@ -349,6 +488,7 @@ def distribution_panel_payload(
     view = session.model
     if not isinstance(view, LSSModelView):
         raise EditorValueError(NOT_SUPERLSS)
+    family = view.family
     path = _view_fast_path(view)
     column, keys = _feature_terms(session, view, feature)
     terms = [session.terms[key] for key in keys.values()]
@@ -360,8 +500,9 @@ def distribution_panel_payload(
         "amount_unit": view.amount_unit,
         "empty_reason": None,
     }
-    if path is None:
-        return {**head, **_empty_panel(), "empty_reason": not_drawn_yet(view)}
+    counts = draws_counts(family)
+    if not counts and not draws_amount_laws(family):
+        return {**head, **_empty_panel(), "empty_reason": no_distribution(view)}
     kind = _kind(terms)
     if kind is None:
         return {**head, **_empty_panel(), "empty_reason": NO_SWEEP}
@@ -380,16 +521,62 @@ def distribution_panel_payload(
         }
         for name, eta in (("fitted", fitted), ("edited", edited_eta))
     }
-    counts = path.counts
-    shown_rows = np.vstack([fitted[:n_rows], edited_eta[:n_rows]])
-    return {
+    body = {
         **head,
-        "kind": "empty" if counts else kind,
-        "empty_reason": COUNTS_NOT_DRAWN if counts else None,
+        "kind": kind,
         "rows": sweep["rows"],
         "columns": sweep["columns"],
         "eta": etas,
-        "amount_axis": None if counts else _amount_axis(view, shown_rows),
+        "amount_axis": None,
+        "laws": None,
+        "accuracy_note": None,
         "reference": _reference(view, column),
         "cap_note": sweep["cap_note"],
+    }
+    if counts:
+        return {**body, "kind": "empty", "empty_reason": COUNTS_NOT_DRAWN}
+    # A fast path's laws are the browser's, so only its rows' parameters are needed here.
+    drawn = slice(None) if path is None else slice(n_rows)
+    theta = natural_parameters(view, fitted[drawn], edited=False)
+    edited_theta = (
+        None if edited_eta is fitted else natural_parameters(view, edited_eta[drawn], edited=True)
+    )
+    shown = theta[:n_rows]
+    if edited_theta is not None:
+        shown = np.vstack([shown, edited_theta[:n_rows]])
+    body["amount_axis"] = amount_axis(view, shown)
+    if path is None:
+        laws = _panel_laws(family, theta, edited_theta, n_rows, numeric=kind == "numeric")
+        printed = laws["fitted"]["rows"] + (laws["edited"]["rows"] if laws["edited"] else [])
+        body["laws"], body["accuracy_note"] = laws, accuracy_note(printed)
+    return body
+
+
+def _panel_laws(
+    family: Any, theta: NDArray, edited: NDArray | None, n_rows: int, *, numeric: bool
+) -> dict[str, Any]:
+    """The rows' tables at ``TOLERANCE`` and the fan columns' at ``DRAWING_TOLERANCE``.
+
+    A levels sweep's fan columns are its rows, so they reuse the rows' tables.
+    """
+    scale = amount_scale(family)
+    rows, edited_rows = tabulate(
+        family,
+        theta[:n_rows],
+        None if edited is None else edited[:n_rows],
+        scale=scale,
+        tolerance=TOLERANCE,
+    )
+    columns, edited_columns = rows, edited_rows
+    if numeric:
+        columns, edited_columns = tabulate(
+            family,
+            theta[n_rows:],
+            None if edited is None else edited[n_rows:],
+            scale=scale,
+            tolerance=DRAWING_TOLERANCE,
+        )
+    return {
+        "fitted": {"rows": rows, "columns": columns},
+        "edited": None if edited is None else {"rows": edited_rows, "columns": edited_columns},
     }

@@ -91,7 +91,8 @@ import {
  * @property {(y: number) => number} cdf P(Y <= y), which is `zero` at y = 0
  * @property {(y: number) => number} sf P(Y > y), accurate in the upper tail
  * @property {(p: number) => number} quantile the y with P(Y <= y) = p, p in [PROBABILITY_MIN, 1 - PROBABILITY_MIN]
- * @property {(l: number) => number} log10Density the density of log10 Y at l, on a log10 scale
+ * @property {(l: number) => number} log10Density log10 of the density of the axis coordinate at l:
+ *   of log10 Y on a log10 axis, where every closed-form law here is drawn, and of Y on a linear one
  * @property {(lo: number, hi: number) => number} [partialMoment] E[Y 1(lo < Y <= hi)] for
  *   0 <= lo <= hi <= Infinity, read from the smaller tail of the size-biased law; the log-normal and
  *   the gamma have it

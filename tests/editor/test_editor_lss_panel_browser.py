@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 import pytest
+from tests._lss_editor_fixtures import scalar_family_case
 from tests.editor._chart_layout import wait_for_chart_to_fit
 from tests.editor._editor_waits import hold_requests, wait_for_editor_idle, wait_for_interception
 
@@ -55,14 +56,17 @@ class _DistributionRequests:
 
 
 @contextmanager
-def _spread_page(open_lss_editor_page, in_view: bool = True):
+def _spread_page(open_lss_editor_page, in_view: bool = True, case=None):
     """The page on the spread of age in the Handles tool, its panel drawn and every request answered."""
     tracked = {}
 
     def prepare(page) -> None:
         tracked["requests"] = _DistributionRequests(page)
 
-    with open_lss_editor_page(selected_term="scale:age", prepare=prepare) as (page, _session):
+    with open_lss_editor_page(selected_term="scale:age", prepare=prepare, case=case) as (
+        page,
+        _session,
+    ):
         requests = tracked["requests"]
         page.locator(_READOUTS).first.wait_for()
         page.get_by_role("radiogroup", name="Chart tools").get_by_role(
@@ -347,7 +351,7 @@ def test_the_labels_on_the_amount_axis_row_do_not_touch(open_lss_editor_page):
     def end_on_a_long_decade_label(route) -> None:
         response = route.fetch()
         panel = response.json()
-        panel["amount_axis"]["max_log10"] = 5
+        panel["amount_axis"]["max"] = 5
         panel["amount_unit"] = "EUR"
         route.fulfill(response=response, json=panel)
 
@@ -415,7 +419,7 @@ def test_the_amount_axis_keeps_clear_of_the_dot_column_and_both_write_chances_al
     def end_on_a_long_decade_label(route) -> None:
         response = route.fetch()
         panel = response.json()
-        panel["amount_axis"]["max_log10"] = 4
+        panel["amount_axis"]["max"] = 4
         panel["amount_unit"] = "EUR"
         route.fulfill(response=response, json=panel)
 
@@ -561,3 +565,123 @@ def test_a_feature_drawn_before_another_failed_is_drawn_again(open_lss_editor_pa
         _bring_panel_into_view(page)
         message.wait_for(state="hidden", timeout=5000)
         assert page.locator(_READOUTS).first.is_visible()
+
+
+_RIDGE_PATHS = (
+    "() => [...document.querySelectorAll('#distributionPanel path.ridge-line')]"
+    ".map(path => path.getAttribute('d'))"
+)
+# The fan's shading as an image: a preview would shade it again, at half the size.
+_FAN_SHADE = (
+    "() => document.querySelector('#distributionPanel canvas.distribution-fan-shade').toDataURL()"
+)
+_ROW_READOUTS = (
+    "() => [...document.querySelectorAll('#distributionPanel .ridge-marks text.dist-readout')]"
+    ".map(e => e.textContent)"
+)
+
+
+def test_a_tabulated_panel_redraws_when_the_edit_lands(open_lss_editor_page):
+    with _spread_page(open_lss_editor_page, case=scalar_family_case("LomaxLSS")) as (
+        page,
+        requests,
+    ):
+        assert requests.sent[-1].response().json()["family"] is None
+        ridges = page.evaluate(_RIDGE_PATHS)
+        readouts = _readouts(page)
+        shade = page.evaluate(_FAN_SHADE)
+        assert ridges and readouts
+        loaded = len(requests.sent)
+
+        # The browser has no maths for the family, so a drag neither asks nor redraws.
+        _press_and_drag(page, 2, -60)
+        page.evaluate(_TWO_FRAMES)
+        assert page.evaluate(_RIDGE_PATHS) == ridges
+        assert _readouts(page) == readouts
+        assert page.evaluate(_FAN_SHADE) == shade
+        assert len(requests.sent) == loaded
+
+        with page.expect_response(lambda response: _is_distribution(response.request)) as reply:
+            page.mouse.up()
+        assert reply.value.status == 200
+        assert reply.value.json()["laws"]["edited"] is not None
+        wait_for_editor_idle(page)
+        page.wait_for_function(
+            f"before => ({_RIDGE_PATHS})().join('|') !== before.join('|')", arg=ridges
+        )
+        _settle(page, requests)
+        assert len(requests.sent) == loaded + 1
+
+
+def test_a_real_line_panel_draws_on_a_linear_axis(open_lss_editor_page):
+    with open_lss_editor_page(selected_term="scale:age", case=scalar_family_case("GaussianLS")) as (
+        page,
+        _session,
+    ):
+        page.locator(_READOUTS).first.wait_for()
+        _bring_panel_into_view(page)
+        labels = page.evaluate(
+            "() => [...document.querySelectorAll('#distributionPanel .ridge-axis text')]"
+            ".map(e => e.textContent)"
+        )
+        assert any(label.startswith("\u2212") for label in labels), labels
+        before = page.evaluate(_ROW_READOUTS)
+        marker = page.locator("#distributionPanel line.ridge-line-marker")
+        at = marker.get_attribute("x1")
+
+        box = page.get_by_role("textbox", name="Line value", exact=False)
+        box.fill("-20")
+        box.press("Enter")
+        page.wait_for_function(
+            "at => document.querySelector('#distributionPanel line.ridge-line-marker')"
+            "?.getAttribute('x1') !== at",
+            arg=at,
+        )
+        after = page.evaluate(_ROW_READOUTS)
+        assert len(after) == len(before) > 0
+        assert all(a != b for a, b in zip(after, before, strict=True)), (before, after)
+        assert box.input_value() == "\u221220"
+        assert box.get_attribute("aria-invalid") is None
+        pill = page.locator("#distributionPanel .ridge-marker text.dist-pill-label").text_content()
+        assert pill.startswith("\u2212")
+
+
+def _every_mean_infinite(route) -> None:
+    """The server's reply with every table's mean infinite, as a heavy tail's is."""
+    response = route.fetch()
+    body = response.json()
+    for tables in (body["laws"]["fitted"], body["laws"]["edited"]):
+        for table in [*(tables or {}).get("rows", []), *(tables or {}).get("columns", [])]:
+            table["mean"] = "infinite"
+    route.fulfill(response=response, json=body)
+
+
+def test_an_infinite_mean_is_not_marked(open_lss_editor_page):
+    def prepare(page) -> None:
+        page.route("**/distribution", _every_mean_infinite)
+
+    with open_lss_editor_page(
+        selected_term="scale:age", case=scalar_family_case("LomaxLSS"), prepare=prepare
+    ) as (page, _session):
+        page.locator(_READOUTS).first.wait_for()
+        _bring_panel_into_view(page)
+        drawn = page.evaluate(
+            """() => {
+              const panel = document.querySelector('#distributionPanel');
+              const all = (selector) => [...panel.querySelectorAll(selector)];
+              return {
+                means: all('.ridge-marks path.ridge-mean').length,
+                medians: all('.ridge-marks circle.ridge-median').length,
+                fanMean: panel.querySelector('path.fan-average').getAttribute('d'),
+                fanMedian: panel.querySelector('path.fan-median').getAttribute('d'),
+                fanLabels: all('svg.distribution-fan text.dist-readout').map(e => e.textContent),
+                titles: all('.ridge-marks > title').map(e => e.textContent),
+              };
+            }"""
+        )
+        assert drawn["means"] == 0
+        assert drawn["medians"] > 0
+        assert drawn["fanMean"] == ""
+        assert drawn["fanMedian"]
+        assert "mean" not in drawn["fanLabels"] and "median" in drawn["fanLabels"]
+        assert drawn["titles"] and all("mean infinite" in title for title in drawn["titles"])

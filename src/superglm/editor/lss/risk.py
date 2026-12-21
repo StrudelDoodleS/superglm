@@ -7,8 +7,12 @@ predictors, for the fitted model and for the model in force, in
 ``parameter_names_`` order with every offset at zero, so the browser rebuilds
 the risk's distribution from them, as it does for the distribution panel.
 
-A model the browser has no maths for (``panel.fast_path``) is ``unavailable``,
-with the reason, and still carries every risk's predictors and moves.
+Each risk, and the reference risk, also carries its natural parameters and its
+mean and spread (``laws.law_moments``), fitted and edited. A family the browser
+has no maths for (``panel.fast_path``) gives each risk its ``law``: a table of
+its amounts (``laws.law_tables``) or of its counts (``laws.count_tables``). A
+family with no distribution function is ``unavailable``, with the reason, and
+still carries every risk's predictors, values and moves.
 
 It also carries what explains each risk: the predictors of the reference risk,
 and how far each feature moves them when it alone takes the risk's value
@@ -28,19 +32,35 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
+from superglm.distributional.family import AtomFamily
 from superglm.distributional.prediction_design import _required_columns
 from superglm.distributional.terms import _held_as_number
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import _native_levels
+from superglm.editor.lss.laws import (
+    TOLERANCE,
+    Scale,
+    amount_scale,
+    count_tables,
+    draws_counts,
+    law_moments,
+)
 from superglm.editor.lss.panel import (
+    FAR_FROM_TRAINING,
     NOT_SUPERLSS,
-    _amount_axis,
+    OUT_OF_RANGE,
     _eta_of_frame,
     _parameters,
     _view_fast_path,
-    not_drawn_yet,
+    accuracy_note,
+    amount_axis,
+    draws_amount_laws,
+    natural_rows,
+    no_distribution,
+    tabulate,
 )
 from superglm.editor.lss.view import LSSModelView, lss_key
 from superglm.features.numeric import _numeric_values
@@ -205,35 +225,116 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
     def effects(eta: np.ndarray) -> np.ndarray:
         return (eta[1 + n :] - eta[0]).reshape(n, len(columns), eta.shape[1])
 
+    family = view.family
     path = _view_fast_path(view)
-    kind = "unavailable" if path is None else "counts" if path.counts else "risk"
+    counts = draws_counts(family)
+    amounts = not counts and draws_amount_laws(family)
+    kind = "counts" if counts else "risk" if amounts else "unavailable"
+    scale = amount_scale(family)
+    # The reference risk, then each risk. A row whose parameters cannot be formed is null;
+    # only an amounts family refuses one of its risks, as the amount axis always has.
+    theta, formed = natural_rows(view, fitted[: 1 + n])
+    edited_theta, shown_formed = None, formed
+    if edited_eta is not fitted:
+        edited_theta, shown_formed = natural_rows(view, edited_eta[: 1 + n])
+    if amounts and not formed[own].all():
+        raise EditorValueError(FAR_FROM_TRAINING)
+    if amounts and not shown_formed[own].all():
+        raise EditorValueError(OUT_OF_RANGE)
+    shown = theta if edited_theta is None else edited_theta
+    moments = law_moments(family, theta, scale=scale)
+    shown_moments = moments if edited_theta is None else law_moments(family, shown, scale=scale)
+    laws: list[dict | None] = [None] * n
+    note = None
+    if path is None and (amounts or counts):
+        laws, note = _risk_laws(
+            family,
+            theta[own],
+            None if edited_theta is None else edited_theta[own],
+            amounts=amounts,
+            scale=scale,
+        )
+        for index, law in enumerate(laws):
+            if law is not None and not formed[1 + index]:
+                law["fitted"] = None
+            if law is not None and law["edited"] is not None and not shown_formed[1 + index]:
+                law["edited"] = None
+
+    def side(values: Any, row: int, ok: NDArray) -> Any:
+        return values if ok[row] else None
+
+    def described(index: int) -> dict[str, Any]:
+        """Row ``index``'s natural parameters and moments, fitted and edited; null where the
+        model's parameters cannot be formed for it."""
+        return {
+            "natural": {
+                "fitted": side(theta[index].tolist(), index, formed),
+                "edited": side(shown[index].tolist(), index, shown_formed),
+            },
+            "moments": {
+                "fitted": side(moments[index], index, formed),
+                "edited": side(shown_moments[index], index, shown_formed),
+            },
+        }
+
     return {
         "family": None if path is None else path.name,
         "parameters": _parameters(view),
         "amount_unit": view.amount_unit,
         "kind": kind,
-        "reason": not_drawn_yet(view) if path is None else None,
+        "reason": None if amounts or counts else no_distribution(view),
+        "atom": amounts and scale == "log10" and isinstance(family, AtomFamily),
         "features": list(features.values()),
-        "reference": {"fitted": fitted[0].tolist(), "edited": edited_eta[0].tolist()},
+        "reference": {
+            "fitted": fitted[0].tolist(),
+            "edited": edited_eta[0].tolist(),
+            **described(0),
+        },
         "risks": [
             {
                 "values": values,
                 "eta": {"fitted": fitted_row.tolist(), "edited": edited_row.tolist()},
                 "effects": {"fitted": fitted_alone.tolist(), "edited": edited_alone.tolist()},
+                **described(1 + index),
+                "law": laws[index],
             }
-            for values, fitted_row, edited_row, fitted_alone, edited_alone in zip(
-                completed,
-                fitted[own],
-                edited_eta[own],
-                effects(fitted),
-                effects(edited_eta),
-                strict=True,
+            for index, (values, fitted_row, edited_row, fitted_alone, edited_alone) in enumerate(
+                zip(
+                    completed,
+                    fitted[own],
+                    edited_eta[own],
+                    effects(fitted),
+                    effects(edited_eta),
+                    strict=True,
+                )
             )
         ],
-        "amount_axis": _amount_axis(view, np.vstack([fitted[own], edited_eta[own]]))
+        "amount_axis": amount_axis(view, np.vstack([theta[own], shown[own]]))
         if kind == "risk"
         else None,
+        "accuracy_note": note,
     }
+
+
+def _risk_laws(
+    family: Any, theta: np.ndarray, edited: np.ndarray | None, *, amounts: bool, scale: Scale
+) -> tuple[list[dict | None], str | None]:
+    """Each risk's ``{"fitted", "edited"}`` table of its amounts or counts, and the accuracy note.
+
+    ``edited`` is ``None`` when the model in force is the fitted one, and so is each risk's
+    edited table.
+    """
+    if amounts:
+        fitted, revised = tabulate(family, theta, edited, scale=scale, tolerance=TOLERANCE)
+        note = accuracy_note([*fitted, *(revised or [])])
+    else:
+        fitted = count_tables(family, theta)
+        revised = None if edited is None else count_tables(family, edited)
+        note = None
+    return [
+        {"fitted": table, "edited": None if revised is None else revised[index]}
+        for index, table in enumerate(fitted)
+    ], note
 
 
 def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:

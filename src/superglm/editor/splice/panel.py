@@ -47,12 +47,15 @@ from superglm.editor.lss.panel import (
     _kind,
     _reference,
     fast_path,
-    not_drawn_yet,
 )
 from superglm.editor.splice.levels import PIECE_WORDS
 from superglm.editor.splice.risk import LEVELS_NOT_DRAWN, _left_out, _view, splice_facts
 from superglm.editor.splice.view import SpliceModelView, _current, _every_piece_terms, piece_key
 
+BODY_NOT_DRAWN = (
+    "The distribution panel does not draw a splice with a {family} body yet; the rest of the "
+    "editor works for it."
+)
 BODY_LINK_NOT_DRAWN = (
     "The distribution panel does not draw a body fitted on these links yet; the rest of the "
     "editor works for it."
@@ -92,7 +95,7 @@ def _not_drawn(view: SpliceModelView, facts: dict[str, Any]) -> str | None:
     state = _current(view.splice)
     body = state.body._require_fitted()
     if fast_path(body.family) is None:
-        return not_drawn_yet(view.piece_model("body"))
+        return BODY_NOT_DRAWN.format(family=type(body.family).__name__)
     if fast_path(body.family, [s.link for s in body.layout.predictors]) is None:
         return BODY_LINK_NOT_DRAWN
     if tuple(spec["kind"] for spec in facts["tail_links"]) != _TAIL_LINKS:
@@ -267,7 +270,12 @@ def _amount_axis(view: SpliceModelView, theta: np.ndarray) -> dict[str, Any]:
     lowest = float(low.min())
     wanted = min(math.floor(math.log10(lowest)) if lowest > 0.0 else -math.inf, mark)
     floor = min(top - MAX_AXIS_DECADES, mark)
-    return {"min_log10": max(wanted, floor), "max_log10": top, "clipped_below": wanted < floor}
+    return {
+        "scale": "log10",
+        "min": max(wanted, floor),
+        "max": top,
+        "clipped_below": wanted < floor,
+    }
 
 
 def _unavailable(head: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -354,6 +362,7 @@ def panel_payload(session: Any, key: str, *, edited: Any = None) -> dict[str, An
 __all__ = [
     "AMOUNTS_OUT_OF_RANGE",
     "BODY_LINK_NOT_DRAWN",
+    "BODY_NOT_DRAWN",
     "LEVELS_NOT_DRAWN",
     "LINK_NOT_DRAWN",
     "TAIL_NOT_DRAWN",

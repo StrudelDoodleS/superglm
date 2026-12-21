@@ -37,7 +37,7 @@ from superglm.editor.lss import (
 )
 from superglm.editor.lss.apply import lss_model_with_edits
 from superglm.editor.lss.display import y_label_for
-from superglm.editor.lss.panel import NOT_DRAWN_YET, distribution_panel_payload
+from superglm.editor.lss.panel import distribution_panel_payload
 from superglm.editor.lss.risk import risk_payload
 from superglm.editor.lss.validation import lss_dataset_metrics
 from superglm.editor.payloads import session_payload
@@ -304,12 +304,13 @@ def test_every_scalar_family_opens(name):
     for key in session.terms:
         assert payload[key]["y_label"] == term_y_label(session.model, key)
         assert np.all(np.isfinite(payload[key]["y"]))
-    reason = NOT_DRAWN_YET.format(family=type(case.model.family).__name__)
+    # The panel and Explain tab draw it from tables of its own law.
     panel = distribution_panel_payload(session, "age", edited=session.model)
-    assert (panel["kind"], panel["family"], panel["empty_reason"]) == ("empty", None, reason)
+    assert (panel["kind"], panel["family"], panel["empty_reason"]) == ("numeric", None, None)
     assert [p["name"] for p in panel["parameters"]] == list(case.model.parameter_names_)
     risk = risk_payload(session, [{"age": 30.0}], edited=session.model)
-    assert (risk["kind"], risk["reason"], risk["amount_axis"]) == ("unavailable", reason, None)
+    assert (risk["kind"], risk["reason"]) == ("risk", None) and risk["amount_axis"] is not None
+    assert risk["risks"][0]["law"]["fitted"]["u"]
     assert [feature["column"] for feature in risk["features"]] == ["age"]
     assert [p["name"] for p in risk["parameters"]] == list(case.model.parameter_names_)
     # The validation tab scores any response, a real-line one included.
@@ -326,14 +327,14 @@ def test_overridden_link_draws_by_the_fitted_link():
     model, X, y = _linked_model("logit")
     gamma = edit(model, train_data=(X, y))
     # A CV fitted on a logit link draws the relativity of its odds, and the browser's gamma
-    # maths, which reads a log CV, is not used for it.
+    # maths, which reads a log CV, is not used for it: the panel draws it from tables.
     shown = display_for(gamma.model, "mean:age"), display_for(gamma.model, "scale:age")
     assert [transform.to_payload() for transform in shown] == [
         {"kind": "relativity", "link": "log"},
         {"kind": "relativity", "link": "logit"},
     ]
     panel = distribution_panel_payload(gamma, "age", edited=gamma.model)
-    assert (panel["kind"], panel["family"]) == ("empty", None)
+    assert (panel["kind"], panel["family"]) == ("numeric", None) and panel["laws"] is not None
     assert panel["parameters"][1]["link"] == {"kind": "logit"}
 
 
@@ -356,7 +357,7 @@ def test_tweedie_power_terms_open_and_draw():
     assert panel["term_keys"]["power"] == "power:age"
     powers = np.asarray(panel["eta"]["fitted"]["rows"])[:, 2]
     assert np.ptp(powers) > 0.0
-    assert panel["amount_axis"]["min_log10"] < panel["amount_axis"]["max_log10"]
+    assert panel["amount_axis"]["min"] < panel["amount_axis"]["max"]
 
 
 def test_gaussian_location_is_blue_and_additive():
