@@ -4,14 +4,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  amountAt,
   axisLabel,
   axisLabels,
+  axisResolution,
   axisTicks,
   fromAxis,
   roundedAmount,
   toAxis,
 } from "../../src/superglm/editor/app/chart/amount_axis.js";
 import { decadeLabel, decadeTicks } from "../../src/superglm/editor/app/chart/ridges.js";
+import { formatAmount } from "../../src/superglm/editor/app/distribution/line.js";
 
 const LOG10 = { scale: "log10", min: -1.5, max: 6.2, clipped_below: false };
 const LINEAR = { scale: "linear", min: -1200, max: 800, clipped_below: false };
@@ -60,9 +63,52 @@ test("linear ticks and labels", () => {
   assert.equal(axisLabel(LINEAR, 2.5e6, null), "2.5m");
   assert.equal(axisLabel(LINEAR, -0.25, null), `${MINUS}0.25`);
   assert.equal(axisLabel(LINEAR, 15000, "$"), "$15k");
-  assert.equal(roundedAmount(LINEAR, -1234), -1000);
-  assert.equal(roundedAmount(LINEAR, 0.0456), 0.05);
+  assert.equal(roundedAmount(LINEAR, -1234), -1200);
+  assert.equal(roundedAmount(LINEAR, 333), 400);
+  assert.equal(roundedAmount(LINEAR, 0.0456), 0);
   assert.equal(roundedAmount(LINEAR, 0), 0);
+});
+
+/** @param {number} min @param {number} max @returns {import("../../src/superglm/editor/app/chart/amount_axis.js").AmountAxis} */
+const linear = (min, max) => ({ scale: "linear", min, max, clipped_below: false });
+
+test("a dragged amount follows the axis's span, not the size of its amounts", () => {
+  // A location of 10,000 and a scale of 1: three significant figures of any amount here is 10,000.
+  const narrow = linear(9996, 10004);
+  assert.equal(axisResolution(narrow), 0.01);
+  assert.deepEqual([9996, 9998.0012, 10000, 10002.128, 10004].map((t) => amountAt(narrow, t)), [9996, 9998, 10000, 10002.13, 10004]);
+  assert.equal(roundedAmount(narrow, 10001.64), 10002);
+  assert.equal(formatAmount(9998.25, "£", axisResolution(narrow)), "£9,998.25");
+  assert.equal(formatAmount(-9998.25, "£", axisResolution(narrow)), `${MINUS}£9,998.25`);
+  // Every pixel of a 1,000 px plot is its own amount, on spans of any size.
+  for (const axis of [narrow, linear(-1200, 800), linear(-4e-30, 4e-30), linear(1e12, 1e12 + 3), linear(-7e200, 1e200)]) {
+    const span = axis.max - axis.min;
+    const amounts = Array.from({ length: 501 }, (_, i) => amountAt(axis, axis.min + (span * i) / 500));
+    amounts.forEach((value, i) => {
+      assert.ok(Math.abs(value - (axis.min + (span * i) / 500)) <= span / 500, `${axis.min}..${axis.max}`);
+      if (i) assert.ok(value > amounts[i - 1], `${axis.min}..${axis.max} at ${i}`);
+    });
+  }
+  // A log10 axis reads three significant figures wherever it lies.
+  assert.equal(axisResolution(LOG10), 0);
+  assert.equal(formatAmount(12345, null, 0), "12,300");
+  assert.equal(amountAt(LOG10, 2), 100);
+});
+
+test("the ticks of a tiny or a vast linear axis keep their sign, size and unit", () => {
+  const ticks = [-4e-30, -2e-30, 0, 2e-30, 4e-30];
+  assert.deepEqual(axisLabels(linear(-4e-30, 4e-30), ticks, "£"),
+    [`${MINUS}£4×10⁻³⁰`, `${MINUS}£2×10⁻³⁰`, "£0", "£2×10⁻³⁰", "£4×10⁻³⁰"]);
+  for (const [min, max] of [[-4e-30, 4e-30], [1.2e-9, 1.8e-9], [-3e200, 2e200], [5e17, 9e17], [0, 5e-300]]) {
+    const axis = linear(min, max);
+    for (const width of [240, 400, 900]) {
+      const labels = axisLabels(axis, axisTicks(axis, width, 50), "£");
+      const shown = `${min}..${max}: ${labels.join(" | ")}`;
+      assert.ok(labels.length >= 2, shown);
+      assert.equal(new Set(labels).size, labels.length, shown);
+      for (const label of labels) assert.match(label, /^(£0|−?£[\d.]+×10[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+)$/, shown);
+    }
+  }
 });
 
 /** The labels of an axis's ticks, each told the ticks' step. */

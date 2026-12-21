@@ -43,7 +43,21 @@ const CHANCE_FLOOR_TEXT = "<0.0001%";
 const ONE_IN_FLOOR_N = ">1,000,000";
 
 const GROUPED = new Intl.NumberFormat("en-GB");
-const THREE_SIGNIFICANT = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 3 });
+const SIGNIFICANT = 3;
+// Intl accepts at most 21; past 15 the digits of a float64 say nothing.
+const MOST_SIGNIFICANT = 15;
+/** @type {Map<number, Intl.NumberFormat>} */
+const AMOUNT_FORMATS = new Map();
+
+/** @param {number} digits */
+function amountFormat(digits) {
+  let format = AMOUNT_FORMATS.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: digits });
+    AMOUNT_FORMATS.set(digits, format);
+  }
+  return format;
+}
 
 /** @returns {LineParse} */
 const refused = () => ({ ok: false, hint: HINT });
@@ -169,14 +183,21 @@ export function formatChance(p, style) {
 
 /**
  * An amount to three significant figures, grouped in thousands, behind the unit with no space; a
- * negative amount's minus sign stands before the unit, as "−£1,200".
+ * negative amount's minus sign stands before the unit, as "−£1,200". With `resolution`, the power
+ * of ten a linear axis is read to (`axisResolution`), it keeps every figure down to that one, so
+ * two amounts the axis tells apart never read alike.
  * @param {number} v
  * @param {string | null} unit
+ * @param {number} [resolution]
  * @returns {string}
  */
-export function formatAmount(v, unit) {
-  if (v < 0) return `${MINUS}${unit ?? ""}${THREE_SIGNIFICANT.format(-v)}`;
-  return `${unit ?? ""}${THREE_SIGNIFICANT.format(v + 0)}`;
+export function formatAmount(v, unit, resolution = 0) {
+  const size = Math.abs(v);
+  const resolved = resolution > 0 && size > 0 && Number.isFinite(size)
+    ? Math.floor(Math.log10(size)) - Math.round(Math.log10(resolution)) + 1
+    : SIGNIFICANT;
+  const text = amountFormat(Math.min(MOST_SIGNIFICANT, Math.max(SIGNIFICANT, resolved))).format(size);
+  return `${v < 0 ? MINUS : ""}${unit ?? ""}${text}`;
 }
 
 const ORDINAL_SUFFIX = ["th", "st", "nd", "rd"];

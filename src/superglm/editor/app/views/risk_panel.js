@@ -25,14 +25,15 @@
 import { meanAboveZero, medianAboveZero } from "../distribution/families.js";
 import { formatAmount, formatChance, parseLine, parseOneInN } from "../distribution/line.js";
 import { exceedanceChance, splicedLaw } from "../distribution/splice.js";
-import { tabulatedCountLaw, tabulatedLaw } from "../distribution/tabulated.js";
+import { momentOf, tabulatedCountLaw, tabulatedLaw } from "../distribution/tabulated.js";
 import { fmtCount, fmtSignificant } from "../format.js";
-import { axisLabels, axisTicks, fromAxis, toAxis } from "../chart/amount_axis.js";
+import { amountAt, axisLabels, axisResolution, axisTicks, fromAxis, roundedAmount, toAxis } from "../chart/amount_axis.js";
+import { niceStep } from "../chart/fan.js";
 import { el, patchChildren } from "../chart/svg.js";
 import { decadeLabel } from "../chart/ridges.js";
 import { RISK_IDS } from "../state/risk.js";
 import { clampedLaw, lawInputs, lineModel, segmented } from "./distribution_panel.js";
-import { CHANCE_TICKS, countColumns, countLaw, drawCounts } from "./risk_counts.js";
+import { CHANCE_TICKS, countColumns, countLaw, drawCounts, orDash } from "./risk_counts.js";
 import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
@@ -63,7 +64,7 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
 /** @typedef {import('./distribution_panel.js').LineModel} LineModel */
 /** @typedef {import('../chart/amount_axis.js').AmountAxis} RiskAxis */
 /** @typedef {import('./risk_counts.js').CountCurve} CountCurve */
-/** @typedef {{law: Law, moments: RiskMoments | null}} AmountSide  one risk under one model */
+/** @typedef {{law: Law | null, moments: RiskMoments | null}} AmountSide  one risk under one model; it may have no law */
 /** @typedef {{label: string, title: string, read: (value: AmountSide) => number, show: (value: number) => string}} AmountColumn */
 
 /**
@@ -86,7 +87,7 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
 /**
  * @typedef {object} RiskModel
  * @property {string | null} empty  the reason the view draws nothing, or null
- * @property {RiskCurve[]} curves
+ * @property {RiskCurve[]} curves  the risks with a distribution to draw
  * @property {CountCurve[] | null} counts  the risks of a model of counts, which has no curves
  * @property {RiskId} selected  the risk the plots fill and the walk ends at
  * @property {LineModel} line
@@ -94,6 +95,7 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
  * @property {string | null} unit
  * @property {RiskTable} table
  * @property {string | null} spreadNote
+ * @property {string | null} undrawnNote  the risks left out, why, and what to do about it
  * @property {SpliceMarks | null} splice  a splice's marks; null for any other model
  */
 /**
@@ -137,36 +139,24 @@ const nameOf = (id) => `Risk ${id.toUpperCase()}`;
 const CHANCE_FLOOR = -4;
 const DEFAULT_PERCENTILE = 0.99;
 const SAMPLES = 160;
-// A log10 axis is widened to quarter decades; a linear one to quarters of the power of ten
-// below its span.
+// A log10 axis is widened to quarter decades; a linear one to round steps, at most this many
+// across the amounts it spans.
 const AXIS_STEP = 0.25;
-const LINEAR_STEPS = 4;
+const LINEAR_STEPS = 16;
 // The chance beyond the amounts the plots span: above them, and on a linear axis below them too.
 const TAIL = 10 ** CHANCE_FLOOR;
-const DASH = "—";
 
 /** @param {readonly number[]} a @param {readonly number[]} b */
 const sameEta = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
- * A moment as a number: Infinity where it is infinite, NaN where it is not known.
- * @param {number | "infinite" | null | undefined} value
- */
-const momentValue = (value) => (value === "infinite" ? Infinity : typeof value === "number" ? value : Number.NaN);
-
-/**
- * A cell's text: "∞" for an infinite figure, "—" for one the payload has no value for.
- * @param {(value: number) => string} show @returns {(value: number) => string}
- */
-const orDash = (show) => (value) => (Number.isNaN(value) ? DASH : value === Infinity ? "∞" : show(value));
-
-/**
- * A law of amounts read from its table; a risk that came without one has nothing to draw.
+ * A law of amounts read from its table; null for a risk without one, or with an empty one: the
+ * family has no law there, or its amounts leave float64.
  * @param {LawTable | CountTable | null | undefined} table @param {RiskAxis} axis
  */
 function lawOfTable(table, axis) {
-  if (!table) throw new RangeError("riskModel: a risk of a tabulated family came without its table");
-  return tabulatedLaw(/** @type {LawTable} */ (table), axis.scale);
+  const amounts = /** @type {LawTable | null | undefined} */ (table);
+  return amounts?.u.length ? tabulatedLaw(amounts, axis.scale) : null;
 }
 
 /**
@@ -174,7 +164,7 @@ function lawOfTable(table, axis) {
  * rebuilt from its predictors where `inputs` gives the family's maths, and read from its tables
  * where `inputs` is null.
  * @param {RiskResponse} reply @param {ReturnType<typeof lawInputs> | null} inputs @param {RiskRow} risk
- * @returns {{law: Law, original: Law | null, spreadPinned: boolean}}
+ * @returns {{law: Law | null, original: Law | null, moved: boolean, spreadPinned: boolean}}
  */
 function amountLaws(reply, inputs, risk) {
   const moved = !sameEta(risk.eta.edited, risk.eta.fitted);
@@ -183,6 +173,7 @@ function amountLaws(reply, inputs, risk) {
     return {
       law: lawOfTable(moved ? risk.law?.edited : risk.law?.fitted, axis),
       original: moved ? lawOfTable(risk.law?.fitted, axis) : null,
+      moved,
       spreadPinned: false,
     };
   }
@@ -191,6 +182,7 @@ function amountLaws(reply, inputs, risk) {
   return {
     law: inForce.law,
     original: fitted ? fitted.law : null,
+    moved,
     spreadPinned: inForce.spreadPinned || Boolean(fitted?.spreadPinned),
   };
 }
@@ -279,16 +271,17 @@ export function lineColumn(line, state, at, fixed = FIXED_PERCENTILES) {
 /**
  * The table's columns for a law of amounts: the mean, fixed points of the law, the line, and the
  * spread, which is the CV on a log10 axis and the standard deviation on a linear one; and the
- * chance of no claim where the law has one (`atom`). The mean and the spread are the server's.
- * @param {LineModel} line @param {LineState} state @param {boolean} atom @param {RiskAxis["scale"]} scale
+ * chance of no claim where the law has one (`atom`). The mean and the spread are the server's. A
+ * side with no law reads "—".
+ * @param {LineModel} line @param {LineState} state @param {boolean} atom @param {RiskAxis} axis
  * @returns {AmountColumn[]}
  */
-function amountColumns(line, state, atom, scale) {
-  const amount = orDash((v) => formatAmount(v, null));
+function amountColumns(line, state, atom, axis) {
+  const resolution = axisResolution(axis);
+  const amount = orDash((v) => formatAmount(v, null, resolution));
   /** @param {string} label @param {string} title @param {number} p */
   const at = (label, title, p) => ({ label, title, read: (/** @type {{law: Law}} */ { law }) => law.quantile(p), show: amount });
-  return [
-    { label: "Mean", title: "The expected amount.", read: ({ moments }) => momentValue(moments?.mean), show: amount },
+  const ofLaw = [
     ...(atom
       ? [{
         label: "No claim",
@@ -302,11 +295,19 @@ function amountColumns(line, state, atom, scale) {
     at("99th", "The 99th percentile: 99 amounts in 100 fall below it.", 0.99),
     at("99.5th", "The 99.5th percentile: 1 amount in 200 is above it.", 0.995),
     ...lineColumn(line, state, at),
+  ];
+  return [
+    { label: "Mean", title: "The expected amount.", read: ({ moments }) => momentOf(moments?.mean), show: amount },
+    ...ofLaw.map((column) => ({
+      ...column,
+      read: (/** @type {AmountSide} */ { law }) => (law === null ? Number.NaN : column.read({ law })),
+      show: orDash(column.show),
+    })),
     {
-      ...(scale === "linear"
+      ...(axis.scale === "linear"
         ? { label: "SD", title: "The standard deviation." }
         : { label: "CV", title: "The coefficient of variation: the standard deviation divided by the mean." }),
-      read: ({ moments }) => momentValue(moments?.spread),
+      read: ({ moments }) => momentOf(moments?.spread),
       show: orDash((v) => fmtSignificant(v, 3)),
     },
   ];
@@ -316,8 +317,8 @@ function amountColumns(line, state, atom, scale) {
  * The amounts the plots span: to the largest amount exceeded once in 10,000, where the chance
  * plot ends, from the smallest 1st percentile drawn on a log10 axis, or on a linear one from the
  * smallest amount fallen below once in 10,000. The ends are widened to round steps (quarter
- * decades on log10), so a small change to a risk leaves the axis where it is, and an end float64
- * cannot hold falls back to the server's axis.
+ * decades on log10, a 1-2-5 step of about a tenth of the span on linear), so a small change to a
+ * risk leaves the axis where it is, and an end float64 cannot hold falls back to the server's axis.
  * @param {RiskCurve[]} curves @param {RiskAxis} axis the server's axis
  * @returns {RiskAxis}
  */
@@ -329,8 +330,8 @@ export function plotAxis(curves, axis) {
   const lowP = (law) => (linear ? TAIL : law.zero + 0.01 * (1 - law.zero));
   const low = Math.min(...laws.map((law) => toAxis(axis, law.quantile(lowP(law)))));
   const high = Math.max(...laws.map((law) => toAxis(axis, law.quantile(1 - TAIL))));
-  if (linear && !(Number.isFinite(low) && Number.isFinite(high) && high > low)) return axis;
-  const step = linear ? 10 ** Math.floor(Math.log10(high - low)) / LINEAR_STEPS : AXIS_STEP;
+  if (linear && !(Number.isFinite(high - low) && high > low)) return axis;
+  const step = linear ? niceStep(low, high, LINEAR_STEPS) : AXIS_STEP;
   const min = Number.isFinite(low)
     ? Math.floor(low / step) * step
     : axis.min;
@@ -493,7 +494,7 @@ function spliceRiskModel(reply, state, selected, layer = null) {
   /** @param {string} reason @returns {RiskModel} */
   const empty = (reason) => ({
     empty: reason, curves: [], counts: null, selected: chosen, line: lineModel(reply, state), axis: null, unit,
-    table: { unit, columns: [], rows: [] }, spreadNote: null, splice: null,
+    table: { unit, columns: [], rows: [] }, spreadNote: null, undrawnNote: null, splice: null,
   });
   if (reply.kind !== "splice" || !reply.amount_axis || !risks.length) {
     return empty(reply.reason ?? "This splice has no distribution to draw.");
@@ -528,6 +529,7 @@ function spliceRiskModel(reply, state, selected, layer = null) {
     unit,
     table: tableOf(sides, spliceColumns(line, state, reply.splice.threshold, reply.splice.method, layer, unit), unit),
     spreadNote: null,
+    undrawnNote: null,
     splice: {
       threshold: reply.splice.threshold, layer, check: layerCheckText(reply.layer_check, layer, unit),
       source: SPLICE_SOURCE[reply.splice.method],
@@ -543,6 +545,19 @@ function spliceRiskModel(reply, state, selected, layer = null) {
 const lineSource = (reply, axis) => ({
   amount_unit: reply.amount_unit, amount_axis: axis, laws: !isSpliceRisk(reply) && reply.family === null ? true : null,
 });
+
+/**
+ * The risks left out, why, and what to do: null where every risk is drawn. A risk the fitted model
+ * draws was lost to an edit.
+ * @param {Array<{id: RiskId, lost: boolean, byEdit: boolean}>} risks
+ */
+function undrawnText(risks) {
+  const lost = risks.filter((risk) => risk.lost);
+  if (!lost.length) return null;
+  const names = lost.map((risk) => risk.id.toUpperCase()).join(", ");
+  return `Not drawn: risk ${names}. A distribution is left out where its amounts are too large or too small to compute, or a parameter is outside the values it can take. ` +
+    (lost.some((risk) => risk.byEdit) ? "Undo the last edit or make it smaller." : "Choose values nearer the training data.");
+}
 
 /**
  * Every number the view shows.
@@ -574,34 +589,36 @@ export function riskModel(reply, state, selected, layer = null) {
     return {
       empty: null, curves: [], counts, selected: chosen, line: unplacedLine(), axis: null, unit,
       table: tableOf(sides, countColumns(reply, state.style), null), spreadNote: null, splice: null,
+      undrawnNote: undrawnText(counts.map((curve, i) => ({ id: curve.id, lost: curve.inForce === null, byEdit: moved[i] && curve.original !== null }))),
     };
   }
   if (reply.kind === "unavailable" || !reply.amount_axis || !risks.length) {
     return {
       empty: reply.reason ?? "This model has no distribution to draw.",
       curves: [], counts: null, selected: chosen, line: unplacedLine(), axis: null, unit,
-      table: { unit, columns: [], rows: [] }, spreadNote: null, splice: null,
+      table: { unit, columns: [], rows: [] }, spreadNote: null, undrawnNote: null, splice: null,
     };
   }
   const inputs = reply.family === null ? null : lawInputs(reply);
-  const curves = risks.map((risk, i) => {
-    const laws = amountLaws(reply, inputs, risk);
-    return /** @type {RiskCurve} */ ({
-      id: ids[i],
-      name: nameOf(ids[i]),
-      law: laws.law,
-      original: laws.original,
+  const laws = risks.map((risk) => amountLaws(reply, inputs, risk));
+  const curves = risks.flatMap((risk, i) => {
+    const { law, original, spreadPinned } = laws[i];
+    /** @type {RiskCurve[]} */
+    const drawn = law === null ? [] : [{
+      id: ids[i], name: nameOf(ids[i]), law, original,
       moments: risk.moments.edited,
-      originalMoments: laws.original ? risk.moments.fitted : null,
-      spreadPinned: laws.spreadPinned,
-    });
+      originalMoments: original ? risk.moments.fitted : null,
+      spreadPinned,
+    }];
+    return drawn;
   });
+  if (!curves.length) throw new RangeError("riskModel: no risk has a distribution to draw");
   const axis = plotAxis(curves, reply.amount_axis);
   const line = lineModel(lineSource(reply, axis), state);
-  const sides = curves.map((curve) => ({
-    id: curve.id,
-    inForce: { law: curve.law, moments: curve.moments },
-    original: curve.original ? { law: curve.original, moments: curve.originalMoments } : null,
+  const sides = risks.map((risk, i) => ({
+    id: ids[i],
+    inForce: { law: laws[i].law, moments: risk.moments.edited },
+    original: laws[i].moved ? { law: laws[i].original, moments: risk.moments.fitted } : null,
   }));
   return {
     empty: null,
@@ -611,8 +628,9 @@ export function riskModel(reply, state, selected, layer = null) {
     line,
     axis,
     unit,
-    table: tableOf(sides, amountColumns(line, state, reply.atom, axis.scale), unit),
+    table: tableOf(sides, amountColumns(line, state, reply.atom, axis), unit),
     spreadNote: curves.some((curve) => curve.spreadPinned) ? SPREAD_NOTE : null,
+    undrawnNote: undrawnText(laws.map(({ law, original }, i) => ({ id: ids[i], lost: law === null, byEdit: original !== null }))),
     splice: null,
   };
 }
@@ -739,7 +757,8 @@ export function lineAt(axis, layout, state, x, y) {
   const scales = riskScales(axis, layout, 1);
   if (state.mode === "amount") {
     if (y < layout.density.top || y > layout.chance.bottom) return null;
-    return { ...state, value: Number(fromAxis(axis, scales.t(x)).toPrecision(3)) };
+    const t = scales.t(x);
+    return { ...state, value: axis.scale === "linear" ? amountAt(axis, t) : Number(fromAxis(axis, t).toPrecision(3)) };
   }
   if (y < layout.chance.top || y > layout.chance.bottom) return null;
   const chance = 10 ** scales.chanceAt(y);
@@ -1005,7 +1024,7 @@ function bindLineControls(nodes) {
 /**
  * Keeps the line's controls in step with the line. The box holds a number alone, and is left as
  * typed while the analyst is in it or its text was not read. The line under it says why a text
- * was not read, where the line could not be drawn as asked, or `also`.
+ * was not read, or where the line could not be drawn as asked, and `also`.
  * @param {RiskNodes} nodes @param {LineModel} line @param {LineState} state @param {AnyRiskResponse} reply
  * @param {string | null} also
  */
@@ -1025,7 +1044,7 @@ function syncLine(nodes, line, state, reply, also) {
     nodes.box.removeAttribute("aria-invalid");
     if (nodes.box.ownerDocument.activeElement !== nodes.box) nodes.box.value = line.text;
   }
-  const hint = nodes.invalid ?? line.hint ?? also ?? "";
+  const hint = nodes.invalid ?? [line.hint, also].filter(Boolean).join(" ");
   nodes.hint.textContent = hint;
   nodes.hint.hidden = hint === "";
   nodes.hint.classList.toggle("is-invalid", nodes.invalid !== null);
@@ -1426,12 +1445,13 @@ function drawPlots(nodes, model, state, width, height) {
   }
 
   // The selected risk's median, a dot, and mean, a diamond, on its density: those of its amounts
-  // above zero, as the curve is.
-  const chosen = sampled[sampled.length - 1].curve;
+  // above zero, as the curve is. A selected risk with no distribution has no marks.
+  const resolution = axisResolution(axis);
+  const { curve: chosen, chosen: isChosen } = sampled[sampled.length - 1];
   const claim = chosen.law.zero > 0 ? " claim" : "";
-  for (const [value, mark] of /** @type {const} */ ([
+  for (const [value, mark] of /** @type {Array<[number, string]>} */ (isChosen ? [
     [medianAboveZero(chosen.law), "median"], [meanAboveZero(chosen.law), "mean"],
-  ])) {
+  ] : [])) {
     const t = toAxis(axis, value);
     if (!(t >= axis.min && t <= axis.max)) continue;
     const x = scales.x(t);
@@ -1439,7 +1459,7 @@ function drawPlots(nodes, model, state, width, height) {
     const node = mark === "median"
       ? add(next, "circle", { cx: x, cy: y, r: 4, class: "risk-point", "data-risk": chosen.id })
       : add(next, "path", { d: DIAMOND, transform: `translate(${x.toFixed(1)},${y.toFixed(1)})`, class: "risk-point", "data-risk": chosen.id });
-    add(node, "title", {}, `${chosen.name}: ${mark}${claim} ${formatAmount(value, model.unit)}`);
+    add(node, "title", {}, `${chosen.name}: ${mark}${claim} ${formatAmount(value, model.unit, resolution)}`);
   }
 
   // The line, and where each risk meets it on the chance plot.
@@ -1467,7 +1487,7 @@ function drawPlots(nodes, model, state, width, height) {
       const x = scales.x(t);
       add(next, "line", { x1: x, y1: y, x2: x, y2: chance.bottom, class: "risk-drop", "data-risk": curve.id });
       const node = add(next, "circle", { cx: x, cy: y, r: 4, class: "risk-point", "data-risk": curve.id });
-      add(node, "title", {}, `${curve.name}: ${formatAmount(amount, model.unit)} at the ${model.line.label}`);
+      add(node, "title", {}, `${curve.name}: ${formatAmount(amount, model.unit, resolution)} at the ${model.line.label}`);
     }
   }
 
@@ -1573,7 +1593,7 @@ export function renderRiskPanel(root, view, handlers) {
   nodes.main.hidden = false;
   // A splice's payload carries no tables, so no note about them.
   const accuracy = isSpliceRisk(reply) ? null : reply.accuracy_note;
-  syncLine(nodes, model.line, view.line, reply, [model.spreadNote, accuracy].filter(Boolean).join(" ") || null);
+  syncLine(nodes, model.line, view.line, reply, [model.spreadNote, accuracy, model.undrawnNote].filter(Boolean).join(" ") || null);
   syncLayer(nodes, view, model, model.unit);
   // A model of counts has no line to place: only how a chance is written.
   for (const node of [nodes.modeButtons[0].parentElement, nodes.box.parentElement]) {
@@ -1610,24 +1630,29 @@ export function riskPlotsHost(root) {
 
 /**
  * A line to start from where the tab has none yet: the amount nearest the first risk's 95th
- * percentile, of its amounts above zero, to one significant figure; on a linear axis it may be
- * zero or less.
+ * percentile, of its amounts above zero, to one significant figure, or on a linear axis to a round
+ * step of the axis. A first risk with no distribution leaves it to the next.
  * @param {AnyRiskResponse} reply @returns {LineState}
  */
 export function defaultRiskLine(reply) {
   const fallback = { mode: /** @type {const} */ ("amount"), value: 1e4, style: /** @type {const} */ ("percent") };
   if (reply.kind === "unavailable" || reply.kind === "counts" || !reply.risks.length || !reply.amount_axis) return fallback;
   try {
+    /** @type {Law | null | undefined} */
     let law;
     if (isSpliceRisk(reply)) {
       const made = spliceLaw(reply.splice, reply.risks[0].pieces.edited);
       if (!made.ok) return fallback;
       law = made.law;
     } else {
-      law = amountLaws(reply, reply.family === null ? null : lawInputs(reply), reply.risks[0]).law;
+      const inputs = reply.family === null ? null : lawInputs(reply);
+      law = (inputs ? reply.risks.slice(0, 1) : reply.risks).map((risk) => amountLaws(reply, inputs, risk).law).find(Boolean);
     }
-    const value = Number(law.quantile(law.zero + 0.95 * (1 - law.zero)).toPrecision(1));
-    const drawable = reply.amount_axis.scale === "linear" || value > 0;
+    if (!law) return fallback;
+    const linear = reply.amount_axis.scale === "linear";
+    const q = law.quantile(law.zero + 0.95 * (1 - law.zero));
+    const value = linear ? roundedAmount(reply.amount_axis, q) : Number(q.toPrecision(1));
+    const drawable = linear || value > 0;
     return drawable && Number.isFinite(value) ? { ...fallback, value } : fallback;
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;

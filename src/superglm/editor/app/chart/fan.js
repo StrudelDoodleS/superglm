@@ -14,7 +14,7 @@
  * @typedef {object} FanColumn
  * @property {number | null} x  the feature's value, for a numeric fan
  * @property {string | null} level  the level, for a fan of levels
- * @property {Law} law
+ * @property {Law | null} law  null for a column with none to draw, which is left blank
  * @property {number} median  the median of the amounts above zero, which the shading draws
  * @property {number} mean  the mean of the amounts above zero
  * @property {number} cut  the axis coordinate where the part beyond the line starts
@@ -134,7 +134,10 @@ export function fanBeyondRegion(fan, width, height, axis) {
   } else {
     const positions = fanPositions(fan);
     const order = positions.map((_, i) => i).sort((a, b) => positions[a] - positions[b]);
-    for (const i of order) along.push([positions[i] * width, rowOf(fan.columns[i].cut)]);
+    // A column with no law has no cut: the line runs on between its neighbours.
+    for (const i of order) {
+      if (fan.columns[i].law !== null) along.push([positions[i] * width, rowOf(fan.columns[i].cut)]);
+    }
     if (along.length) {
       along.unshift([0, along[0][1]]);
       along.push([width, along[along.length - 1][1]]);
@@ -153,11 +156,13 @@ const LAW_SHADES = new WeakMap();
 
 /**
  * A law's density down the axis as a fraction of its own peak, row 0 at the top. It does not
- * depend on the line, so a line that moves redraws from these without asking the law again.
- * @param {Law} law @param {number} height @param {AmountAxis} axis
+ * depend on the line, so a line that moves redraws from these without asking the law again. A
+ * column with no law is shaded nowhere.
+ * @param {Law | null} law @param {number} height @param {AmountAxis} axis
  * @returns {Float32Array}
  */
 function lawShades(law, height, axis) {
+  if (law === null) return new Float32Array(height);
   const known = LAW_SHADES.get(law);
   if (known && known.height === height && known.min === axis.min && known.max === axis.max) {
     return known.shades;
@@ -235,6 +240,14 @@ export function fanLine(fan, positions, at, left, width) {
   }
   return parts.join(" ");
 }
+
+/**
+ * Where a line across the fan ends, to name it there: the y of its last column with a value to
+ * place, or null for a line with none.
+ * @param {FanModel} fan @param {(column: FanColumn) => number | null} at
+ * @returns {number | null}
+ */
+export const lineEnd = (fan, at) => fan.columns.map(at).filter((y) => y !== null).pop() ?? null;
 
 /**
  * Label positions pushed apart to at least `gap`, in their input order, inside [top, bottom]

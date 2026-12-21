@@ -570,3 +570,58 @@ def test_explain_draws_a_real_line_family(open_lss_editor_page):
         assert box.input_value() == "\u221220"
         assert _table(page)["A"]["Above \u221220"].endswith("%")
         assert errors == []
+
+
+def test_the_rows_and_risks_with_no_law_are_named_and_the_others_drawn(chromium_browser):
+    """An edited shape leaves the upper ages of a mean-form generalized gamma without a law."""
+    session = open_case(scalar_family_case("GeneralizedGammaLSS", third=True))
+    size = session.terms["shape:age"].size
+    session.select_indices("shape:age", list(range(size // 2, size)))
+    session.shift("shape:age", -3.0)
+    with ExitStack() as resources:
+        errors: list = []
+        page = _open_session_page(
+            resources,
+            chromium_browser,
+            session,
+            viewport={"width": 1400, "height": 900},
+            first_term=next(iter(session.terms)),
+            selected_term="shape:age",
+            prepare=lambda page: page.on("pageerror", lambda error: errors.append(error)),
+        )
+        page.locator("#distributionPanel text.dist-readout").first.wait_for()
+        drawn = page.evaluate(
+            """() => {
+              const all = (selector) => [...document.querySelectorAll(`#distributionPanel ${selector}`)];
+              return {
+                rows: all('.ridge-row').length,
+                lost: all('.ridge-undrawn').length,
+                ridges: all('path.ridge-line').map(path => path.getAttribute('d')),
+                titles: all('.ridge-row > title').map(title => title.textContent),
+                dashes: all('.ridge-marks text.dist-readout').filter(text => text.textContent === '—').length,
+                paths: all('svg.distribution-fan path').map(path => path.getAttribute('d')),
+                named: all('svg.distribution-fan text.dist-readout').map(text => text.textContent),
+                hint: document.querySelector('#distributionPanel .distribution-hint').textContent,
+              };
+            }"""
+        )
+        assert 0 < drawn["lost"] < drawn["rows"] == 8
+        assert drawn["dashes"] == drawn["lost"] == sum("not drawn" in t for t in drawn["titles"])
+        assert len(drawn["ridges"]) == drawn["rows"] - drawn["lost"]
+        assert not any("NaN" in path for path in drawn["ridges"] + drawn["paths"])
+        # The fan's lines stop where the laws do, and are named there.
+        assert {"mean", "median"} <= set(drawn["named"])
+        assert drawn["hint"].startswith("Not drawn: age ") and "Undo the last edit" in drawn["hint"]
+
+        _open_explain(page)
+        assert "—" not in _table(page)["A"].values()
+        page.locator("#riskPanel .risk-add").click()
+        page.locator('#riskPanel tr[data-risk-row="b"]').wait_for()
+        _set(page, "b", "age", "88")
+        page.wait_for_function(f"() => Object.values((({_TABLE})()).B).every(cell => cell === '—')")
+        assert "—" not in _table(page)["A"].values()
+        paths = page.evaluate(_PLOT_PATHS)
+        assert len(paths) == 2 and all(path and "NaN" not in path for path in paths)
+        hint = page.locator("#riskPanel .risk-plots-pane > .distribution-hint").first
+        assert hint.inner_text().startswith("Not drawn: risk B.")
+        assert errors == []

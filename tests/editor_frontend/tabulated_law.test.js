@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { toAxis } from "../../src/superglm/editor/app/chart/amount_axis.js";
+import { medianAboveZero } from "../../src/superglm/editor/app/distribution/families.js";
 import {
   COUNT_REACH,
   TABLE_PROBABILITY_MIN,
@@ -165,14 +166,31 @@ test("extrapolation past the knots stays monotone", () => {
   }
 });
 
+test("the amounts above an atom of nearly one are still read", () => {
+  // The knots of a Tweedie table with a chance of 0.999999 of exactly zero: the positive part's
+  // median is at p = 1 - 5e-7 of the whole law, past any percentile the line can ask for.
+  const c = caseNamed("TweedieLSS[1.0, 2.0, 1.5]");
+  const table = { ...c.table, zero: 0.9999990000005 };
+  const law = tabulatedLaw(table, "log10");
+  const positive = tabulatedLaw({ ...c.table, zero: 0 }, "log10");
+  assert.equal(law.quantile(0.5), 0);
+  assert.equal(law.quantile(table.zero), 0);
+  for (const above of [1e-3, 0.05, 0.5, 0.95, 0.999]) {
+    const amount = law.quantile(table.zero + above * (1 - table.zero));
+    // 1 - zero is 1e-6, so p holds `above` to about 1e-10.
+    assert.ok(Math.abs(amount / positive.quantile(above) - 1) <= 1e-6, `${above}: ${amount}`);
+  }
+  assert.ok(Math.abs(medianAboveZero(law) / positive.quantile(0.5) - 1) <= 1e-9);
+});
+
 test("the domain is refused as the closed-form laws refuse it", () => {
   const c = caseNamed("GaussianLS");
   const law = lawOfCase(c);
-  for (const p of [NaN, 0, TABLE_PROBABILITY_MIN / 2, 1 - TABLE_PROBABILITY_MIN / 2, 1]) {
-    assert.throws(() => law.quantile(p), RangeError, `p=${p}`);
+  for (const p of [NaN, -0.1, 0, 1, 1.5]) assert.throws(() => law.quantile(p), RangeError, `p=${p}`);
+  // Past the knots the quantile follows the straight line the cdf and sf follow.
+  for (const p of [TABLE_PROBABILITY_MIN / 1e3, 1 - TABLE_PROBABILITY_MIN / 1e3]) {
+    assert.ok(Math.abs(logit(law.cdf(law.quantile(p))) - logit(p)) <= 1e-6, `p=${p}`);
   }
-  assert.doesNotThrow(() => law.quantile(TABLE_PROBABILITY_MIN));
-  assert.doesNotThrow(() => law.quantile(1 - TABLE_PROBABILITY_MIN));
   for (const method of ["cdf", "sf", "log10Density"]) {
     assert.throws(() => law[method](NaN), RangeError, method);
   }

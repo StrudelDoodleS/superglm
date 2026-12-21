@@ -710,6 +710,114 @@ test("an off-path count family draws its tabulated bars", () => {
   assert.equal(model.counts?.[0].inForce?.pmf(2), pmf[2]);
   assert.equal(model.counts?.[1].inForce, null);
   assert.equal(countReach([/** @type {NonNullable<typeof model.counts>} */ (model.counts)[0].inForce].flatMap((law) => (law ? [law] : [])), -4), 5);
+  assert.match(String(model.undrawnNote), /^Not drawn: risk B\. .* Choose values nearer the training data\.$/);
+});
+
+test("a theta the walk names as itself heads its column as itself", () => {
+  // On a floored link the figure is theta, 2, and not the overdispersion 1/theta, 0.5.
+  const base = countsReply();
+  const [mean, theta] = base.parameters;
+  const floored = /** @type {RiskResponse} */ ({
+    ...base,
+    parameters: [mean, { ...theta, link: { kind: "floored_log", floor: 0.5 }, value_label: "theta", display: { kind: "relativity", link: "floored_log" } }],
+  });
+  const at = (/** @type {RiskResponse} */ given) => {
+    const model = riskModel(given, LINE);
+    const { label, title } = model.table.columns[5];
+    return [label, title, tableCells(model).A[label]];
+  };
+  assert.deepEqual(at(floored), ["theta", `The fitted theta. ${OVERDISPERSION}`, "2.00"]);
+  assert.deepEqual(at(base), ["Overdispersion", OVERDISPERSION, "0.500"]);
+});
+
+const EMPTY_TABLE = { zero: 0, mean: null, u: [], t: [], slope: [], error: 0, unchecked: 0 };
+
+test("a risk with no distribution leaves a dash in each cell and one note, and the others are drawn", (t) => {
+  const b = 1 / (2 * Math.LN10);
+  const table = straightTable(3, b);
+  const known = { mean: 1571, spread: 1 };
+  const given = tabulatedReply({
+    scale: "log10",
+    tables: [{ fitted: table, edited: null }, { fitted: EMPTY_TABLE, edited: null }],
+    moments: [known, { mean: null, spread: null }],
+  });
+  const [first, second] = given.risks;
+  Object.assign(first, { id: "a" });
+  // The same predictors, so the walk between the two draws no bar, which this DOM cannot style.
+  Object.assign(second, { id: "b", eta: first.eta, effects: first.effects });
+  const alone = riskModel({ ...given, risks: [given.risks[0]] }, LINE);
+  const model = riskModel(given, LINE, "b");
+  assert.deepEqual(model.curves.map((curve) => curve.id), ["a"]);
+  assert.deepEqual(model.axis, alone.axis);
+  const cells = tableCells(model);
+  assert.deepEqual(cells.A, tableCells(alone).A);
+  assert.ok(Object.values(cells.B).every((cell) => cell === "—"), JSON.stringify(cells.B));
+  assert.ok(Object.values(cells["B ÷ A"]).every((cell) => cell === ""));
+  const why = "A distribution is left out where its amounts are too large or too small to compute, or a parameter is outside the values it can take.";
+  assert.equal(model.undrawnNote, `Not drawn: risk B. ${why} Choose values nearer the training data.`);
+  // A missing table, as for parameters that cannot be formed, is the same.
+  const missing = { ...given, risks: [given.risks[0], { ...given.risks[1], law: { fitted: null, edited: null } }] };
+  assert.deepEqual(tableCells(riskModel(missing, LINE)), cells);
+  // The line the tab opens with is read from the first risk there is one for.
+  assert.equal(defaultRiskLine({ ...given, risks: [given.risks[1], given.risks[0]] }).value, defaultRiskLine(given).value);
+
+  // An edit that loses the risk is what to undo, and the original model is still read beside it.
+  const edited = { ...given.risks[0], id: /** @type {const} */ ("b"), eta: { fitted: [7, -0.5], edited: [7, 3] }, law: { fitted: table, edited: EMPTY_TABLE } };
+  const lost = riskModel(/** @type {RiskResponse} */ ({ ...given, risks: [given.risks[0], edited] }), LINE);
+  assert.match(String(lost.undrawnNote), /^Not drawn: risk B\. .* Undo the last edit or make it smaller\.$/);
+  assert.deepEqual(guardedRiskModel(/** @type {RiskResponse} */ ({ ...given, risks: [edited] }), LINE), { ok: false, message: riskPanel.RISK_UNDRAWABLE });
+
+  // Drawn with the lost risk selected: risk A's curve stands, and nothing is marked as selected.
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  const nothing = () => {};
+  const handlers = {
+    onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
+    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+  };
+  const root = /** @type {any} */ (dom.root);
+  const note = "Some readouts may be off by up to 0.03% here.";
+  riskPanel.renderRiskPanel(root, {
+    reply: { ...given, accuracy_note: note }, loading: false, message: null, retry: false,
+    profiles: { risks: [{ id: "a", values: {} }, { id: "b", values: {} }], selected: "b" },
+    line: LINE, width: 700, height: 420,
+  }, handlers);
+  assert.equal(root.querySelectorAll(".risk-plots .risk-line").length, 2);
+  assert.equal(root.querySelectorAll(".risk-plots .risk-fill").length, 0);
+  // The line under the controls carries the tables' accuracy and the risk left out.
+  const hint = root.querySelector(".risk-linebar").nextSibling;
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, `${note} ${model.undrawnNote}`);
+});
+
+test("a line on a narrow linear axis is dragged and read to the axis's resolution", () => {
+  // A logistic at 10,000 with scale 0.5: three significant figures of every amount is 10,000.
+  const given = tabulatedReply({
+    scale: "linear", tables: [{ fitted: straightTable(10000, 0.5), edited: null }], moments: [{ mean: 10000, spread: 0.907 }],
+  });
+  given.amount_axis = { scale: "linear", min: 9996, max: 10004, clipped_below: false };
+  const start = defaultRiskLine(given);
+  assert.equal(start.value, 10001);
+  const model = riskModel(given, start);
+  const axis = /** @type {NonNullable<typeof model.axis>} */ (model.axis);
+  const layout = riskLayout(600);
+  const { x } = riskScales(axis, layout, 1);
+  const dragged = [9998.4, 9999.7, 10000, 10002.6].map((amount) => lineAt(axis, layout, start, x(amount), 40)?.value);
+  assert.deepEqual(dragged, [9998.4, 9999.7, 10000, 10002.6]);
+  const cells = tableCells(model).A;
+  assert.deepEqual([cells.Mean, cells.Median, cells["90th"]], ["10,000", "10,000", "10,001.1"]);
+  assert.equal(cells["Above 10,001"], formatChance(1 / (1 + Math.exp(2)), "percent"));
+});
+
+test("the plots' linear axis follows its span without a jump at a power of ten", () => {
+  const widths = [];
+  for (let scale = 5; scale < 500; scale *= 1.01) {
+    const given = tabulatedReply({ scale: "linear", tables: [{ fitted: straightTable(0, scale), edited: null }], moments: [{ mean: 0, spread: 1 }] });
+    const axis = /** @type {NonNullable<ReturnType<typeof riskModel>["axis"]>} */ (riskModel(given, LINE).axis);
+    const span = 2 * scale * Math.log(9999);
+    widths.push((axis.max - axis.min) / span);
+  }
+  assert.ok(Math.min(...widths) >= 1 && Math.max(...widths) < 1.32, `${Math.min(...widths)}..${Math.max(...widths)}`);
 });
 
 // ---------------------------------------------------------------------------------------------

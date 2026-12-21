@@ -56,13 +56,17 @@ export function countLaw(reply, eta) {
   return nbCountLaw(at("average"), at("spread"));
 }
 
-/** @param {(value: number) => string} show @returns {(value: number) => string} */
-const orDash = (show) => (value) => (Number.isNaN(value) ? "—" : show(value));
+/**
+ * A cell's text: "∞" for an infinite figure, "—" for one there is no value for.
+ * @param {(value: number) => string} show @returns {(value: number) => string}
+ */
+export const orDash = (show) => (value) => (Number.isNaN(value) ? "—" : value === Infinity ? "∞" : show(value));
 
 /**
  * The table's columns for a law of counts: its mean, its chances of none and of 1, 2 and 3 or
- * more, then each parameter other than the average, shown as its 1/θ where it is shown so. A
- * figure a side has no law or parameters for reads "—".
+ * more, then each parameter other than the average, headed by what its figure is the value of: the
+ * overdispersion where it is shown as its 1/θ, and theta itself on any other link. A figure a side
+ * has no law or parameters for reads "—".
  * @param {RiskResponse} reply @param {"percent" | "one_in"} style how a chance is written
  * @returns {Array<{label: string, title: string, read: (side: CountSide) => number, show: (value: number) => string}>}
  */
@@ -71,9 +75,14 @@ export function countColumns(reply, style) {
   const figure = orDash((v) => fmtSignificant(v, 3));
   /** @param {(law: CountLaw) => number} read @returns {(side: CountSide) => number} */
   const fromLaw = (read) => (side) => (side.law ? read(side.law) : Number.NaN);
+  /** @param {RiskResponse["parameters"][number]} parameter */
+  const headed = ({ label, value_label: shown = label, description }) => {
+    const about = description ?? label;
+    // The description is of the quantity `label` names; a column of another says which it is.
+    return { label: shown, title: shown === label ? about : `The fitted ${shown}. ${about}` };
+  };
   const parameters = reply.parameters.flatMap((parameter, p) => (parameter.role === "average" ? [] : [{
-    label: parameter.label,
-    title: parameter.description ?? parameter.label,
+    ...headed(parameter),
     read: (/** @type {CountSide} */ { natural }) => {
       const value = natural?.[p] ?? Number.NaN;
       return parameter.display?.kind === "inverse_theta" ? 1 / value : value;

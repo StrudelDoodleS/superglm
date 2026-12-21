@@ -137,6 +137,9 @@ const SUPERSCRIPT = /** @type {Record<string, string>} */ ({
   5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹",
 });
 
+/** 10^e written out, as "10⁻³⁰". @param {number} e */
+export const powerOfTen = (e) => `10${[...String(e)].map((c) => SUPERSCRIPT[c]).join("")}`;
+
 /**
  * A decade 10^e as an axis label: 1k, 10m and 1bn above a thousand, decimals down to 0.001, and a
  * power of ten below that.
@@ -148,5 +151,5 @@ export function decadeLabel(e, unit) {
   if (e >= 6) return `${u}${10 ** (e - 6)}m`;
   if (e >= 3) return `${u}${10 ** (e - 3)}k`;
   if (e >= -3) return `${u}${(10 ** e).toFixed(Math.max(0, -e))}`;
-  return `${u}10${[...String(e)].map((c) => SUPERSCRIPT[c]).join("")}`;
+  return `${u}${powerOfTen(e)}`;
 }

@@ -11,6 +11,7 @@
  * `driversModel` is pure and holds every number the walk shows; `renderDrivers` draws it.
  */
 
+import { axisResolution } from "../chart/amount_axis.js";
 import { formatAmount } from "../distribution/line.js";
 import { fmtSignificant } from "../format.js";
 
@@ -129,10 +130,11 @@ export function driversModel(reply, selected) {
   const inForce = walk("edited");
   const original = walk("fitted");
 
+  const resolution = axisResolution(reply.amount_axis);
   /** @param {number} p @param {number} value the natural value shown */
   const figure = (p, value) => {
     if (!Number.isFinite(value)) return BLANK;
-    return parameters[p].role === "average" ? formatAmount(value, reply.amount_unit) : fmtSignificant(value, 3);
+    return parameters[p].role === "average" ? formatAmount(value, reply.amount_unit, resolution) : fmtSignificant(value, 3);
   };
   /** @param {string} text @param {string} was @returns {DriverValue} */
   const moved = (text, was) => ({ text, was: was === text || was === "" || was === BLANK ? null : was });

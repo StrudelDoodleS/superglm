@@ -12,8 +12,10 @@
  * payload names one in `family`) it is rebuilt from the row's link-scale predictors, so a dragged
  * curve redraws in the browser. For every other family (`family` null) it is read from the table
  * the server sends in `laws` (distribution/tabulated.js), and the panel redraws when an edit's
- * reply lands. The amount axis is log10 or linear (chart/amount_axis.js); every position on it is
- * in its coordinate, log10 of the amount or the amount itself.
+ * reply lands. A row whose table is empty, because the family has no law there or its amounts leave
+ * float64, is named and left out, and the others are drawn. The amount axis is log10 or linear
+ * (chart/amount_axis.js); every position on it is in its coordinate, log10 of the amount or the
+ * amount itself.
  *
  * Two inputs are clamped into the laws' domain before they are used, and the panel says so:
  *  - a gamma CV that exceeds GAMMA_CV_MAX is drawn at GAMMA_CV_MAX
@@ -50,7 +52,7 @@ import {
 import { normCdf, normQuantile } from "../distribution/math.js";
 import { exceedanceChance, splicedLaw } from "../distribution/splice.js";
 import { TABLE_PROBABILITY_MIN, tabulatedLaw } from "../distribution/tabulated.js";
-import { axisLabels, axisTicks, fromAxis, roundedAmount, toAxis } from "../chart/amount_axis.js";
+import { amountAt, axisLabels, axisResolution, axisTicks, fromAxis, roundedAmount, toAxis } from "../chart/amount_axis.js";
 import { fmt } from "../format.js";
 import { CHANCE_TICKS } from "./risk_counts.js";
 import { el, patchChildren, setAttributes, text } from "../chart/svg.js";
@@ -68,6 +70,7 @@ import {
   fanPixels,
   fanPositions,
   hexToRgb,
+  lineEnd,
   niceTicks,
   spreadLabels,
 } from "../chart/fan.js";
@@ -105,8 +108,9 @@ import {
 /**
  * @typedef {object} RowModel
  * @property {string} label
- * @property {Law} law  the law the ridge draws
- * @property {Law} figures  the law every figure is read from: the model's own, uncapped for a splice
+ * @property {Law | null} law  the law the ridge draws; null where the row has none to draw, whose
+ *   readout is a dash and whose other figures are NaN
+ * @property {Law | null} figures  the law every figure is read from: the model's own, uncapped for a splice
  * @property {number} median  the median of the amounts above zero, which the ridge draws and marks
  * @property {number} mean  the mean of the amounts above zero: Infinity where it is infinite, NaN
  *   where it is not known
@@ -142,6 +146,7 @@ import {
  * @property {string | null} axisNote  hover text when the axis cuts the lower tail
  * @property {string | null} spreadNote  hover text and hint when a CV is drawn capped
  * @property {string | null} zeroNote  the hint when a percentile falls inside a row's atom at zero
+ * @property {string | null} undrawnNote  the rows left out, why, and what to do about it
  * @property {boolean} aboveZero  a law has a chance of exactly zero, so the plots draw the amounts
  *   given a claim: the amounts above zero
  * @property {string | null} unit
@@ -299,7 +304,7 @@ function lawsOf(panel, eta) {
  * CV is capped.
  * @typedef {{law: Law, figures: Law, spreadPinned: boolean}} ClampedLaw
  */
-/** @typedef {FanColumn & {figures: Law}} PanelColumn a fan column, its figures read from `figures` */
+/** @typedef {FanColumn & {figures: Law | null}} PanelColumn a fan column, its figures read from `figures` */
 
 /**
  * The tables a payload is drawn from, or null where the browser builds its laws from predictors.
@@ -307,18 +312,24 @@ function lawsOf(panel, eta) {
  */
 const lawTables = (panel) => (isSplicePanel(panel) ? null : panel.laws);
 
-/** @type {WeakMap<LawSet, {rows: ClampedLaw[], columns: ClampedLaw[]}>} */
+/** @typedef {ClampedLaw | {law: null, figures: null, spreadPinned: false}} RowLaw a row's laws, or none to draw */
+/** @type {RowLaw} */
+const NO_LAW = Object.freeze({ law: null, figures: null, spreadPinned: false });
+
+/** @type {WeakMap<LawSet, {rows: RowLaw[], columns: RowLaw[]}>} */
 const LAWS_BY_TABLES = new WeakMap();
 
 /**
- * The laws read from a set of tables, once per set: the payload's fitted or edited tables.
+ * The laws read from a set of tables, once per set: the payload's fitted or edited tables. An
+ * empty table is a row the server could not tabulate, and has none.
  * @param {LawSet} tables @param {PanelAxis["scale"]} scale the axis the tables are on
  */
 function tabulatedLaws(tables, scale) {
   let laws = LAWS_BY_TABLES.get(tables);
   if (!laws) {
-    /** @param {LawSet["rows"][number]} table @returns {ClampedLaw} */
+    /** @param {LawSet["rows"][number]} table @returns {RowLaw} */
     const read = (table) => {
+      if (!table.u.length) return NO_LAW;
       const law = tabulatedLaw(table, scale);
       return { law, figures: law, spreadPinned: false };
     };
@@ -334,7 +345,7 @@ function tabulatedLaws(tables, scale) {
  * nothing is edited) for any other set: it is not previewed, so a set of predictors from a drag has
  * no tables of its own.
  * @param {AnyPanel} panel @param {EtaSet} etaSet
- * @returns {{rows: ClampedLaw[], columns: ClampedLaw[]}}
+ * @returns {{rows: RowLaw[], columns: RowLaw[]}}
  */
 export function panelLaws(panel, etaSet) {
   const tables = lawTables(panel);
@@ -361,7 +372,8 @@ export function lineModel(panel, state) {
   const unit = panel.amount_unit;
   const axis = panel.amount_axis;
   if (state.mode === "amount") {
-    const shown = formatAmount(state.value, unit);
+    const resolution = axisResolution(axis);
+    const shown = formatAmount(state.value, unit, resolution);
     const pin = axis ? pinToAxis(toAxis(axis, state.value), axis) : { t: Number.NaN, pinned: false };
     // The box holds the number alone; the unit stands beside it and in every label.
     const edge = axis && pin.t === axis.max ? "upper" : "lower";
@@ -371,7 +383,7 @@ export function lineModel(panel, state) {
       p: Number.NaN,
       t: pin.t,
       pinned: pin.pinned,
-      text: formatAmount(state.value, null),
+      text: formatAmount(state.value, null, resolution),
       label: shown,
       hint: pin.pinned
         ? `${shown} lies off the amount axis, so the line is drawn at its ${edge} edge; the readouts use ${shown}.`
@@ -393,7 +405,7 @@ export function lineModel(panel, state) {
     text: oneIn ? formatOneInN(1 - state.value) : ordinal(state.value),
     label: oneIn ? `${chance} above` : `${ordinal(state.value)} percentile`,
     hint: pinned
-      ? `The panel computes percentiles from the ${ordinal(low)} to the ${ordinal(high)}, so the line is drawn at the ${ordinal(p)}.`
+      ? `Percentiles are computed from the ${ordinal(low)} to the ${ordinal(high)}, so the line is drawn at the ${ordinal(p)}.`
       : null,
   };
 }
@@ -409,15 +421,15 @@ function readLaw(law, line, state, unit, axis) {
     return { beyond, readout: formatChance(beyond, state.style), cut: toAxis(axis, line.value) };
   }
   const beyond = law.quantile(line.p);
-  return { beyond, readout: formatAmount(beyond, unit), cut: toAxis(axis, beyond) };
+  return { beyond, readout: formatAmount(beyond, unit, axisResolution(axis)), cut: toAxis(axis, beyond) };
 }
 
 /**
  * A mean as the hover text writes it: "infinite" where it is, and null where it is not known.
- * @param {number} mean @param {string | null} unit
+ * @param {number} mean @param {string | null} unit @param {number} resolution the axis's
  */
-const meanText = (mean, unit) =>
-  Number.isFinite(mean) ? formatAmount(mean, unit) : mean === Infinity ? "infinite" : null;
+const meanText = (mean, unit, resolution) =>
+  Number.isFinite(mean) ? formatAmount(mean, unit, resolution) : mean === Infinity ? "infinite" : null;
 
 /**
  * A row's chance of exactly zero, and the mean of every amount where it is known.
@@ -425,7 +437,8 @@ const meanText = (mean, unit) =>
  */
 function zeroText(law, state, unit) {
   const zero = `chance of exactly zero ${formatChance(law.zero, state.style)}`;
-  const whole = meanText(law.mean, unit);
+  // A law with a chance of exactly zero is on a log10 axis.
+  const whole = meanText(law.mean, unit, 0);
   return whole === null ? zero : `${zero}, so the mean of every amount is ${whole}`;
 }
 
@@ -452,6 +465,36 @@ function captionOf(panel) {
   return note ? `${capped} ${note}` : capped;
 }
 
+const WHY_UNDRAWN = "its amounts are too large or too small to compute, or a parameter is outside the values it can take";
+
+/**
+ * The rows left out, why, and what to do: null where every row and fan column is drawn. A row the
+ * fitted model draws was lost to an edit.
+ * @param {string} feature @param {RowModel[]} rows @param {boolean} gaps the fan has columns left out
+ * @param {boolean} byEdit
+ */
+function undrawnText(feature, rows, gaps, byEdit) {
+  const labels = rows.filter((row) => row.law === null).map((row) => row.label);
+  if (!labels.length && !gaps) return null;
+  const what = labels.length ? `Not drawn: ${feature} ${labels.join(", ")}.` : "The fan is blank in places.";
+  return `${what} A distribution is left out where ${WHY_UNDRAWN}.${byEdit ? " Undo the last edit or make it smaller to draw it." : ""}`;
+}
+
+/**
+ * A row with no law to draw: a dash for its readout, and the fitted row's reading where it has one.
+ * @param {string} feature @param {string} label @param {ReturnType<typeof readLaw> | null} fitted
+ * @returns {RowModel}
+ */
+function undrawnRow(feature, label, fitted) {
+  return {
+    label, law: null, figures: null, median: Number.NaN, mean: Number.NaN, beyond: Number.NaN,
+    readout: "—", cut: Number.NaN, zero: 0, readsZero: false, spreadPinned: false,
+    ...(fitted ? { ghost: fitted.readout, ghostBeyond: fitted.beyond } : {}),
+    title: [`${feature} ${label}: not drawn, because ${WHY_UNDRAWN}`, fitted ? `before the edit: ${fitted.readout}` : null]
+      .filter(Boolean).join(". "),
+  };
+}
+
 /**
  * Every number the panel draws, for one line state and one set of predictors.
  * @param {AnyPanel} panel @param {LineState} state @param {EtaSet} etaSet
@@ -476,6 +519,7 @@ export function panelModel(panel, state, etaSet) {
       axisNote: null,
       spreadNote: null,
       zeroNote: null,
+      undrawnNote: null,
       aboveZero: false,
       threshold: null,
     };
@@ -486,6 +530,10 @@ export function panelModel(panel, state, etaSet) {
   const fittedLaws = panelLaws(panel, "fitted");
   // A payload with tables draws its edited predictors' tables for any set but the fitted one.
   const drawn = lawTables(panel) && etaSet !== "fitted" ? editedSet : pickEta(panel, etaSet);
+  if (panel.rows.length && drawnLaws.rows.every(({ law }) => law === null)) {
+    throw new RangeError("panelModel: no row of this panel has a distribution to draw");
+  }
+  const resolution = axisResolution(axis);
   const lineName = line.mode === "amount" ? `chance above ${line.label}` : `at the ${line.label}`;
   const splice = isSplicePanel(panel);
   const pinnedNote = splice
@@ -495,6 +543,10 @@ export function panelModel(panel, state, etaSet) {
   const rows = panel.rows.map((row, i) => {
     const label = row.level ?? fmt(Number(row.x));
     const { law, figures, spreadPinned } = drawnLaws.rows[i];
+    const before = fittedLaws.rows[i].figures;
+    const moved = drawnLaws.rows[i] !== fittedLaws.rows[i] && !sameEta(fittedSet.rows[i], drawn.rows[i]);
+    const fitted = moved && before ? readLaw(before, line, state, unit, axis) : null;
+    if (figures === null) return undrawnRow(panel.feature, label, fitted);
     const reading = readLaw(figures, line, state, unit, axis);
     /** @type {RowModel} */
     const model = {
@@ -509,15 +561,14 @@ export function panelModel(panel, state, etaSet) {
       spreadPinned,
       title: "",
     };
-    if (drawnLaws.rows[i] !== fittedLaws.rows[i] && !sameEta(fittedSet.rows[i], drawn.rows[i])) {
-      const fitted = readLaw(fittedLaws.rows[i].figures, line, state, unit, axis);
+    if (fitted) {
       model.ghost = fitted.readout;
       model.ghostBeyond = fitted.beyond;
     }
     const claim = figures.zero > 0 ? " claim" : "";
-    const mean = meanText(model.mean, unit);
+    const mean = meanText(model.mean, unit, resolution);
     model.title = [
-      `${panel.feature} ${label}: median${claim} ${formatAmount(model.median, unit)}${mean === null ? "" : `, mean${claim} ${mean}`}; ${lineName}: ${reading.readout}`,
+      `${panel.feature} ${label}: median${claim} ${formatAmount(model.median, unit, resolution)}${mean === null ? "" : `, mean${claim} ${mean}`}; ${lineName}: ${reading.readout}`,
       figures.zero > 0 ? zeroText(figures, state, unit) : null,
       model.ghost === undefined ? null : `before the edit: ${model.ghost}`,
       spreadPinned ? pinnedNote : null,
@@ -527,23 +578,24 @@ export function panelModel(panel, state, etaSet) {
 
   const columns = panel.columns.map((column, i) => {
     const { law, figures, spreadPinned } = drawnLaws.columns[i];
+    const at = { x: column.x, level: column.level, law, figures, spreadPinned };
     /** @type {PanelColumn} */
-    const model = {
-      x: column.x,
-      level: column.level,
-      law,
-      figures,
-      median: medianAboveZero(figures),
-      mean: meanAboveZero(figures),
-      cut: readLaw(figures, line, state, unit, axis).cut,
-      spreadPinned,
-    };
+    const model = figures === null
+      ? { ...at, median: Number.NaN, mean: Number.NaN, cut: Number.NaN }
+      : {
+        ...at,
+        median: medianAboveZero(figures),
+        mean: meanAboveZero(figures),
+        cut: readLaw(figures, line, state, unit, axis).cut,
+      };
     return model;
   });
 
   const pinnedLabels = rows.filter((row) => row.spreadPinned).map((row) => row.label);
   const anyPinned = pinnedLabels.length > 0 || columns.some((column) => column.spreadPinned);
-  const anyZero = rows.some((row) => row.readsZero) || columns.some((column) => readsZero(column.figures, line));
+  const anyZero = rows.some((row) => row.readsZero) || columns.some(({ figures }) => figures !== null && readsZero(figures, line));
+  const byEdit = drawnLaws.rows.some(({ law }, i) => law === null && fittedLaws.rows[i].law !== null) ||
+    drawnLaws.columns.some(({ law }, i) => law === null && fittedLaws.columns[i].law !== null);
   return {
     ...base,
     empty: null,
@@ -555,7 +607,8 @@ export function panelModel(panel, state, etaSet) {
       ? `Where the CV exceeds ${GAMMA_CV_MAX}, the panel draws it at ${GAMMA_CV_MAX}, the largest it ${splice ? "draws" : "computes"}${pinnedLabels.length ? `: ${panel.feature} ${pinnedLabels.join(", ")}` : ""}.${splice ? " Every figure reads the model's own CV." : ""}`
       : null,
     zeroNote: anyZero ? ZERO_NOTE : null,
-    aboveZero: rows.some((row) => row.zero > 0) || columns.some((column) => column.figures.zero > 0),
+    undrawnNote: undrawnText(panel.feature, rows, columns.some(({ law }) => law === null), byEdit),
+    aboveZero: rows.some((row) => row.zero > 0) || columns.some(({ figures }) => figures !== null && figures.zero > 0),
     threshold: splice ? panel.splice.threshold : null,
   };
 }
@@ -594,9 +647,9 @@ export function distributionFailure(error) {
 }
 
 /**
- * A line to start from: a round amount near the middle row's 95th percentile (its decade on a
- * log10 axis, one significant figure on a linear one), moved inside the amount axis where it sits
- * on its top edge, so some of the tail past the line is drawn.
+ * A line to start from: a round amount near the 95th percentile of the middle row, or of the drawn
+ * row nearest it, moved inside the amount axis where it sits on its top edge, so some of the tail
+ * past the line is drawn.
  * @param {AnyPanel} panel
  * @returns {LineState}
  */
@@ -608,12 +661,11 @@ export function defaultLineState(panel) {
   const tabulated = lawTables(panel) !== null;
   let q = Number.NaN;
   try {
-    const { zero, quantile } = tabulated
-      ? panelLaws(panel, "edited").rows[middle].figures
+    const law = tabulated
+      ? nearestLaw(panelLaws(panel, "edited").rows, middle)
       : lawReader(panel)(predictorSets(panel).edited.rows[middle]).figures;
     // A row that is zero at the 95th percentile starts from the 95th percentile of its amounts above zero.
-    const top = tabulated ? TABLE_P_MAX : P_MAX;
-    q = quantile(zero < 0.95 ? 0.95 : Math.min(top, zero + 0.95 * (1 - zero)));
+    if (law) q = law.quantile(law.zero < 0.95 ? 0.95 : Math.min(P_MAX, law.zero + 0.95 * (1 - law.zero)));
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
   }
@@ -623,11 +675,13 @@ export function defaultLineState(panel) {
 }
 
 /**
- * The amount at an axis coordinate the line is dragged or slid to: three significant figures on a
- * linear axis, where the coordinate is the amount.
- * @param {PanelAxis} axis @param {number} t
+ * The law of the row nearest `middle` that has one.
+ * @param {RowLaw[]} rows @param {number} middle @returns {Law | null}
  */
-const lineAmount = (axis, t) => (axis.scale === "linear" ? Number(t.toPrecision(3)) : fromAxis(axis, t));
+function nearestLaw(rows, middle) {
+  const order = rows.map((_, i) => i).sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
+  return rows[order.find((i) => rows[i].figures !== null) ?? middle].figures;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Rendering
@@ -802,7 +856,7 @@ function bindControls(nodes) {
     const axis = current.model.axis;
     const { min: lo, max: hi } = axis;
     const [z0, z1] = SLIDER_Z;
-    const value = current.state.mode === "amount" ? lineAmount(axis, lo + f * (hi - lo)) : normCdf(z0 + f * (z1 - z0));
+    const value = current.state.mode === "amount" ? amountAt(axis, lo + f * (hi - lo)) : normCdf(z0 + f * (z1 - z0));
     emit(nodes, { ...current.state, value });
   });
   nodes.box.addEventListener("keydown", (event) => {
@@ -907,7 +961,7 @@ function syncControls(nodes, model, state) {
     box.title = model.line.hint ?? "";
   }
   box.toggleAttribute("data-pinned", model.line.pinned);
-  const hint = [nodes.invalid ?? model.line.hint, model.spreadNote, model.zeroNote].filter(Boolean).join(" ");
+  const hint = [nodes.invalid ?? model.line.hint, model.spreadNote, model.zeroNote, model.undrawnNote].filter(Boolean).join(" ");
   nodes.hint.textContent = hint;
   nodes.hint.hidden = hint === "";
   nodes.hint.classList.toggle("is-invalid", nodes.invalid !== null);
@@ -1110,8 +1164,8 @@ function drawRidges(target, model, state, width) {
   };
   const shared = state.mode === "amount";
   rows.forEach((row, i) => {
-    if (shared && i > 0) return;
-    const x = scale.x(clampToPlot(row.cut, axis));
+    if (shared ? i > 0 : row.law === null) return;
+    const x = scale.x(clampToPlot(shared ? toAxis(axis, model.line.value) : row.cut, axis));
     clipRect(`ridgeBelow${i}`, 0, x);
     clipRect(`ridgeBeyond${i}`, x, width - x);
   });
@@ -1120,8 +1174,17 @@ function drawRidges(target, model, state, width) {
   const shapes = rows.map((row, i) => {
     const group = add(svg, "g", { class: "ridge-row" });
     hover(group, row.title);
-    const shape = ridgeDrawing(row.law, axis, layout, i, scale);
     const base = layout.baseOf(i);
+    const name = () => {
+      const label = text(group, layout.left - 8, base - 3, shortLabel(row.label), "dist-muted", "end");
+      if (label.textContent !== row.label) hover(label, row.label);
+    };
+    if (row.law === null) {
+      name();
+      text(group, layout.left + 8, base - 3, "not drawn", "dist-muted dist-small ridge-undrawn", "start");
+      return null;
+    }
+    const shape = ridgeDrawing(row.law, axis, layout, i, scale);
     const below = `url(#ridgeBelow${shared ? 0 : i})`;
     const beyond = `url(#ridgeBeyond${shared ? 0 : i})`;
     add(group, "path", { d: shape.fill, class: "ridge-fill", "clip-path": below });
@@ -1133,8 +1196,7 @@ function drawRidges(target, model, state, width) {
       const x = scale.x(row.cut);
       add(group, "line", { x1: x, x2: x, y1: shape.yAt(row.cut) - 7, y2: base, class: "ridge-cut" });
     }
-    const label = text(group, layout.left - 8, base - 3, shortLabel(row.label), "dist-muted", "end");
-    if (label.textContent !== row.label) hover(label, row.label);
+    name();
     return shape;
   });
 
@@ -1144,6 +1206,10 @@ function drawRidges(target, model, state, width) {
     hover(group, row.title);
     const base = layout.baseOf(i);
     const shape = shapes[i];
+    if (shape === null) {
+      text(group, layout.readoutRight, base - 4, row.readout, "dist-readout", "end");
+      return;
+    }
     const median = toAxis(axis, row.median);
     const mean = toAxis(axis, row.mean);
     const onAxis = (/** @type {number} */ l) => l >= axis.min && l <= axis.max;
@@ -1214,9 +1280,10 @@ function drawRidges(target, model, state, width) {
   return (x, y) => {
     if (x < layout.left - 10 || x > layout.right + 10 || y < 30 || y > layout.axisY + 30) return null;
     const l = clampToPlot(scale.l(x), axis);
-    if (state.mode === "amount") return { ...state, value: lineAmount(axis, l) };
+    if (state.mode === "amount") return { ...state, value: amountAt(axis, l) };
     const i = Math.min(rows.length - 1, Math.max(0, Math.round((y - layout.top - 16) / layout.row - 1)));
-    return { ...state, value: clampP(rows[i].figures.cdf(fromAxis(axis, l))) };
+    const figures = rows[i].figures;
+    return figures && { ...state, value: clampP(figures.cdf(fromAxis(axis, l))) };
   };
 }
 
@@ -1248,7 +1315,7 @@ const FAN = { left: 56, rightInset: 120, top: 34, bottom: 262, height: 300 };
 
 /**
  * @typedef {{canvas: HTMLCanvasElement, image: ImageData}} FanSheet
- * @typedef {{below: FanSheet, beyond: FanSheet, laws: Law[], colours: FanColours, min: number, max: number}} FanSheets
+ * @typedef {{below: FanSheet, beyond: FanSheet, laws: Array<Law | null>, colours: FanColours, min: number, max: number}} FanSheets
  */
 
 /**
@@ -1384,14 +1451,15 @@ function drawFan(nodes, model, state, width, colours, dragging) {
   const positions = fanPositions(fan);
   const n = fan.columns.length;
   // The mean and the median are drawn only where they are numbers: an infinite or unknown mean
-  // leaves a gap. The line's cut is always drawn, on the plot's edge where it lies off it.
+  // leaves a gap. The line's cut is drawn in every column with a law, on the plot's edge where it
+  // lies off it.
   /** @param {number} value @returns {number | null} */
   const placed = (value) => (Number.isFinite(value) ? y(toAxis(axis, value)) : null);
   /** @type {Array<{at: (column: FanColumn) => number | null, cls: string, label: string}>} */
   const lines = [
     { at: (c) => placed(c.mean), cls: "fan-average", label: "mean" },
     { at: (c) => placed(c.median), cls: "fan-median", label: "median" },
-    { at: (c) => y(c.cut), cls: "fan-cut", label: model.line.label },
+    { at: (c) => (c.law === null ? null : y(c.cut)), cls: "fan-cut", label: model.line.label },
   ];
   for (const line of lines) {
     const d = fanLine(fan, positions, line.at, left, plotW);
@@ -1406,10 +1474,12 @@ function drawFan(nodes, model, state, width, colours, dragging) {
     text(mark, left + 4, at - 4, threshold.label, "dist-muted dist-small", "start");
     hover(mark, threshold.hover);
   }
-  const last = fan.columns[n - 1];
-  // A line is named at its last column; one with no point there is not named.
-  const named = lines.filter((line) => line.at(last) !== null);
-  const labelYs = spreadLabels(named.map((line) => /** @type {number} */ (line.at(last)) + 3.5), 12, top + 4, bottom + 4);
+  // A line is named at its last point; one with none is not named.
+  const named = lines.flatMap(({ label, at }) => {
+    const end = lineEnd(fan, at);
+    return end === null ? [] : [{ label, y: end }];
+  });
+  const labelYs = spreadLabels(named.map((line) => line.y + 3.5), 12, top + 4, bottom + 4);
   named.forEach((line, i) => text(svg, right + 6, labelYs[i], line.label, "dist-readout dist-small", "start"));
 
   const amounts = axisTicks(axis, plotH, 16);
@@ -1438,8 +1508,8 @@ function drawFan(nodes, model, state, width, colours, dragging) {
   return (x, yy) => {
     if (x < left || x > right || yy < top || yy > bottom) return null;
     const l = axis.min + ((bottom - yy) / plotH) * span;
-    if (state.mode === "amount") return { ...state, value: lineAmount(axis, l) };
+    if (state.mode === "amount") return { ...state, value: amountAt(axis, l) };
     const column = fan.columns[columnAt(fan, positions, x - left, plotW)];
-    return { ...state, value: clampP(column.figures.cdf(fromAxis(axis, l))) };
+    return column.figures && { ...state, value: clampP(column.figures.cdf(fromAxis(axis, l))) };
   };
 }

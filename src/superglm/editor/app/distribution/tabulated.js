@@ -32,9 +32,13 @@
  *
  * Domain, and what throws. `tabulatedLaw` throws a RangeError for a table with fewer than two
  * knots (an empty table is a row the server could not tabulate), for unequal lists, or for an
- * atom outside [0, 1). `quantile` takes p in [TABLE_PROBABILITY_MIN, 1 - TABLE_PROBABILITY_MIN],
- * p of the whole law, and gives 0 for p at or below the atom; `cdf`, `sf` and `log10Density`
- * throw a RangeError for a NaN argument.
+ * atom outside [0, 1). `quantile` takes p of the whole law strictly between 0 and 1 and gives 0
+ * for p at or below the atom. Above an atom p' can lie past the knots where p does not: the median
+ * of the positive part of a law that is zero but for one in a million is at p = 1 - 5e-7. There it
+ * follows the straight line `cdf` and `sf` follow. The views take a typed percentile only from
+ * TABLE_PROBABILITY_MIN to 1 minus it, so the one typed percentile read past the knots lies within
+ * TABLE_PROBABILITY_MIN (1 - zero) above the atom. `cdf`, `sf` and `log10Density` throw a
+ * RangeError for a NaN argument.
  */
 
 import { fromAxis, toAxis } from "../chart/amount_axis.js";
@@ -56,7 +60,7 @@ import { fromAxis, toAxis } from "../chart/amount_axis.js";
  * @property {(k: number) => number} sf P(Y >= k); 0 past COUNT_REACH
  */
 
-/** A tabulated law's `quantile` takes p from this to 1 minus this: one in a million either way. */
+/** A percentile typed for a tabulated law is read from this to 1 minus this, its knots' reach. */
 export const TABLE_PROBABILITY_MIN = 1e-6;
 /** The largest count a count table holds. */
 export const COUNT_REACH = 13;
@@ -78,8 +82,11 @@ function requireNumber(value, what) {
   if (Number.isNaN(value)) refuse(what, value, "a number");
 }
 
-/** @param {number | "infinite" | null} value */
-const momentOf = (value) =>
+/**
+ * A moment as a number: Infinity where the law has an infinite one, NaN where it is not known.
+ * @param {number | "infinite" | null | undefined} value
+ */
+export const momentOf = (value) =>
   value === "infinite" ? Infinity : typeof value === "number" ? value : Number.NaN;
 
 /** @param {number} u */
@@ -180,9 +187,7 @@ export function tabulatedLaw(table, scale) {
 
   /** @param {number} p */
   function quantile(p) {
-    if (!(p >= TABLE_PROBABILITY_MIN && p <= 1 - TABLE_PROBABILITY_MIN)) {
-      refuse("p", p, `in [${TABLE_PROBABILITY_MIN}, 1 - ${TABLE_PROBABILITY_MIN}]`);
-    }
+    if (!(p > 0 && p < 1)) refuse("p", p, "strictly between 0 and 1");
     if (p <= zero) return 0;
     const above = (p - zero) / positive;
     const x = Math.log(above) - Math.log1p(-above);

@@ -31,6 +31,7 @@ import {
   fanLine,
   fanPixels,
   fanPositions,
+  lineEnd,
   rampColour,
   spreadLabels,
 } from "../../src/superglm/editor/app/chart/fan.js";
@@ -699,7 +700,7 @@ test("the line's percentile is pinned to one in a million either way on a tabula
     assert.equal(model.line.pinned, true);
     assert.equal(
       model.line.hint,
-      `The panel computes percentiles from the 0.0001th to the 99.9999th, so the line is drawn at the ${ordinal(pinned)}.`
+      `Percentiles are computed from the 0.0001th to the 99.9999th, so the line is drawn at the ${ordinal(pinned)}.`
     );
     model.rows.forEach((row, i) => assert.equal(row.beyond, tabulated(panel.laws.edited.rows[i]).quantile(pinned)));
   }
@@ -727,8 +728,13 @@ test("an infinite mean draws no mean line", () => {
   assert.match(model.rows[1].title, /^age 54: median £[\d,.]+; chance above £2,000: /);
   assert.match(model.rows[2].title, /^age 90: median £[\d,.]+, mean £[\d,.]+; chance above /);
 
-  // The fan's mean line leaves out each column whose mean is not a number it can place.
+  // The fan's mean line leaves out each column whose mean is not a number it can place, and is
+  // named at the last one it reaches.
   const fan = model.fan;
+  const placed = (/** @type {{mean: number}} */ c) => (Number.isFinite(c.mean) ? c.mean : null);
+  assert.equal(lineEnd(fan, placed), fan.columns[3].mean);
+  assert.equal(lineEnd({ ...fan, columns: fan.columns.slice(0, 3) }, placed), fan.columns[0].mean);
+  assert.equal(lineEnd({ ...fan, columns: fan.columns.slice(1, 3) }, placed), null);
   const y = (/** @type {number} */ l) => 100 - 10 * l;
   const positions = fanPositions(fan);
   const mean = fanLine(fan, positions, (c) => (Number.isFinite(c.mean) ? y(Math.log10(c.mean)) : null), 0, 300);
@@ -769,9 +775,86 @@ test("a real-line panel draws on a linear axis and takes a negative line", () =>
   const off = panelModel(panel, { mode: "amount", value: -5000, style: "percent" }, "edited");
   assert.equal(off.line.t, -3000);
   assert.equal(off.line.pinned, true);
-  // The line starts at the middle row's 95th percentile, to one significant figure.
-  const q = tabulated(wide, "linear").quantile(0.95);
-  assert.equal(defaultLineState(panel).value, Number(q.toPrecision(1)));
+  // The line starts near the middle row's 95th percentile, 1,650, on a round step of the axis.
+  assert.equal(defaultLineState(panel).value, 2000);
+});
+
+/** A table of the normal law at `location` and `scale`: the GaussianLS table is location 50, scale 200. */
+function normalTable(location, scale) {
+  const { t, slope, ...rest } = tableOf("GaussianLS");
+  return { ...rest, mean: location, t: t.map((v) => location + ((v - 50) / 200) * scale), slope: slope.map((v) => (v / 200) * scale) };
+}
+
+test("a line on a narrow linear axis moves, and its amounts are told apart", () => {
+  const table = normalTable(10000, 1);
+  const panel = tabulatedPanel({
+    laws: { fitted: { rows: [table, table, table], columns: [table, table, table] }, edited: null },
+    eta: { fitted: tabulatedPanel().eta.fitted, edited: tabulatedPanel().eta.fitted },
+    amount_axis: { scale: "linear", min: 9996, max: 10004, clipped_below: false },
+  });
+  assert.equal(defaultLineState(panel).value, 10002);
+  const above = panelModel(panel, { mode: "amount", value: 9998.25, style: "percent" }, "edited");
+  assert.equal(above.line.t, 9998.25);
+  assert.deepEqual([above.line.label, above.line.text], ["£9,998.25", "9,998.25"]);
+  const at = (value) => panelModel(panel, { mode: "percentile", value, style: "percent" }, "edited").rows[0].readout;
+  assert.deepEqual([at(0.05), at(0.5), at(0.95)], ["£9,998.36", "£10,000", "£10,001.64"]);
+});
+
+const EMPTY_TABLE = { zero: 0, mean: null, u: [], t: [], slope: [], error: 0, unchecked: 0 };
+
+test("a row whose table is empty is named and left out, and the others are drawn", () => {
+  const base = tabulatedPanel();
+  const [a, d, c] = base.laws.edited.rows;
+  const lost = { rows: [a, EMPTY_TABLE, c], columns: [EMPTY_TABLE, d, EMPTY_TABLE] };
+  const panel = { ...base, laws: { ...base.laws, edited: lost } };
+  const state = { mode: "amount", value: 2000, style: "percent" };
+  const guarded = guardedPanelModel(panel, state, "edited");
+  assert.equal(guarded.ok, true);
+  const { rows, fan, undrawnNote } = guarded.model;
+  const whole = panelModel(base, state, "edited");
+  assert.deepEqual([rows[0], rows[2]].map((row) => row.readout), [whole.rows[0], whole.rows[2]].map((row) => row.readout));
+  assert.deepEqual([rows[1].law, rows[1].readout, rows[1].ghost], [null, "—", whole.rows[1].ghost]);
+  assert.match(rows[1].title, /^age 54: not drawn, because its amounts are too large or too small to compute, .*before the edit: /);
+  // The fitted model drew the row, so the edit lost it and undoing brings it back.
+  assert.equal(undrawnNote, "Not drawn: age 54. A distribution is left out where its amounts are too large or too small to compute, " +
+    "or a parameter is outside the values it can take. Undo the last edit or make it smaller to draw it.");
+  assert.equal(whole.undrawnNote, null);
+
+  // The fan leaves a gap for the column: no shade, no point on any line, no edge for the colour.
+  assert.deepEqual(fan.columns.map((column) => column.law === null), [true, false, true]);
+  const width = 9;
+  const axis = base.amount_axis;
+  const ramp = [[255, 255, 255], [0, 0, 255]];
+  const pixels = fanPixels(fan, width, 12, axis, ramp);
+  const column = (x) => Array.from({ length: 12 }, (_, y) => pixels[4 * (y * width + x)]);
+  assert.ok(column(0).every((red) => red === 255) && column(8).every((red) => red === 255));
+  assert.ok(column(4).some((red) => red < 255));
+  assert.ok(fanBeyondRegion(fan, width, 12, axis).flat().every(Number.isFinite));
+  const cut = fanBeyondRegion({ ...fan, columns: [fan.columns[1]] }, width, 12, axis).slice(2).map(([, y]) => y);
+  assert.deepEqual(new Set(fanBeyondRegion(fan, width, 12, axis).slice(2).map(([, y]) => y)), new Set(cut));
+
+  // An unedited model's own gap blames no edit, and the line starts from the nearest drawn row.
+  const fitted = { rows: [a, EMPTY_TABLE, c], columns: [a, EMPTY_TABLE, c] };
+  const plain = { ...base, laws: { fitted, edited: null }, eta: { ...base.eta, edited: base.eta.fitted } };
+  assert.match(panelModel(plain, state, "edited").undrawnNote, /^Not drawn: age 54\. .* it can take\.$/);
+  assert.equal(defaultLineState(plain).value, defaultLineState({ ...plain, laws: { fitted: { ...fitted, rows: [a, a, c] }, edited: null } }).value);
+  // With no row left there is nothing to draw, and the panel says so.
+  const none = { rows: [EMPTY_TABLE, EMPTY_TABLE, EMPTY_TABLE], columns: [a, a, a] };
+  assert.deepEqual(guardedPanelModel({ ...panel, laws: { ...base.laws, edited: none } }, state, "edited"),
+    { ok: false, message: DISTRIBUTION_UNDRAWABLE });
+});
+
+test("a chance of nearly one of exactly zero leaves the amounts above it drawn", () => {
+  const atom = { ...tableOf("TweedieLSS[1.0, 2.0, 1.5]"), zero: 0.9999990000005 };
+  const panel = tabulatedPanel({
+    laws: { fitted: { rows: [atom, atom, atom], columns: [atom, atom, atom] }, edited: null },
+    eta: { fitted: tabulatedPanel().eta.fitted, edited: tabulatedPanel().eta.fitted },
+  });
+  const guarded = guardedPanelModel(panel, { mode: "percentile", value: 0.5, style: "percent" }, "edited");
+  assert.equal(guarded.ok, true);
+  assert.equal(guarded.model.rows[0].readsZero, true);
+  assert.ok(guarded.model.rows[0].median > 0 && Number.isFinite(guarded.model.rows[0].median));
+  assert.ok(defaultLineState(panel).value > 0);
 });
 
 // Written from master's panelModel (80e0ec650, and the same at 8836f45dc) for this GammaLS payload on its
