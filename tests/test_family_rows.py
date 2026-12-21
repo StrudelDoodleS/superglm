@@ -179,9 +179,12 @@ def test_compiled_working_rows_have_the_bits_of_the_reference(
     if name == "gamma":
         weights[21:23] = 1.0  # rows whose weighted response is subnormal have their own test
     state = _state(family, link, eta, y, weights)
-    if observed and name in OBSERVED:
+    if observed:
         found = passes.observed_rows(family, link, y, state.mu, state.eta, weights)
-        assert found is not None  # answered here, not declined to the reference
+        if name in OBSERVED:
+            assert found is not None
+        else:
+            assert found is None  # canonical pairs use Fisher rows
     small_blocks.clear()
     compiled = _working(family, link, y, state, weights, observed)
     assert len(small_blocks) == 1

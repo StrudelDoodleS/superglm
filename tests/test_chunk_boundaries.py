@@ -467,6 +467,10 @@ def test_the_factor_smooth_moment_operators_read_every_chunk(discrete):
 # Each named test fails when the loop drops the rows after its first chunk (checked by
 # mutation); a new chunked loop fails the test below until its boundary test is named.
 BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
+    "_family_rows.py::_run": (
+        "test_family_rows.py::test_a_compiled_state_has_the_bits_of_the_reference",
+        "test_family_rows.py::test_compiled_working_rows_have_the_bits_of_the_reference",
+    ),
     "_frame.py::_update_polars_text": (
         "test_chunk_boundaries_design.py::test_a_text_columns_length_segment_covers_every_slice",
         "test_polars_guard_versions.py::test_a_text_column_digests_the_same_in_any_chunk_size",

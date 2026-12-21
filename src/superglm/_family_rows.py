@@ -500,10 +500,12 @@ def observed_rows(
     range: Gamma's reference then repairs that row, and NB2's takes Fisher rows
     throughout.
     """
-    if type(family) is Binomial or not _covered(family, link, y, mu, eta, weights):
+    kind = type(family)
+    if kind not in (Gamma, Tweedie, NegativeBinomial):
+        return None
+    if not _covered(family, link, y, mu, eta, weights):
         return None
     W, z = row_array(y.size), row_array(y.size)
-    kind = type(family)
 
     def block(start: int, stop: int) -> tuple[float, bool, bool]:
         rows = slice(start, stop)
