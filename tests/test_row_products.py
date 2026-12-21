@@ -1,0 +1,342 @@
+"""A grouped design's products on the fit's threads: the serial bits, live codes, one crew a fit.
+
+``_row_products`` and ``DesignMatrix.rmatvec`` share a long design's rows and groups among
+threads. Each test shortens "long" to a few hundred rows, and checks that several threads did
+the work before it reads the numbers.
+"""
+
+from __future__ import annotations
+
+import threading
+
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+
+from superglm import Categorical, Numeric, Spline, SuperGLM, Tweedie, _parallel
+from superglm._group_matrix import _group_matrix_kernels as kernels
+from superglm._group_matrix import _row_products as products
+from superglm._group_matrix._level_partition import certify_level_partitions
+from superglm._parallel import fit_pool, parallel_config
+from superglm.group_matrix import (
+    CategoricalGroupMatrix,
+    DenseGroupMatrix,
+    DesignMatrix,
+    DiscretizedSplineCategoricalGroupMatrix,
+    DiscretizedSSPGroupMatrix,
+    DiscretizedTensorGroupMatrix,
+    RandomEffectGroupMatrix,
+    SparseSSPGroupMatrix,
+    SupportCompressedSplineCategoricalGroupMatrix,
+    SupportCompressedSSPGroupMatrix,
+)
+from superglm.solvers.mode_score import centred_matvec
+
+N = 403  # twenty-five blocks of 16 rows and a ragged one
+
+
+@pytest.fixture(autouse=True)
+def _short_rows(monkeypatch):
+    """Share out anything above 32 rows, in blocks of 16."""
+    monkeypatch.setattr(_parallel, "ROW_BLOCK", 32)
+    monkeypatch.setattr(products, "ROW_BLOCK", 32)
+    monkeypatch.setattr(products, "DENSE_ROWS", 8)
+
+
+def _tensor(rng, bins1: int, bins2: int, widths: tuple[int, int]) -> DiscretizedTensorGroupMatrix:
+    B1, B2 = rng.normal(size=(bins1, widths[0])), rng.normal(size=(bins2, widths[1]))
+    idx1, idx2 = rng.integers(0, bins1, N), rng.integers(0, bins2, N)
+    cells, pair = np.unique(idx1 * bins2 + idx2, return_inverse=True)
+    joint = (B1[cells // bins2, :, None] * B2[cells % bins2, None, :]).reshape(len(cells), -1)
+    R_inv = rng.normal(size=(joint.shape[1], joint.shape[1]))
+    return DiscretizedTensorGroupMatrix(B1, B2, idx1, idx2, joint, R_inv, pair.astype(np.intp), 1)
+
+
+def _by_level(rng, storage, name: str) -> list:
+    """One spline per level of a three-level factor, whose third level has its own rows only."""
+    level, bins, B = rng.integers(0, 3, N), rng.integers(0, 6, N), rng.normal(size=(6, 4))
+    groups = [
+        storage(B, rng.normal(size=(4, 3)), bins, np.flatnonzero(level == at)) for at in range(3)
+    ]
+    for at, group in enumerate(groups):
+        group.spline_cat_feature, group.spline_cat_level = name, str(at)
+    certify_level_partitions(groups, N)
+    return groups
+
+
+class _Doubled(CategoricalGroupMatrix):
+    """A user's storage with a product of its own."""
+
+    def matvec(self, v):
+        return 2.0 * super().matvec(v)
+
+
+def _design(seed: int = 20261221) -> DesignMatrix:
+    """Every storage whose rows are added a block at a time, among some that form their own."""
+    rng = np.random.default_rng(seed)
+    basis = sp.random(N, 6, density=0.4, random_state=3, format="csr")
+    groups = [
+        DiscretizedSSPGroupMatrix(
+            rng.normal(size=(9, 5)), rng.normal(size=(5, 4)), rng.integers(0, 9, N)
+        ),
+        DenseGroupMatrix(rng.normal(1e3, 1.0, size=(N, 1))),
+        CategoricalGroupMatrix(rng.integers(-1, 5, N), 5),
+        SparseSSPGroupMatrix(basis, rng.normal(size=(6, 4))),
+        *_by_level(rng, DiscretizedSplineCategoricalGroupMatrix, "binned"),
+        _tensor(rng, 4, 3, (3, 2)),  # few observed pairs: read as one table
+        _Doubled(rng.integers(-1, 3, N), 3),
+        _tensor(rng, 20, 19, (3, 2)),  # many: factored
+        DenseGroupMatrix(rng.normal(size=(N, 3))),
+        SupportCompressedSSPGroupMatrix(
+            rng.normal(size=(40, 5)), rng.normal(size=(5, 5)), rng.integers(0, 40, N)
+        ),
+        *_by_level(rng, SupportCompressedSplineCategoricalGroupMatrix, "lossless"),
+        RandomEffectGroupMatrix(rng.integers(0, 7, N), 7),
+    ]
+    return DesignMatrix(groups, N, sum(group.shape[1] for group in groups))
+
+
+def _slices(dm: DesignMatrix):
+    stops = np.cumsum([group.shape[1] for group in dm.group_matrices])
+    return [
+        (g, slice(stop - g.shape[1], stop))
+        for g, stop in zip(dm.group_matrices, stops, strict=True)
+    ]
+
+
+def _one_group_at_a_time(dm: DesignMatrix, beta, center):
+    """``(X - 1 center') beta`` as each group's own product less its shift, added in design order."""
+    total = np.zeros(dm.n)
+    for group, columns in _slices(dm):
+        part, centre = beta[columns], center[columns]
+        if type(group) is DenseGroupMatrix:
+            for lo in range(0, dm.n, products.DENSE_ROWS):
+                rows = slice(lo, lo + products.DENSE_ROWS)
+                total[rows] += (group.M[rows] - centre) @ part
+        else:
+            total += group.matvec(part) - float(centre @ part)
+    return total
+
+
+def _recorded_threads(monkeypatch, *targets) -> set[int]:
+    """The threads that call any of ``(module, name)``, each held until a second one arrives."""
+    seen: set[int] = set()
+    together = threading.Barrier(2)
+
+    def watch(module, name):
+        original = getattr(module, name)
+
+        def called(*args, **kwargs):
+            if threading.get_ident() not in seen:
+                seen.add(threading.get_ident())
+                if len(seen) <= 2:
+                    together.wait(timeout=30)
+            return original(*args, **kwargs)
+
+        called.signatures = getattr(original, "signatures", True)
+        monkeypatch.setattr(module, name, called)
+
+    for target in targets:
+        watch(*target)
+    return seen
+
+
+def test_a_long_designs_product_is_its_groups_own_added_in_design_order(monkeypatch):
+    """``centred_matvec`` and ``matvec`` give the unshared bits, with several threads adding rows."""
+    dm, rng = _design(), np.random.default_rng(1)
+    beta, center = rng.normal(size=dm.p), rng.normal(size=dm.p)
+    expected = _one_group_at_a_time(dm, beta, center)
+    own = [products.row_adder(g, beta[c], center[c]) is None for g, c in _slices(dm)]
+    assert [type(g).__name__ for g, alone in zip(dm.group_matrices, own, strict=True) if alone] == [
+        "SparseSSPGroupMatrix",
+        "_Doubled",
+        "DiscretizedTensorGroupMatrix",
+    ]
+    with parallel_config(n_jobs=1):
+        np.testing.assert_array_equal(centred_matvec(dm, beta, center), expected)
+    threads = _recorded_threads(monkeypatch, (products, "_add_levels"))
+    with parallel_config(n_jobs=3), fit_pool():
+        np.testing.assert_array_equal(centred_matvec(dm, beta, center), expected)
+        uncentred = dm.matvec(beta)
+    assert len(threads) >= 2
+    np.testing.assert_array_equal(
+        uncentred, np.sum([g.matvec(beta[c]) for g, c in _slices(dm)], axis=0)
+    )
+    # A reference that shares no code with the products: the design's literal rows.
+    X = np.hstack([g.toarray() * (2.0 if type(g) is _Doubled else 1.0) for g in dm.group_matrices])
+    bound = 2.0**-52 * (dm.p + 8) ** 2 * ((np.abs(X) + np.abs(center)) @ np.abs(beta))
+    assert np.all(np.abs(expected - (X - center) @ beta) <= bound)
+
+
+def test_a_long_designs_transpose_product_shares_its_groups(monkeypatch):
+    """``rmatvec`` gives each group's own bits, with several threads summing."""
+    dm, w = _design(), np.random.default_rng(2).normal(size=N)
+    expected = np.concatenate([group.rmatvec(w) for group in dm.group_matrices])
+    threads = _recorded_threads(monkeypatch, (kernels, "_level_sums"))
+    with parallel_config(n_jobs=3), fit_pool():
+        np.testing.assert_array_equal(dm.rmatvec(w), expected)
+    assert len(threads) >= 2
+
+
+def test_a_product_inside_a_pooled_task_runs_on_that_tasks_thread(monkeypatch):
+    """A task of the fit's pool forms a long product itself; it starts no threads of its own."""
+    dm, rng = _design(), np.random.default_rng(9)
+    beta, w = rng.normal(size=dm.p), rng.normal(size=N)
+    expected = dm.matvec(beta), dm.rmatvec(w)
+    started: list[str] = []
+    start = threading.Thread.start
+    with parallel_config(n_jobs=2), fit_pool():
+        _parallel.pooled_for(lambda item: item, [0, 1], 1)  # the fit's one helper is running
+        monkeypatch.setattr(
+            threading.Thread, "start", lambda self: started.append(self.name) or start(self)
+        )
+        found = _parallel.pooled_for(lambda _: (dm.matvec(beta), dm.rmatvec(w)), [0, 1], 1)
+    assert started == []
+    for products_found in found:
+        for got, value in zip(products_found, expected, strict=True):
+            np.testing.assert_array_equal(got, value)
+
+
+@pytest.mark.pins_behaviour
+def test_a_product_reads_the_codes_as_they_are_now():
+    """Pins that no product keeps a copy of a design's codes: its arrays may be a caller's own.
+
+    A caller's bins changed through the array it passed in, or through a view of that array, are
+    in the next product, whichever threads form it and inside one fit's scope.
+    """
+    rng = np.random.default_rng(4)
+    bins, B, R_inv = rng.integers(0, 9, N), rng.normal(size=(9, 5)), rng.normal(size=(5, 4))
+    alias = bins[::-1]
+    dm = DesignMatrix([DiscretizedSSPGroupMatrix(B, R_inv, bins)], N, 4)
+    beta, w = rng.normal(size=4), rng.normal(size=N)
+    with parallel_config(n_jobs=3), fit_pool():
+        for change in (lambda: None, lambda: bins.fill(2), lambda: alias.__setitem__(0, 7)):
+            change()
+            np.testing.assert_array_equal(dm.matvec(beta), (B @ (R_inv @ beta))[bins])
+            sums = np.bincount(bins, weights=w, minlength=9)
+            np.testing.assert_array_equal(dm.rmatvec(w), R_inv.T @ (B.T @ sums))
+
+
+@pytest.mark.pins_behaviour
+def test_strided_and_narrow_codes_give_the_contiguous_products():
+    """Pins that a design built on every other element of a longer array reads those elements.
+
+    Reversed, strided and 32-bit codes give the products of their contiguous ``intp`` copies.
+    """
+    rng = np.random.default_rng(5)
+    long, B, R_inv = rng.integers(0, 9, 2 * N), rng.normal(size=(9, 5)), rng.normal(size=(5, 4))
+    beta, w = rng.normal(size=9), rng.normal(size=N)
+    for bins in (long[::2], long[::-2], long[::2].astype(np.int32)):
+        given, copied = (
+            DesignMatrix(
+                [DiscretizedSSPGroupMatrix(B, R_inv, codes), CategoricalGroupMatrix(codes - 1, 5)],
+                N,
+                9,
+            )
+            for codes in (np.minimum(bins, 5)[:], np.minimum(bins, 5).astype(np.intp).copy())
+        )
+        with parallel_config(n_jobs=3), fit_pool():
+            np.testing.assert_array_equal(given.matvec(beta), copied.matvec(beta))
+            np.testing.assert_array_equal(given.rmatvec(w), copied.rmatvec(w))
+
+
+@pytest.mark.parametrize("storage", ["bins", "one level"])
+def test_a_code_outside_its_table_is_refused_and_the_threads_serve_the_next_product(storage):
+    """A bad code stops the pass, writes nothing outside the rows and leaves the fit's threads usable."""
+    rng = np.random.default_rng(6)
+    B, R_inv = rng.normal(size=(6, 4)), np.eye(4)
+    if storage == "bins":
+        good = DiscretizedSSPGroupMatrix(B, R_inv, rng.integers(0, 6, N))
+        bad = DiscretizedSSPGroupMatrix(B, R_inv, np.where(np.arange(N) == 300, 6, good.bin_idx))
+        groups = [[good], [bad]]
+    else:
+        groups = [_by_level(rng, DiscretizedSplineCategoricalGroupMatrix, "c") for _ in range(2)]
+        groups[1][1].bin_idx_level[-1] = -7
+    fine, broken = (DesignMatrix(g, N, sum(m.shape[1] for m in g)) for g in groups)
+    beta = rng.normal(size=fine.p)
+    with parallel_config(n_jobs=3), fit_pool():
+        with pytest.raises(IndexError, match="outside its table"):
+            broken.matvec(beta)
+        np.testing.assert_allclose(fine.matvec(beta), fine.toarray() @ beta, rtol=0, atol=1e-12)
+
+
+def _book(n: int = 900):
+    rng = np.random.default_rng(20261222)
+    frame = pd.DataFrame(
+        {
+            "age": rng.integers(18, 80, n).astype(float),
+            "power": rng.integers(4, 13, n).astype(float),
+            "mass": rng.normal(1500.0, 200.0, n),
+            "area": rng.choice(list("ABCD"), n),
+        }
+    )
+    eta = 0.4 * np.sin(frame["age"] / 12.0) + 0.05 * frame["power"] + 0.2 * (frame["area"] == "B")
+    return frame, eta.to_numpy(), rng
+
+
+def _fitted(case: str, n_jobs: int):
+    frame, eta, rng = _book()
+    features = {
+        "age": Spline(n_knots=8),
+        "power": Spline(n_knots=4),
+        "mass": Numeric(),
+        "area": Categorical(),
+    }
+    interactions = []
+    if case == "poisson":
+        family, y = "poisson", rng.poisson(np.exp(eta)).astype(float)
+    else:
+        family = Tweedie(p=1.5)
+        y = rng.poisson(np.exp(eta)) * rng.gamma(2.0, 0.5 * np.exp(0.3 * eta))
+        interactions = [("age", "area"), ("age", "power")]
+    model = SuperGLM(
+        family=family,
+        selection_penalty=0.0,
+        features=features,
+        interactions=interactions,
+        discrete=True,
+        n_jobs=n_jobs,
+    )
+    model.fit_reml(frame, y)
+    return model, frame
+
+
+def _reads(model, frame) -> dict:
+    result = model.result
+    return {
+        "coefficients": np.r_[result.intercept, result.beta],
+        "edf": np.array([result.effective_df]),
+        "deviance": np.array([result.deviance]),
+        "predictions": model.predict(frame),
+    }
+
+
+@pytest.mark.parametrize("case", ["poisson", "tweedie"])
+def test_a_fit_reads_the_same_on_one_thread_and_on_three(monkeypatch, case):
+    """A REML fit's coefficients, EDF, deviance and predictions do not depend on its threads.
+
+    The binned fit reaches the pooled products, and gives the numbers of the same fit with no
+    row passes shared at all.
+    """
+    alone, frame = _fitted(case, 1)
+    added: list[int] = []
+    original = products._add_levels
+
+    def counted(rows, levels, codes, first):
+        added.append(threading.get_ident())
+        return original(rows, levels, codes, first)
+
+    counted.signatures = original.signatures
+    monkeypatch.setattr(products, "_add_levels", counted)
+    shared, _ = _fitted(case, 3)
+    assert alone.result.converged and shared.result.converged
+    assert len(set(added)) >= 2
+    monkeypatch.setattr(_parallel, "ROW_BLOCK", 10**9)
+    monkeypatch.setattr(products, "ROW_BLOCK", 10**9)
+    unshared, _ = _fitted(case, 3)
+    expected = _reads(alone, frame)
+    for name, values in _reads(shared, frame).items():
+        np.testing.assert_array_equal(values, expected[name], err_msg=name)
+    for name, values in _reads(unshared, frame).items():
+        np.testing.assert_allclose(values, expected[name], rtol=1e-9, atol=1e-10, err_msg=name)

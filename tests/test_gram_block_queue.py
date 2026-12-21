@@ -432,6 +432,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
     pooled_kernels = (
         kernels._POOLED_BLOCK_KERNELS
         + kernels._POOLED_LEAF_KERNELS
+        + kernels._POOLED_ROW_KERNELS
         + lookup_tables._POOLED_ROW_KERNELS
         + _leverage_rows._POOLED_ROW_KERNELS
         + interaction._POOLED_BUILD_KERNELS

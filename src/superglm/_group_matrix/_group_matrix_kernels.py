@@ -22,6 +22,7 @@ from operator import add, mul
 import numpy as np
 import numpy.random
 from numba import njit, types  # type: ignore[import-untyped]
+from numpy.typing import NDArray
 
 from superglm._numba_compile import compile_closed
 
@@ -1238,6 +1239,23 @@ def _level_sums(codes, weights, length):
     return out, True
 
 
+def _bincount_levels(codes: NDArray, weights: NDArray, length: int) -> NDArray:
+    """``np.bincount(codes, weights, minlength=length)`` without holding the GIL.
+
+    Gram blocks run on worker threads (``_block_queue``); ``_level_sums`` adds the
+    same rows in the same order, so the sums are bitwise ``np.bincount``'s.  Any
+    input it does not take (a code outside ``[0, length)``, a length mismatch,
+    non-integer codes) goes to ``np.bincount`` itself.
+    """
+    codes = np.asarray(codes)
+    weights = np.asarray(weights, dtype=np.float64)
+    if codes.dtype == np.intp and codes.ndim == 1 and weights.ndim == 1:
+        sums, ok = _level_sums(_native(codes), _native(weights), int(length))
+        if ok:
+            return sums
+    return np.bincount(codes, weights=weights, minlength=length)
+
+
 @njit(cache=True, nogil=True)
 def _cat_cat_weighted_crosstab(codes_i, codes_j, W, n_levels_i, n_levels_j):
     """Weighted crosstab: X_i.T @ diag(W) @ X_j for two categoricals."""
@@ -1290,6 +1308,46 @@ def _weighted_centred_one_hot(out, column, codes, n_levels, first, center, cente
 
 
 @njit(cache=True, nogil=True)
+def _add_levels(rows, levels, codes, first):
+    """``rows[i] += levels[codes[first + i]]``; False, part done, at a code outside ``levels``."""
+    for i in range(len(rows)):
+        code = np.uint64(codes[first + i])
+        if code >= np.uint64(len(levels)):
+            return False
+        rows[i] += levels[code]
+    return True
+
+
+@njit(cache=True, nogil=True)
+def _add_level_rows(rows, levels, other, level_rows, codes, start):
+    """``rows[i] += levels[codes[k]]`` where row ``start + i`` is ``level_rows[k]``, ``+= other`` elsewhere.
+
+    ``level_rows`` ascend. The level's sums are set aside while ``other`` goes to every row, a
+    loop without a branch. False, nothing done, at a code outside ``levels``.
+    """
+    first = np.searchsorted(level_rows, start)
+    last = np.searchsorted(level_rows, start + len(rows))
+    sums = np.empty(last - first)
+    for k in range(first, last):
+        code = np.uint64(codes[k])
+        if code >= np.uint64(len(levels)):
+            return False
+        sums[k - first] = rows[level_rows[k] - start] + levels[code]
+    for i in range(len(rows)):
+        rows[i] += other
+    for k in range(first, last):
+        rows[level_rows[k] - start] = sums[k - first]
+    return True
+
+
+@njit(cache=True, nogil=True)
+def _add_centred_column(rows, column, centre, slope, first):
+    """``rows[i] += (column[first + i] - centre) * slope``."""
+    for i in range(len(rows)):
+        rows[i] += (column[first + i] - centre) * slope
+
+
+@njit(cache=True, nogil=True)
 def _gather_table_rows(out, table, codes, first):
     """``out[i, :] += table[codes[first + i], :]``: one support's projected rows into a block."""
     for i in range(out.shape[0]):
@@ -1326,6 +1384,9 @@ def _scatter_table_rows_at(accumulator, block, rows, codes, first, last, offset)
         for j in range(block.shape[1]):
             target[j] += source[j]
 
+
+_POOLED_ROW_KERNELS = (_add_levels, _add_level_rows, _add_centred_column)
+"""The kernels that add a group's product to a block of rows on a pool worker (``_row_products``)."""
 
 _POOLED_LEAF_KERNELS = (_weighted_centred_rows, _weighted_centred_one_hot)
 """The kernels a TSQR leaf (``rank._tsqr_leaf``) runs on its pool worker: ``nogil`` too."""
@@ -1400,6 +1461,9 @@ def _warmup_group_matrix_kernels() -> None:
     # The data rank's grey-subspace projection (``grouped_projected_factor``).
     projected = np.zeros((2, 2))
     _gather_table_rows(projected, matrix, frozen_codes, 0)
+    _add_levels(np.zeros(2), frozen_values, frozen_codes, 0)
+    _add_level_rows(np.zeros(2), frozen_values, 0.0, frozen_codes, frozen_codes, 0)
+    _add_centred_column(np.zeros(2), frozen_values, 0.0, 1.0, 0)
     _scatter_table_rows(projected, matrix, frozen_codes, 0)
     _gather_table_rows_at(projected, matrix, frozen_codes, frozen_codes, 0, 2, 0)
     _scatter_table_rows_at(projected, matrix, frozen_codes, frozen_codes, 0, 2, 0)

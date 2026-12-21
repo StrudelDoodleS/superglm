@@ -104,6 +104,12 @@ def carry_level_support(source, target) -> None:
         target._level_support = support
 
 
+def has_ascending_rows(group) -> bool:
+    """Whether ``group.row_idx`` is certified strictly ascending and within the design's rows."""
+    support = getattr(group, "_level_support", None)
+    return type(support) is _LevelSupport and support.matches(group)
+
+
 def certified_disjoint(left, right) -> bool:
     """A zero RAW cross block; centered mean/intercept corrections still apply."""
     a = getattr(left, "_level_support", None)

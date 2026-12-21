@@ -105,6 +105,7 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 from scipy import sparse
 
+from superglm._group_matrix._row_products import row_products
 from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import SMALLEST_SUBNORMAL as _SMALLEST_SUBNORMAL
 from superglm._roundoff import TINY as _TINY
@@ -596,22 +597,7 @@ def centred_matvec(dm: DesignMatrix, beta: NDArray, center: NDArray) -> NDArray:
     against the raw intercept that a column's offset forces (one-engine
     design §3.8: the PIRLS state is ``(alpha, beta)``).
     """
-    beta = np.asarray(beta, dtype=np.float64)
-    result = np.zeros(dm.n)
-    offset = 0
-    for matrix in dm.group_matrices:
-        width = matrix.shape[1]
-        part = beta[offset : offset + width]
-        centre = center[offset : offset + width]
-        if type(matrix) is DenseGroupMatrix:
-            values = matrix.M
-            for lo in range(0, dm.n, _CHUNK):
-                hi = min(lo + _CHUNK, dm.n)
-                result[lo:hi] += (values[lo:hi] - centre) @ part
-        else:
-            result += matrix.matvec(part) - float(centre @ part)
-        offset += width
-    return result
+    return row_products(dm.group_matrices, dm.n, np.asarray(beta, dtype=np.float64), center)
 
 
 def dense_columns(dm: DesignMatrix) -> NDArray:
