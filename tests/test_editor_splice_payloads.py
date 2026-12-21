@@ -24,6 +24,7 @@ from scipy import special, stats
 
 import superglm as sg
 import superglm.editor as ed
+from superglm.distributional.results.fit import WallDecision
 from superglm.editor.checks import CHECK_REPORTS, GRAPH_ARGUMENTS, GRAPH_FACETS
 from superglm.editor.diagnose import fit_trace
 from superglm.editor.errors import EditorValueError
@@ -179,6 +180,153 @@ def test_a_shape_that_varies_is_its_mean_over_the_rows_and_names_its_columns(wid
     assert [shape["lower"], shape["upper"]] == pytest.approx(
         [row["shape_lower"], row["shape_upper"]], rel=1e-8
     )
+
+
+def _splice_of_tail_shapes(shapes, family):
+    """A fitted split splice with one group of rows per entry of ``shapes``, each group's excesses
+    over ``U`` at the plotting positions of a generalized Pareto of that shape; the tail's shape
+    reads ``group`` when there are several."""
+    import pandas as pd
+
+    n = 1_000
+    p = (np.arange(n) + 0.5) / n
+    below = U * p
+    y = np.concatenate(
+        [np.r_[below, U + stats.genpareto.ppf(p, xi, scale=5_000.0)] for xi in shapes]
+    )
+    X = pd.DataFrame(
+        {
+            "group": np.repeat([f"g{i}" for i in range(len(shapes))], 2 * n),
+            "side": np.tile(["p", "q"], n * len(shapes)),
+        }
+    )
+    body = sg.GammaLS()
+    terms = [sg.cat("group")] if len(shapes) > 1 else []
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(), body.scale()),
+        tail=sg.SuperLSS(family, family.scale(), family.shape(*terms)),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("side")]),
+        threshold=U,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y)
+    return splice, X, y
+
+
+@pytest.mark.parametrize(
+    ("shapes", "limits", "side", "limit"),
+    [
+        pytest.param(
+            (-0.3,), (0.0, 1.0), "lower", "At its lower limit 0, so no band is given.", id="lower"
+        ),
+        pytest.param(
+            (1.5,), (0.0, 1.0), "upper", "At its upper limit 1, so no band is given.", id="upper"
+        ),
+        pytest.param(
+            (0.05,),
+            (0.2, 0.8),
+            "lower",
+            "At its lower limit 0.2, so no band is given.",
+            id="own-lower",
+        ),
+        pytest.param(
+            (0.7,),
+            (0.1, 0.4),
+            "upper",
+            "At its upper limit 0.4, so no band is given.",
+            id="own-upper",
+        ),
+        pytest.param(
+            (-0.3, -0.2),
+            (0.0, 1.0),
+            "lower",
+            "At its lower limit 0, so no band is given.",
+            id="varies-every-row-lower",
+        ),
+        pytest.param(
+            (-0.3, 1.8),
+            (0.0, 1.0),
+            "both",
+            "At its lower limit 0 or its upper limit 1 on every row above the threshold, so no "
+            "band is given.",
+            id="varies-every-row-both",
+        ),
+        pytest.param(
+            (-0.3, 0.4),
+            (0.0, 1.0),
+            "lower",
+            "At its lower limit 0 on 1,000 of the 2,000 rows above the threshold. The band "
+            "leaves out their uncertainty.",
+            id="varies-some-rows",
+        ),
+        # Within a hundredth of the limit and shown as 0.00, but held there by the data.
+        pytest.param((0.004,), (0.0, 1.0), None, None, id="near"),
+        pytest.param((0.3,), (0.0, 1.0), None, None, id="inside"),
+    ],
+)
+def test_a_tail_shape_at_a_limit_says_so_in_place_of_a_band(shapes, limits, side, limit, widget_of):
+    """A shape the data push to a limit of its range has no Wald band: on the link's scale it
+    fills the range or, with rows at both limits, shrinks to a point. The card and the Summary
+    tab name the limit instead, by the fit's own record of its rows, and keep the band where
+    some rows hold the shape inside. ``threshold_stability`` still reports its interval."""
+    family = sg.GeneralizedParetoLSS(shape_lower=limits[0], shape_upper=limits[1])
+    splice, X, y = _splice_of_tail_shapes(shapes, family)
+    widget = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))
+    shape = widget._state()["splice"]["tail_shape"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        row = sg.threshold_stability(X, y, thresholds=[U], tail=splice).table.iloc[0]
+    assert row["wall"] == side
+    if shapes == (0.004,):  # the fit looked at these rows, near the limit, and cleared them
+        assert splice.tail_.result_.wall is not None and f"{row['shape']:.2f}" == "0.00"
+    assert shape["value"] == pytest.approx(row["shape"], rel=1e-6)
+    ends = [row["shape_lower"], row["shape_upper"]]
+    assert np.all(np.isfinite(ends))
+    withheld = limit is not None and limit.endswith("no band is given.")
+    assert [shape["lower"], shape["upper"]] == (
+        [None, None] if withheld else pytest.approx(ends, rel=1e-6)
+    )
+    assert shape["limit"] == limit
+    assert widget._summary("in_force")["tail_shape"] == shape
+
+
+@pytest.mark.parametrize(
+    ("wall", "sentence", "banded"),
+    [
+        (None, None, True),
+        (WallDecision((0, 0), (0, 0), 970), None, True),
+        (WallDecision((0, 0), (970, 0), 970), "At its lower limit 0, so no band is given.", False),
+        (
+            WallDecision((0, 900), (0, 70), 970),
+            "At its upper limit 0.5, so no band is given.",
+            False,
+        ),
+        (
+            WallDecision((0, 0), (0, 3), 970),
+            "At its upper limit 0.5 on 3 of the 970 rows above the threshold. The band leaves out "
+            "their uncertainty.",
+            True,
+        ),
+        (
+            WallDecision((970, 0), (0, 0), 970, settled=False),
+            "Still moving to its lower limit 0 when the tail's fit stopped, so no band is given.",
+            False,
+        ),
+        (
+            WallDecision((0, 12), (0, 0), 970, settled=False),
+            "Still moving to its upper limit 0.5 on 12 of the 970 rows above the threshold when "
+            "the tail's fit stopped, so no band is given.",
+            False,
+        ),
+    ],
+)
+def test_the_limit_sentence_follows_the_fits_record_of_its_rows(wall, sentence, banded):
+    """Rows clipped at a limit count with those pressed against it, and a fit that stopped
+    before converging is never said to have reached one."""
+    from superglm.editor.splice.summary import shape_limit
+
+    assert shape_limit(wall, 0.0, 0.5) == (sentence, banded)
 
 
 # --------------------------------------------------------------------------- A5: the share in force

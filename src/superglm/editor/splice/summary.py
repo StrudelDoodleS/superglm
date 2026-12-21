@@ -8,20 +8,24 @@ above moves: the chance above's own model in the split method, the body in the l
 
 Every figure is read from the fit itself, never refitted. The tail shape and its band are those
 :func:`superglm.threshold_stability` reports at the splice's own threshold, read from the fitted
-tail with the same estimator (``thresholds._estimates``).
+tail with the same estimator (``thresholds._estimates``). Where the fit left the shape at a limit
+of its range, the payload says so and withholds a band that would say nothing (``shape_limit``).
 """
 
 from __future__ import annotations
 
 import threading
 import weakref
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from superglm._frame import as_eager_frame
 from superglm.editor.display import parameter_display_for
 from superglm.editor.splice.view import SpliceModelView, _current
+
+if TYPE_CHECKING:
+    from superglm.distributional.results.fit import WallDecision
 
 #: Each piece's name and the note its heading carries, in the editor's order.
 PIECE_LABELS = {"body": "Body", "exceedance": "Chance above threshold", "tail": "Tail"}
@@ -72,7 +76,8 @@ def share_source(view: SpliceModelView) -> str:
 
 def tail_shape(view: SpliceModelView) -> dict[str, Any]:
     """The fitted tail's shape at the threshold and its 95% band, as ``threshold_stability``
-    reports them there; ``varies`` names the columns a declared shape term reads.
+    reports them there; ``varies`` names the columns a declared shape term reads and ``limit``
+    says where the shape is at a limit of its range (``shape_limit``).
 
     A shape that varies by row is its count-weighted mean over the training rows of positive
     count, with the delta-method band of that mean.
@@ -85,6 +90,31 @@ def tail_shape(view: SpliceModelView) -> dict[str, Any]:
         with _TAIL_SHAPES_LOCK:
             _TAIL_SHAPES[state] = found
     return {**found, "varies": list(found["varies"])}
+
+
+def shape_limit(wall: WallDecision | None, lower: float, upper: float) -> tuple[str | None, bool]:
+    """What the card says where the tail's fit left its shape at a limit of its range, ``None``
+    where it did not, and whether the shape's band is still worth giving.
+
+    Read from the fit's record of its rows, never from the shape or its band: a shape near a
+    limit that the data hold inside is not at it. Rows at a limit add nothing to the band, so it
+    is given only where a converged fit holds other rows inside.
+    """
+    if wall is None or wall.side is None:
+        return None, True
+    low, high = f"its lower limit {lower:g}", f"its upper limit {upper:g}"
+    where = {"lower": low, "upper": high, "both": f"{low} or {high}"}[wall.side]
+    at = sum(wall.pressed) + sum(wall.clipped)
+    some = at < wall.n_rows
+    if some:
+        where += f" on {at:,} of the {wall.n_rows:,} rows above the threshold"
+    elif wall.side == "both":
+        where += " on every row above the threshold"
+    if not wall.settled:
+        return f"Still moving to {where} when the tail's fit stopped, so no band is given.", False
+    if some:
+        return f"At {where}. The band leaves out their uncertainty.", True
+    return f"At {where}, so no band is given.", False
 
 
 def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
@@ -120,13 +150,15 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
     fit = _estimates(tail, view.threshold, _normal_quantile(SHAPE_LEVEL), book)
     fitted_shape = next(p for p in tail.predictors_ if p.name == "shape")
     varies = [*map(str, fitted_shape.features), *map(str, fitted_shape.interaction_specs)]
+    limit, banded = shape_limit(tail.result_.wall, *tail.family.walls()[1:])
     return {
         "value": _number(fit["shape"]),
-        "lower": _number(fit["shape_lower"]),
-        "upper": _number(fit["shape_upper"]),
+        "lower": _number(fit["shape_lower"]) if banded else None,
+        "upper": _number(fit["shape_upper"]) if banded else None,
         "level": SHAPE_LEVEL,
         "varies": tuple(varies),
         "scope": scope,
+        "limit": limit,
     }
 
 

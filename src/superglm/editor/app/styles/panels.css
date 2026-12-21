@@ -581,6 +581,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A tail shape at a limit of its range, on the card and in the Summary tab. */
+.threshold-limit {
+  color: var(--orange-text);
+}
+
 .threshold-arrow {
   color: var(--blue);
   font-weight: 600;

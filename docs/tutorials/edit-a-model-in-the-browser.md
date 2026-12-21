@@ -1376,6 +1376,13 @@ shape down. When
 the shape varies with inputs, the card gives its average over the training rows, marked *at the
 threshold*. The shape is shown so you can read it; the editor does not change it.
 
+The tail's fit keeps the shape inside a range, 0 to 1 unless the tail was given another. Where the
+rows above the threshold push it to an end of that range, the card and Summary say so, for example
+*At its lower limit 0, so no band is given*: an interval read there would say nothing about the
+shape. At 0 the tail is as light as this model allows; at 1 its mean has no finite value. Try
+another threshold, or a wider range where the tail was given a narrow one. If only some rows are
+at a limit, the interval stays and the card counts those rows, whose uncertainty it leaves out.
+
 ### What a splice does not offer yet
 
 Every change that refits is off for a splice: grouping levels, setting a reference, special
