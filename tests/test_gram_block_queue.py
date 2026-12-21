@@ -1233,3 +1233,40 @@ def test_strided_tensor_channel_histogram_avoids_copying_index_arrays(monkeypatc
             tracemalloc.stop()
     assert result is not None
     assert peak < budget
+
+
+def test_a_glm_fits_gram_queues_share_one_set_of_threads(monkeypatch):
+    """A GLM fit's Grams run on threads it starts once, and ends with the fit."""
+    rng = np.random.default_rng(20261221)
+    frame = pd.DataFrame(
+        {
+            "x": rng.integers(0, 30, 6_000).astype(float),
+            "g": rng.choice(list("abc"), 6_000),
+        }
+    )
+    y = rng.gamma(2.0, np.exp(0.02 * frame["x"]) / 2.0)
+    started: list[threading.Thread] = []
+    queues: list[int] = []
+    start, run = threading.Thread.start, execution.run_block_tasks
+
+    def recorded(self):
+        started.append(self)
+        return start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", recorded)
+    monkeypatch.setattr(
+        execution, "run_block_tasks", lambda *a, **k: queues.append(1) or run(*a, **k)
+    )
+    model = SuperGLM(
+        family="gamma",
+        selection_penalty=0.0,
+        features={"x": Spline(n_knots=6), "g": Categorical()},
+        interactions=[("x", "g")],
+        discrete=True,
+        n_jobs=2,
+    )
+    with block_queue_config(workers=2, min_cost=0):
+        model.fit_reml(frame, y)
+    assert len(queues) > 2
+    assert 1 <= len(started) <= 2
+    assert not any(thread.is_alive() for thread in started)

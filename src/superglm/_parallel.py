@@ -24,12 +24,12 @@ overrides both for one context.
 
 The pooled kernels are the data-rank factor's TSQR leaves, the Gram's blocks,
 the lookup tables' sweeps, block products and leverages, the solved-row stop
-passes, the interaction terms' builds, and SuperLSS's row kernels.
-:func:`pooled_map` serves the stop passes and interaction
-builds; the SuperLSS kernels run on :func:`pooled_for` (through
-:func:`pooled_row_blocks` for rows), whose tasks are too short for an
-executor's dispatch; the others start executors of their own, sized by
-:func:`pool_workers`.  The SuperLSS kernels were numba ``prange`` loops, so
+passes, the interaction terms' builds, a design's own products, and SuperLSS's
+row kernels.  :func:`pooled_map` serves the stop passes and interaction
+builds; a design's products (:func:`pooled_passes`) and the SuperLSS kernels
+run on :func:`pooled_for` (through :func:`pooled_row_blocks` for rows), whose
+tasks are too short for an executor's dispatch; the others start executors of
+their own, sized by :func:`pool_workers`.  The SuperLSS kernels were numba ``prange`` loops, so
 numba's thread count also caps them (:func:`section_threads`).
 """
 
@@ -470,10 +470,17 @@ def validate_max_memory(value: int | str) -> int | str:
 
 @contextmanager
 def estimator_scope(n_jobs: int | str = "auto", max_memory: int | str = "auto") -> Iterator[None]:
-    """Apply an estimator's ``n_jobs`` and ``max_memory`` for one fit; ``"auto"`` keeps the default."""
-    with parallel_config(
-        n_jobs=None if n_jobs == "auto" else n_jobs,
-        max_memory=None if max_memory == "auto" else max_memory,
+    """Apply an estimator's ``n_jobs`` and ``max_memory`` for one fit; ``"auto"`` keeps the default.
+
+    The fit's pooled sections share one set of worker threads (:func:`fit_pool`): an iteration
+    has several sections of about a millisecond each, which starting a thread a time would cost.
+    """
+    with (
+        parallel_config(
+            n_jobs=None if n_jobs == "auto" else n_jobs,
+            max_memory=None if max_memory == "auto" else max_memory,
+        ),
+        fit_pool(),
     ):
         yield
 
@@ -681,6 +688,24 @@ def pooled_for(
         if failures:
             raise failures[min(failures)]
         return results
+
+
+# Rows below which a pass over them is shorter than sharing it out among threads, and the rows
+# one thread takes at a time where a pass is shared by its rows.
+ROW_BLOCK = 2**16
+
+
+def pooled_passes(
+    fn: Callable, items: list, n_rows: int, *, item_bytes: int | None = None, kernels: tuple = ()
+) -> list:
+    """``[fn(item), ...]`` where each item is a pass over a design's ``n_rows`` rows.
+
+    :func:`pooled_for` where the rows are many enough to share out, else a plain loop, as on a
+    pool's own thread. ``item_bytes`` is by default one vector as long as the rows.
+    """
+    if n_rows <= ROW_BLOCK or on_pool_thread():
+        return [fn(item) for item in items]
+    return pooled_for(fn, items, 8 * n_rows if item_bytes is None else item_bytes, kernels=kernels)
 
 
 # Items a long pass is cut into: 4, 6, 8, 12, 16 and 24 workers share them evenly, and 10 nearly,

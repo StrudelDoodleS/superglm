@@ -34,6 +34,10 @@ _SCIPY_LAPACK_ATTRS = frozenset(
 )
 
 
+# The functions of ``_parallel`` whose first argument runs on pool threads.
+_POOLED_SECTIONS = frozenset({"pooled_for", "pooled_row_blocks", "pooled_passes"})
+
+
 def _is_njit_call(node: ast.Call) -> bool:
     fn = node.func
     if isinstance(fn, ast.Name):
@@ -104,7 +108,7 @@ def _nested_defs(func: ast.FunctionDef) -> dict[str, ast.FunctionDef]:
 
 def _pooled_task_gil_hazards(path: Path) -> list[str]:
     src = path.read_text(encoding="utf-8")
-    if "pooled_for" not in src and "pooled_row_blocks" not in src:
+    if not any(name in src for name in _POOLED_SECTIONS):
         return []
     tree = ast.parse(src, filename=str(path))
     rel = path.relative_to(SOURCE)
@@ -140,7 +144,7 @@ def _pooled_task_gil_hazards(path: Path) -> list[str]:
                 if isinstance(fn, ast.Name)
                 else (fn.attr if isinstance(fn, ast.Attribute) else "")
             )
-            if fn_name in {"pooled_for", "pooled_row_blocks"} and node.args:
+            if fn_name in _POOLED_SECTIONS and node.args:
                 target = node.args[0]
                 # (ast node, check_bincount): same-class/nested helpers check all hazards;
                 # cross-class method calls (e.g. products.fill) check `@` and SciPy LAPACK.
