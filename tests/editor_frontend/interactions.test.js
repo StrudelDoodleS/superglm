@@ -1,6 +1,7 @@
 // @ts-nocheck
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ruleContacts } from "../../src/superglm/editor/app/chart/rule_marks.js";
 
 const interactionsModulePath = "../../src/superglm/editor/app/interactions.js";
 const { GESTURE, bindInteractions } = await import(interactionsModulePath);
@@ -192,6 +193,21 @@ test("a skipped point drag clears its private curve preview", async () => {
 
   assert.equal(harness.previews.length > 0, true);
   assert.equal(harness.clears, 1);
+});
+
+test("a curve drag's preview shows no place its rules bind, and a cancelled one brings them back", async () => {
+  const rule = { binding: { available: true, points: [{ x: 0, boundary: "slope" }], spans: [] } };
+  const view = { x: [0, 1, 2, 3], displayToSourceIndices: [[0], [1], [2], [3]] };
+  const places = (term) => ruleContacts(rule, term, view).points.length;
+  for (const mode of ["move", "handles"]) {
+    const harness = moveHarness({ mode, mutationResult: { ok: false, skipped: true } });
+    harness.term.shape = { specials: [] };
+    assert.equal(places(harness.term), 1);
+    await harness.drag(0);
+    assert.equal(places(harness.previews.at(-1).preview), 0);
+    assert.equal(places(harness.term), 1);
+    assert.equal(harness.clears, 1);
+  }
 });
 
 test("no drag starts while another change runs", async () => {

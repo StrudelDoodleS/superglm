@@ -733,9 +733,28 @@ the refit if the unconstrained fit already satisfies every rule).
   and largest change from the unconstrained fit.
 - Non-convergence is disclosed, never refused. A rule a term cannot apply warns
   with `ShapeConstraintIgnoredWarning` and fits that term unconstrained.
-- Smoothing is not yet chosen jointly under the rules, and the editor does not
-  highlight which rules bind.
+- Smoothing is not yet chosen jointly under the rules. The editor marks where
+  the rules of a numeric spline bind; see [below](#see-where-a-rule-binds).
 - Change points also work on `SuperLSS`; see [above](#on-a-distributional-model).
+
+### See where a rule binds
+
+On a numeric spline in the editor, a bar below a rule's bracket marks a stretch
+the fit holds at the rule's bound throughout, and a dot marks a single place.
+Hover one for its x values and to see it on the plot. This works for
+increasing, decreasing, convex, concave, step-limit and constant cap rules, on
+`SuperGLM` and `SuperLSS`.
+
+The marks come from the rows binding at the fit, never from how flat the curve
+looks. A bar is drawn only where enough places inside a knot span are at the
+bound to fix the polynomial there: on a cubic span the slope is quadratic, so
+three places settle it. Two dots say nothing of the curve between them, other
+rules can hold the same place, and an unmarked place may bind too.
+
+The marks go while a curve is edited or has a change waiting, and return after
+**Refit**. The bracket says why there are none on ordered or categorical terms,
+rules that reach interactions, curves with a jump, a kink or a fixed flat
+stretch, caps against another curve, and fits that kept no record.
 
 ### Editing a constrained SuperLSS term
 

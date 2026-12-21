@@ -25,6 +25,7 @@ from superglm.distributional.terms import _resolve_term, found_change_points
 from superglm.editor._types import EditableTerm
 from superglm.editor.display import DisplayTransform
 from superglm.editor.knots import _ordered_axis
+from superglm.editor.lss.binding import binding_current, binding_marks
 from superglm.editor.lss.display import INVERSE_THETA, display_for
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
 from superglm.editor.terms import _level_texts
@@ -156,12 +157,14 @@ def rule_payload(model: Any, name: str) -> dict[str, Any] | None:
     return payload
 
 
-def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
+def marks_payload(model: Any, term: EditableTerm, *, as_fitted: bool = True) -> dict[str, Any]:
     """What the chart draws of a term's rules and of the places its fit found.
 
-    Each of ``rules`` is a ``_marks`` entry. ``held`` says whether the fit holds the curve to
-    them anywhere, None where it keeps no record. ``found`` is the search for each change point
-    with a place. ``declared`` is the rules and points as a ``"rules"`` change takes them.
+    Each of ``rules`` is a ``_marks`` entry with its ``binding`` (``binding_marks``). ``held`` says
+    whether the fit holds the curve to them anywhere, None where it keeps no record. ``found`` is
+    the search for each change point with a place. ``declared`` is the rules and points as a
+    ``"rules"`` change takes them. Where the curve drawn is not the fit's (``as_fitted`` False: a
+    hand edit, or a change waiting for Refit), ``held`` is None and no rule has a ``binding``.
     """
     name = term.name
     if isinstance(model, LSSModelView):
@@ -172,11 +175,15 @@ def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
         (i, rule)
         for i, declared in enumerate(declared_rules(model._specs[name]))
         for rule in _placed(model, ConstraintRules((declared,)))
+        if not rule.change_points  # a path fit searches for no change point
     ]
+    rules = _marks(model, term, placed)
+    if as_fitted:
+        binding = binding_marks(model, term, placed)
+        rules = [{**mark, "binding": binding[mark["index"]]} for mark in rules]
     return {
-        # A path fit searches for no change point.
-        "rules": _marks(model, term, ((i, r) for i, r in placed if not r.change_points)),
-        "held": _held(model, name),
+        "rules": rules,
+        "held": _held(model, name) if as_fitted and binding_current(model, name) else None,
         "found": [
             report.to_dict()
             for report in found

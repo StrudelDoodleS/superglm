@@ -62,6 +62,7 @@ def session_payload(
     lss = is_lss(session.model)
     for name, term in session.terms.items():
         display = display_for(session.model, name)
+        draft = _draft(session, name)
         x_values = list(range(term.size)) if term.x is None else [float(v) for v in term.x]
         weights = _term_weights(term)
         edit_delta = np.asarray(term.edited_log_effect - term.original_log_effect, dtype=np.float64)
@@ -98,11 +99,11 @@ def session_payload(
             "level_groups": _level_groups(session, name, term),
             "level_order_changed": _level_order_changed(session, name),
             "reference": _reference_payload(session, name),
-            "shape": shape_payload(
-                session.model, name, term.metadata.get("shape_support"), _draft(session, name)
-            ),
+            "shape": shape_payload(session.model, name, term.metadata.get("shape_support"), draft),
             "rules": rule_payload(session.model, name),
-            "marks": marks_payload(session.model, term),
+            "marks": marks_payload(
+                session.model, term, as_fitted=name not in edited and draft is None
+            ),
             "knots": {**knots_payload(session, name, term), **basis_payload(session, name)},
             "pending": _pending_term_payload(session, name),
             "unseen": None if lss else unseen_payload(session, name),
@@ -124,7 +125,6 @@ def session_payload(
                 }
                 for point in term.metadata["points"]
             ]
-        draft = _draft(session, name)
         term_payload["rule_tools"] = rule_tools(session.model, term, draft)
         if reached := reached_payload(session, name):
             term_payload["reached"] = reached

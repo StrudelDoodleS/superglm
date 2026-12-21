@@ -410,6 +410,7 @@ function pointGrab(context, activeTerm, displayIndex) {
     : sourceForPoint;
   const affectedIndices = structuralEditSourceIndices(activeTerm, indices);
   const preview = structuredClone(activeTerm);
+  preview.edited = true; // where the fit's rules bind says nothing of the curve dragged
   // A dragged level leaves the spline until Python redraws it: join the dots.
   if (preview.spline_view) preview.spline_view = { ...preview.spline_view, fits_levels: false };
   return {
@@ -433,6 +434,7 @@ function pointGrab(context, activeTerm, displayIndex) {
 
 function controlGrab(context, activeTerm, i) {
   const preview = structuredClone(activeTerm);
+  preview.edited = true;
   if (!preview.controls) return null;
   return {
     event: "grab_control",

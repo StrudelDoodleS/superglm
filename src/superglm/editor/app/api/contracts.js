@@ -117,12 +117,19 @@
  * @typedef {{find:[number|string, number|string]|null, name:string}} SoughtPlace
  */
 /**
+ * Where the fit holds the curve to a rule (Python's `binding_marks`): places and stretches, each
+ * with the side of the rule met there, and a note that says what they mean or why there are none.
+ * @typedef {{available:boolean, points:{x:number, boundary:string}[],
+ *   spans:{lo:number, hi:number, boundary:string}[], note:string}} RuleBinding
+ */
+/**
  * One rule's bracket: the rule as the chip has it, that without its stretch, and the ends of the
  * stretch, x values or levels, null where it is open. One ``waiting`` for a Refit may end at a
  * place to find.
- * ``index`` is its rule's among those the term declares.
+ * ``index`` is its rule's among those the term declares. ``binding`` is absent where the curve
+ * drawn is not the fit's.
  * @typedef {{text:string, label:string, lo:number|string|SoughtPlace|null,
- *   hi:number|string|SoughtPlace|null, index:number, waiting?:true}} RuleMark
+ *   hi:number|string|SoughtPlace|null, index:number, waiting?:true, binding?:RuleBinding}} RuleMark
  */
 /**
  * A jump or a kink, with its size as a label and in words; one ``waiting`` for a Refit has none.

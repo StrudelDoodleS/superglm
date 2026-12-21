@@ -10,6 +10,7 @@ from tests.editor.test_editor_structure_browser import _box_select_x, _posted, _
 from tests.test_editor_rules import CAP, C, _change, _defaults_case, _fit, _model, _open, _rows
 
 import superglm as sg
+from superglm.editor.payloads import session_payload
 from superglm.features.constraint import rules_of
 
 pytest.importorskip("playwright.sync_api")
@@ -170,3 +171,44 @@ def test_a_picked_rules_marks_take_the_nearer_press_and_a_cap_off_its_scale_has_
         )
         sides = {"ends": ("lo", "hi"), "bounds": ("floor", "ceiling")}.get(case, ())
         assert taken == [[side, side, True] for side in sides]
+
+
+def test_a_bar_shows_where_a_rule_binds_until_the_curve_is_edited(chromium_browser):
+    """The bar is the fit's stretch, speaks on hover, picks its rule, and goes with an edit."""
+    X, y = _rows()
+    session = _open(_model(x=sg.s("x", k=8, constraint=C.decreasing.within(2, 8))).fit(X, y))
+    (span,) = session_payload(session)["x"]["marks"]["rules"][0]["binding"]["spans"]
+    with ExitStack() as resources:
+        page = _open_session_page(
+            resources,
+            chromium_browser,
+            session,
+            viewport=None,
+            prepare=None,
+            first_term="x",
+            selected_term="x",
+        )
+        bar = page.locator("#chart .rule-contact-span")
+        bar.wait_for()
+        ends = "(bar) => { const { x, width } = bar.firstChild.getBBox(); const { sx } ="
+        ends += " document.querySelector('#chart')._ruleFrame; return [x, x + width].map((at) =>"
+        ends += " Math.abs(at - sx(%r)) < 1 || Math.abs(at - sx(%r)) < 1); }"
+        assert bar.evaluate(ends % (span["lo"], span["hi"])) == [True, True]
+        bar.locator("rect").first.hover()
+        page.get_by_text("Binding stretch · slope").wait_for()
+        _press(page, bar.locator("rect").first)
+        page.locator("#chart .rule.is-picked").wait_for()
+        page.keyboard.press("Escape")
+
+        page.locator('[data-tool="move"]').click()
+        point = page.locator("#chart circle.point").nth(40).bounding_box()
+        x, y = point["x"] + point["width"] / 2, point["y"] + point["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y - 30, steps=4)
+        assert bar.count() == 0  # not on the curve being dragged
+        with page.expect_response(_posted("/drag")):
+            page.mouse.up()
+        page.wait_for_function("() => !document.querySelector('#chart .rule-contact-span')")
+        page.locator("#undoAction").click()
+        bar.wait_for()

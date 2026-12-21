@@ -8,6 +8,7 @@ import {
   fittedLabel,
   nearRuns,
   ruleBrackets,
+  ruleContacts,
   ruleHelp,
   searchDepths,
   spanRows,
@@ -24,6 +25,34 @@ const ordered = (rules, groups = []) => ({
   levels: LEVELS, level_groups: groups, shape: { specials: ["unknown"] }, marks: marks(rules),
 });
 const slots = { x: [0, 1, 2, 3, 4], x_domain: [-0.5, 4.5], displayToSourceIndices: [[0], [1], [2], [3], [4]] };
+
+test("a rule's contacts are the fit's own, clipped to the axis, and gone while the curve changes", () => {
+  const binding = {
+    available: true, note: "Places.",
+    points: [{ x: 10, boundary: "up" }, { x: 25, boundary: "up" }, { x: 40, boundary: "down" }],
+    spans: [{ lo: 10, hi: 30, boundary: "up" }, { lo: 60, hi: 95, boundary: "down" }]
+  };
+  const step = { ...rule("max_step"), binding };
+  const term = { marks: marks([step], true) };
+  // Two stretches stay two, and a place on its own bar has no dot.
+  assert.deepEqual(ruleContacts(step, term, numeric), {
+    points: [{ x: 40, boundary: "down" }],
+    spans: [{ lo: 18, hi: 30, boundary: "up" }, { lo: 60, hi: 90, boundary: "down" }]
+  });
+  assert.match(ruleHelp(step, term), /faster than this\. Places\.$/);
+  const none = { points: [], spans: [] };
+  for (const changed of [{ edited: true }, { pending: { marks: marks([]) } }, { pending: { ranges: [1] } }]) {
+    assert.deepEqual(ruleContacts(step, { ...term, ...changed }, numeric), none);
+    assert.match(ruleHelp(step, { ...term, ...changed }), /Refit to see where it binds\.$/);
+  }
+  assert.deepEqual(ruleContacts({ ...step, waiting: true }, term, numeric), none);
+  assert.deepEqual(ruleContacts(rule("increasing"), term, numeric), none);
+  const refused = { ...step, binding: { available: false, points: [], spans: [], note: "No record." } };
+  assert.deepEqual(ruleContacts(refused, term, numeric), none);
+  assert.match(ruleHelp(refused, term), /No record\.$/);
+  const free = { ...step, binding: { ...binding, points: [], spans: [] } };
+  assert.match(ruleHelp(free, { marks: marks([free], false) }), /without being held\.$/);
+});
 
 test("stretches that meet share a row, and a rule on the whole range goes above them", () => {
   assert.deepEqual(spanRows([[18, 90], [18, 46], [46, 90]]), [1, 0, 0]);
