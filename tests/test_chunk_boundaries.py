@@ -590,6 +590,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_lookup_tables.py::table_rmatvec": (
         "test_reml_leverage_tables.py::test_hand_built_dense_columns_match_the_materialised_design"
     ),
+    "_group_matrix/_raw_gemm.py::_compute_raw_gemm_moments": (
+        "test_bounded_raw_gemm.py::test_raw_gemm_chunk_boundaries_match_single_chunk"
+    ),
+    "_group_matrix/_raw_gemm.py::_hash_array": (
+        "test_bounded_raw_gemm.py::test_raw_gemm_ineligible_types_refusal_latch_strided_hash_and_rank_parity"
+    ),
     "_row_arrays.py::row_blocks": "test_row_arrays.py::test_row_blocks_cover_every_row_once",
     "_nb2_deviance.py::unit_deviance": (
         "test_chunk_boundaries.py::test_a_reml_fit_reads_the_same_across_chunk_boundaries"
