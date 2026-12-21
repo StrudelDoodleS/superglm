@@ -546,6 +546,17 @@ def test_a_cv_float64_cannot_tell_is_unknown_not_zero_or_infinite(family):
     assert (small, large) == ({"mean": 1e-200, "spread": None}, {"mean": 1e200, "spread": None})
 
 
+@pytest.mark.parametrize(("form", "first"), [("mean", 1.0), ("location", -450.0)])
+def test_a_lognormal_cv_can_fit_when_the_variance_overflows(form, first):
+    """Both rows have mean 1. The CV is finite even when its square exceeds float64."""
+    family = LogNormalLS(parametrisation=form)
+    rows = np.array([[first, 30.0], [1.0 if form == "mean" else -722.0, 38.0]])
+    large, beyond = law_moments(family, rows, scale="log10")
+    # At sigma=30, exp(-900) is below one ulp of 1, so the CV rounds as exp(450).
+    assert large["spread"] == pytest.approx(math.exp(450.0), rel=2 * np.finfo(float).eps)
+    assert beyond["spread"] is None
+
+
 def test_a_deviation_float64_cannot_tell_is_unknown():
     family = GaussianLS(scale_floor=0.0)
     rows = np.array([[0.0, 1e-200], [0.0, 1e200], [1e200, 1.0]])
