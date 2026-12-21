@@ -100,6 +100,9 @@ const RULE_ROW_HELP = {
   rule_kink: RULE("Kink", "the slope may change at the one point selected, or where the fit finds within the selection."),
   rule_cap: RULE("Cap", "the relativity stays between a floor and a ceiling. It holds on the whole curve, whatever is "
     + "selected; it starts at the least and most the fit already reaches."),
+  rule_anchor: RULE("Point anchor", "the fit holds the curve at the one point selected, at a relativity of 1. Pick its "
+    + "mark to change the point or the relativity, which is measured from the curve's training average, as a cap's is. "
+    + "Predictions there still move with the intercept and the other terms."),
   rule_max_step: RULE("Step limit", "the relativity changes no faster than a limit, over the selection; it starts at "
     + "the most the fit already changes."),
   rule_reach: RULE("With interactions", "every rule of the term holds with its interactions too, or none does."),
@@ -254,6 +257,7 @@ export const RULE_HELP = Object.freeze({
   flat: "The fit keeps the curve level here.",
   cap: "The fit keeps the relativity between these two values.",
   max_step: "The fit keeps the relativity from changing faster than this.",
+  anchor: "The fit holds the curve at this point and relativity.",
 });
 
 // Every check's Help ends with what orange means and which rows a check reads.

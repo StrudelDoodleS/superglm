@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 
+import numpy as np
 import pytest
 from tests.editor.conftest import _open_session_page
 from tests.editor.test_editor_structure_browser import _box_select_x, _posted, _settled_after_refit
@@ -243,3 +244,45 @@ def test_a_picked_rule_is_compared_with_the_model_without_it_and_nothing_moves(o
         page.keyboard.press("Escape")
         page.locator("#costDialog").wait_for(state="hidden")
         assert page.locator("#chart .rule-bracket").count() == 1
+
+
+def test_a_point_is_anchored_from_the_palette_and_its_numbers_change_in_turn(open_editor_page):
+    with open_editor_page() as (page, session):
+        errors = []
+        page.on("pageerror", lambda error: errors.append(error))
+        anchor = page.locator('button[data-rule="anchor"]')
+        _box_select_x(page, 3.0, 5.0)
+        assert anchor.get_attribute("aria-disabled") == "true"  # it takes one point
+        page.keyboard.press("Escape")
+        _press(page, page.locator("#chart circle.point").nth(80))
+        _stage(page, anchor)
+        mark = page.locator("#chart .rule-anchor")
+        mark.wait_for()
+        assert page.locator("#chart .rule-bracket").count() == 0
+        _press(page, mark.locator(".place-mark"))
+        at, value = (page.locator(f'label[data-number="{i}"] input') for i in (0, 1))
+        assert value.input_value() == "1"
+        for box, typed in ((at, "8"), (value, "1.1")):  # the mark stays picked between them
+            with page.expect_response(_posted("/stage")) as staged:
+                box.fill(typed)
+                box.press("Tab")
+            assert staged.value.status == 200
+        page.wait_for_function(
+            "() => document.querySelector('#rulePython').textContent.includes('anchor(at=8, value=1.1)')"
+        )
+        with page.expect_response(_posted("/refit_pending")):
+            page.locator("#refitPendingAction").click()
+        _settled_after_refit(page)
+        (rule,) = rules_of(session.model._specs["curve"])
+        assert (rule.at, rule.value) == (8, 1.1)
+        # The mark is on the curve the refit drew, at the anchor's relativity.
+        off = """() => { const svg = document.querySelector('#chart'); const { sx, sy } = svg._ruleFrame;
+            const { x, y, width, height } = svg.querySelector('.rule-anchor .place-mark').getBBox();
+            return Math.hypot(x + width / 2 - sx(8), y + height / 2 - sy(1.1)); }"""
+        assert page.evaluate(off) < 0.5
+        drawn = session_payload(session)["curve"]
+        assert np.interp(8, drawn["x"], drawn["y"]) == pytest.approx(1.1, abs=1e-3)
+        _press(page, mark.locator(".place-mark"))
+        _stage(page, page.locator('button[data-pick="off"]'))
+        page.wait_for_function("() => !document.querySelector('#chart .rule-anchor')")
+        assert errors == []

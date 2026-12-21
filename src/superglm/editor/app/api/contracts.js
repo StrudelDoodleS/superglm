@@ -127,9 +127,11 @@
  * stretch, x values or levels, null where it is open. One ``waiting`` for a Refit may end at a
  * place to find.
  * ``index`` is its rule's among those the term declares. ``binding`` is absent where the curve
- * drawn is not the fit's.
+ * drawn is not the fit's. An anchor has a point ``at`` and its relativity ``value`` in place of a
+ * stretch.
  * @typedef {{text:string, label:string, lo:number|string|SoughtPlace|null,
- *   hi:number|string|SoughtPlace|null, index:number, waiting?:true, binding?:RuleBinding}} RuleMark
+ *   hi:number|string|SoughtPlace|null, index:number, waiting?:true, binding?:RuleBinding,
+ *   at?:number, value?:number}} RuleMark
  */
 /**
  * A jump or a kink, with its size as a label and in words; one ``waiting`` for a Refit has none.
@@ -148,7 +150,7 @@
  * @typedef {{points:boolean, reaches:boolean, axis:string[]|null, cap_handles:boolean}} RuleReach
  * @typedef {RuleReach & ({available:true, kinds:string[], refused:Record<string, string>,
  *   defaults:{cap:(number|null)[]|null, max_step?:{bounds:number[], per:number|null}},
- *   say:{flat:string, found:string, reach:string, copy:string, order:string}, python:string}
+ *   say:{anchor:string, flat:string, found:string, reach:string, copy:string, order:string}, python:string}
  *   |{available:false, reason:string})} RuleTools
  */
 /**

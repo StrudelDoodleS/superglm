@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -232,7 +232,8 @@ def _marks(
     without the stretch, the stretch's ends (``end_data``) and the ``index`` of the rule it
     draws among those the term declares.
 
-    A rule on a stretch is left out where the term's levels are not drawn in its order.
+    An anchor has no stretch: its point is ``at``, and ``value`` its relativity as drawn. A rule
+    on a stretch is left out where the term's levels are not drawn in its order.
     """
 
     def text(rule: ConstraintSpec) -> str:
@@ -247,10 +248,15 @@ def _marks(
             "lo": end_data(rule.lo, term),
             "hi": end_data(rule.hi, term),
             "index": index,
+            **_anchored(as_drawn(model, term.name, rule)),
         }
         for index, rule in rules
         if in_order or rule.lo is None is rule.hi
     ]
+
+
+def _anchored(rule: ConstraintSpec) -> dict[str, float | None]:
+    return {"at": rule.at, "value": rule.value} if rule.kind == "anchor" else {}
 
 
 def point_index(marks: Mapping[str, Any], kind: str, at: Any) -> int | None:
@@ -365,9 +371,12 @@ def _inverted(rule: ConstraintSpec) -> ConstraintSpec:
     direction swaps, and so does a curvature, as it reads on the log scale the
     rule holds on; a cap's bounds invert and swap, and a step's largest rise and
     fall trade places, each inverted: adjacent θ ratios in [1 - down, 1 + up] are
-    1/θ ratios in [1/(1 + up), 1/(1 - down)]. A step's distance and stretch, and
-    a rule's reach, read the same on either curve.
+    1/θ ratios in [1/(1 + up), 1/(1 - down)]. An anchor's value inverts, to the 15
+    figures that give back the number typed. A step's distance and stretch, and a
+    rule's reach, read the same on either curve.
     """
+    if rule.kind == "anchor":
+        return replace(rule, value=float(f"{1.0 / cast(float, rule.value):.15g}"))
     bounds = rule.bounds
     if rule.kind == "cap" and bounds is not None:
         bounds = tuple(side and 1.0 / side for side in bounds[::-1])

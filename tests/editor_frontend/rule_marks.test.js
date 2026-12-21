@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   BRACKET_ROW,
+  anchorMarks,
   fittedLabel,
   nearRuns,
   ruleBrackets,
@@ -52,6 +53,19 @@ test("a rule's contacts are the fit's own, clipped to the axis, and gone while t
   assert.match(ruleHelp(refused, term), /No record\.$/);
   const free = { ...step, binding: { ...binding, points: [], spans: [] } };
   assert.match(ruleHelp(free, { marks: marks([free], false) }), /without being held\.$/);
+});
+
+test("an anchor is a mark at its point and relativity, not a rule over the whole axis", () => {
+  const anchor = { ...rule("anchor(at=40, value=1.2)"), at: 40, value: 1.2, index: 0 };
+  const term = { marks: marks([anchor], true), rule_tools: { cap_handles: true } };
+  assert.deepEqual(ruleBrackets(term, numeric), []);
+  assert.equal(stripHeight(ruleBrackets(term, numeric)), 0);
+  assert.deepEqual(anchorMarks(term, numeric), [{ rule: anchor, x: 40, y: 1.2 }]);
+  // On a curve drawn on another average only its x is where it says.
+  assert.equal(anchorMarks({ ...term, rule_tools: { cap_handles: false } }, numeric)[0].y, null);
+  assert.deepEqual(anchorMarks(term, { ...numeric, x_domain: [50, 90] }), []);
+  assert.equal(ruleHelp(anchor, term), "The fit holds the curve at this point and relativity.");
+  assert.match(ruleHelp({ ...anchor, waiting: true }, term), /next Refit\.$/);
 });
 
 test("stretches that meet share a row, and a rule on the whole range goes above them", () => {

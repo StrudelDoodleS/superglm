@@ -203,3 +203,12 @@ def test_inverse_theta_cap_names_the_boundary_on_the_displayed_overdispersion():
         if point["x"] in (0.0, 10.0):
             value = np.interp(point["x"], payload["x"], payload["y"])
             assert value == pytest.approx(0.9 if point["boundary"] == "floor" else 1 / 0.9)
+
+
+def test_an_anchor_is_a_point_with_its_displayed_target_not_a_full_range_rule():
+    x = np.linspace(0, 10, 100)
+    X = pd.DataFrame({"x": x})
+    term = sg.s("x", k=6, constraint=sg.Constraint.fit.anchor(at=4, value=1.1))
+    fitted = sg.SuperGLM(family="gamma", terms=[term]).fit(X, np.exp(0.2 * x))
+    mark = session_payload(EditorSession.from_model(fitted))["x"]["marks"]["rules"][0]
+    assert (mark["at"], mark["value"]) == (4.0, 1.1)

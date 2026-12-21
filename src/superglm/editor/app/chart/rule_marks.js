@@ -147,12 +147,27 @@ export function spanRows(spans) {
 export function ruleBrackets(term, view) {
   const [min, last] = wholeSpan(term, view);
   const placed = (term.marks?.rules ?? []).flatMap((rule) => {
+    if (rule.at !== undefined) return [];
     const lo = rule.lo === null ? min : axisX(term, view, rule.lo);
     const hi = rule.hi === null ? last : axisX(term, view, rule.hi, -1);
     return lo === null || hi === null ? [] : [{ rule, span: /** @type {Span} */ ([lo, hi]) }];
   });
   const rows = spanRows(placed.map(({ span }) => span));
   return placed.map((bracket, i) => ({ ...bracket, row: rows[i] }));
+}
+
+/**
+ * The points a term's anchors hold, on the axis drawn, each at its relativity: null where the
+ * curve is not drawn on the scale the anchor holds on (``rule_tools.cap_handles``).
+ * @param {TermPayload} term @param {RuleAxis} view
+ */
+export function anchorMarks(term, view) {
+  const [lo, hi] = view.x_domain ?? [view.x[0], view.x[view.x.length - 1]];
+  return (term.marks?.rules ?? []).flatMap((rule) => {
+    const { at, value } = rule;
+    if (at === undefined || value === undefined || at < lo || at > hi) return [];
+    return [{ rule, x: at, y: term.rule_tools?.cap_handles ? value : null }];
+  });
 }
 
 /** The strip's height. @param {Bracket[]} brackets */
@@ -184,6 +199,7 @@ export function ruleHelp({ label, waiting, binding }, term) {
   // A bend is one on the log scale, where the curve is not itself an amount added.
   const asks = isAdditive(display) ? RULE_HELP[kind].replace(", on the log scale", "") : RULE_HELP[kind];
   if (waiting) return `${asks} It applies at the next Refit.`;
+  if (kind === "anchor") return asks;
   if (!asFitted(term)) return `${asks} Refit to see where it binds.`;
   if (binding && !binding.available) return `${asks} ${binding.note}`;
   if (binding && (binding.points.length || binding.spans.length)) return `${asks} ${binding.note}`;
@@ -433,10 +449,40 @@ function positionPx(term, view, sx, { position, label }) {
 }
 
 /**
+ * The points a term's anchors hold, each a diamond on its relativity, hollow at the plot's edge
+ * where that is beyond the range drawn, and on the axis where the curve is on another scale. A
+ * picked one's bounds come back, else null.
+ * @param {SVGElement} layer @param {RuleFrame} frame @returns {Bounds|null}
+ */
+function drawAnchors(layer, { term, view, sx, sy, plot, pick }) {
+  /** @type {Bounds|null} */
+  let bounds = null;
+  for (const { rule, x: at, y: value } of anchorMarks(term, view)) {
+    const x = sx(at);
+    if (x < plot.left - 0.5 || x > plot.right + 0.5) continue;
+    const target = value === null ? plot.bottom : sy(value);
+    const y = Math.min(Math.max(target, plot.top), plot.bottom);
+    const isPicked = pick?.list === "rules" && pick.index === rule.index;
+    const state = `${rule.waiting ? " is-waiting" : ""}${isPicked ? " is-picked" : ""}${y === target ? "" : " is-beyond"}`;
+    const off = value === null ? " The mark shows its x alone, as the curve is drawn on another average." : "";
+    const mark = layer.appendChild(el("g", {
+      class: `rule-end rule-anchor${state}`, "data-kind": "anchor", "data-rule-index": rule.index, tabindex: 0,
+      "data-popover-title": rule.waiting ? `${rule.text} · waiting for refit` : rule.text,
+      "data-popover-body": `${ruleHelp(rule, term)}${off}`
+    }));
+    guide(mark, plot, x);
+    diamond(mark, x, y);
+    if (isPicked) bounds = { x: x - HIT, y: y - HIT, width: 2 * HIT, height: 2 * HIT };
+  }
+  return bounds;
+}
+
+/**
  * The places, over the curves: each a diamond on the axis under its guide, the size of a jump or
  * a kink at the top of the plot, and the search for a found one; a picked rule's typed ``ends``,
- * so that a press on one reaches it before a point; a picked cap's bounds; and a drag's mark. A
- * picked jump or kink's bounds come back, for the palette, else null.
+ * so that a press on one reaches it before a point; the points anchors hold; a picked cap's
+ * bounds; and a drag's mark. A picked jump, kink or anchor's bounds come back, for the palette,
+ * else null.
  * @param {SVGElement} scene @param {RuleFrame} frame @param {RuleEnd[]} [ends]
  * @returns {Bounds|null}
  */
@@ -476,6 +522,7 @@ export function drawPlaces(scene, frame, ends = []) {
     const end = layer.appendChild(el("g", { class: `rule-end${state}`, "data-kind": ruleKind(rule.label), "data-rule-index": rule.index, "data-rule-end": side }));
     diamond(end, x, plot.bottom, onAxis(x));
   }
+  bounds = drawAnchors(layer, frame) ?? bounds;
   capBounds(layer, frame);
   if (moved && "end" in moved) {
     const x = sx(Number(axisX(term, view, moved.to, moved.side === "hi" ? -1 : 0)));

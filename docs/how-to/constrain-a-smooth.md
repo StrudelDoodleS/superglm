@@ -226,7 +226,8 @@ such as an increasing curve anchored to 1.2 at 2 and 0.8 at 8. Feasibility
 depends on the basis, other rules and the centring reference. Moving an
 anchor or adding spline flexibility can change it. A `SuperGLM` also refuses a
 point outside the training range. A `SuperLSS` warns there, as for any rule it
-cannot apply, and fits that term without its rules.
+cannot apply, and fits that term without its rules. So in cross-validation the
+training rows of every fold need to reach past the point.
 
 ### A cap against last year's curve
 

@@ -232,10 +232,11 @@ def stage_structural(
     will read (default: the session's refit data).
 
     Each of ``rules`` has a ``kind`` (``"increasing"``, ``"decreasing"``,
-    ``"convex"``, ``"concave"``, ``"flat"``, ``"cap"`` or ``"max_step"``), read
-    on the curve the chart draws; the ends of its stretch, ``lo`` and ``hi``,
-    None where it is open; the two ``bounds`` of a cap or a step, with a step's
-    ``per``; and ``interactions``, true where it reaches them. Each of
+    ``"convex"``, ``"concave"``, ``"flat"``, ``"cap"``, ``"max_step"`` or
+    ``"anchor"``), read on the curve the chart draws; the ends of its stretch,
+    ``lo`` and ``hi``, None where it is open; the two ``bounds`` of a cap or a
+    step, with a step's ``per``; an anchor's point ``at`` and its ``value``;
+    and ``interactions``, true where it reaches them. Each of
     ``points`` has a ``kind``, ``"jump"`` or ``"kink"``, and a place ``at``. An
     end or a place is a number, a level, or ``{"find": None | [lo, hi]}`` for
     the fit to find, whole or between two; those with one ``"name"`` are one

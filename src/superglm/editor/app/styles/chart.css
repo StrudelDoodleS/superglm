@@ -310,6 +310,8 @@
 :is(.rule-bracket, .place-foot):focus { outline: none; }
 .rule-hit { fill: transparent; }
 .rule-line { stroke: var(--rule-edge); stroke-width: 1.6; }
+.rule-anchor { cursor: pointer; }
+.rule-anchor.is-beyond .place-mark { fill: var(--surface); }
 /* Where a rule binds: a bar and dots under its bracket, and the plot below one while hovered. */
 :is(.rule-contact, .rule-contact-span) { fill: var(--rule-edge); cursor: pointer; }
 .rule-contact circle { stroke: var(--surface); }

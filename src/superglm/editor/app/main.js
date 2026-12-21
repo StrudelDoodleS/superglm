@@ -2742,8 +2742,8 @@ function updateRuleActions(term, selection) {
   pickButtons.found.setAttribute("aria-disabled", String(place || found !== null));
   renderShapeReason(pickButtons.found, found);
   pickButtons.pinned.setAttribute("aria-disabled", String(!place));
-  const names = { cap: ["Floor", "Ceiling"], max_step: term.levels ? ["Up", "Down"] : ["Up", "Down", "Per"] }[item.kind] ?? [];
-  const values = [...(item.bounds ?? []), item.per];
+  const names = { anchor: ["At", "Relativity"], cap: ["Floor", "Ceiling"], max_step: term.levels ? ["Up", "Down"] : ["Up", "Down", "Per"] }[item.kind] ?? [];
+  const values = item.kind === "anchor" ? [item.at, item.value] : [...(item.bounds ?? []), item.per];
   ruleNumbers.forEach((label, i) => {
     label.hidden = i >= names.length;
     label.firstElementChild.textContent = names[i] ?? "";
@@ -3451,6 +3451,14 @@ for (const button of [pickButtons.found, pickButtons.pinned]) {
 }
 pickButtons.off.addEventListener("click", () => picked() && stageRuleChange(withoutPick(currentTerm(), picked())));
 pickButtons.copy.addEventListener("click", () => void copyPython());
+// A rule whose number is typed stays picked, for its others, unless the analyst has moved on.
+async function stageNumbers(declared, index) {
+  const term = selectedTerm();
+  if (await stageRuleChange(declared) && selectedTerm() === term &&
+    JSON.stringify(declaredOf(currentTerm())) === JSON.stringify(declared)) {
+    actions.moveSubject({ type: "pick", term, index });
+  }
+}
 // Compare without rule: two refits in Python, and a dialog that goes with the model it is about.
 const costDialog = document.getElementById("costDialog");
 const costBody = document.getElementById("costBody");
@@ -3477,7 +3485,7 @@ for (const label of ruleNumbers) {
   label.lastElementChild.addEventListener("change", () => {
     const numbers = ruleNumbers.filter((each) => !each.hidden).map(({ lastElementChild: box }) => (box.value === "" ? null : Number(box.value)));
     const per = numbers.length > 2 ? numbers.pop() : undefined;
-    void stageRuleChange(withNumbers(currentTerm(), picked(), numbers, per));
+    void stageNumbers(withNumbers(currentTerm(), picked(), numbers, per), picked().index);
   });
 }
 // The Python on the clipboard, or, where the page may not copy, selected in the palette to copy.
