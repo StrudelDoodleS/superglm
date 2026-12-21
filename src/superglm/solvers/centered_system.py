@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import scipy.sparse
@@ -31,6 +31,7 @@ from superglm._group_matrix._group_matrix_kernels import (
 )
 from superglm._group_matrix._lookup_tables import table_centred_system, table_gram_plan
 from superglm._group_matrix._raw_gemm import raw_gemm_cache_scope
+from superglm._parallel import pooled_passes
 from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT
 from superglm._roundoff import gamma as _gamma
@@ -1585,48 +1586,57 @@ def _bounded_transpose_products(
     ``B_unique R_inv`` (formed once into ``formed``), so the rows' sums never
     meet a projection that cancels (Higham 2002, eq. 3.13). One-hot groups sum
     by level, SCOP groups by bin, sparse groups multiply their basis; any other
-    group takes its ``rmatvec`` of each weighted column.
+    group takes its ``rmatvec`` of each weighted column. A long design's groups
+    share the fit's threads.
     """
     W = _native(W)
     rows_ro = _native(rows)
     products = np.empty((dm.p, rows.shape[1]), dtype=np.float64)
-    weighted = None
-    offset = 0
+    supports = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
+    summed = []
     for gm in dm.group_matrices:
-        target = products[offset : offset + gm.shape[1]]
-        offset += gm.shape[1]
-        if type(gm) in (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix):
-            if gm not in formed:
-                in_range = (
-                    gm.B_unique.dtype == gm.R_inv.dtype == np.float64
-                    and not _ssp_gram_needs_exact(gm.B_unique, gm.R_inv)
-                )
-                formed[gm] = gm.B_unique @ gm.R_inv if in_range else None
-            if formed[gm] is not None:
-                bin_idx = gm.bin_idx
-                assert bin_idx is not None
-                target[:] = formed[gm].T @ _weighted_bincount_2d(
-                    _native(bin_idx), W, rows_ro, gm.n_bins
-                )
-                continue
-        elif type(gm) in ONE_HOT_CODE_TYPES:
+        if type(gm) in supports and gm not in formed:
+            in_range = (
+                gm.B_unique.dtype == gm.R_inv.dtype == np.float64
+                and not _ssp_gram_needs_exact(gm.B_unique, gm.R_inv)
+            )
+            formed[gm] = gm.B_unique @ gm.R_inv if in_range else None
+        summed.append(
+            formed[gm] is not None
+            if type(gm) in supports
+            else type(gm) in (*ONE_HOT_CODE_TYPES, DiscretizedSCOPGroupMatrix)
+        )
+    weighted = None if all(summed) else rows * W[:, None]
+    stops = np.cumsum([gm.shape[1] for gm in dm.group_matrices], dtype=np.intp)
+
+    def fill(index: int) -> None:
+        gm = dm.group_matrices[index]
+        target = products[stops[index] - gm.shape[1] : stops[index]]
+        if type(gm) in ONE_HOT_CODE_TYPES:
             target[:] = _weighted_bincount_2d(_native(gm.codes), W, rows_ro, gm.n_levels + 1)[
                 : gm.n_levels
             ]
-            continue
-        elif type(gm) is DiscretizedSCOPGroupMatrix:
-            sums = _weighted_bincount_2d(_native(gm.bin_idx), W, rows_ro, gm.n_bins)
-            target[:] = gm.B_scop_unique.T @ sums
-            continue
-        if weighted is None:
-            weighted = rows * W[:, None]
-        if type(gm) is SparseSSPGroupMatrix:
-            target[:] = gm.R_inv.T @ np.asarray(gm.B.T @ weighted)
+        elif summed[index]:
+            binned = cast(Any, gm)
+            support = formed[gm] if type(gm) in supports else binned.B_scop_unique
+            sums = _weighted_bincount_2d(_native(binned.bin_idx), W, rows_ro, binned.n_bins)
+            target[:] = np.dot(support.T, sums)
+        elif type(gm) is SparseSSPGroupMatrix:
+            target[:] = np.dot(gm.R_inv.T, np.asarray(gm.B.T.dot(weighted)))
         elif type(gm) is SparseGroupMatrix:
-            target[:] = np.asarray(gm.M.T @ weighted)
+            target[:] = np.asarray(gm.M.T.dot(weighted))
         else:
+            assert weighted is not None
             for column in range(rows.shape[1]):
                 target[:, column] = gm.rmatvec(np.ascontiguousarray(weighted[:, column]))
+
+    pooled_passes(
+        fill,
+        list(range(len(stops))),
+        dm.n,
+        item_bytes=rows.nbytes,
+        kernels=(_weighted_bincount_2d,),
+    )
     return products
 
 

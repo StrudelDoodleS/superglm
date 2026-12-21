@@ -18,7 +18,9 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._group_matrix._binned_codes import carry_binned_codes, certify_binned_codes
+from superglm._group_matrix._group_matrix_kernels import _bincount_levels, _level_sums
 from superglm._group_matrix._level_partition import carry_level_support, certify_level_partitions
+from superglm._parallel import pooled_passes
 from superglm._predictor_compiler import (
     BinnedRows,
     CompiledPredictorDesign,
@@ -1380,12 +1382,11 @@ def _level_rows(gm, sample_weight):
 
 
 def _level_bin_rows(gm, sample_weight):
-    weights = np.bincount(gm.bin_idx_level, weights=sample_weight[gm.row_idx], minlength=gm.n_bins)
-    return gm.B_unique, weights
+    return gm.B_unique, _bincount_levels(gm.bin_idx_level, sample_weight[gm.row_idx], gm.n_bins)
 
 
 def _bin_rows(gm, sample_weight):
-    return gm.B_unique, np.bincount(gm.bin_idx, weights=sample_weight, minlength=gm.n_bins)
+    return gm.B_unique, _bincount_levels(gm.bin_idx, sample_weight, gm.n_bins)
 
 
 def _tensor_rows(gm, sample_weight):
@@ -1483,18 +1484,19 @@ _REBUILDS = (
 _CARRIED = ("omega", "projection", "omega_components", "component_types", "lambda_policies")
 
 
-def _rebuilt_group(gm, g, lambdas: dict[str, float], sample_weight: NDArray):
-    """``gm`` whitened again at ``lambdas``, or ``gm`` itself where its design stays."""
+def _rebuild_of(gm, g, lambdas: dict[str, float]) -> _Rebuild | None:
+    """How ``gm`` is whitened again at ``lambdas``, or ``None`` where its design stays."""
     # Earlier saved groups have no flag and retain their original policy.
     if not getattr(gm, "reparametrize", True):
-        return gm
+        return None
     rebuild = next((entry for entry in _REBUILDS if isinstance(gm, entry.storage)), None)
     if rebuild is None or not _group_has_lambda(gm, g, lambdas) or gm.omega is None:
-        return gm
-    read = rebuild.rows(gm, sample_weight)
-    if read is None:
-        return gm
-    B, weights = read
+        return None
+    return rebuild
+
+
+def _rebuilt_group(gm, g, lambdas: dict[str, float], rebuild: _Rebuild, B, weights: NDArray):
+    """``gm`` whitened again at ``lambdas`` on its basis rows ``B`` of weight ``weights``."""
     lam, omega_eff = _resolve_group_lambda(gm, g, lambdas)
     roots = getattr(gm, "term_roots", None) if rebuild.term_roots else None
     R_inv_local = None
@@ -1524,8 +1526,18 @@ def rebuild_design_matrix_with_lambdas(
     Recomputes R_inv for groups that use SSP and have an updated lambda.
     Fixed-coordinate groups keep their design as the smoothing penalty changes.
     """
+    pairs = list(zip(dm.group_matrices, groups))
+
+    def read(index: int) -> tuple | None:
+        gm, g = pairs[index]
+        rebuild = _rebuild_of(gm, g, lambdas)
+        rows = None if rebuild is None else rebuild.rows(gm, sample_weight)
+        return None if rows is None else (rebuild, *rows)
+
+    found = pooled_passes(read, list(range(len(pairs))), dm.n, kernels=(_level_sums,))
     new_gms = [
-        _rebuilt_group(gm, g, lambdas, sample_weight) for gm, g in zip(dm.group_matrices, groups)
+        gm if parts is None else _rebuilt_group(gm, g, lambdas, *parts)
+        for (gm, g), parts in zip(pairs, found, strict=True)
     ]
     rebuilt = DesignMatrix(new_gms, dm.n, dm.p)
     rebuilt._centered_pattern_plan = dm._centered_pattern_plan

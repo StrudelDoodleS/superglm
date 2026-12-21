@@ -19,6 +19,7 @@ from superglm._group_matrix import _group_matrix_kernels as kernels
 from superglm._group_matrix import _row_products as products
 from superglm._group_matrix._level_partition import certify_level_partitions
 from superglm._parallel import fit_pool, parallel_config
+from superglm.dm_builder import rebuild_design_matrix_with_lambdas
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
@@ -31,6 +32,7 @@ from superglm.group_matrix import (
     SupportCompressedSplineCategoricalGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
+from superglm.solvers.centered_system import _bounded_transpose_products
 from superglm.solvers.mode_score import centred_matvec
 
 N = 403  # twenty-five blocks of 16 rows and a ragged one
@@ -177,6 +179,54 @@ def test_a_long_designs_transpose_product_shares_its_groups(monkeypatch):
     with parallel_config(n_jobs=3), fit_pool():
         np.testing.assert_array_equal(dm.rmatvec(w), expected)
     assert len(threads) >= 2
+
+
+def test_dense_columns_meet_the_other_groups_on_several_threads(monkeypatch):
+    """``X' diag(W) rows`` of a dense split's bounded groups: the serial bits, and the literal rows'."""
+    from superglm.solvers import centered_system
+
+    rng = np.random.default_rng(3)
+    dm = _design()
+    dm = DesignMatrix(
+        [g for g in dm.group_matrices if type(g) is not _Doubled],
+        N,
+        dm.p - 3,
+    )
+    rows, W = np.asfortranarray(rng.normal(size=(N, 4))), rng.uniform(0.1, 2.0, N)
+    with parallel_config(n_jobs=1):
+        expected = _bounded_transpose_products(dm, rows, W, {})
+    threads = _recorded_threads(monkeypatch, (centered_system, "_weighted_bincount_2d"))
+    with parallel_config(n_jobs=3), fit_pool():
+        np.testing.assert_array_equal(_bounded_transpose_products(dm, rows, W, {}), expected)
+    assert len(threads) >= 2
+    X = dm.toarray()
+    bound = 2.0**-52 * (N + 16) * (np.abs(X).T @ (W[:, None] * np.abs(rows)))
+    assert np.all(np.abs(expected - X.T @ (W[:, None] * rows)) <= 8.0 * bound)
+
+
+def test_a_rebuild_reads_its_groups_weights_on_several_threads(monkeypatch):
+    """A design whitened again at new smoothing parameters is the serial one to the bit."""
+    model, frame = _fitted("tweedie", 1)
+    dm, weights = model._dm, np.random.default_rng(8).uniform(0.5, 2.0, len(frame))
+    lambdas = {name: 3.0 * value + 0.1 for name, value in model._reml_lambdas.items()}
+
+    def rebuilt(n_jobs):
+        with parallel_config(n_jobs=n_jobs), fit_pool():
+            return rebuild_design_matrix_with_lambdas(dm, model._groups, lambdas, weights)
+
+    serial = rebuilt(1)
+    threads = _recorded_threads(monkeypatch, (kernels, "_level_sums"))
+    pooled = rebuilt(3)
+    assert len(threads) >= 2
+    changed = 0
+    for old, one, many in zip(
+        dm.group_matrices, serial.group_matrices, pooled.group_matrices, strict=True
+    ):
+        assert (one is old) == (many is old)
+        if one is not old:
+            changed += 1
+            np.testing.assert_array_equal(many.R_inv, one.R_inv)
+    assert changed >= 2
 
 
 def test_a_product_inside_a_pooled_task_runs_on_that_tasks_thread(monkeypatch):
