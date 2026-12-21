@@ -54,6 +54,26 @@
   }
 }
 
+/* The Smoothing panel of the Summary pane (views/smoothing.js). */
+.term-smoothing {
+  padding: 8px 10px;
+  margin: 4px 0 8px;
+  border-block: 1px solid var(--border);
+  font-size: var(--font-size-sm);
+}
+.smoothing-heading, .smoothing-fitted, .smoothing-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.smoothing-heading { justify-content: space-between; }
+.smoothing-heading span, .smoothing-fitted span, .smoothing-waiting { color: var(--muted); }
+.smoothing-component { display: grid; gap: 5px; margin-top: 5px; }
+.smoothing-fields label { display: grid; gap: 3px; min-width: 0; }
+.smoothing-fields input { width: 95px; max-width: 100%; }
+.smoothing-fields [hidden] { display: none; }
+.term-smoothing details { margin-top: 5px; }
+
 /* Controls. A button is quiet by default: a hairline, no fill. Toolbars make
    theirs ghosts; `.primary` is the one filled action in a dialog. */
 select, button {

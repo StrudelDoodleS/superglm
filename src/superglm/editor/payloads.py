@@ -33,6 +33,7 @@ from superglm.editor.lss.rules import (
 )
 from superglm.editor.rules import rule_tools
 from superglm.editor.shapes import shape_payload, waiting_ranges
+from superglm.editor.smoothing import smoothing_components
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, term_from_inference
 from superglm.editor.unseen import unseen_payload
@@ -60,6 +61,7 @@ def session_payload(
     payload: dict[str, dict[str, Any]] = {}
     edited = set(session.edited_terms())
     lss = is_lss(session.model)
+    smoothing = smoothing_components(session)
     for name, term in session.terms.items():
         display = display_for(session.model, name)
         x_values = list(range(term.size)) if term.x is None else [float(v) for v in term.x]
@@ -113,6 +115,8 @@ def session_payload(
             "y_label": y_label_for(display, "mean"),
             "title": name,
         }
+        if name in smoothing:
+            term_payload["smoothing"] = smoothing[name]
         if not lss and display.kind != "relativity":
             # A relativity is what a term without ``display`` shows.
             term_payload["display"] = display.to_payload()

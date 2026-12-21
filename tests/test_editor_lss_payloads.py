@@ -41,7 +41,7 @@ from tests.test_lss_terms import mixed_band_fit, scale_ratio_to_reference
 
 FIXTURE = Path(__file__).parent / "editor_frontend" / "fixtures" / "display_transforms.json"
 TOLERANCE = 64 * EPS
-# Every key of a SuperGLM term's payload; a SuperLSS key on it would change a SuperGLM page.
+# Shared keys of a SuperGLM term's payload; predictor fields belong to SuperLSS.
 GLM_TERM_KEYS = {
     "kind", "term_type", "x", "x_domain", "y", "original_y", "previous_y", "controls",
     "spline_view", "ci_lower_y", "ci_upper_y", "weights", "exposure", "handle_indices", "impact",
@@ -406,7 +406,7 @@ def test_glm_payload_has_no_parameter_fields(editor_log_link_model):  # noqa: F8
     session = EditorSession.from_model(editor_log_link_model, terms=["x_spline"])
     term = session_payload(session)["x_spline"]
     assert not (LSS_FIELDS | {"y_format", "baseline"}) & set(term)
-    assert set(term) == GLM_TERM_KEYS
+    assert set(term) == GLM_TERM_KEYS | {"smoothing"}
     np.testing.assert_array_equal(term["y"], np.exp(session.terms["x_spline"].edited_log_effect))
     assert term["y_label"] == "relativity" and term["title"] == "x_spline"
 

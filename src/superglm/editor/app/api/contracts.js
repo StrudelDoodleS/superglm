@@ -399,6 +399,11 @@
  * @property {string} [link] the fitted link's name, e.g. "log", "identity", "floored_log"
  */
 /**
+ * One smoothing penalty of a term: its strength in force, and what waits for Refit.
+ * @typedef {{name:string, component:string, value:number|null, mode:'auto'|'fixed', allow_auto:boolean,
+ *   pending:{mode:'auto'|'fixed', value:number|null}|null}} SmoothingComponent
+ */
+/**
  * @typedef {Object} TermPayload
  * @property {number[]} [weights] each point's weight; the selected share's numerator
  * @property {string} kind
@@ -413,6 +418,7 @@
  * @property {GroupDisplayPayload|null} group_display
  * @property {ImpactPayload} impact
  * @property {number|null} [effective_df]
+ * @property {SmoothingComponent[]} [smoothing]
  * @property {TermReference|null} [reference]
  * @property {TermRules|null} [rules] the term's shape rules; null when it has none
  * @property {Array<{label:string, indices:number[]}>} [level_groups]

@@ -629,6 +629,13 @@ launcher.
 Summary shows the current model: its family, link and method, four tiles for deviance, AIC, BIC
 and total EDF, and a section for each term.
 
+**Smoothing** shows the current term's EDF and its fitted λ, the strength of its smoothing penalty.
+Type another λ and press Enter, and the change waits for **Refit** like any structural change. On a
+model whose smoothing was estimated, **Mode** says whether the next Refit holds the λ (**Fixed**) or
+estimates it again (**Auto**). A term with several penalties lists each one under **Penalty
+components**. A λ of 0 takes that penalty off and leaves the term's own basis, which is not the same
+as **Free levels**: there each level has its own estimate.
+
 - The search box at the top keeps the terms and levels whose names contain the text, ignoring
   case, highlights the matches and counts what it found. Escape clears it.
 - The full summary below the table is not searched.
@@ -730,6 +737,8 @@ spline with editor knots has a `knots` entry. Knots moved by hand are recorded w
 `"strategy": "explicit"` and their positions; knots placed by a rule are recorded with the rule and
 their count, and applying the file places them by that rule on the data. On an ordered term the
 positions are on the axis its spline is fitted over.
+
+A λ set under **Smoothing** is not recorded: the next model's fit chooses its own.
 
 ```json
 "DrivAge": {

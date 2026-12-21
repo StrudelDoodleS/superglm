@@ -525,6 +525,14 @@ export const HELP_SECTIONS = Object.freeze([
     ]),
   }),
   Object.freeze({
+    title: "Smoothing",
+    items: Object.freeze([
+      "Summary's Smoothing panel shows the current term's fitted λ, the strength of its smoothing penalty, and its EDF. A larger λ gives a smoother curve; 0 takes the penalty off.",
+      "Type a λ and press Enter, and it waits for Refit with the other changes. On a model whose smoothing was estimated, Mode holds the λ (Fixed) or estimates it again at each Refit (Auto).",
+      "A term with several penalties lists each under Penalty components: Wiggle acts on the curve's bends, and Shrinkage on the straight line that leaves free, so together they can take the term out.",
+    ]),
+  }),
+  Object.freeze({
     title: "Rating table",
     items: Object.freeze([
       "The Chart / Table switch above the chart shows the current term's block of the Excel rating table instead of its curve, with the workbook's number formats and note. It is built by the same code as the export, on the training data, and follows every edit.",

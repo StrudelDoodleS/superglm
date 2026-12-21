@@ -300,6 +300,11 @@ export function stageBasis(term, params) {
   return stageTransition("basis", term, { select: params.select }, name);
 }
 
+/** @param {string} term @param {Record<string, unknown>} params */
+export function stageSmoothing(term, params) {
+  return stageTransition("smoothing", term, params, "set smoothing");
+}
+
 /**
  * Refit: every waiting change in one fit, and one step on the timeline.
  * @param {number} count how many changes wait, for an alert
