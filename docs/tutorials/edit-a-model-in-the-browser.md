@@ -60,10 +60,24 @@ overdispersion, 1/θ, so it rises where overdispersion rises. The axis label say
 quantity a curve shows, for example *relativity of the CV*, *effect on the mean* or *effect on
 the probit scale of the mean*, and Cross-validation, under Assess, draws the same values.
 
-The Explain tab draws log-normal (mean form), gamma, negative binomial and Tweedie models on
-their usual links, and the distribution panel the same families except the negative binomial,
-whose counts it does not draw; for other families they say so, and the rest of the editor works. The rating table and its preview multiply factors, so they hold the terms on a
-log link.
+The distribution panel below the chart and the Explain tab draw every SuperLSS family that has
+a distribution function:
+
+- For log-normal (mean form), gamma and Tweedie models on their usual links, the panel follows a
+  drag as you make it. For every other family, and for these three on other links, it redraws
+  once the edit lands, when you release the pointer. For those families both views compute
+  percentiles from the 0.0001th to the 99.9999th, and say so when you ask for one further out. A
+  row or a risk whose amounts are too large or too small to compute, or whose parameters are
+  outside the values they can take, is named and left out, and the others are drawn.
+- The Explain tab never follows a drag; it updates when an edit lands.
+- A family whose response can be negative, such as the normal, draws on a linear amount axis.
+  The others draw on a log axis.
+- Counts, such as the negative binomial's, are drawn as bars in the Explain tab; the panel shows
+  one sentence saying it does not draw them.
+- A family without a distribution function gets one sentence in place of the plots, and the rest
+  of the editor works.
+
+The rating table and its preview multiply factors, so they hold the terms on a log link.
 
 ### On Databricks and other hosted notebooks
 
@@ -1255,11 +1269,11 @@ still works: its report appears in Validation, under Assess.
 
 ## Explain Risks (SuperLSS)
 
-A SuperLSS session has an **Explain** tab. It reads the model for single risks. It draws
-log-normal (mean form), gamma, negative binomial and Tweedie models; for other families it says
-so in place of the plots. Each row at the top
-is a risk: a value for every feature, starting at the reference risk, which has every number at its
-training median and every level at its most frequent. Every offset is at zero.
+A SuperLSS session has an **Explain** tab. It reads the model for single risks. It draws every
+family with a distribution function; for a family without one it says so in place of the plots.
+Each row at the top is a risk: a value for every feature, starting at the reference risk, which
+has every number at its training median and every level at its most frequent. Every offset is at
+zero.
 
 - **The plus button** adds a risk, a training row drawn at random, up to eight. A risk keeps its
   letter and colour until it is removed.
@@ -1271,14 +1285,17 @@ training median and every level at its most frequent. Every offset is at zero.
   is the one the distribution panel uses: its box takes a number alone, and a press or a drag on
   the plots moves it.
 - **The table** has a row per risk: mean, median, the 90th, 99th and 99.5th percentiles, the chance
-  above the line, and the CV. A line at one of those percentiles adds no second column, and a line
-  written as 1 in N heads its column 1 in N. Two risks are followed by the ratio of the second to
-  the first.
+  above the line, and the CV, or the standard deviation (SD) on a linear axis. A log-normal's CV
+  is the CV of the amount, √(exp(σ²) − 1), not σ itself. A dash is a figure the family does not
+  give, such as the CV of a two-piece log-normal, and ∞ is an infinite one. A line at one of those
+  percentiles adds no second column, and a line written as 1 in N heads its column 1 in N. Two
+  risks are followed by the ratio of the second to the first.
 - **The walk** explains the selected risk. It starts at risk A, or at the reference risk when risk
-  A is selected, and has a row per feature that differs: the multiplier that feature alone puts on
-  the mean and on the CV. The start times every row is the end. Where the model has interactions,
-  what the features add only together is a row of its own. A risk that differs from its start in
-  nothing gets one line saying so in place of the rows.
+  A is selected, and has a row per feature that differs: what that feature alone does to each
+  parameter it acts on, a multiplier on a log link and an amount added on an identity link, such
+  as the multiplier it puts on the mean and on the CV. The start, moved by every row in turn, is
+  the end. Where the model has interactions, what the features add only together is a row of its
+  own. A risk that differs from its start in nothing gets one line saying so in place of the rows.
 - **After an edit**, one risk is read beside the original model's distribution for it, and a row
   of the walk that the edit moved says what it was.
 
