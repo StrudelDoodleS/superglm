@@ -101,10 +101,10 @@ import scipy.linalg  # noqa: F401  (scipy.special enters it; tests/test_import_c
 from numpy.typing import NDArray
 from scipy.special import expit, log_expit
 
-from superglm.distributional.families import LogNormalLS
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
     AtomFamily,
+    CoefficientOfVariationFamily,
     DefaultPredictionFamily,
     VarianceFamily,
 )
@@ -521,8 +521,8 @@ def law_moments(family: Any, theta: NDArray, *, scale: Scale) -> list[dict]:
     The mean is the family's default prediction when that is the conditional mean.
     The spread is the standard deviation from its closed-form variance, divided by
     the mean on a log10 axis (a CV). A divergent variance gives infinite spread.
-    A log-normal CV can still fit when the variance overflows, so evaluate it
-    directly then. A value is ``None`` when the family does not give it, when the
+    If the variance overflows, ask the family for a direct CV where available.
+    A value is ``None`` when the family does not give it, when the
     row's parameters describe no law, for a CV of a mean that is not finite and
     positive, and when float64 cannot tell it: a variance that underflows, or a
     moment that reads infinite where the mean or the quartiles are amounts whose
@@ -553,15 +553,16 @@ def law_moments(family: Any, theta: NDArray, *, scale: Scale) -> list[dict]:
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         spread = np.sqrt(variance)
         if scale == "log10":
-            cv = np.where(np.isfinite(mean) & (mean > 0), spread / mean, np.nan)
+            positive = np.isfinite(mean) & (mean > 0)
+            cv = np.where(positive, spread / mean, np.nan)
             spread = np.where(np.isinf(variance), np.inf, cv)
-            if type(family) is LogNormalLS:
-                # sqrt(exp(s²) - 1) = exp(s² / 2) sqrt(1 - exp(-s²)).
-                # This CV always exists. If it too overflows, leave the readout blank.
-                recover = np.isinf(spread) & np.isfinite(mean) & (mean > 0)
-                s2 = np.square(theta[recover, 1])
-                spread[recover] = np.exp(0.5 * s2) * np.sqrt(-np.expm1(-s2))
-                spread[np.isinf(spread)] = np.nan
+            recover = np.flatnonzero(np.isinf(spread) & positive)
+            if recover.size and isinstance(family, CoefficientOfVariationFamily):
+                direct = _refusals_as_nan(
+                    lambda keep: family.coefficient_of_variation(theta[recover[keep]]),
+                    len(recover),
+                )
+                spread[recover] = np.where(np.isfinite(direct), direct, np.nan)
     return [
         {"mean": _moment(m), "spread": _moment(v)}
         for m, v in zip(mean.tolist(), spread.tolist(), strict=True)
