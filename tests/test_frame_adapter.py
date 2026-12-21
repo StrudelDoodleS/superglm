@@ -410,10 +410,11 @@ _STORED_DIGEST_FRAMES = {
 }
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("first", [True, False])
 @pytest.mark.parametrize("X", _STORED_DIGEST_FRAMES.values(), ids=_STORED_DIGEST_FRAMES)
 def test_pandas_digest_keeps_the_bytes_a_saved_model_stores(X: pd.DataFrame, first: bool) -> None:
-    """``pandas-hash-v1`` is pandas' own row hash, whichever of the two digests is asked for first."""
+    """Pins the stored pandas digest bytes, whichever of the two digests is requested first."""
     frame = as_eager_frame(X)
     for include_index in (first, not first):
         assert frame.digest(include_index=include_index) == _legacy_pandas_digest(
@@ -438,7 +439,9 @@ def test_a_digest_with_the_index_answers_the_one_without_it(
     assert frame.digest(("x", "c"), include_index=False) == expected
 
 
+@pytest.mark.pins_behaviour
 def test_a_digest_without_the_index_never_reads_it() -> None:
+    """Pins that an unhashable index is allowed when the digest excludes it."""
     X = pd.DataFrame({"x": [1.0, 2.0]}, index=pd.Index([[1], [2]], dtype=object))
 
     assert as_eager_frame(X).digest(include_index=False) == _legacy_pandas_digest(

@@ -551,12 +551,13 @@ def test_a_fit_makes_no_python_string_for_an_arrow_string_row(
     assert set(extracted) == {"x"}
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("feature", "message"),
     [(Categorical(), "missing values"), (Numeric(), "convertible to numbers")],
 )
 def test_an_arrow_string_column_a_term_cannot_read_is_still_refused(feature, message) -> None:
-    """The build refuses what validation has never tested a string column for."""
+    """Pins the term's existing errors for missing categories and non-numeric strings."""
     X = pd.DataFrame({"x": pd.Series(["a", None, "b", "a"], dtype="str")})
 
     with pytest.raises(ValueError, match=message):
