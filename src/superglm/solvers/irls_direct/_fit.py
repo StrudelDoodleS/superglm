@@ -26,6 +26,7 @@ from superglm.distributions import (
     Binomial,
     Distribution,
     Gamma,
+    Gaussian,
     Poisson,
     Tweedie,
     scale_is_known,
@@ -38,7 +39,7 @@ from superglm.group_matrix import (
     SparseSSPGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm.links import Link, LogLink
+from superglm.links import IdentityLink, Link, LogLink
 from superglm.solvers._structured.selection import (
     resolve_structured_backend,
 )
@@ -57,7 +58,12 @@ from superglm.solvers.centered_system import (
 )
 from superglm.solvers.clip_rows import ClipRows
 from superglm.solvers.constrained_qp import _feasibility_slack
-from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
+from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
+    FREQUENCY_WEIGHTS,
+    PRIOR_WEIGHTS,
+    pearson_dispersion_denominator,
+)
 from superglm.solvers.irls_direct._clip import _IRLSDirectClipOverlay
 from superglm.solvers.irls_direct._convergence import _IRLSDirectConvergence
 from superglm.solvers.irls_direct._dense import _IRLSDirectDenseStep
@@ -1638,20 +1644,44 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         )
         # the last Gram decomposition and the matrix it was taken of (``_authoritative_gram_rank``)
         self.authoritative_gram_rank = partial(_authoritative_gram_rank, dm, [None])
+        _initial_data_pair = (type(family) is Poisson and type(link) is LogLink) or (
+            type(family) is Gaussian
+            and type(link) is IdentityLink
+            and self.pair.linear_model
+            and self.pair.link_is_shipped
+        )
         _initial_data_pending = (
             self._initial_data_reuse is not None
-            and type(family) is Poisson
-            and type(link) is LogLink
+            and _initial_data_pair
             and serves_initial_data(dm)
+            and self.direct_solve != "qr"
             and not (_use_qr or _use_structured or has_constraints)
             and self.debug_recorder is None
             and self.trace_run is None
         )
-        # An entry compares these objects by identity, and holds them for the owner's run. A new
-        # design cannot consume an entry from the previous coordinates; the weights and response
-        # an entry serves are compared bit for bit (``_SystemData``).
+        # Canonicalize valid weight-semantics strings to module constants so the
+        # identity check in ``_SystemData.take`` distinguishes changed contracts
+        # without missing on non-interned copies of the same contract name.
+        _semantics_key = {
+            PRIOR_WEIGHTS: PRIOR_WEIGHTS,
+            FREQUENCY_WEIGHTS: FREQUENCY_WEIGHTS,
+            CASE_WEIGHTS: CASE_WEIGHTS,
+        }.get(self.weight_semantics, self.weight_semantics)
+        # An entry compares these objects by identity, and holds them for the owner's run. It
+        # relies on the synchronous fixed-coordinate optimizer contract (in-place edits to a
+        # group's underlying arrays are outside the contract, matching ``_FisherDataReuse``); a
+        # new design or replaced group matrix misses, and weights/response compare bit for bit.
         self._initial_data_key = (
-            (dm, dm.execution_plan, family, link) if _initial_data_pending else None
+            (
+                dm,
+                dm.execution_plan,
+                family,
+                link,
+                _semantics_key,
+                *gms,
+            )
+            if _initial_data_pending
+            else None
         )
         self._centering_state = _centering_state
         self.fixed_owners = fixed_owners
@@ -1676,15 +1706,29 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         self._initial_data_pending = False
         before = replace(_centering_state) if reuse is not None else None
         if initial:
+            penalty = np.asarray(self.S, dtype=float)
+            if penalty.shape != (self.dm.p, self.dm.p):
+                raise ValueError("penalty must have shape (p, p)")
             reused = reuse.take(
                 self._initial_data_key,
                 W_current,
                 z_off_current,
                 _centering_state,
-                np.asarray(self.S),
+                penalty,
             )
             if reused is not None:
-                return replace(reused, penalty_rows=self.penalty_rows)
+                system = replace(reused, penalty_rows=self.penalty_rows)
+                if (
+                    self._raw_moment_policy is not None
+                    and _centering_state.raw_moment_eligible is False
+                ):
+                    self._raw_moment_policy.raw_moment_eligible = False
+                if _can_reuse_weighted_gram:
+                    # Mirror the fresh path so the fit's own terminal system reuses
+                    # this constant-weight system rather than rebuilding it.
+                    self._constant_centered_cache = system
+                    self._constant_centered_z = z_off_current.copy()
+                return system
         if (
             _can_reuse_weighted_gram
             and _constant_centered_cache is not None

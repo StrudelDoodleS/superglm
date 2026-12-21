@@ -23,6 +23,7 @@ from ._group_matrix_algebra import (
     _ChannelBatch,
     _cross_gram,
     _gram_any_sign,
+    _HistRetention,
     _profile_count,
     _profile_elapsed,
     _runtime_group_matrix_types,
@@ -136,13 +137,23 @@ class MatrixExecutionPlan:
         ):
             raise ValueError("group slices must be contiguous and match matrix widths")
 
+    def _assembly_cache(self, profile: dict | None = None, factors=None) -> _BlockWeightCache:
+        """Fresh cache for one assembly over this plan, releasing single-consumer 2D histograms."""
+        return _BlockWeightCache(
+            profile,
+            factors,
+            hist_retention=_HistRetention.for_symmetric(self.group_matrices),
+        )
+
     def _compressed_signed_gram(
         self, weights: NDArray, *, profile: dict | None, _factors=None, row_visits: bool = False
     ) -> NDArray:
         """Return a signed Gram without the general weighted-moment dispatch."""
         gram = np.zeros((self.p, self.p), dtype=np.float64)
         tasks = self._signed_gram_tasks(weights, gram)
-        run_block_tasks(tasks, _BlockWeightCache(profile, _factors), profile, row_visits=row_visits)
+        run_block_tasks(
+            tasks, self._assembly_cache(profile, _factors), profile, row_visits=row_visits
+        )
         return gram
 
     def _signed_gram_tasks(self, weights: NDArray, gram: NDArray, channel=None) -> list[BlockTask]:
@@ -278,7 +289,9 @@ class MatrixExecutionPlan:
             signed=True,
             profile=None,
             validate_inputs=True,
-            _cache=owner.for_new_weights(),
+            _cache=owner.for_new_weights(
+                hist_retention=_HistRetention.for_symmetric(self.group_matrices)
+            ),
         )
 
     def _signed_moments_channels(
@@ -538,7 +551,7 @@ class MatrixExecutionPlan:
 
         gram, xtw, xt_rhs, tasks = self._moment_tasks(W, rhs_vectors, include_xtw, signed, profile)
         if tasks:
-            cache = _BlockWeightCache(profile, _factors) if _cache is None else _cache
+            cache = self._assembly_cache(profile, _factors) if _cache is None else _cache
             run_block_tasks(tasks, cache, profile, row_visits=row_visits)
         return WeightedMoments(gram=gram, xtw=xtw, xt_rhs=tuple(xt_rhs))
 

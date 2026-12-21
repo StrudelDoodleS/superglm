@@ -10,7 +10,6 @@ from numpy.typing import NDArray
 
 from superglm._blas_threads import release_for_serial_row_passes
 
-from ._group_matrix_algebra import _BlockWeightCache
 from ._group_matrix_kernels import (
     _disc_disc_2d_hist,
     _fused_bincount_2,
@@ -208,7 +207,7 @@ def try_raw_moment_centering(
     # Raw moments can overflow on ill-scaled designs.  The certificate below
     # rejects non-finite intermediates, but the accumulation itself must not
     # raise under a caller that has promoted floating-point warnings to errors.
-    cache = _BlockWeightCache()
+    cache = dm.execution_plan._assembly_cache()
     try:
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             moments = dm.execution_plan._moments_prevalidated(
@@ -255,7 +254,7 @@ def _try_factored_tensor_centering(
     if not np.isfinite(sum_weighted_z):
         return None
 
-    cache = _BlockWeightCache()
+    cache = dm.execution_plan._assembly_cache()
     moments = dm.execution_plan._moments_prevalidated(
         W,
         rhs=(weighted_z,),
