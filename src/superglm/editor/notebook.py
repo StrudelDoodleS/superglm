@@ -94,6 +94,7 @@ _STYLESHEET = re.compile(r"""<link\s+rel="stylesheet"\s+href="/assets/([^"]+)">"
 _SCRIPT = re.compile(r"<script\b[^>]*>.*?</script\b[^>]*>\s*", re.S | re.I)
 _HEAD = re.compile(r"<head\b[^>]*>", re.I)
 _JSDOC = re.compile(r"\s*/\*(?=\*).*?\*/", re.S)
+_NOTICE = re.compile(r"copyright|©|licen[cs]e|spdx|@preserve", re.I)
 
 
 def pack_modules(sources: Mapping[str, str], entry: str = ENTRY_MODULE) -> list[dict[str, str]]:
@@ -166,14 +167,15 @@ def page_html(index_html: str, read: Callable[[str], str]) -> str:
 
 
 def _runtime_source(source: str) -> str:
-    """Omit leading JSDoc type declarations, retaining line numbers for the debugger.
+    """Omit leading JSDoc, retaining notices and line numbers for the debugger.
 
-    The editor's contracts alone carry over a thousand lines of types. Stop at
-    the first other token so comment-like text in a template stays intact.
+    The widget sends every module in one message. Leave module documentation
+    and types in the source files. Stop at the first other token so a template
+    containing text that looks like a comment stays intact.
     """
     check = "// @ts-check\n"
     start = end = len(check) if source.startswith(check) else 0
-    while (doc := _JSDOC.match(source, end)) and "@typedef" in doc[0]:
+    while (doc := _JSDOC.match(source, end)) and not _NOTICE.search(doc[0]):
         end = doc.end()
     if start == end:
         return source

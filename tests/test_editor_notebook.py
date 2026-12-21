@@ -133,11 +133,18 @@ def test_the_bundle_omits_leading_type_declarations_and_keeps_code_on_its_lines(
     """Keep the editor contracts available to TypeScript without sending them in every widget."""
     contracts = next(m for m in app_bundle()["modules"] if m["path"] == "api/contracts.js")
     assert "@typedef" not in contracts["source"].split("export const", 1)[0]
-    preamble = "// @ts-check\n\n/** @typedef {string} A */\n/**\n * @typedef {A} B\n */\n"
-    code = "export const message = `line one\n/** @typedef {string} text */\nline three`;\n"
+    preamble = (
+        "// @ts-check\n\n/** Module notes. */\n"
+        "/** @typedef {string} A */\n/**\n * @typedef {A} B\n */\n"
+    )
+    code = (
+        "/** @license MIT */\n"
+        "export const message = `line one\n/** @typedef {string} text */\nline three`;\n"
+    )
     assets = {"main.js": (preamble + code).encode(), "index.html": b"<head></head>"}
     monkeypatch.setattr(notebook, "read_app_asset", assets.__getitem__)
     source = app_bundle()["modules"][0]["source"]
+    assert "Module notes" not in source
     assert "{string} A" not in source and "{A} B" not in source
     assert source.endswith(code)
     assert source.count("\n") == (preamble + code).count("\n")
