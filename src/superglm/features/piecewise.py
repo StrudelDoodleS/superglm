@@ -401,7 +401,9 @@ class Piecewise(RuledTerm):
         if self._degrees_active and rules:
             raise ValueError(f"{rules.describe()} needs straight pieces; drop degrees=")
         for rule in rules:
-            if rule.mode != "fit":
+            if rule.kind == "anchor":
+                why = "needs a continuous spline; a Piecewise term is measured from its base knot"
+            elif rule.mode != "fit":
                 why = "repairs a spline after the fit; a Piecewise term takes Constraint.fit rules"
             elif rule.interactions:
                 why = "holds for interactions, which a Piecewise term has none of; drop it"

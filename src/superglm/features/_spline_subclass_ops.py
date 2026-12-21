@@ -83,8 +83,13 @@ def _is_rule_collection(spec: Any) -> bool:
 
 
 def refuse_spline_rules(spec: Any) -> None:
-    """Refuse a step limit with no distance on a spline term, and a cap that could only be flat."""
+    """Refuse a step limit with no distance, a cap that could only be flat, and an anchor on a
+    curve with steps, jumps or kinks."""
     for rule in rules_of(spec):
+        if rule.kind == "anchor" and (spec.degree == 0 or getattr(spec, "_points", ())):
+            raise ValueError(
+                f"{rule.describe()} needs a continuous spline: degree 1 or more, and no jump or kink"
+            )
         if rule.kind == "max_step" and rule.per is None:
             up, down = (f"{100 * bound:g}%" for bound in cast(tuple, rule.bounds))
             change = up if up == down else f"{up} up and {down} down"
@@ -448,10 +453,13 @@ def build_shape_constraints_raw(spec: Any) -> LinearConstraintSet:
         domain=(spec._lo, spec._hi),
         natural_ends=has_natural_ends(spec),
     )
-    cap = _cap_rows(spec)
-    if cap is None:
+    limits = [each for each in (_cap_rows(spec), _anchor_rows(spec)) if each is not None]
+    if not limits:
         return rows
-    return LinearConstraintSet(A=np.vstack([rows.A, cap.A]), b=np.concatenate([rows.b, cap.b]))
+    sets = [rows, *limits]
+    return LinearConstraintSet(
+        A=np.vstack([each.A for each in sets]), b=np.concatenate([each.b for each in sets])
+    )
 
 
 def placed_pieces(spec: Any, rules: ConstraintRules) -> list:
@@ -496,7 +504,8 @@ def placed_rule_rows(
         slope = _shape_rule_rows.slope_rows(
             spec._knots, spec.degree, spec._slope_limits or (), held_zero=held
         )
-        sets = [rows for rows in (shape, slope, _cap_rows(spec)) if rows is not None]
+        limits = (_cap_rows(spec), _anchor_rows(spec))
+        sets = [rows for rows in (shape, slope, *limits) if rows is not None]
     n_equal = 2 * flat.shape[0]
     rows = LinearConstraintSet(
         np.vstack([flat, -flat, *(each.A for each in sets)]),
@@ -507,6 +516,33 @@ def placed_rule_rows(
     typed = set(_typed_rules(spec))
     widened = [w for w in _widened_flats(spec, pieces, rules) if not typed.issuperset(w.rules)]
     return rows, widened
+
+
+def _anchor_rows(spec: Any) -> LinearConstraintSet | None:
+    """The rows of the spec's anchors on its printed curve, or ``None`` without an anchor.
+
+    The curve is centred as a cap's is, by the training basis mean. Each anchor is a row and
+    its opposite, both limits: the rows ``LinearConstraintSet.n_equal`` counts are bounded by zero.
+    """
+    anchors = [rule for rule in rules_of(spec) if rule.kind == "anchor"]
+    if not anchors:
+        return None
+    mean = spec._training_basis_mean
+    if mean is None:
+        raise RuntimeError(
+            f"{anchors[0].describe()} needs the training basis mean stored when the term was "
+            "built; build the term on its training rows before building its constraint rows"
+        )
+    positions = np.array([rule.at for rule in anchors], dtype=np.float64)
+    outside = [r for r in anchors if not spec._lo <= cast(float, r.at) <= spec._hi]
+    if outside:
+        raise ValueError(
+            f"{outside[0].describe()} is outside the training range "
+            f"[{spec._lo:g}, {spec._hi:g}]; give a point inside it"
+        )
+    rows = spec._basis_matrix(positions).toarray() - mean
+    values = np.log(np.array([rule.value for rule in anchors], dtype=np.float64))
+    return LinearConstraintSet(np.vstack([rows, -rows]), np.concatenate([values, -values]))
 
 
 def _cap_rows(

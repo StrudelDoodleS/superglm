@@ -206,7 +206,7 @@ def training_basis_mean(spec: Any, x: NDArray, weight: NDArray | None = None) ->
 
 
 def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | None) -> None:
-    """Store the basis mean a fit-time cap is stated against, or clear it without one.
+    """Store the basis mean a fit-time cap or anchor is stated against, or clear it without one.
 
     The mean is the one the printed curve is centred by: each row counted
     ``sample_weight`` times where the spec says so (``_weighted_centre``), else
@@ -214,10 +214,10 @@ def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | N
     Every later rebuild of the cap rows (the REML restore, the design compiler)
     reads it from the spec, so they are the build's rows.
     """
-    capped = _uses_fit_time_shape_constraints(spec) and any(
-        rule.kind == "cap" for rule in rules_of(spec)
+    centred = _uses_fit_time_shape_constraints(spec) and any(
+        rule.kind in ("cap", "anchor") for rule in rules_of(spec)
     )
-    if not capped:
+    if not centred:
         spec._training_basis_mean = None
         return
     if sample_weight is not None and not spec._weighted_centre:

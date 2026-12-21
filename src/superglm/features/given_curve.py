@@ -437,11 +437,14 @@ def closest_miss(A: NDArray, b: NDArray) -> float:
 def refuse_unmeetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> None:
     """Refuse rows no coefficients meet, saying by how much the closest miss a limit.
 
-    Without ``against=`` the zero curve meets every rule, so there is nothing to ask.
+    Without ``against=`` or an anchor the zero curve meets every rule, so there is nothing to ask.
     """
     whole = np.hstack([rows.A, *(part for _, part in rows.linked)])
-    if rules_of(spec).against and (miss := closest_miss(whole, rows.b)):
+    rules = rules_of(spec)
+    anchored = any(rule.kind == "anchor" for rule in rules)
+    if (rules.against or anchored) and (miss := closest_miss(whole, rows.b)):
+        remedy = "move an anchor or change its value" if anchored else "widen the cap"
         raise ValueError(
-            f"Feature {name!r}: nothing meets {rules_of(spec).describe()}. The closest misses by "
-            f"{100 * np.expm1(miss):.2g}%; widen the cap, or drop a rule"
+            f"Feature {name!r}: nothing meets {rules.describe()}. The closest misses by "
+            f"{100 * np.expm1(miss):.2g}%; {remedy}, or drop a rule"
         )

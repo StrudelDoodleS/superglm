@@ -781,6 +781,11 @@ class OrderedCategorical:
         A special level is fitted as a free effect off the curve, so rows at the
         level values do not bound its printed relativity.
         """
+        if any(rule.kind == "anchor" for rule in rules_of(self)):
+            raise ValueError(
+                "an anchor is a point on a curve and needs a continuous spline; an "
+                "OrderedCategorical's relativities are measured from its base level"
+            )
         self._refuse_distance_without_values()
         held = next((rule for rule in rules_of(self) if rule.kind in _LEVEL_RULE_KINDS), None)
         if held is None or not self.has_specials:

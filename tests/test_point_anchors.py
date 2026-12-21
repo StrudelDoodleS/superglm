@@ -1,0 +1,340 @@
+"""Fit-time point anchors constrain centred multipliers, not absolute predictions."""
+
+from __future__ import annotations
+
+import pickle
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.interpolate import BSpline
+from scipy.linalg import null_space
+
+from superglm import (
+    Categorical,
+    Constraint,
+    GammaLS,
+    GaussianLS,
+    OrderedCategorical,
+    Piecewise,
+    Spline,
+    SuperGLM,
+    SuperLSS,
+    change_point,
+    s,
+)
+from superglm.features.constraint import read_rules, rules_data
+
+C = Constraint.fit
+
+
+def _book():
+    x = np.linspace(0.0, 10.0, 81)
+    X = pd.DataFrame({"x": x})
+    y = np.exp(0.7 + 0.06 * x + 0.2 * np.sin(x))
+    weight = 1.0 + np.floor(x)
+    weight[0] = 0.0
+    return X, y, weight
+
+
+@pytest.mark.parametrize("kind", ["bs", "ps", "cr"])
+@pytest.mark.parametrize("reml", [False, True])
+def test_glm_multiple_anchors_hold_with_shape_and_weighted_rows(kind, reml):
+    """The two requested multipliers hold against the positive-row geometric mean.
+
+    Mutation: ignoring the anchor rows fits different multipliers to this wavy book.
+    """
+    X, y, weight = _book()
+    rules = C.increasing & C.anchor(at=2.0, value=0.85) & C.anchor(at=8.0, value=1.15)
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={"x": Spline(kind=kind, k=6, constraint=rules)},
+    )
+    fit = model.fit_reml if reml else model.fit
+    fit(X, y, sample_weight=weight)
+    mean_log = np.mean(np.log(model.predict(X)[weight > 0.0]))
+    anchored = model.predict(pd.DataFrame({"x": [2.0, 8.0]})) / np.exp(mean_log)
+    np.testing.assert_allclose(anchored, [0.85, 1.15], rtol=2e-7)
+    assert np.min(np.diff(model.predict(X))) >= -1e-8
+    assert not np.isclose(model.predict(pd.DataFrame({"x": [8.0]}))[0], 1.15)
+
+
+def _relativity(model, at):
+    """The printed multiplier of ``x`` at ``at``, against its training mean on the log scale."""
+    term = model.term_inference("x", n_points=1001, with_se=False)
+    return np.interp(at, term.x, term.relativity)
+
+
+def test_an_unsmoothed_anchored_fit_is_the_constrained_maximum_likelihood_curve():
+    """The reference knows only the knots: Newton's method over the curves that take the values.
+
+    Those curves are one of them plus the null space of the anchors' rows (Nocedal and Wright
+    2006, section 16.2).
+    """
+    X, y, weight = (each[1:] for each in _book())  # the rows of positive weight
+    x, held, values = X["x"].to_numpy(), np.array([2.0, 8.0]), np.log([0.85, 1.4])
+    rules = C.anchor(at=2, value=0.85) & C.anchor(at=8, value=1.4)
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        spline_penalty=0.0,
+        tol=1e-12,
+        features={"x": Spline(kind="bs", k=8, constraint=rules)},
+    ).fit(X, y, sample_weight=weight)
+
+    def basis(at):
+        return BSpline.design_matrix(at, model._specs["x"]._knots, 3).toarray()
+
+    B = basis(x)
+    rows = basis(held) - B.mean(axis=0)
+    free, curve = null_space(rows), np.linalg.lstsq(rows, values)[0]
+    curve = curve + np.log(np.average(y, weights=weight))  # a level moves no centred value
+    for _ in range(50):
+        mean = np.exp(B @ curve)
+        curvature = free.T @ (B.T * (weight * mean)) @ B @ free
+        curve = curve + free @ np.linalg.solve(curvature, free.T @ B.T @ (weight * (y - mean)))
+    np.testing.assert_allclose(model.predict(X), np.exp(B @ curve), rtol=1e-7)
+
+
+@pytest.mark.parametrize("kind", ["bs", "ps", "cr"])
+def test_an_anchor_the_free_curve_already_meets_leaves_the_fit_alone(kind):
+    X, y, weight = _book()
+
+    def fit(rule):
+        spec = Spline(kind=kind, k=6, constraint=rule)
+        model = SuperGLM(family="poisson", selection_penalty=0.0, tol=1e-12, features={"x": spec})
+        return model.fit(X, y, sample_weight=weight)
+
+    free = fit(None)
+    curve = np.log(free.predict(X))
+    at = float(np.log(free.predict(pd.DataFrame({"x": [6.5]})))[0])
+    value = float(np.exp(at - curve[weight > 0.0].mean()))
+    np.testing.assert_allclose(
+        fit(C.anchor(at=6.5, value=value)).predict(X), free.predict(X), rtol=1e-8
+    )
+
+
+def test_anchors_hold_at_the_ends_on_a_cap_and_beside_a_flat_stretch():
+    """An anchor states the value a cap's row also bounds, and one the level stretch takes."""
+    X, y, _ = _book()
+    rules = (
+        C.increasing
+        & C.cap(0.7, 1.4)
+        & C.flat.within(4, 6)
+        & C.anchor(at=0, value=0.7)
+        & C.anchor(at=5, value=1.0)
+        & C.anchor(at=10, value=1.4)
+    )
+    model = SuperGLM(  # knots at the whole numbers
+        family="poisson", selection_penalty=0.0, features={"x": Spline(k=11, constraint=rules)}
+    ).fit(X, y)
+    assert model.result.converged
+    np.testing.assert_allclose(_relativity(model, [0, 4, 5, 6, 10]), [0.7, 1, 1, 1, 1.4], rtol=1e-8)
+
+
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_an_anchor_holds_while_the_fit_finds_where_the_curve_turns(engine):
+    x = np.linspace(0.0, 10.0, 200)
+    noise = np.random.default_rng(0).gamma(20.0, 1 / 20.0, len(x))
+    X, y = pd.DataFrame({"x": x}), np.exp(0.5 - 0.04 * (x - 6.0) ** 2) * noise
+    turn = change_point()
+    rules = C.increasing.below(turn) & C.decreasing.above(turn) & C.anchor(at=2, value=0.9)
+    term = s("x", kind="ps", k=9, constraint=rules)
+    if engine == "glm":
+        model = SuperGLM(family="gamma", selection_penalty=0.0, terms=[term]).fit(X, y)
+        curve, converged = np.log(model.predict(X)), model.result.converged
+        at = np.log(model.predict(pd.DataFrame({"x": [2.0]})))[0]
+    else:
+        family = GammaLS()
+        model = SuperLSS(family, family.mean(term), family.scale()).fit_reml(X, y)
+        curve, converged = model.predict_link(X)["mean"].to_numpy(), model.result_.converged
+        at = float(model.predict_link(pd.DataFrame({"x": [2.0]}))["mean"].iloc[0])
+    assert converged
+    np.testing.assert_allclose(np.exp(at - curve.mean()), 0.9, rtol=1e-8)
+    steps = np.diff(curve)
+    top = int(np.argmax(curve))
+    assert 100 < top < 140
+    assert steps[:top].min() >= -1e-8 and steps[top:].max() <= 1e-8
+
+
+@pytest.mark.parametrize("bend", [C.convex, C.concave])
+def test_a_line_the_smoothing_leaves_turns_to_meet_an_anchor(bend):
+    """The best line through the anchor, whose curvature a rule on it leaves alone."""
+    x = np.linspace(0.0, 10.0, 400)
+    X, y = pd.DataFrame({"x": x}), np.exp(0.1 * x) * np.tile([0.7, 1.3, 1.3, 0.7], 100)
+    family, term = GammaLS(), s("x", k=8, constraint=bend & C.anchor(at=8, value=1.1))
+    model = SuperLSS(family, family.mean(term), family.scale()).fit_reml(X, y)
+    slope = np.log(1.1) / 3
+    line = np.log(np.mean(y * np.exp(-slope * x))) + slope * x
+    np.testing.assert_allclose(model.predict_link(X)["mean"], line, atol=1e-6)
+
+
+def test_an_anchor_holds_the_main_effect_beside_an_interaction():
+    X, y, _ = _book()
+    X["group"] = np.where(np.arange(len(X)) % 3 == 0, "a", "b")
+    y = y * np.where(X["group"] == "a", 1.0 + 0.03 * X["x"], 1.0)
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={
+            "x": Spline(kind="ps", k=6, constraint=C.increasing & C.anchor(at=8, value=1.1)),
+            "group": Categorical(),
+        },
+        interactions=[("x", "group")],
+    ).fit(X, y)
+    np.testing.assert_allclose(_relativity(model, 8.0), 1.1, rtol=1e-8)
+
+
+@pytest.mark.parametrize("reml", [False, True])
+@pytest.mark.parametrize("semantics", ["prior", "frequency"])
+@pytest.mark.parametrize("discrete", [False, True])
+def test_lss_anchor_uses_its_weighted_training_reference(reml, semantics, discrete):
+    """An LSS mean multiplier uses the geometry-weighted training mean on the log scale."""
+    X, y, weight = _book()
+    family = GammaLS()
+    model = SuperLSS(
+        family,
+        family.mean(s("x", kind="cr", k=6, constraint=C.increasing & C.anchor(at=8, value=1.1))),
+        family.scale(),
+        weight_semantics=semantics,
+        discrete=discrete,
+    )
+    fit = model.fit_reml if reml else model.fit
+    fit(X, y, sample_weight=weight, **({} if reml else {"lambdas": {"mean:x#wiggle": 1.0}}))
+    eta = model.predict_link(X)["mean"].to_numpy()
+    at = float(model.predict_link(pd.DataFrame({"x": [8.0]}))["mean"].iloc[0])
+    reference = np.average(eta, weights=weight if semantics == "frequency" else weight > 0)
+    np.testing.assert_allclose(np.exp(at - reference), 1.1, rtol=2e-7)
+    assert np.min(np.diff(eta)) >= -1e-8
+
+
+def test_anchor_roundtrips_plain_data_pickle_and_python():
+    """An anchor at zero is retained by serialization and exported executable code."""
+    X, y, _ = _book()
+    rule = C.increasing & C.anchor(at=0, value=0.8)
+    spec = Spline(kind="cr", k=6, constraint=rule)
+    data = rules_data(spec, lambda x: x)
+    assert data["rules"][1] == {
+        "kind": "anchor",
+        "lo": None,
+        "hi": None,
+        "at": 0.0,
+        "value": 0.8,
+    }
+    assert read_rules(data)[0] == rule
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features={"x": spec}).fit(X, y)
+    text = model.to_python()
+    assert "C.anchor(at=0, value=0.8)" in text
+    scope = {"X": X, "y": y}
+    exec(text, scope)
+    for saved in (scope["model"], pickle.loads(pickle.dumps(model))):
+        np.testing.assert_allclose(saved.predict(X), model.predict(X), rtol=1e-7)
+
+
+@pytest.mark.parametrize(
+    "at,value", [(np.nan, 1.0), (np.inf, 1.0), (True, 1.0), (2, 0), (2, -1), (2, np.inf), (2, True)]
+)
+def test_anchor_rejects_nonfinite_positions_or_nonpositive_values(at, value):
+    """An anchor's point is finite and its multiplier is finite and strictly positive."""
+    with pytest.raises(ValueError, match="anchor"):
+        C.anchor(at=at, value=value)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        lambda: C.increasing & C.anchor(at=2, value=1.2) & C.anchor(at=8, value=0.8),
+        lambda: C.anchor(at=5, value=0.8) & C.anchor(at=5, value=1.2),
+        lambda: C.cap(0.9, 1.1) & C.anchor(at=8, value=1.2),
+    ],
+)
+def test_incompatible_anchors_are_refused_before_fitting(rules):
+    """Impossible anchors, including their combinations with shape and cap, are explicit errors."""
+    X, y, _ = _book()
+    with pytest.raises(ValueError, match="nothing meets|infeasible|conflicting"):
+        SuperGLM(
+            family="poisson",
+            selection_penalty=0.0,
+            features={"x": Spline(kind="cr", k=6, constraint=rules())},
+        ).fit(X, y)
+
+
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_anchor_rejects_additive_links(engine):
+    """An anchor cannot silently acquire additive units or disappear on an identity link."""
+    X, y, _ = _book()
+    rule = C.anchor(at=8, value=1.1)
+    with pytest.raises(ValueError, match="anchor.*log link|log link.*anchor"):
+        if engine == "glm":
+            SuperGLM(
+                family="gaussian",
+                selection_penalty=0.0,
+                features={"x": Spline(kind="cr", k=6, constraint=rule)},
+            ).fit(X, y)
+        else:
+            family = GaussianLS()
+            SuperLSS(family, family.location(s("x", constraint=rule)), family.scale()).fit(X, y)
+
+
+def test_anchor_rejects_points_outside_the_training_range():
+    """An out-of-range anchor never clamps silently onto the nearest endpoint."""
+    X, y, _ = _book()
+    with pytest.raises(ValueError, match="anchor.*training range"):
+        SuperGLM(
+            family="poisson",
+            selection_penalty=0.0,
+            features={"x": Spline(kind="cr", k=6, constraint=C.anchor(at=11, value=1.1))},
+        ).fit(X, y)
+
+
+@pytest.mark.parametrize(
+    "basis",
+    [
+        lambda rule: Categorical(constraint=rule),
+        lambda rule: OrderedCategorical(
+            order=list(range(11)), basis=Spline(kind="cr", k=6, constraint=rule)
+        ),
+        lambda rule: Piecewise(breaks=[0, 5, 10], constraint=rule),
+        lambda rule: Spline(kind="ps", degree=0, m=1, constraint=rule),
+        lambda rule: s("x", constraint=rule).jump(at=5),
+    ],
+)
+def test_anchor_refuses_unsupported_terms(basis):
+    """A different basis/reference or a discontinuity never silently changes anchor meaning."""
+    X, y, _ = _book()
+    with pytest.raises(ValueError, match="anchor.*continuous spline"):
+        spec = basis(C.anchor(at=8, value=1.1))
+        if hasattr(spec, "_spec"):
+            model = SuperGLM(family="poisson", selection_penalty=0.0, terms=[spec])
+        else:
+            model = SuperGLM(family="poisson", selection_penalty=0.0, features={"x": spec})
+        model.fit(X, y)
+
+
+def test_anchor_refuses_interaction_reach_and_stretches():
+    """A point equality belongs to the main effect and cannot be widened into a region."""
+    with pytest.raises(ValueError, match="anchor.*main effect"):
+        C.anchor(at=8, value=1.1).with_interactions
+    with pytest.raises(ValueError, match="anchor.*takes no stretch"):
+        C.anchor(at=8, value=1.1).below(9)
+    with pytest.raises(ValueError, match=r"Drop \.with_interactions"):
+        s("x", constraint=C.increasing.with_interactions & C.anchor(at=8, value=1.1))
+
+
+def test_shifted_log_scale_anchor_applies_above_the_floor():
+    """The anchored scale is a multiplier above its floor, not a ratio of standard deviations."""
+    x = np.tile(np.linspace(0.0, 10.0, 41), 2)
+    X = pd.DataFrame({"x": x})
+    y = np.tile(1.0 + 0.1 * x[:41], 2) * np.repeat([-1.0, 1.0], 41)
+    family = GaussianLS(scale_floor=0.5)
+    model = SuperLSS(
+        family,
+        family.location(),
+        family.scale(s("x", kind="cr", k=6, constraint=C.increasing & C.anchor(at=8, value=1.1))),
+    ).fit(X, y, lambdas={"scale:x#wiggle": 1.0})
+    fitted = model.predict_parameters(X)["scale"].to_numpy()
+    at = float(model.predict_parameters(pd.DataFrame({"x": [8.0]}))["scale"].iloc[0])
+    reference = np.exp(np.mean(np.log(fitted - 0.5)))
+    np.testing.assert_allclose((at - 0.5) / reference, 1.1, rtol=2e-7)
+    assert not np.isclose(at / np.exp(np.mean(np.log(fitted))), 1.1, rtol=1e-3)

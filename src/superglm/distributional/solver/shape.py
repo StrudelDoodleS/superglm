@@ -364,7 +364,7 @@ def refit_with_shape_rules(
     if _is_feasible(A, beta0, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
         return record(unconstrained, applied=False, converged=True, reason="not_violated")
 
-    # Zero is on every face, and meets every row but a cap's against a given curve.
+    # Zero is on every face, and meets every row but an anchor's or a cap's against a given curve.
     if base is not None and np.any(b > 0.0) and closest_miss(A @ base.null_basis, b):
         base, penalty = None, layout.penalty_matrix(lambdas)
         A, structure = rows.A, _constraint_structure(rows.A, rows.equal)
