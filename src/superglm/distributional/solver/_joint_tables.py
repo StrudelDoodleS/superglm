@@ -194,6 +194,29 @@ def _rows_onto(table, left, right, width, low, high, support, a):
 
 
 @njit(cache=True, nogil=True)
+def _cells_scatter(support, sums, in_cells, low, limit):
+    """Sum ``support[c] * sums[c]`` by level ``in_cells[c]`` for levels in ``[low, limit)``.
+
+    Returns C-contiguous ``(support.shape[1], max(0, limit - low))``, visiting cells in order.
+    """
+    n_cells, width = support.shape
+    n_out = limit - low if limit > low else 0
+    buf = np.zeros((n_out, width), dtype=np.float64)
+    for c in range(n_cells):
+        level = np.intp(in_cells[c])
+        if low <= level < limit:
+            col = level - low
+            s = sums[c]
+            for j in range(width):
+                buf[col, j] += support[c, j] * s
+    out = np.empty((width, n_out), dtype=np.float64)
+    for j in range(width):
+        for col in range(n_out):
+            out[j, col] = buf[col, j]
+    return out
+
+
+@njit(cache=True, nogil=True)
 def _predictor_rows(
     stack, first, last, row_start, index, dense, columns, owners, tables, constants
 ):  # fmt: skip
@@ -446,6 +469,7 @@ def _fibre_rows(
 
 
 _POOLED_ROW_KERNELS = (
+    _cells_scatter,
     _predictor_rows,
     _channels_in_range,
     _rows_finite,
@@ -465,6 +489,8 @@ def _warmup_joint_tables() -> None:
     dense = _native(np.zeros((1, 1)))
     stack = np.zeros((5, 1))
     position = np.zeros(1, dtype=np.intp)
+    _cells_scatter(np.zeros((1, 1)), np.zeros(1), position, 0, 1)
+    _cells_scatter(np.zeros((2, 1)), np.zeros(4)[::2], np.zeros(2, dtype=np.intp), 0, 1)
     _predictor_rows(
         stack, 0, 1, 0, index, dense, position, position, np.zeros((1, 1)), np.zeros(1)
     )  # fmt: skip
@@ -1376,11 +1402,17 @@ def _level_contract(left: _Side, right: _Side, sums: NDArray) -> NDArray:
 
 def _cells_contract(tensor: _Side, side: _Side, sums: NDArray, in_cells: NDArray) -> NDArray:
     """``X_t' diag(c) X_side`` from ``c``'s sums over the tensor's cells, each on one ``side`` level."""
-    weighted = tensor.support * sums[:, None]
-    by_level = np.array(
-        [np.bincount(in_cells, weights=column, minlength=side.levels.stop) for column in weighted.T]
-    )[:, side.levels]
-    return by_level[:, : side.width] if side.support is None else by_level @ side.support
+    support = tensor.support
+    assert support is not None
+    n_cells = support.shape[0]
+    if len(sums) != n_cells or len(in_cells) != n_cells:
+        raise ValueError(
+            f"cell lengths must match support rows ({n_cells}), got sums={len(sums)}, in_cells={len(in_cells)}"
+        )
+    low, high = side.levels.start, side.levels.stop
+    limit = min(high, low + side.width) if side.support is None else high
+    by_level = _cells_scatter(support, sums, in_cells, low, limit)
+    return by_level if side.support is None else np.dot(by_level, side.support)
 
 
 def _margin_products(side: _Side) -> _Side:

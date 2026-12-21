@@ -10,7 +10,6 @@ import pandas as pd
 import pytest
 
 from superglm.distributional import GammaLS, Predictor, TweedieLSS
-from superglm.distributional.derivatives import transform_natural_derivatives
 from superglm.distributional.families.gamma import GammaLS as _GammaLS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.results.endpoint_evidence import (
@@ -24,6 +23,7 @@ from superglm.distributional.smoothing.endpoint_direction import (
     finite_difference_curvature_direction,
 )
 from superglm.distributional.smoothing.endpoint_laml import EndpointLaplaceDerivative
+from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Spline
 from superglm.links import LogLink

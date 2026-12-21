@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -638,7 +639,7 @@ def classify_dead_feasible_exit(
     tolerance: float,
     evaluated_trial: bool = True,
     predicted_decrease: float | None = None,
-) -> str:
+) -> Literal["converged_at_precision", "line_search_failed"]:
     """Classify a line search whose every feasible trial was rejected.
 
     The optimum is resolved when either measure of what is left is below the

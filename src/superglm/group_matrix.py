@@ -13,7 +13,6 @@ DesignMatrix holds the list and provides full-matrix matvec/rmatvec.
 from __future__ import annotations
 
 from functools import cached_property
-from time import perf_counter
 from typing import Any, cast
 
 import numpy as np
@@ -22,10 +21,6 @@ from numpy.typing import NDArray
 from ._group_matrix import _group_matrix_algebra
 from ._group_matrix._cross_matrix_execution import (
     CrossMatrixExecutionPlan as CrossMatrixExecutionPlan,
-)
-from ._group_matrix._group_matrix_bin_space import (
-    MixedBinSpaceCenteringPlan,
-    build_mixed_bin_space_centering_plan,
 )
 from ._group_matrix._group_matrix_core import (
     CategoricalGroupMatrix,
@@ -52,14 +47,6 @@ from ._group_matrix._group_matrix_kernels import (
     _disc_disc_2d_hist as _kernel_disc_disc_2d_hist,
 )
 from ._group_matrix._group_matrix_kernels import _native
-from ._group_matrix._group_matrix_tabmat import (
-    RawSplineTabmatPlan,
-    _build_raw_spline_tabmat_plan,
-    _build_tabmat_split,
-    _is_retained_tabmat_vector_candidate,
-    _is_tabmat_centering_candidate,
-    _tabmat_vector,
-)
 from ._roundoff import gamma_up
 
 DenseGroupMatrix.__module__ = __name__
@@ -118,45 +105,21 @@ def _cross_gram(
 
 
 class _LazyTabmatSplit:
-    """One shared lazy split without a back-reference to its DesignMatrix."""
+    """Unpickle compatibility shell for pre-0.46 saved DesignMatrix pickles."""
 
     __slots__ = ("built", "group_matrices", "split")
 
-    def __init__(self, group_matrices) -> None:
-        self.group_matrices = group_matrices
-        self.split = None
-        self.built = False
-
-    def get(self):
-        if not self.built:
-            self.split = _build_tabmat_split(self.group_matrices)
-            self.built = True
-        return self.split
+    def __setstate__(self, _state: Any) -> None:
+        pass
 
 
 class _LazyRawSplineTabmatPlan:
-    """One releasable DesignMatrix-owned raw-spline acceleration plan."""
+    """Unpickle compatibility shell for pre-0.46 saved DesignMatrix pickles."""
 
     __slots__ = ("built", "group_matrices", "n", "plan")
 
-    def __init__(self, group_matrices, *, n: int) -> None:
-        self.group_matrices = group_matrices
-        self.n = n
-        self.plan: RawSplineTabmatPlan | None = None
-        self.built = False
-
-    def get(self) -> tuple[RawSplineTabmatPlan | None, bool, float]:
-        if self.built:
-            return self.plan, False, 0.0
-        started = perf_counter()
-        self.plan = _build_raw_spline_tabmat_plan(self.group_matrices, n=self.n)
-        elapsed = perf_counter() - started
-        self.built = True
-        return self.plan, True, elapsed
-
-    def clear(self) -> None:
-        self.plan = None
-        self.built = False
+    def __setstate__(self, _state: Any) -> None:
+        pass
 
 
 def _null_column_rounding(gm: GroupMatrix, W: NDArray | None) -> tuple[NDArray, NDArray] | None:
@@ -215,88 +178,43 @@ class DesignMatrix:
         self.n = n
         self.p = p
         self.shape = (n, p)
-        self._tabmat_holder = _LazyTabmatSplit(self.group_matrices)
-        self._raw_spline_tabmat_holder = _LazyRawSplineTabmatPlan(self.group_matrices, n=n)
-        self._tabmat_centering_candidate = None
-        self._tabmat_vector_candidate = _is_retained_tabmat_vector_candidate(
-            self.group_matrices,
-            n=n,
-        )
         self._execution_plan: MatrixExecutionPlan | None = None
-        self._mixed_bin_space_centering_plan: MixedBinSpaceCenteringPlan | None = None
-        self._mixed_bin_space_centering_plan_attempted = False
         self._centered_pattern_plan = None
         self._centered_solver_supports = None
         self._structured_layout_cache: dict[object, Any] = {}
 
     def __getstate__(self) -> dict[str, Any]:
-        """Serialize durable matrix state without the rebuildable execution plan."""
+        """Serialize durable matrix state without rebuildable caches."""
         state = self.__dict__.copy()
         state["_execution_plan"] = None
-        state["_raw_spline_tabmat_holder"] = _LazyRawSplineTabmatPlan(
-            self.group_matrices,
-            n=self.n,
-        )
-        state.pop("_mixed_centering_execution_plan", None)
-        state["_mixed_bin_space_centering_plan"] = None
-        state["_mixed_bin_space_centering_plan_attempted"] = False
         state["_structured_layout_cache"] = {}
         state["_centered_pattern_plan"] = None
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        """Restore current and pre-shared-Tabmat-holder pickle state."""
+        """Restore current and legacy saved DesignMatrix pickles."""
         state = state.copy()
-        legacy_split = state.pop("_tabmat_split", None)
-        legacy_built = bool(state.pop("_tabmat_built", False))
-        group_matrices = tuple(state["group_matrices"])
-        state["group_matrices"] = group_matrices
-
-        holder = state.get("_tabmat_holder")
-        if not isinstance(holder, _LazyTabmatSplit):
-            holder = _LazyTabmatSplit(group_matrices)
-            holder.split = legacy_split
-            holder.built = legacy_built
-        else:
-            holder.group_matrices = group_matrices
-        state["_tabmat_holder"] = holder
-        state["_raw_spline_tabmat_holder"] = _LazyRawSplineTabmatPlan(
-            group_matrices,
-            n=int(state["n"]),
-        )
-
+        for legacy_key in (
+            "_tabmat_split",
+            "_tabmat_built",
+            "_tabmat_holder",
+            "_raw_spline_tabmat_holder",
+            "_tabmat_centering_candidate",
+            "_tabmat_vector_candidate",
+            "_mixed_centering_execution_plan",
+            "_mixed_bin_space_centering_plan",
+            "_mixed_bin_space_centering_plan_attempted",
+            "_scalar_structured_layout_cache",
+        ):
+            state.pop(legacy_key, None)
+        state["group_matrices"] = tuple(state["group_matrices"])
         state["_execution_plan"] = None
-        state.pop("_mixed_centering_execution_plan", None)
-        state["_mixed_bin_space_centering_plan"] = None
-        state["_mixed_bin_space_centering_plan_attempted"] = False
-        # the layout cache is never pickled; a design pickled before its rename
-        # (one-engine stage 4) carries an empty one under the old name
-        state.pop("_scalar_structured_layout_cache", None)
         state["_structured_layout_cache"] = {}
-        state.setdefault("_tabmat_centering_candidate", None)
-        state["_tabmat_vector_candidate"] = _is_retained_tabmat_vector_candidate(
-            group_matrices,
-            n=int(state["n"]),
-        )
         # Rebuilt from the codes on first use, never read from a pickle: one
         # written before the pattern key was exact past 2**53 holds a wrong plan.
         state["_centered_pattern_plan"] = None
         state.setdefault("_centered_solver_supports", None)
         self.__dict__.update(state)
-
-    def _get_or_build_tabmat_split(self):
-        """Return the single DesignMatrix-owned Tabmat split, building it once."""
-        return self._tabmat_holder.get()
-
-    @property
-    def _tabmat_split(self):
-        """Compatibility view of the shared lazy split."""
-        return self._tabmat_holder.split
-
-    @property
-    def _tabmat_built(self) -> bool:
-        """Compatibility view of whether split construction was attempted."""
-        return self._tabmat_holder.built
 
     @cached_property
     def null_column_rounding(self) -> NDArray | None:
@@ -343,64 +261,11 @@ class DesignMatrix:
         return bound if found else None
 
     @property
-    def tabmat_split(self):
-        """Lazily build a tabmat SplitMatrix for non-discrete paths."""
-        return self._get_or_build_tabmat_split()
-
-    @property
-    def tabmat_centering_split(self):
-        """Build Tabmat only when the centered solver can dispatch to it."""
-        if self._tabmat_centering_candidate is None:
-            self._tabmat_centering_candidate = _is_tabmat_centering_candidate(self.group_matrices)
-        if not self._tabmat_centering_candidate:
-            return None
-        return self.tabmat_split
-
-    @property
-    def raw_spline_tabmat_plan_built(self) -> bool:
-        """Return whether raw-spline plan construction has been attempted."""
-        return self._raw_spline_tabmat_holder.built
-
-    def get_raw_spline_tabmat_centering_plan(
-        self,
-        *,
-        profile: dict | None = None,
-    ) -> RawSplineTabmatPlan | None:
-        """Return the lazy raw-spline plan and record its one-time policy decision."""
-        plan, newly_built, elapsed = self._raw_spline_tabmat_holder.get()
-        if profile is not None and newly_built:
-            if plan is None:
-                profile["centered_spline_tabmat_policy_rejections"] = (
-                    profile.get("centered_spline_tabmat_policy_rejections", 0) + 1
-                )
-            else:
-                profile["centered_spline_tabmat_builds"] = (
-                    profile.get("centered_spline_tabmat_builds", 0) + 1
-                )
-                profile["centered_spline_tabmat_build_s"] = (
-                    profile.get("centered_spline_tabmat_build_s", 0.0) + elapsed
-                )
-        if profile is not None and plan is not None:
-            profile["centered_spline_tabmat_retained_bytes"] = max(
-                profile.get("centered_spline_tabmat_retained_bytes", 0),
-                plan.retained_bytes,
-            )
-        return plan
-
-    def release_raw_spline_tabmat_plan(self) -> None:
-        """Release the optional CSC/CSR acceleration cache after fit publication."""
-        self._raw_spline_tabmat_holder.clear()
-
-    @property
     def execution_plan(self) -> MatrixExecutionPlan:
         """Return the cached backend-neutral matrix execution plan."""
         plan = self._execution_plan
         if plan is None:
-            plan = MatrixExecutionPlan(
-                self.group_matrices,
-                n=self.n,
-                ordinary_split_factory=self._tabmat_holder.get,
-            )
+            plan = MatrixExecutionPlan(self.group_matrices, n=self.n)
             if plan.shape != self.shape:
                 raise ValueError(
                     f"declared design shape {self.shape} does not match grouped shape {plan.shape}"
@@ -408,30 +273,8 @@ class DesignMatrix:
             self._execution_plan = plan
         return plan
 
-    @property
-    def mixed_bin_space_centering_plan(self) -> MixedBinSpaceCenteringPlan | None:
-        """Return the one cached augmented Tabmat plan for supported mixed layouts."""
-        plan = self._mixed_bin_space_centering_plan
-        if plan is None and not self._mixed_bin_space_centering_plan_attempted:
-            plan = build_mixed_bin_space_centering_plan(
-                self.group_matrices,
-                n=self.n,
-                p=self.p,
-            )
-            self._mixed_bin_space_centering_plan = plan
-            self._mixed_bin_space_centering_plan_attempted = True
-        if plan is not None and plan.shape != self.shape:
-            raise ValueError(
-                f"cached bin-space plan shape {plan.shape} does not match "
-                f"declared design shape {self.shape}"
-            )
-        return plan
-
     def matvec(self, beta: NDArray) -> NDArray:
         """X @ beta via per-group matvecs."""
-        holder = self._tabmat_holder
-        if self._tabmat_vector_candidate and holder.split is not None:
-            return np.asarray(holder.split.matvec(_tabmat_vector(beta)), dtype=np.float64)
         result = np.zeros(self.n)
         col = 0
         for gm in self.group_matrices:
@@ -442,9 +285,6 @@ class DesignMatrix:
 
     def rmatvec(self, w: NDArray) -> NDArray:
         """X.T @ w via per-group rmatvecs."""
-        holder = self._tabmat_holder
-        if self._tabmat_vector_candidate and holder.split is not None:
-            return np.asarray(holder.split.transpose_matvec(_tabmat_vector(w)), dtype=np.float64)
         result = np.zeros(self.p)
         col = 0
         for gm in self.group_matrices:

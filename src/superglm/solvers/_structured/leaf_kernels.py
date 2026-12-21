@@ -132,6 +132,62 @@ def _center_rows(
 
 
 @njit(cache=True, nogil=True)
+def _center_rows_readonly(
+    rows, weighted, split, a, error, bounds, means, absolute, sums, negative, cut_pos, cut_residual
+):  # pragma: no cover - compiled
+    """Like ``_center_rows``, keeping ``rows`` unchanged and accumulating cut-segment residuals."""
+    width = rows.shape[1]
+    want_weighted = weighted.shape[0] > 0
+    want_sums = sums.shape[0] > 0
+    want_negative = negative.shape[0] > 0
+    want_cut = cut_residual.shape[0] > 0
+    last = split.shape[0] - 1
+    positive, negative_count = 0, 0
+    for segment in range(len(bounds) - 1):
+        cut_slot = cut_pos[segment] if want_cut else -1
+        for row in range(bounds[segment], bounds[segment + 1]):
+            weight = a[row]
+            scale = error[row]
+            if weight != 0.0:
+                if weight > 0.0:
+                    target = positive
+                    positive += 1
+                    neg_row = False
+                else:
+                    target = last - negative_count
+                    negative_count += 1
+                    neg_row = want_negative
+                root = np.sqrt(abs(weight))
+                for j in range(width):
+                    diff = rows[row, j] - means[segment, j]
+                    absolute[j] += scale * diff * diff
+                    split[target, j] = root * diff
+                if neg_row:
+                    for j in range(width):
+                        negative[segment, j] -= weight * (rows[row, j] - means[segment, j])
+                if want_weighted:
+                    for j in range(width):
+                        weighted[row, j] = weight * (rows[row, j] - means[segment, j])
+                if want_sums:
+                    for j in range(width):
+                        sums[segment, j] += weight * (rows[row, j] - means[segment, j])
+                if cut_slot >= 0:
+                    for j in range(width):
+                        cut_residual[cut_slot, j] += scale * (rows[row, j] - means[segment, j])
+            else:
+                for j in range(width):
+                    diff = rows[row, j] - means[segment, j]
+                    absolute[j] += scale * diff * diff
+                if want_weighted:
+                    for j in range(width):
+                        weighted[row, j] = 0.0
+                if cut_slot >= 0:
+                    for j in range(width):
+                        cut_residual[cut_slot, j] += scale * (rows[row, j] - means[segment, j])
+    return positive, negative_count
+
+
+@njit(cache=True, nogil=True)
 def _shifted_sums(rows, a, reference, out):  # pragma: no cover - compiled
     """``out += sum_r a_r (x_r - x_ref)`` over the rows, left to right, skipping zero weights."""
     width = rows.shape[1]
@@ -500,6 +556,7 @@ def _warmup_leaf_kernels() -> None:
     _coded_rows(f2, np.zeros((0, 0), dtype=np.int32), f1, i64, i64, i64, i64, i64, center)
     _segment_means(f2, f1, one, i64, f1, f2)
     _center_rows(f2, f2, f2, f1, f1, one, f2, f1, f2, f2)
+    _center_rows_readonly(f2, f2, f2, f1, f1, one, f2, f1, f2, f2, i64, f2)
     _shifted_sums(f2, f1, f1, f1)
     sums = np.zeros((1, 3))
     _pair_sums(i64, one, i64, f1, f1, f2, sums)

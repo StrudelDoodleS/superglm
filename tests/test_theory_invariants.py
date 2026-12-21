@@ -15,7 +15,7 @@ from superglm.group_matrix import (
     _cross_gram,
 )
 from superglm.links import stabilize_eta
-from tests._block_gram import _block_xtwx, _block_xtwx_rhs, _block_xtwx_signed
+from tests._block_gram import _block_xtwx, _block_xtwx_rhs
 
 
 def _final_working_problem(model, y, sample_weight=None, offset=None):
@@ -257,111 +257,6 @@ class TestBackendLinearAlgebraInvariants:
 
         w = rng.standard_normal(len(idx))
         np.testing.assert_allclose(dm_sub.rmatvec(w), X_sub_dense.T @ w, atol=1e-12)
-
-    def test_high_cardinality_tabmat_subset_preserves_width(self):
-        """tabmat CategoricalMatrix must preserve full column count on row subsets.
-
-        Regression test for 8422dbe: without pinning the category universe,
-        tabmat infers categories from the observed subset only, shrinking
-        the sandwich output and breaking XtWX assembly.
-        """
-        from superglm.group_matrix import CategoricalGroupMatrix, _build_tabmat_split
-
-        rng = np.random.default_rng(42)
-        n = 2000
-        n_levels = 150  # > 100 threshold for CategoricalMatrix path
-        codes = rng.integers(-1, n_levels, size=n).astype(np.intp)
-        gm = CategoricalGroupMatrix(codes, n_levels)
-
-        # Subset that drops many levels
-        idx = np.arange(40)
-        sub = gm.row_subset(idx)
-        n_unique = len(np.unique(sub.codes[sub.codes < sub.n_levels]))
-        assert n_unique < n_levels, "subset should drop some levels"
-        assert sub.shape == (40, n_levels), "group shape must preserve full width"
-
-        # tabmat split on subset must also preserve width
-        split = _build_tabmat_split([sub])
-        assert split is not None
-        assert split.shape == (40, n_levels), (
-            f"tabmat split shape {split.shape} != (40, {n_levels})"
-        )
-
-        # sandwich must produce full-width XtWX
-        W = rng.uniform(0.5, 2.0, 40)
-        xtwx_tabmat = np.asarray(split.sandwich(W))
-        assert xtwx_tabmat.shape == (n_levels, n_levels)
-
-        # Match dense oracle
-        from superglm.types import GroupSlice
-
-        groups = [GroupSlice("cat", 0, n_levels)]
-        xtwx_block = _block_xtwx([sub], groups, W)
-        np.testing.assert_allclose(xtwx_tabmat, xtwx_block, atol=1e-12)
-
-    def test_tabmat_split_skips_sparse_ssp_groups(self):
-        """SSP spline groups must stay on sparse/factored algebra."""
-        import scipy.sparse as sp
-
-        from superglm.group_matrix import SparseSSPGroupMatrix, _build_tabmat_split
-
-        B = sp.csr_matrix(
-            np.array(
-                [
-                    [1.0, 0.0, 0.0],
-                    [0.5, 0.5, 0.0],
-                    [0.0, 0.5, 0.5],
-                    [0.0, 0.0, 1.0],
-                ]
-            )
-        )
-        gm = SparseSSPGroupMatrix(B, np.eye(3))
-
-        assert _build_tabmat_split([gm]) is None
-
-    @pytest.mark.parametrize("vector_layout", ["strided", "readonly"])
-    def test_tabmat_raw_block_products_normalize_compiled_vector_buffers(self, vector_layout):
-        from superglm.group_matrix import (
-            CategoricalGroupMatrix,
-            _build_tabmat_split,
-        )
-        from superglm.types import GroupSlice
-
-        rng = np.random.default_rng(162)
-        n = 600
-        n_levels = 120
-        codes = np.resize(np.arange(n_levels, dtype=np.intp), n)
-        rng.shuffle(codes)
-        gm = CategoricalGroupMatrix(codes, n_levels)
-        split = _build_tabmat_split([gm])
-        assert split is not None
-        groups = [GroupSlice("cat", 0, n_levels)]
-        base_W = rng.uniform(0.25, 2.0, size=n)
-        base_Wz = rng.normal(size=n)
-        if vector_layout == "strided":
-            W_storage = np.empty(2 * n)
-            Wz_storage = np.empty(2 * n)
-            W_storage[::2] = base_W
-            Wz_storage[::2] = base_Wz
-            W = W_storage[::2]
-            Wz = Wz_storage[::2]
-        else:
-            W = base_W.copy()
-            Wz = base_Wz.copy()
-            W.setflags(write=False)
-            Wz.setflags(write=False)
-
-        expected_gram = _block_xtwx([gm], groups, base_W)
-        expected_signed = _block_xtwx_signed([gm], groups, base_W)
-        expected_rhs = _block_xtwx_rhs([gm], groups, base_W, base_Wz)
-
-        np.testing.assert_allclose(_block_xtwx([gm], groups, W, tabmat_split=split), expected_gram)
-        np.testing.assert_allclose(
-            _block_xtwx_signed([gm], groups, W, tabmat_split=split), expected_signed
-        )
-        actual_rhs = _block_xtwx_rhs([gm], groups, W, Wz, tabmat_split=split)
-        for actual, expected in zip(actual_rhs, expected_rhs, strict=True):
-            np.testing.assert_allclose(actual, expected)
 
     def test_spline_categorical_level_group_matches_masked_ssp(self):
         """Compact spline-by-category level algebra must match masked sparse SSP."""

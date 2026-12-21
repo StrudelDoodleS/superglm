@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from scipy.interpolate import BSpline as BSpl
 
 from superglm._group_matrix._group_matrix_bins import discretize_column
-from superglm.features import _basis_kernels, _spline_extrapolation, _spline_knots
+from superglm.features import _basis_kernels, _spline_knots
 from superglm.features._spline_ranges import (
     RangeError,
     certify_determined,
@@ -72,53 +72,46 @@ def raw_basis_matrix(spec: Any, x: NDArray) -> NDArray:
 
 def basis_value_and_slope_at(spec: Any, x0: float) -> tuple[NDArray, NDArray]:
     """Return the raw basis row and its first derivative at ``x0``."""
-    return cast(
-        tuple[NDArray, NDArray],
-        _spline_extrapolation.basis_value_and_slope_at(
-            x0,
-            knots=spec._knots,
-            degree=spec.degree,
-            n_basis=spec._n_basis,
-        ),
-    )
+    basis = BSpl.design_matrix(
+        np.array([x0], dtype=np.float64), spec._knots, spec.degree, extrapolate=False
+    ).toarray()[0]
+    slope = np.zeros(spec._n_basis)
+    for j in range(spec._n_basis):
+        c = np.zeros(spec._n_basis)
+        c[j] = 1.0
+        slope[j] = BSpl(spec._knots, c, spec.degree)(x0, nu=1)
+    return basis, slope
 
 
 def boundary_linear_rows(spec: Any) -> tuple[NDArray, NDArray, NDArray, NDArray]:
     """Cache basis value/slope rows for linear continuation at the boundaries."""
     if spec._basis_lo is None or spec._basis_d1_lo is None:
-        (
-            spec._basis_lo,
-            spec._basis_d1_lo,
-            spec._basis_hi,
-            spec._basis_d1_hi,
-        ) = _spline_extrapolation.boundary_linear_rows(
-            knots=spec._knots,
-            degree=spec.degree,
-            n_basis=spec._n_basis,
-            lo=spec._lo,
-            hi=spec._hi,
-        )
+        spec._basis_lo, spec._basis_d1_lo = basis_value_and_slope_at(spec, spec._lo)
+        spec._basis_hi, spec._basis_d1_hi = basis_value_and_slope_at(spec, spec._hi)
         return spec._basis_lo, spec._basis_d1_lo, spec._basis_hi, spec._basis_d1_hi
     if spec._basis_hi is None or spec._basis_d1_hi is None:
         spec._basis_hi, spec._basis_d1_hi = basis_value_and_slope_at(spec, spec._hi)
     return spec._basis_lo, spec._basis_d1_lo, spec._basis_hi, spec._basis_d1_hi
 
 
-def linear_tail_basis_matrix(spec: Any, x: NDArray):
+def linear_tail_basis_matrix(spec: Any, x: NDArray) -> sp.csr_matrix:
     """Evaluate the raw basis with explicit linear continuation outside the fit range."""
     basis_lo, slope_lo, basis_hi, slope_hi = boundary_linear_rows(spec)
-    return _spline_extrapolation.linear_tail_basis_matrix(
-        x,
-        knots=spec._knots,
-        degree=spec.degree,
-        n_basis=spec._n_basis,
-        lo=spec._lo,
-        hi=spec._hi,
-        basis_lo=basis_lo,
-        slope_lo=slope_lo,
-        basis_hi=basis_hi,
-        slope_hi=slope_hi,
-    )
+    x = np.asarray(x, dtype=np.float64).ravel()
+    lo_mask = x < spec._lo
+    hi_mask = x > spec._hi
+    mid_mask = ~(lo_mask | hi_mask)
+
+    rows = np.zeros((len(x), spec._n_basis))
+    if np.any(mid_mask):
+        rows[mid_mask] = _basis_kernels.without_rounding(
+            BSpl.design_matrix(x[mid_mask], spec._knots, spec.degree, extrapolate=False).toarray()
+        )
+    if np.any(lo_mask):
+        rows[lo_mask] = basis_lo + (x[lo_mask, None] - spec._lo) * slope_lo
+    if np.any(hi_mask):
+        rows[hi_mask] = basis_hi + (x[hi_mask, None] - spec._hi) * slope_hi
+    return sp.csr_matrix(rows)
 
 
 def place_knots(

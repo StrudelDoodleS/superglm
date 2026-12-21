@@ -133,7 +133,6 @@ _SUMMARY_COLUMNS = [
     "representation",
     "compressed",
     "storage_rows",
-    "ordinary_tabmat_partition",
     "specialised_discrete_route",
     "route_reason",
 ]
@@ -168,12 +167,7 @@ def _storage_row_count(matrix, kind: _StorageRows) -> int:
 
 
 def build_design_summary(model) -> pd.DataFrame:
-    """Describe fitted storage and static route eligibility without executing a route.
-
-    ``ordinary_tabmat_partition`` reports a construction-time eligibility
-    decision. It does not prove that a SplitMatrix was built or that a Tabmat
-    kernel was called; fit and REML traces remain authoritative for execution.
-    """
+    """Describe fitted storage and static route metadata without executing a route."""
     if getattr(model, "_result", None) is None:
         raise RuntimeError("Model must be fitted before calling design_summary().")
     design = getattr(model, "_dm", None)
@@ -184,16 +178,15 @@ def build_design_summary(model) -> pd.DataFrame:
         )
 
     plan = design.execution_plan
-    ordinary_indices = frozenset(plan.ordinary_indices)
     rows: list[dict[str, object]] = []
-    for index, (group, matrix, span) in enumerate(
-        zip(model._groups, design.group_matrices, plan.group_spans, strict=True)
+    for group, matrix, span in zip(
+        model._groups, design.group_matrices, plan.group_spans, strict=True
     ):
         metadata = _representation_metadata(matrix)
         if (group.start, group.end) != (span.start, span.end):
             raise ValueError("fitted group slices do not match the design execution plan")
         if metadata.ordinary_candidate:
-            route_reason = plan.ordinary_partition_reason
+            route_reason = "grouped-block-assembly"
         elif metadata.compressed:
             route_reason = "contains-compressed-group"
         else:
@@ -208,7 +201,6 @@ def build_design_summary(model) -> pd.DataFrame:
                 "representation": metadata.representation,
                 "compressed": metadata.compressed,
                 "storage_rows": _storage_row_count(matrix, metadata.storage_rows),
-                "ordinary_tabmat_partition": index in ordinary_indices,
                 "specialised_discrete_route": metadata.specialised_discrete_route,
                 "route_reason": route_reason,
             }

@@ -619,20 +619,24 @@ def evaluate_endpoint_laplace(
     if result.coefficient_face is not face:
         raise EndpointLaplaceError("result does not carry the supplied coefficient face")
     face.validate_layout(layout)
+    validated_lambdas = _validated_complete_lambdas(layout, lambdas)
 
-    penalty_evaluation = _projected_finite_penalty_evaluation(
-        layout=layout,
-        lambdas=lambdas,
-        face=face,
+    cached = None if penalty_memo is None else penalty_memo.get(layout, validated_lambdas, face)
+    penalty_evaluation = (
+        _projected_finite_penalty_evaluation(
+            layout=layout,
+            lambdas=validated_lambdas,
+            face=face,
+        )
+        if cached is None
+        else cached
     )
-    if penalty_memo is not None:
-        penalty_memo.put(layout, lambdas, face, penalty_evaluation)
     projected_penalty = ProjectedPenaltyLogDet(
         component_names=tuple(penalty_evaluation.gradient),
         rank=penalty_evaluation.rank,
         log_pdet=penalty_evaluation.logdet,
     )
-    endpoint_lambdas = dict(_validated_complete_lambdas(layout, lambdas))
+    endpoint_lambdas = dict(validated_lambdas)
     for name in face.component_names:
         endpoint_lambdas[name] = 0.0
     expected = layout.penalty_matrix(endpoint_lambdas, levels_of(result.penalty))
@@ -657,4 +661,6 @@ def evaluate_endpoint_laplace(
         hessian_log_pdet=hessian_log_pdet,
         penalty_log_pdet=projected_penalty.log_pdet,
     )
+    if penalty_memo is not None and cached is None:
+        penalty_memo.put(layout, validated_lambdas, face, penalty_evaluation)
     return evaluation

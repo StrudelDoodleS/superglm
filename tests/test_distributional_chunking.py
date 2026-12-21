@@ -24,7 +24,6 @@ from superglm.distributional.family import (
 )
 from superglm.distributional.inference import compute_joint_inference
 from superglm.distributional.layout import build_stacked_layout
-from superglm.distributional.packing import packed_pairs
 from superglm.distributional.predictor import (
     Predictor,
     PredictorExecutionPlan,
@@ -34,6 +33,7 @@ from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.solver import fit_dense_fixed_lambda
 from superglm.distributional.solver._ordinary_packing import predictor_panels
 from superglm.distributional.solver.assembly import pass_table_bytes
+from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,

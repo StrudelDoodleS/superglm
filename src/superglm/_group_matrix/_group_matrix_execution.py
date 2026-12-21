@@ -30,10 +30,7 @@ from ._group_matrix_algebra import (
 )
 from ._group_matrix_discretized import DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix
 from ._group_matrix_kernels import _ssp_gram_needs_exact
-from ._group_matrix_tabmat import _build_tabmat_split, _tabmat_vector
 from ._level_partition import certified_disjoint
-
-_MIN_AUTO_TABMAT_MOMENT_ROWS = 50_000
 
 
 @dataclass(frozen=True)
@@ -58,21 +55,12 @@ class WeightedMoments:
     xt_rhs: tuple[NDArray, ...]
 
 
-@dataclass(frozen=True)
-class OrdinaryPartitionDecision:
-    """Construction-time ordinary Tabmat partition and its stable reason."""
-
-    indices: tuple[int, ...]
-    reason: str
-
-
 class MatrixExecutionPlan:
-    """Partition ordinary and compressed groups behind one moment interface.
+    """Coordinate grouped block Gram and transpose-product assembly.
 
-    The group layout is immutable. The ordinary Tabmat partition is built
-    lazily and contains only observation-level dense, sparse, and categorical
-    blocks. Discretized/support-space groups remain compressed and use their
-    specialized group and cross-product kernels.
+    The group layout is immutable. Each group and pair of groups dispatches to
+    its specialised block or cross-product kernel without materialising dense
+    copies of compressed designs.
     """
 
     _IMMUTABLE_LAYOUT_FIELDS = frozenset({"group_matrices", "n", "p", "shape", "group_spans"})
@@ -82,19 +70,9 @@ class MatrixExecutionPlan:
             raise AttributeError(f"{name} is immutable after plan construction")
         super().__setattr__(name, value)
 
-    def __init__(
-        self,
-        group_matrices,
-        *,
-        n: int,
-        ordinary_tabmat: bool | None = None,
-        prepared_ordinary_split=None,
-        ordinary_split_factory=None,
-    ):
+    def __init__(self, group_matrices, *, n: int):
         self.group_matrices = tuple(group_matrices)
         self.n = int(n)
-        self._ordinary_tabmat_policy = ordinary_tabmat
-        self._ordinary_split_factory = ordinary_split_factory
         widths: list[int] = []
         for group in self.group_matrices:
             if group.shape[0] != self.n:
@@ -108,33 +86,6 @@ class MatrixExecutionPlan:
         self.p = int(starts[-1])
         self.shape = (self.n, self.p)
 
-        ordinary_decision = self._ordinary_partition_decision()
-        ordinary_indices = ordinary_decision.indices
-        self._ordinary_indices = frozenset(ordinary_indices)
-        self._ordinary_partition_reason = ordinary_decision.reason
-        ordinary_columns = (
-            np.concatenate(
-                [
-                    np.arange(
-                        self.group_spans[index].start,
-                        self.group_spans[index].end,
-                        dtype=np.intp,
-                    )
-                    for index in ordinary_indices
-                ]
-            )
-            if ordinary_indices
-            else np.empty(0, dtype=np.intp)
-        )
-        ordinary_columns.setflags(write=False)
-        self._ordinary_columns = ordinary_columns
-        if prepared_ordinary_split is not None and prepared_ordinary_split.shape != (
-            self.n,
-            len(self._ordinary_columns),
-        ):
-            raise ValueError("prepared ordinary split does not match the planned partition")
-        self._ordinary_split = prepared_ordinary_split
-        self._ordinary_split_built = prepared_ordinary_split is not None
         runtime_types = _runtime_group_matrix_types()
         from ..group_matrix import FactorSmoothGroupMatrix
 
@@ -149,9 +100,6 @@ class MatrixExecutionPlan:
         self._group_entries = tuple(zip(self.group_spans, self.group_matrices, strict=True))
         self._n_groups = len(self._group_entries)
         self._group_columns = tuple(span.columns for span in self.group_spans)
-        self._ordinary_mask = tuple(
-            index in self._ordinary_indices for index in range(len(self.group_matrices))
-        )
         self._tensor_mask = tuple(
             isinstance(group, self._tensor_group_type) for group in self.group_matrices
         )
@@ -181,75 +129,6 @@ class MatrixExecutionPlan:
             self.group_matrices[left], self.group_matrices[right]
         )
 
-    def _ordinary_partition_decision(self) -> OrdinaryPartitionDecision:
-        from ..group_matrix import (
-            CategoricalGroupMatrix,
-            DenseGroupMatrix,
-            SparseGroupMatrix,
-        )
-
-        ordinary_types = (DenseGroupMatrix, SparseGroupMatrix, CategoricalGroupMatrix)
-        candidates = tuple(
-            index
-            for index, group in enumerate(self.group_matrices)
-            if isinstance(group, ordinary_types)
-        )
-        if self._ordinary_tabmat_policy is False:
-            return OrdinaryPartitionDecision((), "policy-disabled")
-        if self._ordinary_tabmat_policy is True:
-            return OrdinaryPartitionDecision(candidates, "policy-forced")
-
-        # The automatic crossover is deliberately narrow: multiple categoricals, one
-        # dense column, sparse blocks and smaller row counts all have counterexamples, and
-        # compressed designs favor their grouped assembler over a partial Tabmat partition.
-        if len(candidates) != len(self.group_matrices):
-            return OrdinaryPartitionDecision((), "contains-compressed-group")
-        categorical_groups = tuple(
-            group for group in self.group_matrices if isinstance(group, CategoricalGroupMatrix)
-        )
-        if len(categorical_groups) != 1 or categorical_groups[0].n_levels <= 100:
-            return OrdinaryPartitionDecision((), "categorical-layout")
-        dense_width = sum(
-            group.shape[1] for group in self.group_matrices if isinstance(group, DenseGroupMatrix)
-        )
-        if dense_width < 3:
-            return OrdinaryPartitionDecision((), "dense-width")
-        has_sparse = any(isinstance(group, SparseGroupMatrix) for group in self.group_matrices)
-        if has_sparse:
-            return OrdinaryPartitionDecision((), "contains-sparse-group")
-        if self.n < _MIN_AUTO_TABMAT_MOMENT_ROWS:
-            return OrdinaryPartitionDecision((), "row-threshold")
-        return OrdinaryPartitionDecision(candidates, "auto-certified")
-
-    @property
-    def ordinary_indices(self) -> tuple[int, ...]:
-        """Return the immutable ordinary Tabmat group indices without building it."""
-        return tuple(sorted(self._ordinary_indices))
-
-    @property
-    def ordinary_partition_reason(self) -> str:
-        """Return the stable construction-time reason for the ordinary partition."""
-        return self._ordinary_partition_reason
-
-    def _get_ordinary_split(self):
-        if not self._ordinary_split_built:
-            ordinary_groups = [
-                self.group_matrices[index] for index in sorted(self._ordinary_indices)
-            ]
-            if ordinary_groups and self._ordinary_split_factory is not None:
-                self._ordinary_split = self._ordinary_split_factory()
-            else:
-                self._ordinary_split = (
-                    _build_tabmat_split(ordinary_groups) if ordinary_groups else None
-                )
-            if self._ordinary_split is not None and self._ordinary_split.shape != (
-                self.n,
-                len(self._ordinary_columns),
-            ):
-                raise ValueError("ordinary split factory returned the wrong partition")
-            self._ordinary_split_built = True
-        return self._ordinary_split
-
     def validate_group_spans(self, groups) -> None:
         """Validate external solver metadata against immutable plan coordinates."""
         if len(groups) != len(self.group_spans) or any(
@@ -257,10 +136,6 @@ class MatrixExecutionPlan:
             for group, span in zip(groups, self.group_spans, strict=False)
         ):
             raise ValueError("group slices must be contiguous and match matrix widths")
-
-    @staticmethod
-    def _scatter_vector(target: NDArray, columns: NDArray, values: NDArray) -> None:
-        target[columns] = np.asarray(values, dtype=np.float64)
 
     def _assembly_cache(self, profile: dict | None = None, factors=None) -> _BlockWeightCache:
         """Fresh cache for one assembly over this plan, releasing single-consumer 2D histograms."""
@@ -310,9 +185,9 @@ class MatrixExecutionPlan:
         For a caller that runs several moments calls' tasks on one queue
         (``run_block_tasks``), with one cache whose pass tables take
         ``(channel, left, right)`` keys. ``weights`` must already be a finite
-        row vector. Any ordinary partition's products are formed here.
+        row vector.
         """
-        if not include_xtw and not self._ordinary_indices:
+        if not include_xtw:
             gram = np.zeros((self.p, self.p), dtype=np.float64)
             return gram, None, self._signed_gram_tasks(weights, gram, channel)
         gram, xtw, _rhs, tasks = self._moment_tasks(weights, (), include_xtw, True, None, channel)
@@ -432,7 +307,7 @@ class MatrixExecutionPlan:
         single-weight order. Blocks are formed one after another for every
         channel, and a block's shared summaries are released before the next.
         """
-        if len(weights) < 2 or self._ordinary_indices:
+        if len(weights) < 2:
             return [
                 self.moments(W, include_xtw=True, signed=True)
                 if owner is None
@@ -490,7 +365,7 @@ class MatrixExecutionPlan:
         _cache: _BlockWeightCache | None = None,
     ) -> WeightedMoments:
         """Return moments for fit-internal arrays with established domains."""
-        if _cache is None and signed and not rhs and not include_xtw and not self._ordinary_indices:
+        if _cache is None and signed and not rhs and not include_xtw:
             _profile_count(profile, "block_calls")
             return WeightedMoments(
                 gram=self._compressed_signed_gram(weights, profile=profile),
@@ -649,7 +524,7 @@ class MatrixExecutionPlan:
         _factors=None,
         row_visits: bool = False,
     ) -> WeightedMoments:
-        """Return a Gram and transpose products through one hybrid plan.
+        """Return a Gram and transpose products through one grouped block plan.
 
         The public route coerces and validates its inputs. The private route
         trusts fit-internal arrays and skips coercion plus domain scans.
@@ -665,13 +540,7 @@ class MatrixExecutionPlan:
             rhs_vectors = rhs
         _profile_count(profile, "block_calls")
 
-        if (
-            _cache is None
-            and signed
-            and not rhs_vectors
-            and not include_xtw
-            and not self._ordinary_indices
-        ):
+        if _cache is None and signed and not rhs_vectors and not include_xtw:
             return WeightedMoments(
                 gram=self._compressed_signed_gram(
                     W, profile=profile, _factors=_factors, row_visits=row_visits
@@ -687,83 +556,32 @@ class MatrixExecutionPlan:
         return WeightedMoments(gram=gram, xtw=xtw, xt_rhs=tuple(xt_rhs))
 
     def _moment_tasks(self, W, rhs_vectors, include_xtw, signed, profile, channel=None):
-        """``(gram, xtw, xt_rhs, tasks)``: the ordinary partition's products formed now, and
-        the block tasks that write every other block of :meth:`_moments_impl`'s result."""
-        ordinary_split = self._get_ordinary_split()
-        ordinary_is_full = ordinary_split is not None and len(self._ordinary_indices) == len(
-            self.group_matrices
-        )
-        gram: NDArray
-        xtw: NDArray | None
-        if ordinary_is_full:
-            gram = np.empty((0, 0), dtype=np.float64)
-            xtw = None
-            xt_rhs: list[NDArray] = []
-        else:
-            gram = np.zeros((self.p, self.p), dtype=np.float64)
-            xtw = np.zeros(self.p, dtype=np.float64) if include_xtw else None
-            xt_rhs = [np.zeros(self.p, dtype=np.float64) for _vector in rhs_vectors]
-        if ordinary_split is not None:
-            ordinary_start = perf_counter() if profile is not None else 0.0
-            tabmat_W = _tabmat_vector(W)
-            ordinary_gram = np.asarray(ordinary_split.sandwich(tabmat_W), dtype=np.float64)
-            if ordinary_is_full:
-                gram = ordinary_gram
-                xtw = (
-                    np.asarray(ordinary_split.transpose_matvec(tabmat_W), dtype=np.float64)
-                    if include_xtw
-                    else None
-                )
-                xt_rhs = [
-                    np.asarray(
-                        ordinary_split.transpose_matvec(_tabmat_vector(vector)),
-                        dtype=np.float64,
-                    )
-                    for vector in rhs_vectors
-                ]
-            else:
-                gram[np.ix_(self._ordinary_columns, self._ordinary_columns)] = ordinary_gram
-                if xtw is not None:
-                    self._scatter_vector(
-                        xtw,
-                        self._ordinary_columns,
-                        ordinary_split.transpose_matvec(tabmat_W),
-                    )
-                for target, vector in zip(xt_rhs, rhs_vectors, strict=True):
-                    self._scatter_vector(
-                        target,
-                        self._ordinary_columns,
-                        ordinary_split.transpose_matvec(_tabmat_vector(vector)),
-                    )
-            _profile_elapsed(profile, "block_tabmat_s", ordinary_start)
-            if ordinary_is_full:
-                return gram, xtw, xt_rhs, []
+        """``(gram, xtw, xt_rhs, tasks)``: allocated outputs and the block tasks that fill them."""
+        gram = np.zeros((self.p, self.p), dtype=np.float64)
+        xtw = np.zeros(self.p, dtype=np.float64) if include_xtw else None
+        xt_rhs = [np.zeros(self.p, dtype=np.float64) for _vector in rhs_vectors]
 
         tasks: list[BlockTask] = []
         for left_index, left_group in enumerate(self.group_matrices):
-            left_is_ordinary = ordinary_split is not None and self._ordinary_mask[left_index]
-            if not left_is_ordinary:
-                tasks.append(
-                    BlockTask(
-                        index=len(tasks),
-                        cost=diagonal_cost(left_group, self.n),
-                        nbytes=diagonal_bytes(left_group, self.n),
-                        run=partial(
-                            self._diagonal_task_values,
-                            left_index,
-                            W,
-                            rhs_vectors,
-                            xtw is not None,
-                            signed,
-                        ),
-                        place=partial(
-                            self._place_diagonal, left_index, gram=gram, xtw=xtw, xt_rhs=xt_rhs
-                        ),
-                    )
+            tasks.append(
+                BlockTask(
+                    index=len(tasks),
+                    cost=diagonal_cost(left_group, self.n),
+                    nbytes=diagonal_bytes(left_group, self.n),
+                    run=partial(
+                        self._diagonal_task_values,
+                        left_index,
+                        W,
+                        rhs_vectors,
+                        xtw is not None,
+                        signed,
+                    ),
+                    place=partial(
+                        self._place_diagonal, left_index, gram=gram, xtw=xtw, xt_rhs=xt_rhs
+                    ),
                 )
+            )
             for right_index in range(left_index + 1, self._n_groups):
-                if left_is_ordinary and self._ordinary_mask[right_index]:
-                    continue
                 if self._raw_zero(left_index, right_index):
                     _profile_count(profile, "block_structural_zeros")
                     continue

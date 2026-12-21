@@ -1,15 +1,16 @@
 """Cancellable background jobs for the editor app.
 
-Run CV, Final fit and Refit take one fit or many, so they
-run off the request thread, each on its own daemon thread, and the browser
+Run CV, Final fit, Refit and distribution profiling take one fit or many, so
+they run off the request thread, each on its own daemon thread, and the browser
 polls them by id. A job never holds the widget lock while it works: ``work``
 runs on state captured beforehand, and ``publish`` takes the lock itself and
 stores the result only if that state is still current. A cancel is a flag
-the work checks between steps (folds, or a Refit's places); once the work has
-returned, publication can no longer be cancelled, so a cancelled job never
-publishes anything. A job that ends without publishing, cancelled or failed,
-calls its ``unpublished`` step before its status turns terminal. A finished job evicts the finished jobs of its kind
-before it, so the runner keeps the last of each kind.
+the work checks between steps (folds, Refit's places, or profile evaluations);
+once the work has returned, publication can no longer be cancelled, so a
+cancelled job never publishes anything. A job that ends without publishing,
+cancelled or failed, calls its ``unpublished`` step before its status turns
+terminal. A finished job evicts the finished jobs of its kind before it, so the
+runner keeps the last of each kind.
 """
 
 from __future__ import annotations
@@ -83,12 +84,15 @@ class JobRunner:
         work: Callable[[JobContext], Any],
         publish: Callable[[Any], dict[str, Any]],
         unpublished: Callable[[], None] | None = None,
+        *,
+        meta: Mapping[str, Any] | None = None,
     ) -> str:
         """Run ``work`` on a new thread, then ``publish`` its value; return the job id.
 
         ``unpublished`` runs instead of a publication that never happened, on a cancel or a
-        failure, before the job's status says so. One job asked to stop keeps no other waiting;
-        two do, since each still holds its memory until it ends.
+        failure, before the job's status says so. Optional ``meta`` is stored on the job record
+        and evicted with it when a later job of the same kind finishes. One job asked to stop
+        keeps no other waiting; two do, since each still holds its memory until it ends.
         """
         with self._condition:
             if self._closed:
@@ -106,7 +110,7 @@ class JobRunner:
             job_id = f"{kind}-{self._counter}"
             flag = threading.Event()
             self._flags[job_id] = flag
-            self._jobs[job_id] = {
+            record: dict[str, Any] = {
                 "job_id": job_id,
                 "kind": kind,
                 "status": "running",
@@ -116,6 +120,9 @@ class JobRunner:
                 "started_at": time.time(),
                 "finished_at": None,
             }
+            if meta is not None:
+                record["meta"] = jsonable(dict(meta))
+            self._jobs[job_id] = record
         threading.Thread(
             target=self._run,
             args=(job_id, work, publish, flag, unpublished),

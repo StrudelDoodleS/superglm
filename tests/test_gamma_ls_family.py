@@ -13,10 +13,6 @@ import superglm.distributional.smoothing.authority as smoothing_authority
 import superglm.distributional.smoothing.loop as smoothing_loop
 import superglm.distributional.solver.chunks as chunking
 from superglm._frame import as_eager_frame
-from superglm.distributional.derivatives import (
-    transform_natural_derivatives,
-    transform_natural_information,
-)
 from superglm.distributional.families.gamma import (
     GammaInitializationError,
     GammaLikelihoodPlan,
@@ -40,6 +36,10 @@ from superglm.distributional.results.solver import (
 from superglm.distributional.smoothing.authority import (
     _endpoint_retained_kkt_relative,
     _fit_endpoint_authority_stationary,
+)
+from superglm.distributional.solver.derivatives import (
+    transform_natural_derivatives,
+    transform_natural_information,
 )
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
 from superglm.distributional.weights import (

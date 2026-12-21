@@ -34,7 +34,8 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 from scipy import special
 
-from superglm.distributional.kernels._common import blocked_rows
+from superglm._parallel import on_pool_thread, pool_workers, section_threads
+from superglm.distributional.kernels._common import PARALLEL_MIN_ROWS, blocked_rows
 from superglm.distributional.kernels._curvature_direction import compose_derivatives
 from superglm.distributional.kernels._declared import (
     gamma,
@@ -332,9 +333,20 @@ def _evaluate_shared_windows(
     data = () if weight is None else (np.asarray(weight, dtype=np.float64),)
 
     def run(pick) -> Jet:
-        at = np.arange(len(lo))[pick]
-        if block_rows is None or len(at) == 0:
+        if block_rows is None:
             return evaluate(lo[pick], hi[pick], theta[pick], *(c[pick] for c in data), **options)
+        n_pick = len(lo) if isinstance(pick, slice) and pick == slice(None) else len(lo[pick])
+        order = int(options.get("order", 0))
+        # Conservative workspace per block (near + far + combined jets + indices + quadrature).
+        item_bytes = block_rows * 8 * (16 + 14 * order)
+        blocks = -(-n_pick // block_rows) if n_pick else 0
+        if (
+            n_pick < PARALLEL_MIN_ROWS
+            or on_pool_thread()
+            or min(pool_workers(blocks, item_bytes), section_threads()) <= 1
+        ):
+            return evaluate(lo[pick], hi[pick], theta[pick], *(c[pick] for c in data), **options)
+        at = np.arange(len(lo))[pick]
         parts: dict[int, Jet] = {}
 
         def block(start: int, stop: int) -> None:
@@ -343,8 +355,10 @@ def _evaluate_shared_windows(
                 lo[rows], hi[rows], theta[rows], *(c[rows] for c in data), **options
             )
 
-        blocked_rows(block, len(at), block_rows)
+        blocked_rows(block, len(at), block_rows, item_bytes=item_bytes, long_items=True)
         ordered = [parts[start] for start in sorted(parts)]
+        if len(ordered) == 1:
+            return ordered[0]
         return tuple(
             None if jet is None else np.concatenate([part[k] for part in ordered])
             for k, jet in enumerate(ordered[0])

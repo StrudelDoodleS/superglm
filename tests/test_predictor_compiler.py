@@ -72,7 +72,6 @@ def test_feature_build_warnings_keep_the_emitting_threads_attribution() -> None:
 
 
 def _compiled_snapshot(model: SuperGLM) -> dict[str, Any]:
-    plan = model._dm.execution_plan
     return {
         "groups": tuple(
             (group.name, group.size, group.penalized, group.feature_name, group.subgroup_type)
@@ -85,15 +84,13 @@ def _compiled_snapshot(model: SuperGLM) -> dict[str, Any]:
             else tuple(suffix for suffix, _omega in matrix.omega_components)
             for matrix in model._dm.group_matrices
         ),
-        "ordinary_partition": (
-            plan._ordinary_partition_reason,
-            tuple(sorted(plan._ordinary_indices)),
-        ),
         "link": type(model._link).__name__,
     }
 
 
+@pytest.mark.pins_behaviour
 def test_scalar_dense_compilation_snapshot_preserves_weighted_offset_prediction() -> None:
+    """Pins compiled group metadata, matrix types, penalty components and predictions on dense fits."""
     n = 18
     x = np.linspace(-1.0, 1.0, n)
     z = np.linspace(0.05, 0.95, n)
@@ -138,7 +135,6 @@ def test_scalar_dense_compilation_snapshot_preserves_weighted_offset_prediction(
             "DenseGroupMatrix",
         ),
         "penalty_components": (None, None, ("null", "wiggle"), None),
-        "ordinary_partition": ("contains-compressed-group", ()),
         "link": "IdentityLink",
     }
     np.testing.assert_allclose(
@@ -170,7 +166,9 @@ def test_scalar_dense_compilation_snapshot_preserves_weighted_offset_prediction(
     )
 
 
+@pytest.mark.pins_behaviour
 def test_scalar_discrete_compilation_snapshot_preserves_prediction() -> None:
+    """Pins compiled group metadata, matrix types and predictions on discrete spline fits."""
     n = 18
     z = np.linspace(0.0, 1.0, n)
     frame = pd.DataFrame({"z": z})
@@ -193,7 +191,6 @@ def test_scalar_discrete_compilation_snapshot_preserves_prediction() -> None:
         "groups": (("z", 7, True, "z", None),),
         "matrix_types": ("DiscretizedSSPGroupMatrix",),
         "penalty_components": (None,),
-        "ordinary_partition": ("contains-compressed-group", ()),
         "link": "IdentityLink",
     }
     np.testing.assert_allclose(

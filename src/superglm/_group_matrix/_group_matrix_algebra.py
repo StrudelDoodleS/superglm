@@ -5334,6 +5334,9 @@ def _cross_gram(
     to its table and returns a zero block, and the table is contracted when
     the assembly ends.
     """
+    if gm_i.shape[1] == 0 or gm_j.shape[1] == 0:
+        return np.zeros((gm_i.shape[1], gm_j.shape[1]), dtype=np.float64)
+
     from ._group_matrix_core import OrdinaryPanelGroupMatrix
 
     add_table = getattr(cache, "_tables", None)

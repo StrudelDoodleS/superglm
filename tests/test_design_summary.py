@@ -24,7 +24,6 @@ EXPECTED_COLUMNS = [
     "representation",
     "compressed",
     "storage_rows",
-    "ordinary_tabmat_partition",
     "specialised_discrete_route",
     "route_reason",
 ]
@@ -155,12 +154,6 @@ def test_design_summary_numeric_and_categorical_is_lazy_and_read_only(monkeypatc
         n=model._dm.n,
         p=model._dm.p,
     )
-    before = (
-        model._dm._tabmat_built,
-        model._dm._mixed_bin_space_centering_plan_attempted,
-        model._dm.raw_spline_tabmat_plan_built,
-    )
-    assert before == (False, False, False)
     for matrix_type in {type(group) for group in model._dm.group_matrices}:
         monkeypatch.setattr(
             matrix_type,
@@ -169,11 +162,6 @@ def test_design_summary_numeric_and_categorical_is_lazy_and_read_only(monkeypatc
         )
 
     first = model.design_summary()
-    after = (
-        model._dm._tabmat_built,
-        model._dm._mixed_bin_space_centering_plan_attempted,
-        model._dm.raw_spline_tabmat_plan_built,
-    )
     second = model.design_summary()
 
     assert first is not second
@@ -184,10 +172,8 @@ def test_design_summary_numeric_and_categorical_is_lazy_and_read_only(monkeypatc
     assert first["representation"].tolist() == ["dense", "categorical-codes"]
     assert first["compressed"].tolist() == [False, False]
     assert first["storage_rows"].tolist() == [len(X), len(X)]
-    assert first["ordinary_tabmat_partition"].tolist() == [False, False]
     assert first["specialised_discrete_route"].tolist() == [None, None]
-    assert first["route_reason"].tolist() == ["categorical-layout", "categorical-layout"]
-    assert after == before
+    assert first["route_reason"].tolist() == ["grouped-block-assembly", "grouped-block-assembly"]
 
 
 @pytest.mark.parametrize(
@@ -208,11 +194,6 @@ def test_design_summary_reports_specialised_storage_without_materializing(case, 
         if type(group) is matrix_type
     ]
     assert matching
-    before = (
-        model._dm._tabmat_built,
-        model._dm._mixed_bin_space_centering_plan_attempted,
-        model._dm.raw_spline_tabmat_plan_built,
-    )
     monkeypatch.setattr(
         matrix_type,
         "toarray",
@@ -221,13 +202,7 @@ def test_design_summary_reports_specialised_storage_without_materializing(case, 
 
     summary = model.design_summary()
 
-    after = (
-        model._dm._tabmat_built,
-        model._dm._mixed_bin_space_centering_plan_attempted,
-        model._dm.raw_spline_tabmat_plan_built,
-    )
     assert summary.columns.tolist() == EXPECTED_COLUMNS
-    assert after == before
     for index, group in matching:
         row = summary.iloc[index]
         assert row["solver_start"] == model._groups[index].start
@@ -236,7 +211,6 @@ def test_design_summary_reports_specialised_storage_without_materializing(case, 
         assert row["representation"] == representation
         assert bool(row["compressed"]) is compressed
         assert row["storage_rows"] == _expected_storage_rows(group)
-        assert not bool(row["ordinary_tabmat_partition"])
         assert row["specialised_discrete_route"] == discrete_route
         expected_reason = (
             "contains-compressed-group" if compressed else "specialised-group-representation"
@@ -279,7 +253,6 @@ def test_design_summary_describes_factor_smooth_terms(discrete, monkeypatch):
     matrix = model._dm.group_matrices[index]
     assert summary.columns.tolist() == EXPECTED_COLUMNS
     assert row["n_columns"] == model._groups[index].size
-    assert not bool(row["ordinary_tabmat_partition"])
     if discrete:
         assert row["representation"] == "discretized-factor-smooth"
         assert bool(row["compressed"])

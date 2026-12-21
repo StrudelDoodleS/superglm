@@ -511,9 +511,6 @@ class SuperLSS:
 
     # The keywords of the last fit() or fit_reml() call; see `rebuild.fit_settings`.
     _fit_settings: Mapping[str, Any] | None = None
-    # The ``SmoothingIdentificationWarning`` message of the fit ``_fit`` last published,
-    # until ``fit_reml`` warns it.
-    _smoothing_identification_note: str | None = None
 
     def __init__(
         self,
@@ -662,6 +659,7 @@ class SuperLSS:
         solver_config: DenseSolverConfig,
         efs_config: DistributionalEFSConfig | None,
         retain_rows: bool,
+        settings: Mapping[str, Any],
         phase_recorder: FitPhaseRecorder | None = None,
         truncation: BoundPair = None,
         censored: CensoredRows = None,
@@ -701,17 +699,20 @@ class SuperLSS:
                 _input_positions=positions,
             )
         phase_snapshot = window.snapshot()
-        self._model = candidate
-        # Only a smoothing search can miss the smoothing; ``fit_reml`` warns this note.
+        # Only a smoothing search can miss the smoothing; warned below after install.
         counts = (
             None if efs_config is None else smoothing_identification_counts(candidate.fit_state)
         )
-        self._smoothing_identification_note = (
-            None if counts is None else smoothing_identification_note(*counts)
-        )
-        self._fit_phase_snapshot = phase_snapshot
+        identification_note = None if counts is None else smoothing_identification_note(*counts)
         # Positional selection owns the retained rows and preserves pandas indices.
-        self._training_frame = as_eager_frame(X).take_rows(positions[0])
+        training_frame = as_eager_frame(X).take_rows(positions[0])
+        # Install all fitted state together before any warning is raised, so a
+        # warning turned into an error leaves the fit, its settings, its phase
+        # snapshot and its training frame agreeing.
+        self._model = candidate
+        self._fit_phase_snapshot = phase_snapshot
+        self._training_frame = training_frame
+        self._fit_settings = settings
         # A fit whose final curvature fell back, or whose size has rows at the
         # Poisson limit it cannot estimate, records why in result_.warnings and
         # warns the same text, whichever method fitted it.
@@ -750,6 +751,12 @@ class SuperLSS:
             )
             if bounds is not None:
                 warnings.warn(bounds, ConvergenceWarning, stacklevel=3)
+        # Only on a fit the caller receives: a discarded fit (``_discarded_fit``)
+        # or a fold scored and dropped (``_scored_only``) has no reader for it.
+        if identification_note is not None and not (
+            getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
+        ):
+            warn_caller(identification_note, SmoothingIdentificationWarning)
         return self
 
     def fit(
@@ -827,7 +834,7 @@ class SuperLSS:
         """
         with fit_record(self, "fit", locals()):
             settings = fit_settings("fit", locals())
-            fitted = self._fit(
+            return self._fit(
                 X,
                 y,
                 sample_weight=sample_weight,
@@ -839,11 +846,10 @@ class SuperLSS:
                 ),
                 efs_config=None,
                 retain_rows=retain_rows,
+                settings=settings,
                 truncation=truncation,
                 censored=censored,
             )
-            self._fit_settings = settings
-            return fitted
 
     def fit_reml(
         self,
@@ -1008,7 +1014,7 @@ class SuperLSS:
             ):
                 raise ValueError("initial_lambda must be None or a finite positive number")
             settings = fit_settings("fit_reml", locals())
-            fitted = self._fit(
+            return self._fit(
                 X,
                 y,
                 sample_weight=sample_weight,
@@ -1043,21 +1049,11 @@ class SuperLSS:
                     outer=outer,
                 ),
                 retain_rows=retain_rows,
+                settings=settings,
                 phase_recorder=phase_recorder,
                 truncation=truncation,
                 censored=censored,
             )
-            self._fit_settings = settings
-            # After the settings, so a warning raised as an error leaves the fit and its
-            # refit settings agreeing. Only on a fit the caller receives: a discarded fit
-            # (``_discarded_fit``) or a fold scored and dropped (``_scored_only``) has no
-            # reader for it.
-            note, self._smoothing_identification_note = self._smoothing_identification_note, None
-            if note is not None and not (
-                getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
-            ):
-                warn_caller(note, SmoothingIdentificationWarning)
-            return fitted
 
     def _clone_with_replaced_terms(self, replacements: Mapping[str, Any]) -> SuperLSS:
         """An unfitted copy with the terms keyed ``"<parameter>:<term>"`` replaced.

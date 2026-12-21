@@ -227,3 +227,106 @@ def test_sz_wiggle_and_null_penalty_log_pseudo_determinant(lambdas) -> None:
     assert abs(evaluation.logdet - reference) <= evaluation.logdet_error + rounding
     assert evaluation.gradient["x:group:sz:wiggle"] == (n_levels - 1) * 4
     assert evaluation.gradient["x:group:sz:null"] == (n_levels - 1) * 2 * (lam_n > 0.0)
+
+
+def test_dense_hessian_factor_sz_traces_stay_compact_and_match_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compact sum-to-zero traces avoid materialising ``(C'C) kron W`` and preserve range."""
+    from dataclasses import replace
+
+    from superglm.solvers import hessian_factor
+    from superglm.types import PenaltyComponent
+
+    gm, _group, wiggle, components = _sz_penalty_fixture()
+    offset = 2
+    width = gm.shape[1]
+    total = offset + width + 3
+    rng = np.random.default_rng(2083)
+    # Asymmetric local penalty and asymmetric inverse verify transpose orientation in both traces.
+    asym_local = wiggle + rng.normal(scale=0.1, size=wiggle.shape)
+    component = replace(components[0], group_sl=slice(offset, offset + width), omega_ssp=asym_local)
+    full_omega = np.zeros((total, total), dtype=np.float64)
+    full_omega[offset : offset + width, offset : offset + width] = _dense_oracle(gm, asym_local)
+    dense_omega = rng.normal(size=(offset, offset))
+    dense = PenaltyComponent(
+        name="dense",
+        group_name="dense",
+        group_index=1,
+        group_sl=slice(0, offset),
+        omega_raw=dense_omega,
+        omega_ssp=dense_omega,
+        penalty_kind="dense",
+    )
+    full_dense = np.zeros((total, total), dtype=np.float64)
+    full_dense[0:offset, 0:offset] = dense_omega
+    inverse = rng.normal(size=(total, total))
+
+    def forbid(*_args, **_kwargs):
+        raise AssertionError("compact sum-to-zero trace must not materialise dense penalty blocks")
+
+    monkeypatch.setattr(hessian_factor, "_component_omega", forbid)
+    monkeypatch.setattr(hessian_factor, "_expanded_component_omega", forbid)
+    monkeypatch.setattr(hessian_factor, "sum_to_zero_penalty", forbid)
+
+    expected_trace = float(np.trace(inverse @ full_omega))
+    expected_cross = float(1.3 * 0.7 * np.trace(inverse @ full_omega @ inverse @ full_omega))
+    expected_rect = float(1.3 * 0.7 * np.trace(inverse @ full_omega @ inverse @ full_dense))
+    for order_inv in (inverse, np.asfortranarray(inverse)):
+        factor = DenseHessianFactor(inverse=order_inv, log_det=0.0)
+        assert factor.trace_inverse_penalty(component) == pytest.approx(expected_trace, rel=1e-12)
+        assert factor.penalty_cross_trace(component, component, 1.3, 0.7) == pytest.approx(
+            expected_cross, rel=1e-12
+        )
+        assert factor.penalty_cross_trace(component, dense, 1.3, 0.7) == pytest.approx(
+            expected_rect, rel=1e-12
+        )
+    assert penalty_component_trace(
+        replace(components[0], omega_ssp=asym_local),
+        inverse[offset : offset + width, offset : offset + width],
+        gm,
+    ) == pytest.approx(expected_trace, rel=1e-12)
+
+    # Unpenalised huge directions do not overflow across levels before multiplying by zero.
+    huge_inv = np.diag([1.0, 2.0**1022] * 4)
+    huge_omega = np.diag([1.0, 0.0])
+    huge_sz = PenaltyComponent(
+        name="huge_sz",
+        group_name="huge_sz",
+        group_index=0,
+        group_sl=slice(0, 8),
+        omega_raw=huge_omega,
+        omega_ssp=huge_omega,
+        penalty_kind="sum_to_zero",
+        repeat_count=5,
+        block_width=2,
+    )
+    assert DenseHessianFactor(inverse=huge_inv, log_det=0.0).trace_inverse_penalty(
+        huge_sz
+    ) == pytest.approx(8.0, rel=1e-12)
+
+    # Sum-to-zero right product applies contrast sum before W to avoid premature underflow.
+    sub_inv = np.array([[1.0, 2.0**-475], [2.0**-475, 2.0**-949]], dtype=np.float64)
+    sub_sz = PenaltyComponent(
+        name="sub_sz",
+        group_name="sub_sz",
+        group_index=0,
+        group_sl=slice(0, 1),
+        omega_raw=np.array([[2.0**-600]]),
+        omega_ssp=np.array([[2.0**-600]]),
+        penalty_kind="sum_to_zero",
+        repeat_count=2,
+        block_width=1,
+    )
+    sub_dense = PenaltyComponent(
+        name="sub_dense",
+        group_name="sub_dense",
+        group_index=1,
+        group_sl=slice(1, 2),
+        omega_raw=np.array([[2.0**949]]),
+        omega_ssp=np.array([[2.0**949]]),
+        penalty_kind="dense",
+    )
+    assert DenseHessianFactor(inverse=sub_inv, log_det=0.0).penalty_cross_trace(
+        sub_sz, sub_dense, 2.0**598, 0.5
+    ) == pytest.approx(0.125, rel=1e-12)

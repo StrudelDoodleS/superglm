@@ -9,7 +9,7 @@ import pytest
 from tests._lss_editor_fixtures import lognormal_case, open_case
 from tests.editor._chart_layout import wait_for_chart_to_fit
 
-from superglm import Categorical, OrderedCategorical, Spline, SuperGLM
+from superglm import Categorical, NegativeBinomial, OrderedCategorical, Spline, SuperGLM
 from superglm.editor import EditorSession
 from superglm.editor import widget as widget_module
 
@@ -53,7 +53,12 @@ def _browser_rows():
     return rng, frame, eta, age_band_levels
 
 
-def _browser_model(family: str, frame: pd.DataFrame, y: np.ndarray, age_band_levels) -> SuperGLM:
+def _browser_model(
+    family: str | NegativeBinomial,
+    frame: pd.DataFrame,
+    y: np.ndarray,
+    age_band_levels,
+) -> SuperGLM:
     model = SuperGLM(
         family=family,
         selection_penalty=0.0,
@@ -97,6 +102,16 @@ def editor_identity_model() -> SuperGLM:
     rng, frame, eta, age_band_levels = _browser_rows()
     y = 1000.0 * eta + rng.normal(0.0, 20.0, len(frame))
     return _browser_model("gaussian", frame, y, age_band_levels)
+
+
+@pytest.fixture(scope="session")
+def editor_nb2_model() -> SuperGLM:
+    """The same book fitted as an NB2 model so the summary offers theta profiling."""
+    rng, frame, eta, age_band_levels = _browser_rows()
+    theta = 2.0
+    mu = np.exp(eta)
+    y = rng.negative_binomial(theta, theta / (theta + mu)).astype(np.float64)
+    return _browser_model(NegativeBinomial(theta=theta), frame, y, age_band_levels)
 
 
 @pytest.fixture(autouse=True)

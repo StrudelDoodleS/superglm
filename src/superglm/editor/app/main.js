@@ -90,10 +90,19 @@ import {
 import { freeLevelsShown, specialActions } from "./specials.js";
 import { unsmoothedEntry, unsmoothedToggle, withUnsmoothed } from "./unsmoothed.js";
 import { CLICK_SLOP, bindInteractions } from "./interactions.js";
-import { previewEta } from "./distribution/preview.js";
 import {
   withRiskAdded, withRiskRemoved, withRiskSelected, withRiskValue, withRiskValues
 } from "./state/risk.js";
+import {
+  evidenceDisplay,
+  selectMetricsDisplay,
+  selectReportDisplay,
+  selectSummaryDisplay
+} from "./state/evidence_display.js";
+import {
+  createDistributionController,
+  sameDistributionRequest
+} from "./views/distribution_controller.js";
 import { createRiskController } from "./views/risk_controller.js";
 import { defaultRiskLine, renderRiskPanel, riskPlotsHost } from "./views/risk_panel.js";
 import { bindAppBar, renderAppBar, revertAvailable } from "./views/app_bar.js";
@@ -172,19 +181,12 @@ import {
   bindSummaryFilter,
   bindSummarySearch,
   bindSummarySections,
-  isSpliceSummary,
   renderSummaryFilter,
   spliceSummaryMarkup,
   waitingCounts
 } from "./views/summary_view.js";
 import { mountThemeSwitch } from "./views/theme.js";
 import {
-  DISTRIBUTION_FAILED,
-  DISTRIBUTION_LOADING,
-  DISTRIBUTION_SUPERSEDED,
-  DISTRIBUTION_UNDRAWABLE,
-  defaultLineState,
-  distributionFailure,
   renderDistributionMessage,
   renderDistributionPanel
 } from "./views/distribution_panel.js";
@@ -735,22 +737,16 @@ new ResizeObserver(redrawChartToFit).observe(svg);
 
 // The distribution panel is drawn at its own width, and its fan's colours are
 // read from the theme, so a new width or theme redraws it.
-let distributionWidth = 0;
 new ResizeObserver(() => {
-  if (distributionPanel.clientWidth === distributionWidth) return;
-  distributionWidth = distributionPanel.clientWidth;
-  renderDistribution();
+  distributionController.setWidth(distributionPanel.clientWidth);
 }).observe(distributionPanel);
-new MutationObserver(renderDistribution).observe(document.documentElement, {
+new MutationObserver(() => distributionController.render()).observe(document.documentElement, {
   attributes: true,
   attributeFilter: ["data-theme"]
 });
 // In view once more of the panel shows than the controls at the column's foot.
 new IntersectionObserver(([entry]) => {
-  distributionInView = entry.isIntersecting;
-  if (!distributionInView) return;
-  if (distributionRequestDue) refreshDistribution(selectDistributionRequest(store.getState()));
-  else if (distributionStale) scheduleDistributionRender();
+  distributionController.setInView(entry.isIntersecting);
 }, { root: plotColumn, rootMargin: "0px 0px -60px 0px" }).observe(distributionPanel);
 
 // The toolbar's rows change with its width and its fonts, not with where the
@@ -957,6 +953,18 @@ function selectSummaryMarks(state) {
   return JSON.stringify([edited, waitingCounts(snapshot.pending ?? [])]);
 }
 
+function focusBusyAnnouncement() {
+  if (!appBusyActive) return;
+  if (profileDialog && appBusyOpener && profileDialog.contains(appBusyOpener)) {
+    const parameter = profileDialog.dataset.parameter || "tweedie_p";
+    const opener = parameter === "nb2_theta" ? reprofileNb2 : reprofileTweedie;
+    if (opener) appBusyOpener = opener;
+  }
+  if (appBusyAnnouncement) {
+    appBusyAnnouncement.focus({ preventScroll: true });
+  }
+}
+
 if (profileDialogClose && profileDialog) {
   profileDialogClose.addEventListener("click", () => {
     if (typeof profileDialog.close === "function") {
@@ -964,18 +972,65 @@ if (profileDialogClose && profileDialog) {
     } else {
       profileDialog.removeAttribute("open");
     }
+    focusBusyAnnouncement();
   });
+}
+if (profileDialog) {
+  profileDialog.addEventListener("close", focusBusyAnnouncement);
 }
 
 async function runProfileFromDialog() {
-  if (!profileDialog) return;
+  if (!profileDialog || editorOccupied()) return;
   const parameter = profileDialog.dataset.parameter || "tweedie_p";
+  const label = parameter === "nb2_theta" ? "NB2 theta" : "Tweedie p";
   stopContributionBuild();
-  summarySource.value = "selected";
-  await runDistributionProfile(summaryNodes(), parameter, async () => {
-    const snapshot = await actions.initialize();
-    scheduleVisibleEvidence(snapshot.model_revision, { immediate: true });
-  });
+  let acceptedSnapshot = null;
+  let uncertainMessage = null;
+  const previousRevision = store.getState().remote.snapshot?.model_revision ?? -1;
+  // The profile holds Python's lock for the whole search, so hold the editor as a refit
+  // does: closing the dialog mid-run leaves the busy overlay up and blocks other changes.
+  const result = await actions.holdEditor(
+    {
+      name: `Profiling ${label}`,
+      detail: `Re-estimating ${label} on the current model`
+    },
+    async () => {
+      summarySource.value = "selected";
+      const payload = await runDistributionProfile(
+        summaryNodes(),
+        parameter,
+        async () => {},
+        {
+          onUncertain: async (error) => {
+            uncertainMessage = error instanceof Error
+              ? error.message
+              : "Profile status was lost.";
+            acceptedSnapshot = await actions.initialize();
+          }
+        }
+      );
+      if (payload) {
+        acceptedSnapshot = await actions.initialize();
+      }
+      return payload;
+    }
+  );
+  if (result.ok && acceptedSnapshot) {
+    if (acceptedSnapshot.notice) {
+      actions.showNotice(acceptedSnapshot.notice);
+    } else if (uncertainMessage) {
+      actions.showNotice(
+        acceptedSnapshot.model_revision !== previousRevision
+          ? `${uncertainMessage} Reloaded the updated model state.`
+          : `${uncertainMessage} Reconciled with Python.`
+      );
+    }
+    if (acceptedSnapshot.model_revision !== previousRevision || result.value) {
+      scheduleVisibleEvidence(acceptedSnapshot.model_revision, { immediate: true });
+    }
+  } else if (!result.ok && !result.skipped) {
+    actions.showNotice(result.error.message);
+  }
 }
 
 async function saveBlobToFile(blob, filename, fileType) {
@@ -1595,14 +1650,16 @@ function renderCheckPanel() {
   } else {
     checkUpdate.hidden = true;
     checkProgress.hidden = true;
-    renderEvidenceFreshness(evidence, {
-      statusNode: checkFreshness,
-      retryButton: checkRetry,
-      loading: "Loading check...",
-      updating: "Updating check...",
-      stale: "Check may be stale.",
-      error: CHECK_UNANSWERED
-    });
+    applyEvidenceFreshness(
+      evidenceDisplay(evidence, {
+        loading: "Loading check...",
+        updating: "Updating check...",
+        stale: "Check may be stale.",
+        error: CHECK_UNANSWERED
+      }),
+      checkFreshness,
+      checkRetry
+    );
   }
   readingGuide.sync();
   // Everything around the frame is written before the frame is measured, so the plot is drawn
@@ -1682,7 +1739,7 @@ function renderChartWorkspace() {
   );
   renderKnotStatusLine();
   placeTermViewToggleOnChange();
-  renderDistribution();
+  distributionController.render();
 }
 
 // An interaction is looked at, never edited: the tools that edit are off with this sentence.
@@ -1842,30 +1899,24 @@ async function refreshRatingTable({ table, term, revision }) {
   if (sequence === ratingTableSequence) renderRatingTable(ratingTableFrame, model);
 }
 
-// The distribution panel, SuperLSS sessions only: the last payload drawn and
-// the line on it, which the panel's controls change and which carries over
-// from one feature to the next.
-let distributionPayload = null;
-let distributionLine = null;
-let distributionSequence = 0;
-let distributionFrame = 0;
-// The request key the drawn payload answered. While a curve is dragged the panel draws the
-// predictors the drag implies, computed in the browser, and only against a payload that answers
-// the current key: a drag that starts while a refetch is due leaves the panel as it is. The
-// commit's new key refetches the panel once and that reply replaces the preview; a drag that
-// ends with the key unchanged goes back to the payload's edited predictors.
-let distributionPayloadRequest = null;
-let distributionPreview = null;
-let distributionDrawn = null;
-// Whether the panel still shows that drawing: a request's message, put over it, is not it.
-let distributionShown = false;
-let distributionStale = false;
-let distributionInView = false;
-// Each feature's reply for the model and chart in force, so going back to a feature
-// asks again only after an edit. Below the fold the request waits to be scrolled to.
-const distributionReplies = new Map();
-let distributionRepliesFor = "";
-let distributionRequestDue = false;
+// The distribution panel, SuperLSS and splice sessions: the controller owns the
+// request lifecycle, reply cache, drag preview, below-the-fold deferral and the
+// shared line that the Explain tab reads too.
+const distributionController = createDistributionController({
+  client: editorClient,
+  setVisible(shown) {
+    plotColumn.classList.toggle("has-distribution", shown);
+    distributionPanel.hidden = !shown;
+  },
+  renderPanel(panel, line, handlers, etaSet, width) {
+    renderDistributionPanel(distributionPanel, panel, line, handlers, etaSet, width);
+  },
+  renderMessage(message, onRetry) {
+    renderDistributionMessage(distributionPanel, message, onRetry);
+  },
+  getTheme: () => document.documentElement.getAttribute("data-theme"),
+  onLineChange: () => scheduleRiskRender()
+});
 
 // The editor state of a SuperLSS session lists the tools it does not offer; a
 // SuperGLM state has no such list.
@@ -1882,89 +1933,6 @@ function selectDistributionRequest(state) {
     revision: selectModelRevision(state)
   };
 }
-
-function sameDistributionRequest(next, previous) {
-  return next.lss === previous.lss &&
-    next.term === previous.term &&
-    next.generation === previous.generation &&
-    next.revision === previous.revision;
-}
-
-// One request per feature and chart generation; a reply that a newer request
-// has overtaken is dropped. A server refusal shows its own message, which says
-// what to change. A superseded reply or a failure to answer shows a message
-// with Retry, as the evidence panels do, and Retry asks again for the
-// feature in view.
-async function refreshDistribution(request) {
-  const { lss, term, revision } = request;
-  // An interaction shown names no term, and has no distribution of its own.
-  const shown = lss && Boolean(term);
-  plotColumn.classList.toggle("has-distribution", shown);
-  distributionPanel.hidden = !shown;
-  if (!shown || revision < 0) return;
-  const sequence = ++distributionSequence;
-  const repliesFor = `${request.generation}:${revision}`;
-  if (repliesFor !== distributionRepliesFor) {
-    distributionReplies.clear();
-    distributionRepliesFor = repliesFor;
-  }
-  // The first draw gives the column its height, so it does not wait.
-  distributionRequestDue = distributionDrawn !== null && !distributionInView;
-  if (distributionRequestDue) return;
-  let response = distributionReplies.get(term) ?? null;
-  let failure = null;
-  if (!response) {
-    if (!distributionPayload) showDistributionMessage(DISTRIBUTION_LOADING);
-    try {
-      response = await editorClient.distribution(term);
-    } catch (error) {
-      failure = distributionFailure(error);
-    }
-    if (sequence !== distributionSequence) return;
-    if (response && response.status !== "superseded") distributionReplies.set(term, response);
-  }
-  distributionPreview = null;
-  if (!failure && response?.status === "superseded") {
-    failure = { message: DISTRIBUTION_SUPERSEDED, retry: true };
-  }
-  if (!failure && !response) failure = { message: DISTRIBUTION_FAILED, retry: true };
-  if (failure) {
-    distributionPayload = null;
-    showDistributionMessage(failure.message, failure.retry ? retryDistribution : null);
-    return;
-  }
-  distributionPayload = response;
-  distributionPayloadRequest = request;
-  distributionLine ??= defaultLineState(response);
-  renderDistribution();
-}
-
-// A request's message takes the drawing's place, so the same inputs draw again after it.
-function showDistributionMessage(message, onRetry = null) {
-  distributionShown = false;
-  renderDistributionMessage(distributionPanel, message, onRetry);
-}
-
-function retryDistribution() {
-  refreshDistribution(selectDistributionRequest(store.getState()));
-}
-
-// One panel draw per animation frame, however many changes arrive in it.
-function scheduleDistributionRender() {
-  if (distributionFrame) return;
-  distributionFrame = requestAnimationFrame(() => {
-    distributionFrame = 0;
-    renderDistribution();
-  });
-}
-
-const distributionHandlers = {
-  onChange(next) {
-    distributionLine = next;
-    scheduleDistributionRender();
-    scheduleRiskRender();
-  }
-};
 
 // The Explain tab, SuperLSS sessions only: the whole distribution of each risk held. The store
 // holds the risks; the controller asks for them and holds what is drawn; the tab and the
@@ -2032,7 +2000,7 @@ const riskHandlers = {
     if (values) patchRisks(withRiskValues(store.getState().view.risks, id, values));
     else actions.showNotice("A row could not be read from the book: the editor's server did not answer. Try again.");
   },
-  onLine: (next) => distributionHandlers.onChange(next),
+  onLine: (next) => distributionController.setLine(next),
   onRetry: () => riskController.retry()
 };
 
@@ -2041,14 +2009,16 @@ function renderRisk() {
   const want = selectRiskWant(store.getState());
   if (!want.active) return;
   const view = riskController.view();
-  if (view.reply) distributionLine ??= defaultRiskLine(view.reply);
+  if (view.reply && distributionController.line() === null) {
+    distributionController.seedLine(defaultRiskLine(view.reply));
+  }
   try {
     renderRiskPanel(
       riskPanel,
       {
         ...view,
         profiles: want.profiles,
-        line: distributionLine ?? { mode: "amount", value: 1e4, style: "percent" },
+        line: distributionController.line() ?? { mode: "amount", value: 1e4, style: "percent" },
         ...riskSize
       },
       riskHandlers
@@ -2071,59 +2041,12 @@ function previewDistribution(key, dragged) {
   const state = store.getState();
   const committed = state.remote.snapshot?.terms?.[key];
   if (!committed) return;
-  if (distributionPanel.hidden || !distributionPayload || !distributionInView) return;
-  if (!sameDistributionRequest(selectDistributionRequest(state), distributionPayloadRequest)) return;
-  distributionPreview = previewEta(distributionPayload, key, committed, dragged);
-  scheduleDistributionRender();
+  distributionController.preview(selectDistributionRequest(state), key, committed, dragged);
 }
 
 function endDistributionPreview(cleared) {
-  if (!cleared || !distributionPreview) return;
-  const request = selectDistributionRequest(store.getState());
-  if (!sameDistributionRequest(request, distributionPayloadRequest)) return;
-  distributionPreview = null;
-  renderDistribution();
-}
-
-// The panel draws inside the chart's render and the store's notify loop, so
-// nothing it throws may escape: it shows the panel's own message instead.
-function renderDistribution() {
-  if (distributionPanel.hidden || !distributionPayload || !distributionLine) return;
-  const inputs = [
-    distributionPayload,
-    distributionLine,
-    distributionPreview,
-    distributionWidth,
-    document.documentElement.getAttribute("data-theme")
-  ];
-  // The same inputs draw the same panel, whatever else made the workspace render.
-  if (
-    distributionShown && distributionDrawn &&
-    inputs.every((input, i) => input === distributionDrawn[i])
-  ) {
-    return;
-  }
-  // Below the fold it waits until it is scrolled to. The first draw gives the column its height.
-  if (distributionDrawn && !distributionInView) {
-    distributionStale = true;
-    return;
-  }
-  distributionDrawn = inputs;
-  distributionShown = true;
-  distributionStale = false;
-  try {
-    renderDistributionPanel(
-      distributionPanel,
-      distributionPayload,
-      distributionLine,
-      distributionHandlers,
-      distributionPreview ?? "edited",
-      distributionWidth
-    );
-  } catch (error) {
-    console.error(error);
-    renderDistributionMessage(distributionPanel, DISTRIBUTION_UNDRAWABLE);
-  }
+  if (!cleared) return;
+  distributionController.endPreview(selectDistributionRequest(store.getState()));
 }
 
 function renderChartOnly() {
@@ -2465,21 +2388,14 @@ function renderMetricsEvidence(evidence) {
     renderToolOff(off, metricGrid, metricFreshness, metricRetry, "metric-pending");
     return;
   }
-  const busy = evidence.status === "updating";
-  metricGrid.setAttribute("aria-busy", busy ? "true" : "false");
-  metricGrid.dataset.freshness = evidence.status;
-  renderMetricGrid(evidence.payload, { metricGrid, metricSelect });
-  if ((evidence.status === "error" || evidence.status === "stale") && evidence.payload === null) {
-    metricGrid.textContent = evidence.error || "Metric unavailable.";
+  const display = selectMetricsDisplay(evidence);
+  metricGrid.setAttribute("aria-busy", display.busy ? "true" : "false");
+  metricGrid.dataset.freshness = display.freshness;
+  renderMetricGrid(display.payload, { metricGrid, metricSelect });
+  if (display.emptyMessage !== null) {
+    metricGrid.textContent = display.emptyMessage;
   }
-  renderEvidenceFreshness(evidence, {
-    statusNode: metricFreshness,
-    retryButton: metricRetry,
-    loading: "Loading metrics...",
-    updating: "Updating metrics...",
-    stale: "Metrics may be stale.",
-    error: "Metrics unavailable."
-  });
+  applyEvidenceFreshness(display, metricFreshness, metricRetry);
 }
 
 // The evidence of the report on screen, or null on a view that is not a report.
@@ -2489,34 +2405,21 @@ function openReportEvidence(state) {
 }
 
 function renderReportEvidence(evidence, activeView) {
-  const busy = evidence.status === "updating";
-  reportFrame.setAttribute("aria-busy", busy ? "true" : "false");
-  reportFrame.dataset.freshness = evidence.status;
+  const display = selectReportDisplay(evidence, activeView);
+  reportFrame.setAttribute("aria-busy", display.busy ? "true" : "false");
+  reportFrame.dataset.freshness = display.freshness;
   if (!isReportView(activeView)) return;
   const title = assessEntry(activeView)?.label ?? "";
-  const payloadMatchesView = evidence.payload !== null && evidence.payload.report === activeView;
-  if (payloadMatchesView) {
-    renderReport(evidence.payload, { reportTitle, reportStatus, reportFrame, title }, cvTab, diagnoseTab);
+  if (display.payload !== null) {
+    renderReport(display.payload, { reportTitle, reportStatus, reportFrame, title }, cvTab, diagnoseTab);
   } else {
     reportTitle.textContent = title;
     reportFrame.innerHTML = "";
+    if (display.reportStatusText !== null) {
+      reportStatus.textContent = display.reportStatusText;
+    }
   }
-  if (!payloadMatchesView && evidence.status !== "error" && evidence.status !== "stale") {
-    reportStatus.textContent = "Loading report...";
-  }
-  renderEvidenceFreshness(evidence, {
-    statusNode: reportFreshness,
-    retryButton: reportRetry,
-    loading: "Loading report...",
-    updating: "Updating report...",
-    stale: "Report may be stale.",
-    error: "Report unavailable."
-  });
-  // Before this tab's first report arrives, "Loading report..." above says it once; "Updating"
-  // belongs to a report on screen.
-  if (reportFreshness && !payloadMatchesView && (evidence.status === "updating" || evidence.status === "idle")) {
-    reportFreshness.textContent = "";
-  }
+  applyEvidenceFreshness(display, reportFreshness, reportRetry);
 }
 
 function renderSummaryEvidence(evidence, previous = null) {
@@ -2526,59 +2429,31 @@ function renderSummaryEvidence(evidence, previous = null) {
     return;
   }
   const state = store.getState();
-  const revision = state.remote.snapshot?.model_revision;
-  const evidenceMatchesRevision = evidence.revision === revision;
-  const retainedPayloadIsFromPriorRevision = evidence.status === "updating" &&
-    previous !== null && previous.revision !== evidence.revision;
-  // A splice's summary has no coefficient rows, so no level display to match.
-  const payloadMatchesLevelDisplay = evidence.payload === null || isSpliceSummary(evidence.payload) ||
-    (evidence.payload.level_display || "expanded") === selectSummaryLevelDisplay(state);
-  const payload = evidenceMatchesRevision &&
-    !retainedPayloadIsFromPriorRevision &&
-    payloadMatchesLevelDisplay
-    ? evidence.payload
-    : null;
-  const retainedPayloadIsFromOtherLevelDisplay = evidenceMatchesRevision &&
-    !retainedPayloadIsFromPriorRevision &&
-    evidence.status === "updating" &&
-    evidence.payload !== null &&
-    !payloadMatchesLevelDisplay;
-  const effectiveEvidence = !evidenceMatchesRevision
-    ? { ...evidence, status: "stale", error: null }
-    : retainedPayloadIsFromOtherLevelDisplay
-      ? { ...evidence, status: "updating", error: null }
-      : evidence;
-  summaryFrame.setAttribute(
-    "aria-busy",
-    effectiveEvidence.status === "updating" ? "true" : "false"
-  );
-  summaryFrame.dataset.freshness = effectiveEvidence.status;
-  if (payload !== null && isSpliceSummary(payload)) {
-    renderSpliceSummary(payload);
-  } else if (payload !== null) {
-    renderSummary(payload, summaryNodes());
-  } else if (retainedPayloadIsFromOtherLevelDisplay) {
+  const display = selectSummaryDisplay(evidence, {
+    revision: state.remote.snapshot?.model_revision,
+    levelDisplay: selectSummaryLevelDisplay(state),
+    previous
+  });
+  summaryFrame.setAttribute("aria-busy", display.busy ? "true" : "false");
+  summaryFrame.dataset.freshness = display.freshness;
+  if (display.bodyAction === "render_splice") {
+    renderSpliceSummary(display.payload);
+  } else if (display.bodyAction === "render_summary") {
+    renderSummary(display.payload, summaryNodes());
+  } else if (display.bodyAction === "clear_for_level_display") {
     summaryFrame.innerHTML = "";
-    summaryStatus.textContent = "Updating summary...";
   } else if (spliceSummaryPayload !== null) {
     // The splice summary held on screen while its answer is out of date: its
     // share arrow is redrawn for the model now in force, never left saying "now".
     renderSpliceSummary(spliceSummaryPayload);
-  } else if (
-    summaryFrame.innerHTML.trim().length === 0 &&
-    (effectiveEvidence.status === "error" || effectiveEvidence.status === "stale")
-  ) {
-    summaryStatus.textContent = effectiveEvidence.error || "Summary unavailable.";
   }
+  const emptyFrame = summaryFrame.innerHTML.trim().length === 0;
   const summaryLabel = summaryStatus.textContent || "Summary";
-  renderEvidenceFreshness(effectiveEvidence, {
-    statusNode: summaryStatus,
-    retryButton: summaryRetry,
-    loading: "Loading summary...",
-    updating: `${summaryLabel} · Updating...`,
-    stale: `${summaryLabel} · Summary may be stale.`,
-    error: "Summary unavailable."
-  });
+  applyEvidenceFreshness(
+    { ...display, statusText: display.statusTextFor(summaryLabel, emptyFrame) },
+    summaryStatus,
+    summaryRetry
+  );
 }
 
 let spliceSummaryShown = "";
@@ -2622,23 +2497,11 @@ function renderThresholdCard({ splice, reading }) {
   thresholdCardShown = markup;
 }
 
-function renderEvidenceFreshness(evidence, options) {
-  const { statusNode, retryButton, loading, updating, stale, error } = options;
-  const retryable = evidence.status === "stale" || evidence.status === "error";
-  if (retryButton) retryButton.hidden = !retryable;
+function applyEvidenceFreshness(display, statusNode, retryButton) {
+  if (retryButton) retryButton.hidden = !display.retryable;
   if (!statusNode) return;
-  statusNode.dataset.freshness = evidence.status;
-  if (evidence.status === "idle" && evidence.payload === null) {
-    statusNode.textContent = loading;
-  } else if (evidence.status === "updating") {
-    statusNode.textContent = updating;
-  } else if (evidence.status === "stale") {
-    statusNode.textContent = evidence.error || stale;
-  } else if (evidence.status === "error") {
-    statusNode.textContent = evidence.error || error;
-  } else if (statusNode !== summaryStatus) {
-    statusNode.textContent = "";
-  }
+  statusNode.dataset.freshness = display.freshness;
+  if (display.statusText !== null) statusNode.textContent = display.statusText;
 }
 
 function updateGroupDisplayControl(term) {
@@ -3476,14 +3339,30 @@ checkRetry.addEventListener("click", () => {
 checkUpdate.addEventListener("click", askOpenView);
 summarySource.addEventListener("change", refreshSummaryView);
 refitOffset.addEventListener("click", async () => {
-  const payload = await runOffsetRefit(summaryNodes(), refreshMetricsView);
-  if (payload) {
-    await actions.initialize();
+  if (editorOccupied()) return;
+  stopContributionBuild();
+  let snapshot = null;
+  const result = await actions.holdEditor(
+    {
+      name: "Refitting fixed offsets",
+      detail: "Refitting unedited terms around the edited offset"
+    },
+    async () => {
+      const payload = await runOffsetRefit(summaryNodes(), refreshMetricsView);
+      if (payload) snapshot = await actions.initialize();
+      return payload;
+    }
+  );
+  if (result.ok && result.value) {
+    if (snapshot?.notice) actions.showNotice(snapshot.notice);
     refreshVisibleReports();
+  } else if (!result.ok && !result.skipped) {
+    actions.showNotice(result.error.message);
   }
 });
 if (reprofileTweedie) {
   reprofileTweedie.addEventListener("click", () => {
+    if (editorOccupied()) return;
     stopContributionBuild();
     summarySource.value = "selected";
     showDistributionProfileDialog(summaryNodes(), "tweedie_p");
@@ -3491,6 +3370,7 @@ if (reprofileTweedie) {
 }
 if (reprofileNb2) {
   reprofileNb2.addEventListener("click", () => {
+    if (editorOccupied()) return;
     stopContributionBuild();
     summarySource.value = "selected";
     showDistributionProfileDialog(summaryNodes(), "nb2_theta");
@@ -3617,7 +3497,11 @@ store.subscribe((state) => state.view.feature, () => interactions.cancel());
 store.subscribe((state) => state.view.zoomByTerm[zoomKey(state.view.feature)] || null, renderChartOnly);
 store.subscribe(selectUnsmoothedNeed, requestUnsmoothed, sameUnsmoothedNeed);
 store.subscribe(selectRatingTableRequest, refreshRatingTable, sameRatingTableRequest);
-store.subscribe(selectDistributionRequest, refreshDistribution, sameDistributionRequest);
+store.subscribe(
+  selectDistributionRequest,
+  (request) => { void distributionController.sync(request); },
+  sameDistributionRequest
+);
 store.subscribe(
   selectRiskWant,
   (want) => {

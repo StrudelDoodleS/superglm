@@ -44,12 +44,31 @@ class EndpointLaplaceError(ValueError):
     """Raised when a fit cannot prove the supplied endpoint provenance."""
 
 
+def _lambda_key(lambdas: object) -> dict[str, float] | None:
+    """Canonicalise finite real non-boolean lambdas to plain floats, else ``None``."""
+    if not isinstance(lambdas, Mapping):
+        return None
+    key: dict[str, float] = {}
+    for name, value in lambdas.items():
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(numeric):
+            return None
+        key[name] = numeric
+    return key
+
+
 class _PenaltyEvaluationMemo:
-    """The last projected penalty evaluation of one smoothing fit.
+    """The last certified penalty evaluation (projected or full-space) of one smoothing fit.
 
     The objective of a state forms it and the same state's evidence needs it again.
-    Owner: the smoothing loop; lifetime: that loop; the next evaluation replaces it.
-    A lookup matches only the same layout and face objects and equal lambda values.
+    Owner: the smoothing loop; lifetime: that loop; the next admitted evaluation
+    replaces it. A lookup matches only the same layout and face objects (including
+    ``face=None``) and equal canonicalised float lambda values.
     """
 
     __slots__ = ("_entry",)
@@ -58,11 +77,16 @@ class _PenaltyEvaluationMemo:
         self._entry: tuple | None = None
 
     def put(self, layout, lambdas, face, evaluation: _PenaltyLogdetEvaluation) -> None:
-        self._entry = (layout, face, dict(lambdas), evaluation)
+        key = _lambda_key(lambdas)
+        if key is not None:
+            self._entry = (layout, face, key, evaluation)
 
     def get(self, layout, lambdas, face) -> _PenaltyLogdetEvaluation | None:
         entry = self._entry
-        if entry and entry[0] is layout and entry[1] is face and entry[2] == dict(lambdas):
+        if entry is None or entry[0] is not layout or entry[1] is not face:
+            return None
+        key = _lambda_key(lambdas)
+        if key is not None and entry[2] == key:
             return entry[3]
         return None
 
@@ -82,6 +106,7 @@ def _finite_penalty_evaluation_from_components(
     from superglm.reml.penalty_support import (
         PenaltyNumericalError,
         _component_root,
+        _InvalidPenaltyGeometryError,
         _penalty_support_from_roots,
     )
 
@@ -134,9 +159,7 @@ def _finite_penalty_evaluation_from_components(
                 raise EndpointLaplaceError(
                     f"retained penalty {component.name!r} could not be decomposed"
                 ) from exc
-            except ValueError as exc:
-                if "positive semidefinite" not in str(exc) and "symmetric" not in str(exc):
-                    raise
+            except _InvalidPenaltyGeometryError as exc:
                 raise EndpointLaplaceError(
                     f"retained penalty {component.name!r} has invalid PSD geometry: {exc}"
                 ) from exc

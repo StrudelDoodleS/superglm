@@ -81,11 +81,11 @@ class DenseGroupMatrix:
 class OrdinaryPanelGroupMatrix(DenseGroupMatrix):
     """One row block's dense, small categorical and intercept columns as one dense matrix.
 
-    Built by the binned SuperLSS assembly for each row block, as a split
-    matrix stacks its dense parts (tabmat's ``SplitMatrix``): its block with
-    another panel or dense group is one weighted product, and its block with
-    a binned, level or category group one pass that sums its rows by bin
-    (``_cross_gram``). A plain dense group otherwise.
+    Built by the binned SuperLSS assembly for each row block to pack its dense
+    and small categorical parts into one slab: its block with another panel or
+    dense group is one weighted product, and its block with a binned, level or
+    category group one pass that sums its rows by bin (``_cross_gram``). A plain
+    dense group otherwise.
     """
 
     __slots__ = ("_column_upper_bound",)

@@ -695,8 +695,9 @@ export function createEditorActions({
   }
 
   /**
-   * Hold the editor, under the busy overlay, for work that fits and commits nothing here, such
-   * as Free levels: no other change starts until it is answered.
+   * Hold the editor, under the busy overlay, for work that runs outside the standard mutation
+   * path (such as Free levels, fixed-offset refits and distribution profiling): no other change
+   * starts until it is answered.
    * @template T
    * @param {{name:string, detail?:string}} what the overlay's title and the line beneath it
    * @param {()=>Promise<T>} work

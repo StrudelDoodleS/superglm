@@ -156,7 +156,7 @@ def test_mixed_shared_and_distinct_producers_retains_only_shared_pairs(
     g1 = _support_group(rng, n, 19, 3, bin_idx=shared_idx)
     g2 = _support_group(rng, n, 23, 4)
     g3 = _support_group(rng, n, 29, 4)
-    plan = MatrixExecutionPlan([g0, g1, g2, g3], n=n, ordinary_tabmat=False)
+    plan = MatrixExecutionPlan([g0, g1, g2, g3], n=n)
     W = rng.uniform(0.1, 2.5, size=n)
 
     expected = _plain_retained_moments(plan, W, include_xtw=True)
@@ -186,7 +186,7 @@ def test_three_shared_index_producers_retain_self_pair_while_releasing_unique_pa
     g2 = _support_group(rng, n, 17, 3, bin_idx=shared_idx)
     g3 = _support_group(rng, n, 21, 3)
     g4 = _support_group(rng, n, 23, 3)
-    plan = MatrixExecutionPlan([g0, g1, g2, g3, g4], n=n, ordinary_tabmat=False)
+    plan = MatrixExecutionPlan([g0, g1, g2, g3, g4], n=n)
     W = rng.uniform(0.3, 1.7, size=n)
 
     expected = _plain_retained_moments(plan, W)
@@ -217,8 +217,8 @@ def test_cross_matrix_reverse_key_retains_while_distinct_pairs_release(
     gC = _support_group(rng, n, 19, 3, cls=DiscretizedSSPGroupMatrix)
     gD = _support_group(rng, n, 23, 3, cls=DiscretizedSSPGroupMatrix)
 
-    left = MatrixExecutionPlan([gA, gB, gC], n=n, ordinary_tabmat=False)
-    right = MatrixExecutionPlan([gB, gA, gD], n=n, ordinary_tabmat=False)
+    left = MatrixExecutionPlan([gA, gB, gC], n=n)
+    right = MatrixExecutionPlan([gB, gA, gD], n=n)
     cross_plan = CrossMatrixExecutionPlan(left, right)
     W = rng.normal(size=n)
 
@@ -251,7 +251,7 @@ def test_mutated_bin_idx_between_assemblies_updates_retention_live(
     g0 = _support_group(rng, n, 15, 3)
     g1 = _support_group(rng, n, 15, 3)
     g2 = _support_group(rng, n, 19, 3)
-    plan = MatrixExecutionPlan([g0, g1, g2], n=n, ordinary_tabmat=False)
+    plan = MatrixExecutionPlan([g0, g1, g2], n=n)
     W = rng.uniform(0.2, 2.0, size=n)
 
     # Before mutation: all 3 bin_idx arrays are distinct -> 0 retained entries.
@@ -299,7 +299,7 @@ def test_tensor_own_margin_grids_retained_while_unrelated_pairs_release(
     )
     main3 = _support_group(rng, n, 11, 3)
     main4 = _support_group(rng, n, 13, 3)
-    plan = MatrixExecutionPlan([main1, main2, tensor, main3, main4], n=n, ordinary_tabmat=False)
+    plan = MatrixExecutionPlan([main1, main2, tensor, main3, main4], n=n)
     W = rng.uniform(0.2, 1.8, size=n)
     Wz = rng.normal(size=n)
 
@@ -333,13 +333,13 @@ def test_custom_subclass_and_mismatched_n_bins_fall_back_to_full_retention(
 
     # Built-in single-consumer pair releases its histogram from _hist2d.
     stats_builtin = _track_hist2d(monkeypatch)
-    MatrixExecutionPlan([g0, g1], n=n, ordinary_tabmat=False).moments(W)
+    MatrixExecutionPlan([g0, g1], n=n).moments(W)
     assert stats_builtin["calls"] == 1
     assert stats_builtin["max_live_entries"] == 0
 
     # Custom subclass plan falls back safely to full retention in _hist2d.
     stats_custom = _track_hist2d(monkeypatch)
-    MatrixExecutionPlan([g0, g_custom], n=n, ordinary_tabmat=False).moments(W)
+    MatrixExecutionPlan([g0, g_custom], n=n).moments(W)
     assert stats_custom["calls"] == 1
     assert stats_custom["max_live_entries"] == 1
 
@@ -347,8 +347,8 @@ def test_custom_subclass_and_mismatched_n_bins_fall_back_to_full_retention(
     g1.n_bins = 99
     stats_mismatch = _track_hist2d(monkeypatch)
     CrossMatrixExecutionPlan(
-        MatrixExecutionPlan([g0], n=n, ordinary_tabmat=False),
-        MatrixExecutionPlan([g1], n=n, ordinary_tabmat=False),
+        MatrixExecutionPlan([g0], n=n),
+        MatrixExecutionPlan([g1], n=n),
     ).cross_moment(W)
     assert stats_mismatch["calls"] == 1
     assert stats_mismatch["max_live_entries"] == 1
@@ -361,7 +361,7 @@ def test_batched_channels_keep_multichannel_hist_while_fixed_support_releases(
     n = 300
     g0 = _support_group(rng, n, 13, 3)
     g1 = _support_group(rng, n, 17, 3)
-    plan = MatrixExecutionPlan([g0, g1], n=n, ordinary_tabmat=False)
+    plan = MatrixExecutionPlan([g0, g1], n=n)
     W0 = rng.normal(size=n)
     W1 = rng.normal(size=n)
 

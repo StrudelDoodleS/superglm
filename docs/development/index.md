@@ -7,6 +7,7 @@ repository under [`notes/`](https://github.com/StrudelDoodleS/superglm/tree/mast
 ```{toctree}
 :maxdepth: 1
 
+glossary
 releases
 cost-and-timing
 benchmark-baselines
@@ -19,5 +20,6 @@ migrations/general-pspline-penalty
 migrations/default-spline-kind-cr
 migrations/spline-factor-separation-hold
 migrations/exact-reml-040
+migrations/tabmat-removal
 internals/index
 ```

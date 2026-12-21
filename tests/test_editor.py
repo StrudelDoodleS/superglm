@@ -3688,9 +3688,11 @@ def test_nb_editor_profile_payload_keeps_a_censored_side_without_a_warning():
     )
 
 
+@pytest.mark.pins_behaviour
 def test_widget_profile_distribution_job_reports_live_trace(
     editor_model, editor_frame, monkeypatch
 ):
+    """Pins live trace and option reporting as a profile job runs on ``JobRunner``."""
     X, y = editor_frame
     session = EditorSession.from_model(
         editor_model,
@@ -3705,12 +3707,13 @@ def test_widget_profile_distribution_job_reports_live_trace(
         {"p": 1.5, "nll": 0.1, "phi": 0.2, "fit_converged": True},
     ]
 
-    def fake_reprofile(parameter, **kwargs):
+    def fake_estimate_p(self, X_fit, y_fit, *args, **kwargs):
         progress = kwargs["progress_callback"]
         progress("profiling", {"profile_trace": [rows[0]]})
         first_row_sent.set()
         assert release_search.wait(timeout=2.0)
         progress("profiling", {"profile_trace": [rows[1]]})
+        self.fit(X_fit, y_fit)
         return _fake_tweedie_result({key: [row[key] for row in rows] for key in rows[0]})
 
     def fake_summary(_widget, source, *, level_display="expanded"):
@@ -3721,7 +3724,7 @@ def test_widget_profile_distribution_job_reports_live_trace(
             "compact": {"model": {}},
         }
 
-    monkeypatch.setattr(session, "reprofile_distribution", fake_reprofile)
+    monkeypatch.setattr(SuperGLM, "estimate_p", fake_estimate_p)
     monkeypatch.setattr("superglm.editor.widget.summary_payload", fake_summary)
 
     try:
@@ -3749,9 +3752,11 @@ def test_widget_profile_distribution_job_reports_live_trace(
     assert status["result"]["level_display"] == "grouped"
 
 
+@pytest.mark.pins_behaviour
 def test_widget_profile_distribution_job_reports_finalizing_phase(
     editor_model, editor_frame, monkeypatch
 ):
+    """Pins that the finalizing summary phase stays ``running`` during publication."""
     X, y = editor_frame
     session = EditorSession.from_model(
         editor_model,
@@ -3762,8 +3767,9 @@ def test_widget_profile_distribution_job_reports_finalizing_phase(
     summary_started = threading.Event()
     release_summary = threading.Event()
 
-    def fake_reprofile(parameter, **kwargs):
+    def fake_estimate_p(self, X_fit, y_fit, *args, **kwargs):
         kwargs["progress_callback"]("profiling", {"profile_trace": [{"p": 1.3, "nll": 0.14}]})
+        self.fit(X_fit, y_fit)
         return _fake_tweedie_result({"p": [1.3], "nll": [0.14]})
 
     def blocking_summary(_widget, source, *, level_display="expanded"):
@@ -3772,7 +3778,7 @@ def test_widget_profile_distribution_job_reports_finalizing_phase(
         assert release_summary.wait(timeout=2.0)
         return {"available": True, "source": source, "compact": {"model": {}}}
 
-    monkeypatch.setattr(session, "reprofile_distribution", fake_reprofile)
+    monkeypatch.setattr(SuperGLM, "estimate_p", fake_estimate_p)
     monkeypatch.setattr("superglm.editor.widget.summary_payload", blocking_summary)
 
     try:
@@ -3793,9 +3799,11 @@ def test_widget_profile_distribution_job_reports_finalizing_phase(
     assert complete["phase"] == "complete"
 
 
+@pytest.mark.pins_behaviour
 def test_widget_profile_distribution_job_reports_best_parameter_and_refit_phase(
     editor_model, editor_frame, monkeypatch
 ):
+    """Pins ``best_found`` and ``final_refit`` phase progress and final estimate fields."""
     X, y = editor_frame
     session = EditorSession.from_model(
         editor_model,
@@ -3806,7 +3814,7 @@ def test_widget_profile_distribution_job_reports_best_parameter_and_refit_phase(
     refit_started = threading.Event()
     release_refit = threading.Event()
 
-    def fake_reprofile(parameter, **kwargs):
+    def fake_estimate_p(self, X_fit, y_fit, *args, **kwargs):
         kwargs["progress_callback"]("profiling", {"profile_trace": [{"p": 1.3, "nll": 0.14}]})
         kwargs["progress_callback"](
             "best_found",
@@ -3824,12 +3832,13 @@ def test_widget_profile_distribution_job_reports_best_parameter_and_refit_phase(
         kwargs["progress_callback"]("final_refit")
         refit_started.set()
         assert release_refit.wait(timeout=2.0)
+        self.fit(X_fit, y_fit)
         return _fake_tweedie_result(
             {"p": [1.3, 1.5], "nll": [0.14, 0.1]},
             ci_cache={0.05: Interval(1.4, 1.6, False, False)},
         )
 
-    monkeypatch.setattr(session, "reprofile_distribution", fake_reprofile)
+    monkeypatch.setattr(SuperGLM, "estimate_p", fake_estimate_p)
     monkeypatch.setattr(
         "superglm.editor.widget.summary_payload",
         lambda _widget, source, *, level_display="expanded": {
@@ -4358,10 +4367,12 @@ def test_invalid_level_display_cannot_commit_structural_mutations(editor_model, 
         widget.close()
 
 
+@pytest.mark.pins_behaviour
 def test_invalid_level_display_is_rejected_before_other_editor_mutations(
     editor_model,
     monkeypatch,
 ):
+    """Pins that invalid ``level_display`` values are rejected before starting profile jobs."""
     import superglm.editor.widget as widget_module
 
     session = EditorSession.from_model(editor_model, terms=["region"])
@@ -4391,7 +4402,7 @@ def test_invalid_level_display_is_rejected_before_other_editor_mutations(
         assert profile_called is False
         assert thread_started is False
         assert widget._offset_refit_model is None
-        assert widget._profile_jobs == {}
+        assert widget._jobs.latest("profile") is None
     finally:
         widget.close()
 
@@ -6211,6 +6222,69 @@ def test_widget_export_file_discards_superseded_build(
     assert not target.exists()
 
 
+def test_widget_http_superseded_export_returns_409_conflict(
+    editor_model,
+    tmp_path,
+    monkeypatch,
+):
+    """Superseded export routes return HTTP 409 with the real reason instead of HTTP 500."""
+    from superglm.editor import widget as widget_module
+
+    session = EditorSession.from_model(editor_model, terms=["x_spline"])
+    widget = session.widget()
+    original = widget_module.persistence.serialize_validated_model
+
+    def supersede_during_build(*args, **kwargs):
+        result = original(*args, **kwargs)
+        session._advance_model_revision()
+        return result
+
+    monkeypatch.setattr(
+        widget_module.persistence,
+        "serialize_validated_model",
+        supersede_during_build,
+    )
+    try:
+        download_req = urllib.request.Request(
+            f"{widget.url}/download_export?format=joblib&filename=superseded.joblib",
+            headers=_editor_token_header(widget.url),
+        )
+        with pytest.raises(urllib.error.HTTPError) as download_error:
+            urllib.request.urlopen(download_req, timeout=10)
+        download_payload = json.loads(download_error.value.read().decode("utf-8"))
+
+        save_body = json.dumps(
+            {"format": "joblib", "directory": str(tmp_path), "filename": "superseded.joblib"}
+        ).encode("utf-8")
+        save_req = urllib.request.Request(
+            f"{widget.url}/export_file",
+            data=save_body,
+            headers={**_editor_token_header(widget.url), "Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as save_error:
+            urllib.request.urlopen(save_req, timeout=10)
+        save_payload = json.loads(save_error.value.read().decode("utf-8"))
+
+        assert download_error.value.code == 409
+        assert "superseded" in download_payload["error"]
+        assert "internal editor error" not in download_payload["error"]
+        assert save_error.value.code == 409
+        assert "superseded" in save_payload["error"]
+        assert "internal editor error" not in save_payload["error"]
+
+        from superglm.editor.errors import EditorSupersededError
+
+        with pytest.raises(EditorSupersededError, match="superseded") as direct_error:
+            widget._export_file("joblib", path=str(tmp_path / "direct.joblib"))
+        assert isinstance(direct_error.value, RuntimeError)
+    finally:
+        widget.close()
+
+    assert not (tmp_path / "superseded.joblib").exists()
+    assert not (tmp_path / "direct.joblib").exists()
+
+
 def test_widget_http_download_export_joblib_uses_session_train_data_without_retained_fit_state():
     import io
 
@@ -6615,7 +6689,9 @@ def test_editor_summary_has_view_only_categorical_levels_control():
     assert "payload: {" in main_js
     assert "...descriptor.payload," in main_js
     assert "level_display: selectSummaryLevelDisplay(store.getState())" in main_js
-    assert 'payload.level_display || "expanded"' in main_js
+    assert "selectSummaryDisplay" in main_js
+    evidence_display_js = (root / "state/evidence_display.js").read_text()
+    assert "payloadLevelDisplay" in evidence_display_js
     assert 'summaryFrame.innerHTML = ""' in main_js
 
 

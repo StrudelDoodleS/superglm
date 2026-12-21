@@ -785,6 +785,8 @@ class NegativeBinomialPredictorRows:
     # the one third derivative its rows hold to a bound: the size's, thrice.
     kernels = (_compiled.third_predictor_rows,)
     certified = (1, 2)
+    fourth_kernels = (_compiled.fourth_predictor_rows,)
+    fourth_certified = (2, 2)
 
     def __init__(self, counts, weights, prior: bool, carrier: float) -> None:
         whole = row_array(len(counts), dtype=np.int64)
@@ -810,6 +812,21 @@ class NegativeBinomialPredictorRows:
 
         def evaluate(first: int, last: int) -> bool:
             return _compiled.third_predictor_rows(
+                self._counts, self._weights, self._prior, operand, first, last,
+                _SERIES_EXPONENTS, _SERIES_BERNOULLI, values, error,
+            )  # fmt: skip
+
+        return evaluate
+
+    def fourth_blocks(self, eta, values, error) -> Callable[[int, int], bool]:
+        """``evaluate(first, last)`` writing rows ``first..last`` of ``eta`` ``(n, 2)``: their
+        fourth derivatives into ``values`` ``(3, n, 3)`` and ``fourth_certified``'s error
+        bounds into ``error`` ``(n,)``; False where it declines. See ``fourth_predictor_rows``.
+        """
+        operand = _compiled_operand(eta, _FLOAT)
+
+        def evaluate(first: int, last: int) -> bool:
+            return _compiled.fourth_predictor_rows(
                 self._counts, self._weights, self._prior, operand, first, last,
                 _SERIES_EXPONENTS, _SERIES_BERNOULLI, values, error,
             )  # fmt: skip

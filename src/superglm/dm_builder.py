@@ -499,10 +499,10 @@ def _build_unpenalized_sparse_group(B_csr, n_cols: int):
 
     Only for groups that opt in via ``GroupInfo.supports_row_compression``
     (``Piecewise``): the compressed container is a ``DiscretizedSSPGroupMatrix``
-    subclass, which would change the tabmat split and design reporting of
-    other term types.  The same lossless row-dedup gate as
-    ``_build_ssp_group``, with an identity reparameterisation and ``omega``
-    ``None`` (unpenalized); declines to the plain CSR wrapper when the cost
+    subclass, which would change the design reporting of other term types.  The
+    same lossless row-dedup gate as ``_build_ssp_group``, with an identity
+    reparameterisation and ``omega`` ``None`` (unpenalized); declines to the
+    plain CSR wrapper when the cost
     model says compression would not pay.
     """
     from superglm._group_matrix._group_matrix_discretized import (

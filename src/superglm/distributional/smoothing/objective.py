@@ -45,6 +45,7 @@ def joint_laplace_objective(
     layout: StackedLayout,
     lambdas: Mapping[str, float],
     objective_tolerance: float = DistributionalEFSConfig.objective_tolerance,
+    penalty_memo: _PenaltyEvaluationMemo | None = None,
 ) -> float:
     """Return the generic joint negative Laplace criterion, up to constants.
 
@@ -61,9 +62,14 @@ def joint_laplace_objective(
         raise TypeError("lambdas must be a mapping")
     if not same_matrix(result.penalty, layout.penalty_matrix(lambdas, levels_of(result.penalty))):
         raise ValueError("result penalty does not match layout and lambdas")
-    penalty_evaluation = _compute_penalty_logdet_evaluation(
-        dict(lambdas),
-        list(layout.penalties),
+    cached = None if penalty_memo is None else penalty_memo.get(layout, lambdas, None)
+    penalty_evaluation = (
+        _compute_penalty_logdet_evaluation(
+            dict(lambdas),
+            list(layout.penalties),
+        )
+        if cached is None
+        else cached
     )
     assert result.penalized_optimizing_log_likelihood is not None
     objective = -result.penalized_optimizing_log_likelihood + 0.5 * (
@@ -72,6 +78,8 @@ def joint_laplace_objective(
     if not math.isfinite(objective):
         raise ValueError("joint Laplace objective is non-finite")
     _admit_penalty_logdet(penalty_evaluation, objective, objective_tolerance)
+    if penalty_memo is not None and cached is None:
+        penalty_memo.put(layout, lambdas, None, penalty_evaluation)
     return float(objective)
 
 
@@ -265,7 +273,11 @@ def _laplace_objective(
 ) -> float:
     if face is None:
         return joint_laplace_objective(
-            result, layout=layout, lambdas=lambdas, objective_tolerance=objective_tolerance
+            result,
+            layout=layout,
+            lambdas=lambdas,
+            objective_tolerance=objective_tolerance,
+            penalty_memo=penalty_memo,
         )
     return evaluate_endpoint_laplace(
         result,

@@ -10,6 +10,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._link_display import transform_for_link
 from superglm.features.categorical import Categorical
 from superglm.features.grouping import native_by_text
 from superglm.features.numeric import Numeric
@@ -255,8 +256,6 @@ def _build_term_comparison_data(
     A smooth of a model's own offset reads it as the column ``OFFSET``, which
     the frame carries when ``offset`` is given; without it that term is skipped.
     """
-    # Imported here: superglm.editor imports this module through its CV tab.
-    from superglm.editor.display import transform_for_link
     from superglm.offset_input import OFFSET, offset_frame
 
     normalized_models = _normalize_models(models)

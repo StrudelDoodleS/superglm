@@ -46,7 +46,7 @@ from superglm.distributional.family import (
     FamilyLikelihoodPlan,
     LikelihoodPlanValidatingFamily,
 )
-from superglm.distributional.kernels._common import _NumericalEvaluationError
+from superglm.distributional.kernels._common import PARALLEL_MIN_ROWS, _NumericalEvaluationError
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import PredictorExecutionPlan
 from superglm.distributional.response import response_spec, validated_response_array
@@ -486,9 +486,6 @@ def _predictor_chunk(
             if (
                 support_predictions is not None
                 and type(state.design) is DesignMatrix
-                and not (
-                    design._tabmat_vector_candidate and design._tabmat_holder.split is not None
-                )
                 and any(
                     type(group)
                     in (DiscretizedSSPGroupMatrix, DiscretizedSplineCategoricalGroupMatrix)
@@ -580,7 +577,33 @@ def _take_likelihood_rows(plan, rows, likelihood_cache, lock):
         return likelihood_cache.take(plan, rows.indices, start=rows.start, stop=rows.stop)
 
 
-def _evaluated_chunks(family, evaluate, n_observations, chunk_rows, *, held_floats):
+def _pools_rows(
+    family: DistributionalFamily,
+    plan: FamilyLikelihoodPlan,
+    n_observations: int,
+    chunk_rows: int,
+) -> bool:
+    """Whether ``family`` pools row evaluations internally for ``plan``."""
+    if getattr(family, "pools_rows", False):
+        return True
+    bounds = getattr(getattr(plan, "observation", None), "bounds", None)
+    if not getattr(family, "pools_bounded_rows", False) or bounds is None:
+        return False
+    if n_observations <= chunk_rows:
+        return True
+    if chunk_rows < PARALLEL_MIN_ROWS:
+        return False
+    n_censored = int(np.count_nonzero(bounds.side != 0))
+    n_truncated = int(np.count_nonzero(np.isfinite(bounds.lower) | np.isfinite(bounds.upper)))
+    bounded = max(n_censored, n_truncated)
+    return (
+        bounded * 2 >= n_observations and bounded * chunk_rows >= PARALLEL_MIN_ROWS * n_observations
+    )
+
+
+def _evaluated_chunks(
+    family, evaluate, n_observations, chunk_rows, *, held_floats, pool_chunks: bool = True
+):
     """``[evaluate(rows), ...]`` over the row chunks, yielded in row order.
 
     Each row's likelihood is its own term, so a package family whose kernels are
@@ -595,7 +618,8 @@ def _evaluated_chunks(family, evaluate, n_observations, chunk_rows, *, held_floa
     """
     chunks = iter_row_chunks(n_observations, chunk_rows)
     if (
-        type(family) not in _BUILTIN_FAMILIES
+        not pool_chunks
+        or type(family) not in _BUILTIN_FAMILIES
         or getattr(family, "pools_rows", False)
         or chunk_rows < _MIN_POOLED_CHUNK_ROWS
     ):
@@ -650,13 +674,7 @@ def iter_likelihood_chunks(
     links = tuple(state.link for state in layout.predictors)
     support_predictions = _SupportPredictions()
     range_plans = None
-    if _range_geometry and all(
-        type(state.design) is DesignMatrix
-        and not (
-            state.design._tabmat_vector_candidate and state.design._tabmat_holder.split is not None
-        )
-        for state in layout.predictors
-    ):
+    if _range_geometry and all(type(state.design) is DesignMatrix for state in layout.predictors):
         range_plans = tuple(
             PredictorExecutionPlan(state.design, state.intercept_index is not None)
             for state in layout.predictors
@@ -775,12 +793,14 @@ def iter_likelihood_chunks(
     held_floats = 3 * k_parameters + k_parameters * (k_parameters + 1) // 2 + 2
     if range_plans is None:
         held_floats += _chunk_design_floats(layout)
+    chunk_rows = layout_chunk_size(layout, chunk_size)
     yield from _evaluated_chunks(
         family,
         evaluate,
         len(response),
-        layout_chunk_size(layout, chunk_size),
+        chunk_rows,
         held_floats=held_floats,
+        pool_chunks=not _pools_rows(family, plan, len(response), chunk_rows),
     )
 
 
@@ -852,12 +872,14 @@ def evaluate_chunked_log_likelihood(
 
     optimizing_total = 0.0
     carrier_total = 0.0
+    chunk_rows = layout_chunk_size(layout, chunk_size)
     for optimizing, carrier in _evaluated_chunks(
         family,
         evaluate,
         len(response),
-        layout_chunk_size(layout, chunk_size),
+        chunk_rows,
         held_floats=1,
+        pool_chunks=not _pools_rows(family, plan, len(response), chunk_rows),
     ):
         optimizing_total += optimizing
         carrier_total += carrier
@@ -1058,13 +1080,7 @@ def _exact_spline_category_chunk_floats(design) -> int:
 
 def _streams_in_ranges(layout: StackedLayout) -> bool:
     """Whether the likelihood stream evaluates every predictor in row ranges, building no designs."""
-    return all(
-        type(state.design) is DesignMatrix
-        and not (
-            state.design._tabmat_vector_candidate and state.design._tabmat_holder.split is not None
-        )
-        for state in layout.predictors
-    )
+    return all(type(state.design) is DesignMatrix for state in layout.predictors)
 
 
 # Groups whose range product (``group_range_matvec``) holds one row vector.

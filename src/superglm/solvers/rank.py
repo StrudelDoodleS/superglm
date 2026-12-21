@@ -1004,7 +1004,7 @@ class RankDecomposition:
         rhs = np.asarray(rhs, dtype=float)
         if rhs.ndim not in (1, 2) or rhs.shape[0] != self.width:
             raise ValueError("rhs width does not match decomposition")
-        if self.rank == 0:
+        if self.rank == 0 or rhs.size == 0:
             return np.zeros_like(rhs)
         if self.equilibrated_solution_basis is not None:
             return self._solve_deferred(rhs.reshape(self.width, -1)).reshape(rhs.shape)
@@ -1014,12 +1014,14 @@ class RankDecomposition:
             active_solution = scipy.linalg.cho_solve(
                 (self.cholesky_factor, True), rhs[self.active_columns] / scale, check_finite=False
             )
-            result = np.zeros(rhs.shape)
-            result[self.active_columns] = active_solution / scale
+            active_solution /= scale
+            result = np.zeros_like(rhs)
+            result[self.active_columns] = active_solution
             return result
         if self.solution_basis is None or self.retained_values is None:
             raise RuntimeError("retained spectral basis is unavailable")
-        coordinates = (self.solution_basis.T @ rhs) / self.retained_values.reshape(by_row)
+        coordinates = self.solution_basis.T @ rhs
+        coordinates /= self.retained_values.reshape(by_row)
         return self.solution_basis @ coordinates
 
     def solve_factor_rhs(self, transformed_rhs: NDArray) -> NDArray:
@@ -1395,6 +1397,10 @@ class RankInfo:
         return result
 
 
+class _IndefiniteGramError(ValueError):
+    """Symmetric matrix fails positive semidefiniteness under the rank policy."""
+
+
 def _materially_negative_diagonal(diagonal: NDArray) -> bool:
     """Whether an entry of ``diagonal`` is below ``-100 eps`` times its largest magnitude.
 
@@ -1465,7 +1471,7 @@ def _equilibrate_gram(
         if refusal is not None:
             if none_on_refusal:
                 return None
-            raise ValueError(refusal)
+            raise _IndefiniteGramError(refusal)
         diagonal_scale = np.maximum(diagonal, 0.0)
     active_columns = np.flatnonzero(diagonal_scale > 0.0)
     column_scale = np.zeros(len(diagonal))
@@ -2594,7 +2600,7 @@ def _decompose_gram(
     ):
         if omit_uncertifiable and psd_by_construction:
             return None
-        raise ValueError(
+        raise _IndefiniteGramError(
             "matrix is materially indefinite (its equilibrated Cholesky factorization breaks down)"
         )
 
@@ -2641,7 +2647,7 @@ def _decompose_gram(
     if not allow_indefinite and materially_indefinite:
         if omit_uncertifiable and psd_by_construction:
             return None
-        raise ValueError(
+        raise _IndefiniteGramError(
             "matrix is materially indefinite "
             f"(min equilibrated eigenvalue={eigenvalues[0]:.3e}, "
             f"scale={max_abs_eigenvalue:.3e})"
@@ -3496,7 +3502,7 @@ def decompose_symmetric_deflated(
     )
     negative_tolerance = max(100.0 * _EPS, _eigensolver_relative_bar(n_active)) * max(max_abs, 1.0)
     if values[0] < -_up(negative_tolerance + error):
-        raise ValueError(
+        raise _IndefiniteGramError(
             "matrix is materially indefinite "
             f"(min equilibrated eigenvalue={values[0]:.3e}, scale={max_abs:.3e})"
         )

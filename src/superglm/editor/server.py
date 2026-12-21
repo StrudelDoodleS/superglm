@@ -447,7 +447,7 @@ def _guarded_json(
     except EditorClientError as exc:
         return _json_response(
             {**metadata, "error": exc.public_message},
-            status_code=400,
+            status_code=exc.status_code,
         )
     except Exception:  # pragma: no cover - surfaced to browser/tests as JSON
         _LOGGER.exception("Unhandled SuperGLM editor request error.")
@@ -462,7 +462,7 @@ def _guarded_export_download(factory: Callable[[], Any], *, log_message: str) ->
     try:
         result = factory()
     except EditorClientError as exc:
-        return _json_response({"error": exc.public_message}, status_code=400)
+        return _json_response({"error": exc.public_message}, status_code=exc.status_code)
     except Exception:  # pragma: no cover - surfaced to browser/tests as JSON
         _LOGGER.exception(log_message)
         return _json_response({"error": "internal editor error"}, status_code=500)

@@ -520,7 +520,7 @@ def worker(args):
         "platform": platform.platform(),
         "dependencies": {
             name: importlib.metadata.version(name)
-            for name in ("numpy", "scipy", "pandas", "numba", "tabmat", "threadpoolctl", "superglm")
+            for name in ("numpy", "scipy", "pandas", "numba", "threadpoolctl", "superglm")
         },
         "thread_environment": {
             k: os.environ.get(k)

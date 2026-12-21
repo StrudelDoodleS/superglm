@@ -95,6 +95,7 @@ from superglm.editor.terms import (
     term_weights_from_data,
     term_weights_from_fit,
 )
+from superglm.editor.timeline import Timeline
 from superglm.editor.unseen import UnseenChoice
 from superglm.features.piecewise import Piecewise
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
@@ -106,6 +107,9 @@ from superglm.solvers.dispersion import model_weight_semantics
 # Re-profiling replaces the model and cannot be undone, so it would drop
 # waiting changes with no way back.
 _PROFILE_WHILE_WAITING = "Refit or undo the waiting changes before re-profiling."
+_PROFILE_MOVED_ON = (
+    "The model moved on while the profile ran, so its result was not kept. Run it again."
+)
 # A splice opens as its pieces, each in a session of its own, under ``SpliceSession``.
 OPEN_SPLICE = "Open a splice with superglm.editor.edit(splice, train_data=…)."
 
@@ -502,17 +506,10 @@ class EditorSession:
             name: np.array([], dtype=np.intp) for name in terms
         }
         self._level_orders: dict[str, list[str]] = {}
-        self.history: list[EditRecord] = []
-        self.redo_stack: list[EditRecord] = []
-        # Each step keeps the fitted model in force before it, for the life of
-        # the session, so Undo never refits: memory grows by one fit per step.
-        self.structure_history: list[StructuralStep] = []
-        self.structure_redo: list[StructuralStep] = []
-        # Structural changes waiting for one Refit, oldest first, and
-        # the ones Undo took back, latest last. Notes are kept by step id, apart
-        # from the undo states, so they survive undo and redo.
-        self.pending: list[PendingStep] = []
-        self.pending_redo: list[PendingStep] = []
+        # Edit, waiting and applied stacks live on one Timeline; each structural step keeps the
+        # fitted model in force before it for the life of the session so Undo never refits.
+        # Notes are kept by step id, apart from the undo states, so they survive undo and redo.
+        self._timeline = Timeline()
         self.step_notes: dict[str, str] = {}
         self._model_revision = 0
         self._edit_epoch = 0
@@ -522,6 +519,61 @@ class EditorSession:
         self._statistics_lock = threading.Lock()
         # Each predictor's mean |eta| (``additive_step``), with the fit identity it was read on.
         self._eta_sizes: dict[str | None, tuple[Any, float]] = {}
+
+    def __copy__(self) -> EditorSession:
+        """Shallow copy with an isolated ``Timeline`` so ``begin_refit`` cannot alias lists."""
+        copied = object.__new__(type(self))
+        copied.__dict__.update(self.__dict__)
+        copied._timeline = self._timeline.copy()
+        return copied
+
+    @property
+    def history(self) -> list[EditRecord]:
+        return self._timeline.history
+
+    @history.setter
+    def history(self, value: list[EditRecord]) -> None:
+        self._timeline.history = value
+
+    @property
+    def redo_stack(self) -> list[EditRecord]:
+        return self._timeline.redo_stack
+
+    @redo_stack.setter
+    def redo_stack(self, value: list[EditRecord]) -> None:
+        self._timeline.redo_stack = value
+
+    @property
+    def pending(self) -> list[PendingStep]:
+        return self._timeline.pending
+
+    @pending.setter
+    def pending(self, value: list[PendingStep]) -> None:
+        self._timeline.pending = value
+
+    @property
+    def pending_redo(self) -> list[PendingStep]:
+        return self._timeline.pending_redo
+
+    @pending_redo.setter
+    def pending_redo(self, value: list[PendingStep]) -> None:
+        self._timeline.pending_redo = value
+
+    @property
+    def structure_history(self) -> list[StructuralStep]:
+        return self._timeline.structure_history
+
+    @structure_history.setter
+    def structure_history(self, value: list[StructuralStep]) -> None:
+        self._timeline.structure_history = value
+
+    @property
+    def structure_redo(self) -> list[StructuralStep]:
+        return self._timeline.structure_redo
+
+    @structure_redo.setter
+    def structure_redo(self, value: list[StructuralStep]) -> None:
+        self._timeline.structure_redo = value
 
     @classmethod
     def from_model(
@@ -716,8 +768,10 @@ class EditorSession:
             )
 
         self.model = self._on_its_source(self.model, rebuilt)
-        self.history = [renewed(record) for record in self.history]
-        self.redo_stack = [renewed(record) for record in self.redo_stack]
+        self._timeline.replace_edits(
+            [renewed(record) for record in self.history],
+            [renewed(record) for record in self.redo_stack],
+        )
 
     def _take_notice(self) -> str | None:
         """The notice a restart left for the page (``FitFollow.RESTARTED``), once."""
@@ -792,10 +846,7 @@ class EditorSession:
         ]
         if len(moved) < len(moves) or taken_back:
             dropped = bool(
-                self.history
-                or self.redo_stack
-                or self.pending
-                or self.pending_redo
+                self._timeline.has_live_work()
                 or any(len(chosen) for chosen in self._selection.values())
             )
             self.replace_in_force_model(self.model, with_se=self.with_se)
@@ -810,8 +861,7 @@ class EditorSession:
             return FitFollow.RESTARTED
         self._terms_fit = self._fit_identity(self.model)
         self._terms = {name: term for name, (term, _) in moved.items()}
-        self.history = history
-        self.redo_stack = redo_stack
+        self._timeline.replace_edits(history, redo_stack)
         self._advance_model_revision()
         return FitFollow.CARRIED
 
@@ -1036,8 +1086,7 @@ class EditorSession:
             self._trim_term_history(term, idx)
         if not np.array_equal(before, restored):
             # A change is a new action: the undone steps' future is gone.
-            self.structure_redo.clear()
-            self.pending_redo.clear()
+            self._timeline.clear_structural_redo()
             self._advance_model_revision()
         return self
 
@@ -1398,26 +1447,29 @@ class EditorSession:
         """
         target = self.undo_target() if term is None else None
         if isinstance(target, PendingStep):
-            self.pending_redo.append(self.pending.pop())
+            self._timeline.undo_pending()
             return self
         if isinstance(target, StructuralStep):
-            self._step_across(self.structure_history, self.structure_redo)
+            self._step_across(undo=True)
             return self
-        if not self.history:
+        if not self._timeline.history:
             return self
-        index = self._latest_index(self.history, term)
+        if term is not None:
+            self._require_term(term)
+        index = self._timeline.latest_edit_index(term)
         if index is None:
             return self
-        record = self.history[index]
-        self._rewrite_history(
-            [None if i == index else kept for i, kept in enumerate(self.history)], undone=True
-        )
-        current = self.terms[record.term].edited_log_effect[record.indices].copy()
-        self.terms[record.term].edited_log_effect[record.indices] = record.before
-        self.redo_stack.append(record)
+        current: NDArray | None = None
+
+        def apply_undo(rec: EditRecord) -> None:
+            nonlocal current
+            current = self.terms[rec.term].edited_log_effect[rec.indices].copy()
+            self.terms[rec.term].edited_log_effect[rec.indices] = rec.before
+
+        record = self._timeline.undo_edit(index, apply=apply_undo)
         if isinstance(record, UnseenChoice):
             unseen.step_across(self, record, undo=True)
-        elif not np.array_equal(current, record.before):
+        elif current is not None and not np.array_equal(current, record.before):
             self._advance_model_revision()
         return self
 
@@ -1425,22 +1477,28 @@ class EditorSession:
         """Redo the latest undone action, in the order Undo took them back."""
         target = self.redo_target() if term is None else None
         if isinstance(target, PendingStep):
-            self.pending.append(self.pending_redo.pop())
+            self._timeline.redo_pending()
             return self
         if isinstance(target, StructuralStep):
-            self._step_across(self.structure_redo, self.structure_history)
+            self._step_across(undo=False)
             return self
-        if not self.redo_stack:
+        if not self._timeline.redo_stack:
             return self
-        record = self._pop_record(self.redo_stack, term)
+        if term is not None:
+            self._require_term(term)
+        current: NDArray | None = None
+
+        def apply_redo(rec: EditRecord) -> None:
+            nonlocal current
+            current = self.terms[rec.term].edited_log_effect[rec.indices].copy()
+            self.terms[rec.term].edited_log_effect[rec.indices] = rec.after
+
+        record = self._timeline.redo_edit(term, apply=apply_redo)
         if record is None:
             return self
-        current = self.terms[record.term].edited_log_effect[record.indices].copy()
-        self.terms[record.term].edited_log_effect[record.indices] = record.after
-        self.history.append(record)
         if isinstance(record, UnseenChoice):
             unseen.step_across(self, record, undo=False)
-        elif not np.array_equal(current, record.after):
+        elif current is not None and not np.array_equal(current, record.after):
             self._advance_model_revision()
         return self
 
@@ -1804,7 +1862,7 @@ class EditorSession:
         )
         return refit_model
 
-    def reprofile_distribution(
+    def _begin_reprofile(
         self,
         parameter: str,
         *,
@@ -1816,7 +1874,7 @@ class EditorSession:
         progress_callback=None,
         **profile_kwargs: Any,
     ):
-        """Explicitly re-estimate a distribution parameter for the in-force model."""
+        """Split :meth:`reprofile_distribution` into off-lock search and locked apply."""
         require_available(self.model, "profile_distribution")
         if self.model is None:
             raise RuntimeError("Cannot reprofile without a source model.")
@@ -1836,46 +1894,79 @@ class EditorSession:
         if y_ref is None:
             raise RuntimeError("Fit response data was not retained on the source model.")
 
-        profile_model = self.model._clone_without_features(set())
-        fit_method.copy_record(self.model, profile_model)
-
         key = parameter.lower().replace("-", "_")
         if key in {"tweedie", "tweedie_p", "p"}:
-            profile_kwargs.setdefault("fit_mode", fit_mode)
-            if progress_callback is not None:
-                profile_kwargs.setdefault("progress_callback", progress_callback)
-            result = profile_model.estimate_p(
-                X_ref,
-                y_ref,
-                sample_weight=sample_weight_ref,
-                offset=base_offset,
-                **profile_kwargs,
-            )
+            method_name = "estimate_p"
         elif key in {"nb2", "nb2_theta", "negative_binomial", "theta"}:
-            profile_kwargs.setdefault("fit_mode", fit_mode)
-            if progress_callback is not None:
-                profile_kwargs.setdefault("progress_callback", progress_callback)
-            result = profile_model.estimate_theta(
-                X_ref,
-                y_ref,
-                sample_weight=sample_weight_ref,
-                offset=base_offset,
-                **profile_kwargs,
-            )
+            method_name = "estimate_theta"
         else:
             raise EditorValueError("parameter must be 'tweedie_p' or 'nb2_theta'.")
 
+        begun_model = self.model
+        begun_revision = self.model_revision
+        begun_terms_fit = self._fit_identity(self.model)
+        profile_model = self.model._clone_without_features(set())
+        fit_method.copy_record(self.model, profile_model)
         override_train = staging._refit_train_dataset(
             self,
             {"X": X, "y": y, "sample_weight": sample_weight, "offset": offset},
         )
-        if override_train is None:
-            self.replace_in_force_model(profile_model)
-        else:
-            self.replace_in_force_model(profile_model, train_data=override_train)
-        self.structure_history.clear()
-        self.structure_redo.clear()
-        return result
+        kwargs = dict(profile_kwargs)
+        kwargs.setdefault("fit_mode", fit_mode)
+        if progress_callback is not None:
+            kwargs.setdefault("progress_callback", progress_callback)
+
+        def search():
+            return getattr(profile_model, method_name)(
+                X_ref,
+                y_ref,
+                sample_weight=sample_weight_ref,
+                offset=base_offset,
+                **kwargs,
+            )
+
+        def apply(result):
+            if (
+                self.model is not begun_model
+                or self.model_revision != begun_revision
+                or self._fit_identity(self.model) is not begun_terms_fit
+                or self.pending
+                or self.edited_terms()
+            ):
+                raise EditorValueError(_PROFILE_MOVED_ON)
+            if override_train is None:
+                self.replace_in_force_model(profile_model)
+            else:
+                self.replace_in_force_model(profile_model, train_data=override_train)
+            self._timeline.clear_structure()
+            return result
+
+        return search, apply
+
+    def reprofile_distribution(
+        self,
+        parameter: str,
+        *,
+        X=None,
+        y=None,
+        sample_weight=None,
+        offset=None,
+        fit_mode: str = "inherit",
+        progress_callback=None,
+        **profile_kwargs: Any,
+    ):
+        """Explicitly re-estimate a distribution parameter for the in-force model."""
+        search, apply = self._begin_reprofile(
+            parameter,
+            X=X,
+            y=y,
+            sample_weight=sample_weight,
+            offset=offset,
+            fit_mode=fit_mode,
+            progress_callback=progress_callback,
+            **profile_kwargs,
+        )
+        return apply(search())
 
     def refit_with_collapsed_levels(
         self,
@@ -2267,8 +2358,7 @@ class EditorSession:
             step_id=new_step_id() if step_id is None else step_id,
         )
         self.replace_in_force_model(model, level_orders=level_orders, train_data=train_data)
-        self.structure_history.append(step)
-        self.structure_redo.clear()
+        self._timeline.push_step(step)
         return model
 
     def _capture_state(self) -> SessionState:
@@ -2286,19 +2376,14 @@ class EditorSession:
             train=_snapshot_dataset(self._evaluation_data.get("train")),
         )
 
-    def _step_across(self, source: list[StructuralStep], target: list[StructuralStep]) -> None:
-        """Move the latest step from ``source`` to ``target``, swapping in the state it holds."""
-        step = source.pop()
-        target.append(replace(step, state=self._capture_state()))
+    def _step_across(self, *, undo: bool) -> None:
+        """Move the latest structural step across the timeline, swapping in its state."""
+        step = self._timeline.swap_step(undo=undo, capture_state=self._capture_state)
         self.model = step.state.model
         self.terms = step.state.terms
         self._terms_fit = step.state.fit
         self._selection = step.state.selection
         self._level_orders = step.state.level_orders
-        self.history = step.state.history
-        self.redo_stack = step.state.redo_stack
-        self.pending = list(step.state.pending)
-        self.pending_redo = list(step.state.pending_redo)
         train = step.state.train
         if train is not self._evaluation_data.get("train"):
             # The rows this side of the step was on; Run CV's rows are checked against them.
@@ -2347,9 +2432,7 @@ class EditorSession:
         old_model = self.model
         old_terms, old_terms_fit = self._terms, self._terms_fit
         old_selection = self._selection
-        old_history = self.history
-        old_redo_stack = self.redo_stack
-        old_pending, old_pending_redo = self.pending, self.pending_redo
+        old_live = self._timeline.snapshot_live()
         old_level_orders = self._level_orders
         old_train = self._evaluation_data.get("train")
         old_dataset_epoch = self._dataset_epoch
@@ -2359,9 +2442,7 @@ class EditorSession:
             self.model = model
             self.terms = new_terms
             self._selection = new_selection
-            self.history = []
-            self.redo_stack = []
-            self.pending, self.pending_redo = [], []
+            self._timeline.begin_fresh_live()
             self._level_orders = {name: list(labels) for name, labels in carried_orders.items()}
             self._reapply_level_orders()
             if replacing_train and train_data is not old_train:
@@ -2376,9 +2457,7 @@ class EditorSession:
             self.model = old_model
             self._terms, self._terms_fit = old_terms, old_terms_fit
             self._selection = old_selection
-            self.history = old_history
-            self.redo_stack = old_redo_stack
-            self.pending, self.pending_redo = old_pending, old_pending_redo
+            self._timeline.restore_live_snapshot(old_live)
             self._level_orders = old_level_orders
             if old_train is None:
                 self._evaluation_data.pop("train", None)
@@ -2387,10 +2466,7 @@ class EditorSession:
             self._dataset_epoch = old_dataset_epoch
             raise
 
-        old_history.clear()
-        old_redo_stack.clear()
-        self.history = old_history
-        self.redo_stack = old_redo_stack
+        self._timeline.commit_cleared_live(old_live)
         self._advance_model_revision()
         return self
 
@@ -2667,12 +2743,7 @@ class EditorSession:
             sorted(inverse[int(i)] for i in self._selection[term]),
             dtype=np.intp,
         )
-        for stack in (self.history, self.redo_stack):
-            for record in stack:
-                if record.term == term:
-                    record.indices = np.array(
-                        [inverse[int(i)] for i in record.indices], dtype=np.intp
-                    )
+        self._timeline.remap_term_indices(term, inverse)
         if persist and editable.levels is not None:
             native_order = self._model_level_order(term)
             if list(editable.levels) == native_order:
@@ -2804,7 +2875,7 @@ class EditorSession:
             before, after = editable.edited_log_effect.copy(), kept
         changed = not np.array_equal(before, after)
         editable.edited_log_effect[indices] = after
-        self.history.append(
+        self._timeline.record_edit(
             EditRecord(
                 term=term,
                 operation=operation,
@@ -2814,93 +2885,20 @@ class EditorSession:
                 params=recorded,
             )
         )
-        self._end_redo()
         if changed:
             self._advance_model_revision()
 
     def _end_redo(self) -> None:
         """A new action ends the future of whatever was undone."""
-        self.redo_stack.clear()
-        self.pending_redo.clear()
-        self.structure_redo.clear()
-
-    def _pop_record(self, records: list[EditRecord], term: str | None) -> EditRecord | None:
-        if term is None:
-            return records.pop() if records else None
-        self._require_term(term)
-        for i in range(len(records) - 1, -1, -1):
-            if records[i].term == term:
-                return records.pop(i)
-        return None
-
-    def _latest_index(self, records: list[EditRecord], term: str | None) -> int | None:
-        """Index of the latest record, or of ``term``'s latest; None when there is none."""
-        if term is None:
-            return len(records) - 1 if records else None
-        self._require_term(term)
-        return next((i for i in range(len(records) - 1, -1, -1) if records[i].term == term), None)
-
-    def _rewrite_history(self, records: list[EditRecord | None], *, undone: bool = False) -> None:
-        """Keep ``records``' survivors as the history; waiting changes keep their place.
-
-        ``records`` is the history with each dropped record replaced by None. A
-        change staged after k records now follows the survivors among them.
-        A record Undo takes back (``undone``) is not lost: it is redone before
-        any change Undo took back earlier, so those changes keep their places.
-        """
-        kept = np.cumsum([0, *(record is not None for record in records)])
-        dropped = np.arange(kept.size) - kept
-
-        def moved(step: PendingStep) -> PendingStep:
-            shift = int(dropped[min(step.history_position, len(records))])
-            return (
-                step
-                if shift == 0
-                else replace(step, history_position=step.history_position - shift)
-            )
-
-        self.pending = [moved(step) for step in self.pending]
-        if not undone:
-            self.pending_redo = [moved(step) for step in self.pending_redo]
-        self.history = [record for record in records if record is not None]
+        self._timeline.clear_redo()
 
     def _clear_term_history(self, term: str) -> None:
         self._require_term(term)
-        # A New levels choice moves no value, so a reset of the values keeps it.
-        self._rewrite_history(
-            [
-                None if record.term == term and not isinstance(record, UnseenChoice) else record
-                for record in self.history
-            ]
-        )
-        self.redo_stack = [record for record in self.redo_stack if record.term != term]
+        self._timeline.clear_term_history(term)
 
     def _trim_term_history(self, term: str, reset_indices: NDArray[np.intp]) -> None:
         self._require_term(term)
-        reset = set(np.asarray(reset_indices, dtype=np.intp).tolist())
-        self._rewrite_history(
-            [self._record_without_indices(record, term, reset) for record in self.history]
-        )
-        trimmed = (self._record_without_indices(record, term, reset) for record in self.redo_stack)
-        self.redo_stack = [record for record in trimmed if record is not None]
-
-    @staticmethod
-    def _record_without_indices(
-        record: EditRecord, term: str, reset: set[int]
-    ) -> EditRecord | None:
-        """``record`` less ``term``'s reset points, keeping its id; None when nothing is left."""
-        if record.term != term or isinstance(record, UnseenChoice):
-            return record
-        keep = np.array([int(index) not in reset for index in record.indices], dtype=bool)
-        if not bool(np.any(keep)):
-            return None
-        return replace(
-            record,
-            indices=record.indices[keep].copy(),
-            before=record.before[keep].copy(),
-            after=record.after[keep].copy(),
-            params=dict(record.params),
-        )
+        self._timeline.trim_term_history(term, reset_indices)
 
     def _level_selected(self, term: str, operation: str, mode: str) -> EditorSession:
         idx = self._require_edit_selection(term)
