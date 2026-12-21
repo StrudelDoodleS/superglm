@@ -55,6 +55,14 @@ universe from the full frame so that later fits on slices share it, and
 the configuration without the fit. The [how-to on choosing a fitting
 path](../../how-to/choose-a-fitting-path.md) says which to use when.
 
+Set `compare_free_levels=True` on `fit()` or `fit_reml()` to fit a second model
+beside this one, the alternate, with every ordered term that no interaction uses
+as a plain categorical. Pass one bound term to free that term alone. The
+alternate is a fitted SuperGLM at `model.free_levels_model_`, or `None` when
+nothing was freed. The next fit replaces it. Each of the two fits gives its own
+warnings, the alternate's first. Open the model in the editor to see its fitted
+curves and the alternate's level estimates together.
+
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
@@ -63,6 +71,7 @@ path](../../how-to/choose-a-fitting-path.md) says which to use when.
    ~superglm.SuperGLM.fit
    ~superglm.SuperGLM.fit_reml
    ~superglm.SuperGLM.fit_ncv
+   ~superglm.SuperGLM.free_levels_model_
    ~superglm.SuperGLM.fit_path
    ~superglm.SuperGLM.refit_unpenalised
    ~superglm.SuperGLM.estimate_p

@@ -67,6 +67,12 @@ from superglm.distributional.fit_diagnostics import (
     diagnose_distributional_fit,
     smoothing_identification_counts,
 )
+from superglm.distributional.free_levels import (
+    LSSFreeLevels,
+    clone_lss_free_levels,
+    lss_free_level_replacements,
+    without_lss_smoothing,
+)
 from superglm.distributional.model import (
     DenseDistributionalModel,
     _clone_predictor_templates,
@@ -133,6 +139,7 @@ from superglm.distributional.weights import (
 )
 from superglm.features._change_point_rows import change_points_of
 from superglm.features.change_point import ChangePoint, FoundChangePoint
+from superglm.features.free_levels import FitProgress
 from superglm.links import Link, resolve_link
 from superglm.reml.identified import (
     SmoothingIdentificationWarning,
@@ -511,6 +518,8 @@ class SuperLSS:
 
     # The keywords of the last fit() or fit_reml() call; see `rebuild.fit_settings`.
     _fit_settings: Mapping[str, Any] | None = None
+    # The last fit's alternate (``compare_free_levels``); a model saved before it has none.
+    _free_levels_model: SuperLSS | None = None
 
     def __init__(
         self,
@@ -568,6 +577,8 @@ class SuperLSS:
         _, (cls, state) = self.__reduce__()
         copied = _restore_superlss(cls, state)
         copied._training_frame = self._training_frame
+        if self._free_levels_model is not None and copied._free_levels_model is not None:
+            copied._free_levels_model._training_frame = self._free_levels_model._training_frame
         memo[id(self)] = copied
         return copied
 
@@ -663,7 +674,12 @@ class SuperLSS:
         phase_recorder: FitPhaseRecorder | None = None,
         truncation: BoundPair = None,
         censored: CensoredRows = None,
+        compare_free_levels: LSSFreeLevels = False,
+        progress_callback: FitProgress | None = None,
+        training_frame: FrameLike | None = None,
     ) -> SuperLSS:
+        if progress_callback is not None:
+            progress_callback("primary_fit", {})
         next_revision = 1 if self._model is None else self._model.fit_state.revision + 1
         recorder = FitPhaseRecorder() if phase_recorder is None else phase_recorder
         # The profile is the fit's own stretch of the recorder: a caller's
@@ -704,15 +720,38 @@ class SuperLSS:
             None if efs_config is None else smoothing_identification_counts(candidate.fit_state)
         )
         identification_note = None if counts is None else smoothing_identification_note(*counts)
-        # Positional selection owns the retained rows and preserves pandas indices.
-        training_frame = as_eager_frame(X).take_rows(positions[0])
+        if training_frame is None:
+            # Positional selection owns the retained rows and preserves pandas indices.
+            training_frame = as_eager_frame(X).take_rows(positions[0])
+        alternate = None
+        if compare_free_levels is not False:
+            replacements = lss_free_level_replacements(self._family, candidate, compare_free_levels)
+            if replacements:
+                if progress_callback is not None:
+                    progress_callback("free_levels_fit", {"terms": tuple(replacements)})
+                alternate = clone_lss_free_levels(self, replacements)
+                free_lambdas = without_lss_smoothing(candidate, replacements, lambdas)
+                alternate._fit(
+                    X,
+                    y,
+                    sample_weight=sample_weight,
+                    lambdas=free_lambdas,
+                    solver_config=solver_config,
+                    efs_config=efs_config,
+                    retain_rows=retain_rows,
+                    settings={**settings, "lambdas": free_lambdas},
+                    truncation=truncation,
+                    censored=censored,
+                    training_frame=training_frame,
+                )
         # Install all fitted state together before any warning is raised, so a
         # warning turned into an error leaves the fit, its settings, its phase
-        # snapshot and its training frame agreeing.
+        # snapshot, its training frame and its free-level alternate agreeing.
         self._model = candidate
         self._fit_phase_snapshot = phase_snapshot
         self._training_frame = training_frame
         self._fit_settings = settings
+        self._free_levels_model = alternate
         # A fit whose final curvature fell back, or whose size has rows at the
         # Poisson limit it cannot estimate, records why in result_.warnings and
         # warns the same text, whichever method fitted it.
@@ -759,6 +798,11 @@ class SuperLSS:
             warn_caller(identification_note, SmoothingIdentificationWarning)
         return self
 
+    @property
+    def free_levels_model_(self) -> SuperLSS | None:
+        """The last fit's alternate with ordered levels free, or None (``compare_free_levels``)."""
+        return self._free_levels_model
+
     def fit(
         self,
         X: FrameLike | EagerFrame,
@@ -771,6 +815,8 @@ class SuperLSS:
         retain_rows: bool = True,
         truncation: BoundPair = None,
         censored: CensoredRows = None,
+        compare_free_levels: LSSFreeLevels = False,
+        progress_callback: FitProgress | None = None,
     ) -> SuperLSS:
         """Fit coefficients while holding smoothing parameters fixed.
 
@@ -810,6 +856,14 @@ class SuperLSS:
             ``y=np.minimum(loss, limit)``, or one value for every row. A row
             is censored only when flagged, never because its response equals
             a limit.
+        compare_free_levels : bool or tuple, default=False
+            Fit one alternate with all eligible ordered terms as categoricals
+            (``True``), or select one with ``(predictor, bound_term)``. The
+            predictor can be a family helper or a ``BoundPredictor``.
+            Read the fitted alternate from :attr:`free_levels_model_`.
+        progress_callback : callable, optional
+            Called as ``progress_callback(phase, details)`` when the primary
+            fit and any free-level fit begin.
 
         Returns
         -------
@@ -849,6 +903,8 @@ class SuperLSS:
                 settings=settings,
                 truncation=truncation,
                 censored=censored,
+                compare_free_levels=compare_free_levels,
+                progress_callback=progress_callback,
             )
 
     def fit_reml(
@@ -878,6 +934,8 @@ class SuperLSS:
         phase_recorder: FitPhaseRecorder | None = None,
         truncation: BoundPair = None,
         censored: CensoredRows = None,
+        compare_free_levels: LSSFreeLevels = False,
+        progress_callback: FitProgress | None = None,
     ) -> SuperLSS:
         """Fit coefficients and estimate smoothing parameters jointly.
 
@@ -982,6 +1040,10 @@ class SuperLSS:
             Observation truncation bounds, as in :meth:`fit`.
         censored : bool, label, or array-like, optional
             Observation censoring indicators, as in :meth:`fit`.
+        compare_free_levels : bool or tuple, default=False
+            Fit one alternate with ordered terms as categoricals, as in :meth:`fit`.
+        progress_callback : callable, optional
+            Called as each fit begins, as in :meth:`fit`.
 
         Returns
         -------
@@ -1053,6 +1115,8 @@ class SuperLSS:
                 phase_recorder=phase_recorder,
                 truncation=truncation,
                 censored=censored,
+                compare_free_levels=compare_free_levels,
+                progress_callback=progress_callback,
             )
 
     def _clone_with_replaced_terms(self, replacements: Mapping[str, Any]) -> SuperLSS:

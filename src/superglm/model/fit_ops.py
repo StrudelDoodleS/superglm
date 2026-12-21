@@ -49,6 +49,7 @@ from superglm.model.fit_state import (
     configured_penalty,
 )
 from superglm.model.fit_workspace import FitWorkspace
+from superglm.model.free_levels import _INTENTIONAL_FREE_LEVELS, fit_free_levels
 from superglm.model.input_validation import validate_fit_input
 from superglm.model.reml_execute import (
     NEWTON_REML_TOL_DEFAULT,
@@ -3338,6 +3339,8 @@ def fit(
     max_iter=None,
     convergence=None,
     record_diagnostics=False,
+    compare_free_levels=False,
+    progress_callback=None,
 ):
     """Fit through an attempt-local workspace and publish one complete state."""
     _validate_pirls_iteration_limit(max_iter)
@@ -3349,6 +3352,8 @@ def fit(
     validated_inputs = (X, y, sample_weight, offset)
     workspace = FitWorkspace.start(model, mode="fit", validated_inputs=validated_inputs)
     published = not getattr(model, "_discarded_fit", False)
+    if progress_callback is not None:
+        progress_callback("primary_fit", {})
     with initial_precision_advisory(workspace.model, enabled=published) as precision:
         _fit_in_workspace(
             workspace.model,
@@ -3370,6 +3375,21 @@ def fit(
         from superglm.model import fit_method
 
         fit_method.annotate(workspace.model, initial_precision=precision)
+    if compare_free_levels is not False:
+        workspace.model._free_levels_model = fit_free_levels(
+            workspace.model,
+            model._config,
+            compare_free_levels,
+            (X_ref, y_ref, sample_weight_ref, offset_ref),
+            fit,
+            dict(
+                tol=tol,
+                max_iter=max_iter,
+                convergence=convergence,
+                record_diagnostics=record_diagnostics,
+            ),
+            progress_callback,
+        )
     candidate = capture_fit_state(
         workspace,
         model,
@@ -3716,6 +3736,8 @@ def fit_reml(
     interaction_mode="full",
     verbose=False,
     w_correction_order=1,
+    compare_free_levels=False,
+    progress_callback=None,
 ):
     """Fit REML in a private workspace and atomically publish success."""
     from superglm.reml.w_derivatives import validate_w_correction_order
@@ -3763,6 +3785,8 @@ def fit_reml(
         workspace.model._nb_theta_search = True
         # And a change point is searched for in the last of them.
         workspace.model._change_points_wait = _ThetaMoves()
+    if progress_callback is not None:
+        progress_callback("primary_fit", {})
     with initial_precision_advisory(
         workspace.model, enabled=not getattr(model, "_discarded_fit", False)
     ) as precision:
@@ -3808,6 +3832,25 @@ def fit_reml(
 
         fit_method.annotate(workspace.model, initial_precision=precision)
     _disclose_data_rank_route(workspace.model)
+    if compare_free_levels is not False:
+        workspace.model._free_levels_model = fit_free_levels(
+            workspace.model,
+            model._config,
+            compare_free_levels,
+            (X_ref, y_ref, sample_weight_ref, offset_ref),
+            fit_reml,
+            dict(
+                max_reml_iter=max_reml_iter,
+                reml_tol=reml_tol,
+                pirls_tol=pirls_tol,
+                max_pirls_iter=max_pirls_iter,
+                lambda2_init=lambda2_init,
+                interaction_mode=interaction_mode,
+                verbose=verbose,
+                w_correction_order=w_correction_order,
+            ),
+            progress_callback,
+        )
     candidate = capture_fit_state(
         workspace,
         model,
@@ -3953,7 +3996,8 @@ def _fit_reml_in_workspace(
     from superglm.model.reml_level_hold import REMLLevelHold
 
     if not reml_groups and not _has_monotone:
-        logger.warning("fit_reml: no REML-eligible groups found, falling back to fit()")
+        if not _INTENTIONAL_FREE_LEVELS.get():
+            logger.warning("fit_reml: no REML-eligible groups found, falling back to fit()")
         model._result = _solve_coefficients(
             model,
             y,

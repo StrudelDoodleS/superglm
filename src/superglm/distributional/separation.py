@@ -371,9 +371,8 @@ def _scan_design_cells(
     for name, spec in design.specs.items():
         if not isinstance(spec, Categorical):
             continue
-        found = scan_categorical_term(
-            name, spec, frame.column_array(name), off_side, weights, ("zero",)
-        )
+        column = spec._canonical_level_labels(frame.column_array(name))
+        found = scan_categorical_term(name, spec, column, off_side, weights, ("zero",))
         findings.extend(found if intercept else _without(found, spec._base_level))
     for name in design.interaction_order:
         ispec = design.interaction_specs[name]

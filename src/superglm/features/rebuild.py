@@ -167,6 +167,7 @@ def rebuilt_categorical(
     rebuilt._base_is_level = named and str(base) in SYMBOLIC_BASE_POLICIES
     if rules is not None or getattr(spec, EDITOR_RULES_ATTRIBUTE, False):
         setattr(rebuilt, EDITOR_RULES_ATTRIBUTE, True)
+    rebuilt._ordered_level_labels = spec._ordered_level_labels
     return rebuilt
 
 

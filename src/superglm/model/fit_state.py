@@ -342,6 +342,7 @@ class ModelConfig:
             "_config_revision": 0,
             "_fit_revision": 0,
             "_fit_state": None,
+            "_free_levels_model": None,
             "_selection_penalty_fitted": None,
             "_distribution_fitted": None,
             "_resolved_penalty": None,
