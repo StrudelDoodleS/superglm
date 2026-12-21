@@ -2223,20 +2223,6 @@ def _validate_reml_tol(reml_tol) -> None:
         )
 
 
-def _validate_reml_iteration_limit(max_reml_iter) -> None:
-    """Refuse a smoothing search with no iteration in its budget.
-
-    For a fit with a smoothing parameter to choose; any other fit runs no
-    search and ignores the budget. The value is judged as the engines read it.
-    """
-    if resolve_max_reml_iter(max_reml_iter) < 1:
-        raise ValueError(
-            "max_reml_iter must be at least 1 for fit_reml to choose smoothing parameters, "
-            f"got {max_reml_iter!r}; pass max_reml_iter=None for the default "
-            f"{NEWTON_MAX_REML_ITER_DEFAULT}."
-        )
-
-
 def _clear_profile_results(model) -> None:
     """Clear stale profile-estimation results from previous fits."""
     model._nb_profile_result = None
@@ -4018,8 +4004,12 @@ def _fit_reml_in_workspace(
         reml_penalties,
         configured_smoothing if isinstance(lambda2_init, Mapping) else lam_init,
     )
-    if estimated_names:
-        _validate_reml_iteration_limit(max_reml_iter)
+    if estimated_names and effective_max_reml_iter < 1:
+        raise ValueError(
+            "max_reml_iter must be at least 1 to estimate smoothing parameters, "
+            f"got {max_reml_iter!r}. Pass max_reml_iter=None for the default "
+            f"of {NEWTON_MAX_REML_ITER_DEFAULT}."
+        )
     warm_lambdas = warm_start_lambdas(
         reml_penalties,
         lambda2_init,

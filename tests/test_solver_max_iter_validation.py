@@ -76,15 +76,27 @@ def test_fit_reml_reads_a_reml_tol_of_any_number_type_as_its_float(reml_tol, dis
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), -float("inf")])
+def test_fit_reml_names_a_nonfinite_iteration_limit(budget, discrete) -> None:
+    """A failed conversion must identify the offending fit argument."""
+    df, y = _tiny_frame()
+    model = SuperGLM(
+        family="poisson", features={"x0": Spline(kind="cr", n_knots=6)}, discrete=discrete
+    )
+    with pytest.raises(ValueError, match="max_reml_iter"):
+        model.fit_reml(df, y, max_reml_iter=budget)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
 @pytest.mark.parametrize("budget", [0, -1])
 def test_fit_reml_rejects_a_budget_with_no_smoothing_iteration(budget, discrete) -> None:
-    """Choosing a smoothing parameter takes one iteration; both searches refuse fewer alike."""
+    """Both searches require at least one iteration to choose a smoothing parameter."""
     df, y = _tiny_frame()
     model = SuperGLM(
         family="poisson", features={"x0": Spline(kind="cr", n_knots=6)}, discrete=discrete
     )
     with pytest.raises(
-        ValueError, match=f"max_reml_iter must be at least 1 .*got {budget};.*max_reml_iter=None"
+        ValueError, match=f"max_reml_iter must be at least 1.*got {budget}.*max_reml_iter=None"
     ):
         model.fit_reml(df, y, max_reml_iter=budget)
 
