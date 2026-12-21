@@ -18,6 +18,7 @@ from superglm._family_link import (
     working_mean,
     working_mean_band,
 )
+from superglm._family_rows import state_rows
 from superglm._utils import weighted_row_sum
 from superglm.distributions import Binomial, Distribution, Gaussian, clip_mu, mean_domain
 from superglm.group_matrix import DesignMatrix
@@ -116,6 +117,18 @@ def working_eta(
     return stabilize_eta(eta_work, link)
 
 
+def state_at(
+    family: Distribution, link: Link, eta_unclipped: NDArray, y: NDArray, weights: NDArray
+) -> tuple[NDArray, NDArray, float]:
+    """``(eta, mu, deviance)`` at a predictor whose weighted rows all have a mean."""
+    compiled = state_rows(family, link, eta_unclipped, y, weights)
+    if compiled is not None:
+        return compiled
+    eta = working_eta(family, link, eta_unclipped, weights)
+    mu = working_mean(family, link, eta)
+    return eta, mu, weighted_row_sum(weights, family.deviance_unit, y, mu)
+
+
 def _evaluate_irls_state(
     dm: DesignMatrix,
     y: NDArray,
@@ -140,7 +153,8 @@ def _evaluate_irls_state(
     """Evaluate and freeze all state derived from one coefficient vector.
 
     ``eta_clock``, when given, is handed the seconds spent forming the state's
-    eta and mean, everything but the deviance.
+    eta and mean, everything but the deviance; a compiled pass (``_family_rows``)
+    forms all three in the same blocks, so there it is handed the whole pass.
     """
     started = time.perf_counter() if eta_clock is not None else 0.0
     retained_beta = _immutable_array(beta)
@@ -150,31 +164,40 @@ def _evaluate_irls_state(
         eta_unclipped = np.asarray(eta_unclipped, dtype=float)
         if eta_unclipped.shape != (dm.n,):
             raise ValueError(f"eta_unclipped must have shape {(dm.n,)}, got {eta_unclipped.shape}")
-    eta = working_eta(family, link, eta_unclipped, weights)
-    outside_domain = outside_eta_domain(link)
-    carried = np.asarray(weights, dtype=np.float64) > 0.0
-    bad_domain = (
-        outside_domain(eta_unclipped) & outside_domain(eta) if outside_domain is not None else None
-    )
-    domain_bad = (
-        bad_domain is not None and bool(np.any(carried)) and bool(np.any(bad_domain & carried))
-    )
-    if domain_bad:
-        assert bad_domain is not None
-        eta = np.where(bad_domain, interior_eta(link), eta)
-        mu = np.full(eta_unclipped.shape, np.nan, dtype=np.float64)
+    compiled = state_rows(family, link, eta_unclipped, y, weights, deviance)
+    if compiled is not None:
+        # These pairs have a mean at every predictor, so no row leaves a domain.
+        eta, mu, retained_deviance = compiled
         if eta_clock is not None:
             eta_clock(time.perf_counter() - started)
-        retained_deviance = math.inf if deviance is None else float(deviance)
     else:
-        mu = working_mean(family, link, eta)
-        if eta_clock is not None:
-            eta_clock(time.perf_counter() - started)
-        retained_deviance = (
-            weighted_row_sum(weights, family.deviance_unit, y, mu)
-            if deviance is None
-            else float(deviance)
+        eta = working_eta(family, link, eta_unclipped, weights)
+        outside_domain = outside_eta_domain(link)
+        carried = np.asarray(weights, dtype=np.float64) > 0.0
+        bad_domain = (
+            outside_domain(eta_unclipped) & outside_domain(eta)
+            if outside_domain is not None
+            else None
         )
+        domain_bad = (
+            bad_domain is not None and bool(np.any(carried)) and bool(np.any(bad_domain & carried))
+        )
+        if domain_bad:
+            assert bad_domain is not None
+            eta = np.where(bad_domain, interior_eta(link), eta)
+            mu = np.full(eta_unclipped.shape, np.nan, dtype=np.float64)
+            if eta_clock is not None:
+                eta_clock(time.perf_counter() - started)
+            retained_deviance = math.inf if deviance is None else float(deviance)
+        else:
+            mu = working_mean(family, link, eta)
+            if eta_clock is not None:
+                eta_clock(time.perf_counter() - started)
+            retained_deviance = (
+                weighted_row_sum(weights, family.deviance_unit, y, mu)
+                if deviance is None
+                else float(deviance)
+            )
     eta_unclipped = _freeze_owned_array(eta_unclipped)
     eta = _freeze_owned_array(eta)
     mu = _freeze_owned_array(mu)

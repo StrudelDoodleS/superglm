@@ -51,6 +51,7 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
     ),
     ("small_a", "superglm.reml._compensated", "_warmup_compensated", ()),
     ("small_a", "superglm.solvers._exact_sums", "_warmup_exact_sums", ()),
+    ("small_a", "superglm._family_rows", "_warmup_family_rows", ()),
     (
         "small_a",
         "superglm.distributional.solver._ordinary_packing",

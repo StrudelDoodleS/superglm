@@ -322,6 +322,7 @@ PAIR_PROBES = {
     ),
     "clip_can_hold_against": lambda f, k: pair_of(f, k).clip_can_hold_against,
     "tail_rows": lambda f, k: pair_of(f, k).tail_rows,
+    "compiled_rows": lambda f, k: pair_of(f, k).compiled_rows,
     "response_boundaries": response_boundaries,
 }
 
@@ -338,6 +339,13 @@ CONVEX_DEVIANCE = {
     ("binomial", "cloglog"), ("binomial", "log"),
 }  # fmt: skip
 TAIL_ROWS = {("binomial", "logit"), ("binomial", "probit"), ("binomial", "cloglog")}
+COMPILED_ROWS = {
+    ("poisson", "log"),
+    ("gamma", "log"),
+    ("tweedie", "log"),
+    ("nb", "log"),
+    ("binomial", "logit"),
+}
 LOG_VARIANCE_POWER = {"gaussian": 0.0, "poisson": 1.0, "gamma": 2.0}
 BINARY_LINKS = {"logit", "probit", "cloglog", "cauchit"}
 ESTIMATED_SCALE = {"gaussian", "gamma", "tweedie"}
@@ -581,6 +589,9 @@ PAIR_FACTS = {
         and not (k.lineage == "power" and k.obj.power > 0.0)
     ),
     "tail_rows": lambda f, k: _exact(f, k) in TAIL_ROWS,
+    "compiled_rows": lambda f, k: (
+        _exact(f, k) in COMPILED_ROWS and getattr(f.obj, "theta", None) != "auto"
+    ),
     "response_boundaries": _expected_boundaries,
 }
 # Facts whose probe evaluates a theta the family has not estimated yet.

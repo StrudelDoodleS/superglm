@@ -26,7 +26,6 @@ from superglm._fit_trace import TraceRun
 from superglm._lambda_box import LambdaBox, bound_pressure, glm_lambda_box
 from superglm._roundoff import NEWTON_EIGENVALUE_FLOOR
 from superglm._roundoff import gamma as _gamma
-from superglm._utils import weighted_row_sum
 from superglm.diagnostics.separation import (
     disclose_solver_separation,
     validate_solver_separation_mode,
@@ -2149,12 +2148,11 @@ def optimize_discrete_reml_cached_w(
                 step *= 0.5
                 halving_count += 1
                 continue
-            from superglm._family_link import working_mean
-            from superglm.solvers.irls_state import working_eta
+            from superglm.solvers.irls_state import state_at
 
-            eta_trial = working_eta(distribution, link, eta_unclipped_trial, sample_weight)
-            mu_trial = working_mean(distribution, link, eta_trial)
-            dev_trial = weighted_row_sum(sample_weight, distribution.deviance_unit, y, mu_trial)
+            eta_trial, mu_trial, dev_trial = state_at(
+                distribution, link, eta_unclipped_trial, y, sample_weight
+            )
             if clip_rows.state == "likelihood":
                 dev_trial = likelihood_deviance(
                     distribution,

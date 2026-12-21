@@ -138,7 +138,7 @@ def _has_structural_smoothing_penalty(
 
 def _positive_working_weight_stats(W: NDArray) -> tuple[float, float, float]:
     """Return positive W minimum, maximum, and ratio, excluding zero-weight rows."""
-    positive = W[W > 0]
+    positive = W if W.size and np.min(W) > 0 else W[W > 0]  # most fits hold no zero to leave out
     if positive.size == 0:
         return float("nan"), float("nan"), float("inf")
 

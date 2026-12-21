@@ -97,6 +97,16 @@ _CONVEX_DEVIANCE_LINKS: dict[type, tuple[type, ...]] = {
     Tweedie: (LogLink,),
     Binomial: (LogitLink, ProbitLink, CloglogLink, LogLink),
 }
+# The pairs whose state and working rows ``_family_rows`` evaluates in compiled blocks.
+_COMPILED_ROWS = frozenset(
+    {
+        (Poisson, LogLink),
+        (Gamma, LogLink),
+        (Tweedie, LogLink),
+        (NegativeBinomial, LogLink),
+        (Binomial, LogitLink),
+    }
+)
 _TAIL_ROWS = frozenset({(Binomial, LogitLink), (Binomial, ProbitLink), (Binomial, CloglogLink)})
 _LOG_VARIANCE_POWER = {Gaussian: 0.0, Poisson: 1.0, Gamma: 2.0}
 _FIXED_CACHE_LINKS = (LogLink, IdentityLink, LogitLink)
@@ -372,6 +382,22 @@ class FamilyLinkPair:
     def tail_rows(self) -> bool:
         """Whether ``clip_rows.tail_rows`` has the pair's likelihood rows in ``eta``."""
         return self._exact in _TAIL_ROWS
+
+    @property
+    def compiled_rows(self) -> bool:
+        """Whether ``_family_rows`` evaluates the pair's rows, by its classes' own arithmetic.
+
+        Anything set on the family or the link itself beyond the family's one
+        parameter may change that arithmetic, so such a pair is left to the
+        generic path, as a subclass is.
+        """
+        family, link = self.distribution, self.link
+        return (
+            (type(family), type(link)) in _COMPILED_ROWS
+            and not vars(link)
+            and vars(family).keys() <= {"p", "theta"}
+            and getattr(family, "theta", None) != "auto"
+        )
 
     @property
     def log_link_variance_power(self) -> float | None:
