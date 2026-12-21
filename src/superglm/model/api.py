@@ -825,7 +825,8 @@ class SuperGLM:
             Offset added to the linear predictor (not supplied by
             ``sample_weight``).
         max_reml_iter : int, optional
-            Maximum REML outer iterations (default 50). The cap only stops
+            Maximum REML outer iterations (default 50), at least 1 when there
+            is a smoothing parameter to estimate. The cap only stops
             the search: no step before it depends on it, so a fit's path up
             to any cap is the same. A fit that reaches the cap is returned
             with a ``ConvergenceWarning``,
