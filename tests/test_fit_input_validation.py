@@ -531,9 +531,8 @@ def test_a_fit_makes_no_python_string_for_an_arrow_string_row(
 ) -> None:
     """Validation, the design and the fit's digests all read Arrow strings where they lie."""
     x = np.linspace(0.0, 1.0, 60)
-    X = pd.DataFrame({"x": x, "c": pd.Series(["a", "b", "c"] * 20, dtype="str")})
-    if not isinstance(X["c"].array, pd.arrays.ArrowStringArray):
-        pytest.skip("pandas holds these strings without pyarrow")
+    X = pd.DataFrame({"x": x, "c": pd.array(["a", "b", "c"] * 20, dtype="string[pyarrow]")})
+    assert isinstance(X["c"].array, pd.arrays.ArrowStringArray)
     extracted, real_extract = [], EagerFrame._extract_column
 
     def recorded(frame, name):
@@ -546,7 +545,8 @@ def test_a_fit_makes_no_python_string_for_an_arrow_string_row(
         selection_penalty=0.0,
         features={"x": Spline(n_knots=4), "c": Categorical()},
     )
-    _call_entrypoint(model, entrypoint, X, np.sin(6.0 * x) + 2.0 * (X["c"] == "b"))
+    y = np.sin(6.0 * x) + np.where(X["c"] == "b", 2.0, 0.0)
+    _call_entrypoint(model, entrypoint, X, y)
 
     assert set(extracted) == {"x"}
 

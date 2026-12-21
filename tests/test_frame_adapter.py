@@ -451,14 +451,12 @@ def test_a_digest_without_the_index_never_reads_it() -> None:
         as_eager_frame(X).digest()
 
 
-@pytest.mark.skipif(
-    not isinstance(pd.Series(["a"]).array, pd.arrays.ArrowStringArray),
-    reason="pandas holds strings without pyarrow",
-)
 def test_pandas_digest_holds_a_few_words_a_row_however_many_columns_it_reads() -> None:
     """No Python string is made for a row, and no column's hashes outlive the column."""
     n, labels = 40_000, np.array(["alpha", "beta", "gamma"])
-    X = pd.DataFrame({f"c{i}": labels[np.arange(n) % 3] for i in range(4)})
+    X = pd.DataFrame(
+        {f"c{i}": pd.array(labels[np.arange(n) % 3], dtype="string[pyarrow]") for i in range(4)}
+    )
     X["x"] = np.arange(n, dtype=np.float64)
     frame = as_eager_frame(X)
     as_eager_frame(X.iloc[:10]).digest()  # imports and caches are not the digest's own
