@@ -238,6 +238,13 @@ def _splice_of_tail_shapes(shapes, family):
             id="own-upper",
         ),
         pytest.param(
+            (1.5,),
+            (0.0, 0.9999999),
+            "upper",
+            "At its upper limit 0.9999999, so no band is given.",
+            id="upper-just-below-one",
+        ),
+        pytest.param(
             (-0.3, -0.2),
             (0.0, 1.0),
             "lower",
@@ -256,8 +263,8 @@ def _splice_of_tail_shapes(shapes, family):
             (-0.3, 0.4),
             (0.0, 1.0),
             "lower",
-            "At its lower limit 0 on 1,000 of the 2,000 rows above the threshold. The band "
-            "leaves out their uncertainty.",
+            "At its lower limit 0 on 1,000 of the 2,000 rows above the threshold. "
+            "The band may be unreliable.",
             id="varies-some-rows",
         ),
         # Within a hundredth of the limit and shown as 0.00, but held there by the data.
@@ -304,19 +311,24 @@ def test_a_tail_shape_at_a_limit_says_so_in_place_of_a_band(shapes, limits, side
         ),
         (
             WallDecision((0, 0), (0, 3), 970),
-            "At its upper limit 0.5 on 3 of the 970 rows above the threshold. The band leaves out "
-            "their uncertainty.",
+            "At its upper limit 0.5 on 3 of the 970 rows above the threshold. "
+            "The band may be unreliable.",
             True,
         ),
         (
             WallDecision((970, 0), (0, 0), 970, settled=False),
-            "Still moving to its lower limit 0 when the tail's fit stopped, so no band is given.",
+            "Near its lower limit 0. The tail fit did not converge, so no band is given.",
             False,
         ),
         (
             WallDecision((0, 12), (0, 0), 970, settled=False),
-            "Still moving to its upper limit 0.5 on 12 of the 970 rows above the threshold when "
-            "the tail's fit stopped, so no band is given.",
+            "Near its upper limit 0.5 on 12 of the 970 rows above the threshold. "
+            "The tail fit did not converge, so no band is given.",
+            False,
+        ),
+        (
+            WallDecision((0, 0), (0, 970), 970, settled=False),
+            "Near its upper limit 0.5. The tail fit did not converge, so no band is given.",
             False,
         ),
     ],

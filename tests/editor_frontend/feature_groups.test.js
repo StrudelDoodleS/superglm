@@ -128,7 +128,7 @@ test("the locked row of a shape at a limit gives no band, and its label says why
     value: "1.00",
     label: "Tail shape 1.00. At its upper limit 1, so no band is given. Locked: the shape is not edited here.",
   });
-  const some = "At its lower limit 0 on 500 of the 1,000 rows above the threshold. The band leaves out their uncertainty.";
+  const some = "At its lower limit 0 on 500 of the 1,000 rows above the threshold. The band may be unreliable.";
   assert.deepEqual(shapeRow({ value: 0.22, lower: 0.17, upper: 0.28, level: 0.95, varies: ["group"], limit: some }), {
     name: "varies with group",
     kind: "95% 0.17 to 0.28",

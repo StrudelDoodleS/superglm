@@ -93,16 +93,17 @@ def tail_shape(view: SpliceModelView) -> dict[str, Any]:
 
 
 def shape_limit(wall: WallDecision | None, lower: float, upper: float) -> tuple[str | None, bool]:
-    """What the card says where the tail's fit left its shape at a limit of its range, ``None``
-    where it did not, and whether the shape's band is still worth giving.
+    """Return the warning for the fitted tail shape and whether to show its band.
 
-    Read from the fit's record of its rows, never from the shape or its band: a shape near a
-    limit that the data hold inside is not at it. Rows at a limit add nothing to the band, so it
-    is given only where a converged fit holds other rows inside.
+    The fit records which rows reached a limit. An interior shape can round to the same
+    displayed value. When some rows remain inside, the band for the mean still uses all
+    rows but can be unreliable near the limit.
     """
     if wall is None or wall.side is None:
         return None, True
-    low, high = f"its lower limit {lower:g}", f"its upper limit {upper:g}"
+    # Keep a custom upper limit just below one distinct from one.
+    low = f"its lower limit {lower}".removesuffix(".0")
+    high = f"its upper limit {upper}".removesuffix(".0")
     where = {"lower": low, "upper": high, "both": f"{low} or {high}"}[wall.side]
     at = sum(wall.pressed) + sum(wall.clipped)
     some = at < wall.n_rows
@@ -111,9 +112,9 @@ def shape_limit(wall: WallDecision | None, lower: float, upper: float) -> tuple[
     elif wall.side == "both":
         where += " on every row above the threshold"
     if not wall.settled:
-        return f"Still moving to {where} when the tail's fit stopped, so no band is given.", False
+        return f"Near {where}. The tail fit did not converge, so no band is given.", False
     if some:
-        return f"At {where}. The band leaves out their uncertainty.", True
+        return f"At {where}. The band may be unreliable.", True
     return f"At {where}, so no band is given.", False
 
 

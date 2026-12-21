@@ -177,7 +177,7 @@ test("a shape at a limit of its range says so, with a band only where the payloa
   assert.deepEqual(lines(withheld).slice(-2), ["Tail shape 0.40", none]);
   assert.match(withheld, /<div class="threshold-card-line threshold-limit">/);
 
-  const some = "At its lower limit 0 on 500 of the 1,000 rows above the threshold. The band leaves out their uncertainty.";
+  const some = "At its lower limit 0 on 500 of the 1,000 rows above the threshold. The band may be unreliable.";
   const partly = markup("layer", null, true, {
     tail_shape: { value: 0.22, lower: 0.17, upper: 0.28, level: 0.95, varies: ["group"], limit: some },
   });

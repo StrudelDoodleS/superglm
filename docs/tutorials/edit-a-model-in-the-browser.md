@@ -1376,12 +1376,11 @@ shape down. When
 the shape varies with inputs, the card gives its average over the training rows, marked *at the
 threshold*. The shape is shown so you can read it; the editor does not change it.
 
-The tail's fit keeps the shape inside a range, 0 to 1 unless the tail was given another. Where the
-rows above the threshold push it to an end of that range, the card and Summary say so, for example
-*At its lower limit 0, so no band is given*: an interval read there would say nothing about the
-shape. At 0 the tail is as light as this model allows; at 1 its mean has no finite value. Try
-another threshold, or a wider range where the tail was given a narrow one. If only some rows are
-at a limit, the interval stays and the card counts those rows, whose uncertainty it leaves out.
+The default limits for the tail shape are 0 and 1. When the fit reaches a limit on every row
+above the threshold, the card and Summary name the limit and omit the 95% band. The band can
+span the entire range or appear misleadingly precise. If only some rows reach a limit and the
+fit converges, the card counts those rows and warns that the band may be unreliable. If the fit
+stops near a limit before converging, the editor explains why it omits the band.
 
 ### What a splice does not offer yet
 
