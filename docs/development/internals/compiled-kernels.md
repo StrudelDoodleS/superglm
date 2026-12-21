@@ -107,11 +107,8 @@ building the $n \times p$ design or a temporary like `W[:, None] * M`.
 `MatrixExecutionPlan.moments`, in
 `src/superglm/_group_matrix/_group_matrix_execution.py`, is the orchestrator.
 Compressed groups (discretised and support-compressed splines) stay in their
-compact form and use the kernels above. Only a design made entirely of
-ordinary groups (dense, sparse, categorical) can be handed to tabmat, and by
-default only in a narrow case: one categorical with more than 100 levels, at
-least three dense columns, no sparse group and at least 50,000 rows (see
-[tabmat integration notes](tabmat-integration-notes.md)). The plan returns $\mathbf{X}^\top\mathbf{W}\mathbf{X}$, $\mathbf{X}^\top\mathbf{W}$
+compact form and use the kernels above; every group and cross-block dispatches
+through its specialised block kernel. The plan returns $\mathbf{X}^\top\mathbf{W}\mathbf{X}$, $\mathbf{X}^\top\mathbf{W}$
 and $\mathbf{X}^\top\mathbf{W}\mathbf{z}$ block by block. Direct IRLS calls
 it once per iteration; the fREML line search does not call it at all, since
 it reuses the cached summaries.

@@ -1489,7 +1489,7 @@ def build_block_structured_system(
         xtwz_small = np.empty(0, dtype=np.float64)
 
     if dominant.factor_basis == "sz":
-        # Tabmat/BLAS assembly is mathematically symmetric but may leave
+        # Block/BLAS assembly is mathematically symmetric but may leave
         # opposite triangles a few ulps apart.  Canonicalize at the moment
         # boundary before the constrained factor's strict symmetry check.
         A = 0.5 * (A + A.T)

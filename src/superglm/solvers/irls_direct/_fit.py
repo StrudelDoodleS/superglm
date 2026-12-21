@@ -19,10 +19,6 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._fit_trace import TraceRun
-from superglm._group_matrix._group_matrix_tabmat import (
-    _defer_raw_spline_tabmat_plan,
-    _is_raw_spline_tabmat_centering_candidate,
-)
 from superglm._utils import weighted_row_sum
 from superglm._weight_units import objective_weight_exponent, scale_penalties
 from superglm.diagnostics.convergence import inspect_initial_precision
@@ -48,7 +44,7 @@ from superglm.solvers._structured.selection import (
 )
 from superglm.solvers.centered_system import (
     CenteredSystem,
-    TabmatCenteringState,
+    CenteringState,
     _FisherDataReuse,
     _InitialDataReuse,
     build_centered_system,
@@ -256,7 +252,7 @@ def fit_irls_direct(
     weight_semantics: str,
     _weight_unit: bool = False,
     _initial_data_reuse: _InitialDataReuse | None = None,
-    _raw_moment_policy: TabmatCenteringState | None = None,
+    _raw_moment_policy: CenteringState | None = None,
     _fisher_data_reuse: _FisherDataReuse | None = None,
     _laplace_excluded: tuple[int, ...] = (),
     _mode_bar: float | None = None,
@@ -734,8 +730,8 @@ class _IRLSDirectFitFields:
         " qp curvature"
         # _setup_systems
         " mean_space clip _constant_centered_cache _constant_centered_z"
-        " certify_centered_factor authoritative_gram_rank _initial_data_key _tabmat_split"
-        " _tabmat_centering_state"
+        " certify_centered_factor authoritative_gram_rank _initial_data_key"
+        " _centering_state"
         " fixed_owners _initial_data_pending"
         # _setup_loop
         " converged _last_working_centered _last_working_offset_mean _score_centre"
@@ -936,7 +932,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
     weight_semantics: str
     _weight_unit: bool = False
     _initial_data_reuse: _InitialDataReuse | None = None
-    _raw_moment_policy: TabmatCenteringState | None = None
+    _raw_moment_policy: CenteringState | None = None
     _fisher_data_reuse: _FisherDataReuse | None = None
     _laplace_excluded: tuple[int, ...] = ()
     _mode_bar: float | None = None
@@ -1591,41 +1587,8 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 else _IRLSDirectDenseStep()
             )
 
-        # Tabmat acceleration: the structured layout owns a pruned small-block
-        # plan, so it must not construct a split containing the dominant factor.
-        # Other non-discrete paths retain the shared full-design split behavior.
-        if _use_structured:
-            _tabmat_split = None
-        elif _use_qr:
-            _tabmat_split = None
-        elif has_constraints:
-            # Constrained QP uses the shared stable centered-system builder, while
-            # retaining the execution-plan route instead of materializing a
-            # separate tabmat copy of the design.
-            _tabmat_split = None
-        else:
-            # Ordinary intercept profiling currently benefits only when the split
-            # contains a native high-cardinality categorical component. Avoid
-            # materializing an unused dense duplicate for numeric and low-cardinality fits.
-            _tabmat_split = dm.tabmat_centering_split
-        _can_reuse_weighted_gram = self.curvature.weighted_gram_reuse
         dm.execution_plan.validate_group_spans(groups)
-        _defer_raw_spline = (
-            not dm.raw_spline_tabmat_plan_built
-            and _is_raw_spline_tabmat_centering_candidate(gms, n=self.n)
-            and (
-                _defer_raw_spline_tabmat_plan(
-                    n=self.n,
-                    raw_width=sum(int(group.B.shape[1]) for group in gms if group.shape[1] > 0),
-                    constant_weights=_can_reuse_weighted_gram,
-                    repeated_fit=self.trace_purpose
-                    in {"reml_bootstrap", "reml_candidate", "reml_line_search"},
-                )
-            )
-        )
-        _tabmat_centering_state = TabmatCenteringState(
-            raw_spline_eligible=False if _defer_raw_spline else None
-        )
+        _centering_state = CenteringState()
         fixed_owners = ()
         if _raw_moment_policy is not None or _fisher_data_reuse is not None:
             # A negative route choice is safe for changed W; no accepted preflight,
@@ -1657,7 +1620,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 else ()
             )
             if _raw_moment_policy is not None:
-                _tabmat_centering_state.raw_moment_eligible = _raw_moment_policy.seed_raw_rejection(
+                _centering_state.raw_moment_eligible = _raw_moment_policy.seed_raw_rejection(
                     fixed_owners
                 )
                 if not fixed_owners:
@@ -1667,8 +1630,6 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         ):
             _fisher_data_reuse.clear()
             _fisher_data_reuse = None
-        if _defer_raw_spline:
-            self.recorder.count("centered_spline_tabmat_cold_policy_rejections")
         self._constant_centered_cache: CenteredSystem | None = None
         self._constant_centered_z: NDArray | None = None
         # the factor certificate and its one-entry cache (``_certify_centered_factor``)
@@ -1692,8 +1653,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         self._initial_data_key = (
             (dm, dm.execution_plan, family, link) if _initial_data_pending else None
         )
-        self._tabmat_split = _tabmat_split
-        self._tabmat_centering_state = _tabmat_centering_state
+        self._centering_state = _centering_state
         self.fixed_owners = fixed_owners
         self._raw_moment_policy, self._fisher_data_reuse = _raw_moment_policy, _fisher_data_reuse
         self._initial_data_pending = _initial_data_pending
@@ -1707,20 +1667,20 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         (``_InitialDataReuse``); ``retain`` hands the built system's data to the owner as the
         initial system of a fit that starts from this one's end.
         """
-        _tabmat_centering_state, curvature = self._tabmat_centering_state, self.curvature
+        _centering_state, curvature = self._centering_state, self.curvature
         # read on every call: the Gamma/log switch turns it off mid-fit
         _can_reuse_weighted_gram = curvature.weighted_gram_reuse
         _constant_centered_cache = self._constant_centered_cache
         initial = self._initial_data_pending
         reuse = self._initial_data_reuse if initial or (retain and self._initial_data_key) else None
         self._initial_data_pending = False
-        before = replace(_tabmat_centering_state) if reuse is not None else None
+        before = replace(_centering_state) if reuse is not None else None
         if initial:
             reused = reuse.take(
                 self._initial_data_key,
                 W_current,
                 z_off_current,
-                _tabmat_centering_state,
+                _centering_state,
                 np.asarray(self.S),
             )
             if reused is not None:
@@ -1752,8 +1712,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             W=W_current,
             z_off=z_off_current,
             penalty=np.asarray(self.S),
-            tabmat_split=self._tabmat_split,
-            tabmat_state=_tabmat_centering_state,
+            centering_state=_centering_state,
             profile=self.profile,
             _data=data,
         )
@@ -1761,10 +1720,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             fisher.remember(W_current, system)
         if self.penalty_rows is not None:
             system = replace(system, penalty_rows=self.penalty_rows)
-        if (
-            self._raw_moment_policy is not None
-            and _tabmat_centering_state.raw_moment_eligible is False
-        ):
+        if self._raw_moment_policy is not None and _centering_state.raw_moment_eligible is False:
             self._raw_moment_policy.raw_moment_eligible = False
         if initial:
             reuse.remember(
@@ -1772,7 +1728,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 W_current,
                 z_off_current,
                 before,
-                _tabmat_centering_state,
+                _centering_state,
                 system,
             )
         if reuse is not None and retain:
@@ -1781,7 +1737,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 W_current,
                 z_off_current,
                 before,
-                _tabmat_centering_state,
+                _centering_state,
                 system,
             )
         if _can_reuse_weighted_gram:

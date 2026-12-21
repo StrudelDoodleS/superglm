@@ -307,7 +307,7 @@ def main():
             "executable": sys.executable,
             "dependencies": {
                 name: importlib.metadata.version(name)
-                for name in ("numpy", "scipy", "pandas", "numba", "tabmat", "threadpoolctl")
+                for name in ("numpy", "scipy", "pandas", "numba", "threadpoolctl")
             },
             "thread_environment": {
                 name: os.environ.get(name)

@@ -38,8 +38,8 @@ def _dense_plans(
         DenseGroupMatrix(rng.normal(size=(n, 1))),
         DenseGroupMatrix(rng.normal(size=(n, 3))),
     ]
-    left = MatrixExecutionPlan(left_groups, n=n, ordinary_tabmat=False)
-    right = MatrixExecutionPlan(right_groups, n=n, ordinary_tabmat=False)
+    left = MatrixExecutionPlan(left_groups, n=n)
+    right = MatrixExecutionPlan(right_groups, n=n)
     left_dense = np.column_stack([group.toarray() for group in left_groups])
     right_dense = np.column_stack([group.toarray() for group in right_groups])
     return left, right, left_dense, right_dense
@@ -50,12 +50,13 @@ def test_cross_plan_is_available_only_from_internal_matrix_modules() -> None:
     assert not hasattr(superglm, "CrossMatrixExecutionPlan")
 
 
+@pytest.mark.pins_behaviour
 def test_cross_plan_rejects_mismatched_row_counts() -> None:
+    """Pins that CrossMatrixExecutionPlan rejects left/right plans with different row counts."""
     left, _, _, _ = _dense_plans(n=9)
     right = MatrixExecutionPlan(
         [DenseGroupMatrix(np.ones((10, 2)))],
         n=10,
-        ordinary_tabmat=False,
     )
 
     with pytest.raises(ValueError, match="row count"):
@@ -240,7 +241,7 @@ def _group_catalog(*, n: int = 48, seed: int = 5201) -> dict[str, object]:
 
 
 def _single_group_plan(group: object, *, n: int) -> MatrixExecutionPlan:
-    return MatrixExecutionPlan([group], n=n, ordinary_tabmat=False)
+    return MatrixExecutionPlan([group], n=n)
 
 
 @pytest.mark.parametrize("left_kind", _GROUP_KINDS)
@@ -278,7 +279,9 @@ def test_every_group_pair_and_orientation_matches_signed_dense_oracle(
     assert profile["cross_route_specialized_calls"] + profile["cross_route_fallback_calls"] == 1
 
 
+@pytest.mark.pins_behaviour
 def test_discrete_histogram_is_reused_for_repeated_pairs_within_one_channel() -> None:
+    """Pins that CrossMatrixExecutionPlan reuses one 2D histogram across repeated discrete pairs."""
     n = 96
     groups = _group_catalog(n=n, seed=5202)
     left_group = groups["discrete_ssp"]
@@ -287,8 +290,8 @@ def test_discrete_histogram_is_reused_for_repeated_pairs_within_one_channel() ->
         np.eye(left_group.B_unique.shape[1]),
         np.roll(left_group.bin_idx.copy(), 3),
     )
-    left = MatrixExecutionPlan([left_group, left_group], n=n, ordinary_tabmat=False)
-    right = MatrixExecutionPlan([right_group, right_group], n=n, ordinary_tabmat=False)
+    left = MatrixExecutionPlan([left_group, left_group], n=n)
+    right = MatrixExecutionPlan([right_group, right_group], n=n)
     weights = np.linspace(-0.9, 1.1, n)
     profile: dict[str, float | int] = {}
 

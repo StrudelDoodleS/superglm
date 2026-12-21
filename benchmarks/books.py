@@ -508,9 +508,9 @@ def tree_state(path: Path, paths=("src", "pyproject.toml", "uv.lock"), package=F
     return {"tree": top, "sha": _git(top, "rev-parse", "HEAD"), "dirty": bool(status)}
 
 
-# Runtime dependencies on the fit path beyond the four imported below; tabmat backs the group
-# matrices, joblib the parallel candidate fits, threadpoolctl the thread pinning.
-_FIT_DEPENDENCIES = ("tabmat", "narwhals", "scikit-learn", "joblib", "threadpoolctl")
+# Runtime dependencies on the fit path beyond the four imported below; joblib
+# backs parallel candidate fits and threadpoolctl the thread pinning.
+_FIT_DEPENDENCIES = ("narwhals", "scikit-learn", "joblib", "threadpoolctl")
 
 
 def _installed_version(name: str) -> str | None:

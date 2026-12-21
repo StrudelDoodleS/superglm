@@ -141,14 +141,14 @@ def _seed_entry():
     column = sparse.csr_matrix(np.array([[-1.0], [0.0], [1.0]]))
     dm = DesignMatrix([SparseSSPGroupMatrix(column, np.ones((1, 1)))], n=3, p=1)
     W, z = np.array([1.0, 2.0, 1.0]), np.array([-1.0, 0.0, 1.0])
-    state = centered_system.TabmatCenteringState()
-    before = centered_system.TabmatCenteringState()
+    state = centered_system.CenteringState()
+    before = centered_system.CenteringState()
     system = centered_system.build_centered_system(
         dm=dm,
         W=W,
         z_off=z,
         penalty=np.ones((1, 1)),
-        tabmat_state=state,
+        centering_state=state,
     )
     entry = centered_system._InitialDataReuse()
     entry.remember(("warm and coordinates",), W, z, before, state, system)
@@ -191,9 +191,6 @@ def test_changed_initial_contract_must_miss(change):
         ("tensor_raw_eligible", False, None, False),
         # no build leaves it True, so nothing is served across that value
         ("tensor_raw_eligible", True, None, False),
-        # a preflight runs for None and not for True: another build
-        ("eligible", True, None, False),
-        ("raw_spline_eligible", True, None, False),
     ],
 )
 def test_an_entry_serves_a_build_that_takes_the_routes_it_was_built_by(
@@ -203,8 +200,8 @@ def test_an_entry_serves_a_build_that_takes_the_routes_it_was_built_by(
     # the rung ladder runs again at every fit's start; serving across one a route reads
     # would return data another route forms.
     entry, W, z, _, _ = _seed_entry()
-    entry.base.before = centered_system.TabmatCenteringState(**{field: built_under})
-    state = centered_system.TabmatCenteringState(**{field: read_under})
+    entry.base.before = centered_system.CenteringState(**{field: built_under})
+    state = centered_system.CenteringState(**{field: read_under})
 
     taken = entry.take(entry.base.key, W, z, state, np.ones((1, 1)))
 
@@ -227,13 +224,13 @@ def test_none_and_true_of_the_raw_moment_flag_build_the_same_system_by_the_same_
     dm = DesignMatrix([SparseSSPGroupMatrix(column, np.ones((1, 1)))], n=3, p=1)
     W, z = np.array([1.0, 2.0, 1.0]), np.array([-1.0, 0.0, 1.0])
     states = [
-        centered_system.TabmatCenteringState(),
-        centered_system.TabmatCenteringState(raw_moment_eligible=True),
+        centered_system.CenteringState(),
+        centered_system.CenteringState(raw_moment_eligible=True),
     ]
     assert states[0].routes_as(states[1])  # the states the builds start from
     first, second = (
         centered_system.build_centered_system(
-            dm=dm, W=W, z_off=z, penalty=np.ones((1, 1)), tabmat_state=state
+            dm=dm, W=W, z_off=z, penalty=np.ones((1, 1)), centering_state=state
         )
         for state in states
     )
@@ -265,7 +262,7 @@ def test_the_geometry_owner_serves_exactly_the_built_in_designs(monkeypatch, sub
             dm,
             np.array([1.0, 2.0, 1.0]),
             np.ones((1, 1)),
-            centered_system.TabmatCenteringState(),
+            centered_system.CenteringState(),
             owner,
         )
     assert len(builds) == (2 if subclass else 1)

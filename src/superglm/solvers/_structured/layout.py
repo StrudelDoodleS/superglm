@@ -304,11 +304,7 @@ def _border_partition(
             dtype=np.float64,
         )
     elif small_matrices:
-        small_execution_plan = MatrixExecutionPlan(
-            small_matrices,
-            n=n,
-            ordinary_tabmat=True,
-        )
+        small_execution_plan = MatrixExecutionPlan(small_matrices, n=n)
         small_execution_plan.validate_group_spans(local_groups)
     return {
         "small_group_indices": small_group_indices,

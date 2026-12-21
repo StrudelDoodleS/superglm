@@ -29,7 +29,8 @@ def test_counts_only_record_has_every_field_and_no_timing(run, tmp_path):
     assert saved["provenance"]["sha"] and saved["provenance"]["dirty"] in (True, False)
     assert saved["dataset"]["hash"] == books.dataset_hash(books.SYNTHETIC)
     assert saved["spec_hash"] == books.spec_hash("smoke_poisson")
-    assert {"python", "numpy", "scipy", "numba", "tabmat", "blas"} <= set(saved["environment"])
+    assert {"python", "numpy", "scipy", "numba", "blas"} <= set(saved["environment"])
+    assert "tabmat" not in saved["environment"]
     assert {"cpu_model", "physical_cores", "ram_gib"} <= set(saved["machine"])
     assert saved["threads"] == "pinned"
     for count in ("gram_builds", "pirls_solves", "outer_iterations", "irls_iterations"):
@@ -239,12 +240,14 @@ def test_a_missing_fit_path_package_is_keyed_as_absent(monkeypatch):
     real = importlib.metadata.version
 
     def version(name):
-        if name == "tabmat":
+        if name == "joblib":
             raise importlib.metadata.PackageNotFoundError(name)
         return real(name)
 
     monkeypatch.setattr(importlib.metadata, "version", version)
-    assert books.environment()["tabmat"] is None
+    env = books.environment()
+    assert env["joblib"] is None
+    assert "tabmat" not in env
 
 
 @pytest.mark.parametrize(

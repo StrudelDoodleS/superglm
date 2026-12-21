@@ -2049,26 +2049,25 @@ def test_metrics_on_new_rows_ignore_where_a_zero_weight_row_sits(position):
 
 
 # ------------------------------------------- 12. dense columns take the pair
-@pytest.mark.parametrize("rung", ["raw_moment", "tabmat"])
-def test_a_dense_column_takes_the_exact_pair_at_every_offset(rung):
+@pytest.mark.parametrize("with_categorical", [False, True])
+def test_a_dense_column_takes_the_exact_pair_at_every_offset(with_categorical):
     """A ``DenseGroupMatrix`` column never takes a raw-moment rung, at any offset.
 
     Above the raw rungs' size crossover, Sol's even-integer column (n =
     108,000) took the raw-moment rung at offset 0 and the exact pair at
     offset 10, where ``_raw_centering_well_scaled`` rejected it; beside a
-    150-level categorical the tabmat rung did the same.  The arithmetic
-    changed with the column's location.  Both offsets now centre about the
-    exact pair.  Mutation: dense designs admitted to the raw rungs.
+    150-level categorical the same must hold. Both offsets now centre about the
+    exact pair. Mutation: dense designs admitted to the raw rungs.
     """
     from superglm.group_matrix import CategoricalGroupMatrix
-    from superglm.solvers.centered_system import TabmatCenteringState, build_centered_system
+    from superglm.solvers.centered_system import CenteringState, build_centered_system
 
     column = 2.0 * np.tile(np.arange(-4, 5), 12000)
     n = len(column)
     codes = np.random.default_rng(3).integers(0, 150, n)
     for shift in (0.0, 10.0):
         groups = [DenseGroupMatrix((column + shift)[:, None])]
-        if rung == "tabmat":
+        if with_categorical:
             groups.append(CategoricalGroupMatrix(codes, 150))
         dm = DesignMatrix(groups, n=n, p=sum(group.shape[1] for group in groups))
         profile: dict = {}
@@ -2077,8 +2076,7 @@ def test_a_dense_column_takes_the_exact_pair_at_every_offset(rung):
             W=np.ones(n),
             z_off=np.zeros(n),
             penalty=np.zeros((dm.p, dm.p)),
-            tabmat_split=dm.tabmat_centering_split,
-            tabmat_state=TabmatCenteringState(),
+            centering_state=CenteringState(),
             profile=profile,
         )
         assert system.mean_lo is not None
@@ -2144,8 +2142,7 @@ def test_the_dense_split_matches_the_exact_pair_reference(bounded, monkeypatch):
         W=W,
         z_off=z,
         penalty=np.zeros((dm.p, dm.p)),
-        tabmat_split=dm.tabmat_centering_split,
-        tabmat_state=centered_system.TabmatCenteringState(),
+        centering_state=centered_system.CenteringState(),
     )
     assert attached, "the bounded half took no raw rung: the split was not exercised"
 
@@ -2289,8 +2286,7 @@ def _split_system(dm, W, z, monkeypatch):
         W=W,
         z_off=z,
         penalty=np.zeros((dm.p, dm.p)),
-        tabmat_split=dm.tabmat_centering_split,
-        tabmat_state=centered_system.TabmatCenteringState(),
+        centering_state=centered_system.CenteringState(),
     )
     assert attached, "the bounded half took no raw rung: the split was not exercised"
     return system
@@ -2313,8 +2309,7 @@ def _whole_system(dm, W, z, monkeypatch):
         W=W,
         z_off=z,
         penalty=np.zeros((dm.p, dm.p)),
-        tabmat_split=dm.tabmat_centering_split,
-        tabmat_state=centered_system.TabmatCenteringState(),
+        centering_state=centered_system.CenteringState(),
     )
 
 

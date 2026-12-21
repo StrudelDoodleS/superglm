@@ -47,7 +47,6 @@ dependencies = [
     "matplotlib>=3.10",
     "scikit-learn>=1.4.2",
     "joblib>=1.6.0",
-    "tabmat>=4.2.1",
     "threadpoolctl>=3.1",
     # pandas 3 refuses an older openpyxl for Excel files.
     "openpyxl>=3.1.5",

@@ -5,8 +5,7 @@ this library lives on (potrf/trtri/pocon/syevd at p ~ 150-1000): the
 fan-out/synchronisation overhead dominates these small factorizations, while the
 library's large row-space work runs in numba kernels and bincount aggregations
 that never enter BLAS.  The cap is scoped to fit calls and restored afterwards,
-and targets only BLAS pools (tabmat's OpenMP kernels and numba threading are
-untouched).
+and targets only BLAS pools (numba threading is untouched).
 
 ``SUPERGLM_BLAS_THREADS`` overrides the policy: unset or ``auto`` caps BLAS to
 one thread during fits; an integer caps to that many; ``native`` disables

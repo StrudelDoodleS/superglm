@@ -108,7 +108,7 @@ def _mixed_plan(n: int = 6_000):
         SparseSSPGroupMatrix(csr, rng.normal(size=(6, 4))),
         *smooths,
     ]
-    plan = MatrixExecutionPlan(groups, n=n, ordinary_tabmat=False)
+    plan = MatrixExecutionPlan(groups, n=n)
     return plan, rng.uniform(0.1, 2.0, n), rng.normal(size=n)
 
 

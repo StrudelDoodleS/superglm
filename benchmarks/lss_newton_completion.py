@@ -200,7 +200,6 @@ def main():
                 "numpy",
                 "scipy",
                 "numba",
-                "tabmat",
             )
         },
         "status": "started",

@@ -15,14 +15,9 @@ from superglm._group_matrix._group_matrix_execution import MatrixExecutionPlan
 from superglm.group_matrix import GroupMatrix
 
 
-def _execution_plan_for_blocks(gms, groups, W: NDArray, tabmat_split):
+def _execution_plan_for_blocks(gms, groups, W: NDArray):
     """Build the plan and verify the solver-column spans."""
-    plan = MatrixExecutionPlan(
-        gms,
-        n=len(W),
-        ordinary_tabmat=tabmat_split is not None,
-        prepared_ordinary_split=tabmat_split,
-    )
+    plan = MatrixExecutionPlan(gms, n=len(W))
     plan.validate_group_spans(groups)
     return plan
 
@@ -32,11 +27,10 @@ def _block_xtwx(
     groups: list,
     W: NDArray,
     *,
-    tabmat_split=None,
     profile: dict[str, Any] | None = None,
 ) -> NDArray:
     """A weighted design Gram."""
-    plan = _execution_plan_for_blocks(gms, groups, W, tabmat_split)
+    plan = _execution_plan_for_blocks(gms, groups, W)
     return plan.moments(W, signed=False, profile=profile).gram
 
 
@@ -46,11 +40,10 @@ def _block_xtwx_rhs(
     W: NDArray,
     Wz: NDArray,
     *,
-    tabmat_split=None,
     profile: dict[str, Any] | None = None,
 ) -> tuple[NDArray, NDArray, NDArray]:
     """A Gram, ``X'W``, and ``X'Wz``."""
-    plan = _execution_plan_for_blocks(gms, groups, W, tabmat_split)
+    plan = _execution_plan_for_blocks(gms, groups, W)
     moments = plan.moments(
         W,
         rhs=(Wz,),
@@ -67,9 +60,8 @@ def _block_xtwx_signed(
     groups: list,
     W: NDArray,
     *,
-    tabmat_split=None,
     profile: dict[str, Any] | None = None,
 ) -> NDArray:
     """An arbitrary-sign weighted Gram."""
-    plan = _execution_plan_for_blocks(gms, groups, W, tabmat_split)
+    plan = _execution_plan_for_blocks(gms, groups, W)
     return plan.moments(W, signed=True, profile=profile).gram
