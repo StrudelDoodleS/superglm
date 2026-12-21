@@ -56,11 +56,17 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_range import _category_rows, _exact_category_basis
+from superglm._parallel import pooled_row_blocks
+from superglm._row_arrays import row_blocks
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DesignMatrix
 
 _U = 2.0**-53
+# Rows a dense block squares at a time, whose squares stay in a core's cache, and the rows of a
+# pooled block of the dense route. Both fixed, as the sums' rounding follows the cut.
+_SQUARE_TILE_ROWS = 2**11
+_SQUARE_BLOCK_ROWS = 2**15
 
 
 def gamma(count: float) -> float:
@@ -126,20 +132,28 @@ def _weighted_squares(rows, weights: NDArray) -> NDArray:
     """``sum_r w_r x_ri^2`` per column, with no weighted square lost to an underflowed ``x^2``.
 
     ``x (w x)`` is normal wherever ``w x^2`` is, overflowing only with it, so
-    it is taken when a square underflows (the hardware flag, at no cost
-    otherwise) and for sparse blocks, whose products set no flag.
+    it is taken for a tile of rows in which one underflows (the hardware flag, at no
+    cost otherwise) and for sparse blocks, whose products set no flag.
     """
     if sp.issparse(rows):
         weighted = sp.csr_matrix(rows.multiply(weights[:, None]))
         return np.asarray(weighted.multiply(rows).sum(axis=0)).ravel()
-    try:
-        with np.errstate(under="raise"):
-            squared = rows * rows
-    except FloatingPointError:
-        weighted = rows * weights[:, None]
-        weighted *= rows
-        return weighted.sum(axis=0)
-    return squared.T @ weights
+    n_rows, width = rows.shape
+    total = np.zeros(width)
+    scratch = np.empty((min(n_rows, _SQUARE_TILE_ROWS), width))
+    for tile in row_blocks(n_rows, _SQUARE_TILE_ROWS):
+        signed, tile_weights = rows[tile], weights[tile]
+        products = scratch[: len(signed)]
+        try:
+            with np.errstate(under="raise"):
+                np.multiply(signed, signed, out=products)
+        except FloatingPointError:
+            np.multiply(signed, tile_weights[:, None], out=products)
+            products *= signed
+            total += products.sum(axis=0)
+        else:
+            total += np.dot(products.T, tile_weights)
+    return total
 
 
 class _AbsDense:
@@ -620,7 +634,14 @@ def dense_formation(
     majorant = np.zeros(layout.n_coefficients)
     row_weights = channel_weights(channels, diagonal, cross)
     for state, matrix, weights in zip(layout.predictors, matrices, row_weights, strict=True):
-        majorant[state.coefficient_slice] = _weighted_squares(matrix, weights)
+
+        def squares(start: int, stop: int) -> NDArray:
+            return _weighted_squares(matrix[start:stop], weights[start:stop])
+
+        tile_bytes = 8 * _SQUARE_TILE_ROWS * matrix.shape[1]
+        majorant[state.coefficient_slice] = np.add.reduce(
+            pooled_row_blocks(squares, len(matrix), _SQUARE_BLOCK_ROWS, item_bytes=tile_bytes)
+        )
     majorant.setflags(write=False)
     return CurvatureFormation(
         rows=int(channels.shape[0]),
