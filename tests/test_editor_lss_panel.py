@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import re
 import urllib.error
 import urllib.request
 
@@ -19,10 +20,14 @@ from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import lss_model_with_edits
 from superglm.editor.lss.laws import TOLERANCE, amount_scale, law_moments
 from superglm.editor.lss.panel import (
+    EDITED_AMOUNTS,
     NO_DISTRIBUTION,
+    OUT_OF_RANGE,
     _parameters,
     accuracy_note,
+    amount_axis,
     distribution_panel_payload,
+    drawn_axis,
     draws_amount_laws,
     fast_path,
     link_spec,
@@ -796,12 +801,103 @@ def test_a_table_that_missed_its_tolerance_is_disclosed():
     assert "up to 45%" in accuracy_note([_table(0.4401, 0)])
     unchecked = accuracy_note([_table(0.0, 2)])
     assert unchecked.startswith("Some readouts could not be checked")
-    # A row the family could not tabulate at all has no knots, and is disclosed too.
+    # A row the family could not tabulate at all prints no numbers to disclose.
     (empty,), _ = tabulate(
         GaussianLS(), np.array([[0.0, -1.0]]), None, scale="linear", tolerance=TOLERANCE
     )
     assert empty["u"] == []
-    assert accuracy_note([_table(0.0, 0), empty]) == unchecked
+    assert accuracy_note([_table(0.0, 0), empty]) is None
+
+
+def _shift_upper_half(session, key, delta):
+    size = session.terms[key].size
+    session.select_indices(key, list(range(size // 2, size)))
+    session.shift(key, delta)
+
+
+def test_rows_with_no_law_leave_the_others_drawn():
+    """An edited shape takes the upper ages where the family's mean does not exist: their tables
+    are empty, and every other row keeps its table and its place on the axis."""
+    session = open_case(scalar_family_case("GeneralizedGammaLSS", third=True))
+    _shift_upper_half(session, "shape:age", -3.0)
+    panel = _panel(session, "age")
+    drawn = [bool(table["u"]) for table in panel["laws"]["edited"]["rows"]]
+    assert drawn == sorted(drawn, reverse=True) and 0 < sum(drawn) < len(drawn)
+    assert all(table["u"] for table in panel["laws"]["fitted"]["rows"])
+    assert all(
+        (table["mean"] is None) == (not table["u"]) for table in panel["laws"]["edited"]["rows"]
+    )
+    assert panel["accuracy_note"] is None
+    risk = risk_payload(session, [{"age": 20.0}, {"age": 85.0}], edited=_edited(session))
+    assert (risk["kind"], risk["reason"]) == ("risk", None)
+    kept, lost = risk["risks"]
+    assert kept["law"]["edited"]["u"] and lost["law"]["edited"]["u"] == []
+    assert lost["law"]["fitted"]["u"]
+    assert lost["moments"]["edited"] == {"mean": None, "spread": None}
+    json.dumps([panel, risk], allow_nan=False)
+
+    # With no row left to draw, the refusal says the edit did it.
+    _shift(session, "shape:age", -6.0)
+    with pytest.raises(EditorValueError, match=f"^{re.escape(EDITED_AMOUNTS)}$"):
+        _panel(session, "age")
+    with pytest.raises(EditorValueError, match=f"^{re.escape(EDITED_AMOUNTS)}$"):
+        risk_payload(session, [{"age": 85.0}], edited=_edited(session))
+
+
+@pytest.mark.parametrize(
+    ("theta", "ends"),
+    [
+        # A location far above its scale keeps the scale's own resolution.
+        ((1e4, 1.0), (9996.0, 10004.0)),
+        ((0.0, 1e-30), (-4e-30, 4e-30)),
+        # The span overflows; the rounded upper end does.
+        ((0.0, 5e307), None),
+        ((1.7945e308, 1e305), None),
+    ],
+)
+def test_a_linear_axis_stays_inside_float64(theta, ends):
+    family = GaussianLS(scale_floor=0.0)
+    axis, held = amount_axis(family, np.array([theta]))
+    assert held.all()
+    if ends is None:
+        assert axis is None
+        return
+    assert (axis["min"], axis["max"]) == pytest.approx(ends, rel=1e-12)
+
+
+def test_amounts_that_cannot_be_told_apart_still_have_an_axis():
+    family = GaussianLS(scale_floor=0.0)
+    axis, _ = amount_axis(family, np.array([[1e20, 1.0]]))
+    assert axis["min"] < 1e20 < axis["max"]
+    axis, _ = amount_axis(LogNormalLS(scale_floor=0.0), np.array([[1000.0, 1e-17]]))
+    assert (axis["min"], axis["max"]) == (2, 3)
+
+
+def test_an_axis_refusal_names_what_to_change():
+    family = GammaLS()
+    fine, vast = np.array([[1000.0, 0.6]]), np.array([[1000.0, 1000.0]])
+    lost = np.full((1, 2), np.nan)
+    said = {"parameters": "the parameters", "amounts": "the amounts"}
+
+    def refusal(fitted, edited, *, every=True):
+        with pytest.raises(EditorValueError) as caught:
+            drawn_axis(family, fitted, edited, every=every, **said)
+        return str(caught.value)
+
+    # The 0.999 quantile of a gamma with a CV of 1000 underflows to 0: no decade holds it.
+    assert refusal(vast, None) == refusal(vast, vast) == "the amounts"
+    assert refusal(lost, None) == refusal(lost, lost) == "the parameters"
+    assert refusal(fine, vast) == EDITED_AMOUNTS
+    assert refusal(fine, lost) == OUT_OF_RANGE
+    # The browser's own maths draws every row or none; tables draw the rows they have.
+    some = np.vstack([fine, vast])
+    assert refusal(fine.repeat(2, axis=0), some) == EDITED_AMOUNTS
+    axis = drawn_axis(family, fine.repeat(2, axis=0), some, every=False, **said)
+    assert axis == amount_axis(family, fine)[0]
+    assert refusal(fine, vast, every=False) == EDITED_AMOUNTS
+    wide = GaussianLS()
+    with pytest.raises(EditorValueError, match=f"^{re.escape(EDITED_AMOUNTS)}$"):
+        drawn_axis(wide, np.array([[0.0, 1.0]]), np.array([[0.0, 5e307]]), every=False, **said)
 
 
 class _AtomOnTheRealLine(GaussianLS):

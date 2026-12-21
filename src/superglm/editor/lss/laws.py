@@ -44,10 +44,11 @@ inversion*, ACM TOMACS 13(4), 2003), the method of SciPy's
 The table spans one in a million either way: its ``BASE_KNOTS`` base knots are
 evenly spaced on ``[-U_LIMIT, U_LIMIT]`` with ``U_LIMIT = logit(1 - 1e-6)``, a
 step of 0.987, and every interval is checked. A chance beyond either end prints as
-"<0.0001%" or "100.0%" whatever its value, so nothing printed needs more. A
-tabulated law's quantile therefore takes ``p`` in ``[1e-6, 1 - 1e-6]``, the
-browser pins a typed percentile into that range, and its cdf and survival
-function extrapolate linearly in ``u`` past the ends. The far tails would also be
+"<0.0001%" or "100.0%" whatever its value, so nothing printed needs more. The
+browser pins a typed percentile into ``[1e-6, 1 - 1e-6]`` of the whole law, and
+extrapolates the table linearly in ``u`` past its ends, for a chance out there and
+for the one typed percentile that reaches it: one within ``1e-6 (1 - zero)`` above
+an atom, where ``p'`` is below 1e-6. The far tails would also be
 the dearest knots: a family may invert its log survival function there, as the
 Tweedie does at about 3.7 ms a point. A point is not a knot when its
 quantile is not finite, or is below the smallest normal float64 on log10 (where it
@@ -56,9 +57,13 @@ when its quantile does not lie strictly above the knots before it. The table the
 covers the knots the family can represent, and the browser extrapolates past its
 ends. An interval with a checked point that is not a knot, or whose error float64
 cannot represent, is left unchecked, and the table counts those as
-``unchecked``. A row whose parameters lie outside the family's support, or that
-has fewer than two knots, has empty lists. A point whose evaluation the family
-refuses is not a knot, and the refusal does not reach the other points or rows.
+``unchecked``, with the base knots past its ends whose amount the family refuses
+or float64 cannot hold. An amount below float64's range is not counted: it reads
+as 0 either way. A point whose evaluation the family refuses is not a knot, and
+the refusal does not reach the other points or rows. A row has empty lists when
+its parameters lie outside the family's support, when the family refuses the law
+at its median (parameters each in range can together describe no law), or when it
+has fewer than two knots.
 
 Rows are tabulated independently; batching them makes one ``quantile`` and one
 log-likelihood call per round. Splitting stops after ``MAX_SPLITS`` rounds, which
@@ -102,7 +107,6 @@ from superglm.distributional.family import (
     DefaultPredictionFamily,
     VarianceFamily,
 )
-from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 
 Scale = Literal["log10", "linear"]
@@ -114,8 +118,6 @@ DRAWING_TOLERANCE = 1e-3
 # Knots reach u = ±U_LIMIT = logit(1 - 1e-6): a chance beyond prints as "<0.0001%"
 # or "100.0%".
 U_LIMIT = float(np.log(1e6 - 1.0))
-# Intervals are checked to |u| <= U_CHECKED, which is every interval of a table.
-U_CHECKED = U_LIMIT
 # The base knots, evenly spaced on [-U_LIMIT, U_LIMIT].
 BASE_KNOTS = 29
 MAX_SPLITS = 7
@@ -125,9 +127,13 @@ COUNT_REACH = 13
 _LN10 = math.log(10.0)
 _BELOW_ONE = np.nextafter(1.0, 0.0)
 _TINY = np.finfo(np.float64).tiny
+# A law whose middle lies past this has a square past float64: its variance overflows whether or
+# not it is finite.
+_SQUARE_LIMIT = math.sqrt(np.finfo(np.float64).max)
 _BASE_U = np.linspace(-U_LIMIT, U_LIMIT, BASE_KNOTS)
-# What a family raises for a point whose result float64 cannot represent.
-_REFUSALS = (_NumericalEvaluationError, FloatingPointError, OverflowError)
+# What a family raises for parameters or a point it cannot evaluate, as ``row_law`` reads it: each
+# parameter is checked against its own support first, so the refusal is of the law or the point.
+_REFUSALS = (ValueError, ArithmeticError)
 # A refused batch of at most this many points is tried point by point.
 _ONE_BY_ONE = 8
 # Where each interval is checked, as fractions of its width.
@@ -220,7 +226,9 @@ def _refusals_as_nan(
         return np.empty(0)
     positions = np.arange(size) if order is None else np.asarray(order, dtype=np.intp)
     values = np.empty(size)
-    values[positions] = run(positions)
+    # A result past float64 is read here as no value, so it needs no warning.
+    with np.errstate(all="ignore"):
+        values[positions] = run(positions)
     return values
 
 
@@ -234,6 +242,15 @@ def _in_support(family: Any, theta: NDArray[np.float64]) -> NDArray[np.bool_]:
     return usable
 
 
+def _middle(family: Any, theta: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Each row's quartiles and median, ``(n, 3)``, NaN where the family refuses the row's law."""
+    p = np.tile([0.25, 0.5, 0.75], len(theta))
+    rows = np.repeat(theta, 3, axis=0)
+    return _refusals_as_nan(lambda keep: family.quantile(p[keep], rows[keep]), len(p)).reshape(
+        -1, 3
+    )
+
+
 def _atom_mass(family: Any, theta: NDArray[np.float64]) -> NDArray[np.float64]:
     """``P(Y = 0)`` per row; NaN where the family refuses the row."""
 
@@ -245,6 +262,33 @@ def _atom_mass(family: Any, theta: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.clip(_refusals_as_nan(mass, len(theta)), 0.0, 1.0)
 
 
+def axis_ends(
+    family: Any, theta: NDArray, levels: tuple[float, float], *, scale: Scale
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Each row's amounts at the two ``levels``, NaN on a row with no law or no such amount.
+
+    On log10 a law with a point mass at zero is read over its positive part, which is what
+    is drawn there: the lower amount is that part's, and the upper one is the whole law's
+    unless the mass at zero reaches it, when it is the positive part's.
+    """
+    theta = np.asarray(theta, dtype=np.float64)
+    rows = np.flatnonzero(_in_support(family, theta))
+    parameters = theta[rows]
+    zero = np.zeros(len(rows))
+    if scale == "log10" and isinstance(family, AtomFamily):
+        zero = _atom_mass(family, parameters)
+    lower, upper = levels
+    at_low = zero + lower * (1.0 - zero)
+    at_high = np.where(zero < upper, upper, zero + upper * (1.0 - zero))
+    ends = np.full((2, len(theta)), np.nan)
+    for end, level in zip(ends, (at_low, at_high), strict=True):
+        p = np.minimum(level, _BELOW_ONE)
+        end[rows] = _refusals_as_nan(
+            lambda keep, p=p: family.quantile(p[keep], parameters[keep]), len(rows)
+        )
+    return ends[0], ends[1]
+
+
 def _truth(
     family: Any,
     theta: NDArray[np.float64],
@@ -253,7 +297,11 @@ def _truth(
     u: NDArray[np.float64],
     log10: bool,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
-    """The axis coordinate and its slope in ``u`` at each ``(row, u)``, and where both are knots."""
+    """The axis coordinate and its slope in ``u`` at each ``(row, u)``, and where both are knots.
+
+    Where they are not, the coordinate is ``-inf`` for an amount below float64's range on log10
+    and NaN for one the family refuses or float64 cannot hold.
+    """
     z = zero[rows]
     p = np.minimum(z + (1.0 - z) * expit(u), _BELOW_ONE)
     parameters = theta[rows]
@@ -266,6 +314,7 @@ def _truth(
         lambda keep: log_density(family, q[at[keep]], parameters[at[keep]]), len(at)
     )
     ok &= np.isfinite(log_f)
+    underflowed = log10 & (q < _TINY)
     q = np.where(ok, q, 1.0)
     with np.errstate(divide="ignore", over="ignore"):
         log_slope = log_expit(u) + log_expit(-u) + np.log1p(-z) - np.where(ok, log_f, 0.0)
@@ -276,7 +325,7 @@ def _truth(
             t = q
             slope = np.exp(log_slope)
     ok &= np.isfinite(t) & np.isfinite(slope) & (slope > 0)
-    return t, slope, ok
+    return np.where(ok, t, np.where(underflowed, -np.inf, np.nan)), slope, ok
 
 
 def _limited_slopes(
@@ -313,8 +362,8 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
     Each is ``{"zero", "u", "t", "slope", "error", "unchecked"}``: the atom at zero
     (0.0 on a linear axis or without one), the knots in ``u`` with the axis
     coordinate ``t`` and its slope ``dT/du`` after the monotone limit, the largest
-    error checked (0.0 when none was), and how many intervals could not be
-    checked.
+    error checked (0.0 when none was), and how many intervals and end knots could
+    not be checked.
     """
     if scale not in ("log10", "linear"):
         raise ValueError(f"scale must be 'log10' or 'linear'; got {scale!r}")
@@ -323,6 +372,8 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
     log10 = scale == "log10"
     theta = np.asarray(theta, dtype=np.float64)
     usable = _in_support(family, theta)
+    # A row with no law is refused here once, not at every knot.
+    usable[usable] = ~np.isnan(_middle(family, theta[usable])[:, 1])
     n = len(theta)
     zero = np.zeros(n)
     if log10 and isinstance(family, AtomFamily) and usable.any():
@@ -340,6 +391,13 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
         grid > np.pad(below[:, :-1], ((0, 0), (1, 0)), constant_values=-np.inf)
     )
     rising &= rising.sum(axis=1, keepdims=True) >= 2
+    # Base knots the family refuses or float64 cannot hold, past the first and last that are kept.
+    kept_before = np.maximum.accumulate(rising, axis=1)
+    kept_after = np.maximum.accumulate(rising[:, ::-1], axis=1)[:, ::-1]
+    lost_ends = np.zeros(n, dtype=np.intp)
+    lost_ends[tabled] = np.sum(
+        np.isnan(t).reshape(grid.shape) & ~(kept_before & kept_after), axis=1
+    )
     keep = rising.ravel()
     row, u, t, s = rows[keep], np.tile(_BASE_U, len(tabled))[keep], t[keep], s[keep]
     iqr = np.ones(n)
@@ -357,8 +415,7 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
     for split_round in range(MAX_SPLITS + 1):
         d = _limited_slopes(row, u, t, s)
         current = (checked[:-1, 0] == d[:-1]) & (checked[:-1, 1] == d[1:])
-        mid = 0.5 * (u[:-1] + u[1:])
-        due = (row[:-1] == row[1:]) & (np.abs(mid) <= U_CHECKED) & ~unchecked[:-1] & ~current
+        due = (row[:-1] == row[1:]) & ~unchecked[:-1] & ~current
         j = np.flatnonzero(due)
         if not len(j):
             break
@@ -417,7 +474,7 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
             "t": t[part].tolist(),
             "slope": d[part].tolist(),
             "error": float(recorded.max()) if len(recorded) else 0.0,
-            "unchecked": int(unchecked[part].sum()),
+            "unchecked": int(unchecked[part].sum() + lost_ends[r]),
         }
     return tables
 
@@ -463,30 +520,39 @@ def law_moments(family: Any, theta: NDArray, *, scale: Scale) -> list[dict]:
     The mean is the family's default prediction when that is the conditional mean.
     The spread is the standard deviation from its closed-form variance, divided by
     the mean on a log10 axis (a CV). An infinite variance is an infinite spread on
-    either axis. A value the family does not give, or a CV of a mean that is not
-    finite and positive, is ``None``.
+    either axis. A value is ``None`` when the family does not give it, when the
+    row's parameters describe no law, for a CV of a mean that is not finite and
+    positive, and when float64 cannot tell it: a variance that underflows, or a
+    moment that reads infinite where the mean or the quartiles are amounts whose
+    square is past float64, so that an overflow looks like a divergence.
     """
     theta = np.asarray(theta, dtype=np.float64)
-    usable = np.flatnonzero(_in_support(family, theta))
-    parameters = theta[usable]
+    usable = _in_support(family, theta)
+    size = np.zeros(len(theta))
+    if draws_amounts(family):
+        size[usable] = np.max(np.abs(_middle(family, theta[usable])), axis=1)
+        usable &= ~np.isnan(size)
+    rows = np.flatnonzero(usable)
+    parameters = theta[rows]
     mean = np.full(len(theta), np.nan)
     variance = np.full(len(theta), np.nan)
     if (
         isinstance(family, DefaultPredictionFamily)
         and family.default_prediction_name == "conditional_mean"
     ):
-        mean[usable] = _refusals_as_nan(
-            lambda keep: family.default_prediction(parameters[keep]), len(usable)
+        mean[rows] = _refusals_as_nan(
+            lambda keep: family.default_prediction(parameters[keep]), len(rows)
         )
     if isinstance(family, VarianceFamily):
-        variance[usable] = _refusals_as_nan(
-            lambda keep: family.variance(parameters[keep]), len(usable)
-        )
+        variance[rows] = _refusals_as_nan(lambda keep: family.variance(parameters[keep]), len(rows))
+    past = np.fmax(size, np.abs(np.where(np.isfinite(mean), mean, 0.0))) > _SQUARE_LIMIT
+    mean[past & np.isinf(mean)] = np.nan
+    variance[(past & np.isinf(variance)) | (variance < _TINY)] = np.nan
     with np.errstate(invalid="ignore", divide="ignore"):
-        spread = np.sqrt(np.where(variance >= 0, variance, np.nan))
+        spread = np.sqrt(variance)
         if scale == "log10":
             cv = np.where(np.isfinite(mean) & (mean > 0), spread / mean, np.nan)
-            spread = np.where(variance == np.inf, np.inf, cv)
+            spread = np.where(np.isinf(variance), np.inf, cv)
     return [
         {"mean": _moment(m), "spread": _moment(v)}
         for m, v in zip(mean.tolist(), spread.tolist(), strict=True)

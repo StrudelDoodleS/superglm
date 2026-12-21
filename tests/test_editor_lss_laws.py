@@ -10,6 +10,7 @@ that all but vanishes between modes, where the monotone limit has to bind.
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import math
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ from superglm.distributional.families import (
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.editor.lss.laws import (
     BASE_KNOTS,
+    DRAWING_TOLERANCE,
     MAX_SPLITS,
     TOLERANCE,
     U_LIMIT,
@@ -161,6 +163,7 @@ class _InfiniteMean:
     """A law with an infinite mean and a finite variance, which no family has."""
 
     parameters = GaussianLS().parameters
+    capabilities = SimpleNamespace(cdf=False, quantile=False)
     default_prediction_name = "conditional_mean"
 
     def default_prediction(self, theta):
@@ -340,14 +343,10 @@ def test_atom_mass_and_positive_part(natural):
     # (1 - zero) times the chance between them, as the family integrates it.
     rows = np.repeat(theta, len(u), axis=0)
     density = np.exp(log_density(family, 10.0 ** np.asarray(table["t"]), rows))
-    drawn = (1.0 - table["zero"]) * p_prime(u) * p_prime(-u) / np.asarray(table["slope"])
+    drawn = (1.0 - table["zero"]) * expit(u) * expit(-u) / np.asarray(table["slope"])
     np.testing.assert_allclose(
         drawn, density * 10.0 ** np.asarray(table["t"]) * math.log(10.0), rtol=1e-9
     )
-
-
-def p_prime(u):
-    return expit(np.asarray(u))
 
 
 def test_unverifiable_intervals_are_counted():
@@ -376,6 +375,8 @@ def test_refusals_cost_about_one_call_each():
         assert table["u"][-1] == BASE[~beyond][-1]
         kept = [i for i, u in enumerate(whole["u"]) if u <= table["u"][-1]]
         assert table["u"] == [whole["u"][i] for i in kept]
+        # The readouts past the last knot are extrapolated, and the table says how many it lost.
+        assert (table["unchecked"], whole["unchecked"]) == (2, 0)
         np.testing.assert_allclose(table["t"], [whole["t"][i] for i in kept], rtol=1e-12)
     refused = int(beyond.sum()) * len(rows)
     # One call per round, plus about 2 log2(n) + 1.5 k to isolate k refusals among n
@@ -388,6 +389,73 @@ def test_refinement_reaches_the_kink():
     table = _case("TwoPieceNormalLSS[50.0, 200.0, 0.7]")[3]
     assert len(table["u"]) > BASE_KNOTS
     assert 0 < table["error"] <= TOLERANCE
+
+
+def test_an_amount_below_float64_is_not_a_missing_check():
+    # The gamma's lowest quantiles underflow to 0, which the extrapolated table reads too; the
+    # log-normal's highest overflow, and a readout there is only approximate.
+    assert _case("GammaLS[1000.0, 15.0]")[3]["u"][0] > -U_LIMIT
+    assert _case("GammaLS[1000.0, 15.0]")[3]["unchecked"] == 0
+    wide = law_tables(
+        LogNormalLS(parametrisation="location"),
+        np.array([[0.0, 250.0]]),
+        scale="log10",
+        tolerance=TOLERANCE,
+    )[0]
+    assert wide["u"][-1] < U_LIMIT
+    assert wide["unchecked"] == np.sum(BASE > wide["u"][-1])
+
+
+# A mean-form generalized gamma has no law where its mean does not exist, though every
+# parameter is inside its own support; the family refuses it with its own error.
+_NO_LAW = (1270.0, 0.66, -2.04)
+
+
+def test_a_row_the_family_has_no_law_for_is_empty_beside_the_others():
+    family = GeneralizedGammaLSS()
+    with pytest.raises(ValueError, match="mean"):
+        family.quantile(np.array([0.5]), np.array([_NO_LAW]))
+    counted = _counted(family, "quantile")
+    rows = np.array([_NO_LAW, (1000.0, 0.05, -10.0), (1000.0, 0.6, 0.5)])
+    refused, steep, plain = law_tables(counted, rows, scale="log10", tolerance=TOLERANCE)
+    assert refused["u"] == refused["t"] == refused["slope"] == []
+    alone = law_tables(family, rows[2:], scale="log10", tolerance=TOLERANCE)[0]
+    assert plain["u"] == alone["u"] and plain["error"] <= TOLERANCE
+    assert len(steep["u"]) >= BASE_KNOTS and steep["unchecked"] == 0
+    # The row is refused once, not at every knot.
+    assert counted.calls < BASE_KNOTS
+    moments = law_moments(family, rows, scale="log10")
+    assert moments[0] == {"mean": None, "spread": None}
+    assert moments[1]["mean"] == 1000.0 and moments[1]["spread"] == "infinite"
+    assert moments[2]["mean"] == 1000.0 and moments[2]["spread"] > 0
+
+
+_EXTREMES = {
+    "log10": (1e-300, 1e-200, 0.05, 3.0, 1e3, 1e200, 1e300),
+    "linear": (-1e300, -30.0, 0.0, 2.0, 800.0, 1e20, 1e300),
+}
+
+
+@pytest.mark.parametrize("name", list(_SCALAR_LAWS))
+def test_no_parameters_inside_their_supports_raise(name):
+    """Whatever a family refuses, or float64 cannot hold, stays inside the row that asked."""
+    cls, options, _, _ = _SCALAR_LAWS[name]
+    family = cls(**options)
+    values = []
+    for spec in family.parameters:
+        low, high = spec.support.lower, spec.support.upper
+        if low is not None and high is not None:
+            values.append(tuple(low + (high - low) * f for f in (1e-6, 0.3, 0.999)))
+        else:
+            values.append(_EXTREMES["linear" if low is None else "log10"])
+    theta = np.array(list(itertools.product(*values)))
+    scale = amount_scale(family)
+    if draws_counts(family):
+        tables = count_tables(family, theta)
+    else:
+        tables = law_tables(family, theta, scale=scale, tolerance=DRAWING_TOLERANCE)
+        assert any(table["u"] for table in tables)
+    json.dumps([tables, law_moments(family, theta, scale=scale)], allow_nan=False)
 
 
 def test_rows_are_tabulated_alone():
@@ -466,6 +534,26 @@ def test_infinite_moments_are_named():
     two_piece = law_moments(TwoPieceLogNormalLSS(), np.array([[1000.0, 0.5, 0.2]]), scale="log10")
     assert two_piece[0]["mean"] == pytest.approx(1000.0) and two_piece[0]["spread"] is None
     json.dumps(lomax + [gaussian, gamma, lognormal, *two_piece], allow_nan=False)
+
+
+@pytest.mark.parametrize("family", [GammaLS(), LogNormalLS()], ids=lambda f: type(f).__name__)
+def test_a_cv_float64_cannot_tell_is_unknown_not_zero_or_infinite(family):
+    """The CV does not depend on the mean; its variance leaves float64 at either extreme."""
+    small, plain, large = law_moments(
+        family, np.array([[1e-200, 0.6], [1000.0, 0.6], [1e200, 0.6]]), scale="log10"
+    )
+    assert plain["spread"] == pytest.approx(0.6 if type(family) is GammaLS else 0.658, abs=1e-3)
+    assert (small, large) == ({"mean": 1e-200, "spread": None}, {"mean": 1e200, "spread": None})
+
+
+def test_a_deviation_float64_cannot_tell_is_unknown():
+    family = GaussianLS(scale_floor=0.0)
+    rows = np.array([[0.0, 1e-200], [0.0, 1e200], [1e200, 1.0]])
+    spreads = [each["spread"] for each in law_moments(family, rows, scale="linear")]
+    assert spreads == [None, None, 1.0]
+    # A divergent variance is still infinite at any scale its amounts can be squared at.
+    lomax = law_moments(LomaxLSS(), np.array([[1e-200, 1.5], [1e100, 1.5]]), scale="log10")
+    assert [each["spread"] for each in lomax] == ["infinite", "infinite"]
 
 
 def test_scale_follows_the_declared_support():

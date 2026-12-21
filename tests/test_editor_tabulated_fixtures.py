@@ -100,8 +100,9 @@ def _table_errors(case: dict) -> tuple[float, float]:
     """The stored table's largest quantile and chance errors, against the family now.
 
     They are measured at the probes and at 15 interior points of every interval, where the
-    family's quantile is a normal number on log10. The quantile error is relative, to ``max(|Q|, iqr)`` on linear; the chance error is in
-    ``u = logit p'``, from the family's cdf at the table's quantile, as Task 2's tests measure.
+    family's quantile is a normal number on log10. The quantile error is relative, to
+    ``max(|Q|, iqr)`` on linear; the chance error is in ``u = logit p'``, from the family's cdf
+    at the table's quantile, as ``tests/test_editor_lss_laws.py`` measures them.
     """
     family, theta, scale = _family(case["name"])
     table, log10 = case["table"], case["scale"] == "log10"

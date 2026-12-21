@@ -19,7 +19,8 @@ without a request. Any other family with a cdf and a quantile is drawn from
 maths (:mod:`superglm.editor.lss.laws`), for the fitted model and, when it
 differs, the edited one. A count family's panel is empty (``COUNTS_NOT_DRAWN``),
 and so is the panel of a family with no distribution function
-(``NO_DISTRIBUTION``).
+(``NO_DISTRIBUTION``). A tabulated row the family refuses, or whose parameters are
+out of range, has an empty table, and the browser draws the others.
 
 The amount axis covers the 0.001 to 0.999 quantiles of the fitted and the edited
 rows. It is log10 for a family whose amounts are bounded below by 0, widened to
@@ -65,6 +66,7 @@ from superglm.editor.lss.laws import (
     TOLERANCE,
     Scale,
     amount_scale,
+    axis_ends,
     draws_amounts,
     draws_counts,
     law_moments,
@@ -93,29 +95,45 @@ NO_SWEEP = (
     "not draw its distribution."
 )
 
+# The panel and the Explain tab both say this one.
 NO_DISTRIBUTION = (
-    "{family} has no distribution function, so the panel cannot draw its distributions; the "
+    "{family} has no distribution function, so its distributions cannot be drawn here; the "
     "rest of the editor works for it."
 )
 OUT_OF_RANGE = (
     "The edited curves put a parameter of this model outside the values it can take. Undo the "
     "last edit or make it smaller."
 )
+FITTED_OUT_OF_RANGE = (
+    "The fitted model puts one of its parameters outside the values it can take across this "
+    "feature, so the panel cannot draw it. Refit the model with a link that keeps the "
+    "parameter in range, such as a log link for one above zero."
+)
 FAR_FROM_TRAINING = (
     "A value far outside the training data takes the fitted model outside the values one of "
     "its parameters can take. Choose a value nearer the training data."
+)
+EDITED_AMOUNTS = (
+    "These distributions cannot be drawn: the edited curves make their amounts too large or too "
+    "small to compute. Undo the last edit or make it smaller."
+)
+FITTED_AMOUNTS = (
+    "These distributions cannot be drawn: the fitted model makes their amounts too large or too "
+    "small to compute. Check the fitted curves of this feature."
+)
+FAR_AMOUNTS = (
+    "These distributions cannot be drawn: their amounts are too large or too small to compute. "
+    "Choose values nearer the training data."
 )
 
 
 @dataclass(frozen=True)
 class _FastPath:
-    """Browser maths for one family: its name there, the link kinds it reads by parameter,
-    and whether its response is a count, which the panel does not draw."""
+    """Browser maths for one family: its name there, and the link kinds it reads by parameter."""
 
     name: str
     links: tuple[tuple[str, ...], ...]
     applies: Callable[[Any], bool] = lambda family: True
-    counts: bool = False
 
 
 # The families the browser rebuilds laws for (app/distribution/), on the links its maths reads.
@@ -126,7 +144,7 @@ _FAST_PATHS: dict[type, _FastPath] = {
         lambda family: family.parametrisation == "mean",
     ),
     GammaLS: _FastPath("gamma", (("log",), ("log",))),
-    NegativeBinomialLS: _FastPath("negative_binomial", (("log",), ("log",)), counts=True),
+    NegativeBinomialLS: _FastPath("negative_binomial", (("log",), ("log",))),
     TweedieLSS: _FastPath("tweedie", (("log",), ("log",), ("bounded_logit",))),
 }
 
@@ -194,21 +212,9 @@ def draws_amount_laws(family: Any) -> bool:
     return not isinstance(family, AtomFamily) or amount_scale(family) == "log10"
 
 
-def natural_parameters(view: LSSModelView, eta: NDArray, *, edited: bool) -> NDArray:
-    """Each row's natural parameters from its link-scale predictors, by the fit's own links.
-
-    A row the links take outside a parameter's support is refused, with ``OUT_OF_RANGE``
-    for the edited model and ``FAR_FROM_TRAINING`` for the fitted one.
-    """
-    try:
-        return view._fitted.parameters_from_eta(np.asarray(eta, dtype=np.float64))
-    except ValueError as error:
-        raise EditorValueError(OUT_OF_RANGE if edited else FAR_FROM_TRAINING) from error
-
-
 def natural_rows(view: LSSModelView, eta: NDArray) -> tuple[NDArray, NDArray[np.bool_]]:
-    """``natural_parameters`` without the refusal: NaN rows, and ``False`` in the mask, where
-    a row's parameters cannot be formed."""
+    """Each row's natural parameters from its link-scale predictors, by the fit's own links:
+    NaN, and ``False`` in the mask, on a row the links take outside a parameter's support."""
     eta = np.asarray(eta, dtype=np.float64)
     try:
         return view._fitted.parameters_from_eta(eta), np.ones(len(eta), dtype=bool)
@@ -255,8 +261,9 @@ def _percent_up(error: float) -> str:
 
 
 def accuracy_note(tables: Sequence[dict]) -> str | None:
-    """A sentence when a table whose numbers are printed missed ``TOLERANCE`` or has
-    intervals that could not be checked, else ``None``."""
+    """A sentence when a table whose numbers are printed missed ``TOLERANCE`` or has parts
+    that could not be checked, else ``None``. An empty table prints no numbers: the browser
+    says its row is not drawn."""
     worst = max((table["error"] for table in tables), default=0.0)
     notes = []
     if worst > TOLERANCE:
@@ -264,8 +271,7 @@ def accuracy_note(tables: Sequence[dict]) -> str | None:
             f"Some readouts may be off by up to {_percent_up(worst)}% here: this family's "
             "distribution is interpolated between the points the editor computes."
         )
-    # A row with no knots could not be tabulated at all.
-    if any(table["unchecked"] or not table["u"] for table in tables):
+    if any(table["unchecked"] for table in tables):
         notes.append(
             "Some readouts could not be checked against this family's distribution, so read "
             "them as approximate."
@@ -393,58 +399,84 @@ def _linear_step(span: float) -> float:
     return min((m * power for m in (1.0, 2.0, 5.0, 10.0)), key=lambda s: abs(math.log(s / target)))
 
 
-def amount_axis(view: LSSModelView, theta: NDArray) -> dict[str, Any]:
-    """The axis that holds the 0.001 to 0.999 quantiles of the laws at the rows ``theta``.
+def amount_axis(family: Any, theta: NDArray) -> tuple[dict[str, Any] | None, NDArray[np.bool_]]:
+    """The axis that holds the 0.001 to 0.999 quantiles of the laws at the rows ``theta``,
+    and which of the rows it holds: a row with no such amounts in float64 is left out.
 
-    On log10 it is whole decades, at most ``MAX_AXIS_DECADES`` wide. A law with a point
-    mass at zero (the Tweedie) draws its positive part there, so a row's levels are
-    quantiles of the amount given that it is above zero: the lower end is the 0.001
-    quantile of that part, and the upper end is the 0.999 quantile of the law unless the
-    law's mass at zero reaches it, when it is the positive part's. On linear it is the
-    quantiles widened outward to multiples of ``_linear_step`` of their span.
+    On log10 it is whole decades, at most ``MAX_AXIS_DECADES`` wide; on linear it is the
+    quantiles widened outward to multiples of ``_linear_step`` of their span. It is
+    ``None`` where no row is held, or where a linear axis's own ends leave float64.
     """
-    scale = amount_scale(view.family)
-    zero = np.zeros(len(theta))
-    if scale == "log10" and isinstance(view.family, AtomFamily):
-        zero = view.family.cdf(zero, theta) - view.family.cdf_left_limit(zero, theta)
-    levels = (
-        zero + AXIS_QUANTILES[0] * (1.0 - zero),
-        np.where(
-            zero < AXIS_QUANTILES[1],
-            AXIS_QUANTILES[1],
-            zero + AXIS_QUANTILES[1] * (1.0 - zero),
-        ),
-    )
-    below_one = np.nextafter(1.0, 0.0)
-    low, high = (
-        np.asarray(view.family.quantile(np.minimum(p, below_one), theta), dtype=np.float64)
-        for p in levels
-    )
-    if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
-        raise EditorValueError(
-            "These distributions cannot be drawn: their amounts are too large or too small "
-            "for float64. Undo the last edit, or choose values nearer the training data."
-        )
-    lowest, highest = float(low.min()), float(high.max())
-    if scale == "linear":
-        span = highest - lowest
-        step = _linear_step(span if span > 0.0 else max(abs(highest), 1.0))
-        return {
-            "scale": "linear",
-            "min": math.floor(lowest / step) * step,
-            "max": math.ceil(highest / step) * step,
-            "clipped_below": False,
-        }
+    scale = amount_scale(family)
+    low, high = axis_ends(family, theta, AXIS_QUANTILES, scale=scale)
+    held = np.isfinite(low) & np.isfinite(high)
+    if scale == "log10":
+        held &= high > 0.0
+    if not held.any():
+        return None, held
+    axis = _log10_axis if scale == "log10" else _linear_axis
+    return axis(float(low[held].min()), float(high[held].max())), held
+
+
+def _log10_axis(lowest: float, highest: float) -> dict[str, Any]:
     top = math.ceil(math.log10(highest))
     # A lower quantile can underflow to zero, which no decade reaches.
     wanted = math.floor(math.log10(lowest)) if lowest > 0.0 else -math.inf
     floor = top - MAX_AXIS_DECADES
     return {
         "scale": "log10",
-        "min": max(wanted, floor),
+        # Amounts that all sit on one power of ten still need an axis with a width.
+        "min": max(min(wanted, top - 1), floor),
         "max": top,
         "clipped_below": wanted < floor,
     }
+
+
+def _linear_axis(lowest: float, highest: float) -> dict[str, Any] | None:
+    """``None`` where the axis's ends or its width leave float64."""
+    span = highest - lowest
+    if not math.isfinite(span):
+        return None
+    step = _linear_step(span if span > np.finfo(np.float64).tiny else max(abs(highest), 1.0))
+    low, high = math.floor(lowest / step) * step, math.ceil(highest / step) * step
+    if not low < high:
+        # Amounts float64 cannot tell apart: one step either side.
+        low, high = low - step, high + step
+    if not math.isfinite(high - low):
+        return None
+    return {"scale": "linear", "min": low, "max": high, "clipped_below": False}
+
+
+def drawn_axis(
+    family: Any,
+    fitted: NDArray,
+    edited: NDArray | None,
+    *,
+    every: bool,
+    parameters: str,
+    amounts: str,
+) -> dict[str, Any]:
+    """``amount_axis`` over the fitted and the edited rows, or a refusal saying what to change.
+
+    ``edited`` is ``None`` when the model in force is the fitted one. A row that cannot be
+    drawn leaves the axis to the others; the axis is refused where the model in force has no
+    row to draw, or with ``every`` (the browser's own maths draws every row or none) where
+    any row cannot be drawn. The refusal blames an edit only for a row the fitted model
+    draws: otherwise it is ``parameters`` for natural parameters out of range, NaN here, and
+    ``amounts`` for amounts float64 cannot hold.
+    """
+    axis, held = amount_axis(family, fitted if edited is None else np.vstack([fitted, edited]))
+    before = held[: len(fitted)]
+    now = before if edited is None else held[len(fitted) :]
+    if axis is not None and (held.all() if every else now.any()):
+        return axis
+    if edited is not None:
+        broken = before & ~now
+        if np.isnan(edited[broken]).any():
+            raise EditorValueError(OUT_OF_RANGE)
+        if broken.any() or (before.all() and amount_axis(family, fitted)[0] is not None):
+            raise EditorValueError(EDITED_AMOUNTS)
+    raise EditorValueError(parameters if np.isnan(fitted[~before]).any() else amounts)
 
 
 def _reference(view: LSSModelView, column: str) -> list[dict[str, Any]]:
@@ -537,14 +569,16 @@ def distribution_panel_payload(
         return {**body, "kind": "empty", "empty_reason": COUNTS_NOT_DRAWN}
     # A fast path's laws are the browser's, so only its rows' parameters are needed here.
     drawn = slice(None) if path is None else slice(n_rows)
-    theta = natural_parameters(view, fitted[drawn], edited=False)
-    edited_theta = (
-        None if edited_eta is fitted else natural_parameters(view, edited_eta[drawn], edited=True)
+    theta, _ = natural_rows(view, fitted[drawn])
+    edited_theta = None if edited_eta is fitted else natural_rows(view, edited_eta[drawn])[0]
+    body["amount_axis"] = drawn_axis(
+        family,
+        theta[:n_rows],
+        None if edited_theta is None else edited_theta[:n_rows],
+        every=path is not None,
+        parameters=FITTED_OUT_OF_RANGE,
+        amounts=FITTED_AMOUNTS,
     )
-    shown = theta[:n_rows]
-    if edited_theta is not None:
-        shown = np.vstack([shown, edited_theta[:n_rows]])
-    body["amount_axis"] = amount_axis(view, shown)
     if path is None:
         laws = _panel_laws(family, theta, edited_theta, n_rows, numeric=kind == "numeric")
         printed = laws["fitted"]["rows"] + (laws["edited"]["rows"] if laws["edited"] else [])

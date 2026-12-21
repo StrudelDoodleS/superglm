@@ -607,8 +607,9 @@ def test_an_atom_family_off_its_fast_path_is_tabulated():
     json.dumps(payload, allow_nan=False)
 
 
-def _linear_case(family):
-    """A mean linear in ``x`` on [0, 10], which a risk far outside that range overflows."""
+def _linear_case(family, **second):
+    """A mean linear in ``x`` on [0, 10], which a risk far outside that range overflows; the
+    other parameter is one constant, with ``second``'s options."""
     rng = np.random.default_rng(20261114)
     X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300)})
     mean = np.exp(1.0 + 0.1 * X["x"].to_numpy())
@@ -616,8 +617,8 @@ def _linear_case(family):
         y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(np.float64)
     else:
         y = rng.gamma(2.0, mean / 2.0)
-    second = getattr(family, family.parameters[1].name)()
-    model = SuperLSS(family, family.mean(term("x", Numeric())), second).fit_reml(X, y)
+    other = getattr(family, family.parameters[1].name)(**second)
+    model = SuperLSS(family, family.mean(term("x", Numeric())), other).fit_reml(X, y)
     return edit(model, train_data=(X, y))
 
 
@@ -645,3 +646,29 @@ def test_a_counts_risk_far_from_the_training_data_is_kept_with_no_natural_values
     assert far["eta"]["fitted"][0] > 700.0 and far["law"] is None
     assert near["natural"]["fitted"] is not None and near["moments"]["fitted"]["mean"] > 0
     json.dumps(payload, allow_nan=False)
+
+
+def test_a_tabulated_counts_risk_with_no_law_keeps_the_others():
+    session = _linear_case(NegativeBinomialLS(), link=LowerBoundedLogLink(0.5))
+    payload = _risks(session, [{"x": 1e4}, {"x": 5.0}])
+    assert (payload["kind"], payload["family"]) == ("counts", None)
+    far, near = payload["risks"]
+    assert far["natural"]["fitted"] is None and far["moments"]["fitted"] is None
+    assert far["law"] == {"fitted": None, "edited": None}
+    assert near["law"]["fitted"]["pmf"][0] > 0 and near["natural"]["fitted"] is not None
+    json.dumps(payload, allow_nan=False)
+
+
+def test_a_tabulated_amounts_risk_with_no_law_keeps_the_others():
+    session = _linear_case(GammaLS(), link=LowerBoundedLogLink(0.01))
+    far, near = {"x": 1e4}, {"x": 5.0}
+    alone = _risks(session, [near])
+    payload = _risks(session, [far, near])
+    assert (payload["kind"], payload["family"]) == ("risk", None)
+    assert payload["amount_axis"] == alone["amount_axis"] and payload["accuracy_note"] is None
+    assert payload["risks"][0]["law"] == {"fitted": None, "edited": None}
+    assert payload["risks"][0]["natural"]["fitted"] is None
+    assert payload["risks"][1]["law"] == alone["risks"][0]["law"]
+    json.dumps(payload, allow_nan=False)
+    with pytest.raises(EditorValueError, match=f"^{FAR_FROM_TRAINING}$"):
+        _risks(session, [far])

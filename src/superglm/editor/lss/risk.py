@@ -12,7 +12,9 @@ mean and spread (``laws.law_moments``), fitted and edited. A family the browser
 has no maths for (``panel.fast_path``) gives each risk its ``law``: a table of
 its amounts (``laws.law_tables``) or of its counts (``laws.count_tables``). A
 family with no distribution function is ``unavailable``, with the reason, and
-still carries every risk's predictors, values and moves.
+still carries every risk's predictors, values and moves. A tabulated risk the
+family refuses has an empty table, and one whose parameters cannot be formed has
+none; the browser draws the others.
 
 It also carries what explains each risk: the predictors of the reference risk,
 and how far each feature moves them when it alone takes the risk's value
@@ -49,14 +51,14 @@ from superglm.editor.lss.laws import (
     law_moments,
 )
 from superglm.editor.lss.panel import (
+    FAR_AMOUNTS,
     FAR_FROM_TRAINING,
     NOT_SUPERLSS,
-    OUT_OF_RANGE,
     _eta_of_frame,
     _parameters,
     _view_fast_path,
     accuracy_note,
-    amount_axis,
+    drawn_axis,
     draws_amount_laws,
     natural_rows,
     no_distribution,
@@ -231,16 +233,21 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
     amounts = not counts and draws_amount_laws(family)
     kind = "counts" if counts else "risk" if amounts else "unavailable"
     scale = amount_scale(family)
-    # The reference risk, then each risk. A row whose parameters cannot be formed is null;
-    # only an amounts family refuses one of its risks, as the amount axis always has.
+    # The reference risk, then each risk. A row whose parameters cannot be formed is null.
     theta, formed = natural_rows(view, fitted[: 1 + n])
     edited_theta, shown_formed = None, formed
     if edited_eta is not fitted:
         edited_theta, shown_formed = natural_rows(view, edited_eta[: 1 + n])
-    if amounts and not formed[own].all():
-        raise EditorValueError(FAR_FROM_TRAINING)
-    if amounts and not shown_formed[own].all():
-        raise EditorValueError(OUT_OF_RANGE)
+    axis = None
+    if amounts:
+        axis = drawn_axis(
+            family,
+            theta[own],
+            None if edited_theta is None else edited_theta[own],
+            every=path is not None,
+            parameters=FAR_FROM_TRAINING,
+            amounts=FAR_AMOUNTS,
+        )
     shown = theta if edited_theta is None else edited_theta
     moments = law_moments(family, theta, scale=scale)
     shown_moments = moments if edited_theta is None else law_moments(family, shown, scale=scale)
@@ -309,9 +316,7 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
                 )
             )
         ],
-        "amount_axis": amount_axis(view, np.vstack([theta[own], shown[own]]))
-        if kind == "risk"
-        else None,
+        "amount_axis": axis,
         "accuracy_note": note,
     }
 
