@@ -235,6 +235,15 @@ protocols below. Do not add family-name branches to a solver or facade.
 | `VarianceFamily` | `variance(theta)` gives `Var(Y \| theta)` in closed form at unit prior weight. | The actual-versus-expected table simulates the variance from plug-in predictive draws instead and records `variance_law` as `"draws"`. |
 | `PriorWeightedVarianceFamily` | `variance_prior_weighted(theta, weights)` gives the same second moment when a prior weight is inside the row's law. | The table falls back to simulation on the weighted law where the family has one (`"prior_weighted_draws"`), and only then to the unit-weight variance (`"family_unit_law"`), which ignores the weight and says so. |
 
+Two class attributes say what the response is. `response_support` is the
+`ParameterSupport` a scalar response lies in, such as `lower=0.0` for amounts
+above zero. A family whose response is a whole number also sets
+`count_response = True`. `predict_pdf()`, `predict_mean_excess()` and the
+distribution curves read continuous laws, so they refuse a count and a family
+that declares no support. The editor draws amounts bounded below by 0 on a log
+axis, other amounts on a linear one, and counts as bars. A family that declares
+no support is drawn on a linear axis.
+
 Implementing `ExpectedInformationFamily` does not change how a family is
 fitted by default; it adds the indefiniteness fallback and the opt-in Fisher
 scoring request.

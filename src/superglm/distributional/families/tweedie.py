@@ -780,6 +780,8 @@ class TweedieLSS(TweediePredictors):
     stacked_curvature_directions: ClassVar[bool] = True
     # The compiled row kernels run on the pool, so the chunk stream stays on one thread.
     pools_rows: ClassVar[bool] = True
+    # The response is zero or more, with a point mass at zero.
+    response_support: ClassVar[ParameterSupport] = ParameterSupport(lower=0.0, lower_inclusive=True)
 
     power_lower: float = 1.05
     power_upper: float = 1.95

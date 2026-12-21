@@ -502,16 +502,7 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
 
 
 def _lss_support_lower(family: Any) -> float:
-    """Lower endpoint of a scalar SuperLSS family's response support, or ``-inf``.
-
-    The count and Tweedie families declare no ``response_support`` object; their outcomes,
-    and so their laws and default thresholds, start at 0.
-    """
-    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
-    from superglm.distributional.families.tweedie import TweedieLSS
-
-    if isinstance(family, NegativeBinomialLS | TweedieLSS):
-        return 0.0
+    """Lower endpoint of a scalar SuperLSS family's response support, or ``-inf``."""
     support = getattr(family, "response_support", None)
     lower = getattr(support, "lower", None)
     return -np.inf if lower is None else float(lower)

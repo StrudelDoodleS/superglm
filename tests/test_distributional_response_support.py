@@ -1,0 +1,33 @@
+"""Every scalar family declares where its response lives, so no consumer names a family."""
+
+from __future__ import annotations
+
+import pytest
+
+import superglm.distributional.families as families
+from superglm.distributional.families import DirichletLSS
+from superglm.distributional.family import ParameterSupport
+
+_REAL_LINE = {"GaussianLS", "TwoPieceNormalLSS"}
+_ZERO_INCLUDED = {"GeneralizedParetoLSS", "NegativeBinomialLS", "TweedieLSS", "LomaxLSS"}
+SCALAR_FAMILIES = sorted(
+    name
+    for name in families.__all__
+    if hasattr(getattr(families, name), "parameters") and name != "DirichletLSS"
+)
+
+
+@pytest.mark.parametrize("name", SCALAR_FAMILIES)
+def test_every_scalar_family_declares_its_response_support(name):
+    family = getattr(families, name)()
+    support = getattr(family, "response_support", None)
+    assert isinstance(support, ParameterSupport), f"declare response_support on {name}"
+    assert (support.lower, support.upper) == (None if name in _REAL_LINE else 0.0, None)
+    assert support.lower_inclusive == (name in _ZERO_INCLUDED)
+    assert getattr(family, "count_response", False) is (name == "NegativeBinomialLS")
+
+
+@pytest.mark.pins_behaviour
+def test_a_vector_family_declares_no_scalar_support():
+    """A family of several values at once has no one support, so its readers must allow None."""
+    assert getattr(DirichletLSS(components=("a", "b", "c")), "response_support", None) is None

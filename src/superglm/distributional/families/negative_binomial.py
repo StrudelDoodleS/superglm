@@ -297,6 +297,9 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
 
     # Its curvature directions take stacked (m, n, K) directions on one state evaluation.
     stacked_curvature_directions: ClassVar[bool] = True
+    # The response is a count: a whole number, zero or more.
+    response_support: ClassVar[ParameterSupport] = ParameterSupport(lower=0.0, lower_inclusive=True)
+    count_response: ClassVar[bool] = True
 
     default_prediction_name = "conditional_mean"
     default_prediction_parameters: ClassVar[tuple[str, ...]] = ("mean",)
