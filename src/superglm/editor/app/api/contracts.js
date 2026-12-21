@@ -363,8 +363,10 @@
  * @property {string[]} gaps the levels on the curve with no free value, where the line
  *   joining the free estimates breaks
  * @property {number} confidence the chance no interval misses a curve every level lies on
- * @property {number} z
+ * @property {number} [z] absent where no level is judged: a SuperLSS, or levels freed with the model
  * @property {boolean} shrunk whether a selection penalty still shrinks the free levels
+ * @property {boolean} [joint] the fit freed several terms together
+ * @property {boolean} [prefitted] the levels were fitted free with the model (compare_free_levels)
  * @property {number} fit_token the fit in force it was compared with; a hand edit keeps it
  * @property {string|null} notice what the comparison leaves out or could not measure, and why
  */
