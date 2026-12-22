@@ -33,7 +33,7 @@ def fit_free_levels(model, config, selector, data, fit, options, progress):
     configuration and ``data`` the call's ``(X, y, sample_weight, offset)`` as given.
     ``fit`` is the primary's own fit function, called with ``options``.
     """
-    from superglm.diagnostics.separation import disclosure_scope
+    from superglm.diagnostics.separation import SeparationError, disclosure_scope
 
     parents = (parent for spec in model._interaction_specs.values() for parent in spec.parent_names)
     replacements = free_level_replacements(model._specs, parents, selector)
@@ -48,7 +48,12 @@ def fit_free_levels(model, config, selector, data, fit, options, progress):
         options = {**options, "lambda2_init": starts}
     # A scope of its own: the primary has yet to state the separated levels its build held.
     with intentional_free_levels(), disclosure_scope(alternate):
-        return fit(alternate, *data, **options)
+        try:
+            return fit(alternate, *data, **options)
+        except SeparationError as exc:
+            raise SeparationError(
+                f"The free-level comparison failed. {exc}", levels=exc.levels
+            ) from exc
 
 
 def _without_smoothing(model, names, values):
