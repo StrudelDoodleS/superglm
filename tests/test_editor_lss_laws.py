@@ -534,14 +534,28 @@ def test_infinite_moments_are_named():
     two_piece = law_moments(TwoPieceLogNormalLSS(), np.array([[1000.0, 0.5, 0.2]]), scale="log10")
     assert two_piece[0]["mean"] == pytest.approx(1000.0) and two_piece[0]["spread"] is None
     json.dumps(lomax + [gaussian, gamma, lognormal, *two_piece], allow_nan=False)
+    # A finite CV is a number where its variance leaves float64, and not an infinite one.
+    for family, row, cv in (
+        (GammaLS(), (1e153, 15.0), 15.0),
+        (GammaLS(), (1e200, 0.5), 0.5),
+        (GammaLS(), (1e-200, 0.5), 0.5),
+        (TweedieLSS(), (1e150, 1e84, 1.5), math.sqrt(1e9)),
+    ):
+        extreme = law_moments(family, np.array([row]), scale="log10")[0]
+        assert extreme == {"mean": row[0], "spread": pytest.approx(cv, rel=1e-14)}
 
 
 def test_a_cv_float64_cannot_tell_is_unknown_not_zero_or_infinite():
-    """The CV does not depend on the mean; its variance leaves float64 at either extreme."""
+    """The CV does not depend on the mean; the variance it is read from leaves float64 at
+    either extreme, in a family with no CV of its own."""
     small, plain, large = law_moments(
-        GammaLS(), np.array([[1e-200, 0.6], [1000.0, 0.6], [1e200, 0.6]]), scale="log10"
+        GeneralizedGammaLSS(),
+        np.array([[1e-200, 0.6, 1.0], [1000.0, 0.6, 1.0], [1e200, 0.6, 1.0]]),
+        scale="log10",
     )
-    assert plain["spread"] == pytest.approx(0.6, rel=1e-12)
+    # At shape 1 the law is a Weibull, of shape 1 / 0.6.
+    weibull = math.sqrt(math.gamma(2.2) / math.gamma(1.6) ** 2 - 1.0)
+    assert plain["spread"] == pytest.approx(weibull, rel=1e-12)
     assert (small, large) == ({"mean": 1e-200, "spread": None}, {"mean": 1e200, "spread": None})
 
 

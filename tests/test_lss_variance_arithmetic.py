@@ -37,6 +37,20 @@ def test_log_normal_cv_survives_the_range_limits_of_its_square(form):
     assert np.isposinf(result[-1])
 
 
+def test_gamma_and_tweedie_cvs_survive_the_range_limits_of_the_variance():
+    gamma = np.array([[1e153, 15.0], [1e-200, 0.5], [1000.0, 0.6]])
+    tweedie = np.array([[1e150, 1e84, 1.5], [1e-300, 1e300, 1.9], [100.0, 2.0, 1.2]])
+    of_gamma = GammaLS().coefficient_of_variation(gamma)
+    of_tweedie = TweedieLSS().coefficient_of_variation(tweedie)
+    assert not of_gamma.flags.writeable and not of_tweedie.flags.writeable
+    np.testing.assert_array_equal(of_gamma, gamma[:, 1])
+    with localcontext() as context:
+        context.prec = 200
+        for value, row in zip(of_tweedie, tweedie, strict=True):
+            mean, dispersion, power = map(_decimal, row)
+            _assert_variance(value, (dispersion * mean ** (power - 2)).sqrt())
+
+
 @pytest.mark.parametrize("kind", ["gaussian", "gamma"])
 @pytest.mark.parametrize(
     "spread,weight", [(1e155, 1e10), (1e-170, 1e-100), (1e-160, 1e-20), (2.5, 4.0)]
