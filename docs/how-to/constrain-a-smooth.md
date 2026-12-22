@@ -224,10 +224,12 @@ does not fix the effect after adding them.
 The fit refuses contradictory anchors and combinations no spline can meet,
 such as an increasing curve anchored to 1.2 at 2 and 0.8 at 8. Feasibility
 depends on the basis, other rules and the centring reference. Moving an
-anchor or adding spline flexibility can change it. A `SuperGLM` also refuses a
-point outside the training range. A `SuperLSS` warns there, as for any rule it
-cannot apply, and fits that term without its rules. So in cross-validation the
-training rows of every fold need to reach past the point.
+anchor or adding spline flexibility can change it. A point outside the training
+range is refused too, on `SuperGLM` and `SuperLSS`, so in cross-validation the
+training rows of every fold need to reach the point.
+
+Standard errors and bands are those of the fit without the rules, as for any
+rule, so the band at an anchor keeps its width although the value there is fixed.
 
 ### A cap against last year's curve
 
@@ -733,7 +735,8 @@ the refit if the unconstrained fit already satisfies every rule).
 - `diagnose()` prints one sentence per constrained term: binding checkpoints
   and largest change from the unconstrained fit.
 - Non-convergence is disclosed, never refused. A rule a term cannot apply warns
-  with `ShapeConstraintIgnoredWarning` and fits that term unconstrained.
+  with `ShapeConstraintIgnoredWarning` and fits that term unconstrained; an
+  anchor is refused instead.
 - Smoothing is not yet chosen jointly under the rules. The editor marks where
   the rules of a numeric spline bind; see [below](#see-where-a-rule-binds).
 - Change points also work on `SuperLSS`; see [above](#on-a-distributional-model).

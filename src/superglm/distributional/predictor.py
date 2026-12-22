@@ -823,7 +823,8 @@ def compile_predictors(
                 spec = predictor.features[refused[0]]
                 rules = rules_of(spec)
                 # These are newer than that, so their rules are refused.
-                newer = isinstance(spec, Piecewise) or getattr(spec, "_points", ())
+                anchored = any(rule.kind == "anchor" for rule in rules)
+                newer = isinstance(spec, Piecewise) or getattr(spec, "_points", ()) or anchored
                 if rules_must_hold or rules.change_points or rules.against or newer:
                     raise
                 reaches = rules.reaches_interactions

@@ -288,6 +288,21 @@ def test_anchor_rejects_points_outside_the_training_range():
         ).fit(X, y)
 
 
+@pytest.mark.parametrize("at, rules", [(11, C.increasing), (11, C.cap(0.5, 2.0)), (8, None)])
+def test_superlss_refuses_an_anchor_it_cannot_hold_and_never_fits_without_it(at, rules):
+    """Not dropped with a warning, which took the term's other rules off too: a point outside the
+    training range, and a step curve."""
+    X, y, _ = _book()
+    anchor, family = C.anchor(at=at, value=1.1), GammaLS()
+    term = (
+        s("x", kind="ps", degree=0, m=1, constraint=anchor)
+        if rules is None
+        else s("x", kind="cr", k=6, constraint=rules & anchor)
+    )
+    with pytest.raises(ValueError, match=rf"anchor\(at={at}, value=1.1\)"):
+        SuperLSS(family, family.mean(term), family.scale()).fit(X, y)
+
+
 @pytest.mark.parametrize(
     "basis",
     [
