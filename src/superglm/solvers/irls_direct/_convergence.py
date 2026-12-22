@@ -120,7 +120,7 @@ class _IRLSDirectConvergence:
           centre: the largest relative change in the coefficients and the
           intercept.
         - ``"deviance"``: the relative change in the penalised objective.
-          A constrained fit also checks the change in deviance alone.
+          Rules excluding zero also require the data deviance to settle.
         """
         convergence, tol, beta = fit.convergence, fit.tol, fit.beta
         intercept, retained, committed = fit.intercept, fit.retained, fit.committed
@@ -234,7 +234,7 @@ class _IRLSDirectConvergence:
                         previous=objective_prev,
                         objective_scale=fit.objective_merit_scale,
                     )
-                    if fit.qp is not None and retained.penalized_deviance is not None:
+                    if fit.qp is not None and fit.qp.excludes_origin:
                         # Anchors can force a bend at a smoothing strength chosen for
                         # a straight line. Its unavoidable penalty can dwarf the change
                         # in deviance while the free intercept is still moving.

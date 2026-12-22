@@ -144,7 +144,8 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
     """
 
     __slots__ = (
-        "A_all b_all abs_A_all qp_structure active_set committed_active_set proposal_converged"
+        "A_all b_all abs_A_all qp_structure excludes_origin active_set committed_active_set"
+        " proposal_converged"
         " retained_converged _reported_nonconvergence _zero_bounded _iteration_budget _budget_hits"
     ).split()
     backend = "gram"
@@ -152,6 +153,8 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
 
     def __init__(self, groups: list[GroupSlice], p: int, family: Distribution, link: Link) -> None:
         self.A_all, self.b_all, placed = stack_group_constraints(groups, p)
+        # A zero effect satisfies A beta >= b exactly when no right-hand side is positive.
+        self.excludes_origin = bool(np.any(self.b_all > 0.0))
         ruled = (g.constraints for g in groups if g.constraints is not None)
         equal = [
             i for at, rows in zip(placed, ruled) for i in range(at.start, at.start + rows.n_equal)
