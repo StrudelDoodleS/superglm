@@ -789,10 +789,43 @@ def test_a_queue_on_a_fits_kept_threads_bounds_its_dispatch(monkeypatch):
     assert workers() == 16
     with parallel.fit_pool():
         assert workers() == 8  # Amdahl's bound: (40 * 7 + 40) / 40
-        executor = parallel._fit_threads.get().executor()
-        assert len(executor._threads) <= 8
+        assert len(parallel._fit_threads.get().crew()._threads) == 8
         context = contextvars.copy_context()
-        assert executor.submit(context.run, workers).result() == 16
+        with parallel.section_executor(1, "outer") as outer:
+            assert outer.submit(context.run, workers).result() == 16
+
+
+def test_a_fits_gram_queues_run_on_the_first_threads_of_its_one_crew():
+    """A Gram queue of two workers runs on threads 0 and 1 of the crew the fit's short sections
+    use, however wide an earlier section was, so its scratch settles in two arenas and not in
+    every thread's. The barrier makes both workers take part in every queue. Mutation check: on an
+    executor of the fit's own, the workers are none of the crew's threads."""
+
+    class Cache:
+        _batch = None
+        _profile = None
+
+        def worker_view(self, shared, profile, work_queue):
+            return self
+
+    barrier = threading.Barrier(2, timeout=20)
+    ran: set[int] = set()
+
+    def meet(cache, profile):
+        barrier.wait()
+        ran.add(threading.get_ident())
+
+    tasks = [BlockTask(index, 1.0 + queue._TINY_COST, 1, meet, lambda v: None) for index in (0, 1)]
+    before = set(threading.enumerate())
+    with parallel_config(n_jobs=8, max_memory=2**30), parallel.fit_pool():
+        assert parallel.pooled_for(lambda item: item, list(range(16)), 1) == list(range(16))
+        with block_queue_config(workers=2, min_cost=0):
+            for _ in range(10):
+                queue.run_block_tasks(tasks, Cache(), None)
+        crew = parallel._fit_threads.get().crew()
+        assert ran == {thread.ident for thread in crew._threads[:2]}
+        assert set(threading.enumerate()) - before == set(crew._threads)
+    assert set(threading.enumerate()) <= before
 
 
 @pytest.fixture

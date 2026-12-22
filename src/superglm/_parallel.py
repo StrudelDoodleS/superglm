@@ -47,10 +47,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from superglm._warn import quiet_warnings
+
+if TYPE_CHECKING:
+    from concurrent.futures import Future
 
 _N_JOBS_ENV = "SUPERGLM_N_JOBS"
 _MAX_MEMORY_ENV = "SUPERGLM_MAX_MEMORY"
@@ -150,11 +154,47 @@ class _Crew:
         with self._lock:
             threads, self._threads = self._threads, []
             inboxes, self._inboxes = self._inboxes, []
-        for inbox in inboxes:
+        # The last thread first: glibc gives a new thread the arena freed last, so the next
+        # crew's thread ``k`` takes over thread ``k``'s, and a wide section's scratch does not
+        # settle in other arenas fit after fit.
+        for inbox, thread in zip(reversed(inboxes), reversed(threads), strict=True):
             inbox.put(None)  # a thread that never ran leaves its own unread
-        for thread in threads:
             if thread.is_alive():
                 thread.join()
+
+
+class _CrewSection:
+    """An executor's ``submit`` for one section on a crew: its ``k``-th job runs on thread ``k``.
+
+    An executor gives a job to whichever of its threads wakes, so a few large jobs a section
+    leave their scratch in every thread's arena by the end of a fit; here it stays in the first.
+    """
+
+    def __init__(self, crew: _Crew, workers: int) -> None:
+        crew.grow(workers)
+        self._crew = crew
+        self._width = min(workers, crew.size)
+        self._done: queue.SimpleQueue = queue.SimpleQueue()
+        self._posted = 0
+
+    def submit(self, fn: Callable, *args) -> Future:
+        from concurrent.futures import Future
+
+        future: Future = Future()
+
+        def job() -> None:
+            try:
+                future.set_result(fn(*args))
+            except BaseException as exc:  # raised to whoever reads the future
+                future.set_exception(exc)
+
+        self._crew.post(job, self._done, self._posted % self._width)
+        self._posted += 1
+        return future
+
+    def wait(self) -> None:
+        for _ in range(self._posted):
+            self._done.get()
 
 
 class _FitThreads:
@@ -162,22 +202,7 @@ class _FitThreads:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._executor = None
         self._crew: _Crew | None = None
-        self.size = 0
-
-    def executor(self):
-        from concurrent.futures import ThreadPoolExecutor
-
-        with self._lock:
-            if self._executor is None:
-                self.size = resolve_n_jobs()
-                self._executor = ThreadPoolExecutor(
-                    max_workers=self.size,
-                    thread_name_prefix="superglm-map",
-                    initializer=_mark_pool_thread,
-                )
-            return self._executor
 
     def crew(self) -> _Crew:
         with self._lock:
@@ -187,10 +212,7 @@ class _FitThreads:
 
     def close(self) -> None:
         with self._lock:
-            executor, self._executor = self._executor, None
             crew, self._crew = self._crew, None
-        if executor is not None:
-            executor.shutdown(wait=True)
         if crew is not None:
             crew.close()
 
@@ -202,10 +224,10 @@ def fit_pool() -> Iterator[None]:
     Starting and joining a pool costs about the same as a few milliseconds of
     kernel, which a SuperLSS fit pays hundreds of times (a Tweedie or negative
     binomial row kernel per iteration, a row block's Gram queue per contraction).
-    Inside this scope :func:`pooled_map` and the Gram's block queue
-    (:func:`section_executor`) run on one executor and :func:`pooled_for` on
-    one crew of threads, each started by its first section and shut down when
-    the scope ends, instead of starting one per call.  Owner: this scope;
+    Inside this scope :func:`pooled_for`, :func:`pooled_map` and the Gram's block
+    queue (both by :func:`section_executor`) run on one crew of threads, which
+    sections start as they need them and the scope ends, instead of starting
+    their own.  Owner: this scope;
     lifetime: the fit.  A section that runs on one of these threads (a nested
     map) starts its own executor, so a nested section cannot wait on threads
     its caller holds.  Nothing
@@ -230,17 +252,23 @@ def on_fit_threads() -> bool:
 
 @contextmanager
 def section_executor(workers: int, name: str) -> Iterator:
-    """An executor for one section's ``workers`` jobs: the fit's (:func:`fit_pool`), else its own.
+    """An executor for one section's ``workers`` jobs: on the fit's crew (:func:`fit_pool`), else its own.
 
-    A section that runs on one of the fit's threads starts its own, as a nested
-    :func:`pooled_map` does, so it cannot wait on threads its caller holds.
+    A section that runs on one of the fit's threads starts its own, so it cannot wait on
+    threads its caller holds. No job outlives the section.
     """
     if on_fit_threads():
-        yield _fit_threads.get().executor()
+        section = _CrewSection(_fit_threads.get().crew(), workers)
+        try:
+            yield section
+        finally:
+            section.wait()
         return
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name) as pool:
+    with ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix=name, initializer=_mark_pool_thread
+    ) as pool:
         yield pool
 
 
@@ -532,7 +560,7 @@ def pooled_map(fn: Callable, items: list, item_bytes: int) -> Generator:
     anyway (a built design term) adds nothing over the serial loop.
     """
     import contextvars
-    from concurrent.futures import Future, ThreadPoolExecutor, wait
+    from concurrent.futures import Future
 
     from superglm._blas_threads import pooled_blas_threads
 
@@ -542,20 +570,8 @@ def pooled_map(fn: Callable, items: list, item_bytes: int) -> Generator:
             for item in items:
                 yield fn(item)
             return
-        fit_threads = _fit_threads.get()
-        if getattr(_on_pool_thread, "inside", False):
-            fit_threads = None  # a nested section starts its own executor
-        if fit_threads is None:
-            pool = ThreadPoolExecutor(
-                max_workers=workers,
-                thread_name_prefix="superglm-map",
-                initializer=_mark_pool_thread,
-            )
-        else:
-            pool = fit_threads.executor()
-            workers = min(workers, fit_threads.size)
         # The section posts ``workers`` runners that claim items in order from one
-        # counter, so a shared executor starts threads only as wide as the sections it
+        # counter, so the fit's crew starts threads only as wide as the sections it
         # served.  Each item gets its own copy of the caller's context (which carries
         # ``np.errstate``).
         caller = contextvars.copy_context()
@@ -576,21 +592,17 @@ def pooled_map(fn: Callable, items: list, item_bytes: int) -> Generator:
                 except BaseException as exc:  # raised to the consumer, in item order
                     slots[index].set_exception(exc)
 
-        runners: list = []
-        try:
-            for _ in range(workers):
-                runners.append(pool.submit(runner))
-            for index, slot in enumerate(slots):
-                result = slot.result()
-                slots[index] = None  # a yielded result is the caller's to keep or drop
-                yield result
-        finally:
-            # No task of this section outlives it: its kernels write the
-            # caller's buffers.
-            stop.set()
-            wait(runners)
-            if fit_threads is None:
-                pool.shutdown(wait=True)
+        # Leaving the section waits for its runners: its kernels write the caller's buffers.
+        with section_executor(workers, "superglm-map") as pool:
+            try:
+                for _ in range(workers):
+                    pool.submit(runner)
+                for index, slot in enumerate(slots):
+                    result = slot.result()
+                    slots[index] = None  # a yielded result is the caller's to keep or drop
+                    yield result
+            finally:
+                stop.set()
 
 
 def pooled_for(

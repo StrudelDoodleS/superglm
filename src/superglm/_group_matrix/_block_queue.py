@@ -26,10 +26,9 @@ blocks "in order of decreasing computational cost".  This module does that:
   on a fit's kept threads (``fit_pool``) run on at most ``section_threads()``,
   numba's thread count as the SuperLSS sections they replaced did.  A kept
   thread keeps the arena its scratch grew in, up to twice the largest block
-  the process has freed (glibc's trim threshold), for the rest of the fit, and
-  later queues cycle through every thread an earlier one started, so one wide
-  queue would hold that scratch once per thread.  Such a queue is capped by
-  the total cost over the largest unsplit task's (no schedule finishes before
+  the process has freed (glibc's trim threshold), for the rest of the fit, so
+  a queue holds that scratch once per thread it is given.  Such a queue is
+  capped by the total cost over the largest unsplit task's (no schedule finishes before
   that task, and LPT on that many workers finishes within twice its cost;
   Graham 1969),
   and by the queue's cost over its serial part: every task pays a fixed cost
