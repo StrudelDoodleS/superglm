@@ -36,6 +36,7 @@ from superglm.distributions import (
 )
 from superglm.features._change_point_rows import change_points_of, stretches_to_find
 from superglm.features.change_point import Placement, Placements
+from superglm.features.free_levels import check_free_level_selector
 from superglm.features.interaction import declared_group_names
 from superglm.features.points import finds_points, note_stretches, to_find
 from superglm.links import Link, stabilize_eta
@@ -3352,6 +3353,8 @@ def fit(
     validated_inputs = (X, y, sample_weight, offset)
     workspace = FitWorkspace.start(model, mode="fit", validated_inputs=validated_inputs)
     published = not getattr(model, "_discarded_fit", False)
+    if compare_free_levels is not False:
+        check_free_level_selector(workspace.model._specs, compare_free_levels)
     if progress_callback is not None:
         progress_callback("primary_fit", {})
     with initial_precision_advisory(workspace.model, enabled=published) as precision:
@@ -3785,6 +3788,8 @@ def fit_reml(
         workspace.model._nb_theta_search = True
         # And a change point is searched for in the last of them.
         workspace.model._change_points_wait = _ThetaMoves()
+    if compare_free_levels is not False:
+        check_free_level_selector(workspace.model._specs, compare_free_levels)
     if progress_callback is not None:
         progress_callback("primary_fit", {})
     with initial_precision_advisory(

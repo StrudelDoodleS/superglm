@@ -69,6 +69,7 @@ from superglm.distributional.fit_diagnostics import (
 )
 from superglm.distributional.free_levels import (
     LSSFreeLevels,
+    check_lss_free_levels,
     clone_lss_free_levels,
     lss_free_level_replacements,
     without_lss_smoothing,
@@ -678,6 +679,8 @@ class SuperLSS:
         progress_callback: FitProgress | None = None,
         training_frame: FrameLike | None = None,
     ) -> SuperLSS:
+        if compare_free_levels is not False:
+            check_lss_free_levels(self._family, self._predictors, compare_free_levels)
         if progress_callback is not None:
             progress_callback("primary_fit", {})
         next_revision = 1 if self._model is None else self._model.fit_state.revision + 1

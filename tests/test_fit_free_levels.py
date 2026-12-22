@@ -230,6 +230,34 @@ def test_lss_alternate_uses_the_current_likelihood_bounds_and_reports_fixed_only
     )
 
 
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+@pytest.mark.parametrize("distributional", [False, True])
+def test_a_selector_with_no_term_to_free_is_refused_before_the_fit_starts(distributional, fit):
+    X, y, _ = _rows()
+    X = X.assign(x=y)
+    age, x = _ordered("age band"), term("x", Spline(kind="cr", k=5))
+    family = GaussianLS()
+    if distributional:
+        model = SuperLSS(family, family.location(age, x), family.scale())
+    else:
+        model = SuperGLM(family="gaussian", terms=[age, x])
+    phases = []
+    for wrong, error in [
+        (_ordered("absent"), ValueError),
+        (x, ValueError),
+        ("age band", TypeError),
+    ]:
+        selector = (family.location, wrong) if distributional else wrong
+        with pytest.raises(error, match="free"):
+            getattr(model, fit)(
+                X,
+                y,
+                compare_free_levels=selector,
+                progress_callback=lambda phase, _: phases.append(phase),
+            )
+    assert phases == []
+
+
 def test_failed_free_levels_fit_keeps_the_previous_pair():
     X, y, weights = _rows()
     glm = SuperGLM(family="poisson", terms=[_ordered("age band")], separation="error")

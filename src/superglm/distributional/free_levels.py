@@ -1,7 +1,7 @@
 """The alternate a SuperLSS fit compares its ordered terms with: their levels free.
 
-``lss_free_level_replacements`` chooses the terms, ``clone_lss_free_levels`` builds the
-unfitted alternate and ``without_lss_smoothing`` drops the strengths of penalties it
+``check_lss_free_levels`` refuses a selector before the fit, ``lss_free_level_replacements``
+chooses the terms after it, ``clone_lss_free_levels`` builds the unfitted alternate and ``without_lss_smoothing`` drops the strengths of penalties it
 no longer has. ``SuperLSS._fit`` runs them, and the editor for a model fitted without one.
 """
 
@@ -13,22 +13,32 @@ from typing import Any
 
 from superglm.distributional.binding import BoundPredictor, comparison_predictor_name
 from superglm.distributional.rebuild import unfitted_clone
-from superglm.features.free_levels import free_level_replacements
+from superglm.features.free_levels import check_free_level_selector, free_level_replacements
 from superglm.terms import BoundTerm
 
 type LSSFreeLevels = bool | tuple[BoundPredictor | Callable[..., BoundPredictor], BoundTerm]
 
 
+def _selection(family, selector: LSSFreeLevels) -> tuple[str | None, bool | BoundTerm]:
+    """The predictor ``selector`` names, None for every one, and what it selects in it."""
+    if selector is True:
+        return None, True
+    if isinstance(selector, tuple) and len(selector) == 2 and isinstance(selector[1], BoundTerm):
+        return comparison_predictor_name(family, selector[0]), selector[1]
+    raise TypeError("compare_free_levels must be a bool or a (predictor, bound term) pair")
+
+
+def check_lss_free_levels(family, predictors, selector: LSSFreeLevels) -> None:
+    """Refuse a ``selector`` that names no ordered term the ``predictors`` declare."""
+    selected, term = _selection(family, selector)
+    for predictor in predictors:
+        if predictor.name == selected:
+            check_free_level_selector(predictor.features, term)
+
+
 def lss_free_level_replacements(family, fitted, selector: LSSFreeLevels) -> dict:
     """The categorical that frees each selected ordered term, by ``(predictor, column label)``."""
-    if selector is True:
-        selected = None
-        term = True
-    elif isinstance(selector, tuple) and len(selector) == 2 and isinstance(selector[1], BoundTerm):
-        selected = comparison_predictor_name(family, selector[0])
-        term = selector[1]
-    else:
-        raise TypeError("compare_free_levels must be a bool or a (predictor, bound term) pair")
+    selected, term = _selection(family, selector)
     replacements = {}
     for predictor in fitted.compiled_predictors:
         name = predictor.name
