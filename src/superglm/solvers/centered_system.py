@@ -1635,7 +1635,7 @@ def _bounded_transpose_products(
         list(range(len(stops))),
         dm.n,
         item_bytes=rows.nbytes,
-        kernels=(_weighted_bincount_2d,),
+        kernels=(_weighted_bincount_2d,) if any(summed) else (),
     )
     return products
 

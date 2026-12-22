@@ -288,7 +288,14 @@ class DesignMatrix:
             gm = self.group_matrices[index]
             result[stops[index] - gm.shape[1] : stops[index]] = gm.rmatvec(w)
 
-        pooled_passes(fill, list(range(len(stops))), self.n, kernels=(_level_sums,))
+        # Helpers wait for a named kernel, so it is named only where some group's product runs it.
+        by_level = any(
+            isinstance(gm, CategoricalGroupMatrix | DiscretizedSSPGroupMatrix)
+            and not isinstance(gm, DiscretizedTensorGroupMatrix)
+            for gm in self.group_matrices
+        )
+        kernels = (_level_sums,) if by_level else ()
+        pooled_passes(fill, list(range(len(stops))), self.n, kernels=kernels)
         return result
 
     def toarray(self) -> NDArray:

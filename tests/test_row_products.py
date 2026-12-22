@@ -7,7 +7,10 @@ the work before it reads the numbers.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
+import tracemalloc
 
 import numpy as np
 import pandas as pd
@@ -231,6 +234,185 @@ def test_a_rebuild_reads_its_groups_weights_on_several_threads(monkeypatch):
             changed += 1
             np.testing.assert_array_equal(many.R_inv, one.R_inv)
     assert changed >= 2
+
+
+def _pooled_sections(monkeypatch, section) -> None:
+    """Run each pooled section as ``section(pooled_for, fn, items, item_bytes, **options)``."""
+    pooled_for = _parallel.pooled_for
+    monkeypatch.setattr(
+        _parallel, "pooled_for", lambda *args, **options: section(pooled_for, *args, **options)
+    )
+
+
+def test_a_section_waits_only_for_the_kernels_its_groups_run(monkeypatch):
+    """Each storage's product, transpose and dense split name the kernels they call, and no other.
+
+    A section's helpers start once every kernel it names is loaded, so one that no group of the
+    design calls would leave every row to the caller, pass after pass.
+    """
+    from superglm.solvers import centered_system
+
+    named: set[str] = set()
+    called: set[str] = set()
+
+    def watch(module, name):
+        original = getattr(module, name)
+
+        def recorded(*args):
+            called.add(name)
+            return original(*args)
+
+        recorded.__name__, recorded.signatures = name, original.signatures
+        monkeypatch.setattr(module, name, recorded)
+
+    def section(pooled_for, fn, items, item_bytes, **options):
+        named.update(kernel.__name__ for kernel in options.get("kernels", ()))
+        return pooled_for(fn, items, item_bytes, **options)
+
+    for module, name in (
+        (products, "_add_levels"),
+        (products, "_add_level_rows"),
+        (products, "_add_centred_column"),
+        (kernels, "_level_sums"),
+        (centered_system, "_weighted_bincount_2d"),
+    ):
+        watch(module, name)
+    _pooled_sections(monkeypatch, section)
+    rng = np.random.default_rng(10)
+    rows = np.asfortranarray(rng.normal(size=(N, 2)))
+    met = set()
+    for group in _design().group_matrices:
+        dm = DesignMatrix([group, DenseGroupMatrix(rng.normal(size=(N, 2)))], N, group.shape[1] + 2)
+        passes = {
+            "product": lambda: centred_matvec(dm, np.ones(dm.p), np.ones(dm.p)),
+            "transpose": lambda: dm.rmatvec(np.ones(N)),
+            "split": lambda: _bounded_transpose_products(dm, rows, np.ones(N), {}),
+        }
+        if type(group) is _Doubled:
+            del passes["split"]  # a user's storage sums there by its own ``rmatvec``
+        for which, run in passes.items():
+            named.clear()
+            called.clear()
+            with parallel_config(n_jobs=1):
+                run()
+            assert named == called, (type(group).__name__, which)
+            met |= called
+    assert len(met) == 5
+
+
+_COLD_DENSE_PASSES = """
+import threading
+import numpy as np
+from superglm import _parallel
+from superglm._group_matrix import _row_products as products
+from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+from superglm.solvers.mode_score import centred_matvec
+
+_parallel.ROW_BLOCK = products.ROW_BLOCK = 32
+pooled_for = _parallel.pooled_for
+
+def held(fn, items, *args, kernels=(), **options):
+    seen, both = set(), threading.Barrier(2, timeout=60)
+    def item(value):
+        ident = threading.get_ident()
+        if ident not in seen and all(kernel.signatures for kernel in kernels):
+            seen.add(ident)
+            both.wait()  # neither thread can finish the section before the other joins it
+        return fn(value)
+    found = pooled_for(item, items, *args, kernels=kernels, **options)
+    print(len(seen))
+    return found
+
+_parallel.pooled_for = held
+rng = np.random.default_rng(0)
+for width in (1, 3):
+    groups = [DenseGroupMatrix(rng.normal(size=(403, width))) for _ in range(2)]
+    dm = DesignMatrix(groups, 403, 2 * width)
+    with _parallel.parallel_config(n_jobs=2), _parallel.fit_pool():
+        centred_matvec(dm, np.ones(dm.p), np.ones(dm.p))
+        dm.rmatvec(np.ones(403))
+"""
+
+
+def test_a_fresh_process_shares_a_dense_designs_first_passes():
+    """Two threads work on each of a dense design's first products, in a process with no kernel loaded."""
+    ran = subprocess.run(
+        [sys.executable, "-c", _COLD_DENSE_PASSES],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split() == ["2"] * 4
+
+
+@pytest.mark.parametrize("case", ["factors", "tensor", "dense"])
+def test_a_section_charges_what_one_of_its_tasks_holds(monkeypatch, case):
+    """The bytes that decide a section's workers cover its largest task, whatever the design's width.
+
+    NumPy reports its buffers to ``tracemalloc``, which does not see a compiled kernel's table: a
+    task holds at least what is measured. A wide factor's centred support and joint tables, a
+    tensor's with its margin's, and a dense block's centred rows are all larger than a row vector.
+    """
+    rng = np.random.default_rng(11)
+    sections = []
+
+    def section(_pooled_for, fn, items, item_bytes, **_options):
+        results, held = [], 0
+        for item in items:
+            before = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+            results.append(fn(item))
+            held = max(held, tracemalloc.get_traced_memory()[1] - before)
+        sections.append((item_bytes, held))
+        return results
+
+    factor = CategoricalGroupMatrix(rng.integers(-1, 60, N), 60)
+    if case == "factors":
+        groups = [factor, CategoricalGroupMatrix(rng.integers(-1, 60, N), 60)]
+    elif case == "tensor":
+        tensor = _tensor(rng, 20, 19, (8, 6))
+        margin = DiscretizedSSPGroupMatrix(
+            tensor.B1_unique_t, rng.normal(size=(8, 60)), tensor.idx1
+        )
+        groups = [margin, tensor, factor]
+    else:
+        monkeypatch.setattr(products, "DENSE_ROWS", 128)
+        groups = [DenseGroupMatrix(rng.normal(size=(N, 60)))]
+    dm = DesignMatrix(groups, N, sum(group.shape[1] for group in groups))
+
+    def run():
+        if case == "dense":
+            centred_matvec(dm, np.ones(dm.p), np.ones(dm.p))
+        else:
+            found = centered.anchor_support_centered_gram_rhs(
+                dm=dm, W=np.ones(N), z_centered=np.zeros(N)
+            )
+            assert found is not None
+
+    run()  # the kernels are loaded, so only the tasks' own buffers are measured
+    _pooled_sections(monkeypatch, section)
+    tracemalloc.start()
+    try:
+        run()
+    finally:
+        tracemalloc.stop()
+    assert len(sections) == (1 if case == "dense" else 2)
+    for charged, held in sections:
+        assert held > 8 * N + 4096  # a vector of the rows does not cover it
+        assert held <= charged + 4096  # the interpreter's own objects are not charged
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_a_dense_block_centres_its_rows_and_never_multiplies_the_centre_alone(width):
+    """``(x - c) b`` is finite where ``c b`` is not, so a caller who raises on overflow gets it."""
+    top = 1e308
+    values = np.column_stack([[top, np.nextafter(top, 0.0)]] * width)
+    dm = DesignMatrix([DenseGroupMatrix(values)], 2, width)
+    with np.errstate(over="raise"):
+        found = centred_matvec(dm, np.full(width, 2.0), np.full(width, top))
+    np.testing.assert_array_equal(found, 2.0 * width * (values[:, 0] - top))
 
 
 def test_a_product_inside_a_pooled_task_runs_on_that_tasks_thread(monkeypatch):

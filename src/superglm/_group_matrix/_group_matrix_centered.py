@@ -812,7 +812,13 @@ def _anchor_support_gram_rhs(
         return support, own, np.dot(support.values.T, support.weighted_z)
 
     n_groups = len(compact)
-    centred = pooled_passes(centre, list(range(n_groups)), dm.n, kernels=(_fused_bincount_2,))
+    centred = pooled_passes(
+        centre,
+        list(range(n_groups)),
+        dm.n,
+        item_bytes=8 * (dm.n + max(map(_centring_cells, compact), default=0)),
+        kernels=(_fused_bincount_2,),
+    )
     supports = [support for support, _own, _rhs in centred]
     starts = np.cumsum([0, *(gm.shape[1] for gm in dm.group_matrices)])
     gram = np.zeros((dm.p, dm.p), dtype=float)
@@ -841,9 +847,30 @@ def _anchor_support_gram_rhs(
 
     free = [index for index in range(n_groups) if index not in children]
     pairs = [(left, right) for at, left in enumerate(free) for right in free[at + 1 :]]
-    table = max((len(supports[i].values) * len(supports[j].values) for i, j in pairs), default=0)
-    pooled_passes(cross, pairs, dm.n, item_bytes=8 * table, kernels=(_disc_disc_2d_hist,))
+    family = sum(values.shape[1] for values in expanded.values())
+
+    def cells(pair: tuple[int, int]) -> int:
+        # The joint table, its projection on either side, the pair's block and the children's.
+        (rows, width), (columns, other) = (supports[index].values.shape for index in pair)
+        blocks = family * max(width, other) if parent in pair else 0
+        return (rows + width) * (columns + other) + blocks
+
+    pooled_passes(
+        cross,
+        pairs,
+        dm.n,
+        item_bytes=8 * max(map(cells, pairs), default=0),
+        kernels=(_disc_disc_2d_hist,),
+    )
     return mean_x, gram, rhs
+
+
+def _centring_cells(compact: tuple[NDArray, NDArray, NDArray | None]) -> int:
+    """The float64 cells a task holds to centre one support, project it and form its own Gram."""
+    values, _codes, transform = compact
+    rows, basis = values.shape
+    width = basis if transform is None else transform.shape[1]
+    return rows * (2 * max(basis, width) + width) + width * width
 
 
 def _pair_blocks(
