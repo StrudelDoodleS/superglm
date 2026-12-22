@@ -2319,8 +2319,10 @@ class EditorSession:
             offset=base_offset,
             fit_kwargs=fit_kwargs,
         )
-        if lambda2 is not ...:
-            # As the refit names it: without its policy a term's one penalty is keyed by the term.
+        held_again = method_used == resolve_refit_method(self.model, "auto") == "fit"
+        recorded = "lambda2" in getattr(self.model, EXPLICIT_PENALTY_ATTRIBUTE, {})
+        if lambda2 is not ... or (held_again and recorded):
+            # As the refit names it: a term's one penalty is keyed by the term.
             lambda2 = refit_model.lambda2
         explicit = _explicit_penalties(self.model, lambda1, lambda2)
         if explicit:

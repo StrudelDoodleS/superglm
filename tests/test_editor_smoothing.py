@@ -189,3 +189,89 @@ def test_a_strength_set_on_a_holdout_smoothed_fit_reaches_run_cv_and_final_fit()
     assert after["age"]["smoothing"][0]["value"] == before["age"]["smoothing"][0]["value"]
     template = _declared_template(session, False).fit(X, y)
     np.testing.assert_allclose(template.predict(X), session.model.predict(X), rtol=1e-10)
+
+
+def _shrinking_session(fit):
+    """A session on a term with both penalties, the term's key and each strength by component."""
+    X, y = _data()
+    spline = Spline(kind="cr", k=6, select=True)
+    if fit == "lss":
+        family = GaussianLS()
+        model = SuperLSS(family, family.location({"x": spline}), family.scale()).fit_reml(X, y)
+        key = "location:x"
+    else:
+        model = SuperGLM(family="gaussian", features={"x": spline}, spline_penalty=0.8)
+        getattr(model, fit)(X, y)
+        key = "x"
+    return EditorSession.from_model(model, train_data=(X, y)), key
+
+
+def _strengths(session, key):
+    return {cell["component"]: cell for cell in session_payload(session)[key]["smoothing"]}
+
+
+def _hold(session, key, component, value):
+    name = _strengths(session, key)[component]["name"]
+    session.stage_structural("smoothing", key, {"component": name, "mode": "fixed", "value": value})
+
+
+@pytest.mark.parametrize("order", ["strength first", "shrink off first", "a refit between"])
+def test_a_strength_a_plain_fit_holds_survives_turning_shrink_off(order):
+    session, key = _shrinking_session("fit")
+    if order == "shrink off first":
+        session.stage_structural("basis", key, {"select": False})
+    _hold(session, key, "wiggle", 0.65)
+    if order == "a refit between":
+        session.refit_pending()
+    if order != "shrink off first":
+        session.stage_structural("basis", key, {"select": False})
+    session.refit_pending()
+    held = {name: cell["value"] for name, cell in _strengths(session, key).items()}
+    assert held == {"wiggle": 0.65}
+    X, y = _data()
+    template = _declared_template(session, False).fit(X, y)
+    np.testing.assert_allclose(template.predict(X), session.model.predict(X), rtol=1e-10)
+
+
+@pytest.mark.parametrize("fit", ["fit", "fit_reml", "lss"])
+def test_a_shrinkage_strength_set_here_goes_when_shrink_is_turned_off(fit):
+    session, key = _shrinking_session(fit)
+    _hold(session, key, "null", 0.65)
+    session.refit_pending()
+    assert _strengths(session, key)["null"]["value"] == 0.65
+    assert session_payload(session)[key]["knots"]["select_available"] is True
+    # The spline is rebuilt as another kind first, and is still known to have it from the panel.
+    session.stage_structural("basis", key, {"kind": "bs"})
+    session.stage_structural("basis", key, {"select": False})
+    session.refit_pending()
+    assert list(_strengths(session, key)) == ["wiggle"]
+    session.undo()
+    assert _strengths(session, key)["null"]["value"] == 0.65
+
+
+@pytest.mark.parametrize("fit", ["fit", "fit_reml", "lss"])
+def test_a_shrinkage_strength_is_refused_while_shrink_off_waits(fit):
+    session, key = _shrinking_session(fit)
+    session.stage_structural("basis", key, {"select": False})
+    with pytest.raises(EditorValueError, match="Shrink off waits"):
+        _hold(session, key, "null", 0.65)
+    assert [step.operation for step in session.pending] == ["basis"]
+
+
+@pytest.mark.parametrize("shrink_off_first", [True, False])
+def test_one_strength_set_here_splits_a_policy_declared_for_the_whole_term(shrink_off_first):
+    X, y = _data()
+    spline = Spline(kind="cr", k=6, select=True, lambda_policy=LambdaPolicy.fixed(2.0))
+    model = SuperGLM(family="gaussian", features={"x": spline}).fit_reml(X, y)
+    session = EditorSession.from_model(model, train_data=(X, y))
+    if shrink_off_first:
+        session.stage_structural("basis", "x", {"select": False})
+    _hold(session, "x", "wiggle", 0.65)
+    if not shrink_off_first:
+        session.refit_pending()
+        held = {name: cell["value"] for name, cell in _strengths(session, "x").items()}
+        assert held == {"null": 2.0, "wiggle": 0.65}
+        session.stage_structural("basis", "x", {"select": False})
+    session.refit_pending()
+    held = {name: cell["value"] for name, cell in _strengths(session, "x").items()}
+    assert held == {"wiggle": 0.65}

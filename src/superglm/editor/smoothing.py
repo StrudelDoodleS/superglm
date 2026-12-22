@@ -13,9 +13,13 @@ from superglm.editor.lss.view import is_lss
 from superglm.editor.terms import resolve_refit_method
 from superglm.features._spline_build import held_splines
 from superglm.features.random_effect import RandomEffect
-from superglm.features.rebuild import source_spline
+from superglm.features.rebuild import EDITOR_SMOOTHING_ATTRIBUTE, source_spline
 from superglm.model.fit_state import fitted_lambda2
 from superglm.types import LambdaPolicy
+
+_SHRINK_OFF_WAITS = (
+    "Shrink off waits for Refit on {term!r}, which takes this penalty away; undo it to set its λ."
+)
 
 
 def smoothing_components(session) -> dict:
@@ -111,6 +115,9 @@ def smoothing_feature_spec(session, name, params, draft):
         if not math.isfinite(value) or value < 0.0:
             raise EditorValueError("Enter a finite, nonnegative λ.")
     replacement = copy.deepcopy(session.model._specs[name] if draft is None else draft)
+    waiting = source_spline(replacement)
+    if component["component"] == "null" and waiting is not None and not waiting.select:
+        raise EditorValueError(_SHRINK_OFF_WAITS.format(term=name))
     fixed_glm = not is_lss(session.model) and not component["allow_auto"]
     if not fixed_glm:
         policy = LambdaPolicy.estimate() if value is None else LambdaPolicy.fixed(value)
@@ -121,14 +128,19 @@ def smoothing_feature_spec(session, name, params, draft):
             if spline is None:
                 raise EditorValueError(f"The waiting version of {name!r} has no spline penalty.")
             previous = spline._lambda_policy
-            policies = (
-                {option["component"]: previous for option in options}
-                if isinstance(previous, LambdaPolicy)
-                else dict(previous or {})
-            )
+            chosen = getattr(spline, EDITOR_SMOOTHING_ATTRIBUTE, frozenset())
+            if isinstance(previous, LambdaPolicy):
+                # One policy for the whole term: this panel names each penalty it has.
+                names = {option["component"] for option in options} - {"null"}
+                chosen |= names | ({"null"} if spline.select else set())
+                policies = dict.fromkeys(sorted(chosen), previous)
+            else:
+                policies = dict(previous or {})
             policies[component["component"]] = policy
+            chosen |= {component["component"]}
             for held in held_splines(replacement):
                 held._lambda_policy = dict(policies)
+                setattr(held, EDITOR_SMOOTHING_ATTRIBUTE, chosen)
     label = (
         f"Estimate smoothing for {name}"
         if value is None

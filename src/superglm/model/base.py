@@ -1791,9 +1791,17 @@ def _drop_resolved_policies(features: dict[str, Any]) -> set[str]:
         if getattr(smooth, "_lambda_policy", None) is None:
             continue
         smooth._lambda_policy = None
-        if len(getattr(smooth, "_m_orders", (2,))) == 1 and not getattr(smooth, "select", False):
+        if _has_one_penalty(spec):
             named.add(name)
     return named
+
+
+def _has_one_penalty(spec) -> bool:
+    """Whether a smooth term has one penalty: one derivative order and no ``select``."""
+    from superglm.features.ordered_categorical import OrderedCategorical
+
+    smooth = getattr(spec, "_basis_spline", None) if isinstance(spec, OrderedCategorical) else spec
+    return len(getattr(smooth, "_m_orders", (2,))) == 1 and not getattr(smooth, "select", False)
 
 
 def _unname_single_penalties(lambda2: dict, names: set[str]) -> dict:
