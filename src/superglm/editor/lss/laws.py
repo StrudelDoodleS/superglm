@@ -520,13 +520,14 @@ def law_moments(family: Any, theta: NDArray, *, scale: Scale) -> list[dict]:
 
     The mean is the family's default prediction when that is the conditional mean.
     The spread is the standard deviation from its closed-form variance, divided by
-    the mean on a log10 axis (a CV). A divergent variance gives infinite spread.
-    If the variance overflows, ask the family for a direct CV where available.
-    A value is ``None`` when the family does not give it, when the
-    row's parameters describe no law, for a CV of a mean that is not finite and
-    positive, and when float64 cannot tell it: a variance that underflows, or a
-    moment that reads infinite where the mean or the quartiles are amounts whose
-    square is past float64, so that an overflow looks like a divergence.
+    the mean on a log10 axis (a CV), or the CV a ``CoefficientOfVariationFamily``
+    gives directly. A divergent variance gives infinite spread. A value is ``None``
+    when the family does not give it, when the row's parameters describe no law,
+    for a CV of a mean that is not finite and positive, and when float64 cannot
+    tell it: a variance that underflows, or a moment that reads infinite where it
+    may only have overflowed, because the mean or the quartiles are amounts whose
+    square is past float64 or because the family's CV, and so every moment here,
+    is finite.
     """
     theta = np.asarray(theta, dtype=np.float64)
     usable = _in_support(family, theta)
@@ -547,22 +548,21 @@ def law_moments(family: Any, theta: NDArray, *, scale: Scale) -> list[dict]:
         )
     if isinstance(family, VarianceFamily):
         variance[rows] = _refusals_as_nan(lambda keep: family.variance(parameters[keep]), len(rows))
+    direct_cv = isinstance(family, CoefficientOfVariationFamily)
     past = np.fmax(size, np.abs(np.where(np.isfinite(mean), mean, 0.0))) > _SQUARE_LIMIT
+    past |= direct_cv
     mean[past & np.isinf(mean)] = np.nan
     variance[(past & np.isinf(variance)) | (variance < _TINY)] = np.nan
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         spread = np.sqrt(variance)
-        if scale == "log10":
-            positive = np.isfinite(mean) & (mean > 0)
-            cv = np.where(positive, spread / mean, np.nan)
+        if scale == "log10" and direct_cv:
+            spread[rows] = _refusals_as_nan(
+                lambda keep: family.coefficient_of_variation(parameters[keep]), len(rows)
+            )
+            spread[np.isinf(spread)] = np.nan
+        elif scale == "log10":
+            cv = np.where(np.isfinite(mean) & (mean > 0), spread / mean, np.nan)
             spread = np.where(np.isinf(variance), np.inf, cv)
-            recover = np.flatnonzero(np.isinf(spread) & positive)
-            if recover.size and isinstance(family, CoefficientOfVariationFamily):
-                direct = _refusals_as_nan(
-                    lambda keep: family.coefficient_of_variation(theta[recover[keep]]),
-                    len(recover),
-                )
-                spread[recover] = np.where(np.isfinite(direct), direct, np.nan)
     return [
         {"mean": _moment(m), "spread": _moment(v)}
         for m, v in zip(mean.tolist(), spread.tolist(), strict=True)

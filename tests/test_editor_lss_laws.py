@@ -536,13 +536,12 @@ def test_infinite_moments_are_named():
     json.dumps(lomax + [gaussian, gamma, lognormal, *two_piece], allow_nan=False)
 
 
-@pytest.mark.parametrize("family", [GammaLS(), LogNormalLS()], ids=lambda f: type(f).__name__)
-def test_a_cv_float64_cannot_tell_is_unknown_not_zero_or_infinite(family):
+def test_a_cv_float64_cannot_tell_is_unknown_not_zero_or_infinite():
     """The CV does not depend on the mean; its variance leaves float64 at either extreme."""
     small, plain, large = law_moments(
-        family, np.array([[1e-200, 0.6], [1000.0, 0.6], [1e200, 0.6]]), scale="log10"
+        GammaLS(), np.array([[1e-200, 0.6], [1000.0, 0.6], [1e200, 0.6]]), scale="log10"
     )
-    assert plain["spread"] == pytest.approx(0.6 if type(family) is GammaLS else 0.658, abs=1e-3)
+    assert plain["spread"] == pytest.approx(0.6, rel=1e-12)
     assert (small, large) == ({"mean": 1e-200, "spread": None}, {"mean": 1e200, "spread": None})
 
 
@@ -555,6 +554,23 @@ def test_a_lognormal_cv_can_fit_when_the_variance_overflows(form, first):
     # At sigma=30, exp(-900) is below one ulp of 1, so the CV rounds as exp(450).
     assert large["spread"] == pytest.approx(math.exp(450.0), rel=2 * np.finfo(float).eps)
     assert beyond["spread"] is None
+
+
+@pytest.mark.parametrize("form", ["mean", "location"])
+def test_a_lognormal_cv_reads_the_same_at_any_mean(form):
+    """The family gives the CV from sigma alone, so a mean near float64's ends keeps it."""
+    family = LogNormalLS(parametrisation=form)
+    firsts = (1e-200, 1000.0, 1e200) if form == "mean" else (-460.0, 7.0, 460.0)
+    moments = law_moments(family, np.array([[first, 0.6] for first in firsts]), scale="log10")
+    expected = math.sqrt(math.expm1(0.36))
+    assert [each["spread"] for each in moments] == pytest.approx([expected] * 3, rel=1e-14)
+
+
+def test_a_lognormal_moment_past_float64_is_unknown_not_infinite():
+    """Every moment of a log-normal is finite: exp(722) is past float64, not a divergence."""
+    family = LogNormalLS(parametrisation="location")
+    past = law_moments(family, np.array([[0.0, 38.0]]), scale="log10")[0]
+    assert past == {"mean": None, "spread": None}
 
 
 def test_a_deviation_float64_cannot_tell_is_unknown():
