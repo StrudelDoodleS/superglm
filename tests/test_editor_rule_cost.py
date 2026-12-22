@@ -223,6 +223,12 @@ def test_a_comparison_asked_for_again_while_it_runs_is_shared(monkeypatch, ask):
     """Closing the dialog and opening it again fits nothing more."""
     post, widget = ask(_session())
     running, release, runs = threading.Event(), threading.Event(), []
+    submit, submitted = widget._rule_costs.submit, threading.Semaphore(0)
+
+    def counted(*args):
+        future = submit(*args)
+        submitted.release()
+        return future
 
     def held(*args):
         run = rule_cost_job(*args)
@@ -236,12 +242,15 @@ def test_a_comparison_asked_for_again_while_it_runs_is_shared(monkeypatch, ask):
         return finish
 
     monkeypatch.setattr(widget_module, "rule_cost_job", held)
+    monkeypatch.setattr(widget._rule_costs, "submit", counted)
     replies = []
     first = threading.Thread(target=lambda: replies.append(post(request_sequence=1)))
     first.start()
     assert running.wait(60)
     second = threading.Thread(target=lambda: replies.append(post(request_sequence=2)))
     second.start()
+    for _ in (first, second):  # both have asked before the run they share may end
+        assert submitted.acquire(timeout=60)
     widget._state()  # the editor answers meanwhile
     release.set()
     for thread in (first, second):
