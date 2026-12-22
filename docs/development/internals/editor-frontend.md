@@ -607,8 +607,9 @@ values contain floats only—never DataFrames, dense design matrices, prediction
 strings.
 
 `evidence.py` runs at most one cache miss and retains at most one latest pending request. A widget
-runs three such lanes (`EvidenceCoordinator`), each with one job running and one waiting: the
-Editor's (edit materialisation and scores), the checks' and the threshold views'. The threshold
+runs four such lanes (`EvidenceCoordinator`), each with one job running and one waiting: the
+Editor's (edit materialisation and scores), the checks', the threshold views' and the rule
+comparisons', whose two refits (`rule_cost.py`) keep nothing once answered. The threshold
 lane (`_threshold_evidence`) answers only `THRESHOLD_REPORTS`, so a threshold view's seconds of work
 never hold up a check, and a check's simulation never holds up a threshold view. That lane keeps the
 last 8 threshold bodies of the opened model's fit (`_threshold_bodies`, about 60 KB each), keyed by

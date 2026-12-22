@@ -46,10 +46,16 @@ _OUTSIDE = 1e-9
 
 
 class Ended(NamedTuple):
-    """A fit, and what its shape rules did; None without one that has rows."""
+    """A fit, and what its shape rules did; None without one that has rows.
+
+    ``bend`` is twice the penalty on the bend the rules force on a term whose smoothing fixed it
+    straight. The refit holds that bend and leaves it out of its objective, and places are
+    compared with it in.
+    """
 
     result: DenseSolverResult
     shape: ShapeFit | None
+    bend: float = 0.0
 
 
 def search(
@@ -73,7 +79,8 @@ def search(
     the rows fitted, ``data`` the family, the response and the likelihood plan, ``settings`` what
     ``free`` was solved with, and ``smoothed`` whether the fit chose its smoothing.
     """
-    refits = _Refits(layout, compiled, lambdas, free, base.result, frame, data, settings)
+    base = base._replace(bend=_bend(layout, lambdas, base.result))
+    refits = _Refits(layout, compiled, lambdas, free, base, frame, data, settings)
     specs = {name: spec for name, (_, _, spec) in terms_of(compiled).items()}
     chosen = {
         f"{state.name}:{state.groups[component.group_index].feature_name}"
@@ -118,7 +125,7 @@ class _Refits:
     lambdas: Mapping[str, float]
     # None where a wider design's could not be fitted, so none of these can be.
     free: DenseSolverResult | None
-    base: DenseSolverResult
+    base: Ended
     frame: EagerFrame
     data: tuple
     settings: dict[str, Any]
@@ -165,10 +172,9 @@ class _Refits:
             shape.unruled or (not shape.converged and shape.max_violation > _OUTSIDE)
         ):
             return Refit("failed")
-        rise = 2.0 * (result.objective - self.base.objective)
-        return Refit(
-            "converged" if result.converged else "not_converged", rise, Ended(result, shape)
-        )
+        ended = Ended(result, shape, _bend(fits.layout, fits.lambdas, result))
+        rise = 2.0 * (result.objective - self.base.result.objective) + ended.bend - self.base.bend
+        return Refit("converged" if result.converged else "not_converged", rise, ended)
 
     def with_points(self, positions: Positions) -> _Refits:
         """These fits with the columns that ``positions`` places."""
@@ -247,7 +253,7 @@ class _Refits:
 
         One with a place to find is fitted again with it typed, and needs none.
         """
-        result, shape = refit.fit
+        result = refit.fit.result
         if self.moves:
             return refit.fit
         self.put(positions)
@@ -258,20 +264,30 @@ class _Refits:
                 chunk_size=result.resolved_chunk_size or len(self.data[1]),
             )
             result = replace(result, eta=eta, theta=theta)
-        return Ended(result, shape)
+        return refit.fit._replace(result=result)
 
     def deviance(self, ended: Ended) -> float:
         return -2.0 * ended.result.log_likelihood
 
     def criterion(self, positions: Positions, ended: Ended) -> float:
-        return -2.0 * ended.result.penalized_log_likelihood
+        return -2.0 * ended.result.penalized_log_likelihood + ended.bend
 
     def changes_nothing(self) -> bool:
         """Whether the fit under no rule that ends at a change point meets the rows in place."""
         rows = shape_rows(self.layout, self.compiled)
         return rows is None or _is_feasible(
-            rows.A, self.base.coefficients, rows.b, _QP_FEASIBILITY_TOL
+            rows.A, self.base.result.coefficients, rows.b, _QP_FEASIBILITY_TOL
         )
+
+
+def _bend(layout: StackedLayout, lambdas: Mapping[str, float], result: DenseSolverResult) -> float:
+    """``Ended.bend`` of a fit of ``layout``, at the finite strengths ``lambdas``."""
+    face = result.coefficient_face
+    if face is None or not face.component_names:
+        return 0.0
+    straight = {name: lam * (name in face.component_names) for name, lam in lambdas.items()}
+    beta = np.asarray(result.coefficients, dtype=np.float64)
+    return float(beta @ np.asarray(layout.penalty_matrix(straight)) @ beta)
 
 
 def _with_penalties(built: CompiledPredictor) -> CompiledPredictor:

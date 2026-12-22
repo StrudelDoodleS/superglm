@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -25,6 +25,7 @@ from superglm.distributional.terms import _resolve_term, found_change_points
 from superglm.editor._types import EditableTerm
 from superglm.editor.display import DisplayTransform
 from superglm.editor.knots import _ordered_axis
+from superglm.editor.lss.binding import binding_current, binding_marks
 from superglm.editor.lss.display import INVERSE_THETA, display_for
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
 from superglm.editor.terms import _level_texts
@@ -156,12 +157,14 @@ def rule_payload(model: Any, name: str) -> dict[str, Any] | None:
     return payload
 
 
-def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
+def marks_payload(model: Any, term: EditableTerm, *, as_fitted: bool = True) -> dict[str, Any]:
     """What the chart draws of a term's rules and of the places its fit found.
 
-    Each of ``rules`` is a ``_marks`` entry. ``held`` says whether the fit holds the curve to
-    them anywhere, None where it keeps no record. ``found`` is the search for each change point
-    with a place. ``declared`` is the rules and points as a ``"rules"`` change takes them.
+    Each of ``rules`` is a ``_marks`` entry with its ``binding`` (``binding_marks``). ``held`` says
+    whether the fit holds the curve to them anywhere, None where it keeps no record. ``found`` is
+    the search for each change point with a place. ``declared`` is the rules and points as a
+    ``"rules"`` change takes them. Where the curve drawn is not the fit's (``as_fitted`` False: a
+    hand edit, or a change waiting for Refit), ``held`` is None and no rule has a ``binding``.
     """
     name = term.name
     if isinstance(model, LSSModelView):
@@ -172,11 +175,15 @@ def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
         (i, rule)
         for i, declared in enumerate(declared_rules(model._specs[name]))
         for rule in _placed(model, ConstraintRules((declared,)))
+        if not rule.change_points  # a path fit searches for no change point
     ]
+    rules = _marks(model, term, placed)
+    if as_fitted:
+        binding = binding_marks(model, term, placed)
+        rules = [{**mark, "binding": binding[mark["index"]]} for mark in rules]
     return {
-        # A path fit searches for no change point.
-        "rules": _marks(model, term, ((i, r) for i, r in placed if not r.change_points)),
-        "held": _held(model, name),
+        "rules": rules,
+        "held": _held(model, name) if as_fitted and binding_current(model, name) else None,
         "found": [
             report.to_dict()
             for report in found
@@ -225,7 +232,8 @@ def _marks(
     without the stretch, the stretch's ends (``end_data``) and the ``index`` of the rule it
     draws among those the term declares.
 
-    A rule on a stretch is left out where the term's levels are not drawn in its order.
+    An anchor has no stretch: its point is ``at``, and ``value`` its relativity as drawn. A rule
+    on a stretch is left out where the term's levels are not drawn in its order.
     """
 
     def text(rule: ConstraintSpec) -> str:
@@ -240,10 +248,15 @@ def _marks(
             "lo": end_data(rule.lo, term),
             "hi": end_data(rule.hi, term),
             "index": index,
+            **_anchored(as_drawn(model, term.name, rule)),
         }
         for index, rule in rules
         if in_order or rule.lo is None is rule.hi
     ]
+
+
+def _anchored(rule: ConstraintSpec) -> dict[str, float | None]:
+    return {"at": rule.at, "value": rule.value} if rule.kind == "anchor" else {}
 
 
 def point_index(marks: Mapping[str, Any], kind: str, at: Any) -> int | None:
@@ -358,9 +371,12 @@ def _inverted(rule: ConstraintSpec) -> ConstraintSpec:
     direction swaps, and so does a curvature, as it reads on the log scale the
     rule holds on; a cap's bounds invert and swap, and a step's largest rise and
     fall trade places, each inverted: adjacent θ ratios in [1 - down, 1 + up] are
-    1/θ ratios in [1/(1 + up), 1/(1 - down)]. A step's distance and stretch, and
-    a rule's reach, read the same on either curve.
+    1/θ ratios in [1/(1 + up), 1/(1 - down)]. An anchor's value inverts, to the 15
+    figures that give back the number typed. A step's distance and stretch, and a
+    rule's reach, read the same on either curve.
     """
+    if rule.kind == "anchor":
+        return replace(rule, value=float(f"{1.0 / cast(float, rule.value):.15g}"))
     bounds = rule.bounds
     if rule.kind == "cap" and bounds is not None:
         bounds = tuple(side and 1.0 / side for side in bounds[::-1])

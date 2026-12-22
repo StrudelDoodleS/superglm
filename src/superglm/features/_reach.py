@@ -323,7 +323,9 @@ class _SplineRows:
                 else term._build_monotone_constraints_raw()
             )
             A, b = np.hstack([rows.A, *(block for _, block in rows.linked)]), rows.b
-        self.raw = LinearConstraintSet(A, b)
+        own = A[:, : self.n_basis]
+        bends = _shape_rule_rows.reads_only_bends(own, self.knots, self.degree)
+        self.raw = LinearConstraintSet(A, b, bends=bends)
 
     def _values(self, x: Any) -> NDArray:
         """The term's raw basis at the points ``x``, one row a point.
@@ -974,7 +976,8 @@ def _attach(
     assert own_rows is not None
     if any(len(at_corners) > 1 for at_corners, _ in stages):
         none = tuple((block, part[:0]) for block, part in own_rows.linked)
-        own_rows = replace(own_rows, A=own_rows.A[:0], b=own_rows.b[:0], linked=none)
+        bends = None if own_rows.bends is None else own_rows.bends[:0]
+        own_rows = replace(own_rows, A=own_rows.A[:0], b=own_rows.b[:0], linked=none, bends=bends)
     own_map, size = _solver_map(matrices[owner]), groups[owner].size
     # The term's points, in every slice alike, sit beside its own columns.
     entries: list[tuple[str, slice]] = []
@@ -995,10 +998,16 @@ def _attach(
     layout = _Layout(own_columns, own_map, placed, width)
     blocks: list[NDArray] = []
     bounds: list[NDArray] = []
+    read: list[NDArray] = []
     for at_corners, reached in stages:
         rows, bound = _at_every_corner(at_corners, reached, groups, matrices, layout)
         blocks += rows
         bounds += bound
+        read += [np.zeros(len(block), dtype=bool) for block in rows]
+        # The first block is the rule's own rows at each corner, which read what they read.
+        own = at_corners[0].raw.bends
+        if own is not None and len(own):
+            read[-len(rows)] = np.tile(own, len(rows[0]) // len(own))
 
     reaching = np.vstack(blocks)
     b = np.concatenate([own_rows.b, *bounds])
@@ -1009,6 +1018,7 @@ def _attach(
         A=np.vstack([own_rows.A, reaching[:, :size]]),
         b=np.where(b > 0.0, b, np.minimum(b, -_CLEARANCE)),
         linked=tuple((name, np.vstack([before[name], reaching[:, at]])) for name, at in entries),
+        bends=None if own_rows.bends is None else np.concatenate([own_rows.bends, *read]),
     )
 
 

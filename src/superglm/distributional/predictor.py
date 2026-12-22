@@ -92,7 +92,7 @@ def _without_rules(predictor: Predictor, drop: Callable[[str, str], bool]) -> Pr
 
 # Rules that bound a printed relativity: the multiplier a term gives only on a link whose inverse
 # is ``c + exp(eta)``.
-_RELATIVITY_RULES = ("cap", "max_step")
+_RELATIVITY_RULES = ("cap", "max_step", "anchor")
 
 
 def _relativity_rules_on_log_links_only(
@@ -102,7 +102,7 @@ def _relativity_rules_on_log_links_only(
 
     On another link a term adds to the parameter instead of multiplying it, so a cap's bounds
     would bind a sum read as if it were a product; the feature keeps its other rules. With
-    ``must_hold`` it is refused.
+    ``must_hold`` it is refused. So is an anchor always, whose value is what the fit is for.
     """
     if parameter is None or _is_shifted_log_link(resolve_predictor_link(parameter, predictor)):
         return predictor
@@ -116,10 +116,12 @@ def _relativity_rules_on_log_links_only(
     for name, spec in predictor.features.items():
         rules = rules_of(spec)
         dropped = tuple(r for r in rules if r.mode == "fit" and r.kind in _RELATIVITY_RULES)
-        if rules.against or (dropped and must_hold):
+        anchored = any(r.kind == "anchor" for r in dropped)
+        if rules.against or (dropped and must_hold) or anchored:
+            target = "anchor" if anchored else "cap"
             raise ValueError(
                 f"Feature {name!r}: {rules.describe()} bounds a relativity, which needs a log "
-                f"link. Drop the cap, or give {predictor.name} a log link"
+                f"link. Drop the {target}, or give {predictor.name} a log link"
             )
         if dropped:
             kept = ConstraintRules(tuple(r for r in rules if r not in dropped))
@@ -821,7 +823,8 @@ def compile_predictors(
                 spec = predictor.features[refused[0]]
                 rules = rules_of(spec)
                 # These are newer than that, so their rules are refused.
-                newer = isinstance(spec, Piecewise) or getattr(spec, "_points", ())
+                anchored = any(rule.kind == "anchor" for rule in rules)
+                newer = isinstance(spec, Piecewise) or getattr(spec, "_points", ()) or anchored
                 if rules_must_hold or rules.change_points or rules.against or newer:
                     raise
                 reaches = rules.reaches_interactions

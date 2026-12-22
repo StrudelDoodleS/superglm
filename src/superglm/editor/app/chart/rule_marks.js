@@ -55,6 +55,33 @@ export function withWaitingRules(term) {
 }
 
 /**
+ * Whether the curve drawn is the fit's, which is what a rule's ``binding`` speaks of: not where it
+ * is edited, dragged or has a change waiting. @param {TermPayload} term
+ */
+function asFitted(term) {
+  return !term.edited && !Object.values(term.pending ?? {}).some((value) =>
+    Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined);
+}
+
+/**
+ * The stretches where the fit holds the curve to a rule and its places off them, on the axis
+ * drawn. They are the fit's own evidence: two places say nothing of what lies between them.
+ * @param {RuleMark} rule @param {TermPayload} term @param {RuleAxis} view
+ * @returns {{points:{x:number, boundary:string}[], spans:{lo:number, hi:number, boundary:string}[]}}
+ */
+export function ruleContacts(rule, term, view) {
+  if (rule.waiting || !asFitted(term) || !rule.binding?.available) return { points: [], spans: [] };
+  const [lo, hi] = wholeSpan(term, view);
+  const { points, spans } = rule.binding;
+  return {
+    points: points.filter(({ x, boundary }) => x >= lo && x <= hi &&
+      !spans.some((span) => span.boundary === boundary && span.lo <= x && x <= span.hi)),
+    spans: spans.map((span) => ({ ...span, lo: Math.max(lo, span.lo), hi: Math.min(hi, span.hi) }))
+      .filter((span) => span.hi > span.lo)
+  };
+}
+
+/**
  * The stretch of the axis drawn that an open rule has: up to the last level on the curve.
  * @param {TermPayload} term @param {RuleAxis} view @returns {Span}
  */
@@ -120,12 +147,27 @@ export function spanRows(spans) {
 export function ruleBrackets(term, view) {
   const [min, last] = wholeSpan(term, view);
   const placed = (term.marks?.rules ?? []).flatMap((rule) => {
+    if (rule.at !== undefined) return [];
     const lo = rule.lo === null ? min : axisX(term, view, rule.lo);
     const hi = rule.hi === null ? last : axisX(term, view, rule.hi, -1);
     return lo === null || hi === null ? [] : [{ rule, span: /** @type {Span} */ ([lo, hi]) }];
   });
   const rows = spanRows(placed.map(({ span }) => span));
   return placed.map((bracket, i) => ({ ...bracket, row: rows[i] }));
+}
+
+/**
+ * The points a term's anchors hold, on the axis drawn, each at its relativity: null where the
+ * curve is not drawn on the scale the anchor holds on (``rule_tools.cap_handles``).
+ * @param {TermPayload} term @param {RuleAxis} view
+ */
+export function anchorMarks(term, view) {
+  const [lo, hi] = view.x_domain ?? [view.x[0], view.x[view.x.length - 1]];
+  return (term.marks?.rules ?? []).flatMap((rule) => {
+    const { at, value } = rule;
+    if (at === undefined || value === undefined || at < lo || at > hi) return [];
+    return [{ rule, x: at, y: term.rule_tools?.cap_handles ? value : null }];
+  });
 }
 
 /** The strip's height. @param {Bracket[]} brackets */
@@ -150,12 +192,17 @@ export function fittedLabel(label, room, measure) {
  * What a rule's popover says: what it asks of the curve, and whether the fit holds it there.
  * @param {RuleMark} rule @param {TermPayload} term
  */
-export function ruleHelp({ label, waiting }, { marks, display }) {
+export function ruleHelp({ label, waiting, binding }, term) {
+  const { marks, display } = term;
   const { rules, held = null } = marks ?? { rules: [] };
   const kind = ruleKind(label);
   // A bend is one on the log scale, where the curve is not itself an amount added.
   const asks = isAdditive(display) ? RULE_HELP[kind].replace(", on the log scale", "") : RULE_HELP[kind];
   if (waiting) return `${asks} It applies at the next Refit.`;
+  if (kind === "anchor") return asks;
+  if (!asFitted(term)) return `${asks} Refit to see where it binds.`;
+  if (binding && !binding.available) return `${asks} ${binding.note}`;
+  if (binding && (binding.points.length || binding.spans.length)) return `${asks} ${binding.note}`;
   // A level stretch is level everywhere.
   if (held === null || kind === "flat") return asks;
   if (!held) return `${asks} The curve keeps to the rule without being held.`;
@@ -310,6 +357,7 @@ export function drawRules(scene, frame) {
       class: "rule-hit", x: x0, y: top, width: x1 - x0, height: BRACKET_ROW
     }));
     line(bracket, x0, middle, x1, middle, "rule-line");
+    if (!frame.moved) contacts(group, rule, frame, top + BRACKET_ROW);
     /** @type {[RuleMark["lo"], number, number][]} */
     const ends = [[rule.lo, sx(span[0]), x0], [rule.hi, sx(span[1]), x1]];
     for (const [end, x, shown] of ends) {
@@ -344,6 +392,40 @@ export function drawRules(scene, frame) {
 }
 
 /**
+ * Where a rule binds, under its bracket: a bar on each stretch held throughout and a dot on each
+ * other place, which show the plot below them on hover. A press on one picks the rule.
+ * @param {SVGElement} group @param {RuleMark} rule @param {RuleFrame} frame @param {number} foot
+ */
+function contacts(group, rule, { term, view, sx, plot }, foot) {
+  const { points, spans } = ruleContacts(rule, term, view);
+  const help = (/** @type {string} */ title, /** @type {string} */ where) => ({
+    tabindex: 0, "data-rule-index": rule.index, "data-popover-title": title,
+    "data-popover-body": `${rule.label} ${where}. ${rule.binding?.note}`
+  });
+  const at = (/** @type {number} */ x) => String(Number(x.toPrecision(4)));
+  for (const { lo, hi, boundary } of spans) {
+    const [x0, x1] = [Math.max(plot.left, sx(lo)), Math.min(plot.right, sx(hi))];
+    if (x1 <= x0) continue;
+    const bar = group.appendChild(el("g", {
+      class: "rule-contact-span", ...help(`Binding stretch · ${boundary}`, `from ${at(lo)} to ${at(hi)}`)
+    }));
+    bar.appendChild(el("rect", { x: x0, y: foot - 5, width: x1 - x0, height: 4 }));
+    bar.appendChild(el("rect", {
+      class: "rule-contact-area", x: x0, y: plot.top, width: x1 - x0, height: plot.bottom - plot.top
+    }));
+  }
+  for (const { x, boundary } of points) {
+    const px = sx(x);
+    if (px < plot.left || px > plot.right) continue;
+    const dot = group.appendChild(el("g", {
+      class: "rule-contact", ...help(`Binding place · ${boundary}`, `at ${at(x)}`)
+    }));
+    dot.appendChild(el("circle", { cx: px, cy: foot - 3, r: 3 }));
+    line(dot, px, plot.top, px, plot.bottom, "rule-contact-guide");
+  }
+}
+
+/**
  * How far along its line a mark at ``c`` takes a press: HIT either side, or up to the midpoint with
  * a nearer one of ``others``, so a press takes the nearer mark. @param {number} c @param {number[]} others
  */
@@ -367,10 +449,40 @@ function positionPx(term, view, sx, { position, label }) {
 }
 
 /**
+ * The points a term's anchors hold, each a diamond on its relativity, hollow at the plot's edge
+ * where that is beyond the range drawn, and on the axis where the curve is on another scale. A
+ * picked one's bounds come back, else null.
+ * @param {SVGElement} layer @param {RuleFrame} frame @returns {Bounds|null}
+ */
+function drawAnchors(layer, { term, view, sx, sy, plot, pick }) {
+  /** @type {Bounds|null} */
+  let bounds = null;
+  for (const { rule, x: at, y: value } of anchorMarks(term, view)) {
+    const x = sx(at);
+    if (x < plot.left - 0.5 || x > plot.right + 0.5) continue;
+    const target = value === null ? plot.bottom : sy(value);
+    const y = Math.min(Math.max(target, plot.top), plot.bottom);
+    const isPicked = pick?.list === "rules" && pick.index === rule.index;
+    const state = `${rule.waiting ? " is-waiting" : ""}${isPicked ? " is-picked" : ""}${y === target ? "" : " is-beyond"}`;
+    const off = value === null ? " The mark shows its x alone, as the curve is drawn on another average." : "";
+    const mark = layer.appendChild(el("g", {
+      class: `rule-end rule-anchor${state}`, "data-kind": "anchor", "data-rule-index": rule.index, tabindex: 0,
+      "data-popover-title": rule.waiting ? `${rule.text} · waiting for refit` : rule.text,
+      "data-popover-body": `${ruleHelp(rule, term)}${off}`
+    }));
+    guide(mark, plot, x);
+    diamond(mark, x, y);
+    if (isPicked) bounds = { x: x - HIT, y: y - HIT, width: 2 * HIT, height: 2 * HIT };
+  }
+  return bounds;
+}
+
+/**
  * The places, over the curves: each a diamond on the axis under its guide, the size of a jump or
  * a kink at the top of the plot, and the search for a found one; a picked rule's typed ``ends``,
- * so that a press on one reaches it before a point; a picked cap's bounds; and a drag's mark. A
- * picked jump or kink's bounds come back, for the palette, else null.
+ * so that a press on one reaches it before a point; the points anchors hold; a picked cap's
+ * bounds; and a drag's mark. A picked jump, kink or anchor's bounds come back, for the palette,
+ * else null.
  * @param {SVGElement} scene @param {RuleFrame} frame @param {RuleEnd[]} [ends]
  * @returns {Bounds|null}
  */
@@ -410,6 +522,7 @@ export function drawPlaces(scene, frame, ends = []) {
     const end = layer.appendChild(el("g", { class: `rule-end${state}`, "data-kind": ruleKind(rule.label), "data-rule-index": rule.index, "data-rule-end": side }));
     diamond(end, x, plot.bottom, onAxis(x));
   }
+  bounds = drawAnchors(layer, frame) ?? bounds;
   capBounds(layer, frame);
   if (moved && "end" in moved) {
     const x = sx(Number(axisX(term, view, moved.to, moved.side === "hi" ? -1 : 0)));

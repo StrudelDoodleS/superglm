@@ -181,7 +181,9 @@ def test_a_rule_taken_off_leaves_the_others_as_they_are():
     step = session.stage_structural("rules", "x", change)
     assert step.label == "take off max_step(0.5, per=1) in x"
     pending = session_payload(session)["x"]["pending"]
-    # The turn is drawn where the fit put it, and the cap is the one it was.
+    # The turn is drawn where the fit put it, and the cap is the one it was, but where the fit
+    # held them says nothing of the next one.
+    assert all(rule.pop("binding") for rule in marks["rules"])
     assert pending["marks"]["rules"] == marks["rules"][:-1]
     assert pending["marks"]["found"] == marks["found"]
     kept = ConstraintRules((rules & against).rules[:-1])

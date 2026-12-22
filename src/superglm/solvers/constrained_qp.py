@@ -1554,8 +1554,10 @@ def solve_constrained_qp(
 
     Where the rows outnumber the coefficients they move, or H is short of full
     rank, the dual method (_dual_active_set) goes first, and the primal loop,
-    below, follows where it does not reach the certificate. _dual_method=False
-    leaves it out: the mean-space steps do, whose rows zero always meets.
+    below, follows where it does not reach the certificate. Where zero breaks a
+    row, the dual method follows a primal loop that ends off its rows.
+    _dual_method=False leaves it out: the mean-space steps do, whose rows zero
+    always meets.
 
     Each active-set attempt gets max_iter iterations, by default
     max(200, 4 * (number of constraint rows + number of coefficients)), which
@@ -2259,8 +2261,10 @@ def _solve_qp(
             dual_method=dual_method,
         )
         return replace(retry, n_iter=used + retry.n_iter)
-    # A point that leaves its rows is no use to a fit; the dual method's meets them.
-    if many and dual is None and not _is_feasible(A, beta, b, tol, abs_A=abs_A):
+    # A point that leaves its rows is no use to a fit; the dual method's meets them. Where zero
+    # breaks a row the loop had to find a start that meets it, and may have ended without one.
+    rescue = many or (dual_method and bool(np.any(b > 0.0)))
+    if rescue and dual is None and not _is_feasible(A, beta, b, tol, abs_A=abs_A):
         dual = by_dual(np.arange(p))
     if dual is not None:
         return replace(dual, n_iter=used + dual.n_iter, _budget_hits=int(used == max_iter))

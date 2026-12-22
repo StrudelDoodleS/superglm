@@ -6,10 +6,14 @@ term together with every interaction that contains it, or give an interaction
 [a rule of its own](../../how-to/constrain-interactions.md#a-rule-on-an-interaction).
 `Constraint.fit` offers
 `increasing`, `decreasing`, `convex`, `concave`, `flat`,
-`cap(lo, hi, against=)` and
+`cap(lo, hi, against=)`, `anchor(at=, value=)` and
 `max_step(up, down, per=)`, which limits how fast the relativity changes over a
 distance `per` in the input's units, or, without `per=`, from one ordered level
-to the next. For spline terms
+to the next. A [point anchor](../../how-to/constrain-a-smooth.md#point-anchors)
+fixes a continuous spline's centred multiplier at one input on a log or
+shifted-log link. Join several with `&`. The predicted rate also depends
+on the intercept and other terms.
+For spline terms
 declared with `Constraint.postfit`,
 {py:meth}`~superglm.SuperGLM.apply_shape_postfit` repairs monotone and
 curvature constraints by projecting the fitted curve and mapping it back to

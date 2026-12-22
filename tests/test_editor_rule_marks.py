@@ -160,7 +160,8 @@ def test_each_mark_names_its_rule_and_each_term_says_which_rules_it_takes():
     ]:
         added = sg.SuperGLM(family=family, terms=[sg.s("x", k=6)]).fit(X, (y > np.median(y)) * 1.0)
         refused = session_payload(EditorSession.from_model(added))["x"]["rule_tools"]["refused"]
-        assert set(refused) == {"cap", "max_step"} and said in refused["cap"]
+        assert set(refused) == {"cap", "max_step", "anchor"}
+        assert said in refused["cap"] and said in refused["anchor"]
 
 
 def test_a_cap_and_a_step_limit_take_the_reach_a_waiting_change_leaves():
@@ -174,7 +175,8 @@ def test_a_cap_and_a_step_limit_take_the_reach_a_waiting_change_leaves():
     reached = session_payload(session)["x"]["rule_tools"]
     session.stage_structural("rules", "x", {"rules": [{"kind": "increasing"}], "points": []})
     alone = session_payload(session)["x"]["rule_tools"]
-    assert reached["refused"] == alone["refused"] == {}
+    assert alone["refused"] == {} and set(reached["refused"]) == {"anchor"}
+    assert "turn With interactions off first" in reached["refused"]["anchor"]
     assert reached["defaults"] != alone["defaults"]
     released = sg.SuperGLM(family="gamma", terms=terms, retain_fit_state=False).fit(X, y)
     session = EditorSession.from_model(released, train_data=(X, y))

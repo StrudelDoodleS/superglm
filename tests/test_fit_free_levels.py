@@ -266,7 +266,8 @@ def test_failed_free_levels_fit_keeps_the_previous_pair():
     free = glm.free_levels_model_
     result = glm.result
     separated = np.where(X["age band"] == 1, 0, counts)
-    with pytest.raises(SeparationError):
+    with pytest.raises(SeparationError, match="free-level comparison") as caught:
         glm.fit(X, separated, weights, compare_free_levels=True)
+    assert caught.value.levels
     assert glm.result is result
     assert glm.free_levels_model_ is free

@@ -19,7 +19,7 @@ CONSTRAINT_KINDS = ("increasing", "decreasing", "convex", "concave")
 # The rules that relate an interaction's two inputs, which a term has no form of.
 DIFFERENCES_KINDS = ("increasing_differences", "decreasing_differences")
 # Every rule a fit-time combination may hold.
-RULE_KINDS = CONSTRAINT_KINDS + ("flat", "cap", "max_step") + DIFFERENCES_KINDS
+RULE_KINDS = CONSTRAINT_KINDS + ("flat", "cap", "max_step", "anchor") + DIFFERENCES_KINDS
 
 _DIRECTION_KINDS = ("increasing", "decreasing")
 _CURVATURE_KINDS = ("convex", "concave")
@@ -29,6 +29,7 @@ _FIT_TIME_ONLY = (
     "repairs one monotone or curvature shape after the fit and cannot combine rules"
 )
 _REACH = ".with_interactions"
+_ANCHOR_REACH = f"an anchor holds a continuous spline's main effect only. Drop {_REACH}"
 # A rule's stretch end as declared: a number, a band label, or a position the fit finds.
 type End = float | str | ChangePoint
 
@@ -64,6 +65,8 @@ class ConstraintSpec:
     numbers of a ``cap`` (lo, hi; ``None`` is open) or a ``max_step`` (up, down), and ``per`` the
     distance a ``max_step`` is for, ``None`` for one step between levels.
     ``against`` is what a ``cap`` is measured from in place of 1.
+    ``at`` and ``value`` are the input an ``anchor`` holds and its relativity there, measured
+    as a spline's ``cap`` is.
     ``interactions`` says the rule holds for the term together with every
     interaction that contains it, at every value of the other inputs, where a
     plain rule holds for the term alone. Rules join with ``&`` into
@@ -79,6 +82,7 @@ class ConstraintSpec:
         "flat",
         "cap",
         "max_step",
+        "anchor",
         "increasing_differences",
         "decreasing_differences",
     ]
@@ -88,10 +92,14 @@ class ConstraintSpec:
     interactions: bool = False
     per: float | None = None
     against: Any = None  # a ``given_curve.Given``
+    at: float | None = None
+    value: float | None = None
 
     @property
     def with_interactions(self) -> ConstraintSpec:
         """The same rule, held for the term together with its interactions."""
+        if self.kind == "anchor":
+            raise ValueError(_ANCHOR_REACH)
         if self.mode != "fit":
             raise ValueError(
                 f"{_REACH} is fit-time only: write it with Constraint.fit. Constraint.postfit "
@@ -136,6 +144,8 @@ class ConstraintSpec:
                 f"{self.kind} relates two inputs and takes no stretch; put the interaction on one, "
                 "as in interaction(age.below(30), other, constraint=...)"
             )
+        if self.kind == "anchor":
+            raise ValueError(f"{self.describe()} holds one point and takes no stretch")
         if self.kind not in _STRETCH_KINDS:
             raise ValueError(f"{self.describe()} applies to the whole curve and takes no stretch")
         if self.stretch != (None, None):
@@ -173,6 +183,8 @@ class ConstraintSpec:
 
     def _text(self) -> str:
         """The rule as written, without its reach."""
+        if self.kind == "anchor":
+            return f"anchor(at={_fmt(self.at)}, value={_fmt(self.value)})"
         if self.kind not in ("cap", "max_step"):
             return self.kind + self._stretch_text()
         up, down = self.bounds if self.bounds is not None else (None, None)
@@ -326,6 +338,8 @@ class ConstraintRules:
                     f"give at most one {kind} rule per term; merge them into one{remedy}"
                 )
         if any(r.interactions for r in self.rules) and not self.reaches_interactions:
+            if any(r.kind == "anchor" for r in self.rules):
+                raise ValueError(f"{self.describe()}: {_ANCHOR_REACH}")
             raise ValueError(
                 f"{self.describe()} gives {_REACH} to some of this term's rules and not to "
                 "others; a term's rules reach its interactions together or not at all. Write "
@@ -378,6 +392,26 @@ class ConstraintRules:
                 f"{a.describe()} and {b.describe()} both apply on [{_fmt(start)}, {_fmt(stop)}]; "
                 "give them stretches that do not overlap"
             )
+
+
+def _anchor(*, at: float, value: float) -> ConstraintSpec:
+    """Hold a continuous spline's relativity at the input ``at`` to ``value``.
+
+    ``value`` is a positive multiplier on a log or shifted-log link, measured as a ``cap``'s
+    bounds are, from the curve's average over the training rows on the log scale. It fixes the
+    term's main effect at that point, inside the training range, and not the prediction there,
+    which the intercept and the other terms still move.
+    """
+    for name, number in (("at", at), ("value", value)):
+        if (
+            not isinstance(number, numbers.Real)
+            or isinstance(number, bool | np.bool_)
+            or not math.isfinite(number)
+        ):
+            raise ValueError(f"anchor needs a finite numeric {name}, got {number!r}")
+    if value <= 0.0:
+        raise ValueError(f"anchor needs value > 0, got {value!r}")
+    return ConstraintSpec("fit", "anchor", at=float(at), value=float(value))
 
 
 def _cap(lo: float | None, hi: float | None, *, against: Any = None) -> ConstraintSpec:
@@ -452,6 +486,7 @@ class _FitKindNamespace(_ConstraintKindNamespace):
         self.flat = ConstraintSpec(mode="fit", kind="flat")
         self.cap = _cap
         self.max_step = _max_step
+        self.anchor = _anchor
         self.increasing_differences = ConstraintSpec(mode="fit", kind="increasing_differences")
         self.decreasing_differences = ConstraintSpec(mode="fit", kind="decreasing_differences")
 
@@ -463,8 +498,8 @@ class _ConstraintNamespace:
     ``select=False``); ``Constraint.postfit`` repairs after fitting (also ``"cr_cardinal"``;
     ``"ns"`` takes none). Both offer ``increasing``, ``decreasing``, ``convex``, ``concave``
     (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi, against=None)``,
-    ``max_step(up, down=None, per=None)``, ``increasing_differences`` and its opposite
-    (interactions), ``&`` (:class:`ConstraintRules`), stretches and ``.with_interactions``.
+    ``max_step(up, down=None, per=None)``, ``anchor(at, value)``, ``increasing_differences`` and its
+    opposite (interactions), ``&`` (:class:`ConstraintRules`), stretches and ``.with_interactions``.
 
     >>> import superglm as sg
     >>> sg.s("BonusMalus", constraint=sg.Constraint.fit.increasing)  # doctest: +SKIP
@@ -538,6 +573,8 @@ def rules_data(
             "against": rule.against and rule.against.label,
         }
         rules.append(data | {key: value for key, value in extra.items() if value})
+        if rule.kind == "anchor":
+            rules[-1].update(at=rule.at, value=rule.value)
     points = getattr(spec, "_points", ())
     return {
         "rules": rules,
@@ -567,9 +604,13 @@ def read_rule(
     bounds: Any = (),
     per: Any = None,
     interactions: bool = False,
+    at: Any = None,
+    value: Any = None,
 ) -> ConstraintSpec:
     """A fit-time rule from its plain data."""
-    if kind == "cap":
+    if kind == "anchor":
+        made = Constraint.fit.anchor(at=at, value=value)
+    elif kind == "cap":
         made = Constraint.fit.cap(*bounds)
     elif kind == "max_step":
         made = Constraint.fit.max_step(*bounds, per=per)

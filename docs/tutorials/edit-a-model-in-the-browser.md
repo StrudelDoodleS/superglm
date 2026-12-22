@@ -481,6 +481,44 @@ they are disabled, with the reason on hover:
 The summary, the Python `summary()` and the workbook note that shaped ranges were chosen in the
 editor from this data. Tests are conditional on them, so judge them on validation deviance.
 
+## Compare a Fitted Rule
+
+Pick a solid rule bracket and choose **Compare without rule**. The editor refits
+the model twice in private on the same data: once as it is, and once without the
+picked rule. Every other rule and setting stays. Neither fit replaces your model
+or adds an undo step. Refit waiting changes and undo hand edits first.
+
+**Change** is the model without the rule less the model with it. A training
+deviance change of −12 means the fit is 12 better on the training rows without
+the rule. Read the validation deviance too when you gave validation data. For
+SuperLSS the score is −2 log likelihood. The degrees of freedom are the whole
+model's.
+
+The second table says how far the predicted means move on the same rows. The
+largest move and the largest % move can be on different rows. The last column
+sums the sample weights of the rows whose mean moves by more than 1%, or counts
+the rows when there are no weights. On a distributional model a rule on the
+scale can change the likelihood while the means barely move.
+
+## Anchor a Point
+
+Select one point of a continuous spline and choose **Point anchor** in the Rules
+row. It waits for **Refit** as a rule that holds the curve there at a relativity
+of 1. Pick its diamond to change **At** and **Relativity**, or choose **Take off**.
+At 8 and Relativity 1.1 are `sg.Constraint.fit.anchor(at=8, value=1.1)` in Python.
+An anchor joins the term's other rules and further anchors.
+
+The relativity is measured from the curve's average over the training rows on the
+log scale, as a cap's bounds are. The intercept and the other terms still move the
+predicted rate. Where the chart draws the curve on another average, the diamond
+sits on the x axis and its popover says so.
+
+The point has to be inside the training range, and the term a B-spline, P-spline or
+cubic regression spline on a log or shifted-log link. A jump, a kink, a shaped range
+or **With interactions** on the term rules an anchor out. A hand edit can move a
+SuperGLM curve off its anchor, and the next **Refit** puts it back. A SuperLSS keeps
+hand edits on it. See [point anchors](../how-to/constrain-a-smooth.md#point-anchors).
+
 ## Move the Knots
 
 The knots of a spline are the points where its pieces join. The **Knots** tool moves them, adds

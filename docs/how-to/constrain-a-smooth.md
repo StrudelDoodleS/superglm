@@ -10,6 +10,7 @@ over repairing a fitted spline afterwards with `Constraint.postfit`.
 | Apply a rule to part of the input | `.below(x)`, `.above(x)`, `.within(a, b)` | [A rule on a stretch](#a-rule-on-a-stretch) |
 | Hold part of a curve level | `C.flat.within(25, 40)` | [Flat stretches](#flat-stretches) |
 | Bound a relativity (or allow loadings only on levels) | `C.cap(0.6, 1.8)`, `C.cap(1, None)` | [Caps](#caps) |
+| Fix a spline's relativity at one input | `C.anchor(at=8, value=1.1)` | [Point anchors](#point-anchors) |
 | Stay close to last year's curve | `C.cap(0.9, 1.1, against=last_year)` | [A cap against last year's curve](#a-cap-against-last-years-curve) |
 | Limit the slope on a curve | `C.max_step(0.02, per=1)` | [A limit on the slope](#a-limit-on-the-slope) |
 | Limit the step between ordered bands | `C.max_step(0.15)` | [Ordered categoricals](#ordered-categoricals) |
@@ -181,6 +182,62 @@ Limits:
   for `cap(0.8, 2.0)` on 21,000 `freMTPL2` policies).
 - Holds on the training range. With `extrapolation="extend"`, the fit warns
   that tails are uncapped; use `extrapolation="clip"` to keep tails inside.
+
+### Point anchors
+
+`C.anchor(at=8, value=1.1)` requires the spline's native centred relativity
+at input 8 to equal 1.1. Combine it with shape rules and other anchors using `&`.
+
+```python
+rules = C.increasing & C.anchor(at=2, value=0.85) & C.anchor(at=8, value=1.1)
+model = SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    features={"power": Spline(kind="cr", k=8, constraint=rules)},
+).fit(df, y)
+```
+
+Writing the spline's link-scale effect as `f`, the equality is
+`exp(f(8) - mean_training(f)) = 1.1`. Anchors use the same reference as caps.
+`SuperGLM` counts each positive-weight training row once. `SuperLSS` uses its
+training geometry weights, including frequency weights when
+`weight_semantics="frequency"`. It is a mean on the **log** scale, so the
+geometric mean of the reference relativities is 1. A differently centred
+plot or export can shift the displayed value. Use native centring to read
+an anchor.
+
+The value fixes this term's multiplier. The intercept, other effects and any
+offset still determine the absolute predicted rate. For a `SuperLSS`
+shifted-log parameter `c + exp(eta)`, the multiplier applies to the parameter
+above its floor `c`.
+
+`fit_reml()` chooses the smoothing strength before applying the rules. If
+the smooth has become a straight line on the log scale, its centred
+relativity is already 1 at the training mean of the input. An anchor of
+1 elsewhere can flatten the line. An anchor just above or below 1 close
+to the mean can make the slope very steep. For example, with mean 5,
+an anchor of 1.1 at 5.1 forces a line to reach `1.1**50` (about 117) at
+10. Check the whole curve and compare predictions with the anchor removed.
+
+Anchors work in `fit` and `fit_reml`, including distributional predictors,
+and survive `to_python()` export. They require a log link (`SuperLSS` also
+accepts shifted-log links), finite `at` within the training range, and finite
+`value > 0`. Supported bases are continuous `cr`, `ps` and `bs` splines with
+`select=False`. The ordinary fit-time rules still require
+`selection_penalty=0`. They do not support post-fit repair, a stretch,
+`.with_interactions`, jumps, kinks, polynomial ranges, categorical levels or
+`Piecewise` terms. A main-effect anchor can coexist with interactions, but
+does not fix the effect after adding them.
+
+The fit refuses contradictory anchors and combinations no spline can meet,
+such as an increasing curve anchored to 1.2 at 2 and 0.8 at 8. Feasibility
+depends on the basis, other rules and the centring reference. Moving an
+anchor or adding spline flexibility can change it. A point outside the training
+range is refused too, on `SuperGLM` and `SuperLSS`, so in cross-validation the
+training rows of every fold need to reach the point.
+
+Standard errors and bands are those of the fit without the rules, as for any
+rule, so the band at an anchor keeps its width although the value there is fixed.
 
 ### A cap against last year's curve
 
@@ -677,6 +734,11 @@ refits all parameters together under the rules from a feasible start (skipping
 the refit if the unconstrained fit already satisfies every rule).
 
 - The curve satisfies every rule everywhere on the fitted range.
+- Where smoothing left a straight line and the rules need a bend, as two anchors
+  can, the term takes the least bend that meets them and the data choose the rest.
+- A P-spline (`kind="ps"`) smoothed to its limit bends very slightly at its two
+  ends. Under a convex or concave rule the refit uses the straight line itself,
+  so that such a term keeps its slope.
 - Standard errors, bands and posterior draws use the unconstrained covariance
   at the same smoothing, centred on the ruled curve (see
   [What the intervals of a ruled term mean](#what-the-intervals-of-a-ruled-term-mean)).
@@ -686,10 +748,30 @@ the refit if the unconstrained fit already satisfies every rule).
 - `diagnose()` prints one sentence per constrained term: binding checkpoints
   and largest change from the unconstrained fit.
 - Non-convergence is disclosed, never refused. A rule a term cannot apply warns
-  with `ShapeConstraintIgnoredWarning` and fits that term unconstrained.
-- Smoothing is not yet chosen jointly under the rules, and the editor does not
-  highlight which rules bind.
+  with `ShapeConstraintIgnoredWarning` and fits that term unconstrained; an
+  anchor is refused instead.
+- Smoothing is not yet chosen jointly under the rules. The editor marks where
+  the rules of a numeric spline bind; see [below](#see-where-a-rule-binds).
 - Change points also work on `SuperLSS`; see [above](#on-a-distributional-model).
+
+### See where a rule binds
+
+On a numeric spline in the editor, a bar below a rule's bracket marks a stretch
+the fit holds at the rule's bound throughout, and a dot marks a single place.
+Hover one for its x values and to see it on the plot. This works for
+increasing, decreasing, convex, concave, step-limit and constant cap rules, on
+`SuperGLM` and `SuperLSS`.
+
+The marks come from the rows binding at the fit, never from how flat the curve
+looks. A bar is drawn only where enough places inside a knot span are at the
+bound to fix the polynomial there: on a cubic span the slope is quadratic, so
+three places settle it. Two dots say nothing of the curve between them, other
+rules can hold the same place, and an unmarked place may bind too.
+
+The marks go while a curve is edited or has a change waiting, and return after
+**Refit**. The bracket says why there are none on ordered or categorical terms,
+rules that reach interactions, curves with a jump, a kink or a fixed flat
+stretch, caps against another curve, and fits that kept no record.
 
 ### Editing a constrained SuperLSS term
 

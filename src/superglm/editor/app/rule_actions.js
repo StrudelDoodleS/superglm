@@ -8,7 +8,7 @@
 /** @typedef {import('./api/contracts.js').RuleTools} RuleTools */
 /** @typedef {import('./api/contracts.js').SoughtPlace} SoughtPlace */
 /** @typedef {number|string|SoughtPlace|null} End */
-/** @typedef {{kind:string, lo?:End, hi?:End, at?:End, bounds?:(number|null)[], per?:number|null, interactions?:boolean}} Item */
+/** @typedef {{kind:string, lo?:End, hi?:End, at?:End, value?:number|null, bounds?:(number|null)[], per?:number|null, interactions?:boolean}} Item */
 /** @typedef {{rules:Item[], points:Item[]}} Declared */
 /** @typedef {{list:"rules"|"points", index:number, side:"lo"|"hi"|"at"|null}} Pick */
 
@@ -90,6 +90,7 @@ export function ruleIconState(term, selection, kind) {
   if (!offered || (one && stretched)) return { visible: false, reason: null };
   if (!tools.available) return { visible: true, reason: tools.reason };
   if (tools.refused[kind]) return { visible: true, reason: tools.refused[kind] };
+  if (kind === "anchor" && selection.size !== 1) return { visible: true, reason: tools.say.anchor };
   if (kind === "reach" && !declaredOf(term).rules.length) return { visible: true, reason: tools.say.reach };
   if (stretched && !inOrder(term)) return { visible: true, reason: tools.say.order };
   return { visible: true, reason: kind === "flat" && lo === null && hi === null ? tools.say.flat : null };
@@ -97,8 +98,8 @@ export function ruleIconState(term, selection, kind) {
 
 /**
  * What a Rules icon stages from the selection: the rule on its stretch, two rules meeting at a
- * place found within it, a jump or a kink at its one point or found within it, or a cap or a step
- * limit at the numbers the fit already meets.
+ * place found within it, a jump or a kink at its one point or found within it, a cap or a step
+ * limit at the numbers the fit already meets, or its one point held at a relativity of 1.
  * @param {TermPayload} term @param {Set<number>} selection @param {string} kind @returns {Declared}
  */
 export function ruleChange(term, selection, kind) {
@@ -110,6 +111,7 @@ export function ruleChange(term, selection, kind) {
   if (pair) declared.rules.push({ kind: pair[0], lo: null, hi: place }, { kind: pair[1], lo: place, hi: null });
   else if (kind === "jump" || kind === "kink") declared.points.push({ kind, at: one ? within[0] : place });
   else if (kind === "cap") declared.rules.push({ kind, bounds: defaults.cap ?? [] });
+  else if (kind === "anchor") declared.rules.push({ kind, at: term.x[[...selection][0]], value: 1 });
   else if (kind === "max_step") declared.rules.push({ kind, lo, hi, ...defaults.max_step });
   else declared.rules.push({ kind, lo, hi });
   // A term's rules reach its interactions together or not at all.
@@ -117,9 +119,12 @@ export function ruleChange(term, selection, kind) {
   return declared;
 }
 
-/** Every end of a rule and place of a point, with the item and side that hold it. @param {Declared} declared */
+/**
+ * Every end of a rule and place of a point, with the item and side that hold it. An anchor's point
+ * is neither: an end moved beside it leaves it where it is. @param {Declared} declared
+ */
 function ends(declared) {
-  return [...declared.rules, ...declared.points].flatMap((item) =>
+  return [...declared.rules, ...declared.points].filter(({ kind }) => kind !== "anchor").flatMap((item) =>
     /** @type {const} */ (["lo", "hi", "at"]).filter((side) => item[side] != null).map((side) => ({ item, side })));
 }
 
@@ -176,13 +181,15 @@ export function withoutPick(term, pick) {
 }
 
 /**
- * The picked cap's or step limit's numbers changed: ``bounds`` and, for a step, ``per``.
+ * The picked rule's numbers changed: ``bounds`` and, for a step limit, ``per``. An anchor's two are
+ * its point and its relativity.
  * @param {TermPayload} term @param {Pick} pick @param {(number|null)[]} bounds @param {number|null} [per]
  */
 export function withNumbers(term, pick, bounds, per) {
   const declared = declaredOf(term);
   const rule = declared.rules[pick.index];
-  Object.assign(rule, { bounds }, per === undefined ? {} : { per });
+  if (rule.kind === "anchor") [rule.at, rule.value] = bounds;
+  else Object.assign(rule, { bounds }, per === undefined ? {} : { per });
   return declared;
 }
 

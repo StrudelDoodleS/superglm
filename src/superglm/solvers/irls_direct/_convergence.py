@@ -119,8 +119,8 @@ class _IRLSDirectConvergence:
         - ``"coefficients"``, and ``"mode_score"`` on a route that sets no
           centre: the largest relative change in the coefficients and the
           intercept.
-        - ``"deviance"``: the relative change in the penalised objective
-          from the committed state.
+        - ``"deviance"``: the relative change in the penalised objective.
+          Rules excluding zero also require the data deviance to settle.
         """
         convergence, tol, beta = fit.convergence, fit.tol, fit.beta
         intercept, retained, committed = fit.intercept, fit.retained, fit.committed
@@ -234,6 +234,16 @@ class _IRLSDirectConvergence:
                         previous=objective_prev,
                         objective_scale=fit.objective_merit_scale,
                     )
+                    if fit.qp is not None and fit.qp.excludes_origin:
+                        # Anchors can force a bend at a smoothing strength chosen for
+                        # a straight line. Its unavoidable penalty can dwarf the change
+                        # in deviance while the free intercept is still moving.
+                        data_change = _irls_objective_relative_change(
+                            objective=retained.deviance,
+                            previous=committed.deviance,
+                            objective_scale=fit.objective_merit_scale,
+                        )
+                        dev_rel_change = max(dev_rel_change, data_change)
                 converged_this_iter = dev_rel_change is not None and dev_rel_change < tol
                 convergence_value = dev_rel_change
         else:

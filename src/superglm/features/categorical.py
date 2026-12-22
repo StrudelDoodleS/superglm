@@ -321,6 +321,11 @@ def _categorical_rules(constraint: ConstraintSpec | ConstraintRules | None) -> C
         )
     shape = next((rule for rule in rules if rule.kind not in ("cap", *DIFFERENCES_KINDS)), None)
     if shape is not None:
+        if shape.kind == "anchor":
+            raise ValueError(
+                f"{shape.describe()} is a point on a curve and needs a continuous spline; a "
+                "Categorical's relativities are measured from its base level"
+            )
         raise ValueError(
             f"Categorical takes only a cap, but got {shape.describe()}, a shape rule that "
             f"needs ordered levels; use OrderedCategorical with this rule, or drop it"

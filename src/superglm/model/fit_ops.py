@@ -3136,15 +3136,14 @@ def _reject_monotone_fit_conflicts(model, penalty, has_lambda1_targets) -> None:
 
 
 def _validate_rule_fit_conflicts(model) -> None:
-    """Refuse caps and step limits a fit cannot honour and disclose what a cap leaves out.
+    """Refuse caps, step limits and anchors a fit cannot honour and disclose what a cap leaves out.
 
-    A cap and a step limit bound printed relativities, which are factors only
-    under a log link (the rating-table export refuses other links for the
-    same reason).
+    All three hold printed relativities, which are factors only under a log
+    link (the rating-table export refuses other links for the same reason).
     A capped spline that extends linearly past its training range is capped
     on that range only, so the fit warns once per feature that its tails are
     not. Reads every main-effect and interaction spec by its rule objects; a
-    spec whose rows cannot hold a cap or step limit refuses it first, before
+    spec whose rows cannot hold one of them refuses it first, before
     the link: an ordered term with special levels (``_refuse_level_rules``)
     and a spline term given a rule it cannot hold (``refuse_spline_rules``).
     """
@@ -3157,7 +3156,7 @@ def _validate_rule_fit_conflicts(model) -> None:
     link = None
     for name, spec in itertools.chain(model._specs.items(), model._interaction_specs.items()):
         rules = rules_of(spec)
-        if not any(rule.kind in ("cap", "max_step") for rule in rules):
+        if not any(rule.kind in ("cap", "max_step", "anchor") for rule in rules):
             continue
         with feature_build_messages(name):
             refuse_level_rules = getattr(spec, "_refuse_level_rules", None)
@@ -3165,7 +3164,7 @@ def _validate_rule_fit_conflicts(model) -> None:
                 refuse_level_rules()
             if isinstance(spec, _SplineBase):
                 refuse_spline_rules(spec)
-            held = next(rule for rule in rules if rule.kind in ("cap", "max_step"))
+            held = next(rule for rule in rules if rule.kind in ("cap", "max_step", "anchor"))
             if link is None:
                 family = resolve_distribution(configured_family(model))
                 link = resolve_link(configured_link(model), family)

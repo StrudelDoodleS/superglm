@@ -92,6 +92,27 @@ def test_a_coefficient_the_rank_rule_drops_leaves_the_rest_their_optimum(apart):
     np.testing.assert_allclose(A @ result.beta, read, rtol=0, atol=1e-7 if apart else 1e-9)
 
 
+def test_values_a_spline_must_take_need_no_start_that_takes_them():
+    """Three values held by a row and its opposite each, on a penalised cubic spline.
+
+    Zero breaks them, so the primal loop starts from a repair and circles in some of these
+    draws. The optimum is the solution of the equalities' own saddle system.
+    """
+    knots = np.r_[[0.0] * 3, np.linspace(0.0, 1.0, 8), [1.0] * 3]
+    bends = np.diff(np.eye(10), 2, axis=0)[:, 1:]
+    for draw in range(150):
+        rng = np.random.default_rng([10, 1, draw])
+        x, at = np.sort(rng.uniform(0.0, 1.0, 200)), np.sort(rng.uniform(0.03, 0.97, 3))
+        basis, held = (BSpline.design_matrix(u, knots, 3).toarray()[:, 1:] for u in (x, at))
+        X, rows, values = basis - basis.mean(0), held - basis.mean(0), rng.normal(0.0, 0.25, 3)
+        H, g = X.T @ X + 1e-3 * bends.T @ bends, X.T @ (np.sin(5 * x) + rng.normal(size=200))
+        result = qp.solve_constrained_qp(H, g, np.vstack([rows, -rows]), np.r_[values, -values])
+        saddle = np.block([[H, rows.T], [rows, np.zeros((3, 3))]])
+        optimum = np.linalg.solve(saddle, np.r_[g, values])[:9]
+        assert result.converged, draw
+        np.testing.assert_allclose(result.beta, optimum, rtol=0, atol=1e-6 * abs(optimum).max())
+
+
 def test_a_coefficient_nothing_sees_leaves_the_rest_their_optimum():
     """Two rising runs, whose rows are fewer than their coefficients, beside one coefficient
     that neither the fit nor a row reads, as a level with no responses leaves."""

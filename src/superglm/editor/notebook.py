@@ -67,6 +67,7 @@ READ_ROUTES = frozenset(
         "/report",
         "/rating_table",
         "/free_levels",
+        "/rule_cost",
         "/unsmoothed",
         "/export_file",
         "/open_directory",

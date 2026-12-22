@@ -102,6 +102,7 @@ from superglm.editor.payloads import (
 )
 from superglm.editor.rating_preview import PREVIEW_IMPACT_BINS, RatingPreview
 from superglm.editor.reports import report_metrics, report_payload, split_metrics_payload
+from superglm.editor.rule_cost import rule_cost_job
 from superglm.editor.server import EditorAppServer, create_editor_app
 from superglm.editor.splice import panel as splice_panel
 from superglm.editor.splice import risk as splice_risk
@@ -330,14 +331,16 @@ class EditorWidget:
         self._lock = _FollowingLock(lambda: self.session)
         self._closed = False
         self._evaluation_cache = EvaluationCache()
-        # Three evidence lanes, each running one job with one waiting: the Editor's (edit
-        # materialisation and scores), the checks' and the threshold views'. A check's first
+        # Four evidence lanes, each running one job with one waiting: the Editor's (edit
+        # materialisation and scores), the checks', the threshold views' and the rule
+        # comparisons', whose two refits hold no other up. A check's first
         # simulation on a held-out split runs for seconds, and on its own lane the Editor never
         # waits behind it; a threshold view reads every row at 200 thresholds, for seconds on a
         # large split, and on its own lane no check waits behind it.
         self._evidence = EvidenceCoordinator(f"editor-{id(self):x}")
         self._check_evidence = EvidenceCoordinator(f"checks-{id(self):x}")
         self._threshold_evidence = EvidenceCoordinator(f"thresholds-{id(self):x}")
+        self._rule_costs = EvidenceCoordinator(f"rules-{id(self):x}")
         # Set by ``close``: a running simulation reads it at each block of rows and stops, so
         # closing never waits for one and its worker ends within a block.
         self._closing = threading.Event()
@@ -414,6 +417,7 @@ class EditorWidget:
         self._evidence.close()
         self._check_evidence.close()
         self._threshold_evidence.close()
+        self._rule_costs.close()
         if self._server is not None:
             self._server.close()
         if self._notebook is not None:
@@ -1579,6 +1583,39 @@ class EditorWidget:
             raise EditorValueError(found)
         assert found is not None
         return {**found, "fit_token": token}
+
+    @_catch_superseded
+    def _rule_cost(
+        self,
+        term: str,
+        index: int,
+        *,
+        model_revision: int | None = None,
+        request_sequence: int | None = None,
+        in_force: str | None = None,
+    ) -> dict[str, Any]:
+        """What rule ``index`` of ``term`` costs the fit in force (``rule_cost.rule_cost_job``).
+
+        Its two fits run without the lock, on a lane of their own: one comparison at a time, the
+        latest asked for next, and one asked for again while it runs is shared.
+        """
+        _refuse_for_splice(self.session.model, "refit")
+        with self._lock:
+            self._require_asked_in_force(model_revision, request_sequence, in_force)
+            source, revision = InForce.of(self.session), self.session.model_revision
+            job = rule_cost_job(self.session, term, index)
+        key = EvidenceKey(source.token, "rule_cost", f"{term}#{index}")
+        outcome = self._rule_costs.submit(key, job).result()
+        if outcome.payload is None:
+            raise _RequestSupersededError(revision, request_sequence, source.token)
+        with self._lock:
+            self._require_source_in_force(source, revision, request_sequence)
+            return {
+                **outcome.payload,
+                "model_revision": self.session.model_revision,
+                "request_sequence": request_sequence,
+                "in_force": source.token,
+            }
 
     @_catch_superseded
     def _distribution(self, feature: str) -> dict[str, Any]:

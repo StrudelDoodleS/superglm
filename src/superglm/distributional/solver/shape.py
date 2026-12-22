@@ -26,7 +26,7 @@ from __future__ import annotations
 import time
 from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -37,11 +37,12 @@ from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import CompiledPredictor
 from superglm.distributional.results.shape import ShapeFace, ShapeFit, ShapeTermRecord
 from superglm.distributional.results.solver import DenseSolverConfig, DenseSolverResult
-from superglm.distributional.smoothing.penalty_face import PenaltyFace
+from superglm.distributional.smoothing.penalty_face import PenaltyFace, _null_space_and_range
 from superglm.distributional.solver import chunks as chunking
 from superglm.distributional.solver import solver as _solver
 from superglm.distributional.timing import FitPhaseRecorder
 from superglm.features._interaction_rules import rules_text
+from superglm.features._spline_penalties import leads_with_line, line_beside_limit
 from superglm.features.constraint import rules_of
 from superglm.features.given_curve import closest_miss
 from superglm.links import LogLink
@@ -69,6 +70,18 @@ _MAX_PROJECTIONS = 8
 _Term = tuple[str, str, slice, slice, tuple[tuple[Hashable, slice], ...]]
 
 
+class _Line(NamedTuple):
+    """The straight line beside the curve a P-spline's penalty leaves free (``line_beside_limit``).
+
+    ``rows`` are those of ``ShapeRows.A`` that only a bend moves, ``columns`` a group's in the
+    stack and ``curve`` the line's coefficients on them, at unit length.
+    """
+
+    rows: NDArray[np.intp]
+    columns: slice
+    curve: NDArray[np.float64]
+
+
 @dataclass(frozen=True)
 class ShapeRows:
     """Every term's fit-time rows as ``A b >= c`` on the stacked coefficients.
@@ -77,12 +90,14 @@ class ShapeRows:
     ``rows`` in ``A``, its coefficients ``columns`` in the stack and ``reached``: for each group
     its rows also sit on (``.with_interactions``), that group's interaction and its
     coefficients in the stack. ``equal`` are the rows that come as a row and its opposite.
+    ``lines`` are the straight lines of the P-splines under a curvature rule.
     """
 
     A: NDArray[np.float64]
     b: NDArray[np.float64]
     terms: tuple[_Term, ...]
     equal: list[int]
+    lines: tuple[_Line, ...] = ()
 
     @property
     def checkpoints(self) -> NDArray[np.bool_]:
@@ -95,11 +110,17 @@ class ShapeRows:
 
 
 def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> ShapeRows | None:
-    """The stacked rows of every compiled group that carries fit-time rules, or ``None``."""
+    """The stacked rows of every compiled group that carries fit-time rules, or ``None``.
+
+    A curvature row is exactly zero on the coordinate that draws a straight line. A row's
+    rounding there is no bound on the line, and on knots far apart it can pass the row's
+    other entries.
+    """
     blocks: list[NDArray] = []
     bounds: list[NDArray] = []
     terms: list[_Term] = []
     equal: list[int] = []
+    lines: list[_Line] = []
     width = layout.n_coefficients
     row = 0
     for state, built in zip(layout.predictors, compiled, strict=True):
@@ -109,6 +130,10 @@ def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> 
         blocks.append(block)
         bounds.append(np.asarray(bound, dtype=np.float64))
         placed = {g.name: slice(slope_start + g.start, slope_start + g.end) for g in state.groups}
+        maps = {
+            g.name: getattr(matrix, "R_inv", None)
+            for g, matrix in zip(state.groups, state.design.group_matrices, strict=True)
+        }
         feature = {g.name: g.feature_name for g in state.groups}
         ruled = ((g, g.constraints) for g in state.groups if g.constraints is not None)
         for (group, constraints), rows in zip(ruled, held, strict=True):
@@ -117,12 +142,21 @@ def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> 
             text = rules.describe() or rules_text(ispec, built.compiled.specs) or "shape rule"
             at = slice(row + rows.start, row + rows.stop)
             reached = tuple((feature[name], placed[name]) for name, _ in constraints.linked)
+            if constraints.bends is not None and np.any(constraints.bends):
+                term = built.compiled.specs.get(group.feature_name)
+                spline = getattr(term, "_basis_spline", term)
+                on = rows.start + np.flatnonzero(constraints.bends)
+                for name in (group.name, *(name for name, _ in constraints.linked)):
+                    if leads_with_line(spline, maps[name]):
+                        block[on, placed[name].start] = 0.0
+                    elif (line := line_beside_limit(spline, maps[name])) is not None:
+                        lines.append(_Line(row + on, placed[name], line))
             terms.append((f"{state.name}:{group.name}", text, at, placed[group.name], reached))
             equal.extend(range(at.start, at.start + constraints.n_equal))
         row += block.shape[0]
     if not terms:
         return None
-    return ShapeRows(np.vstack(blocks), np.concatenate(bounds), tuple(terms), equal)
+    return ShapeRows(np.vstack(blocks), np.concatenate(bounds), tuple(terms), equal, tuple(lines))
 
 
 def _qp_step(
@@ -175,6 +209,26 @@ def _qp_step(
         if np.all(np.isfinite(result.beta)):
             return result
     return None
+
+
+def _moves(A: NDArray, face: PenaltyFace) -> NDArray[np.bool_]:
+    """Whether each row of ``A`` changes along ``face``, and not by its rounding alone."""
+    along = np.linalg.norm(A @ face.null_basis, axis=1)
+    return along > _IMPLIED_TOL * np.linalg.norm(A, axis=1)
+
+
+def _face_through(anchor: NDArray, base: PenaltyFace) -> ShapeFace:
+    """``base`` moved to run through ``anchor``: its terms keep the bend they have there."""
+    return ShapeFace(
+        component_names=base.component_names,
+        coefficient_names=base.coefficient_names,
+        constraint_matrix=np.asarray(base.constraint_matrix, dtype=np.float64),
+        null_basis=np.asarray(base.null_basis, dtype=np.float64),
+        constraint_basis=np.asarray(base.constraint_basis, dtype=np.float64),
+        constraint_rank=base.constraint_rank,
+        anchor=anchor,
+        base=base,
+    )
 
 
 def _face_of(
@@ -283,6 +337,52 @@ def _term_changes(
     return tuple(records)
 
 
+def _straightened(
+    layout: StackedLayout, base: PenaltyFace, rows: ShapeRows
+) -> tuple[PenaltyFace, ShapeRows]:
+    """``base`` and ``rows`` with each P-spline at its smoothing limit on the straight line itself.
+
+    The curve that limit leaves bends slightly at its ends (``line_beside_limit``). A curvature
+    rule allows no bend, so the only multiple of that curve to meet it is zero, however steep the
+    line beside it.
+    """
+    limits = [
+        part.group_sl
+        for part in layout.penalties
+        if part.name in base.component_names
+        and part.rank == part.group_sl.stop - part.group_sl.start - 1
+    ]
+    lines = [line for line in rows.lines if line.columns in limits]
+    if not lines:
+        return base, rows
+    A, constraint = rows.A.copy(), np.array(base.constraint_matrix, dtype=np.float64)
+    for on, columns, curve in lines:
+        A[on, columns] -= np.outer(A[on, columns] @ curve, curve)
+        constraint[columns, columns] = np.eye(len(curve)) - np.outer(curve, curve)
+    null_basis, constraint_basis = _null_space_and_range(constraint, base.constraint_rank)
+    straight = ShapeFace(
+        component_names=base.component_names,
+        coefficient_names=base.coefficient_names,
+        constraint_matrix=constraint,
+        null_basis=null_basis,
+        constraint_basis=constraint_basis,
+        constraint_rank=base.constraint_rank,
+        anchor=np.zeros(layout.n_coefficients),
+        base=base,
+    )
+    return straight, replace(rows, A=A)
+
+
+def _rows_on(A: NDArray, face: PenaltyFace) -> NDArray:
+    """``A`` with zero for each row that all of ``face`` meets.
+
+    Such a row, as a straight line meets a convex rule, is held by the smoothing and not by the
+    rule. It is zero, and not its rounding, which a solver that scales its rows would read as a
+    bound on the line.
+    """
+    return np.where(_moves(A, face)[:, None], A, 0)
+
+
 def refit_with_shape_rules(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -305,19 +405,17 @@ def refit_with_shape_rules(
     the solver's face fit, so its degrees of freedom treat those rows as fixed.
     A refit that does not converge, or finds no feasible point, is returned and disclosed
     (``converged`` False with the reason), never refused. Where the smoothing fixed a term to a
-    face on which nothing meets the rows, ``lambdas`` are its finite strengths off it. Refits of one design share a
-    ``session``.
+    face on which nothing meets the rows, as a straight line, the term takes the least bend that
+    does, read at ``lambdas``, its finite strengths. A P-spline on its face is refitted on the
+    straight line that face stands for (``_straightened``), and bends from that line. Refits of
+    one design share a ``session``.
     """
     started = time.perf_counter()
     solver_config = DenseSolverConfig() if config is None else config
     A, b = rows.A, rows.b
     base = unconstrained.coefficient_face
     if base is not None:
-        # A row that its whole face meets, as a straight line meets a convex rule, is held by the
-        # smoothing and not by the rule. It is zero, and not its rounding, which a solver that
-        # scales its rows would read as a bound on the line.
-        moves = np.linalg.norm(A @ base.null_basis, axis=1)
-        A = np.where(moves[:, None] > _IMPLIED_TOL * np.linalg.norm(A, axis=1, keepdims=True), A, 0)
+        A = _rows_on(A, base)
     structure = _constraint_structure(A, [i for i in rows.equal if A[i].any()])
     beta0 = np.asarray(unconstrained.coefficients, dtype=np.float64)
     weights = np.asarray(likelihood_plan.weights.values, dtype=np.float64)
@@ -340,7 +438,8 @@ def refit_with_shape_rules(
         # A refit that stopped short is a fit that did not converge, whatever the solver said
         # of the fit it started from.
         if applied and not converged:
-            solver_reason = "line_search_failed" if reason == "no_feasible_start" else reason
+            unsaid = reason in ("no_feasible_start", "least_bend")
+            solver_reason = "line_search_failed" if unsaid else reason
             result = replace(result, converged=False, convergence_reason=solver_reason)
         return result, ShapeFit(
             unruled=unruled,
@@ -364,9 +463,19 @@ def refit_with_shape_rules(
     if _is_feasible(A, beta0, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
         return record(unconstrained, applied=False, converged=True, reason="not_violated")
 
-    # Zero is on every face, and meets every row but a cap's against a given curve.
+    start, left, straight = beta0, None, False
+    if base is not None and rows.lines:
+        limit = base
+        base, rows = _straightened(layout, limit, rows)
+        if base is not limit:
+            start, A = base.project(beta0), _rows_on(rows.A, base)
+            structure = _constraint_structure(A, [i for i in rows.equal if A[i].any()])
+
+    # Zero is on every face, and meets every row but an anchor's or a cap's against a given curve.
     if base is not None and np.any(b > 0.0) and closest_miss(A @ base.null_basis, b):
-        base, penalty = None, layout.penalty_matrix(lambdas)
+        straight = base is not unconstrained.coefficient_face
+        left, base = (base, penalty), None
+        penalty = layout.penalty_matrix(lambdas)
         A, structure = rows.A, _constraint_structure(rows.A, rows.equal)
 
     session = _solver._DenseObservedReuseSession() if session is None else session
@@ -375,20 +484,24 @@ def refit_with_shape_rules(
         if chunk_size is None
         else None
     )
-    context = _solver._validated_context(
-        family,
-        layout,
-        y,
-        likelihood_plan,
-        penalty,
-        coefficient_curvature=solver_config.coefficient_curvature,
-        chunk_size=chunk_size,
-        coefficient_face=base,
-        dense_matrices=memoised,
-        _reuse_session=session,
-    )
+
+    def context_on(base: PenaltyFace | None, penalty: NDArray):
+        return _solver._validated_context(
+            family,
+            layout,
+            y,
+            likelihood_plan,
+            penalty,
+            coefficient_curvature=solver_config.coefficient_curvature,
+            chunk_size=chunk_size,
+            coefficient_face=base,
+            dense_matrices=memoised,
+            _reuse_session=session,
+        )
+
+    context = context_on(base, penalty)
     inside = None if base is None else np.asarray(base.null_basis, dtype=np.float64)
-    A_inside, inner = A, structure
+    A_inside, inside_b, inner = A, b, structure
     if inside is not None:
         A_inside = A @ inside
         # A level stretch of a curve that is level throughout on the face is no row there.
@@ -409,11 +522,11 @@ def refit_with_shape_rules(
         matrix = np.asarray(geometry.penalized_curvature, dtype=np.float64)
         return matrix if inside is None else inside.T @ matrix @ inside
 
-    state = _solver._evaluate_state(context, beta0, phase_recorder=phase_recorder)
+    state = _solver._evaluate_state(context, start, phase_recorder=phase_recorder)
     if state is None:
         return record(unconstrained, applied=True, converged=False, reason="no_ascent_direction")
     geometry = measure(state)
-    beta = beta0
+    beta = start
     active: list[int] | None = None
 
     def propose(geometry, beta: NDArray, *, with_score: bool) -> tuple[QPResult, NDArray] | None:
@@ -423,11 +536,12 @@ def refit_with_shape_rules(
         here = reduce(beta)
         score = reduce(np.asarray(geometry.score_penalized, dtype=np.float64))
         target = matrix @ here + (score if with_score else 0.0)
-        found = _qp_step(matrix, target, here, A_inside, b, active, inner, solver_config)
+        found = _qp_step(matrix, target, here, A_inside, inside_b, active, inner, solver_config)
         return None if found is None else (found, lift(found.beta) - beta)
 
     # A feasible start: the unconstrained fit projected onto the rows in the curvature's metric,
     # which is the first QP, since the score vanishes there.
+    projected = True
     for _ in range(_MAX_PROJECTIONS):
         if _is_feasible(A, beta, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
             break
@@ -439,6 +553,7 @@ def refit_with_shape_rules(
         # cannot evaluate is taken in the solver's capped steps instead.
         candidate = beta + direction
         moved = _solver._evaluate_state(context, candidate, phase_recorder=phase_recorder)
+        projected = projected and step.converged and moved is not None
         if moved is None:
             capped, _ = _solver._cap_predictor_step(
                 context, state, direction, solver_config.max_predictor_step
@@ -454,6 +569,33 @@ def refit_with_shape_rules(
     if _missed(_slack(A, b, beta, scale), A.shape[1]).size:
         return record(unconstrained, applied=True, converged=False, reason="no_feasible_start")
 
+    # At strengths this far above the data's, the projection is the smoothest curve that meets the
+    # rows, and every such curve has its bend. That bend is held (the null-space method, Nocedal
+    # and Wright 2006, section 16.2) and the data choose the rest: under the strengths themselves
+    # the likelihood they choose by is below the penalty's rounding. They would also flatten a
+    # P-spline put on its straight line, so there a bend that may not be the least is held too.
+    resting: PenaltyFace | None = base
+    if left is not None and (projected or straight):
+        base, penalty = left
+        resting = _face_through(beta, base)
+        along = np.asarray(base.null_basis, dtype=np.float64)
+        bend = beta - along @ (along.T @ beta)
+        size = float(np.linalg.norm(bend))
+        # The bend is a coordinate that two rows fix, so that each rule's row is read at its size.
+        inside = np.column_stack((along, bend / size))
+        fixed = np.eye(inside.shape[1])[-1:]
+        moves = _moves(A, base)
+        A_inside = np.vstack([np.where(moves[:, None], A @ inside, 0.0), fixed, -fixed])
+        inside_b = np.r_[np.where(moves, b, 0.0), size, -size]
+        inner, active = _constraint_structure(A_inside), None
+        context = context_on(base, penalty)
+        state = _solver._evaluate_state(context, beta, phase_recorder=phase_recorder)
+        if state is None:
+            return record(
+                unconstrained, applied=True, converged=False, reason="no_ascent_direction"
+            )
+        geometry = measure(state)
+
     iterations = backtracks = 0
     converged, reason = False, "max_iterations"
     last_active: list[int] = [] if active is None else list(active)
@@ -465,7 +607,7 @@ def refit_with_shape_rules(
             break
         step, direction = proposal
         active = step.active_set
-        last_active = list(active)
+        last_active = [row for row in active if row < len(A)]
         step_relative = context.score_units.step_relative(direction, beta)
         if step.converged and step_relative <= tolerance:
             converged, reason = True, "kkt"
@@ -532,7 +674,7 @@ def refit_with_shape_rules(
             config=solver_config,
             chunk_size=chunk_size,
             phase_recorder=phase_recorder,
-            coefficient_face=face if face is not None else base,
+            coefficient_face=face if face is not None else resting,
             _reuse_session=session,
         )
         moved = np.asarray(polished.coefficients, dtype=np.float64)
@@ -556,6 +698,8 @@ def refit_with_shape_rules(
         polished = replace(polished, converged=False, convergence_reason=reason)
     elif not polished.converged:
         converged, reason = False, "line_search_failed"
+    if straight and not projected:
+        converged, reason = False, "least_bend"
     return record(
         polished,
         applied=True,

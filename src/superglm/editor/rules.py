@@ -67,12 +67,12 @@ _AGAINST = "A cap against another curve is set in code."
 _RANGES = "{term!r} has shaped ranges, which take no rule, jump or kink; undo the ranges first."
 _SHRUNK = "{term!r} shrinks (Shrink, in the Knots tool), which takes no rule, jump or kink; turn Shrink off first."
 _ADDS = (
-    "{term!r} adds to the prediction rather than multiplying it, so a cap or step limit has no "
-    "relativity to hold; fit the model with a log link to set one."
+    "{term!r} adds to the prediction rather than multiplying it, so a cap, step limit or point "
+    "anchor has no relativity to hold; fit the model with a log link to set one."
 )
 _NOT_LOG = (
-    "A cap or step limit holds relativities, which need a log link, and {term!r} is fitted on a "
-    "{link} link; fit the model with a log link to set one."
+    "A cap, step limit or point anchor holds relativities, which need a log link, and {term!r} is "
+    "fitted on a {link} link; fit the model with a log link to set one."
 )
 _KIND = "{term!r} is a {kind} spline, which takes no rule, jump or kink; choose another Kind in the Knots tool first."
 # The spline kinds a fit-time rule is not built for.
@@ -80,6 +80,10 @@ _NO_RULES = ("ns", "cr_cardinal")
 _REFIT = (
     "Refit first: a cap or step limit starts at numbers the fit meets, and {term!r} was fitted "
     "in a form that takes no rule."
+)
+_ANCHORED = (
+    "{term!r} is held at a point, which needs a curve without jumps or kinks and the main effect "
+    "alone; take its anchors off first."
 )
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
 _RELEASED = (
@@ -180,23 +184,47 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         was.select or was.polynomial_ranges or _spline_kind_name(was) in _NO_RULES
     )
     link = display_for(model, name).link
-    off = None if link in ("log", "floored_log") else _ADDS if link == "identity" else _NOT_LOG
-    off = off or (_REFIT if unruled else None)
+    additive = None if link in ("log", "floored_log") else _ADDS if link == "identity" else _NOT_LOG
+    off = additive or (_REFIT if unruled else None)
     if off:
         defaults = {"cap": None}
         refused = dict.fromkeys(("cap", "max_step"), off.format(term=name, link=link))
     else:
         reach = rules_of(spec).reaches_interactions
         defaults, refused = _kept_defaults(model, term, fitted, stretch, reach)
+    numeric = shown["points"]
+    if numeric and (why := additive or _anchor_refusal(spec, source)):
+        refused["anchor"] = why.format(term=name, link=link)
+    if any(rule.kind == "anchor" for rule in rules_of(spec)):
+        refused |= dict.fromkeys(("jump", "kink", "reach"), _ANCHORED.format(term=name))
     return {
         "available": True,
-        "kinds": [*(_STRETCH_KINDS if stretch else ()), "cap", *(("max_step",) if stretch else ())],
+        "kinds": [
+            *(_STRETCH_KINDS if stretch else ()),
+            "cap",
+            *(("max_step",) if stretch else ()),
+            *(("anchor",) if numeric else ()),
+        ],
         "refused": refused,
         **shown,
         "defaults": defaults,
         "say": _SAY,
         "python": term_block(column_of(model, name), spec),
     }
+
+
+def _anchor_refusal(spec, source) -> str | None:
+    """Why a numeric term takes no point anchor as its waiting changes leave ``spec``."""
+    if spec._points:
+        return "{term!r} has a jump or a kink, and a point anchor needs a curve without one."
+    if rules_of(spec).reaches_interactions:
+        return (
+            "The rules of {term!r} hold with its interactions, and a point anchor holds the main "
+            "effect alone; turn With interactions off first."
+        )
+    if source.degree == 0:
+        return "{term!r} is a step curve, and a point anchor needs a continuous one."
+    return None
 
 
 def _found_refusal() -> str:
@@ -211,6 +239,7 @@ def _found_refusal() -> str:
 
 # The palette's sentences for a selection or a pick an icon cannot use, and for a copy refused.
 _SAY = {
+    "anchor": "Select one point to anchor.",
     "flat": "Select the stretch to hold flat.",
     "found": _found_refusal(),
     "reach": "Set a rule first; this switch makes all of the term's rules hold with its interactions.",
@@ -426,7 +455,9 @@ def _ruled(spec, rules: ConstraintRules, mean: NDArray | None = None):
 
 def _hold(spec, rules: ConstraintRules) -> None:
     """Give a copied spline ``rules`` in place of its rules of their kinds, and their reach."""
-    kept = rules_of(spec)._split(frozenset(rule.kind for rule in rules))[1]._alone()
+    # An anchor bounds none of the rules' rows, and could not reach with them.
+    placed = frozenset(rule.kind for rule in rules) | {"anchor"}
+    kept = rules_of(spec)._split(placed)[1]._alone()
     kept = kept.with_interactions if rules.reaches_interactions else kept
     rules, kind, mode = _normalize_constraint(kept & rules)
     spec.constraint_rules, spec.constraint_kind, spec.constraint_mode = rules, kind, mode

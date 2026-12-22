@@ -296,7 +296,7 @@ def rows_at(
         if group.monotone_engine != "qp" or not (rules_of(spec).change_points or to_find(spec)):
             continue
         rows, name = change_point_rows(spec, positions).rows, group.feature_name
-        rows = of_term(rows, name, n_found.get(name, 0))
+        rows = _shape_rule_rows.with_bends(of_term(rows, name, n_found.get(name, 0)), spec)
         current = getattr(matrices[at], "R_inv", None)
         if current is not None:
             rows = rows.compose(current)

@@ -27,6 +27,7 @@ from superglm.distributional.model import DenseDistributionalModel
 from superglm.distributional.results.fit import DistributionalFitResult
 from superglm.distributional.results.iteration import DistributionalEFSIteration
 from superglm.distributional.results.shape import (
+    ShapeFace,
     ShapeFit,
     ShapeRepairRecord,
     shape_repair_sentence,
@@ -1227,6 +1228,19 @@ def _exact_face_effect(
     return "null_space_only"
 
 
+def _bent(context: _LSSDiagnosticContext, component: PenaltyComponent) -> bool:
+    """Whether shape rules bend a term that infinite smoothing left straight (``solver/shape.py``)."""
+    face = context.terminal_fit.coefficient_face
+    if not isinstance(face, ShapeFace) or face.base is None:
+        return False
+    # With no row binding, the face is itself the smoothing's, on a P-spline's straight line.
+    smoothed = face if face.constraint_rank == face.base.constraint_rank else face.base
+    block = component.group_sl
+    beta = np.asarray(context.terminal_fit.coefficients, dtype=np.float64)[block]
+    bend = np.asarray(smoothed.constraint_matrix, dtype=np.float64)[block, block] @ beta
+    return bool(np.linalg.norm(bend) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(beta))
+
+
 def _analyze_exact_faces(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
     findings: list[DiagnosticFinding] = []
     for name in context.exact_face_components:
@@ -1241,7 +1255,9 @@ def _analyze_exact_faces(context: _LSSDiagnosticContext) -> tuple[DiagnosticFind
         if rank is not None:
             evidence.extend(_evidence_set("fit_result", ("component_rank", rank)))
         caveats: tuple[str, ...] = ()
-        if null_dimension is None:
+        if _bent(context, component):
+            remaining = "Its shape rules need a bend, and it has the least one that meets them."
+        elif null_dimension is None:
             remaining = "What is left of it could not be worked out."
         elif null_dimension == 0:
             remaining = "Nothing of it is left: it was smoothed away completely."

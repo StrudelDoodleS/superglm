@@ -31,6 +31,9 @@ class ShapeFace(PenaltyFace):
     ``component_names`` are those of the exact-infinity penalty face ``base`` it sits inside,
     empty without one. ``anchor`` is ``b*``: a step is projected onto the face through it, which
     a row with a nonzero bound needs.
+    With no row binding it is ``base`` with the straight line itself for each P-spline under a
+    curvature rule, whose own limit bends slightly at its ends, or ``base`` moved to run through
+    a curve with the bend its rules need (``solver.shape``).
     """
 
     unnamed_ok: ClassVar[bool] = True
@@ -180,6 +183,7 @@ _REASONS = {
     "line_search_failed": "no step improved the likelihood while keeping the rules",
     "no_ascent_direction": "the fit's curvature gave no usable direction",
     "no_feasible_start": "it found no starting point that meets the rules",
+    "least_bend": "the least bend that meets the rules could not be settled",
 }
 
 
@@ -200,7 +204,7 @@ def shape_term_sentence(term: ShapeTermRecord, shape: ShapeFit) -> str:
     if term.n_binding == 0:
         return (
             f"{rules} held the fit in place nowhere: no row of it binds at the fitted {curve}, "
-            f"so the other terms' rules alone moved it, by at most {_change(term)}."
+            f"which the refit under the rules moved by at most {_change(term)}."
         )
     moved = _change(term)
     binds = (
