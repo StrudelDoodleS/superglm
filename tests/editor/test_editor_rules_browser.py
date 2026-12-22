@@ -282,6 +282,15 @@ def test_a_point_is_anchored_from_the_palette_and_its_numbers_change_in_turn(ope
         assert page.evaluate(off) < 0.5
         drawn = session_payload(session)["curve"]
         assert np.interp(8, drawn["x"], drawn["y"]) == pytest.approx(1.1, abs=1e-3)
+        # Undo brings it back as waiting, and Redo holds it again.
+        waiting = """(waits) => document.querySelector('#chart .rule-anchor')
+            ?.classList.contains('is-waiting') === waits"""
+        for action, waits in (("undo", True), ("redo", False)):
+            page.locator(f"#{action}Action").click()
+            page.wait_for_function(waiting, arg=waits)
+            assert bool(session.pending) == waits
+        (rule,) = rules_of(session.model._specs["curve"])
+        assert (rule.at, rule.value) == (8, 1.1)
         _press(page, mark.locator(".place-mark"))
         _stage(page, page.locator('button[data-pick="off"]'))
         page.wait_for_function("() => !document.querySelector('#chart .rule-anchor')")
