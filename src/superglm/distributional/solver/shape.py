@@ -177,6 +177,26 @@ def _qp_step(
     return None
 
 
+def _moves(A: NDArray, face: PenaltyFace) -> NDArray[np.bool_]:
+    """Whether each row of ``A`` changes along ``face``, and not by its rounding alone."""
+    along = np.linalg.norm(A @ face.null_basis, axis=1)
+    return along > _IMPLIED_TOL * np.linalg.norm(A, axis=1)
+
+
+def _face_through(anchor: NDArray, base: PenaltyFace) -> ShapeFace:
+    """``base`` moved to run through ``anchor``: its terms keep the bend they have there."""
+    return ShapeFace(
+        component_names=base.component_names,
+        coefficient_names=base.coefficient_names,
+        constraint_matrix=np.asarray(base.constraint_matrix, dtype=np.float64),
+        null_basis=np.asarray(base.null_basis, dtype=np.float64),
+        constraint_basis=np.asarray(base.constraint_basis, dtype=np.float64),
+        constraint_rank=base.constraint_rank,
+        anchor=anchor,
+        base=base,
+    )
+
+
 def _face_of(
     held: NDArray, anchor: NDArray, base: PenaltyFace | None, names: tuple[str, ...]
 ) -> ShapeFace | None:
@@ -305,8 +325,8 @@ def refit_with_shape_rules(
     the solver's face fit, so its degrees of freedom treat those rows as fixed.
     A refit that does not converge, or finds no feasible point, is returned and disclosed
     (``converged`` False with the reason), never refused. Where the smoothing fixed a term to a
-    face on which nothing meets the rows, ``lambdas`` are its finite strengths off it. Refits of one design share a
-    ``session``.
+    face on which nothing meets the rows, as a straight line, the term takes the least bend that
+    does, read at ``lambdas``, its finite strengths. Refits of one design share a ``session``.
     """
     started = time.perf_counter()
     solver_config = DenseSolverConfig() if config is None else config
@@ -316,8 +336,7 @@ def refit_with_shape_rules(
         # A row that its whole face meets, as a straight line meets a convex rule, is held by the
         # smoothing and not by the rule. It is zero, and not its rounding, which a solver that
         # scales its rows would read as a bound on the line.
-        moves = np.linalg.norm(A @ base.null_basis, axis=1)
-        A = np.where(moves[:, None] > _IMPLIED_TOL * np.linalg.norm(A, axis=1, keepdims=True), A, 0)
+        A = np.where(_moves(A, base)[:, None], A, 0)
     structure = _constraint_structure(A, [i for i in rows.equal if A[i].any()])
     beta0 = np.asarray(unconstrained.coefficients, dtype=np.float64)
     weights = np.asarray(likelihood_plan.weights.values, dtype=np.float64)
@@ -365,8 +384,9 @@ def refit_with_shape_rules(
         return record(unconstrained, applied=False, converged=True, reason="not_violated")
 
     # Zero is on every face, and meets every row but an anchor's or a cap's against a given curve.
+    left = None
     if base is not None and np.any(b > 0.0) and closest_miss(A @ base.null_basis, b):
-        base, penalty = None, layout.penalty_matrix(lambdas)
+        left, base, penalty = (base, penalty), None, layout.penalty_matrix(lambdas)
         A, structure = rows.A, _constraint_structure(rows.A, rows.equal)
 
     session = _solver._DenseObservedReuseSession() if session is None else session
@@ -375,20 +395,24 @@ def refit_with_shape_rules(
         if chunk_size is None
         else None
     )
-    context = _solver._validated_context(
-        family,
-        layout,
-        y,
-        likelihood_plan,
-        penalty,
-        coefficient_curvature=solver_config.coefficient_curvature,
-        chunk_size=chunk_size,
-        coefficient_face=base,
-        dense_matrices=memoised,
-        _reuse_session=session,
-    )
+
+    def context_on(base: PenaltyFace | None, penalty: NDArray):
+        return _solver._validated_context(
+            family,
+            layout,
+            y,
+            likelihood_plan,
+            penalty,
+            coefficient_curvature=solver_config.coefficient_curvature,
+            chunk_size=chunk_size,
+            coefficient_face=base,
+            dense_matrices=memoised,
+            _reuse_session=session,
+        )
+
+    context = context_on(base, penalty)
     inside = None if base is None else np.asarray(base.null_basis, dtype=np.float64)
-    A_inside, inner = A, structure
+    A_inside, inside_b, inner = A, b, structure
     if inside is not None:
         A_inside = A @ inside
         # A level stretch of a curve that is level throughout on the face is no row there.
@@ -423,11 +447,12 @@ def refit_with_shape_rules(
         here = reduce(beta)
         score = reduce(np.asarray(geometry.score_penalized, dtype=np.float64))
         target = matrix @ here + (score if with_score else 0.0)
-        found = _qp_step(matrix, target, here, A_inside, b, active, inner, solver_config)
+        found = _qp_step(matrix, target, here, A_inside, inside_b, active, inner, solver_config)
         return None if found is None else (found, lift(found.beta) - beta)
 
     # A feasible start: the unconstrained fit projected onto the rows in the curvature's metric,
     # which is the first QP, since the score vanishes there.
+    projected = True
     for _ in range(_MAX_PROJECTIONS):
         if _is_feasible(A, beta, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
             break
@@ -439,6 +464,7 @@ def refit_with_shape_rules(
         # cannot evaluate is taken in the solver's capped steps instead.
         candidate = beta + direction
         moved = _solver._evaluate_state(context, candidate, phase_recorder=phase_recorder)
+        projected = projected and step.converged and moved is not None
         if moved is None:
             capped, _ = _solver._cap_predictor_step(
                 context, state, direction, solver_config.max_predictor_step
@@ -454,6 +480,32 @@ def refit_with_shape_rules(
     if _missed(_slack(A, b, beta, scale), A.shape[1]).size:
         return record(unconstrained, applied=True, converged=False, reason="no_feasible_start")
 
+    # At strengths this far above the data's, the projection is the smoothest curve that meets the
+    # rows, and every such curve has its bend. That bend is held (the null-space method, Nocedal
+    # and Wright 2006, section 16.2) and the data choose the rest: under the strengths themselves
+    # the likelihood they choose by is below the penalty's rounding.
+    resting: PenaltyFace | None = base
+    if left is not None and projected:
+        base, penalty = left
+        resting = _face_through(beta, base)
+        along = np.asarray(base.null_basis, dtype=np.float64)
+        bend = beta - along @ (along.T @ beta)
+        size = float(np.linalg.norm(bend))
+        # The bend is a coordinate that two rows fix, so that each rule's row is read at its size.
+        inside = np.column_stack((along, bend / size))
+        fixed = np.eye(inside.shape[1])[-1:]
+        moves = _moves(A, base)
+        A_inside = np.vstack([np.where(moves[:, None], A @ inside, 0.0), fixed, -fixed])
+        inside_b = np.r_[np.where(moves, b, 0.0), size, -size]
+        inner, active = _constraint_structure(A_inside), None
+        context = context_on(base, penalty)
+        state = _solver._evaluate_state(context, beta, phase_recorder=phase_recorder)
+        if state is None:
+            return record(
+                unconstrained, applied=True, converged=False, reason="no_ascent_direction"
+            )
+        geometry = measure(state)
+
     iterations = backtracks = 0
     converged, reason = False, "max_iterations"
     last_active: list[int] = [] if active is None else list(active)
@@ -465,7 +517,7 @@ def refit_with_shape_rules(
             break
         step, direction = proposal
         active = step.active_set
-        last_active = list(active)
+        last_active = [row for row in active if row < len(A)]
         step_relative = context.score_units.step_relative(direction, beta)
         if step.converged and step_relative <= tolerance:
             converged, reason = True, "kkt"
@@ -532,7 +584,7 @@ def refit_with_shape_rules(
             config=solver_config,
             chunk_size=chunk_size,
             phase_recorder=phase_recorder,
-            coefficient_face=face if face is not None else base,
+            coefficient_face=face if face is not None else resting,
             _reuse_session=session,
         )
         moved = np.asarray(polished.coefficients, dtype=np.float64)

@@ -1165,7 +1165,8 @@ class SuperLSS:
         """Names of smoothing penalties set to infinite smoothing in the fitted model.
 
         For each listed component, the penalised part of the term is reduced to
-        exact zero.
+        exact zero, or, where the term's shape rules need some of it, to the least
+        that meets them.
         """
         return self._require_fitted().fit_state.exact_face_components
 

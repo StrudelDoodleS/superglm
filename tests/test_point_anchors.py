@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import pickle
+from operator import and_
 
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.interpolate import BSpline
+from scipy.interpolate import BSpline, CubicSpline
 from scipy.linalg import null_space
 
 from superglm import (
@@ -23,6 +25,7 @@ from superglm import (
     change_point,
     s,
 )
+from superglm.distributional.terms import found_change_points
 from superglm.features.constraint import read_rules, rules_data
 
 C = Constraint.fit
@@ -168,6 +171,55 @@ def test_a_line_the_smoothing_leaves_turns_to_meet_an_anchor(bend):
     slope = np.log(1.1) / 3
     line = np.log(np.mean(y * np.exp(-slope * x))) + slope * x
     np.testing.assert_allclose(model.predict_link(X)["mean"], line, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "anchors", [{2: 0.82, 6.5: 1.08, 8: 0.74}, {2: 1.1, 8: 1.1}, {2: 0.9, 8: 1.0}]
+)
+def test_a_line_the_smoothing_leaves_takes_the_least_bend_that_meets_its_anchors(anchors):
+    """No line takes these values, and the smoothing's strength on a bend is all but infinite.
+
+    The curve is the natural cubic of least integrated squared curvature through them, solved here
+    from its own equations, at the level where the Gamma score of the mean is zero.
+    """
+    x = np.linspace(0.0, 10.0, 400)
+    X, y = pd.DataFrame({"x": x}), np.exp(0.1 * x) * np.tile([0.7, 1.3, 1.3, 0.7], 100)
+    rules = functools.reduce(and_, (C.anchor(at=a, value=v) for a, v in anchors.items()))
+    family, term = GammaLS(), s("x", k=8, constraint=rules)
+    model = SuperLSS(family, family.mean(term), family.scale()).fit_reml(X, y)
+    assert model.result_.converged
+
+    state = model._require_fitted().fit_state
+    knots = np.unique(state.compiled_predictors[0].compiled.specs["x"]._knots)
+    knots = knots[(knots >= 0.0) & (knots <= 10.0)]
+    hat, gaps = CubicSpline(knots, np.eye(len(knots)), bc_type="natural"), np.diff(knots)
+    overlap = np.diag(np.r_[gaps, 0.0] + np.r_[0.0, gaps]) / 3
+    overlap += np.diag(gaps, 1) / 6 + np.diag(gaps, -1) / 6
+    curvature, basis = hat(knots, 2), hat(x)
+    rows = np.vstack([hat(list(anchors)) - basis.mean(axis=0), basis.mean(axis=0)])
+    values = np.r_[np.log(list(anchors.values())), 0.0]
+    saddle = np.block(
+        [[curvature.T @ overlap @ curvature, rows.T], [rows, np.zeros((len(rows), len(rows)))]]
+    )
+    curve = basis @ np.linalg.solve(saddle, np.r_[np.zeros(len(knots)), values])[: len(knots)]
+    level = np.log(np.mean(y * np.exp(-curve)))
+    np.testing.assert_allclose(model.predict_link(X)["mean"], level + curve, atol=1e-6)
+    assert "the least one that meets them" in model.diagnose().render(detail="full")
+
+
+def test_a_turn_is_found_where_a_line_its_smoothing_left_bends_least():
+    """Places are compared with the bend an anchor forces: a turn mid-range fits this book better,
+    and costs a bend the smoothing rules out."""
+    rng = np.random.default_rng([91, 9])
+    x = np.sort(rng.uniform(0.0, 10.0, 200))
+    y = np.exp(rng.normal(0.0, 0.03) * x) * rng.gamma(5.0, 0.2, len(x))
+    turn, family = change_point(), GammaLS()
+    rules = C.increasing.below(turn) & C.decreasing.above(turn) & C.anchor(at=3.50, value=1.144)
+    term = s("x", kind="ps", k=8, constraint=rules)
+    model = SuperLSS(family, family.mean(term), family.scale()).fit_reml(pd.DataFrame({"x": x}), y)
+    (found,) = found_change_points(model._require_fitted())
+    assert model.result_.converged
+    assert found.position < 0.5
 
 
 def test_an_anchor_holds_the_main_effect_beside_an_interaction():

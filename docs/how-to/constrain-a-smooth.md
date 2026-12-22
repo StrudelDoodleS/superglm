@@ -726,6 +726,8 @@ refits all parameters together under the rules from a feasible start (skipping
 the refit if the unconstrained fit already satisfies every rule).
 
 - The curve satisfies every rule everywhere on the fitted range.
+- Where smoothing left a straight line and the rules need a bend, as two anchors
+  can, the term takes the least bend that meets them and the data choose the rest.
 - Standard errors, bands and posterior draws use the unconstrained covariance
   at the same smoothing, centred on the ruled curve (see
   [What the intervals of a ruled term mean](#what-the-intervals-of-a-ruled-term-mean)).

@@ -1446,7 +1446,7 @@ def _fit_once(
         from superglm.distributional.solver import change_points
 
         if not placements.reports:
-            result, shape_fit = change_points.search(
+            result, shape_fit, _ = change_points.search(
                 placements,
                 layout,
                 compiled,
