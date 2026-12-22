@@ -50,6 +50,7 @@ from superglm.editor.lss.refit import lss_probe_build
 from superglm.editor.lss.view import column_of, is_lss, predictor_of
 from superglm.editor.rules import rules_feature_spec
 from superglm.editor.shapes import shaped_feature_spec
+from superglm.editor.smoothing import smoothing_feature_spec, with_fixed_smoothing
 from superglm.editor.specials import special_feature_spec
 from superglm.editor.unseen import require_group_kept
 from superglm.features._spline_ranges import (
@@ -137,6 +138,7 @@ _REFIT_AT_ONCE = {
     "special": "special_levels",
     "on_curve": "on_curve_levels",
     "knots": "set_knots",
+    "smoothing": "set_smoothing",
     "basis": "set_basis",
     "rules": "set_rules",
 }
@@ -224,7 +226,8 @@ def stage_structural(
     (``levels``, taken off an ordered term's curve), ``"on_curve"``
     (``levels``, put back on it), ``"knots"`` (``count`` and ``strategy``
     with an optional ``alpha``, ``positions`` in chart coordinates, or
-    ``reset``), ``"basis"`` (``kind``, or ``select``) or ``"rules"``
+    ``reset``), ``"basis"`` (``kind``, or ``select``), ``"smoothing"``
+    (``component``, ``mode``, and a ``value`` for ``"fixed"``) or ``"rules"``
     (``rules`` and ``points``, all the term is to have); levels are display
     labels. A change its builder refuses is refused now. Nothing is fitted:
     the model, curves and model revision stay as they are. ``X``,
@@ -314,6 +317,7 @@ def begin_refit(
     """
     if not session.pending:
         raise EditorValueError(_NOTHING_WAITING)
+    refit_kwargs = with_fixed_smoothing(session, refit_kwargs)
     begun = copy.copy(session)
     begun.pending = list(session.pending)
 
@@ -372,6 +376,7 @@ def stage_and_refit(
             sample_weight=refit_kwargs.get("sample_weight"),
             offset=refit_kwargs.get("offset"),
         )
+        refit_kwargs = with_fixed_smoothing(session, refit_kwargs)
         fitted = session._refit_with_drafts(_drafts(session), **refit_kwargs)
         _apply_pending(
             session,
@@ -757,6 +762,8 @@ def _draft_for(
         )
     if operation == "rules":
         return rules_feature_spec(session.model, editable, params, X=X, draft_spec=draft)
+    if operation == "smoothing":
+        return smoothing_feature_spec(session, editable.name, params, draft)
     if operation in {"special", "on_curve"}:
         levels = _param(params, "levels")
         if not isinstance(levels, list | tuple):
@@ -819,6 +826,8 @@ def _label_params(operation: str, metadata: dict[str, Any]) -> dict[str, Any]:
         }
     if operation == "basis":
         return {"kind": metadata["kind"], "select": metadata["select"]}
+    if operation == "smoothing":
+        return {name: metadata[name] for name in ("component", "mode", "value")}
     if operation == "rules":
         return {name: metadata[name] for name in ("rules", "points")}
     return {name: metadata[name] for name in ("lo", "hi", "degree", "join")}

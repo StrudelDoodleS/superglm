@@ -100,8 +100,10 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
         row = page.locator(f'#featureList [data-interaction="{key}"]')
         if case == "lss":
             page.evaluate("document.querySelector('#status').classList.add('is-error')")
+            assert page.locator("#termSmoothing").is_visible()
             page.locator('#featureList [data-interaction="scale:curve:territory"]').click()
             assert page.locator("#distributionPanel").is_hidden()
+            assert page.locator("#termSmoothing").is_hidden()
             assert "is-error" not in page.locator("#status").get_attribute("class").split()
             assert page.locator("#featureListStrip").text_content() == "curve × territory · CV"
             titles = page.locator("#featureList .feature-group-title").all_text_contents()

@@ -372,8 +372,10 @@
  * @property {string[]} gaps the levels on the curve with no free value, where the line
  *   joining the free estimates breaks
  * @property {number} confidence the chance no interval misses a curve every level lies on
- * @property {number} z
+ * @property {number} [z] absent where no level is judged: a SuperLSS, or levels freed with the model
  * @property {boolean} shrunk whether a selection penalty still shrinks the free levels
+ * @property {boolean} [joint] the fit freed several terms together
+ * @property {boolean} [prefitted] the levels were fitted free with the model (compare_free_levels)
  * @property {number} fit_token the fit in force it was compared with; a hand edit keeps it
  * @property {string|null} notice what the comparison leaves out or could not measure, and why
  */
@@ -406,6 +408,11 @@
  * @property {string} [link] the fitted link's name, e.g. "log", "identity", "floored_log"
  */
 /**
+ * One smoothing penalty of a term: its strength in force, and what waits for Refit.
+ * @typedef {{name:string, component:string, value:number|null, mode:'auto'|'fixed', allow_auto:boolean,
+ *   pending:{mode:'auto'|'fixed', value:number|null}|null}} SmoothingComponent
+ */
+/**
  * @typedef {Object} TermPayload
  * @property {number[]} [weights] each point's weight; the selected share's numerator
  * @property {string} kind
@@ -420,6 +427,7 @@
  * @property {GroupDisplayPayload|null} group_display
  * @property {ImpactPayload} impact
  * @property {number|null} [effective_df]
+ * @property {SmoothingComponent[]} [smoothing]
  * @property {TermReference|null} [reference]
  * @property {TermRules|null} [rules] the term's shape rules; null when it has none
  * @property {Array<{label:string, indices:number[]}>} [level_groups]

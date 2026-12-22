@@ -28,7 +28,6 @@ from superglm.editor.lss.view import LSSModelView, fit_keeps_its_rows, is_lss, r
 LSS_UNAVAILABLE: Mapping[str, str] = MappingProxyType(
     {
         "special": "Special levels are not available for SuperLSS terms.",
-        "free_levels": "The free-level comparison is not available for SuperLSS terms.",
         "unsmoothed": "The unsmoothed line is not available for SuperLSS terms.",
         "unseen": "New-level choices are not available for SuperLSS terms.",
         "refit_offset": "Refitting with an edited offset is not available for SuperLSS models.",
@@ -45,7 +44,7 @@ LSS_UNAVAILABLE: Mapping[str, str] = MappingProxyType(
 )
 
 # The tools tied to one term, listed on that term's payload.
-TERM_TOOLS = ("special", "free_levels", "unsmoothed", "unseen")
+TERM_TOOLS = ("special", "unsmoothed", "unseen")
 # The tools of the whole session, listed on the editor state.
 SESSION_TOOLS = (
     "refit_offset",

@@ -63,7 +63,7 @@ from superglm.distributions import clip_mu
 from superglm.editor.collapse import _require_not_interaction_parent
 from superglm.editor.display import DisplayTransform, display_for
 from superglm.editor.errors import EditorClientError, EditorTypeError, EditorValueError
-from superglm.editor.lss.availability import require_available
+from superglm.editor.lss.view import is_lss
 from superglm.editor.refit import fit_refit_model
 from superglm.editor.staging import _term_rows
 from superglm.editor.terms import resolve_refit_method
@@ -73,6 +73,7 @@ from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.rebuild import clone_with_replaced_features, special_labels
 from superglm.inference.covariance import covariance_selected_block
 from superglm.model.explain_ops import _shape_repaired
+from superglm.model.free_levels import intentional_free_levels, lift_selection
 from superglm.model.state_ops import (
     _grouped_active_state,
     _legacy_active_state,
@@ -157,12 +158,18 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
     mean, and the levels whose interval misses the curve. Hand edits are not
     part of either: both are fits.
     """
-    require_available(session.model, "free_levels")
     term = session._require_term(name)
     spec = session.model._specs[name]
     if not isinstance(spec, OrderedCategorical):
         raise EditorTypeError(_NOT_ORDERED.format(term=name))
     _require_not_interaction_parent(session.model, name, operation="compare with free levels")
+    if is_lss(session.model):
+        from superglm.editor.lss.free_levels import lss_free_level_comparison
+
+        return lss_free_level_comparison(session, term, spec)
+    alternate = session.model.free_levels_model_
+    if holds_free_levels(alternate, None if alternate is None else alternate._specs.get(name)):
+        return _fitted_glm_comparison(session.model, alternate, term, spec, name)
     try:
         X, y, sample_weight, offset = session._resolve_refit_data(None, None, None, None)
     except RuntimeError as exc:
@@ -198,15 +205,16 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
     # model, so the comparison's own disclosures have no reader.
     free_model._discarded_fit = True
     try:
-        fit_refit_model(
-            session.model,
-            free_model,
-            method="auto",
-            X=X,
-            y=y,
-            sample_weight=sample_weight,
-            offset=offset,
-        )
+        with intentional_free_levels():
+            fit_refit_model(
+                session.model,
+                free_model,
+                method="auto",
+                X=X,
+                y=y,
+                sample_weight=sample_weight,
+                offset=offset,
+            )
     except EditorClientError:
         raise
     except ValueError as exc:
@@ -275,6 +283,105 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
         notes.append(_UNANCHORED.format(reference=reference))
     payload["notice"] = " ".join(notes) or None
     return payload
+
+
+def free_level_overlay(term, spec, estimates, reference, display, *, prefitted, joint, notes):
+    """The chart's payload for a freed term's ``estimates``: a level or group to its log
+    relativity to ``reference`` and interval ends. No level is judged against the curve."""
+    grouping = spec._grouping
+    specials = special_labels(spec)
+    levels = [str(level) for level in term.levels]
+    groups = (
+        levels
+        if grouping is None
+        else [grouping.original_to_group.get(level, level) for level in levels]
+    )
+    reference_at = next((i for i, group in enumerate(groups) if group == reference), None)
+    shift = 0.0 if reference_at is None else float(term.original_log_effect[reference_at])
+    plotted, gaps, effects, lower, upper = [], [], [], [], []
+    for level, group in zip(levels, groups, strict=True):
+        if level in specials:
+            continue
+        if group not in estimates:
+            gaps.append(level)
+            continue
+        value, lo, hi = estimates[group]
+        plotted.append(level)
+        effects.append(float(display.to_bounded_display(value + shift)))
+        ends = sorted(float(display.to_bounded_display(end + shift)) for end in (lo, hi))
+        lower.append(ends[0])
+        upper.append(ends[1])
+    return {
+        "term": term.name,
+        "levels": plotted,
+        "y": effects,
+        "lower": lower,
+        "upper": upper,
+        "flagged": [],
+        "gaps": gaps,
+        "confidence": CONFIDENCE,
+        "shrunk": False,
+        "prefitted": prefitted,
+        "joint": joint,
+        "notice": " ".join(notes) or None,
+    }
+
+
+def _fitted_glm_comparison(model, free, term, spec, name):
+    """The comparison drawn from ``free``, the alternate fitted beside ``model``."""
+    from scipy.stats import norm
+
+    categorical = free._specs[name]
+    pinned = {str(level) for level in categorical._pinned_levels}
+    separated = {str(level) for level in categorical._separated_levels_at_fit}
+    unavailable = pinned | separated
+    labels = [str(level) for level in categorical._levels if str(level) not in unavailable]
+    labels, undetermined = _determined(free, name, labels)
+    reference = str(categorical._base_level)
+    notes = []
+    if reference not in labels and labels:
+        reference = labels[0]
+    if reference != str(spec._base_level):
+        notes.append(f"The free estimates are shown against {reference}.")
+    if undetermined:
+        notes.append(f"Unidentified levels have no free estimate: {', '.join(undetermined)}.")
+    if separated:
+        notes.append(f"Separated levels have no free estimate: {', '.join(sorted(separated))}.")
+    if not free.result.converged:
+        notes.append("The free-level fit stopped before it converged.")
+    relative = _from_reference(free, name, labels, reference)
+    estimates = {}
+    if relative is not None:
+        values, variances = relative
+        half = norm.ppf(0.975) * np.sqrt(variances)
+        estimates = dict(
+            zip(labels, zip(values, values - half, values + half, strict=True), strict=True)
+        )
+    joint = (
+        sum(
+            isinstance(source, OrderedCategorical) and isinstance(free._specs.get(key), Categorical)
+            for key, source in model._specs.items()
+        )
+        > 1
+    )
+    return free_level_overlay(
+        term,
+        spec,
+        estimates,
+        reference,
+        display_for(model, name),
+        prefitted=True,
+        joint=joint,
+        notes=notes,
+    )
+
+
+def holds_free_levels(alternate, spec) -> bool:
+    """Whether a fit's ``alternate`` (``compare_free_levels``) frees the term it holds as ``spec``.
+
+    Not one that ignores separation: it records no separated level to leave out.
+    """
+    return isinstance(spec, Categorical) and alternate._separation != "ignore"
 
 
 @dataclass(frozen=True)
@@ -869,23 +976,7 @@ def _lift_selection(free_model, model, name: str) -> bool:
     that covers every feature names each of the others. A penalty object with
     no feature list cannot be restricted, and the levels are shrunk with it.
     """
-    penalty = free_model.penalty
-    if not getattr(penalty, "lambda1", None):
-        return False
-    if not hasattr(penalty, "features"):
-        return True
-    groups = getattr(model, "_groups", None) or ()
-    targets = penalty.features
-    if targets is None:
-        targets = {group.feature_name for group in groups}
-    own = {name} | {group.name for group in groups if group.feature_name == name}
-    kept = frozenset(target for target in targets if target not in own)
-    if kept:
-        penalty.features = kept
-    else:
-        penalty.lambda1 = None
-    free_model.penalty = penalty
-    return False
+    return lift_selection(free_model, model, (name,))
 
 
 def _from_reference(

@@ -412,7 +412,7 @@ export function drawChart(term, selection, context) {
     hasPrevious: Boolean(previous),
     unsmoothed: Boolean(unsmoothed),
     freeLevels: freeMarks.length > 0
-      ? (context.freeLevels?.()?.shrunk ? "fitted free, shrunk by the penalty" : "fitted free")
+      ? (freeLevels?.joint ? "fitted free together" : freeLevels?.shrunk ? "fitted free, shrunk by the penalty" : "fitted free")
       : null,
     exposureLabel: exposure && exposure.y && exposure.y.length
       ? exposure.label || "exposure"

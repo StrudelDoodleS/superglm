@@ -1532,8 +1532,9 @@ class EditorWidget:
 
     def _current_fit_token(self) -> int:
         """A token that changes only when the fitted model in force is replaced."""
-        if self.session.model is not self._fit_model:
-            self._fit_model = self.session.model
+        fit = _fit_in_force(self.session.model)
+        if fit is not self._fit_model:
+            self._fit_model = fit
             self._fit_token += 1
             self._free_levels = {}
             self._unsmoothed = {}

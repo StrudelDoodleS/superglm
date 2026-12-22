@@ -612,6 +612,10 @@ def _stage_params(payload: dict[str, Any]) -> dict[str, Any]:
     for name in (*knots, "kind", "select", "rules", "points"):
         if name in params:
             parsed[name] = params[name]
+    # And a smoothing component's, which the smoothing builder checks.
+    for name in ("component", "mode", "value"):
+        if name in params:
+            parsed[name] = params[name]
     return parsed
 
 
