@@ -46,6 +46,7 @@ from superglm.features.constraint import rules_of
 from superglm.features.given_curve import closest_miss
 from superglm.links import LogLink
 from superglm.solvers.constrained_qp import (
+    _IMPLIED_TOL,
     QPResult,
     _constraint_structure,
     _ConstraintStructure,
@@ -310,8 +311,14 @@ def refit_with_shape_rules(
     started = time.perf_counter()
     solver_config = DenseSolverConfig() if config is None else config
     A, b = rows.A, rows.b
-    structure = _constraint_structure(A, rows.equal)
     base = unconstrained.coefficient_face
+    if base is not None:
+        # A row that its whole face meets, as a straight line meets a convex rule, is held by the
+        # smoothing and not by the rule. It is zero, and not its rounding, which a solver that
+        # scales its rows would read as a bound on the line.
+        moves = np.linalg.norm(A @ base.null_basis, axis=1)
+        A = np.where(moves[:, None] > _IMPLIED_TOL * np.linalg.norm(A, axis=1, keepdims=True), A, 0)
+    structure = _constraint_structure(A, [i for i in rows.equal if A[i].any()])
     beta0 = np.asarray(unconstrained.coefficients, dtype=np.float64)
     weights = np.asarray(likelihood_plan.weights.values, dtype=np.float64)
     scale = np.zeros(A.shape[1])
@@ -360,6 +367,7 @@ def refit_with_shape_rules(
     # Zero is on every face, and meets every row but a cap's against a given curve.
     if base is not None and np.any(b > 0.0) and closest_miss(A @ base.null_basis, b):
         base, penalty = None, layout.penalty_matrix(lambdas)
+        A, structure = rows.A, _constraint_structure(rows.A, rows.equal)
 
     session = _solver._DenseObservedReuseSession() if session is None else session
     memoised = (
@@ -543,7 +551,7 @@ def refit_with_shape_rules(
     binding = np.array(
         [_binding_rows(A[[i]], b[[i]], final, scale).shape[0] == 1 for i in range(A.shape[0])],
         dtype=bool,
-    )
+    ) & np.any(A, axis=1)
     if not converged:
         polished = replace(polished, converged=False, convergence_reason=reason)
     elif not polished.converged:

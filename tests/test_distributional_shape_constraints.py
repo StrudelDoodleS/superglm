@@ -783,3 +783,23 @@ def test_a_rule_fit_on_large_counts_is_not_stopped_early():
         return model.fit(X, y, lambdas={"mean:x#wiggle": 3.0}, **kwargs).predict_parameters(X)
 
     np.testing.assert_allclose(fitted(), fitted(inner_tol=1e-10), rtol=1e-3)
+
+
+@pytest.mark.parametrize("bend", [Constraint.fit.convex, Constraint.fit.concave])
+@pytest.mark.parametrize("rule", [None, INCREASING, Constraint.fit.cap(0.8, 1.25)])
+def test_a_line_the_smoothing_leaves_meets_a_curvature_rule(bend, rule):
+    """A line is convex and concave: only the cap moves this one, to the steepest line it allows."""
+    x = np.linspace(0, 10, 400)
+    X, y = pd.DataFrame({"x": x}), np.exp(0.1 * x) * np.tile([0.7, 1.3, 1.3, 0.7], 100)
+    ruled, family = s("x", k=8, constraint=bend if rule is None else bend & rule), GammaLS()
+    fitted = SuperLSS(family, family.mean(ruled), family.scale()).fit_reml(X, y)
+    state = _state(fitted)
+    face, capped = state.solver_result.coefficient_face, rule is not None and rule.kind == "cap"
+    assert (face.base if capped else face).component_names == ("mean:x#wiggle",)
+    slope = np.log(1.25) / 5 if capped else 0.1
+    line = np.log(np.mean(y * np.exp(-slope * x))) + slope * x
+    np.testing.assert_allclose(fitted.predict_link(X)["mean"], line, atol=1e-6)
+    # the rows that bind are the cap's two ends, and none of the curvature's
+    assert (state.shape_fit.applied, state.shape_fit.n_binding) == (
+        (True, 2) if capped else (False, 0)
+    )
