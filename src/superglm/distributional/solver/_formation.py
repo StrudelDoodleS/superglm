@@ -137,11 +137,11 @@ def repays_pool(matrix: NDArray) -> bool:
 
 
 def _weighted_squares(rows, weights: NDArray) -> NDArray:
-    """``sum_r w_r x_ri^2`` per column, with no weighted square lost to an underflowed ``x^2``.
+    """Return each column's weighted sum of squares even when squaring first fails.
 
-    ``x (w x)`` is normal wherever ``w x^2`` is, overflowing only with it, so
-    it is taken for a tile of rows in which one underflows (the hardware flag, at no
-    cost otherwise) and for sparse blocks, whose products set no flag.
+    A small weight can keep a large square finite, just as a large weight can
+    keep a tiny square normal. Use ``x (w x)`` for a tile whose squares overflow
+    or underflow, and for sparse blocks, whose products set no hardware flag.
     """
     if sp.issparse(rows):
         weighted = sp.csr_matrix(rows.multiply(weights[:, None]))
@@ -153,7 +153,7 @@ def _weighted_squares(rows, weights: NDArray) -> NDArray:
         signed, tile_weights = rows[tile], weights[tile]
         products = scratch[: len(signed)]
         try:
-            with np.errstate(under="raise"):
+            with np.errstate(under="raise", over="raise"):
                 np.multiply(signed, signed, out=products)
         except FloatingPointError:
             np.multiply(signed, tile_weights[:, None], out=products)

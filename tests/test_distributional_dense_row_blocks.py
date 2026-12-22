@@ -21,7 +21,7 @@ import superglm.distributional.solver._formation as formation_module
 import superglm.distributional.solver.assembly as assembly_module
 import superglm.distributional.solver.derivatives as derivatives_module
 import superglm.distributional.solver.solver as solver_module
-from superglm import GammaLS, SuperLSS, cat, s
+from superglm import GammaLS, GaussianLS, Numeric, SuperLSS, cat, s, term
 from superglm._group_matrix._group_matrix_core import DenseGroupMatrix
 from superglm._parallel import fit_pool, parallel_config
 from superglm.distributional.families.gaussian import LowerBoundedLogLink
@@ -144,6 +144,41 @@ def test_a_square_that_underflows_is_kept_in_its_own_tile(small_blocks) -> None:
             lambda: formation_module.dense_formation(layout, (matrix,), weights[:, None]),
         )
         np.testing.assert_allclose(formed.majorant, expected, rtol=4 * N * U)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("large_row", [-1, 1], ids=["separate-tiles", "same-tile"])
+def test_rank_is_certified_when_only_the_unweighted_square_overflows(large_row) -> None:
+    """Pin the full rank of the untiled calculation in either row order.
+
+    The large row contributes 4 to each diagonal even though squaring it first overflows.
+    Tiling with only an underflow check loses a slope and reports a zero standard error
+    when the tiny row and the large one fall in different tiles.
+    """
+    i = np.arange(2048)
+    x = 1.0 - 2.0 * (i % 2)
+    contrast = 1.0 - 2.0 * ((i // 2) % 2)
+    design = np.column_stack((x, x + 2.0**-23 * contrast))
+    rows = np.vstack(([2.0**-600] * 2, design, [2.0**512] * 2))
+    weights = np.r_[1.0, np.ones(len(i)), 2.0**-1022]
+    y = np.r_[0.0, 1.0 - 2.0 * ((i // 4) % 2), 0.0]
+    order = np.arange(len(y))
+    order[large_row], order[-1] = order[-1], order[large_row]
+    frame = pd.DataFrame(rows[order], columns=["x", "z"])
+    family = GaussianLS(scale_floor=0.0)
+    model = SuperLSS(
+        family,
+        family.location(term("x", Numeric()), term("z", Numeric())),
+        family.scale(),
+        discrete=False,
+    )
+    with parallel_config(n_jobs=1):
+        model.fit(frame, y[order], sample_weight=weights[order])
+    solver = model._require_fitted().fit_state.solver_result
+    assert solver.converged and solver.terminal_curvature.certified
+    assert solver.terminal_rank.rank == 4
+    assert model.result_.total_effective_df == pytest.approx(4.0)
+    assert np.all(np.diag(model.covariance_) > 0.0)
 
 
 def test_the_curvature_statistics_hold_no_copy_of_the_design() -> None:
