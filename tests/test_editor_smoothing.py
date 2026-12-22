@@ -258,6 +258,22 @@ def test_a_shrinkage_strength_is_refused_while_shrink_off_waits(fit):
     assert [step.operation for step in session.pending] == ["basis"]
 
 
+def test_a_strength_leaves_the_reference_for_the_final_fit_to_choose():
+    rng = np.random.default_rng(31)
+    band = np.repeat(list("ABCD"), [30, 60, 90, 40])
+    X, y = pd.DataFrame({"band": band}), rng.normal(size=len(band))
+    spec = OrderedCategorical(order=list("ABCD"), basis=Spline(k=4), base="most_exposed")
+    model = SuperGLM(family="gaussian", features={"band": spec}).fit_reml(X, y)
+    session = EditorSession.from_model(model, train_data=(X, y))
+    _hold(session, "band", "wiggle", 0.65)
+    session.refit_pending()
+    assert session.model.term_inference("band").log_relativity[2] == 0.0
+    # On the final fit's rows B is the most exposed level, not C.
+    kept = np.r_[0:90, 90:120, 180:220]
+    final = _declared_template(session, False).fit_reml(X.iloc[kept], y[kept])
+    assert final.term_inference("band").log_relativity[1] == 0.0
+
+
 @pytest.mark.parametrize("shrink_off_first", [True, False])
 def test_one_strength_set_here_splits_a_policy_declared_for_the_whole_term(shrink_off_first):
     X, y = _data()

@@ -88,7 +88,7 @@ def smoothing_components(session) -> dict:
 
 
 def smoothing_feature_spec(session, name, params, draft):
-    """The term's ``draft`` (else its fitted spec) with one penalty held or estimated, and the
+    """The term's ``draft`` (else its declaration) with one penalty held or estimated, and the
     change's metadata.
 
     A SuperGLM ``fit`` takes no lambda policy, so there the spec is as it was and the
@@ -114,7 +114,11 @@ def smoothing_feature_spec(session, name, params, draft):
             raise EditorValueError("Enter a finite, nonnegative λ.") from exc
         if not math.isfinite(value) or value < 0.0:
             raise EditorValueError("Enter a finite, nonnegative λ.")
-    replacement = copy.deepcopy(session.model._specs[name] if draft is None else draft)
+    if draft is None:
+        # Not the fitted spec: its reference is the fit's, and would stay on other rows.
+        declared = dict(session.model._config.feature_templates)
+        draft = declared.get(name, session.model._specs[name])
+    replacement = copy.deepcopy(draft)
     waiting = source_spline(replacement)
     if component["component"] == "null" and waiting is not None and not waiting.select:
         raise EditorValueError(_SHRINK_OFF_WAITS.format(term=name))
