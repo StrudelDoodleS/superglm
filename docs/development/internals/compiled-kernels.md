@@ -25,7 +25,7 @@ on-disk cache. A few conventions hold across the package:
   (`src/superglm/_group_matrix/_block_queue.py`), which forms the blocks of
   $\mathbf{X}^\top\mathbf{W}\mathbf{X}$ on worker threads, largest first, as
   Li and Wood (*Statistics and Computing* 30:19, 2020, section 4) describe.
-  SuperLSS row passes and the data rank's TSQR leaves run the same way.
+  GLM and SuperLSS row passes and the data rank's TSQR leaves run the same way.
 - **Fixed summation order.** A kernel visits rows and columns in one fixed
   order and writes only arrays it owns or scratch its caller gives it, never
   shared between workers. A result therefore does not depend on the thread
@@ -55,6 +55,7 @@ on-disk cache. A few conventions hold across the package:
 | Structured solver | `src/superglm/solvers/_structured/` | block-eliminated factors for random-effect chains and `fs` / `sz` factor smooths | the structured step of direct IRLS, and REML's cached solves on such models |
 | Exact and compensated sums | `src/superglm/solvers/_exact_sums.py`, `src/superglm/reml/_compensated.py` | correctly rounded weighted sums; compensated dot products and quadratic forms | the penalized-mode score and intercept, multi-penalty log-determinants, SuperLSS penalty quadratics |
 | REML leverage rows | `src/superglm/reml/_leverage_rows.py` | solved rows $\mathbf{H}^{-1}\mathbf{x}_r$ and leverages $h_r$ | the $W(\boldsymbol{\rho})$ correction's leverage route |
+| GLM row passes | `src/superglm/_family_rows.py` | the predictor, mean and deviance of a state, and the Fisher or observed working rows | direct IRLS and REML's line search, on 65,536 rows or more |
 | GLM family kernels | `src/superglm/_tweedie_series.py`, `src/superglm/_nb2_deviance.py` | the Tweedie density series; the NB2 unit deviance | Tweedie log-likelihood, dispersion and `estimate_p`; NB2 deviance |
 | SuperLSS family kernels | `src/superglm/distributional/kernels/` | per-row log-likelihood, score, Hessian and higher derivatives of each distributional family; window probabilities for truncated and censored rows | every SuperLSS iteration's row evaluation |
 | SuperLSS assembly | `src/superglm/distributional/solver/` (`_joint_tables.py`, `_ordinary_packing.py`, `derivatives.py`) | joint Gram tables over shared index columns, packed row panels, the chain rule from natural to predictor derivatives | SuperLSS Newton and REML steps |
@@ -221,6 +222,35 @@ and its leverage, in one pass, in pieces so the $n \times p$ solved rows are
 never all held at once. Direct REML takes this route with four or more
 penalties once the derivative-Gram route would cost more (see section 13.1 of
 the explanation page).
+
+### GLM row passes
+
+`src/superglm/_family_rows.py` evaluates a large fit's rows in blocks of 32,768
+to 65,536, on at most four threads. It covers Poisson, Gamma, Tweedie and NB2
+with the log link, and binomial with the logit. Each row has the bits of the
+general NumPy path, which defines it; only the order a deviance is summed in
+differs.
+
+- **Compiled.** Clipping the predictor and the mean, the arithmetic of the unit
+  deviances (with the series Poisson and Gamma take near $y = \mu$), and the
+  working weights and responses: Fisher for every pair, observed for Gamma,
+  Tweedie and NB2.
+- **NumPy or SciPy, a block at a time.** The exponential, the logistic function,
+  logarithms and powers. These are the calls the general path makes.
+- **The family's own method.** NB2's deviance (`_nb2_deviance.py`), a Tweedie
+  row with a positive response, and a Poisson or Gamma row whose $y / \mu$
+  float64 cannot hold.
+
+The whole pass takes the general path when:
+
+- the fit has fewer than 65,536 rows, or an array is not contiguous float64;
+- the family or link is another pair, a subclass, or an object with a method or
+  setting of its own, or NB2's `theta` is still to be estimated;
+- a Tweedie power is not a Python or NumPy float64 scalar. The family rounds
+  $2 - p$ in the power's own type, so a `float32` power would otherwise change
+  the reported deviance with the number of rows;
+- an observed Gamma or NB2 row leaves the float64 range the compiled formula
+  holds.
 
 ### GLM family kernels
 

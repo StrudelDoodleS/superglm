@@ -7,8 +7,9 @@ family and link: ``irls_state.working_eta``, ``_family_link.working_mean``, the
 family's ``deviance_unit`` and ``solvers.working_rows``.  The passes here
 evaluate the same operations in the same order for the pairs of
 ``FamilyLinkPair.compiled_rows``, so every row they return has the reference's
-bits.  They are faster because a block stays in a core's cache, forms no
-row-length temporary, and is one of several run at once.
+bits.  (A Tweedie power that is not a float64 scalar takes the reference, which
+rounds in the power's own type.)  They are faster because a block stays in a
+core's cache, forms no row-length temporary, and is one of several run at once.
 
 A block alternates two kinds of step.  Arithmetic runs in compiled loops that
 call no function, so they vectorise.  Exponentials, logarithms and powers are

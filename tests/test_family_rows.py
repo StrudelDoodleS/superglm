@@ -307,6 +307,8 @@ OTHER_PAIRS = {
     "binomial cloglog": lambda: (Binomial(), CloglogLink()),
     "binomial log": lambda: (Binomial(), LogLink()),
     "theta not estimated yet": lambda: (NegativeBinomial("auto"), LogLink()),
+    "tweedie power in single precision": lambda: (Tweedie(np.float32(1.37)), LogLink()),
+    "tweedie power in an array": lambda: (Tweedie(np.array(1.37)), LogLink()),
 }
 
 
@@ -367,6 +369,28 @@ def test_a_fit_on_few_rows_loads_no_kernel(monkeypatch):
     monkeypatch.setattr(passes, "_run", refuse)
     frame, responses = _book(400)
     SuperGLM(family="poisson", features={"x": Numeric()}).fit(frame, responses["poisson"])
+
+
+@pytest.mark.parametrize("fewer", [1, 0], ids=["below the compiled size", "at it"])
+@pytest.mark.parametrize("kind", [np.float16, np.float32, np.array])
+def test_a_fit_reports_its_tweedie_familys_own_deviance_in_any_power_type(kind, fewer):
+    """A row more or less must not change which ``2 - p`` the reported deviance is formed with.
+
+    The family rounds ``2 - p`` in the type of its power, so a compiled pass that takes the power
+    as float64 reports another family's deviance, and one handed an array does not run.
+    """
+    n = passes.MIN_ROWS - fewer
+    frame, y = pd.DataFrame({"x": np.arange(n) % 2.0}), np.resize([0.0, 0.0, 1.0, 2.0], n)
+    family = Tweedie(kind(1.37))
+    model = SuperGLM(family=family, features={"x": Numeric()}, selection_penalty=0.0).fit(frame, y)
+    own = float(np.sum(family.deviance_unit(y, model.predict(frame))))
+    assert model.result.deviance == pytest.approx(own, rel=1e-12)
+
+
+def test_a_float64_tweedie_power_keeps_the_compiled_passes(small_blocks):
+    row = np.full(N, 0.5)
+    for power in (1.37, np.float64(1.37)):
+        assert passes.state_rows(Tweedie(power), LogLink(), row, row, row) is not None
 
 
 def test_every_kernel_is_compiled_by_the_passes_that_call_it():

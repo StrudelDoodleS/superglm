@@ -389,7 +389,9 @@ class FamilyLinkPair:
 
         Anything set on the family or the link itself beyond the family's one
         parameter may change that arithmetic, so such a pair is left to the
-        generic path, as a subclass is.
+        generic path, as a subclass is.  So is a Tweedie power that is not a
+        float64 scalar: the family rounds ``2 - p`` in the power's own type, the
+        compiled loops in float64, and the two would report different deviances.
         """
         family, link = self.distribution, self.link
         return (
@@ -397,6 +399,7 @@ class FamilyLinkPair:
             and not vars(link)
             and vars(family).keys() <= {"p", "theta"}
             and getattr(family, "theta", None) != "auto"
+            and type(getattr(family, "p", 1.5)) in (float, np.float64)
         )
 
     @property
