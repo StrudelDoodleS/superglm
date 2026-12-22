@@ -102,7 +102,9 @@ const RULE_ROW_HELP = {
     + "selected; it starts at the least and most the fit already reaches."),
   rule_anchor: RULE("Point anchor", "the fit holds the curve at the one point selected, at a relativity of 1. Pick its "
     + "mark to change the point or the relativity, which is measured from the curve's training average, as a cap's is. "
-    + "Predictions there still move with the intercept and the other terms."),
+    + "Predictions there still move with the intercept and the other terms. If smoothing leaves a straight "
+    + "line on the log scale, an anchor of 1 can flatten it. A different value near the mean input can make "
+    + "the line very steep. Use Compare without rule to check the effect."),
   rule_max_step: RULE("Step limit", "the relativity changes no faster than a limit, over the selection; it starts at "
     + "the most the fit already changes."),
   rule_reach: RULE("With interactions", "every rule of the term holds with its interactions too, or none does."),

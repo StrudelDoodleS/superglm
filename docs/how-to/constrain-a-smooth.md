@@ -211,6 +211,14 @@ offset still determine the absolute predicted rate. For a `SuperLSS`
 shifted-log parameter `c + exp(eta)`, the multiplier applies to the parameter
 above its floor `c`.
 
+`fit_reml()` chooses the smoothing strength before applying the rules. If
+the smooth has become a straight line on the log scale, its centred
+relativity is already 1 at the training mean of the input. An anchor of
+1 elsewhere can flatten the line. An anchor just above or below 1 close
+to the mean can make the slope very steep. For example, with mean 5,
+an anchor of 1.1 at 5.1 forces a line to reach `1.1**50` (about 117) at
+10. Check the whole curve and compare predictions with the anchor removed.
+
 Anchors work in `fit` and `fit_reml`, including distributional predictors,
 and survive `to_python()` export. They require a log link (`SuperLSS` also
 accepts shifted-log links), finite `at` within the training range, and finite

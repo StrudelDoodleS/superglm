@@ -63,6 +63,52 @@ def test_glm_multiple_anchors_hold_with_shape_and_weighted_rows(kind, reml):
     assert not np.isclose(model.predict(pd.DataFrame({"x": [8.0]}))[0], 1.15)
 
 
+def test_anchors_that_force_a_bend_leave_the_poisson_intercept_free():
+    """A large penalty on the bend must not hide an unfinished intercept update.
+
+    The intercept has no penalty and shifts none of the centred anchors. Its score
+    vanishes when predicted and observed totals agree. The penalised change alone
+    used to stop with 1,409.71 fitted events for 1,406 observed.
+    """
+    rng = np.random.default_rng(1)
+    x = rng.uniform(0.0, 10.0, 4000)
+    X = pd.DataFrame({"x": x})
+    y = rng.poisson(np.exp(-1.5 + 0.08 * x)).astype(float)
+    rules = (
+        C.anchor(at=2.0, value=0.82) & C.anchor(at=6.5, value=1.08) & C.anchor(at=8.0, value=0.74)
+    )
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={"x": Spline(kind="cr", k=8, constraint=rules)},
+    ).fit_reml(X, y)
+    assert model.result.converged
+    assert model.predict(X).sum() == pytest.approx(y.sum(), rel=1e-6)
+
+
+def test_increasing_anchored_curve_preserves_the_total_on_skewed_data():
+    """A steep bend in the sparse tail used to leave a 5.6% excess at convergence."""
+    rng = np.random.default_rng(0)
+    x = np.minimum(rng.gamma(2.0, 2.5, 1500), 20.0)
+    rng.normal(size=len(x))  # Keep the response stream of the two-predictor example.
+    y = rng.poisson(np.exp(-0.5 + 0.04 * x)).astype(float)
+    X = pd.DataFrame({"x": x})
+    rules = (
+        C.increasing
+        & C.anchor(at=5.2, value=0.75)
+        & C.anchor(at=6.8, value=0.8)
+        & C.anchor(at=9.0, value=1.4)
+    )
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={"x": Spline(kind="ps", k=9, constraint=rules)},
+    ).fit_reml(X, y)
+    assert model.result.converged
+    # Allow ten times the relative deviance tolerance for the intercept score.
+    assert model.predict(X).sum() == pytest.approx(y.sum(), rel=1e-5)
+
+
 def _relativity(model, at):
     """The printed multiplier of ``x`` at ``at``, against its training mean on the log scale."""
     term = model.term_inference("x", n_points=1001, with_se=False)
