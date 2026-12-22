@@ -267,11 +267,11 @@ def test_a_strength_leaves_the_reference_for_the_final_fit_to_choose():
     session = EditorSession.from_model(model, train_data=(X, y))
     _hold(session, "band", "wiggle", 0.65)
     session.refit_pending()
-    assert session.model.term_inference("band").log_relativity[2] == 0.0
+    assert session.model.reconstruct_feature("band")["base_level"] == "C"
     # On the final fit's rows B is the most exposed level, not C.
     kept = np.r_[0:90, 90:120, 180:220]
     final = _declared_template(session, False).fit_reml(X.iloc[kept], y[kept])
-    assert final.term_inference("band").log_relativity[1] == 0.0
+    assert final.reconstruct_feature("band")["base_level"] == "B"
 
 
 @pytest.mark.parametrize("shrink_off_first", [True, False])
