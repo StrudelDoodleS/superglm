@@ -419,7 +419,8 @@ export const CONTROL_HELP = Object.freeze({
       + "above it (layer method). An arrow gives the share as edited, and a dash while it cannot be read for the "
       + "edits in force. The card shows the fitted tail shape and its 95% band. If the shape is at a limit of its "
       + "range on every row above the threshold, the card names the limit and omits the band. If only some rows "
-      + "reach a limit, the band may be unreliable. The threshold is read-only here.",
+      + "reach a limit, the card warns that the band may be unreliable. It omits the band in this case too if "
+      + "the tail fit did not converge. The threshold is read-only here.",
   }),
   splice_body: Object.freeze({
     title: "Body",

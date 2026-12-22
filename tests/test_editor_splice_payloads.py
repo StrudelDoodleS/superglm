@@ -329,6 +329,19 @@ def test_a_shape_at_a_limit_has_no_band_when_the_smoothing_search_stopped_early(
     assert [shape["lower"], shape["upper"]] == [None, None]
 
 
+def test_an_early_stop_away_from_a_shape_limit_keeps_the_band(widget_of):
+    """An unfinished smoothing search alone must not trigger the limit warning."""
+    splice, X, y = _splice_of_tail_shapes((0.3,), sg.GeneralizedParetoLSS(), max_reml_iter=1)
+    result = splice.tail_.result_
+    assert not result.converged
+    assert result.wall is None or result.wall.side is None
+    widget = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))
+    shape = widget._summary("in_force")["tail_shape"]
+    assert shape["limit"] is None
+    assert shape["lower"] < shape["value"] < shape["upper"]
+    assert widget._state()["splice"]["tail_shape"] == shape
+
+
 @pytest.mark.parametrize(
     ("wall", "sentence", "banded"),
     [
