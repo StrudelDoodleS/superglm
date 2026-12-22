@@ -74,6 +74,7 @@ def splice_term_fields(view: SpliceModelView, key: str) -> dict[str, Any]:
         "display": shown.to_payload(),
         "unavailable": term_availability(),
         "knots": dict(_KNOTS_OFF),
+        "smoothing": [],
         "pending": None,
         "unseen": None,
         "unsmoothed": False,

@@ -22,6 +22,23 @@ copies. The [how-to on fitting a distributional
 model](../../how-to/fit-a-distributional-model.md) covers the declaration
 syntax.
 
+Both `fit()` and `fit_reml()` accept `compare_free_levels` and an optional
+{py:type}`progress_callback <superglm.features.free_levels.FitProgress>`.
+
+```{py:type} superglm.distributional.free_levels.LSSFreeLevels
+:no-index-entry:
+
+Leave `compare_free_levels=False` for a single fit. Set it to `True` to fit
+a second SuperLSS with every ordered term that no interaction uses treated
+as a plain categorical. To free one term, pass its predictor and bound term
+together, for example `compare_free_levels=(model.family.mu, age_band)` on
+a Tweedie model.
+
+`model.free_levels_model_` holds the second fit, or `None` if no term was
+freed. The next fit replaces it. Each fit gives its own warnings, with the
+second model's warnings shown first.
+```
+
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
@@ -38,6 +55,7 @@ syntax.
 
    ~superglm.SuperLSS.fit
    ~superglm.SuperLSS.fit_reml
+   ~superglm.SuperLSS.free_levels_model_
    ~superglm.SuperLSS.diagnose
    ~superglm.SuperLSS.apply_shape_postfit
    ~superglm.SuperLSS.change_point

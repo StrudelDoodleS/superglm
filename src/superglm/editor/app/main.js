@@ -84,6 +84,7 @@ import {
   stageReference,
   stageRules,
   stageShapeRange,
+  stageSmoothing,
   stageSpecial,
   stageUngroup
 } from "./summary.js";
@@ -177,6 +178,7 @@ import {
   renderSettingsPane,
   saveSettings
 } from "./views/settings.js";
+import { bindSmoothing, renderSmoothing } from "./views/smoothing.js";
 import {
   bindSummaryFilter,
   bindSummarySearch,
@@ -411,6 +413,7 @@ const metricGrid = document.getElementById("metricGrid");
 const metricFreshness = document.getElementById("metricFreshness");
 const metricRetry = document.getElementById("metricRetry");
 const summarySource = document.getElementById("summarySource");
+const termSmoothing = document.getElementById("termSmoothing");
 const summaryLevelDisplayInputs = /** @type {HTMLInputElement[]} */ (
   [...document.querySelectorAll('input[name="summaryLevelDisplay"]')]
 );
@@ -1681,6 +1684,8 @@ function renderChartWorkspace() {
   // The controls that act on a term are hidden while an interaction is shown (shell.css).
   plotColumn.dataset.feature = view.feature.kind;
   if (view.feature.kind === "interaction") {
+    // Its smoothing is the last term's, and the panel names no term.
+    if (termSmoothing) termSmoothing.hidden = true;
     renderInteractionWorkspace(snapshot.interactions[view.feature.name], view.mode);
     return;
   }
@@ -1690,6 +1695,7 @@ function renderChartWorkspace() {
   const selected = selectedTerm();
   const term = currentTerm();
   if (!term) return;
+  renderSmoothing(termSmoothing, selected, term);
   if (selected !== renderedTerm) {
     renderedTerm = selected;
     stopContributionBuild();
@@ -3410,6 +3416,8 @@ for (const [button, stage] of [[makeSpecial, stageSpecial], [returnToCurve, stag
   });
 }
 if (freeLevelsToggle) freeLevelsToggle.addEventListener("click", toggleFreeLevels);
+bindSmoothing(termSmoothing, async (term, params) =>
+  !editorOccupied() && Boolean(await runStructuralChange(stageSmoothing(term, params))));
 if (unsmoothedButton) unsmoothedButton.addEventListener("click", toggleUnsmoothed);
 for (const button of shapeButtons) {
   button.addEventListener("click", async () => {

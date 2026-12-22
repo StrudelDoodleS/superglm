@@ -294,14 +294,26 @@ and reference, and each level is drawn behind the curve as a green diamond at it
 reference, the diamonds joined by a green line. The reference's diamond sits at 1, as in a
 categorical's output. One button turns both on and off.
 
+You can also fit the free levels in code, with the model itself: `fit()` and `fit_reml()` take
+`compare_free_levels=True`, which frees every ordered term together in one second fit and keeps it
+as `model.free_levels_model_`. A term used by an interaction is left as it is. To free one term,
+pass its declaration, or for a SuperLSS the parameter and the declaration, such as
+`compare_free_levels=(model.family.mu, age_band)`. The editor then draws that fit rather than
+making its own, and the legend says **fitted free together** when the fit freed several terms.
+After a Refit the editor makes its own again.
+
+In a SuperLSS session the levels are freed for the parameter in view only. The other parameters'
+terms stay smooth, and the whole distribution is fitted again with them.
+
 - Each diamond's 95% interval against the reference shows while **Reference CI** is on, as a green
   whisker through the diamond. The free series sits just right of each level, so its intervals
   stand beside the curve's own, in blue with caps through the curve's points. The reference has
   neither: it is 1 by definition.
 - The free interval is usually the wider: each level is estimated from its own rows alone, while
   the curve borrows strength from its neighbours, most of all beside the reference.
-- A level the smoothing overrides has its diamond filled in: the curve holds it away from what
-  its own data says. It is marked whether the intervals show or not.
+- When the editor makes the fit for a SuperGLM, a level the smoothing overrides has its diamond
+  filled in: the curve holds it away from what its own data says. It is marked whether the
+  intervals show or not. For a SuperLSS, or free levels fitted in code, no level is judged.
 - That judgement compares the free fit with the curve after centring both on the levels'
   exposure-weighted average, not at the reference. Otherwise a curve that misses the reference
   itself would mark nearly every level. So a filled diamond need not have its whisker miss the
@@ -617,6 +629,13 @@ launcher.
 Summary shows the current model: its family, link and method, four tiles for deviance, AIC, BIC
 and total EDF, and a section for each term.
 
+**Smoothing** shows the current term's EDF and its fitted λ, the strength of its smoothing penalty.
+Type another λ and press Enter, and the change waits for **Refit** like any structural change. On a
+model whose smoothing was estimated, **Mode** says whether the next Refit holds the λ (**Fixed**) or
+estimates it again (**Auto**). A term with several penalties lists each one under **Penalty
+components**. A λ of 0 takes that penalty off and leaves the term's own basis, which is not the same
+as **Free levels**: there each level has its own estimate.
+
 - The search box at the top keeps the terms and levels whose names contain the text, ignoring
   case, highlights the matches and counts what it found. Escape clears it.
 - The full summary below the table is not searched.
@@ -718,6 +737,8 @@ spline with editor knots has a `knots` entry. Knots moved by hand are recorded w
 `"strategy": "explicit"` and their positions; knots placed by a rule are recorded with the rule and
 their count, and applying the file places them by that rule on the data. On an ordered term the
 positions are on the axis its spline is fitted over.
+
+A λ set under **Smoothing** is not recorded: the next model's fit chooses its own.
 
 ```json
 "DrivAge": {

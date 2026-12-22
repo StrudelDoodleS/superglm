@@ -525,6 +525,14 @@ export const HELP_SECTIONS = Object.freeze([
     ]),
   }),
   Object.freeze({
+    title: "Smoothing",
+    items: Object.freeze([
+      "Summary's Smoothing panel shows the current term's fitted λ, the strength of its smoothing penalty, and its EDF. A larger λ gives a smoother curve; 0 takes the penalty off.",
+      "Type a λ and press Enter, and it waits for Refit with the other changes. On a model whose smoothing was estimated, Mode holds the λ (Fixed) or estimates it again at each Refit (Auto).",
+      "A term with several penalties lists each under Penalty components: Wiggle acts on the curve's bends, and Shrinkage on the straight line that leaves free, so together they can take the term out.",
+    ]),
+  }),
+  Object.freeze({
     title: "Rating table",
     items: Object.freeze([
       "The Chart / Table switch above the chart shows the current term's block of the Excel rating table instead of its curve, with the workbook's number formats and note. It is built by the same code as the export, on the training data, and follows every edit.",
@@ -551,7 +559,7 @@ export const HELP_SECTIONS = Object.freeze([
       "History marks each step with the parameter it acted in. Undo, Redo, Revert and Refit cover both parameters in one history.",
       "Validation scores each split by log score, CRPS and actual over expected. Pass a cross_validate() result to edit(model, cv=result) to score the same model across folds in Cross-validation, where every mean, CV and overdispersion curve has its relativities by fold, listed under its parameter's heading with the mean curves first. Each chart's heading names its parameter and what the curve is a relativity of, for example 'Area · CV · relativity of the CV'; higher means more variation on every CV and overdispersion curve. The in-force curve is the one the Editor tab draws, value for value. Validation shows a change (Δ) only once you have edited the model, and leaves out the CRPS for a family with none. Final fit runs from Cross-validation as well.",
       "A term with a shape rule declared with constraint=Constraint.fit names it in the term bar, such as 'rule increasing'. Edits keep to the rule on every parameter: after each drag, handle move or menu action the curve moves to the nearest curve the rule allows, which is the curve the model takes, and Undo puts back the curve before the edit. An edit the rule takes back entirely records nothing and says why. On a term with levels, the base stays unless the edit moves it, and on a categorical term so do the other levels an edit does not touch; an edit of the base moves only the levels its rule makes give way. On an ordered term the levels an edit does not touch follow the nearest smooth curve. An overdispersion term names its rule on 1/θ, the curve it draws.",
-      "Shaped ranges work on SuperLSS spline terms as on any other, except a term with a shape rule. Special levels, the Unsmoothed line, free levels and new-level choices are off.",
+      "Shaped ranges work on SuperLSS spline terms as on any other, except a term with a shape rule. Special levels, the Unsmoothed line and new-level choices are off. Free levels draws each level's free estimate and its interval, for the parameter in view, and fills none of the diamonds in.",
       "The coefficient summary and the Structure export are off too. Their hover text says why. Export an edited SuperLSS model as joblib, which keeps its history.",
     ]),
   }),

@@ -449,7 +449,6 @@ def _routes():
     """Each tool's call through the session or the widget route, on the log-normal case."""
     return {
         "special": lambda s, w: w._stage("special", "mean:region", {"levels": ["R5"]}),
-        "free_levels": lambda s, w: w._free_level_comparison("mean:region"),
         "unsmoothed": lambda s, w: w._unsmoothed_line("mean:age"),
         "unseen": lambda s, w: w._set_unseen("mean:region", "base"),
         "refit_offset": lambda s, w: w._refit_offset(),
@@ -471,7 +470,7 @@ def _flag(tool, payload, state):
     return state["unavailable"][tool]
 
 
-@pytest.mark.parametrize("tool", ["special", "free_levels", "unsmoothed", "unseen", "refit_offset"])
+@pytest.mark.parametrize("tool", ["special", "unsmoothed", "unseen", "refit_offset"])
 def test_unavailable_tools_refuse_with_their_reason(tool):
     session = open_case(lognormal_case())
     widget = session.widget()
@@ -480,6 +479,8 @@ def test_unavailable_tools_refuse_with_their_reason(tool):
         assert _flag(tool, state["terms"], state) == LSS_UNAVAILABLE[tool]
         assert _refused(tool, session, widget) == LSS_UNAVAILABLE[tool]
         assert session.pending == [] and session.history == []
+        # The free-level comparison is offered, so no term gives a reason against it.
+        assert not any("free_levels" in item["unavailable"] for item in state["terms"].values())
     finally:
         widget.close()
 

@@ -14,6 +14,7 @@ declared it, and cannot be chosen.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from superglm.editor._types import EditableTerm
@@ -26,12 +27,14 @@ from superglm.features.ordered_categorical import OrderedCategorical, _spline_ki
 from superglm.features.rebuild import (
     CUBIC_KINDS,
     EDITOR_BASIS_ATTRIBUTE,
+    EDITOR_SMOOTHING_ATTRIBUTE,
     declared_spline,
     pristine_basis,
     rebased_spline,
     source_spline,
 )
 from superglm.features.spline import _SplineBase
+from superglm.types import LambdaPolicy
 
 # The kinds a term can be switched to, in the order the dropdown lists them.
 KINDS = ("ps", "bs", "cr", "ns")
@@ -205,6 +208,10 @@ def basis_feature_spec(
     refusal = refusal or _select_refusal(name, source, kind, select)
     if refusal is not None:
         raise EditorValueError(refusal)
+    named = _named_policies(source)
+    if not select and "null" in named:
+        source = copy.copy(source)
+        source._lambda_policy = {part: named[part] for part in named if part != "null"}
     try:
         basis = rebased_spline(source, kind=kind, select=select, degree=degree)
     except (ValueError, NotImplementedError) as exc:
@@ -278,12 +285,10 @@ def _kind_refusal(name: str, source: _SplineBase, kind: str, degree: int) -> str
 def _select_refusal(name: str, source: _SplineBase, kind: str, select: bool) -> str | None:
     """Why a ``kind`` spline built from ``source`` cannot have ``select``, or None."""
     if not select:
-        policy = source._lambda_policy
-        return (
-            _POLICY_NULL.format(term=name)
-            if isinstance(policy, dict) and "null" in policy
-            else None
-        )
+        # One set in the Smoothing panel goes with its penalty.
+        set_here = "null" in getattr(source, EDITOR_SMOOTHING_ATTRIBUTE, ())
+        in_code = "null" in _named_policies(source) and not set_here
+        return _POLICY_NULL.format(term=name) if in_code else None
     orders = tuple(source._m_orders)
     if kind == "ns":
         return _SELECT_NS.format(term=name)
@@ -300,6 +305,12 @@ def _select_refusal(name: str, source: _SplineBase, kind: str, select: bool) -> 
     else:
         return None
     return _SELECT_ORDER.format(name=_NAMES[kind], need=need, term=name, m=_m_text(orders))
+
+
+def _named_policies(source: _SplineBase) -> dict[str, LambdaPolicy]:
+    """``source``'s lambda policies by penalty; empty for none, or one for the whole term."""
+    policy = source._lambda_policy
+    return policy if isinstance(policy, dict) else {}
 
 
 def _uneven(source: _SplineBase) -> bool:

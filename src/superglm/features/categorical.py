@@ -383,6 +383,9 @@ class Categorical(RuledTerm):
     # Whether `base=` names a level although it reads "first" or "most_exposed".
     # Only a rebuild sets it, for a reference a fit resolved or a user chose.
     _base_is_level: bool = False
+    # The levels of the ordered term this one frees (``categorical_from_ordered``): its
+    # column is read through them, as the ordered term reads it.
+    _ordered_level_labels: tuple | None = None
     # Levels with exposure but only boundary responses at fit (the build's
     # separation scan); ``predict`` names them when it meets them.
     _separated_levels_at_fit: tuple = ()
@@ -588,7 +591,9 @@ class Categorical(RuledTerm):
         names_levels = universe is None and self._grouping is None
         # Arrow strings that name the levels themselves are coded where they lie.
         if not (names_levels and isinstance(x, pd.arrays.ArrowStringArray)):
-            x = _resolve_categorical_labels(x, self._grouping, at_fit=True)
+            x = _resolve_categorical_labels(
+                self._canonical_level_labels(x), self._grouping, at_fit=True
+            )
 
         if universe is None:
             # Single-pass O(n) factorize — avoids O(n log n) sort + O(n * levels) loop
@@ -779,8 +784,18 @@ class Categorical(RuledTerm):
             self._levels[0],
         )
 
+    def _canonical_level_labels(self, x: NDArray) -> NDArray:
+        """``x`` in the spellings of the ordered levels this term frees; any other term's as given."""
+        if self._ordered_level_labels is None:
+            return x
+        from superglm.features.ordered_categorical import _declared_matcher
+
+        match = _declared_matcher(list(self._ordered_level_labels))
+        return np.array([match(value) for value in np.asarray(x).ravel()], dtype=object)
+
     def _resolve_predict_labels(self, x: NDArray) -> NDArray:
         """Resolve predict-time labels under the term's unseen policy."""
+        x = self._canonical_level_labels(x)
         if self.unseen not in _UNSEEN_POLICIES:
             return _route_unseen_to_group(x, self._grouping, self._levels, self.unseen)
         if self.unseen == "base" and self._grouping is not None:

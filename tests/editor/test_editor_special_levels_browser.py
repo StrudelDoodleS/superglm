@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import numpy as np
+import pandas as pd
 import pytest
+from tests._lss_editor_fixtures import FitCase
 from tests.editor._editor_waits import hold_requests, wait_for_interception
+
+from superglm import GaussianLS, OrderedCategorical, Spline, SuperLSS, term
 
 pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.browser
@@ -16,6 +21,83 @@ def _refit(page) -> None:
     page.wait_for_function(_REFIT_READY)
     page.locator("#refitPendingAction").click()
     page.wait_for_function(_NO_RING)
+
+
+def test_smoothing_value_waits_for_refit_in_the_summary(open_editor_page):
+    with open_editor_page(selected_term="age_band") as (page, session):
+        panel = page.locator("#termSmoothing")
+        input_value = panel.get_by_role("spinbutton", name="λ")
+        input_value.wait_for()
+        initial = panel.locator("[data-fitted-strength]").inner_text()
+        input_value.fill("2.75")
+        with page.expect_response(
+            lambda response: response.url.split("?", 1)[0].endswith("/stage")
+        ) as staged:
+            input_value.press("Enter")
+        assert staged.value.ok, staged.value.text()
+        page.wait_for_function(_REFIT_READY)
+        assert panel.locator("[data-fitted-strength]").inner_text() == initial
+        assert len(session.pending) == 1
+        page.locator("#refitPendingAction").click()
+        page.wait_for_function(
+            "document.querySelector('#termSmoothing [data-fitted-strength]')?.textContent === '2.75'"
+        )
+        assert not session.pending
+
+
+def _ordered_lss_case() -> FitCase:
+    rng = np.random.default_rng(77)
+    code = np.arange(600) % 6
+    X = pd.DataFrame({"band": np.array(list("ABCDEF"))[code]})
+    y = np.sin(code) + np.exp(0.2 * np.cos(code)) * rng.normal(size=len(code))
+    family = GaussianLS()
+    band = term("band", OrderedCategorical(order=list("ABCDEF"), basis=Spline(kind="cr", k=5)))
+    model = SuperLSS(family, family.location(band), family.scale(band)).fit_reml(X, y)
+    return FitCase(model, X, y, None, None)
+
+
+def test_a_superlss_term_compares_free_levels_and_holds_its_smoothing(open_lss_editor_page):
+    fitted = "#termSmoothing [data-fitted-strength]"
+    with open_lss_editor_page(case=_ordered_lss_case(), selected_term="scale:band") as opened:
+        page, session = opened
+        page.locator("#freeLevelsToggle").click()
+        page.locator("#chart .free-levels .free-level").first.wait_for(state="attached")
+        assert page.locator("#chart .free-levels .free-level").count() == 6
+        panel = page.locator("#termSmoothing")
+        estimated = panel.locator("[data-fitted-strength]").inner_text()
+        location = dict(session.model.lss.smoothing_parameters_)["location:band#wiggle"]
+        assert not panel.get_by_role("spinbutton", name="λ").is_visible()
+        panel.get_by_label("Mode").select_option("fixed")
+        panel.get_by_role("spinbutton", name="λ").fill("9")
+        panel.get_by_role("spinbutton", name="λ").press("Enter")
+        page.wait_for_function(_REFIT_READY)
+        assert panel.get_by_text("Waiting for Refit").is_visible()
+        page.locator("#refitPendingAction").click()
+        page.wait_for_function(f"document.querySelector('{fitted}')?.textContent === '9'")
+        # The comparison was with the fit before: it is put aside, and the mean is still estimated.
+        assert page.locator("#chart .free-levels .free-level").count() == 0
+        strengths = dict(session.model.lss.smoothing_parameters_)
+        assert strengths["scale:band#wiggle"] == 9.0
+        assert strengths["location:band#wiggle"] != location
+        page.locator("#undoAction").click()
+        page.wait_for_function(
+            f"value => document.querySelector('{fitted}')?.textContent === value", arg=estimated
+        )
+        assert panel.get_by_text("Waiting for Refit").is_visible()
+
+
+def test_a_refused_strength_leaves_the_fitted_one_in_the_box(open_editor_page):
+    with open_editor_page(selected_term="age_band") as (page, session):
+        page.route("**/stage*", lambda route: route.fulfill(status=400, json={"error": "No."}))
+        box = page.locator("#termSmoothing").get_by_role("spinbutton", name="λ")
+        before = box.input_value()
+        box.fill("2.75")
+        box.press("Enter")
+        page.wait_for_function(
+            "value => document.querySelector('#termSmoothing [name=strength]').value === value",
+            arg=before,
+        )
+        assert not session.pending
 
 
 def test_free_levels_then_make_special_and_back_on_the_curve(open_editor_page):

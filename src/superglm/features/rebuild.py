@@ -49,6 +49,9 @@ EDITOR_KNOTS_ATTRIBUTE = "_editor_chosen_knots"
 # editor, read by structure.py: a structure file records the basis of a spline
 # carrying it, and no others.
 EDITOR_BASIS_ATTRIBUTE = "_editor_chosen_basis"
+# Set on a spline whose smoothing was set in the editor: the penalties set there, by component.
+# Shrink off takes such a "null" with it, where one declared in code is refused.
+EDITOR_SMOOTHING_ATTRIBUTE = "_editor_set_smoothing"
 # Set on a spline, or on a set of levels, whose rules, jumps and kinks were set in the editor,
 # read by structure.py: a structure file records those of a term carrying it, and no others.
 EDITOR_RULES_ATTRIBUTE = "_editor_set_rules"
@@ -59,6 +62,7 @@ SHAPE_FROZEN_ATTRIBUTE = "_editor_shape_frozen_rule"
 EDITOR_MARKS = (
     EDITOR_KNOTS_ATTRIBUTE,
     EDITOR_BASIS_ATTRIBUTE,
+    EDITOR_SMOOTHING_ATTRIBUTE,
     EDITOR_RULES_ATTRIBUTE,
     SHAPE_FROZEN_ATTRIBUTE,
 )
@@ -92,15 +96,26 @@ def clone_with_replaced_features(
     clone and its replacements carry no lambda policy, whose values ``lambda2``
     already holds (``clone_without_features``).
     """
-    from superglm.model.base import _drop_resolved_policies, _unname_single_penalties
+    from superglm.model.base import (
+        _drop_resolved_policies,
+        _has_one_penalty,
+        _unname_single_penalties,
+    )
 
     new_model = model._clone_without_features(
         set(), lambda1=lambda1, lambda2=lambda2, smoothing_resolved=smoothing_resolved
     )
     copies = {term: copy.deepcopy(replacement) for term, replacement in replacements.items()}
-    unnamed = _drop_resolved_policies(copies) if smoothing_resolved else set()
-    if unnamed and isinstance(new_model.lambda2, dict):
-        new_model.lambda2 = _unname_single_penalties(new_model.lambda2, unnamed)
+    if smoothing_resolved:
+        unnamed = _drop_resolved_policies(copies)
+        # Shrink off leaves a term one penalty of its two, so keyed by the term too.
+        unnamed |= {
+            term
+            for term, spec in copies.items()
+            if _has_one_penalty(spec) and not _has_one_penalty(model._specs[term])
+        }
+        if isinstance(new_model.lambda2, dict):
+            new_model.lambda2 = _unname_single_penalties(new_model.lambda2, unnamed)
     new_model._specs.update(copies)
     # A bind_levels base names a level of the old grouping, so a replaced
     # term's base resolves again where it is fitted. The universe carries over
@@ -167,6 +182,7 @@ def rebuilt_categorical(
     rebuilt._base_is_level = named and str(base) in SYMBOLIC_BASE_POLICIES
     if rules is not None or getattr(spec, EDITOR_RULES_ATTRIBUTE, False):
         setattr(rebuilt, EDITOR_RULES_ATTRIBUTE, True)
+    rebuilt._ordered_level_labels = spec._ordered_level_labels
     return rebuilt
 
 

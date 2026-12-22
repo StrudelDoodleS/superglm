@@ -36,6 +36,8 @@ _NOT_SETTINGS = frozenset(
         "truncation",
         "censored",
         "phase_recorder",
+        "compare_free_levels",
+        "progress_callback",
     }
 )
 

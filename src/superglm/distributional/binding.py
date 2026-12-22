@@ -194,6 +194,34 @@ def _helper_names(family: DistributionalFamily) -> dict[str, str]:
     return helpers
 
 
+def comparison_predictor_name(family: DistributionalFamily, selector) -> str:
+    """The predictor of ``family`` that a declaration or a helper such as ``family.mean`` names."""
+    candidates = tuple(parameter.name for parameter in family.parameters)
+    if isinstance(selector, BoundPredictor):
+        owner = selector.family
+        name = selector.name
+    elif isinstance(selector, MethodType):
+        owner = selector.__self__
+        name = next(
+            (
+                key
+                for key, helper in _helper_names(family).items()
+                if getattr(owner, helper, None) == selector
+            ),
+            None,
+        )
+    else:
+        raise TypeError("Use a family predictor helper or a BoundPredictor for free levels")
+    if (
+        type(owner) is not type(family)
+        or tuple(parameter.name for parameter in owner.parameters) != candidates
+        or name is None
+        or name not in candidates
+    ):
+        raise ValueError("The free-level selector must name a predictor of this model's family")
+    return name
+
+
 def _missing_message(
     family: DistributionalFamily, names: tuple[str, ...], missing: tuple[str, ...]
 ) -> str:

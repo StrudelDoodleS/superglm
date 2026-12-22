@@ -17,11 +17,12 @@ from superglm._fit_gate import fit_record
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import quiet_warnings
 from superglm.distributions import Distribution
+from superglm.features.free_levels import FitProgress
 from superglm.links import Link
 from superglm.offset_input import offset_frame
 from superglm.penalties.base import Penalty
 from superglm.solvers.pirls import PIRLSResult
-from superglm.terms import TermInput, TermResults, resolve_label
+from superglm.terms import BoundTerm, TermInput, TermResults, resolve_label
 from superglm.types import FeatureSpec
 
 from . import (
@@ -640,6 +641,11 @@ class SuperGLM:
 
     # ── Fit ───────────────────────────────────────────────────────
 
+    @property
+    def free_levels_model_(self) -> SuperGLM | None:
+        """The last fit's alternate with ordered levels free, or None (``compare_free_levels``)."""
+        return getattr(self, "_free_levels_model", None)
+
     def fit(
         self,
         X: FrameLike,
@@ -651,6 +657,8 @@ class SuperGLM:
         max_iter: int | None = None,
         convergence: str | None = None,
         record_diagnostics: bool = False,
+        compare_free_levels: bool | BoundTerm = False,
+        progress_callback: FitProgress | None = None,
     ) -> SuperGLM:
         """Fit the model to data.
 
@@ -699,6 +707,13 @@ class SuperGLM:
             If True, record per-iteration IRLS diagnostics (W range,
             mu/eta range, step halvings, worst-observation indices) on
             ``result.iteration_log``.  Useful for debugging convergence.
+        compare_free_levels : bool or BoundTerm, default=False
+            Fit one alternate model with all eligible ordered terms (``True``)
+            or the given term replaced by plain categoricals. Read the fitted
+            alternate from ``free_levels_model_``.
+        progress_callback : callable, optional
+            Called as ``progress_callback(phase, details)`` when the primary
+            fit and any free-level fit begin.
 
         Returns
         -------
@@ -739,6 +754,8 @@ class SuperGLM:
                     max_iter=resolved_max_iter,
                     convergence=resolved_convergence,
                     record_diagnostics=record_diagnostics,
+                    compare_free_levels=compare_free_levels,
+                    progress_callback=progress_callback,
                 )
 
     def fit_path(
@@ -791,6 +808,8 @@ class SuperGLM:
         runtime_validation: str | bool | None = None,
         verbose: bool = False,
         w_correction_order: int = 1,
+        compare_free_levels: bool | BoundTerm = False,
+        progress_callback: FitProgress | None = None,
     ) -> SuperGLM:
         """Fit with REML estimation of per-term smoothing parameters.
 
@@ -882,6 +901,13 @@ class SuperGLM:
             running the normal final refit; models without interactions run
             unchanged. Intended for screening candidate interactions before a
             full final fit.
+        compare_free_levels : bool or BoundTerm, default=False
+            Fit one alternate with all eligible ordered terms as categoricals
+            (``True``), or the selected bound term. Read the fitted alternate
+            from ``free_levels_model_``.
+        progress_callback : callable, optional
+            Called as ``progress_callback(phase, details)`` when the primary
+            fit and any free-level fit begin.
         runtime_validation : optional
             Deprecated and ignored. Emits a ``FutureWarning`` when passed.
         verbose : bool, default False
@@ -937,6 +963,8 @@ class SuperGLM:
                     interaction_mode=interaction_mode,
                     verbose=verbose,
                     w_correction_order=w_correction_order,
+                    compare_free_levels=compare_free_levels,
+                    progress_callback=progress_callback,
                 )
 
     def fit_ncv(
