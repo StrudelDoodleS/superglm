@@ -236,11 +236,12 @@ def test_a_line_keeps_the_slope_its_anchor_gives_it_under_a_curvature_rule(bend,
     assert "need a bend" not in model.diagnose().render(detail="full")
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("rules", [C.convex, C.convex & C.cap(0.8, 1.2)])
 @pytest.mark.parametrize("k", [8, 20])
 def test_a_p_spline_bends_from_its_line_to_meet_two_anchors_in_shape(rules, k):
-    """The line through both lies above the term's own mean, and the cap holds the end that the
-    bend lifts."""
+    """Keep both anchors and convexity when the line through the anchors lies above the
+    term's mean. Where a cap is given, it still holds the end that the bend lifts."""
     x = np.linspace(0.0, 10.0, 401)
     X, y = pd.DataFrame({"x": x}), np.exp(0.1 * x) * np.resize([0.7, 1.3, 1.3, 0.7], 401)
     ruled = rules & C.anchor(at=2, value=0.9) & C.anchor(at=8, value=1.1)
@@ -372,6 +373,7 @@ def test_anchor_rejects_nonfinite_positions_or_nonpositive_values(at, value):
         C.anchor(at=at, value=value)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "rules",
     [
@@ -387,7 +389,7 @@ def test_anchor_rejects_nonfinite_positions_or_nonpositive_values(at, value):
     ],
 )
 def test_incompatible_anchors_are_refused_before_fitting(rules):
-    """Impossible anchors, including their combinations with shape and cap, are explicit errors."""
+    """Keep rejecting anchors that contradict one another, a shape rule or a cap before fitting."""
     X, y, _ = _book()
     with pytest.raises(ValueError, match="nothing meets|infeasible|conflicting"):
         SuperGLM(
