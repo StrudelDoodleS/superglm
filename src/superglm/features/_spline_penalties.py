@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._roundoff import EPS, UNIT_ROUNDOFF, gamma
+from superglm._roundoff import EPS, SQRT_EPS, UNIT_ROUNDOFF, gamma
 from superglm.features._spline_ranges import _REML_RANK_THRESHOLD, derivative_design
 from superglm.solvers.rank import SHARED_RANK_POLICY
 
@@ -105,6 +105,28 @@ def leads_with_line(spec, solver_map: NDArray | None) -> bool:
     lines, _ = np.linalg.qr(_polynomial_coefficients(spec._knots, spec.degree, 2))
     off = first - lines @ (lines.T @ first)
     return bool(np.linalg.norm(off) <= gamma(64 * len(first)) * np.linalg.norm(first))
+
+
+def line_beside_limit(spec, solver_map: NDArray | None) -> NDArray | None:
+    """A straight line in a group's coordinates, at unit length, where its penalty leaves a near one.
+
+    The second-order standard penalty leaves the coefficients linear in their index (Eilers and
+    Marx 1996), which draw a line on equidistant knots alone (Li and Cao 2022, sec. 2.1). The
+    ``"uniform"`` rule's end knots stand 0.1% of the range past the data, so that curve bends
+    slightly at the ends. None for any other penalty, or a basis that draws no line, such as one
+    held level on a stretch.
+    """
+    kinds = getattr(spec, "_difference_penalty", None) or {}
+    if spec._m_orders != (2,) or kinds.get(2) != "standard" or not _evenly_spaced(spec):
+        return None
+    if solver_map is None or len(solver_map) != spec._n_basis or spec.degree < 1:
+        return None
+    constant, line = _polynomial_coefficients(spec._knots, spec.degree, 2).T
+    columns = np.column_stack([solver_map, constant])
+    found = np.linalg.lstsq(columns, line)[0]
+    if np.linalg.norm(columns @ found - line) > SQRT_EPS * np.linalg.norm(line):
+        return None
+    return found[:-1] / np.linalg.norm(found[:-1])
 
 
 def difference_penalty_for(spec, order: int) -> NDArray:

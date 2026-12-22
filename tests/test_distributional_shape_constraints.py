@@ -25,11 +25,13 @@ from superglm import (
     SuperLSS,
     TweedieLSS,
     cat,
+    interaction,
     s,
     term,
 )
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
+from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.solver.assembly import (
     _evaluate_predictors_from_matrices,
     dense_predictor_matrices,
@@ -815,6 +817,11 @@ def _gamma_line(x, y):
     return A @ found.x
 
 
+def _rising_line():
+    x = np.linspace(0, 10, 400)
+    return pd.DataFrame({"x": x}), np.exp(0.1 * x) * np.tile([0.7, 1.3, 1.3, 0.7], 100)
+
+
 @pytest.mark.parametrize("bend", [Constraint.fit.convex, Constraint.fit.concave])
 @pytest.mark.parametrize("basis", ["cr", "bs"])
 @pytest.mark.parametrize("spread", [3.0, 4.0])
@@ -857,3 +864,75 @@ def test_only_curvature_rows_are_told_as_reading_bends(basis, spread):
     assert not np.any(
         _shape_rule_rows.with_bends(spline._build_monotone_constraints_raw(), spline).bends
     )
+
+
+@pytest.mark.parametrize("bend", [Constraint.fit.convex, Constraint.fit.concave])
+@pytest.mark.parametrize("rule", [None, INCREASING, Constraint.fit.cap(0.8, 1.25)])
+@pytest.mark.parametrize("k", [8, 20])
+def test_a_p_spline_at_its_limit_is_a_line_under_a_curvature_rule(bend, rule, k):
+    """The curve its difference penalty leaves bends at the padded ends, so of its multiples only
+    the flat one meets the rule; the line it stands for meets it at any slope."""
+    X, y = _rising_line()
+    x, family = X["x"].to_numpy(), GammaLS()
+    ruled = s("x", kind="ps", k=k, constraint=bend if rule is None else bend & rule)
+    fitted = SuperLSS(family, family.mean(ruled), family.scale()).fit_reml(X, y)
+    state, capped = _state(fitted), rule is not None and rule.kind == "cap"
+    assert state.solver_result.coefficient_face.component_names == ("mean:x#wiggle",)
+    slope = np.log(1.25) / 5
+    steepest = np.log(np.mean(y * np.exp(-slope * x))) + slope * x
+    line = steepest if capped else _gamma_line(x, y)
+    curve = fitted.predict_link(X)["mean"].to_numpy()
+    np.testing.assert_allclose(curve, line, atol=1e-6)
+    assert np.max(np.abs(np.diff(curve, 2))) < 1e-13
+    shape = state.shape_fit
+    assert shape.converged and shape.n_binding == (2 if capped else 0)
+    assert "other terms" not in fitted.diagnose().render(detail="full")
+
+
+@pytest.mark.parametrize("reaches", [False, True])
+def test_a_p_spline_and_its_levels_at_their_limit_are_lines(reaches):
+    """A rule on the term, or on it with its interaction, whose levels' curves bend alike."""
+    X, y = _rising_line()
+    X["g"] = np.repeat(["a", "b"], 2)[np.arange(400) % 4]
+    rule = Constraint.fit.convex
+    family = GammaLS()
+    x, g = s("x", kind="ps", k=8, constraint=rule.with_interactions if reaches else rule), cat("g")
+    fitted = SuperLSS(family, family.mean(x, g, interaction(x, g)), family.scale()).fit_reml(X, y)
+    face = _state(fitted).solver_result.coefficient_face
+    assert face.component_names == ("mean:x#wiggle", "mean:x:g[b]#wiggle")
+    for _, rows in X.groupby("g"):
+        curve = fitted.predict_link(rows)["mean"].to_numpy()
+        line = _gamma_line(rows["x"].to_numpy(), y[rows.index])
+        # An interaction the rule does not reach keeps its own limit, which bends slightly.
+        np.testing.assert_allclose(curve, line, atol=1e-6 if reaches else 1e-3)
+
+
+def test_an_ordered_p_spline_at_its_limit_is_a_line_under_a_curvature_rule():
+    levels = [str(level) for level in range(10)]
+    X, y = pd.DataFrame({"band": np.repeat(levels, 40)}), np.tile([0.7, 1.3, 1.3, 0.7], 100)
+    at = X["band"].astype(int).to_numpy(dtype=float)
+    basis, family = Spline(kind="ps", k=7, constraint=Constraint.fit.concave), GammaLS()
+    ordered = term("band", OrderedCategorical(order=levels, basis=basis))
+    y = y * np.exp(0.1 * at)
+    fitted = SuperLSS(family, family.mean(ordered), family.scale()).fit_reml(X, y)
+    np.testing.assert_allclose(fitted.predict_link(X)["mean"], _gamma_line(at, y), atol=1e-6)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("basis", ["cr", "ps"])
+def test_a_line_against_a_direction_rule_is_still_flat(basis):
+    """Pins that a rule a line breaks still binds beside a curvature rule it meets, and that a
+    P-spline with no curvature rule keeps the penalty's own limit, as its cap's face does."""
+    X, y = _rising_line()
+    family = GammaLS()
+
+    def fitted(rule):
+        ruled = s("x", kind=basis, k=8, constraint=rule)
+        return SuperLSS(family, family.mean(ruled), family.scale()).fit_reml(X, y)
+
+    against = fitted(Constraint.fit.decreasing & Constraint.fit.convex)
+    np.testing.assert_allclose(against.predict_link(X)["mean"], np.log(np.mean(y)), atol=1e-6)
+    assert _state(against).shape_fit.n_binding > 0
+    np.testing.assert_array_equal(fitted(INCREASING).predict_link(X), fitted(None).predict_link(X))
+    capped = _state(fitted(Constraint.fit.cap(0.8, 1.25))).solver_result.coefficient_face
+    assert type(capped.base) is PenaltyFace

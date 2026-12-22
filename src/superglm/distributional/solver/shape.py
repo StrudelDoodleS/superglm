@@ -26,7 +26,7 @@ from __future__ import annotations
 import time
 from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -37,12 +37,12 @@ from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import CompiledPredictor
 from superglm.distributional.results.shape import ShapeFace, ShapeFit, ShapeTermRecord
 from superglm.distributional.results.solver import DenseSolverConfig, DenseSolverResult
-from superglm.distributional.smoothing.penalty_face import PenaltyFace
+from superglm.distributional.smoothing.penalty_face import PenaltyFace, _null_space_and_range
 from superglm.distributional.solver import chunks as chunking
 from superglm.distributional.solver import solver as _solver
 from superglm.distributional.timing import FitPhaseRecorder
 from superglm.features._interaction_rules import rules_text
-from superglm.features._spline_penalties import leads_with_line
+from superglm.features._spline_penalties import leads_with_line, line_beside_limit
 from superglm.features.constraint import rules_of
 from superglm.features.given_curve import closest_miss
 from superglm.links import LogLink
@@ -70,6 +70,18 @@ _MAX_PROJECTIONS = 8
 _Term = tuple[str, str, slice, slice, tuple[tuple[Hashable, slice], ...]]
 
 
+class _Line(NamedTuple):
+    """The straight line beside the curve a P-spline's penalty leaves free (``line_beside_limit``).
+
+    ``rows`` are those of ``ShapeRows.A`` that only a bend moves, ``columns`` a group's in the
+    stack and ``curve`` the line's coefficients on them, at unit length.
+    """
+
+    rows: NDArray[np.intp]
+    columns: slice
+    curve: NDArray[np.float64]
+
+
 @dataclass(frozen=True)
 class ShapeRows:
     """Every term's fit-time rows as ``A b >= c`` on the stacked coefficients.
@@ -78,12 +90,14 @@ class ShapeRows:
     ``rows`` in ``A``, its coefficients ``columns`` in the stack and ``reached``: for each group
     its rows also sit on (``.with_interactions``), that group's interaction and its
     coefficients in the stack. ``equal`` are the rows that come as a row and its opposite.
+    ``lines`` are the straight lines of the P-splines under a curvature rule.
     """
 
     A: NDArray[np.float64]
     b: NDArray[np.float64]
     terms: tuple[_Term, ...]
     equal: list[int]
+    lines: tuple[_Line, ...] = ()
 
     @property
     def checkpoints(self) -> NDArray[np.bool_]:
@@ -106,6 +120,7 @@ def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> 
     bounds: list[NDArray] = []
     terms: list[_Term] = []
     equal: list[int] = []
+    lines: list[_Line] = []
     width = layout.n_coefficients
     row = 0
     for state, built in zip(layout.predictors, compiled, strict=True):
@@ -134,12 +149,14 @@ def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> 
                 for name in (group.name, *(name for name, _ in constraints.linked)):
                     if leads_with_line(spline, maps[name]):
                         block[on, placed[name].start] = 0.0
+                    elif (line := line_beside_limit(spline, maps[name])) is not None:
+                        lines.append(_Line(row + on, placed[name], line))
             terms.append((f"{state.name}:{group.name}", text, at, placed[group.name], reached))
             equal.extend(range(at.start, at.start + constraints.n_equal))
         row += block.shape[0]
     if not terms:
         return None
-    return ShapeRows(np.vstack(blocks), np.concatenate(bounds), tuple(terms), equal)
+    return ShapeRows(np.vstack(blocks), np.concatenate(bounds), tuple(terms), equal, tuple(lines))
 
 
 def _qp_step(
@@ -300,6 +317,53 @@ def _term_changes(
     return tuple(records)
 
 
+def _straightened(
+    layout: StackedLayout, base: PenaltyFace, rows: ShapeRows
+) -> tuple[PenaltyFace, ShapeRows]:
+    """``base`` and ``rows`` with each P-spline at its smoothing limit on the straight line itself.
+
+    The curve that limit leaves bends slightly at its ends (``line_beside_limit``). A curvature
+    rule allows no bend, so the only multiple of that curve to meet it is zero, however steep the
+    line beside it.
+    """
+    limits = [
+        part.group_sl
+        for part in layout.penalties
+        if part.name in base.component_names
+        and part.rank == part.group_sl.stop - part.group_sl.start - 1
+    ]
+    lines = [line for line in rows.lines if line.columns in limits]
+    if not lines:
+        return base, rows
+    A, constraint = rows.A.copy(), np.array(base.constraint_matrix, dtype=np.float64)
+    for on, columns, curve in lines:
+        A[on, columns] -= np.outer(A[on, columns] @ curve, curve)
+        constraint[columns, columns] = np.eye(len(curve)) - np.outer(curve, curve)
+    null_basis, constraint_basis = _null_space_and_range(constraint, base.constraint_rank)
+    straight = ShapeFace(
+        component_names=base.component_names,
+        coefficient_names=base.coefficient_names,
+        constraint_matrix=constraint,
+        null_basis=null_basis,
+        constraint_basis=constraint_basis,
+        constraint_rank=base.constraint_rank,
+        anchor=np.zeros(layout.n_coefficients),
+        base=base,
+    )
+    return straight, replace(rows, A=A)
+
+
+def _rows_on(A: NDArray, face: PenaltyFace) -> NDArray:
+    """``A`` with zero for each row that all of ``face`` meets.
+
+    Such a row, as a straight line meets a convex rule, is held by the smoothing and not by the
+    rule. It is zero, and not its rounding, which a solver that scales its rows would read as a
+    bound on the line.
+    """
+    moves = np.linalg.norm(A @ face.null_basis, axis=1)
+    return np.where(moves[:, None] > _IMPLIED_TOL * np.linalg.norm(A, axis=1, keepdims=True), A, 0)
+
+
 def refit_with_shape_rules(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -322,19 +386,16 @@ def refit_with_shape_rules(
     the solver's face fit, so its degrees of freedom treat those rows as fixed.
     A refit that does not converge, or finds no feasible point, is returned and disclosed
     (``converged`` False with the reason), never refused. Where the smoothing fixed a term to a
-    face on which nothing meets the rows, ``lambdas`` are its finite strengths off it. Refits of one design share a
-    ``session``.
+    face on which nothing meets the rows, ``lambdas`` are its finite strengths off it. A P-spline
+    on its face is refitted on the straight line that face stands for (``_straightened``). Refits
+    of one design share a ``session``.
     """
     started = time.perf_counter()
     solver_config = DenseSolverConfig() if config is None else config
     A, b = rows.A, rows.b
     base = unconstrained.coefficient_face
     if base is not None:
-        # A row that its whole face meets, as a straight line meets a convex rule, is held by the
-        # smoothing and not by the rule. It is zero, and not its rounding, which a solver that
-        # scales its rows would read as a bound on the line.
-        moves = np.linalg.norm(A @ base.null_basis, axis=1)
-        A = np.where(moves[:, None] > _IMPLIED_TOL * np.linalg.norm(A, axis=1, keepdims=True), A, 0)
+        A = _rows_on(A, base)
     structure = _constraint_structure(A, [i for i in rows.equal if A[i].any()])
     beta0 = np.asarray(unconstrained.coefficients, dtype=np.float64)
     weights = np.asarray(likelihood_plan.weights.values, dtype=np.float64)
@@ -381,6 +442,14 @@ def refit_with_shape_rules(
     if _is_feasible(A, beta0, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
         return record(unconstrained, applied=False, converged=True, reason="not_violated")
 
+    start = beta0
+    if base is not None and rows.lines:
+        limit = base
+        base, rows = _straightened(layout, limit, rows)
+        if base is not limit:
+            start, A = base.project(beta0), _rows_on(rows.A, base)
+            structure = _constraint_structure(A, [i for i in rows.equal if A[i].any()])
+
     # Zero is on every face, and meets every row but a cap's against a given curve.
     if base is not None and np.any(b > 0.0) and closest_miss(A @ base.null_basis, b):
         base, penalty = None, layout.penalty_matrix(lambdas)
@@ -426,11 +495,11 @@ def refit_with_shape_rules(
         matrix = np.asarray(geometry.penalized_curvature, dtype=np.float64)
         return matrix if inside is None else inside.T @ matrix @ inside
 
-    state = _solver._evaluate_state(context, beta0, phase_recorder=phase_recorder)
+    state = _solver._evaluate_state(context, start, phase_recorder=phase_recorder)
     if state is None:
         return record(unconstrained, applied=True, converged=False, reason="no_ascent_direction")
     geometry = measure(state)
-    beta = beta0
+    beta = start
     active: list[int] | None = None
 
     def propose(geometry, beta: NDArray, *, with_score: bool) -> tuple[QPResult, NDArray] | None:
