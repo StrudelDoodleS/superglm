@@ -25,11 +25,15 @@ overrides both for one context.
 The pooled kernels are the data-rank factor's TSQR leaves, the Gram's blocks,
 the lookup tables' sweeps, block products and leverages, the solved-row stop
 passes, the interaction terms' builds, a design's own products, and SuperLSS's
-row kernels.  :func:`pooled_map` serves the stop passes and interaction
-builds; a design's products (:func:`pooled_passes`) and the SuperLSS kernels
-run on :func:`pooled_for` (through :func:`pooled_row_blocks` for rows), whose
-tasks are too short for an executor's dispatch; the others start executors of
-their own, sized by :func:`pool_workers`.  The SuperLSS kernels were numba ``prange`` loops, so
+row kernels.  A design's products (:func:`pooled_passes`) and the SuperLSS
+kernels run on :func:`pooled_for` (through :func:`pooled_row_blocks` for rows),
+whose tasks are too short for an executor's dispatch; :func:`pooled_map` serves
+the stop passes and interaction builds, and the Gram's blocks have a queue of
+their own (``_block_queue``).  All three run on the one crew of threads a fit
+keeps (:func:`fit_pool`), and start threads for the one section outside a fit or
+from a task already on a pool's thread.  The TSQR leaves and the lookup tables'
+sweeps start an executor each time, sized by :func:`pool_workers`.  The SuperLSS
+kernels were numba ``prange`` loops, so
 numba's thread count also caps them (:func:`section_threads`).
 """
 
