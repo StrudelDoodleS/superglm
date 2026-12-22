@@ -61,14 +61,16 @@ quantity a curve shows, for example *relativity of the CV*, *effect on the mean*
 the probit scale of the mean*, and Cross-validation, under Assess, draws the same values.
 
 The distribution panel below the chart and the Explain tab draw every SuperLSS family that has
-a distribution function:
+a distribution function. Both set every offset to zero, whatever the training rows carry:
 
 - For log-normal (mean form), gamma and Tweedie models on their usual links, the panel follows a
   drag as you make it. For every other family, and for these three on other links, it redraws
   once the edit lands, when you release the pointer. For those families both views compute
-  percentiles from the 0.0001th to the 99.9999th, and say so when you ask for one further out. A
-  row or a risk whose amounts are too large or too small to compute, or whose parameters are
-  outside the values they can take, is named and left out, and the others are drawn.
+  percentiles from the 0.0001th to the 99.9999th, and say so when you ask for one further out.
+- A row or a risk cannot be drawn where its amounts are too large or too small to compute, or its
+  parameters are outside the values they can take. It is named and left out, and the others are
+  drawn, except in a model whose panel follows a drag: there a message takes the place of the
+  plots until every row or risk can be drawn.
 - The Explain tab never follows a drag; it updates when an edit lands.
 - A family whose response can be negative, such as the normal, draws on a linear amount axis.
   The others draw on a log axis.
@@ -1273,7 +1275,8 @@ A SuperLSS session has an **Explain** tab. It reads the model for single risks. 
 family with a distribution function; for a family without one it says so in place of the plots.
 Each row at the top is a risk: a value for every feature, starting at the reference risk, which
 has every number at its training median and every level at its most frequent. Every offset is at
-zero.
+zero, for a training row drawn at random too, so a model whose offset is log exposure is read at
+one unit of exposure.
 
 - **The plus button** adds a risk, a training row drawn at random, up to eight. A risk keeps its
   letter and colour until it is removed.
@@ -1287,15 +1290,18 @@ zero.
 - **The table** has a row per risk: mean, median, the 90th, 99th and 99.5th percentiles, the chance
   above the line, and the CV, or the standard deviation (SD) on a linear axis. A log-normal's CV
   is the CV of the amount, √(exp(σ²) − 1), not σ itself. A dash is a figure the family does not
-  give, such as the CV of a two-piece log-normal, and ∞ is an infinite one. A line at one of those
-  percentiles adds no second column, and a line written as 1 in N heads its column 1 in N. Two
-  risks are followed by the ratio of the second to the first.
+  give, such as the CV of a two-piece log-normal, one too large or too small to compute, or one of
+  a risk with no distribution to draw, and ∞ is an infinite one. A line at one of those percentiles
+  adds no second column, and a line written as 1 in N heads its column 1 in N. Two risks are
+  followed by the ratio of the second to the first.
 - **The walk** explains the selected risk. It starts at risk A, or at the reference risk when risk
   A is selected, and has a row per feature that differs: what that feature alone does to each
-  parameter it acts on, a multiplier on a log link and an amount added on an identity link, such
-  as the multiplier it puts on the mean and on the CV. The start, moved by every row in turn, is
-  the end. Where the model has interactions, what the features add only together is a row of its
-  own. A risk that differs from its start in nothing gets one line saying so in place of the rows.
+  parameter it acts on. A step marked × is a multiplier: of the parameter itself on a log link,
+  of its part above the floor on a log link with a floor, and of the odds on a logit link. On any
+  other link, a bounded one included, a step marked + or − is an amount added on the link scale,
+  not a multiplier of the parameter. The start, moved by every row in turn, is the end. Where the
+  model has interactions, what the features add only together is a row of its own. A risk that
+  differs from its start in nothing gets one line saying so in place of the rows.
 - **After an edit**, one risk is read beside the original model's distribution for it, and a row
   of the walk that the edit moved says what it was.
 
@@ -1312,7 +1318,7 @@ the model.
 A negative binomial model has counts, not amounts: the plot is a bar per number of claims for each
 risk, for one unit of exposure, on a scale that keeps the rare counts in view, and the table reads the mean, the chance of no claim and of one,
 two and three or more, and the overdispersion. For a log-normal, the CV's multipliers in the walk
-act on σ, the standard deviation of the log amount. The labels are in
+act on σ, the standard deviation of the log amount, above its floor. The labels are in
 [What the editor calls each parameter](../how-to/fit-a-distributional-model.md#what-the-editor-calls-each-parameter).
 
 ## A Splice

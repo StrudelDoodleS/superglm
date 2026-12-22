@@ -596,8 +596,8 @@
  */
 /**
  * A law's mean and spread (editor/lss/laws.py `law_moments`): each a number, "infinite", or null
- * where the family does not give it. The spread is the CV on a log10 axis and the standard
- * deviation on a linear one, or with no axis.
+ * where the family does not give it or float64 cannot tell it. The spread is the CV on a log10
+ * axis and the standard deviation on a linear one, or with no axis.
  * @typedef {{mean:number|"infinite"|null, spread:number|"infinite"|null}} RiskMoments
  */
 /**
