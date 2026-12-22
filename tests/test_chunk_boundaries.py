@@ -529,6 +529,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_safe_support_mantissa_exp": (
         "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_recovered_support": (
+        "test_float64_range_bounds.py::test_recovered_support_includes_the_last_partial_batch"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_recovered_level_joint": (
+        "test_float64_range_bounds.py::test_a_recovered_level_block_is_the_general_routes"
+    ),
     "_group_matrix/_group_matrix_algebra.py::_cross_gram_sparse_ssp": (
         "test_chunk_boundaries_design.py::test_cancellation_sensitive_sparse_grams_sum_every_projected_row_block"
     ),

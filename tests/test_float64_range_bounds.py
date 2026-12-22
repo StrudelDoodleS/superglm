@@ -398,6 +398,20 @@ def test_an_ordinary_level_cross_keeps_its_cancelled_entries_without_a_term_by_t
         assert abs(Fraction(got) - value) <= Fraction(1, 2**40) * abs(value)
 
 
+def test_recovered_support_includes_the_last_partial_batch():
+    """Two columns give 4,096 entries per batch. The last six still need their product errors.
+
+    Before the row scaling, (1 + d)(1 - d) - (1 + 2d)(1 - 2d) is exactly 3d².
+    Both products round to one on their own. The result and every scaling are exact in float64.
+    """
+    d = 2.0**-30
+    scale = np.exp2(np.arange(4099) % 4)[:, None]
+    basis = scale * np.array([1 + d, 1 + 2 * d])
+    column = np.array([1 - d, -(1 - 2 * d)])
+    support, _ = algebra._recovered_support(basis, np.column_stack((column, -column)))
+    np.testing.assert_array_equal(support, scale * np.array([3 * d**2, -3 * d**2]))
+
+
 @pytest.mark.parametrize("bins", [(7, 6), (21, 9), (130, 90)])
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("low", [0, -230], ids=["ordinary weights", "weights near 2**-230"])
