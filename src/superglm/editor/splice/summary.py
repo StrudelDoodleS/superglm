@@ -92,12 +92,15 @@ def tail_shape(view: SpliceModelView) -> dict[str, Any]:
     return {**found, "varies": list(found["varies"])}
 
 
-def shape_limit(wall: WallDecision | None, lower: float, upper: float) -> tuple[str | None, bool]:
+def shape_limit(
+    wall: WallDecision | None, lower: float, upper: float, *, converged: bool
+) -> tuple[str | None, bool]:
     """Return the warning for the fitted tail shape and whether to show its band.
 
     The fit records which rows reached a limit. An interior shape can round to the same
     displayed value. When some rows remain inside, the band for the mean still uses all
-    rows but can be unreliable near the limit.
+    rows but can be unreliable near the limit. ``converged`` is the whole tail fit's:
+    ``wall.settled`` leaves out a smoothing search that stopped early.
     """
     if wall is None or wall.side is None:
         return None, True
@@ -111,8 +114,9 @@ def shape_limit(wall: WallDecision | None, lower: float, upper: float) -> tuple[
         where += f" on {at:,} of the {wall.n_rows:,} rows above the threshold"
     elif wall.side == "both":
         where += " on every row above the threshold"
-    if not wall.settled:
-        return f"Near {where}. The tail fit did not converge, so no band is given.", False
+    if not converged:
+        place = "At" if wall.settled else "Near"
+        return f"{place} {where}. The tail fit did not converge, so no band is given.", False
     if some:
         return f"At {where}. The band may be unreliable.", True
     return f"At {where}, so no band is given.", False
@@ -151,7 +155,9 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
     fit = _estimates(tail, view.threshold, _normal_quantile(SHAPE_LEVEL), book)
     fitted_shape = next(p for p in tail.predictors_ if p.name == "shape")
     varies = [*map(str, fitted_shape.features), *map(str, fitted_shape.interaction_specs)]
-    limit, banded = shape_limit(tail.result_.wall, *tail.family.walls()[1:])
+    limit, banded = shape_limit(
+        tail.result_.wall, *tail.family.walls()[1:], converged=fit["converged"]
+    )
     return {
         "value": _number(fit["shape"]),
         "lower": _number(fit["shape_lower"]) if banded else None,

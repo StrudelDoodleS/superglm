@@ -1380,7 +1380,7 @@ The default limits for the tail shape are 0 and 1. When the fit reaches a limit 
 above the threshold, the card and Summary name the limit and omit the 95% band. The band can
 span the entire range or appear misleadingly precise. If only some rows reach a limit and the
 fit converges, the card counts those rows and warns that the band may be unreliable. If the fit
-stops near a limit before converging, the editor explains why it omits the band.
+stops at or near a limit before converging, the card says so and omits the band.
 
 ### What a splice does not offer yet
 

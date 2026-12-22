@@ -182,10 +182,11 @@ def test_a_shape_that_varies_is_its_mean_over_the_rows_and_names_its_columns(wid
     )
 
 
-def _splice_of_tail_shapes(shapes, family):
+def _splice_of_tail_shapes(shapes, family, *, max_reml_iter=None):
     """A fitted split splice with one group of rows per entry of ``shapes``, each group's excesses
     over ``U`` at the plotting positions of a generalized Pareto of that shape; the tail's shape
-    reads ``group`` when there are several."""
+    reads ``group`` when there are several. With ``max_reml_iter`` the tail's scale also reads a
+    smooth of noise, whose smoothing search stops at that many iterations."""
     import pandas as pd
 
     n = 1_000
@@ -198,19 +199,24 @@ def _splice_of_tail_shapes(shapes, family):
         {
             "group": np.repeat([f"g{i}" for i in range(len(shapes))], 2 * n),
             "side": np.tile(["p", "q"], n * len(shapes)),
+            "z": np.random.default_rng(0).uniform(size=len(y)),
         }
     )
     body = sg.GammaLS()
     terms = [sg.cat("group")] if len(shapes) > 1 else []
+    scale = [] if max_reml_iter is None else [sg.s("z")]
     splice = sg.Splice.from_models(
         body=sg.SuperLSS(body, body.mean(), body.scale()),
-        tail=sg.SuperLSS(family, family.scale(), family.shape(*terms)),
+        tail=sg.SuperLSS(family, family.scale(*scale), family.shape(*terms)),
         exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("side")]),
         threshold=U,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        splice.fit(X, y)
+        if max_reml_iter is None:
+            splice.fit(X, y)
+        else:
+            splice.fit_reml(X, y, max_reml_iter=max_reml_iter)
     return splice, X, y
 
 
@@ -299,6 +305,31 @@ def test_a_tail_shape_at_a_limit_says_so_in_place_of_a_band(shapes, limits, side
 
 
 @pytest.mark.parametrize(
+    ("shapes", "where"),
+    [
+        ((-0.3,), "its lower limit 0"),
+        ((-0.3, 0.4), "its lower limit 0 on 1,000 of the 2,000 rows above the threshold"),
+    ],
+    ids=["every-row", "some-rows"],
+)
+def test_a_shape_at_a_limit_has_no_band_when_the_smoothing_search_stopped_early(
+    shapes, where, widget_of
+):
+    """The coefficients settle at the strengths where the search stopped, so the fit's record of
+    its rows is settled while the Summary tab calls the tail not converged. The card must follow
+    the Summary: it says so and gives no band."""
+    splice, X, y = _splice_of_tail_shapes(shapes, sg.GeneralizedParetoLSS(), max_reml_iter=1)
+    result = splice.tail_.result_
+    assert result.wall.settled and not result.converged
+    widget = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))
+    summary = widget._summary("in_force")
+    assert [p["converged"] for p in summary["pieces"] if p["piece"] == "tail"] == [False]
+    shape = summary["tail_shape"]
+    assert shape["limit"] == f"At {where}. The tail fit did not converge, so no band is given."
+    assert [shape["lower"], shape["upper"]] == [None, None]
+
+
+@pytest.mark.parametrize(
     ("wall", "sentence", "banded"),
     [
         (None, None, True),
@@ -338,7 +369,8 @@ def test_the_limit_sentence_follows_the_fits_record_of_its_rows(wall, sentence, 
     before converging is never said to have reached one."""
     from superglm.editor.splice.summary import shape_limit
 
-    assert shape_limit(wall, 0.0, 0.5) == (sentence, banded)
+    converged = wall is None or wall.settled
+    assert shape_limit(wall, 0.0, 0.5, converged=converged) == (sentence, banded)
 
 
 # --------------------------------------------------------------------------- A5: the share in force
