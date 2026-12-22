@@ -18,7 +18,7 @@ from superglm.distributional.families import BoundedLogitLink, GaussianLS, Lomax
 from superglm.editor import edit, notebook
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import lss_model_with_edits
-from superglm.editor.lss.laws import TOLERANCE, amount_scale, law_moments
+from superglm.editor.lss.laws import TOLERANCE, amount_scale, law_moments, law_tables
 from superglm.editor.lss.panel import (
     EDITED_AMOUNTS,
     NO_DISTRIBUTION,
@@ -879,9 +879,12 @@ def test_an_axis_refusal_names_what_to_change():
     lost = np.full((1, 2), np.nan)
     said = {"parameters": "the parameters", "amounts": "the amounts"}
 
-    def refusal(fitted, edited, *, every=True):
+    def tables(law, *rows):
+        return law_tables(law, np.vstack(rows), scale=amount_scale(law), tolerance=TOLERANCE)
+
+    def refusal(fitted, edited, given=None, law=family):
         with pytest.raises(EditorValueError) as caught:
-            drawn_axis(family, fitted, edited, every=every, **said)
+            drawn_axis(law, fitted, edited, tables=given, **said)
         return str(caught.value)
 
     # The 0.999 quantile of a gamma with a CV of 1000 underflows to 0: no decade holds it.
@@ -890,14 +893,30 @@ def test_an_axis_refusal_names_what_to_change():
     assert refusal(fine, vast) == EDITED_AMOUNTS
     assert refusal(fine, lost) == OUT_OF_RANGE
     # The browser's own maths draws every row or none; tables draw the rows they have.
-    some = np.vstack([fine, vast])
-    assert refusal(fine.repeat(2, axis=0), some) == EDITED_AMOUNTS
-    axis = drawn_axis(family, fine.repeat(2, axis=0), some, every=False, **said)
+    twice, some = fine.repeat(2, axis=0), np.vstack([fine, vast])
+    assert refusal(twice, some) == EDITED_AMOUNTS
+    axis = drawn_axis(family, twice, some, tables=tables(family, twice, some), **said)
     assert axis == amount_axis(family, fine)[0]
-    assert refusal(fine, vast, every=False) == EDITED_AMOUNTS
+    assert refusal(fine, vast, tables(family, fine, vast)) == EDITED_AMOUNTS
     wide = GaussianLS()
+    unit, broad = np.array([[0.0, 1.0]]), np.array([[0.0, 5e307]])
+    assert refusal(unit, broad, tables(wide, unit, broad), wide) == EDITED_AMOUNTS
+    # Float64 is spaced 16 apart at 1e17, so a unit scale there has one amount and no table.
+    single = np.array([[1e17, 1.0]])
+    assert amount_axis(wide, single)[1].all() and not tables(wide, single)[0]["u"]
+    assert refusal(single, None, tables(wide, single), wide) == "the amounts"
+    assert refusal(single, single, tables(wide, single, single), wide) == "the amounts"
+    assert refusal(unit, single, tables(wide, unit, single), wide) == EDITED_AMOUNTS
+    # Beside a row that has a table, it leaves the axis to that row.
+    both = np.vstack([single, unit])
+    axis = drawn_axis(wide, both, None, tables=tables(wide, both), **said)
+    assert axis == amount_axis(wide, unit)[0]
+    # The panel names an edit that takes every row's amounts there, all still inside float64.
+    session = open_case(scalar_family_case("GaussianLS"))
+    assert _panel(session, "age")["amount_axis"] is not None
+    _shift(session, "location:age", 1e20)
     with pytest.raises(EditorValueError, match=f"^{re.escape(EDITED_AMOUNTS)}$"):
-        drawn_axis(wide, np.array([[0.0, 1.0]]), np.array([[0.0, 5e307]]), every=False, **said)
+        _panel(session, "age")
 
 
 class _AtomOnTheRealLine(GaussianLS):

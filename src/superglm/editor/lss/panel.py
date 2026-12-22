@@ -3,11 +3,11 @@
 The panel shows, for each row of one feature, the predicted
 distribution with every other column at the reference row (a numeric column at
 its median, any other at its most frequent level; ``LSSModelView.reference_row``)
-and every offset at zero, which is one year of exposure for a count model. A
-numeric feature gets ``N_ROWS`` evenly spaced values over its training range for
-the ridges and ``N_COLUMNS`` for the density fan. A categorical feature gets one
-row per level, the ``MAX_LEVELS`` with the most exposure when there are more,
-and its fan columns are those rows.
+and every offset at zero, whatever the training rows carry: one unit of exposure
+for a model whose offset is log exposure. A numeric feature gets ``N_ROWS`` evenly
+spaced values over its training range for the ridges and ``N_COLUMNS`` for the
+density fan. A categorical feature gets one row per level, the ``MAX_LEVELS`` with
+the most exposure when there are more, and its fan columns are those rows.
 
 The payload carries each parameter's link-scale predictor, for the fitted model
 and for the edited one, in ``parameter_names_`` order, together with the link
@@ -19,8 +19,10 @@ without a request. Any other family with a cdf and a quantile is drawn from
 maths (:mod:`superglm.editor.lss.laws`), for the fitted model and, when it
 differs, the edited one. A count family's panel is empty (``COUNTS_NOT_DRAWN``),
 and so is the panel of a family with no distribution function
-(``NO_DISTRIBUTION``). A tabulated row the family refuses, or whose parameters are
-out of range, has an empty table, and the browser draws the others.
+(``NO_DISTRIBUTION``). A tabulated row the family refuses, whose parameters are out
+of range, or whose amounts float64 cannot tell apart has an empty table, and the
+browser draws the others; where the model in force has no row to draw, the request is
+refused and says whether an edit is the cause (``drawn_axis``).
 
 The amount axis covers the 0.001 to 0.999 quantiles of the fitted and the edited
 rows. It is log10 for a family whose amounts are bounded below by 0, widened to
@@ -399,9 +401,12 @@ def _linear_step(span: float) -> float:
     return min((m * power for m in (1.0, 2.0, 5.0, 10.0)), key=lambda s: abs(math.log(s / target)))
 
 
-def amount_axis(family: Any, theta: NDArray) -> tuple[dict[str, Any] | None, NDArray[np.bool_]]:
+def amount_axis(
+    family: Any, theta: NDArray, tables: Sequence[dict] | None = None
+) -> tuple[dict[str, Any] | None, NDArray[np.bool_]]:
     """The axis that holds the 0.001 to 0.999 quantiles of the laws at the rows ``theta``,
-    and which of the rows it holds: a row with no such amounts in float64 is left out.
+    and which of the rows it holds: a row with no such amounts in float64 is left out, and so
+    is one whose table in ``tables``, where the rows are drawn from tables, is empty.
 
     On log10 it is whole decades, at most ``MAX_AXIS_DECADES`` wide; on linear it is the
     quantiles widened outward to multiples of ``_linear_step`` of their span. It is
@@ -412,6 +417,8 @@ def amount_axis(family: Any, theta: NDArray) -> tuple[dict[str, Any] | None, NDA
     held = np.isfinite(low) & np.isfinite(high)
     if scale == "log10":
         held &= high > 0.0
+    if tables is not None:
+        held &= np.array([bool(table["u"]) for table in tables], dtype=bool)
     if not held.any():
         return None, held
     axis = _log10_axis if scale == "log10" else _linear_axis
@@ -452,23 +459,26 @@ def drawn_axis(
     fitted: NDArray,
     edited: NDArray | None,
     *,
-    every: bool,
+    tables: Sequence[dict] | None,
     parameters: str,
     amounts: str,
 ) -> dict[str, Any]:
     """``amount_axis`` over the fitted and the edited rows, or a refusal saying what to change.
 
-    ``edited`` is ``None`` when the model in force is the fitted one. A row that cannot be
-    drawn leaves the axis to the others; the axis is refused where the model in force has no
-    row to draw, or with ``every`` (the browser's own maths draws every row or none) where
-    any row cannot be drawn. The refusal blames an edit only for a row the fitted model
-    draws: otherwise it is ``parameters`` for natural parameters out of range, NaN here, and
-    ``amounts`` for amounts float64 cannot hold.
+    ``edited`` is ``None`` when the model in force is the fitted one. ``tables`` are the rows'
+    law tables, the fitted rows' and then the edited rows', or ``None`` where the browser's own
+    maths draws the rows, every one or none. A row that cannot be drawn, or whose table is
+    empty, leaves the axis to the others; the axis is refused where the model in force has no
+    row to draw, or without ``tables`` where any row cannot be drawn. The refusal blames an
+    edit only for a row the fitted model draws: otherwise it is ``parameters`` for natural
+    parameters out of range, NaN here, and ``amounts`` for amounts float64 cannot hold or tell
+    apart.
     """
-    axis, held = amount_axis(family, fitted if edited is None else np.vstack([fitted, edited]))
+    stacked = fitted if edited is None else np.vstack([fitted, edited])
+    axis, held = amount_axis(family, stacked, tables)
     before = held[: len(fitted)]
     now = before if edited is None else held[len(fitted) :]
-    if axis is not None and (held.all() if every else now.any()):
+    if axis is not None and (held.all() if tables is None else now.any()):
         return axis
     if edited is not None:
         broken = before & ~now
@@ -571,18 +581,19 @@ def distribution_panel_payload(
     drawn = slice(None) if path is None else slice(n_rows)
     theta, _ = natural_rows(view, fitted[drawn])
     edited_theta = None if edited_eta is fitted else natural_rows(view, edited_eta[drawn])[0]
-    body["amount_axis"] = drawn_axis(
-        family,
-        theta[:n_rows],
-        None if edited_theta is None else edited_theta[:n_rows],
-        every=path is not None,
-        parameters=FITTED_OUT_OF_RANGE,
-        amounts=FITTED_AMOUNTS,
-    )
+    printed = None
     if path is None:
         laws = _panel_laws(family, theta, edited_theta, n_rows, numeric=kind == "numeric")
         printed = laws["fitted"]["rows"] + (laws["edited"]["rows"] if laws["edited"] else [])
         body["laws"], body["accuracy_note"] = laws, accuracy_note(printed)
+    body["amount_axis"] = drawn_axis(
+        family,
+        theta[:n_rows],
+        None if edited_theta is None else edited_theta[:n_rows],
+        tables=printed,
+        parameters=FITTED_OUT_OF_RANGE,
+        amounts=FITTED_AMOUNTS,
+    )
     return body
 
 

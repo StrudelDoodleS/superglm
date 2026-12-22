@@ -13,7 +13,16 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from superglm import Categorical, GammaLS, NegativeBinomialLS, Numeric, SuperLSS, s, term
+from superglm import (
+    Categorical,
+    GammaLS,
+    GaussianLS,
+    NegativeBinomialLS,
+    Numeric,
+    SuperLSS,
+    s,
+    term,
+)
 from superglm.distributional.families import LowerBoundedLogLink
 from superglm.editor import EditorSession, edit, notebook
 from superglm.editor.errors import EditorKeyError, EditorValueError
@@ -21,6 +30,8 @@ from superglm.editor.lss.apply import lss_model_with_edits
 from superglm.editor.lss.laws import COUNT_REACH, TOLERANCE
 from superglm.editor.lss.panel import (
     COUNTS_NOT_DRAWN,
+    EDITED_AMOUNTS,
+    FAR_AMOUNTS,
     FAR_FROM_TRAINING,
     NOT_SUPERLSS,
     OUT_OF_RANGE,
@@ -608,8 +619,8 @@ def test_an_atom_family_off_its_fast_path_is_tabulated():
 
 
 def _linear_case(family, **second):
-    """A mean linear in ``x`` on [0, 10], which a risk far outside that range overflows; the
-    other parameter is one constant, with ``second``'s options."""
+    """The first parameter linear in ``x`` on [0, 10], which on a log link a risk far outside
+    that range overflows; the other is one constant, with ``second``'s options."""
     rng = np.random.default_rng(20261114)
     X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300)})
     mean = np.exp(1.0 + 0.1 * X["x"].to_numpy())
@@ -617,8 +628,8 @@ def _linear_case(family, **second):
         y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(np.float64)
     else:
         y = rng.gamma(2.0, mean / 2.0)
-    other = getattr(family, family.parameters[1].name)(**second)
-    model = SuperLSS(family, family.mean(term("x", Numeric())), other).fit_reml(X, y)
+    first, other = (getattr(family, spec.name) for spec in family.parameters)
+    model = SuperLSS(family, first(term("x", Numeric())), other(**second)).fit_reml(X, y)
     return edit(model, train_data=(X, y))
 
 
@@ -672,3 +683,21 @@ def test_a_tabulated_amounts_risk_with_no_law_keeps_the_others():
     json.dumps(payload, allow_nan=False)
     with pytest.raises(EditorValueError, match=f"^{FAR_FROM_TRAINING}$"):
         _risks(session, [far])
+
+
+def test_amounts_float64_cannot_tell_apart_name_the_risk_or_the_edit():
+    """A location far above its scale has one amount in float64, so its table is empty."""
+    session = _linear_case(GaussianLS())
+    far, near = {"x": 1e20}, {"x": 5.0}
+    with pytest.raises(EditorValueError, match=f"^{FAR_AMOUNTS}$"):
+        _risks(session, [far])
+    # A risk that can be drawn keeps its table, and an axis of its own amounts.
+    alone = _risks(session, [near])
+    payload = _risks(session, [far, near])
+    assert payload["amount_axis"] == alone["amount_axis"]
+    assert payload["risks"][0]["law"]["fitted"]["u"] == []
+    assert payload["risks"][0]["natural"]["fitted"] is not None
+    assert payload["risks"][1]["law"] == alone["risks"][0]["law"]
+    _shift(session, "location:x", 1e20)
+    with pytest.raises(EditorValueError, match=f"^{EDITED_AMOUNTS}$"):
+        _risks(session, [near])

@@ -13,8 +13,10 @@ has no maths for (``panel.fast_path``) gives each risk its ``law``: a table of
 its amounts (``laws.law_tables``) or of its counts (``laws.count_tables``). A
 family with no distribution function is ``unavailable``, with the reason, and
 still carries every risk's predictors, values and moves. A tabulated risk the
-family refuses has an empty table, and one whose parameters cannot be formed has
-none; the browser draws the others.
+family refuses, or whose amounts float64 cannot tell apart, has an empty table, and
+one whose parameters cannot be formed has none; the browser draws the others. A
+model of amounts with no risk to draw is refused, saying whether an edit or a value
+far from the training data is the cause (``panel.drawn_axis``).
 
 It also carries what explains each risk: the predictors of the reference risk,
 and how far each feature moves them when it alone takes the risk's value
@@ -238,23 +240,14 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
     edited_theta, shown_formed = None, formed
     if edited_eta is not fitted:
         edited_theta, shown_formed = natural_rows(view, edited_eta[: 1 + n])
-    axis = None
-    if amounts:
-        axis = drawn_axis(
-            family,
-            theta[own],
-            None if edited_theta is None else edited_theta[own],
-            every=path is not None,
-            parameters=FAR_FROM_TRAINING,
-            amounts=FAR_AMOUNTS,
-        )
     shown = theta if edited_theta is None else edited_theta
     moments = law_moments(family, theta, scale=scale)
     shown_moments = moments if edited_theta is None else law_moments(family, shown, scale=scale)
     laws: list[dict | None] = [None] * n
+    tables = None
     note = None
     if path is None and (amounts or counts):
-        laws, note = _risk_laws(
+        laws, tables, note = _risk_laws(
             family,
             theta[own],
             None if edited_theta is None else edited_theta[own],
@@ -266,6 +259,16 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
                 law["fitted"] = None
             if law is not None and law["edited"] is not None and not shown_formed[1 + index]:
                 law["edited"] = None
+    axis = None
+    if amounts:
+        axis = drawn_axis(
+            family,
+            theta[own],
+            None if edited_theta is None else edited_theta[own],
+            tables=tables,
+            parameters=FAR_FROM_TRAINING,
+            amounts=FAR_AMOUNTS,
+        )
 
     def side(values: Any, row: int, ok: NDArray) -> Any:
         return values if ok[row] else None
@@ -323,23 +326,24 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
 
 def _risk_laws(
     family: Any, theta: np.ndarray, edited: np.ndarray | None, *, amounts: bool, scale: Scale
-) -> tuple[list[dict | None], str | None]:
-    """Each risk's ``{"fitted", "edited"}`` table of its amounts or counts, and the accuracy note.
+) -> tuple[list[dict | None], list[dict], str | None]:
+    """Each risk's ``{"fitted", "edited"}`` table of its amounts or counts, every table, the
+    fitted ones and then the edited ones, and the accuracy note.
 
     ``edited`` is ``None`` when the model in force is the fitted one, and so is each risk's
     edited table.
     """
     if amounts:
         fitted, revised = tabulate(family, theta, edited, scale=scale, tolerance=TOLERANCE)
-        note = accuracy_note([*fitted, *(revised or [])])
     else:
         fitted = count_tables(family, theta)
         revised = None if edited is None else count_tables(family, edited)
-        note = None
-    return [
+    laws: list[dict | None] = [
         {"fitted": table, "edited": None if revised is None else revised[index]}
         for index, table in enumerate(fitted)
-    ], note
+    ]
+    tables = [*fitted, *(revised or [])]
+    return laws, tables, accuracy_note(tables) if amounts else None
 
 
 def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
