@@ -63,6 +63,16 @@ nothing was freed. The next fit replaces it. Each of the two fits gives its own
 warnings, the alternate's first. Open the model in the editor to see its fitted
 curves and the alternate's level estimates together.
 
+```{py:type} superglm.features.free_levels.FitProgress
+:no-index-entry:
+
+Both SuperGLM and SuperLSS accept a `progress_callback(phase, details)` on
+`fit()` and `fit_reml()`. The callback receives `("primary_fit", {})` when
+the main fit starts. If a comparison fit starts, it receives
+`"free_levels_fit"` and a dictionary whose `"terms"` entry lists the terms
+being fitted as plain categoricals.
+```
+
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
