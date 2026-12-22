@@ -283,19 +283,17 @@ def _cold_run(script: str, tmp_path) -> dict:
 @pytest.mark.slow
 @pytest.mark.pins_behaviour
 def test_first_tweedie_fit_compiles_each_kernel_once(tmp_path):
-    """Pins that on an empty cache, a first SuperGLM Tweedie fit and summary compile 15 superglm
-    specialisations of 15 kernels: no kernel twice (master compiled 18, with ``_merge``,
-    its two helpers and ``_csr_weighted_gram`` each compiled for a second argument type).
+    """Pin one specialisation per kernel for a first Tweedie fit and summary on an empty cache.
 
-    The ``n != 1`` check is the regression guard. The cap of 15 is a budget: when
-    a change puts a new kernel on this fit's path on purpose, raise it in the same
-    change and say why. The fifteenth numbers a column's distinct values without sorting
-    its rows.
+    Keep the budget of 15 kernels, including the one that numbers distinct values
+    without sorting the rows. Allow one more only for ``_add_levels``, which adds
+    level effects directly to the result without a row-length temporary.
     """
     compiled = _cold_run(_FIRST_FIT, tmp_path)
     assert compiled, "the compile listener saw no superglm kernel: nothing was measured"
     assert not {name: n for name, n in compiled.items() if n != 1}
-    assert sum(compiled.values()) <= 15, compiled
+    level_adder = "superglm._group_matrix._group_matrix_kernels._add_levels"
+    assert len(compiled.keys() - {level_adder}) <= 15, compiled
 
 
 @pytest.mark.slow
