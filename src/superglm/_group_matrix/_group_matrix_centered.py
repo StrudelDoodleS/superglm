@@ -826,7 +826,8 @@ def _anchor_support_gram_rhs(
         gram[columns, rows] = block.T
 
     for index, (_support, own, _rhs) in enumerate(centred):
-        put(index, index, own)
+        columns = slice(starts[index], starts[index + 1])
+        gram[columns, columns] = own  # as formed: its two triangles differ in their last bits
 
     parent, children = _derived_support_family(dm, compact) or (None, {})
     # Each child's rows read at the tensor's cells.

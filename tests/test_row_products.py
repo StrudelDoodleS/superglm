@@ -328,6 +328,34 @@ def _anchor_design(seed: int):
     return DesignMatrix(groups, N, sum(g.shape[1] for g in groups)), rng
 
 
+@pytest.mark.pins_behaviour
+def test_a_groups_own_centred_gram_is_placed_as_it_is_formed(monkeypatch):
+    """Pins each diagonal block to ``S' (m S)`` itself, whose triangles differ in their last bits.
+
+    Mutation check: a block placed by the rule for a pair, which writes its transpose too, is
+    turned over.
+    """
+    dm, rng = _anchor_design(7)
+    W, z = rng.uniform(0.2, 2.0, N), rng.normal(size=N)
+    supports = []
+    centre = centered._anchor_center_support
+
+    def recorded(**kwargs):
+        supports.append(centre(**kwargs))
+        return supports[-1]
+
+    monkeypatch.setattr(centered, "_anchor_center_support", recorded)
+    with parallel_config(n_jobs=1):
+        found = centered.anchor_support_centered_gram_rhs(dm=dm, W=W, z_centered=z)
+    assert found is not None and len(supports) == len(dm.group_matrices)
+    turned = 0
+    for support, (_group, columns) in zip(supports, _slices(dm), strict=True):
+        own = support.values.T @ (support.mass[:, None] * support.values)
+        np.testing.assert_array_equal(found[1][columns, columns], own)
+        turned += not np.array_equal(own, own.T)
+    assert turned
+
+
 def test_the_anchor_centred_gram_is_the_serial_one_on_several_threads(monkeypatch):
     """Joint tables formed side by side give the mean, Gram and right-hand side to the bit."""
     dm, rng = _anchor_design(7)

@@ -354,32 +354,27 @@ def _cancelling_level_pair(exponents=(0, 0, 0, 0)):
 
 
 def _exact_level_cross(disc, level, W):
-    """The pair's cross-Gram and its standard bound's scale, ``(|B||R|)' |W| (|B||R|)``, exactly."""
+    """The pair's cross-Gram, exactly."""
     from fractions import Fraction
 
-    def support(gm, size):
-        B, R = (np.vectorize(Fraction)(size(values)) for values in (gm.B_unique, gm.R_inv))
+    def support(gm):
+        B, R = (np.vectorize(Fraction)(values) for values in (gm.B_unique, gm.R_inv))
         return B @ R
 
-    found = []
-    for size in (np.asarray, np.abs):
-        rows = level.row_idx
-        S_i = support(disc, size)[disc.bin_idx[rows]]
-        S_j = support(level, size)[level.bin_idx_level]
-        found.append(S_i.T @ (np.vectorize(Fraction)(size(W[rows]))[:, None] * S_j))
-    return found
+    rows = level.row_idx
+    S_i, S_j = support(disc)[disc.bin_idx[rows]], support(level)[level.bin_idx_level]
+    return S_i.T @ (np.vectorize(Fraction)(W[rows])[:, None] * S_j)
 
 
 @pytest.mark.parametrize("sign", ["positive", "signed"])
-def test_a_level_cross_projects_its_supports_where_their_factors_range_is_ordinary(
+def test_an_ordinary_level_cross_keeps_its_cancelled_entries_without_a_term_by_term_sum(
     monkeypatch, sign
 ):
-    """A spline against one level of a by-category term rounds as any other pair of supports does.
+    """A spline against one level whose maps cancel their bases keeps the block's leading digits.
 
-    Each support is formed once in an assembly, in both orders of the pair and at every partner,
-    with no term-by-term exact sum. The block lies within
-    ``gamma_K (|B_i||R_i|)' |W| (|B_j||R_j|)`` of its exact value, ``K`` counting each entry's
-    additions and products (Higham 2002, sec. 3.5), through maps that cancel the bases.
+    Each cancelled support entry is its exact sum rounded once, formed once in an assembly for
+    both orders of the pair and every partner. Mutation check: summing an entry's products without
+    their errors, or leaving it as BLAS rounds it, puts entries thousands of units out.
     """
     from fractions import Fraction
 
@@ -387,26 +382,59 @@ def test_a_level_cross_projects_its_supports_where_their_factors_range_is_ordina
     W = np.abs(W) if sign == "positive" else W
 
     def refused(*_args, **_kwargs):
-        raise AssertionError("an ordinary block took the exact term-by-term route")
+        raise AssertionError("an ordinary block took the term-by-term route")
 
     monkeypatch.setattr(algebra, "_exact_dot_mantissa_exp", refused)
-    projected = []
-    projection = algebra._safe_support_projection
+    formed = []
+    recovered = algebra._recovered_support
     monkeypatch.setattr(
-        algebra,
-        "_safe_support_projection",
-        lambda *args, **kwargs: projected.append(1) or projection(*args, **kwargs),
+        algebra, "_recovered_support", lambda *args: formed.append(len(args[0])) or recovered(*args)
     )
     cache = algebra._BlockWeightCache()
     block = algebra._cross_gram(disc, level, W, cache)
     np.testing.assert_array_equal(algebra._cross_gram(level, disc, W, cache), block.T)
-    assert len(projected) == 2
+    assert sorted(size for size in formed if size > 1) == [6, 7]
+    for got, value in zip(block.ravel(), _exact_level_cross(disc, level, W).ravel(), strict=True):
+        assert abs(Fraction(got) - value) <= Fraction(1, 2**40) * abs(value)
 
-    exact, scale = _exact_level_cross(disc, level, W)
-    k = len(level.row_idx) + 7 + 6 + 2 * 4 + 6
-    gamma = Fraction(k, 2**53 - k)
-    for got, value, size in zip(block.ravel(), exact.ravel(), scale.ravel(), strict=True):
-        assert abs(Fraction(got) - value) <= gamma * size
+
+@pytest.mark.parametrize("bins", [(7, 6), (21, 9), (130, 90)])
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("low", [0, -230], ids=["ordinary weights", "weights near 2**-230"])
+def test_a_recovered_level_block_is_the_general_routes(monkeypatch, bins, empty, low):
+    """Joint tables past one tile, bins without rows and tiny weights give the same block.
+
+    Compared at a few hundred units of the block's absolute terms, which is what the two routes'
+    products may differ by where BLAS rounds a row by its neighbours.
+    """
+    from superglm.group_matrix import (
+        DiscretizedSplineCategoricalGroupMatrix,
+        DiscretizedSSPGroupMatrix,
+    )
+
+    rng = np.random.default_rng(sum(bins))
+    factors = []
+    for count in bins:
+        transform = rng.normal(size=(5, 4))
+        factors += [
+            1.0 + rng.uniform(size=(count, 5)) * 2.0**-20,
+            transform - transform.mean(axis=0),
+        ]
+    rows = np.arange(max(bins))
+    disc = DiscretizedSSPGroupMatrix(*factors[:2], rows % bins[0])
+    level = DiscretizedSplineCategoricalGroupMatrix(*factors[2:], rows % bins[1], rows)
+    H = np.ldexp(rng.gamma(1.0, 1.0, size=bins), rng.integers(low, 1, size=bins))
+    if empty:
+        H[::3] = 0.0
+        H[:, ::4] = 0.0
+    cache = algebra._BlockWeightCache()
+    bounds = [cache.support_bounds(factor)[0] for factor in factors]
+    block = algebra._recovered_level_joint(disc, level, H, bounds, cache)
+    assert block is not None
+    monkeypatch.setattr(algebra, "_RECOVERED_SPAN", -1)  # leaves every block to the general route
+    general = algebra._contract_level_joint(disc, level, H, cache)
+    supports = [np.abs(cache.recovered_support(gm)[0]) for gm in (disc, level)]
+    assert np.all(np.abs(block - general) <= 2.0**-44 * (supports[0].T @ H @ supports[1]))
 
 
 @pytest.mark.pins_behaviour
@@ -424,14 +452,14 @@ def test_a_level_cross_outside_the_ordinary_range_keeps_its_cancelled_entries(ex
     """Pins the exact route where a factor leaves ``[2**-128, 2**128]``.
 
     There a cancelled support entry is evaluated from its exact terms, so the block keeps a few
-    units of relative accuracy that the ordinary route's bound does not promise, and a support that
-    float64 cannot hold does not stop a block it can. The sizes cancel over the pair, so every case
-    has the block of the unscaled one.
+    units of relative accuracy as it does in the ordinary range, and a support that float64 cannot
+    hold does not stop a block it can. The sizes cancel over the pair, so every case has the block
+    of the unscaled one.
     """
     from fractions import Fraction
 
     disc, level, W = _cancelling_level_pair(exponents)
     block = algebra._cross_gram(disc, level, W, algebra._BlockWeightCache())
-    exact, _scale = _exact_level_cross(*_cancelling_level_pair())
+    exact = _exact_level_cross(*_cancelling_level_pair())
     for got, value in zip(block.ravel(), exact.ravel(), strict=True):
         assert abs(Fraction(got) - value) <= Fraction(1, 2**40) * abs(value)
