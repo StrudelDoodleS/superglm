@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Collection, Iterable, Sequence
-from typing import cast
+from dataclasses import replace
+from typing import Any, cast
 
 import numpy as np
 import scipy.linalg
@@ -26,12 +27,13 @@ from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
 from scipy.interpolate import BSpline
 
-from superglm._roundoff import UNIT_ROUNDOFF
+from superglm._roundoff import UNIT_ROUNDOFF, gamma
 from superglm._warn import warn_feature
 from superglm.features._spline_constraints import (
     build_curvature_difference_constraints,
     build_monotone_difference_constraints,
 )
+from superglm.features._spline_penalties import _polynomial_coefficients
 from superglm.features._spline_ranges import derivative_design
 from superglm.features.constraint import ConstraintRules, ConstraintSpec, names_level
 from superglm.features.given_curve import GivenCurve
@@ -593,6 +595,29 @@ def rule_rows(
     )
 
 
+def reads_only_bends(A: NDArray, knots: NDArray, degree: int) -> NDArray[np.bool_]:
+    """Which rows of ``A``, on raw coefficients, are zero on every straight line.
+
+    A line's coefficients are its values at the knot averages (Marsden's identity), so a
+    curvature row cancels on them to the rounding of its own terms, whatever the knots
+    (Higham 2002, sec. 3.1). A direction row reads the distance between two knots there,
+    which is over that rounding unless the knots are as close as it.
+    """
+    lines = _polynomial_coefficients(knots, degree, 2)
+    rounding = gamma(64 * A.shape[1]) * (np.abs(A) @ np.abs(lines))
+    return np.all(np.abs(A @ lines) <= rounding, axis=1)
+
+
+def with_bends(rows: LinearConstraintSet, spec: Any) -> LinearConstraintSet:
+    """``rows`` on a built term's raw coefficients, saying which only a bend moves, on a spline."""
+    from superglm.features.spline import _SplineBase
+
+    curve = getattr(spec, "_basis_spline", spec)
+    if not isinstance(curve, _SplineBase) or curve.degree < 1:
+        return rows
+    return replace(rows, bends=reads_only_bends(rows.A, curve._knots, curve.degree))
+
+
 def scaled_rows(A: NDArray, b: NDArray, log: bool = False) -> LinearConstraintSet:
     """The rows ``A @ c >= b`` without those that bound nothing.
 
@@ -669,6 +694,7 @@ __all__ = [
     "inside_coefficients",
     "refuse_low_degree",
     "refined_derivative_rows",
+    "reads_only_bends",
     "rows_beside",
     "rule_rows",
     "shape_pieces",
@@ -676,4 +702,5 @@ __all__ = [
     "slope_limits",
     "slope_rows",
     "spline_cap_rows",
+    "with_bends",
 ]

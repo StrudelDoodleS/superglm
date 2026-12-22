@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import pickle
+from dataclasses import replace
 from operator import and_
 
 import numpy as np
@@ -253,6 +254,85 @@ def test_a_line_the_smoothing_leaves_takes_the_least_bend_that_meets_its_anchors
     assert "the least one that meets them" in model.diagnose().render(detail="full")
 
 
+def _above_its_mean(model, X, name="x"):
+    """A term's log relativity at each row of ``X``, as the anchors and the cap on it read it."""
+    eta = model.predict_link(X.assign(**{c: X[c].iloc[0] for c in X if c != name}))["mean"]
+    return eta.to_numpy() - eta.mean()
+
+
+@pytest.mark.parametrize("bend", [C.convex, C.concave])
+@pytest.mark.parametrize(
+    "basis, spread",
+    [({"kind": "ps", "k": 8}, 0), ({"kind": "ps", "k": 20}, 0)]
+    + [({"kind": kind, "k": 10, "knot_strategy": "quantile"}, 3) for kind in ("cr", "bs", "ps")],
+)
+def test_a_line_keeps_the_slope_its_anchor_gives_it_under_a_curvature_rule(bend, basis, spread):
+    """On a P-spline, whose own limit is not quite a line, and on knots far apart."""
+    x = np.linspace(0.0, 10.0, 1000)
+    if spread:
+        x = np.sort(np.exp(spread * np.random.default_rng(3).normal(size=1000)))
+        x *= 10.0 / x[-1]
+    X, y = pd.DataFrame({"x": x}), np.exp(0.1 * x) * np.tile([0.7, 1.3, 1.3, 0.7], 250)
+    family, term = GammaLS(), s("x", constraint=bend & C.anchor(at=8, value=1.3), **basis)
+    model = SuperLSS(family, family.mean(term), family.scale()).fit_reml(X, y)
+    slope = np.log(1.3) / (8 - x.mean())
+    line = np.log(np.mean(y * np.exp(-slope * x))) + slope * x
+    np.testing.assert_allclose(model.predict_link(X)["mean"], line, atol=1e-6)
+    assert model.result_.converged
+    assert "need a bend" not in model.diagnose().render(detail="full")
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("rules", [C.convex, C.convex & C.cap(0.8, 1.2)])
+@pytest.mark.parametrize("k", [8, 20])
+def test_a_p_spline_bends_from_its_line_to_meet_two_anchors_in_shape(rules, k):
+    """Keep both anchors and convexity when the line through the anchors lies above the
+    term's mean. Where a cap is given, it still holds the end that the bend lifts."""
+    x = np.linspace(0.0, 10.0, 401)
+    X, y = pd.DataFrame({"x": x}), np.exp(0.1 * x) * np.resize([0.7, 1.3, 1.3, 0.7], 401)
+    ruled = rules & C.anchor(at=2, value=0.9) & C.anchor(at=8, value=1.1)
+    family, term = GammaLS(), s("x", kind="ps", k=k, constraint=ruled)
+    model = SuperLSS(family, family.mean(term), family.scale()).fit_reml(X, y)
+    curve = _above_its_mean(model, X)
+    assert model.result_.converged
+    np.testing.assert_allclose(curve[[80, 320]], np.log([0.9, 1.1]), atol=1e-9)
+    assert np.diff(curve, 2).min() > -1e-12
+    if rules is not C.convex:
+        assert curve.max() == pytest.approx(np.log(1.2), abs=1e-9)
+    assert "the least one that meets them" in model.diagnose().render(detail="full")
+
+
+@pytest.mark.parametrize("uncertain", [1, 10_000])
+def test_a_least_bend_the_solver_cannot_settle_is_disclosed_and_flattens_no_other_line(
+    uncertain, monkeypatch
+):
+    """At the smoothing's strengths a P-spline's line costs its slope, so a neighbour of the term
+    that bends would lose its own where the bend is not certified."""
+    from superglm.distributional.solver import shape
+
+    solve, calls = shape._qp_step, []
+
+    def uncertified(*args, **kwargs):
+        calls.append(None)
+        found = solve(*args, **kwargs)
+        return found if len(calls) > uncertain else replace(found, converged=False)
+
+    monkeypatch.setattr(shape, "_qp_step", uncertified)
+    x, z = (at.ravel() for at in np.meshgrid(*[np.linspace(0.0, 10.0, 25)] * 2))
+    X = pd.DataFrame({"x": np.tile(x, 2), "z": np.tile(z, 2)})
+    y = np.exp(0.05 * X["x"] + 0.3 * X["z"]).to_numpy() * np.repeat([0.7, 1.3], len(x))
+    rules, family = C.convex & C.anchor(at=2.5, value=0.9) & C.anchor(at=7.5, value=1.1), GammaLS()
+    terms = (s("x", kind="ps", k=8, constraint=rules), s("z", kind="ps", k=8, constraint=C.convex))
+    model = SuperLSS(family, family.mean(*terms), family.scale())
+    with pytest.warns(UserWarning, match="least bend that meets the rules could not be settled"):
+        model.fit_reml(X, y)
+    assert not model.result_.converged
+    curve = _above_its_mean(model, X)
+    np.testing.assert_allclose(curve[X["x"] == 2.5], np.log(0.9), atol=1e-9)
+    np.testing.assert_allclose(curve[X["x"] == 7.5], np.log(1.1), atol=1e-9)
+    np.testing.assert_allclose(_above_its_mean(model, X, "z"), 0.3 * (X["z"] - 5.0), atol=1e-6)
+
+
 def test_a_turn_is_found_where_a_line_its_smoothing_left_bends_least():
     """Places are compared with the bend an anchor forces: a turn mid-range fits this book better,
     and costs a bend the smoothing rules out."""
@@ -339,16 +419,23 @@ def test_anchor_rejects_nonfinite_positions_or_nonpositive_values(at, value):
         C.anchor(at=at, value=value)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "rules",
     [
         lambda: C.increasing & C.anchor(at=2, value=1.2) & C.anchor(at=8, value=0.8),
         lambda: C.anchor(at=5, value=0.8) & C.anchor(at=5, value=1.2),
         lambda: C.cap(0.9, 1.1) & C.anchor(at=8, value=1.2),
+        lambda: (
+            C.convex
+            & C.anchor(at=2, value=0.9)
+            & C.anchor(at=5, value=1.2)
+            & C.anchor(at=8, value=1.3)
+        ),
     ],
 )
 def test_incompatible_anchors_are_refused_before_fitting(rules):
-    """Impossible anchors, including their combinations with shape and cap, are explicit errors."""
+    """Keep rejecting anchors that contradict one another, a shape rule or a cap before fitting."""
     X, y, _ = _book()
     with pytest.raises(ValueError, match="nothing meets|infeasible|conflicting"):
         SuperGLM(
