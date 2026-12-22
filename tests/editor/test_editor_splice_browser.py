@@ -302,14 +302,19 @@ def test_undo_and_redo_cross_pieces(open_splice):
                 assert arrow.count() == 0
             else:
                 assert arrow.inner_text() == f"→ {share}"
+                assert arrow.get_attribute("aria-label") == f"now {share}, as edited"
 
-        for button, step in (("#undoAction", 1), ("#undoAction", 0), ("#redoAction", 1)):
-            page.locator(button).click()
-            _quiet(opened)
+        for button, step in (
+            ("#undoAction", 1),
+            ("#undoAction", 0),
+            ("#redoAction", 1),
+            ("#redoAction", 2),
+        ):
+            # The page can be quiet between committing the edit and asking for its share.
+            with page.expect_response("**/summary"):
+                page.locator(button).click()
+            page.locator('#summaryFrame[data-freshness="current"]').wait_for(state="attached")
             assert_at(step)
-        page.locator("#redoAction").click()
-        _quiet(opened)
-        assert_at(2)
         assert opened.errors == []
 
 
