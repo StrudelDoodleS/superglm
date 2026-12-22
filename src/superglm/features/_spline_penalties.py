@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._roundoff import EPS, UNIT_ROUNDOFF
+from superglm._roundoff import EPS, UNIT_ROUNDOFF, gamma
 from superglm.features._spline_ranges import _REML_RANK_THRESHOLD, derivative_design
 from superglm.solvers.rank import SHARED_RANK_POLICY
 
@@ -91,6 +91,20 @@ def _polynomial_coefficients(knots: NDArray, degree: int, order: int) -> NDArray
     for k in range(degree):
         elementary[:, 1:] += windows[:, k : k + 1] * elementary[:, :-1]
     return elementary / np.array([comb(degree, p) for p in range(order)])
+
+
+def leads_with_line(spec, solver_map: NDArray | None) -> bool:
+    """Whether a group's first solver coordinate draws a straight line on ``spec``, to rounding.
+
+    ``solver_map`` takes the group's coefficients to raw ones. A term in null-explicit
+    coordinates leads with its penalty's null space (``null_explicit_coordinates``).
+    """
+    if solver_map is None or len(solver_map) != spec._n_basis or spec.degree < 1:
+        return False
+    first = solver_map[:, 0]
+    lines, _ = np.linalg.qr(_polynomial_coefficients(spec._knots, spec.degree, 2))
+    off = first - lines @ (lines.T @ first)
+    return bool(np.linalg.norm(off) <= gamma(64 * len(first)) * np.linalg.norm(first))
 
 
 def difference_penalty_for(spec, order: int) -> NDArray:

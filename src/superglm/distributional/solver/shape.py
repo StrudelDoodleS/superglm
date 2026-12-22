@@ -42,6 +42,7 @@ from superglm.distributional.solver import chunks as chunking
 from superglm.distributional.solver import solver as _solver
 from superglm.distributional.timing import FitPhaseRecorder
 from superglm.features._interaction_rules import rules_text
+from superglm.features._spline_penalties import leads_with_line
 from superglm.features.constraint import rules_of
 from superglm.features.given_curve import closest_miss
 from superglm.links import LogLink
@@ -95,7 +96,12 @@ class ShapeRows:
 
 
 def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> ShapeRows | None:
-    """The stacked rows of every compiled group that carries fit-time rules, or ``None``."""
+    """The stacked rows of every compiled group that carries fit-time rules, or ``None``.
+
+    A curvature row is exactly zero on the coordinate that draws a straight line. A row's
+    rounding there is no bound on the line, and on knots far apart it can pass the row's
+    other entries.
+    """
     blocks: list[NDArray] = []
     bounds: list[NDArray] = []
     terms: list[_Term] = []
@@ -109,6 +115,10 @@ def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> 
         blocks.append(block)
         bounds.append(np.asarray(bound, dtype=np.float64))
         placed = {g.name: slice(slope_start + g.start, slope_start + g.end) for g in state.groups}
+        maps = {
+            g.name: getattr(matrix, "R_inv", None)
+            for g, matrix in zip(state.groups, state.design.group_matrices, strict=True)
+        }
         feature = {g.name: g.feature_name for g in state.groups}
         ruled = ((g, g.constraints) for g in state.groups if g.constraints is not None)
         for (group, constraints), rows in zip(ruled, held, strict=True):
@@ -117,6 +127,13 @@ def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> 
             text = rules.describe() or rules_text(ispec, built.compiled.specs) or "shape rule"
             at = slice(row + rows.start, row + rows.stop)
             reached = tuple((feature[name], placed[name]) for name, _ in constraints.linked)
+            if constraints.bends is not None and np.any(constraints.bends):
+                term = built.compiled.specs.get(group.feature_name)
+                spline = getattr(term, "_basis_spline", term)
+                on = rows.start + np.flatnonzero(constraints.bends)
+                for name in (group.name, *(name for name, _ in constraints.linked)):
+                    if leads_with_line(spline, maps[name]):
+                        block[on, placed[name].start] = 0.0
             terms.append((f"{state.name}:{group.name}", text, at, placed[group.name], reached))
             equal.extend(range(at.start, at.start + constraints.n_equal))
         row += block.shape[0]

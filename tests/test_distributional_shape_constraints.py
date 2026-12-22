@@ -36,6 +36,7 @@ from superglm.distributional.solver.assembly import (
 )
 from superglm.distributional.solver.shape import shape_rows
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+from superglm.features import _shape_rule_rows
 
 INCREASING = Constraint.fit.increasing
 # Pointwise coverage the seeded test demands of a nominal 95% band where a rule holds a fit flat.
@@ -802,4 +803,57 @@ def test_a_line_the_smoothing_leaves_meets_a_curvature_rule(bend, rule):
     # the rows that bind are the cap's two ends, and none of the curvature's
     assert (state.shape_fit.applied, state.shape_fit.n_binding) == (
         (True, 2) if capped else (False, 0)
+    )
+
+
+def _gamma_line(x, y):
+    """The log mean of the best straight line under a constant Gamma scale, from its score alone."""
+    z = (x - x.mean()) / np.ptp(x)
+    A = np.column_stack([np.ones_like(z), z])
+    found = optimize.root(lambda c: A.T @ (y * np.exp(-A @ c) - 1.0), [np.log(y.mean()), 0.0])
+    assert found.success
+    return A @ found.x
+
+
+@pytest.mark.parametrize("bend", [Constraint.fit.convex, Constraint.fit.concave])
+@pytest.mark.parametrize("basis", ["cr", "bs"])
+@pytest.mark.parametrize("spread", [3.0, 4.0])
+def test_a_line_on_knots_far_apart_meets_a_curvature_rule(bend, basis, spread):
+    """On quantile knots of a long-tailed column a row's rounding on the line passes the 1e-10 of
+    its length that a zero row is told by, up to 1e-3 of it."""
+    x = np.exp(spread * np.random.default_rng(3).normal(size=1500))
+    X, noise = (
+        pd.DataFrame({"x": x}),
+        np.random.default_rng(13).permutation(np.tile([0.7, 1.3], 750)),
+    )
+    y = np.exp(0.8 * x / np.ptp(x)) * noise
+    family = GammaLS()
+    ruled = s("x", kind=basis, k=10, knot_strategy="quantile", constraint=bend)
+    fitted = SuperLSS(family, family.mean(ruled), family.scale()).fit_reml(X, y)
+    state = _state(fitted)
+    assert state.solver_result.coefficient_face.component_names == ("mean:x#wiggle",)
+    np.testing.assert_allclose(fitted.predict_link(X)["mean"], _gamma_line(x, y), atol=1e-6)
+    assert (state.shape_fit.applied, state.shape_fit.n_binding) == (False, 0)
+
+
+@pytest.mark.parametrize("spread", [2.0, 4.0])
+@pytest.mark.parametrize("basis", ["cr", "bs", "ps"])
+def test_only_curvature_rows_are_told_as_reading_bends(basis, spread):
+    """However close the knots, a direction row reads their distance, and a cap's a level."""
+    C = Constraint.fit
+    x = np.exp(spread * np.random.default_rng(3).normal(size=1500))
+    middle, end = np.median(x), x.max()
+    pieces = [("convex", x.min(), middle), ("concave", middle, end)]
+    pieces += [("increasing", x.min(), middle), ("increasing", middle, end)]
+    spline = Spline(kind=basis, k=20, knot_strategy="quantile", constraint=C.cap(0.5, 2.0))
+    spline.build(x)
+    knots, degree, domain = spline._knots, spline.degree, (x.min(), end)
+    for at, piece in enumerate(pieces):
+        rows = _shape_rule_rows.shape_rows(
+            knots, degree, [piece], domain=domain, natural_ends=False
+        )[0]
+        told = _shape_rule_rows.with_bends(rows, spline).bends
+        assert len(told) and np.all(told == (at < 2)), piece
+    assert not np.any(
+        _shape_rule_rows.with_bends(spline._build_monotone_constraints_raw(), spline).bends
     )
