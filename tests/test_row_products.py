@@ -125,16 +125,19 @@ def _one_group_at_a_time(dm: DesignMatrix, beta, center):
 def _recorded_threads(monkeypatch, *targets) -> set[int]:
     """The threads that call any of ``(module, name)``, each held until a second one arrives."""
     seen: set[int] = set()
+    lock = threading.Lock()
     together = threading.Barrier(2)
 
     def watch(module, name):
         original = getattr(module, name)
 
         def called(*args, **kwargs):
-            if threading.get_ident() not in seen:
-                seen.add(threading.get_ident())
-                if len(seen) <= 2:
-                    together.wait(timeout=30)
+            ident = threading.get_ident()
+            with lock:
+                first_pair = ident not in seen and len(seen) < 2
+                seen.add(ident)
+            if first_pair:
+                together.wait(timeout=30)
             return original(*args, **kwargs)
 
         called.signatures = getattr(original, "signatures", True)
@@ -435,18 +438,13 @@ def test_a_fit_reads_the_same_on_one_thread_and_on_three(monkeypatch, case):
     row passes shared at all.
     """
     alone, frame = _fitted(case, 1)
-    added: list[int] = []
-    original = products._add_levels
-
-    def counted(rows, levels, codes, first):
-        added.append(threading.get_ident())
-        return original(rows, levels, codes, first)
-
-    counted.signatures = original.signatures
-    monkeypatch.setattr(products, "_add_levels", counted)
-    shared, _ = _fitted(case, 3)
+    # The caller can finish every short block before a helper wakes. Hold the first
+    # thread at the kernel until another thread has claimed a block of its own.
+    with monkeypatch.context() as patch:
+        threads = _recorded_threads(patch, (products, "_add_levels"))
+        shared, _ = _fitted(case, 3)
     assert alone.result.converged and shared.result.converged
-    assert len(set(added)) >= 2
+    assert len(threads) >= 2
     monkeypatch.setattr(_parallel, "ROW_BLOCK", 10**9)
     monkeypatch.setattr(products, "ROW_BLOCK", 10**9)
     unshared, _ = _fitted(case, 3)
