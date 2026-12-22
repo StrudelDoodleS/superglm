@@ -24,7 +24,8 @@ from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.links import Link, LogLink
 
-# The chain rule's row block; rows that fill one block or less stay on the calling thread.
+# The chain rule's row block; rows that fill four blocks or less stay on the calling thread,
+# which reads them in about a millisecond.
 _CHAIN_BLOCK_ROWS = 2**14
 
 
@@ -327,7 +328,7 @@ def transform_natural_derivatives(
             curvature[start:stop],
         )
 
-    if n_observations <= _CHAIN_BLOCK_ROWS:
+    if n_observations <= 4 * _CHAIN_BLOCK_ROWS:
         served = chain(0, n_observations)
     else:
         served = all(

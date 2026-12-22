@@ -29,7 +29,11 @@ from superglm._group_matrix._group_matrix_core import DenseGroupMatrix, Ordinary
 from superglm._parallel import pooled_row_blocks
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import PredictorExecutionPlan
-from superglm.distributional.solver._formation import CurvatureFormation, dense_formation
+from superglm.distributional.solver._formation import (
+    CurvatureFormation,
+    dense_formation,
+    repays_pool,
+)
 from superglm.distributional.solver._joint_tables import JointTablePlan, JointTables
 from superglm.distributional.solver._ordinary_packing import PredictorPanel
 from superglm.distributional.solver.packing import packed_pairs
@@ -44,7 +48,8 @@ _GRAM_MAX_BLOCKS = 64
 # Multiply-adds below which a dense channel stays one general product (under a ms).
 _GRAM_POOL_COST = 1 << 24
 # The row block of a dense predictor's or score's product. Fixed, as the score's rounding
-# follows the cut; rows that fill one block or less take one product on the calling thread.
+# follows the cut; rows that fill one block or less, or a matrix too small to repay the pool,
+# take one product on the calling thread.
 _PRODUCT_BLOCK_ROWS = 2**14
 
 
@@ -209,7 +214,7 @@ def _fill_predictor(out: NDArray, matrix: NDArray, coefficients: NDArray, offset
     def fill(start: int, stop: int) -> None:
         out[start:stop] = np.dot(matrix[start:stop], coefficients) + offset[start:stop]
 
-    if len(out) <= _PRODUCT_BLOCK_ROWS:
+    if len(out) <= _PRODUCT_BLOCK_ROWS or not repays_pool(matrix):
         fill(0, len(out))
     else:
         block_bytes = 8 * _PRODUCT_BLOCK_ROWS
@@ -222,7 +227,7 @@ def _score_product(matrix: NDArray, score: NDArray) -> NDArray[np.float64]:
     def product(start: int, stop: int) -> NDArray:
         return np.dot(matrix[start:stop].T, score[start:stop])
 
-    if len(score) <= _PRODUCT_BLOCK_ROWS:
+    if len(score) <= _PRODUCT_BLOCK_ROWS or not repays_pool(matrix):
         return product(0, len(score))
     return np.add.reduce(pooled_row_blocks(product, len(score), _PRODUCT_BLOCK_ROWS))
 

@@ -120,8 +120,8 @@ class DenseSolverError(RuntimeError):
 
 
 _StopPolicy = Literal["ordinary", "score_only"]
-# The row block of an inverse link the package owns; rows that fill one block or less stay on
-# the calling thread.
+# The row block of an inverse link the package owns; rows that fill two blocks or less stay on
+# the calling thread, which reads them in well under a millisecond.
 _THETA_BLOCK_ROWS = 2**15
 
 
@@ -606,7 +606,7 @@ def _theta_from_eta(context: _SolverContext, eta: NDArray) -> NDArray[np.float64
             theta[start:stop, parameter_index] = values
 
         own = type(link).__module__.partition(".")[0] == "superglm" and compiled_link_eligible(link)
-        if own and n_rows > _THETA_BLOCK_ROWS:
+        if own and n_rows > 2 * _THETA_BLOCK_ROWS:
             block_bytes = 8 * _THETA_BLOCK_ROWS
             pooled_row_blocks(fill, n_rows, _THETA_BLOCK_ROWS, item_bytes=block_bytes)
         else:

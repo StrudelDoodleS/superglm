@@ -1,10 +1,10 @@
 """The dense SuperLSS route's row work, cut into fixed blocks that the fit's pool runs.
 
 A dense fit's predictors, scores, inverse links, chain rule and curvature statistics are
-each read over consecutive row blocks. The cut depends on the row count alone, so a fit is
-the same at every worker count; a design of one block starts no pooled section. Each test
-shrinks the blocks (``small_blocks``) so a few hundred rows span several with a ragged last
-one.
+each read over consecutive row blocks. The cut depends on the design's shape alone, so a fit
+is the same at every worker count; a design too small to repay the threads it would wake
+starts no pooled section. Each test shrinks the blocks (``small_blocks``) so a few hundred
+rows span several with a ragged last one.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ def small_blocks(monkeypatch):
     for module, name in SECTIONS:
         monkeypatch.setattr(module, name, ROWS)
     monkeypatch.setattr(formation_module, "_SQUARE_TILE_ROWS", 24)
+    monkeypatch.setattr(formation_module, "_POOL_ENTRIES", 0)
 
 
 @pytest.fixture
@@ -328,6 +329,29 @@ def test_a_bad_row_in_any_block_is_refused_as_before(small_blocks) -> None:
         _at_workers(4, lambda: solver_module._theta_from_eta(outside, eta))
 
 
+_EVERY_SECTION = ["assembly", "assembly", "solver", "solver", "derivatives", "_formation"]
+
+
+@pytest.mark.parametrize(("n", "opened"), [(20_000, []), (60_000, []), (2**18, _EVERY_SECTION)])
+def test_a_section_opens_only_where_its_rows_repay_the_threads(sections, n, opened) -> None:
+    """At the shipped sizes, for a narrow design of two blocks, of four and of many.
+
+    Handing out a section of tens of microseconds costs more than it saves, and a fit opens
+    hundreds. Mutation check: any section opened past its first block fails a small case.
+    """
+    width = 9
+    layout = _layout_of((slice(0, width), np.zeros(n)))
+    matrices, links = (np.ones((n, width)),), (LogLink(), LogLink())
+    eta = np.zeros((n, 2))
+    assembly_module._evaluate_predictors_from_matrices(layout, np.zeros(width), matrices)
+    assembly_module._score_product(matrices[0], np.ones(n))
+    solver_module._theta_from_eta(SimpleNamespace(links=links), eta)
+    transform_natural_derivatives(_evaluation(np.ones((n, 2)), np.ones((n, 3))), eta, links)
+    formation_module.dense_formation(layout, matrices, np.ones((n, 1)))
+
+    assert [module for module, _ in sections] == opened
+
+
 def _fitted(n_jobs):
     rng = np.random.default_rng(11)
     frame = pd.DataFrame({"a": rng.uniform(0.0, 6.0, N), "g": rng.choice(["u", "v", "w"], N)})
@@ -363,6 +387,7 @@ def test_a_dense_fit_in_blocks_is_the_fit_in_one(monkeypatch, sections) -> None:
 
     for module, name in SECTIONS:
         monkeypatch.setattr(module, name, ROWS)
+    monkeypatch.setattr(formation_module, "_POOL_ENTRIES", 0)
     sections.clear()
     serial, _ = _fitted(1)
     assert {module for module, _ in sections} == {"assembly", "derivatives", "solver", "_formation"}

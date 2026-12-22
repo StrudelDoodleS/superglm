@@ -67,6 +67,9 @@ _U = 2.0**-53
 # pooled block of the dense route. Both fixed, as the sums' rounding follows the cut.
 _SQUARE_TILE_ROWS = 2**11
 _SQUARE_BLOCK_ROWS = 2**15
+# The entries of a dense matrix up to which one thread reads it in well under a millisecond,
+# where a pooled section saves little or nothing over waking its threads.
+_POOL_ENTRIES = 2**21
 
 
 def gamma(count: float) -> float:
@@ -126,6 +129,11 @@ def _bin_sums(index: NDArray, values: NDArray, length: int) -> NDArray:
     for column in range(values.shape[1]):
         sums[:, column] = np.bincount(index, weights=values[:, column], minlength=length)
     return sums
+
+
+def repays_pool(matrix: NDArray) -> bool:
+    """Whether one pass over a dense matrix is long enough to repay waking the pool's threads."""
+    return matrix.size > _POOL_ENTRIES
 
 
 def _weighted_squares(rows, weights: NDArray) -> NDArray:
@@ -638,10 +646,14 @@ def dense_formation(
         def squares(start: int, stop: int) -> NDArray:
             return _weighted_squares(matrix[start:stop], weights[start:stop])
 
-        tile_bytes = 8 * _SQUARE_TILE_ROWS * matrix.shape[1]
-        majorant[state.coefficient_slice] = np.add.reduce(
-            pooled_row_blocks(squares, len(matrix), _SQUARE_BLOCK_ROWS, item_bytes=tile_bytes)
-        )
+        if repays_pool(matrix):
+            tile_bytes = 8 * _SQUARE_TILE_ROWS * matrix.shape[1]
+            total = np.add.reduce(
+                pooled_row_blocks(squares, len(matrix), _SQUARE_BLOCK_ROWS, item_bytes=tile_bytes)
+            )
+        else:
+            total = squares(0, len(matrix))
+        majorant[state.coefficient_slice] = total
     majorant.setflags(write=False)
     return CurvatureFormation(
         rows=int(channels.shape[0]),
@@ -660,4 +672,5 @@ __all__ = [
     "channel_weights",
     "dense_formation",
     "gamma",
+    "repays_pool",
 ]
