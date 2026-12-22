@@ -2,11 +2,13 @@
 /**
  * What explains a risk on the Explain tab: a walk to the selected risk, one feature at a time. It
  * starts at risk A, the first risk held, or at the reference risk when risk A is the one selected.
- * A step is how far its feature alone moves a parameter's link predictor, read as the multiplier
- * that puts on the parameter ("×"), or, where the parameter's terms are shown as added amounts,
- * as the amount added on its link scale ("+"). What the features add only together, through the
- * model's interactions, is a step of its own. The values at the start and the end are the
- * server's natural parameters (`natural`), never a link inverted here.
+ * A step is how far its feature alone moves a parameter's link predictor, read as the parameter's
+ * terms are shown. A relativity is a multiplier ("×"): of the parameter on a log link, of its part
+ * above the floor on a log link with one, of the odds on a logit, and of 1/theta where the
+ * overdispersion is shown. On any other link, a bounded one included, it is the amount added on
+ * the link scale ("+"), and no multiplier of the parameter. What the features add only together,
+ * through the model's interactions, is a step of its own. The values at the start and the end are
+ * the server's natural parameters (`natural`), never a link inverted here.
  *
  * `driversModel` is pure and holds every number the walk shows; `renderDrivers` draws it.
  */
@@ -58,8 +60,8 @@ const MIN_SHARE = 0.25;
 export const shownValue = (value) =>
   typeof value === "number" ? String(Number(value.toPrecision(4))) : value;
 
-/** @param {number} move */
-const times = (move) => `×${fmtSignificant(Math.exp(move), 3)}`;
+/** A multiplier past float64 has no figure. @param {number} move */
+const times = (move) => (Math.exp(move) < Infinity ? `×${fmtSignificant(Math.exp(move), 3)}` : BLANK);
 /** @param {number} move */
 const plus = (move) => `${move < 0 ? "−" : "+"}${fmtSignificant(Math.abs(move), 3)}`;
 

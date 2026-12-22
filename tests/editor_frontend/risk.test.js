@@ -713,6 +713,53 @@ test("an off-path count family draws its tabulated bars", () => {
   assert.match(String(model.undrawnNote), /^Not drawn: risk B\. .* Choose values nearer the training data\.$/);
 });
 
+test("a negative binomial risk whose parameters cannot be formed is left out, and the others are drawn", (t) => {
+  // Risk B's mean is exp(1000), past float64: the server sends null for its values and its moments.
+  const none = { natural: { fitted: null, edited: null }, moments: { fitted: null, edited: null } };
+  const given = countsReply({ second: [1000, LN2] });
+  const near = { ...given.risks[0], id: /** @type {const} */ ("a") };
+  const far = { ...given.risks[1], ...none, id: /** @type {const} */ ("b") };
+  const alone = tableCells(riskModel({ ...given, risks: [near] }, LINE)).A;
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  const nothing = () => {};
+  const handlers = {
+    onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
+    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+  };
+  for (const risks of [[near, far], [far, near]]) {
+    for (const selected of /** @type {const} */ (["a", "b"])) {
+      const root = /** @type {any} */ (dom.document.createElement("div"));
+      riskPanel.renderRiskPanel(root, {
+        reply: { ...given, risks }, loading: false, message: null, retry: false,
+        profiles: { risks: risks.map(({ id, values }) => ({ id, values })), selected }, line: LINE, width: 700, height: 420,
+      }, handlers);
+      assert.equal(root.querySelector(".risk-main").hidden, false);
+      const bars = root.querySelectorAll(".risk-count-bar");
+      assert.deepEqual([...new Set(bars.map((/** @type {any} */ bar) => bar.dataset.risk))], ["a"]);
+      const rows = root.querySelectorAll(".risk-table tr").map((/** @type {any} */ row) => row.children.map((/** @type {any} */ cell) => cell.textContent));
+      const row = (/** @type {string} */ label) => rows.find((/** @type {string[]} */ cells) => cells[0] === label).slice(1);
+      assert.deepEqual(row("A"), Object.values(alone));
+      assert.deepEqual(row("B"), Object.values(alone).map(() => "—"));
+      const hint = root.querySelector(".risk-linebar").nextSibling;
+      assert.match(hint.textContent, /^Not drawn: risk B\. .* Choose values nearer the training data\.$/);
+      // Its step of the walk, a multiplier of exp(1003), has no figure either.
+      assert.ok(!shownWords(root).includes("×"), selected);
+    }
+  }
+
+  // An edit that loses a risk is read beside the original; one that regains it has none to read.
+  const lost = countsReply({ edited: [1000, LN2] });
+  Object.assign(lost.risks[0], { natural: { ...lost.risks[0].natural, edited: null } });
+  const model = riskModel(lost, LINE);
+  assert.deepEqual(Object.values(tableCells(model)["A, original"]), Object.values(alone));
+  assert.match(String(model.undrawnNote), /Undo the last edit or make it smaller\.$/);
+  Object.assign(lost.risks[0], { natural: { fitted: null, edited: [Math.exp(-3), 2] }, eta: { fitted: [1000, LN2], edited: [-3, LN2] } });
+  const regained = riskModel(lost, LINE);
+  assert.deepEqual([regained.counts?.[0].original, regained.undrawnNote], [null, null]);
+  assert.deepEqual(tableCells(regained).A, alone);
+});
+
 test("a theta the walk names as itself heads its column as itself", () => {
   // On a floored link the figure is theta, 2, and not the overdispersion 1/theta, 0.5.
   const base = countsReply();
@@ -743,7 +790,7 @@ test("a risk with no distribution leaves a dash in each cell and one note, and t
   });
   const [first, second] = given.risks;
   Object.assign(first, { id: "a" });
-  // The same predictors, so the walk between the two draws no bar, which this DOM cannot style.
+  // The same predictors, so the walk between the two draws no bar.
   Object.assign(second, { id: "b", eta: first.eta, effects: first.effects });
   const alone = riskModel({ ...given, risks: [given.risks[0]] }, LINE);
   const model = riskModel(given, LINE, "b");

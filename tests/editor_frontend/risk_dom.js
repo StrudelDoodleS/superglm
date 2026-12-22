@@ -44,6 +44,7 @@ export class FakeElement extends FakeNode {
     this.tagName = tag.toLowerCase();
     this.attrs = new Map();
     this.listeners = new Map();
+    this.style = {};
     const element = this;
     this.classList = {
       add: (...names) => names.forEach((name) => element.classList.toggle(name, true)),

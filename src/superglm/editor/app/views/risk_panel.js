@@ -189,13 +189,13 @@ function amountLaws(reply, inputs, risk) {
 
 /**
  * A risk's count law under one model: the negative binomial's from its predictors where the reply
- * names the family, else read from its count table; null where the table is missing or empty, as
- * for a risk whose parameters cannot be formed.
+ * names the family, else read from its count table; null for a risk whose parameters cannot be
+ * formed, which has no natural values, and where the table is missing or empty.
  * @param {RiskResponse} reply @param {RiskRow} risk @param {"fitted" | "edited"} which
  * @returns {CountLaw | null}
  */
 function countLawOf(reply, risk, which) {
-  if (reply.family !== null) return countLaw(reply, risk.eta[which]);
+  if (reply.family !== null) return risk.natural[which] && countLaw(reply, risk.eta[which]);
   const moved = !sameEta(risk.eta.edited, risk.eta.fitted);
   const table = /** @type {CountTable | null | undefined} */ (which === "edited" && moved ? risk.law?.edited : risk.law?.fitted);
   return table && table.pmf.length ? tabulatedCountLaw(table, risk.moments[which]?.mean ?? null) : null;
