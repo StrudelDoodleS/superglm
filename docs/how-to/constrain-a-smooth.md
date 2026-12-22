@@ -728,6 +728,9 @@ the refit if the unconstrained fit already satisfies every rule).
 - The curve satisfies every rule everywhere on the fitted range.
 - Where smoothing left a straight line and the rules need a bend, as two anchors
   can, the term takes the least bend that meets them and the data choose the rest.
+- A P-spline (`kind="ps"`) smoothed to its limit bends very slightly at its two
+  ends. Under a convex or concave rule the refit uses the straight line itself,
+  so that such a term keeps its slope.
 - Standard errors, bands and posterior draws use the unconstrained covariance
   at the same smoothing, centred on the ruled curve (see
   [What the intervals of a ruled term mean](#what-the-intervals-of-a-ruled-term-mean)).

@@ -27,6 +27,7 @@ from superglm.distributional.model import DenseDistributionalModel
 from superglm.distributional.results.fit import DistributionalFitResult
 from superglm.distributional.results.iteration import DistributionalEFSIteration
 from superglm.distributional.results.shape import (
+    ShapeFace,
     ShapeFit,
     ShapeRepairRecord,
     shape_repair_sentence,
@@ -1229,12 +1230,14 @@ def _exact_face_effect(
 
 def _bent(context: _LSSDiagnosticContext, component: PenaltyComponent) -> bool:
     """Whether shape rules bend a term that infinite smoothing left straight (``solver/shape.py``)."""
-    base = getattr(context.terminal_fit.coefficient_face, "base", None)
-    if base is None:
+    face = context.terminal_fit.coefficient_face
+    if not isinstance(face, ShapeFace) or face.base is None:
         return False
+    # With no row binding, the face is itself the smoothing's, on a P-spline's straight line.
+    smoothed = face if face.constraint_rank == face.base.constraint_rank else face.base
     block = component.group_sl
     beta = np.asarray(context.terminal_fit.coefficients, dtype=np.float64)[block]
-    bend = np.asarray(base.constraint_matrix, dtype=np.float64)[block, block] @ beta
+    bend = np.asarray(smoothed.constraint_matrix, dtype=np.float64)[block, block] @ beta
     return bool(np.linalg.norm(bend) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(beta))
 
 

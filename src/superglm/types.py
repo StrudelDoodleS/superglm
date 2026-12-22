@@ -42,12 +42,17 @@ class LinearConstraintSet:
     n_equal : int
         How many of the first rows are equalities: pairs of a row and its
         opposite, bounded by zero.
+    bends : NDArray, optional
+        The rows that only a bend moves, True where a row is zero on every
+        straight line of the carrying group's spline
+        (``_shape_rule_rows.reads_only_bends``). ``None`` where no term says.
     """
 
     A: NDArray
     b: NDArray
     linked: tuple[tuple[str, NDArray], ...] = ()
     n_equal: int = 0
+    bends: NDArray | None = None
 
     @property
     def n_constraints(self) -> int:

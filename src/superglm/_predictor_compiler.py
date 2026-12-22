@@ -26,6 +26,7 @@ from superglm._warn import feature_build_messages, warn_caller
 from superglm.features._change_point_rows import stretch_at, stretches_to_find
 from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
+from superglm.features._shape_rule_rows import with_bends
 from superglm.features._spline_build import finish_penalties, qp_geometry, shape_engine
 from superglm.features._spline_penalties import structural_penalty_ranks
 from superglm.features._spline_runtime import bin_knots
@@ -614,7 +615,7 @@ def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: 
             f"cannot build QP constraints for feature {name!r}: "
             "its raw constraint geometry is unavailable"
         )
-    raw_constraints = of_term(raw_builder(), name)
+    raw_constraints = with_bends(of_term(raw_builder(), name), spec)
     constraints = raw_constraints if r_inv is None else raw_constraints.compose(r_inv)
     if constraints.n_params != n_cols:
         raise RuntimeError(
