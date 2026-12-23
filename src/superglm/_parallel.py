@@ -35,6 +35,8 @@ from a task already on a pool's thread.  The TSQR leaves and the lookup tables'
 sweeps start an executor each time, sized by :func:`pool_workers`.  The SuperLSS
 kernels were numba ``prange`` loops, so
 numba's thread count also caps them (:func:`section_threads`).
+A GLM's compiled row passes (``_family_rows``) run on :func:`pooled_for` too, on
+at most four threads.
 """
 
 from __future__ import annotations

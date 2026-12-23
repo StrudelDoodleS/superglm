@@ -489,6 +489,7 @@ class _IRLSDirectCurvaturePolicy:
     __slots__ = (
         "observed stagnation_newton_available weighted_gram_reuse _latch _family _link _y _weights"
         " _concave_newton_available guards_held_rows _held_rows_flat newton_self_concordance"
+        " _trial_rows"
     ).split()
 
     def __init__(
@@ -565,6 +566,8 @@ class _IRLSDirectCurvaturePolicy:
         self.weighted_gram_reuse = constant_weights and not use_structured and not observed
         self._latch = latch
         self._family, self._link, self._y, self._weights = family, link, y, weights
+        # The last trial's mean, predictor and observed rows (``observed_rows_invalid``).
+        self._trial_rows: tuple[NDArray, NDArray, CoefficientWorkingRows] | None = None
         # Newton steps a fit on the likelihood's own rows may take (``newton_on_likelihood_rows``)
         self._concave_newton_available = bool(
             use_observed_newton
@@ -657,7 +660,14 @@ class _IRLSDirectCurvaturePolicy:
         return on_side & (self._weights > 0.0)
 
     def working_rows(self, mu: NDArray, eta: NDArray) -> CoefficientWorkingRows:
-        """The iterate's working rows in the current curvature (``coefficient_working_rows``)."""
+        """The iterate's working rows in the current curvature (``coefficient_working_rows``).
+
+        An iterate that is the last trial takes the rows its acceptance was tested
+        on: a state's arrays are frozen, so the same arrays are the same rows.
+        """
+        trial, self._trial_rows = self._trial_rows, None
+        if self.observed and trial is not None and trial[0] is mu and trial[1] is eta:
+            return trial[2]
         return coefficient_working_rows(
             distribution=self._family,
             link=self._link,
@@ -685,6 +695,7 @@ class _IRLSDirectCurvaturePolicy:
             sample_weight=self._weights,
             prefer_observed=True,
         )
+        self._trial_rows = candidate.mu, candidate.eta, rows
         return rows.rejection_reason is not None
 
     def newton_on_likelihood_rows(self) -> None:

@@ -10,6 +10,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
+from superglm._family_rows import fisher_rows, observed_rows
 from superglm.distributions import (
     _VARIANCE_FLOOR,
     Binomial,
@@ -669,6 +670,12 @@ def coefficient_working_rows(
     eta = np.asarray(eta, dtype=np.float64)
     sample_weight = np.asarray(sample_weight, dtype=np.float64)
     if not prefer_observed or not pair_of(distribution, link).observed_rows_concave:
+        compiled = fisher_rows(distribution, link, y, mu, eta, sample_weight)
+        if compiled is not None:
+            weights, response = compiled
+            return CoefficientWorkingRows(
+                weights=weights, response=response, curvature_source="fisher"
+            )
         return _fisher_rows(
             distribution=distribution,
             link=link,
@@ -678,26 +685,29 @@ def coefficient_working_rows(
             sample_weight=sample_weight,
         )
 
-    active = sample_weight > 0.0
-    if type(distribution) is Tweedie and type(link) is LogLink:
-        observed_weights, response = _tweedie_log_observed_rows(
-            distribution.p, y=y, mu=mu, eta=eta, sample_weight=sample_weight
-        )
-    elif type(distribution) is Gamma and type(link) is LogLink:
-        observed_weights, response = _gamma_log_observed_rows(
-            y=y, mu=mu, eta=eta, sample_weight=sample_weight, active=active
-        )
+    compiled_observed = observed_rows(distribution, link, y, mu, eta, sample_weight)
+    if compiled_observed is not None:
+        observed_weights, response, finite = compiled_observed
     else:
-        observed_weights, response = _concave_observed_rows(
-            distribution, link, y=y, mu=mu, eta=eta, sample_weight=sample_weight
+        if type(distribution) is Tweedie and type(link) is LogLink:
+            observed_weights, response = _tweedie_log_observed_rows(
+                distribution.p, y=y, mu=mu, eta=eta, sample_weight=sample_weight
+            )
+        elif type(distribution) is Gamma and type(link) is LogLink:
+            observed_weights, response = _gamma_log_observed_rows(
+                y=y, mu=mu, eta=eta, sample_weight=sample_weight, active=sample_weight > 0.0
+            )
+        else:
+            observed_weights, response = _concave_observed_rows(
+                distribution, link, y=y, mu=mu, eta=eta, sample_weight=sample_weight
+            )
+        with np.errstate(over="ignore", invalid="ignore"):
+            total_observed_weight = float(np.sum(observed_weights, dtype=np.float64))
+        finite = bool(
+            np.all(np.isfinite(observed_weights))
+            and np.all(np.isfinite(response))
+            and np.isfinite(total_observed_weight)
         )
-    with np.errstate(over="ignore", invalid="ignore"):
-        total_observed_weight = float(np.sum(observed_weights, dtype=np.float64))
-    finite = bool(
-        np.all(np.isfinite(observed_weights))
-        and np.all(np.isfinite(response))
-        and np.isfinite(total_observed_weight)
-    )
     return CoefficientWorkingRows(
         weights=observed_weights,
         response=response,
