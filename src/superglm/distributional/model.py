@@ -899,6 +899,37 @@ class DenseDistributionalModel:
         values = self.family.default_prediction(theta)
         return _readonly_default_prediction(np.asarray(values, dtype=np.float64), outside.any(1))
 
+    def _on_predicted_laws(
+        self,
+        X: FrameLike | EagerFrame,
+        offsets: Mapping[str, NDArray] | None,
+        values: NDArray | float,
+        evaluate: Callable[[NDArray, NDArray, NDArray[np.intp] | None], NDArray],
+    ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        """Return ``evaluate`` on rows with a distribution and a boolean mask of rows without one.
+
+        Calls ``evaluate(values, theta, positions)`` on rows that have a distribution, leaving
+        skipped rows as NaN. A row has no distribution when a linear predictor leaves its link's
+        domain or when the family's ``has_law`` rejects its combined parameters; each cause emits
+        one warning. ``positions`` gives the evaluated rows' indices in ``X``, or ``None`` when
+        all rows are passed to ``evaluate``.
+        """
+        theta, outside = self._predicted_parameters(X, offsets)
+        amounts = np.broadcast_to(np.asarray(values, dtype=np.float64), (len(theta),))
+        missing = outside.any(axis=1)
+        has_law = getattr(self.family, "has_law", None)
+        lawful = None if has_law is None else has_law(theta)
+        if lawful is None or np.all(lawful):
+            return np.asarray(evaluate(amounts, theta, None), dtype=np.float64), missing
+        from superglm.model.base import warn_no_law
+
+        warn_no_law(~lawful & ~missing, self.family.no_law_reason)
+        result = np.full(len(theta), np.nan)
+        rows = np.flatnonzero(lawful)
+        if rows.size:
+            result[rows] = evaluate(amounts[rows], theta[rows], rows)
+        return result, missing | ~lawful
+
     def _distribution_function_family(self) -> DistributionFunctionFamily:
         if not isinstance(self.family, DistributionFunctionFamily):
             raise NotImplementedError(
@@ -916,9 +947,9 @@ class DenseDistributionalModel:
         """Return ``P(Y <= y)`` per row from the fitted natural parameters."""
         require_scalar_response(self.family, "CDF")
         family = self._distribution_function_family()
-        theta, outside = self._predicted_parameters(X, offsets)
-        values = np.broadcast_to(np.asarray(y, dtype=np.float64), (len(theta),))
-        return _readonly(np.asarray(family.cdf(values, theta), dtype=np.float64), outside.any(1))
+        return _readonly(
+            *self._on_predicted_laws(X, offsets, y, lambda at, theta, _: family.cdf(at, theta))
+        )
 
     def predict_pdf(
         self,
@@ -931,9 +962,11 @@ class DenseDistributionalModel:
         from superglm.distributional.row_law import require_row_law, row_density
 
         require_row_law(self.family, "predict_pdf")
-        theta, outside = self._predicted_parameters(X, offsets)
-        values = np.broadcast_to(np.asarray(y, dtype=np.float64), (len(theta),))
-        return _readonly_default_prediction(row_density(self.family, values, theta), outside.any(1))
+
+        def density(at: NDArray, theta: NDArray, positions: NDArray[np.intp] | None) -> NDArray:
+            return row_density(self.family, at, theta, positions=positions)
+
+        return _readonly_default_prediction(*self._on_predicted_laws(X, offsets, y, density))
 
     def predict_mean_excess(
         self,
@@ -946,11 +979,11 @@ class DenseDistributionalModel:
         from superglm.distributional.row_law import require_row_law, row_mean_excess
 
         require_row_law(self.family, "predict_mean_excess", mean_excess=True)
-        theta, outside = self._predicted_parameters(X, offsets)
-        values = np.broadcast_to(np.asarray(v, dtype=np.float64), (len(theta),))
-        return _readonly_default_prediction(
-            row_mean_excess(self.family, values, theta), outside.any(1)
-        )
+
+        def excess(at: NDArray, theta: NDArray, positions: NDArray[np.intp] | None) -> NDArray:
+            return row_mean_excess(self.family, at, theta, positions=positions)
+
+        return _readonly_default_prediction(*self._on_predicted_laws(X, offsets, v, excess))
 
     def predict_quantile(
         self,
@@ -962,10 +995,9 @@ class DenseDistributionalModel:
         """Return the ``p``-quantile per row from the fitted natural parameters."""
         require_scalar_response(self.family, "quantile")
         family = self._distribution_function_family()
-        theta, outside = self._predicted_parameters(X, offsets)
-        probabilities = np.broadcast_to(np.asarray(p, dtype=np.float64), (len(theta),))
-        quantiles = np.asarray(family.quantile(probabilities, theta), dtype=np.float64)
-        return _readonly(quantiles, outside.any(1))
+        return _readonly(
+            *self._on_predicted_laws(X, offsets, p, lambda at, theta, _: family.quantile(at, theta))
+        )
 
 
 def _clone_predictor_templates(predictors: Sequence[Predictor]) -> tuple[Predictor, ...]:

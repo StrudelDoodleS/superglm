@@ -1099,6 +1099,21 @@ def warn_no_value(
     )
 
 
+def warn_no_law(rows: NDArray[np.bool_], reason: str) -> None:
+    """Emit a warning for ``SuperLSS`` prediction rows whose parameters define no distribution.
+
+    ``reason`` is the family's explanation appended to the message. Silent when
+    ``no_mean_warning_quiet`` is active or when ``rows`` marks no row.
+    """
+    positions = np.flatnonzero(rows)
+    if _NO_MEAN_WARNING_QUIET.get() or not positions.size:
+        return
+    warn_caller(
+        f"{positions.size} of {rows.size} rows have no predicted distribution, so they read NaN "
+        f"(row positions {_shown_positions(positions)}). {reason}"
+    )
+
+
 def predict_priced(
     model, X: EagerFrame | FrameLike, offset: NDArray | None, weights=None, what: str | None = None
 ) -> NDArray:
