@@ -2373,6 +2373,86 @@ def mean_space_first_halving(
     return depth
 
 
+def newton_model_decrease(
+    working_weights: NDArray,
+    committed: _IRLSState,
+    proposal: _IRLSState,
+    penalty_matvec: Callable[[NDArray], NDArray],
+) -> float:
+    """Return the penalised-deviance decrease the quadratic model predicts for the full step.
+
+    Evaluates ``Q(eta) - Q(eta_prop)`` for ``Q = sum W (z - eta)^2 + beta' S beta``,
+    the working least squares minimised by the step, where ``working_weights`` is
+    the iteration's ``W`` and ``penalty_matvec`` multiplies by the smoothing penalty
+    matrix ``S``. That equals half the squared Newton decrement of the deviance,
+    ``sum W s^2 + d' S d`` for predictor move ``s`` and coefficient move ``d``, or
+    ``inf`` if it exceeds float64's range.
+    """
+    # The minimiser's identity sums non-negative terms; the difference of the two
+    # quadratics cancels where rows past the guard carry large opposed responses.
+    step = proposal.eta_unclipped - committed.eta_unclipped
+    move = proposal.beta - committed.beta
+    with np.errstate(over="ignore", invalid="ignore"):
+        return float(np.sum(working_weights * step * step)) + float(move @ penalty_matvec(move))
+
+
+def damped_newton_step(
+    constant: float | None,
+    weights: NDArray,
+    working_weights: NDArray,
+    committed: _IRLSState,
+    proposal: _IRLSState,
+    penalty_matvec: Callable[[NDArray], NDArray],
+) -> tuple[float, float] | None:
+    """Return a Newton step's damped fraction and proved deviance decrease, or ``None``.
+
+    Sun & Tran-Dinh (2019, Math. Program. 178(1), Theorem 2 for order 2):
+    with ``|l_i'''| <= M |l_i''|`` on every row, the fraction ``ln(1 + b) / b``
+    of the Newton step, where ``b`` is ``M`` times the largest predictor move,
+    lowers the half-deviance objective by at least
+    ``lambda^2 ((1 + b) ln(1 + b) - b) / b^2``, where ``lambda^2`` is its
+    squared Newton decrement, because the row bound keeps the Hessian within
+    ``e^b`` along the step. The returned fraction is the largest at which no
+    positive-weight row's guarded predictor moves past ``ln(1 + b) / M``, with
+    ``b`` measured from the guarded start: that equals ``ln(1 + b) / b`` when
+    no row is past the guard, and a row past the guard changes the deviance
+    only once back inside.
+
+    ``constant`` is ``M`` or ``None`` (``FamilyLinkPair.newton_self_concordance``),
+    ``weights`` are the prior weights, ``working_weights`` the iteration's
+    working weights ``W``, and ``penalty_matvec`` multiplies by the smoothing
+    penalty matrix. Returns ``None`` when ``constant`` is ``None``, when the
+    move is not finite (which the search then refuses), when ``b <= 1``
+    (the row bound then proves the full step itself lowers the half-deviance
+    by at least ``(3 - e) lambda^2``, leaving nothing to compare), or when
+    the damped fraction is not below 1.
+    """
+    if constant is None:
+        return None
+    rows = weights > 0.0
+    start, guarded = committed.eta_unclipped[rows], committed.eta[rows]
+    target = proposal.eta_unclipped[rows]
+    move = constant * float(np.max(np.abs(target - guarded), initial=0.0))
+    # With b <= 1 the row bound already proves the full step lowers the half-deviance
+    # objective by at least (3 - e) times the squared Newton decrement.
+    if move <= 1.0 or not math.isfinite(move):
+        return None
+    reach = math.log1p(move) / constant
+    # the rows whose guarded predictor the full step moves further than ``reach``
+    far = np.abs(proposal.eta[rows] - guarded) > reach
+    if not np.any(far):
+        return None
+    with np.errstate(divide="ignore"):
+        fraction = float(
+            np.min((np.abs(start - guarded)[far] + reach) / np.abs(target - start)[far])
+        )
+    if not fraction < 1.0:
+        return None
+    gain = (1.0 + move) * math.log1p(move) - move
+    decrease = newton_model_decrease(working_weights, committed, proposal, penalty_matvec)
+    return fraction, 2.0 * decrease * gain / (move * move)
+
+
 def _select_irls_trial(
     *,
     committed: _IRLSState,

@@ -2201,6 +2201,92 @@ class TestDirectSolverBasic:
             np.abs(step), 10 * 1e-10 * np.maximum(1.0, np.abs(coefficients))
         )
 
+    @pytest.mark.parametrize("route", ["plain", "exact", "binned", "selection"])
+    def test_a_yes_no_fit_reaches_a_small_group_the_start_gets_wrong(self, route):
+        """A binomial logit fit reaches a rare category whose outcomes oppose the starting rate.
+
+        Nine rows in one category hold one positive and eight negatives beside a 99% positive rate
+        elsewhere. From the common start, the full Newton step for that category's coefficient
+        overshoots into the flat clipped region where deviance comparisons hide the harm; damping
+        keeps every step a descent so the fit converges across all four solver routes and matches
+        the unpenalised category's actual total at the mode. Mutation: remove
+        ``(Binomial, LogitLink)`` from ``_NEWTON_SELF_CONCORDANCE``.
+        """
+        rng = np.random.default_rng(1)
+        n, small = 4000, slice(0, 9)
+        x, g = rng.uniform(0, 1, n), rng.choice(list("abcde"), n).astype(object)
+        g[small] = "rare"
+        eta = 4.5 + 3 * (x - 0.5) + np.where(g == "b", 1.0, 0) - np.where(g == "c", 1.0, 0)
+        y = (rng.random(n) < 1 / (1 + np.exp(-eta))).astype(float)
+        y[small] = np.r_[1.0, np.zeros(8)]
+        frame = pd.DataFrame({"x": x, "g": g.astype(str)})
+        model = SuperGLM(
+            family="binomial",
+            features={"x": Spline(k=8), "g": Categorical()},
+            selection_penalty=1e-4 if route == "selection" else 0.0,
+            discrete=route == "binned",
+        )
+        if route in ("plain", "selection"):
+            converged = model.fit(frame, y).result.converged
+        else:
+            converged = model.fit_reml(frame, y).reml_diagnostics()["converged"]
+        predicted = model.predict(frame)
+        assert converged
+        assert predicted.mean() == pytest.approx(y.mean(), abs=1e-6)
+        assert predicted[small].sum() == pytest.approx(1.0, abs=0.01)
+
+    def test_a_damped_logit_step_lowers_the_deviance_by_what_it_proves(self):
+        """The damped logit Newton bound with ``M = 1`` holds on random binomial problems.
+
+        Checks Sun & Tran-Dinh (2019, Theorem 2): a damped step lowers the deviance by at least
+        the promised amount, and a full step whose largest predictor move is at most 1 returns
+        ``None`` and lowers the deviance by at least ``2 * (3 - e)`` times the squared Newton
+        decrement (``(3 - e)`` in half-deviance units).
+        """
+        from superglm.distributions import Binomial
+        from superglm.links import LogitLink
+        from superglm.solvers.irls_state import _evaluate_irls_state, damped_newton_step
+
+        rng = np.random.default_rng(0)
+        damped, full = 0, 0
+        for trial in range(80):
+            n = 40
+            X = np.column_stack([np.ones(n), rng.normal(size=n)])
+            # half the outcomes are drawn at the start itself, so their step is short
+            start = rng.normal(size=2) * (3.0 if trial % 2 else 0.2)
+            chance = rng.uniform(0.05, 0.95) if trial % 2 else 1 / (1 + np.exp(-X @ start))
+            y = (rng.random(n) < chance).astype(float)
+            dm = DesignMatrix([DenseGroupMatrix(X[:, 1:])], n=n, p=1)
+
+            def state(coefficients):
+                return _evaluate_irls_state(
+                    dm,
+                    y,
+                    np.ones(n),
+                    Binomial(),
+                    LogitLink(),
+                    np.zeros(n),
+                    coefficients[1:],
+                    float(coefficients[0]),
+                )
+
+            mu = 1 / (1 + np.exp(-X @ start))
+            W = mu * (1 - mu)
+            step = np.linalg.solve(X.T @ (W[:, None] * X), X.T @ (y - mu))
+            here, there = state(start), state(start + step)
+            decrement = float(np.sum(W * (X @ step) ** 2))
+            choice = damped_newton_step(1.0, np.ones(n), W, here, there, np.zeros_like)
+            if np.max(np.abs(X @ step)) <= 1.0:
+                assert choice is None
+                full += 1
+                promised, end = 2 * (3 - np.e) * decrement, there
+            else:
+                assert choice is not None
+                damped += 1
+                promised, end = choice[1], state(start + choice[0] * step)
+            assert here.deviance - end.deviance >= promised * (1 - 1e-9) - 1e-10
+        assert damped >= 10 and full >= 10
+
     def test_a_stop_on_a_guard_pinned_state_needs_the_newton_decrement(self, monkeypatch):
         """A deviance stop where the guard pins every row is not convergence.
 

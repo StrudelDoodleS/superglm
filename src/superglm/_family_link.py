@@ -78,7 +78,7 @@ _CONCAVE_OBSERVED_ROWS = _OBSERVED_NEWTON | {
     (Binomial, CloglogLink),
 }
 # ``M`` with ``|l'''| <= M |l''|`` on every row (``FamilyLinkPair.newton_self_concordance``)
-_NEWTON_SELF_CONCORDANCE = {(NegativeBinomial, LogLink): 1.0}
+_NEWTON_SELF_CONCORDANCE = {(NegativeBinomial, LogLink): 1.0, (Binomial, LogitLink): 1.0}
 _PRESOLVE = frozenset(
     {
         (Poisson, LogLink),
@@ -327,20 +327,30 @@ class FamilyLinkPair:
 
     @property
     def newton_self_concordance(self) -> float | None:
-        """``M`` with ``|l'''| <= M |l''|`` for every row in ``eta``, where Newton steps are damped by it.
+        """Return ``M`` with ``|l'''| <= M |l''|`` per row in ``eta``, or ``None`` if undamped.
 
-        Such a row is generalized self-concordant of order 2 (Sun & Tran-Dinh
-        2019, Math. Program. 178(1), Definition 1), and the damped step
+        Such a row is generalised self-concordant of order 2 (Sun & Tran-Dinh
+        2019, Math. Program. 178(1), Definition 1), so the damped fraction
         ``ln(1 + b) / b`` of the Newton step, with ``b`` its largest predictor
-        move times ``M``, decreases the objective from any start and tends to
-        the full step at the solution (their Theorem 2).  NB2/log:
-        ``l''' = l'' (theta - mu) / (theta + mu)``, so ``M = 1``.  Declared where
-        the full step is unsafe: NB2's observed information is
-        ``(y + theta) / (mu + theta)`` times Fisher's, which vanishes as ``mu``
-        passes ``y + theta``, so one full step can cross the predictor range.
+        move times ``M``, lowers the objective from any start and tends to the
+        full step at the solution (their Theorem 2).
+
+        Declared with ``M = 1`` where a full step is unsafe:
+
+        - ``(NegativeBinomial, LogLink)``: ``l''' = l'' (theta - mu) / (theta + mu)``,
+          so ``|l'''| <= |l''|``. Its observed information is
+          ``(y + theta) / (mu + theta)`` times Fisher's, which vanishes as ``mu``
+          passes ``y + theta``, so one full step can cross the predictor range.
+        - ``(Binomial, LogitLink)``: ``l''' = l'' (1 - 2 mu)``, so
+          ``|l'''| <= |l''|``. Its information ``mu (1 - mu)`` vanishes as ``mu``
+          nears 0 or 1, so a group of rows whose outcomes mostly oppose the
+          current prediction gets an enormous full Newton step; past the
+          predictor guard the deviance is flat, so comparing deviances cannot
+          detect that the step was bad.
+
         The other concave pairs' observed rows stay within a fixed factor of
-        Fisher's (Tweedie/log ``2 - p``, probit 0.84, cloglog 1/2), and take full
-        steps.
+        Fisher's (Tweedie/log ``2 - p``, probit 0.84, cloglog 1/2), and take
+        full steps.
         """
         return _NEWTON_SELF_CONCORDANCE.get(self._exact)
 

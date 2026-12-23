@@ -65,6 +65,7 @@ from superglm.solvers.irls_state import (
     _select_irls_trial,
     _stable_penalized_deviance_delta,
     boundary_disclosure_detail,
+    damped_newton_step,
     interior_start,
     interior_start_intercept,
     mean_space_boundary_rows,
@@ -1854,6 +1855,18 @@ def _fit_pirls_inner(
             # each active domain is convex: halving from a state inside it stays inside
             invalid_state=_pirls_invalid_state if active_guards else None,
             first_halving=_pirls_first_halving if mean_space_active else None,
+            # The bound also covers the composite step (Sun & Tran-Dinh 2019, section 5,
+            # proximal Newton): the selection penalty is convex, so taking a fraction of the
+            # step preserves at least that fraction of the penalty's decrease. Passed only
+            # for a canonical pair, because this proximal BCD route uses Fisher working rows.
+            damped_step=damped_newton_step(
+                pair.newton_self_concordance if pair.fisher_equals_observed else None,
+                weights,
+                W,
+                committed,
+                proposal,
+                lambda move: np.zeros_like(move) if S is None else S @ move,
+            ),
         )
         retained = committed if decision.step_rejected else trial_cache[decision.alpha]
         representability_guard_rejected = bool(

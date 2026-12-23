@@ -586,11 +586,16 @@ class _IRLSDirectCurvaturePolicy:
             pair.observed_rows_concave and not pair.observed_newton and not return_working_system
         )
         self._held_rows_flat = self.guards_held_rows and pair.tail_rows
-        # The damping of a Newton step that solves to the mode
-        # (``_search.damped_newton_step``); the fREML performance iteration's
-        # one-step update is its outer optimizer's, which keeps it whole.
+        # Damping applies where the pair declares ``M`` and the working rows are the
+        # Newton rows (``_search.damped_newton_step``): always for a canonical pair
+        # (where Fisher information equals the observed curvature), including during
+        # fREML performance iteration, and for a non-canonical pair on observed rows
+        # only when solving to the mode (performance iteration keeps its one-step
+        # update whole on observed rows).
         self.newton_self_concordance = (
-            None if return_working_system else pair.newton_self_concordance
+            pair.newton_self_concordance
+            if pair.fisher_equals_observed or (observed and not return_working_system)
+            else None
         )
 
     def held_rows_guarded(
