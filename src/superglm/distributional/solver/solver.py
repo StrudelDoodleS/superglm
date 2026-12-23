@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 import superglm.distributional.solver.certificate as rank_certificate
 import superglm.distributional.solver.chunks as chunking
 from superglm._group_matrix._group_matrix_algebra import PassFactors
+from superglm._parallel import pooled_row_blocks
 from superglm._roundoff import gamma
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional._score import ScoreUnits
@@ -119,6 +120,9 @@ class DenseSolverError(RuntimeError):
 
 
 _StopPolicy = Literal["ordinary", "score_only"]
+# The row block of an inverse link the package owns; rows that fill two blocks or less stay on
+# the calling thread, which reads them in well under a millisecond.
+_THETA_BLOCK_ROWS = 2**15
 
 
 def _readonly(values: NDArray) -> NDArray[np.float64]:
@@ -581,17 +585,34 @@ def _predictor_sizes(
 
 
 def _theta_from_eta(context: _SolverContext, eta: NDArray) -> NDArray[np.float64]:
+    """The parameters at ``eta``, read-only; ``ValueError`` where a link gives none.
+
+    The package's own inverse links read each row alone, so long columns take them in row
+    blocks on the pool. A user's class or an overridden instance never promised that, or to
+    be thread-safe: it gets its whole column, on the calling thread.
+    """
+    n_rows = len(eta)
     theta = np.empty_like(eta, dtype=np.float64)
     for parameter_index, link in enumerate(context.links):
         column = eta[:, parameter_index]
         outside = outside_eta_domain(link)
         if outside is not None and np.any(outside(column)):
             raise ValueError(f"linear predictor {parameter_index} left link domain")
-        values = np.asarray(link.inverse(column), dtype=np.float64)
-        if values.shape != (len(eta),) or not np.all(np.isfinite(values)):
-            raise ValueError(f"inverse link {parameter_index} produced an invalid parameter")
-        theta[:, parameter_index] = values
-    return _readonly(theta)
+
+        def fill(start: int, stop: int) -> None:
+            values = np.asarray(link.inverse(column[start:stop]), dtype=np.float64)
+            if values.shape != (stop - start,) or not np.all(np.isfinite(values)):
+                raise ValueError(f"inverse link {parameter_index} produced an invalid parameter")
+            theta[start:stop, parameter_index] = values
+
+        own = type(link).__module__.partition(".")[0] == "superglm" and compiled_link_eligible(link)
+        if own and n_rows > 2 * _THETA_BLOCK_ROWS:
+            block_bytes = 8 * _THETA_BLOCK_ROWS
+            pooled_row_blocks(fill, n_rows, _THETA_BLOCK_ROWS, item_bytes=block_bytes)
+        else:
+            fill(0, n_rows)
+    theta.setflags(write=False)
+    return theta
 
 
 def _evaluate_state_unmeasured(
@@ -667,7 +688,7 @@ def _evaluate_state_unmeasured(
         if natural.valid is not None and not np.all(natural.valid):
             return None
         derivatives = (
-            transform_natural_derivatives(natural, eta, context.links)
+            transform_natural_derivatives(natural, eta, context.links, theta=theta)
             if derivative_order == 2
             else None
         )

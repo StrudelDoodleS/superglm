@@ -304,6 +304,8 @@ def _reject_unhashable_values(name: object, values: NDArray) -> None:
 def validate_x_columns(frame: EagerFrame, columns: Iterable[object]) -> None:
     """Validate configured model columns before feature construction or scoring."""
     for name in tuple(dict.fromkeys(columns)):
+        if frame.arrow_strings(name) is not None:
+            continue  # every value is a string or missing, which no check below refuses
         values = frame.column_array(name)
         dtype_kind = getattr(values.dtype, "kind", None)
         inferred_dtype = ""

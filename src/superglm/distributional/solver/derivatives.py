@@ -17,11 +17,16 @@ import numpy.random
 from numba import njit
 from numpy.typing import NDArray
 
+from superglm._parallel import pooled_row_blocks
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.family import NaturalLikelihoodEvaluation
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.solver.packing import packed_pairs
-from superglm.links import Link
+from superglm.links import Link, LogLink
+
+# The chain rule's row block; rows that fill four blocks or less stay on the calling thread,
+# which reads them in about a millisecond.
+_CHAIN_BLOCK_ROWS = 2**14
 
 
 def _readonly_float_array(value: NDArray, *, name: str) -> NDArray[np.float64]:
@@ -122,6 +127,7 @@ def _inverse_link_derivatives(
     eta: NDArray[np.float64],
     *,
     parameter_index: int,
+    theta: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     if not isinstance(link, Link):
         raise TypeError(f"link {parameter_index} does not implement Link")
@@ -130,8 +136,11 @@ def _inverse_link_derivatives(
         raise NotImplementedError(
             f"link {parameter_index} must implement deriv2_inverse for observed derivatives"
         )
-    first = np.asarray(link.deriv_inverse(eta), dtype=np.float64)
-    second = np.asarray(second_derivative(eta), dtype=np.float64)
+    if theta is not None and type(link) is LogLink and not vars(link):
+        first = second = theta  # exp(eta), unless a subclass or the instance overrides a method
+    else:
+        first = np.asarray(link.deriv_inverse(eta), dtype=np.float64)
+        second = np.asarray(second_derivative(eta), dtype=np.float64)
     expected = eta.shape
     if first.shape != expected:
         raise ValueError(
@@ -254,8 +263,14 @@ def transform_natural_derivatives(
     evaluation: NaturalLikelihoodEvaluation,
     eta: NDArray,
     links: Sequence[Link],
+    *,
+    theta: NDArray | None = None,
 ) -> PredictorLikelihoodEvaluation:
-    """Apply inverse-link chain rules to one weighted family evaluation."""
+    """Apply inverse-link chain rules to one weighted family evaluation.
+
+    ``theta`` is the parameters the links give at ``eta``, for a caller that holds them: a
+    log link's are its derivatives too, so neither is evaluated again.
+    """
     if not isinstance(evaluation, NaturalLikelihoodEvaluation):
         raise TypeError("evaluation must be a NaturalLikelihoodEvaluation")
     if evaluation.derivative_order != 2:
@@ -269,6 +284,9 @@ def transform_natural_derivatives(
         )
     if not np.all(np.isfinite(eta_array)):
         raise ValueError("eta must contain only finite values")
+    theta_array = None if theta is None else np.asarray(theta, dtype=np.float64)
+    if theta_array is not None and theta_array.shape != eta_array.shape:
+        raise ValueError(f"theta shape {theta_array.shape} does not match eta {eta_array.shape}")
 
     link_tuple = tuple(links)
     n_observations, k_parameters = eta_array.shape
@@ -282,6 +300,7 @@ def transform_natural_derivatives(
             link,
             eta_array[:, parameter_index],
             parameter_index=parameter_index,
+            theta=None if theta_array is None else theta_array[:, parameter_index],
         )
 
     pairs = packed_pairs(k_parameters)
@@ -291,19 +310,31 @@ def transform_natural_derivatives(
     hessian_eta = np.empty_like(natural_hessian)
     curvature = np.empty_like(natural_hessian)
     finite = np.finfo(np.float64)
-    if _chain_rule_rows(
-        natural_score,
-        natural_hessian,
-        first,
-        second,
-        np.array([pair[0] for pair in pairs], dtype=np.int64),
-        np.array([pair[1] for pair in pairs], dtype=np.int64),
-        float(finite.tiny),
-        float(finite.max) / 2.0,
-        score_eta,
-        hessian_eta,
-        curvature,
-    ):
+    channel_left = np.array([pair[0] for pair in pairs], dtype=np.int64)
+    channel_right = np.array([pair[1] for pair in pairs], dtype=np.int64)
+
+    def chain(start: int, stop: int) -> bool:
+        return _chain_rule_rows(
+            natural_score[start:stop],
+            natural_hessian[start:stop],
+            first[start:stop],
+            second[start:stop],
+            channel_left,
+            channel_right,
+            float(finite.tiny),
+            float(finite.max) / 2.0,
+            score_eta[start:stop],
+            hessian_eta[start:stop],
+            curvature[start:stop],
+        )
+
+    if n_observations <= 4 * _CHAIN_BLOCK_ROWS:
+        served = chain(0, n_observations)
+    else:
+        served = all(
+            pooled_row_blocks(chain, n_observations, _CHAIN_BLOCK_ROWS, kernels=(_chain_rule_rows,))
+        )
+    if served:
         return PredictorLikelihoodEvaluation._formed(evaluation, score_eta, hessian_eta, curvature)
 
     score_eta = evaluation.score * first

@@ -148,7 +148,7 @@ def test_a_repair_forms_its_frame_digest_certificates_and_grid_basis_once(monkey
     real_transform = spec.transform
 
     def counted_hash(frame, *args, **kwargs):
-        counts["digests"] += isinstance(frame, pd.DataFrame)
+        counts["digests"] += isinstance(frame, pd.Series)  # X has the one column
         return real_hash(frame, *args, **kwargs)
 
     def counted_certificate(*args, **kwargs):

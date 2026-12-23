@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import tracemalloc
 
 import numpy as np
 import pandas as pd
@@ -343,15 +344,15 @@ def test_select_native_rejects_empty_selection_without_losing_row_count(backend:
         as_eager_frame(native).select_native(())
 
 
-def _legacy_pandas_digest(frame: pd.DataFrame) -> bytes:
+def _legacy_pandas_digest(frame: pd.DataFrame, *, include_index: bool = True) -> bytes:
     digest = hashlib.blake2b(digest_size=16, person=b"superglm-fit-v1")
     metadata = tuple((repr(name), str(dtype)) for name, dtype in frame.dtypes.items())
     digest.update(repr((frame.shape, metadata)).encode("utf-8"))
-    row_hashes = pd.util.hash_pandas_object(frame, index=True, categorize=True).to_numpy(
-        dtype=np.uint64,
-        copy=False,
-    )
-    digest.update(np.ascontiguousarray(row_hashes).data)
+    if frame.shape[1] or include_index:
+        row_hashes = pd.util.hash_pandas_object(
+            frame, index=include_index, categorize=True
+        ).to_numpy(dtype=np.uint64, copy=False)
+        digest.update(np.ascontiguousarray(row_hashes).data)
     return digest.digest()
 
 
@@ -363,6 +364,113 @@ def test_pandas_digest_matches_the_existing_fit_guard_bytes() -> None:
 
     assert as_eager_frame(X).digest() == _legacy_pandas_digest(X)
     assert as_eager_frame(X).digest(("category",)) == _legacy_pandas_digest(X[["category"]])
+
+
+_STORED_DIGEST_FRAMES = {
+    "numbers": pd.DataFrame(
+        {
+            "f8": [1.5, -0.0, np.nan, np.inf],
+            "f4": np.array([1.5, 0.0, 2.0, -1.0], dtype=np.float32),
+            "i8": [1, -2, 3, 4],
+            "u1": np.array([0, 255, 3, 4], dtype=np.uint8),
+            "b": [True, False, True, True],
+            "Int64": pd.array([1, None, 3, 4], dtype="Int64"),
+        }
+    ),
+    "times": pd.DataFrame(
+        {
+            "day": pd.to_datetime(["2020-01-01", None, "2021-06-01", "2020-01-01"]),
+            "zoned": pd.date_range("2020-01-01", periods=4, tz="Europe/London"),
+            "gap": pd.to_timedelta([1, 2, None, 4], unit="h"),
+        }
+    ),
+    "strings": pd.DataFrame(
+        {
+            "whole": ["b", "a", "b", ""],
+            "missing": ["b", None, "\u00e9", "\u65e5\u672c"],
+            "nullable": pd.array(["1", None, "1.0", "nan"], dtype="string"),
+            "all_missing": pd.Series([None] * 4, dtype="str"),
+        }
+    ),
+    # pandas' table of strings ends a label at its NUL, so it reads these labels as equal.
+    "nul_strings": pd.DataFrame({"c": ["a\0b", "a\0c", "a", "a\0"]}),
+    "objects": pd.DataFrame(
+        {
+            "mixed": pd.Series([True, 1, 1.0, "1"], dtype=object),
+            "tuples": pd.Series([(1, 2), (1, 2), (3,), ()], dtype=object),
+            "levels": pd.Categorical(["x", None, "y", "x"], categories=["y", "x", "unused"]),
+        }
+    ),
+    "string_index": pd.DataFrame({"x": [1.0, 2.0]}, index=["p", "q"]),
+    "multi_index": pd.DataFrame(
+        {"x": [1.0, 2.0]}, index=pd.MultiIndex.from_tuples([("p", 1), ("q", 2)])
+    ),
+    "no_rows": pd.DataFrame({"x": np.zeros(0), "c": pd.Series([], dtype="str")}),
+    "no_columns": pd.DataFrame(index=[3, 4]),
+}
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("X", _STORED_DIGEST_FRAMES.values(), ids=_STORED_DIGEST_FRAMES)
+def test_pandas_digest_keeps_the_bytes_a_saved_model_stores(X: pd.DataFrame, first: bool) -> None:
+    """Pins the stored pandas digest bytes, whichever of the two digests is requested first."""
+    frame = as_eager_frame(X)
+    for include_index in (first, not first):
+        assert frame.digest(include_index=include_index) == _legacy_pandas_digest(
+            X, include_index=include_index
+        )
+
+
+def test_a_digest_with_the_index_answers_the_one_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fit stores both, so its columns are hashed once for the two."""
+    X = pd.DataFrame({"x": [1.0, 2.0], "c": ["a", "b"]}, index=[5, 6])
+    expected = _legacy_pandas_digest(X, include_index=False)
+    frame = as_eager_frame(X)
+    frame.digest(("x", "c"))
+    monkeypatch.setattr(
+        pd.util,
+        "hash_pandas_object",
+        lambda *_a, **_k: pytest.fail("the columns were hashed again"),
+    )
+
+    assert frame.digest(("x", "c"), include_index=False) == expected
+
+
+@pytest.mark.pins_behaviour
+def test_a_digest_without_the_index_never_reads_it() -> None:
+    """Pins that an unhashable index is allowed when the digest excludes it."""
+    X = pd.DataFrame({"x": [1.0, 2.0]}, index=pd.Index([[1], [2]], dtype=object))
+
+    assert as_eager_frame(X).digest(include_index=False) == _legacy_pandas_digest(
+        X, include_index=False
+    )
+    with pytest.raises(TypeError):
+        as_eager_frame(X).digest()
+
+
+def test_pandas_digest_holds_a_few_words_a_row_however_many_columns_it_reads() -> None:
+    """No Python string is made for a row, and no column's hashes outlive the column."""
+    n, labels = 40_000, np.array(["alpha", "beta", "gamma"])
+    X = pd.DataFrame(
+        {f"c{i}": pd.array(labels[np.arange(n) % 3], dtype="string[pyarrow]") for i in range(4)}
+    )
+    X["x"] = np.arange(n, dtype=np.float64)
+    frame = as_eager_frame(X)
+    as_eager_frame(X.iloc[:10]).digest()  # imports and caches are not the digest's own
+
+    tracemalloc.start()
+    try:
+        frame.digest()
+        frame.digest(include_index=False)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # The two running row hashes, one column's codes and hashes, and one scratch array.
+    assert peak <= 5 * 8 * n + 2**16
 
 
 def test_selected_digest_ignores_unused_columns_for_both_backends() -> None:

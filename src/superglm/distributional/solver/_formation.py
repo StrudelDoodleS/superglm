@@ -56,11 +56,20 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_range import _category_rows, _exact_category_basis
+from superglm._parallel import pooled_row_blocks
+from superglm._row_arrays import row_blocks
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DesignMatrix
 
 _U = 2.0**-53
+# Rows a dense block squares at a time, whose squares stay in a core's cache, and the rows of a
+# pooled block of the dense route. Both fixed, as the sums' rounding follows the cut.
+_SQUARE_TILE_ROWS = 2**11
+_SQUARE_BLOCK_ROWS = 2**15
+# The entries of a dense matrix up to which one thread reads it in well under a millisecond,
+# where a pooled section saves little or nothing over waking its threads.
+_POOL_ENTRIES = 2**21
 
 
 def gamma(count: float) -> float:
@@ -122,24 +131,37 @@ def _bin_sums(index: NDArray, values: NDArray, length: int) -> NDArray:
     return sums
 
 
-def _weighted_squares(rows, weights: NDArray) -> NDArray:
-    """``sum_r w_r x_ri^2`` per column, with no weighted square lost to an underflowed ``x^2``.
+def repays_pool(matrix: NDArray) -> bool:
+    """Whether one pass over a dense matrix is long enough to repay waking the pool's threads."""
+    return matrix.size > _POOL_ENTRIES
 
-    ``x (w x)`` is normal wherever ``w x^2`` is, overflowing only with it, so
-    it is taken when a square underflows (the hardware flag, at no cost
-    otherwise) and for sparse blocks, whose products set no flag.
+
+def _weighted_squares(rows, weights: NDArray) -> NDArray:
+    """Return each column's weighted sum of squares even when squaring first fails.
+
+    A small weight can keep a large square finite, just as a large weight can
+    keep a tiny square normal. Use ``x (w x)`` for a tile whose squares overflow
+    or underflow, and for sparse blocks, whose products set no hardware flag.
     """
     if sp.issparse(rows):
         weighted = sp.csr_matrix(rows.multiply(weights[:, None]))
         return np.asarray(weighted.multiply(rows).sum(axis=0)).ravel()
-    try:
-        with np.errstate(under="raise"):
-            squared = rows * rows
-    except FloatingPointError:
-        weighted = rows * weights[:, None]
-        weighted *= rows
-        return weighted.sum(axis=0)
-    return squared.T @ weights
+    n_rows, width = rows.shape
+    total = np.zeros(width)
+    scratch = np.empty((min(n_rows, _SQUARE_TILE_ROWS), width))
+    for tile in row_blocks(n_rows, _SQUARE_TILE_ROWS):
+        signed, tile_weights = rows[tile], weights[tile]
+        products = scratch[: len(signed)]
+        try:
+            with np.errstate(under="raise", over="raise"):
+                np.multiply(signed, signed, out=products)
+        except FloatingPointError:
+            np.multiply(signed, tile_weights[:, None], out=products)
+            products *= signed
+            total += products.sum(axis=0)
+        else:
+            total += np.dot(products.T, tile_weights)
+    return total
 
 
 class _AbsDense:
@@ -620,7 +642,18 @@ def dense_formation(
     majorant = np.zeros(layout.n_coefficients)
     row_weights = channel_weights(channels, diagonal, cross)
     for state, matrix, weights in zip(layout.predictors, matrices, row_weights, strict=True):
-        majorant[state.coefficient_slice] = _weighted_squares(matrix, weights)
+
+        def squares(start: int, stop: int) -> NDArray:
+            return _weighted_squares(matrix[start:stop], weights[start:stop])
+
+        if repays_pool(matrix):
+            tile_bytes = 8 * _SQUARE_TILE_ROWS * matrix.shape[1]
+            total = np.add.reduce(
+                pooled_row_blocks(squares, len(matrix), _SQUARE_BLOCK_ROWS, item_bytes=tile_bytes)
+            )
+        else:
+            total = squares(0, len(matrix))
+        majorant[state.coefficient_slice] = total
     majorant.setflags(write=False)
     return CurvatureFormation(
         rows=int(channels.shape[0]),
@@ -639,4 +672,5 @@ __all__ = [
     "channel_weights",
     "dense_formation",
     "gamma",
+    "repays_pool",
 ]
