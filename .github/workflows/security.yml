@@ -81,20 +81,25 @@ jobs:
           python-version: "3.12"
 
       - name: Audit project dependency metadata
-        run: uvx --from 'pip-audit==2.9.0' pip-audit . --strict --progress-spinner off
+        run: python scripts/run_pip_audit.py .
 
+      # A finding in the published requirements must not hide a different one
+      # in the lock. Export and audit with a Python that includes the docs group.
       - name: Audit locked dependencies (all extras and groups)
+        if: ${{ !cancelled() }}
+        env:
+          UV_PYTHON: "3.13"
         run: |
           uv export --locked --all-extras --all-groups --no-emit-project \
             --format requirements.txt --output-file "$RUNNER_TEMP/audit-requirements.txt" --quiet
-          uvx --from 'pip-audit==2.9.0' pip-audit \
+          python scripts/run_pip_audit.py \
             --requirement "$RUNNER_TEMP/audit-requirements.txt" \
-            --require-hashes --disable-pip --strict --progress-spinner off
+            --require-hashes --disable-pip
 
       # pip-audit sees only advisories in its database, so a re-resolution that moves a
       # package back to a vulnerable release can pass it; compare with the base lock.
       - name: No package below the base branch's lock
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |

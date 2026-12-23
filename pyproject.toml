@@ -123,6 +123,11 @@ required-version = "==0.12.1"
 # tests/test_supply_chain_governance.py; drop it once the window has passed it.
 exclude-newer = "7 days"
 
+# Sphinx 9.2 is the first version that accepts the patched Docutils.
+# Only the docs toolchain needs the newer Python.
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.13" }
+
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
@@ -204,7 +209,8 @@ include = ["src/superglm"]
 
 [dependency-groups]
 docs = [
-    "sphinx>=9.1,<10",
+    "sphinx>=9.2,<10",
+    "docutils>=0.23.1",
     "pydata-sphinx-theme>=0.21",
     "myst-nb>=1.4",
     "numpydoc>=1.10",
