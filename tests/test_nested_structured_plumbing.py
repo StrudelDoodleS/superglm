@@ -19,9 +19,12 @@ import pytest
 import scipy.linalg
 import scipy.sparse as sp
 
+import superglm.reml.direct as direct_reml
+import superglm.reml.discrete as discrete_reml
 import superglm.solvers._structured.nested as nested_module
 import superglm.solvers._structured.selection as selection
-from superglm import LambdaPolicy, Numeric, RandomEffect, SuperGLM
+import superglm.solvers.irls_direct._fit as irls_fit
+from superglm import FactorSmooth, LambdaPolicy, Numeric, RandomEffect, Spline, SuperGLM
 from superglm.distributions import Gaussian, Poisson
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
@@ -1055,6 +1058,73 @@ def test_the_row_pass_reads_its_own_kernels_never_row_subsets(monkeypatch) -> No
     assert np.all(np.isfinite(stats.within))
 
 
+def _curve_blocks(n: int, rng) -> list[FactorSmoothGroupMatrix]:
+    """Return ``fs`` and ``sz`` factor-smooth blocks, both exact sparse and binned."""
+    codes, bins = rng.integers(0, 5, n), rng.integers(0, 11, n)
+    table = rng.normal(size=(11, 4)) * (rng.random((11, 4)) < 0.7)
+    options = dict(
+        natural_map=rng.normal(size=(4, 3)),
+        levels=tuple("abcde"),
+        repeated_penalty_components=(("wiggle", np.eye(3)),),
+    )
+    return [
+        FactorSmoothGroupMatrix(
+            table if binned else sp.csr_matrix(table[bins]),
+            codes,
+            5,
+            bin_idx=bins if binned else None,
+            factor_basis=basis,
+            **options,
+        )
+        for basis in ("fs", "sz")
+        for binned in (False, True)
+    ]
+
+
+def test_the_row_pass_writes_a_curve_per_level_from_its_own_arrays(monkeypatch) -> None:
+    """Check that the leaf row pass writes ``FactorSmooth`` border blocks without ``row_subset``.
+
+    Each row writes its projected basis values ``B_r T`` into its own level's
+    block and zeros elsewhere, while the last level of a sum-to-zero term
+    writes minus those values into every block.  Zero entries match
+    ``toarray`` less ``c`` exactly, nonzero entries stay within the rounding
+    bound for two ``k``-term products, and the pass's border centre matches the
+    mean of ``toarray`` within its rounding bound.
+    """
+    n, rng = 700, np.random.default_rng(3)
+    leaves = rng.integers(0, 40, n)
+    blocks = _curve_blocks(n, rng)
+    matrices = [*blocks, RandomEffectGroupMatrix(leaves, 40)]
+    stops = np.cumsum([matrix.shape[1] for matrix in matrices])
+    groups = [
+        GroupSlice(name=f"g{i}", start=int(stop) - matrix.shape[1], end=int(stop), penalized=i > 0)
+        for i, (matrix, stop) in enumerate(zip(matrices, stops, strict=True))
+    ]
+    layout = build_nested_structured_layout(matrices, groups, chain_group_indices=(len(blocks),))
+    want = _border_rows(layout)[layout.leaf_order]
+    size = []
+    for block in blocks:
+        raw = block.B_unique[block.bin_idx] if block.is_discrete else block.B.toarray()
+        own = np.abs(raw[layout.leaf_order]) @ np.abs(block.natural_map)
+        size.append(np.tile(own, (1, block.coefficient_levels)))
+
+    def refused(self, idx):
+        raise AssertionError("a curve per level read through row_subset")
+
+    monkeypatch.setattr(FactorSmoothGroupMatrix, "row_subset", refused)
+    assert not layout.leaf_rows.generic
+    mean = _border_center(layout)
+    bound = 2 * (n + 4 + 2) * EPS * np.max(np.hstack(size), axis=0)
+    assert np.all(np.abs(mean - np.mean(want, axis=0)) <= bound)
+    for center in (np.zeros(want.shape[1]), mean):
+        rows = np.full_like(want, np.nan)
+        for lo in range(0, n, 256):
+            _leaf_rows(layout, rows[lo : lo + 256], lo, min(lo + 256, n), center)
+        bound = 2 * (4 + 2) * EPS * (np.hstack(size) + np.abs(center))
+        assert np.all(np.abs(rows - (want - center)) <= bound)
+        np.testing.assert_array_equal(rows[want == 0.0], (want - center)[want == 0.0])
+
+
 def test_signed_pass_scatter_matches_exact_rational_sums() -> None:
     """``sum_r a_r d_r d_r'`` about the data means for a vector of both signs, ``d = x - c - m``.
 
@@ -1526,6 +1596,94 @@ def test_nested_system_matches_dense_moments() -> None:
     assert system.operator.leaf.deviation is None
 
 
+def test_a_data_system_is_returned_again_for_the_same_rows_only() -> None:
+    """Check that the lineage's single-entry data-system memo matches its inputs exactly.
+
+    Verifies reuse on equal copies, invariance across a signed derivative pass
+    (which neither reads nor replaces the entry), replacement on any change to
+    ``W``, ``Wz``, ``error``, ``prior_weights``, ``layout`` or a mutated caller
+    buffer, and read-only arrays on the cached system.  Mutation: matching any
+    key entry loosely or by array identity instead of against read-only copies.
+    """
+    case, shared = _nested_case(), {}
+    rng = np.random.default_rng(8)
+    n, row = case.dm.n, int(np.flatnonzero(case.weights > 0.0)[0])
+    target = case.weights * rng.normal(size=n)
+    wider = list(case.matrices)
+    wider[0] = DenseGroupMatrix(2.0 * case.matrices[0].toarray())
+
+    def layout_of(matrices):
+        return build_nested_structured_layout(
+            matrices, case.groups, chain_group_indices=CHAIN, nesting_cache=shared
+        )
+
+    def build(W=case.weights, Wz=target, matrices=case.matrices, layout=None, **rows):
+        layout = one if layout is None else layout
+        return build_nested_structured_system(matrices, case.groups, W, Wz, layout=layout, **rows)
+
+    def nudged(values):
+        moved = values.copy()
+        moved[row] = np.nextafter(moved[row], np.inf)
+        return moved
+
+    one = layout_of(case.matrices)
+    held = build()
+    assert build(W=case.weights.copy(), Wz=target.copy()) is held
+    leaf = held.operator.leaf
+    build(W=target, Wz=None, mean=leaf.mean, center=leaf.center)
+    assert build() is held
+    for changed in (
+        dict(W=nudged(case.weights)),
+        dict(Wz=nudged(target)),
+        dict(Wz=None),
+        dict(error=2.0 * case.weights),
+        dict(prior_weights=rng.uniform(0.5, 2.0, n)),
+        dict(matrices=wider, layout=layout_of(wider)),
+    ):
+        held = build()
+        other = build(**changed)
+        assert other is not held
+        assert build(**changed) is other
+        assert len(shared[("nested_slot", "data_system")]) == 1
+    buffer = case.weights.copy()
+    held = build(W=buffer)
+    buffer[row] *= 2.0
+    assert build(W=buffer) is not held
+    vectors = (held.xtw_small, held.xtw_structured, held.xtwz_small, held.xtwz_structured)
+    assert not any(v.flags.writeable for v in (*vectors, held.xtwz_small_centred, leaf.mean))
+
+
+def test_a_gaussian_fit_reads_its_rows_once_and_keeps_no_data_system(monkeypatch) -> None:
+    """Check that a Gaussian identity-link fit reuses its data pass and clears the memo.
+
+    Because a Gaussian identity-link fit's working rows do not change across
+    smoothing parameters, the memo avoids re-reading them at each REML step (at
+    most two passes for the fit), and publishing the REML fit empties the memo
+    slot.  Mutation: removing the memo from ``build_nested_structured_system``
+    or its release from ``finalize_reml_fit`` (``model/reml_finalize.py``).
+    """
+    import superglm.solvers._structured.moments as moments
+
+    rng = np.random.default_rng(3)
+    level = rng.integers(0, 60, 900)
+    x = rng.normal(size=900)
+    y = 0.5 * x + rng.normal(0.0, 0.6, 60)[level] + rng.normal(size=900)
+    frame = pd.DataFrame({"x": x, "g": level.astype(str)})
+    passes, original = [], moments._nested_pass
+    monkeypatch.setattr(
+        moments, "_nested_pass", lambda *a, **k: passes.append(k["mean"]) or original(*a, **k)
+    )
+    model = SuperGLM(
+        family="gaussian",
+        features={"x": Numeric(), "g": RandomEffect()},
+        selection_penalty=0.0,
+    ).fit_reml(frame, y)
+    assert model.result.direct_backend == "structured"
+    assert len(passes) <= 2
+    cache = selection.shared_nesting_cache(model._dm._structured_layout_cache)
+    assert cache[("nested_slot", "data_system")] == []
+
+
 @pytest.mark.parametrize("source", ["reml_penalties", "override"])
 def test_penalized_nested_operator_places_every_penalty_source(source) -> None:
     case = _nested_case()
@@ -1671,6 +1829,231 @@ def test_auto_prices_a_lone_random_effect_as_a_chain_of_one(n, q, size, structur
     assert decision.use_structured is structured
     assert decision.chain_group_indices == (1,)
     assert decision.auto_cost_ratio == _random_effect_auto_cost_ratio(n, p, (size,))
+
+
+def _beside_curves(n: int, size: int, levels: int = 4, binned: bool = False):
+    """Build an ``_auto_case`` with a ``FactorSmooth`` border (two columns per level)."""
+    matrices, groups, p = _auto_case(n, 2 * levels, (size,))
+    matrices[0] = FactorSmoothGroupMatrix(
+        np.ones((5 if binned else n, 2)),
+        np.arange(n) % levels,
+        levels,
+        natural_map=np.eye(2),
+        levels=tuple(str(level) for level in range(levels)),
+        repeated_penalty_components=(("wiggle", np.eye(2)),),
+        factor_basis="fs",
+        bin_idx=np.arange(n) % 5 if binned else None,
+    )
+    assert matrices[0].is_discrete is binned
+    return matrices, groups, p
+
+
+@pytest.mark.parametrize(
+    ("size", "curves", "structured"),
+    [
+        (119, "exact", False),
+        (120, "exact", True),
+        (191, "binned", False),
+        (192, "binned", True),
+        (60, None, True),
+    ],
+)
+def test_a_random_effect_beside_curves_needs_a_wider_model(size, curves, structured):
+    """Check the minimum width for eliminating a random effect beside curves.
+
+    Without a ``FactorSmooth``, ``auto`` eliminates a random effect from 32
+    coefficients; beside one it requires at least 128 coefficients with
+    unbinned (exact) curves, or 200 when all curves are binned.  Mutations:
+    dropping the ``FactorSmooth`` branch in ``_structured_auto_cost_decision``,
+    or sharing one minimum width across unbinned and binned curves.
+    """
+    matrices, groups, p = (
+        _beside_curves(1_000, size, binned=curves == "binned")
+        if curves
+        else _auto_case(1_000, 8, (size,))
+    )
+    decision = resolve_structured_backend(
+        matrices, groups, direct_solve="auto", coefficient_width=p
+    )
+    assert decision.use_structured is structured
+    assert decision.group_name == ("level0" if structured else "border")
+
+
+@pytest.mark.parametrize(
+    ("n", "size", "levels", "binned", "structured"),
+    [
+        pytest.param(1_000, 200, 117, False, True, id="exact-ratio-0.298"),
+        pytest.param(1_000, 200, 118, False, False, id="exact-ratio-0.301"),
+        pytest.param(100_000, 200, 20, False, True, id="exact-many-rows"),
+        pytest.param(1_000, 200, 110, False, True, id="wide-few-rows"),
+        pytest.param(100_000, 200, 110, False, False, id="wide-many-rows"),
+        pytest.param(100_000, 100, 70, False, False, id="border-0.585-many-rows"),
+        pytest.param(100_000, 200, 20, True, False, id="binned-many-rows"),
+        pytest.param(1_000, 200, 20, True, True, id="binned-few-rows"),
+    ],
+)
+def test_a_random_effect_beside_curves_needs_a_narrow_border(n, size, levels, binned, structured):
+    """Check the stacked cost-ratio rule for a random effect beside a ``FactorSmooth``.
+
+    Verifies the 0.3 cost-ratio bound and both solvers' row-pass terms: the
+    structured solver's dense passes growing with border width squared, and the
+    dense solver's passes over unbinned (exact) curves, which can cancel the
+    structured row factor down to 1 but never outweigh it, and do not apply to
+    binned curves.  Mutations: dropping either row-pass term, allowing the
+    dense pass to outweigh the structured ones, pricing binned curves as
+    unbinned, or keeping the 0.75 bound used without curves.
+    """
+    matrices, groups, p = _beside_curves(n, size, levels, binned)
+    decision = resolve_structured_backend(
+        matrices, groups, direct_solve="auto", coefficient_width=p
+    )
+    assert decision.use_structured is structured
+    assert decision.group_name == ("level0" if structured else "border")
+
+
+def test_a_random_effect_declined_by_size_costs_no_look_at_the_penalty(monkeypatch):
+    """Check that a small random effect beside curves skips its penalty-override check.
+
+    Calls ``resolve_structured_backend`` under ``auto`` with ``S_override`` and
+    verifies that the decision keeps the dense solver while checking only the
+    ``FactorSmooth`` candidate's penalty block (``read == ["factor_smooth"]``),
+    not the declined random effect's.  Mutations: removing the early return in
+    ``_resolve_candidate`` so the random effect's block is checked too, or
+    applying the early return to the ``FactorSmooth`` candidate as well.
+    """
+    read = []
+    original = selection._structured_override_incompatibility
+    monkeypatch.setattr(
+        selection,
+        "_structured_override_incompatibility",
+        lambda *args, **kwargs: read.append(kwargs["geometry"]) or original(*args, **kwargs),
+    )
+    matrices, groups, p = _beside_curves(1_000, 60)
+    decision = resolve_structured_backend(
+        matrices, groups, direct_solve="auto", coefficient_width=p, S_override=np.eye(p)
+    )
+    assert not decision.use_structured and read == ["factor_smooth"]
+
+
+def test_the_forced_solver_eliminates_the_term_auto_eliminates():
+    """Check that ``structured`` falls through an ineligible curve term to a random effect.
+
+    A ``FactorSmooth`` with a penalty component fixed at zero cannot be
+    eliminated, so both ``auto`` and ``structured`` eliminate the random effect
+    beside it; only when no candidate is eligible does ``structured`` raise
+    ``ValueError``.  Mutation: raising on the first ineligible candidate
+    instead of trying later candidates.
+    """
+    matrices, groups, p = _beside_curves(1_000, 200)
+    fixed = {"border:wiggle": 0.0, "level0": 1.0}
+    for direct_solve in ("auto", "structured"):
+        decision = resolve_structured_backend(
+            matrices, groups, direct_solve=direct_solve, coefficient_width=p, lambda2=fixed
+        )
+        assert decision.use_structured and decision.group_name == "level0"
+    with pytest.raises(ValueError, match="ineligible.*wiggle"):
+        resolve_structured_backend(
+            matrices[:1], groups[:1], direct_solve="structured", coefficient_width=8, lambda2=fixed
+        )
+
+
+def test_a_bounded_mean_moves_only_a_random_effect_beside_curves():
+    """Check that ``wall_constrained`` keeps only ``auto`` beside curves on the dense solver.
+
+    Under a bound on the predicted mean, ``auto`` declines eliminating a random
+    effect beside a ``FactorSmooth``, whereas a random effect without curves
+    and forced ``structured`` fits keep the structured solver.  Mutation:
+    letting ``wall_constrained`` decline every random effect.
+    """
+    curves, alone = _beside_curves(1_000, 200), _auto_case(1_000, 8, (200,))
+    for (matrices, groups, p), direct_solve, structured in (
+        (curves, "auto", False),
+        (curves, "structured", True),
+        (alone, "auto", True),
+    ):
+        decisions = [
+            resolve_structured_backend(
+                matrices,
+                groups,
+                direct_solve=direct_solve,
+                coefficient_width=p,
+                wall_constrained=bounded,
+            )
+            for bounded in (False, True)
+        ]
+        assert decisions[0].use_structured
+        assert decisions[1].use_structured is structured
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize(("family", "backend"), [("poisson", "structured"), ("binomial", "gram")])
+def test_a_relative_risk_fit_keeps_curves_on_the_dense_solver(
+    family, backend, discrete, monkeypatch
+):
+    """Check that a log-link binomial fit with curves stays on Gram across both engines.
+
+    Because only the dense solver's smoothing search respects a log-link
+    binomial model's upper bound of 1 on predicted means, ``auto`` keeps a
+    random effect beside a ``FactorSmooth`` on Gram on both unbinned and binned
+    paths, and both the REML engine and inner IRLS solve make the same choice.
+    Mutation: omitting ``wall_constrained`` from either engine's
+    ``resolve_structured_backend`` call.
+    """
+    chosen: dict[str, set[bool]] = {}
+    for engine in (discrete_reml if discrete else direct_reml, irls_fit):
+
+        def recorded(*args, _seen=chosen.setdefault(engine.__name__, set()), **kwargs):
+            decision = resolve_structured_backend(*args, **kwargs)
+            _seen.add(decision.use_structured)
+            return decision
+
+        monkeypatch.setattr(engine, "resolve_structured_backend", recorded)
+    rng = np.random.default_rng(2)
+    n = 1_500
+    x = rng.uniform(size=n)
+    frame = pd.DataFrame(
+        {"x": x, "g": rng.integers(0, 200, n).astype(str), "c": rng.integers(0, 3, n).astype(str)}
+    )
+    y = (rng.uniform(size=n) < np.exp(-1.5 + 0.3 * np.sin(4.0 * x))).astype(float)
+    model = SuperGLM(
+        family=family,
+        link=LogLink(),
+        features={"g": RandomEffect()},
+        interactions=[FactorSmooth("x", group="c", k=5)],
+        selection_penalty=0.0,
+        discrete=discrete,
+    ).fit_reml(frame, y, max_reml_iter=2)
+    assert model.result.direct_backend == backend
+    assert list(chosen.values()) == [{backend == "structured"}] * 2
+
+
+@pytest.mark.pins_behaviour
+def test_two_curve_terms_beside_a_dense_random_effect_keep_the_cheap_first_solve():
+    """Pin the dense REML pre-solve for two ``FactorSmooth`` terms beside a dense random effect.
+
+    With two ``FactorSmooth`` terms only the random effect could be eliminated;
+    when it stays on Gram, a fit with eight or more smoothing parameters takes
+    the dense solver's own path and runs the cached-W pre-solve.  Mutation:
+    letting ``structured_alternative`` treat the random effect's candidacy as
+    enough when ``use_structured`` is false.
+    """
+    rng = np.random.default_rng(4)
+    n = 600
+    frame = pd.DataFrame(
+        {name: rng.uniform(size=n) for name in ("x", "z", "v", "w")}
+        | {name: rng.integers(0, 3, n).astype(str) for name in ("c", "d")}
+        | {"g": rng.integers(0, 20, n).astype(str)}
+    )
+    y = rng.poisson(np.exp(0.3 * np.sin(4.0 * frame["x"]) + 0.4 * frame["z"])).astype(float)
+    model = SuperGLM(
+        family="poisson",
+        features={"g": RandomEffect(), "v": Spline(k=5), "w": Spline(k=5)},
+        interactions=[FactorSmooth("x", group="c", k=5), FactorSmooth("z", group="d", k=5)],
+        selection_penalty=0.0,
+    ).fit_reml(frame, y, max_reml_iter=1)
+    assert model.result.direct_backend == "gram"
+    assert len(model._reml_lambdas) >= 8
+    assert model._reml_profile["reml_presolve_n_iter"] > 0
 
 
 def test_the_chain_is_decided_by_the_terms_never_by_the_rows():

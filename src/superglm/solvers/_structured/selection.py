@@ -6,7 +6,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -65,6 +65,31 @@ class StructuredBackendDecision:
 
 
 _AUTO_MIN_COEFFICIENT_WIDTH = 32
+# Least coefficient width for eliminating a RandomEffect beside an unbinned
+# (exact) FactorSmooth (32 without curves).  Elimination saves cubic
+# factorisation work, but keeping the curves' columns and penalties in the
+# border adds a roughly fixed overhead per factorisation that smaller models
+# do not earn back.
+_AUTO_MIN_STACKED_WIDTH = 128
+# Least coefficient width when every FactorSmooth beside the RandomEffect is
+# binned (discrete=True).  The dense solver then reads those curves from their
+# bins rather than passing over the rows, leaving only factorisation work to
+# save, so the fixed border overhead needs a wider model to be earned back.
+_AUTO_MIN_BINNED_STACKED_WIDTH = 200
+# Largest predicted cost ratio for eliminating a RandomEffect beside a
+# FactorSmooth (0.75 without curves).  Both this bound and
+# _AUTO_EXACT_CURVE_ROW_WORK are calibrated on complete REML fits.
+_AUTO_MAX_STACKED_COST_RATIO = 0.3
+# Row-pass work of the dense solver on unbinned (exact) FactorSmooth terms
+# (discrete=False), in units of w^3.  The dense solver forms cross products
+# against those terms one column at a time (_cross_gram_by_columns), growing
+# with n w, which adds a factor 1 + 30 n / w^2.  Dividing the structured
+# row-pass factor by this, floored at 1, lets dense row work cancel structured
+# row work without outweighing it: up to about 375 columns (30 / 0.08) the row
+# factors cancel (border <= ~0.55 w), while wider models with many rows need a
+# smaller border.  Binned curves (discrete=True) work from bins, so no division
+# applies.
+_AUTO_EXACT_CURVE_ROW_WORK = 30.0
 # RandomEffect crossover.  With w = p + 1, a structured factor that leaves a
 # border of b = w - (chain levels) columns costs K b^2 + b^3 = w b^2 flops per
 # factorization against dense w^3, a ratio of (b / w)^2.  A chain also makes
@@ -72,8 +97,8 @@ _AUTO_MIN_COEFFICIENT_WIDTH = 32
 # _AUTO_NESTED_ROW_PASSES passes: ratio (b / w)^2 (1 + passes n / w).  A lone
 # level is a chain of one.  Memory (w b against w^2) never reverses the order.
 # Both constants are calibrated on complete fit_reml fits (issue #343 and the
-# nested-chain work); 0.75 keeps near-degenerate shapes dense.  No chain is
-# declined for its family, link, working rows or memory.
+# nested-chain work); 0.75 keeps near-degenerate shapes dense.  Without curves,
+# no chain is declined for its family or link, and none for working rows or memory.
 _AUTO_MAX_NESTED_COST_RATIO = 0.75
 _AUTO_NESTED_ROW_PASSES = 0.08
 # FactorSmooth and sum-to-zero blocks take the structured route below this
@@ -86,15 +111,22 @@ def _random_effect_auto_cost_ratio(
     n_rows: int,
     coefficient_width: int,
     level_sizes: Sequence[int],
+    *,
+    exact_curves: bool = False,
 ) -> float:
     """Predicted structured/dense cost ratio of a RandomEffect leaf's chain.
 
-    ``level_sizes`` runs coarsest to finest over the chain; the model is the
-    comment above ``_AUTO_MAX_NESTED_COST_RATIO``.
+    ``level_sizes`` runs coarsest to finest over the chain; the cost formula is
+    documented above ``_AUTO_MAX_NESTED_COST_RATIO``.  ``exact_curves`` means
+    at least one ``FactorSmooth`` in the model is held on unbinned (exact) rows
+    (``_AUTO_EXACT_CURVE_ROW_WORK``).
     """
     width = coefficient_width + 1
     border = width - sum(level_sizes)
-    return (border / width) ** 2 * (1.0 + _AUTO_NESTED_ROW_PASSES * n_rows / width)
+    rows = 1.0 + _AUTO_NESTED_ROW_PASSES * n_rows / width
+    if exact_curves:
+        rows = max(1.0, rows / (1.0 + _AUTO_EXACT_CURVE_ROW_WORK * n_rows / width**2))
+    return (border / width) ** 2 * rows
 
 
 def _block_structured_auto_is_beneficial(
@@ -158,23 +190,34 @@ def _sum_to_zero_structured_auto_is_beneficial(
 
 
 def _structured_auto_cost_decision(
-    dominant_matrix: GroupMatrix,
+    group_matrices: list[GroupMatrix],
     selection: StructuredGroupSelection,
     groups: list[GroupSlice],
     coefficient_width: int,
     chain: tuple[int, ...],
     nested_fallback_reason: str | None,
+    wall_constrained: bool,
 ) -> StructuredBackendDecision:
     """Return the automatic crossover decision for one selected block."""
+    dominant_matrix = group_matrices[cast(int, selection.group_index)]
     small_size = coefficient_width - dominant_matrix.shape[1]
-    bound = _AUTO_MAX_STRUCTURED_COST_RATIO
+    bound, least_width = _AUTO_MAX_STRUCTURED_COST_RATIO, _AUTO_MIN_COEFFICIENT_WIDTH
+    beside_curves = False
     if isinstance(dominant_matrix, RandomEffectGroupMatrix):
         sizes = [groups[index].size for index in chain]
-        cost_ratio = _random_effect_auto_cost_ratio(
-            dominant_matrix.shape[0], coefficient_width, sizes
-        )
+        curves = [gm for gm in group_matrices if isinstance(gm, FactorSmoothGroupMatrix)]
+        beside_curves = bool(curves)
         bound = _AUTO_MAX_NESTED_COST_RATIO
-        use_structured = coefficient_width >= _AUTO_MIN_COEFFICIENT_WIDTH and cost_ratio <= bound
+        exact_curves = any(not curve.is_discrete for curve in curves)
+        if beside_curves:
+            bound = _AUTO_MAX_STACKED_COST_RATIO
+            least_width = (
+                _AUTO_MIN_STACKED_WIDTH if exact_curves else _AUTO_MIN_BINNED_STACKED_WIDTH
+            )
+        cost_ratio = _random_effect_auto_cost_ratio(
+            dominant_matrix.shape[0], coefficient_width, sizes, exact_curves=exact_curves
+        )
+        use_structured = coefficient_width >= least_width and cost_ratio <= bound
         geometry_name = "RandomEffect"
         dimensions = f"n={dominant_matrix.shape[0]}, levels={sizes}"
     elif isinstance(dominant_matrix, FactorSmoothGroupMatrix):
@@ -200,7 +243,13 @@ def _structured_auto_cost_decision(
         fallback_reason = (
             f"{geometry_name} geometry is below the measured structured crossover "
             f"(p={coefficient_width}, {dimensions}, estimated_cost_ratio={cost_ratio:.3f}; "
-            f"require p >= {_AUTO_MIN_COEFFICIENT_WIDTH} and ratio <= {bound:.2f})"
+            f"require p >= {least_width} and ratio <= {bound:.2f})"
+        )
+    elif wall_constrained and beside_curves:
+        use_structured = False
+        fallback_reason = (
+            "only the dense solver's smoothing search respects the bound of a "
+            "log-link binomial model on its predicted mean"
         )
     logger.debug(
         "structured auto crossover: %s %s (p=%d, %s, estimated_cost_ratio=%.4f)",
@@ -275,13 +324,21 @@ def _selection_failure(
     )
 
 
-def select_structured_group(
+def structured_candidates(
     group_matrices: list[GroupMatrix],
     groups: list[GroupSlice],
     *,
     mode: Literal["auto", "structured"],
-) -> StructuredGroupSelection:
-    """Select one algebraically supported dominant structured block."""
+) -> tuple[StructuredGroupSelection, ...]:
+    """Return the candidate terms the structured backend can eliminate, or a single refusal.
+
+    Candidates are ordered with a lone ``FactorSmooth`` term first, followed by
+    the ``RandomEffect`` term with the most levels (whose nested chain is grown
+    during backend resolution).  A model may hold any number of ``FactorSmooth``
+    terms beside a ``RandomEffect`` because they join its border, whereas only a
+    lone ``FactorSmooth`` can be eliminated itself.  With ``mode="structured"``,
+    an ineligible design raises ``ValueError`` instead of returning a refusal.
+    """
     if mode not in ("auto", "structured"):
         raise ValueError("Structured selection mode must be 'auto' or 'structured'.")
     if len(group_matrices) != len(groups):
@@ -290,9 +347,11 @@ def select_structured_group(
     for group in groups:
         # A term that waits for a change point's position is tagged before it has rows.
         if group.constraints is not None or group.monotone_engine == "qp":
-            return _selection_failure(
-                f"group {group.name!r} has coefficient constraints",
-                mode,
+            return (
+                _selection_failure(
+                    f"group {group.name!r} has coefficient constraints",
+                    mode,
+                ),
             )
 
     factor_smooth_indices = [
@@ -305,39 +364,54 @@ def select_structured_group(
         for index, matrix in enumerate(group_matrices)
         if isinstance(matrix, RandomEffectGroupMatrix)
     ]
-    if len(factor_smooth_indices) > 1:
+    dominant = factor_smooth_indices if len(factor_smooth_indices) == 1 else []
+    if random_effect_indices:
+        dominant.append(
+            max(random_effect_indices, key=lambda index: group_matrices[index].shape[1])
+        )
+    if not dominant:
         names = [groups[index].name for index in factor_smooth_indices]
-        return _selection_failure(
-            f"the structured backend supports at most one FactorSmooth term; found {names!r}",
-            mode,
+        reason = (
+            f"the structured backend supports at most one FactorSmooth term; found {names!r}"
+            if names
+            else "the model has no RandomEffect or FactorSmooth term"
         )
-    if factor_smooth_indices:
-        dominant_index = factor_smooth_indices[0]
-    elif random_effect_indices:
-        dominant_index = max(
-            random_effect_indices,
-            key=lambda index: group_matrices[index].shape[1],
-        )
-    else:
-        return _selection_failure("the model has no RandomEffect or FactorSmooth term", mode)
+        return (_selection_failure(reason, mode),)
+    return tuple(_dominant_selection(group_matrices, groups, index) for index in dominant)
 
-    dominant_group = groups[dominant_index]
-    dominant_matrix = group_matrices[dominant_index]
-    if dominant_group.size != dominant_matrix.shape[1]:  # pragma: no cover - design invariant
+
+def _dominant_selection(
+    group_matrices: list[GroupMatrix], groups: list[GroupSlice], index: int
+) -> StructuredGroupSelection:
+    """Return a single-term ``StructuredGroupSelection`` for ``groups[index]``."""
+    group, matrix = groups[index], group_matrices[index]
+    if group.size != matrix.shape[1]:  # pragma: no cover - design invariant
         term_kind = (
-            "FactorSmooth"
-            if isinstance(dominant_matrix, FactorSmoothGroupMatrix)
-            else "RandomEffect"
+            "FactorSmooth" if isinstance(matrix, FactorSmoothGroupMatrix) else "RandomEffect"
         )
         raise RuntimeError(
-            f"{term_kind} group {dominant_group.name!r} has inconsistent coefficient geometry."
+            f"{term_kind} group {group.name!r} has inconsistent coefficient geometry."
         )
     return StructuredGroupSelection(
-        group_index=dominant_index,
-        group_name=dominant_group.name,
+        group_index=index,
+        group_name=group.name,
         fallback_reason=None,
-        chain_group_indices=(dominant_index,),
+        chain_group_indices=(index,),
     )
+
+
+def select_structured_group(
+    group_matrices: list[GroupMatrix],
+    groups: list[GroupSlice],
+    *,
+    mode: Literal["auto", "structured"],
+) -> StructuredGroupSelection:
+    """Return the first algebraically eligible structured candidate, or a refusal.
+
+    A lone ``FactorSmooth`` term comes ahead of the widest ``RandomEffect``
+    (``structured_candidates``).
+    """
+    return structured_candidates(group_matrices, groups, mode=mode)[0]
 
 
 def nested_parent_codes(
@@ -598,13 +672,9 @@ def _first_singular_factor_smooth_block(local_blocks: NDArray) -> int | None:
 
 
 def _backend_ineligibility(
-    reason: str,
-    mode: Literal["auto", "structured"],
-    selection: StructuredGroupSelection,
+    reason: str, selection: StructuredGroupSelection
 ) -> StructuredBackendDecision:
-    """Return an automatic fallback or reject an unsafe forced backend."""
-    if mode == "structured":
-        raise ValueError(f"direct_solve='structured' is ineligible: {reason}")
+    """Return a refusal decision for an ineligible candidate; callers decide whether to raise."""
     return StructuredBackendDecision(
         use_structured=False,
         group_index=selection.group_index,
@@ -635,19 +705,33 @@ def resolve_structured_backend(
     lambda2: float | dict[str, float] | None = None,
     S_override: NDArray | None = None,
     nesting_cache: dict | None = None,
+    wall_constrained: bool = False,
 ) -> StructuredBackendDecision:
-    """Resolve forced/automatic structured use once for a direct fit.
+    """Decide whether a direct fit uses the structured backend and which term it eliminates.
 
-    A RandomEffect leaf grows a nested chain over the other RandomEffect terms
-    with a non-zero penalty.  The decision reads the model's terms, sizes and
-    penalties, never values, weights, family, link or the sign of the working
-    rows.  A chain on which an ``S_override`` is not diagonal is declined to
-    its leaf (``nested_fallback_reason``).  Under ``auto`` a term the
-    structured solvers cannot take (an override coupling the leaf to the
-    border, a zero penalty on the leaf or a FactorSmooth component) is fitted
-    on gram with the reason in ``fallback_reason``;
-    ``direct_solve="structured"`` raises instead.  ``nesting_cache`` is the
-    design's layout cache.
+    Candidates from ``structured_candidates`` are tried in order: a lone
+    ``FactorSmooth`` term first, then the widest ``RandomEffect`` (which grows
+    a nested chain over the other ``RandomEffect`` terms with a non-zero
+    penalty).  Under ``"auto"``, each candidate is checked against its
+    eligibility and size rules and the first that passes is taken; a lone
+    ``FactorSmooth`` passes its rule only when it holds most of the model's
+    columns, leaving the narrowest border.  When no candidate passes, the fit
+    uses the dense Gram solver with the first candidate's ``fallback_reason``.
+    Under ``"structured"``, the first eligible candidate is taken regardless of
+    size, and ``ValueError`` is raised with the first candidate's reason only
+    when no candidate can be eliminated.
+
+    The decision reads only the model's terms, sizes, penalties and
+    ``wall_constrained``, never row values, weights, responses or the sign of
+    the working rows.  A chain on which ``S_override`` is not diagonal is
+    declined to its leaf (``nested_fallback_reason``).  ``nesting_cache`` is
+    the design's layout cache.  ``wall_constrained`` indicates that the family
+    and link bound the predicted mean (``FamilyLinkPair.mean_space_violation``,
+    a log-link binomial model), a property of the problem like a coefficient
+    constraint.  Because only the dense solver's smoothing search respects that
+    bound (``reml/mean_space_wall.py``), ``"auto"`` keeps a ``RandomEffect``
+    beside a ``FactorSmooth`` on the dense solver; a ``RandomEffect`` without
+    curves and forced ``"structured"`` fits are chosen as without the bound.
     """
     if direct_solve not in ("auto", "structured"):
         return StructuredBackendDecision(
@@ -658,7 +742,45 @@ def resolve_structured_backend(
         )
 
     mode: Literal["auto", "structured"] = "structured" if direct_solve == "structured" else "auto"
-    selection = select_structured_group(group_matrices, groups, mode=mode)
+    decisions = []
+    for selection in structured_candidates(group_matrices, groups, mode=mode):
+        decision = _resolve_candidate(
+            group_matrices,
+            groups,
+            selection,
+            mode=mode,
+            coefficient_width=coefficient_width,
+            lambda2=lambda2,
+            S_override=S_override,
+            nesting_cache=nesting_cache,
+            wall_constrained=wall_constrained,
+        )
+        if decision.use_structured:
+            return decision
+        decisions.append(decision)
+    # No candidate passed; record the first candidate's fallback reason.
+    if mode == "structured":
+        raise ValueError(f"direct_solve='structured' is ineligible: {decisions[0].fallback_reason}")
+    return decisions[0]
+
+
+def _resolve_candidate(
+    group_matrices: list[GroupMatrix],
+    groups: list[GroupSlice],
+    selection: StructuredGroupSelection,
+    *,
+    mode: Literal["auto", "structured"],
+    coefficient_width: int,
+    lambda2: float | dict[str, float] | None,
+    S_override: NDArray | None,
+    nesting_cache: dict | None,
+    wall_constrained: bool,
+) -> StructuredBackendDecision:
+    """Return the backend decision for eliminating ``selection``'s term.
+
+    Under ``"structured"``, any eligible candidate is accepted without checking
+    the automatic size crossover or ``wall_constrained``.
+    """
     if selection.group_index is None:
         return StructuredBackendDecision(
             use_structured=False,
@@ -684,16 +806,30 @@ def resolve_structured_backend(
         )
     auto_cost_decision = (
         _structured_auto_cost_decision(
-            dominant_matrix,
+            group_matrices,
             selection,
             groups,
             coefficient_width,
             chain,
             nested_fallback_reason,
+            wall_constrained,
         )
         if mode == "auto"
         else None
     )
+    # In a model with a FactorSmooth, a RandomEffect declined under ``auto`` (by
+    # the size rule or mean-space bound) is settled here without running the
+    # penalty checks below, which copy blocks of S_override on every solve and
+    # could not change the decision.  The FactorSmooth itself, and models
+    # without curves, still run those checks so their fallback reason names an
+    # ineligible penalty.
+    if (
+        isinstance(dominant_matrix, RandomEffectGroupMatrix)
+        and auto_cost_decision is not None
+        and not auto_cost_decision.use_structured
+        and any(isinstance(gm, FactorSmoothGroupMatrix) for gm in group_matrices)
+    ):
+        return auto_cost_decision
     dominant_group = groups[selection.group_index]
     override_penalty: NDArray | None = None
     override_local_penalties: NDArray | None = None
@@ -743,7 +879,6 @@ def resolve_structured_backend(
         if incompatibility is not None:
             return _backend_ineligibility(
                 incompatibility,
-                mode,
                 selection,
             )
         if (
@@ -774,7 +909,6 @@ def resolve_structured_backend(
                     f"RandomEffect group {group_name!r} has zero penalty and is "
                     "aliased with the fitted intercept"
                 ),
-                mode,
                 selection,
             )
     if (
@@ -794,7 +928,6 @@ def resolve_structured_backend(
                         f"for level {level_label!r}, which can alias the intercept "
                         "or population smooth"
                     ),
-                    mode,
                     selection,
                 )
             # No data-dependent check: the fs leaf factor certifies each level's
@@ -812,7 +945,6 @@ def resolve_structured_backend(
                         f"{zero_component!r}, which can alias the intercept "
                         "or population smooth"
                     ),
-                    mode,
                     selection,
                 )
     if mode == "structured":

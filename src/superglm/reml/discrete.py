@@ -821,6 +821,7 @@ def optimize_discrete_reml_cached_w(
     # The cached trials' linear predictor is about the fixed prior-weighted
     # centre, as every PIRLS state is, so a large column offset cannot cancel.
     trial_centre = prior_weighted_centre(dm, sample_weight)
+    pair = pair_of(distribution, link)
     structured_decision = resolve_structured_backend(
         list(dm.group_matrices),
         groups,
@@ -828,6 +829,7 @@ def optimize_discrete_reml_cached_w(
         coefficient_width=p,
         lambda2=lambdas,
         nesting_cache=getattr(dm, "_structured_layout_cache", None),
+        wall_constrained=pair.mean_space_violation is not None,
     )
     use_structured = structured_decision.use_structured
     record_auto_backend_decision(profile, direct_solve, structured_decision)
@@ -874,7 +876,6 @@ def optimize_discrete_reml_cached_w(
     # (``mean_space_boundary``): its clipped deviance is flat there, and a
     # cached solve carries no certificate that the cap is the model's own
     # maximum. No trial state warm-starts a solve.
-    pair = pair_of(distribution, link)
     domain_violation = pair.boundary_violation
     _n_domain_refused_trials = 0
     # full fits at the smoothing parameters of a refused trial (one per line search)

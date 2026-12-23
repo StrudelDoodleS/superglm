@@ -1134,6 +1134,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             lambda2=self.lambda2,
             S_override=S_override,
             nesting_cache=getattr(dm, "_structured_layout_cache", None),
+            wall_constrained=self.pair.mean_space_violation is not None,
         )
         if (
             structured_decision.use_structured

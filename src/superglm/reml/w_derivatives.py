@@ -11,6 +11,7 @@ References
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -75,8 +76,6 @@ from superglm.solvers._structured.nested import (
 from superglm.solvers._structured.operators import (
     CenteredBlockOperator,
     CompactSymmetricOperator,
-    LowRankSymmetricOperator,
-    SumBlockOperator,
     compact_operator_diagonal,
 )
 from superglm.solvers._structured.state import (
@@ -109,6 +108,7 @@ from superglm.solvers.working_rows import binomial_log_lower_fisher, fisher_work
 from superglm.types import GroupSlice, PenaltyComponent
 
 _SIGNED_GRAM_BATCH_BYTES = 64 << 20
+_ROW_PRODUCT_ROWS = 1 << 14
 
 
 def _penalty_rhs(
@@ -144,6 +144,97 @@ def _structured_weight_cross(
     directions += [(None, 0.0, operator) for operator in compact]
     cross = factor.derivative_cross_traces(directions)[:m, m:]
     return -0.5 * (cross + cross.T)
+
+
+def _row_leverages(
+    dm: DesignMatrix,
+    factor: HessianFactor,
+    centre_hi: NDArray,
+    centre_lo: NDArray | None,
+    sum_w: float | None,
+    weights: NDArray,
+) -> NDArray:
+    """Return ``1 / sum_w + x_c' H^-1 x_c`` where ``weights`` is nonzero and zero elsewhere.
+
+    Reads the structured factor's augmented row forms, lookup tables, or
+    solved rows, whichever the factor and design allow.  When ``sum_w`` is
+    ``None``, the ``1 / sum_w`` intercept term is omitted.
+    """
+    active = weights != 0.0
+    if not isinstance(factor, DenseHessianFactor):
+        augmented = cast(Any, factor).augmented_factor
+        return grouped_augmented_row_quadratic_forms(dm, augmented, weights, active)
+    plan = lookup_plan(dm)
+    if plan is not None:
+        leverage = table_leverages(plan, factor.inverse, centre_hi, centre_lo, active)
+    else:
+        leverage = np.zeros(dm.n, dtype=np.float64)
+        blocks = solved_row_blocks(dm, factor.inverse, centre_hi, centre_lo, active)
+
+        def store(block) -> None:
+            if block is None:
+                return
+            rows, pieces = block
+            for span, _, values in pieces:
+                leverage[rows[span]] = values
+
+        if blocks.block_bytes is None:
+            for job in blocks.jobs:
+                store(job())
+        else:
+            for _ in pooled_map(lambda job: store(job()), list(blocks.jobs), blocks.block_bytes):
+                pass
+    if sum_w is not None:
+        leverage[active] += 1.0 / sum_w
+    return leverage
+
+
+def _second_order_traces(
+    factor: HessianFactor,
+    leverage: NDArray,
+    dW_deta: NDArray,
+    d2W_deta2: NDArray,
+    deta: list[NDArray],
+    dbeta: NDArray,
+    weight_moments: NDArray,
+    sum_w: float | None,
+    centered_matvec: Callable[[NDArray], NDArray],
+    centered_rmatvec: Callable[[NDArray], NDArray],
+    penalty_rhs: Callable[[NDArray], NDArray],
+) -> NDArray:
+    """Return the ``(m, m)`` order-2 Hessian trace matrix without per-pair row passes.
+
+    Each pair adds half the trace of ``H^-1`` times the second derivative of the
+    weighted cross-product, a weighted sum of row leverages ``l`` (Wood 2011,
+    sec. 3.5.1).  Because ``d2beta`` enters every pair through one functional,
+    one single-column adjoint solve ``q = H^-1 X_c' (W' l)`` replaces a solve and
+    row pass per pair; with a profiled intercept, one ``m``-column solve handles
+    the weighted mean's movement.  The rest is one weighted ``deta`` product plus
+    the penalty, diagonal and ``log(sum W)`` terms.  ``penalty_rhs(v)`` returns
+    the matrix with column ``j`` equal to ``S_j v``.
+    """
+    channel = dW_deta * leverage
+    rhs = centered_rmatvec(channel)
+    adjoint = factor.solve(rhs)
+    slope = centered_matvec(adjoint)
+    if sum_w is not None:
+        slope = slope + float(np.sum(channel, dtype=np.float64)) / sum_w
+    curvature = d2W_deta2 * leverage - dW_deta * slope
+    traces = np.zeros((len(deta), len(deta)))
+    for start in range(0, len(curvature), _ROW_PRODUCT_ROWS):
+        rows = slice(start, start + _ROW_PRODUCT_ROWS)
+        block = np.column_stack([direction[rows] for direction in deta])
+        traces += block.T @ (curvature[rows, None] * block)
+    # Adjoint penalty contribution q' S_i dbeta_j, summed symmetrically across pairs.
+    cross = penalty_rhs(adjoint).T @ dbeta
+    traces -= cross + cross.T
+    traces[np.diag_indices_from(traces)] += rhs @ dbeta
+    if sum_w is not None:
+        # Contributions from the weighted mean's own movement and the curvature of log(sum W).
+        traces -= (2.0 / sum_w) * (weight_moments.T @ factor.solve(weight_moments))
+        mass = np.array([float(dW_deta @ direction) for direction in deta]) / sum_w
+        traces -= np.outer(mass, mass)
+    return 0.25 * (traces + traces.T)
 
 
 def _leverage_table_gradient(
@@ -651,16 +742,20 @@ def reml_w_correction(
     | tuple[NDArray, dict[int, NDArray | CompactSymmetricOperator] | None, NDArray | None]
     | None
 ):
-    """W(rho) correction for REML derivatives (first- or second-order).
+    """Return the W(rho) correction for REML derivatives (first- or second-order).
 
     Implicit differentiation of beta_hat(rho) through W(eta(rho)), with
     ``dbeta_hat/drho_j = -H^{-1} S_j beta_hat`` (Wood 2011, sec. 3.4 and
     App. C). Adds ``X_c' diag(dW/drho_j) X_c`` and the profiled determinant
     ``log(sum(W))``, which the fixed-W Laplace approximation drops. The
-    gradient correction is exact; second derivatives enter only with
-    ``w_correction_order=2`` (Wood 2011, sec. 3.5.1), where in the
-    profiled-intercept coordinates ``d2eta_jk = X_c d2beta_jk - dmean_x_k'
-    dbeta_j`` and both weighted-mean outer products enter.
+    gradient correction is exact; order-1 derivative matrices are batched
+    across directions at both orders where supported. With
+    ``w_correction_order=2``, every pairwise second-order trace is evaluated
+    from one row-leverage pass, one single-column adjoint solve and (with a
+    profiled intercept) one ``m``-column solve for the weighted mean's movement
+    (Wood 2011, sec. 3.5.1), using
+    ``d2eta_jk = X_c d2beta_jk - dmean_x_k' dbeta_j`` and ``log(sum(W))``
+    curvature, with no weighted cross-product per pair of smoothing parameters.
 
     Parameters
     ----------
@@ -917,7 +1012,7 @@ def reml_w_correction(
     structured_leverage = leverage_route and isinstance(factor, ProfiledNestedSchurFactor)
     if structured_leverage and lookup_tables:
         leverage = grouped_augmented_row_quadratic_forms(
-            dm, factor.augmented_factor.row_quadratic_forms, active=dW_deta != 0.0
+            dm, factor.augmented_factor, dW_deta, dW_deta != 0.0
         )
         penalty_rhs = _penalty_rhs(penalties, lambdas, pirls_result.beta, gms, p)
         grad_correction[:] = centered_rmatvec(0.5 * dW_deta * leverage) @ -factor.solve(penalty_rhs)
@@ -958,7 +1053,6 @@ def reml_w_correction(
     batch_moments = (
         type(dm) is DesignMatrix
         and type(factor) is DenseHessianFactor
-        and w_correction_order == 1
         and m > 1
         and not stable_rows
     )
@@ -970,7 +1064,7 @@ def reml_w_correction(
         fixed_support is not None or moment_dm.execution_plan._projects_no_support()
     )
     batch_size = 0
-    if stable_rows and isinstance(factor, DenseHessianFactor) and w_correction_order == 1:
+    if stable_rows and isinstance(factor, DenseHessianFactor):
         # Retained weights, Gram accumulators, compensation and outputs.
         bytes_per_direction = np.dtype(np.float64).itemsize * (dm.n + 3 * p * p)
         batch_size = min(m, _SIGNED_GRAM_BATCH_BYTES // max(1, bytes_per_direction))
@@ -1070,7 +1164,6 @@ def reml_w_correction(
         )
         return signed_gram(moments, row_weights)
 
-    # Pre-compute d2W/deta2 for second-order path
     d2W_deta2: NDArray | None = None
     if w_correction_order >= 2:
         if geometry is not None:
@@ -1090,12 +1183,10 @@ def reml_w_correction(
                     (None, None, d2W_deta2),
                 )[2]
 
-    # Store per-group quantities for second-order cross-terms
+    # Per-direction deta, dbeta and X_c' a_j, retained only when order-2 traces are needed.
     deta_vectors: list[NDArray] = []
     dbeta_vectors: list[NDArray] = []
-    dmean_vectors: list[NDArray] = []
-    dsum_w_values: list[float] = []
-    lam_list: list[float] = []
+    weight_moments: list[NDArray] = []
 
     for i, pc in enumerate(penalties):
         gm = gms[pc.group_index]
@@ -1116,6 +1207,10 @@ def reml_w_correction(
 
         # a_j = (dW/deta) * deta_j  -- weight changes per obs
         a_j = dW_deta * deta_j
+        if d2W_deta2 is not None:
+            deta_vectors.append(deta_j)
+            dbeta_vectors.append(dbeta_j)
+            weight_moments.append(centered_rmatvec(a_j))
 
         if batch_size:
             pending.append((i, a_j, float(np.sum(a_j, dtype=np.float64))))
@@ -1146,16 +1241,6 @@ def reml_w_correction(
             # profiling the intercept, so its scalar factor varies with W.
             grad_correction[i] += 0.5 * dsum_w_j / sum_w
 
-        if w_correction_order >= 2:
-            # Mean-derivative outer products enter only at second order;
-            # the first derivative has no such term because X_c'W1=0.
-            dmean_j = centered_rmatvec(a_j) / sum_w if sum_w is not None else np.zeros_like(mean_x)
-            deta_vectors.append(deta_j)
-            dbeta_vectors.append(dbeta_j)
-            dmean_vectors.append(dmean_j)
-            dsum_w_values.append(dsum_w_j)
-            lam_list.append(lam)
-
     if pending:
         flush_signed_grams()
     if fs_pending and fs_layout is not None:
@@ -1178,95 +1263,26 @@ def reml_w_correction(
             grad_correction[i] += 0.5 * factor.trace_inverse_operator(C_j)
             dH_extra[i] = C_j
 
-    # Second-order Hessian cross terms (Wood 2011, sec. 3.5.1): m^2/2 signed
-    # centred Grams plus m^2/2 matvec/rmatvec pairs.
+    # Evaluate all pairwise order-2 traces from one leverage pass, one
+    # single-column adjoint solve and (when profiled) one m-column solve for the
+    # weighted mean's movement (Wood 2011, sec. 3.5.1), avoiding m (m + 1) / 2
+    # pairwise weighted cross-products.
     dH2_cross: NDArray | None = None
-    if w_correction_order >= 2 and d2W_deta2 is not None:
-        dH2_cross = np.zeros((m, m))
-        for i in range(m):
-            pc_i = penalties[i]
-            for j in range(i, m):
-                pc_j = penalties[j]
-
-                # Differentiating H dbeta_i = -S_i beta contributes
-                # X_c'[(dW/deta) deta_j deta_i] through dH_j dbeta_i.
-                f_jk = deta_vectors[i] * deta_vectors[j] * dW_deta
-
-                # X_c^T f^{jk}
-                Xt_f = centered_rmatvec(f_jk)
-
-                # lam_i S_i dbeta/drho_j  (nonzero in pc_i block)
-                lam_i_S_i_dbeta_j = np.zeros(p)
-                lam_i_S_i_dbeta_j[pc_i.group_sl] = lam_list[i] * penalty_component_matvec(
-                    pc_i,
-                    dbeta_vectors[j][pc_i.group_sl],
-                    gms[pc_i.group_index],
-                )
-
-                # lam_j S_j dbeta/drho_i  (nonzero in pc_j block)
-                lam_j_S_j_dbeta_i = np.zeros(p)
-                lam_j_S_j_dbeta_i[pc_j.group_sl] = lam_list[j] * penalty_component_matvec(
-                    pc_j,
-                    dbeta_vectors[i][pc_j.group_sl],
-                    gms[pc_j.group_index],
-                )
-
-                # rhs = X_c^T f^{jk} + lam_i S_i dbeta_j + lam_j S_j dbeta_i
-                rhs = Xt_f + lam_i_S_i_dbeta_j + lam_j_S_j_dbeta_i
-
-                # d2beta_hat/(drho_i drho_j) = delta_ij * dbeta_hat/drho_j - H^{-1} rhs
-                d2beta_ij = -factor.solve(rhs)
-                if i == j:
-                    d2beta_ij += dbeta_vectors[j]
-
-                # Differentiating eta_i = X_c dbeta_i also differentiates
-                # the weighted center: d2eta_ij = X_c d2beta_ij - dm_j' dbeta_i.
-                d2eta_ij = centered_matvec(d2beta_ij) - float(dmean_vectors[j] @ dbeta_vectors[i])
-
-                # Full d2w/(drho_i drho_j) (Section 3.5.1 T_{jk} derivation):
-                d2w_drho_ij = d2W_deta2 * deta_vectors[i] * deta_vectors[j] + dW_deta * d2eta_ij
-
-                # Differentiate X_c' diag(dw_i) X_c: the centered d2w Gram
-                # plus the two negative weighted-mean outer products, the mass
-                # on one mean first (``_centered_signed_moments``).
-                C_ij = centered_signed_gram(d2w_drho_ij)
-                if sum_w is not None:
-                    if isinstance(C_ij, np.ndarray):
-                        C_ij -= np.outer(sum_w * dmean_vectors[i], dmean_vectors[j]) + np.outer(
-                            sum_w * dmean_vectors[j], dmean_vectors[i]
-                        )
-                    else:
-                        C_ij = SumBlockOperator(
-                            (
-                                C_ij,
-                                LowRankSymmetricOperator(
-                                    basis=np.column_stack((dmean_vectors[i], dmean_vectors[j])),
-                                    core=np.array(
-                                        [
-                                            [0.0, -sum_w],
-                                            [-sum_w, 0.0],
-                                        ]
-                                    ),
-                                ),
-                            )
-                        )
-                if isinstance(C_ij, np.ndarray):
-                    if not isinstance(
-                        factor, DenseHessianFactor
-                    ):  # pragma: no cover - branch invariant
-                        raise RuntimeError(
-                            "Structured second derivative Gram unexpectedly materialized."
-                        )
-                    val = 0.5 * float(np.sum(factor.inverse * C_ij))
-                else:
-                    val = 0.5 * factor.trace_inverse_operator(C_ij)
-                if sum_w is not None:
-                    d2sum_w_ij = float(np.sum(d2w_drho_ij, dtype=np.float64))
-                    val += 0.5 * (
-                        d2sum_w_ij / sum_w - (dsum_w_values[i] / sum_w) * (dsum_w_values[j] / sum_w)
-                    )
-                dH2_cross[i, j] = val
-                dH2_cross[j, i] = val
+    if d2W_deta2 is not None:
+        multiplier = np.abs(dW_deta) + np.abs(d2W_deta2)
+        dH2_cross = _second_order_traces(
+            factor,
+            _row_leverages(dm, factor, centre_hi, centre_lo, sum_w, multiplier),
+            dW_deta,
+            d2W_deta2,
+            deta_vectors,
+            np.column_stack(dbeta_vectors),
+            np.column_stack(weight_moments),
+            sum_w,
+            centered_matvec,
+            centered_rmatvec,
+            lambda vector: _penalty_rhs(penalties, lambdas, vector, gms, p),
+        )
 
     if structured_leverage:
         return grad_correction, None, _structured_weight_cross(factor, penalties, lambdas, dH_extra)

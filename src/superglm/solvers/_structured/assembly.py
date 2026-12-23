@@ -38,7 +38,7 @@ from superglm.solvers._structured.overrides import (
     _factor_smooth_override_local_blocks,
     _structured_override_incompatibility,
 )
-from superglm.solvers.hessian_factor import _component_indices
+from superglm.solvers.hessian_factor import _component_indices, _expanded_component_omega
 from superglm.types import GroupSlice, PenaltyComponent
 
 
@@ -334,17 +334,25 @@ def _nested_penalty_terms(
     """Yield ``(name, indices, scale, omega)`` for each compact penalty component.
 
     ``omega=None`` is an identity; a component whose lambda is zero is skipped.
+    Factor-smooth penalties stored for a single level are expanded across the
+    term's coefficient block so they can be added directly to the dense border
+    penalty.
     """
     for component in reml_penalties:
         lam = _lambda_for_component(lambda2, component.name)
         if lam == 0.0:
             continue
+        indices = _component_indices(component, p)
         omega = (
             None
             if component.penalty_kind == "identity"
-            else _dense_component_omega(component, group_matrices[component.group_index])
+            else _expanded_component_omega(
+                component,
+                _dense_component_omega(component, group_matrices[component.group_index]),
+                len(indices),
+            )
         )
-        yield component.name, _component_indices(component, p), lam, omega
+        yield component.name, indices, lam, omega
 
 
 def build_penalized_nested_operator(

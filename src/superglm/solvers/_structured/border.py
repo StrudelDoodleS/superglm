@@ -440,11 +440,13 @@ class BorderFactor:
     ``inverse`` is the generalized inverse described in the module docstring
     and ``logdet`` the unscaled Moore-Penrose ``log pdet(Q)``.
     ``inverse_data`` is ``inverse`` less ``N a_NN^-1 N'``: equal to it on every
-    data-derived vector (``N'y = 0``) and free of the ``1 / a_NN`` entries that
-    cancel on them. Normal-equation solves and data-operator products read
-    ``inverse_data``; penalty traces and variances read ``inverse``. ``null``
-    ``(m, k)`` holds unscaled null vectors ``V`` and ``null_left`` the matching
-    ``W`` with ``Q^+ Q = I - V W'``.  ``scaled_matrix`` is the Jacobi-scaled
+    vector orthogonal to the structural nulls (``N'y = 0``, including weighted
+    data sums and rows whose border levels all carry prior weight) and free of
+    the ``1 / a_NN`` entries that cancel on them. Normal-equation solves,
+    data-operator products and grouped-design row forms (``row_forms.py``) read
+    ``inverse_data``; penalty traces and variances read ``inverse``.
+    ``null`` ``(m, k)`` holds unscaled null vectors ``V`` and ``null_left`` the
+    matching ``W`` with ``Q^+ Q = I - V W'``.  ``scaled_matrix`` is the Jacobi-scaled
     deflated matrix (exact-null rows and columns zero) whose eigenvalues the
     observed-geometry build checks; ``condition`` is the retained squared
     pivot ratio of ``dpstrf`` (``inf`` when anything was truncated).
@@ -497,7 +499,11 @@ class BorderFactor:
         return result
 
     def quadratic_data(self, rows: NDArray) -> NDArray:
-        """``y' inverse_data y`` per row of data-derived ``rows`` ``(r, m)``: ``y_M' inverse_kept y_M``."""
+        """Return ``y_M' inverse_kept y_M`` per row of ``rows`` ``(r, m)``.
+
+        Equals ``y' inverse_data y`` and ``y' inverse y`` on rows with
+        ``N'y = 0`` (data rows whose border levels all carry prior weight).
+        """
         side = self.data_side
         if side is None or side.N is None:
             return np.sum((rows @ self.inverse_data) * rows, axis=1)

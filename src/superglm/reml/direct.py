@@ -15,7 +15,7 @@ import time as _time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -31,7 +31,11 @@ from superglm.diagnostics.separation import (
 from superglm.distributions import (
     scale_is_known,
 )
-from superglm.group_matrix import DesignMatrix
+from superglm.group_matrix import (
+    DesignMatrix,
+    FactorSmoothGroupMatrix,
+    RandomEffectGroupMatrix,
+)
 from superglm.reml._leverage_rows import reads_row_supports
 from superglm.reml.convergence import (
     FLAT_DIRECTION_FREEZE_FLOOR,
@@ -148,6 +152,12 @@ class _StagnatedTrial:
 # One leverage pass replaces one derivative Gram per penalty; below four
 # penalties the Gram route is cheaper.
 _LEVERAGE_MIN_PENALTIES = 4
+# Minimum smoothing-parameter count for the leverage route when a RandomEffect
+# is eliminated beside a FactorSmooth.  Each derivative Gram pass scales with
+# the square of the curves' column width, whereas the leverage pass reads only
+# each row's stored border entries, so one leverage pass is cheaper from the
+# first penalty.
+_STACKED_LEVERAGE_MIN_PENALTIES = 1
 # The pre-solve hands the exact loop a start, not a result: it stops once a
 # working-model update moves the objective by less than this fraction of its
 # scale.
@@ -170,15 +180,23 @@ _LINEAR_RATE_HORIZON = 20
 # Only for a pair that declares it (``FamilyLinkPair.presolve_eligible``), with no
 # RandomEffect or FactorSmooth term the structured solvers could take. Tweedie
 # power-search candidates and estimated-theta NB2 fits start cold (``model.reml_ops``).
-# First-order fits keep the derivative Grams (``m n p^2`` multiply-adds per
-# iteration) until they pass this work, then take the one-pass leverage route
-# (``n p^2``, ``reml_w_correction(leverage_hessian=True)``); Wood (2011, sec.
-# 3.5.1) prices the two schemes the same way. The bar reads the dense cost on
-# either backend, so a structured-capable model decides alike on both, and
-# above it both leave the W(rho) cross terms out (``gradient_terms_only``).
-# Binomial/logit on a dense factor takes the leverage route at any work.
-# A structured-capable model takes it only where its solved-row pass is sparse
-# too (``reads_row_supports``); every other model is priced as dense.
+# First-order fits with at least ``_LEVERAGE_MIN_PENALTIES`` smoothing
+# parameters keep derivative Grams (``m n p^2`` multiply-adds per iteration)
+# until they pass this work, then take the one-pass leverage route (``n p^2``,
+# ``reml_w_correction(leverage_hessian=True)``); Wood (2011, sec. 3.5.1) prices
+# the two schemes the same way. Order-2 fits always use derivative Grams, as do
+# first-order fits with fewer than ``_LEVERAGE_MIN_PENALTIES`` penalties except
+# the stacked random-effect case below. Above the work bar, a
+# structured-capable model takes the leverage route only when its groups can be
+# read from small tables (``reads_row_supports``), and leaves the W(rho) cross
+# terms out (``gradient_terms_only``). Two first-order cases take the leverage
+# route at any work without the table check: binomial/logit on a dense factor
+# from ``_LEVERAGE_MIN_PENALTIES`` up, and a structured fit eliminating a
+# RandomEffect chain (``nested_leaf``) from ``_LEVERAGE_MIN_PENALTIES`` up
+# without curves or ``_STACKED_LEVERAGE_MIN_PENALTIES`` up beside a
+# FactorSmooth, because a nested factor's leverage pass reads only each row's
+# stored columns. One model can therefore take the leverage route on the
+# structured solver and derivative Grams on the dense one.
 _LEVERAGE_HESSIAN_MIN_GRAM_WORK = 1.0e11
 
 
@@ -410,15 +428,33 @@ def optimize_direct_reml(
         coefficient_width=dm.p,
         lambda2=lambdas,
         nesting_cache=getattr(dm, "_structured_layout_cache", None),
+        wall_constrained=pair.mean_space_violation is not None,
     )
     use_structured = structured_decision.use_structured
     record_auto_backend_decision(profile, direct_solve, structured_decision)
     # A structured-capable model builds the same Newton model on the dense
     # solver as a structured factor does, so both backends take one REML path
-    # (except binomial/logit, ``_LEVERAGE_HESSIAN_MIN_GRAM_WORK``).
-    structured_alternative = (
-        select_structured_group(list(dm.group_matrices), groups, mode="auto").group_index
+    # unless binomial/logit on a dense factor or an eliminated RandomEffect
+    # chain takes the leverage route (``_LEVERAGE_HESSIAN_MIN_GRAM_WORK``).
+    # With two or more FactorSmooth terms only a RandomEffect can be eliminated:
+    # such a model takes the shared structured path when the random effect is
+    # eliminated, and the dense solver's own path (including the cached-W
+    # pre-solve from _PRESOLVE_MIN_ESTIMATED smoothing parameters up) when not.
+    curves = sum(isinstance(matrix, FactorSmoothGroupMatrix) for matrix in dm.group_matrices)
+    structured_alternative = use_structured or (
+        curves < 2
+        and select_structured_group(list(dm.group_matrices), groups, mode="auto").group_index
         is not None
+    )
+    # A nested factor's leverage pass reads only each row's stored columns,
+    # whatever the design's groups are, so first-order fits take the leverage
+    # route at any size from ``_LEVERAGE_MIN_PENALTIES`` smoothing parameters up,
+    # or from ``_STACKED_LEVERAGE_MIN_PENALTIES`` up beside a FactorSmooth.
+    nested_leaf = use_structured and isinstance(
+        dm.group_matrices[cast(int, structured_decision.group_index)], RandomEffectGroupMatrix
+    )
+    least_penalties = (
+        _STACKED_LEVERAGE_MIN_PENALTIES if nested_leaf and curves else _LEVERAGE_MIN_PENALTIES
     )
     sparse_leverage = not structured_alternative or reads_row_supports(dm)
     if use_observed_geometry:
@@ -1241,7 +1277,7 @@ def optimize_direct_reml(
             # a dense factor at any work, with the exact gradient and no W(rho)
             # cross terms (``gradient_terms_only``), at every iteration and at
             # the stop.
-            leverage_ready = w_correction_order == 1 and len(penalties) >= _LEVERAGE_MIN_PENALTIES
+            leverage_ready = w_correction_order == 1 and len(penalties) >= least_penalties
             binomial_logit = bool(
                 leverage_ready
                 and pair.leverage_route_always
@@ -1250,6 +1286,7 @@ def optimize_direct_reml(
             )
             leverage_hessian = bool(
                 binomial_logit
+                or (leverage_ready and nested_leaf)
                 or (
                     leverage_ready
                     and float(len(penalties)) * dm.n * dm.p * dm.p

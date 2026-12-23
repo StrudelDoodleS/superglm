@@ -42,6 +42,7 @@ from superglm.solvers._structured.leaf_kernels import (
     _center_rows_readonly,
     _coded_rows,
     _crossed_blocks,
+    _level_rows,
     _pair_block,
     _pair_sums,
     _segment_means,
@@ -54,6 +55,7 @@ from superglm.solvers._structured.nested import (
     NestedLeafStatistics,
     NestedStructuredLayout,
     _divide_rows,
+    _frozen,
 )
 from superglm.solvers._structured.operators import (
     BlockSymmetricOperator,
@@ -133,6 +135,13 @@ class NestedStructuredSystem:
     # without a right-hand side): the Newton solve's border right-hand side.
     xtwz_small_centred: NDArray | None = None
 
+    def __post_init__(self) -> None:
+        for name in ("xtw_small", "xtw_structured", "xtwz_small", "xtwz_structured"):
+            object.__setattr__(self, name, _frozen(getattr(self, name), np.float64))
+        if self.xtwz_small_centred is not None:
+            centred = _frozen(self.xtwz_small_centred, np.float64)
+            object.__setattr__(self, "xtwz_small_centred", centred)
+
 
 @dataclass(frozen=True)
 class SumToZeroMomentSystem:
@@ -201,10 +210,23 @@ def _uncoded_rows(
     hi: int,
     center: NDArray,
 ) -> None:
-    """``_leaf_rows`` for the blocks without codes (sparse, gathered, generic); others untouched."""
+    """Write into ``out`` the border blocks that ``_coded_rows`` does not handle.
+
+    Covers sparse splines, curves per level, gathered dense blocks, and any
+    other block through ``row_subset`` (generic).
+    """
     rows = layout.leaf_rows
     for column, matrix, basis in rows.sparse:
         _sparse_rows(out, column, matrix.indptr, matrix.indices, matrix.data, basis, lo, hi, center)
+    for column, levels, count, source, basis in rows.curves:
+        if isinstance(source, int):
+            values = basis[rows.codes[lo:hi, source]]
+        else:
+            values, zero = np.empty((hi - lo, basis.shape[1])), np.zeros(basis.shape[1])
+            # Match ``center``'s read-only flag so ``_sparse_rows`` compiles one signature.
+            zero.flags.writeable = False
+            _sparse_rows(values, 0, source.indptr, source.indices, source.data, basis, lo, hi, zero)
+        _level_rows(out, column, rows.codes[lo:hi], levels, count, values, center)
     order = layout.leaf_order[lo:hi]
     for column, values in rows.gathered:
         stop = column + values.shape[1]
@@ -281,12 +303,14 @@ def _prior_center(layout: NestedStructuredLayout, weights: NDArray, chunk_size: 
         if not positive.size:
             raise ValueError("prior weights must contain a positive entry.")
         zero = np.zeros(width)
+        # Match ``_leaf_rows``'s read-only centre so the kernels compile one signature.
+        zero.flags.writeable = False
         reference = np.empty((1, width))
         first = int(positive[0])
         _leaf_rows(layout, reference, first, first + 1, zero)
         total = np.zeros(width)
         leaf_rows = layout.leaf_rows
-        if leaf_rows.sparse or leaf_rows.gathered or leaf_rows.generic:
+        if leaf_rows.sparse or leaf_rows.curves or leaf_rows.gathered or leaf_rows.generic:
             # coded columns stay exact zeros here; their sums are replaced below
             buffer = np.zeros((min(chunk_size, len(omega)), width))
             for lo in range(0, len(omega), chunk_size):
@@ -460,8 +484,9 @@ def _centered_leaf_pass(
     indicator_bytes = (
         max_chunk_leaves * q * 8 + (chunk_rows + 1) * (width + 3) * 8 if indicators else 0
     )
+    curve_width = max((basis.shape[1] for *_, basis in leaf_rows.curves), default=0)
     item_bytes = (
-        (2 + int(q > width)) * chunk_rows * width * 8
+        ((2 + int(q > width)) * width + curve_width) * chunk_rows * 8
         + 8 * q * q
         + max_chunk_leaves * width * 8
         + indicator_bytes
@@ -683,8 +708,11 @@ def _pipelined_leaf_chunks(
     kernels: list = [_coded_rows, _center_rows_readonly]
     if data_pass:
         kernels.append(_segment_means)
-    if layout.leaf_rows.sparse:
+    exact_curves = any(not isinstance(source, int) for *_, source, _ in layout.leaf_rows.curves)
+    if layout.leaf_rows.sparse or exact_curves:
         kernels.append(_sparse_rows)
+    if layout.leaf_rows.curves:
+        kernels.append(_level_rows)
     if indicators:
         kernels.extend((_pair_sums, _center_pairs, _pair_block))
         if len(indicators) > 1:
@@ -1254,6 +1282,20 @@ def build_nested_structured_system(
     exact zero). ``error`` is the rows' weight-error scale (``|W|`` by
     default). One centred leaf pass also gives ``X_b'w`` and ``X_b'Wz``; the
     border Gram ``X_b'WX_b`` is never formed (§12, decision 1).
+
+    Cache (``("nested_slot", "data_system")``, one entry): reuses the last
+    data system when the same rows are requested again, as a smoothing search
+    does at each trial penalty before the working rows move (for a Gaussian
+    identity-link fit, one pass serves the search).  Owner: the design
+    lineage's nesting cache (shared with its smoothing-parameter rebuilds).
+    Lifetime: until the fit publishes (``release_leaf_memo``); never pickled
+    (a post-fit caller such as sandwich covariance or rebuilding an older
+    saved model forms it again and leaves one entry).  Invalidation: matched
+    on ``layout`` and its border centre by identity, and on ``W``, ``Wz`` and
+    ``error`` by exact equality against read-only copies so caller buffer
+    reuse invalidates the entry; independent of smoothing parameters.  A
+    signed pass about frozen means (``mean`` given) neither reads nor
+    replaces the entry.  The returned system's arrays are read-only.
     """
     weights, weighted_rhs, leaf = _validate_structured_inputs(
         group_matrices,
@@ -1267,6 +1309,22 @@ def build_nested_structured_system(
         for matrix, index in zip(layout.small_matrices, layout.small_group_indices, strict=True)
     ) or layout.chain_group_names != tuple(groups[i].name for i in layout.chain_group_indices):
         raise ValueError("Nested layout does not match the supplied grouped design.")
+    memo, key = layout.lineage_cache.setdefault(("nested_slot", "data_system"), []), None
+    if mean is None:
+        prior_center, _ = nested_prior_statistics(layout, prior_weights)
+        key = (weights, None if Wz is None else weighted_rhs, error)
+        for held_layout, held_center, held_key, system in memo:
+            if (
+                held_layout is layout
+                and held_center is prior_center
+                and all(
+                    held is now
+                    or (held is not None and now is not None and np.array_equal(held, now))
+                    for held, now in zip(held_key, key, strict=True)
+                )
+            ):
+                return system
+        memo.clear()
     leaf_statistics, xtwz_dense, xtw_dense = _nested_pass(
         layout,
         group_matrices,
@@ -1299,7 +1357,7 @@ def build_nested_structured_system(
         xtwz_small_centred = xtwz_small.copy()
         xtwz_small_centred[dense] = xtwz_dense
         xtwz_small[dense] = xtwz_dense + sum_wz * border_center
-    return NestedStructuredSystem(
+    system = NestedStructuredSystem(
         operator=operator,
         xtw_small=xtw_small,
         xtw_structured=np.concatenate(layout.tree.subtree_sum(leaf_statistics.weight)),
@@ -1316,6 +1374,10 @@ def build_nested_structured_system(
         chain_group_names=layout.chain_group_names,
         dominant_group_name=layout.leaf_group_name,
     )
+    if key is not None:
+        rows = tuple(None if values is None else _frozen(values, np.float64) for values in key)
+        memo.append((layout, prior_center, rows, system))
+    return system
 
 
 def _optimized_discrete_factor_smooth_cross(

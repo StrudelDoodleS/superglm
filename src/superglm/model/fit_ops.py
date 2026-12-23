@@ -3692,6 +3692,7 @@ def _fit_path_in_workspace(
 
 def _warn_slow_exact_reml(model, lambdas) -> None:
     """Warn before an exact smoothing search that will be slow (``SlowFitWarning``)."""
+    from superglm._family_link import pair_of
     from superglm.diagnostics.fit_cost import SlowFitWarning, exact_reml_cost_message
     from superglm.solvers._structured.selection import resolve_structured_backend
 
@@ -3705,8 +3706,9 @@ def _warn_slow_exact_reml(model, lambdas) -> None:
     if message is None:
         return
     # A structured fit eliminates its random-effect or factor-smooth block and
-    # never forms the full p x p product the rule counts. The decision reads
-    # only the terms, so it is the one the direct engine takes next.
+    # never forms the full p x p product the rule counts.  This decision reads
+    # only the terms, sizes, penalties and whether the family and link bound the
+    # mean, so it matches the backend the direct REML engine takes next.
     if resolve_structured_backend(
         list(dm.group_matrices),
         model._groups,
@@ -3714,6 +3716,7 @@ def _warn_slow_exact_reml(model, lambdas) -> None:
         coefficient_width=dm.p,
         lambda2=lambdas,
         nesting_cache=getattr(dm, "_structured_layout_cache", None),
+        wall_constrained=pair_of(model._distribution, model._link).mean_space_violation is not None,
     ).use_structured:
         return
     from superglm.profiling._scalar import warn_caller

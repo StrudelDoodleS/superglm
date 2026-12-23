@@ -11,8 +11,9 @@ The stage-2 verifier's findings on the ``fs`` leaf route, as complete fits:
   any lambda and any width (design §3.10, definition A);
 - a signed (observed-curvature) ``fs`` fit publishes the observed Hessian's
   ``log|H|``;
-- one dispatch decision per model class for the two classes design §3.13's
-  size rule will change (T1), invariant under the data.
+- one data-invariant backend decision per model shape: two factor smooths
+  alone take the dense Gram solver, and a factor smooth beside a wider
+  random effect eliminates the random effect.
 
 Every test fails under the mutation its docstring names.
 """
@@ -313,15 +314,15 @@ def _t1_data(variant: str):
 @pytest.mark.parametrize("variant", ["base", "w1e6", "offset", "lam1e-7", "dup"])
 @pytest.mark.parametrize("shape", ["two_fs", "fs_beside_larger_re"])
 def test_the_size_rule_classes_take_one_decision_whatever_the_data(shape, variant) -> None:
-    """T1 pins for the two classes design §3.13's size rule is to change (deferred, see notes).
+    """Check backend selection invariance for two factor smooths and a wider random effect.
 
-    ``fs`` beside a crossed random effect with more levels than the ``fs`` term
-    has coefficients, and two FactorSmooths: today both take the dense
-    solver by structure (the cost rule on ``K``, ``k`` and ``q``; the
-    one-FactorSmooth limit).  The decision, read from the fit, must not move
-    with weights x1e6, a 1e8 offset, lambda 1e-7 or a duplicated column.
-    Mutation: a route that reads the data (for example a weight or lambda
-    test in ``selection``).
+    Two ``FactorSmooth`` terms alone take the dense Gram solver because only a
+    lone factor smooth can be eliminated.  When a crossed ``RandomEffect`` has
+    more levels than the ``fs`` term has coefficients, the structured solver
+    eliminates the random effect and carries the factor smooth in its border.
+    Neither decision may change with rescaled weights, a large column offset,
+    a small lambda, or a duplicated column.  Mutation: a selection rule that
+    reads data values, weights, or lambdas.
     """
     frame, y, weight, numerics = _t1_data(variant)
     lam = 1e-7 if variant == "lam1e-7" else 0.9
@@ -330,10 +331,10 @@ def test_the_size_rule_classes_take_one_decision_whatever_the_data(shape, varian
     interactions = [FactorSmooth("x1", group="g1", k=5, lambda_policy=policy)]
     if shape == "two_fs":
         interactions.append(FactorSmooth("x2", group="g2", k=5, lambda_policy=policy))
-        expected = "at most one FactorSmooth"
+        backend, reason = "gram", "at most one FactorSmooth"
     else:
         features["re"] = RandomEffect(lambda_policy=LambdaPolicy.fixed(lam))
-        expected = "crossover"
+        backend, reason = "structured", None
     model = SuperGLM(
         family="gaussian",
         features=features,
@@ -342,5 +343,8 @@ def test_the_size_rule_classes_take_one_decision_whatever_the_data(shape, varian
         direct_solve="auto",
     )
     _fit(model, frame, y, weight)
-    assert model.result.direct_backend == "gram"
-    assert expected in model.result.direct_fallback_reason
+    assert model.result.direct_backend == backend
+    if reason is None:
+        assert model.result.direct_fallback_reason is None
+    else:
+        assert reason in model.result.direct_fallback_reason

@@ -42,6 +42,7 @@ from superglm._blas_threads import narrow_kernel_blas_threads
 from superglm._group_matrix._group_matrix_core import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
+    FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
     SparseSSPGroupMatrix,
 )
@@ -306,12 +307,22 @@ def _leaf_codes(sources: tuple, order: NDArray) -> NDArray:
 class LeafRows:
     """The dense border rows of a nested layout in leaf order, as the row pass forms them.
 
-    ``codes`` ``(n, t + h)`` int32: the bins of ``t`` discretized splines (rows
-    of their support tables, back to back in ``tables`` from ``table_start``,
+    ``codes`` (int32) holds the bins of ``t`` discretized splines (rows of
+    their support tables, back to back in ``tables`` from ``table_start``,
     ``table_width`` wide), then the levels of ``h`` one-hot blocks (a code past
-    the last level is the zero base row). ``gathered``, ``sparse`` and
-    ``generic`` hold the other blocks; every ``column`` is a block's first
-    column among the pass's dense columns.
+    the last level is the zero base row), followed by any level and bin columns
+    for ``curves``.  ``gathered``, ``sparse`` and ``generic`` hold the other
+    blocks; every ``column`` is a block's first column among the pass's dense
+    columns.
+
+    ``curves`` holds the ``FactorSmooth`` blocks, one
+    ``(column, levels, count, source, basis)`` entry each.  ``column`` is the
+    block's first column in the buffer, ``levels`` is the column of ``codes``
+    naming each row's level, and ``count`` is the number of coefficient blocks
+    (one fewer than levels for a sum-to-zero term).  A row's basis values are
+    its row of ``source @ basis`` when ``source`` is a sparse basis stored in
+    leaf order (an exact term), or the row of ``basis`` indexed by column
+    ``source`` of ``codes`` (a binned term).
     """
 
     codes: NDArray
@@ -323,6 +334,7 @@ class LeafRows:
     one_hot_column: NDArray
     gathered: tuple = ()
     sparse: tuple = ()
+    curves: tuple = ()
     generic: tuple = ()
 
 
@@ -331,8 +343,8 @@ def _border_leaf_rows(layout, one_hot_types: tuple, *, sparse_indicators: bool) 
 
     Blocks are told apart by exact type, never by their data: a table spline,
     a one-hot block (an exact type in ``one_hot_types``), a dense block, a
-    sparse spline, or generic rows.  With ``sparse_indicators`` the layout's
-    sparse indicator blocks are left out.
+    sparse spline, a FactorSmooth block, or generic rows.  With ``sparse_indicators``
+    the layout's sparse indicator blocks are left out.
     """
     order = layout.leaf_order
     empty = np.zeros(0, dtype=np.intp)
@@ -341,7 +353,7 @@ def _border_leaf_rows(layout, one_hot_types: tuple, *, sparse_indicators: bool) 
         codes = np.zeros((len(order), 0), dtype=np.int32)
         return LeafRows(codes, np.zeros(0), empty, empty, empty, empty, empty, gathered)
     skip = {cells.block for cells in layout.sparse_indicators} if sparse_indicators else set()
-    tables, one_hot, gathered, sparse, generic, column = [], [], [], [], [], 0
+    tables, one_hot, gathered, sparse, smooths, generic, column = [], [], [], [], [], [], 0
     for block, matrix in enumerate(layout.small_matrices):
         if block in skip:
             continue
@@ -357,10 +369,21 @@ def _border_leaf_rows(layout, one_hot_types: tuple, *, sparse_indicators: bool) 
         elif isinstance(matrix, SparseSSPGroupMatrix) and kind is SparseSSPGroupMatrix:
             basis = np.ascontiguousarray(matrix.R_inv, dtype=np.float64)
             sparse.append((column, matrix.B[order], basis))
+        elif isinstance(matrix, FactorSmoothGroupMatrix) and kind is FactorSmoothGroupMatrix:
+            smooths.append((column, matrix))
         else:
             generic.append((column, matrix))
         column += matrix.shape[1]
     sources = tuple(values for _, values, _ in tables + one_hot)
+    curves = []
+    for first, matrix in smooths:
+        levels, count, sources = len(sources), matrix.coefficient_levels, (*sources, matrix.codes)
+        if matrix.is_discrete:
+            curves.append((first, levels, count, levels + 1, matrix.B_unique @ matrix.natural_map))
+            sources = (*sources, matrix.bin_idx)
+        else:
+            basis = np.ascontiguousarray(matrix.natural_map)
+            curves.append((first, levels, count, matrix.B[order], basis))
     codes = _lineage_entry(
         layout.lineage_cache,
         "leaf_codes",
@@ -378,6 +401,7 @@ def _border_leaf_rows(layout, one_hot_types: tuple, *, sparse_indicators: bool) 
         one_hot_column=np.array([column for column, *_ in one_hot], dtype=np.intp),
         gathered=tuple(gathered),
         sparse=tuple(sparse),
+        curves=tuple(curves),
         generic=tuple(generic),
     )
 
@@ -1849,11 +1873,6 @@ class NestedSchurFactor:
         coefficients = self._border.null_left[:, start:].T @ border[1:]
         return border - self._null_border[:, start:] @ coefficients
 
-    def _border_quadratic_data(self, rows: NDArray) -> NDArray:
-        """``y' Q^+ y`` per row of data-derived border rows ``(r, q)``: the super-root, then the rest."""
-        rest = rows[:, 1:] - rows[:, :1] * self._center_star[None, :]
-        return rows[:, 0] ** 2 / self._intercept_pivot + self._border.quadratic_data(rest)
-
     def solve_data(
         self,
         rhs: NDArray,
@@ -2016,16 +2035,39 @@ class NestedSchurFactor:
         ``||D^-1/2 L^-1 b||^2 + y' Q^+ y`` with ``y = a - F' b`` (Bates et al.
         2015, eqs. 63-65). ``L^-1 e_u`` lives on the ancestors of ``u``
         (Gilbert and Peierls 1988), so the cost is O(nnz(b) depth + m q^2). The
-        rows must be data rows, so ``y' Q^+ y`` reads the data side
-        (``BorderFactor.quadratic_data``).
+        rows must be data rows whose border levels all carry prior weight, so
+        ``y' Q^+ y`` reads the data side (``BorderFactor.quadratic_data``).
+        """
+        part, border = self.reduced_rows(rows)
+        # A data row [1, x] whose border levels all carry prior weight is orthogonal
+        # to the structural nulls; every caller multiplies zero-weight rows by zero.
+        return part + self._border.quadratic_data(border)
+
+    def reduced_rows(self, rows) -> tuple[NDArray, NDArray]:
+        """Return ``(part, y)`` per data row so its quadratic form is ``part + y' Q^+ y``.
+
+        ``part`` holds the terms of the eliminated tree and of the intercept.
+        ``y``, of shape ``(m, q - 1)``, is each row's centred border entries less
+        the shares of the tree and of the intercept, and ``Q`` is the
+        intercept-profiled border Schur complement.
         """
         values = scipy.sparse.csr_array(rows, dtype=np.float64)
         if values.shape[1] != self.shape[0]:
             raise ValueError(f"rows must have shape (m, {self.shape[0]}), got {values.shape}.")
-        tree = self._tree
         border = values[:, self.small_indices].toarray()
         # R' x: the centred border columns lose c times the intercept entry.
         border -= border[:, :1] * self._center
+        part = self._reduce_tree(values, border)
+        rest = border[:, 1:] - border[:, :1] * self._center_star[None, :]
+        return part + border[:, 0] ** 2 / self._intercept_pivot, rest
+
+    def _reduce_tree(self, values, border: NDArray) -> NDArray:
+        """Return each row's tree term ``||D^-1/2 L^-1 b||^2`` and reduce ``border`` in place.
+
+        Subtracts ``F' b`` from ``border`` so callers can evaluate the remaining
+        border quadratic form without copying it.
+        """
+        tree = self._tree
         keys, terms = [], []
         for level, (start, stop) in enumerate(zip(tree.offsets[:-1], tree.offsets[1:])):
             level_rows = values[:, self.structured_indices[start:stop]].tocoo()
@@ -2039,11 +2081,27 @@ class NestedSchurFactor:
         reached, slot = np.unique(np.concatenate(keys), return_inverse=True)
         solved = np.bincount(slot, weights=np.concatenate(terms))
         pivots = np.concatenate(self._pivots)[reached % tree.n_nodes]
-        tree_part = np.bincount(
+        return np.bincount(
             reached // tree.n_nodes, weights=solved * solved / pivots, minlength=values.shape[0]
         )
-        # a row [1, x] is data: exactly orthogonal to the structural nulls
-        return tree_part + self._border_quadratic_data(border)
+
+    # -- the rows of a grouped design (``row_forms.nested_design_row_forms``) ------
+    @property
+    def n_leaves(self) -> int:
+        return self._tree.sizes[-1]
+
+    def border_position(self, column: int) -> int:
+        """Return the border index (excluding the intercept) of augmented ``column``."""
+        return int(self._small_position[column]) - 1
+
+    @property
+    def border_inverse(self) -> NDArray:
+        """Return ``BorderFactor.inverse_data``, the data-side border inverse ``V``.
+
+        Gives ``y' V y = y' Q^+ y`` on ``reduced_rows`` for every row whose
+        border levels all carry prior weight.
+        """
+        return self._border.inverse_data
 
     # -- penalty components --------------------------------------------------
     def _classify(self, component: PenaltyComponent) -> tuple[str, Any]:

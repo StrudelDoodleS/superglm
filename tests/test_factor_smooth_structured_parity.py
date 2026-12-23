@@ -541,24 +541,28 @@ def test_authoritative_singular_factor_smooth_override_falls_back_to_gram() -> N
     assert automatic.direct_backend == "gram"
     assert "authoritative S_override" in automatic.direct_fallback_reason
     np.testing.assert_allclose(automatic.beta, gram.beta, atol=3.0e-8)
-    with pytest.raises(
-        ValueError,
-        match=r"direct_solve='structured'.*authoritative S_override",
-    ):
-        irls_direct.fit_irls_direct(
-            X=dm,
-            y=y,
-            weights=weights,
-            family=Gaussian(),
-            link=IdentityLink(),
-            groups=groups,
-            lambda2=lambdas,
-            offset=offset,
-            direct_solve="structured",
-            S_override=override,
-            tol=1.0e-10,
-            weight_semantics="frequency",
-        )
+    # Forced structured skips the ineligible FactorSmooth, leaves it in the
+    # border, and eliminates the RandomEffect instead.
+    forced, _ = irls_direct.fit_irls_direct(
+        X=dm,
+        y=y,
+        weights=weights,
+        family=Gaussian(),
+        link=IdentityLink(),
+        groups=groups,
+        lambda2=lambdas,
+        offset=offset,
+        direct_solve="structured",
+        S_override=override,
+        tol=1.0e-10,
+        weight_semantics="frequency",
+    )
+    assert forced.direct_backend == "structured"
+    np.testing.assert_allclose(
+        (dm.matvec(forced.beta) + forced.intercept)[weights > 0.0],
+        (dm.matvec(gram.beta) + gram.intercept)[weights > 0.0],
+        atol=3.0e-8,
+    )
 
 
 def test_sz_locally_singular_but_globally_identifiable_remains_structured() -> None:
@@ -1568,7 +1572,22 @@ def test_two_factor_smooths_auto_fall_back_and_forced_structured_rejects():
 
 
 @pytest.mark.parametrize("basis", ["fs", "sz"])
-def test_single_factor_smooth_dominates_wider_random_effect(basis: str):
+def test_a_factor_smooth_beside_a_wider_random_effect_agrees_whichever_is_eliminated(
+    basis: str, monkeypatch
+):
+    """Check parity whether ``auto`` eliminates the random effect or ``structured`` the smooth.
+
+    With a wider ``RandomEffect`` beside one ``FactorSmooth``, ``direct_solve="auto"``
+    declines eliminating the factor smooth on cost and eliminates the random effect
+    instead (with the factor smooth in its border), whereas
+    ``direct_solve="structured"`` eliminates the first candidate (the factor smooth).
+    Both structured fits must agree with the dense Gram fit.  The stacked width
+    and cost-ratio thresholds are relaxed so ``auto`` eliminates the random
+    effect on this small fixture.
+    """
+    monkeypatch.setattr(structured_selection, "_AUTO_MIN_STACKED_WIDTH", 0)
+    monkeypatch.setattr(structured_selection, "_AUTO_MIN_BINNED_STACKED_WIDTH", 0)
+    monkeypatch.setattr(structured_selection, "_AUTO_MAX_STACKED_COST_RATIO", np.inf)
     X, y = _multi_structured_data()
 
     def model(mode: str) -> SuperGLM:
@@ -1600,16 +1619,14 @@ def test_single_factor_smooth_dominates_wider_random_effect(basis: str):
     auto = model("auto").fit_reml(X, y)
     structured = model("structured").fit_reml(X, y)
 
-    # Selection still nominates the single FactorSmooth as the dominant block
-    # over the wider RandomEffect -- forced structured factors around it -- but
-    # for `auto` this shape is now on the dense side of the measured crossover
-    # (issue #343): the whole RandomEffect sits in the dense border, so the
-    # elimination removes a minority of the width and was measured slower than
-    # the dense path on shapes like it.  The recorded reason proves both
-    # halves: FactorSmooth won the dominance choice, and cost declined it.
-    assert auto.result.direct_backend == "gram"
-    assert "FactorSmooth" in auto.result.direct_fallback_reason
-    assert "crossover" in auto.result.direct_fallback_reason
+    assert auto.result.direct_backend == "structured"
+    chosen = resolve_structured_backend(
+        list(auto._dm.group_matrices),
+        auto._groups,
+        direct_solve="auto",
+        coefficient_width=auto._dm.p,
+    )
+    assert chosen.group_name == "re"
     assert structured.result.direct_backend == "structured"
     np.testing.assert_allclose(auto.predict(X), gram.predict(X), atol=3e-8)
     np.testing.assert_allclose(structured.predict(X), gram.predict(X), atol=3e-8)

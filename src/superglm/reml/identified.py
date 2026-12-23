@@ -44,7 +44,6 @@ from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
     DesignMatrix,
-    FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
 )
 
@@ -456,15 +455,17 @@ def structural_generators(dm: DesignMatrix) -> NDArray:
 
 
 def nested_leaf_rows(dm: DesignMatrix) -> int:
-    """The rows of the largest level of the random effect a nested structured fit takes as leaf.
+    """Return the largest level's row count for the widest ``RandomEffect`` term, or zero.
 
-    The leaf is the random effect with the most levels (``select_structured_group``); zero
-    without one, or with a ``FactorSmooth`` term, whose structured factor reads its own leaves.
+    The leaf is the ``RandomEffect`` term with the most levels
+    (``structured_candidates``).  ``dense_near_cut_slopes`` puts this count into
+    the rounding bound that a compact fit of the same model uses.  Beside a
+    ``FactorSmooth`` term the compact solver may eliminate that term instead,
+    which has no such leaf; the count then only widens the bound.
     """
-    matrices = dm.group_matrices
-    if any(isinstance(matrix, FactorSmoothGroupMatrix) for matrix in matrices):
-        return 0
-    effects = [matrix for matrix in matrices if isinstance(matrix, RandomEffectGroupMatrix)]
+    effects = [
+        matrix for matrix in dm.group_matrices if isinstance(matrix, RandomEffectGroupMatrix)
+    ]
     if not effects:
         return 0
     leaf = max(effects, key=lambda matrix: matrix.shape[1])

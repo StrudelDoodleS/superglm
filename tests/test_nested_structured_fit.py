@@ -750,7 +750,9 @@ def test_a_variance_at_its_boundary_converges_on_the_leverage_route(
     from superglm.reml.convergence import _score_scale, hold_score_bar
 
     data = _noise_data(family)
-    gram = _fit(family, direct_solve, data=data, extra=("noise",))
+    with monkeypatch.context() as patch:
+        patch.setattr(direct_reml, "_LEVERAGE_MIN_PENALTIES", 99)
+        gram = _fit(family, direct_solve, data=data, extra=("noise",))
     monkeypatch.setattr(direct_reml, "_LEVERAGE_HESSIAN_MIN_GRAM_WORK", 0.0)
     leverage = _fit(family, direct_solve, data=data, extra=("noise",))
     names = [pc.name for pc in gram._reml_penalties]

@@ -261,10 +261,10 @@ filter on the latter covers both.
 `direct_solve="auto"`, a model whose random effect or factor smooth is large
 enough is fitted with a compact solver, which never builds the full matrix for
 that term. A smaller model uses the ordinary Gram solver. The choice depends
-only on the model's terms, their sizes, and which grouping levels sit inside
-which others. It never depends on the response, the weights, or how the fit is
-going, so the same model on the same grouping columns always takes the same
-solver.
+only on the model's terms, their sizes, which grouping levels sit inside which
+others, and whether the family and link bound the predicted mean. It never
+depends on the response, the weights, or how the fit is going, so the same model
+on the same grouping columns always takes the same solver.
 
 ```python
 model = SuperGLM(
@@ -285,19 +285,29 @@ model.fit_reml(df, y, offset=np.log(df["Exposure"]))
 the factor smooth carries each level's intercept.
 
 The compact solver handles one large credibility term beside narrow dense
-features, global splines and other random effects. It works with every family
-and link, and with both `basis="fs"` and `basis="sz"` factor smooths. See
+features, global splines and other random effects; beside a random effect, it
+also handles any number of factor smooths. It works with every family
+and link, and with both `basis="fs"` and `basis="sz"` factor smooths; the one
+exception under `direct_solve="auto"` is eliminating a random effect beside a
+factor smooth in a binomial model with a log link, which uses Gram because only
+Gram's smoothing search keeps the search inside predicted means below 1. See
 [Credibility terms](../explanation/credibility-as-smoothing.md) for model
 semantics and the French motor example.
 
 - **The reason for Gram is recorded.** When `direct_solve="auto"` uses the
   Gram solver, `model.result.direct_fallback_reason` says why.
 - **Small models use Gram.** Below a size set by the number of rows and
-  columns, the compact solver does not pay off.
+  columns, the compact solver does not pay off. To eliminate a random effect
+  beside a factor smooth, the model needs at least 128 coefficients, or 200
+  where the curves are binned (`discrete=True`), and the random effect needs to
+  hold about half of them or more; that share grows with the number of rows when
+  the curves are binned or the model holds several hundred coefficients.
 - **Shape constraints use Gram.** A model with a monotone or other
   constrained term is fitted with the Gram solver.
-- **Two factor smooths use Gram.** The compact solver takes one factor smooth
-  per model.
+- **Two factor smooths without a random effect use Gram.** Only a lone factor
+  smooth can be eliminated itself. With a large enough random effect, the
+  compact solver eliminates the random effect instead, and any number of
+  factor smooths may stand beside it.
 - **A fit never switches solver.** If the compact solver cannot finish a fit,
   the fit stops with an error that says what went wrong. This should not
   happen for a model the data can identify.

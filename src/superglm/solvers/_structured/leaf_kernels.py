@@ -64,6 +64,31 @@ def _sparse_rows(out, column, indptr, indices, data, basis, lo, hi, center):  # 
 
 
 @njit(cache=True, nogil=True)
+def _level_rows(out, column, codes, term, count, values, center):  # pragma: no cover - compiled
+    """Write a ``FactorSmooth`` block's centred rows into ``out`` from ``column``.
+
+    Column ``term`` of ``codes`` names each row's level.  For a level below
+    ``count``, ``values`` is placed in that level's block and the other blocks
+    receive zero, each less ``center``.  A level at or past ``count`` (the last
+    level of a sum-to-zero term) writes minus ``values`` into every block, less
+    ``center``.
+    """
+    width = values.shape[1]
+    for row in range(values.shape[0]):
+        for j in range(column, column + count * width):
+            out[row, j] = 0.0 - center[j]
+        level = codes[row, term]
+        if level < count:
+            first = column + level * width
+            for j in range(width):
+                out[row, first + j] = values[row, j] - center[first + j]
+        else:
+            for first in range(column, column + count * width, width):
+                for j in range(width):
+                    out[row, first + j] = -values[row, j] - center[first + j]
+
+
+@njit(cache=True, nogil=True)
 def _segment_means(rows, a, bounds, reference, total, means):  # pragma: no cover - compiled
     """Each segment's mean ``x_ref + sum_r a_r (x_r - x_ref) / W`` (0 where ``W == 0``) into ``means``."""
     width = rows.shape[1]
@@ -545,15 +570,18 @@ def _warmup_leaf_kernels() -> None:
 
     A RandomEffect large enough for the structured engine (one with a few
     hundred levels, nested or not) reaches the first four, exact or binned,
-    and the pair kernels when another RandomEffect is crossed with it; the
-    FactorSmooth kernels compile in ``block_leaves._warmup_factor_smooth``.
+    and the pair kernels when another RandomEffect is crossed with it.
+    ``_level_rows`` serves a ``FactorSmooth`` term in its border; an eliminated
+    ``FactorSmooth`` compiles its own kernels in
+    ``block_leaves._warmup_factor_smooth``.
     """
     f1, i64 = np.zeros(0), np.zeros(0, dtype=np.int64)
     f2 = np.zeros((0, 0))
     one = np.zeros(1, dtype=np.int64)
     center = np.zeros(0)
     center.flags.writeable = False  # ``moments._leaf_rows`` passes it read-only
-    _coded_rows(f2, np.zeros((0, 0), dtype=np.int32), f1, i64, i64, i64, i64, i64, center)
+    codes = np.zeros((0, 0), dtype=np.int32)
+    _coded_rows(f2, codes, f1, i64, i64, i64, i64, i64, center)
     _segment_means(f2, f1, one, i64, f1, f2)
     _center_rows(f2, f2, f2, f1, f1, one, f2, f1, f2, f2)
     _center_rows_readonly(f2, f2, f2, f1, f1, one, f2, f1, f2, f2, i64, f2)
@@ -564,3 +592,4 @@ def _warmup_leaf_kernels() -> None:
     _pair_block(one, i64, i64, f1, np.zeros(1), 0, f2)
     _crossed_blocks(one, f1, i64, one, i64, f1, i64, one, i64, f1, 0, f2)
     _absent_levels(i64, f1, f1, 0, f2)
+    _level_rows(f2, 0, codes, 0, 0, f2, center)

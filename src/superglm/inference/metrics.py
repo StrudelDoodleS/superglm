@@ -1962,14 +1962,13 @@ class ModelMetrics:
         if sum_w <= 0.0 or X_a.shape[1] == 0:
             return W, sum_w, None, False
         factor = getattr(augmented, "augmented_factor", None)
-        forms = getattr(factor, "row_quadratic_forms", None)
         projection = self._face_projection
         if projection is not None:
             rows, _, inverse, _ = projection
             center = weighted_center(rows, W)
             return W, sum_w, quadratic_form_diagonal(rows, inverse, center=center), False
-        if forms is not None:
-            return W, sum_w, augmented_row_quadratic_forms(X_a, forms), True
+        if hasattr(factor, "row_quadratic_forms"):
+            return W, sum_w, augmented_row_quadratic_forms(X_a, factor, W), True
         slopes = getattr(augmented, "slopes", None)
         slopes = np.asarray(augmented)[1:, 1:] if slopes is None else np.asarray(slopes)
         rank_info = getattr(self._result, "rank_info", None)

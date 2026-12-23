@@ -254,6 +254,18 @@ remains:
 - **`basis="sz"` factor smooths** combine their levels through a balanced
   binary tree, which keeps the level curves summing to zero.
 
+When a model includes both random effects and a factor smooth,
+`direct_solve="auto"` checks the factor smooth first and then the random-effect
+tree, eliminating the first that passes its size rule and placing the other
+terms in the dense part. When a lone factor smooth passes, it holds most of the
+model's columns and leaves the smaller dense part; with two or more factor
+smooths beside a random effect, only the random-effect tree can be eliminated,
+and all the factor smooths join the dense part. Under `direct_solve="auto"`, a
+binomial model with a log link (relative risks) is an exception: it does not
+eliminate a random effect beside a factor smooth, staying on Gram so the
+smoothing search respects the bound on predicted means (see
+[Structured credibility terms](../how-to/choose-a-fitting-path.md#structured-credibility-terms)).
+
 ```python
 model = SuperGLM(
     family="poisson",
@@ -273,8 +285,8 @@ model.fit_reml(train, y, offset=offset)
 structured solver above a size crossover. The crossover is reached only when
 the structured term spans most of the coefficient columns: a wide random
 effect beside an equally wide dense border fits faster on Gram. The choice
-reads only the model's terms, their sizes, and which grouping levels sit inside
-which others.
+reads only the model's terms, their sizes, which grouping levels sit inside
+which others, and whether the family and link bound the predicted mean.
 
 - **A fit never switches solver.** If the structured solver cannot finish a
   fit, the fit stops with an error that names the cause.

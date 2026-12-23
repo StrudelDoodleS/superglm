@@ -729,7 +729,7 @@ def _random_effect_features() -> dict[str, Any]:
         # the dense solver's own route: the nested factor reads row forms, never the plan
         ("random_effect_solved_rows", "leverage_tables", "gram"),
         ("sparse_spline", "derivative_grams", "gram"),
-        ("sparse_spline", "derivative_grams", "structured"),
+        ("sparse_spline", "leverage_tables", "structured"),
         ("factor_smooth", "derivative_grams", "gram"),
         ("factor_smooth", "derivative_grams", "structured"),
     ],
@@ -737,20 +737,24 @@ def _random_effect_features() -> dict[str, Any]:
 def test_a_random_effect_takes_the_leverage_route_where_its_design_reads_row_supports(
     monkeypatch, term, mode, direct_solve
 ):
-    """Above the work bar a random effect takes the leverage route where its design reads row supports.
+    """Check leverage-route selection above the work bar for random effects and factor smooths.
 
-    Both backends then take the gradient-only Newton model: the exact
-    gradient every iteration and the W(rho) cross terms at a candidate stop
-    only, the structured one from its augmented factor's row quadratic forms
-    and the dense one from its lookup tables, or, where it has none
-    (``random_effect_solved_rows``), from solved rows by
-    ``gradient_terms_only``.  Beside a sparse spline basis, or with a factor
-    smooth, the dense solved-row pass would be the ``n p^2`` product, dearer
-    than the block-sparse Grams, so both backends keep the Grams.  Mutations:
-    without ``sparse_leverage`` the sparse spline takes the leverage route, and
-    the factor smooth on the dense solver (its structured factor gives no row
-    forms); without ``gradient_terms_only`` the dense solved rows form the
-    cross terms every iteration (``leverage_hessian``).
+    Where the design supports row-table reads, both backends take the
+    gradient-only Newton model: exact gradients every iteration and W(rho)
+    cross terms at a candidate stop only.  The structured backend reads its
+    augmented factor's row quadratic forms; the dense backend reads lookup
+    tables, or solved rows under ``gradient_terms_only`` when no lookup plan
+    exists (``random_effect_solved_rows``).  Beside a sparse spline basis,
+    the dense solved-row pass costs ``n p^2`` and is dearer than block-sparse
+    Grams, so the dense solver keeps derivative Grams while the nested factor
+    still takes the leverage route because its row forms read only each row's
+    own columns.  With a factor smooth alone, both solvers keep derivative
+    Grams.  Mutations: without ``sparse_leverage`` the sparse spline and the
+    factor smooth take the leverage route on the dense solver (the factor
+    smooth's structured factor has no leverage route); without ``nested_leaf``
+    the structured sparse spline keeps derivative Grams; without
+    ``gradient_terms_only`` the dense solved rows form cross terms every
+    iteration (``leverage_hessian``).
     """
     monkeypatch.setattr(direct, "_LEVERAGE_HESSIAN_MIN_GRAM_WORK", 0.0)
     if term == "random_effect_solved_rows":
@@ -984,7 +988,7 @@ def test_a_row_without_weight_never_reaches_the_structured_row_forms(monkeypatch
             if not overflows:
                 with np.errstate(over="ignore", invalid="ignore"):
                     forms = grouped_augmented_row_quadratic_forms(
-                        dm, factor.augmented_factor.row_quadratic_forms
+                        dm, factor.augmented_factor, weights
                     )
                 overflows.append(not np.isfinite(forms[0]))
             gradients.append(result[0])
@@ -998,8 +1002,9 @@ def test_a_row_without_weight_never_reaches_the_structured_row_forms(monkeypatch
             direct_solve="structured",
         ).fit_reml(frame, y, sample_weight=weights, reml_tol=_REML_TOL)
 
-    gram = fit()
-    monkeypatch.setattr(direct, "_LEVERAGE_HESSIAN_MIN_GRAM_WORK", 0.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(direct, "_LEVERAGE_MIN_PENALTIES", 99)
+        gram = fit()
     monkeypatch.setattr(direct, "reml_w_correction", recorded_correction)
     leverage = fit()
 
@@ -1072,13 +1077,13 @@ def test_the_nested_factor_takes_the_leverage_route_within_rounding(monkeypatch)
     Mutations (each fails here): the row channel without its ``1 / sum_w``; the
     cross block read as ``[:m, :m]``; the rows after the first chunk dropped.
     """
-    import superglm.solvers.centered_system as centered_system
+    from superglm.solvers._structured import row_forms
     from superglm.solvers._structured.operators import (
         materialize_compact_operator,
     )
 
     dm, groups, penalties, lambdas, result, factor, weight, offset = _nested_iterate()
-    monkeypatch.setattr(centered_system, "_FACTOR_CHUNK_ROWS", 97)
+    monkeypatch.setattr(row_forms, "_CHUNK_ROWS", 97)
     assert dm.n > 2 * 97
     assert isinstance(factor, ProfiledNestedSchurFactor)
     args = (dm, LogitLink(), groups, result, factor, lambdas)

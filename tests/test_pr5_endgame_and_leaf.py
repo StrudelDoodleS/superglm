@@ -8,12 +8,18 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 
 import superglm
 from superglm._parallel import parallel_config
 from superglm.distributional.smoothing import derivatives as derivatives_module
 from superglm.distributional.solver.binned_rows import BinnedRows, binned_rows
-from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, RandomEffectGroupMatrix
+from superglm.group_matrix import (
+    DenseGroupMatrix,
+    DesignMatrix,
+    FactorSmoothGroupMatrix,
+    RandomEffectGroupMatrix,
+)
 from superglm.solvers._structured import moments as moments_module
 from superglm.solvers._structured.arrow import Arrow, decompose_arrow
 from superglm.solvers._structured.layout import get_structured_layout
@@ -203,9 +209,18 @@ def test_arrow_inverse_product_traces_empty_and_multiworker_bitwise() -> None:
 
 
 def _large_leaf_case(
-    *, n: int = 24_000, width: int = 32, leaves: int = 25, with_indicator: bool = True
+    *,
+    n: int = 24_000,
+    width: int = 32,
+    leaves: int = 25,
+    with_indicator: bool = True,
+    curves: tuple[str, ...] = (),
 ):
-    """Nested structured layout whose chunk entries exceed _PIPELINE_MIN_ENTRIES."""
+    """Return ``(layout, matrices)`` for a nested layout exceeding ``_PIPELINE_MIN_ENTRIES``.
+
+    ``curves`` appends four-level ``FactorSmooth`` border blocks: ``"fs"`` adds
+    an unbinned (exact) sparse block, and ``"sz"`` adds a binned block.
+    """
     rng = np.random.default_rng(23)
     leaf_codes = np.repeat(np.arange(leaves), n // leaves)
     if len(leaf_codes) < n:
@@ -226,6 +241,22 @@ def _large_leaf_case(
             GroupSlice(name="crossed", start=offset, end=offset + n_crossed, penalized=True)
         )
         offset += n_crossed
+    for basis in curves:
+        table, bins = rng.normal(size=(9, 3)), rng.integers(0, 9, n)
+        block = FactorSmoothGroupMatrix(
+            sp.csr_matrix(table[bins]) if basis == "fs" else table,
+            rng.integers(0, 4, n),
+            4,
+            natural_map=np.eye(3),
+            levels=tuple("abcd"),
+            repeated_penalty_components=(("wiggle", np.eye(3)),),
+            factor_basis=basis,
+            bin_idx=None if basis == "fs" else bins,
+        )
+        matrices.append(block)
+        end = offset + block.shape[1]
+        groups.append(GroupSlice(name=basis, start=offset, end=end, penalized=True))
+        offset = end
     matrices.append(RandomEffectGroupMatrix(leaf_codes, leaves))
     leaf_idx = len(matrices) - 1
     groups.append(GroupSlice(name="leaf", start=offset, end=offset + leaves, penalized=True))
@@ -236,13 +267,16 @@ def _large_leaf_case(
     return layout, matrices
 
 
-@pytest.mark.parametrize("with_indicator", [False, True])
+@pytest.mark.parametrize(
+    ("with_indicator", "curves"),
+    [(False, ()), (True, ()), (True, ("fs", "sz")), (False, ("sz",))],
+)
 def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
-    monkeypatch, with_indicator
+    monkeypatch, with_indicator, curves
 ) -> None:
     """Pipelined chunks match serial shifted sums bitwise and keep cut leaves, signs and zeros."""
     layout, matrices = _large_leaf_case(
-        n=18_000, width=32, leaves=17, with_indicator=with_indicator
+        n=18_000, width=32, leaves=17, with_indicator=with_indicator, curves=curves
     )
     rng = np.random.default_rng(99)
     chunk_size = 2048  # 2048 * 32 = 65536 >= _PIPELINE_MIN_ENTRIES, 9 chunks with cut leaves
@@ -313,6 +347,9 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
 
     # Verify crossed-RE pipelined passes add zero extra signatures, keep `means` C-contiguous,
     # and never pass conditional _absent_levels (or _segment_means on signed passes) to pooled_for.
+    # Omit _sparse_rows when no unbinned curve or sparse block is present: a
+    # kernel no chunk calls is never compiled, and pooled_for starts no worker
+    # threads until every listed kernel has compiled.
     seen_kernels: list[tuple] = []
     orig_pooled = moments_module.pooled_for
 
@@ -357,6 +394,7 @@ def test_pipelined_leaf_pass_matches_serial_and_is_worker_invariant(
     for ks in seen_kernels:
         assert leaf_kernels._absent_levels not in ks
         assert leaf_kernels._segment_means not in ks
+        assert (leaf_kernels._sparse_rows in ks) is ("fs" in curves)
     assert len(leaf_kernels._segment_means.signatures) == seg_sigs_before
     assert len(leaf_kernels._center_rows_readonly.signatures) == ctr_sigs_before
     assert all(sig[6].layout == "C" for sig in leaf_kernels._center_rows_readonly.signatures)
