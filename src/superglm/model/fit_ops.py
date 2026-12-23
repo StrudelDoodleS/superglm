@@ -53,6 +53,7 @@ from superglm.model.fit_workspace import FitWorkspace
 from superglm.model.free_levels import _INTENTIONAL_FREE_LEVELS, fit_free_levels
 from superglm.model.input_validation import validate_fit_input
 from superglm.model.reml_execute import (
+    NEWTON_MAX_REML_ITER_DEFAULT,
     NEWTON_REML_TOL_DEFAULT,
     optimize_reml_best,
     record_reml_terminal,
@@ -4051,6 +4052,12 @@ def _fit_reml_in_workspace(
         reml_penalties,
         configured_smoothing if isinstance(lambda2_init, Mapping) else lam_init,
     )
+    if estimated_names and effective_max_reml_iter < 1:
+        raise ValueError(
+            "max_reml_iter must be at least 1 to estimate smoothing parameters, "
+            f"got {max_reml_iter!r}. Pass max_reml_iter=None for the default "
+            f"of {NEWTON_MAX_REML_ITER_DEFAULT}."
+        )
     warm_lambdas = warm_start_lambdas(
         reml_penalties,
         lambda2_init,

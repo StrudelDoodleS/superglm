@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Numeric, Spline, SuperGLM
+from superglm import ConvergenceWarning, LambdaPolicy, Numeric, Spline, SuperGLM
 
 
 def _tiny_frame(n: int = 200, seed: int = 0) -> tuple[pd.DataFrame, np.ndarray]:
@@ -73,6 +73,69 @@ def test_fit_reml_reads_a_reml_tol_of_any_number_type_as_its_float(reml_tol, dis
         fits.append(model)
     assert fits[1]._reml_profile["reml_tol_resolved"] == 1e-6
     assert fits[1]._reml_result.lambdas == fits[0]._reml_result.lambdas
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), -float("inf")])
+def test_fit_reml_names_a_nonfinite_iteration_limit(budget, discrete) -> None:
+    """A failed conversion must identify the offending fit argument."""
+    df, y = _tiny_frame()
+    model = SuperGLM(
+        family="poisson", features={"x0": Spline(kind="cr", n_knots=6)}, discrete=discrete
+    )
+    with pytest.raises(ValueError, match="max_reml_iter"):
+        model.fit_reml(df, y, max_reml_iter=budget)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("budget", [0, -1])
+def test_fit_reml_rejects_a_budget_with_no_smoothing_iteration(budget, discrete) -> None:
+    """Both searches require at least one iteration to choose a smoothing parameter."""
+    df, y = _tiny_frame()
+    model = SuperGLM(
+        family="poisson", features={"x0": Spline(kind="cr", n_knots=6)}, discrete=discrete
+    )
+    with pytest.raises(
+        ValueError, match=f"max_reml_iter must be at least 1.*got {budget}.*max_reml_iter=None"
+    ):
+        model.fit_reml(df, y, max_reml_iter=budget)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+def test_max_reml_iter_one_remains_legal(discrete) -> None:
+    """Pins that a budget of one runs one smoothing iteration and returns the fit with a warning."""
+    df, y = _tiny_frame()
+    model = SuperGLM(
+        family="poisson", features={"x0": Spline(kind="cr", n_knots=6)}, discrete=discrete
+    )
+    with pytest.warns(ConvergenceWarning, match="max_reml_iter"):
+        model.fit_reml(df, y, max_reml_iter=1)
+    diagnostics = model.reml_diagnostics()
+    assert diagnostics["n_reml_iter"] == 1
+    assert not diagnostics["converged"]
+    assert model.result.beta.size > 1
+    assert np.all(np.isfinite(model.predict(df)))
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize(
+    "feature",
+    [Numeric(), Spline(kind="cr", n_knots=6, lambda_policy=LambdaPolicy.fixed(1.0))],
+    ids=["no-smoothing", "fixed-smoothing"],
+)
+def test_a_zero_reml_budget_is_legal_with_no_smoothing_to_choose(feature, discrete) -> None:
+    """Pins that a zero budget fits as the default does when no smoothing parameter is estimated."""
+    df, y = _tiny_frame()
+    fits = [
+        SuperGLM(family="poisson", features={"x0": feature}, discrete=discrete).fit_reml(
+            df, y, max_reml_iter=budget
+        )
+        for budget in (None, 0)
+    ]
+    np.testing.assert_array_equal(fits[1].result.beta, fits[0].result.beta)
+    assert fits[1].result.converged
 
 
 def test_selection_path_rejects_zero_max_iter() -> None:

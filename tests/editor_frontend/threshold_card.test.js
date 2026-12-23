@@ -169,6 +169,30 @@ test("a shape read over only the rows the tail can read says so", () => {
   assert.equal(lines(html).at(-1), `Tail shape 0.30 ${scope} 95% 0.10 to 0.50`);
 });
 
+test("a shape at a limit of its range says so, with a band only where the payload gives one", () => {
+  const none = "At its upper limit 0.4, so no band is given.";
+  const withheld = markup("split", null, true, {
+    tail_shape: { value: 0.3999999, lower: null, upper: null, level: 0.95, varies: [], limit: none },
+  });
+  assert.deepEqual(lines(withheld).slice(-2), ["Tail shape 0.40", none]);
+  assert.match(withheld, /<div class="threshold-card-line threshold-limit">/);
+
+  const some = "At its lower limit 0 on 500 of the 1,000 rows above the threshold. The band may be unreliable.";
+  const partly = markup("layer", null, true, {
+    tail_shape: { value: 0.22, lower: 0.17, upper: 0.28, level: 0.95, varies: ["group"], limit: some },
+  });
+  assert.deepEqual(lines(partly).slice(-2), ["Tail shape 0.22 at the threshold 95% 0.17 to 0.28", some]);
+
+  // The payload decides, never the shown numbers: a shape inside its range keeps its band.
+  const inside = markup("split", null, true, {
+    tail_shape: { value: 0.001, lower: 0.0001, upper: 0.999, level: 0.95, varies: [], limit: null },
+  });
+  assert.equal(lines(inside).at(-1), "Tail shape 0.00 95% 0.00 to 1.00");
+  assert.doesNotMatch(inside, /threshold-limit/);
+  for (const text of [none, some]) assert.deepEqual(spliceBannedWords(text), []);
+  assert.match(CONTROL_HELP.splice_threshold.body, /at a limit of its range/);
+});
+
 test("shares and the threshold are written plainly", () => {
   assert.deepEqual(
     [0.0404, 0.017, 0.0231, 1, 0, 0.0004, 0.00001234, Number.NaN, null].map(sharePercent),

@@ -120,6 +120,23 @@ test("the tail's shape is a locked row with its value and band; a shape with inp
   });
 });
 
+test("the locked row of a shape at a limit gives no band, and its label says why", () => {
+  const limit = "At its upper limit 1, so no band is given.";
+  assert.deepEqual(shapeRow({ value: 0.999999, lower: null, upper: null, level: 0.95, varies: [], limit }), {
+    name: "one value",
+    kind: "no band",
+    value: "1.00",
+    label: "Tail shape 1.00. At its upper limit 1, so no band is given. Locked: the shape is not edited here.",
+  });
+  const some = "At its lower limit 0 on 500 of the 1,000 rows above the threshold. The band may be unreliable.";
+  assert.deepEqual(shapeRow({ value: 0.22, lower: 0.17, upper: 0.28, level: 0.95, varies: ["group"], limit: some }), {
+    name: "varies with group",
+    kind: "95% 0.17 to 0.28",
+    value: "0.22",
+    label: `Tail shape 0.22 at the threshold, 95% 0.17 to 0.28. ${some} Locked: the shape is not edited here.`,
+  });
+});
+
 test("every heading and locked row a splice's list shows is neutral", () => {
   for (const method of ["split", "layer"]) {
     const groups = pieceGroups(method === "split" ? splitTerms() : layerTerms(), spliceState(method));

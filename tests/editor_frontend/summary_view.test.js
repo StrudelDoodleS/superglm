@@ -261,6 +261,20 @@ test("a splice's Summary tab gives its header, threshold, rows, shares, pieces a
   ]);
 });
 
+test("a splice's tab says where the tail shape is at a limit, with a band only where the payload gives one", () => {
+  const limit = "At its lower limit 0, so no band is given.";
+  const tail = (overrides) => facts(spliceTab(spliceSummary("split", {
+    tail_shape: { value: 5e-10, lower: null, upper: null, level: 0.95, varies: [], limit, ...overrides },
+  }))).slice(4);
+  assert.deepEqual(tail({}), [["Tail shape", `0.00 ${limit}`]]);
+  assert.deepEqual(tail({ value: 0.22, lower: 0.17, upper: 0.28, varies: ["group"] }), [
+    ["Tail shape", `0.22 varies with group ${limit}`],
+    ["95%", "0.17 to 0.28"],
+  ]);
+  // A band missing for any other reason still reads as dashes.
+  assert.deepEqual(tail({ value: 0.22, limit: null }), [["Tail shape", "0.22"], ["95%", "— to —"]]);
+});
+
 test("a layer splice's tab takes its share from the body and gives the share in force after an edit", () => {
   const html = spliceTab(spliceSummary("layer", { in_force_share: 0.0231 }));
   assert.deepEqual(facts(html).slice(2, 4), [

@@ -3,13 +3,15 @@
 // shows the threshold in a number box, the unit beside it when one is set,
 // the method, the share above the threshold of the rows, each counted by its
 // weight, and the fitted share with where it comes from, and the tail shape
-// with its band. The fitted share follows each edit through the summary
+// with its band, or what the fit did where the shape is at a limit of its
+// range. The fitted share follows each edit through the summary
 // evidence: an arrow gives the share in force when it differs from the opened
 // fit's at the shown rounding, and a dash when the page has none for it.
 
 import { escapeHTML } from "../format.js";
 
 /** @typedef {import('../api/contracts.js').SpliceState} SpliceState */
+/** @typedef {import('../api/contracts.js').SpliceTailShape} SpliceTailShape */
 /**
  * The share in force as the page holds it (state/selectors.js `selectThresholdShare`).
  * @typedef {{share:number|null, status:"current"|"updating"|"unread"}} ThresholdShare
@@ -29,9 +31,10 @@ import { escapeHTML } from "../format.js";
  * @property {"current"|"updating"|"unread"} status whether `inForce` is the model in force's, an
  *   earlier model's while a newer one is asked, or missing
  * @property {string} shape the tail shape's value
- * @property {string} band its band, "95% 0.15 to 0.31"
+ * @property {string} band its band, "95% 0.15 to 0.31", or "" where it has none
  * @property {string} shapeNote "at the threshold" for a shape that varies with inputs, the
  *   scope sentence where it is read over only some rows, else ""
+ * @property {string} limit the sentence for a shape at a limit of its range, else ""
  */
 
 /**
@@ -51,8 +54,22 @@ export function thresholdNumber(value) {
 }
 
 /** @param {number|null|undefined} value */
-function shapeNumber(value) {
+export function shapeNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "—";
+}
+
+/**
+ * The tail shape's band as the card, its locked row and the Summary tab show it: null where the
+ * payload withholds it because the shape is at a limit, as its `limit` says.
+ * @param {SpliceTailShape|null|undefined} shape
+ * @returns {{level:string, ends:string}|null}
+ */
+export function shapeBand(shape) {
+  if (shape?.limit && shape.lower === null && shape.upper === null) return null;
+  return {
+    level: `${Math.round(100 * (shape?.level ?? 0.95))}%`,
+    ends: `${shapeNumber(shape?.lower)} to ${shapeNumber(shape?.upper)}`,
+  };
 }
 
 /**
@@ -98,7 +115,7 @@ export function thresholdCard(splice, reading) {
   const fitted = sharePercent(splice.fitted_share);
   const { inForce, status } = shareInForce(fitted, reading);
   const shape = splice.tail_shape;
-  const level = Math.round(100 * (shape.level ?? 0.95));
+  const band = shapeBand(shape);
   return {
     threshold: thresholdNumber(splice.threshold),
     unit: splice.unit || null,
@@ -109,8 +126,9 @@ export function thresholdCard(splice, reading) {
     inForce,
     status,
     shape: shapeNumber(shape.value),
-    band: `${level}% ${shapeNumber(shape.lower)} to ${shapeNumber(shape.upper)}`,
+    band: band ? `${band.level} ${band.ends}` : "",
     shapeNote: shape.scope ?? (shape.varies?.length ? "at the threshold" : ""),
+    limit: shape.limit ?? "",
   };
 }
 
@@ -123,6 +141,8 @@ export function thresholdCardMarkup(card) {
   const unit = card.unit ? `<span class="threshold-unit">${escapeHTML(card.unit)}</span>` : "";
   const arrow = shareArrowMarkup(card);
   const note = card.shapeNote ? ` <span class="threshold-muted">${escapeHTML(card.shapeNote)}</span>` : "";
+  const band = card.band ? ` <span class="threshold-muted">${escapeHTML(card.band)}</span>` : "";
+  const limit = card.limit ? `<div class="threshold-card-line threshold-limit">${escapeHTML(card.limit)}</div>` : "";
   return `<div class="threshold-card-head">`
     + `<span class="threshold-card-title" tabindex="0" data-help-control="splice_threshold">Threshold</span>`
     + `<span class="threshold-card-method">${escapeHTML(card.method)}</span></div>`
@@ -133,5 +153,5 @@ export function thresholdCardMarkup(card) {
     + `<div class="threshold-card-line" data-share="fitted"><span>${escapeHTML(card.fittedLabel)}</span>`
     + `<b>${escapeHTML(card.fitted)}</b>${arrow}</div>`
     + `<div class="threshold-card-line" data-share="shape"><span>Tail shape</span><b>${escapeHTML(card.shape)}</b>${note}`
-    + ` <span class="threshold-muted">${escapeHTML(card.band)}</span></div>`;
+    + `${band}</div>${limit}`;
 }

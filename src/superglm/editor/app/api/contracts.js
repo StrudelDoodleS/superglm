@@ -870,7 +870,8 @@
  */
 /**
  * A splice's tail shape at the threshold, read from the fitted tail, with its band. `varies`
- * names the columns a declared shape term reads; it is empty when the shape is one value.
+ * names the columns a declared shape term reads; it is empty when the shape is one value. Both
+ * ends of the band are null where `limit` says no band is given.
  * @typedef {Object} SpliceTailShape
  * @property {number|null} value
  * @property {number|null} lower
@@ -879,6 +880,8 @@
  * @property {string[]} varies
  * @property {string|null} [scope] for a varying shape read over only the rows at levels the
  *   tail was fitted on, the card's note saying so; null otherwise
+ * @property {string|null} [limit] where the tail's fit left the shape at a limit of its range, on
+ *   every row or some, the sentence saying so; null otherwise
  */
 /**
  * What a splice session's editor state says of the whole splice (`EditorSnapshot.splice`).

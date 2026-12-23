@@ -424,8 +424,10 @@ export const CONTROL_HELP = Object.freeze({
       + "of rows above the threshold, each row counted by its weight: a row of weight 3 counts as three rows. "
       + "Fitted is the chance above it from its own piece (split method); From the body is the body's own mass "
       + "above it (layer method). An arrow gives the share as edited, and a dash while it cannot be read for the "
-      + "edits in force. The tail shape is read from the fitted tail at the threshold, with its 95% band. The "
-      + "threshold is read-only here.",
+      + "edits in force. The card shows the fitted tail shape and its 95% band. If the shape is at a limit of its "
+      + "range on every row above the threshold, the card names the limit and omits the band. If only some rows "
+      + "reach a limit, the card warns that the band may be unreliable. It omits the band in this case too if "
+      + "the tail fit did not converge. The threshold is read-only here.",
   }),
   splice_body: Object.freeze({
     title: "Body",

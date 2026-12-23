@@ -1458,6 +1458,12 @@ shape down. When
 the shape varies with inputs, the card gives its average over the training rows, marked *at the
 threshold*. The shape is shown so you can read it; the editor does not change it.
 
+The default limits for the tail shape are 0 and 1. When the fit reaches a limit on every row
+above the threshold, the card and Summary name the limit and omit the 95% band. The band can
+span the entire range or appear misleadingly precise. If only some rows reach a limit and the
+fit converges, the card counts those rows and warns that the band may be unreliable. If the fit
+stops at or near a limit before converging, the card says so and omits the band.
+
 ### What a splice does not offer yet
 
 Every change that refits is off for a splice: grouping levels, setting a reference, special

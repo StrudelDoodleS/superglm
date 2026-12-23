@@ -1,5 +1,7 @@
 // @ts-check
 
+import { shapeBand, shapeNumber } from "./threshold_card.js";
+
 /** @typedef {import('../api/contracts.js').TermPayload} TermPayload */
 /** @typedef {import('../api/contracts.js').SpliceState} SpliceState */
 /** @typedef {import('../api/contracts.js').SpliceTailShape} SpliceTailShape */
@@ -103,27 +105,23 @@ export function pieceGroups(terms, splice) {
   return groups;
 }
 
-/** @param {number|null|undefined} value */
-function shapeNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "—";
-}
-
 /**
- * The tail shape's locked row: its value at the threshold and its band. A shape that a
- * declared term moves is named by the columns it varies with.
+ * The tail shape's locked row: its value at the threshold and its band, or that it has none at
+ * a limit of its range. A shape that a declared term moves is named by the columns it varies with.
  * @param {SpliceTailShape} shape
  * @returns {LockedRow}
  */
 export function shapeRow(shape) {
   const varies = shape.varies ?? [];
   const value = shapeNumber(shape.value);
-  const percent = Math.round(100 * (shape.level ?? 0.95));
-  const band = `${percent}% ${shapeNumber(shape.lower)} to ${shapeNumber(shape.upper)}`;
+  const band = shapeBand(shape);
+  const shown = band ? `${band.level} ${band.ends}` : "";
   const name = varies.length ? `varies with ${varies.join(", ")}` : "one value";
   return {
     name,
-    kind: band,
+    kind: shown || "no band",
     value,
-    label: `Tail shape ${value}${varies.length ? " at the threshold" : ""}, ${band}. Locked: the shape is not edited here.`,
+    label: `Tail shape ${value}${varies.length ? " at the threshold" : ""}${shown ? `, ${shown}` : ""}.`
+      + `${shape.limit ? ` ${shape.limit}` : ""} Locked: the shape is not edited here.`,
   };
 }

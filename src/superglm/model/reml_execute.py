@@ -37,8 +37,15 @@ def resolve_reml_tol(reml_tol: float | None) -> float:
 
 
 def resolve_max_reml_iter(max_reml_iter: int | None) -> int:
-    """Resolve the public ``max_reml_iter`` sentinel to the Newton engines' default."""
-    return NEWTON_MAX_REML_ITER_DEFAULT if max_reml_iter is None else int(max_reml_iter)
+    """Return the requested iteration count or the Newton engines' default."""
+    if max_reml_iter is None:
+        return NEWTON_MAX_REML_ITER_DEFAULT
+    try:
+        return int(max_reml_iter)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(
+            f"max_reml_iter must be a finite iteration count, got {max_reml_iter!r}"
+        ) from None
 
 
 def _trace_rows_enabled(debug_recorder) -> bool:
