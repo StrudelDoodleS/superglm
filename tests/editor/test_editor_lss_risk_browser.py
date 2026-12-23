@@ -8,12 +8,17 @@ from contextlib import ExitStack
 from urllib.parse import urlsplit
 
 import pytest
-from tests._lss_editor_fixtures import nb_case, open_case, scalar_family_case
+from tests._lss_editor_fixtures import (
+    nb_case,
+    no_distribution_case,
+    open_case,
+    scalar_family_case,
+)
 from tests.editor._chart_layout import wait_for_chart_to_fit
 from tests.editor._editor_waits import wait_for_editor_idle, wait_for_interception
 from tests.editor.conftest import _open_session_page
 
-from superglm.editor.lss.panel import NOT_DRAWN_YET
+from superglm.editor.lss.panel import NO_DISTRIBUTION
 
 pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.browser
@@ -90,7 +95,8 @@ def test_the_explain_tab_is_a_page_of_its_own_and_starts_at_the_reference_risk(
     open_lss_editor_page,
 ):
     with open_lss_editor_page(selected_term="scale:age") as (page, session):
-        asked = _open_explain(page)
+        with page.expect_response(lambda r: urlsplit(r.url).path == "/risk") as answered:
+            asked = _open_explain(page)
 
         assert page.locator("#explainTab").get_attribute("aria-selected") == "true"
         assert page.locator("#editorView").is_hidden()
@@ -107,6 +113,10 @@ def test_the_explain_tab_is_a_page_of_its_own_and_starts_at_the_reference_risk(
         assert list(table) == ["A"]
         assert list(table["A"])[:5] == ["Mean", "Median", "90th", "99th", "99.5th"]
         assert page.locator('#riskPanel .risk-plots .risk-line[data-risk="a"]').count() == 2
+        # The CV is the server's: a log-normal's is sqrt(exp(sigma^2) - 1), not its sigma.
+        sigma = answered.value.json()["risks"][0]["natural"]["edited"][1]
+        assert float(table["A"]["CV"]) == pytest.approx(math.sqrt(math.expm1(sigma**2)), rel=5e-3)
+        assert float(table["A"]["CV"]) != pytest.approx(sigma, rel=5e-3)
 
         page.get_by_role("tab", name="Editor", exact=True).click()
         assert page.locator("#riskView").is_hidden()
@@ -459,9 +469,12 @@ def test_a_risk_that_is_loading_offers_no_retry(open_lss_editor_page):
         assert note.is_hidden()
 
 
-def test_a_family_without_browser_maths_says_so_in_the_panel_and_in_explain(chromium_browser):
-    session = open_case(scalar_family_case("GaussianLS"))
-    reason = NOT_DRAWN_YET.format(family="GaussianLS")
+def test_a_family_without_a_distribution_function_says_so_in_the_panel_and_in_explain(
+    chromium_browser,
+):
+    case = no_distribution_case()
+    session = open_case(case)
+    reason = NO_DISTRIBUTION.format(family=type(case.model.family).__name__)
     shows = "([root, text]) => document.querySelector(root)?.textContent.includes(text)"
     with ExitStack() as resources:
         errors: list = []
@@ -478,4 +491,137 @@ def test_a_family_without_browser_maths_says_so_in_the_panel_and_in_explain(chro
         page.wait_for_function(shows, arg=["#distributionPanel", reason])
         page.get_by_role("tab", name="Explain", exact=True).click()
         page.wait_for_function(shows, arg=["#riskPanel", reason])
+        assert errors == []
+
+
+_PLOT_PATHS = (
+    "() => [...document.querySelectorAll('#riskPanel .risk-plots path.risk-line')]"
+    ".map(path => path.getAttribute('d'))"
+)
+_PLOT_TEXT = (
+    "() => [...document.querySelectorAll('#riskPanel .risk-plots text')].map(t => t.textContent)"
+)
+
+
+def test_explain_draws_a_tabulated_family(open_lss_editor_page):
+    errors: list = []
+    with open_lss_editor_page(
+        selected_term="scale:age",
+        case=scalar_family_case("LomaxLSS"),
+        prepare=lambda page: page.on("pageerror", lambda error: errors.append(error)),
+    ) as (page, _session):
+        with page.expect_response(lambda r: urlsplit(r.url).path == "/risk") as answered:
+            _open_explain(page)
+        reply = answered.value.json()
+        assert reply["family"] is None and reply["risks"][0]["law"]["fitted"]["u"]
+
+        # Both plots draw: the density and the chance above, each a whole curve.
+        paths = page.evaluate(_PLOT_PATHS)
+        assert len(paths) == 2 and all(path and "NaN" not in path for path in paths)
+        table = _table(page)
+        assert list(table["A"])[:5] == ["Mean", "Median", "90th", "99th", "99.5th"]
+        assert list(table["A"])[-1] == "CV"
+        assert all(cell not in ("", "—") for cell in table["A"].values()), table["A"]
+        assert float(table["A"]["Mean"].replace(",", "")) == pytest.approx(
+            reply["risks"][0]["moments"]["edited"]["mean"], rel=5e-3
+        )
+
+        # The walk lists the feature that moves the risk, with its values from the payload.
+        _set(page, "a", "age", "22")
+        start, age, end = page.evaluate(_WALK)
+        assert (age["label"], age["detail"].endswith(" → 22")) == ("age", True)
+        figures = [cell for cell in end["cells"] if cell]
+        assert start["cells"] != end["cells"] and len(figures) == 2 and "—" not in figures
+        assert errors == []
+
+
+def test_explain_draws_a_real_line_family(open_lss_editor_page):
+    errors: list = []
+    with open_lss_editor_page(
+        selected_term="scale:age",
+        case=scalar_family_case("GaussianLS"),
+        prepare=lambda page: page.on("pageerror", lambda error: errors.append(error)),
+    ) as (page, _session):
+        with page.expect_response(lambda r: urlsplit(r.url).path == "/risk") as answered:
+            _open_explain(page)
+        reply = answered.value.json()
+        assert reply["amount_axis"]["scale"] == "linear"
+
+        # A linear amount axis: it runs through zero to amounts below it.
+        labels = page.evaluate(_PLOT_TEXT)
+        assert any(label.startswith("\u2212") for label in labels), labels
+        assert len(page.evaluate(_PLOT_PATHS)) == 2
+        table = _table(page)
+        assert list(table["A"])[-1] == "SD"
+        assert "No claim" not in table["A"]
+        spread = reply["risks"][0]["moments"]["edited"]["spread"]
+        assert float(table["A"]["SD"]) == pytest.approx(spread, rel=5e-3)
+        head = page.locator("#riskPanel .risk-table thead th").last
+        assert head.get_attribute("title") == "The standard deviation."
+
+        # A line below zero is read, and every risk reads its chance above it.
+        box = page.locator("#riskPanel .distribution-line-input")
+
+        def below_zero():
+            box.fill("-20")
+            box.press("Enter")
+
+        _changes_table(page, below_zero)
+        assert box.input_value() == "\u221220"
+        assert _table(page)["A"]["Above \u221220"].endswith("%")
+        assert errors == []
+
+
+def test_the_rows_and_risks_with_no_law_are_named_and_the_others_drawn(chromium_browser):
+    """An edited shape leaves the upper ages of a mean-form generalized gamma without a law."""
+    session = open_case(scalar_family_case("GeneralizedGammaLSS", third=True))
+    size = session.terms["shape:age"].size
+    session.select_indices("shape:age", list(range(size // 2, size)))
+    session.shift("shape:age", -3.0)
+    with ExitStack() as resources:
+        errors: list = []
+        page = _open_session_page(
+            resources,
+            chromium_browser,
+            session,
+            viewport={"width": 1400, "height": 900},
+            first_term=next(iter(session.terms)),
+            selected_term="shape:age",
+            prepare=lambda page: page.on("pageerror", lambda error: errors.append(error)),
+        )
+        page.locator("#distributionPanel text.dist-readout").first.wait_for()
+        drawn = page.evaluate(
+            """() => {
+              const all = (selector) => [...document.querySelectorAll(`#distributionPanel ${selector}`)];
+              return {
+                rows: all('.ridge-row').length,
+                lost: all('.ridge-undrawn').length,
+                ridges: all('path.ridge-line').map(path => path.getAttribute('d')),
+                titles: all('.ridge-row > title').map(title => title.textContent),
+                dashes: all('.ridge-marks text.dist-readout').filter(text => text.textContent === '—').length,
+                paths: all('svg.distribution-fan path').map(path => path.getAttribute('d')),
+                named: all('svg.distribution-fan text.dist-readout').map(text => text.textContent),
+                hint: document.querySelector('#distributionPanel .distribution-hint').textContent,
+              };
+            }"""
+        )
+        assert 0 < drawn["lost"] < drawn["rows"] == 8
+        assert drawn["dashes"] == drawn["lost"] == sum("not drawn" in t for t in drawn["titles"])
+        assert len(drawn["ridges"]) == drawn["rows"] - drawn["lost"]
+        assert not any("NaN" in path for path in drawn["ridges"] + drawn["paths"])
+        # The fan's lines stop where the laws do, and are named there.
+        assert {"mean", "median"} <= set(drawn["named"])
+        assert drawn["hint"].startswith("Not drawn: age ") and "Undo the last edit" in drawn["hint"]
+
+        _open_explain(page)
+        assert "—" not in _table(page)["A"].values()
+        page.locator("#riskPanel .risk-add").click()
+        page.locator('#riskPanel tr[data-risk-row="b"]').wait_for()
+        _set(page, "b", "age", "88")
+        page.wait_for_function(f"() => Object.values((({_TABLE})()).B).every(cell => cell === '—')")
+        assert "—" not in _table(page)["A"].values()
+        paths = page.evaluate(_PLOT_PATHS)
+        assert len(paths) == 2 and all(path and "NaN" not in path for path in paths)
+        hint = page.locator("#riskPanel .risk-plots-pane > .distribution-hint").first
+        assert hint.inner_text().startswith("Not drawn: risk B.")
         assert errors == []

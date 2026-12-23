@@ -1,8 +1,10 @@
 // @ts-check
 /**
- * The Explain tab for a model of counts (a negative binomial): each risk's distribution over the
- * number of claims, for one unit of exposure. `risk_panel.js` sets the laws side by side in its
- * table and calls `drawCounts` where an amount model has its two plots.
+ * The Explain tab for a model of counts: each risk's distribution over the number of claims, for
+ * one unit of exposure. A count law is the negative binomial's from its predictors, where the
+ * browser has its maths, or the count table the server sends (distribution/tabulated.js).
+ * `risk_panel.js` sets the laws side by side in its table and calls `drawCounts` where an amount
+ * model has its two plots.
  */
 
 import { nbPmf, nbSf } from "../distribution/math.js";
@@ -11,12 +13,17 @@ import { fmtSignificant } from "../format.js";
 import { el } from "../chart/svg.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
-/** @typedef {{mean: number, theta: number}} CountLaw  variance = mean + mean^2 / theta */
+/** @typedef {import('../distribution/tabulated.js').CountLaw} CountLaw */
+/**
+ * One side of a risk the table reads: its count law and its natural parameters, either null where
+ * the model's parameters cannot be formed for it.
+ * @typedef {{law: CountLaw | null, natural: number[] | null}} CountSide
+ */
 /**
  * @typedef {object} CountCurve
  * @property {import('../api/contracts.js').RiskId} id
  * @property {string} name
- * @property {CountLaw} inForce
+ * @property {CountLaw | null} inForce  null where the model in force has no law for this risk
  * @property {CountLaw | null} original  the fitted model's law, where the edits moved this risk
  */
 
@@ -30,41 +37,68 @@ const MIN_REACH = 3;
 const MAX_REACH = 12;
 
 /**
+ * A negative binomial's count law: variance = mean + mean^2 / theta.
+ * @param {number} mean @param {number} theta
+ * @returns {CountLaw}
+ */
+export function nbCountLaw(mean, theta) {
+  return { mean, pmf: (k) => nbPmf(k, mean, theta), sf: (k) => nbSf(k, mean, theta) };
+}
+
+/**
+ * The negative binomial's count law at one row of predictors: its mean and theta, both on a log
+ * link, are the parameters with the roles "average" and "spread".
  * @param {RiskResponse} reply @param {readonly number[]} eta
  * @returns {CountLaw}
  */
 export function countLaw(reply, eta) {
-  const at = (/** @type {(p: RiskResponse["parameters"][number]) => boolean} */ is) =>
-    Math.exp(eta[reply.parameters.findIndex(is)]);
-  return { mean: at((p) => p.role === "average"), theta: at((p) => p.name === "theta") };
+  const at = (/** @type {string} */ role) => Math.exp(eta[reply.parameters.findIndex((p) => p.role === role)]);
+  return nbCountLaw(at("average"), at("spread"));
 }
 
 /**
- * The table's columns for a law of counts.
+ * A cell's text: "∞" for an infinite figure, "—" for one there is no value for.
+ * @param {(value: number) => string} show @returns {(value: number) => string}
+ */
+export const orDash = (show) => (value) => (Number.isNaN(value) ? "—" : value === Infinity ? "∞" : show(value));
+
+/**
+ * The table's columns for a law of counts: its mean, its chances of none and of 1, 2 and 3 or
+ * more, then each parameter other than the average, headed by what its figure is the value of: the
+ * overdispersion where it is shown as its 1/θ, and theta itself on any other link. A figure a side
+ * has no law or parameters for reads "—".
  * @param {RiskResponse} reply @param {"percent" | "one_in"} style how a chance is written
- * @returns {Array<{label: string, title: string, read: (law: CountLaw) => number, show: (value: number) => string}>}
+ * @returns {Array<{label: string, title: string, read: (side: CountSide) => number, show: (value: number) => string}>}
  */
 export function countColumns(reply, style) {
-  /** @param {number} p */
-  const chance = (p) => formatChance(p, style);
-  /** @param {number} v */
-  const figure = (v) => fmtSignificant(v, 3);
-  const dispersion = reply.parameters.find((p) => p.name === "theta")?.label ?? "Overdispersion";
+  const chance = orDash((p) => formatChance(p, style));
+  const figure = orDash((v) => fmtSignificant(v, 3));
+  /** @param {(law: CountLaw) => number} read @returns {(side: CountSide) => number} */
+  const fromLaw = (read) => (side) => (side.law ? read(side.law) : Number.NaN);
+  /** @param {RiskResponse["parameters"][number]} parameter */
+  const headed = ({ label, value_label: shown = label, description }) => {
+    const about = description ?? label;
+    // The description is of the quantity `label` names; a column of another says which it is.
+    return { label: shown, title: shown === label ? about : `The fitted ${shown}. ${about}` };
+  };
+  const parameters = reply.parameters.flatMap((parameter, p) => (parameter.role === "average" ? [] : [{
+    ...headed(parameter),
+    read: (/** @type {CountSide} */ { natural }) => {
+      const value = natural?.[p] ?? Number.NaN;
+      return parameter.display?.kind === "inverse_theta" ? 1 / value : value;
+    },
+    show: figure,
+  }]));
   return [
-    { label: "Mean", title: "The expected number of claims for one unit of exposure.", read: (law) => law.mean, show: figure },
-    { label: "No claim", title: "The chance of no claim.", read: (law) => nbPmf(0, law.mean, law.theta), show: chance },
+    { label: "Mean", title: "The expected number of claims for one unit of exposure.", read: fromLaw((law) => law.mean), show: figure },
+    { label: "No claim", title: "The chance of no claim.", read: fromLaw((law) => law.pmf(0)), show: chance },
     ...[1, 2, 3].map((k) => ({
       label: `${k} or more`,
       title: `The chance of ${k} or more claims.`,
-      read: (/** @type {CountLaw} */ law) => nbSf(k, law.mean, law.theta),
+      read: fromLaw((law) => law.sf(k)),
       show: chance,
     })),
-    {
-      label: dispersion,
-      title: "Overdispersion, 1/θ: the variance is the mean plus the mean squared times it.",
-      read: (law) => 1 / law.theta,
-      show: figure,
-    },
+    ...parameters,
   ];
 }
 
@@ -74,7 +108,7 @@ export function countColumns(reply, style) {
  */
 export function countReach(laws, floor) {
   let reach = MIN_REACH;
-  while (reach < MAX_REACH && laws.some((law) => nbPmf(reach + 1, law.mean, law.theta) >= 10 ** floor)) reach += 1;
+  while (reach < MAX_REACH && laws.some((law) => law.pmf(reach + 1) >= 10 ** floor)) reach += 1;
   return reach;
 }
 
@@ -90,7 +124,7 @@ export function drawCounts(svg, curves, { style, width, height, floor, selected 
   const right = Math.max(left + 120, width - 18);
   const top = 30;
   const bottom = Math.max(top + 120, height - 44);
-  const reach = countReach(curves.flatMap((curve) => (curve.original ? [curve.inForce, curve.original] : [curve.inForce])), floor);
+  const reach = countReach(curves.flatMap((curve) => [curve.inForce, curve.original].filter((law) => law !== null)), floor);
   const band = (right - left) / (reach + 1);
   const bar = Math.min(46, (band * 0.84) / curves.length);
   /** @param {number} k @param {number} i the risk's place among those drawn */
@@ -119,8 +153,10 @@ export function drawCounts(svg, curves, { style, width, height, floor, selected 
 
   curves.forEach((curve, i) => {
     const chosen = curve.id === selected;
-    for (let k = 0; k <= reach; k += 1) {
-      const p = nbPmf(k, curve.inForce.mean, curve.inForce.theta);
+    const law = curve.inForce;
+    // A risk the model in force has no law for draws no bars; the table reads "—" for it.
+    for (let k = 0; law && k <= reach; k += 1) {
+      const p = law.pmf(k);
       if (Math.log10(p) < floor) continue;
       const [x0, x1, at] = [x(k, i) + 1, x(k, i) + bar - 1, y(p)];
       // A bar stands on the axis and is rounded at its data end.
@@ -134,7 +170,7 @@ export function drawCounts(svg, curves, { style, width, height, floor, selected 
       if (!chosen) continue;
       add("text", { x: (x0 + x1) / 2, y: at - 5, class: "dist-readout", "text-anchor": "middle" }, formatChance(p, style));
       if (curve.original) {
-        const was = y(nbPmf(k, curve.original.mean, curve.original.theta));
+        const was = y(curve.original.pmf(k));
         add("line", { x1: x0 - 3, y1: was, x2: x1 + 3, y2: was, class: "risk-line risk-line-original" });
       }
     }

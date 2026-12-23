@@ -845,6 +845,13 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
         start, span = window_rows(lower, width, len(values))
         return readonly(gamma_log_window_mean_excess(start, span, values))
 
+    def coefficient_of_variation(self, theta: NDArray) -> NDArray[np.float64]:
+        """The ``cv`` parameter itself, which stays in float64 where ``(mean cv)^2`` does not."""
+        values = _validated_parameter_matrix(
+            theta, n_observations=None, parameters=self.parameters, family_name="GammaLS"
+        )
+        return readonly(values[:, 1])
+
     def variance(self, theta: NDArray) -> NDArray[np.float64]:
         """``Var(Y) = (mean cv)^2`` per row at unit prior weight."""
         values = _validated_parameter_matrix(

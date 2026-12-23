@@ -780,6 +780,8 @@ class TweedieLSS(TweediePredictors):
     stacked_curvature_directions: ClassVar[bool] = True
     # The compiled row kernels run on the pool, so the chunk stream stays on one thread.
     pools_rows: ClassVar[bool] = True
+    # The response is zero or more, with a point mass at zero.
+    response_support: ClassVar[ParameterSupport] = ParameterSupport(lower=0.0, lower_inclusive=True)
 
     power_lower: float = 1.05
     power_upper: float = 1.95
@@ -1329,6 +1331,16 @@ class TweedieLSS(TweediePredictors):
         values = self._distribution_parameters(theta)
         resolved = _prior_weight_vector(weights, len(values))
         return readonly(self._quantile_function(p, values, resolved))
+
+    def coefficient_of_variation(self, theta: NDArray) -> NDArray[np.float64]:
+        """``sqrt(phi) mu^((p - 2) / 2)`` per row at unit prior weight.
+
+        The exponent is exact for a power in (1, 2), and each factor is in float64's normal
+        range, so an infinite result is a CV past float64.
+        """
+        mean, dispersion, power = self._distribution_parameters(theta).T
+        with np.errstate(over="ignore", under="ignore"):
+            return readonly(np.sqrt(dispersion) * mean ** (0.5 * (power - 2.0)))
 
     def variance(self, theta: NDArray) -> NDArray[np.float64]:
         """``Var(Y) = phi mu^p`` per row at unit prior weight."""

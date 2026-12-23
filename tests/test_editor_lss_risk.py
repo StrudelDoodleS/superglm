@@ -2,27 +2,52 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import math
 import urllib.error
 import urllib.request
 
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
-from superglm import Categorical, GammaLS, Numeric, SuperLSS, s, term
+from superglm import (
+    Categorical,
+    GammaLS,
+    GaussianLS,
+    NegativeBinomialLS,
+    Numeric,
+    SuperLSS,
+    s,
+    term,
+)
+from superglm.distributional.families import LowerBoundedLogLink
 from superglm.editor import EditorSession, edit, notebook
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import lss_model_with_edits
-from superglm.editor.lss.panel import NOT_SUPERLSS
+from superglm.editor.lss.laws import COUNT_REACH, TOLERANCE
+from superglm.editor.lss.panel import (
+    COUNTS_NOT_DRAWN,
+    EDITED_AMOUNTS,
+    FAR_AMOUNTS,
+    FAR_FROM_TRAINING,
+    NOT_SUPERLSS,
+    OUT_OF_RANGE,
+    distribution_panel_payload,
+)
 from superglm.editor.lss.risk import risk_payload, risk_row
 from superglm.editor.server import create_editor_app
 from tests._lss_editor_fixtures import (
     EPS,
+    FitCase,
+    _nb_rows,
     gamma_case,
     lognormal_case,
     nb_case,
     open_case,
+    scalar_family_case,
     tweedie_case,
 )
 from tests.test_editor import editor_frame, editor_model  # noqa: F401
@@ -244,7 +269,7 @@ def test_a_tweedie_risk_has_three_predictors_and_an_axis_for_its_positive_part()
         "dispersion",
         "power",
     ]
-    assert payload["amount_axis"]["min_log10"] < payload["amount_axis"]["max_log10"]
+    assert payload["amount_axis"]["min"] < payload["amount_axis"]["max"]
     base = np.asarray(payload["reference"]["fitted"])
     for risk, asked in zip(payload["risks"], ({}, {"age": 30.0, "region": "R3"}), strict=True):
         fitted = _predict_link(case.model, session, asked)
@@ -481,3 +506,198 @@ def test_a_text_numeric_column_with_a_missing_zero_weight_row_reads_after_a_relo
         restored = pickle.loads(pickle.dumps(model))
         inference = restored.term_inference("mean", "g", X_train=X, simultaneous=False)
         assert np.all(np.isfinite(inference.multiplier))
+
+
+def _entries(payload):
+    """The reference risk and each risk, with their link-scale predictors by model."""
+    reference = payload["reference"]
+    yield reference, {"fitted": reference["fitted"], "edited": reference["edited"]}
+    for risk in payload["risks"]:
+        yield risk, risk["eta"]
+
+
+def test_risk_values_are_the_natural_parameters():
+    session = open_case(gamma_case())
+    _shift(session, "scale:age", 0.3)
+    payload = _risks(session, RISKS)
+    to_natural = session.model._fitted.parameters_from_eta
+    for entry, eta in _entries(payload):
+        for which in ("fitted", "edited"):
+            np.testing.assert_allclose(
+                entry["natural"][which], to_natural(np.asarray([eta[which]]))[0], rtol=4 * EPS
+            )
+    first = payload["risks"][0]["natural"]
+    assert first["edited"][0] == pytest.approx(first["fitted"][0], rel=1e-12)
+    assert first["edited"][1] == pytest.approx(first["fitted"][1] * math.exp(0.3), rel=1e-9)
+
+
+def test_moments_come_from_the_family():
+    case = lognormal_case()
+    session = open_case(case)
+    _shift(session, "scale:age", 0.3)
+    payload = _risks(session, RISKS)
+    family = case.model.family
+    for entry, _eta in _entries(payload):
+        for which in ("fitted", "edited"):
+            theta = np.asarray([entry["natural"][which]])
+            mean = float(family.default_prediction(theta)[0])
+            cv = math.sqrt(float(family.variance(theta)[0])) / mean
+            assert entry["moments"][which] == pytest.approx({"mean": mean, "spread": cv}, rel=1e-12)
+    risk = payload["risks"][0]["moments"]
+    assert risk["edited"]["spread"] > risk["fitted"]["spread"]
+    # On a linear axis the spread is the standard deviation: the Gaussian's scale.
+    gaussian = open_case(scalar_family_case("GaussianLS"))
+    for entry, _eta in _entries(_risks(gaussian, [{"age": 30.0}])):
+        location, scale = entry["natural"]["fitted"]
+        assert entry["moments"]["fitted"] == pytest.approx(
+            {"mean": location, "spread": scale}, rel=1e-12
+        )
+
+
+@functools.cache
+def _floored_nb_case() -> FitCase:
+    """A negative binomial with theta on a floored log link, which the browser's maths does not read."""
+    X, y, offsets = _nb_rows(20261105, 400)
+    family = NegativeBinomialLS()
+    model = SuperLSS(
+        family,
+        family.mean(s("age", k=6), offset=offsets["mean"]),
+        family.theta(s("age", k=5), link=LowerBoundedLogLink(0.5)),
+    ).fit_reml(X, y)
+    return FitCase(model, X, y, None, offsets)
+
+
+def test_an_off_path_count_family_is_tabulated():
+    session = open_case(_floored_nb_case())
+    payload = _risks(session, [{}, {"age": 30.0}])
+
+    assert (payload["kind"], payload["family"], payload["reason"]) == ("counts", None, None)
+    assert (payload["amount_axis"], payload["atom"], payload["accuracy_note"]) == (
+        None,
+        False,
+        None,
+    )
+    for risk in payload["risks"]:
+        assert risk["law"]["edited"] is None
+        mean, theta = risk["natural"]["fitted"]
+        counts = np.arange(COUNT_REACH + 1)
+        expected = stats.nbinom.pmf(counts, theta, theta / (theta + mean))
+        np.testing.assert_allclose(risk["law"]["fitted"]["pmf"], expected, rtol=1e-10)
+        np.testing.assert_allclose(
+            risk["law"]["fitted"]["sf"],
+            stats.nbinom.sf(counts - 1, theta, theta / (theta + mean)),
+            rtol=1e-9,
+            atol=1e-15,
+        )
+    json.dumps(payload, allow_nan=False)
+    panel = distribution_panel_payload(session, "age", edited=session.model)
+    assert (panel["kind"], panel["family"], panel["empty_reason"]) == (
+        "empty",
+        None,
+        COUNTS_NOT_DRAWN,
+    )
+
+
+def test_an_atom_family_off_its_fast_path_is_tabulated():
+    # The browser's Tweedie maths reads a plain log link on the mean, not a floored one.
+    case = scalar_family_case("TweedieLSS", (LowerBoundedLogLink(0.01),))
+    session = open_case(case)
+    _shift(session, "mean:age", 0.05)
+    payload = _risks(session, [{}, {"age": 30.0}])
+
+    assert (payload["kind"], payload["family"], payload["atom"]) == ("risk", None, True)
+    assert payload["amount_axis"]["scale"] == "log10"
+    family = case.model.family
+    for risk in payload["risks"]:
+        for which in ("fitted", "edited"):
+            table = risk["law"][which]
+            theta = np.asarray([risk["natural"][which]])
+            zero = family.cdf(np.zeros(1), theta) - family.cdf_left_limit(np.zeros(1), theta)
+            assert table["zero"] > 0.0 and table["zero"] == pytest.approx(float(zero[0]), rel=1e-12)
+            assert table["error"] <= TOLERANCE and table["mean"] == risk["moments"][which]["mean"]
+    json.dumps(payload, allow_nan=False)
+
+
+def _linear_case(family, **second):
+    """The first parameter linear in ``x`` on [0, 10], which on a log link a risk far outside
+    that range overflows; the other is one constant, with ``second``'s options."""
+    rng = np.random.default_rng(20261114)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300)})
+    mean = np.exp(1.0 + 0.1 * X["x"].to_numpy())
+    if isinstance(family, NegativeBinomialLS):
+        y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(np.float64)
+    else:
+        y = rng.gamma(2.0, mean / 2.0)
+    first, other = (getattr(family, spec.name) for spec in family.parameters)
+    model = SuperLSS(family, first(term("x", Numeric())), other(**second)).fit_reml(X, y)
+    return edit(model, train_data=(X, y))
+
+
+def test_an_amounts_risk_far_from_the_training_data_names_the_cause_not_an_edit():
+    session = _linear_case(GammaLS())
+    with pytest.raises(EditorValueError, match=f"^{FAR_FROM_TRAINING}$"):
+        _risks(session, [{"x": 1e4}])
+    # Raising the top half of the line steepens it: a risk the fitted model still prices
+    # leaves the edited model's range, and the refusal blames the edit.
+    assert _risks(session, [{"x": 2500.0}])["risks"][0]["natural"]["fitted"] is not None
+    term_size = session.terms["mean:x"].size
+    session.select_indices("mean:x", list(range(term_size // 2, term_size)))
+    session.shift("mean:x", 2.0)
+    with pytest.raises(EditorValueError, match=f"^{OUT_OF_RANGE}$"):
+        _risks(session, [{"x": 2500.0}])
+
+
+def test_a_counts_risk_far_from_the_training_data_is_kept_with_no_natural_values():
+    session = _linear_case(NegativeBinomialLS())
+    payload = _risks(session, [{"x": 1e4}, {"x": 5.0}])
+    assert (payload["kind"], payload["family"]) == ("counts", "negative_binomial")
+    far, near = payload["risks"]
+    assert far["natural"] == {"fitted": None, "edited": None}
+    assert far["moments"] == {"fitted": None, "edited": None}
+    assert far["eta"]["fitted"][0] > 700.0 and far["law"] is None
+    assert near["natural"]["fitted"] is not None and near["moments"]["fitted"]["mean"] > 0
+    json.dumps(payload, allow_nan=False)
+
+
+def test_a_tabulated_counts_risk_with_no_law_keeps_the_others():
+    session = _linear_case(NegativeBinomialLS(), link=LowerBoundedLogLink(0.5))
+    payload = _risks(session, [{"x": 1e4}, {"x": 5.0}])
+    assert (payload["kind"], payload["family"]) == ("counts", None)
+    far, near = payload["risks"]
+    assert far["natural"]["fitted"] is None and far["moments"]["fitted"] is None
+    assert far["law"] == {"fitted": None, "edited": None}
+    assert near["law"]["fitted"]["pmf"][0] > 0 and near["natural"]["fitted"] is not None
+    json.dumps(payload, allow_nan=False)
+
+
+def test_a_tabulated_amounts_risk_with_no_law_keeps_the_others():
+    session = _linear_case(GammaLS(), link=LowerBoundedLogLink(0.01))
+    far, near = {"x": 1e4}, {"x": 5.0}
+    alone = _risks(session, [near])
+    payload = _risks(session, [far, near])
+    assert (payload["kind"], payload["family"]) == ("risk", None)
+    assert payload["amount_axis"] == alone["amount_axis"] and payload["accuracy_note"] is None
+    assert payload["risks"][0]["law"] == {"fitted": None, "edited": None}
+    assert payload["risks"][0]["natural"]["fitted"] is None
+    assert payload["risks"][1]["law"] == alone["risks"][0]["law"]
+    json.dumps(payload, allow_nan=False)
+    with pytest.raises(EditorValueError, match=f"^{FAR_FROM_TRAINING}$"):
+        _risks(session, [far])
+
+
+def test_amounts_float64_cannot_tell_apart_name_the_risk_or_the_edit():
+    """A location far above its scale has one amount in float64, so its table is empty."""
+    session = _linear_case(GaussianLS())
+    far, near = {"x": 1e20}, {"x": 5.0}
+    with pytest.raises(EditorValueError, match=f"^{FAR_AMOUNTS}$"):
+        _risks(session, [far])
+    # A risk that can be drawn keeps its table, and an axis of its own amounts.
+    alone = _risks(session, [near])
+    payload = _risks(session, [far, near])
+    assert payload["amount_axis"] == alone["amount_axis"]
+    assert payload["risks"][0]["law"]["fitted"]["u"] == []
+    assert payload["risks"][0]["natural"]["fitted"] is not None
+    assert payload["risks"][1]["law"] == alone["risks"][0]["law"]
+    _shift(session, "location:x", 1e20)
+    with pytest.raises(EditorValueError, match=f"^{EDITED_AMOUNTS}$"):
+        _risks(session, [near])

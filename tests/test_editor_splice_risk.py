@@ -142,8 +142,8 @@ def test_the_amount_axis_holds_every_risks_middle_998_in_1000(widget_of):
     low = case.splice.predict_quantile(frame, 0.001)
     high = case.splice.predict_quantile(frame, 0.999)
     axis = payload["amount_axis"]
-    assert axis["min_log10"] <= np.log10(low.min()) and np.log10(high.max()) <= axis["max_log10"]
-    assert axis["max_log10"] - axis["min_log10"] <= 10
+    assert axis["min"] <= np.log10(low.min()) and np.log10(high.max()) <= axis["max"]
+    assert axis["max"] - axis["min"] <= 10
 
 
 # --------------------------------------------------------------------------- A19: the layer

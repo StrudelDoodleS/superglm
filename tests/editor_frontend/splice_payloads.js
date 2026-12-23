@@ -258,7 +258,7 @@ export function splicePanel(kind = "splice") {
     },
     pieces: { fitted: rows(0), edited: rows(0.1) },
     slot: { piece: "body", index: 0 },
-    amount_axis: { min_log10: 1, max_log10: 6, clipped_below: false },
+    amount_axis: { scale: "log10", min: 1, max: 6, clipped_below: false },
     amount_unit: null,
     reference: [],
     cap_note: null,
@@ -307,7 +307,7 @@ export function spliceRisk(link, exceedance = -3) {
       tail_links: [{ kind: "log" }, { kind: "bounded_logit", lower: 0, upper: 1 }],
       exceedance_link: link,
     },
-    amount_axis: { min_log10: 1, max_log10: 6, clipped_below: false },
+    amount_axis: { scale: "log10", min: 1, max: 6, clipped_below: false },
     amount_unit: null,
     layer_check: null,
   };

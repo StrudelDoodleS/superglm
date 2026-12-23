@@ -167,8 +167,8 @@ first additive predictor describes.
 ## What the editor calls each parameter
 
 The model editor opens every SuperLSS family except `DirichletLSS`, and labels
-each parameter with the name its family declares. The four families the
-distribution panel and the Explain tab draw are labelled:
+each parameter with the name its family declares. Four families have labels
+of their own:
 
 | Parameter | Families | Editor label | What it is |
 | --- | --- | --- | --- |

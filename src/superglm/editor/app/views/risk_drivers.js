@@ -2,14 +2,18 @@
 /**
  * What explains a risk on the Explain tab: a walk to the selected risk, one feature at a time. It
  * starts at risk A, the first risk held, or at the reference risk when risk A is the one selected.
- * A step is how far its feature alone moves a parameter's link predictor, read as the multiplier
- * that puts on the parameter ("×"), or, where the parameter's terms are shown as added amounts,
- * as the amount added on its link scale ("+"). What the features add only together, through the
- * model's interactions, is a step of its own.
+ * A step is how far its feature alone moves a parameter's link predictor, read as the parameter's
+ * terms are shown. A relativity is a multiplier ("×"): of the parameter on a log link, of its part
+ * above the floor on a log link with one, of the odds on a logit, and of 1/theta where the
+ * overdispersion is shown. On any other link, a bounded one included, it is the amount added on
+ * the link scale ("+"), and no multiplier of the parameter. What the features add only together,
+ * through the model's interactions, is a step of its own. The values at the start and the end are
+ * the server's natural parameters (`natural`), never a link inverted here.
  *
  * `driversModel` is pure and holds every number the walk shows; `renderDrivers` draws it.
  */
 
+import { axisResolution } from "../chart/amount_axis.js";
 import { formatAmount } from "../distribution/line.js";
 import { fmtSignificant } from "../format.js";
 
@@ -56,40 +60,16 @@ const MIN_SHARE = 0.25;
 export const shownValue = (value) =>
   typeof value === "number" ? String(Number(value.toPrecision(4))) : value;
 
-/** @param {number} move */
-const times = (move) => `×${fmtSignificant(Math.exp(move), 3)}`;
+/** A multiplier past float64 has no figure. @param {number} move */
+const times = (move) => (Math.exp(move) < Infinity ? `×${fmtSignificant(Math.exp(move), 3)}` : BLANK);
 /** @param {number} move */
 const plus = (move) => `${move < 0 ? "−" : "+"}${fmtSignificant(Math.abs(move), 3)}`;
 
+// A figure the payload has no value for.
+const BLANK = "—";
+
 /** @param {RiskResponse["parameters"][number]} parameter */
 const isAdditive = (parameter) => parameter.display?.kind === "additive";
-
-/**
- * The quantity the walk shows for a parameter at a link value, the one its steps act on: the
- * natural parameter through its link (above its floor for a floored log, between the walls for a
- * bounded logit), or for an overdispersion 1/theta. A link the browser does not invert gives NaN,
- * which the walk leaves blank.
- * @param {RiskResponse} reply @param {number} index the parameter's place in `parameters`
- * @param {number} eta
- */
-export function parameterValue(reply, index, eta) {
-  const { link, display } = reply.parameters[index];
-  if (display?.kind === "inverse_theta") return Math.exp(-eta);
-  switch (link.kind) {
-    case "bounded_logit":
-      return link.lower + (link.upper - link.lower) / (1 + Math.exp(-eta));
-    case "logit":
-      return 1 / (1 + Math.exp(-eta));
-    case "identity":
-      return eta;
-    case "floored_log":
-      return link.floor + Math.exp(eta);
-    case "log":
-      return Math.exp(eta);
-    default:
-      return Number.NaN;
-  }
-}
 
 /**
  * A walk column's heading: what its figures are the value of, which for a log-normal's CV is
@@ -134,25 +114,32 @@ export function driversModel(reply, selected) {
   const walk = (which) => {
     const from = at.map((p) => (base ? base.eta[which] : reply.reference[which])[p]);
     const to = at.map((p) => last.eta[which][p]);
+    // What the walk shows at each end: the natural parameter, or for an overdispersion 1/theta.
+    /** @param {number[] | null} natural */
+    const shown = (natural) => at.map((p, i) => {
+      const value = natural ? natural[p] : Number.NaN;
+      return parameters[i].display?.kind === "inverse_theta" ? 1 / value : value;
+    });
+    const ends = { from: shown((base ?? reply.reference).natural[which]), to: shown(last.natural[which]) };
     const steps = reply.features.map((_, j) =>
       at.map((p) => last.effects[which][j][p] - (base ? base.effects[which][j][p] : 0))
     );
     const together = parameters.map(
       (_p, p) => to[p] - from[p] - steps.reduce((sum, step) => sum + step[p], 0)
     );
-    return { from, to, steps, together };
+    return { from, to, steps, together, ends };
   };
   const inForce = walk("edited");
   const original = walk("fitted");
 
-  /** @param {number} p @param {number} eta */
-  const figure = (p, eta) => {
-    const value = parameterValue(reply, at[p], eta);
-    if (!Number.isFinite(value)) return "";
-    return parameters[p].role === "average" ? formatAmount(value, reply.amount_unit) : fmtSignificant(value, 3);
+  const resolution = axisResolution(reply.amount_axis);
+  /** @param {number} p @param {number} value the natural value shown */
+  const figure = (p, value) => {
+    if (!Number.isFinite(value)) return BLANK;
+    return parameters[p].role === "average" ? formatAmount(value, reply.amount_unit, resolution) : fmtSignificant(value, 3);
   };
   /** @param {string} text @param {string} was @returns {DriverValue} */
-  const moved = (text, was) => ({ text, was: was === text || was === "" ? null : was });
+  const moved = (text, was) => ({ text, was: was === text || was === "" || was === BLANK ? null : was });
   /** @param {number[]} now @param {number[]} before */
   const values = (now, before) => parameters.map((_p, p) => moved(figure(p, now[p]), figure(p, before[p])));
   /** @param {number[]} now @param {number[]} before @param {(p: number) => boolean} acts */
@@ -181,10 +168,11 @@ export function driversModel(reply, selected) {
     : null;
   const drawn = [...rows, ...(together ? [together] : [])];
   const id = last.id ?? "a";
-  const end = { label: letter(last), swatch: id, values: values(inForce.to, original.to) };
+  const end = { label: letter(last), swatch: id, values: values(inForce.ends.to, original.ends.to) };
+  const startValues = values(inForce.ends.from, original.ends.from);
   const start = base
-    ? { label: letter(base), swatch: base.id ?? "a", values: values(inForce.from, original.from) }
-    : { label: "Reference", swatch: null, values: values(inForce.from, original.from) };
+    ? { label: letter(base), swatch: base.id ?? "a", values: startValues }
+    : { label: "Reference", swatch: null, values: startValues };
   const edited = [...start.values, ...end.values].some((value) => value.was !== null);
   return {
     title: `${base ? letter(base) : "Reference"} → ${letter(last)}`,

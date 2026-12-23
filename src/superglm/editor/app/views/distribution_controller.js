@@ -14,7 +14,8 @@ import {
   DISTRIBUTION_SUPERSEDED,
   DISTRIBUTION_UNDRAWABLE,
   defaultLineState,
-  distributionFailure
+  distributionFailure,
+  isSplicePanel
 } from "./distribution_panel.js";
 
 /** @typedef {import('../api/contracts.js').TermPayload} TermPayload */
@@ -392,7 +393,8 @@ export function createDistributionController({
 
   /**
    * Apply a drag-frame preview against the confirmed term `committed` when the panel is ready,
-   * visible, in view, and its payload matches `request`.
+   * visible, in view, and its payload matches `request`. A payload drawn from the server's law
+   * tables is not previewed: it redraws when the edit's reply lands.
    * @param {DistributionRequest} request
    * @param {string} key
    * @param {Curve} committed
@@ -401,6 +403,7 @@ export function createDistributionController({
   function preview(request, key, committed, dragged) {
     if (!visible || !inView || state.status !== "ready" || state.payload === null) return;
     if (!sameDistributionRequest(request, state.payloadRequest)) return;
+    if (!isSplicePanel(state.payload) && state.payload.laws) return;
     const next = previewEta(state.payload, key, committed, dragged);
     if (move({ type: "preview", preview: next })) scheduleRender();
   }

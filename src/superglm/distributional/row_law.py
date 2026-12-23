@@ -133,8 +133,10 @@ def require_row_law(family: object, caller: str, *, mean_excess: bool = False) -
         reason = f"{name} describes several values at once, so it has no {what} of one amount"
     elif isinstance(family, AtomFamily):
         reason = f"{name} puts a point mass on an amount, so it has no {what} there"
-    elif getattr(family, "response_support", None) is None or (
-        mean_excess and not isinstance(family, MeanExcessFamily)
+    elif (
+        getattr(family, "response_support", None) is None
+        or getattr(family, "count_response", False)
+        or (mean_excess and not isinstance(family, MeanExcessFamily))
     ):
         reason = f"{name} has no {what}: {caller} reads continuous laws of one amount"
     else:

@@ -150,10 +150,10 @@ def test_the_amount_axis_spans_whole_decades_around_the_splices_own_quantiles(ki
     low = splice.predict_quantile(frame, 0.001)
     high = splice.predict_quantile(frame, 0.999)
     axis = payload["amount_axis"]
-    assert axis["max_log10"] == int(np.ceil(np.log10(high.max())))
-    assert axis["min_log10"] == int(np.floor(np.log10(low.min())))
+    assert axis["max"] == int(np.ceil(np.log10(high.max())))
+    assert axis["min"] == int(np.floor(np.log10(low.min())))
     assert axis["clipped_below"] is False
-    assert axis["max_log10"] > np.log10(U)
+    assert axis["max"] > np.log10(U)
 
 
 def test_the_panel_reads_every_offset_at_zero():
@@ -315,8 +315,8 @@ def test_a_generalized_gamma_body_is_not_drawn_and_says_so():
     payload = panel_payload(session, "body.mean:group")
     assert payload["kind"] == "unavailable"
     assert payload["empty_reason"] == (
-        "The distribution panel does not draw GeneralizedGammaLSS models yet; the rest of the "
-        "editor works for them."
+        "The distribution panel does not draw a splice with a GeneralizedGammaLSS body yet; the "
+        "rest of the editor works for it."
     )
     assert payload["feature"] == "group"
     assert payload["slot"] == {"piece": "body", "index": 0}

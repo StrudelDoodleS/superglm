@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import re
 import urllib.error
 import urllib.request
 
@@ -13,22 +14,40 @@ import pandas as pd
 import pytest
 
 from superglm import Categorical, GammaLS, LogNormalLS, SuperLSS, TweedieLSS, cat, term
-from superglm.distributional.families import BoundedLogitLink, LomaxLSS
+from superglm.distributional.families import BoundedLogitLink, GaussianLS, LomaxLSS
 from superglm.editor import edit, notebook
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import lss_model_with_edits
-from superglm.editor.lss.panel import _parameters, distribution_panel_payload, fast_path, link_spec
+from superglm.editor.lss.laws import TOLERANCE, amount_scale, law_moments, law_tables
+from superglm.editor.lss.panel import (
+    EDITED_AMOUNTS,
+    NO_DISTRIBUTION,
+    OUT_OF_RANGE,
+    _parameters,
+    accuracy_note,
+    amount_axis,
+    distribution_panel_payload,
+    drawn_axis,
+    draws_amount_laws,
+    fast_path,
+    link_spec,
+    tabulate,
+)
+from superglm.editor.lss.risk import risk_payload
 from superglm.editor.payloads import session_payload
 from superglm.editor.server import create_editor_app
 from superglm.links import IdentityLink, InverseLink, LogitLink
 from tests._lss_editor_fixtures import (
     EPS,
+    SCALAR_FAMILIES,
     FitCase,
     _nb_rows,
     gamma_case,
     lognormal_case,
     nb_case,
+    no_distribution_case,
     open_case,
+    scalar_family_case,
     tweedie_case,
 )
 from tests.test_editor import editor_frame, editor_model  # noqa: F401
@@ -125,6 +144,7 @@ def test_parameters_carry_their_labels_roles_and_links():
             "link": {"kind": "log"},
             "display": {"kind": "relativity", "link": "log"},
             "value_label": "Mean",
+            "description": "The mean: the expected value of the response.",
         },
         {
             "name": "scale",
@@ -133,6 +153,7 @@ def test_parameters_carry_their_labels_roles_and_links():
             "link": {"kind": "floored_log", "floor": LogNormalLS().scale_floor},
             "display": {"kind": "relativity", "link": "floored_log"},
             "value_label": "σ",
+            "description": "Coefficient of variation (CV): standard deviation ÷ mean.",
         },
     ]
     gamma = _panel(open_case(gamma_case()), "age")
@@ -153,6 +174,7 @@ def test_a_tweedie_panel_names_three_parameters_and_draws_no_power_curve():
             "link": {"kind": "log"},
             "display": {"kind": "relativity", "link": "log"},
             "value_label": "Mean",
+            "description": "The mean: the expected value of the response.",
         },
         {
             "name": "dispersion",
@@ -161,6 +183,7 @@ def test_a_tweedie_panel_names_three_parameters_and_draws_no_power_curve():
             "link": {"kind": "log"},
             "display": {"kind": "relativity", "link": "log"},
             "value_label": "Dispersion",
+            "description": "Dispersion (φ): the variance is φ times the mean to the power p.",
         },
         {
             "name": "power",
@@ -169,6 +192,9 @@ def test_a_tweedie_panel_names_three_parameters_and_draws_no_power_curve():
             "link": {"kind": "bounded_logit", "lower": low, "upper": high},
             "display": {"kind": "additive", "link": "bounded_power"},
             "value_label": "Power",
+            "description": (
+                "Power (p): the variance is the dispersion times the mean to the power p."
+            ),
         },
     ]
     assert panel["term_keys"] == {"mean": "mean:age", "dispersion": "dispersion:age"}
@@ -315,14 +341,14 @@ def test_amount_axis_spans_whole_decades_around_the_quantiles():
     q_low, q_high = float(np.min(low)), float(np.max(high))
     axis = panel["amount_axis"]
 
-    assert isinstance(axis["min_log10"], int) and isinstance(axis["max_log10"], int)
-    assert axis["min_log10"] == math.floor(math.log10(q_low))
-    assert axis["max_log10"] == math.ceil(math.log10(q_high))
-    assert 10.0 ** axis["min_log10"] <= q_low < 10.0 ** (axis["min_log10"] + 1)
-    assert 10.0 ** (axis["max_log10"] - 1) < q_high <= 10.0 ** axis["max_log10"]
+    assert isinstance(axis["min"], int) and isinstance(axis["max"], int)
+    assert axis["min"] == math.floor(math.log10(q_low))
+    assert axis["max"] == math.ceil(math.log10(q_high))
+    assert 10.0 ** axis["min"] <= q_low < 10.0 ** (axis["min"] + 1)
+    assert 10.0 ** (axis["max"] - 1) < q_high <= 10.0 ** axis["max"]
     assert axis["clipped_below"] is False
     # The edit widens the spread past the fitted model's decades, so the axis must cover it.
-    assert axis["max_log10"] > math.ceil(math.log10(float(np.max(high[0]))))
+    assert axis["max"] > math.ceil(math.log10(float(np.max(high[0]))))
 
 
 def _quantile_extremes(session, panel, models):
@@ -339,8 +365,9 @@ def test_amount_axis_of_an_ordinary_gamma_is_not_clipped():
     panel = _panel(session, "age")
     q_low, q_high = _quantile_extremes(session, panel, [case.model])
     assert panel["amount_axis"] == {
-        "min_log10": math.floor(math.log10(q_low)),
-        "max_log10": math.ceil(math.log10(q_high)),
+        "scale": "log10",
+        "min": math.floor(math.log10(q_low)),
+        "max": math.ceil(math.log10(q_high)),
         "clipped_below": False,
     }
 
@@ -353,7 +380,12 @@ def test_a_wide_spread_caps_the_axis_at_ten_decades_and_says_so():
     q_low, q_high = _quantile_extremes(session, panel, [case.model, _edited(session)])
     top = math.ceil(math.log10(q_high))
     assert q_low > 0.0 and top - math.floor(math.log10(q_low)) > 10, "the edit must widen past ten"
-    assert panel["amount_axis"] == {"min_log10": top - 10, "max_log10": top, "clipped_below": True}
+    assert panel["amount_axis"] == {
+        "scale": "log10",
+        "min": top - 10,
+        "max": top,
+        "clipped_below": True,
+    }
 
 
 def test_an_underflowing_lower_quantile_gives_a_capped_axis():
@@ -364,7 +396,12 @@ def test_an_underflowing_lower_quantile_gives_a_capped_axis():
     q_low, q_high = _quantile_extremes(session, panel, [case.model, _edited(session)])
     assert q_low == 0.0, "the edit must push a 0.001 quantile below the smallest float64"
     top = math.ceil(math.log10(q_high))
-    assert panel["amount_axis"] == {"min_log10": top - 10, "max_log10": top, "clipped_below": True}
+    assert panel["amount_axis"] == {
+        "scale": "log10",
+        "min": top - 10,
+        "max": top,
+        "clipped_below": True,
+    }
 
 
 def _tweedie_zero_mass(model, frame):
@@ -390,8 +427,9 @@ def _tweedie_axis(session, panel, models):
     q_low, q_high = float(np.min(low)), float(np.max(high))
     assert q_low > 0.0
     return {
-        "min_log10": math.floor(math.log10(q_low)),
-        "max_log10": math.ceil(math.log10(q_high)),
+        "scale": "log10",
+        "min": math.floor(math.log10(q_low)),
+        "max": math.ceil(math.log10(q_high)),
         "clipped_below": False,
     }
 
@@ -430,7 +468,7 @@ def test_counts_use_one_year_and_are_empty_until_pr3():
 
     assert panel["family"] == "negative_binomial"
     assert panel["kind"] == "empty" and panel["empty_reason"] == COUNTS_REASON
-    assert panel["amount_axis"] is None
+    assert panel["amount_axis"] is None and panel["laws"] is None
     assert [parameter["name"] for parameter in panel["parameters"]] == ["mean", "theta"]
     assert [parameter["label"] for parameter in panel["parameters"]] == [
         "Mean",
@@ -648,3 +686,246 @@ def test_a_theta_on_a_floored_link_is_named_theta_not_overdispersion():
     theta = next(p for p in _parameters(session.model) if p["name"] == "theta")
     assert theta["display"]["kind"] == "relativity"
     assert theta["value_label"] == "theta"
+
+
+def _knot(table, u):
+    """The table's axis coordinate at the knot ``u``."""
+    return table["t"][table["u"].index(u)]
+
+
+@pytest.mark.parametrize("name", SCALAR_FAMILIES)
+def test_every_family_s_panel_draws(name):
+    case = scalar_family_case(name)
+    session = open_case(case)
+    panel = _panel(session, "age")
+    family = case.model.family
+    scale = amount_scale(family)
+
+    assert (panel["kind"], panel["family"], panel["empty_reason"]) == ("numeric", None, None)
+    assert panel["amount_axis"]["scale"] == scale
+    laws = panel["laws"]
+    assert laws["edited"] is None
+    rows, columns = laws["fitted"]["rows"], laws["fitted"]["columns"]
+    assert (len(rows), len(columns)) == (8, 96)
+    assert all(table["u"] and table["error"] <= TOLERANCE for table in rows)
+    assert all(table["unchecked"] == 0 for table in rows) and panel["accuracy_note"] is None
+    # Each row's table is its own law: the family's median and mean at the row's parameters.
+    theta = session.model._fitted.parameters_from_eta(np.asarray(panel["eta"]["fitted"]["rows"]))
+    median = np.asarray(family.quantile(np.full(len(theta), 0.5), theta), dtype=np.float64)
+    shown = [_knot(table, 0.0) for table in rows]
+    np.testing.assert_allclose(shown, np.log10(median) if scale == "log10" else median, rtol=1e-12)
+    assert [table["mean"] for table in rows] == [
+        moments["mean"] for moments in law_moments(family, theta, scale=scale)
+    ]
+    json.dumps(panel, allow_nan=False)
+
+
+def test_a_real_line_panel_has_a_linear_axis():
+    case = scalar_family_case("GaussianLS")
+    session = open_case(case)
+    panel = _panel(session, "age")
+    q_low, q_high = _quantile_extremes(session, panel, [case.model])
+    axis = panel["amount_axis"]
+
+    assert axis["scale"] == "linear" and axis["clipped_below"] is False
+    assert axis["min"] < 0.0 < axis["max"]
+    # Widened outward to a multiple of the 1-2-5 step nearest a fifth of the span.
+    fifth = (q_high - q_low) / 5.0
+    steps = [m * 10.0**k for k in range(-3, 7) for m in (1.0, 2.0, 5.0)]
+    step = min(steps, key=lambda value: abs(math.log(value / fifth)))
+    assert axis["min"] == pytest.approx(math.floor(q_low / step) * step, rel=1e-12)
+    assert axis["max"] == pytest.approx(math.ceil(q_high / step) * step, rel=1e-12)
+    assert axis["min"] <= q_low and q_high <= axis["max"]
+
+
+def test_edited_tables_follow_the_edit():
+    session = open_case(scalar_family_case("GaussianLS"))
+    unedited = _panel(session, "age")
+    _shift(session, "location:age", 30.0)
+    panel = _panel(session, "age")
+
+    fitted, edited = panel["laws"]["fitted"], panel["laws"]["edited"]
+    assert edited is not None and len(edited["rows"]) == 8 and len(edited["columns"]) == 96
+    assert _knot(fitted["rows"][0], 0.0) == pytest.approx(
+        _knot(unedited["laws"]["fitted"]["rows"][0], 0.0), rel=1e-12
+    )
+    # The location is the median on its identity link, so the median moves as the predictor does.
+    moved = panel["eta"]["edited"]["rows"][0][0] - panel["eta"]["fitted"]["rows"][0][0]
+    assert moved > 1.0
+    assert _knot(edited["rows"][0], 0.0) - _knot(fitted["rows"][0], 0.0) == pytest.approx(
+        moved, rel=1e-9
+    )
+
+
+def test_a_fast_path_payload_has_no_tables():
+    case = gamma_case()
+    session = open_case(case)
+    unedited = _panel(session, "age")
+    _shift(session, "scale:age", 0.3)
+    panel = _panel(session, "age")
+
+    assert (panel["family"], panel["laws"], panel["accuracy_note"]) == ("gamma", None, None)
+    # Master's decades for the same fit, renamed.
+    assert unedited["amount_axis"] == {"scale": "log10", "min": 0, "max": 4, "clipped_below": False}
+    assert panel["amount_axis"] == {"scale": "log10", "min": -2, "max": 4, "clipped_below": False}
+
+
+def test_a_family_without_a_distribution_function_says_so():
+    case = no_distribution_case()
+    session = open_case(case)
+    reason = NO_DISTRIBUTION.format(family=type(case.model.family).__name__)
+    panel = _panel(session, "age")
+
+    assert (panel["kind"], panel["family"], panel["empty_reason"]) == ("empty", None, reason)
+    assert (panel["laws"], panel["amount_axis"]) == (None, None)
+    assert [parameter["name"] for parameter in panel["parameters"]] == ["location", "scale"]
+    risk = risk_payload(session, [{"age": 30.0}], edited=session.model)
+    assert (risk["kind"], risk["reason"], risk["amount_axis"]) == ("unavailable", reason, None)
+    assert risk["risks"][0]["law"] is None and risk["atom"] is False
+    # The walk still reads each parameter's value.
+    assert len(risk["risks"][0]["natural"]["fitted"]) == 2
+
+
+def _table(error, unchecked):
+    """A law table's checks, on two knots."""
+    return {"u": [0.0, 1.0], "error": error, "unchecked": unchecked}
+
+
+def test_a_table_that_missed_its_tolerance_is_disclosed():
+    assert accuracy_note([_table(TOLERANCE, 0)]) is None
+    missed = accuracy_note([_table(5e-5, 0), _table(2.61e-4, 0)])
+    assert missed.startswith("Some readouts may be off by up to 0.027% here:")
+    # Rounded up to two significant figures, never down.
+    assert "up to 0.13%" in accuracy_note([_table(1.201e-3, 0)])
+    assert "up to 0.030%" in accuracy_note([_table(3e-4, 0)])
+    assert "up to 45%" in accuracy_note([_table(0.4401, 0)])
+    unchecked = accuracy_note([_table(0.0, 2)])
+    assert unchecked.startswith("Some readouts could not be checked")
+    # A row the family could not tabulate at all prints no numbers to disclose.
+    (empty,), _ = tabulate(
+        GaussianLS(), np.array([[0.0, -1.0]]), None, scale="linear", tolerance=TOLERANCE
+    )
+    assert empty["u"] == []
+    assert accuracy_note([_table(0.0, 0), empty]) is None
+
+
+def _shift_upper_half(session, key, delta):
+    size = session.terms[key].size
+    session.select_indices(key, list(range(size // 2, size)))
+    session.shift(key, delta)
+
+
+def test_rows_with_no_law_leave_the_others_drawn():
+    """An edited shape takes the upper ages where the family's mean does not exist: their tables
+    are empty, and every other row keeps its table and its place on the axis."""
+    session = open_case(scalar_family_case("GeneralizedGammaLSS", third=True))
+    _shift_upper_half(session, "shape:age", -3.0)
+    panel = _panel(session, "age")
+    drawn = [bool(table["u"]) for table in panel["laws"]["edited"]["rows"]]
+    assert drawn == sorted(drawn, reverse=True) and 0 < sum(drawn) < len(drawn)
+    assert all(table["u"] for table in panel["laws"]["fitted"]["rows"])
+    assert all(
+        (table["mean"] is None) == (not table["u"]) for table in panel["laws"]["edited"]["rows"]
+    )
+    assert panel["accuracy_note"] is None
+    risk = risk_payload(session, [{"age": 20.0}, {"age": 85.0}], edited=_edited(session))
+    assert (risk["kind"], risk["reason"]) == ("risk", None)
+    kept, lost = risk["risks"]
+    assert kept["law"]["edited"]["u"] and lost["law"]["edited"]["u"] == []
+    assert lost["law"]["fitted"]["u"]
+    assert lost["moments"]["edited"] == {"mean": None, "spread": None}
+    json.dumps([panel, risk], allow_nan=False)
+
+    # With no row left to draw, the refusal says the edit did it.
+    _shift(session, "shape:age", -6.0)
+    with pytest.raises(EditorValueError, match=f"^{re.escape(EDITED_AMOUNTS)}$"):
+        _panel(session, "age")
+    with pytest.raises(EditorValueError, match=f"^{re.escape(EDITED_AMOUNTS)}$"):
+        risk_payload(session, [{"age": 85.0}], edited=_edited(session))
+
+
+@pytest.mark.parametrize(
+    ("theta", "ends"),
+    [
+        # A location far above its scale keeps the scale's own resolution.
+        ((1e4, 1.0), (9996.0, 10004.0)),
+        ((0.0, 1e-30), (-4e-30, 4e-30)),
+        # The span overflows; the rounded upper end does.
+        ((0.0, 5e307), None),
+        ((1.7945e308, 1e305), None),
+    ],
+)
+def test_a_linear_axis_stays_inside_float64(theta, ends):
+    family = GaussianLS(scale_floor=0.0)
+    axis, held = amount_axis(family, np.array([theta]))
+    assert held.all()
+    if ends is None:
+        assert axis is None
+        return
+    assert (axis["min"], axis["max"]) == pytest.approx(ends, rel=1e-12)
+
+
+def test_amounts_that_cannot_be_told_apart_still_have_an_axis():
+    family = GaussianLS(scale_floor=0.0)
+    axis, _ = amount_axis(family, np.array([[1e20, 1.0]]))
+    assert axis["min"] < 1e20 < axis["max"]
+    axis, _ = amount_axis(LogNormalLS(scale_floor=0.0), np.array([[1000.0, 1e-17]]))
+    assert (axis["min"], axis["max"]) == (2, 3)
+
+
+def test_an_axis_refusal_names_what_to_change():
+    family = GammaLS()
+    fine, vast = np.array([[1000.0, 0.6]]), np.array([[1000.0, 1000.0]])
+    lost = np.full((1, 2), np.nan)
+    said = {"parameters": "the parameters", "amounts": "the amounts"}
+
+    def tables(law, *rows):
+        return law_tables(law, np.vstack(rows), scale=amount_scale(law), tolerance=TOLERANCE)
+
+    def refusal(fitted, edited, given=None, law=family):
+        with pytest.raises(EditorValueError) as caught:
+            drawn_axis(law, fitted, edited, tables=given, **said)
+        return str(caught.value)
+
+    # The 0.999 quantile of a gamma with a CV of 1000 underflows to 0: no decade holds it.
+    assert refusal(vast, None) == refusal(vast, vast) == "the amounts"
+    assert refusal(lost, None) == refusal(lost, lost) == "the parameters"
+    assert refusal(fine, vast) == EDITED_AMOUNTS
+    assert refusal(fine, lost) == OUT_OF_RANGE
+    # The browser's own maths draws every row or none; tables draw the rows they have.
+    twice, some = fine.repeat(2, axis=0), np.vstack([fine, vast])
+    assert refusal(twice, some) == EDITED_AMOUNTS
+    axis = drawn_axis(family, twice, some, tables=tables(family, twice, some), **said)
+    assert axis == amount_axis(family, fine)[0]
+    assert refusal(fine, vast, tables(family, fine, vast)) == EDITED_AMOUNTS
+    wide = GaussianLS()
+    unit, broad = np.array([[0.0, 1.0]]), np.array([[0.0, 5e307]])
+    assert refusal(unit, broad, tables(wide, unit, broad), wide) == EDITED_AMOUNTS
+    # Float64 is spaced 16 apart at 1e17, so a unit scale there has one amount and no table.
+    single = np.array([[1e17, 1.0]])
+    assert amount_axis(wide, single)[1].all() and not tables(wide, single)[0]["u"]
+    assert refusal(single, None, tables(wide, single), wide) == "the amounts"
+    assert refusal(single, single, tables(wide, single, single), wide) == "the amounts"
+    assert refusal(unit, single, tables(wide, unit, single), wide) == EDITED_AMOUNTS
+    # Beside a row that has a table, it leaves the axis to that row.
+    both = np.vstack([single, unit])
+    axis = drawn_axis(wide, both, None, tables=tables(wide, both), **said)
+    assert axis == amount_axis(wide, unit)[0]
+    # The panel names an edit that takes every row's amounts there, all still inside float64.
+    session = open_case(scalar_family_case("GaussianLS"))
+    assert _panel(session, "age")["amount_axis"] is not None
+    _shift(session, "location:age", 1e20)
+    with pytest.raises(EditorValueError, match=f"^{re.escape(EDITED_AMOUNTS)}$"):
+        _panel(session, "age")
+
+
+class _AtomOnTheRealLine(GaussianLS):
+    """A real-line family with an atom, which the amounts axis cannot put at its bottom."""
+
+    def cdf_left_limit(self, y, theta, weights=None):
+        return self.cdf(y, theta)
+
+
+def test_an_atom_needs_amounts_bounded_below_by_zero():
+    assert draws_amount_laws(GaussianLS()) and draws_amount_laws(TweedieLSS())
+    assert not draws_amount_laws(_AtomOnTheRealLine())

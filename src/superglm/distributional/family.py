@@ -665,6 +665,18 @@ class VarianceFamily(Protocol):
 
 
 @runtime_checkable
+class CoefficientOfVariationFamily(Protocol):
+    """Optional direct evaluation of a finite CV at unit prior weight.
+
+    The ratio of standard deviation to mean may fit in float64 even when the
+    variance overflows. A family providing this method has a finite CV for
+    every valid row, so an infinite result means the ratio itself overflowed.
+    """
+
+    def coefficient_of_variation(self, theta: NDArray) -> NDArray: ...
+
+
+@runtime_checkable
 class PriorWeightedVarianceFamily(Protocol):
     """Optional closed-form predictive variance under non-unit prior weights.
 

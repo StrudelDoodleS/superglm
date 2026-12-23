@@ -94,11 +94,6 @@ ALLOWED = (
         "a link the package does not export; the panel maps it to the browser's bounded logit",
     ),
     (
-        "app/views/risk_panel.js",
-        r'reply\.family === "tweedie"',
-        "Explain draws the Tweedie's chance of zero from its fast-path law",
-    ),
-    (
         "app/views/distribution_panel.js",
         r'"(gamma|tweedie|lognormal_mean|negative_binomial)"',
         "the panel's fast-path laws: the gamma CV cap and the family cast",

@@ -10,6 +10,7 @@ revise copies and never fit or mutate the shared model.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from dataclasses import dataclass
 
@@ -249,7 +250,7 @@ _SCALAR_LAWS = {
     "TweedieLSS": (TweedieLSS, {}, (100.0, 2.0, 1.5), None),
 }
 EXAMPLE_FAMILIES = tuple(_SCALAR_LAWS)
-# The browser draws these four in the distribution panel and Explain tab.
+# The browser draws these four from its own maths; the panel and Explain tab tabulate the rest.
 _DRAWN_IN_THE_BROWSER = frozenset({"LogNormalLS", "GammaLS", "NegativeBinomialLS", "TweedieLSS"})
 SCALAR_FAMILIES = tuple(name for name in _SCALAR_LAWS if name not in _DRAWN_IN_THE_BROWSER)
 EXAMPLE_FAMILY_CLASSES = frozenset(law[0].__name__ for law in _SCALAR_LAWS.values())
@@ -299,6 +300,25 @@ def scalar_family_case(
     ]
     model = SuperLSS(family, *predictors).fit_reml(X, y, outer="efs+newton")
     return FitCase(model, X, y, None, None)
+
+
+class _NoDistributionGaussianLS(GaussianLS):
+    """A GaussianLS that declares neither a cdf nor a quantile."""
+
+    @property
+    def capabilities(self):
+        return dataclasses.replace(super().capabilities, cdf=False, quantile=False)
+
+
+@functools.cache
+def no_distribution_case() -> FitCase:
+    """The GaussianLS example's rows, fitted by a family with no distribution function."""
+    rows = scalar_family_case("GaussianLS")
+    family = _NoDistributionGaussianLS()
+    model = SuperLSS(family, family.location(s("age", k=5)), family.scale(s("age", k=4))).fit_reml(
+        rows.X, rows.y, outer="efs+newton"
+    )
+    return FitCase(model, rows.X, rows.y, None, None)
 
 
 _ROW_DRAWS = {

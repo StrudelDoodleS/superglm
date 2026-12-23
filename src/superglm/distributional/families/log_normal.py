@@ -708,6 +708,19 @@ class LogNormalLS(CompiledThirdRows, MeanPredictor, LocationPredictor, ScalePred
             return readonly(values[:, 0])
         return mean_of_location(values[:, 0], values[:, 1])
 
+    def coefficient_of_variation(self, theta: NDArray) -> NDArray[np.float64]:
+        """Return ``sqrt(exp(sigma²) - 1)`` per row in either parametrisation.
+
+        Factor the exponential out of the square root to keep a representable
+        CV when its square overflows. Below the normal range of sigma² the
+        relative correction to sigma is smaller than unit roundoff.
+        """
+        scale = self._theta(theta, None)[:, 1]
+        with np.errstate(over="ignore", under="ignore"):
+            square = scale * scale
+            cv = np.exp(0.5 * square) * np.sqrt(-np.expm1(-square))
+        return readonly(np.where(square < np.finfo(float).tiny, scale, cv))
+
     def variance(self, theta: NDArray) -> NDArray[np.float64]:
         """``Var(Y) = E[Y]^2 (exp(sigma^2) - 1)`` per row, in either parametrisation.
 

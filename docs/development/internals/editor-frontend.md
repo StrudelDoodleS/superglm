@@ -534,8 +534,18 @@ one of the fixed sentences in `rating_preview.py`, never builder text.
   `views/risk_controller.js` asks once per model, chart revision and set of risks, and drops a late
   answer; `views/risk_panel.js` builds every figure in `riskModel` and draws the plots and the
   table; `views/risk_drivers.js` is the walk from the reference risk, or from risk A, a feature at
-  a time; `views/risk_counts.js` is the count plot and table rows of a negative binomial. Each has
+  a time; `views/risk_counts.js` is the count plot and table rows of a count family. Each has
   a pure model function that `tests/editor_frontend/risk.test.js` reads without a DOM.
+- Laws in the distribution panel (`POST /distribution`, `editor/lss/panel.py`) and the Explain tab
+  come from one of two places. `_FAST_PATHS` in `panel.py` lists the families and links the browser
+  has closed-form maths for; `distribution/families.js` rebuilds their laws from the link-scale
+  predictors, so a drag previews without a request. For every other family `editor/lss/laws.py`
+  tabulates each row's law from the family's own quantile and log likelihood, and
+  `distribution/tabulated.js` reads the table as the same `Law`. `views/distribution_controller.js`
+  skips the preview of a payload with tables. A new family needs no editor code: it declares
+  `response_support`, and `count_response` for counts, and the walker in
+  `tests/test_editor_every_family.py` picks it up. `chart/amount_axis.js` maps between an amount and
+  its place on the payload's axis, log10 or linear, and says what a linear axis is read to.
 - `views/summary_view.js` decides which summary rows a search and the All / Edited / Waiting filter
   keep and which term sections are open as Summary follows the chart; `summary.js` turns the
   result into markup and reapplies it after every render, and renders the `Undone by the refit`

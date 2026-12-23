@@ -1,34 +1,36 @@
 // @ts-check
 /**
- * The distribution panel's density fan: the feature across, the log10 response amount up, each
- * column shaded by the density of log10 Y relative to its own peak, blue below the line and orange
- * beyond it. The pixels are computed here as a pure function, so the canvas only receives them.
+ * The distribution panel's density fan: the feature across, the response amount up on its axis
+ * (log10 or linear), each column shaded by the density of the axis coordinate relative to its own
+ * peak, blue below the line and orange beyond it. The pixels are computed here as a pure function,
+ * so the canvas only receives them.
  */
 
 /** @typedef {import('../distribution/families.js').Law} Law */
-/** @typedef {{min_log10: number, max_log10: number}} AmountAxis */
+/** @typedef {Pick<import('./amount_axis.js').AmountAxis, "min" | "max">} AmountAxis */
 /** @typedef {[number, number, number]} RGB */
 
 /**
  * @typedef {object} FanColumn
  * @property {number | null} x  the feature's value, for a numeric fan
  * @property {string | null} level  the level, for a fan of levels
- * @property {Law} law
+ * @property {Law | null} law  null for a column with none to draw, which is left blank
  * @property {number} median  the median of the amounts above zero, which the shading draws
  * @property {number} mean  the mean of the amounts above zero
- * @property {number} cut  the log10 amount where the part beyond the line starts
+ * @property {number} cut  the axis coordinate where the part beyond the line starts
  * @property {boolean} spreadPinned  the CV was clamped to the largest the panel computes
  */
 
 /** @typedef {{kind: "numeric" | "levels", columns: FanColumn[]}} FanModel */
 
 /**
- * A log10 amount held inside the plot; an amount of zero or none sits on the bottom edge.
+ * An axis coordinate held inside the plot; one that is not a number, or a log10 amount of zero,
+ * sits on the bottom edge.
  * @param {number} l @param {AmountAxis} axis
  */
 export function clampToPlot(l, axis) {
-  if (Number.isNaN(l)) return axis.min_log10;
-  return Math.min(axis.max_log10, Math.max(axis.min_log10, l));
+  if (Number.isNaN(l)) return axis.min;
+  return Math.min(axis.max, Math.max(axis.min, l));
 }
 
 /**
@@ -115,11 +117,11 @@ export function fanPixels(fan, width, height, axis, ramp, into) {
  * @returns {Array<[number, number]>}
  */
 export function fanBeyondRegion(fan, width, height, axis) {
-  const span = axis.max_log10 - axis.min_log10;
+  const span = axis.max - axis.min;
   const n = fan.columns.length;
   /** @param {number} cut */
   const rowOf = (cut) => {
-    const row = ((axis.max_log10 - cut) / span) * height;
+    const row = ((axis.max - cut) / span) * height;
     return Number.isNaN(row) ? height : Math.max(0, Math.min(height, row));
   };
   /** @type {Array<[number, number]>} */
@@ -132,7 +134,10 @@ export function fanBeyondRegion(fan, width, height, axis) {
   } else {
     const positions = fanPositions(fan);
     const order = positions.map((_, i) => i).sort((a, b) => positions[a] - positions[b]);
-    for (const i of order) along.push([positions[i] * width, rowOf(fan.columns[i].cut)]);
+    // A column with no law has no cut: the line runs on between its neighbours.
+    for (const i of order) {
+      if (fan.columns[i].law !== null) along.push([positions[i] * width, rowOf(fan.columns[i].cut)]);
+    }
     if (along.length) {
       along.unshift([0, along[0][1]]);
       along.push([width, along[along.length - 1][1]]);
@@ -151,19 +156,21 @@ const LAW_SHADES = new WeakMap();
 
 /**
  * A law's density down the axis as a fraction of its own peak, row 0 at the top. It does not
- * depend on the line, so a line that moves redraws from these without asking the law again.
- * @param {Law} law @param {number} height @param {AmountAxis} axis
+ * depend on the line, so a line that moves redraws from these without asking the law again. A
+ * column with no law is shaded nowhere.
+ * @param {Law | null} law @param {number} height @param {AmountAxis} axis
  * @returns {Float32Array}
  */
 function lawShades(law, height, axis) {
+  if (law === null) return new Float32Array(height);
   const known = LAW_SHADES.get(law);
-  if (known && known.height === height && known.min === axis.min_log10 && known.max === axis.max_log10) {
+  if (known && known.height === height && known.min === axis.min && known.max === axis.max) {
     return known.shades;
   }
   const last = height - 1;
   const stride = Math.max(1, Math.round(height / MAX_SHADE_SAMPLES));
   /** @param {number} y */
-  const levelAt = (y) => axis.max_log10 - (last > 0 ? y / last : 0) * (axis.max_log10 - axis.min_log10);
+  const levelAt = (y) => axis.max - (last > 0 ? y / last : 0) * (axis.max - axis.min);
   const rows = [];
   for (let y = 0; y < last; y += stride) rows.push(y);
   rows.push(Math.max(0, last));
@@ -180,7 +187,7 @@ function lawShades(law, height, axis) {
       shades[y] = shades[from] + ((y - from) / gap) * (value - shades[from]);
     }
   }
-  LAW_SHADES.set(law, { height, min: axis.min_log10, max: axis.max_log10, shades });
+  LAW_SHADES.set(law, { height, min: axis.min, max: axis.max, shades });
   return shades;
 }
 
@@ -204,6 +211,43 @@ function rampWords(stops) {
   RAMP_WORDS.set(stops, words);
   return words;
 }
+
+/**
+ * A line across the fan as an SVG path: through each column's point for a numeric fan, a step
+ * across each level's band for levels. `at` gives a column's y, or null where the column has no
+ * value to place (an infinite or unknown mean), which leaves a gap.
+ * @param {FanModel} fan @param {number[]} positions from `fanPositions`
+ * @param {(column: FanColumn) => number | null} at @param {number} left @param {number} width
+ * @returns {string}
+ */
+export function fanLine(fan, positions, at, left, width) {
+  const n = fan.columns.length;
+  const parts = [];
+  let pen = "M";
+  for (let i = 0; i < n; i += 1) {
+    const y = at(fan.columns[i]);
+    if (y === null) {
+      pen = "M";
+      continue;
+    }
+    const yy = y.toFixed(1);
+    if (fan.kind === "levels") {
+      parts.push(`M${(left + (i / n) * width).toFixed(1)},${yy} L${(left + ((i + 1) / n) * width).toFixed(1)},${yy}`);
+    } else {
+      parts.push(`${pen}${(left + positions[i] * width).toFixed(1)},${yy}`);
+      pen = "L";
+    }
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Where a line across the fan ends, to name it there: the y of its last column with a value to
+ * place, or null for a line with none.
+ * @param {FanModel} fan @param {(column: FanColumn) => number | null} at
+ * @returns {number | null}
+ */
+export const lineEnd = (fan, at) => fan.columns.map(at).filter((y) => y !== null).pop() ?? null;
 
 /**
  * Label positions pushed apart to at least `gap`, in their input order, inside [top, bottom]
