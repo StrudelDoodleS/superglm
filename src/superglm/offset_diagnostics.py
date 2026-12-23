@@ -1041,8 +1041,10 @@ def offset_check(
       near 1 can hide one end that misses, which the bands show.
 
     The check says whether the offset's fixed slope fits these data. It does
-    not say why it does not. A departure is fitted by keeping the offset and
-    adding :func:`superglm.offset_smooth` to the model.
+    not say why it does not. When the offset is known at the moment of
+    prediction, a departure is fitted by keeping the offset and adding
+    :func:`superglm.offset_smooth` to the model; for a full-year prediction of
+    cover that can end early, keep the plain offset even when the check fails.
 
     Parameters
     ----------

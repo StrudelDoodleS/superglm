@@ -190,10 +190,11 @@ exposure.
   `Splice` part by part (`splice.body_`, `splice.tail_`, `splice.exceedance_`).
 - **See the offset itself:** `model.plot()` draws every offset last as a locked
   panel (`fixed at 1, not estimated`).
-- **Fix a departure without dropping the offset:** keep the offset and add
-  `offset_smooth()` (`SuperGLM`, or a `SuperLSS` predictor whose offset is one
-  column of `X`) so REML can keep the fixed line, tilt to a free slope, or bend
-  where the data require it.
+- **Add a smooth only when the offset is known when you predict:** keep the
+  offset and add `offset_smooth()` (`SuperGLM`, or a `SuperLSS` predictor whose
+  offset is one column of `X`) so REML can keep the fixed line, tilt to a free
+  slope, or bend where the data require it. For a full-year prediction of cover
+  that can end early, keep the plain offset even when the check fails.
 
 See [Read the offset check](../how-to/read-the-offset-check.md).
 
