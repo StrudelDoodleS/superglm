@@ -46,7 +46,9 @@ from ._group_matrix._group_matrix_execution import MatrixExecutionPlan
 from ._group_matrix._group_matrix_kernels import (
     _disc_disc_2d_hist as _kernel_disc_disc_2d_hist,
 )
-from ._group_matrix._group_matrix_kernels import _native
+from ._group_matrix._group_matrix_kernels import _level_sums, _native
+from ._group_matrix._row_products import row_products
+from ._parallel import pooled_passes
 from ._roundoff import gamma_up
 
 DenseGroupMatrix.__module__ = __name__
@@ -274,23 +276,26 @@ class DesignMatrix:
         return plan
 
     def matvec(self, beta: NDArray) -> NDArray:
-        """X @ beta via per-group matvecs."""
-        result = np.zeros(self.n)
-        col = 0
-        for gm in self.group_matrices:
-            p_g = gm.shape[1]
-            result += gm.matvec(beta[col : col + p_g])
-            col += p_g
-        return result
+        """X @ beta, every group's rows summed in design order (``_row_products``)."""
+        return row_products(self.group_matrices, self.n, beta)
 
     def rmatvec(self, w: NDArray) -> NDArray:
-        """X.T @ w via per-group rmatvecs."""
+        """X.T @ w via per-group rmatvecs, a group to a thread on a long design."""
         result = np.zeros(self.p)
-        col = 0
-        for gm in self.group_matrices:
-            p_g = gm.shape[1]
-            result[col : col + p_g] = gm.rmatvec(w)
-            col += p_g
+        stops = np.cumsum([gm.shape[1] for gm in self.group_matrices], dtype=np.intp)
+
+        def fill(index: int) -> None:
+            gm = self.group_matrices[index]
+            result[stops[index] - gm.shape[1] : stops[index]] = gm.rmatvec(w)
+
+        # Helpers wait for a named kernel, so it is named only where some group's product runs it.
+        by_level = any(
+            isinstance(gm, CategoricalGroupMatrix | DiscretizedSSPGroupMatrix)
+            and not isinstance(gm, DiscretizedTensorGroupMatrix)
+            for gm in self.group_matrices
+        )
+        kernels = (_level_sums,) if by_level else ()
+        pooled_passes(fill, list(range(len(stops))), self.n, kernels=kernels)
         return result
 
     def toarray(self) -> NDArray:

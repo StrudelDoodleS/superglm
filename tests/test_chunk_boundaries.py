@@ -54,6 +54,7 @@ _ROW_KNOBS = (
     # one dense column of a 600-row design per column tile of the dense-split cross
     ("superglm.solvers.centered_system", "_FACTOR_CHUNK_BYTES", 8 * 600),
     ("superglm.solvers.mode_score", "_CHUNK", ROWS),
+    ("superglm._group_matrix._row_products", "DENSE_ROWS", ROWS),
     ("superglm.reml.identified", "_CHUNK", ROWS),
     ("superglm.features._spline_runtime", "_SPLINE_SCORE_CHUNK_SIZE", ROWS),
     ("superglm.features.interaction", "_TENSOR_SCORE_CHUNK_SIZE", ROWS),
@@ -524,6 +525,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_group_matrix_algebra.py::_safe_support_mantissa_exp": (
         "test_distributional_grouped_literal_design.py::test_pass_table_round27_raw_cancellation_split_and_bounded_scratch_pins_behaviour"
     ),
+    "_group_matrix/_group_matrix_algebra.py::_recovered_support": (
+        "test_float64_range_bounds.py::test_recovered_support_includes_the_last_partial_batch"
+    ),
+    "_group_matrix/_group_matrix_algebra.py::_recovered_level_joint": (
+        "test_float64_range_bounds.py::test_a_recovered_level_block_is_the_general_routes"
+    ),
     "_group_matrix/_group_matrix_algebra.py::_cross_gram_sparse_ssp": (
         "test_chunk_boundaries_design.py::test_cancellation_sensitive_sparse_grams_sum_every_projected_row_block"
     ),
@@ -901,9 +908,6 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     ),
     "solvers/mode_score.py::centred_data_score": (
         "test_binomial_log_mean_space.py::test_an_exact_alias_on_a_large_design_is_not_refused"
-    ),
-    "solvers/mode_score.py::centred_matvec": (
-        "test_chunk_boundaries.py::test_a_reml_fit_reads_the_same_across_chunk_boundaries"
     ),
     "solvers/mode_score.py::dense_centred_matvec": (
         "test_centred_state_offsets.py::test_the_proximal_rows_serve_the_block_products_of_their_outer_iteration"

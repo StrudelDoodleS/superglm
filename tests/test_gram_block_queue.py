@@ -432,6 +432,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
     pooled_kernels = (
         kernels._POOLED_BLOCK_KERNELS
         + kernels._POOLED_LEAF_KERNELS
+        + kernels._POOLED_ROW_KERNELS
         + lookup_tables._POOLED_ROW_KERNELS
         + _leverage_rows._POOLED_ROW_KERNELS
         + interaction._POOLED_BUILD_KERNELS
@@ -788,10 +789,43 @@ def test_a_queue_on_a_fits_kept_threads_bounds_its_dispatch(monkeypatch):
     assert workers() == 16
     with parallel.fit_pool():
         assert workers() == 8  # Amdahl's bound: (40 * 7 + 40) / 40
-        executor = parallel._fit_threads.get().executor()
-        assert len(executor._threads) <= 8
+        assert len(parallel._fit_threads.get().crew()._threads) == 8
         context = contextvars.copy_context()
-        assert executor.submit(context.run, workers).result() == 16
+        with parallel.section_executor(1, "outer") as outer:
+            assert outer.submit(context.run, workers).result() == 16
+
+
+def test_a_fits_gram_queues_run_on_the_first_threads_of_its_one_crew():
+    """A Gram queue of two workers runs on threads 0 and 1 of the crew the fit's short sections
+    use, however wide an earlier section was, so its scratch settles in two arenas and not in
+    every thread's. The barrier makes both workers take part in every queue. Mutation check: on an
+    executor of the fit's own, the workers are none of the crew's threads."""
+
+    class Cache:
+        _batch = None
+        _profile = None
+
+        def worker_view(self, shared, profile, work_queue):
+            return self
+
+    barrier = threading.Barrier(2, timeout=20)
+    ran: set[int] = set()
+
+    def meet(cache, profile):
+        barrier.wait()
+        ran.add(threading.get_ident())
+
+    tasks = [BlockTask(index, 1.0 + queue._TINY_COST, 1, meet, lambda v: None) for index in (0, 1)]
+    before = set(threading.enumerate())
+    with parallel_config(n_jobs=8, max_memory=2**30), parallel.fit_pool():
+        assert parallel.pooled_for(lambda item: item, list(range(16)), 1) == list(range(16))
+        with block_queue_config(workers=2, min_cost=0):
+            for _ in range(10):
+                queue.run_block_tasks(tasks, Cache(), None)
+        crew = parallel._fit_threads.get().crew()
+        assert ran == {thread.ident for thread in crew._threads[:2]}
+        assert set(threading.enumerate()) - before == set(crew._threads)
+    assert set(threading.enumerate()) <= before
 
 
 @pytest.fixture
@@ -1233,3 +1267,40 @@ def test_strided_tensor_channel_histogram_avoids_copying_index_arrays(monkeypatc
             tracemalloc.stop()
     assert result is not None
     assert peak < budget
+
+
+def test_a_glm_fits_gram_queues_share_one_set_of_threads(monkeypatch):
+    """A GLM fit's Grams run on threads it starts once, and ends with the fit."""
+    rng = np.random.default_rng(20261221)
+    frame = pd.DataFrame(
+        {
+            "x": rng.integers(0, 30, 6_000).astype(float),
+            "g": rng.choice(list("abc"), 6_000),
+        }
+    )
+    y = rng.gamma(2.0, np.exp(0.02 * frame["x"]) / 2.0)
+    started: list[threading.Thread] = []
+    queues: list[int] = []
+    start, run = threading.Thread.start, execution.run_block_tasks
+
+    def recorded(self):
+        started.append(self)
+        return start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", recorded)
+    monkeypatch.setattr(
+        execution, "run_block_tasks", lambda *a, **k: queues.append(1) or run(*a, **k)
+    )
+    model = SuperGLM(
+        family="gamma",
+        selection_penalty=0.0,
+        features={"x": Spline(n_knots=6), "g": Categorical()},
+        interactions=[("x", "g")],
+        discrete=True,
+        n_jobs=2,
+    )
+    with block_queue_config(workers=2, min_cost=0):
+        model.fit_reml(frame, y)
+    assert len(queues) > 2
+    assert 1 <= len(started) <= 2
+    assert not any(thread.is_alive() for thread in started)

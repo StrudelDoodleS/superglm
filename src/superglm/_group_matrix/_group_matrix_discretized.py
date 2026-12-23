@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._group_matrix_kernels import (
+    _bincount_levels,
     _cell_csr,
     _cell_csr_matches,
     _disc_disc_2d_hist,
@@ -122,14 +123,17 @@ class DiscretizedSSPGroupMatrix:
         self.structural_ranks = None
         self.lambda_policies = None  # dict[suffix, LambdaPolicy] for multi-penalty, set externally
 
+    def matvec_levels(self, v: NDArray) -> tuple[NDArray, NDArray] | None:
+        """``(levels, codes)`` with ``X @ v == levels[codes]``: the basis times ``v`` at each bin."""
+        return self.B_unique @ (self.R_inv @ v), self.bin_idx
+
     def matvec(self, v: NDArray) -> NDArray:
-        # B_unique @ (R_inv @ v) is (n_bins,), scatter to (n,)
-        vals = self.B_unique @ (self.R_inv @ v)
-        return vals[self.bin_idx]
+        levels, codes = cast(tuple, self.matvec_levels(v))
+        return levels[codes]
 
     def rmatvec(self, w: NDArray) -> NDArray:
         # Aggregate w by bin, then dense rmatvec
-        w_agg = np.bincount(self.bin_idx, weights=w, minlength=self.n_bins)
+        w_agg = _bincount_levels(self.bin_idx, w, self.n_bins)
         return self.R_inv.T @ (self.B_unique.T @ w_agg)
 
     def gram(
@@ -673,21 +677,21 @@ class DiscretizedTensorGroupMatrix(DiscretizedSSPGroupMatrix):
         )
         return self.gram_rmatvec_from_grids(w_grid, wz_grid)
 
-    def matvec(self, v: NDArray) -> NDArray:
-        B1, B2 = self.B1_unique_t, self.B2_unique_t
-        n_pairs = self.B_unique.shape[0]
-        n_obs = self.shape[0]
-        p_g = self.shape[1]
-        K1, K2 = B1.shape[1], B2.shape[1]
-
+    def matvec_levels(self, v: NDArray) -> tuple[NDArray, NDArray] | None:
+        """``(levels, codes)`` on the observed bin pairs, or ``None`` where factoring costs less."""
         # Small observed support: evaluate on the unique pairs and scatter,
         # instead of an (n, K2) temporary on the factored path.
-        direct_pair_cost = n_pairs * p_g
-        factored_obs_cost = B1.shape[0] * p_g + n_obs * K2
-        if direct_pair_cost <= factored_obs_cost:
-            vals = self.B_unique @ (self.R_inv @ v)
-            return vals[self.bin_idx]
+        n_obs, p_g = self.shape
+        direct_pair_cost = self.B_unique.shape[0] * p_g
+        factored_obs_cost = self.B1_unique_t.shape[0] * p_g + n_obs * self.B2_unique_t.shape[1]
+        return super().matvec_levels(v) if direct_pair_cost <= factored_obs_cost else None
 
+    def matvec(self, v: NDArray) -> NDArray:
+        table = self.matvec_levels(v)
+        if table is not None:
+            return table[0][table[1]]
+        B1, B2 = self.B1_unique_t, self.B2_unique_t
+        K1, K2 = B1.shape[1], B2.shape[1]
         u = (self.R_inv @ v).reshape(K1, K2)
         B1u = B1 @ u  # (n_bins1, K2)
         # The fused kernel sums sequentially, so its range differs from NumPy's

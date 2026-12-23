@@ -2787,6 +2787,112 @@ def _contract_raw_joint(
         return np.ldexp(val, exp)
 
 
+# The most binary orders a level cross's five operands may span together, each counted from 1, for
+# its cancelled entries to be recovered on their own scale. Every bit of the chain's exact terms
+# then lies above ``2**-(750 + 5 * 53)``, which float64 holds, and every sum below ``2**1022``, so
+# powers of two taken out of the operands, as the general route takes them, change no rounding.
+_RECOVERED_SPAN = 750
+
+
+def _recovered_support(B: NDArray, R: NDArray) -> tuple[NDArray, NDArray]:
+    """``(B @ R, |B| @ |R|)``, an entry that cancels rounded once from its exact sum.
+
+    The values of ``_safe_support_mantissa_exp``: ``math.fsum`` of an entry's products and their
+    errors is the sum its exponent-windowed expansion rounds, all of a support's entries at once.
+    """
+    support, sizes = B @ R, np.abs(B) @ np.abs(R)
+    row, column = np.nonzero(np.abs(support) < 0.0625 * sizes)
+    batch = max(1, (64 << 10) // (8 * B.shape[1]))
+    for at in range(0, row.size, batch):
+        part = slice(at, at + batch)
+        terms = np.concatenate(_two_product_vec(B[row[part]], R[:, column[part]].T), axis=1)
+        support[row[part], column[part]] = [math.fsum(entry) for entry in terms.tolist()]
+    support += 0.0  # no negative zero
+    return support, sizes
+
+
+def _support_tile(R: NDArray) -> int:
+    """The rows of ``B @ R`` that ``_safe_support_mantissa_exp`` forms at a time, 0 where it also
+    cuts the columns."""
+    k, p = R.shape
+    across = (32 << 10) // (8 * p) if p else 0
+    return (32 << 10) // (8 * across) if 1 < p <= 64 and 1 < k <= across else 0
+
+
+def _recovered_rows(gm, active: NDArray, cache) -> NDArray:
+    """The rows ``active`` of ``gm``'s recovered support, as the general route rounds them.
+
+    BLAS rounds a row multiplied alone unlike the same row among others, and that route's last
+    tile of rows may hold one.
+    """
+    basis = gm.B_unique
+    rows = cache.recovered_support(gm)[0][active]
+    if active.size % _support_tile(gm.R_inv) == 1:
+        alone = basis[-1:] if active.size == len(basis) else basis[active[-1:]]
+        rows[-1] = _recovered_support(alone, gm.R_inv)[0][0]
+    return rows
+
+
+def _recovered_level_joint(disc, level, H: NDArray, bounds, cache) -> NDArray | None:
+    """``_contract_raw_joint``'s block where it cancels, from supports formed once an assembly.
+
+    ``None`` leaves the block to that route: its operands span too much, or no entry is seen to
+    cancel. An entry under ``0.062`` of its absolute terms is under that route's ``0.0625``
+    however either rounds, so its raw chain need not be formed to know that it would be dropped.
+    """
+    h_bounds = _operand_exponent_bounds(H)
+    if (
+        h_bounds == (0, 0)
+        or sum(max(0, hi) - min(0, lo) for lo, hi in (*bounds, h_bounds)) > _RECOVERED_SPAN
+        or min(_support_tile(disc.R_inv), _support_tile(level.R_inv)) < 2
+        or H.shape[1] > 8_192
+    ):
+        return None
+    h_rows, h_cols = _row_col_nonzero_2d(H)
+    rows = np.flatnonzero(h_rows & _row_col_nonzero_2d(disc.B_unique)[0])
+    cols = np.flatnonzero(h_cols & _row_col_nonzero_2d(level.B_unique)[0])
+    if not (rows.size and cols.size):
+        return None
+    S_i, S_j = _recovered_rows(disc, rows, cache), _recovered_rows(level, cols, cache)
+    # The tiles of the joint table that ``_bilinear_mantissa_exp_split`` sums.
+    whole = rows.size == H.shape[0] and cols.size == H.shape[1]
+    if whole and (H.nbytes <= (64 << 10) or sum(h_bounds) // 2 == 0):
+        block = S_i.T @ H @ S_j
+    else:
+        step = max(1, (64 << 10) // (8 * cols.size))
+        table = H if whole else H[rows[:, None], cols]
+        left = np.zeros((S_i.shape[1], cols.size))
+        for at in range(0, rows.size, step):
+            left += S_i[at : at + step].T @ table[at : at + step]
+        block = np.zeros((S_i.shape[1], S_j.shape[1])) + left @ S_j
+    sizes_i, sizes_j = (cache.recovered_support(gm)[1] for gm in (disc, level))
+    cancels = np.abs(block) < 0.062 * (sizes_i.T @ np.abs(H) @ sizes_j)
+    return block if cancels.any() else None
+
+
+def _contract_level_joint(disc, level, H: NDArray, cache) -> NDArray:
+    """``S_disc' H S_level`` by the raw chain, a block that cancels recovered."""
+    factors = (disc.B_unique, disc.R_inv, level.B_unique, level.R_inv)
+    if not all(_is_native_float64(operand) for operand in (*factors, H)):
+        raw = np.dot(np.dot(disc.B_unique.T, H), level.B_unique)
+        return disc.R_inv.T @ raw @ level.R_inv
+    bounds = [cache.support_bounds(factor)[0] for factor in factors]
+    block = _recovered_level_joint(disc, level, H, bounds, cache)
+    if block is not None:
+        return block
+    return _contract_raw_joint(
+        disc.B_unique,
+        disc.R_inv,
+        H,
+        level.B_unique,
+        level.R_inv,
+        bi_raw_bounds=bounds[0],
+        ri_raw_bounds=bounds[1],
+        bj_raw_bounds=bounds[2],
+        rj_raw_bounds=bounds[3],
+    )
+
+
 def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
     """``S_i' H S_j``, associated as ``_cross_gram``'s histogram routes contract a block."""
     if kind == "supports":
@@ -2818,28 +2924,7 @@ def _joint_block(kind: str, gm_i, gm_j, H: NDArray, cache) -> NDArray:
         raw = np.dot(np.dot(gm_i.B_unique.T, H), gm_j.B_unique)
         return gm_i.R_inv.T @ raw @ gm_j.R_inv
     disc, level = (gm_i, gm_j) if kind == "level" else (gm_j, gm_i)
-    if (
-        _is_native_float64(disc.B_unique)
-        and _is_native_float64(disc.R_inv)
-        and _is_native_float64(level.B_unique)
-        and _is_native_float64(level.R_inv)
-        and _is_native_float64(H)
-    ):
-        sb = getattr(cache, "support_bounds", None)
-        result = _contract_raw_joint(
-            disc.B_unique,
-            disc.R_inv,
-            H,
-            level.B_unique,
-            level.R_inv,
-            bi_raw_bounds=None if sb is None else sb(disc.B_unique)[0],
-            ri_raw_bounds=None if sb is None else sb(disc.R_inv)[0],
-            bj_raw_bounds=None if sb is None else sb(level.B_unique)[0],
-            rj_raw_bounds=None if sb is None else sb(level.R_inv)[0],
-        )
-    else:
-        raw = np.dot(np.dot(disc.B_unique.T, H), level.B_unique)
-        result = disc.R_inv.T @ raw @ level.R_inv
+    result = _contract_level_joint(disc, level, H, cache)
     return result if kind == "level" else result.T
 
 
@@ -3022,6 +3107,7 @@ class _BlockWeightCache:
         "_channel_scratch",
         "_cell_weights",
         "_supports",
+        "_recovered",
         "_sparse_grams",
         "_weight_ranges",
         "_nonnegative_weights",
@@ -3051,6 +3137,7 @@ class _BlockWeightCache:
         self._channel_scratch = np.empty(0)
         self._cell_weights: dict[tuple[int, int], NDArray] = {}
         self._supports: dict[DiscretizedSSPGroupMatrix, NDArray] = {}
+        self._recovered: dict[DiscretizedSSPGroupMatrix, tuple[NDArray, NDArray]] = {}
         self._sparse_grams: dict[tuple[SparseSSPGroupMatrix, int], tuple] = {}
         self._weight_ranges: dict[int, tuple[NDArray, bool, tuple[int, int]]] = {}
         self._nonnegative_weights: dict[int, tuple[NDArray, bool]] = {}
@@ -3079,6 +3166,7 @@ class _BlockWeightCache:
             "_hist_retention",
             "_cell_weights",
             "_supports",
+            "_recovered",
             "_sparse_grams",
             "_weight_ranges",
             "_nonnegative_weights",
@@ -3129,6 +3217,7 @@ class _BlockWeightCache:
         """
         child = _BlockWeightCache(self._profile, hist_retention=hist_retention)
         child._supports = self._supports
+        child._recovered = self._recovered
         child._support_ranges = self._support_ranges
         child._factors = self._factors
         child._batch = batch
@@ -3294,6 +3383,10 @@ class _BlockWeightCache:
         else:
             _profile_count(self._profile, "block_solver_support_reuses")
         return support
+
+    def recovered_support(self, gm: DiscretizedSSPGroupMatrix) -> tuple[NDArray, NDArray]:
+        """``_recovered_support`` of ``gm``'s factors, formed once in this assembly."""
+        return self._once(self._recovered, gm, lambda: _recovered_support(gm.B_unique, gm.R_inv))[0]
 
     @property
     def supports(self) -> dict[DiscretizedSSPGroupMatrix, NDArray]:
@@ -4807,6 +4900,7 @@ def _cross_gram_discrete_spline_categorical(
     gm_disc: DiscretizedSSPGroupMatrix,
     gm_spline_cat: DiscretizedSplineCategoricalGroupMatrix,
     W: NDArray,
+    cache: _BlockWeightCache | None = None,
 ) -> NDArray | None:
     """Cross-gram X_disc.T W X_spline_cat from compressed support bins."""
     if not hasattr(gm_spline_cat, "B_unique"):
@@ -4822,18 +4916,9 @@ def _cross_gram_discrete_spline_categorical(
         gm_disc.n_bins,
         gm_spline_cat.n_bins,
     )
-    if (
-        _is_native_float64(gm_disc.B_unique)
-        and _is_native_float64(gm_disc.R_inv)
-        and _is_native_float64(gm_spline_cat.B_unique)
-        and _is_native_float64(gm_spline_cat.R_inv)
-        and _is_native_float64(H)
-    ):
-        return _contract_raw_joint(
-            gm_disc.B_unique, gm_disc.R_inv, H, gm_spline_cat.B_unique, gm_spline_cat.R_inv
-        )
-    raw = np.dot(np.dot(gm_disc.B_unique.T, H), gm_spline_cat.B_unique)
-    return gm_disc.R_inv.T @ raw @ gm_spline_cat.R_inv
+    return _contract_level_joint(
+        gm_disc, gm_spline_cat, H, _BlockWeightCache() if cache is None else cache
+    )
 
 
 def _support_support_cross_gram(
@@ -5434,7 +5519,7 @@ def _cross_gram(
         and isinstance(gm_j, DiscretizedSplineCategoricalGroupMatrix)
     ):
         t0 = perf_counter() if profile is not None else 0.0
-        result = _cross_gram_discrete_spline_categorical(gm_i, gm_j, W)
+        result = _cross_gram_discrete_spline_categorical(gm_i, gm_j, W, cache)
         if result is None:
             # Declined at the cell cap.  Contract over rows rather than reach
             # ``_agg_by_bin``, whose (gm_i.n_bins, p_j) output no support gate bounds.
@@ -5447,7 +5532,7 @@ def _cross_gram(
         and isinstance(gm_i, DiscretizedSplineCategoricalGroupMatrix)
     ):
         t0 = perf_counter() if profile is not None else 0.0
-        result = _cross_gram_discrete_spline_categorical(gm_j, gm_i, W)
+        result = _cross_gram_discrete_spline_categorical(gm_j, gm_i, W, cache)
         if result is None:
             result = _support_support_cross_gram(gm_j, gm_i, W)
         _profile_elapsed(profile, "block_cross_disc_other_s", t0)

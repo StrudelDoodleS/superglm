@@ -679,7 +679,7 @@ def test_a_fit_pool_serves_every_section_from_the_same_threads():
             results_a, a = on_threads()
             results_b, b = on_threads()
             assert results_a == results_b == list(range(12))
-            assert len({*a, *b}) <= 4  # one executor of n_jobs threads serves both
+            assert len({*a, *b}) <= 4  # one crew of n_jobs threads serves both
             assert all(name.startswith("superglm-map") for name in (t.name for t in a.values()))
             with parallel_config(n_jobs=2):  # a narrower section keeps to its own workers
                 running, peak, lock = [0], [0], threading.Lock()
@@ -864,6 +864,28 @@ def test_a_crew_posts_each_job_to_the_thread_it_names():
         crew.close()
 
 
+def test_a_crew_ends_its_last_thread_first(monkeypatch):
+    """glibc hands a new thread the arena freed last, so a crew that closes from its last thread
+    leaves thread 0's arena for the next crew's thread 0, and each thread's scratch goes back where
+    it was. Mutation check: closing in starting order ends thread 0 first."""
+    import threading
+
+    from superglm._parallel import _Crew
+
+    ended = []
+    run = _Crew._run
+
+    def recorded(self, inbox):
+        run(self, inbox)
+        ended.append(threading.current_thread())
+
+    monkeypatch.setattr(_Crew, "_run", recorded)
+    crew = _Crew(6, started=6)
+    threads = list(crew._threads)
+    crew.close()
+    assert ended == threads[::-1]
+
+
 def test_sections_narrower_than_the_fits_crew_run_on_its_first_threads():
     """Once a wide section has started seven helpers, every section of two helpers runs on threads 0
     and 1 of the crew, not on whichever thread wakes first: a thread keeps its allocator arena's
@@ -926,17 +948,17 @@ def _named_threads(prefix):
     return [t for t in threading.enumerate() if t.name.startswith(prefix)]
 
 
-def test_a_fit_executor_holds_only_the_workers_a_section_admits():
+def test_a_mapped_section_grows_the_fits_crew_only_to_the_workers_it_admits():
     """A memory-limited section posts the width ``pool_workers`` admits (2 here), so the fit's
-    shared executor holds 2 threads, not ``n_jobs``; a wider section grows it to its own width, in
+    crew holds 2 threads, not ``n_jobs``; a wider section grows it to its own width, in
     item order and with the caller's ``np.errstate`` in every task, and a failure is the first in
     item order with no task left running."""
     import threading
 
     from superglm._parallel import fit_pool, parallel_config, pool_workers, pooled_map
 
-    def executor_threads():
-        return _named_threads("superglm-map_")
+    def crew_threads():
+        return _named_threads("superglm-map-crew")
 
     with parallel_config(n_jobs=32, max_memory=128 << 20), fit_pool():
         assert pool_workers(12, 64 << 20) == 2
@@ -949,7 +971,7 @@ def test_a_fit_executor_holds_only_the_workers_a_section_admits():
         assert list(pooled_map(square, list(range(12)), 64 << 20)) == [
             item * item for item in range(12)
         ]
-        assert len(executor_threads()) == 2
+        assert len(crew_threads()) == 2
         with parallel_config(max_memory=2**30):
             seen = []
             nine = threading.Barrier(9, timeout=20)
@@ -962,7 +984,7 @@ def test_a_fit_executor_holds_only_the_workers_a_section_admits():
 
                 assert list(pooled_map(probe, list(range(9)), 1)) == list(range(9))
             assert set(seen) == {("raise", "ignore")} and len(seen) == 9
-            assert len(executor_threads()) == 9
+            assert len(crew_threads()) == 9
 
             started, finished, later_failed = [], [], threading.Event()
 
@@ -981,7 +1003,7 @@ def test_a_fit_executor_holds_only_the_workers_a_section_admits():
                 list(pooled_map(failing, list(range(12)), 1))
             assert caught.value.args == (3,)
             assert len(started) == len(finished)
-    assert not executor_threads()
+    assert not crew_threads()
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, MemoryError])

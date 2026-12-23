@@ -18,6 +18,7 @@ from superglm.factor_smooth_geometry import (
 
 from ._group_matrix_discretized import DiscretizedSSPGroupMatrix
 from ._group_matrix_kernels import (
+    _bincount_levels,
     _csr_row_chunk,
     _csr_weighted_gram,
     _exact_ssp_moments,
@@ -30,7 +31,6 @@ from ._group_matrix_kernels import (
     _factor_smooth_support_dense_cross,
     _factor_smooth_support_matvec,
     _factor_smooth_support_rmatvec,
-    _level_sums,
     _native,
     _ssp_gram_needs_exact,
 )
@@ -65,7 +65,8 @@ class DenseGroupMatrix:
         return self.M @ v
 
     def rmatvec(self, w: NDArray) -> NDArray:
-        return self.M.T @ w
+        # Groups share a design's threads here, and ``@`` holds the GIL for a small product.
+        return np.dot(self.M.T, w)
 
     def gram(self, W: NDArray) -> NDArray:
         Mw = self.M * np.sqrt(W)[:, None]
@@ -122,23 +123,6 @@ class SparseGroupMatrix:
         return SparseGroupMatrix(self.M[idx])
 
 
-def _bincount_levels(codes: NDArray, weights: NDArray, length: int) -> NDArray:
-    """``np.bincount(codes, weights, minlength=length)`` without holding the GIL.
-
-    Gram blocks run on worker threads (``_block_queue``); ``_level_sums`` adds the
-    same rows in the same order, so the sums are bitwise ``np.bincount``'s.  Any
-    input it does not take (a code outside ``[0, length)``, a length mismatch,
-    non-integer codes) goes to ``np.bincount`` itself.
-    """
-    codes = np.asarray(codes)
-    weights = np.asarray(weights, dtype=np.float64)
-    if codes.dtype == np.intp and codes.ndim == 1 and weights.ndim == 1:
-        sums, ok = _level_sums(_native(codes), _native(weights), int(length))
-        if ok:
-            return sums
-    return np.bincount(codes, weights=weights, minlength=length)
-
-
 class CategoricalGroupMatrix:
     """One-hot categorical stored as integer codes — no scipy overhead.
 
@@ -159,13 +143,17 @@ class CategoricalGroupMatrix:
         self.n_levels = n_levels
         self.shape = (len(codes), n_levels)
 
-    def matvec(self, v: NDArray) -> NDArray:
-        """X @ v: scatter v[codes] to observations, base level → 0."""
-        # Pad v with 0 for the sink bin, then pure fancy-index
+    def matvec_levels(self, v: NDArray) -> tuple[NDArray, NDArray]:
+        """``(levels, codes)`` with ``X @ v == levels[codes]``: ``v``, then 0 for the base level."""
         v_ext = np.empty(self.n_levels + 1)
         v_ext[: self.n_levels] = v
         v_ext[self.n_levels] = 0.0
-        return v_ext[self.codes]
+        return v_ext, self.codes
+
+    def matvec(self, v: NDArray) -> NDArray:
+        """X @ v: scatter v[codes] to observations, base level → 0."""
+        levels, codes = self.matvec_levels(v)
+        return levels[codes]
 
     def rmatvec(self, w: NDArray) -> NDArray:
         """X.T @ w: aggregate w by level via bincount, discard sink bin."""
