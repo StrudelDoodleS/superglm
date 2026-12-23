@@ -122,6 +122,9 @@ class _SplineBase:
 
     # ── Basis capability metadata (override in subclasses) ────────
     _penalty_semantics: str = "difference"
+    # Whether the knot vector is clamped at ``(lo, hi)`` without padding, so each end is already
+    # a knot; other kinds pad past the data, where a knot on ``lo`` or ``hi`` stays interior.
+    _ends_on_boundary: bool = False
     _max_penalty_order: int | None = None  # None = K-dependent (phase 2)
     _multi_m_supported: bool = True
     _select_supported: bool = True
@@ -1135,6 +1138,7 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
     """
 
     _max_penalty_order = 3
+    _ends_on_boundary = True
 
     def _select_compatible(self, m_orders: tuple[int, ...]) -> bool:
         """CR: natural constraints always produce 2 null eigenvalues."""

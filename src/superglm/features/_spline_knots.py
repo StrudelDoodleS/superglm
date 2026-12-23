@@ -178,8 +178,27 @@ def resolve_interior_knots(
     return np.linspace(lo, hi, n_knots + 2)[1:-1], "uniform"
 
 
+def knots_inside_boundary(
+    interior: NDArray, strategy: str, *, lo: float, hi: float, n_knots: int
+) -> tuple[NDArray, str]:
+    """Return the interior knots strictly inside ``(lo, hi)`` and the strategy that placed them.
+
+    With ``knot_strategy="quantile_rows"`` and many rows sharing ``lo`` or ``hi``, a row
+    quantile lands on that boundary. A clamped knot vector that ends at ``lo`` and ``hi``
+    already carries a knot there, so repeating it creates an empty interval whose basis
+    function is zero on all data and leaves the natural boundary condition undefined (0/0).
+    Dropping the duplicate preserves the same set of curves; when no interior knot remains,
+    ``n_knots`` knots are placed uniformly and ``"uniform"`` is returned as the strategy.
+    """
+    inside = interior[(interior > lo) & (interior < hi)]
+    if inside.size == 0:
+        return np.linspace(lo, hi, n_knots + 2)[1:-1], "uniform"
+    return inside, strategy
+
+
 __all__ = [
     "knot_geometry_data",
+    "knots_inside_boundary",
     "resolve_interior_knots",
     "row_quantile_knots",
     "weighted_quantile_knots",

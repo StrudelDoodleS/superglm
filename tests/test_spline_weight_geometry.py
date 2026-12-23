@@ -311,3 +311,38 @@ def test_direct_ordered_build_uses_sample_weight_for_outer_and_inner_state():
 
     assert spec._base_level == "L7"
     np.testing.assert_array_equal(spec._basis_spline._knots, reference._knots)
+
+
+@pytest.mark.parametrize("select", [False, True], ids=["plain", "select"])
+@pytest.mark.parametrize("tied", ["low", "high", "both", "no knot left"])
+def test_a_natural_cubic_curve_keeps_its_knots_inside_a_boundary_many_rows_share(tied, select):
+    """Natural cubic splines keep interior knots strictly inside boundaries shared by many rows.
+
+    When many rows share the minimum or maximum value, ``knot_strategy="quantile_rows"`` places
+    a quantile on the boundary already clamped by ``kind="cr"``, which would repeat the end
+    knot and make the basis singular. Fitted interior knots stay strictly inside the boundary
+    and reproduce the same predictions when passed back explicitly.
+    """
+    rng = np.random.default_rng(5)
+    x = rng.normal(13.0, 0.8, 900)
+    ends = {"low": (200, 0), "high": (0, 200), "both": (200, 200), "no knot left": (360, 360)}[tied]
+    x[: ends[0]] = 0.0
+    x[len(x) - ends[1] :] = 20.0
+    frame = pd.DataFrame({"x": x})
+    y = rng.poisson(np.exp(0.3 * np.sin(x)))
+
+    def fit(**knots):
+        curve = Spline(kind="cr", select=select, **knots)
+        return SuperGLM(family="poisson", selection_penalty=0.0, features={"x": curve}).fit_reml(
+            frame, y
+        )
+
+    model = fit(k=4 if tied == "no knot left" else 8, knot_strategy="quantile_rows")
+    spec = model._specs["x"]
+    low, high = spec.fitted_boundary
+    assert (low, high) == (x.min(), x.max())
+    assert np.all((spec.fitted_knots > low) & (spec.fitted_knots < high))
+    assert model.reml_diagnostics()["converged"]
+    again = fit(knots=spec.fitted_knots, boundary=spec.fitted_boundary)
+    grid = pd.DataFrame({"x": np.linspace(low, high, 50)})
+    np.testing.assert_allclose(again.predict(grid), model.predict(grid), rtol=1e-9)
