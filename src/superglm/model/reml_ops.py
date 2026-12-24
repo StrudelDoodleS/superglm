@@ -55,7 +55,6 @@ def model_optimize_direct_reml(
         verbose=verbose,
         penalty_caches=penalty_caches,
         profile=profile,
-        select_snap=getattr(model, "_select_snap", True),
         direct_solve=getattr(model, "_direct_solve", "auto"),
         w_correction_order=w_correction_order,
         reml_penalties=reml_penalties,

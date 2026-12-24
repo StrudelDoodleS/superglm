@@ -701,7 +701,6 @@ def optimize_discrete_reml_cached_w(
     direct_solve: str = "auto",
     pirls_tol: float = 1e-6,
     max_pirls_iter: int = 100,
-    select_snap: bool = True,
     reml_penalties: list[PenaltyComponent] | None = None,
     estimated_names: set[str] | None = None,
     debug_recorder=None,
@@ -1108,15 +1107,6 @@ def optimize_discrete_reml_cached_w(
                 "block_dim": int(beta_g.shape[0]),
             }
         )
-        # Snap degenerate select=True null-space penalties to upper bound.
-        pc_i = penalties[i]
-        if (
-            select_snap
-            and pc_i.component_type == "selection"
-            and trace_term * box.unit > 1e-12
-            and boot_inv_phi * quad < 0.1 * trace_term
-        ):
-            lam_fp = np.exp(log_hi)
         lam_prev = max(float(lambdas.get(pc.name, 1e-4)), box.floor)
         log_prev = np.log(lam_prev)
         log_target = np.log(max(lam_fp, box.floor))

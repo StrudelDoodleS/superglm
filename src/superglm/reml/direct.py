@@ -305,7 +305,6 @@ def optimize_direct_reml(
     verbose: bool,
     penalty_caches: dict | None = None,
     profile: dict | None = None,
-    select_snap: bool = True,
     direct_solve: str = "auto",
     w_correction_order: int = 1,
     reml_penalties: list[PenaltyComponent] | None = None,
@@ -394,7 +393,6 @@ def optimize_direct_reml(
             verbose=verbose,
             penalty_caches=penalty_caches,
             profile=profile,
-            select_snap=select_snap,
             direct_solve=direct_solve,
             reml_penalties=penalties,
             estimated_names=estimated_names,
@@ -604,7 +602,6 @@ def optimize_direct_reml(
             verbose=verbose,
             penalty_caches=penalty_caches,
             profile=presolve_profile,
-            select_snap=select_snap,
             direct_solve=direct_solve,
             reml_penalties=penalties,
             estimated_names=estimated_names,
@@ -812,15 +809,6 @@ def optimize_direct_reml(
         r_j = pc.rank if pc.rank > 0 else (penalty_ranks[pc.name] if penalty_ranks else 0.0)
         denom = boot_inv_phi * quad + trace_term
         lam_fp = r_j / denom if denom * box.unit > 1e-12 else box.clip(1.0)
-        # Snap degenerate select=True null-space penalties to the upper bound:
-        # with quad << trace any lambda is nearly a fixed point.
-        if (
-            select_snap
-            and pc.component_type == "selection"
-            and trace_term * box.unit > 1e-12
-            and boot_inv_phi * quad < 0.1 * trace_term
-        ):
-            lam_fp = np.exp(log_hi)
         lam_prev = max(float(lambdas.get(pc.name, 1e-4)), box.floor)
         log_prev = np.log(lam_prev)
         log_target = np.log(max(lam_fp, box.floor))

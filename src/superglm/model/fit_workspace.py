@@ -6,7 +6,6 @@ import copy
 from dataclasses import dataclass
 
 _ATTEMPT_RUNTIME_OPTIONS = (
-    "_select_snap",
     "_suppress_reporting_support",
     "_discard_rank_info",
     "_random_effect_nesting_checked",

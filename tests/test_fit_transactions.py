@@ -844,13 +844,15 @@ def test_reml_fallback_keeps_smoothing_and_selection_fields_distinct(two_fit_dat
     assert not hasattr(model, "_reml_lambdas")
 
 
+@pytest.mark.pins_behaviour
 def test_fit_workspace_preserves_bounded_reml_runtime_hooks():
+    """Pins that a runtime option set on the model reaches the private copy a fit works on."""
     model = _reml_model()
-    model._select_snap = False
+    model._suppress_reporting_support = True
 
     workspace = FitWorkspace.start(model, mode="fit_reml", validated_inputs=None)
 
-    assert workspace.model._select_snap is False
+    assert workspace.model._suppress_reporting_support is True
 
 
 def _poison_coefficients(work_model):
