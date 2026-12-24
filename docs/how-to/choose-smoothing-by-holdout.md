@@ -8,17 +8,19 @@ law and that rows are independent** once you account for the covariates.
 smoothing parameters by predicting rows it did not fit (neighbourhood
 cross-validation; Wood, 2024).
 
-When to reach for `fit_ncv` and when not to bother:
+When to use a random effect, when to reach for `fit_ncv`, and when not to bother:
 
+- **Try `RandomEffect` under `fit_reml` first** when rows share a named customer
+  or month — see [Rows that share a customer or a month](#rows-that-share-a-customer-or-a-month).
 - **Reach for `fit_ncv`** when counts are far more variable than the declared
-  law allows (so Poisson REML reads overdispersion as real wiggliness), or when
-  rows share unobserved risk — repeated policies or fleets, calendar periods,
-  or nearby spatial cells.
+  law allows (so Poisson REML reads overdispersion as real wiggliness), when
+  rows share overlapping spatial or time neighbourhoods, or when a grouped term
+  cannot use `RandomEffect` and each group has roughly ten or more claims.
 - **Do not bother** when the declared law is reasonable and rows within a group
-  barely move together. On the public Spanish motor book below, `fit_reml` and
-  `fit_ncv` produce the same curves and agree to within a few thousandths of a
-  percent on held-out error, while `fit_ncv` takes about three to four times as
-  long to fit.
+  barely move together, or when rows share a customer you cannot name. On the
+  public Spanish motor book below, `fit_reml` and `fit_ncv` produce the same
+  curves and agree to within a few thousandths of a per cent on held-out error,
+  while `fit_ncv` takes about three to four times as long to fit.
 
 You tell `fit_ncv` which rows leave the fit together, and it picks the smoothing
 that minimises the summed held-out deviance:
@@ -392,7 +394,10 @@ data, surfaced without another fit. Policy `4728` runs at 5.50 times expected
 (3,245 services against 590.0 held-out expected), while `32614` (0.20) and
 `7303` (0.34) sit far below. Because each policy's expected total comes from
 the fit without that policy, a large collective cannot pull the curves toward
-its own history and mask its gap.
+its own history and mask its gap. Keep a filter such as `rows >= 100` before
+ranking groups by `actual_over_expected`: a small customer who holds every claim
+of a vehicle model gets a held-out prediction 9 to 12 times too low and floats
+to the extremes of the table.
 
 **Know where the table adds information and where it does not.** Calling
 `ncv_heldout_groups(by=year)` gives actual-over-expected ratios of 0.893 (2017,
@@ -407,6 +412,46 @@ The table earns its place on the held-out groups themselves, and on small
 factor levels (such as product `I`, 2,896 rows: 0.989 held out against 1.000
 fitted).
 
+## Rows that share a customer or a month
+
+When rows share a customer or a month, start with a `RandomEffect` under
+`fit_reml()` rather than `fit_ncv(groups=...)`:
+
+| Your book | What to use |
+|---|---|
+| Fleet (many rows a customer) or shared month | `fit_reml()` with the customer or month as a `RandomEffect` |
+| Ordinary renewals (1 to 5 rows a customer), claim counts | `fit_reml()` with brokers and vehicle models as `RandomEffect`; omit the customer |
+| Ordinary renewals, claim amounts or pure premium | `fit_reml()` with brokers, vehicle models and customers as `RandomEffect`; restore the level for new customers |
+| Grouped rows where `RandomEffect` cannot be used (from ~10 claims a customer), or spatial/time neighbours | `fit_ncv(groups=...)` or `fit_ncv(neighbours=...)` |
+| Rows share a customer you cannot name | Plain `fit_reml()` (`fit_ncv` without `groups=` does worse) |
+
+On 24 simulated fleet books (60 customers of 25 rows), `fit_reml()` with a
+customer `RandomEffect` gives curve error 0.107 against 0.136 for
+`fit_ncv(groups=...)` and 0.196 for plain `fit_reml()` (smaller is better); its
+95% confidence bands hold the truth 96% of the time against 59% and 60% because
+both of the others treat rows as independent. The same holds for shared months.
+On ordinary renewals (~0.3 claims a customer), broker and vehicle-model random
+effects cut new-customer prediction error from 0.290 to 0.206 on counts (a
+customer effect adds nothing), while a customer effect helps on claim amounts
+(0.287 to 0.150) and pure premium (0.444 to 0.318); see
+[RandomEffect](specify-features.md#randomeffect) for restoring new-customer
+levels and `NegativeBinomial` sizes.
+
+```python
+import numpy as np
+from superglm import RandomEffect, Spline, SuperGLM
+
+model = SuperGLM(
+    family="poisson", features={"age": Spline(kind="ps", k=12), "policy_id": RandomEffect()}
+).fit_reml(df, y, offset=np.log(exposure))
+```
+
+Use `fit_ncv(groups=...)` where a `RandomEffect` cannot be used (see
+[RandomEffect](specify-features.md#randomeffect) and
+[What is not supported yet](#what-is-not-supported-yet) for term types and
+families); it pays from about ten claims a customer, and without `groups=` it
+does worse than `fit_reml()` when rows share a customer.
+
 ## When to use it and when not
 
 `fit_ncv` is not a drop-in replacement for `fit_reml`. On real books, the two
@@ -414,14 +459,16 @@ Spanish portfolios above mark out the boundary:
 
 - Reach for `fit_ncv` when the declared count law is badly misspecified (as in
   the Spanish health book, where Tweedie $p = 1.01$ estimates a scale of 34.4
-  and Poisson `fit_reml` under-smooths the age curves) or when rows inside a
-  neighbourhood genuinely share unobserved risk, provided there are enough
-  neighbourhoods to judge held-out error reliably.
-- Stay with `fit_reml` on motor-like frequency books where counts are close to
-  Poisson and one insured's claims barely correlate across years (on the
-  Spanish motor book the two methods agree to within 0.0055% while `fit_ncv`
-  does several times the work), or when you have only a handful of
-  neighbourhoods.
+  and Poisson `fit_reml` under-smooths the age curves), or when rows share risk
+  across overlapping neighbourhoods or groups (from ~10 claims each) where a
+  `RandomEffect` cannot be used, provided there are enough neighbourhoods to
+  judge held-out error reliably.
+- Stay with `fit_reml` when shared customer or month risk fits as a
+  `RandomEffect`, when rows share a customer you cannot name, on motor-like
+  frequency books where counts are close to Poisson and one insured's claims
+  barely correlate across years (on the Spanish motor book the two methods
+  agree to within 0.0055% while `fit_ncv` does several times the work), or when
+  you have only a handful of neighbourhoods.
 
 To make the small-neighbourhood and independent-row trade-offs concrete, the
 committed study script repeats the simulated grouped curve above over 50 random
@@ -477,7 +524,9 @@ Read the three rows plainly:
   warning and its smoothing choice is erratic (shrinking a curve to a straight
   line in one fit or under-smoothing in another). Reserve forward-in-time
   splits for books with enough periods (such as monthly or quarterly series) to
-  form at least ~10 neighbourhoods.
+  form at least ~10 neighbourhoods, and only without thin factors: with vehicle
+  model as a `Categorical`, the printed score was absurd in 6 of 24 simulated
+  books.
 - **Poisson one-step approximation**: for a Gaussian model with an identity
   link, every leave-out fit inside `fit_ncv` is exact. For a Poisson model with
   a log link, each leave-out fit is one Newton step from the full fit. Against
@@ -486,8 +535,9 @@ Read the three rows plainly:
   (1,200 rows, 30 groups, 10 coefficients) and 0.036% at 21.4 rows per
   coefficient (600 rows, 15 groups, 28 coefficients), rising to 1.762% when rows
   per coefficient drop to 5.0 with large quarter-book folds (140 rows, 4
-  groups, 28 coefficients). Treat Poisson `fit_ncv` carefully on very small
-  books or very large folds.
+  groups, 28 coefficients). Treat Poisson `fit_ncv` carefully on very small books, very large folds, or
+  models with thin factor levels (see
+  [How `fit_ncv` relates to `cross_validate`](#how-fit_ncv-relates-to-cross_validate)).
 - **Fitting cost**: `fit_ncv` typically takes about three times as long as
   `fit_reml`. On the public French motor book (freMTPL2), measured on one
   machine with default threads: `fit_reml` takes 4.6 s, `fit_ncv` with five
@@ -546,12 +596,16 @@ play complementary roles:
 - **`fit_ncv()` chooses** the smoothing parameters inside a fit using the same
   kind of hold-out.
 
-When you pass the same `cv` splitter and `groups` to both, on a model whose
+When you pass the same `cv` splitter and `groups` to both on a model whose
 knots and factor levels do not depend on the fold,
-`model.ncv_diagnostics()["criterion_mean"]` equals
-`cross_validate(..., fit_mode="fit").pooled_scores["deviance"]` at the chosen
-smoothing (exact for Gaussian, within the one-step approximation for Poisson;
-if knots or factor levels are rebuilt per fold, the two differ by that rebuild).
+`model.ncv_diagnostics()["criterion_mean"]` matches
+`cross_validate(..., fit_mode="fit").pooled_scores["deviance"]` for a Gaussian
+identity model (if knots or factor levels are rebuilt per fold, the two differ
+by that rebuild). For Poisson, they stay close only where every level keeps
+claims outside each fold (within 0.04% to 0.24% without a thin factor); with
+thin levels, rows whose level has no claim outside the fold make
+`criterion_mean` 16% to 25% lower (4 of 4 simulated books with about 140
+vehicle models and ten customer folds). Quote `cross_validate`.
 
 To check honestly on your own book whether choosing smoothing by `fit_ncv`
 improves out-of-sample predictions over `fit_reml`, run an outer
@@ -682,6 +736,11 @@ and `criterion="ncv"` (no REML score) and points to `ncv_diagnostics()`.
 | `"criterion_settled"` | No | Steps lowered the held-out deviance by less than `ncv_tol**2` relative to it before the slopes met `ncv_tol`. | Same as `"line_search"`: check whether the curve moves on a warm-started refit, or widen `ncv_tol`. |
 | `"no_finite_criterion"` | No | No smoothing setting tried yielded a finite held-out deviance. Model is returned as a coefficient fit at the starting smoothing, with no held-out tables. | Read `diag["infeasible_reasons"]` and the warning message: raise `max_pirls_iter` if inner fits failed, check extreme responses/offsets, drop redundant terms, or adjust neighbourhoods. |
 
+If `fit_ncv` does not converge, or a curve has an odd end, start it at
+`fit_reml()`'s smoothing:
+`model.fit_ncv(..., lambda2_init=reml.reml_diagnostics()["lambdas"])`, where
+`reml` is the same specification fitted with `fit_reml()`.
+
 ### Warnings you may see
 
 - **Fewer than 10 neighbourhoods (`UserWarning`)**: see
@@ -717,8 +776,8 @@ and `criterion="ncv"` (no REML score) and points to `ncv_diagnostics()`.
 | Method | What chooses the smoothing | What it assumes | When to use it |
 |---|---|---|---|
 | `fit()` | Fixed by you (`spline_penalty`) | Nothing about automatic smoothness; you set the penalties | Sparse screening (`selection_penalty > 0`), fixed-penalty challengers, or reproducing known penalties |
-| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and rows are conditionally independent given the covariates | Default for pricing models, motor-like books where the declared law fits reasonably well, large binned books (`discrete=True`), Gamma/Tweedie/NB/Binomial, monotone terms, `RandomEffect` and `FactorSmooth` |
-| `fit_ncv()` | Held-out deviance over neighbourhoods you define | Observations outside a neighbourhood predict it without sharing its noise (does not trust the count law or row independence) | Gaussian/identity or Poisson/log exact fits when counts are far more variable than the declared law allows, or when rows share group, period or spatial risk and you have enough neighbourhoods (at least ~10) |
+| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and rows are conditionally independent given the covariates | Default for GAMs, rows sharing a customer, month, broker or vehicle model via `RandomEffect`, motor-like books where the declared law fits well, large binned books (`discrete=True`), Gamma/Tweedie/NB/Binomial, monotone terms and `FactorSmooth` |
+| `fit_ncv()` | Held-out deviance over neighbourhoods you define | Observations outside a neighbourhood predict it without sharing its noise (does not trust the count law or row independence) | Gaussian/identity or Poisson/log unbinned fits when counts are far more variable than the declared law allows, or for spatial/period neighbourhoods or grouped rows (from ~10 claims a group) where `RandomEffect` cannot be used, with at least ~10 neighbourhoods |
 
 ## How `fit_ncv` works
 
