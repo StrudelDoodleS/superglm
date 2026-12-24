@@ -27,7 +27,12 @@ from superglm.features import (
     random_effect,
     spline,
 )
-from superglm.features._spline_config import EXTRAPOLATIONS, KNOT_STRATEGIES, PENALTIES
+from superglm.features._spline_config import (
+    CLOSED_EXTRAPOLATIONS,
+    EXTRAPOLATIONS,
+    KNOT_STRATEGIES,
+    PENALTIES,
+)
 from superglm.features._spline_ranges import JOINS
 from superglm.features.constraint import CONSTRAINT_MODES, RULE_KINDS, ConstraintSpec
 from superglm.features.rebuild import SYMBOLIC_BASE_POLICIES
@@ -50,13 +55,16 @@ _FAMILY_HELPERS = tuple(
 )
 
 _KNOT_STRATEGIES = set(KNOT_STRATEGIES)
+_TAKE_PERIOD = (superglm.s, superglm.Spline, spline.CubicRegressionSpline)
+_TAKE_NO_PERIOD = tuple(kind for kind in _SPLINE_KINDS if kind not in _TAKE_PERIOD)
 
 # (callables, option, the runtime's set, whether other strings are also taken)
 _CASES = [
     ((superglm.s, superglm.Spline), "kind", set(spline._VALID_SPLINE_KINDS), False),
     ((superglm.s, superglm.Spline, *_SPLINE_KINDS), "knot_strategy", _KNOT_STRATEGIES, False),
     ((superglm.s, superglm.Spline, *_SPLINE_KINDS), "penalty", set(PENALTIES), False),
-    ((superglm.s, superglm.Spline, *_SPLINE_KINDS), "extrapolation", set(EXTRAPOLATIONS), False),
+    (_TAKE_PERIOD, "extrapolation", set(CLOSED_EXTRAPOLATIONS), False),
+    (_TAKE_NO_PERIOD, "extrapolation", set(EXTRAPOLATIONS), False),
     ((superglm.cat, superglm.Categorical), "base", set(categorical._BASE_POLICIES), True),
     ((superglm.cat, superglm.Categorical), "unseen", set(categorical._UNSEEN_POLICIES), True),
     ((superglm.re, superglm.RandomEffect), "unseen", set(random_effect.UNSEEN_POLICIES), False),
@@ -139,7 +147,8 @@ def test_every_spline_literal_value_builds(option):
     x = np.linspace(0.0, 1.0, 200)
     values, _ = _literal_values(_annotation(superglm.Spline, option))
     for value in sorted(values):
-        superglm.Spline(**{option: value}, k=8).build(x)
+        closed = {"period": 1.0} if value == "wrap" else {}
+        superglm.Spline(**{option: value}, k=8, **closed).build(x)
 
 
 def test_every_factor_smooth_and_link_literal_value_is_taken():

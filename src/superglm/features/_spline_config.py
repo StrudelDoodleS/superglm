@@ -52,6 +52,7 @@ type ExtrapolationName = Literal["clip", "extend", "error"]
 
 # The ``extrapolation=`` policies a spline takes.
 EXTRAPOLATIONS = ("clip", "extend", "error")
+CLOSED_EXTRAPOLATIONS = (*EXTRAPOLATIONS, "wrap")
 # Kind and extrapolation names users bring from other packages for a closed curve; period= sets one here.
 CYCLIC_NAMES = ("cc", "cp", "cyclic", "periodic", "wrap")
 # Default interior knots for a closed curve: 11 interior knots plus the join give 12 free values.
@@ -497,7 +498,7 @@ def initialize_spec(
             "(for example Spline(period=12)), which closes the curve and reads values beyond "
             "one turn round the circle."
         )
-    if extrapolation not in (*EXTRAPOLATIONS, "wrap"):
+    if extrapolation not in CLOSED_EXTRAPOLATIONS:
         raise ValueError(
             f"extrapolation must be one of ('clip', 'extend', 'error'), got {extrapolation!r}"
         )
