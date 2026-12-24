@@ -966,11 +966,12 @@ class TestFCorrection:
 
 class TestWoodIntegration:
     def test_statistic_uses_the_constrained_term_basis_in_every_solver_basis(self, monkeypatch):
-        """mgcv 1.9-3 testStat on the centred P-spline columns before whitening.
+        """Match mgcv 1.9-5's ``summary.gam()`` statistic across solver bases and whitenings.
 
-        With A mapping solver coefficients into that basis, the reference call
-        takes A b, X A^-1, A V A' and the term's alternative EDF (6.11519358).
-        Its reported statistic uses one fractional-rank sign, its tail both.
+        The reference value is printed by ``tests/oracles/wood_pvalue_mgcv_reference.R`` on the
+        same cubic P-spline with its columns centred by the IRLS working weights, with both
+        engines converged to ``tol=1e-12``. At fractional reference rank the reported statistic
+        uses one sign of the trailing eigenvectors while the p-value averages both.
         """
         from superglm import SuperGLM, dm_builder
         from superglm.features.spline import PSpline
@@ -1006,9 +1007,9 @@ class TestWoodIntegration:
                 selection_penalty=0.0,
                 features={"x": spline(n_knots=5)},
                 retain_fit_state=retain,
-            ).fit(frame, y)
+            ).fit(frame, y, tol=1e-12)
             row = next(row for row in model.summary()._coef_rows if row.is_spline)
-            assert row.wald_chi2 == pytest.approx(9.557792937170985)
+            assert row.wald_chi2 == pytest.approx(9.557803890708374)
             p_values.append(row.wald_p)
         np.testing.assert_allclose(p_values, p_values[0])
 

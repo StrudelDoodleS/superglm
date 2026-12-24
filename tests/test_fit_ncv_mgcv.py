@@ -1,4 +1,4 @@
-"""``SuperGLM.fit_ncv`` against mgcv 1.9.3's ``gam(method = "NCV", nei = ...)``, pinned.
+"""``SuperGLM.fit_ncv`` against mgcv 1.9-5's ``gam(method = "NCV", nei = ...)``, pinned.
 
 mgcv is run as a black box by ``tests/oracles/ncv_mgcv_reference.R`` on the library's own design
 and penalties (``paraPen``), its prior weights and the library's neighbourhoods; its outputs are
@@ -9,11 +9,12 @@ What mgcv documents (``?NCV``, ``?gam``; Wood, "On Neighbourhood Cross Validatio
 2404.16490) and these tests rely on: its NCV score is ``V = sum_k sum_{i in d(k)} D(y_i, t_i^a(k))``,
 the summed held-out deviance with prior weights, neither averaged nor divided by the scale; for a
 non-Gaussian family each leave-out fit is one Newton step from the full fit, as in the library.
-Three things are observed of mgcv 1.9.3, not documented: a ``paraPen`` smoothing parameter
-multiplies the penalty as given, so mgcv's ``sp`` are the library's lambdas; its NCV score leaves
-an offset out of the held-out predictor, so no case here has one (that form is pinned to refits in
-``test_ncv_engine.py``); and its default ``Vp`` under ``nei`` carries a neighbourhood correction, so
-the ordinary Bayesian covariance is read from a refit with ``nei$jackknife = FALSE``.
+Two things are observed of mgcv 1.9-5 beyond the help page: a ``paraPen`` smoothing parameter
+multiplies the penalty as given, so mgcv's ``sp`` are the library's lambdas, and its default ``Vp``
+under ``nei`` carries a neighbourhood correction, so the ordinary Bayesian covariance is read from
+a refit with ``nei$jackknife = FALSE``. mgcv 1.9-5 includes an offset in held-out scores (1.9-3
+omitted it), though no case here carries an offset; offset handling is pinned to refits in
+``test_ncv_engine.py``.
 
 Cases.  A Gaussian model with unequal prior weights and a Poisson rate with its exposure as the
 prior weight (mgcv's ``weights``; the library under ``weight_semantics="prior"``), each under five
@@ -369,12 +370,12 @@ def weight_drift(at: Mode, theirs: Mode, family: str) -> float:
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_fixture_is_mgcv_on_this_design(family):
-    """mgcv 1.9.3 under R 4.5, and the library still builds the design mgcv was given.
+    """mgcv 1.9-5 under R 4.5, and the library still builds the design mgcv was given.
 
     Each column sum is a sum of ``n`` rounded terms, within ``n U`` of the sum of their sizes.
     """
     pinned = fixture()[family]
-    assert fixture()["metadata"]["mgcv_version"] == "1.9.3"
+    assert fixture()["metadata"]["mgcv_version"] == "1.9.5"
     assert fixture()["metadata"]["r_version"].startswith("R version 4.5")
     c = case(family, "rows")
     assert list(c.problem.names) == pinned["lambda_names"]
@@ -509,23 +510,26 @@ def test_standard_errors_on_grouped_neighbourhoods_are_mgcvs_default(family, for
 
 
 @pytest.mark.parametrize("family", FAMILIES)
-def test_neighbour_heldout_predictions_are_mgcvs_fitted_values(family):
-    """With one scored row per neighbourhood and its neighbours removed, mgcv 1.9.3's ``fitted``
-    holds each row's held-out prediction (observed, not documented); the library's are the same.
+def test_neighbour_heldout_deviances_are_mgcvs_row_by_row(family):
+    """Each row's held-out deviance with its neighbours removed matches mgcv 1.9-5's NCV score for
+    that single neighbourhood (``?NCV``); ``fitted()`` returns full-fit means (``?gamObject``).
 
-    Bar: the two full fits' Newton steps plus an exact solve's rounding, on the predictor.
+    Bar: the two full fits' Newton steps plus rounding on the linear predictor, propagated through
+    the deviance's slope and curvature, plus rounding in the deviance terms themselves.
     """
     c = case(family, "neighbours")
     held = engine.evaluate(c.problem, c.nb, c.rho, gradient=False).heldout
-    ours, theirs = library_mode(c), mode(c, np.asarray(c.mgcv["coefficients"]))
+    ours, theirs = library_mode(c), mode(c, np.asarray(c.mgcv["coefficients_bayesian"]))
     apart = np.max(np.abs(ours.step)) + np.max(np.abs(theirs.step))
     slack = apart + 64.0 * max(ours.kappa, theirs.kappa) * U * np.maximum(
         1.0, np.abs(held.predictor)
     )
-    theirs_mean = np.asarray(c.mgcv["fitted"])[held.row]
-    if family == "poisson":
-        slack = np.expm1(slack) * theirs_mean
-    assert np.all(np.abs(held.mean - theirs_mean) <= slack)
+    w, y = c.w[held.row], c.y[held.row]
+    curvature = 2.0 * w * (1.0 if family == "gaussian" else held.mean)
+    bar = (deviance_slope(c.problem, held) + curvature * slack) * slack
+    bar += 64.0 * U * (held.deviance + w * (np.abs(y) + np.abs(held.mean)))
+    gap = np.abs(held.deviance - np.asarray(c.mgcv["held_out_deviance"])[held.neighbourhood])
+    assert np.all(gap <= bar), (np.max(gap / bar), np.max(gap))
 
 
 # ── rows 2 and 3: the public search reaches mgcv's ───────────────────────────

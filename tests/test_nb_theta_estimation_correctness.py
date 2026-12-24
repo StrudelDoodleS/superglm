@@ -2,9 +2,10 @@
 
 Every test here fails against v0.28.0 and passes with the safeguarded,
 data-started theta solve (B2) and the post-REML joint theta/lambda fixed
-point (B1). The mgcv 1.9.3 oracle values are pinned in
-``notes/audit/2026-08-20-distribution-estimation/README.md`` (sections 3.3-3.4);
-mgcv was run strictly as a black-box oracle on the committed fixture CSVs.
+point (B1). The mgcv reference values are printed by
+``tests/oracles/dispersion_mgcv_reference.R`` (R 4.5.0, mgcv 1.9-5) run as a
+black box on the committed fixture CSVs; the cases are documented in
+``notes/audit/2026-08-20-distribution-estimation/README.md`` (sections 3.3-3.4).
 
 Fixture provenance (all synthetic):
 - ``nb_clamp005.csv``: n=4000, mu = exp(1.2 + 0.8 sin(2 pi x)), theta_true=0.05
@@ -29,8 +30,8 @@ from superglm.features.spline import CubicRegressionSpline
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
-MGCV_THETA_CLAMP005 = 0.05068
-MGCV_THETA_HIFREQ = 0.99574
+MGCV_THETA_CLAMP005 = 0.05067559
+MGCV_THETA_HIFREQ = 0.9957376
 
 
 def _fit_auto_theta(csv_name: str, n_knots: int) -> SuperGLM:

@@ -404,8 +404,9 @@ credibility and curve tables, and `credibility_demo.png`.
 - Missing numeric or grouping values are rejected.
 - The FS and SZ Gaussian, Poisson, construction, unseen-level, and discrete
   reference cases are pinned against mgcv in the test suite. The FS cases fit
-  the same penalties in mgcv 1.9-3 through `paraPen`
+  the same penalties in mgcv 1.9-5 through `paraPen`
   (`tests/oracles/factor_smooth_mgcv_reference.R`), because mgcv's own
-  `bs="fs"` penalizes whichever basis of the null space its eigensolver
+  `bs="fs"` penalises whichever basis of the null space its eigensolver
   returns, and a shuffle of the rows can permute, flip or rotate that basis.
-  The SZ cases are pinned against mgcv 1.9-4's own `bs="sz"`.
+  The SZ cases are pinned against mgcv 1.9-5's own `bs="sz"`
+  (`tests/oracles/factor_smooth_sz_mgcv_reference.R`).

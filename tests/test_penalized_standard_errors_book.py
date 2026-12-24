@@ -1,8 +1,9 @@
 """The Gamma severity book against mgcv: every coefficient shown, each SE mgcv's ``Vp``.
 
-The fixture is mgcv 1.9-3, run as a black box, on superglm's own design, penalty components,
-REML lambdas and scale for the books case ``fam_gamma_log_exact`` (freMTPL2 severity, 21,070
-training rows, 614 coefficients, 27 smoothing parameters) at the fit's REML stop:
+The fixture is mgcv 1.9-5, run as a black box via
+``tests/oracles/penalized_standard_errors_mgcv_reference.py``, on superglm's own design, penalty
+components, REML lambdas and scale for the books case ``fam_gamma_log_exact`` (freMTPL2 severity,
+21,070 training rows, 614 coefficients, 27 smoothing parameters) at the fit's REML stop:
 ``gam(y ~ X, paraPen = ..., family = Gamma(log), method = "REML", scale = phi)``, so both
 engines solve one penalised problem.  mgcv reports all 614 coefficients and drops none.  Master
 blanked 398 of them and 10 summary rows, every ``VehBrand`` level among them, because the data

@@ -13,10 +13,10 @@
 # (fitted values, linear predictor, EDF, knots, convergence); nothing here reads
 # its source.
 #
-# Regenerate the fixture (R >= 4.5, scam in a private library):
+# Regenerate the fixture (R >= 4.5, mgcv and scam in a private library):
 #   mkdir -p ~/.cache/superglm-oracles/R-lib
 #   R_LIBS_USER=~/.cache/superglm-oracles/R-lib Rscript -e \
-#     'install.packages("scam", lib=Sys.getenv("R_LIBS_USER"), repos="https://cloud.r-project.org")'
+#     'install.packages(c("mgcv", "scam"), lib=Sys.getenv("R_LIBS_USER"), repos="https://cloud.r-project.org")'
 #   uv run python tests/oracles/scam_shape_rules_data.py DATA_DIR
 #   R_LIBS_USER=~/.cache/superglm-oracles/R-lib Rscript tests/oracles/scam_shape_rules.R \
 #     DATA_DIR tests/fixtures/scam_shape_rules.json

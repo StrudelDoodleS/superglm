@@ -101,7 +101,7 @@ def test_reference_fixture_is_pinned_to_documented_mgcv_release(mgcv_fixture: di
     tests below are the guards.
     """
     assert mgcv_fixture["metadata"]["r_version"] == "R version 4.5.0 (2025-04-11)"
-    assert mgcv_fixture["metadata"]["mgcv_version"] == "1.9.3"
+    assert mgcv_fixture["metadata"]["mgcv_version"] == "1.9.5"
     assert mgcv_fixture["metadata"]["factor_smooth"].startswith(
         'paraPen on s(x, bs="ps", k=6, m=2) per level of f'
     )

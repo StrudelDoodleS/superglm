@@ -55,8 +55,8 @@ def fitted_cases(mgcv_fixture: dict) -> dict[str, tuple[SuperGLM, pd.DataFrame, 
 
 
 def test_reference_fixture_is_pinned_to_documented_mgcv_release(mgcv_fixture: dict):
-    assert mgcv_fixture["metadata"]["r_version"] == "R version 4.5.3 (2026-03-11)"
-    assert mgcv_fixture["metadata"]["mgcv_version"] == "1.9.4"
+    assert mgcv_fixture["metadata"]["r_version"] == "R version 4.5.0 (2025-04-11)"
+    assert mgcv_fixture["metadata"]["mgcv_version"] == "1.9.5"
 
 
 @pytest.mark.parametrize(

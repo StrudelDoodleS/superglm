@@ -4,7 +4,7 @@ Compares SuperGLM's fit_reml() against mgcv::gam(method="REML") on the same
 model, knots and data: cubic P-splines with a second-order difference penalty
 and ten basis functions a smooth (mgcv ``bs="ps", k=10``; SuperGLM
 ``Spline(kind="ps", n_knots=6)``), mgcv given SuperGLM's knots. The references
-are printed by tests/oracles/reml_parity_reference.R (R 4.5.0, mgcv 1.9.3).
+are printed by tests/oracles/reml_parity_reference.R (R 4.5.0, mgcv 1.9-5).
 mgcv reports its smoothing parameters for penalties it scaled by ``S.scale``
 (16 here); the references divide that out, so they are the smoothing
 parameters of the penalties as built, SuperGLM's own.
