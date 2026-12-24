@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -13,6 +14,7 @@ from scipy.stats import norm
 from superglm._frame import as_eager_frame
 from superglm.editor._types import EditableTerm
 from superglm.editor.errors import EditorKeyError, EditorValueError
+from superglm.features._spline_runtime import on_axis
 from superglm.features.ordered_categorical import _declared_matcher
 from superglm.model import fit_method
 
@@ -40,6 +42,11 @@ def term_from_inference(ti) -> EditableTerm:
             "n_basis": ti.spline.n_basis,
             "degree": ti.spline.degree,
         }
+        if ti.spline.period is not None:
+            metadata["spline"] |= {
+                "period": ti.spline.period,
+                "extrapolation": ti.spline.extrapolation,
+            }
     if ti.points:
         metadata["points"] = [asdict(point) for point in ti.points]
     if ti.smooth_curve is not None:
@@ -85,6 +92,14 @@ def term_weights_from_fit(model, name: str, term: EditableTerm) -> NDArray:
     return term_weights_from_data(X_ref, fit_weights, name, term)
 
 
+def _drawn_at(term: EditableTerm, values) -> NDArray:
+    """Map raw values of a numeric term onto its drawn curve axis via ``on_axis``."""
+    spline = term.metadata.get("spline") or {}
+    if "period" in spline:
+        values = on_axis(SimpleNamespace(**spline), values)
+    return np.asarray(values, dtype=np.float64)
+
+
 def term_weights_from_data(X_ref, sample_weight, name: str, term: EditableTerm) -> NDArray:
     """Compute editable-term exposure weights from row-level feature data."""
     fallback = np.ones(term.size, dtype=np.float64)
@@ -112,7 +127,7 @@ def term_weights_from_data(X_ref, sample_weight, name: str, term: EditableTerm) 
         return np.array([float(np.sum(weights))], dtype=np.float64)
 
     try:
-        raw_x = np.asarray(values, dtype=np.float64)
+        raw_x = _drawn_at(term, values)
     except (TypeError, ValueError):
         return fallback
     if raw_x.size != weights.size:
@@ -209,7 +224,7 @@ def term_offset_values(term: EditableTerm, values) -> NDArray:
             )
         return np.asarray([mapping[v] for v in raw], dtype=np.float64)
 
-    x_values = np.asarray(values, dtype=np.float64).ravel()
+    x_values = _drawn_at(term, values).ravel()
     if effects.size == 1:
         return x_values * float(effects[0])
     if term.x is None:

@@ -685,9 +685,9 @@ class NestedLeafStatistics:
         object.__setattr__(self, "error_mass", error_mass)
         object.__setattr__(self, "rounding", rounding)
 
-    @cached_property
+    @property
     def cross(self) -> NDArray:
-        """Raw ``C_leaf`` ``(K, q)``: ``a_l (m_l + c) + dev_l``; cached for this immutable object."""
+        """Raw ``C_leaf`` ``(K, q)``: ``a_l (m_l + c) + dev_l``, computed on each access to avoid retaining it."""
         cross = self.weight[:, None] * (self.mean + self.center)
         return cross if self.deviation is None else cross + self.deviation
 
@@ -776,13 +776,13 @@ class NestedDataOperator:
         columns = values[:, None] if values.ndim == 1 else values
         if columns.ndim != 2 or columns.shape[0] != self.shape[0]:
             raise ValueError(f"rhs must have shape ({self.shape[0]},) or ({self.shape[0]}, m).")
-        border = columns[self.small_indices]
+        border, cross = columns[self.small_indices], self.leaf.cross
         path = self.tree.path_sum(self.tree.split(columns[self.structured_indices]))
         result = np.empty_like(columns)
         result[self.structured_indices] = np.concatenate(
-            self.tree.subtree_sum(self.leaf.weight[:, None] * path + self.leaf.cross @ border)
+            self.tree.subtree_sum(self.leaf.weight[:, None] * path + cross @ border)
         )
-        result[self.small_indices] = self.leaf.cross.T @ path + self.A @ border
+        result[self.small_indices] = cross.T @ path + self.A @ border
         return result[:, 0] if values.ndim == 1 else result
 
     def diagonal(self) -> NDArray:

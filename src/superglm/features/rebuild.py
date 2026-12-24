@@ -671,6 +671,7 @@ def shaped_spline(source: _SplineBase, ranges, *, knots, boundary) -> _SplineBas
         m=source._m_orders,
         lambda_policy=source._lambda_policy,
         polynomial_ranges=ranges,
+        period=source.period,
     )
     _carry_marks(source, shaped)
     if knots is not None and stated_knots(source) is None:
@@ -731,6 +732,7 @@ def rebased_spline(
         m=orders[0] if len(orders) == 1 else orders,
         lambda_policy=source._lambda_policy,
         polynomial_ranges=source.polynomial_ranges or None,
+        period=source.period,
     )
     _carry_marks(source, spline)
     if given:

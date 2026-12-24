@@ -22,6 +22,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
+from superglm.features._spline_runtime import circle, on_table, period_of, turned
 from superglm.features.points import points_of
 from superglm.offset_input import offset_frame
 
@@ -273,14 +274,22 @@ class StretchEnds(NamedTuple):
     inside: NDArray  # the first value inside it
     past: NDArray  # the first value past each stretch that has a stop
     whole: bool  # whether a stretch starts and every value of the covariate is a whole number
+    circle: tuple[float, float] | None = None  # ends (lo, hi) of a closed covariate
+    edges: NDArray | None = None  # explicit band edges replacing the binning strategy's
+
+    def on_curve(self, x: NDArray) -> NDArray:
+        """Map band evaluation points onto the curve's circle, leaving open covariates unchanged."""
+        return x if self.circle is None else turned(x, *self.circle)
 
 
-def stretch_ends(model, covariate: str, x: NDArray) -> StretchEnds:
+def stretch_ends(model, covariate: str, x: NDArray, n_bins: int) -> StretchEnds:
     """The stretch ends that the bands of ``covariate``, whose values are ``x``, keep an edge at.
 
     A jump or a kink in the covariate's own curve is an end too: a band starts at it. The
     first value inside a stretch is the next whole number where every value is one, so
-    that a table of ages reads ``[71, 79)``, and otherwise the next double.
+    that a table of ages reads ``[71, 79)``, and otherwise the next double. On a closed
+    whole-number covariate, gives each integer of the turn its own band (such as ``[12, 13)``
+    for December), seen or not, whenever ``n_bins`` has room for a full turn.
     """
     inside = [
         model._interaction_specs[name]._spline_spec._stretch_inside
@@ -291,9 +300,16 @@ def stretch_ends(model, covariate: str, x: NDArray) -> StretchEnds:
         for side in (0, 1)
     )
     past = np.union1d(past, [point.at for point in points_of(model._specs.get(covariate))])
-    whole = bool(before.size and np.all(x == np.floor(x)))
+    ends, edges, spec = None, None, model._specs.get(covariate)
+    if period_of(spec) is not None:
+        lo, hi = ends = circle(spec)
+        first, last = np.ceil([lo, hi]) if lo in x else np.floor([lo, hi]) + 1.0
+        if last - first <= n_bins and np.all(x == np.floor(x)):
+            edges = np.arange(first, last + 1.0)
+    whole = bool((before.size or edges is not None) and np.all(x == np.floor(x)))
     step = np.spacing(np.maximum(np.abs(before), 1.0))
-    return StretchEnds(before, np.floor(before) + 1.0 if whole else before + step, past, whole)
+    inside = np.floor(before) + 1.0 if whole else before + step
+    return StretchEnds(before, inside, past, whole, ends, edges)
 
 
 def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
@@ -302,8 +318,15 @@ def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
     A band holds its lower edge and not its upper, so one starts at the first value inside
     a stretch and at the first past it. The first band is read for every value below it and
     the last for every value above: an end that the bands do not pass gets a band of its own
-    beyond them, for a stretch that still applies at their first or last value.
+    beyond them, for a stretch that still applies at their first or last value. On a closed
+    covariate, the bands span one turn from the first edge as ``[lower, upper)`` so the last
+    band covers values up to the first edge one turn on.
     """
+    if ends.circle is not None:
+        turn = ends.circle[1] - ends.circle[0]
+        edges = np.append(edges[:-1], edges[0] + turn) if ends.edges is None else ends.edges
+        cuts = np.union1d(ends.inside, ends.past)
+        return np.union1d(edges, np.where(cuts < edges[0], cuts + turn, cuts))
     for before, inside in zip(ends.before[::-1], ends.inside[::-1], strict=True):
         if inside <= edges[0]:
             edges = np.concatenate([[before, inside], edges[1:]])
@@ -525,7 +548,12 @@ def _joint_exact_bands(
             )
     positive = geometry_weight > 0.0
     values = np.unique(x_raw[positive])
-    forced = stretch_ends(model, name, x_raw)
+    forced = stretch_ends(model, name, x_raw, max_bands)
+    if forced.edges is not None:
+        # Seen integers may merge into shared bands; any unseen integer of the turn keeps its own.
+        unheld = np.setdiff1d(forced.edges[:-1], values)
+        kept = np.unique([*forced.edges[[0, -1]], *unheld, *(unheld + 1.0)])
+        forced = forced._replace(edges=kept)
     segments = _edges_at_stretch_ends(values[[0, -1]], forced)
     cuts = segments[1:-1]
     if len(cuts) >= max_bands:
@@ -539,6 +567,7 @@ def _joint_exact_bands(
     held = np.digitize(values, segments).clip(1, len(segments) - 1) - 1
     unseen = np.delete(_points_inside(segments, forced.whole), held) if cuts.size else cuts
     values = np.union1d(values, unseen)
+    at = forced.on_curve(values)
     inverse = np.searchsorted(values, x_raw[positive])
     if len(values) > MAX_EXACT_VALUES:
         raise ValueError(
@@ -560,23 +589,23 @@ def _joint_exact_bands(
         main_curve = np.empty(len(values), dtype=np.float64)
         main_curve[inverse] = main_rows[positive]
         if unseen.size and main_at is not None:
-            main_curve[np.isin(values, unseen)] = main_at(unseen)
+            main_curve[np.isin(values, unseen)] = main_at(forced.on_curve(unseen))
         curves.append(main_curve[:, None])
-        errors.append(_term_se_at(model, name, values)[:, None])
+        errors.append(_term_se_at(model, name, at)[:, None])
         columns[name] = np.array([0])
     width = len(curves)
     standard_errors = _TotalCurveSE(
         model,
         name,
         [(companion, ispec) for companion, ispec, _, _ in companions],
-        values,
+        at,
         # An error that falls to nothing with the curve, toward a stretch end, would ask for a
         # band per value there. The level's whole relativity is never so certain.
         with_main=main_curve is not None or cuts.size > 0,
     )
     deviations: dict[str, NDArray] = {}
     for companion, ispec, beta, _ in companions:
-        deviation = deviations[companion] = ispec.level_log_deviations(values, beta)
+        deviation = deviations[companion] = ispec.level_log_deviations(at, beta)
         kept = [
             j for j, level in enumerate(ispec._non_base) if standard_errors.live[(companion, level)]
         ]
@@ -639,7 +668,7 @@ def _joint_exact_bands(
     banding = exact_bands(
         all_curves, normalised if normalised.min() > 0.0 else weight, tol, max_bands, breaks
     )
-    edges = np.append(values[banding.starts], values[-1])
+    edges = np.append(values[banding.starts], segments[-1])
     edges[np.searchsorted(banding.starts, breaks)] = cuts
     ends = np.append(banding.starts[1:], len(values))
     # Band minus curve, so the relative error is the band factor's against the curve's.
@@ -1036,7 +1065,7 @@ def spline_categorical_bins(
         edges=edges,
         representatives=representatives,
         levels=[str(level) for level in ispec._non_base],
-        log_deviation=ispec.level_log_deviations(representatives, beta),
+        log_deviation=ispec.level_log_deviations(ends.on_curve(representatives), beta),
     )
 
 
@@ -1539,7 +1568,7 @@ def discretization_impact(
         ]
 
     for name in target_features:
-        x_raw = frame.column_array(name, dtype=np.float64)
+        x_raw = on_table(model._specs[name], frame.column_array(name, dtype=np.float64))
 
         # Per-observation smooth log-relativity for this feature
         term = terms_by_name.get(name)
@@ -1569,7 +1598,7 @@ def discretization_impact(
             edges, exact_factors = banded.edges, banded.main_factors
             band_diagnostics.update(banded.diagnostics)
         else:
-            ends = stretch_ends(model, name, x_raw)
+            ends = stretch_ends(model, name, x_raw, n_bins)
             edges = _edges_at_stretch_ends(
                 _compute_edges(x_raw, geometry_weight, n_bins, bin_strategy), ends
             )
@@ -1605,7 +1634,8 @@ def discretization_impact(
             # A bin that holds no row of positive weight carries the curve inside it.
             empty = np.bincount(bin_idx[geometry_weight > 0.0], minlength=actual_n_bins) == 0
             if np.any(empty):
-                bin_log_rel[empty] = main_at(_points_inside(edges, ends.whole)[empty])
+                inside = _points_inside(edges, ends.whole)[empty]
+                bin_log_rel[empty] = main_at(ends.on_curve(inside))
 
         # Exact bands export the factors they were certified with, one per band,
         # rather than a re-averaged copy that can differ by a rounding.
@@ -1748,9 +1778,8 @@ def discretization_impact(
         ispec = term["spec"]
         parent1, parent2 = term["parent_names"]
         left_spec, right_spec = term.get("parent_specs", (None, None))
-        _, values1 = resolve_interaction_parent_of(ispec, left_spec, frame.column_array(parent1))
         _, labels = resolve_interaction_parent_of(ispec, right_spec, frame.column_array(parent2))
-        x_values = np.asarray(values1, dtype=np.float64)
+        x_values = on_table(left_spec, frame.column_array(parent1, dtype=np.float64))
         if bin_strategy == "exact":
             # A band carries the weighted mean of the level's deviation, the
             # cell that keeps main + cell the level's certified band factor,
@@ -1783,7 +1812,7 @@ def discretization_impact(
                 geometry_weight,
                 n_bins,
                 bin_strategy,
-                stretch_ends(model, parent1, x_values),
+                stretch_ends(model, parent1, x_values, n_bins),
             )
             total_delta += (
                 base._score_interaction(

@@ -1146,6 +1146,14 @@ def test_a_profiled_direction_does_not_keep_its_augmented_leaf_copies():
             gc.enable()
 
 
+def test_a_product_keeps_no_table_of_leaves_by_columns():
+    """Verify matvec does not cache the dense leaf cross-product table on the saved operator."""
+    refs, _, _, operator, *_ = _augmented_case("F1")
+    held = set(vars(operator.leaf))
+    operator.matvec(np.eye(refs["p"]))
+    assert set(vars(operator.leaf)) == held
+
+
 @pytest.mark.parametrize("name", PROFILED, scope="module")
 def test_profiled_derivative_cross_traces(name):
     refs, profiled, data, C1, C2, levels, border, crossed = _profiled_case(name)

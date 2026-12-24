@@ -139,8 +139,13 @@ def resolve_interior_knots(
     explicit_knots: NDArray | None,
     explicit_boundary: tuple[float, float] | None,
     sample_weight: NDArray | None = None,
+    narrowest: float | None = None,
 ) -> tuple[NDArray, str]:
-    """Resolve interior knots and the effective knot-placement strategy."""
+    """Resolve interior knots and the effective knot-placement strategy.
+
+    When ``narrowest`` is given, data-driven knots within that fraction of the range of an end
+    or of each other fall back to uniform spacing, matching the fallback for coincident knots.
+    """
     if explicit_knots is not None:
         return explicit_knots, "explicit"
 
@@ -171,7 +176,10 @@ def resolve_interior_knots(
         else:
             probs = np.linspace(0, 100, n_knots + 2)[1:-1]
             interior = np.unique(np.percentile(np.unique(x_q), probs))
-        if len(interior) < n_knots:
+        crowded = narrowest is not None and (
+            np.min(np.diff([lo, *interior, hi])) <= narrowest * (hi - lo)
+        )
+        if len(interior) < n_knots or crowded:
             return np.linspace(lo, hi, n_knots + 2)[1:-1], "uniform"
         return interior, knot_strategy
 

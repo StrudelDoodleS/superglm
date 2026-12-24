@@ -690,6 +690,7 @@ def summary(
         precomputed_edf=inf["edf"],
         precomputed_edf1=inf["edf1"],
         test_bases=term_test_bases(model),
+        closed_influence=inf.get("closed_influence"),
         coefficient_estimable_override=coef_estimable_override,
         selected_group_names=selected_names,
         group_matrices=model._dm.group_matrices if model._dm is not None else None,

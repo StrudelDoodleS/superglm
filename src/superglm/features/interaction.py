@@ -198,7 +198,7 @@ def interaction_spline_spec(
     """
     from superglm.features.spline import CubicRegressionSpline
 
-    if own_basis or type(spec) is not CubicRegressionSpline:
+    if own_basis or type(spec) is not CubicRegressionSpline or spec.period is not None:
         return spec
 
     # A select=True parent's double-penalty shrinkage lives in its own
@@ -1044,6 +1044,9 @@ class SplineCategorical:
         # joins its curve, so the curve separates in the raw (uncentred)
         # basis; without it, only through the block's centred coefficients.
         scan_map = np.eye(projection.shape[0]) if level_effect else projection
+        circle = self._spline_spec.period is not None
+        if circle and level_effect:
+            scan_map = constraint_null_space(self._spline_spec._constraint_rows())
         stretch = self._spline_spec._stretch_inside
         level_kinds = rows_by_kind
         if stretch is not None:
@@ -1140,6 +1143,10 @@ class SplineCategorical:
                 continue
             rows, support, idx, flags, separated, values = scanned
             anchors = _anchors(separated, flags)
+            if circle and anchors.size and anchors[0] < anchors[1]:
+                # A closed curve has no boundary ends to hold flat, so an empty season lies
+                # between observed responses and is bridged smoothly across the join.
+                anchors = np.array([-1, len(support)], dtype=np.intp)
             unclipped = idx
             first, last = map(int, anchors) if anchors.size else (len(support), -1)
             low = separated[separated < first] if anchors.size else separated[:0]
@@ -3049,6 +3056,8 @@ class TensorInteraction:
     # The parents whose flat stretches their rules hold in this tensor too
     # (``.with_interactions``), decided when the term is built.
     _flat_margins: tuple[str, ...] = ()
+    # Margins with a period; a closed curve has no unpenalised linear part.
+    _closed_margins: tuple[str, ...] = ()
     # Each parent's stretch, None for a parent the interaction covers whole. The class
     # default is what a term pickled before stretches reads.
     _stretch: tuple[Ends | None, Ends | None] = (None, None)
@@ -3176,7 +3185,7 @@ class TensorInteraction:
             geometry_weight=geometry_weight,
             root_coordinates=root_coordinates,
         )
-        if cardinal:
+        if cardinal or candidate.period is not None:
             _normalize_cardinal_margin(info)
         return info
 
@@ -3255,6 +3264,8 @@ class TensorInteraction:
             # a subclass's clone is built as before.
             if type(spec) in _BUILT_IN_SPLINES:
                 kwargs["extrapolation"] = spec.extrapolation
+            if spec.period is not None:
+                kwargs["period"] = spec.period
             try:
                 with quiet_warnings(SplineOptionWarning):
                     clone = type(spec)(**kwargs)
@@ -3396,6 +3407,7 @@ class TensorInteraction:
         # tensor_marginal_ingredients() raises TypeError for CardinalCRSpline
         infos = []
         bins = []
+        closed = []
         reached = geometry_weight
         for axis, (spec, x, nk) in enumerate(((spec1, x1, nk1), (spec2, x2, nk2))):
             n_bins = None if discrete_n_bins is None else int(discrete_n_bins[axis])
@@ -3429,12 +3441,15 @@ class TensorInteraction:
                 precision=precision,
                 root_coordinates=root_coordinates,
             )
-            if cardinal:
+            if candidate.period is not None:
+                closed.append(self.parent_names[axis])
+            if cardinal or candidate.period is not None:
                 _normalize_cardinal_margin(info)
             if info.inside is not None:
                 info.drawn = (spec._lo, spec._hi)
             infos.append(info)
         self._marginal1, self._marginal2 = infos
+        self._closed_margins = tuple(closed)
         self._no_row_inside = self._stretch != (None, None) and not np.any(reached)
 
         self._p1 = self._marginal1.K_eff
@@ -3571,7 +3586,8 @@ class TensorInteraction:
         wiggly subgroup holding every coordinate under both margin penalties, the undecomposed
         tensor's group. A split of more than one is refused, identified or not. A margin held
         flat on a stretch (``_flat_margins``) has no line, so its tensor has no bilinear
-        direction either and is that one wiggly subgroup.
+        direction either and is that one wiggly subgroup, as are tensors with
+        ``_closed_margins``.
         """
         omega = omega_1 + omega_2
         n_cols = omega.shape[0]
@@ -3584,7 +3600,7 @@ class TensorInteraction:
         )
         if self._decompose and unidentified:
             _require_one_tensor_null(unidentified)
-        elif self._decompose and not self._flat_margins:
+        elif self._decompose and not self._flat_margins and not self._closed_margins:
             if nullity is not None:
                 # The joint null space is the product of the marginal null
                 # spaces. A bilinear split removes the first coordinate.

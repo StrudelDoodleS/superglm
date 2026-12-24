@@ -1930,6 +1930,9 @@ class SuperGLM:
         At exactly zero fitted dispersion, a zero deviance change has statistic
         zero and p-value one; a nonzero deviance change is undefined and raises.
         Its comparison fits name each separation notice once, within this call.
+        A closed curve with ``period=`` leaves no direction unpenalised, so its
+        p-value comes from its own shrinkage mixture rather than a chi-square on
+        the printed ``delta_df``.
         """
         from superglm.diagnostics.separation import disclosure_scope
 

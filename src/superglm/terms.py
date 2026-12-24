@@ -16,6 +16,7 @@ import numpy as _numpy  # noqa: F401  # Initialize NumPy before importing numpy.
 from numpy.typing import ArrayLike
 
 from superglm.features import Categorical, LevelGrouping, Numeric, RandomEffect, Spline
+from superglm.features._spline_config import refuse_rules_off_circle
 from superglm.features._stretch import check_stretch_ends, place_stretch, stretch_words
 from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import ConstraintRules, ConstraintSpec, End
@@ -116,6 +117,7 @@ class BoundTerm:
             raise TypeError("Use interaction(spec) to bind an interaction specification")
         if not isinstance(self._spec, FeatureSpec):
             raise TypeError("term() requires a FeatureSpec")
+        refuse_rules_off_circle(self._spec)
         object.__setattr__(self, "_spec", deepcopy(self._spec))
         object.__setattr__(self, "_key", uuid.uuid4().hex)
 
@@ -299,12 +301,13 @@ def s(
     knots: ArrayLike | None = None,
     discrete: bool | None = None,
     n_bins: int | None = None,
-    extrapolation: Literal["clip", "extend", "error"] = "clip",
+    extrapolation: Literal["clip", "extend", "error", "wrap"] = "clip",
     boundary: tuple[float, float] | None = None,
     knot_alpha: float = 0.2,
     constraint: ConstraintSpec | ConstraintRules | None = None,
     m: int | tuple[int, ...] = 2,
     lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
+    period: float | None = None,
 ) -> BoundTerm:
     """Describe a smooth effect of one numeric column.
 
@@ -325,7 +328,8 @@ def s(
         Public basis size. This limits flexibility; it is not the fitted
         effective degrees of freedom. Supply either ``k`` or ``n_knots``.
     n_knots : int, optional
-        Number of interior knots, as an alternative to ``k``.
+        Number of interior knots, as an alternative to ``k`` (defaults to 10,
+        or 11 when ``period`` is set).
     degree : int, default=3
         Polynomial degree for bases that support this option. Cubic
         regression splines remain cubic.
@@ -349,12 +353,13 @@ default="uniform"
     n_bins : int, optional
         Bin count for discrete evaluation. ``None`` inherits the model
         setting.
-    extrapolation : {"clip", "extend", "error"}, default="clip"
-        Prediction outside the fitted boundaries: hold the boundary value,
-        continue the basis, or raise an error.
+    extrapolation : {"clip", "extend", "error", "wrap"}, default="clip"
+        Behaviour outside the fitted boundaries: hold the boundary value,
+        continue the basis (open curves only), raise an error, or read round
+        the circle silently (``"wrap"``, closed curves with ``period`` only).
     boundary : tuple of float, optional
-        Explicit lower and upper spline boundaries. Otherwise use the
-        training range.
+        Explicit lower and upper spline boundaries; defaults to the training
+        range, or ``(0, period)`` when ``period`` is set.
     knot_alpha : float, default=0.2
         Tempering control for ``"quantile_tempered"`` knot placement.
     constraint : ConstraintSpec or ConstraintRules, optional
@@ -366,6 +371,9 @@ default="uniform"
     lambda_policy : LambdaPolicy or dict of str to LambdaPolicy, optional
         Control whether smoothing penalties are estimated or fixed. A mapping
         sets policies for the spline's individual penalty components.
+    period : float, optional
+        Units in one turn of a closed curve (for example 24 for hours), so the
+        two ends meet in value, slope, and curvature. See :func:`Spline`.
 
     Returns
     -------
@@ -417,6 +425,7 @@ default="uniform"
             constraint=constraint,
             m=m,
             lambda_policy=lambda_policy,
+            period=period,
         ),
     )
 

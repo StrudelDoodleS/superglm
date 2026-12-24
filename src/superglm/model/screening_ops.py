@@ -594,7 +594,7 @@ class _MarginStore:
                     )
                 self._source_cache[name] = (eff_spec, x)
             else:
-                self._source_cache[name] = (spec, self.raw_numeric(name))
+                self._source_cache[name] = resolve_interaction_parent(spec, self.raw_numeric(name))
         return self._source_cache[name]
 
     def spec(self, name):

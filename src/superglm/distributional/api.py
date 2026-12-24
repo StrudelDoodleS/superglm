@@ -2337,7 +2337,9 @@ class SuperLSS:
         effective degrees of freedom; because the scale is itself modelled the
         reference is a chi-squared and not an F.  A random effect has a test of
         its own (Wood 2013, *Biometrika* 100(4), 1005-1010), whose ``rank`` is
-        its effective degrees of freedom.  Like :meth:`term_inference`
+        its effective degrees of freedom.  A closed curve with ``period=``, and
+        an interaction with the whole of one, use the same test.  Like
+        :meth:`term_inference`
         it evaluates on the training frame, so a restored model needs
         ``X_train=``.
         """

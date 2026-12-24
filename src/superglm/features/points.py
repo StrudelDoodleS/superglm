@@ -146,6 +146,11 @@ def with_point(spec: Any, kind: str, at: Any, *, column: Hashable, term: str) ->
         if isinstance(at, bool) or not isinstance(at, numbers.Real) or not math.isfinite(at):
             raise ValueError(f"{what}: at= takes a number, a value of {column!r}")
         at = float(at)
+    if spec.period is not None:
+        raise ValueError(
+            f"{what}: a closed curve with period= must return to its start, and a single {kind} "
+            "does not; model the break as a separate term instead."
+        )
     same = next((point for point in spec._points if point.at == at), None)
     if same is not None:
         raise ValueError(

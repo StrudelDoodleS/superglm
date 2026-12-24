@@ -307,6 +307,59 @@ $1.042 \times 1.078 \times 1.000 = 1.123$.
   structural changes to its parents. `SuperLSS.term_inference` does not accept
   interactions (use a surface instead).
 
+## Interactions with closed curves
+
+A closed spline or closed `OrderedCategorical` (`period=`) interacts with
+factors and other splines just like an open curve: `interactions=[("month",
+"region")]` (or `sg.interaction(month, region)`) closes the curve in every
+region, and tensor interactions (`month` with `age`, or `month` with `hour`)
+close in every direction that has a period, regardless of where the circles are
+cut.
+
+```python
+import pandas as pd
+from superglm import Categorical, OrderedCategorical, Spline, SuperGLM
+
+months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+crossed = SuperGLM(
+    family="poisson",
+    features={
+        "month": OrderedCategorical(order=months, basis=Spline(period=12)),
+        "region": Categorical(),
+    },
+    interactions=[("month", "region")],
+)
+crossed.fit_reml(df, claims, offset=offset)
+crossed.predict(pd.DataFrame({"month": ["Dec", "Jan"], "region": "West"}))  # [0.166, 0.1702]
+```
+
+- **Stretches on a circle:** pass both ends — `month.within("Mar", "Aug")` on
+  named levels, or `month.within(3, 8)` on a numeric column. The interaction is
+  exactly `1.0` outside the stretch; a stretch crossing the join
+  (`month.within("Nov", "Feb")` or `month.within(11, 2)`) is refused with the
+  rotated `order=` (for levels) or shifted `boundary=` (for numbers) to write.
+  Because a stretched interaction sits on part of the circle, it is an open
+  curve: its significance test and rules (such as `increasing_differences`)
+  behave like any other open curve.
+- **Polynomial ranges:** a closed curve with `polynomial_ranges=` cannot parent
+  an interaction in either `SuperGLM` or `SuperLSS`.
+- **Sparse regions:** leave out a region too small to expect a few claims in
+  the season, because a thin region with lucky low counts can be estimated too
+  low.
+- **`FactorSmooth` does not close:** `FactorSmooth("month", group="dealer")`
+  stays open even when `month`'s main term has `period=`. The model warns once
+  and gives the `interaction(...)` / `interactions=[(...)]` pair to write
+  instead.
+- **Decomposed tensors (`decompose=True`):** a closed curve has no
+  straight-line part, so `ti("month", "age", decompose=True)` has no bilinear
+  group; the fit warns once and returns the same surface as without
+  `decompose=True`.
+- **Reading significance tests:** read each curve's own row in `summary()`.
+  Dropping a month curve together with its regional curves in one `drop1()`
+  step produced false positives in 24% of simulated books with no seasonal
+  effect (this also occurs with open `Spline()` terms and is not specific to
+  closed curves).
+
 ## Constraining interactions
 
 To put a rule on an interaction's own table (`increasing_differences`,
@@ -855,7 +908,10 @@ way, and off the boundary is then a response other than 1.
   fit and in `predict()`. A spline does the same past its training range
   (`extrapolation="clip"`).
 - Between two values with responses off the boundary, the curve takes the
-  smoothest path that joins its two sides.
+  smoothest path that joins its two sides. On a closed curve (`period=`), every
+  empty season lies between two values with responses off the boundary, so none
+  is held flat at an end: a region with no claims from November to March is
+  carried smoothly across New Year.
 - The factor's base level has no curve of its own: its curve is the main
   effect's, which every level shares. Its ranges are found on the main effect
   alone and named as approximate, "left to the smoothing penalty", but not

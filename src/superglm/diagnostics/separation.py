@@ -1938,10 +1938,15 @@ def format_curve_separation(
         if parameter_effects
         else f", as earlier versions did; separation='error' refuses the design{refuses}"
     )
+    held = any(r.held_at is not None for item in findings for r in item.ranges)
     tail = (
-        "Past the first or last value where a level's responses vary, its curve keeps its "
-        "value there, as a spline keeps its value past its training range "
-        "(extrapolation='clip'), in the fit and in predict(). "
+        (
+            "Past the first or last value where a level's responses vary, its curve keeps its "
+            "value there, as a spline keeps its value past its training range "
+            "(extrapolation='clip'), in the fit and in predict(). "
+            if held
+            else ""
+        )
         + (
             "Up to the end of an interaction's stretch that value is tapered to 1.0 at the end, "
             "so the interaction does not step there. "

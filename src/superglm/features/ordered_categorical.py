@@ -12,6 +12,7 @@ step-mode spec fails at first use (see ``_basis_spline``).
 from __future__ import annotations
 
 import copy
+import numbers
 import warnings
 from collections.abc import Sequence
 from dataclasses import replace
@@ -22,7 +23,13 @@ import pandas as pd
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from superglm._warn import warn_feature
+from superglm._warn import warn_caller, warn_feature
+from superglm.features._spline_config import (
+    PERIODIC_N_KNOTS,
+    cut_that_holds,
+    refuse_rules_off_circle,
+)
+from superglm.features._spline_runtime import circle, on_axis, period_of, read_elsewhere, turned
 from superglm.features.categorical import (
     _grouping_labels,
     _validate_categorical_levels,
@@ -139,7 +146,21 @@ def _declared_matcher(declared_levels: list[Any], *, numeric_strings: bool = Fal
     return match
 
 
-def group_axis_position(member_values: Sequence[float]) -> float:
+def short_way_round(places: Sequence[float], turn: float | None) -> NDArray:
+    """Return ``places`` arranged side by side round a circle of length ``turn``, or unchanged if ``turn`` is None.
+
+    Shifts positions before the widest circular gap forward by one turn, so ``[12, 1, 2]`` on a
+    12-month circle becomes ``[12, 13, 14]``.
+    """
+    at = np.asarray(places, dtype=np.float64)
+    if turn is None:
+        return at
+    each = np.sort(at)
+    first = each[np.argmax(np.diff(each, prepend=each[-1] - turn))]
+    return np.where(at < first, at + turn, at)
+
+
+def group_axis_position(member_values: Sequence[float], spline: Any = None) -> float:
     """Where a merged group sits on the numeric level axis: the mean of its members.
 
     Shared by the spec (placing the group on the basis axis) and the display
@@ -147,9 +168,12 @@ def group_axis_position(member_values: Sequence[float]) -> float:
     label-invariant, so renaming a group never moves the fit. To place a group
     elsewhere, declare ``values=`` with equal values for its members. Not used
     for a ``Piecewise``/``Polynomial`` inner basis, whose axis is level
-    positions and where a group is one band.
+    positions and where a group is one band. When ``spline`` (or its ``SplineMetadata``) has a
+    ``period``, takes the mean the short way round the circle.
     """
-    return float(np.mean(np.asarray(member_values, dtype=np.float64)))
+    period = getattr(spline, "period", None)
+    middle = np.mean(short_way_round(member_values, period))
+    return float(middle if period is None else turned(middle[None], *circle(spline))[0])
 
 
 def _regroup_to_declared(grouping: Any, declared_levels: list[Any]):
@@ -301,7 +325,11 @@ class OrderedCategorical:
         Mutually exclusive with ``order``.
     order : list[str] or None, default None
         Ordered list of category labels.  Numeric values are generated as
-        ``linspace(0, 1, len(order))``.  Mutually exclusive with ``values``.
+        ``linspace(0, 1, len(order))``, or spaced by 1 starting at 1 on the
+        first smooth level when ``basis`` is a closed ``Spline(period=...)``
+        (``specials=`` entries before it take no place, while a special between
+        smooth levels keeps its gap).
+        Mutually exclusive with ``values``.
     basis : Spline, Piecewise, Polynomial object, or None, default None
         The shape fitted over the ordered levels.  Deep-copied at
         construction, so mutating the passed object afterwards changes
@@ -314,7 +342,9 @@ class OrderedCategorical:
         Omitting ``basis`` gives the default cubic regression spline,
         ``Spline(kind="cr", n_knots=5, penalty="ssp", select=False)``.  In
         either form ``n_knots`` is clamped to ``n_levels - 1`` with a
-        warning.  ``Spline(knots=[...])`` may state knots as band names
+        warning (with ``Spline(period=...)``, ``n_knots=11`` — the default —
+        lowers silently to ``n_levels - 1``, while any other larger count warns).
+        ``Spline(knots=[...])`` may state knots as band names
         (``knots=["Mi060", "Mi066"]``), each resolving to that level's value
         on the smooth's axis; numeric entries stay axis values.
 
@@ -339,8 +369,9 @@ class OrderedCategorical:
     grouping : LevelGrouping or None, default None
         Optional grouping produced by :func:`collapse_levels` that merges
         adjacent ordered levels before smoothing. Each merged group sits at
-        the mean of its member values on the numeric axis (or forms one band
-        for ``Piecewise``/``Polynomial``). Must cover every ``specials`` entry
+        the mean of its member values on the numeric axis (the short way round
+        the circle when ``basis`` has ``period=``), or forms one band for
+        ``Piecewise``/``Polynomial``. Must cover every ``specials`` entry
         as its own single-member group without merging it with other levels.
     specials : list[str] or None, default None
         Level labels held out of the smooth and fitted as free, unpenalized
@@ -424,6 +455,8 @@ class OrderedCategorical:
             raise ValueError("Specify exactly one of 'values' or 'order', not both.")
         if values is None and order is None:
             raise ValueError("Must specify either 'values' or 'order'.")
+        if order is not None and period_of(basis) is not None:
+            order = listed = list(order)
 
         self._specials: list[str] = []
         # The declarations as given, aligned with `_specials`: `_special_mask`
@@ -547,6 +580,14 @@ class OrderedCategorical:
             n = len(order)
             vals = np.linspace(0.0, 1.0, n) if n > 1 else np.array([0.0])
             self._level_to_value = dict(zip(order, vals.tolist()))
+        if period_of(self._spline_obj) is not None:
+            if order is not None:
+                # On a circle, order= places smooth levels 1 unit apart from 1 at the first smooth
+                # level: leading specials take no place, while interior specials keep their gap.
+                before = min(map(listed.index, order), default=0) - 1.0
+                self._level_to_value = {level: listed.index(level) - before for level in order}
+            self._level_to_value = self._round_the_circle(self._level_to_value)
+            self._smooth_levels.sort(key=self._level_to_value.__getitem__)
         self._ordered_levels = list(self._smooth_levels)
         # The declared smooth levels before grouping: the namespace named
         # breaks/knots resolve against, stable across a collapse.
@@ -603,7 +644,7 @@ class OrderedCategorical:
                 originals = grouping.group_to_originals.get(glev, [glev])
                 vals = [by_text[str(o)] for o in originals if str(o) in by_text]
                 if vals:
-                    grouped_ltv[glev] = group_axis_position(vals)
+                    grouped_ltv[glev] = group_axis_position(vals, self._spline_obj)
                 # A group sits at its members' mean only if every member has a
                 # declared value; averaging a subset would fit at a coordinate
                 # the partition never asks for, so refuse here.
@@ -634,6 +675,8 @@ class OrderedCategorical:
             self._smooth_levels = [
                 lev for lev in grouping.grouped_levels if lev not in grouped_specials
             ]
+            if period_of(self._spline_obj) is not None:
+                self._smooth_levels.sort(key=grouped_ltv.__getitem__)
             # _known_levels includes all *original* levels (for predict-time validation)
             self._known_levels = set(grouping.all_original_levels) | known_special_labels
         else:
@@ -676,6 +719,7 @@ class OrderedCategorical:
         self._spline: _SplineBase | None = None
         self._init_spline()
         self._refuse_distance_without_values()
+        refuse_rules_off_circle(self)
 
     @property
     def _basis_spline(self) -> _SplineBase:
@@ -765,8 +809,28 @@ class OrderedCategorical:
 
         ``rules_of`` reads these, so an ordered term answers with real rule
         kinds rather than the describe-string ``constraint_kind`` forwards.
+        On a closed basis, a stretch open at one end runs from the first smooth
+        level or to the last.
         """
-        return getattr(self._declared_basis, "constraint_rules", ConstraintRules(()))
+        rules = getattr(self._declared_basis, "constraint_rules", ConstraintRules(()))
+        if period_of(self) is None:
+            return rules
+        first, last = (
+            level if isinstance(level, numbers.Real) else str(level)
+            for level in (self._smooth_levels[0], self._smooth_levels[-1])
+        )
+        return ConstraintRules(
+            tuple(
+                rule
+                if rule.stretch == (None, None)
+                else replace(
+                    rule,
+                    lo=first if rule.lo is None else rule.lo,
+                    hi=last if rule.hi is None else rule.hi,
+                )
+                for rule in rules
+            )
+        )
 
     @property
     def _declared_basis(self) -> Any:
@@ -998,12 +1062,15 @@ class OrderedCategorical:
                 first = -np.inf if rule.lo is None else float(rule.lo)
                 last = np.inf if rule.hi is None else float(rule.hi)
                 inside = (own[:-1] >= first) & (own[1:] <= last)
-                D = np.diff(B, axis=0)[inside]
+                D, apart = np.diff(B, axis=0)[inside], np.diff(own)[inside]
+                across = self._step_across_the_join()
+                if across is not None and rule.stretch == (None, None):
+                    D, apart = np.vstack([D, B[:1] - B[-1:]]), np.append(apart, across)
                 if rule.per is None:
                     up, down = cast(tuple[float, float], rule.bounds)
                     least, most = np.log(1.0 - down), np.log(1.0 + up)
                 else:
-                    least, most = np.outer(rule._slope, np.diff(own)[inside])
+                    least, most = np.outer(rule._slope, apart)
             blocks += [D, -D]
             bounds += [np.full(len(D), least), np.full(len(D), -most)]
         A, b = np.vstack([B[:0], *blocks]), np.concatenate([np.zeros(0), *bounds])
@@ -1175,16 +1242,24 @@ class OrderedCategorical:
         return smooth_texts.index(label)
 
     def _straddling_group(self, declared_position: int) -> tuple[str, list[str]] | None:
-        """The group whose levels sit on both sides of a declared level, if one does."""
-        grouping = self._grouping
+        """Return the group whose members sit on both sides of ``declared_position``, if any.
+
+        On a closed basis, both sides are measured the short way round the circle.
+        """
+        grouping, turn = self._grouping, period_of(self._spline_obj)
         if grouping is None:
             return None
-        position_of = {str(lev): index for index, lev in enumerate(self._declared_smooth_levels)}
+        texts = [str(lev) for lev in self._declared_smooth_levels]
+        position_of: Any = {text: index for index, text in enumerate(texts)}
+        if turn is not None:
+            position_of = self._original_level_to_value or {}
+        here = position_of[texts[declared_position]]
         for other_label, other_members in grouping.group_to_originals.items():
-            member_positions = [position_of[str(m)] for m in other_members if str(m) in position_of]
-            if len(member_positions) > 1 and min(member_positions) < declared_position < max(
-                member_positions
-            ):
+            at = [position_of[str(m)] for m in other_members if str(m) in position_of]
+            if len(at) < 2:
+                continue
+            at = short_way_round(at, turn)
+            if any(at.min() < here + on < at.max() for on in (0.0, turn or 0.0)):
                 return str(other_label), [str(m) for m in other_members]
         return None
 
@@ -1305,6 +1380,71 @@ class OrderedCategorical:
         grouped_position = self._grouped_break_position(declared_position, parameter=parameter)
         return float(self._level_to_value[self._smooth_levels[grouped_position]])
 
+    def _round_the_circle(self, values: dict[Any, float]) -> dict[Any, float]:
+        """Map each level onto the basis's circle, refusing two levels at the same position.
+
+        Zero-based levels (such as Monday 0 to Sunday 6 with nothing at 7) keep their order by
+        cutting an unset boundary at the last level. Warns on ``values=`` read round the circle
+        or covering under a quarter turn.
+        """
+        spline, levels = cast(Any, self._spline_obj), list(values)
+        if not levels:
+            return values
+        (lo, hi), period = circle(spline), spline.period
+        at = np.array([values[level] for level in levels], dtype=np.float64)
+        read = on_axis(spline, at)
+        if (lo, hi) == (0.0, period) and at.min() == 0.0 < at.max() < period:
+            spline._explicit_boundary = float(at.max()) - period, float(at.max())
+            read = on_axis(spline, at)
+        order = np.argsort(read, kind="stable")
+        gaps = np.diff(np.append(read[order], read[order[0]] + period))
+        near = int(np.argmin(gaps))
+        if gaps[near] <= 1e-9 * period:
+            one, other = (levels[order[i % len(levels)]] for i in (near, near + 1))
+            raise ValueError(
+                f"Levels {one!r} and {other!r} land on one place on a circle of "
+                f"period={period:.12g}. Set period= to the number of steps in one full turn."
+            )
+        said = read_elsewhere(spline, read if self._spaced_by_order else at, read, "levels")
+        if said is not None:
+            warn_caller(said)
+        return dict(zip(levels, read.tolist()))
+
+    def _across_the_join(self, said: str, start: float, end: float, write: Any) -> ValueError:
+        """Return a ValueError for ``said`` spanning ``start`` past the join to ``end``, with a working cut.
+
+        Lists the affected levels and suggests a rotated ``order=`` when ``order=`` fills one turn,
+        or a shifted ``boundary=`` on the basis otherwise, paired with ``write``.
+        """
+        ends, levels = circle(self._spline_obj), self._declared_smooth_levels
+        group = {} if self._grouping is None else self._grouping.original_to_group
+        at = np.array([self._level_to_value[group.get(str(level), level)] for level in levels])
+        past, reach = np.mod(at - start, ends[1] - ends[0]), np.mod(end - start, ends[1] - ends[0])
+        held = [levels[i] for i in np.argsort(past, kind="stable") if past[i] <= reach]
+        low, high = cut_that_holds(start, end, *ends)
+        cut = f"boundary=({low:.12g}, {high:.12g}), extrapolation='wrap' in the basis"
+        if self._spaced_by_order and ends == (0.0, len(levels)) and low.is_integer():
+            cut = f"order={[*levels[int(low) :], *levels[: int(low)]]!r}"
+        return ValueError(
+            f"{said} covers {held!r}, which reaches or crosses the join. "
+            f"To hold it in one piece, write {cut} with {write}"
+        )
+
+    def _step_across_the_join(self) -> float | None:
+        """Return the circular distance from the last level to the first if it counts as one step, else None.
+
+        Counts as one step when the gap across the join is at most 1.1 times the widest declared
+        gap between adjacent levels (so December to January counts, and Friday to Monday does not).
+        """
+        period = period_of(self)
+        if period is None or len(self._smooth_levels) < 2:
+            return None
+        own = np.sort([*(self._original_level_to_value or self._level_to_value).values()])
+        if own[0] + period - own[-1] > 1.1 * np.max(np.diff(own)):
+            return None
+        at = self._level_to_value.values()
+        return min(at) + period - max(at)
+
     def _init_spline(self) -> None:
         """Create the internal basis: a deep copy of ``basis`` that we own,
         resolved against the declared levels (band names to positions or
@@ -1318,11 +1458,17 @@ class OrderedCategorical:
             return
         self._resolve_spline_named_knots(self._spline)
         self._resolve_spline_named_ranges(self._spline)
+        period = period_of(self._spline)
         if self._spline.n_knots > self._n_levels - 1:
             effective = self._n_levels - 1
             requested = self._spline.n_knots
+            self._spline.n_knots = effective
+            if period is not None and requested == PERIODIC_N_KNOTS:
+                return  # Default periodic knot count lowers silently to one knot per level.
             kind = _spline_kind_name(self._spline)
-            if self._basis_was_explicit:
+            if period is not None:
+                remedy = f"Pass basis=Spline(period={period:.12g}, n_knots={effective}) instead."
+            elif self._basis_was_explicit:
                 remedy = f"Pass basis=Spline(kind={kind!r}, n_knots={effective}) instead."
             else:
                 # `basis=` was omitted: say where the number came from and give
@@ -1338,7 +1484,6 @@ class OrderedCategorical:
                 UserWarning,
                 stacklevel=3,
             )
-            self._spline.n_knots = effective
 
     def _map_to_numeric(self, x: NDArray) -> NDArray:
         """Map categorical values to their numeric representations (vectorized).
@@ -1818,7 +1963,8 @@ def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:
     """Resolve one interaction parent (spec, column) for assembly.
 
     Identity for every spec — including ``None``, which FactorSmooth group
-    columns carry — except OrderedCategorical, which contributes its inner
+    columns carry — except a closed spline, whose column is read round its
+    circle, and OrderedCategorical, which contributes its inner
     Spline on the mapped numeric scores, applying the same grouping, level
     validation, and score mapping its own ``build``/``transform`` apply.
     A term carrying ``specials=`` cannot parent an interaction: a special is
@@ -1826,7 +1972,7 @@ def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:
     marginal smooth to cross with.
     """
     if not isinstance(spec, OrderedCategorical):
-        return spec, x
+        return spec, on_axis(spec, x)
     if spec.has_specials:
         raise NotImplementedError(
             f"OrderedCategorical with specials={spec._specials!r} cannot parent an "

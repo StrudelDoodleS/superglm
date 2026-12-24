@@ -79,6 +79,21 @@ test("the EDF chip gives three significant figures, as the feature list and the 
   assert.deepEqual(chips, ["EDF 10.0", "EDF 5.00", "EDF 11.3", "EDF 4.21"]);
 });
 
+test("a closed term shows its period beside its kind, and an open term shows its kind alone", () => {
+  const kinds = [{ period: 12 }, {}].map((closed) => {
+    const nodes = {
+      kindNode: new FakeNode(),
+      edfNode: new FakeNode(),
+      referenceNode: new FakeNode(),
+      statusNode: new FakeNode(),
+    };
+    const term = { ...TERM, term_type: "spline", ...closed };
+    renderContextBar(nodes, { name: "month", term, selectionSize: 0 });
+    return nodes.kindNode.textContent;
+  });
+  assert.deepEqual(kinds, ["spline · period 12", "spline"]);
+});
+
 test("with nothing waiting the status line is the selection sentence", () => {
   const status = render({ selectionSize: 2 });
   assert.equal(

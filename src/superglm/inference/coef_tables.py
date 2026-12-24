@@ -12,6 +12,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._weight_units import coefficient_covariance, standard_errors
+from superglm.features._spline_runtime import closes
 from superglm.features._stretch import stretch_texts
 from superglm.features.constraint import declared_rules, held_with, rule_reach, rules_of
 from superglm.features.points import found_points, points_of
@@ -38,6 +39,7 @@ from superglm.inference.covariance import (
     covariance_selected_block,
     covariance_slope_view,
     covariance_wald_statistic,
+    own_influence,
 )
 from superglm.inference.summary import (
     _THIN_LEVEL_ROWS,
@@ -366,6 +368,7 @@ class _CoefTable:
     precomputed_edf1: NDArray | None
     precomputed_design_moments: tuple[NDArray, NDArray, NDArray] | None
     test_bases: dict[str, NDArray] | None
+    closed_influence: dict[str, NDArray] | None
     coefficient_estimable_override: NDArray | None
     selected_group_names: set[str] | None
     group_matrices: list | None
@@ -651,6 +654,8 @@ class _CoefTable:
         """
         if not self.function_determined(term_groups):
             return _WITHHELD
+        if closes(self.specs, self.interaction_specs, term_groups[0].feature_name):
+            return self.closed_test(term_groups[0].name, coef, columns, covariance)
         R_a = self.R_factor()
         edf, edf1 = self.influence_edf()
         rank = float(np.sum(edf1[columns]))
@@ -662,6 +667,25 @@ class _CoefTable:
             )
         except catch:
             return self.untested(size)
+
+    def closed_test(self, name, coef, columns, covariance) -> _GroupTest:
+        """Return the Wood (2013) Wald test for a closed curve or full-circle interaction.
+
+        Evaluates ``b' V^-1 b`` against ``sum(F_j chi2_1)`` over the eigenvalues of the term's own
+        influence block (Wood 2013, *Biometrika* 100(4), 1005-1010).
+        """
+        from superglm.stats.wood_pvalue import shrunk_tail
+
+        own = (self.closed_influence or {}).get(name)
+        if own is None:
+            own = own_influence(self.XtWX_inv_aug, self.R_factor(), columns)
+        try:
+            stat = covariance_wald_statistic(coef, covariance)
+        except np.linalg.LinAlgError:
+            return self.untested(len(coef))
+        residual_df = self.wood_residual_df(self.influence_edf()[0])
+        shares = np.linalg.eigvals(own).real
+        return _GroupTest(stat, shrunk_tail(stat, shares, residual_df), float(np.trace(own)))
 
     def group_wood_test(self, g: GroupSlice) -> _GroupTest:
         """Wood's test of one active group's function; a robust covariance reports none."""
@@ -1424,6 +1448,7 @@ def build_coef_rows(
     precomputed_edf1: NDArray | None = None,
     precomputed_design_moments: tuple[NDArray, NDArray, NDArray] | None = None,
     test_bases: dict[str, NDArray] | None = None,
+    closed_influence: dict[str, NDArray] | None = None,
     coefficient_estimable_override: NDArray | None = None,
     selected_group_names: set[str] | None = None,
     group_matrices: list | None = None,
@@ -1448,6 +1473,9 @@ def build_coef_rows(
     XtWX_inv : (p_active, p_active) inverse used for EDF computation.
     XtWX_inv_aug : (p_active+1, p_active+1) augmented inverse including
         intercept row/column, used for SE computation.
+    closed_influence : Mapping from group name to the own influence block of
+        each closed curve, used when covariance is structured; formed from
+        ``precomputed_R_a`` when omitted.
     selection_shrunk_group_names : groups the fitted penalty's lambda1 term
         shrinks (``penalties.base.selection_shrunk_group_names``).  Rows whose
         Wald validity is conditional on being unshrunk -- today the Piecewise

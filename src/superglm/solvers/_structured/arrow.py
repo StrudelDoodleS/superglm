@@ -1365,6 +1365,8 @@ def principal_block(matrix: Matrix, columns: slice) -> Matrix:
     """The block of a run of coefficients, its rows contiguous."""
     if isinstance(matrix, ArrowInverse):
         return matrix.principal(columns)
+    if isinstance(matrix, ArrowProduct):
+        return (matrix.inverse @ matrix.matrix[:, columns])[columns]
     return np.ascontiguousarray(matrix[columns, columns])
 
 

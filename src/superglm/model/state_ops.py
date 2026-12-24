@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._weight_units import coefficient_covariance, scale_penalties, solver_weights
+from superglm.features._spline_runtime import closes
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import MappedColumnFactor, factor_from_gram
 from superglm.inference.covariance import (
@@ -891,6 +892,13 @@ def _structured_small_data_factor(operator: CenteredBlockOperator) -> MappedColu
     return MappedColumnFactor(factor_from_gram(data_gram), small_indices, operator.shape[0])
 
 
+def _structured_own_influence(state: StructuredLinearSystemState, columns: slice) -> NDArray:
+    """Return the own influence block ``F_tt`` for a structured fit whose ``R_a`` omits cross-level moments."""
+    own = np.zeros((state.profiled_factor.shape[0], columns.stop - columns.start))
+    own[columns] = np.eye(own.shape[1])
+    return state.profiled_factor.solve(own).T @ state.centered_data_operator.matvec(own)
+
+
 def fit_inference_info(model):
     """All coefficient-space inference quantities for model.summary().
 
@@ -968,6 +976,11 @@ def fit_inference_info(model):
             "XtWX_inv": inverse,
             "XtWX_inv_aug": augmented,
             "active_groups": active_groups,
+            "closed_influence": {
+                group.name: _structured_own_influence(linear_state, group.sl)
+                for group in active_groups
+                if closes(model._specs, model._interaction_specs, group.feature_name)
+            },
             "R_a": _structured_small_data_factor(linear_state.centered_data_operator),
             "edf": edf,
             "edf1": edf1,

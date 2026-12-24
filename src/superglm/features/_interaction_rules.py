@@ -118,6 +118,7 @@ class Side(NamedTuple):
     levels: bool = False  # an ordered term, whose rises are its steps from level to level
     spans: NDArray | None = None  # along a curve, how far along the input each rise takes
     given: NDArray | None = None  # beside ``values``, the other interaction a cap is against
+    closed: bool = False  # rises go once round a circle, so their sum is zero
 
     def limits(self, rule: ConstraintSpec) -> NDArray | None:
         """The least and the most a ``max_step`` lets each rise be; None where it limits none."""
@@ -160,7 +161,11 @@ def spline_side(
     if spec._term_kind == "ordered":
         values = level_rows(spec, spline, scored)
         beside = None if given is None else np.array([*given.values()])
-        return Side(values, np.diff(values, axis=0), to_basis, levels=True, given=beside)
+        rises = np.diff(values, axis=0)
+        closed = spline._stretch_inside is None and spec._step_across_the_join() is not None
+        if closed:
+            rises = np.vstack([rises, values[:1] - values[-1:]])
+        return Side(values, rises, to_basis, levels=True, given=beside, closed=closed)
     stretch = spline._stretch_inside
     ends = (0, 0) if stretch is None else tuple(map(int, np.isfinite(stretch[:2])))
     own, knots = coefficients(1)
@@ -177,7 +182,8 @@ def spline_side(
         values, beside = rows_beside(
             scored, knots, spline.degree, spline._lo, spline._hi, given, _REACH_INTERVALS
         )
-    return Side(values, rises, to_basis, spans=spans, given=beside)
+    closed = spline.period is not None
+    return Side(values, rises, to_basis, spans=spans, given=beside, closed=closed)
 
 
 def level_rows(spec: Any, spline: Any, scored: Callable[[NDArray], NDArray]) -> NDArray:
@@ -237,6 +243,12 @@ def _refuse_unordered(
                     f"Interaction {name!r}: {rule.describe()} needs an order on both inputs, and "
                     f"{parent!r} is a categorical without exactly two levels. Declare it as an "
                     "ordered term (OrderedCategorical), group it to two levels, or drop the rule"
+                )
+            if rule.kind in DIFFERENCES_KINDS and side.closed:
+                raise ValueError(
+                    f"Interaction {name!r}: {rule.describe()} round the circle of {parent!r} "
+                    "leaves only 1.0 throughout, because a closed curve must return to its start; "
+                    "drop the rule."
                 )
 
 

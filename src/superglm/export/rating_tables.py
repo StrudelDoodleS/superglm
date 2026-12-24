@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.export._ppform import extract_ppform
 from superglm.export.summary import SummaryExportPayload, build_summary_export_payload
+from superglm.features._spline_runtime import on_table, period_of
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import rules_of
 from superglm.features.numeric import Numeric
@@ -64,8 +66,8 @@ class RatingTableBlock:
     # ``OrderedCategorical``, a single-valued ``Numeric`` -- which is why the total is summed from the blocks rather
     # than assumed to run over every exported term.
     centering_shift: float = 0.0
-    # Categorical only: the factors a separated level or cell leaves undetermined, stated
-    # (``separated_block_note``).
+    # Block-level note for separated categorical factors (``separated_block_note``) or closed
+    # curves (``one_turn_note``).
     note: str | None = None
 
 
@@ -88,8 +90,50 @@ class InteractionTableBlock:
     name: str
     table: pd.DataFrame
     kind: str = "cells"
-    # The cell factors a separated level or cell leaves undetermined (``separated_block_note``).
+    # Block-level note for separated cells (``separated_block_note``) or closed margins
+    # (``one_turn_note``).
     note: str | None = None
+
+
+def one_turn_note(curves: Mapping[str, Any], x: NDArray | None = None) -> str | None:
+    """Return the table note for closed columns in ``curves``, or None if none has a period.
+
+    When ``x`` (from ``on_table``) is passed for one banded curve, also names any gap of at least
+    one tenth of a turn without training rows, pointing to ``continuous_kind="ppform"``.
+    """
+    said = [
+        f"bring {name} by whole turns of {curve.period:.12g} into the table's range first"
+        + (
+            " (values outside one turn are refused under extrapolation='error')"
+            if curve.extrapolation == "error"
+            else ""
+        )
+        for name, curve in curves.items()
+        if getattr(curve, "period", None) is not None
+    ]
+    if said and x is not None:
+        ((name, curve),) = curves.items()
+        seen = np.unique(x)
+        after = np.append(seen[1:], seen[0] + curve.period)
+        wide = after - seen >= curve.period / 10.0
+        said += [
+            f"no row has {name} between {start:.6g} and {end:.6g} "
+            "(use continuous_kind='ppform' for the full curve)"
+            for start, end in zip(seen[wide], after[wide], strict=True)
+        ]
+    return f"Closed curve: {'; '.join(said)}." if said else None
+
+
+def _banded_note(model, frame: EagerFrame, name: str, n_bins: int) -> str | None:
+    """Return ``one_turn_note`` for a banded covariate, omitting gap notices when each integer has its own band."""
+    from superglm.diagnostics.discretize import stretch_ends
+
+    spec = model._specs[name]
+    if getattr(spec, "period", None) is None:
+        return None
+    x = on_table(spec, frame.column_array(name, dtype=np.float64))
+    each = stretch_ends(model, name, x, n_bins).edges is not None
+    return one_turn_note({name: spec}, None if each else x)
 
 
 def separated_block_note(model, name: str, marked: list[str]) -> str | None:
@@ -232,20 +276,28 @@ def _format_axis_value(value: float) -> str:
     return _format_number(value)
 
 
-def _interval_keys(bin_from, bin_to) -> list[str]:
+def _interval_keys(bin_from, bin_to, *, closed: bool = True) -> list[str]:
     """Return the printed interval key for each rating band.
 
-    Only the last band is right-closed so it includes the largest value; earlier
-    zero-width bands from repeated uniform edges remain half-open and empty.
+    When ``closed`` is True, the last band is right-closed so it includes the largest value;
+    earlier zero-width bands remain half-open and empty. For a closed curve (``closed=False``),
+    every band stays half-open because the first band follows one turn on.
     """
     last = len(bin_from) - 1
     return [
-        _format_interval(float(lower), float(upper), closed_right=index == last)
+        _format_interval(float(lower), float(upper), closed_right=closed and index == last)
         for index, (lower, upper) in enumerate(zip(bin_from, bin_to, strict=True))
     ]
 
 
-def _continuous_block(name: str, table: pd.DataFrame, centering_shift: float) -> RatingTableBlock:
+def _continuous_block(
+    name: str,
+    table: pd.DataFrame,
+    centering_shift: float,
+    note: str | None = None,
+    *,
+    closed: bool = True,
+) -> RatingTableBlock:
     """Build a binned continuous block shifted by ``centering_shift``.
 
     ``discretization_impact`` produces native-centred bin relativities; applying
@@ -261,13 +313,13 @@ def _continuous_block(name: str, table: pd.DataFrame, centering_shift: float) ->
         factor = float(np.exp(-centering_shift))
     out = pd.DataFrame(
         {
-            name: _interval_keys(table["bin_from"], table["bin_to"]),
+            name: _interval_keys(table["bin_from"], table["bin_to"], closed=closed),
             "Relativity": table["relativity"].astype(float).to_numpy() * factor,
             "Weight": table["sample_weight"].astype(float).to_numpy(),
         }
     )
     return RatingTableBlock(
-        name=name, kind="continuous", table=out, centering_shift=float(centering_shift)
+        name=name, kind="continuous", table=out, centering_shift=float(centering_shift), note=note
     )
 
 
@@ -357,7 +409,7 @@ def _continuous_ppform_block(
     Except under ``extrapolation="error"``, where the tails are omitted and the
     block covers the knot range alone.  That term declines to price outside its
     training range, so a matching failure in the consumer is the model's own
-    answer rather than a gap in the table.
+    answer rather than a gap in the table. Closed curves likewise omit tails and repeat piece 0.
 
     The centering shift is RECORDED and not applied.  ``_continuous_block``
     multiplies its binned relativities by ``exp(-centering_shift)`` because
@@ -381,7 +433,12 @@ def _continuous_ppform_block(
     """
     segments = extract_ppform(model, name, centering=centering)
 
-    if segments.extrapolation == "error":
+    if segments.period is not None:
+        lo = segments.breaks
+        hi = np.append(lo[1:], lo[-1] + lo[1] - lo[0])
+        coefficients = np.vstack([segments.coefficients, segments.coefficients[:1]])
+        closed_right = np.zeros(len(lo), dtype=bool)
+    elif segments.extrapolation == "error":
         # No tails at all.  The term refuses to price outside its training
         # range, so the block must refuse too: a value below the first knot or
         # above the last matches no row and the consumer's lookup fails, which
@@ -448,6 +505,7 @@ def _continuous_ppform_block(
         table=table,
         extrapolation=segments.extrapolation,
         centering_shift=segments.centering_shift,
+        note=one_turn_note({name: segments}),
     )
 
 
@@ -1509,6 +1567,7 @@ def _continuous_interaction_block(
     raw: dict,
     parent1: str,
     parent2: str,
+    note: str | None = None,
 ) -> InteractionTableBlock:
     from superglm.diagnostics.discretize import _ascending_grid, orient_grid_surface
 
@@ -1525,7 +1584,7 @@ def _continuous_interaction_block(
 
     table = pd.DataFrame(relativity, columns=[_format_axis_value(v) for v in x2])
     table.insert(0, parent1, [_format_axis_value(v) for v in x1])
-    return InteractionTableBlock(name=name, table=table, kind="grid")
+    return InteractionTableBlock(name=name, table=table, kind="grid", note=note)
 
 
 def _spline_categorical_block(
@@ -1566,12 +1625,13 @@ def _spline_categorical_block(
     )
 
     parent1, _ = ispec.parent_names
+    closed = period_of(model._specs.get(parent1)) is None
     if has_ordinal_parent(model, ispec):
         keys, log_deviation = ordinal_parent_cells(model, ispec, _interaction_beta(model, name))
         kind = "cells"
     elif banded is not None:
         edges, log_deviation = banded_cells(banded, len(ispec._non_base))
-        keys = _interval_keys(edges[:-1], edges[1:])
+        keys = _interval_keys(edges[:-1], edges[1:], closed=closed)
         kind = "spline_cells"
     else:
         if frame is None:
@@ -1580,7 +1640,7 @@ def _spline_categorical_block(
                 "are read from the training frame; pass frame=."
             )
         _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
-        x = frame.column_array(parent1, dtype=np.float64)
+        x = on_table(model._specs.get(parent1), frame.column_array(parent1, dtype=np.float64))
         bins = spline_categorical_bins(
             ispec,
             _interaction_beta(model, name),
@@ -1588,9 +1648,9 @@ def _spline_categorical_block(
             geometry_weight,
             n_bins,
             bin_strategy,
-            stretch_ends(model, parent1, x),
+            stretch_ends(model, parent1, x, n_bins),
         )
-        keys = _interval_keys(bins.edges[:-1], bins.edges[1:])
+        keys = _interval_keys(bins.edges[:-1], bins.edges[1:], closed=closed)
         log_deviation = bins.log_deviation
         kind = "spline_cells"
     factor = dict(zip(map(str, ispec._non_base), np.exp(log_deviation).T, strict=True))
@@ -1599,7 +1659,8 @@ def _spline_categorical_block(
     columns = {_row_key_header(parent1, levels): keys}
     for level in levels:
         columns[level] = factor.get(level, ones)
-    return InteractionTableBlock(name=name, table=pd.DataFrame(columns), kind=kind)
+    note = None if frame is None else _banded_note(model, frame, parent1, n_bins)
+    return InteractionTableBlock(name=name, table=pd.DataFrame(columns), kind=kind, note=note)
 
 
 def _interaction_blocks(
@@ -1660,7 +1721,8 @@ def _interaction_blocks(
                     "or reconstruct the term as a cell table."
                 )
             parent2 = ispec.parent_names[1]
-            blocks.append(_continuous_interaction_block(name, raw, parent1, parent2))
+            note = one_turn_note({p: model._specs[p] for p in (parent1, parent2)})
+            blocks.append(_continuous_interaction_block(name, raw, parent1, parent2, note))
             continue
 
         if "pairs" not in raw:
@@ -2285,7 +2347,7 @@ def build_rating_table_payload(
                     name,
                     centering,
                     export_weights,
-                    np.asarray(frame.column_array(name), dtype=np.float64),
+                    on_table(spec, np.asarray(frame.column_array(name), dtype=np.float64)),
                 )
             )
         elif selected is not None and name in selected.tables:
@@ -2295,7 +2357,16 @@ def build_rating_table_payload(
             # so this is the point estimate alone -- the band's own centering
             # is ``_recenter_term``'s business and is not routed through here.
             centering_shift = float(_main_effect_inference(model, name, centering).centering_shift)
-            main_effects.append(_continuous_block(name, selected.tables[name], centering_shift))
+            note = _banded_note(model, frame, name, n_bins)
+            main_effects.append(
+                _continuous_block(
+                    name,
+                    selected.tables[name],
+                    centering_shift,
+                    note,
+                    closed=period_of(spec) is None,
+                )
+            )
         elif isinstance(spec, Categorical | OrderedCategorical):
             main_effects.append(
                 _categorical_block(model, frame, name, sample_weight, centering, spec)

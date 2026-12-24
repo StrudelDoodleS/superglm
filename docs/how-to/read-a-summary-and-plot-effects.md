@@ -77,6 +77,28 @@ geometric mean of relativities is 1, pass `centering="mean"` explicitly:
 ti = model.term_inference("DrivAge", centering="mean")
 ```
 
+### Closed curves (`period=`)
+
+A closed term prints its period on its summary detail line (for example `period 12`). Because a
+closed curve has no unpenalised directions, its hypothesis test uses the random-effect smooth test
+of Wood (2013, *Biometrika* 100(4), 1005–1010) with reference degrees of freedom equal to its EDF.
+The main curve, each regional interaction row, `SuperLSS.term_test()`, and ordered closed terms all
+use this test, and `drop1()` uses the matching drop-in-deviance reference.
+
+- A curve shrunk to nothing prints a p-value between about `0.4` and `1` (`0.37` to `0.99` across
+  200 simulated null curves), and exactly `1.0` once the penalty leaves less than $10^{-6}$ of every
+  direction.
+- In `drop1()`, a closed curve's p-value cannot be worked out from a chi-square table on the
+  `statistic` and `delta_df` columns beside it: for example, a statistic of `3.78` on `delta_df`
+  `1.22` gives `0.070` by a chi-square table and prints as `0.110` from the shrinkage mixture.
+  Beside another penalised term it is an approximation; below about $3 \times 10^{-6}$, the tail
+  uses a moment-matched chi-square (printed as `<0.001`).
+- Like other GAM smooth tests, the p-value takes the smoothing parameter as known rather than
+  estimated on the same data, so small p-values occur slightly more often than the nominal level:
+  across 300,000 simulated null years, 1.18% fell below `0.01` and 5.5% below `0.05` (0.98% below
+  `0.01` when smoothing is fixed). Across 1,000 full fits, 5.8% fell below `0.05` and 1.7% below
+  `0.01` (`SuperLSS`: 5.6% and 2.0%).
+
 ## Credibility reports
 
 Random effects expose the fitted variance component and one row per level:
@@ -230,8 +252,10 @@ intervals (and at most one more for each end of
 
 Under `bin_strategy="exposure_quantile"` (the default) and `"winsorized"`, a column of whole numbers
 with at most `n_bins` distinct values gets a rating band for each value — `[30.0, 31.0)` and so on,
-with the last band closed on the largest value, `[47.0, 47.0]`. Thus 30 distinct ages export as 30 rows,
-each reading the curve at that age.
+with the last band closed on the largest value, `[47.0, 47.0]` (except on a closed curve with
+`period=`, where every band stays half-open `[lower, upper)` and, when a whole turn fits inside
+`n_bins`, every whole number of the turn gets its own row, such as `[12.0, 13.0)` for December,
+seen in the data or not, with the curve's own factor). Thus 30 distinct ages export as 30 rows, each reading the curve at that age.
 
 Every other banded column is an approximation: a column with decimals is binned even when it has fewer
 distinct values than the budget, and a whole-number column with more than `n_bins` values groups
@@ -241,8 +265,13 @@ value reads **13.5% out** (7 policies, in the least dense communes) and 1% of th
 exposure is thinnest and a single large risk absorbs all of it.
 
 A key such as `[30.0, 31.0)` includes its lower bound and excludes its upper bound, which starts the
-next band. The last key in every banded block is closed at the largest value, `[81.0, 90.0]`, because
-no band follows it.
+next band. For open curves, the last key in every banded block is closed at the largest value,
+`[81.0, 90.0]`, because no band follows it. For a closed curve (`period=`), the first band follows
+the last one turn on, so every key stays open at its upper end — `[12.0, 13.0)` for December and
+`[23.82, 24.0)` for the last band of a time of day — in both main-effect and interaction tables. On
+a closed column binned into intervals (decimals, or whole numbers whose turn exceeds `n_bins`), the
+note above the block names any part of the turn without training rows (at least a tenth of a turn
+wide) and points to `continuous_kind="ppform"`, whose rows cover the whole circle.
 
 A band's relativity averages the curve over the rows in the band. A band that holds no rows, which
 the equal-width bands of `bin_strategy="uniform"` can leave, takes the curve's own relativity inside
@@ -310,6 +339,13 @@ bracket.** `extrapolation="extend"` is
 refused unless you pass `allow_unbounded_extrapolation=True`, because it exports a tariff with no
 upper bound; exported with that acknowledgement its tails clip where the model extends, since an
 unbounded interval has no width and the normalised `u` does not exist there.
+
+On a closed curve (`period=`), there are no unbounded rows whatever `extrapolation=` says. Every
+row is `[lower, upper)`, and the final row repeats the first piece one turn on — for example
+`[12.0, 13.0)` after `[11.0, 12.0)` on months, so reading the table as steps gives December its own
+factor. Bring any input value inside the table's range by whole turns of the period first; the
+workbook writes this note above the block, and the browser editor's rating-table preview shows the
+same note.
 
 The tail rows read `[-inf, 18.0)` and `[99.0, inf)` in the key, and every numeric cell in the block
 is a real number. A spreadsheet cell cannot hold an infinity, so keeping the bounds in the key —

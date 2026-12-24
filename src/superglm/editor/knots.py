@@ -30,6 +30,7 @@ from superglm.editor.lss.view import column_of, interaction_users
 from superglm.features._change_point_rows import check_combinations
 from superglm.features._spline_penalties import difference_penalty_kind
 from superglm.features._spline_ranges import RangeError
+from superglm.features._spline_runtime import circle, on_axis, period_of
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import support, to_find
 from superglm.features.rebuild import (
@@ -80,6 +81,7 @@ _LEVELS_WAITING = (
 )
 _FORMS = "Give a knot count and placement rule, a list of positions, or reset."
 _COUNT = "The knot count must be a whole number of at least 1."
+_COUNT_CLOSED = "{term!r} is a closed curve and needs at least 2 knots beside the join."
 _RULE = (
     "Choose how the knots are placed: even spacing, quantiles of values, quantiles of rows "
     "or tempered quantiles."
@@ -218,17 +220,15 @@ def _waiting_basis_payload(session, name: str, fitted, axis: _Axis, lo: float, h
 
 
 def _basis_payload(spline: _SplineBase, axis: _Axis, lo: float, hi: float) -> dict[str, Any] | None:
-    """How the browser rebuilds the term's B-spline basis to draw it; None for a cardinal spline.
+    """Return how the browser rebuilds a term's B-spline basis, or None for cardinal and closed splines.
 
-    ``ends`` is "open" for a P-spline or B-spline: the boundary is widened by 0.001 of its range
-    and the knots carry on past it at the first and last spacing. It is "clamped" for a cubic
-    regression or natural spline: each end of the boundary is repeated ``degree + 1`` times (a
-    natural spline also widens it by 1e-6 of its range, far below a pixel, which the browser
-    leaves out). ``boundary`` is in chart coordinates. ``level_values`` are an ordered term's
-    smooth levels on the spline's own axis, through which the browser maps the knots and the
-    boundary; None on a numeric term, whose chart axis is the spline's.
+    ``ends`` is "open" for P-splines and B-splines (widened by 0.001 of the range with uniform
+    extension) and "clamped" for cubic regression and natural splines (boundary repeated
+    ``degree + 1`` times; a natural spline also widens by 1e-6 of its range, which the browser
+    leaves out). ``boundary`` is in chart coordinates; ``level_values`` maps ordered smooth levels
+    onto the spline axis and is None for numeric terms.
     """
-    if isinstance(spline, CardinalCRSpline):
+    if isinstance(spline, CardinalCRSpline) or spline.period is not None:
         return None
     return {
         "degree": int(spline.degree),
@@ -358,6 +358,8 @@ def _rule_basis(name: str, source: _SplineBase, axis: _Axis, params) -> _SplineB
     count, strategy = params["count"], params["strategy"]
     if not _is_integer(count) or count < 1:
         raise EditorValueError(_COUNT)
+    if count < _fewest(source):
+        raise EditorValueError(_COUNT_CLOSED.format(term=name))
     if strategy not in STRATEGIES:
         raise EditorValueError(_RULE)
     alpha = params.get("alpha", source.knot_alpha)
@@ -385,6 +387,8 @@ def _positions_basis(
     lo, hi = (float(axis.to_chart(edge)) for edge in inner.fitted_boundary)
     if not isinstance(positions, list | tuple) or not positions:
         raise EditorValueError(_COUNT)
+    if len(positions) < _fewest(source):
+        raise EditorValueError(_COUNT_CLOSED.format(term=name))
     if not all(_is_real(v) and math.isfinite(v) for v in positions):
         raise EditorValueError(_POSITIONS.format(term=name))
     chart = np.sort(np.asarray(positions, dtype=np.float64))
@@ -442,6 +446,11 @@ def _reset_basis(reference_model, name: str, source: _SplineBase) -> tuple[_Spli
 # -- Checks -----------------------------------------------------------------------
 
 
+def _fewest(source: _SplineBase) -> int:
+    """Return the minimum interior knot count for ``source`` (2 for a closed curve, 1 otherwise)."""
+    return 1 if source.period is None else 2
+
+
 def _collapsed(model, name: str, spec, source, params, X, sample_weight, count: int) -> str:
     """The refusal for a quantile rule that would fall back to even spacing.
 
@@ -452,7 +461,7 @@ def _collapsed(model, name: str, spec, source, params, X, sample_weight, count: 
     """
     strategy, alpha = params["strategy"], params.get("alpha", source.knot_alpha)
     most = 0
-    for fewer in range(count - 1, 0, -1):
+    for fewer in range(count - 1, _fewest(source) - 1, -1):
         basis = respaced_spline(
             source, n_knots=fewer, knot_strategy=strategy, knot_alpha=float(alpha)
         )
@@ -479,7 +488,7 @@ def _crowded_value(model, name: str, spec, X, sample_weight) -> str:
     if isinstance(spec, OrderedCategorical):
         return ""
     column = as_eager_frame(X).column_array(column_of(model, name))
-    x = np.asarray(column, dtype=np.float64).ravel()
+    x = np.asarray(on_axis(spec, column), dtype=np.float64).ravel()
     weights = knot_geometry_weight(sample_weight, model._weight_semantics)
     keep = np.isfinite(x) if weights is None else np.isfinite(x) & (np.asarray(weights) > 0)
     values, mass = np.unique(x[keep], return_counts=True)
@@ -541,8 +550,8 @@ def stated_knots_refusal(name: str, replacement) -> str | None:
     Knots at fixed positions stay where they are while a level change moves
     the curve's levels under them: the change is refused while more of them
     remain than the levels on the curve take, or any lies outside the curve's
-    first and last levels, naming which. Knots placed by a rule are placed
-    again on the new levels.
+    first and last levels (or outside the circle for a closed basis), naming
+    which. Knots placed by a rule are placed again on the new levels.
     """
     spline = source_spline(replacement) if isinstance(replacement, OrderedCategorical) else None
     stated = None if spline is None else spline._explicit_knots
@@ -556,7 +565,8 @@ def stated_knots_refusal(name: str, replacement) -> str | None:
         )
     values = np.asarray([replacement._level_to_value[level] for level in smooth])
     first, last = smooth[int(np.argmin(values))], smooth[int(np.argmax(values))]
-    outside = int(np.count_nonzero((knots <= values.min()) | (knots >= values.max())))
+    lo, hi = (values.min(), values.max()) if period_of(spline) is None else circle(spline)
+    outside = int(np.count_nonzero((knots <= lo) | (knots >= hi)))
     if outside == 0:
         return None
     return _KNOTS_PAST_CURVE.format(
@@ -760,9 +770,10 @@ def _strategy(spline: _SplineBase) -> str:
 class _Axis:
     """Chart coordinates of a term's knot axis: identity, or an ordered term's level positions."""
 
-    def __init__(self, values: NDArray | None, max_count: int | None = None):
+    def __init__(self, values: NDArray | None, max_count: int | None = None, first: float = 0.0):
         self.values = values
         self.max_count = max_count
+        self.chart = first + np.arange(0 if values is None else values.size, dtype=np.float64)
 
     @classmethod
     def of(cls, spec, term: EditableTerm) -> _Axis:
@@ -770,19 +781,26 @@ class _Axis:
             return cls(None)
         values = _ordered_axis(spec, term)
         # The spline sees one value per level on the curve, a group being one.
-        return cls(values, None if values is None else len(spec._smooth_levels) - 1)
+        most, first = None if values is None else len(spec._smooth_levels) - 1, 0.0
+        basis = spec._basis_spline
+        if values is not None and basis.period is not None:
+            # Place the join one step before the first level, and past the last if no level sits at hi.
+            lo, hi = basis.fitted_boundary
+            past = [hi] if values[-1] < hi else []
+            values, first = np.concatenate([[lo], values, past]), -1.0
+        return cls(values, most, first)
 
     def to_axis(self, chart) -> NDArray:
         chart = np.asarray(chart, dtype=np.float64)
         if self.values is None:
             return chart
-        return np.interp(chart, np.arange(self.values.size, dtype=np.float64), self.values)
+        return np.interp(chart, self.chart, self.values)
 
     def to_chart(self, value) -> NDArray:
         value = np.asarray(value, dtype=np.float64)
         if self.values is None:
             return value
-        return np.interp(value, self.values, np.arange(self.values.size, dtype=np.float64))
+        return np.interp(value, self.values, self.chart)
 
     @property
     def min_gap(self) -> float | None:

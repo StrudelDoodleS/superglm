@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
@@ -10,6 +11,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
+from superglm.features._spline_runtime import on_axis
 from superglm.features.interaction import interaction_cells
 from superglm.inference._term_types import SmoothCurve, TermInference
 from superglm.plotting.common import (
@@ -110,7 +112,9 @@ def build_interaction_plot_data(
             }
         )
         if X is not None and sample_weight is not None:
-            density = _surface_density_dataframe(X, sample_weight, parent_names, x1, x2)
+            density = _surface_density_dataframe(
+                X, sample_weight, parent_names, x1, x2, [model._specs.get(p) for p in parent_names]
+            )
             if density is not None:
                 payload["density"] = density
         return payload
@@ -169,6 +173,7 @@ def _build_single_main_effect_payload(
             "degree": ti.spline.degree,
             "extrapolation": ti.spline.extrapolation,
             "knot_alpha": ti.spline.knot_alpha,
+            **({} if ti.spline.period is None else {"period": ti.spline.period}),
         }
 
     if ti.change_points:
@@ -223,8 +228,10 @@ def _main_effect_density_dataframe(
             # but not for a density (a KDE at the knots can miss every mode), so
             # build a dense grid over the plotted domain as for other kinds.
             x_grid = np.linspace(float(x_grid[0]), float(x_grid[-1]), 200)
-        x_vals = X.column_array(ti.name, dtype=np.float64)
-        density = _exposure_kde(x_vals, sample_weight, x_grid)
+        x_vals = on_axis(ti.spline, X.column_array(ti.name, dtype=np.float64))
+        density = _exposure_kde(
+            x_vals, sample_weight, x_grid, period=getattr(ti.spline, "period", None)
+        )
         return pd.DataFrame({"x": x_grid, "density": density})
 
     if ti.kind == "numeric":
@@ -430,6 +437,7 @@ def _surface_density_dataframe(
     parent_names: tuple[str, str],
     x1: NDArray,
     x2: NDArray,
+    parents: Sequence[Any],
 ) -> pd.DataFrame | None:
     p0, p1 = parent_names
     if (
@@ -440,8 +448,8 @@ def _surface_density_dataframe(
     ):
         return None
 
-    d1 = X.column_array(p0, dtype=np.float64)
-    d2 = X.column_array(p1, dtype=np.float64)
+    d1 = on_axis(parents[0], X.column_array(p0, dtype=np.float64))
+    d2 = on_axis(parents[1], X.column_array(p1, dtype=np.float64))
     density = _kde_2d(d1, d2, sample_weight, x1, x2)
     mass_field = _highest_density_mass_field(density)
     X1, X2 = np.meshgrid(x1, x2)

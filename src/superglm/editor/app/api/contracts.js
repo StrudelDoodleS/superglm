@@ -418,6 +418,7 @@
  * @property {number[]} [weights] each point's weight; the selected share's numerator
  * @property {string} kind
  * @property {string} term_type
+ * @property {number} [period] units in one turn of a closed curve
  * @property {number[]} x
  * @property {number[]} y
  * @property {number[]} original_y

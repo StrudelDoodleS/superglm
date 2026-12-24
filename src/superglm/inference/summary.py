@@ -108,6 +108,7 @@ class _CoefRow:
     knot_strategy: str | None = None
     boundary: tuple[float, float] | None = None
     difference_penalty: str | None = None  # "standard", "general" or "projected"
+    period: float | None = None  # units in one turn of a closed curve
     # Monotonicity
     monotone: str | None = None  # the term's rules as written, e.g. "increasing & concave", or None
     monotone_engine: str | None = None  # "qp" or "scop"
@@ -517,6 +518,8 @@ def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
     if not row.active:
         return _GroupText(kind, f"[{kind}, {params}, inactive]", False, "", "")
     detail = [f"rank={row.n_params}"]
+    if row.period is not None:
+        detail.append(f"period {row.period:g}")
     if row.edf is not None:
         detail.append(f"edf={row.edf:.1f}")
     if row.smoothing_lambda is not None:

@@ -70,6 +70,9 @@ influence block ``F = I - lambda V``, so the statistic is a sum of ``chi^2_1`` v
 weighted by the eigenvalues of ``F``.  It averages the EDF, which shrinkage holds well below
 the number of levels.  The smoothing parameters are taken as known.
 
+**Closed curves.**  A curve with a ``period``, and an interaction with the whole of one,
+leaves no direction unpenalised and uses the same Wald test against its own block of ``F``.
+
 **Two shapes a level term takes.**  A term whose free levels live in a second
 block -- an ``OrderedCategorical`` with ``specials=``, whose special levels sit
 beside the smooth in the qualified term ``<parameter>:<term>:special`` --
@@ -115,6 +118,7 @@ from superglm.distributional.prediction_design import (
     build_predictor_design,
 )
 from superglm.features._interaction_rules import rules_outcome
+from superglm.features._spline_runtime import circle, closes
 from superglm.features._stretch import stretch_texts
 from superglm.features.categorical import Categorical, levels_without_rows
 from superglm.features.change_point import FoundChangePoint
@@ -145,7 +149,7 @@ from superglm.solvers._structured.arrow import (
     row_forms,
     square_trace,
 )
-from superglm.stats.wood_pvalue import term_test_basis, wood_test_smooth
+from superglm.stats.wood_pvalue import shrunk_tail, term_test_basis, wood_test_smooth
 from superglm.terms import resolve_label
 
 TermKind = Literal["spline", "categorical", "numeric", "other"]
@@ -356,10 +360,12 @@ class _PreparedTermTest:
     beta: NDArray[np.float64]
     edf: float
     level_term: bool
-    # A random effect's block of the fixed covariance, which its test reads.
+    # Fixed-covariance block read by the test of a random effect or closed curve
+    # (paired with ``closed_influence``).
     random_effect: Matrix | None
     design: NDArray[np.float64] | None
     alternative_edf: float | None
+    closed_influence: NDArray[np.float64] | None = None
     term_basis: NDArray | None = None
     # Why there is no test, or "".
     withheld: str = ""
@@ -823,7 +829,13 @@ def _sweep(
         grid = None
         names = tuple(str(level) for level in levels)
     else:
-        grid = with_points_on(_numeric_range(frame, column, n_points), spec)
+        # Draw a closed curve over one turn regardless of how many turns the data span.
+        drawn = (
+            _numeric_range(frame, column, n_points)
+            if getattr(spec, "period", None) is None
+            else np.linspace(*circle(spec), n_points)
+        )
+        grid = with_points_on(drawn, spec)
         swept = grid
         names = None
 
@@ -1023,6 +1035,14 @@ def _random_effect_wald(
     squares = min(max(2.0 * edf - count + shrinkage**2 * squares, edf**2 / count), edf)
     scale = squares / edf
     return statistic, edf, float(stats.chi2.sf(statistic / scale, edf / scale))
+
+
+def _closed_curve_wald(
+    beta: NDArray[np.float64], block: Matrix, own: NDArray[np.float64]
+) -> tuple[float, float, float]:
+    """Return ``(statistic, tr(own), p_value)`` for a closed curve's Wald test (see module docstring)."""
+    statistic, _ = retained_form(block, beta, len(beta) * np.finfo(np.float64).eps)
+    return statistic, float(np.trace(own)), shrunk_tail(statistic, np.linalg.eigvals(own).real)
 
 
 def term_effect(
@@ -1305,7 +1325,8 @@ def term_test(
     construction of section 2.4 without the subsample.  A term with levels gets
     the chi-square Wald test of its level block, and a random effect the test the
     module docstring describes, from the fixed covariance whichever ``covariance``
-    asks for.  A group the predictor declares
+    asks for, as does a closed curve with a period or an interaction with the
+    whole of one.  A group the predictor declares
     but its rows left out has no test: EDF 0 and no statistic, with a note.
     """
     absent = _unfitted_group_note(fitted, parameter, term)
@@ -1391,9 +1412,15 @@ def _prepare_term_test(
         _feature_label(fitted, parameter, term), compiled.interaction_specs
     ):
         withheld = POPULATION_NOTE
+    # Closed curve or full-circle interaction only, not free special levels beside it.
+    closed = parent is None and any(
+        group.name == str(term)
+        and closes(compiled.specs, compiled.interaction_specs, group.feature_name)
+        for group in compiled.groups
+    )
     design: NDArray[np.float64] | None = None
     basis = None
-    if not level_term:
+    if not (level_term or closed):
         if spec is None:
             evaluation: FrameLike | EagerFrame = frame
         else:
@@ -1414,11 +1441,16 @@ def _prepare_term_test(
         level_term=level_term,
         random_effect=(
             principal_block(kept(fitted.inference, "covariance"), term_slice)
-            if isinstance(spec, RandomEffect)
+            if isinstance(spec, RandomEffect) or closed
             else None
         ),
+        closed_influence=(
+            principal_block(kept(fitted.inference, "influence"), term_slice) if closed else None
+        ),
         design=design,
-        alternative_edf=None if level_term else _alternative_edf(fitted, term_slice, edf),
+        alternative_edf=(
+            None if level_term or closed else _alternative_edf(fitted, term_slice, edf)
+        ),
         term_basis=basis,
         withheld=withheld,
         identified=identified,
@@ -1460,7 +1492,12 @@ def _term_test_from_covariance(
             note=_join_notes(prepared.withheld, note),
         )
     block = principal_block(matrix, prepared.term_slice)
-    if prepared.random_effect is not None:
+    if prepared.closed_influence is not None:
+        assert prepared.random_effect is not None
+        statistic, rank, p_value = _closed_curve_wald(
+            prepared.beta, prepared.random_effect, prepared.closed_influence
+        )
+    elif prepared.random_effect is not None:
         statistic, rank, p_value = _random_effect_wald(
             prepared.beta, prepared.random_effect, prepared.edf
         )
