@@ -26,9 +26,8 @@ Data:
   Gamma: all claims joined with freq features (~25k rows)
 
 Reference values (hardcoded below):
-  MGCV_GAMMA is printed by tests/oracles/realdata_parity_reference.R (R 4.5.0,
-  mgcv 1.9.3). MGCV_NB2 came from a script outside the repository (R 4.5.2,
-  mgcv 1.9-3). Both fit bs="cr" (cubic regression spline).
+  MGCV_GAMMA and MGCV_NB2 are printed by tests/oracles/realdata_parity_reference.R
+  (R 4.5.0, mgcv 1.9-5). Both fit bs="cr" (cubic regression spline).
 
 Basis alignment:
   mgcv bs="cr" with k=K gives K-1 free basis columns after absorbing the
@@ -50,11 +49,13 @@ from . import _datasets
 # ── mgcv reference values ────────────────────────────────────────────
 # bs="cr", method="REML"
 
+# Every value printed by tests/oracles/realdata_parity_reference.R; pred_mean and
+# pred_cor_y are evaluated at unit exposure (without the offset), matching predict(df).
 MGCV_NB2 = {
     # mgcv nb() with outer theta estimation.  theta=17541 means
     # near-Poisson (V(mu) ≈ mu).  At large theta, NB2 deviance
     # converges to Poisson deviance.
-    "theta": 17541.2,
+    "theta": 17541.1,
     "deviance": 39679.83,
     "edf_smooth": {"DrivAge": 7.00, "VehAge": 8.89, "BonusMalus": 6.91},
     "edf_total": 28.80,

@@ -25,9 +25,10 @@ def test_fixed_power_terminal_scale_matches_black_box_reference() -> None:
     )
     model.fit_reml(frame, y, max_reml_iter=30)
 
-    # Independent black-box reference generated with R 4.5.3/package 1.9-4.
-    # Spline bases use different identifiability parameterizations, so compare
-    # fit outcomes instead of raw smoothing parameters.
+    # Independent black-box reference printed by the "fixed power" line of
+    # tests/oracles/dispersion_mgcv_reference.R (R 4.5.0, mgcv 1.9-5). Spline
+    # bases use different identifiability parametrisations, so compare fit
+    # outcomes instead of raw smoothing parameters.
     assert model._reml_result.converged
     assert model.result.phi == pytest.approx(0.3741648, rel=0.02)
     assert model.result.deviance == pytest.approx(309.7028, rel=0.001)

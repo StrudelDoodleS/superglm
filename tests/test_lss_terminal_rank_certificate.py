@@ -156,9 +156,9 @@ def test_exact_alias_is_certified_rank_deficient(terminal, monkeypatch, constant
     assert _fit(model, frame, y, weights).terminal_rank.rank == 3
 
 
-# mgcv 1.9.3, black box: gam(list(y ~ u + x + g, ~ 1), family = gaulss()) on
-# _alias_parity_frame() written to CSV; rank 4 of 5, gb dropped. Location
-# coefficient and its Vp diagonal, as (Intercept), u, x, gb.
+# mgcv 1.9-5, black box (printed by tests/oracles/lss_alias_mgcv_reference.R):
+# gam(list(y ~ u + x + g, ~ 1), family = gaulss()) on _alias_parity_frame();
+# rank 4 of 5, gb dropped. Location coefficient and Vp diagonal as (Intercept), u, x, gb.
 _MGCV_ALIAS_PARITY = (
     (0.99920138097021116, 0.00020324934623268122),
     (0.31834249904033862, 0.00012462321096326823),
@@ -222,9 +222,9 @@ def test_aliased_coefficients_take_the_representative_value(monkeypatch, discret
     np.testing.assert_allclose(prediction, drifted_prediction, rtol=0, atol=64 * 2.0**-53 * scale)
 
 
-# mgcv 1.9.3, black box: gam(list(y ~ x + z, ~ 1), family = gaulss()) on _near_alias()
-# written to CSV; rank 3 of 4, z dropped. Location coefficient and its Vp diagonal, as
-# (Intercept), x, z.
+# mgcv 1.9-5, black box (printed by tests/oracles/lss_alias_mgcv_reference.R):
+# gam(list(y ~ x + z, ~ 1), family = gaulss()) on _near_alias();
+# rank 3 of 4, z dropped. Location coefficient and Vp diagonal as (Intercept), x, z.
 _MGCV_NEAR_ALIAS = (
     (1.0071311150156979, 8.3063594167458155e-05),
     (0.49569104718142049, 8.3718800662953594e-05),

@@ -1,8 +1,9 @@
 """Literal evidence for the internal Tweedie LSS kernel.
 
-Independent mgcv/CRAN, analytic, and 100-decimal fixtures remain distinct from
-the explicitly labelled frozen characterization below. This module deliberately
-contains no imports from production Tweedie code.
+Independent mgcv, analytic, and 100-decimal fixtures remain distinct from the
+explicitly labelled frozen characterisation below. The mgcv cases are printed
+by ``tests/oracles/tweedie_density_mgcv_reference.R`` (R 4.5.0, mgcv 1.9-5).
+This module deliberately contains no imports from production Tweedie code.
 """
 
 from __future__ import annotations
@@ -13,8 +14,7 @@ from typing import Literal
 WeightSemantics = Literal["prior", "frequency"]
 OracleSource = Literal[
     "direct-mixture-100-digit",
-    "frozen-mgcv-cran-binary64",
-    "mgcv-1.9-3-ldTweedie-binary64",
+    "mgcv-1.9-5-ldTweedie-binary64",
     "analytic-zero-100-digit",
     "direct-recurrence-100-digit",
 ]
@@ -65,17 +65,17 @@ TWEEDIE_LSS_CASES = (
         power=1.05,
         semantics="prior",
         weight=0.4,
-        value=-1.5150198182932293,
-        score=(0.253068578338362, 6.758986238192257, -1.5777870702178323),
+        value=-1.5150198182932257,
+        score=(0.253068578338362, 6.758986238192262, -1.5777870702178802),
         hessian=(
             -0.7105387007192465,
             -0.42178096389727,
-            -0.06639615141557609,
-            -50.78297619194669,
-            -185.28718407733157,
-            3.666978829806396,
+            -0.06639615141557607,
+            -50.78297619194668,
+            -185.28718407733442,
+            3.666978829773143,
         ),
-        source="frozen-mgcv-cran-binary64",
+        source="mgcv-1.9-5-ldTweedie-binary64",
     ),
     TweedieLSSOracleCase(
         id="quarter-power-zero-frequency",
@@ -86,16 +86,16 @@ TWEEDIE_LSS_CASES = (
         semantics="frequency",
         weight=4.0,
         value=-7.574006940638578,
-        score=(-2.2722020821915736, 5.410004957598985, -3.1586835579937844),
+        score=(-2.272202082191573, 5.410004957598985, -3.158683557993784),
         hessian=(
-            0.22722020821915737,
-            1.6230014872796956,
-            2.0819977088572967,
+            0.2272202082191575,
+            1.6230014872796952,
+            2.081997708857296,
             -7.7285785108556935,
-            2.256202541424132,
-            -14.782206836013982,
+            2.2562025414241313,
+            -14.782206836013977,
         ),
-        source="frozen-mgcv-cran-binary64",
+        source="mgcv-1.9-5-ldTweedie-binary64",
     ),
     TweedieLSSOracleCase(
         id="quarter-power-tiny-positive-prior",
@@ -145,17 +145,17 @@ TWEEDIE_LSS_CASES = (
         power=1.49,
         semantics="frequency",
         weight=1.0,
-        value=-0.4861924976282132,
-        score=(0.779987067333203, -1.528285369462547, -0.053466462266084584),
+        value=-0.4861924976282115,
+        score=(0.779987067333203, -1.5282853694625516, -0.05346646226607987),
         hessian=(
             -5.191247259250981,
             -2.5999568911106756,
-            0.0821798396206602,
-            3.964441942847764,
-            -0.002524473782416184,
-            0.034055453298432216,
+            0.08217983962066018,
+            3.9644419428478272,
+            -0.002524473782445469,
+            0.03405545329842141,
         ),
-        source="frozen-mgcv-cran-binary64",
+        source="mgcv-1.9-5-ldTweedie-binary64",
     ),
     TweedieLSSOracleCase(
         id="mid-right-large-positive-prior",
@@ -165,17 +165,17 @@ TWEEDIE_LSS_CASES = (
         power=1.51,
         semantics="prior",
         weight=3.25,
-        value=-6.448153700850504,
-        score=(3.112122167828517, 1.6392073333724384, 3.6472897053085442),
+        value=-6.448153700850497,
+        score=(3.1121221678285167, 1.6392073333724342, 3.6472897053084807),
         hessian=(
-            -2.8683392646819494,
+            -2.868339264681949,
             -1.4146009853765984,
-            -2.1571587061884405,
-            -1.6039343423245545,
-            -2.1779228333857934,
-            -5.953371116653521,
+            -2.157158706188442,
+            -1.6039343423245762,
+            -2.177922833386016,
+            -5.9533711166542105,
         ),
-        source="frozen-mgcv-cran-binary64",
+        source="mgcv-1.9-5-ldTweedie-binary64",
     ),
     TweedieLSSOracleCase(
         id="three-quarter-positive-frequency",
@@ -331,8 +331,8 @@ TWEEDIE_UPPER_POWER_RANGE_SCALAR_DENSITY_ORACLE = TweedieScalarDensityOracle(
     power=1.95,
     semantics="prior",
     weight=1.0,
-    value=-2.220242196662273,
-    source="mgcv-1.9-3-ldTweedie-binary64",
+    value=-2.220242196662272,
+    source="mgcv-1.9-5-ldTweedie-binary64",
     value_atol=2.0e-12,
 )
 

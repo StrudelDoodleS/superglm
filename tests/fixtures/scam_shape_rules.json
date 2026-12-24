@@ -1,7 +1,7 @@
 {
   "r_version": "R version 4.5.0 (2025-04-11)",
   "scam_version": "1.2.23",
-  "mgcv_version": "1.9.3",
+  "mgcv_version": "1.9.5",
   "reference": "Pya, N. and Wood, S. N. (2015), Shape constrained additive models, Statistics and Computing 25, 543-559",
   "micv": {
     "formula": "y ~ s(x, bs=\"micv\", k=10)",

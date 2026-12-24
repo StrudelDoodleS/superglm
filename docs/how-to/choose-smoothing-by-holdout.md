@@ -751,8 +751,9 @@ fit on the same design and penalties. `fit_ncv`'s standard errors are the
 ordinary ones at the chosen smoothing, whereas `mgcv`'s default on single-row
 and row-with-neighbours structures adjusts them for the neighbourhood
 structure, so the two differ there unless `mgcv` is told
-`nei$jackknife = FALSE`. When comparing the two engines directly, compare
-without an offset.
+`nei$jackknife = FALSE`. From `mgcv` 1.9-5, both engines include an offset in
+the held-out predictor; `mgcv` 1.9-3 omits it from its cross-validation score,
+so compare against that version without an offset.
 
 ## References
 

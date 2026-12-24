@@ -4,10 +4,11 @@ v0.28.0 substituted a Gaussian-shaped scale profile
 ``0.5*(n - Mp)*log(Dp)`` for Tweedie inside the REML criterion, charging
 every zero row a ``log(phi)`` the exact compound Poisson-gamma saturated
 likelihood does not contain (a zero row is an atom, phi-free). These tests
-pin the exact Wood Eq. (4) profile against the mgcv 1.9.3 oracle values
-recorded in ``notes/audit/2026-08-20-distribution-estimation/README.md``
-(sections 2.4-2.5); mgcv was run strictly as a black-box oracle on the
-committed fixture CSVs. Every test fails against v0.28.0.
+pin the exact Wood Eq. (4) profile against mgcv reference values printed by
+``tests/oracles/dispersion_mgcv_reference.R`` (R 4.5.0, mgcv 1.9-5) run as a
+black box on the committed fixture CSVs; the cases are documented in
+``notes/audit/2026-08-20-distribution-estimation/README.md`` (sections 2.4-2.5).
+Every test fails against v0.28.0.
 
 Verification is by *equivalence* (shipped criterion vs the exact criterion
 and mgcv's REML answer), not by accuracy against the generating truth.
@@ -27,11 +28,11 @@ from superglm.features.spline import CubicRegressionSpline
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
-# mgcv 1.9.3 gam(y ~ u + s(r, bs="re"), family=Tweedie(p, link="log"),
+# mgcv 1.9-5 gam(y ~ u + s(r, bs="re"), family=Tweedie(p, link="log"),
 # method="REML") on the committed CSVs; tau^2 is the squared s(r) vcomp sd.
-MGCV_IDENT_P15 = {"tau2": 0.06582, "edf_re": 23.4}
-MGCV_FLAT_P15_LOWZERO = {"tau2": 0.00662, "edf_re": 18.2}
-MGCV_FLAT_P18 = {"tau2": 8.99e-4, "edf_re": 0.79}
+MGCV_IDENT_P15 = {"tau2": 0.06581694, "edf_re": 23.38498}
+MGCV_FLAT_P15_LOWZERO = {"tau2": 0.006623895, "edf_re": 18.24211}
+MGCV_FLAT_P18 = {"tau2": 8.985083e-4, "edf_re": 0.784818}
 
 
 def _random_effect_frame(csv_name: str):

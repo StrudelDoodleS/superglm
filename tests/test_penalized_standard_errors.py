@@ -7,7 +7,7 @@ fit determines: every level of a ``RandomEffect``, every coefficient of an ``fs`
 level of a spline by a factor.
 
 Every reference here is built outside the inference path: mgcv's ``Vp`` on superglm's own design
-at pinned smoothing parameters and scale (a fixture, mgcv 1.9-3 run as a black box), the dense
+at pinned smoothing parameters and scale (a fixture, mgcv 1.9-5 run as a black box), the dense
 inverse of ``[1 X]' W [1 X] + S`` formed from the design and the penalty, and the data's null
 space from a dense SVD.  Each test fails on master on the output it names, or is a control that
 says why it must not move.
@@ -485,13 +485,13 @@ def _recorded_separation(case: str):
 def test_a_thin_level_shows_mgcvs_bayesian_standard_errors():
     """A spline by a factor with a thin level: every SE is printed, and is mgcv's ``Vp``.
 
-    The fixture is mgcv 1.9-3 on superglm's own design and penalties at pinned smoothing
+    The fixture is mgcv 1.9-5 on superglm's own design and penalties at pinned smoothing
     parameters and scale (``paraPen``), so both engines solve one penalised problem; it reports
     all 50 coefficients and drops none.  Refit here at those lambdas, the raw standard errors
     are the dense inverse's (condition about 40, so ``kappa u`` ~ 1e-14; rtol 1e-10), and
-    ``SE^2 / phi`` is mgcv's ``Vp / phi`` to 1e-6: the refit's SSP whitening is formed at the
-    pinned lambdas, the export's at REML's start, so its slope columns differ by up to 2e-7,
-    which moves their variances by up to 4e-8.  The data alone leave 18 coefficients open
+    ``SE^2 / phi`` matches mgcv's ``Vp / phi`` to 1e-6 (measured 1.3e-13;
+    ``tests/oracles/penalized_standard_errors_mgcv_reference.py`` exports this same refit's
+    design in the fixture's recorded coordinates).  The data alone leave 18 coefficients open
     (level E's basis functions past its rows, and what they alias), which the SVD of the design
     and the fixture's record of master agree on.  Master blanked those 18 and the ``f[E]`` row.
     """

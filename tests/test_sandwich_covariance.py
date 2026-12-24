@@ -121,8 +121,8 @@ def _sm_glm_cov(
         )
         cov = np.asarray(fit.cov_params(), dtype=np.float64)
     elif cov_type == "HC1":
-        # statsmodels 0.14 GLMResults lacks cov_HC1 and falls back to cov_white_simple(use_correction=False);
-        # invoke statsmodels' own cov_white_simple(..., use_correction=True) for true HC1.
+        # statsmodels 0.15 GLMResults lacks cov_HC1 and falls back to
+        # cov_white_simple(use_correction=False); call it with use_correction=True for HC1.
         fit = glm.fit(tol=1e-14, maxiter=200, cov_type="HC0")
         cov = np.asarray(sw.cov_white_simple(fit, use_correction=True), dtype=np.float64)
     else:
@@ -267,7 +267,7 @@ class TestLifecycleAndContract:
 
 class TestStatsmodelsParity:
     def test_scope_probe_gaussian_offset_and_clusters(self):
-        """Matches SCOPE.md probe fixture (HC0=0.155085, CR0=0.175914) and statsmodels 0.14.6."""
+        """Matches SCOPE.md probe fixture (HC0=0.155085, CR0=0.175914) and statsmodels 0.15.0."""
         rng = np.random.default_rng(7)
         n = 120
         x = rng.normal(size=n)
@@ -645,9 +645,11 @@ class TestPenalizedAndREMLReferences:
 
 class TestMgcvBlackBoxParity:
     def test_mgcv_black_box_fixed_penalty_raw_and_centered_figures(self):
-        """Reproduce SCOPE.md's mgcv 1.9-3 black-box figures on the exact same basis & penalty.
+        """Match mgcv 1.9-5's raw and centred sandwich SEs on the same basis and penalty.
 
-        mgcv is GPL: invoked strictly as an external black-box Rscript command.
+        Checks the live R output against SCOPE.md's recorded figures and compares
+        SuperGLM's fitted-value sandwich SEs against mgcv. mgcv is GPL: invoked
+        strictly as an external black-box Rscript command.
         """
         _require_r_mgcv()
 

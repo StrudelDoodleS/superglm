@@ -1,4 +1,4 @@
-"""Pinned clean-room parity against mgcv 1.9-4 ``bs="sz"``."""
+"""Pinned clean-room parity against mgcv 1.9-5 ``bs="sz"``."""
 
 from __future__ import annotations
 
@@ -32,8 +32,8 @@ def test_sz_reference_fixture_is_versioned_and_has_shared_geometry(
     metadata = mgcv_sz_fixture["metadata"]
     construction = mgcv_sz_fixture["construction"]
 
-    assert metadata["r_version"] == "R version 4.5.3 (2026-03-11)"
-    assert metadata["mgcv_version"] == "1.9.4"
+    assert metadata["r_version"] == "R version 4.5.0 (2025-04-11)"
+    assert metadata["mgcv_version"] == "1.9.5"
     assert metadata["seed"] == 20260725
     assert metadata["sz_term"] == ('s(x, f, bs="sz", k=6, xt=list(bs="ps"), m=2, id=1)')
     assert construction["design_dim"] == [48, 18]
