@@ -1911,15 +1911,17 @@ def test_a_random_effect_beside_curves_needs_a_narrow_border(n, size, levels, bi
     assert decision.group_name == ("level0" if structured else "border")
 
 
+@pytest.mark.pins_behaviour
 def test_a_random_effect_declined_by_size_costs_no_look_at_the_penalty(monkeypatch):
-    """Check that a small random effect beside curves skips its penalty-override check.
+    """Pins that solver choice skips the penalty block of a small random effect beside curves.
 
     Calls ``resolve_structured_backend`` under ``auto`` with ``S_override`` and
-    verifies that the decision keeps the dense solver while checking only the
-    ``FactorSmooth`` candidate's penalty block (``read == ["factor_smooth"]``),
-    not the declined random effect's.  Mutations: removing the early return in
-    ``_resolve_candidate`` so the random effect's block is checked too, or
-    applying the early return to the ``FactorSmooth`` candidate as well.
+    verifies that the decision keeps the dense solver while reading only the
+    ``FactorSmooth`` candidate's penalty block (``read == ["factor_smooth"]``):
+    the size rule declines the small random-effect candidate before its penalty
+    is read.  Mutations: removing the early return in ``_resolve_candidate`` so
+    the random effect's block is checked too, or applying the early return to
+    the ``FactorSmooth`` candidate as well.
     """
     read = []
     original = selection._structured_override_incompatibility
