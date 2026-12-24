@@ -314,14 +314,12 @@ def test_scores_of_rows_inside_the_clip_are_the_same_bit_for_bit(rows):
     np.testing.assert_allclose(table["delta_deviance"].to_numpy(), [dropped - deviance], rtol=1e-12)
 
 
-@pytest.mark.pins_behaviour
-def test_a_fit_that_never_moved_keeps_its_own_figures_on_its_own_rows():
-    """Pins: ``metrics()`` on the rows of a fit that holds none against its outcome is the fit's.
+def test_a_fit_with_every_row_in_a_tail_reads_its_deviance_from_the_likelihood():
+    """A logit fit with every row past the mean floor on its outcome's side uses exact deviance.
 
-    Every row sits past the mean floor on the side of its response, so the
-    fit stays on the clipped rows (#734) and its deviance is the clipped
-    one, ``2e-7`` a row.  ``metrics()`` reads those rows as the fit does, on
-    the fitted frame and on a copy of it.
+    Because a logit fit reads every held row from the likelihood, each row contributes about
+    ``2 e^-|eta|`` rather than the clipped ``2e-7`` that unfixed code produced.  ``metrics()``
+    matches ``model.result.deviance`` on both the fitted frame and a copy of it.
     """
     offset = np.tile([-19.0, 19.0, -35.0, 35.0], 10)
     y, frame = (offset > 0.0).astype(float), pd.DataFrame(index=range(40))
@@ -332,7 +330,8 @@ def test_a_fit_that_never_moved_keeps_its_own_figures_on_its_own_rows():
         for rows_ in (frame, frame.copy()):
             deviance = model.metrics(rows_, y, offset=offset).deviance
             np.testing.assert_allclose(deviance, model.result.deviance, rtol=1e-12)
-    np.testing.assert_allclose(model.result.deviance, 40 * 2e-7, rtol=1e-6)
+    exact = 2.0 * np.sum(np.log1p(np.exp(-np.abs(offset + model.result.intercept))))
+    np.testing.assert_allclose(model.result.deviance, exact, rtol=1e-9)
 
 
 # ── rows whose loss, or whose weight, leaves the ordinary range ─────
@@ -617,20 +616,21 @@ def test_tail_cooks_distance_can_weight_a_cloglog_score_that_overflows():
     np.testing.assert_allclose(metrics.cooks_distance[0], expected, rtol=rtol, atol=0.0)
 
 
-@pytest.mark.pins_behaviour
-def test_drop1_of_a_fit_that_kept_no_state_reads_the_fits_own_deviance():
-    """Pins: ``drop1`` under weights of ``2^-600`` re-forms the fit's deviance without its state.
+@pytest.mark.parametrize("held_against", [False, True], ids=["all_agree", "one_held_against"])
+def test_drop1_reads_the_fits_own_deviance_with_or_without_its_state(held_against):
+    """``drop1`` under ``2^-600`` weights reproduces the fit's deviance with or without saved state.
 
-    The rows past the clip all agree with their outcomes, so the fit reads
-    them at the clip (#734).  A fit that kept no fitted mean has its deviance
-    re-formed from a prediction, and ``predict`` now returns those rows' own
-    probabilities, 2e-7 of deviance a row below the fit's: the re-formed
-    deviance reads them as the fit does, and equals the one from its state.
+    With ``weight_exponent`` active, ``drop1`` re-forms the full deviance rather than copying
+    ``result.deviance``. Held rows are scored from the likelihood just as the fit scored them,
+    whether or not ``retain_fit_state`` kept the clipped fitted means (unfixed code read the kept
+    clipped means and undercounted the held-against case at 44.69 instead of 58.85 before the
+    ``2^-600`` weight factor).
     """
     n = 30
     offset = np.where(np.arange(n) % 2 == 0, -30.0, 30.0)
     y = (offset > 0.0).astype(float)
     y[:6], offset[:6] = [0.0, 1.0, 0.0, 1.0, 1.0, 0.0], 0.0
+    y[8] = 1.0 if held_against else y[8]
     weights, frame = np.full(n, 2.0**-600), pd.DataFrame({"x": np.linspace(-1.0, 1.0, n)})
     tables = []
     for retain in (True, False):
@@ -640,5 +640,6 @@ def test_drop1_of_a_fit_that_kept_no_state_reads_the_fits_own_deviance():
             model.fit(frame, y, sample_weight=weights, offset=offset)
             table = model.drop1(frame, y, sample_weight=weights, offset=offset)
         assert model.result.weight_exponent  # the control: drop1 re-forms the deviance
+        np.testing.assert_allclose(table["deviance_full"], model.result.deviance, rtol=1e-9)
         tables.append(table[["deviance_full", "deviance_reduced"]].to_numpy())
     np.testing.assert_allclose(tables[1], tables[0], rtol=1e-12)

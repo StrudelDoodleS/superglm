@@ -37,10 +37,16 @@ Held out, offset + smooth of it: 0 of 9 bands outside; free slope 1.01 ± 0.02 (
   12.00-12.00 months: rows  33,791  A/E 0.967  (0.906-1.031)  inside
 
 held-out Poisson deviance change per policy-year: -0.0048 ± 0.0006
-  fix's factor at  0.1 months: 0.146 (the offset alone: 0.008)
-  fix's factor at  1.0 months: 0.168 (the offset alone: 0.083)
-  fix's factor at  3.0 months: 0.418 (the offset alone: 0.250)
-  fix's factor at  6.0 months: 0.702 (the offset alone: 0.500)
+
+held out, claims over the full-year prediction times the time on cover (33,791 policies, 24.9%, ran the full year)
+             offset only, every policy: 0.989 ± 0.014
+             offset only,  a full year: 0.830 ± 0.019
+   offset + smooth of it, every policy: 1.205 ± 0.017
+   offset + smooth of it,  a full year: 0.967 ± 0.022
+  with the smooth, factor at  0.1 months: 0.146 (the offset alone: 0.008)
+  with the smooth, factor at  1.0 months: 0.168 (the offset alone: 0.083)
+  with the smooth, factor at  3.0 months: 0.418 (the offset alone: 0.250)
+  with the smooth, factor at  6.0 months: 0.702 (the offset alone: 0.500)
 
 figure offset_check.png: size=1650x630
   ring 1 (problem): cx=309 cy=159 rx=28 ry=75 r=0 bx=251 by=159

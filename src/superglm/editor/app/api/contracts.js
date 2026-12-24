@@ -227,7 +227,8 @@
  * @property {boolean} available whether the Knots tool works on the term
  * @property {string|null} reason why it does not, for the tool's popover
  * @property {number[]|null} positions the interior knots in force, ascending
- * @property {number|null} count
+ * @property {number|null} count the count a rule was asked for, or the number
+ *   of stated knots; can exceed ``positions``, which leave out a knot on an end
  * @property {KnotStrategy|null} strategy
  * @property {number|null} alpha the tempered quantiles' power
  * @property {boolean} from_editor the knots in force were set in the editor
@@ -298,7 +299,7 @@
  * The knots a waiting change leaves on a term, in chart x, ascending.
  * @typedef {Object} PendingKnots
  * @property {number[]} positions
- * @property {number} count
+ * @property {number} count as `TermKnots.count` (can exceed `positions`)
  * @property {KnotStrategy} strategy
  * @property {number|null} alpha
  * @property {boolean} from_editor the knots it leaves were set in the editor, as

@@ -53,6 +53,12 @@ def offset_smooth(k: int | None = None, **spline_options: Any):
     Wood 2011): REML can shrink the term to nothing, which is the offset as
     declared, or to a straight line, which frees the offset's slope.
 
+    Use this term only when the offset is known at the moment of prediction.
+    A prediction then reads the offset as something known about the row, so
+    asked for a full year it answers for rows that ran a full year. Where
+    cover can end early and a full-year prediction is wanted, leave this term
+    out and keep the plain offset.
+
     Fit and predict with ``offset=`` exactly as before; nothing else is
     passed. A model holding this term refuses a fit or prediction without an
     offset.

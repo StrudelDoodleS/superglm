@@ -1496,7 +1496,12 @@ class SuperLSS:
         *,
         offsets: Mapping[str, NDArray] | None = None,
     ) -> NDArray[np.float64]:
-        """Return ``P(Y <= y)`` per row; ``y`` is a scalar or one value per row."""
+        """Return ``P(Y <= y)`` per row; ``y`` is a scalar or one value per row.
+
+        Rows whose linear predictor leaves a link's declared domain, or whose
+        predicted parameters define no distribution, return ``NaN`` with a
+        warning.
+        """
         return self._require_fitted().predict_cdf(X, y, offsets=offsets)
 
     def predict_pdf(
@@ -1512,8 +1517,9 @@ class SuperLSS:
         per row), matching the law reported by :meth:`predict_cdf` regardless of
         any weights, truncation or censoring used at fit time. Amounts outside
         the family's response support (including ``+inf`` and ``-inf``) return
-        ``0.0``; rows whose linear predictor leaves a link's declared domain
-        return ``NaN`` with a warning. Experimental: its name, arguments and
+        ``0.0``; rows whose linear predictor leaves a link's declared domain,
+        or whose predicted parameters define no distribution, return ``NaN``
+        with a warning. Experimental: its name, arguments and
         return layout may change in a minor release without a deprecation
         period; its numbers are tested like the rest of superglm.
 
@@ -1564,8 +1570,9 @@ class SuperLSS:
         it does, under each row's unit-weight parent law, for a finite scalar
         or per-row ``v``. At or below the lower end of the response support the
         result is the row's mean minus ``v``; where the row's mean is infinite
-        (as :meth:`predict` reports), the result is ``inf``; rows outside a
-        link's declared domain return ``NaN`` with a warning. Experimental: its
+        (as :meth:`predict` reports), the result is ``inf``; rows whose linear
+        predictor leaves a link's declared domain, or whose predicted parameters
+        define no distribution, return ``NaN`` with a warning. Experimental: its
         name, arguments and return layout may change in a minor release without
         a deprecation period; its numbers are tested like the rest of superglm.
 
@@ -1615,7 +1622,12 @@ class SuperLSS:
         *,
         offsets: Mapping[str, NDArray] | None = None,
     ) -> NDArray[np.float64]:
-        """Return the ``p``-quantile per row; ``p`` is a scalar or one value per row in (0, 1)."""
+        """Return the ``p``-quantile per row; ``p`` is a scalar or one value per row in (0, 1).
+
+        Rows whose linear predictor leaves a link's declared domain, or whose
+        predicted parameters define no distribution, return ``NaN`` with a
+        warning.
+        """
         return self._require_fitted().predict_quantile(X, p, offsets=offsets)
 
     def training_telemetry(self) -> SuperLSSTrainingTelemetry:

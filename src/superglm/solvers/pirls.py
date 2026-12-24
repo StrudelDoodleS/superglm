@@ -52,6 +52,8 @@ from superglm.solvers.clip_rows import (
     likelihood_deviance,
     likelihood_working_rows,
     note_held_against,
+    note_solve,
+    published_rows,
 )
 from superglm.solvers.dispersion import pearson_dispersion_denominator
 from superglm.solvers.irls_state import (
@@ -65,6 +67,7 @@ from superglm.solvers.irls_state import (
     _select_irls_trial,
     _stable_penalized_deviance_delta,
     boundary_disclosure_detail,
+    damped_newton_step,
     interior_start,
     interior_start_intercept,
     mean_space_boundary_rows,
@@ -374,13 +377,14 @@ class PIRLSResult:
     # binomial row (``clip_rows.ClipRows``): under ``"likelihood"`` its
     # deviance and working rows are the likelihood's own on every held row, so
     # a criterion read at it takes its likelihood term from ``deviance``.
+    # A logit result says ``"working"`` when it holds no positive-weight row.
     clip_rows: str = "working"
     # Positive-weight rows the returned state holds against their outcome;
     # nonzero only with ``termination_reason == "clip_held"``.
     clip_held_rows: int = 0
-    # Float64 holds none of the likelihood's information on any row of the
-    # returned state (``clip_rows.information_underflowed``): the data identify
-    # no coefficient there, so no reader shows a standard error
+    # The returned state's total Fisher information is too small for float64 to
+    # invert (``clip_rows.information_underflowed``): the data identify no
+    # coefficient there, so no reader shows a standard error
     # (``state_ops.standard_error_mask``), and the returned geometry is the
     # clipped rows'.
     information_underflowed: bool = False
@@ -994,6 +998,7 @@ def _composite_kkt_violation(
             W,
             z,
             observed=True,
+            settles=True,
         )
         origin = state.eta_unclipped
     working_residual = z - origin
@@ -1374,12 +1379,14 @@ def _fit_pirls_inner(
         return 2.0 * float(penalty.eval(values, groups))
 
     # Which rows the fit reads where the working clip holds a binomial row
-    # (``solvers.clip_rows``).  It starts on the solver's clipped rows; an outer
-    # iteration that would converge on a row held against its outcome moves it
-    # to the likelihood's, one way, and the iterations left solve those: every
-    # held row's deviance, working weight and response are then the
-    # likelihood's in its unclipped predictor, here and in the KKT test.
+    # (``solvers.clip_rows``).  A logit fit starts on the likelihood's rows
+    # (``note_solve``).  Probit and cloglog start on the solver's clipped rows,
+    # and an outer iteration that would converge on a row held against its
+    # outcome moves them to the likelihood's, one way, so the iterations left
+    # solve those: every held row's deviance, working weight and response are
+    # then the likelihood's in its unclipped predictor, here and in the KKT test.
     clip_rows = ClipRows()
+    note_solve(clip_rows, family, link)
 
     def likelihood_state_deviance(state: _IRLSState) -> float:
         return likelihood_deviance(
@@ -1559,7 +1566,17 @@ def _fit_pirls_inner(
             # zero on a row held against its outcome, where the block updates
             # would contract at the rate that mismatch sets.
             W, z = likelihood_working_rows(
-                family, link, y, weights, eta_unclipped, eta, mu, W, z, observed=True
+                family,
+                link,
+                y,
+                weights,
+                eta_unclipped,
+                eta,
+                mu,
+                W,
+                z,
+                observed=True,
+                settles=True,
             )
 
         # A dense group is updated in coordinates centred about its exact pair
@@ -1854,6 +1871,18 @@ def _fit_pirls_inner(
             # each active domain is convex: halving from a state inside it stays inside
             invalid_state=_pirls_invalid_state if active_guards else None,
             first_halving=_pirls_first_halving if mean_space_active else None,
+            # The bound also covers the composite step (Sun & Tran-Dinh 2019, section 5,
+            # proximal Newton): the selection penalty is convex, so taking a fraction of the
+            # step preserves at least that fraction of the penalty's decrease. Passed only
+            # for a canonical pair, because this proximal BCD route uses Fisher working rows.
+            damped_step=damped_newton_step(
+                pair.newton_self_concordance if pair.fisher_equals_observed else None,
+                weights,
+                W,
+                committed,
+                proposal,
+                lambda move: np.zeros_like(move) if S is None else S @ move,
+            ),
         )
         retained = committed if decision.step_rejected else trial_cache[decision.alpha]
         representability_guard_rejected = bool(
@@ -2054,7 +2083,11 @@ def _fit_pirls_inner(
             )
 
         # Warn on extreme working weight range (helps diagnose bad data)
-        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(W)
+        # A logit fit measures the range and ratio on the guarded rows, as
+        # irls_direct does (``_IRLSDirectFit._working``): the separation
+        # backstop's bar was set on them, not on likelihood or settled weights.
+        rated_weights = working_rows.weights if pair.starts_on_tail_rows else W
+        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(rated_weights)
         if w_ratio > 1e12:
             logger.debug(
                 f"PIRLS outer={outer + 1}: extreme W ratio {w_ratio:.1e} "
@@ -2471,7 +2504,9 @@ def _fit_pirls_inner(
             if termination_reason in ("mean_space_boundary", "clip_held")
             else None
         ),
-        clip_rows=clip_rows.state,
+        clip_rows=published_rows(
+            clip_rows, family, link, weights, eta_new_unclipped, eta_new, mu_new
+        ),
         clip_held_rows=clip_held_rows if termination_reason == "clip_held" else 0,
         information_underflowed=information_underflowed,
         separation_message=separation_message,

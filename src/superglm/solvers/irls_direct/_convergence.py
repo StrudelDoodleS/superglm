@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from superglm.solvers.irls_direct._search import newton_model_decrease
-from superglm.solvers.irls_state import _irls_objective_relative_change
+from superglm.solvers.irls_state import _irls_objective_relative_change, newton_model_decrease
 from superglm.solvers.mode_score import has_stagnated, rate_exhausts_budget, stagnation_window
 
 if TYPE_CHECKING:
@@ -18,21 +17,23 @@ if TYPE_CHECKING:
 
 
 def _change_stop_uncertified(fit: _IRLSDirectFit) -> bool:
-    """Whether a change stop on a damped, domain-truncated, or guard-pinned step still predicts decrease.
+    """Return whether a damped, domain-truncated, or guard-pinned step still predicts decrease.
 
-    Checked on Newton fits of NB2/log, probit and cloglog
+    Checked on observed-Newton fits of NB2/log, probit and cloglog
     (``_IRLSDirectCurvaturePolicy.guards_held_rows``) when not under ``fit.clip``,
-    and on any iteration where domain/mean-space rejection forced step-halving
-    (``fit.domain_guard_rejected`` with ``alpha < 1``).
+    on any damped step (``alpha != 1``) of a pair that declares ``newton_self_concordance``,
+    and on any iteration where domain or mean-space rejection forced step-halving
+    (``fit.domain_guard_rejected`` with ``alpha != 1``).
     """
     domain_rejected = bool(getattr(fit, "domain_guard_rejected", False))
     newton_guarded = bool(
         fit.curvature.observed and fit.curvature.guards_held_rows and fit.clip is None
     )
-    if not (newton_guarded or domain_rejected):
+    damped = fit.decision.alpha != 1.0
+    self_concordant = fit.curvature.newton_self_concordance is not None
+    if not (newton_guarded or domain_rejected or (damped and self_concordant)):
         return False
     retained, committed, proposal = fit.retained, fit.committed, fit.proposal_state
-    damped = fit.decision.alpha != 1.0
     if not damped:
         if not newton_guarded or not np.any(
             (retained.eta_unclipped != retained.eta) & (fit.weights > 0.0)
@@ -47,7 +48,7 @@ def _change_stop_uncertified(fit: _IRLSDirectFit) -> bool:
     # predicted decrease is half the squared Newton decrement, and a stop needs it
     # below the tolerance as the change is (Boyd & Vandenberghe 2004, Convex
     # Optimization, section 9.5.1).
-    model = newton_model_decrease(fit, committed, proposal)
+    model = newton_model_decrease(fit.W, committed, proposal, fit.penalty_matvec)
     objective = (
         committed.deviance if committed.penalized_deviance is None else committed.penalized_deviance
     )
@@ -71,6 +72,21 @@ def _change_stop_uncertified(fit: _IRLSDirectFit) -> bool:
         if not max(beta_move, intercept_move) < fit.tol:
             return True
     return False
+
+
+def _objective_vanished(fit: _IRLSDirectFit) -> bool:
+    """Return whether the penalised objective has fallen to float64 eps on the data's scale.
+
+    True when the penalised objective (the deviance when unpenalised) is at
+    most ``eps`` and also at most ``eps`` times the total prior weight.  The
+    weight check guards against tiny prior weights whose deviance starts below
+    ``eps`` without separation.
+    """
+    retained, eps = fit.retained, float(np.finfo(np.float64).eps)
+    objective = (
+        retained.deviance if retained.penalized_deviance is None else retained.penalized_deviance
+    )
+    return objective <= eps and objective <= eps * float(np.sum(fit.weights))
 
 
 class _IRLSDirectConvergence:
@@ -270,6 +286,22 @@ class _IRLSDirectConvergence:
         if step_rejected:
             # a rejected step never stops the fit
             converged_this_iter = False
+        if (
+            fit.pair.starts_on_tail_rows
+            and convergence in ("coefficients", "mode_score")
+            and not converged_this_iter
+            and _objective_vanished(fit)
+        ):
+            # Under perfect separation there is no finite maximum. Once the
+            # penalised objective is at or below eps times the smaller of 1 and
+            # the total prior weight, any further drop is at most its own value,
+            # at the rounding floor of that scale, while each step still moves
+            # the coefficients. A ``coefficients`` solve ends converged (unless
+            # the step was rejected); a ``mode_score`` solve ends
+            # ``score_stagnated`` so the search sees its mode has no
+            # certificate.
+            converged_this_iter = convergence == "coefficients" and not step_rejected
+            score_stagnated = convergence == "mode_score"
         fit.dev_rel_change, fit.coef_change = dev_rel_change, coef_change
         fit.convergence_value, fit.converged_this_iter = convergence_value, converged_this_iter
         fit.score_stagnated, self.last_mode_residual = score_stagnated, _last_mode_residual

@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from superglm import Spline
+from superglm import Spline, SuperLSS
 from superglm.distributional import GammaLS, Predictor
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
@@ -311,3 +311,52 @@ def test_location_form_matches_gamlss_gg_at_a_parametric_specification():
     )
     reference_loglik = float(reference["loglik"][0])  # jsonlite wraps scalars in arrays
     assert abs(ours_loglik - reference_loglik) <= 1e-7 * (1 + abs(reference_loglik))
+
+
+def test_a_row_with_no_law_reads_nan_and_leaves_the_others_their_answers(monkeypatch):
+    """Rows without a generalised gamma distribution read NaN while valid rows keep their values.
+
+    In the mean parametrisation, a row with negative shape and ``scale * |shape| >= 1`` has no
+    distribution. Each distribution reader returns NaN for that row with one warning naming its
+    position, matches the family's direct evaluation on the remaining rows, and reports a
+    missing amount by its index in the caller's table. Mutation: dropping ``has_law`` raises
+    for the whole table.
+    """
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({"x": rng.uniform(size=200)})
+    family = GeneralizedGammaLSS()
+    model = SuperLSS(family, family.mean("x"), family.scale(), family.shape())
+    model.fit(frame, rng.gamma(4.0, 0.25, 200))
+    theta = np.array([[1000.0, 0.6, 0.5], [1270.0, 0.66, -2.04], [900.0, 0.3, -1.0]])
+    monkeypatch.setattr(
+        type(model._require_fitted()),
+        "_predicted_parameters",
+        lambda self, X, offsets=None: (theta, np.zeros(theta.shape, dtype=bool)),
+    )
+    rows, kept = frame.iloc[:3], [0, 2]
+    amounts = np.array([800.0, 1200.0, 950.0])
+    readers = {
+        "predict_quantile": (0.9, lambda at: family.quantile(np.full(2, 0.9), theta[kept])),
+        "predict_cdf": (amounts, lambda at: family.cdf(at, theta[kept])),
+        "predict_mean_excess": (amounts, lambda at: family.mean_excess(at, theta[kept])),
+        "predict_pdf": (amounts, None),
+    }
+    for name, (at, alone) in readers.items():
+        with pytest.warns(UserWarning, match=r"1 of 3 rows .*\(row positions 1\)") as caught:
+            values = getattr(model, name)(rows, at)
+        assert sum("row positions" in str(w.message) for w in caught) == 1, name
+        assert np.isnan(values[1]) and np.all(np.isfinite(values[kept])), name
+        if alone is not None:
+            np.testing.assert_allclose(values[kept], alone(amounts[kept]), rtol=1e-14)
+    # a value the caller must correct is refused on every row, those without a distribution too
+    for row in (1, 2):
+        faulty = amounts.copy()
+        faulty[row] = np.nan
+        with pytest.raises(ValueError, match="finite"):
+            model.predict_cdf(rows, faulty)
+        for name in ("predict_pdf", "predict_mean_excess"):
+            with pytest.raises(ValueError, match=rf"rows \[?{row}"):
+                getattr(model, name)(rows, faulty)
+    theta = theta[[1, 1, 1]]
+    with pytest.raises(ValueError, match="between 0 and 1|\\(0, 1\\)"):
+        model.predict_quantile(rows, 1.5)

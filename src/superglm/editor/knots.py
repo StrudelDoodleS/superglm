@@ -183,7 +183,8 @@ def knots_payload(session, name: str, term: EditableTerm) -> dict[str, Any]:
         "available": True,
         "reason": None,
         "positions": [float(v) for v in axis.to_chart(knots)],
-        "count": int(knots.size),
+        # Count asked of the rule; a natural cubic drops end knots, so positions can hold fewer.
+        "count": int(fitted.n_knots),
         "strategy": _strategy(fitted),
         "alpha": float(fitted.knot_alpha),
         "from_editor": bool(getattr(source_spline(spec), EDITOR_KNOTS_ATTRIBUTE, False)),
@@ -312,12 +313,11 @@ def knots_feature_spec(
     else:
         basis.__dict__.pop(EDITOR_KNOTS_ATTRIBUTE, None)
     replacement = _hosted(spec, basis, column_of(model, name), X) if ordered else basis
-    placed, strategy = _placed_knots(model, name, replacement, X, sample_weight)
+    placed, strategy, count = _placed_knots(model, name, replacement, X, sample_weight)
     if form == "rule" and params["strategy"] != "uniform" and strategy == "uniform":
         raise EditorValueError(
-            _collapsed(model, name, spec, source, params, X, sample_weight, placed.size)
+            _collapsed(model, name, spec, source, params, X, sample_weight, count)
         )
-    count = int(placed.size)
     alpha = float(basis.knot_alpha)
     if form == "rule":
         label = f"{count} knots, {_RULE_TEXT[strategy]}"
@@ -619,17 +619,20 @@ def _hosted(spec: OrderedCategorical, basis, column: str, X) -> OrderedCategoric
 
 def _placed_knots(
     model, name: str, replacement, X, sample_weight, *, raw: bool = False
-) -> tuple[NDArray, str]:
-    """The interior knots ``replacement`` takes on the refit's data, and the rule that placed them.
+) -> tuple[NDArray, str, int]:
+    """The interior knots ``replacement`` takes on the refit's data, their rule and their count.
 
     The knots are on the spline's own axis; the rule is ``"explicit"`` for
     stated knots, and ``"uniform"`` where a quantile rule fell back to it.
+    For a rule, the count is what it was asked for, which exceeds the number
+    of knots where a natural cubic curve leaves out one that falls on an end.
 
     Placing them is the fit's first step, so a placement the library refuses,
     such as a knot against a shaped range's edge, is refused here.
     """
     built = _placed_spline(model, name, replacement, X, sample_weight, raw=raw)
-    return np.asarray(built.fitted_base_knots, dtype=np.float64), _strategy(built)
+    knots = np.asarray(built.fitted_base_knots, dtype=np.float64)
+    return knots, _strategy(built), int(built.n_knots)
 
 
 def placed_geometry(model, name: str, spline: _SplineBase, X, sample_weight):

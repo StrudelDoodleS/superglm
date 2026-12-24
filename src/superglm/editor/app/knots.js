@@ -33,7 +33,7 @@ import { fmt } from "./format.js";
  * else those in force.
  * @typedef {object} ShownKnots
  * @property {number[]} positions ascending
- * @property {number} count
+ * @property {number} count as ``TermKnots.count`` (can exceed ``positions``)
  * @property {KnotStrategy} strategy
  * @property {number|null} alpha
  * @property {boolean} waiting
@@ -355,7 +355,7 @@ export function shownKnots(term) {
   if (waiting && Array.isArray(waiting.positions)) {
     return {
       positions: [...waiting.positions].sort((left, right) => left - right),
-      count: waiting.positions.length,
+      count: waiting.count,
       strategy: waiting.strategy,
       alpha: waiting.alpha ?? null,
       waiting: true,
@@ -365,7 +365,7 @@ export function shownKnots(term) {
   if (!knots || !Array.isArray(knots.positions)) return null;
   return {
     positions: [...knots.positions].sort((left, right) => left - right),
-    count: knots.positions.length,
+    count: knots.count ?? knots.positions.length,
     strategy: knots.strategy ?? "explicit",
     alpha: knots.alpha ?? null,
     waiting: false,

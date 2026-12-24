@@ -16,11 +16,14 @@ from superglm.solvers.clip_rows import (
     likelihood_deviance,
     likelihood_working_rows,
     note_held_against,
+    note_solve,
+    published_rows,
     tail_working_rows,
 )
 from superglm.solvers.irls_state import _irls_objective_relative_change
 
 if TYPE_CHECKING:
+    from superglm.solvers.clip_rows import ClipRowsState
     from superglm.solvers.irls_direct._fit import _IRLSDirectFit
     from superglm.solvers.irls_state import _IRLSState
     from superglm.solvers.pirls import TerminationReason
@@ -76,12 +79,12 @@ class _IRLSDirectClipOverlay:
 
     Held (``clip``) when the clip can hold a row against its outcome
     (``FamilyLinkPair.clip_can_hold_against``), else ``None``; it keeps no reference to the fit.
-    While ``ClipRows`` is ``working`` it does nothing until the loop ends, so a fit ending
-    clear of such rows is the solver's own bit for bit; ``moves_to_likelihood`` then moves
-    it to ``likelihood`` to carry on, or ends it ``clip_held``.
-    Under ``likelihood`` held rows read the likelihood in their unclipped predictor
-    (``clip_rows.tail_rows``): ``deviance`` (merit, stop, published) and ``patched``
-    (working weight and response); rows inside the guard keep the solver's arithmetic.
+    A logit fit moves to ``likelihood`` in ``__init__`` (``note_solve``) and runs on it from the
+    first iteration.  Probit, cloglog and other links start on ``working``, where the overlay does
+    nothing until the loop ends so a clear fit is the solver's own bit for bit;
+    ``moves_to_likelihood`` then moves to ``likelihood`` to carry on, or ends ``clip_held``.
+    Under ``likelihood``, held rows read ``clip_rows.tail_rows`` in their unclipped predictor
+    (``deviance`` and ``patched``), while rows inside the guard keep the solver's arithmetic.
     """
 
     # ``moves_to_likelihood`` counts rows held against their outcome, once.  With any, or
@@ -89,21 +92,41 @@ class _IRLSDirectClipOverlay:
     # (``_flat_scores_matter``), a pair declaring tail rows moves to ``likelihood``; one
     # declaring none, or past float64, ends ``clip_held``.
 
-    __slots__ = ("rows", "declared", "held_against", "unfinished", "information_underflowed")
+    __slots__ = (
+        "rows",
+        "declared",
+        "settles",
+        "held_against",
+        "unfinished",
+        "information_underflowed",
+    )
 
-    def __init__(self, family: object, link: object, shared: ClipRows | None) -> None:
+    def __init__(
+        self, family: object, link: object, shared: ClipRows | None, convergence: str
+    ) -> None:
         self.rows = ClipRows() if shared is None else shared
+        # A smoothing search reads half log|H| at the mode, which a settled row's
+        # predictor still moves by about a half per unit; its solves (``shared``
+        # rows or the ``mode_score`` stop) therefore keep every row's exact score.
+        self.settles = shared is None and convergence != "mode_score"
+        note_solve(self.rows, family, link)
         self.declared = pair_of(family, link).tail_rows
         # rows held against their outcome at the state the working rows' loop ended on
         self.held_against = 0
         # the move to the likelihood's rows came with no iteration left to solve them
         self.unfinished = False
-        # float64 holds none of the likelihood's information on the returned rows (``exported``)
+        # the returned rows' total information is too small for float64 to invert (``exported``)
         self.information_underflowed = False
 
     @property
     def likelihood(self) -> bool:
         return self.rows.state == "likelihood"
+
+    def published(self, fit: _IRLSDirectFit) -> ClipRowsState:
+        """Return the label of the returned state (``clip_rows.published_rows``)."""
+        return published_rows(
+            self.rows, fit.family, fit.link, fit.weights, fit.eta_unclipped, fit.eta, fit.mu
+        )
 
     def deviance(self, fit: _IRLSDirectFit, state: _IRLSState) -> float:
         """A state's deviance with every held row's term read from the likelihood."""
@@ -132,7 +155,9 @@ class _IRLSDirectClipOverlay:
 
         A held row's response is about its unclipped predictor
         (``clip_rows.tail_working_rows``), which is every other row's own, so
-        ``weights * (response - eta_unclipped)`` is the likelihood's score.
+        ``weights * (response - eta_unclipped)`` is the likelihood's score,
+        except on settled rows and where total information underflowed, whose
+        response is their own predictor.
         """
         weights, response = likelihood_working_rows(
             fit.family,
@@ -145,6 +170,7 @@ class _IRLSDirectClipOverlay:
             rows.weights,
             rows.response,
             observed=observed,
+            settles=self.settles,
         )
         if weights is rows.weights:
             return rows
@@ -160,9 +186,9 @@ class _IRLSDirectClipOverlay:
     ) -> CoefficientWorkingRows:
         """``rows`` as the fit returns them: every held row's weight its Fisher information alone.
 
-        Where float64 holds none of that information on any row
-        (``clip_rows.exported_working_rows``), ``rows`` as they are, and
-        ``information_underflowed`` says so.
+        Where the rows' total information is too small for float64 to invert
+        (``clip_rows.exported_working_rows``), ``rows`` come back as they are,
+        and ``information_underflowed`` says so.
         """
         weights, response, self.information_underflowed = exported_working_rows(
             fit.family,

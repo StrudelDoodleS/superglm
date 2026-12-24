@@ -226,20 +226,21 @@ def test_the_mode_weak_tests_skip_a_far_zero_weight_row():
 
 
 def test_the_score_stop_publishes_the_criterion_at_the_mode():
-    """Section 3.8 for canonical links; T3 row "deviance stop for Fisher REML fits".
+    """The score stop certifies the mode and publishes the same REML criterion from either start.
 
-    The verifier's ``raw_1e8`` binomial at lambda_g 1e-7 and weights x1e4: the
-    one-row separated levels creep towards their penalty bound, a few
-    thousandths of a unit of log-odds per PIRLS iteration (every full Newton
-    step overshoots and the line search keeps 1/256 of it), which no deviance
-    change sees, while their log-curvature enters ``log|H|``.  A
-    deviance-stopped fit published a criterion 21.3 above its value at the
-    mode, as converged.  Stopping every REML PIRLS and the terminal refit on
-    the certificate's centred score publishes such a fit as what it is: its
-    score stops contracting short of the bar (``stagnation_window``), and the
-    mode is published as not converged, never refused.  Fails with
-    ``convergence="deviance"`` for the Fisher REML fits (``reml.direct``) and
-    their terminal refit (``reml_finalize``), which publish it converged.
+    Section 3.8 for canonical links; T3 row "deviance stop for Fisher REML fits". On the
+    ``raw_1e8`` binomial fixture at ``lambda_g`` 1e-7 and weights x1e4, the random effect has
+    single-row levels: each is separated and its coefficient sits at log-odds of about 20 to 24.
+    No deviance change sees where it stands, while its log-curvature enters ``log|H|``. The fit
+    reaches the mode: its terminal mode is certified, it converges, and a fresh fit at the same
+    smoothing parameters from the default start publishes the same criterion to the REML stop's
+    precision, ``reml_tol (1 + |V|)``.
+
+    Mutation: ``convergence="deviance"`` for the Fisher REML fits (``reml.direct``) and their
+    terminal refit (``reml_finalize``); the two starts then publish criteria 3.2 apart against a
+    bound of 0.009. Without the damped Newton step (``damped_newton_step``) and the likelihood's
+    own rows, every full Newton step overshoots, the line search keeps 1/256 of it, and the fit
+    ends unconverged with criteria 18 apart.
     """
     frame, eta, weight, rng, levels = _adversarial_base()
     n = len(frame)
@@ -251,9 +252,11 @@ def test_the_score_stop_publishes_the_criterion_at_the_mode():
     numerics = ["x1", "xr", "vr"]
     engine = _fit(frame, y, weight, "binomial", numerics, levels, lam_g=1e-7)
     assert engine._reml_profile["direct_backend"] == "structured"
-    assert engine._reml_profile["reml_terminal_mode_certified"] is False
-    assert engine._reml_profile["reml_terminal_mode_termination"] == "score_stagnated"
-    assert engine._reml_result.converged is False
+    assert engine._reml_profile["reml_terminal_mode_certified"] is True
+    assert engine._reml_result.converged is True
+    fresh = _fixed(engine, frame, y, weight, "binomial", numerics, levels, solve="auto")
+    value = engine._reml_result.objective
+    assert abs(value - fresh._reml_result.objective) <= REML_TOL * (1.0 + abs(value))
 
 
 def _fit_recording(frame, y, weight, family, numerics, levels):

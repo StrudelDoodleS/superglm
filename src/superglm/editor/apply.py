@@ -779,9 +779,9 @@ def _refresh_fit_statistics(
     ``_fit_stats`` empty for a caller that forms them from the ``ScoredRows`` returned;
     ``None`` when no rows were scored. A positive-weight row with no mean (NaN, as
     ``predict`` gives it) is refused with ``NoPredictedMeanError`` before anything is
-    refreshed; a zero-weight one adds nothing. Rows the working clip holds are read as a
-    fit ending on these coefficients reads them (``clip_rows.rescored_held_rows``): from
-    the likelihood where one is held against its outcome, else at the clipped mean.
+    refreshed; a zero-weight one adds nothing. Held rows follow ``clip_rows.rescored_held_rows``:
+    a logit fit reads them from the likelihood once any held row has positive weight, probit and
+    cloglog once one is held against its outcome, and otherwise they stay at the clipped mean.
     """
     from superglm._frame import as_eager_frame
     from superglm.model.base import (

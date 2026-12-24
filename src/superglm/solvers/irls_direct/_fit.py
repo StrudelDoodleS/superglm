@@ -586,11 +586,16 @@ class _IRLSDirectCurvaturePolicy:
             pair.observed_rows_concave and not pair.observed_newton and not return_working_system
         )
         self._held_rows_flat = self.guards_held_rows and pair.tail_rows
-        # The damping of a Newton step that solves to the mode
-        # (``_search.damped_newton_step``); the fREML performance iteration's
-        # one-step update is its outer optimizer's, which keeps it whole.
+        # Damping applies where the pair declares ``M`` and the working rows are the
+        # Newton rows (``_search.damped_newton_step``): always for a canonical pair
+        # (where Fisher information equals the observed curvature), including during
+        # fREML performance iteration, and for a non-canonical pair on observed rows
+        # only when solving to the mode (performance iteration keeps its one-step
+        # update whole on observed rows).
         self.newton_self_concordance = (
-            None if return_working_system else pair.newton_self_concordance
+            pair.newton_self_concordance
+            if pair.fisher_equals_observed or (observed and not return_working_system)
+            else None
         )
 
     def held_rows_guarded(
@@ -629,8 +634,9 @@ class _IRLSDirectCurvaturePolicy:
         # is.  A row held against its outcome keeps its score towards the guard and
         # takes the larger curvature of its observed and Fisher rows, the shorter of
         # the two steps on it.  The working clip reads either from the likelihood
-        # once the loop ends on it, the first where its likelihood score could still
-        # move the stop (``_IRLSDirectClipOverlay``).
+        # once the loop ends on it for probit and cloglog, the first where its
+        # likelihood score could still move the stop (``_IRLSDirectClipOverlay``);
+        # a logit fit reads both from the likelihood from its first iteration.
         weights, response = rows.weights.copy(), rows.response.copy()
         response[aligned] = eta_unclipped[aligned]
         if np.any(against):
@@ -701,15 +707,15 @@ class _IRLSDirectCurvaturePolicy:
     def newton_on_likelihood_rows(self) -> None:
         """Newton steps for a fit that reads the likelihood's rows where the clip holds one.
 
-        Such a fit holds a row against its outcome, whose observed information
-        is of order one where Fisher's is near zero (probit: ``l1 (l1 + eta)``
-        against ``l1 l0``), so Fisher scoring there contracts linearly at a
-        rate the mismatch sets and a deviance stop lands short of the root
-        (Green 1984, JRSSB 46, section 2.3).  A pair whose observed rows are
-        never negative (``FamilyLinkPair.observed_rows_concave``; Pratt 1981) takes Newton
-        steps on them instead, off the constrained routes and the fREML
-        performance iteration, which keep their own rows.  The logit's
-        observed rows are its Fisher rows, and it keeps them.
+        Probit and cloglog reach these rows by holding a row against its outcome,
+        whose observed information is of order one where Fisher's is near zero (probit:
+        ``l1 (l1 + eta)`` against ``l1 l0``), so Fisher scoring there contracts linearly
+        at a rate the mismatch sets and a deviance stop lands short of the root (Green
+        1984, JRSSB 46, section 2.3).  A pair whose observed rows are never negative
+        (``FamilyLinkPair.observed_rows_concave``; Pratt 1981) takes Newton steps on
+        them instead, off the constrained routes and the fREML performance iteration,
+        which keep their own rows.  The logit's observed rows are its Fisher rows, and
+        it keeps them.
         """
         if self._concave_newton_available:
             self.observed = True
@@ -960,8 +966,9 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
     _centred_init_intercept: float | None = None
     _defer_rank_info: list[Callable[[], RankInfo]] | None = None
     # Shared by the PIRLS solves of one REML fit: which rows a binomial fit reads where the working
-    # clip holds one (``solvers.clip_rows``). A solve ending on a row held against its outcome moves
-    # it to the likelihood's rows; a later solve that finds it moved starts on them. None shares nothing.
+    # clip holds one (``solvers.clip_rows``). A logit solve moves it to the likelihood's rows when
+    # it starts; a probit or cloglog solve ending on a row held against its outcome moves it, and a
+    # later solve that finds it moved starts on them. None shares nothing.
     _clip_rows: ClipRows | None = None
     # This solve's exported rows are the ones a model publishes (covariance, EDF): a binomial pair with
     # tail rows then exports the likelihood's information on every held row. In-loop REML solves leave
@@ -1489,7 +1496,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             eta_clock=recorder.eta_formed,
         )
         clip = self.clip
-        if clip is not None and clip.likelihood:
+        if clip is not None and clip.likelihood and deviance is None:
             state = replace(state, deviance=clip.deviance(self, state))
         state = replace(
             state,
@@ -1593,7 +1600,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # The working clip's overlay, ``None`` unless the clip can hold a
         # binomial row against its outcome (``FamilyLinkPair.clip_can_hold_against``).
         self.clip = (
-            _IRLSDirectClipOverlay(family, link, self._clip_rows)
+            _IRLSDirectClipOverlay(family, link, self._clip_rows, self.convergence)
             if self.pair.clip_can_hold_against
             else None
         )
@@ -1845,14 +1852,18 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                     (_state_center - warm_centre) * self.beta
                 )
         # Freeze the fit-entry state so iteration-one trial safety has a baseline.
-        # a caller's deviance is the clipped rows': a fit on the likelihood's evaluates its own
-        on_likelihood_rows = self.clip is not None and self.clip.likelihood
+        # The caller may pass the starting deviance. For a pair that moved to
+        # the likelihood's rows later (probit, cloglog), that figure may come
+        # from the clipped rows and is formed again; a logit fit reads it as
+        # given because every solve starts on the likelihood's rows.
+        clip = self.clip
+        moved = clip is not None and clip.likelihood and not self.pair.starts_on_tail_rows
         committed = self.evaluate_state(
             self.beta,
             self.intercept,
             phase="initial",
             iteration=0,
-            deviance=None if on_likelihood_rows else self._deviance_init,
+            deviance=None if moved else self._deviance_init,
             centred_intercept=centred_start,
         )
         self.recorder.emit_state_commit(
@@ -1912,17 +1923,17 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         clip = self.clip
         if clip is not None and clip.likelihood:
             # the solver's rows inside the guard, the likelihood's on every held row
-            working_rows = self.curvature.working_rows(self.mu, self.eta)
+            guarded_rows = self.curvature.working_rows(self.mu, self.eta)
             working_rows = clip.patched(
                 self,
-                working_rows,
+                guarded_rows,
                 self.eta_unclipped,
                 self.eta,
                 self.mu,
-                observed=working_rows.curvature_source == "observed",
+                observed=guarded_rows.curvature_source == "observed",
             )
         else:
-            working_rows = self.curvature.held_rows_guarded(
+            guarded_rows = working_rows = self.curvature.held_rows_guarded(
                 self.curvature.working_rows(self.mu, self.working_response_eta),
                 self.eta_unclipped,
                 self.eta,
@@ -1956,9 +1967,12 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         self.working_mu = self.mu
         # the diagnostics read the working rows' own curvature; the separation
         # backstop reads Fisher's, which its bar was set on (``_separation_weight_ratio``)
-        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(
-            working_rows.weights
-        )
+        # A logit fit measures both on the guarded rows, where that bar was set:
+        # held rows carry either the likelihood's own weight (which a large
+        # offset alone makes tiny, a false alarm) or a settled row's raised
+        # bound (which hides a drifting level).
+        rated_rows = guarded_rows if self.pair.starts_on_tail_rows else working_rows
+        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(rated_rows.weights)
         recorder.t_working += time.perf_counter() - _t0
 
         if w_ratio > 1e12:
@@ -2172,9 +2186,10 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # iteration read: a clipped row's weight is the clip's, and the
             # covariance reads these.  An in-loop solve exports the rows it read.
             # Either way a held row's exported weight is its Fisher information
-            # alone: the iteration's bound on it is no information.  Where
-            # float64 holds none on any row the clipped rows are returned, and
-            # the result says so (``PIRLSResult.information_underflowed``).
+            # alone: the iteration's bound on it is no information.  Where the
+            # rows' total information is too small for float64 to invert, the
+            # clipped rows are returned and the result says so
+            # (``PIRLSResult.information_underflowed``).
             tail_rows = clip is not None and clip.declared and (clip.likelihood or self._published)
             export_rows = coefficient_working_rows(
                 distribution=self.family,
@@ -2322,7 +2337,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             mean_space_wall_verdict=mean_space is not None and mean_space.wall is not None,
             weight_exponent=exponent,
             solver_phi=solver_phi,
-            clip_rows="working" if self.clip is None else self.clip.rows.state,
+            clip_rows="working" if self.clip is None else self.clip.published(self),
             clip_held_rows=(
                 self.clip.held_against if self.termination_reason == "clip_held" else 0
             ),

@@ -111,7 +111,7 @@ from superglm.solvers._structured.selection import (
     resolve_structured_backend,
 )
 from superglm.solvers.centered_system import penalty_factor
-from superglm.solvers.clip_rows import ClipRows, likelihood_deviance
+from superglm.solvers.clip_rows import ClipRows, likelihood_deviance, published_rows
 from superglm.solvers.dispersion import lazy_likelihood_size
 from superglm.solvers.hessian_factor import as_hessian_factor
 from superglm.solvers.irls_direct import (
@@ -842,8 +842,8 @@ def optimize_discrete_reml_cached_w(
     warm_centred: tuple[float, NDArray] | None = None
     warm_deviance: float | None = None
     # Once a binomial solve ends on a row the working clip holds against its
-    # outcome, later solves and trials read the likelihood's rows there
-    # (``solvers.clip_rows``).
+    # outcome, later solves and trials read the likelihood's rows there, and a
+    # logit solve reads them from its start (``solvers.clip_rows``).
     clip_rows = ClipRows()
     max_newton_step = 5.0
     max_halving = 25
@@ -2176,7 +2176,15 @@ def optimize_discrete_reml_cached_w(
                 reml_hessian_rank=hessian_rank_trial,
                 centred_intercept=centred_intercept_trial,
                 state_center=cand_centre,
-                clip_rows=clip_rows.state,
+                clip_rows=published_rows(
+                    clip_rows,
+                    distribution,
+                    link,
+                    sample_weight,
+                    eta_unclipped_trial,
+                    eta_trial,
+                    mu_trial,
+                ),
             )
             trial_tensor_pair_evals = evaluate_tensor_pair_logdet_summaries(
                 tensor_pair_summaries, trial_lambdas

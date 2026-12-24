@@ -580,9 +580,10 @@ _ALL_HELD_AGAINST = {
         "logit", np.tile([1.0, 0.0], 10), np.tile([-35.0, 35.0], 10)
     ),
     "probit_5_pairs_at_6": lambda: _Case("probit", np.tile([1.0, 0.0], 5), np.tile([-6.0, 6.0], 5)),
-    # p (1 - p) is a subnormal here, which expit alone rounds to 0
-    "logit_50_pairs_at_720": lambda: _Case(
-        "logit", np.tile([1.0, 0.0], 50), np.tile([-720.0, 720.0], 50)
+    # p (1 - p) is a subnormal here, which expit alone rounds to 0, while the
+    # fifty pairs' total information still gives a finite float64 variance at 0
+    "logit_50_pairs_at_710": lambda: _Case(
+        "logit", np.tile([1.0, 0.0], 50), np.tile([-710.0, 710.0], 50)
     ),
 }
 
@@ -703,6 +704,26 @@ def test_a_fit_with_no_information_returns_and_shows_no_standard_error(name):
     metrics = model.metrics(frame.copy(), case.y, offset=case.offset, sample_weight=case.weights)
     assert math.isnan(metrics.intercept_se_raw) and math.isnan(metrics.intercept_se)
     assert all(np.all(np.isnan(errors)) for errors in metrics.coefficient_se.values())
+
+
+@pytest.mark.parametrize("route", ["fit", "fit_reml"])
+def test_information_too_small_to_invert_shows_no_standard_error(route):
+    """Fifty logit pairs at ``+-720`` have positive information whose reciprocal overflows float64.
+
+    Each pair holds a non-event at -720 and an event at 720, giving total Fisher information of
+    about ``2e-311``: positive, but too small to invert in float64, so no standard error exists.
+    Both ``fit`` and ``fit_reml`` converge and leave every standard error ``NaN``.  Mutation:
+    treat information as underflowed only when every row's weight is 0 (``fit`` then prints an
+    infinite standard error and ``fit_reml`` raises on a non-finite weight).
+    """
+    y, offset = np.tile([0.0, 1.0], 50), np.tile([-720.0, 720.0], 50)
+    frame = pd.DataFrame({"x": np.repeat(np.linspace(-1.0, 1.0, 50), 2)})
+    features = {"x": Spline(k=5)} if route == "fit_reml" else {}
+    model = SuperGLM(family="binomial", features=features, selection_penalty=0.0)
+    getattr(model, route)(frame, y, offset=offset)
+    assert model.result.converged
+    errors = [row.se for row in model.summary()._coef_rows if row.se is not None]
+    assert errors and np.all(np.isnan(errors))
 
 
 #: an event row far below a non-event row: the intercept's score, r(t_event) - t_non-event
@@ -899,14 +920,11 @@ def test_the_same_rows_give_the_same_inference_in_any_frame(slope, retain_fit_st
 
 @pytest.mark.pins_behaviour
 def test_a_fit_whose_held_rows_all_agree_with_their_outcome_is_left_where_it_was():
-    """Pins: the fix for #734 does not move a fit that holds no row against its outcome.
+    """Pins that a logit fit with every row held on its outcome's side converges at the root.
 
-    Every row of this fixture is past the 1e-7 mean floor and half are past
-    the +-20 band, each on the side its response agrees with (non-events
-    low, events high).  The fit stays on the clipped rows and reports
-    converged at an intercept of ``1e-7``.  That is the likelihood's root, 0,
-    only because the offsets are symmetric: the test shows that the fit is
-    left alone, not that such a fit is at the root (the next test).
+    Every row sits past the ``1e-7`` mean floor and half sit past the ``+-20`` band, each agreeing
+    with its outcome (non-events low, events high).  Because the offsets are symmetric, the
+    likelihood's root is an intercept of 0, matching the clipped rows' balance (#734).
     """
     offset = np.tile([-19.0, 19.0, -35.0, 35.0], 10)
     case = _Case("logit", (offset > 0.0).astype(float), offset)
@@ -918,16 +936,14 @@ def test_a_fit_whose_held_rows_all_agree_with_their_outcome_is_left_where_it_was
 
 @pytest.mark.pins_behaviour
 def test_a_fit_whose_held_rows_all_agree_with_their_outcome_can_stop_away_from_the_root():
-    """Pins the scope of #734's fix: such a fit stops where the clipped rows balance, as before.
+    """Pins that an all-agreeing tail logit fit can converge in its flat region away from the root.
 
-    Three events at an offset of 40 and seven non-events at -30, every row
-    held on the side of its outcome.  The likelihood's root is ``-5 + log(3 /
-    7) / 2 = -5.42``; the fit returns -18.41, converged, where each clipped
-    row pulls its predictor back to the band's edge.  No fitted probability
-    is more than ``1e-9`` from the root's, so nothing a user reads moves.
-    The fix covers fits that stop on a row held *against* its outcome; with
-    no such row, and without offsets past the band, the rows are separated
-    and no root exists (Albert and Anderson 1984, Biometrika 71(1)).
+    Three events at offset 40 and seven non-events at -30, every row held on its outcome's side.
+    The likelihood's root is ``-5 + log(3 / 7) / 2 = -5.42``; the fit stops at -1.85, converged on
+    the deviance criterion (unfixed code on the clipped rows stopped at -18.41).  No fitted
+    probability differs by more than ``1e-9`` from the root's, so user-facing predictions stay the
+    same.  Without offsets past the band such rows are separated and have no finite root (Albert
+    and Anderson 1984, Biometrika 71(1)).
     """
     case = _Case(
         "logit", np.r_[np.ones(3), np.zeros(7)], np.r_[np.full(3, 40.0), np.full(7, -30.0)]
@@ -936,7 +952,7 @@ def test_a_fit_whose_held_rows_all_agree_with_their_outcome_can_stop_away_from_t
     np.testing.assert_allclose(root, -5.0 + 0.5 * math.log(3.0 / 7.0), rtol=1e-12)
     model, coefficients = case.fit()
     assert model.result.converged
-    np.testing.assert_allclose(coefficients[0], -18.41, atol=1e-2)
+    assert abs(coefficients[0] - root) > 1.0
     assert np.max(np.abs(expit(coefficients[0] + case.offset) - expit(root + case.offset))) <= 1e-9
 
 
@@ -1248,17 +1264,17 @@ def test_cloglog_rows_past_the_overflow_of_exp_t_publish_their_information():
 
 
 def test_pearson_residuals_of_logit_rows_past_709_are_the_likelihoods():
-    """Fifty logit pairs held at ``+-720``: each Pearson residual is ``+-e^(-+eta / 2)``, about ``1e156``.
+    """Fifty logit pairs held at ``+-710`` give Pearson residuals ``+-e^(-+eta / 2)`` (~``1e154``).
 
     ``(y - p) / sqrt(p (1 - p))`` is ``e^(-eta / 2)`` for an event and
     ``-e^(eta / 2)`` for a non-event, float64 values to a predictor of
-    ``+-1419``.  The unfixed rows took the square root of a ratio of
-    probabilities that ``expit`` had rounded to 0 and showed ``nan`` and
-    ``-inf`` in turn, and a Pearson statistic of ``nan``.  The statistic's
-    own value, a sum of ``e^|eta|``, is past float64: infinite.  Both
-    references are read at the returned coefficients.
+    ``+-1419``.  Unfixed rows took the square root of a ratio of probabilities
+    that ``expit`` had rounded to 0, producing ``nan`` and ``-inf`` in turn
+    and a Pearson statistic of ``nan``.  The statistic's own value, a sum of
+    ``e^|eta|``, overflows float64 and reads ``inf``.  Both references are
+    evaluated at the returned coefficients.
     """
-    case = _ALL_HELD_AGAINST["logit_50_pairs_at_720"]()
+    case = _ALL_HELD_AGAINST["logit_50_pairs_at_710"]()
     model, coefficients = case.fit()
     eta = case.X @ coefficients + case.offset
     frame = pd.DataFrame(index=range(len(case.y)))
@@ -1275,25 +1291,32 @@ def test_pearson_residuals_of_logit_rows_past_709_are_the_likelihoods():
 def test_the_rows_a_fit_reads_move_one_way():
     """``ClipRows`` walks its table: a solve moves ``working`` to ``likelihood`` and never back.
 
-    Only a re-scoring of the fitted model at other coefficients, which hold no
-    row against its outcome, returns it to the working rows.
+    A logit solve moves to ``likelihood`` at the start (``damped_solve`` via
+    ``note_solve``); other links move on ``held_against``.  Only re-scoring
+    the fitted model at other coefficients (``rescored_clear`` via
+    ``note_rescored`` / ``record_rescored``) returns it to ``working``.
     """
+    from superglm.distributions import Binomial
     from superglm.solvers.clip_rows import (
         CLIP_ROWS_MOVES,
         ClipRows,
         clip_rows_after,
         note_held_against,
         note_rescored,
+        note_solve,
         record_rescored,
     )
 
     assert CLIP_ROWS_MOVES == {
+        ("working", "damped_solve"): "likelihood",
+        ("likelihood", "damped_solve"): "likelihood",
         ("working", "held_against"): "likelihood",
         ("likelihood", "held_against"): "likelihood",
         ("working", "rescored_clear"): "working",
         ("likelihood", "rescored_clear"): "working",
     }
     writers = {
+        "damped_solve": (lambda rows: note_solve(rows, Binomial(), LogitLink()),),
         "held_against": (note_held_against, lambda rows: note_rescored(rows, True)),
         "rescored_clear": (lambda rows: note_rescored(rows, False),),
     }
@@ -1354,15 +1377,15 @@ def _rescored_statistics(model, frame, y, weights, offset, eta):
     return printed, exact
 
 
-def _factor_fit(held_offset):
-    """Sixty rows under a three-level factor, and one event of level ``b`` at ``held_offset``."""
-    levels = np.array(["a"] * 20 + ["b"] * 20 + ["c"] * 20 + ["b"])
+def _factor_fit(held_offset, held_y=1.0, held=1, link="logit"):
+    """Sixty rows under a three-level factor, and ``held`` rows of level ``b`` at ``held_offset``."""
+    levels = np.array(["a"] * 20 + ["b"] * 20 + ["c"] * 20 + ["b"] * held)
     period = np.repeat([3, 2, 4], 20)
-    y = np.r_[(np.arange(60) % period == 0).astype(float), 1.0]
-    offset = np.r_[np.zeros(60), held_offset]
-    weights = np.ones(61)
+    y = np.r_[(np.arange(60) % period == 0).astype(float), np.full(held, held_y)]
+    offset = np.r_[np.zeros(60), np.full(held, held_offset)]
+    weights = np.ones(60 + held)
     frame = pd.DataFrame({"a": levels})
-    model = SuperGLM(family="binomial", link="logit", features={"a": Categorical()})
+    model = SuperGLM(family="binomial", link=link, features={"a": Categorical()})
     model.fit(frame, y, offset=offset, sample_weight=weights)
     return model, frame, y, weights, offset
 
@@ -1371,7 +1394,7 @@ def _factor_eta(model, frame, offset):
     """Each row's unclipped predictor: its level's public prediction at offset 0, plus its offset."""
     names = sorted(set(frame["a"]))
     probability = model.predict(pd.DataFrame({"a": names}), offset=np.zeros(len(names)))
-    by_level = dict(zip(names, np.log(probability) - np.log1p(-probability)))
+    by_level = dict(zip(names, model._link.link(probability)))
     return np.array([by_level[name] for name in frame["a"]]) + offset
 
 
@@ -1402,6 +1425,22 @@ def test_an_edited_fit_that_holds_a_row_is_scored_on_the_likelihood():
         np.testing.assert_allclose(printed[name], reference, rtol=1e-9, err_msg=name)
 
 
+def test_an_edited_logit_fit_reads_every_held_row_as_the_fit_did():
+    """An edited logit fit reads agreeing held rows from the likelihood, matching the fit.
+
+    Fifty non-events at offset -35 sit past the clip on the side of their outcome.  Both the fit
+    and the edited model publish ``likelihood`` and match the exact statistics; scoring those rows
+    at the clip would add ``1e-5`` of deviance that the edit did not cause.
+    """
+    model, frame, y, weights, offset = _factor_fit(-35.0, held_y=0.0, held=50)
+    edited = _edited(model, frame, y, weights, offset, 0.25)
+    assert model.result.clip_rows == edited.result.clip_rows == "likelihood"
+    eta = _factor_eta(edited, frame, offset)
+    printed, exact = _rescored_statistics(edited, frame, y, weights, offset, eta)
+    for name, reference in exact.items():
+        np.testing.assert_allclose(printed[name], reference, rtol=1e-9, err_msg=name)
+
+
 def test_an_edit_that_moves_a_row_past_the_clip_is_scored_on_the_likelihood():
     """The rows a re-scored model reads follow its own coefficients, not the fit's.
 
@@ -1423,21 +1462,21 @@ def test_an_edit_that_moves_a_row_past_the_clip_is_scored_on_the_likelihood():
 
 @pytest.mark.pins_behaviour
 def test_a_draft_and_its_saved_edit_score_other_rows_alike():
-    """Pins: an editor draft and its saved edit give the same predictions the same score.
+    """Pins that an editor draft and its saved edit give the same validation deviance.
 
-    The fit holds its event at an offset of -18 against its outcome and reads
-    the likelihood's rows.  Moving level ``b`` by +4 puts that row at -13.8,
-    clear of the clip, so the saved model reads the clipped rows again.  A
-    draft that kept the fit's record instead scores two validation rows past
-    the clip, which agree with their outcomes, from the likelihood: 2.6e-20
-    of deviance where the saved model prints 4.0e-7.
+    Uses cloglog, which reads held rows from the likelihood only when a row is held against its
+    outcome (a logit model reads any positive-weight held row from the likelihood).  The fit holds
+    an event at offset -17 against its outcome; shifting level ``b`` by +1.5 moves that row clear
+    of the clip, so the saved model returns to the working rows.  A draft keeping the fit's record
+    would score the two agreeing validation rows past the clip from the likelihood (``3e-22``)
+    instead of the saved model's ``6.0e-7``.
     """
     from superglm.editor import edit
     from superglm.editor.metrics import metrics_payload
     from superglm.editor.reports import validation_report_payload
     from superglm.solvers.clip_rows import on_likelihood_rows
 
-    model, frame, y, weights, offset = _factor_fit(-18.0)
+    model, frame, y, weights, offset = _factor_fit(-17.0, link="cloglog")
     held_out = pd.DataFrame({"a": ["b", "b"]}), np.array([0.0, 1.0]), np.ones(2)
     held_out_offset = np.array([-50.0, 50.0])
     session = edit(
@@ -1446,12 +1485,12 @@ def test_a_draft_and_its_saved_edit_score_other_rows_alike():
         validation_data=(*held_out, held_out_offset),
     )
     session.select_indices("a", [1])
-    session.shift("a", 4.0)
+    session.shift("a", 1.5)
     saved = session.to_model()
     assert on_likelihood_rows(model.result) and not on_likelihood_rows(saved.result)
     assert _factor_eta(saved, frame, offset)[-1] > math.log(1e-7)  # the control: it is clear
     scored = saved.metrics(*held_out[:2], sample_weight=held_out[2], offset=held_out_offset)
-    np.testing.assert_allclose(scored.deviance, 4e-7, rtol=1e-6)
+    np.testing.assert_allclose(scored.deviance, 6e-7, rtol=1e-6)
     draft = metrics_payload(session, "deviance", dataset="validation")
     np.testing.assert_allclose(draft["metrics"]["edited"]["deviance"], scored.deviance, rtol=1e-12)
     splits = {split["name"]: split for split in validation_report_payload(session)["splits"]}
@@ -1533,6 +1572,26 @@ def _curve(model, frame, link):
     if link == "probit":
         return norm.ppf(probability)
     return np.log(-np.log1p(-probability))
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("last_offset", [25.0, 25.5], ids=["equal", "unequal"])
+def test_the_null_intercept_is_the_likelihoods_root(last_offset):
+    """Pins that ``likelihood_intercept`` finds the logit root where weighted scores cancel.
+
+    When positive-weight rows share one offset, it computes the logit of the weighted mean less
+    that offset in closed form; unequal offsets use the root search.  A zero-weight row with a
+    different offset changes neither branch.
+    """
+    from superglm.distributions import Binomial
+    from superglm.solvers.clip_rows import likelihood_intercept
+
+    y = np.array([1.0, 0.0, 0.3, 0.0, 1.0, 1.0])
+    weights = np.array([2.0, 1e6, 5.0, 0.7, 1e-3, 0.0])
+    offset = np.array([25.0, 25.0, 25.0, 25.0, last_offset, -400.0])
+    intercept = likelihood_intercept(Binomial(), LogitLink(), y, weights, offset)
+    scores = weights * _score_information_rows("logit", y, intercept + offset)[0]
+    assert abs(np.sum(scores)) <= 1e-9 * np.sum(np.abs(scores))
 
 
 @pytest.mark.parametrize(
@@ -1636,13 +1695,12 @@ def test_a_continued_repair_beats_the_dropped_term_on_the_likelihood(kind, n, se
 
 @pytest.mark.pins_behaviour
 def test_a_repair_with_rows_held_on_the_side_of_their_outcome_keeps_its_intercept(monkeypatch):
-    """Pins: a repair that holds no row against its outcome never solves on the likelihood's rows.
+    """Pins that a shape repair holding no row against its outcome skips a second intercept search.
 
-    Every tenth row is a non-event at an offset of -30, held below the band on
-    the side of its outcome: the clipped rows already carry its score to 2e-9,
-    and the repair publishes the intercept it always did.  The fix for #734
-    must leave this repair alone; one that re-solved wherever a row is held,
-    whatever its outcome, would not.
+    Every tenth row is a non-event at offset -30, held below the band on its outcome's side, so
+    ``_searched_intercept`` keeps its searched intercept instead of calling
+    ``likelihood_intercept`` again (the clipped rows already match its score to ``2e-9``).  The
+    repaired logit model still publishes ``likelihood`` for those held rows.
     """
     from superglm import Constraint, PSpline
     from superglm.solvers import clip_rows
@@ -1663,15 +1721,18 @@ def test_a_repair_with_rows_held_on_the_side_of_their_outcome_keeps_its_intercep
     model.fit(frame, y, offset=offset)
     fitted = model.predict(frame, offset=np.zeros(n))
 
-    def never(*args, **kwargs):
-        raise AssertionError("a repair clear of the clip solved on the likelihood's rows")
+    solve = clip_rows.likelihood_intercept
 
-    monkeypatch.setattr(clip_rows, "likelihood_intercept", never, raising=False)
+    def null_model_only(*args, start=None):
+        assert start is None, "a repair with no row held against its outcome searched again"
+        return solve(*args)
+
+    monkeypatch.setattr(clip_rows, "likelihood_intercept", null_model_only)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model.monotonize(frame, offset=offset)
     assert np.max(np.abs(model.predict(frame, offset=np.zeros(n)) - fitted)) > 0.05
-    assert model._solver_pirls_result().clip_rows == "working"
+    assert model._solver_pirls_result().clip_rows == "likelihood"
 
 
 def _group_lasso_fit(link, lam, held_offset):
@@ -1786,3 +1847,123 @@ def test_a_selection_penalty_fit_stopped_by_the_clip_is_not_reported_as_converge
     assert not model.result.converged
     assert model._solver_pirls_result().termination_reason == "clip_held"
     assert any("clip" in str(item.message) for item in caught)
+
+
+# ── held rows that are settled ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("convergence", ["deviance", "coefficients"])
+@pytest.mark.parametrize("selection_penalty", [0.0, 0.02])
+def test_a_fit_ends_beside_levels_whose_outcome_is_certain(selection_penalty, convergence):
+    """A logit fit converges beside all-zero, all-one and large-offset factor levels.
+
+    Level ``c`` holds only non-events, level ``d`` holds only events, and ordinary level ``b``
+    carries an offset of 40 that its coefficient must cancel.  The two certain levels have no
+    finite effect: their rows sit past the clip on their outcome's side and would otherwise ask
+    for a step of about 1 each iteration on vanishing weight.  Because settled rows ask for no
+    move, the fit converges on its own under both ``deviance`` and ``coefficients`` stops with
+    or without a selection penalty (unfixed fits end ``max_iter``, ``step_rejected`` or
+    ``clip_held``).
+    """
+    rng = np.random.default_rng(4)
+    x, level = rng.normal(size=400), np.repeat(list("abcd"), 100)
+    y = (rng.uniform(size=400) < expit(0.4 * x - 0.3)).astype(float)
+    y[level == "c"], y[level == "d"] = 0.0, 1.0
+    offset = np.where(level == "b", 40.0, 0.0)
+    frame = pd.DataFrame({"x": x, "level": level})
+    model = SuperGLM(
+        family="binomial",
+        features={"x": Numeric(), "level": Categorical()},
+        selection_penalty=selection_penalty,
+        separation="ignore",
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "convergence='coefficients' is experimental")
+        model.fit(frame, y, offset=offset, convergence=convergence)
+    assert model.result.converged
+    predicted = model.predict(frame, offset=offset)
+    for name in "abcd":
+        rows = level == name
+        assert predicted[rows].mean() == pytest.approx(y[rows].mean(), abs=1e-3)
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_a_settled_logit_row_asks_for_no_move(settles):
+    """Only an agreeing logit row past the guard with tiny working weight settles when enabled.
+
+    Of eleven rows, only the fifth and sixth (at -30 and 28, outcomes 0 and 1) lie past the
+    ``+-20`` predictor guard, agree with their outcome and carry at most ``_SETTLED_SHARE`` of
+    their prior-weight share of total working weight, so they settle when ``settles=True``:
+    their response equals their predictor and their weight rises to that bound.  Agreeing held
+    rows with larger working weight, rows held against their outcome, held proportions (0.01
+    below the band, 0.99 above it) and the eleventh row (an agreeing non-event at -19.8, inside
+    the ``+-20`` guard, whose working weight is below the bound too) keep the likelihood's own
+    rows, as every held row does when ``settles=False`` (inside a smoothing search).  Leaving
+    rows inside ``+-20`` unsettled ensures a drifting coefficient ends past the guard, where
+    the separation check looks.  Mutation: drop ``past_guard`` from ``likelihood_working_rows``;
+    the eleventh row then settles too.
+    """
+    from superglm.distributions import Binomial, clip_mu
+    from superglm.links import stabilize_eta
+    from superglm.solvers.clip_rows import (
+        _SETTLED_SHARE,
+        likelihood_working_rows,
+        tail_working_rows,
+    )
+
+    family, link = Binomial(), LogitLink()
+    predictor = np.array([0.3, -0.4, -16.5, 17.0, -30.0, 28.0, -25.0, 26.0, -25.0, 26.0, -19.8])
+    y = np.array([1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.01, 0.99, 0.0])
+    weights = np.array([100.0, 2.0, 1.0, 3.0, 1.0, 5.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    eta = stabilize_eta(predictor, link)
+    mu = clip_mu(link.inverse(eta), family)
+    inside = weights * mu * (1.0 - mu)
+    working, response = likelihood_working_rows(
+        family,
+        link,
+        y,
+        weights,
+        predictor,
+        eta,
+        mu,
+        inside,
+        eta + (y - mu) / (mu * (1.0 - mu)),
+        observed=False,
+        settles=settles,
+    )
+    own_weight, own_response = tail_working_rows(link, y, predictor, weights, observed=False)
+    settled = np.zeros(11, dtype=bool)
+    settled[4:6] = settles
+    own = ~settled
+    own[:2] = False  # inside the clip
+    np.testing.assert_array_equal(working[own], own_weight[own])
+    np.testing.assert_array_equal(response[own], own_response[own])
+    np.testing.assert_array_equal(response[settled], predictor[settled])
+    share = _SETTLED_SHARE * np.sum(inside[:2]) * weights / np.sum(weights)
+    np.testing.assert_allclose(working[settled], share[settled], rtol=1e-6)
+    assert own_weight[10] < share[10]  # the control: only the guard keeps the last row unsettled
+    # what the settled rows leave out of the score is within their share of total working weight
+    assert np.all((own_weight * np.abs(own_response - predictor))[settled] <= share[settled])
+
+
+def test_heavy_settled_rows_leave_the_other_rows_deviance_exact():
+    """Heavy agreeing held rows do not cancel the other rows' deviance in ``likelihood_deviance``.
+
+    Two rows of weight ``1e15`` at ``+-55`` carry a clipped deviance of about ``4e8`` beside
+    ``6.5`` on the two ordinary rows.  Subtracting the clipped terms from the total would leave
+    a rounding error of about ``1e-8``, so ``likelihood_deviance`` sums the unheld rows afresh
+    and matches the exact deviance to ``1e-13``.  Mutation: always return
+    ``deviance + sum(exact - clipped)``.
+    """
+    case = _Case(
+        "logit",
+        np.array([0.0, 1.0, 0.0, 1.0]),
+        np.array([-55.0, 55.0, 0.0, 0.0]),
+        weights=np.array([1e15, 1e15, 1.0, 9.0]),
+    )
+    model, coefficients = case.fit()
+    exact = -2.0 * math.fsum(
+        case.weights * _log_likelihood_rows("logit", case.y, coefficients[0] + case.offset)
+    )
+    assert model.result.converged
+    assert model.result.deviance == pytest.approx(exact, rel=1e-13)

@@ -11,8 +11,10 @@ repository root::
 Pass ``--data-dir`` if the parquet files live elsewhere. The model is a
 banded Poisson GLM of claim counts with offset log exposure, fitted on a
 random 80% of policies (seed 20261202) and checked on the other 20%, before
-and after adding ``sg.offset_smooth``. The figure is written to
-``docs/images/offset-check/offset_check.png`` and every number the page
+and after adding ``sg.offset_smooth``. It also compares held-out claims
+against each model's full-year prediction multiplied by time on cover, over
+every policy and over policies that ran the full year. The figure is written
+to ``docs/images/offset-check/offset_check.png`` and every number the page
 quotes is printed here. The check says the offset's fixed slope does not fit
 these data; it does not say why.
 """
@@ -182,7 +184,7 @@ def draw(before: sg.OffsetCheck, after: sg.OffsetCheck, curves: dict, path: Path
     bx.plot(months, np.exp(curves["o"]), color=INK, lw=2, label="offset, fixed at 1 (locked)")
     bx.plot(months, np.exp(curves["fixed"]), color=BLUE, lw=2, label="offset + smooth of it")
     bx.set_ylabel("factor relative to a full year (log scale)")
-    bx.set_title("The offset term, before and after the fix", loc="left", fontsize=10)
+    bx.set_title("The offset term, alone and with a smooth of it", loc="left", fontsize=10)
     bx.legend(loc="lower right", frameon=False, fontsize=8)
     fig.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -348,6 +350,20 @@ def main() -> None:
         f"\nheld-out Poisson deviance change per policy-year: {gain.sum() / years:+.4f} ± {se:.4f}"
     )
 
+    time_on_cover = np.exp(o[held])
+    full_year = time_on_cover == 1.0
+    print(
+        f"\nheld out, claims over the full-year prediction times the time on cover "
+        f"({int(full_year.sum()):,} policies, {full_year.mean():.1%}, ran the full year)"
+    )
+    for label, fitted in (("offset only", before_model), ("offset + smooth of it", after_model)):
+        predicted = fitted.predict(X[held], offset=np.zeros(int(held.sum()))) * time_on_cover
+        for rows_label, rows in (("every policy", time_on_cover > 0), ("a full year", full_year)):
+            claims, expected = y[held][rows], predicted[rows]
+            ratio = claims.sum() / expected.sum()
+            spread = np.sqrt(np.sum((claims - ratio * expected) ** 2)) / expected.sum()
+            print(f"  {label:>22}, {rows_label:>12}: {ratio:.3f} ± {spread:.3f}")
+
     grid = np.linspace(o.min(), 0.0, 61)
     row = X[train].iloc[[0] * len(grid)].reset_index(drop=True)
     eta = np.log(after_model.predict(row, offset=grid))
@@ -355,7 +371,8 @@ def main() -> None:
     for months in (0.1, 1.0, 3.0, 6.0):
         at = np.interp(np.log(months / 12), grid, curves["fixed"])
         print(
-            f"  fix's factor at {months:>4} months: {np.exp(at):.3f} (the offset alone: {months / 12:.3f})"
+            f"  with the smooth, factor at {months:>4} months: {np.exp(at):.3f} "
+            f"(the offset alone: {months / 12:.3f})"
         )
     draw(before, after, curves, IMAGES / "offset_check.png")
 

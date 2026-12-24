@@ -581,6 +581,103 @@ def test_the_runtime_gate_reads_expected_curvature_under_observed_newton_rows():
     assert _separation_weight_ratio("fisher", 1e13, weights=weights, **common) == 1e13
 
 
+@pytest.mark.parametrize("route", ["plain", "selection", "exact", "binned"])
+def test_rows_an_offset_makes_certain_are_not_separation_on_a_logit_fit(route):
+    """Large offsets that push logit rows into the tails do not trigger separation refusal.
+
+    Twenty rows sit at offset +40 and twenty at -40, each group with one row opposing its
+    outcome, so every coefficient is finite.  Without settling (the REML routes), the agreeing
+    tail rows' likelihood working weights drop to about ``4e-18``, pushing the ratio of largest
+    to smallest weight past the ``1e12`` bar; the separation check reads the guarded rows'
+    ratio instead, so all four solver routes converge under ``separation="error"``.  Mutation:
+    measure ``w_ratio`` on ``working_rows`` in ``_IRLSDirectFit._working`` (the REML routes
+    then refuse).
+    """
+    rng = np.random.default_rng(3)
+    x, offset = rng.uniform(-1.0, 1.0, 600), np.zeros(600)
+    y = (rng.uniform(size=600) < 1.0 / (1.0 + np.exp(-1.2 * x))).astype(float)
+    offset[:20], offset[20:40] = 40.0, -40.0
+    y[:20], y[20:40] = 1.0, 0.0
+    y[0], y[20] = 0.0, 1.0
+    frame, smooth = pd.DataFrame({"x": x}), route in ("exact", "binned")
+    model = SuperGLM(
+        family="binomial",
+        features={"x": Spline(k=6) if smooth else Numeric()},
+        selection_penalty=0.02 if route == "selection" else 0.0,
+        discrete=route == "binned",
+        separation="error",
+    )
+    (model.fit_reml if smooth else model.fit)(frame, y, offset=offset)
+    assert model.result.converged
+    assert model.predict(frame, offset=offset).mean() == pytest.approx(y.mean(), abs=1e-4)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("x", "y", "weights", "convergence"),
+    [
+        ([-4.0, -1.0, 0.0, 0.0, 1.0, 4.0], [0, 0, 0, 1, 1, 1], [1, 1, 200, 200, 1, 1], "deviance"),
+        ([0.0, 0.0, 1.0], [0, 1, 0], [500, 500, 1], "coefficients"),
+    ],
+    ids=["slope", "flag"],
+)
+def test_a_separated_logit_term_is_refused_where_its_rows_settle(x, y, weights, convergence):
+    """Pins that a separated numeric logit term is still refused when its rows settle.
+
+    In ``slope``, every row away from ``x = 0`` has a certain outcome while the two rows at
+    ``x = 0`` (frequency 200 each) hold both outcomes, so the slope has no finite maximum.  In
+    ``flag``, the single flagged row (``x = 1``) has no event.  The rows the drifting
+    coefficient pushes past ``+-20`` settle: their raised working weight keeps the ratio of the
+    fit's own weights under the ``1e12`` bar, so the separation check reads the guarded rows
+    instead (ratios of about ``1.2e12`` and ``2.9e12``) and refuses both fits under
+    ``separation="error"``.  Mutation: measure ``w_ratio`` on ``working_rows`` in
+    ``_IRLSDirectFit._working``; both fits then end silently.
+    """
+    model = SuperGLM(
+        family="binomial",
+        features={"x": Numeric()},
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+        separation="error",
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "convergence='coefficients' is experimental")
+        with pytest.raises(SeparationError, match="overflow guard"):
+            model.fit(
+                pd.DataFrame({"x": x}),
+                np.asarray(y, dtype=float),
+                sample_weight=np.asarray(weights, dtype=float),
+                convergence=convergence,
+            )
+
+
+@pytest.mark.pins_behaviour
+def test_heavy_rows_an_offset_makes_certain_are_not_separation_under_a_selection_penalty():
+    """Pins that a selection-penalised logit fit with heavy offset-tail rows is not refused.
+
+    Both outcomes sit at ``x = -1`` (frequency 100,000) and ``x = 1`` (frequency 1) with
+    offsets of ``+-40`` that agree with them, and again at offset 0 (frequency 1), so by
+    symmetry the slope and intercept are 0.  Because the heavy rows dominate the total prior
+    weight, the light settled rows' share drops to about ``7.5e-14``, more than ``1e12`` times
+    below the offset-0 rows' weight (``0.25``), which would trip the separation bar on the
+    fit's own working weights.  The coordinate solver measures the ratio on the guarded rows
+    instead (about ``5.9e9``), so the fit converges under ``separation="error"``.  Mutation:
+    measure ``w_ratio`` on ``W`` in ``_fit_pirls_inner``; the fit is then refused.
+    """
+    x, y = np.repeat([-1.0, 1.0, -1.0, 1.0], 2), np.tile([0.0, 1.0], 4)
+    weights = np.repeat([1e5, 1.0, 1.0, 1.0], 2)
+    offset = np.r_[np.tile([-40.0, 40.0], 2), np.zeros(4)]
+    model = SuperGLM(
+        family="binomial",
+        features={"x": Numeric()},
+        selection_penalty=0.02,
+        weight_semantics="frequency",
+        separation="error",
+    ).fit(pd.DataFrame({"x": x}), y, sample_weight=weights, offset=offset)
+    assert model.result.converged
+    assert abs(model.result.intercept) < 1e-6 and abs(model.result.beta[0]) < 1e-6
+
+
 # ── The runtime warning describes the published fit (maths hunt F13) ──
 
 #: The log link's overflow guard on the linear predictor (``links.stabilize_eta``).

@@ -553,7 +553,9 @@ Choose **Knots** in the mode switch at the left of the chart's toolbar, or press
 
 In the Knots tool, the chart's toolbar shows the rest:
 
-- **Count** (− n +): the number of knots. Hover a greyed-out button to see why it is off.
+- **Count** (− n +): the number of knots. On a cubic regression spline placed by Quantiles of rows,
+  the axis can show one or two fewer diamonds when many rows share the lowest or highest value,
+  because the curve already has a knot at each end. Hover a greyed-out button to see why it is off.
 - **Placed by:** the rule that places them. Choose Even spacing, Quantiles of values, Quantiles of
   rows, or Tempered quantiles with an alpha from 0 to 1. Knots placed by hand show as Hand.
 - **Reset knots:** returns the knots to the ones declared in code.

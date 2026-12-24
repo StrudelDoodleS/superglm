@@ -225,6 +225,17 @@ test("the stepper stops at one knot and at an ordered term's most, saying why", 
   assert.deepEqual(ordered.fewer, { enabled: true, body: "4 knots, all re-placed by quantiles of values." });
 });
 
+test("the chip and stepper read the knot count, in force or waiting, even with fewer positions", () => {
+  const rule = { positions: [2, 4, 6], count: 4, strategy: "quantile_rows", alpha: 0.2 };
+  for (const term of [numericTerm({ knots: rule }), numericTerm({ pending: { knots: rule } })]) {
+    const shown = shownKnots(term);
+    assert.equal(knotChip(term).text, "4 knots · quantiles of rows");
+    const { fewer, more } = stepperState(shown, knotAxis(term), stepRule(term).strategy);
+    assert.equal(more.body, "5 knots, all re-placed by quantiles of rows.");
+    assert.equal(fewer.body, "3 knots, all re-placed by quantiles of rows.");
+  }
+});
+
 test("a new count re-places by the shown rule, else the one in force, else even spacing", () => {
   const byHand = numericTerm({
     knots: { strategy: "quantile_tempered", alpha: 0.5 },

@@ -524,7 +524,8 @@ def optimize_direct_reml(
     # (``fit_irls_direct``), later solves start on Newton.
     newton_latch = [False]
     # Once a binomial solve ends on a row the working clip holds against its
-    # outcome, later solves read the likelihood's rows there (``solvers.clip_rows``).
+    # outcome, later solves read the likelihood's rows there, and a logit solve
+    # reads them from its start (``solvers.clip_rows``).
     clip_rows = ClipRows()
 
     # === Pre-solve: cached-W performance iteration on this same design ===

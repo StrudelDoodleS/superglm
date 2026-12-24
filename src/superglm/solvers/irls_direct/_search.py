@@ -12,6 +12,7 @@ import numpy as np
 
 from superglm._family_link import pair_of
 from superglm.links import declared_eta_domain
+from superglm.solvers import irls_state
 from superglm.solvers.constrained_qp import _homogeneous_feasible_start
 from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
 from superglm.solvers.irls_state import (
@@ -129,74 +130,19 @@ def retain_trial(
     fit.n_halvings, fit.decision, fit.retained = decision.step_halvings, decision, retained
 
 
-def newton_model_decrease(
-    fit: _IRLSDirectFit, committed: _IRLSState, proposal: _IRLSState
-) -> float:
-    """The decrease of the penalised deviance the iteration's quadratic model predicts for its full step.
-
-    ``Q(eta) - Q(eta_prop)`` for ``Q = sum W (z - eta)^2 + beta' S beta``, the
-    working least squares the step minimised: half the squared Newton
-    decrement, ``sum W s^2 + d' S d`` for the step's predictor move ``s`` and
-    coefficient move ``d``.  ``inf`` where it passes float64's range.
-    """
-    # The minimiser's identity sums non-negative terms; the difference of the two
-    # quadratics cancels where rows past the guard carry large opposed responses.
-    step = proposal.eta_unclipped - committed.eta_unclipped
-    move = proposal.beta - committed.beta
-    with np.errstate(over="ignore", invalid="ignore"):
-        try:
-            model = math.fsum(fit.W * step * step)
-        except OverflowError:  # partial sums of non-negative terms pass float64 only with the total
-            return math.inf
-        return model + float(move @ fit.penalty_matvec(move))
-
-
 def damped_newton_step(
     fit: _IRLSDirectFit, committed: _IRLSState, proposal: _IRLSState
 ) -> tuple[float, float] | None:
-    """A Newton step's damped fraction and the decrease it is proved to give, else ``None``.
-
-    Sun & Tran-Dinh (2019, Math. Program. 178(1), Theorem 2 for order 2):
-    with ``|l_i'''| <= M l_i''`` on every row, the fraction ``ln(1 + b) / b``
-    of the Newton step, ``b`` its largest predictor move times ``M``,
-    decreases the objective by at least ``lambda^2 ((1 + b) ln(1 + b) - b) /
-    b^2``, ``lambda^2`` the squared Newton decrement, from any start: the row
-    bound keeps the Hessian within ``e^b`` along the step.  The fraction here
-    is the largest at which no positive-weight row's guarded predictor has
-    moved more than ``ln(1 + b) / M``, with ``b`` measured from the guarded
-    start: their fraction when no row is past the guard, and a row past the
-    guard moves the deviance only once back inside.  ``None`` without an ``M``
-    (``FamilyLinkPair.newton_self_concordance``), for a proposal without a
-    finite move, which the search then refuses as it is, or where the full
-    step is the damped one.
-    """
-    constant = fit.curvature.newton_self_concordance
-    if constant is None:
-        return None
-    rows = fit.weights > 0.0
-    start, guarded = committed.eta_unclipped[rows], committed.eta[rows]
-    target = proposal.eta_unclipped[rows]
-    move = constant * float(np.max(np.abs(target - guarded), initial=0.0))
-    if move == 0.0 or not math.isfinite(move):
-        return None
-    reach = math.log1p(move) / constant
-    # the rows whose guarded predictor the full step moves further than ``reach``
-    far = np.abs(proposal.eta[rows] - guarded) > reach
-    if not np.any(far):
-        return None
-    with np.errstate(divide="ignore"):
-        fraction = float(
-            np.min((np.abs(start - guarded)[far] + reach) / np.abs(target - start)[far])
-        )
-    if not fraction < 1.0:
-        return None
-    # (1 + b) ln(1 + b) - b, by its series where the difference cancels
-    gain = (
-        move * move * (0.5 - move / 6.0 + move * move / 12.0)
-        if move < 1e-3
-        else (1.0 + move) * math.log1p(move) - move
+    """Return the fit's damped Newton step via ``irls_state.damped_newton_step``, or ``None``."""
+    return irls_state.damped_newton_step(
+        fit.curvature.newton_self_concordance,
+        fit.weights,
+        fit.W,
+        committed,
+        proposal,
+        fit.penalty_matvec,
+        compare_every_step=not fit.pair.fisher_equals_observed,
     )
-    return fraction, 2.0 * newton_model_decrease(fit, committed, proposal) * gain / (move * move)
 
 
 def _refuses(
@@ -398,9 +344,7 @@ class _IRLSDirectTrialSearch:
             # decreases the objective as much as its damped fraction is proved to,
             # else takes the damped step and halves from it: each iteration then
             # decreases the objective at least by that proved amount.
-            damped_step=damped_newton_step(fit, committed, proposal)
-            if curvature.observed
-            else None,
+            damped_step=damped_newton_step(fit, committed, proposal),
         )
         if decision.skipped:
             recorder.count("irls_halvings_skipped", decision.skipped)
