@@ -615,8 +615,7 @@ def test_the_rows_and_risks_with_no_law_are_named_and_the_others_drawn(chromium_
 
         _open_explain(page)
         assert "—" not in _table(page)["A"].values()
-        page.locator("#riskPanel .risk-add").click()
-        page.locator('#riskPanel tr[data-risk-row="b"]').wait_for()
+        _copy(page, "a")
         _set(page, "b", "age", "88")
         page.wait_for_function(f"() => Object.values((({_TABLE})()).B).every(cell => cell === '—')")
         assert "—" not in _table(page)["A"].values()
