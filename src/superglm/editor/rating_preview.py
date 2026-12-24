@@ -161,8 +161,8 @@ def _block_note(block) -> str | None:
             block.table, block.extrapolation or "clip", block.centering_shift
         )
     if block.kind == "continuous_ppform":
-        return _ppform_evaluation_note(block.name, block.extrapolation)
-    return None
+        return _ppform_evaluation_note(block.name, block.extrapolation, block.note)
+    return block.note
 
 
 def _cell(value: Any) -> str | int | float | bool | None:

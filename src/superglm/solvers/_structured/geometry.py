@@ -507,11 +507,12 @@ def _nested_centered_geometry(
     # the intercept shear leaves the decision unchanged but replaces the
     # cancellation |mean| / sd by |mean - c| / sd (Chan, Golub & LeVeque 1983).
     shifted = replace(raw, leaf=replace(raw.leaf, center=np.zeros(q)))
-    border_cross = shifted.leaf.cross.sum(axis=0)
+    leaf_cross = shifted.leaf.cross
+    border_cross = leaf_cross.sum(axis=0)
     leaf_operator = CenteredBlockOperator(
         raw=SymmetricBlockOperator(
             A=shifted.A,
-            C=shifted.leaf.cross,
+            C=leaf_cross,
             d=raw.leaf.weight,
             small_indices=np.arange(q),
             structured_indices=np.arange(q, q + leaves),

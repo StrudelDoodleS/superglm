@@ -22,14 +22,15 @@ from superglm._frame import EagerFrame
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support
 from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._parallel import pooled_map
-from superglm._warn import feature_build_messages, warn_caller
+from superglm._warn import feature_build_messages, warn_caller, warn_feature
 from superglm.features._change_point_rows import stretch_at, stretches_to_find
 from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
 from superglm.features._shape_rule_rows import with_bends
 from superglm.features._spline_build import finish_penalties, qp_geometry, shape_engine
+from superglm.features._spline_config import refuse_rules_off_circle
 from superglm.features._spline_penalties import structural_penalty_ranks
-from superglm.features._spline_runtime import bin_knots
+from superglm.features._spline_runtime import bin_knots, on_axis, read_elsewhere
 from superglm.features._spline_select import build_select_group_info
 from superglm.features._stretch import Ends, margins_on_stretches, placed_stretch, stretch_text
 from superglm.features.categorical import Categorical
@@ -497,12 +498,25 @@ def _main_effect(build: _Build, name: str) -> _MainEffect:
         spec._weighted_centre = build.weighted_centre
     codes_labels = getattr(spec.build, "__func__", None) is _CATEGORICAL_BUILD
     x_col = build.X.column_labels(name) if codes_labels else build.X.column_array(name)
+    if isinstance(spec, _SplineBase) and spec.period is not None:
+        x_col = _round_the_circle(name, spec, x_col)
     scan = bool(build.separation_boundaries) and isinstance(spec, Categorical)
     _adopt_level_universe(build, name, spec)
     weight = build.weight(spec)
     bins = _bins_as_built_in(name, spec, spline_bins(spec, build.model_discrete))
     n_bins = resolve_discrete_n_bins(name, spec, build.n_bins_config) if bins else None
     return _MainEffect(name, spec, x_col, weight, n_bins, scan)
+
+
+def _round_the_circle(name: str, spec: _SplineBase, column: NDArray) -> NDArray:
+    """Validate a closed term's rules, map its column round the circle, and warn on values read elsewhere."""
+    with feature_build_messages(name):
+        refuse_rules_off_circle(spec)
+        read = on_axis(spec, column)
+    said = read_elsewhere(spec, np.asarray(column, dtype=np.float64), read)
+    if said is not None:
+        warn_feature(said, name)
+    return read
 
 
 def _spline_knots(term: _MainEffect) -> tuple:
@@ -1044,6 +1058,13 @@ def _disclose_unidentified_bilinear(build: _Build, iname: str, term: _BuiltInter
             "selects nothing."
         )
         return
+    if spec._closed_margins:
+        warn_caller(
+            f"Interaction {iname!r} (decompose=True) has no {bilinear!r} group because a closed "
+            f"curve with period= ({' and '.join(map(repr, spec._closed_margins))}) has no "
+            f"straight-line part; {wiggly!r} holds the whole term."
+        )
+        return
     held = (
         "constant on the training rows up to rounding, which the intercept already carries"
         if build.intercept
@@ -1221,7 +1242,7 @@ def compile_predictor_design(
         # A build's messages are emitted from this frame, so they name the
         # compile's caller (``feature_build_messages``).
         with feature_build_messages(name):
-            read_given(term.spec, name, parameter)
+            read_given(term.spec, name, parameter, term.x_col)
             term.built = (
                 _exact_build(build, assembly, term) if term.n_bins is None else _spline_knots(term)
             )

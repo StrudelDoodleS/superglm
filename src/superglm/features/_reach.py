@@ -71,6 +71,7 @@ from superglm.features.given_curve import (
     _levels,
     given_slice,
     refuse_unmeetable,
+    round_the_circle,
     side_by_side,
 )
 from superglm.features.points import columns, points_of
@@ -889,7 +890,9 @@ def _beside_the_given(
             "a level's curve is held past its last response, and a ceiling alone does not say "
             "how far below it may be; give the cap a floor, or drop .with_interactions"
         )
-    along, across = side_by_side([spec._given, *along]), side_by_side(across)
+    rule, ends = rules_of(spec).describe(), partner.fitted_boundary if curved else ()
+    across = side_by_side([round_the_circle(part, partner, rule, ends) for part in across])
+    along = side_by_side([spec._given, *along])
     for column, part in ((name, along), (other, across)):
         levels = _levels(specs[column]) if isinstance(part, dict) else ()
         lacks = [each for each in levels if np.isnan(part.get(each, np.nan)).any()]

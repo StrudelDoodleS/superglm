@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
+from superglm.features._spline_runtime import on_axis
 
 
 def _redundancy_geometry_weights(model, sample_weight, n_rows: int) -> NDArray:
@@ -115,7 +116,7 @@ def spline_redundancy(
         if not isinstance(spec, _SplineBase):
             continue
 
-        x_col = frame.column_array(name, dtype=np.float64)
+        x_col = on_axis(spec, frame.column_array(name, dtype=np.float64))
 
         # Knot info
         interior_knots = spec.fitted_knots

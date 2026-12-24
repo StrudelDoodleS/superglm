@@ -44,6 +44,9 @@ class PpformSegments:
     1e5 loses enough precision in a fixed-scale decimal column to give a 3.3x relativity error. A
     term below cubic degree reports four coefficients with the unused high powers exactly zero.
 
+    ``period`` is the units in one turn of a closed curve (whose breaks span one turn), or None
+    for an open curve.
+
     ``centering_shift`` is the constant these coefficients have already had subtracted, carried with
     them because under ``centering="mean"`` it is the curve's mean over the grid it was read on, and
     a second ``term_inference`` call at a different ``n_points`` returns a different constant. Zero
@@ -56,6 +59,7 @@ class PpformSegments:
     degree: int
     extrapolation: str
     centering_shift: float
+    period: float | None = None
 
     @property
     def n_segments(self) -> int:
@@ -199,4 +203,5 @@ def extract_ppform(
         # stopped reporting the field should fail here, not silently export a
         # zero shift for a curve that had a constant removed.
         centering_shift=float(ti.centering_shift),
+        period=meta.period,
     )

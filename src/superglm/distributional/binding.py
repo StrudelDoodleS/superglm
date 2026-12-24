@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 
 from superglm.distributional.family import DistributionalFamily, validate_family
 from superglm.distributional.predictor import Predictor
+from superglm.features._spline_config import warn_open_factor_smooths
 from superglm.features.factor_smooth import FactorSmooth, check_terms_on_factor_smooth_groups
 from superglm.links import Link
 from superglm.terms import TermInput, declaration_text, normalize_terms
@@ -140,9 +141,11 @@ def bind_predictor(
     normalized = normalize_terms(terms, repeated_pairs="warn")
     # Checked where a predictor is declared. SuperLSS once required a term on
     # the group, so every one keeps fitting, with a warning.
+    smooths = [s for s in normalized.interaction_specs.values() if isinstance(s, FactorSmooth)]
+    warn_open_factor_smooths(normalized.features, smooths)
     check_terms_on_factor_smooth_groups(
         normalized.features,
-        [spec for spec in normalized.interaction_specs.values() if isinstance(spec, FactorSmooth)],
+        smooths,
         lambda group, spec: f"{declaration_text(group, spec)} from the {name!r} predictor",
         note=lambda group, spec, smooth: (
             # Without an intercept an sz term's sum-to-zero level constants

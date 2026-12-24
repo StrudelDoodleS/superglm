@@ -144,6 +144,8 @@ class _SplineBase:
     _shape_pieces: list[tuple[str, float, float]] | None = None
     _slope_limits: list[tuple[float, float, float, float]] | None = None
     _flat_rows: NDArray | None = None
+    # Units in one turn of a closed curve; None for an open curve.
+    period: float | None = None
     # Set on the margin of an interaction on a stretch (``_stretch.stretch_margin``):
     # the equality rows that bring the curve to zero at each stretch end, those of a
     # flat stretch that reaches it among them, and the stretch as ``(lo, hi, closed)``,
@@ -191,7 +193,7 @@ class _SplineBase:
     penalty: Literal["ssp", "none"] | None
     discrete: bool | None
     n_bins: int | None
-    extrapolation: Literal["clip", "extend", "error"]
+    extrapolation: Literal["clip", "extend", "error", "wrap"]
     select: bool
     constraint_kind: str | None
     constraint_mode: str
@@ -231,7 +233,7 @@ class _SplineBase:
         knots: ArrayLike | None = None,
         discrete: bool | None = None,
         n_bins: int | None = None,
-        extrapolation: Literal["clip", "extend", "error"] = "clip",
+        extrapolation: Literal["clip", "extend", "error", "wrap"] = "clip",
         boundary: tuple[float, float] | None = None,
         knot_alpha: float = 0.2,
         select: bool = False,
@@ -303,6 +305,8 @@ class _SplineBase:
     def __repr__(self) -> str:
         cls = type(self).__name__
         parts = [f"n_knots={self.n_knots}"]
+        if self.period is not None:
+            parts.append(f"period={self.period:g}")
         if self.select:
             parts.append("select=True")
         if self.degree != 3:
@@ -395,6 +399,13 @@ class _SplineBase:
             C = np.vstack([C, self._stretch_rows])
         if C.shape[0] == 0:
             return B, omega, self._n_basis, None
+        if self.period is not None and _spline_subclass_ops.leaves_a_constant(self, C, main_effect):
+            raise ValueError(
+                f"These constraints leave only a flat curve on a circle of "
+                f"{len(self.fitted_knots) + 1} knots. A closed curve must return to its start and "
+                "needs at least 3 knots outside a flat stretch (or 1 outside a monotone or curved "
+                "stretch): shorten a stretch, raise n_knots=, or place a knot outside the stretch."
+            )
         Z = _spline_ranges.constraint_null_space(C)
         if main_effect:
             self._Z = Z
@@ -1074,9 +1085,10 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
 
     Compatible with the standard cubic regression spline construction
     used in GAM packages. Always cubic (degree=3).
-    Natural boundary constraints (f''=0 at boundaries) are mandatory.
-    The basis has linear tails, but default prediction still clips at
-    the training boundary unless ``extrapolation="extend"`` is used.
+    Natural boundary constraints (f''=0 at boundaries) and linear tails apply
+    unless ``period`` is set, in which case value, slope, and curvature match
+    across the join instead. Default prediction still clips at the training
+    boundary unless ``extrapolation="extend"`` is used (open curves only).
 
     The penalty matrix is the wiggliness penalty: omega_ij = int B_i''(x) B_j''(x) dx,
     computed via Gauss-Legendre quadrature over each knot interval.
@@ -1105,10 +1117,13 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
     n_bins : int or None, default None
         Maximum bin count when discretised. ``None`` defers to the model-level
         ``n_bins`` setting.
-    extrapolation : {"clip", "extend", "error"}, default "clip"
-        Prediction-time behaviour outside the training range.
+    extrapolation : {"clip", "extend", "error", "wrap"}, default "clip"
+        Behaviour outside the boundary: ``"clip"``, ``"extend"`` (open curves
+        only), ``"error"``, or ``"wrap"`` (closed curves with ``period`` only,
+        silencing the fit-time out-of-turn warning).
     boundary : tuple of (float, float) or None, default None
-        Explicit ``(lo, hi)`` boundary knots; defaults to the training range.
+        Explicit ``(lo, hi)`` boundary knots; defaults to the training range,
+        or ``(0, period)`` when ``period`` is set.
     knot_alpha : float, default 0.2
         Density-weighting exponent for ``knot_strategy="quantile_tempered"``.
     constraint : ConstraintSpec, ConstraintRules or None, default None
@@ -1135,6 +1150,10 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
         the range's degree; the rest stays the penalised smooth, and the
         penalty skips the pinned intervals. A range reaching an end replaces
         that end's natural boundary condition.
+    period : float or None, default None
+        Units in one turn of a closed curve (for example 12 for months). Value,
+        slope, and curvature match across the two ends instead of natural
+        boundary conditions. Defaults ``boundary`` to ``(0, period)``.
     """
 
     _max_penalty_order = 3
@@ -1155,14 +1174,19 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
         knots: ArrayLike | None = None,
         discrete: bool | None = None,
         n_bins: int | None = None,
-        extrapolation: Literal["clip", "extend", "error"] = "clip",
+        extrapolation: Literal["clip", "extend", "error", "wrap"] = "clip",
         boundary: tuple[float, float] | None = None,
         knot_alpha: float = 0.2,
         constraint=None,
         m: int | tuple[int, ...] = 2,
         lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
         polynomial_ranges: Sequence[PolynomialRange] | None = None,
+        period: float | None = None,
     ):
+        if period is not None:
+            self.period, boundary = _spline_config.periodic_settings(
+                period, boundary=boundary, extrapolation=extrapolation, constraint=constraint
+            )
         super().__init__(
             n_knots,
             degree=3,
@@ -1180,6 +1204,9 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
             lambda_policy=lambda_policy,
             polynomial_ranges=polynomial_ranges,
         )
+        if period is not None:
+            # A closed curve's roughness penalty acts on every non-constant direction, so select adds none.
+            self.select = False
 
     def _assemble_knot_vector(self, interior: NDArray) -> None:
         """Clamped knot vector with exact boundary knots (no padding).
@@ -1216,12 +1243,23 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
         A range reaching an end sets the curve's shape there, so that end's
         natural row goes: for a Flat or Line range it is implied (a dependent
         duplicate), and for a Quadratic or Cubic one it would flatten the range.
+        With ``period`` set, value, slope, and curvature match across the two
+        ends instead.
         """
+        if self.period is not None:
+            ends = np.array([self._lo, self._hi])
+            joined = [
+                np.diff(_spline_ranges.derivative_design(self._knots, 3, ends, order), axis=0)
+                for order in range(3)
+            ]
+            return np.vstack([*joined, super()._constraint_rows()])
         free_ends = self._free_ends()
         return np.vstack([self._natural_constraint_rows()[free_ends], super()._constraint_rows()])
 
     def _free_ends(self) -> list[bool]:
         """Whether no polynomial range reaches the lower end, then the upper end."""
+        if self.period is not None:
+            return [False, False]
         ranges = self._polynomial_ranges
         return [all(r.lo > self._lo for r in ranges), all(r.hi < self._hi for r in ranges)]
 
@@ -1348,15 +1386,10 @@ class CardinalCRSpline(_SplineBase):
             explicit_knots=self._explicit_knots,
             explicit_boundary=self._explicit_boundary,
             sample_weight=sample_weight,
+            # The cardinal system needs distinct knots: a quantile knot on the boundary
+            # (all rows at one end of an explicit range) falls back to uniform knots.
+            narrowest=0.0,
         )
-        # The cardinal system needs distinct knots: a quantile knot on the boundary
-        # (all rows at one end of an explicit range) falls back to uniform knots.
-        if self._knot_strategy_actual in _spline_knots.QUANTILE_STRATEGIES and not np.all(
-            (interior > self._lo) & (interior < self._hi)
-        ):
-            interior = np.linspace(self._lo, self._hi, self.n_knots + 2)[1:-1]
-            self._knot_strategy_actual = "uniform"
-
         self._cr_knots = np.concatenate([[self._lo], interior, [self._hi]])
         self._n_basis = len(self._cr_knots)
         self._knots = self._cr_knots
@@ -1513,7 +1546,7 @@ def Spline(
     knots: ArrayLike | None = None,
     discrete: bool | None = None,
     n_bins: int | None = None,
-    extrapolation: Literal["clip", "extend", "error"] = "clip",
+    extrapolation: Literal["clip", "extend", "error", "wrap"] = "clip",
     boundary: tuple[float, float] | None = None,
     knot_alpha: float = 0.2,
     constraint=None,
@@ -1521,6 +1554,7 @@ def Spline(
     lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
     polynomial_ranges: Sequence[PolynomialRange] | None = None,
     shape_engine: Literal["qp", "scop"] = "qp",
+    period: float | None = None,
 ) -> _SplineBase:
     """Create a spline feature specification.
 
@@ -1537,7 +1571,8 @@ def Spline(
         Mutually exclusive with ``n_knots``.
     n_knots : int or None, default None
         Number of interior knots (defaults to 10 when both ``k`` and
-        ``n_knots`` are omitted). Mutually exclusive with ``k``.
+        ``n_knots`` are omitted, or 11 when ``period`` is set). Mutually
+        exclusive with ``k``.
     degree : int, default 3
         B-spline polynomial degree. ``"cr"`` and ``"cr_cardinal"`` require
         ``degree=3``; use ``kind="ps"`` or ``kind="bs"`` for other degrees.
@@ -1557,10 +1592,13 @@ def Spline(
     n_bins : int or None, default None
         Maximum bin count when discretised. ``None`` defers to the model-level
         ``n_bins`` setting.
-    extrapolation : {"clip", "extend", "error"}, default "clip"
-        Prediction-time behaviour outside the training range.
+    extrapolation : {"clip", "extend", "error", "wrap"}, default "clip"
+        Behaviour outside the boundary: ``"clip"``, ``"extend"`` (open curves
+        only), ``"error"``, or ``"wrap"`` (closed curves with ``period`` only,
+        silencing the fit-time out-of-turn warning).
     boundary : tuple of (float, float) or None, default None
-        Explicit ``(lo, hi)`` boundary knots; defaults to the training range.
+        Explicit ``(lo, hi)`` boundary knots; defaults to the training range,
+        or ``(0, period)`` when ``period`` is set.
     knot_alpha : float, default 0.2
         Density-weighting exponent for ``knot_strategy="quantile_tempered"``.
     constraint : ConstraintSpec, ConstraintRules, or None, default None
@@ -1587,6 +1625,15 @@ def Spline(
         ``"cr_cardinal"`` takes post-fit constraints only and ``"ns"`` takes no
         constraints. ``"scop"`` names the retired SCOP engine and is accepted
         with :class:`SCOPRetiredWarning` while fitting on the QP solver instead.
+    period : float or None, default None
+        Units in one turn of a closed curve: 12 for months, 7 for weekdays, 24
+        for hours, 366 for days of the year, 360 for bearings. Value, slope,
+        and curvature meet at the join. Supports ``kind="cr"`` only, with ``k``
+        counting the free values (12 by default, at least 3) and the circle cut
+        at ``(0, period)`` unless ``boundary=(a, a + period)`` is given. Values
+        outside one turn are read round the circle with a warning at fit; pass
+        ``extrapolation="wrap"`` to accept them silently or ``"error"`` to
+        refuse them.
 
     Returns
     -------
@@ -1597,6 +1644,12 @@ def Spline(
         raise ValueError(
             f"shape_engine must be one of {_spline_config.SHAPE_ENGINES}, got {shape_engine!r}"
         )
+    if period is not None:
+        if kind not in (None, "cr"):
+            raise ValueError(
+                f"period= supports kind='cr' only, got kind={kind!r}; leave kind= out or pass kind='cr'."
+            )
+        kind = "cr"
     if shape_engine == "scop" and kind not in (None, "ps"):
         # A P-spline warns itself, knowing its constraint; no other basis ever fitted on SCOP.
         _spline_config.warn_scop_retired(moves_fit=False)
@@ -1617,6 +1670,11 @@ def Spline(
         setattr(spec, "_kindless_args", declared)
         return spec
 
+    if kind in _spline_config.CYCLIC_NAMES:
+        raise ValueError(
+            f"kind={kind!r} is not a spline kind in superglm. For a closed curve, use "
+            "Spline(period=...) (for example Spline(period=12) for months)."
+        )
     if kind not in _SPLINE_KIND_MAP:
         raise ValueError(
             f"Unknown spline kind {kind!r}, expected one of {sorted(_VALID_SPLINE_KINDS)}"
@@ -1634,7 +1692,11 @@ def Spline(
             "the knot-gap penalty of 'cr_cardinal' cannot take."
         )
     # Only the two supporting classes take the keyword; the others never see it.
-    range_kwargs = {"polynomial_ranges": polynomial_ranges} if polynomial_ranges else {}
+    range_kwargs: dict[str, Any] = (
+        {"polynomial_ranges": polynomial_ranges} if polynomial_ranges else {}
+    )
+    if period is not None:
+        range_kwargs["period"] = period
 
     if kind in ("cr", "cr_cardinal") and degree != 3:
         raise ValueError(
@@ -1662,14 +1724,16 @@ def Spline(
         )
 
     if k is not None:
-        if kind in ("cr", "cr_cardinal"):
+        if period is not None:
+            resolved_n_knots = k - 1  # The join supplies the kth free value.
+        elif kind in ("cr", "cr_cardinal"):
             resolved_n_knots = n_knots_from_k(kind, k, degree=3)
         else:
             resolved_n_knots = n_knots_from_k(kind, k, degree)
     elif n_knots is not None:
         resolved_n_knots = n_knots
     else:
-        resolved_n_knots = 10
+        resolved_n_knots = 10 if period is None else _spline_config.PERIODIC_N_KNOTS
 
     cls = _SPLINE_KIND_MAP[kind]
 

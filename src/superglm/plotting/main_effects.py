@@ -13,6 +13,7 @@ from matplotlib.ticker import FixedLocator, MaxNLocator
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm.features._spline_runtime import on_axis
 from superglm.plotting.common import (
     _CHANGE_POINT_COLOR,
     _EXP_EDGE,
@@ -171,7 +172,7 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
 
 def _plot_density_strip(
     ax_d,
-    feature_name: str,
+    ti: TermInference,
     X: EagerFrame,
     sample_weight: NDArray,
     x_grid: NDArray,
@@ -179,14 +180,16 @@ def _plot_density_strip(
     knots: NDArray | None,
 ):
     """Render the sample_weight density strip beneath a spline panel."""
-    x_vals = X.column_array(feature_name, dtype=np.float64)
-    density = _exposure_kde(x_vals, sample_weight, x_grid)
+    x_vals = on_axis(ti.spline, X.column_array(ti.name, dtype=np.float64))
+    density = _exposure_kde(
+        x_vals, sample_weight, x_grid, period=getattr(ti.spline, "period", None)
+    )
 
     ax_d.fill_between(x_grid, 0.0, density, color=_EXP_FILL, alpha=0.95, linewidth=0)
     ax_d.plot(x_grid, density, color=_EXP_EDGE, linewidth=_EXP_EDGE_LW)
     ax_d.set_ylim(0.0, 1.05)
     ax_d.set_yticks([])
-    ax_d.set_xlabel(feature_name)
+    ax_d.set_xlabel(ti.name)
 
     if show_knots and knots is not None and len(knots) > 0:
         ax_d.xaxis.set_minor_locator(FixedLocator(knots))
@@ -334,7 +337,7 @@ def plot_term(
 
         if ax_den is not None:
             knots = ti.spline.interior_knots if ti.spline is not None else None
-            _plot_density_strip(ax_den, ti.name, frame, sample_weight, ti.x, show_knots, knots)
+            _plot_density_strip(ax_den, ti, frame, sample_weight, ti.x, show_knots, knots)
             ax_den.set_ylabel(density_label, fontsize=8)
 
     elif ti.kind == "numeric":
@@ -349,7 +352,7 @@ def plot_term(
         _plot_numeric_panel_continuous(ax, ti, interval, x_grid)
 
         if ax_den is not None:
-            _plot_density_strip(ax_den, ti.name, frame, sample_weight, x_grid, False, None)
+            _plot_density_strip(ax_den, ti, frame, sample_weight, x_grid, False, None)
             ax_den.set_ylabel(density_label, fontsize=8)
 
     elif ti.kind == "categorical" and ti.smooth_curve is not None:
@@ -747,7 +750,7 @@ def plot_relativities(
             if ax_den is not None:
                 knots = display_ti.spline.interior_knots if display_ti.spline is not None else None
                 _plot_density_strip(
-                    ax_den, display_ti.name, X, sample_weight, display_ti.x, show_knots, knots
+                    ax_den, display_ti, X, sample_weight, display_ti.x, show_knots, knots
                 )
                 ax_den.set_xlabel("")
 
@@ -784,7 +787,7 @@ def plot_relativities(
             _plot_numeric_panel_continuous(ax, display_ti, interval, x_grid)
 
             if ax_den is not None:
-                _plot_density_strip(ax_den, display_ti.name, X, sample_weight, x_grid, False, None)
+                _plot_density_strip(ax_den, display_ti, X, sample_weight, x_grid, False, None)
                 ax_den.set_xlabel("")
 
         else:

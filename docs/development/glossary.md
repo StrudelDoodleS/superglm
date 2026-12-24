@@ -48,6 +48,11 @@ it with its noun on first mention in a module:
 - **cell** (`features/interaction.py`): One combined level pair, bin pair or band-by-level combination in a categorical or mixed interaction.
 - **SSP reparametrisation** (`dm_builder.py:compute_R_inv`): Coordinates $R\theta$ with $R^\top R = B^\top W B / N + \lambda\Omega$ (plus a small numerical ridge), in which the sparsity–smoothness penalty of Meier, van de Geer & Bühlmann (2009, *Ann. Statist.* 37(6B), sec. 2.2) is a plain group norm. Applied after spline identifiability constraints, not in place of them.
 - **profiled intercept** (`solvers/centered_system.py`, `reml/objective.py`): Analytical elimination of the intercept by $W$-weighted column centring $X_c = X - \mathbf{1}\,\bar{x}^\top$, writing the determinant term as $\log(\sum W) + \log|H_c|_+$. Equals the full log determinant at full rank; distinct from the raw augmented pseudo-determinant under truncation.
+- **period** (`features/_spline_config.py`, `features/_spline_runtime.py`): Number of units of the input column in one full turn of a closed curve (for example 12 for months, 24 for hours).
+- **turn / circle** (`features/_spline_runtime.py`): One period of a closed curve, from the lower end `a` (excluded) to the upper end `a + period` (included).
+- **join** (`features/_spline_runtime.py`, `features/spline.py`): Point where a closed curve's circle is cut open for plotting and tables, representing both the lower end `a` and the upper end `a + period`; a value at the join is read as the upper end on the spline axis.
+- **closed** (`features/spline.py`, `features/_spline_runtime.py`): A spline curve whose value, slope and curvature match across the join.
+- **own block** (of the influence matrix $F$, `inference/covariance.py:own_influence`, `distributional/terms.py`): Diagonal block $F_{tt}$ of rows and columns belonging to one term; its trace is the term's EDF and its eigenvalues weight the closed-curve Wald test.
 
 ### Design fidelity and storage routes
 

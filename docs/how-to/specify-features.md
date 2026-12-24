@@ -171,6 +171,9 @@ Spline(kind="cr", k=12, m=(1, 2))         # multi-order penalty
 cubic regression spline. Before 0.40 they gave a P-spline; pass `kind="ps"` to
 keep that fit. See the
 [migration note](../development/migrations/default-spline-kind-cr.md).
+For repeating cycles such as months, weekdays or hours of the day, pass
+`period=` to close the curve across the join; see
+[Months, weekdays and hours](#months-weekdays-and-hours).
 
 ### Which spline kind to choose
 
@@ -764,12 +767,18 @@ in the fitted universe; its members then report the base level's value.
 
 `OrderedCategorical` puts every level at a numeric coordinate — the `values=`
 you declare, or an even spacing over `order=` — and the inner basis is evaluated
-there. **A merged group sits at the mean of its members' coordinates**,
-whatever the group is called. Naming the group after one of its members,
+there. **A merged group sits at the mean of its members' coordinates** (taken
+the short way round the circle when the basis has `period=`), whatever the group
+is called. Naming the group after one of its members,
 `groups={"Mi001": ["Mi001", "Mi002"]}`, is a convenient way to keep the
 surviving label stable in a rating table and does *not* pin the group to
 `Mi001`'s own coordinate; a label names a table row, and renaming a group never
 changes the fit.
+
+With `period=12`, grouping December, January and February puts the group at
+January rather than May (the ordinary mean of 12, 1 and 2). The fit matches
+declaring `order=["Jul", ..., "Jun"]` with the knots in the same places, and
+each month keeps its own row in the rating tables with the shared factor.
 
 To put a group somewhere else, say so in `values=` — give its members the
 coordinate you want, and the mean of equal values is that value exactly:
@@ -821,8 +830,11 @@ at the population curve.
 ## OrderedCategorical
 
 Use `OrderedCategorical(...)` when a factor has a real order and you want a
-smooth effect across levels. Level positions are equally spaced unless you
-provide an explicit `values={level: position}` mapping.
+smooth effect across levels. Level positions are equally spaced on `[0, 1]`
+unless you provide an explicit `values={level: position}` mapping, or use a
+closed `Spline(period=...)` basis (where `order=` spaces smooth levels by 1
+from `1` at the first level on the curve: a `specials=` entry listed first
+takes no place, while one between smooth levels keeps its gap).
 
 ```python
 OrderedCategorical(
@@ -989,9 +1001,292 @@ on a term with specials are not supported yet and are reported as deferred
 rather than silently skipped.
 
 This interpretation depends on the numeric positions assigned to the levels.
-`order=[...]` uses equal spacing on `[0, 1]`; use `values={...}` when the real
-distances are unequal. If spacing and smoothness are not defensible assumptions,
-fit `Categorical(...)` and use a whole-term comparison instead.
+`order=[...]` uses equal spacing on `[0, 1]` — or steps of 1 from `1` at the
+first smooth level when `basis=` has `period=` (interior `specials=` keep their
+gap), so twelve months with `period=12` fill the turn while Monday to Friday
+with `period=7` leave Saturday and Sunday open. Use `values={...}` when
+the real distances are unequal; levels placed by `values=` starting from 0
+(Monday 0 to Sunday 6) keep that order, with the circle cut at the last level
+rather than between the first and second. If spacing and smoothness are not
+defensible assumptions, fit `Categorical(...)` and use a whole-term comparison
+instead.
+
+## Months, weekdays and hours
+
+An ordinary `Spline()` on months starts at 1 and ends at 12 as if January and
+December were strangers: each end is fitted from half its neighbours, and the
+two drift apart. Pass `period=` to **close** the curve so its value, slope and
+curvature meet at **the join** (where the circle is cut open for plots and
+tables, not a special point on the curve). December and January still keep
+values of their own.
+
+**When not to close.** A count that only runs on — such as policy age or days
+since inception — is no cycle, and a cycle with a real break (such as an annual
+tariff change every 1 January) should stay open. Also check the last months of
+a book whose claims are not yet fully developed: a closed curve hands part of
+December's shortfall to January without warning. Across 24 simulated 20,000-row
+books with November 15% short and December 35% short, December came out 18% low
+under a closed curve (30% low under an open one), while January came out 6% too
+low under the closed curve (against 4% too high under the open one). Remove
+immature months or adjust them before fitting.
+
+### Months and weekdays as levels, continuous cycles as numbers
+
+Declare discrete calendar cycles such as months or weekdays as an
+`OrderedCategorical` with `basis=Spline(period=...)` — whether the column holds
+names (`"Jan"` to `"Dec"`) or whole numbers (`1` to `12`). Every month or
+weekday then keeps its own row in `summary()`, rating tables and the browser
+editor.
+
+Use `Spline(period=...)` (or `sg.s(..., period=...)`) directly on columns with
+values in between, such as hours with minutes, days of the year or bearings.
+
+| Column | `period=` |
+|---|---|
+| Month `1` to `12` | `12` |
+| Weekday `0` to `6`, or `1` to `7` | `7` |
+| Hour (with or without minutes), `0` to `24` | `24` |
+| Day of the year `1` to `366` | `366` |
+| Quarter `1` to `4` | `4` |
+| Bearing in degrees | `360` |
+
+**`period` is the number of units in one full turn.** Count from one January
+to the next: `1` to `13` is `12`, not `11`. A wrong period fits the wrong
+curve: `period=1` or `6` on months, or `period=12` on a 24-hour clock, folds
+different parts of the cycle onto the same place. The fit warns in one line if
+values are read round the circle or cover less than a quarter of a turn, but it
+does not refuse.
+
+The example below simulates 20,000 policies with a seasonal peak in January and
+higher frequency late in the evening, fitting months by name and hours as a
+number:
+
+```python
+import numpy as np
+import pandas as pd
+
+import superglm as sg
+from superglm import OrderedCategorical, Spline, SuperGLM
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+rng = np.random.default_rng(6)
+n = 20_000
+number = rng.integers(1, 13, n)
+hour = np.floor(rng.uniform(0.0, 24.0, n) * 100) / 100  # 0.00 to 23.99
+exposure = rng.uniform(0.2, 1.0, n)
+season = 0.3 * np.cos(2 * np.pi * (number - 1) / 12)
+evening = 0.3 * np.cos(2 * np.pi * (hour - 23) / 24)
+claims = rng.poisson(exposure * np.exp(-2.0 + season + evening))
+df = pd.DataFrame(
+    {
+        "month": np.array(MONTHS)[number - 1],
+        "month_number": number,
+        "hour": hour,
+        "region": rng.choice(["North", "South", "West"], n),
+    }
+)
+offset = np.log(exposure)
+
+model = SuperGLM(
+    family="poisson",
+    features={
+        "month": OrderedCategorical(order=MONTHS, basis=Spline(period=12)),
+        "hour": Spline(period=24),
+    },
+)
+model.fit_reml(df[["month", "hour"]], claims, offset=offset)
+rels = model.relativities()
+
+# Midnight written 0 and 24 is one point; predictions run smoothly across it
+at = pd.DataFrame({"month": "Jan", "hour": [23.99, 24.0, 0.0, 0.01]})
+midnight = model.predict(at)
+```
+
+```{figure} ../images/periodic/two_years.png
+:alt: Two years of monthly relativities on a simulated 5,000-policy book (median year-end step across 20 simulated books). The open spline ends December near 1.72 and restarts January near 1.91 with a sharp corner; the closed spline with period=12 runs smoothly across New Year. Both fitted curves sit well away from the true season because claims are sparse.
+
+Two years side by side on a simulated 5,000-policy book (the one with the median year-end step among 20 simulated books). The open `Spline()` ends December near `1.72` and restarts January near `1.91` with a corner across New Year; `Spline(period=12)` runs smoothly through (`1.68` to `1.81`). Because this book has few claims, both curves miss the grey truth by more than that step — closing removes the break at the join, not sampling error.
+```
+
+Monthly relativities (`rels["month"]`) and predictions across midnight (`midnight.round(5)`):
+
+```text
+level  relativity  log_relativity
+  Jan       1.020           0.019
+  Feb       1.000           0.000
+  Mar       0.947          -0.054
+  Apr       0.806          -0.216
+  May       0.668          -0.404
+  Jun       0.637          -0.451
+  Jul       0.639          -0.447
+  Aug       0.633          -0.458
+  Sep       0.655          -0.424
+  Oct       0.739          -0.302
+  Nov       0.854          -0.157
+  Dec       0.971          -0.030
+
+[0.23598 0.23591 0.23591 0.23583]
+```
+
+`summary()` prints the period on each closed term's detail line:
+
+```text
+╠═════════════════════════════════════╡ month ╞══════════════════════════════════════╣
+║ month       [ordered spline, 11 params, chi2(4.3)=60.9, p=<0.001]      ***         ║
+║               rank=11, period 12, edf=4.3, lam=56, curve SE: 0.00-0.08             ║
+╠══════════════════════════════════════╡ hour ╞══════════════════════════════════════╣
+║ hour        [spline, 11 params, chi2(3.8)=84.6, p=<0.001]              ***         ║
+║               rank=11, period 24, edf=3.8, lam=73, curve SE: 0.05-0.05             ║
+```
+
+The term helpers and whole-number months as levels work the same way (keeping
+one rating-table row per month):
+
+```python
+import superglm as sg
+from superglm import OrderedCategorical, Spline, SuperGLM
+
+months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+month = sg.term("month", OrderedCategorical(order=months, basis=Spline(period=12)))
+again = SuperGLM(family="poisson", terms=[month, sg.s("hour", period=24)])
+again.fit_reml(df, claims, offset=offset)
+
+by_number = SuperGLM(
+    family="poisson",
+    features={"month_number": OrderedCategorical(order=range(1, 13), basis=Spline(period=12))},
+)
+by_number.fit_reml(df, claims, offset=offset)
+```
+
+### Basis size, spline options and where the circle is cut
+
+- **Free values and knots:** `Spline(period=...)` and `s(..., period=...)` use
+  12 free values by default (11 interior knots plus the join), so each month is
+  a knot (`CubicRegressionSpline(period=...)` keeps its own `n_knots=10`, so 11
+  free values). `k=` counts the free values (at least 3) and `n_knots=` counts
+  the interior knots (`k - 1`, at least 2 beside the join). On numeric weekdays,
+  the default places 12 knots (one every 7/12 of a day); pass `k=7` to place a
+  knot at each day so exact rating-table rows start on each weekday. On
+  `OrderedCategorical`, the basis uses at most one knot per level: `n_knots=11`
+  (`k=12`, the default) lowers silently to `n_levels - 1` (one knot per level
+  including the join), while any other larger count lowers with a warning giving
+  the number to pass.
+- **Supported options:** `period=` supports `kind="cr"` only (cubic regression
+  splines with value, slope and curvature matching at the join instead of
+  natural ends). `k=`, `knots=`, `m=` up to 3, `constraint=`, `lambda_policy=`
+  and `discrete=` work as on any spline. `select=True` changes nothing because
+  the roughness penalty already acts on every non-constant direction, so the
+  curve can shrink all the way to `1.000` by itself.
+- **Cutting the circle (`boundary=`):** by default the circle runs from `0` to
+  `period`, so months run `0` to `12` with December at `12`, and midnight
+  written `0` or `24` is read at `24`. Pass `boundary=(a, a + period)` to cut
+  elsewhere — for instance, drawing a day from 6 in the morning:
+
+```python
+from superglm import Spline, SuperGLM
+
+day = SuperGLM(
+    family="poisson",
+    features={"hour": Spline(period=24, boundary=(6, 30), extrapolation="wrap")},
+)
+day.fit_reml(df, claims, offset=offset)
+effect = day.term_inference("hour")
+```
+
+With `boundary=(6, 30)`, `effect.x[[0, -1]]` is `[ 6. 30.]` and
+`effect.relativity[[0, -1]].round(4)` is `[0.9147 0.9147]`.
+
+- **Effect of the cut on fitted values:** for an unbinned fit (`discrete=False`)
+  with knots in the same places, the fitted curve — and any tensor surface — is
+  the same wherever the circle is cut; the cut moves only plots, table starts
+  and which stretches a rule can name. A binned fit (`discrete=True`) moves
+  slightly because bins start at the lowest value on the axis (around 0.4% at
+  256 bins and 1% at 24 bins on hours with minutes, and up to 3.6% on a surface
+  with uneven knots at 24 bins). On ordered levels, twelve months with one knot
+  each do not move, whereas taking a level out (`specials=`) or merging levels
+  leaves fewer knots than positions spaced from the cut, so rotating the first
+  level can move the fit slightly (up to 1.4%–1.5% in two test books).
+- **Where rating tables start:** a banded table starts where the column does —
+  hours `0` to `23` run `[0.0, 1.0)` to `[23.0, 24.0)` and months `1` to `12`
+  run `[1.0, 2.0)` to `[12.0, 13.0)`, placing the join at the lower end when the
+  column contains it and never the upper one. An exact table
+  (`continuous_kind="ppform"`) starts at the cut and repeats its first piece one
+  turn on, so it has one row more: 13 rows for months (`[0.0, 1.0)` to
+  `[12.0, 13.0)`, or `[1.0, 2.0)` to `[13.0, 14.0)` with `boundary=(1, 13)`).
+
+### Values outside one turn (`extrapolation=`)
+
+Values outside one turn are read round the circle by default: `13` as `1`, `0`
+as `12`, `-1` as `11`, day `367` as day `1`. At fit time, `superglm` warns once
+naming how many rows moved, the first four distinct values, what each was read
+as, and how to settle it (`extrapolation="wrap"` or `"error"`, or recoding a
+lone `0` beside `12` if it stands for a missing value):
+
+```text
+UserWarning: Feature 'month_number': with period=12, 300 of 20,000 rows were read round the circle: 13 as 1 (300 rows). Pass extrapolation='wrap' if intended, or extrapolation='error' to refuse values outside one turn
+```
+
+- Pass `extrapolation="wrap"` when multi-turn inputs are intended; the fit is
+  then silent.
+- Pass `extrapolation="error"` to refuse values outside one turn at both fit
+  and prediction. Because the lower end sits on the circle (`0` is December on
+  `(0, 12)`), a book using `0` for "not recorded" needs `boundary=(1, 13)` as
+  well: months `1` to `12` pass, `13` is read as January, and `0`, `14` and
+  `99` raise `ValueError`.
+- Under the default and `"wrap"`, `predict()` emits no warning on out-of-turn
+  values, so prefer `extrapolation="error"` in production when stray numbers
+  should fail loudly.
+
+```python
+import pandas as pd
+from superglm import Spline, SuperGLM
+
+strict = SuperGLM(
+    family="poisson",
+    features={"month_number": Spline(period=12, boundary=(1, 13), extrapolation="error")},
+)
+strict.fit_reml(df, claims, offset=offset)
+strict.predict(pd.DataFrame({"month_number": [1, 13]}))  # 13 is read as January; 14 raises ValueError
+```
+
+### What is refused
+
+- **Non-numeric columns** — dates (pass `.dt.month`), time objects (pass
+  `[t.hour for t in column]`), time differences (pass
+  `.dt.total_seconds() / 3600`), and string names in `Spline(period=...)` (use
+  `OrderedCategorical(order=[...], basis=Spline(period=...))`). All are refused
+  at fit, `predict()` and `predict_parameters()`.
+- **Missing or infinite values**, as on any spline.
+- **Foreign cyclic names and open-end policies:** `kind="cc"`, `kind="cp"`,
+  `extrapolation="periodic"`, `extrapolation="extend"`.
+- **Incompatible structure:** `.jump()` or `.kink()`, a one-way rule over the
+  whole circle, `boundary=` whose width differs from `period`, fewer than two
+  interior knots (`k < 3`), a knot placed on the join, and a `PolynomialRange`
+  that reaches the join or spans a full turn (ranges strictly inside the circle
+  work and keep the curve closed).
+
+### Drift across years and flat seasons
+
+A closed curve assumes the seasonal pattern repeats unchanged each year. Model
+multi-year trends such as claims inflation as a continuous time column
+(`Numeric()` or a spline), not as calendar year as a `Categorical`: yearly steps
+leave drift inside each year to the month curve, which must close across
+December to January. Across 20 simulated books with 8% annual inflation,
+comparing the predicted January and December rows with their true means put
+January 2.8% too high and December 1.6% too low beside year as a factor, against
+0.6% and 0.4% too high beside time as a number:
+
+```python
+SuperGLM(
+    family="gamma",
+    features={"month": Spline(period=12), "years": sg.Numeric()},  # years from the start of the data
+)
+```
+
+Finally, a closed season that prints `1.000` all year means the data did not
+separate a seasonal effect from flat — not that no season exists. Across 240
+simulated books with a true season of 2% either side of the average (4% from
+lowest month to highest), 28% shrank all the way to `1.000`.
 
 ## Numeric
 

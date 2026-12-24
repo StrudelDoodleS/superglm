@@ -78,6 +78,10 @@ _EVEN_KIND = (
     "{penalty} needs evenly spaced knots, and the knots of {term!r} are not evenly spaced; "
     "place them by even spacing first, or choose another kind."
 )
+_CLOSED_KIND = (
+    "{term!r} has period={period:.12g}, which supports cubic regression splines only; "
+    'keep kind "cr", or remove period= in code.'
+)
 _SELECT_NS = (
     "A natural spline cannot take shrinkage. To shrink {term!r}, choose another kind; to make "
     "it a natural spline, turn Shrink off first."
@@ -85,6 +89,10 @@ _SELECT_NS = (
 _SELECT_ORDER = (
     "Shrinkage on a {name} needs a penalty order m of {need}, and {term!r} has m={m}; "
     "choose a cubic regression spline, or change m in code."
+)
+_SELECT_CLOSED = (
+    "{term!r} has period={period:.12g}: its smoothing can already take the whole curve "
+    "away when the data show no effect, so Shrink adds nothing."
 )
 _SELECT_RANGES = (
     "Shrinkage cannot be combined with shaped ranges; undo the ranges of {term!r} first."
@@ -125,9 +133,9 @@ def basis_payload(session, name: str) -> dict[str, Any]:
     """The basis fields of a term's ``knots`` payload (the browser contract).
 
     ``kind`` and ``select`` are the basis in force; ``kinds`` are the kinds
-    the term can be switched to; ``select_available`` says whether Shrink
-    can be turned on or off on the term as its waiting changes leave it, and
-    ``select_reason`` why not.
+    the term can be switched to (``["cr"]`` only for a closed curve);
+    ``select_available`` says whether Shrink can be turned on or off on the term
+    as its waiting changes leave it, and ``select_reason`` why not.
     """
     model = session.model
     if basis_unavailable_reason(model, name) is not None or interaction_users(model, name):
@@ -147,7 +155,7 @@ def basis_payload(session, name: str) -> dict[str, Any]:
     return {
         "kind": _spline_kind_name(fitted),
         "select": bool(fitted.select),
-        "kinds": list(KINDS),
+        "kinds": list(KINDS) if fitted.period is None else ["cr"],
         "select_available": reason is None,
         "select_reason": reason,
     }
@@ -266,6 +274,8 @@ def _degree(kind: str, source: _SplineBase, reference_model, name: str) -> int:
 def _kind_refusal(name: str, source: _SplineBase, kind: str, degree: int) -> str | None:
     """Why ``source`` cannot become a ``kind`` spline of ``degree``, or None."""
     orders = tuple(source._m_orders)
+    if source.period is not None:
+        return _CLOSED_KIND.format(term=name, period=source.period)
     if kind == "ns" and source.constraint_kind is not None:
         return _NS_CONSTRAINT.format(term=name)
     if kind in ("ps", "ns") and source.polynomial_ranges:
@@ -290,6 +300,8 @@ def _select_refusal(name: str, source: _SplineBase, kind: str, select: bool) -> 
         in_code = "null" in _named_policies(source) and not set_here
         return _POLICY_NULL.format(term=name) if in_code else None
     orders = tuple(source._m_orders)
+    if source.period is not None:
+        return _SELECT_CLOSED.format(term=name, period=source.period)
     if kind == "ns":
         return _SELECT_NS.format(term=name)
     if source.polynomial_ranges:

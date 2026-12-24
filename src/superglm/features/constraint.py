@@ -136,6 +136,15 @@ class ConstraintSpec:
         """The change points the rule's stretch ends at."""
         return tuple(end for end in self.stretch if isinstance(end, ChangePoint))
 
+    @property
+    def _widest(self) -> tuple[Any, Any]:
+        """Return the stretch with each change point replaced by the outer end of its ``within=`` range, or None."""
+        ends = (
+            (end.within and end.within[side]) if isinstance(end, ChangePoint) else end
+            for side, end in enumerate(self.stretch)
+        )
+        return cast(tuple[Any, Any], tuple(ends))
+
     def _with_stretch(self, lo: End | None, hi: End | None) -> ConstraintSpec:
         if self.mode != "fit":
             raise ValueError(_FIT_TIME_ONLY.format(what="a stretch"))

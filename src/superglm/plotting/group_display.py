@@ -222,5 +222,5 @@ def _collapsed_smooth_curve(
         smooth_idx = idx[~special[idx]]
         if smooth_idx.size == 0:
             continue  # an all-free group has no place on the fitted curve
-        collapsed.append(group_axis_position(level_x[smooth_pos[smooth_idx]]))
+        collapsed.append(group_axis_position(level_x[smooth_pos[smooth_idx]], ti.spline))
     return replace(curve, level_x=np.asarray(collapsed, dtype=np.float64))

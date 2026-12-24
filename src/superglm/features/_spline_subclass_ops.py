@@ -10,9 +10,11 @@ from typing import Any, NamedTuple, cast
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
+from scipy.optimize import linprog
 
 from superglm._warn import warn_feature
 from superglm.features import _shape_rule_rows
+from superglm.features._spline_ranges import constraint_null_space
 from superglm.features.constraint import (
     _CURVATURE_KINDS,
     _DIRECTION_KINDS,
@@ -174,17 +176,26 @@ def _fmt_end(x: float) -> str:
 
 
 def _shown_and_held(spec: Any, rule: Any, lo: float, hi: float) -> tuple[Any, str]:
-    """A flat rule and the ground it holds on [lo, hi], in the term's own words.
+    """Return a flat rule and the ground it holds on ``[lo, hi]``, in the term's own words.
 
-    An ordered term's basis (``_axis_levels``) names the rule's ends and the levels it
-    holds rather than their values.
+    An ordered term's basis (``_axis_levels``) names the rule's ends and the levels it holds
+    rather than their numeric values. On a closed curve, ground reaching one end holds the other.
     """
     levels = spec._axis_levels
+    joined = spec.period is not None and (lo <= spec._lo) != (hi >= spec._hi)
     if levels is None:
-        return rule, f"[{_fmt_end(lo)}, {_fmt_end(hi)}]"
+        held = f"[{_fmt_end(lo)}, {_fmt_end(hi)}]"
+        if joined:
+            other = spec._hi if lo <= spec._lo else spec._lo
+            held += f" (and {_fmt_end(other)}, the same place)"
+        return rule, held
     label = dict(levels)
     shown = replace(rule, lo=label.get(rule.lo, rule.lo), hi=label.get(rule.hi, rule.hi))
-    covered = [name for value, name in levels if lo <= value <= hi]
+    covered = [
+        name for value, name in levels if lo <= value <= hi or (joined and value == spec._hi)
+    ]
+    if spec.period is not None:
+        return shown, f"the levels {covered!r}"
     return shown, f"the levels {covered[0]!r} to {covered[-1]!r}"
 
 
@@ -308,6 +319,26 @@ def _refuse_flat_over_curve(spec: Any, pieces: list, rules: ConstraintRules) -> 
         + (", or put a knot inside a boundary span" if natural else "")
         + (f", or leave at least {spec.degree} knot spans between flat stretches" if gaps else "")
     )
+
+
+def leaves_a_constant(spec: Any, C: NDArray, ruled: bool) -> bool:
+    """Return whether equality rows ``C`` (and shape rows when ``ruled``) reduce a closed curve to a constant.
+
+    A constant always closes, so ``_n_basis - 1`` independent rows leave nothing else. Shape
+    inequalities ``A c >= 0`` collapse to ``A c = 0`` when ``A.T y = 0`` for some ``y > 0``
+    (Stiemke's theorem), leaving the curve flat or straight on every constrained stretch.
+    """
+    if C.shape[0] >= spec._n_basis - 1:
+        return True
+    pieces, domain = spec._shape_pieces if ruled else None, (spec._lo, spec._hi)
+    if not pieces:
+        return False
+    rows, _ = _shape_rule_rows.shape_rows(
+        spec._knots, spec.degree, pieces, domain=domain, natural_ends=False
+    )
+    A = rows.A @ constraint_null_space(C)
+    found = linprog(np.zeros(len(A)), A_eq=A.T, b_eq=-A.sum(axis=0)) if len(A) else None
+    return found is not None and found.status == 0
 
 
 def _warn_extended_limits(

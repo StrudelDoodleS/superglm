@@ -149,7 +149,10 @@ with each term's kind and effective degrees of freedom. The current term is high
   Shift-drag or a middle-button drag pans, and Home restores the fitted extent.
 - **Handles** edits a spline through fixed-x control handles. In Handles mode, when the fitted
   term exposes its basis, **Contrib** shows each basis function's contribution and **Build**
-  animates them into the spline. Settings sets how long Build takes.
+  animates them into the spline. Settings sets how long Build takes. On a closed curve (`period=`),
+  one handle sits at each knot, with the join handle at the upper end moving both ends of the curve
+  together (there is no handle at the lower end); **Contrib** and **Build** show one piece per
+  handle, with pieces beside the join running off one end of the chart and back in at the other.
 
 The active mode is always visible in the mode switch at the left of the chart's toolbar. Hover
 briefly over an icon, or focus it with the keyboard, to see its name and shortcut.
@@ -168,6 +171,24 @@ level. Special levels (`specials=`) are drawn as separate dots.
 - Handles is off while the term holds a shaped range.
 
 When Handles is off, hover over it to see the reason.
+
+### Closed curves (`period=`)
+
+A closed spline or closed ordered term shows its period beside its kind in the term header (for
+example `spline · period 12`).
+
+- **Handles:** one handle stands at each knot, with the join handle at the upper end moving both
+  ends together and no handle at the lower end. On months by name, December's handle is at the
+  join and moves January and November slightly, as any handle moves its neighbours.
+- **Exposure strip:** smoothed round the circle so January and December keep their own heights
+  without dipping at the ends.
+- **Grouping across the join:** on closed ordered levels, December and January can be selected and
+  grouped into one level across New Year, and ungrouped back apart.
+- **Hand edits:** dragging points at one end alone leaves the displayed ends apart on screen, while
+  the exported model remains a closed curve.
+- **Tools off on a circle:** **Shape**, **Jump**, **Kink** and **Shrink** are disabled, each
+  stating its reason on hover; **Kind** offers Cubic regression only; **Knots** places knots
+  (requiring at least two beside the join) without drawing basis pieces.
 
 ## See a Spline Without Its Smoothing
 
@@ -550,7 +571,7 @@ Choose **Knots** in the mode switch at the left of the chart's toolbar, or press
   other; a knot dropped too close to another moves to the nearest free spot.
 - **Add:** click the axis where the dashed diamond shows.
 - **Remove:** drag a knot below the axis, onto **Drop here to remove the knot**. A spline keeps at
-  least one knot.
+  least one knot (at least two beside the join on a closed curve with `period=`).
 - **Keyboard:** click a knot to select it. The arrow keys nudge it along the axis, ten steps at a
   time with Shift. Delete removes it, and Escape clears the selection.
 
@@ -564,10 +585,12 @@ In the Knots tool, the chart's toolbar shows the rest:
 - **Reset knots:** returns the knots to the ones declared in code.
 - **Kind:** the kind of spline. Choose P-spline, B-spline, Cubic regression or Natural. The knots
   stay where they are. A spline declared in code as a cardinal cubic regression spline
-  (`kind="cr_cardinal"`) shows as Cardinal cubic regression, which cannot be chosen.
+  (`kind="cr_cardinal"`) shows as Cardinal cubic regression, which cannot be chosen. A closed
+  spline (`period=`) offers Cubic regression only.
 - **Shrink:** a second penalty, on the term's straight-line part. With it on, the fit can shrink the
   term towards a straight line and, where the data do not support it, out of the model. In code
-  this is `select=True`. Hover a greyed-out Shrink to see why it is off.
+  this is `select=True`. Hover a greyed-out Shrink to see why it is off (it is always off for a
+  closed curve, whose smoothing penalty already shrinks every direction).
 
 Changing the count or the rule places every knot again by that rule. This drops any knot you moved
 by hand. Undo brings them back.

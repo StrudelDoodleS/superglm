@@ -7,6 +7,7 @@ on a stretch is exactly 1.0 outside it.
 
 from __future__ import annotations
 
+import copy
 import inspect
 from collections.abc import Callable, Hashable, Mapping
 from typing import Any
@@ -17,9 +18,10 @@ from numpy.typing import NDArray
 
 from superglm._warn import quiet_warnings, warn_caller
 from superglm.features._shape_rule_rows import shape_rows
-from superglm.features._spline_config import SplineOptionWarning
+from superglm.features._spline_config import SplineOptionWarning, across_the_join
 from superglm.features._spline_knots import knot_geometry_data
 from superglm.features._spline_ranges import constraint_null_space, derivative_design
+from superglm.features._spline_runtime import period_of
 from superglm.features._spline_subclass_ops import has_natural_ends
 from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import (
@@ -127,8 +129,10 @@ def place_stretch(
     ``levels`` is True and the stretch holds every level from the first named to
     the last, both included, as a rule's stretch does. A term of any other kind has
     no stretch. An end at a change point has no place yet, and is left open. ``what``
-    names the stretch in a refusal.
+    names the stretch in a refusal. On a closed curve, both ends must be given in order inside
+    one turn.
     """
+    open_end, words = None in (lo, hi), stretch_words(lo, hi)
     lo, hi = (None if isinstance(end, ChangePoint) else end for end in (lo, hi))
     kind = getattr(spec, "_term_kind", None)
     if kind == "ordered":
@@ -141,6 +145,8 @@ def place_stretch(
                 f"{what} starts and ends at one level, which leaves no stretch; end it at a "
                 "later level"
             )
+        if period_of(spec) is not None and lo is not None and hi is not None and lo > hi:
+            raise spec._across_the_join(what, lo, hi, words)
         order = "its first level before its second in level order"
     elif kind == "spline":
         label = next(filter(names_level, (lo, hi)), None)
@@ -151,6 +157,22 @@ def place_stretch(
             )
         lo, hi = (None if end is None else float(end) for end in (lo, hi))
         order = "lo < hi"
+        if spec.period is not None:
+            if open_end:
+                raise ValueError(
+                    f"{what}: a closed curve with period= has no open end; give both ends, "
+                    "as in within(a, b)."
+                )
+            if lo is not None and hi is not None:
+                if hi - lo >= spec.period:
+                    raise ValueError(
+                        f"{what} spans the whole circle; declare the interaction on the whole "
+                        "term instead."
+                    )
+                ends, (low, high) = (lo, hi), spec._explicit_boundary
+                if not low <= lo < hi <= high:
+                    write = lambda on: stretch_words(*map(on, ends))  # noqa: E731
+                    raise across_the_join(what, *ends, (low, high), write)
     else:
         raise no_stretch(what, column, kind if kind in _NO_STRETCH else type(spec).__name__)
     if lo is not None and hi is not None and not lo < hi:
@@ -245,6 +267,7 @@ def kept_stretch(
     column: Hashable,
     name: str,
     levels: Mapping[float, Any] | None = None,
+    circle: bool = False,
 ) -> tuple[float | None, float | None]:
     """The ends of a stretch of ``column`` that something lies beyond.
 
@@ -256,7 +279,8 @@ def kept_stretch(
     first level or the last, past which there is none. A stretch that holds no
     row has nothing to fit, one that holds every row, or every level, is the whole
     term, and a set of levels with rows in one level has no curve to fit; all three
-    are refused. ``name`` names the interaction in a message.
+    are refused. ``name`` names the interaction in a message. On a ``circle``, the rest of the
+    curve lies beyond both ends regardless of the data, so both ends are kept.
     """
     values, _ = knot_geometry_data(x, weight)
     low, high = float(values.min()), float(values.max())
@@ -289,8 +313,8 @@ def kept_stretch(
             "a set of levels needs at least two for a curve, so move an end to hold another"
         )
     # The stretch holds a row, so the lowest value lies outside it only by lying before its start.
-    kept_lo = lo if outside[reach.argmin()] else None
-    kept_hi = hi if outside[reach.argmax()] else None
+    kept_lo = lo if circle or outside[reach.argmin()] else None
+    kept_hi = hi if circle or outside[reach.argmax()] else None
     if not closed and (kept_lo, kept_hi) != (lo, hi):
         side = "starts below" if kept_lo != lo else "ends above"
         warn_caller(
@@ -319,7 +343,8 @@ def placed_stretch(
     names = None
     if levels:
         names = {float(spec._level_to_value[level]): level for level in spec._smooth_levels}
-    lo, hi = kept_stretch(x, weight, lo, hi, column=column, name=name, levels=names)
+    circle = not levels and spec.period is not None
+    lo, hi = kept_stretch(x, weight, lo, hi, column=column, name=name, levels=names, circle=circle)
     return lo, hi, levels
 
 
@@ -377,6 +402,10 @@ def stretch_margin(
     )
     if type(parent) not in (PSpline, BSplineSmooth, CubicRegressionSpline):
         raise NotImplementedError(f"{needs}is a {type(parent).__name__}")
+    if parent.period is not None:
+        # A stretch covers only part of the circle, so its margin is an open curve.
+        parent = copy.copy(parent)
+        parent.period, parent.extrapolation = None, "clip"
     has = [
         text
         for text, held in (

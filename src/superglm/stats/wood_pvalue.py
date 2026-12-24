@@ -25,6 +25,8 @@ from superglm.stats.davies import psum_chisq, satterthwaite
 from superglm.types import GroupSlice
 
 _RANK_RTOL = np.finfo(float).eps ** 0.9
+#: Eigenvalue threshold below which a shrunk curve direction is treated as absent.
+_NOTHING_LEFT = 1.0e-6
 
 
 def term_test_basis(group: GroupSlice, matrix) -> NDArray | None:
@@ -256,6 +258,37 @@ def _fallback_tail(stat: float, stat_alt: float, ref_df: float, res_df: float) -
     return 0.5 * (
         f_dist.sf(stat / ref_df, ref_df, res_df) + f_dist.sf(stat_alt / ref_df, ref_df, res_df)
     )
+
+
+def shrunk_tail(
+    statistic: float, shares: NDArray, res_df: float = -1.0, *, dropped: bool = False
+) -> float:
+    """Return the upper-tail p-value for ``sum(F_j chi2_1)``, where ``shares`` are eigenvalues ``F_j`` in [0, 1].
+
+    With ``dropped=True``, evaluates ``sum(F_j (2 - F_j) chi2_1)`` for a drop-in-deviance test.
+    When ``res_df > 0``, treats ``statistic`` as scaled by an estimated dispersion on ``res_df``
+    degrees of freedom. Falls back to a moment-matched chi-square or F when inversion is not
+    certified, and returns 1.0 when no direction clears ``_NOTHING_LEFT``.
+    """
+    largest = shares.max(initial=0.0)
+    if largest <= _NOTHING_LEFT:
+        return 1.0
+    # Conjugate harmonic pairs agree up to rounding, and Imhof's inversion fails to certify
+    # across a near-zero gap between adjacent weights.
+    shares = np.round(shares / largest, 10)
+    shares = largest * shares[shares > _NOTHING_LEFT]
+    weights = shares * (2.0 - shares) if dropped else shares
+    if res_df > 0.0:
+        over_scale = np.append(weights, -statistic / res_df)
+        tail, fault = psum_chisq(0.0, over_scale, df=np.append(np.ones(len(weights)), res_df))
+    else:
+        tail, fault = psum_chisq(statistic, weights)
+    if fault:
+        mean = np.sum(weights)
+        count = mean**2 / np.sum(weights**2)
+        scaled = statistic * count / mean
+        tail = _fallback_tail(scaled, scaled, count, res_df)
+    return tail
 
 
 def wood_test_smooth(

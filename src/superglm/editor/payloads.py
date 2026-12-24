@@ -38,6 +38,7 @@ from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, term_from_inference
 from superglm.editor.unseen import unseen_payload
 from superglm.editor.unsmoothed import unsmoothed_available
+from superglm.features._spline_runtime import period_of
 from superglm.features.categorical import Categorical
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import TermPoint
@@ -116,6 +117,8 @@ def session_payload(
             "y_label": y_label_for(display, "mean"),
             "title": name,
         }
+        if (period := period_of(session.model._specs[name])) is not None:
+            term_payload["period"] = period
         if name in smoothing:
             term_payload["smoothing"] = smoothing[name]
         if not lss and display.kind != "relativity":
@@ -611,10 +614,11 @@ def _exposure_payload(term, x_values: list[float], weights: list[float]) -> dict
         edges, even = grid_edges(term.x), np.linspace(term.x[0], term.x[-1], w.size)
         w = np.diff(np.interp(grid_edges(even), edges, np.append(0.0, np.cumsum(w))))
         x_values = even.tolist()
+    closed = "period" in (term.metadata.get("spline") or {})
     return {
         "kind": "density",
         "x": [float(v) for v in x_values],
-        "y": [float(v) for v in _smoothed_exposure_density(w)],
+        "y": [float(v) for v in _smoothed_exposure_density(w, closed)],
         "label": "exposure",
     }
 
@@ -626,17 +630,21 @@ def _positive_weights(term, weights: list[float]) -> np.ndarray:
     return w
 
 
-def _smoothed_exposure_density(weights: np.ndarray) -> np.ndarray:
+def _smoothed_exposure_density(weights: np.ndarray, closed: bool = False) -> np.ndarray:
+    """Smooth grid ``weights`` with a Gaussian kernel, wrapping round the circle when ``closed`` is True."""
     weights = np.asarray(weights, dtype=np.float64)
     if weights.size < 3:
         return weights.copy()
+    if closed:
+        weights = np.append(weights[0] + weights[-1], weights[1:-1])
     sigma = max(weights.size / 55.0, 1.25)
     radius = int(max(3, np.ceil(3.0 * sigma)))
     offsets = np.arange(-radius, radius + 1, dtype=np.float64)
     kernel = np.exp(-0.5 * (offsets / sigma) ** 2)
     kernel /= np.sum(kernel)
-    padded = np.pad(weights, (radius, radius), mode="edge")
-    return np.convolve(padded, kernel, mode="valid")
+    padded = np.pad(weights, (radius, radius), mode="wrap" if closed else "edge")
+    smooth = np.convolve(padded, kernel, mode="valid")
+    return np.append(smooth, smooth[0]) if closed else smooth
 
 
 def _impact_payload(

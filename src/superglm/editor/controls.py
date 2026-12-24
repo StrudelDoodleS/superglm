@@ -7,10 +7,12 @@ from dataclasses import dataclass
 import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
+from scipy.interpolate import BSpline
 
 from superglm._roundoff import gamma as _gamma
 from superglm.editor._types import EditableTerm
 from superglm.editor.errors import EditorIndexError, EditorTypeError
+from superglm.features._spline_runtime import period_of
 from superglm.features.points import columns, points_of
 
 # Term types whose control handles are recovered from a fitted basis, shared by
@@ -138,8 +140,10 @@ def raw_control_components(
     spec = None if model is None else getattr(model, "_specs", {}).get(term.name)
     if spec is None or not hasattr(spec, "_raw_basis_matrix") or term.x is None:
         return None
+    closed = period_of(spec) is not None
     try:
-        basis = _as_dense_matrix(spec._raw_basis_matrix(term.x))
+        basis = closed_pieces(spec, term.x) if closed else spec._raw_basis_matrix(term.x)
+        basis = _as_dense_matrix(basis)
     except Exception:
         return None
     if basis.ndim != 2 or basis.shape[1] < 3:
@@ -153,7 +157,7 @@ def raw_control_components(
         np.asarray(term.edited_log_effect, dtype=np.float64),
         rcond=None,
     )[0]
-    x_ctrl = _basis_support_centers(basis, term)
+    x_ctrl = ring_knots(spec) if closed else _basis_support_centers(basis, term)
     if x_ctrl is None:
         x_ctrl = _greville_abscissae(spec, basis.shape[1], term)
     if n_handles is None and getattr(spec, "_editor_wants_all_handles", False):
@@ -163,6 +167,25 @@ def raw_control_components(
         n_handles = basis.shape[1]
     basis_indices = _control_basis_indices(basis.shape[1], n_handles=n_handles)
     return drawn, basis_indices, x_ctrl[basis_indices], np.asarray(coeff, dtype=np.float64)
+
+
+def ring_knots(spec) -> NDArray[np.float64]:
+    """Return the knot positions of a closed curve with the join placed last at the upper end."""
+    return np.append(spec.fitted_knots, spec._hi)
+
+
+def closed_pieces(spec, x: NDArray) -> NDArray[np.float64]:
+    """Evaluate the periodic cubic B-spline basis at ``x``, one column centred on each ring knot.
+
+    Every closed cubic spline on those knots is a linear combination of these columns, so dragging
+    one handle moves one coefficient while keeping both ends joined.
+    """
+    lo, turn = spec._lo, spec._hi - spec._lo
+    ring = np.append(lo, spec.fitted_knots)
+    at = np.arange(-3, ring.size + 4)
+    knots = ring[at % ring.size] + (at // ring.size) * turn
+    rows = BSpline.design_matrix(np.clip(x, knots[3], knots[-4]), knots, 3).toarray()
+    return rows @ np.eye(ring.size)[(np.arange(rows.shape[1]) - 2) % ring.size]
 
 
 def point_sizes(model, term: EditableTerm) -> NDArray[np.float64]:
@@ -330,9 +353,9 @@ def ordered_spline_geometry(model, term: EditableTerm) -> OrderedSplineGeometry 
     base = np.array([spec._level_to_value[spec._base_level]], dtype=np.float64)
     spline_beta, _ = spec._split_beta(_term_coefficients(model, term.name))
     try:
-        level_basis = _as_dense_matrix(inner._basis_matrix(positions))
-        grid_basis = _as_dense_matrix(inner._basis_matrix(grid_positions))
-        base_row = _as_dense_matrix(inner._basis_matrix(base))[0]
+        level_basis = _pieces(inner, positions)
+        grid_basis = _pieces(inner, grid_positions)
+        base_row = _pieces(inner, base)[0]
     except ValueError:
         # extrapolation="error" and a declared level outside the fitted range.
         return ORDERED_SPLINE_UNAVAILABLE
@@ -349,6 +372,10 @@ def ordered_spline_geometry(model, term: EditableTerm) -> OrderedSplineGeometry 
     if not np.all(np.abs(level_basis @ fitted - effects) <= bound):
         return ORDERED_SPLINE_UNAVAILABLE
     centres = _handle_centres(grid_basis, grid_x)
+    if inner.period is not None:
+        # The join basis function splits across both ends, so place each handle at its own knot.
+        ring = np.interp(ring_knots(inner), positions, np.arange(positions.size))
+        centres = np.where(np.isnan(centres), np.nan, ring)
     live = np.flatnonzero(np.isfinite(centres)).astype(np.intp)
     if live.size < 3:
         return ORDERED_SPLINE_UNAVAILABLE
@@ -475,6 +502,13 @@ def spline_fits_levels(geometry: OrderedSplineGeometry, term: EditableTerm, reco
     return False
 
 
+def _pieces(inner, at: NDArray) -> NDArray:
+    """Evaluate an ordered term's editor basis at ``at``, one column per control handle."""
+    if inner.period is None:
+        return _as_dense_matrix(inner._basis_matrix(at))
+    return closed_pieces(inner, at)
+
+
 def _raw_coefficient_map(inner, width: int) -> NDArray:
     """The matrix taking the fitted coefficients to the raw basis coefficients.
 
@@ -490,6 +524,11 @@ def _raw_coefficient_map(inner, width: int) -> NDArray:
     r_inv = getattr(inner, "_R_inv", None)
     if r_inv is None:
         return np.eye(width, dtype=np.float64)
+    if inner.period is not None:
+        # A closed cubic spline is uniquely determined by its values at the ring knots.
+        at = ring_knots(inner)
+        values = _as_dense_matrix(inner._basis_matrix(at)) @ r_inv
+        return np.linalg.solve(closed_pieces(inner, at), values)
     return np.asarray(r_inv, dtype=np.float64)
 
 

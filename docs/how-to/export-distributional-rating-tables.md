@@ -53,6 +53,8 @@ the call raises `ValueError` with every sentence.
 `payload.parameters` holds one table set per parameter, with `quantity`, `link`, `rule`, `floor`,
 `base_relativity`, `main_effects` and `interactions`. `payload.blocks()` keys every block as
 `"<parameter>:<term>"`, such as `"mean:age"`. A spline is its exact piecewise cubic, read
-as for a SuperGLM workbook in [Deployment](deploy-a-fitted-model.md); a categorical is one factor per level against its reference level. The tables follow the
-coefficients the model predicts with, so a model whose coefficients were edited by hand is
-tabulated as edited.
+as for a SuperGLM workbook in [Deployment](deploy-a-fitted-model.md); a closed spline (`period=`)
+emits bounded `[lower, upper)` rows with the first piece repeated one turn on and writes the same
+whole-turn lookup note above its table (under the block's title) as in `SuperGLM`. A categorical is one factor per level
+against its reference level. The tables follow the coefficients the model predicts with, so a model
+whose coefficients were edited by hand is tabulated as edited.

@@ -329,7 +329,9 @@ What `.with_interactions` promises:
 - A reaching flat stretch is flat in every slice because it sits in the
   interaction bases as well as the term's basis.
 - A reaching rule on a term with no interaction fits as a plain rule.
-- Extrapolation: the guarantee covers the fitted ranges only. With
+- Extrapolation: the guarantee covers the fitted ranges only (on a closed term
+  with `period=`, nothing lies past the ends, so a cap, flat stretch or step
+  limit holds at every value). With
   `extrapolation="extend"` on the ruled term or a spline partner, the fit warns;
   use `extrapolation="clip"` to stay inside it. Under clipping, direction rules
   continue into the flat tail while curvature rules and `cap(against=)` stop at

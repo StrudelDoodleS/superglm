@@ -248,9 +248,14 @@ def _build_spline_metadata(spec) -> SplineMetadata:
         boundary=spec.fitted_boundary,
         n_basis=spec._n_basis,
         degree=spec.degree,
-        extrapolation=spec.extrapolation,
+        extrapolation=(
+            "wrap"
+            if spec.period is not None and spec.extrapolation != "error"
+            else spec.extrapolation
+        ),
         knot_alpha=knot_alpha,
         difference_penalty=difference_penalty_kind(spec),
+        period=spec.period,
     )
 
 
@@ -472,12 +477,13 @@ def spline_group_enrichment(
     Returns
     -------
     dict with keys: edf, smoothing_lambda, spline_kind, knot_strategy, boundary,
-    difference_penalty.
+    difference_penalty, and period when the spline is closed.
     """
     from superglm.features._spline_penalties import difference_penalty_kind
 
     edf = group_edf.get(group_name) if group_edf else None
     lam = _resolve_group_lambda(group_name, reml_lambdas, lambda2)
+    period = getattr(spec, "period", None)
     return {
         "edf": edf,
         "smoothing_lambda": lam,
@@ -485,6 +491,7 @@ def spline_group_enrichment(
         "knot_strategy": getattr(spec, "_knot_strategy_actual", None),
         "boundary": getattr(spec, "fitted_boundary", None),
         "difference_penalty": difference_penalty_kind(spec),
+        **({} if period is None else {"period": period}),
     }
 
 

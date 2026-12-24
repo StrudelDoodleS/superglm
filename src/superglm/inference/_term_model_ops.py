@@ -6,14 +6,18 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
+import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
+from superglm.features._spline_runtime import closes
 from superglm.features.points import found_points
 from superglm.inference._term_covariance import as_determinacy, feature_se_from_cov
 from superglm.inference._term_helpers import _VALID_CENTERING
 from superglm.inference._term_types import _safe_exp
+from superglm.inference.covariance import covariance_selected_block, own_influence
+from superglm.stats.wood_pvalue import shrunk_tail
 
 if TYPE_CHECKING:
     from superglm.solvers.pirls import PIRLSResult
@@ -281,6 +285,27 @@ def _drop1_reduced_frame(model, X: FrameLike) -> FrameLike:
     return frame.select_native(selected)
 
 
+def _dropped_tail(model, dropped: set, statistic: float, res_df: float = -1.0) -> float:
+    """Return the drop-in-deviance p-value for dropping a closed curve or full-circle interaction.
+
+    Under the null with fixed smoothing, the scaled deviance drop follows
+    ``sum(F_j (2 - F_j) chi2_1)`` over the eigenvalues of the dropped columns' own influence block
+    ``F_tt``. Solves the symmetric generalised eigenproblem ``(F_tt V_tt, V_tt)`` to halve the cost.
+    """
+    inference = model._fit_inference_info
+    active = [g for g in inference["active_groups"] if g.feature_name in dropped]
+    if not active:
+        return 1.0
+    columns = np.concatenate([np.arange(g.start, g.end) for g in active])
+    own = own_influence(inference["XtWX_inv_aug"], inference["R_a"], columns)
+    covariance = covariance_selected_block(inference["XtWX_inv_aug"], columns + 1)
+    try:
+        shares = scipy.linalg.eigh(own @ covariance, covariance, eigvals_only=True)
+    except np.linalg.LinAlgError:  # Fallback when the covariance block is singular.
+        shares = np.linalg.eigvals(own).real
+    return shrunk_tail(statistic, shares, res_df, dropped=True)
+
+
 def drop1(
     model,
     X: FrameLike,
@@ -303,6 +328,9 @@ def drop1(
     dispersion. For an estimated-scale fit with exactly zero dispersion, an
     unchanged reduced deviance is reported as statistic 0 and p-value 1; a
     nonzero deviance change is undefined and raises an explicit error.
+    Dropping a closed curve, or an interaction with the whole of one, refers the
+    deviance drop to the chi-square mixture of its own shrinkage rather than to
+    ``delta_df``.
     """
     import scipy.spatial
     from scipy.stats import chi2
@@ -408,6 +436,7 @@ def drop1(
         edf_reduced = reduced.result.effective_df
         delta_dev = dev_reduced - dev_full
         delta_df = max(edf_full - edf_reduced, 1e-4)
+        closed = any(closes(model._specs, model._interaction_specs, term) for term in drop_set)
 
         if not np.isfinite(phi) or phi < 0.0:
             raise ValueError(
@@ -439,7 +468,11 @@ def drop1(
                 edf_full,
                 weight_semantics=model_weight_semantics(model),
             )
-            p_value = float(f_dist.sf(stat, delta_df, resid_df))
+            p_value = (
+                _dropped_tail(model, drop_set, stat * delta_df, resid_df)
+                if closed
+                else float(f_dist.sf(stat, delta_df, resid_df))
+            )
         else:
             stat = delta_dev / chisq_scale
             if exponent and (
@@ -447,7 +480,9 @@ def drop1(
                 or getattr(model._result, "solver_phi", None) is None
             ):
                 stat = float(np.ldexp(stat, -exponent))
-            p_value = float(chi2.sf(stat, delta_df))
+            p_value = (
+                _dropped_tail(model, drop_set, stat) if closed else float(chi2.sf(stat, delta_df))
+            )
         if found_points(model._specs[name]):
             p_value = np.nan  # its place was chosen on these data
 

@@ -33,10 +33,12 @@ class SplineMetadata:
     boundary: tuple[float, float]
     n_basis: int
     degree: int
-    extrapolation: str  # "clip", "extend", "error"
+    extrapolation: str  # "clip", "extend", "error", or "wrap" (closed curves unless "error")
     knot_alpha: float | None = None  # only for "quantile_tempered"
     # A P-spline's difference penalty: "standard", "general" or "projected"; None otherwise.
     difference_penalty: str | None = None
+    # Units in one turn of a closed curve; None for an open curve.
+    period: float | None = None
 
 
 @dataclass(frozen=True)

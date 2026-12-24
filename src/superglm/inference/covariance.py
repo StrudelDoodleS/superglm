@@ -385,6 +385,16 @@ def covariance_contrast_se(covariance, contrast):
     return float(np.ldexp(se, exponent // 2)) if exponent else float(se)
 
 
+def own_influence(covariance, data_factor, columns) -> NDArray:
+    """Return the own influence block ``F_tt = (V R'R)_tt`` for slope ``columns``.
+
+    ``covariance`` is the augmented inverse and ``data_factor`` is the centred data factor ``R``.
+    Using ``2 * edf - edf1`` would include cross-term leakage into other penalised terms rather
+    than ``tr(F_tt^2)`` alone.
+    """
+    return covariance[1:, 1:][columns] @ (data_factor.T @ data_factor[:, columns])
+
+
 def _second_diff_penalty(p: int) -> NDArray:
     """Second-difference penalty matrix D2'D2 for p basis functions."""
     D2 = np.diff(np.eye(p), n=2, axis=0)

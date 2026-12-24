@@ -11,9 +11,10 @@ from superglm._frame import as_eager_frame
 from superglm.editor._types import EditableTerm
 from superglm.editor.errors import EditorIndexError, EditorTypeError, EditorValueError
 from superglm.editor.lss.view import column_of, interaction_users
+from superglm.features._spline_runtime import period_of
 from superglm.features.categorical import Categorical
 from superglm.features.grouping import LevelGrouping, collapse_levels
-from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.ordered_categorical import OrderedCategorical, short_way_round
 from superglm.features.piecewise import Piecewise
 from superglm.features.rebuild import (
     base_names_level,
@@ -86,6 +87,7 @@ def collapsed_feature_spec(
         if not _members_are_contiguous(
             selected_originals,
             _original_level_order(spec, term, existing),
+            spec,
         ):
             raise EditorValueError(
                 f"Ordered categorical collapse for {term.name!r} must be contiguous "
@@ -396,7 +398,7 @@ def _ungroup_grouping(
                 selected_levels=remaining,
             )
             if isinstance(spec, OrderedCategorical) and not _members_are_contiguous(
-                remaining, original_order
+                remaining, original_order, spec
             ):
                 raise EditorValueError(
                     "Ungrouping selected levels would leave a non-contiguous ordered group."
@@ -608,10 +610,15 @@ def _is_identity_grouping(grouping: LevelGrouping) -> bool:
     )
 
 
-def _members_are_contiguous(members: list[str], order: list[str]) -> bool:
+def _members_are_contiguous(members: list[str], order: list[str], spec: OrderedCategorical) -> bool:
+    """Return whether ``members`` are adjacent with no other level between them (round the circle when closed)."""
     if len(members) < 2:
         return True
-    positions = sorted(order.index(member) for member in members)
+    turn = None
+    if period_of(spec) is not None:
+        order = [str(level) for level in spec._declared_smooth_levels]
+        turn = len(order)
+    positions = np.sort(short_way_round([order.index(member) for member in members], turn))
     return bool(np.all(np.diff(positions) == 1))
 
 

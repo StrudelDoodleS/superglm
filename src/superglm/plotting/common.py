@@ -154,7 +154,7 @@ def _level_positions_with_specials(
 _KDE_BLOCK_VALUES = 2**19
 
 
-def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
+def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03, period=None):
     """Weighted Gaussian KDE of the rows' weight on *grid*, scaled to peak 1.
 
     The bandwidth is ``bw_factor`` times the grid's range, and every row adds its
@@ -162,7 +162,8 @@ def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
     over blocks of rows, each forming at most ``_KDE_BLOCK_VALUES`` kernel values in
     place, so memory stays bounded at any row count while the estimate is the
     exact one. A strip with no positive peak (no weight near the grid, or a value
-    that is not a number) is empty.
+    that is not a number) is empty. With ``period`` set, distances are measured
+    round the circle so both ends of the strip match.
     """
     grid = np.asarray(grid, dtype=np.float64)
     bw = bw_factor * (grid[-1] - grid[0])
@@ -175,6 +176,8 @@ def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
     density = np.zeros(grid.shape, dtype=np.float64)
     for start in range(0, values.size, step):
         kernel = np.subtract.outer(grid, values[start : start + step])
+        if period is not None:
+            kernel -= period * np.rint(kernel / period)
         kernel /= bw
         np.square(kernel, out=kernel)
         kernel *= -0.5

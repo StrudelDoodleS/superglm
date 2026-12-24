@@ -117,6 +117,13 @@ the interaction on part of a term (see
 For an explicit interaction specification, use `interaction(spec, name=...)`
 and declare its parents in the same predictor.
 
+Closed splines (`s("month", period=12)` or `term("month", OrderedCategorical(order=...,
+basis=Spline(period=12)))`) work in every parameter — for example month in the mean and hour in
+the scale. One column can take different periods in different parameters (such as `period=24` for
+time of day in the mean and `period=168` for hour of the week in the scale). Because
+`SuperLSS.summary()` has no basis column, the period is not displayed in its summary table; see
+[Months, weekdays and hours](specify-features.md#months-weekdays-and-hours).
+
 Custom families need no helper methods. Bind each canonical parameter explicitly
 with `bind_predictor(family, "parameter_name", *terms, intercept=True, link=None)`;
 the [family development guide](../development/internals/distributional-family-development.md) includes

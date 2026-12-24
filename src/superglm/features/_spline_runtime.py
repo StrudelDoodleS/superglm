@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from typing import Any, cast
 
 import numpy as np
@@ -13,6 +14,7 @@ from scipy.interpolate import BSpline as BSpl
 from superglm._group_matrix._group_matrix_bins import discretize_column
 from superglm.features import _basis_kernels, _spline_knots
 from superglm.features._spline_ranges import (
+    NARROWEST_GAP,
     RangeError,
     certify_determined,
     determining_cuts,
@@ -26,9 +28,136 @@ _SPLINE_SCORE_SAMPLE_SIZE = 4096
 _MAX_SPLINE_SCORE_SUPPORT_CELLS = 2_000_000
 
 
+def period_of(spec: Any) -> float | None:
+    """Return the period of a term's spline (or an ordered term's inner spline), or None if open."""
+    return getattr(getattr(spec, "_spline", None) or spec, "period", None)
+
+
+def closes(specs: Any, interaction_specs: Any, name: Any) -> bool:
+    """Return whether ``name`` is a closed curve or an interaction built on a whole closed curve.
+
+    Such terms have no unpenalised directions and use the shrunk-curve Wald test. Interactions on
+    a stretch of a circle and ``FactorSmooth`` terms are open and return False.
+    """
+    crossed = interaction_specs.get(name)
+    if crossed is None:
+        return period_of(specs.get(name)) is not None
+    curve = getattr(crossed, "_spline_spec", None)
+    return period_of(curve) is not None or bool(getattr(crossed, "_closed_margins", ()))
+
+
+def circle(spec: Any) -> tuple[float, float]:
+    """Return the cut ``(lo, hi)`` of a closed spline or its ``SplineMetadata``."""
+    return getattr(spec, "boundary", None) or spec._explicit_boundary
+
+
+def turned(x: NDArray, lo: float, hi: float) -> NDArray:
+    """Read ``x`` round the circle into ``(lo, hi]``, leaving values already inside unchanged.
+
+    Maps ``lo`` and out-of-range values via ``hi - ((hi - x) mod (hi - lo))`` so every whole turn
+    from the join lands on ``hi``. Non-finite values become NaN so downstream finite checks refuse
+    them.
+    """
+    beyond = ~((x > lo) & (x <= hi))
+    if not beyond.any():
+        return x
+    x = x.copy()
+    with np.errstate(invalid="ignore"):
+        read = hi - np.mod(hi - x[beyond], hi - lo)
+    x[beyond] = np.where(read <= lo, hi, read)
+    return x
+
+
+def on_axis(spec: Any, x: NDArray) -> NDArray:
+    """Map a raw column onto the curve's axis, reading closed terms round the circle.
+
+    Accepts a spline spec or ``SplineMetadata`` and returns open terms unchanged. Under
+    ``extrapolation="error"``, only ``lo`` moves to ``hi`` so values outside the turn reach the
+    range check. Refuses dates, times, durations, and text.
+    """
+    if getattr(spec, "period", None) is None:
+        return x
+    lo, hi = circle(spec)
+    x = _as_numbers(np.asarray(x)).ravel()
+    return np.where(x == lo, hi, x) if spec.extrapolation == "error" else turned(x, lo, hi)
+
+
+def on_table(spec: Any, x: NDArray) -> NDArray:
+    """Map a column onto a closed term's table axis, placing the join where the data hold it.
+
+    Places the join at ``lo`` when the column contains ``lo`` and never ``hi`` (such as hours 0 to
+    23), and at ``hi`` otherwise; both represent the same point on the curve.
+    """
+    read = on_axis(spec, x)
+    if getattr(spec, "period", None) is None:
+        return read
+    (lo, hi), given = circle(spec), np.asarray(x, dtype=np.float64)
+    return np.where(read == hi, lo, read) if np.any(given == lo) and hi not in given else read
+
+
+def _as_numbers(x: NDArray) -> NDArray:
+    """Convert a closed term's column to float64, or raise with the numeric conversion to use."""
+    if x.dtype.kind not in "mM":
+        try:
+            return x.astype(np.float64)
+        except (TypeError, ValueError):
+            pass
+    first = next((value for value in x.ravel() if isinstance(value, str)), x.ravel()[0])
+    if isinstance(first, str):
+        give = "OrderedCategorical(order=[...], basis=Spline(period=...)) for named levels in order"
+    elif x.dtype.kind == "m" or isinstance(first, datetime.timedelta):
+        give = "a number, such as .dt.total_seconds() / 3600 for hours"
+    elif isinstance(first, datetime.time):
+        give = "a number, such as the hour ([t.hour for t in column])"
+    else:
+        give = "a number, such as .dt.month or .dt.dayofyear"
+    raise ValueError(
+        f"period= requires numeric values, but this column holds {first!r}; pass {give}."
+    )
+
+
+def read_elsewhere(spec: Any, x: NDArray, read: NDArray, of: str = "rows") -> str | None:
+    """Return a warning message for closed-term values read round the circle or covering under a quarter turn.
+
+    Reports how many rows or levels moved, the first four distinct values with their mapped
+    positions, and how to accept or refuse them. Returns None under ``extrapolation="wrap"`` or
+    when only ``lo`` maps to ``hi`` with no rows at ``hi`` and coverage is at least a quarter turn.
+    """
+    lo, hi = spec._explicit_boundary
+    turn, said = hi - lo, []
+    if spec.extrapolation == "wrap":
+        return None
+    moved = np.isfinite(read) & (read != x)
+    if np.any(moved & (x != lo)) or (moved.any() and np.any(x == hi)):
+        values, at, rows = np.unique(x[moved], return_index=True, return_counts=True)
+        each = [
+            f"{value:.12g} as {place:.12g} ({n:,} {of if n > 1 else of[:-1]})"
+            for value, place, n in zip(values[:4], read[moved][at], rows)
+        ]
+        left = len(values) - 4
+        more = f" and {left:,} more value{'s' if left > 1 else ''}" if left > 0 else ""
+        said.append(
+            f"with period={turn:.12g}, {int(moved.sum()):,} of {len(x):,} {of} were read round "
+            f"the circle: {', '.join(each)}{more}. "
+            + (
+                "Pass extrapolation='wrap' if intended, or extrapolation='error' to refuse values "
+                "outside one turn"
+                if np.any(moved & (x != lo))
+                else f"{lo:.12g} and {hi:.12g} are the same point on the circle: if {lo:.12g} "
+                f"stands for a missing value, recode it; otherwise write it as {hi:.12g} or pass "
+                "extrapolation='wrap'"
+            )
+        )
+    from_first = np.mod(read - read[0] + turn / 2, turn) - turn / 2
+    covered = float(np.ptp(from_first))
+    if covered < turn / 4:
+        said.append(f"the {of} cover {covered:.6g} of the {turn:.12g} in one turn (check period=)")
+    return "; ".join(said) or None
+
+
 def prepare_eval_points(spec: Any, x: NDArray) -> tuple[NDArray, bool]:
     """Apply the configured extrapolation policy for basis evaluation."""
-    x = np.asarray(x, dtype=np.float64).ravel()
+    x = np.asarray(on_axis(spec, x), dtype=np.float64).ravel()
     if spec.extrapolation == "clip":
         return np.clip(x, spec._lo, spec._hi), False
     if spec.extrapolation == "extend":
@@ -65,7 +194,7 @@ def basis_matrix(spec: Any, x: NDArray):
 
 def raw_basis_matrix(spec: Any, x: NDArray) -> NDArray:
     """Evaluate the raw (pre-projection) basis at points clipped to training range."""
-    x = np.asarray(x, dtype=np.float64).ravel()
+    x = np.asarray(on_axis(spec, x), dtype=np.float64).ravel()
     x_clip = np.clip(x, spec._lo, spec._hi)
     return _bspline_design(spec, x_clip, extrapolate=False).toarray()
 
@@ -140,7 +269,7 @@ def place_knots(
             "(pass this spline as its basis=). On a numeric axis, state the knots "
             "as numbers."
         )
-    x, sample_weight = _spline_knots.knot_geometry_data(x, sample_weight)
+    x, sample_weight = _spline_knots.knot_geometry_data(on_axis(spec, x), sample_weight)
     if spec._explicit_boundary is not None:
         spec._lo, spec._hi = spec._explicit_boundary
     else:
@@ -161,6 +290,7 @@ def place_knots(
         explicit_knots=spec._explicit_knots,
         explicit_boundary=spec._explicit_boundary,
         sample_weight=sample_weight,
+        narrowest=None if spec.period is None else NARROWEST_GAP,
     )
     if spec._ends_on_boundary and spec._knot_strategy_actual in _spline_knots.QUANTILE_STRATEGIES:
         interior, spec._knot_strategy_actual = _spline_knots.knots_inside_boundary(
@@ -289,10 +419,10 @@ def transform(spec: Any, x: NDArray) -> NDArray:
 
 def score(spec: Any, x: NDArray, beta: NDArray) -> NDArray:
     """Score a spline term directly from the public runtime basis."""
-    x = np.asarray(x, dtype=np.float64).ravel()
-    beta = np.asarray(beta, dtype=np.float64).ravel()
-    if x.size == 0:
+    if np.size(x) == 0:
         return np.empty(0, dtype=np.float64)
+    x = np.asarray(on_axis(spec, x), dtype=np.float64).ravel()
+    beta = np.asarray(beta, dtype=np.float64).ravel()
 
     sample_step = max(1, len(x) // _SPLINE_SCORE_SAMPLE_SIZE)
     sample = x[::sample_step][:_SPLINE_SCORE_SAMPLE_SIZE]

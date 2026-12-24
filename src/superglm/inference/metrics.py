@@ -2559,6 +2559,11 @@ class ModelMetrics:
             precomputed_edf1=edf1,
             precomputed_design_moments=precomputed_moments,
             test_bases=term_test_bases(self._model) if wood_inference else None,
+            closed_influence=(
+                self._model._fit_inference_info.get("closed_influence")
+                if self._reads_retained_covariance
+                else None
+            ),
             coefficient_estimable_override=self._current_coefficient_estimable,
             contrast_estimable=self._current_contrast_estimable,
             information_underflowed=self._current_information_underflowed,

@@ -547,8 +547,9 @@ def refuse_unsupported_interaction_parents(
 
     ``ranged_margins`` (SuperLSS) lets a parent with polynomial ranges through;
     its margin keeps the ranges, so the fitted predictor stays polynomial on
-    them.
+    them, except when the parent has a ``period``.
     """
+    from superglm.features._spline_runtime import period_of
     from superglm.features.ordered_categorical import OrderedCategorical
 
     # An OrderedCategorical without an inner spline (an old pickle's step mode)
@@ -585,7 +586,8 @@ def refuse_unsupported_interaction_parents(
                 "with; use basis=Spline(...) for an interactable ordinal parent, or "
                 "a Categorical feature for level-by-level structure."
             )
-        if not ranged_margins and interaction_parent_has_ranges(spec):
+        allowed = ranged_margins and period_of(spec) is None
+        if not allowed and interaction_parent_has_ranges(spec):
             raise NotImplementedError(
                 f"cannot add the interaction ({feat1!r}, {feat2!r}): {parent!r} has "
                 "polynomial_ranges, which shape a main effect only in this version; "

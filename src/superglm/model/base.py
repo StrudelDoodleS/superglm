@@ -27,6 +27,7 @@ from superglm.dm_builder import (
     validate_term_name_namespace,
 )
 from superglm.features._change_point_rows import check_combinations
+from superglm.features._spline_config import refuse_rules_off_circle, warn_open_factor_smooths
 from superglm.features.interaction import declared_group_names
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.features.points import support, to_find
@@ -1384,6 +1385,7 @@ def validate_factor_smooth_configuration(
     check_terms_on_factor_smooth_groups(
         model._specs, terms, where, refused=(Categorical, RandomEffect)
     )
+    warn_open_factor_smooths(model._specs, terms)
     for term in terms:
         if term.basis == "sz" and not isinstance(
             model._specs.get(term.variable),
@@ -1624,6 +1626,7 @@ def init_model(
             check_column_label(name)
         check_column_texts(features)
         for name, spec in features.items():
+            refuse_rules_off_circle(spec)
             model._specs[name] = copy.deepcopy(spec)
             model._feature_order.append(name)
 

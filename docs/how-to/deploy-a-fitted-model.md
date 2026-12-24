@@ -177,34 +177,81 @@ DrivAge                     Relativity   Weight     a          b          c     
 [99.0, inf)                   2.783720      8.65    1.023788   0          0          0
 ```
 
-Two rules a loader must implement, and one it must not assume:
+Rules a loader must implement (and one it must not assume):
 
-1. **Bounded rows are evaluated.** Read both bounds out of the interval key —
+1. **Closed curves (`period=`): bring the value inside by whole turns first.**
+   When a block's note names a period (such as `bring hour by whole turns of 24
+   into the table's range first`), shift `x` by whole multiples of the period
+   into the turn covered by the first and last rows before looking up a row.
+   After that, the lookup rule below — the last row whose lower end is at most
+   `x` — works unchanged.
+2. **Bounded rows are evaluated.** Read both bounds out of the interval key —
    they round-trip exactly, which is why no `from`/`to` columns exist — and
    compute `factor = exp(a + u*(b + u*(c + u*d)))` with
    `u = (x - lower) / (upper - lower)`. `u` is normalised onto `[0, 1]`; a raw
    `x - lower` on a covariate ranging to 1e5 loses enough precision in a
    fixed-scale `DECIMAL` column to produce a 3.3× relativity error.
-2. **Unbounded rows are read, not evaluated.** The leading and trailing rows are
+3. **Unbounded rows are read, not evaluated.** The leading and trailing rows are
    constant pieces and their factor is `Relativity`. Do **not** put them through
    the formula: `u` on an infinite width is `inf/inf`, which is `NaN`, and the
    zero higher coefficients do not absorb it because `0 * NaN` is `NaN`. You
    would get `NaN` on exactly the rows at the extremes of the book. The
    branch costs nothing — `-inf` does not cast to `DECIMAL`, so an unbounded key
-   has to be recognised before it can be parsed at all.
-3. **Read the closing bracket.** Each row is `[lower, upper)`: its upper bound
-   belongs to the next row. A block's last row is closed, `[lower, upper]`,
-   unless it is an unbounded tail row, because nothing follows it. In a binned
-   block — main effect, interaction or banded offset, under every
-   `bin_strategy` — the last rating band ends at the largest value in the data
-   and includes it: `[81.0, 90.0]`, or `[90.0, 90.0]` when that value has a
+   has to be recognised before it can be parsed at all. Closed curves
+   (`period=`) emit no unbounded rows regardless of `extrapolation=`: the final
+   row repeats the first piece one turn on so every row stays bounded.
+4. **Read the closing bracket.** Each row is `[lower, upper)`: its upper bound
+   belongs to the next row. For an open curve, a block's last row is closed,
+   `[lower, upper]`, unless it is an unbounded tail row, because nothing follows
+   it. In a binned block — main effect, interaction or banded offset, under
+   every `bin_strategy` — the last rating band ends at the largest value in the
+   data and includes it: `[81.0, 90.0]`, or `[90.0, 90.0]` when that value has a
    band of its own (holding 90 only). Within the table's range, the lookup rule
    that works for every binned key is the last row whose lower end is at most
    `x`; a loader that treats every key as `[lower, upper)` does not raise an
    error and misses the largest value. In a `ppform` block under
    `extrapolation="error"`, the last row ends at the boundary knot, which the
    model rates; under `extrapolation="clip"`, the trailing unbounded row covers
-   the boundary, so every key stays right-open.
+   the boundary, so every key stays right-open. On a closed curve (`period=`),
+   the first row follows the last one turn on, so every key stays right-open
+   `[lower, upper)` — including the last row — in both exact and banded tables.
+
+Each row's `Relativity` is the curve at the row's lower bound. Months (`k=12`),
+weekdays with `k=7` and hours with `k=24` start a row at every whole number, so
+a system reading the table as steps gets each integer right. Hours with the default 12 knots emit one row every two hours (so `7.0` lies inside
+`[6.0, 8.0)`): evaluate the polynomial, or export the banded table (which gives
+one row per hour when the column holds whole hours, and approximate bands when
+it holds minutes).
+
+For a closed time-of-day curve cut at 6 in the morning
+(`Spline(period=24, boundary=(6, 30), extrapolation="wrap")`), the exact table
+starts at `[6.0, 8.0)` and repeats that first piece at `[30.0, 32.0)`:
+
+```text
+        hour  Relativity  Weight       a       b      c       d
+  [6.0, 8.0)      0.9147  1670.0 -0.0892 -0.1212 0.0100  0.0035
+ [8.0, 10.0)      0.8213  1722.0 -0.1969 -0.0906 0.0206 -0.0020
+...
+[28.0, 30.0)      1.0485  1596.0  0.0473 -0.1573 0.0262 -0.0054
+[30.0, 32.0)      0.9147     0.0 -0.0892 -0.1212 0.0100  0.0035
+Closed curve: bring hour by whole turns of 24 into the table's range first.
+```
+
+Scoring an hour by hand from that block matches `model.predict()` (`[1.599713,
+1.233738, 1.883108]` for hours `2.5`, `6.0` and `23.0` relative to `12.0`):
+
+```python
+import numpy as np
+
+
+def rate_closed_hour(hour, table):
+    hour = 6 + (hour - 6) % 24  # bring into [6, 30)
+    lower, upper = np.array([key[1:-1].split(",") for key in table["hour"]], dtype=float).T
+    row = np.searchsorted(lower, hour, side="right") - 1
+    a, b, c, d = table[["a", "b", "c", "d"]].to_numpy()[row]
+    u = (hour - lower[row]) / (upper[row] - lower[row])
+    return np.exp(a + u * (b + u * (c + u * d)))
+```
 
 If you fingerprint staged rows with a content digest over an allow-list of
 columns, **include the coefficients**. Two models differing only in `a b c d`

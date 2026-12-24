@@ -14,6 +14,7 @@ over repairing a fitted spline afterwards with `Constraint.postfit`.
 | Stay close to last year's curve | `C.cap(0.9, 1.1, against=last_year)` | [A cap against last year's curve](#a-cap-against-last-years-curve) |
 | Limit the slope on a curve | `C.max_step(0.02, per=1)` | [A limit on the slope](#a-limit-on-the-slope) |
 | Limit the step between ordered bands | `C.max_step(0.15)` | [Ordered categoricals](#ordered-categoricals) |
+| Constrain a closed curve (months, hours) | `Spline(period=12, constraint=...)` | [Closed curves (`period=`)](#closed-curves-period) |
 | Cap a plain categorical against its base | `Categorical(constraint=C.cap(0.8, 1.25))` | [Caps on plain categoricals](#caps-on-plain-categoricals) |
 | Let the fit find a turn, a bend or a knee | `sg.change_point()` in a rule's stretch | [A stretch end the fit finds](#a-stretch-end-the-fit-finds) |
 | Add a jump or a kink, typed or found | `sg.s("age").jump(at=25)`, `.kink(at=65)` | [A jump or a kink](specify-features.md#a-jump-or-a-kink) |
@@ -180,7 +181,8 @@ Limits:
   holds everywhere, and can bind up to about 1% early where the curve bends near
   the cap (measured on at least 32 knot intervals; up to 0.3% rate difference
   for `cap(0.8, 2.0)` on 21,000 `freMTPL2` policies).
-- Holds on the training range. With `extrapolation="extend"`, the fit warns
+- Holds on the training range (or at every value on a closed curve with
+  `period=`, which has no ends). With `extrapolation="extend"`, the fit warns
   that tails are uncapped; use `extrapolation="clip"` to keep tails inside.
 
 ### Point anchors
@@ -329,7 +331,8 @@ Limits:
 - On an `OrderedCategorical`, `per=` requires numeric coordinates via
   `values={...}` (merged groups sit at the mean of their members); levels given
   only by `order=` refuse `per=`.
-- Holds on the fitted range. Past it, clipped curves are flat and `cr` curves
+- Holds on the fitted range (or at every value on a closed curve with
+  `period=`). Past it, clipped curves are flat and `cr` curves
   are straight lines, so the limit holds; with `extrapolation="extend"` on `ps`
   or `bs`, the fit warns that the limit does not hold in the tails.
 - On a cubic spline, slope coefficients are bounded on the safe side, so the
@@ -365,7 +368,11 @@ Limits:
   `down` explicitly (`C.max_step(1.0)` is refused; `C.max_step(1.0, 0.5)` fits).
 - `max_step` without `per=` is for ordered categoricals only and needs a log
   link. Several non-overlapping stretches are allowed; a step lies in a stretch
-  when both of its levels do.
+  when both of its levels do. On a closed basis (`period=`), a whole-term
+  `max_step` also holds from the last level back to the first whenever the gap
+  across the join is no wider than 1.1 times the widest declared gap between
+  neighbours before grouping (so December to January is limited — even when
+  grouped or placed at days of the year — while Friday to Monday is not).
 - Stretch ends are inclusive band labels in level order (or group labels under
   `grouping=`), such as `C.increasing.above("36-45")`.
 - Caps and `max_step` bind at the levels; shape rules and `flat` bind on the
@@ -398,6 +405,120 @@ Limits:
 - Any rule other than a cap is refused on a plain `Categorical`; use
   `OrderedCategorical` for shapes or step limits.
 - Requires `selection_penalty=0` and a log link.
+
+### Closed curves (`period=`)
+
+Fit-time rules work on closed splines (`period=`) and closed ordered levels
+with a few rules set by the circle:
+
+- **Every stretch stays inside one turn.** Name a stretch from its start to its
+  end inside the current circle. Crossing the join (`C.flat.within(11, 2)`), or
+  splitting a flat stretch across it
+  (`C.flat.within(1, 3) & C.flat.within(9, 12)`), is refused with the cut and
+  single stretch to write (`boundary=(6, 18), extrapolation="wrap"` with
+  `C.flat.within(11, 14)` and `C.flat.within(9, 15)` respectively). On named
+  levels, the refusal gives the rotated `order=` list instead.
+
+```python
+import superglm as sg
+from superglm import OrderedCategorical, Spline, SuperGLM
+
+C = sg.Constraint.fit
+months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+# By number: cut the circle away from winter
+winter = Spline(period=12, boundary=(6, 18), constraint=C.flat.within(12, 14), extrapolation="wrap")
+flat_num = SuperGLM(family="poisson", features={"month_number": winter})
+flat_num.fit_reml(df, claims, offset=offset)
+
+# By name: start the list in July so December to February sits in one piece
+from_july = months[6:] + months[:6]
+flat_named = SuperGLM(
+    family="poisson",
+    features={
+        "month": OrderedCategorical(
+            order=from_july, basis=Spline(period=12, constraint=C.flat.within("Dec", "Feb"))
+        )
+    },
+)
+flat_named.fit_reml(df, claims, offset=offset)
+```
+
+On the 20,000-row seasonal book from
+[Months, weekdays and hours](specify-features.md#months-weekdays-and-hours),
+both give the same monthly predictions, holding December, January and February
+level at `0.1707`:
+
+```text
+{'Jan': 0.1707, 'Feb': 0.1707, 'Mar': 0.1664, 'Apr': 0.1404, 'May': 0.1064, 'Jun': 0.1104,
+ 'Jul': 0.117, 'Aug': 0.1101, 'Sep': 0.1095, 'Oct': 0.13, 'Nov': 0.1627, 'Dec': 0.1707}
+```
+
+- **Leave room to return to the start.** One-way (`increasing`, `decreasing`)
+  and curvature (`convex`, `concave`) rules must sit on a stretch: a curve that
+  only rises cannot come back to its starting value. A flat stretch needs at
+  least three knots outside it, and a monotone or curved stretch needs at least
+  one; with fewer, the only closed curve left is constant and the fit refuses.
+  A `max_step` rule must hold either on the whole circle (including its own
+  full boundary, such as `(0, 12)`) or on a stretch strictly shorter than one
+  turn (a full turn starting elsewhere, such as `(3, 15)`, is refused).
+- **Open-ended stretches and `0` vs `12`.** On a numeric closed curve,
+  one-sided stretches such as `C.flat.below(3)` are refused because a circle
+  has no open end: give both ends with `.within(a, b)`. On `(0, 12)`, `0` and
+  `12` are the same place, so `C.flat.within(0, 3)` holds December too, while
+  `C.flat.within(1, 3)` holds January to March. On ordered levels (named or
+  whole-number), one-sided stretches (`C.flat.below("Mar")`) and change-point
+  stretches (`C.flat.below(sg.change_point(...))`) stop at the first or last
+  level in `order=`.
+- **One peak a year.** List the months starting from the lowest month (the
+  trough) and write `C.increasing.below(peak) & C.decreasing.above(peak)`.
+  Because the rule rises from the first level and falls to the last, starting
+  elsewhere forces the curve to rise where it should still fall (on a simulated
+  year whose trough was February, listing January to December left December 18%
+  off, whereas February to January stayed within 5%, matching an unconstrained
+  fit).
+- **Step limits across the join.** A whole-circle `C.max_step(...)` holds from
+  December to January too:
+
+```python
+import superglm as sg
+from superglm import OrderedCategorical, Spline, SuperGLM
+
+C = sg.Constraint.fit
+months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+held = SuperGLM(
+    family="poisson",
+    features={
+        "month": OrderedCategorical(
+            order=months, basis=Spline(period=12, constraint=C.max_step(0.03))
+        )
+    },
+)
+held.fit_reml(df, claims, offset=offset)
+```
+
+On that book, every consecutive monthly ratio — including December to January
+— stays inside `[0.97, 1.03]`:
+
+```text
+[0.9804 0.97   0.97   0.97   0.97   0.9775 1.0167 1.03   1.03   1.03   1.03   1.03  ]
+```
+
+- **Check that the data support the stretch.** Smoothing is one parameter for
+  the whole curve, so a flat stretch the data oppose lowers smoothing and makes
+  the remaining months rougher (holding the 20,000-row book flat from November
+  to February dropped $\lambda$ from 53 to 4; an open `Spline()` behaved
+  similarly, 57 to 6).
+- **Caps against last year (`against=`).** An open comparator curve is read
+  once round the circle with a straight bridge across the join; a comparator
+  longer than one turn (such as 24 months) is refused with the ways out. A
+  closed comparator is read round its own circle regardless of where either
+  curve is cut and whether this year's curve is closed or open. A cap against
+  last year's open curve can still be met when its December-to-January change
+  fits over the month between them, and is refused only when no closed curve on
+  those knots stays inside the cap; the refusal names the change across the
+  join and advises refitting last year's model with `period=`, widening the cap
+  or dropping a rule.
 
 ### What the rules do not do
 

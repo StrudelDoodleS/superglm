@@ -54,6 +54,7 @@ from superglm.export.rating_tables import (
     _weights_by_level,
     separated_block_note,
 )
+from superglm.features._spline_runtime import on_table
 from superglm.features.interaction import CategoricalInteraction, interaction_cells
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
@@ -313,7 +314,7 @@ def _parameter_table(
                     f"its spline {name!r} continues past its last knot, and a table clips there; "
                     "refit it with extrapolation='clip' to export."
                 )
-            values = np.asarray(frame.column_array(column), dtype=np.float64)
+            values = on_table(spec, np.asarray(frame.column_array(column), dtype=np.float64))
             main_effects.append(_continuous_ppform_block(curves, name, "native", weights, values))
         elif kind == "numeric":
             prepared = _prepare_term_effect(

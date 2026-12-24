@@ -16,7 +16,7 @@ from superglm.editor.errors import EditorValueError
 from superglm.editor.knots import placed_geometry
 from superglm.editor.lss.view import column_of, interaction_users
 from superglm.features._spline_ranges import NARROWEST_GAP, SHAPE_NAMES, PolynomialRange
-from superglm.features._spline_runtime import bin_knots, fit_support, place_knots
+from superglm.features._spline_runtime import bin_knots, fit_support, period_of, place_knots
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.rebuild import (
     RESHAPE_USED_BY_INTERACTION,
@@ -42,6 +42,10 @@ EDITOR_CHOSEN_SHAPE_ATTRIBUTE = "_editor_chosen_shape"
 
 
 _NO_RANGE = "Every value of this term's column is the same, so it has no range to shape."
+_CLOSED = (
+    "{term!r} has period={period:.12g}: hold a stretch level with a flat rule in the editor, "
+    "or pass polynomial_ranges= in code."
+)
 _SELECT_WAITING = (
     "Shrinkage cannot be combined with shaped ranges, and a waiting change turns it on for "
     "{term!r}; turn Shrink off first."
@@ -72,6 +76,8 @@ def shape_refusal(model, name: str, draft=None) -> str | None:
     if reason is None and interaction_users(model, name):
         # The library's own check reads a SuperGLM's names; a SuperLSS key looks in its predictor.
         reason = RESHAPE_USED_BY_INTERACTION
+    if reason is None and period_of(spec) is not None:
+        reason = _CLOSED.format(term=name, period=period_of(spec))
     shrinking = waiting is not None and waiting.select
     if reason is not None and shrinking and not source_spline(spec).select:
         return _SELECT_WAITING.format(term=name)

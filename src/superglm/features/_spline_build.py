@@ -713,6 +713,14 @@ def tensor_marginal_info(
     _, omega_constrained, _, projection_constraints = spec._apply_constraints(
         None, omega, main_effect=False
     )
+    if spec.period is not None:
+        # Orthogonalise the closed margin by its values at the knots (Wood, Biometrics 62(4), 2006,
+        # section 2) so the tensor norm does not depend on where the circle is cut; QR handles
+        # fewer columns than knots when a flat stretch removes directions.
+        E = raw_rows(np.append(spec._lo, spec.fitted_knots)) @ projection_constraints
+        to = np.linalg.inv(np.linalg.qr(E, mode="r"))
+        projection_constraints = projection_constraints @ to
+        omega_constrained = to.T @ omega_constrained @ to
 
     if projection_constraints is not None:
         basis_constrained = basis_raw @ projection_constraints

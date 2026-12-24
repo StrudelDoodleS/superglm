@@ -358,19 +358,21 @@ def _per_unit_offset_note(name: str) -> str:
     )
 
 
-def _ppform_evaluation_note(name: str, extrapolation: str | None) -> str:
-    """How to score one ppform block, stated on the sheet the consumer holds.
+def _ppform_evaluation_note(
+    name: str, extrapolation: str | None, one_turn: str | None = None
+) -> str:
+    """Return the sheet note explaining how to evaluate one ppform block.
 
-    A bounded row is evaluated; an unbounded row (the leading and trailing constant pieces)
-    is read, its factor being the ``Relativity`` beside it, because
-    ``u = (x - lower) / (upper - lower)`` with an infinite bound is ``nan`` and ``0 * nan`` is
-    ``nan``. Under ``extrapolation="error"`` there are no unbounded rows and the second
-    sentence is not written. Goes in the note row the piecewise and per-unit blocks use.
+    Bounded rows use the cubic formula; unbounded tail rows read ``Relativity`` directly because
+    infinite bounds make ``u`` NaN. Under ``extrapolation="error"`` there are no tail rows. For a
+    closed curve, ``one_turn`` (from ``one_turn_note``) replaces the tail sentence.
     """
     formula = (
         f"Evaluate this block: u = ({name} - lower) / (upper - lower) from the "
         "interval key, then factor = EXP(a + u*(b + u*(c + u*d)))."
     )
+    if one_turn is not None:
+        return f"{formula} {one_turn}"
     if extrapolation == "error":
         return formula + (
             " Every row is bounded -- this term declines to predict outside its "
@@ -402,7 +404,7 @@ def _annotate_ppform_blocks(ws, main_effects) -> None:
         ws.cell(
             row=_MAIN_EFFECT_NOTE_ROW,
             column=starts[idx],
-            value=_ppform_evaluation_note(block.name, block.extrapolation),
+            value=_ppform_evaluation_note(block.name, block.extrapolation, block.note),
         )
 
 
@@ -480,13 +482,13 @@ def _write_rating_blocks(ws, main_effects, interactions) -> None:
     ws[_BASE_RELATIVITY_CELL].number_format = _BASE_RELATIVITY_NUMBER_FORMAT
     _annotate_piecewise_blocks(ws, main_effects)
     _annotate_per_unit_offset_blocks(ws, main_effects)
-    _annotate_ppform_blocks(ws, main_effects)
     # A categorical block's own note (its separated levels) in the same note row.
     for block, start_col in zip(
         main_effects, _main_effect_start_columns(main_effects), strict=True
     ):
         if getattr(block, "note", None):
             ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=start_col, value=block.note)
+    _annotate_ppform_blocks(ws, main_effects)
 
     interaction_row = max_main_row + 3
     for block in interactions:

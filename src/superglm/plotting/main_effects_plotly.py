@@ -12,6 +12,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm.features._spline_runtime import on_axis
 from superglm.inference._term_types import TermInference
 from superglm.plotting.common import (
     _CHANGE_POINT_COLOR,
@@ -1462,8 +1463,10 @@ def _add_continuous_density_trace(
     if X is None or sample_weight is None or ti.name not in X.columns:
         return
 
-    x_vals = X.column_array(ti.name, dtype=np.float64)
-    density = _exposure_kde(x_vals, sample_weight, np.asarray(ti.x))
+    x_vals = on_axis(ti.spline, X.column_array(ti.name, dtype=np.float64))
+    density = _exposure_kde(
+        x_vals, sample_weight, np.asarray(ti.x), period=getattr(ti.spline, "period", None)
+    )
     fig.add_trace(
         go.Scatter(
             x=np.asarray(ti.x),

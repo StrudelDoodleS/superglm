@@ -30,6 +30,7 @@ import numpy as np
 import superglm
 from superglm.distributional.binding import _helper_names
 from superglm.distributions import DISTRIBUTION_SHORTCUTS, resolve_distribution
+from superglm.features._spline_runtime import period_of
 from superglm.features.categorical import _BASE_POLICIES, Categorical
 from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import ConstraintRules, declared_rules
@@ -391,6 +392,8 @@ class _Text:
         values = {str(level): value for level, value in values.items()}
         levels = {level: values[str(level)] for level in spec._declared_smooth_levels}
         by_order = spec._spaced_by_order and not freed_levels(spec)
+        if period_of(spec) is not None:  # order= counts 1..n along the current cut
+            by_order &= list(levels.values()) == [*range(1, len(levels) + 1)]
         settings = {
             "order": list(levels) if by_order else None,
             "values": None if by_order else levels,
@@ -562,11 +565,15 @@ def _spline(spline) -> dict[str, Any]:
     if spline._explicit_knots is not None:
         knots = spline._explicit_knots.tolist()
     same = "degree knot_strategy penalty select discrete n_bins extrapolation knot_alpha"
+    boundary, kind = spline._explicit_boundary, _spline_kind_name(spline)
+    if spline.period is not None:  # period= implies kind='cr' and default boundary (0, period)
+        kind, boundary = None, None if boundary == (0.0, spline.period) else boundary
     return {
-        "kind": _spline_kind_name(spline),
+        "period": spline.period,
+        "kind": kind,
         **({"n_knots": spline.n_knots} if knots is None else {"knots": knots}),
         **{key: getattr(spline, key) for key in same.split()},
-        "boundary": spline._explicit_boundary,
+        "boundary": boundary,
         "m": orders[0] if len(orders) == 1 else orders,
         "lambda_policy": spline._lambda_policy,
         "polynomial_ranges": list(spline.polynomial_ranges) or None,

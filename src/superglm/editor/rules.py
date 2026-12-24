@@ -31,6 +31,7 @@ from superglm.editor.lss.view import LSSModelView, column_of, interaction_users,
 from superglm.features._reach import attach_reaching_rows
 from superglm.features._spline_build import training_basis_mean
 from superglm.features._spline_config import _normalize_constraint
+from superglm.features._spline_runtime import period_of
 from superglm.features._spline_subclass_ops import prepare_shape_rules
 from superglm.features.categorical import Categorical
 from superglm.features.change_point import ChangePoint, change_point
@@ -151,11 +152,12 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     """What the palette's Rules row offers on ``term`` as its waiting changes leave it.
 
     None for a term that takes no rule. ``kinds`` are the rules it takes and ``refused`` why
-    one of them is off; ``points`` whether it takes a jump or a kink; ``reaches`` whether an
-    interaction uses it. ``defaults`` are a cap and a step limit its fit already meets
-    (``_defaults``), ``say`` the sentences for a selection an icon cannot use, ``python``
-    the term's declaration, and ``cap_handles`` whether the curve is drawn on the scale a cap
-    holds on, where its bounds can be dragged on the chart: not where it is shown mean-centred.
+    one of them is off; ``points`` whether it takes a jump or a kink (False for closed curves);
+    ``reaches`` whether an interaction uses it. ``defaults`` are a cap and a step limit its fit
+    already meets (``_defaults``), ``say`` the sentences for a selection an icon cannot use,
+    ``python`` the term's declaration, and ``cap_handles`` whether the curve is drawn on the
+    scale a cap holds on, where its bounds can be dragged on the chart: not where it is shown
+    mean-centred.
     """
     name, spec = term.name, model._specs[term.name] if draft_spec is None else draft_spec
     source = None if isinstance(spec, Categorical) else source_spline(spec)
@@ -163,8 +165,9 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         return None
     kind = source and _spline_kind_name(source)
     stretch, fitted = not isinstance(spec, Categorical), model._specs[name]
+    numeric = stretch and term.levels is None
     shown = {
-        "points": stretch and term.levels is None,
+        "points": numeric and period_of(source) is None,
         "reaches": bool(interaction_users(model, name)),
         # An ordered term's levels in its own order as a stretch end names them: a group by its
         # label, and none of the special levels, which are off its curve.
@@ -192,7 +195,6 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     else:
         reach = rules_of(spec).reaches_interactions
         defaults, refused = _kept_defaults(model, term, fitted, stretch, reach)
-    numeric = shown["points"]
     if numeric and (why := additive or _anchor_refusal(spec, source)):
         refused["anchor"] = why.format(term=name, link=link)
     if any(rule.kind == "anchor" for rule in rules_of(spec)):

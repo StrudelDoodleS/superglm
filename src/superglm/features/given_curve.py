@@ -11,10 +11,11 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 from numpy.polynomial.chebyshev import chebpts1, chebval, chebvander
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import linprog
 
 from superglm._warn import warn_feature
+from superglm.features._spline_runtime import on_axis, period_of
 from superglm.features.constraint import rules_of
 from superglm.features.points import points_of
 from superglm.links import _is_shifted_log_link
@@ -30,13 +31,18 @@ class GivenCurve:
 
     ``pieces`` has a column of Chebyshev coefficients for each, and for several curves at once a
     third axis. ``steps`` says that they need not meet, and ``closed_right`` that the value at an
-    end is the piece's below it, as in a band ``(25, 30]``.
+    end is the piece's below it, as in a band ``(25, 30]``. ``span`` holds the outer edges of
+    bands; ``period`` is the turn length of a closed curve; ``jump`` records ``(last, first,
+    change)`` where an open comparator read round a circle steps across the join.
     """
 
     ends: NDArray
     pieces: NDArray
     steps: bool = False
     closed_right: bool = False
+    span: tuple[float, float] | None = None
+    period: float | None = None
+    jump: tuple[float, float, Any] | None = None
 
     @classmethod
     def read(
@@ -231,15 +237,17 @@ def _levels(spec: Any) -> list[Hashable]:
 def _spline_curve(
     spec: Any, read: Callable[[NDArray], NDArray], places: Iterable[float] = ()
 ) -> GivenCurve:
-    """``read(x)``, which ``spec`` draws; flat past a range it refuses to predict past."""
+    """Return ``read(x)`` as a ``GivenCurve``, held flat past an ``extrapolation="error"`` range or one closed turn."""
     ends = spec.fitted_boundary
-    held = ends if spec.extrapolation == "error" else (-np.inf, np.inf)
-    return GivenCurve.read(
+    one_turn = spec.extrapolation == "error" or spec.period is not None
+    held = ends if one_turn else (-np.inf, np.inf)
+    curve = GivenCurve.read(
         lambda x: read(np.clip(x, *held)),
         [*ends, *spec.fitted_knots, *(point.at for point in points_of(spec)), *places],
         spec.degree,
         steps=any(point.kind == "jump" for point in points_of(spec)),
     )
+    return replace(curve, period=spec.period)
 
 
 def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
@@ -276,16 +284,59 @@ def _from_table(table: pd.Series) -> Given:
     logs, curves = np.log(table.to_numpy()), {}
     if bands:
         at = index.left[1:]
-        curves[None] = GivenCurve.read(
+        steps = GivenCurve.read(
             lambda x: logs[np.searchsorted(at, x)], at, 0, True, index.closed == "right"
         )
+        curves[None] = replace(steps, span=(index[0].left, index[-1].right))
     elif pd.api.types.is_numeric_dtype(index):
         curves[None] = GivenCurve.read(lambda x: np.interp(x, index, logs), index, 1)
     return Given("table", curves, {None: dict(zip(index, logs, strict=True))}, {})
 
 
-def read_given(spec: Any, name: Hashable, parameter: str) -> None:
-    """Give a term whose cap is against a curve ``parameter``'s curve, or levels, before its build."""
+def round_the_circle(part: Any, spec: Any, rule: str, x: ArrayLike) -> Any:
+    """Read a given curve over ``spec``'s range round whichever circle either curve has.
+
+    A closed comparator is read round its own circle everywhere; an open comparator is read once
+    round ``spec``'s circle with a straight bridge from its last value to its first (refusing one
+    longer than a turn under ``rule``). Returns ``part`` unchanged when neither has a period. Uses
+    the span of ``x`` when ``spec`` has no explicit boundary.
+    """
+    if not isinstance(part, GivenCurve) or (period := part.period or period_of(spec)) is None:
+        return part
+    x = np.asarray(x, dtype=np.float64)
+    lo, hi = spec._explicit_boundary or (np.nanmin(x), np.nanmax(x))
+    first, last = part.span or part.cuts[[0, -1]]
+    gap, beside = first + period - last, 1e-12 * max(abs(first), abs(last), period)
+    if not (np.isfinite(gap) and gap >= -beside):
+        raise ValueError(
+            f"{rule} is against {first:.12g} to {last:.12g}, more than one turn of "
+            f"period={period:.12g}. Refit the comparator model with period={period:.12g}, "
+            "or pass a table of one turn."
+        )
+    change = (part(np.array([first])) - part(np.array([last])))[0]
+    jump = (last, first, change) if np.max(np.abs(change)) > 1e-9 else None
+    # Take the left piece at a cut, except for half-open [a, b) bands.
+    below = part.closed_right or not part.steps
+
+    def read(x: NDArray) -> NDArray:
+        x = np.clip(x, lo + beside, hi - beside if below else hi + beside)
+        at = first + np.mod(x - first, period)
+        past = np.clip((at - last) / gap, 0.0, 1.0) if gap > beside else np.zeros_like(at)
+        return part(np.minimum(at, last)) + np.multiply.outer(past, change)
+
+    turns = np.arange(np.floor((lo - last) / period), np.ceil((hi - first) / period) + 1.0)
+    cuts = np.add.outer(period * turns, [first, last, *part.cuts])
+    cuts = cuts[(cuts > lo + beside) & (cuts < hi - beside)]
+    steps = part.steps or (jump is not None and gap <= beside)
+    curve = GivenCurve.read(read, [lo, hi, *cuts], max(part.degree, 1), steps, below)
+    return replace(curve, jump=jump)
+
+
+def read_given(spec: Any, name: Hashable, parameter: str, x: NDArray) -> None:
+    """Attach the comparator curve or level table for ``parameter`` to a capped term before building.
+
+    ``x`` is the term's column as its curve reads it.
+    """
     cap = next((rule for rule in rules_of(spec) if rule.against is not None), None)
     if cap is None:
         return
@@ -298,8 +349,9 @@ def read_given(spec: Any, name: Hashable, parameter: str) -> None:
             f"{cap.describe()} has no {found} for this term on the {parameter}. Give against= a model that has, "
             f"on a log link, or a table of relativities by {by}"
         )
+    spec._given = round_the_circle(spec._given, spec, cap.describe(), x)
     spec._given_crossed = [
-        (other, parts[name], part)
+        (other, round_the_circle(parts[name], spec, cap.describe(), x), part)
         for (owner, _), parts in cap.against.crossed.items()
         if cap.interactions and owner == parameter and name in parts
         for other, part in parts.items()
@@ -358,7 +410,10 @@ def read_given_crossing(
     ends = getattr(ispec, "_stretch", (None, None))
     for part, (spec, x), end in zip(parts, parents, ends, strict=True):
         if isinstance(part, GivenCurve):
-            ispec._given.append(part if end else part.less_average(x, weight))
+            if not end:
+                x = on_axis(spec, x)
+                part = round_the_circle(part, spec, cap.describe(), x).less_average(x, weight)
+            ispec._given.append(part)
             continue
         levels = _levels(spec)
         lacking = [level for level in levels if level not in part]
@@ -444,6 +499,14 @@ def refuse_unmeetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> N
     anchored = any(rule.kind == "anchor" for rule in rules)
     if (rules.against or anchored) and (miss := closest_miss(whole, rows.b)):
         remedy = "move an anchor or change its value" if anchored else "widen the cap"
+        if (jump := getattr(getattr(spec, "_given", None), "jump", None)) is not None:
+            last, first, change = jump
+            remedy = (
+                f"the comparator changes by {100 * np.expm1(change):.3g}% from "
+                f"{last:.12g} to {first:.12g}, across the join, where a curve with "
+                f"period={spec.period:.12g} runs through and cannot stay within the limits on "
+                f"these knots; refit an open comparator model with period=, {remedy}"
+            )
         raise ValueError(
             f"Feature {name!r}: nothing meets {rules.describe()}. The closest misses by "
             f"{100 * np.expm1(miss):.2g}%; {remedy}, or drop a rule"

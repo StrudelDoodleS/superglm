@@ -94,7 +94,8 @@ export function renderContextBar(
 ) {
   const kind = term.term_type || term.kind || "term";
   if (nameNode) nameNode.textContent = term.title || name;
-  kindNode.textContent = kind;
+  // Closed curves show their period beside the term kind.
+  kindNode.textContent = term.period ? `${kind} · period ${term.period}` : kind;
   edfNode.textContent = term.effective_df === null || term.effective_df === undefined
     ? "EDF unavailable"
     : fmtEdf(term.effective_df);
