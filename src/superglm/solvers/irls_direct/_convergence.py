@@ -272,16 +272,20 @@ class _IRLSDirectConvergence:
             # a rejected step never stops the fit
             converged_this_iter = False
         if (
-            fit.clip is not None
-            and fit.clip.likelihood
+            fit.pair.starts_on_tail_rows
+            and convergence in ("coefficients", "mode_score")
             and not converged_this_iter
-            and fit.dev <= np.finfo(np.float64).eps * float(np.sum(fit.weights))
+            and fit.dev <= np.finfo(np.float64).eps
         ):
-            # With deviance at most eps times total weight, every outcome is
-            # predicted with certainty to float64 precision. The maximum lies
-            # at infinity and further steps only move towards it, so stop as
-            # not converged (``score_stagnated``).
-            score_stagnated = True
+            # Under perfect separation there is no finite maximum. Once the
+            # deviance is at or below eps it can fall by at most its own value,
+            # below the last digit of the objective scale (1), while each step
+            # still moves the coefficients. A ``coefficients`` solve ends
+            # converged (unless the step was rejected); a ``mode_score`` solve
+            # ends ``score_stagnated`` so the search sees its mode has no
+            # certificate.
+            converged_this_iter = convergence == "coefficients" and not step_rejected
+            score_stagnated = convergence == "mode_score"
         fit.dev_rel_change, fit.coef_change = dev_rel_change, coef_change
         fit.convergence_value, fit.converged_this_iter = convergence_value, converged_this_iter
         fit.score_stagnated, self.last_mode_residual = score_stagnated, _last_mode_residual

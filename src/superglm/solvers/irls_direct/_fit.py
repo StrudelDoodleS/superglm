@@ -184,8 +184,15 @@ def _separation_weight_ratio(
 
     Observed rows scale each Fisher weight by alpha = 1 + (y - mu)(V'/V + g''/g'),
     (2 - p) + (p - 1) y / mu for Tweedie/log, whose spread is not separation.
+    On a logit fit, held rows carry the likelihood's own weights, which a large
+    offset alone can make tiny enough to trip the separation bar on unseparated
+    data; when the ratio clears that bar, it is recomputed on the clipped state's
+    Fisher weights.
     """
-    if curvature_source == "fisher":
+    from superglm.diagnostics.separation import EXTREME_WEIGHT_RATIO
+
+    on_tail_rows = pair_of(family, link).starts_on_tail_rows and w_ratio > EXTREME_WEIGHT_RATIO
+    if curvature_source == "fisher" and not on_tail_rows:
         return w_ratio
     fisher = fisher_working_weights(
         distribution=family, link=link, mu=mu, eta=eta, sample_weight=weights
@@ -707,7 +714,7 @@ class _IRLSDirectCurvaturePolicy:
     def newton_on_likelihood_rows(self) -> None:
         """Newton steps for a fit that reads the likelihood's rows where the clip holds one.
 
-        Probit and cloglog reach these rows only by holding a row against its outcome,
+        Probit and cloglog reach these rows by holding a row against its outcome,
         whose observed information is of order one where Fisher's is near zero (probit:
         ``l1 (l1 + eta)`` against ``l1 l0``), so Fisher scoring there contracts linearly
         at a rate the mismatch sets and a deviance stop lands short of the root (Green
@@ -1600,7 +1607,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # The working clip's overlay, ``None`` unless the clip can hold a
         # binomial row against its outcome (``FamilyLinkPair.clip_can_hold_against``).
         self.clip = (
-            _IRLSDirectClipOverlay(family, link, self._clip_rows)
+            _IRLSDirectClipOverlay(family, link, self._clip_rows, self.convergence)
             if self.pair.clip_can_hold_against
             else None
         )

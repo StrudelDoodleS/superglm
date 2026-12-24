@@ -141,6 +141,7 @@ def damped_newton_step(
         committed,
         proposal,
         fit.penalty_matvec,
+        compare_every_step=not fit.pair.fisher_equals_observed,
     )
 
 

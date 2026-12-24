@@ -92,10 +92,23 @@ class _IRLSDirectClipOverlay:
     # (``_flat_scores_matter``), a pair declaring tail rows moves to ``likelihood``; one
     # declaring none, or past float64, ends ``clip_held``.
 
-    __slots__ = ("rows", "declared", "held_against", "unfinished", "information_underflowed")
+    __slots__ = (
+        "rows",
+        "declared",
+        "settles",
+        "held_against",
+        "unfinished",
+        "information_underflowed",
+    )
 
-    def __init__(self, family: object, link: object, shared: ClipRows | None) -> None:
+    def __init__(
+        self, family: object, link: object, shared: ClipRows | None, convergence: str
+    ) -> None:
         self.rows = ClipRows() if shared is None else shared
+        # A smoothing search reads half log|H| at the mode, which a settled row's
+        # predictor still moves by about a half per unit; its solves (``shared``
+        # rows or the ``mode_score`` stop) therefore keep every row's exact score.
+        self.settles = shared is None and convergence != "mode_score"
         note_solve(self.rows, family, link)
         self.declared = pair_of(family, link).tail_rows
         # rows held against their outcome at the state the working rows' loop ended on
@@ -142,7 +155,9 @@ class _IRLSDirectClipOverlay:
 
         A held row's response is about its unclipped predictor
         (``clip_rows.tail_working_rows``), which is every other row's own, so
-        ``weights * (response - eta_unclipped)`` is the likelihood's score.
+        ``weights * (response - eta_unclipped)`` is the likelihood's score,
+        except on settled rows and where total information underflowed, whose
+        response is their own predictor.
         """
         weights, response = likelihood_working_rows(
             fit.family,
@@ -155,6 +170,7 @@ class _IRLSDirectClipOverlay:
             rows.weights,
             rows.response,
             observed=observed,
+            settles=self.settles,
         )
         if weights is rows.weights:
             return rows

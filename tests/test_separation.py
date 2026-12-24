@@ -581,6 +581,36 @@ def test_the_runtime_gate_reads_expected_curvature_under_observed_newton_rows():
     assert _separation_weight_ratio("fisher", 1e13, weights=weights, **common) == 1e13
 
 
+@pytest.mark.parametrize("route", ["plain", "selection", "exact", "binned"])
+def test_rows_an_offset_makes_certain_are_not_separation_on_a_logit_fit(route):
+    """Large offsets that push logit rows into the tails do not trigger separation refusal.
+
+    Twenty rows sit at offset +40 and twenty at -40, each group with one row opposing its
+    outcome, so every coefficient is finite.  Their likelihood working weights drop to about
+    ``4e-18``, pushing the ratio of largest to smallest weight past the ``1e12`` bar;
+    ``_separation_weight_ratio`` evaluates that ratio on the clipped state's Fisher weights
+    instead, so all four solver routes converge under ``separation="error"`` (unfixed fits all
+    refuse).  Mutation: drop ``on_tail_rows`` from ``_separation_weight_ratio``.
+    """
+    rng = np.random.default_rng(3)
+    x, offset = rng.uniform(-1.0, 1.0, 600), np.zeros(600)
+    y = (rng.uniform(size=600) < 1.0 / (1.0 + np.exp(-1.2 * x))).astype(float)
+    offset[:20], offset[20:40] = 40.0, -40.0
+    y[:20], y[20:40] = 1.0, 0.0
+    y[0], y[20] = 0.0, 1.0
+    frame, smooth = pd.DataFrame({"x": x}), route in ("exact", "binned")
+    model = SuperGLM(
+        family="binomial",
+        features={"x": Spline(k=6) if smooth else Numeric()},
+        selection_penalty=0.02 if route == "selection" else 0.0,
+        discrete=route == "binned",
+        separation="error",
+    )
+    (model.fit_reml if smooth else model.fit)(frame, y, offset=offset)
+    assert model.result.converged
+    assert model.predict(frame, offset=offset).mean() == pytest.approx(y.mean(), abs=1e-4)
+
+
 # ── The runtime warning describes the published fit (maths hunt F13) ──
 
 #: The log link's overflow guard on the linear predictor (``links.stabilize_eta``).

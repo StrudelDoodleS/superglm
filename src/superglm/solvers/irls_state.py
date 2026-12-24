@@ -2403,6 +2403,8 @@ def damped_newton_step(
     committed: _IRLSState,
     proposal: _IRLSState,
     penalty_matvec: Callable[[NDArray], NDArray],
+    *,
+    compare_every_step: bool = False,
 ) -> tuple[float, float] | None:
     """Return a Newton step's damped fraction and proved deviance decrease, or ``None``.
 
@@ -2412,7 +2414,7 @@ def damped_newton_step(
     lowers the half-deviance objective by at least
     ``lambda^2 ((1 + b) ln(1 + b) - b) / b^2``, where ``lambda^2`` is its
     squared Newton decrement, because the row bound keeps the Hessian within
-    ``e^b`` along the step. The returned fraction is the largest at which no
+    ``e^b`` along the step. At the returned fraction no
     positive-weight row's guarded predictor moves past ``ln(1 + b) / M``, with
     ``b`` measured from the guarded start: that equals ``ln(1 + b) / b`` when
     no row is past the guard, and a row past the guard is measured from the
@@ -2423,10 +2425,13 @@ def damped_newton_step(
     ``weights`` are the prior weights, ``working_weights`` the iteration's
     working weights ``W``, and ``penalty_matvec`` multiplies by the smoothing
     penalty matrix. Returns ``None`` when ``constant`` is ``None``, when the
-    move is not finite (which the search then refuses), when ``b <= 1``
-    (the row bound then proves the full step itself lowers the half-deviance
-    by at least ``(3 - e) lambda^2``, leaving nothing to compare), or when
-    the damped fraction is not below 1.
+    move is not finite (which the search then refuses), when ``b <= 1`` with
+    ``compare_every_step=False`` (the row bound then proves the full step
+    itself lowers the half-deviance by at least ``(3 - e) lambda^2``, leaving
+    nothing to compare on a logit fit), when ``b <= 0``, or when the damped
+    fraction is not below 1. With ``compare_every_step=True`` (NB2), steps
+    with ``0 < b <= 1`` are also compared against the damped step's proved
+    decrease.
     """
     if constant is None:
         return None
@@ -2437,14 +2442,10 @@ def damped_newton_step(
     move = constant * max(float(np.max(gap, initial=0.0)), -float(np.min(gap, initial=0.0)))
     # With b <= 1 the row bound already proves the full step lowers the half-deviance
     # objective by at least (3 - e) times the squared Newton decrement.
-    if move <= 1.0 or not math.isfinite(move):
+    if move <= (0.0 if compare_every_step else 1.0) or not math.isfinite(move):
         return None
     reach = math.log1p(move) / constant
-    # Rows whose guarded predictor moves further than ``reach``. Clamping the
-    # target inside the band never lengthens its move from ``guarded``, so
-    # these rows are a subset of ``|gap| > reach``, saving a full-array pass.
     far = np.flatnonzero(np.abs(gap, out=gap) > reach)
-    far = far[np.abs(proposal.eta[rows][far] - guarded[far]) > reach]
     if not far.size:
         return None
     with np.errstate(divide="ignore"):
@@ -2453,7 +2454,13 @@ def damped_newton_step(
         )
     if not fraction < 1.0:
         return None
-    gain = (1.0 + move) * math.log1p(move) - move
+    # Evaluate (1 + b) ln(1 + b) - b via its series b^2/2 - b^3/6 + b^4/12 for
+    # small b, where the direct difference cancels.
+    gain = (
+        move * move * (0.5 - move / 6.0 + move * move / 12.0)
+        if move < 1e-3
+        else (1.0 + move) * math.log1p(move) - move
+    )
     decrease = newton_model_decrease(working_weights, committed, proposal, penalty_matvec)
     return fraction, 2.0 * decrease * gain / (move * move)
 

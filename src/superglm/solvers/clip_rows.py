@@ -6,7 +6,9 @@ logit and probit ``+-20``, cloglog ``[-20, 2.736]``) and its mean inside
 iteration ``beta+ = beta + (X'WX + S)^-1 (X's - S beta)``: its fixed points
 are the roots of the working score ``s``, whatever positive ``W`` is, so a
 guard may bound the metric ``W`` but not change ``s`` (Green 1984, JRSSB
-46(2), section 1.2).  A held row's working score is not the likelihood's.  On
+46(2), section 1.2).  Outside a smoothing search, a settled logit row's
+score, at most ``1.5e-8`` of the total information, is left out.  A held
+row's working score is not the likelihood's.  On
 a row held *against its outcome* (an event below the lower edge, a non-event
 above the upper one) the likelihood's score is of order one and the held
 row's is not, so the fit's fixed point is not the maximum-likelihood estimate.
@@ -102,6 +104,11 @@ _TINY = float(np.finfo(np.float64).tiny)
 # Smallest total Fisher information whose reciprocal (the intercept's variance)
 # is still a finite float64 number.
 _LEAST_INFORMATION = 1.0 / float(np.finfo(np.float64).max)
+
+# Threshold (sqrt(eps), about 1.5e-8) times a row's prior-weight share of an
+# iteration's total information: a held logit row agreeing with its outcome at
+# or below this working weight is settled and asks for no move.
+_SETTLED_SHARE = float(np.sqrt(np.finfo(np.float64).eps))
 
 # ``t = e^eta`` below which ``t^2`` is a float64 subnormal: the cloglog event's
 # curvature is ``t / 2`` there and ``log(1 - e^-t)`` is ``eta``.
@@ -456,14 +463,20 @@ def likelihood_working_rows(
     *,
     observed: bool,
     exported: bool = False,
+    settles: bool = False,
 ) -> tuple[NDArray, NDArray]:
     """Working weights and response with every held row's read from the likelihood.
 
     A held row takes ``tail_working_rows`` about its unclipped predictor,
     which is every other row's own, so ``weights * (response -
-    eta_unclipped)`` is the likelihood's score on every row.  ``exported``
-    rows are the ones a fit returns for its covariance and rank, whose held
-    rows carry the Fisher information itself.  When an iteration's total
+    eta_unclipped)`` is the likelihood's score on every unsettled row.
+    ``exported`` rows are the ones a fit returns for its covariance and rank,
+    whose held rows carry the Fisher information itself.  When ``settles`` is
+    true on a logit fit, a held row agreeing with its outcome whose working
+    weight is at most ``_SETTLED_SHARE`` of its prior-weight share of total
+    information is settled: its response is set to its own predictor and its
+    weight is raised to that bound (used by ordinary fits and the coordinate
+    solver, off inside a smoothing search).  When an iteration's total
     information falls at or below ``_LEAST_INFORMATION``
     (``information_underflowed``), held rows set their response to their own
     predictor and keep the clipped weights as the metric.  The same two arrays
@@ -478,12 +491,23 @@ def likelihood_working_rows(
     patched[held], response[held] = tail_working_rows(
         link, y[held], eta_unclipped[held], weights[held], observed=observed, exported=exported
     )
-    if not exported and information_underflowed(patched):
+    if exported:
+        return patched, response
+    if information_underflowed(patched):
         # Total information is too small to invert in float64, so this
         # iteration cannot solve on the likelihood weights: held rows ask for
         # no move (response equal to predictor) under the clipped weights.
-        response[held] = eta_unclipped[held]
-        return working_weights, response
+        patched[held], response[held] = working_weights[held], eta_unclipped[held]
+    elif settles and pair_of(family, link).starts_on_tail_rows:
+        # A held logit row agreeing with its outcome (exact 0 below, exact 1 above)
+        # whose working weight is at most ``_SETTLED_SHARE`` of its share of total
+        # information is settled: it asks for no move, with weight raised to that
+        # bound so it still resists moving and adds only curvature to the model.
+        share = _SETTLED_SHARE * float(np.sum(patched)) * (weights[held] / float(np.sum(weights)))
+        agrees = np.where(eta_unclipped[held] < 0.0, y[held] <= 0.0, y[held] >= 1.0)
+        settled = agrees & (patched[held] <= share)
+        patched[held[settled]] = share[settled]
+        response[held[settled]] = eta_unclipped[held[settled]]
     return patched, response
 
 
@@ -596,6 +620,14 @@ def likelihood_deviance(
     clipped = weights[held] * family.deviance_unit(y[held], mu[held])
     exact = tail_deviance(link, y[held], eta_unclipped[held], weights[held])
     with np.errstate(invalid="ignore"):
+        if not float(np.sum(clipped)) <= 0.5 * deviance:
+            # Where the held rows' clipped terms exceed half the summed deviance,
+            # subtracting them would cancel digits of the other rows, so sum the
+            # unheld rows afresh instead.
+            rest = np.array(weights, dtype=np.float64, copy=True)
+            rest[held] = 0.0
+            others = weighted_row_sum(rest, family.deviance_unit, y, mu)
+            return float(others + np.sum(exact))
         return float(deviance + np.sum(exact - clipped))
 
 

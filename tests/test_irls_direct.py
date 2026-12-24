@@ -10,10 +10,11 @@ from scipy import sparse
 from superglm._family_link import FamilyLinkPair, pair_of
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
+from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import Spline
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, SparseGroupMatrix
 from superglm.model import SuperGLM
-from superglm.types import GroupSlice, LinearConstraintSet
+from superglm.types import GroupSlice, LambdaPolicy, LinearConstraintSet
 
 
 # ── Fixtures ───────────────────────────────────────────────────
@@ -2202,6 +2203,24 @@ class TestDirectSolverBasic:
             np.abs(step), 10 * 1e-10 * np.maximum(1.0, np.abs(coefficients))
         )
 
+    @pytest.mark.pins_behaviour
+    def test_an_nb2_solve_compares_every_step(self):
+        """Pins that an NB2 solve compares short steps too against the damped step's bound.
+
+        The second step's largest predictor move is 0.955.  Taken whole without comparison, as a
+        logit step with ``b <= 1`` is, three iterations leave the fitted mean at 1.000256 instead
+        of converging to 1.0 within ``1e-6``.  Mutation: set ``compare_every_step=False`` in
+        ``irls_direct._search.damped_newton_step``.
+        """
+        from superglm.distributions import NegativeBinomial
+
+        y = np.tile([0.0, 1.0, 2.0, 1.0], 10)
+        frame, offset = pd.DataFrame(index=range(40)), np.full(40, np.log(0.5))
+        model = SuperGLM(family=NegativeBinomial(theta=10.0), features={}, selection_penalty=0.0)
+        model.fit(frame, y, offset=offset, max_iter=3)
+        assert model.result.converged
+        assert model.predict(frame, offset=offset).mean() == pytest.approx(1.0, abs=1e-6)
+
     @pytest.mark.parametrize("route", ["plain", "exact", "binned", "selection"])
     def test_a_yes_no_fit_reaches_a_small_group_the_start_gets_wrong(self, route):
         """A binomial logit fit reaches a rare category whose outcomes oppose the starting rate.
@@ -2232,7 +2251,7 @@ class TestDirectSolverBasic:
         else:
             converged = model.fit_reml(frame, y).reml_diagnostics()["converged"]
         predicted = model.predict(frame)
-        assert converged
+        assert converged and model.result.clip_rows == "working"  # no row is held at the mode
         assert predicted.mean() == pytest.approx(y.mean(), abs=1e-6)
         assert predicted[small].sum() == pytest.approx(1.0, abs=0.01)
 
@@ -2264,6 +2283,31 @@ class TestDirectSolverBasic:
         assert result.deviance == pytest.approx(exact, rel=1e-9)
         assert model.predict(frame).mean() == pytest.approx(y.mean(), abs=1e-9)
 
+    @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+    def test_a_smoothing_search_solves_an_eventless_level_to_its_own_mode(self, discrete):
+        """A smoothing search solves an eventless random-effect level to its penalised mode.
+
+        Three levels of 40 rows under a fixed ridge penalty of ``1e-10``, with level ``"a"``
+        holding 40 non-events.  At the penalised maximum, near predictor -24, the level's score
+        (40 times its predicted probability) equals the ridge pull (``-1e-10 * beta[0]``).
+        Because REML reads ``log|H|`` at the mode, its solves keep every held row's exact score
+        (unfixed code stops near -17).  Mutation: allow rows to settle under ``mode_score`` in
+        ``_IRLSDirectClipOverlay`` (the level then stops near -20, uncertified).
+        """
+        ridge = 1e-10
+        y = np.concatenate([np.zeros(40), np.tile([0.0, 1.0], 40)])
+        frame = pd.DataFrame({"g": np.repeat(["a", "b", "c"], 40)})
+        model = SuperGLM(
+            family="binomial",
+            features={"g": RandomEffect(lambda_policy=LambdaPolicy.fixed(ridge))},
+            selection_penalty=0.0,
+            discrete=discrete,
+        ).fit_reml(frame, y)
+        beta = np.asarray(model.result.beta)
+        eta = model._dm.matvec(beta) + model.result.intercept
+        assert model.result.converged
+        assert 40.0 * np.exp(eta[0]) == pytest.approx(-ridge * beta[0], rel=1e-3)
+
     @pytest.mark.pins_behaviour
     def test_a_selection_fit_reaches_one_event_repeated_many_times(self):
         """Pins that a selection-penalised logit fit with a heavily weighted event converges.
@@ -2293,13 +2337,15 @@ class TestDirectSolverBasic:
         assert gap == pytest.approx(0.0, abs=1e-8)
         assert model.result.deviance == pytest.approx(3334.53, abs=0.01)
 
-    def test_a_perfectly_separated_logit_solve_stops_at_certainty(self):
-        """A perfectly separated logit solve stops as not converged once deviance reaches rounding.
+    @pytest.mark.parametrize("convergence", ["mode_score", "coefficients"])
+    def test_a_perfectly_separated_logit_solve_ends_by_itself(self, convergence):
+        """A perfectly separated logit solve stops once its deviance falls to float64 eps.
 
-        With no finite maximum, every outcome is predicted with certainty once the deviance falls
-        at or below ``eps * sum(weights)``, so the solve ends ``score_stagnated`` well before the
-        budget runs out. Mutation: drop the certainty stop in
-        ``_IRLSDirectConvergence._criterion``; the solve then runs its whole budget.
+        With no finite maximum, each further step moves the slope while lowering a deviance
+        already at or below ``eps``.  A ``coefficients`` solve ends converged there, while a
+        ``mode_score`` solve ends ``score_stagnated`` (not converged), both well before the
+        iteration limit.  Mutation: drop the ``fit.dev`` stop from
+        ``_IRLSDirectConvergence._criterion``; both solves then exhaust ``max_iter``.
         """
         from superglm.distributions import Binomial
         from superglm.links import LogitLink
@@ -2317,13 +2363,14 @@ class TestDirectSolverBasic:
             groups=[GroupSlice(name="x", start=0, end=1, weight=1.0, penalized=False)],
             lambda2=0.0,
             max_iter=200,
-            convergence="mode_score",
+            convergence=convergence,
             separation="ignore",
             weight_semantics="prior",
         )
-        assert not result.converged and result.termination_reason == "score_stagnated"
+        ends = {"coefficients": (True, "converged"), "mode_score": (False, "score_stagnated")}
+        assert (result.converged, result.termination_reason) == ends[convergence]
         assert result.n_iter < 60
-        assert result.deviance <= np.finfo(np.float64).eps * 40
+        assert result.deviance <= np.finfo(np.float64).eps
 
     def test_a_damped_logit_step_lowers_the_deviance_by_what_it_proves(self):
         """The damped logit Newton bound with ``M = 1`` holds on random binomial problems.
@@ -2459,6 +2506,35 @@ class TestDirectSolverBasic:
             np.exp(mode.intercept + mode.beta[0] * levels + 10.0),
             rtol=1e-4,
         )
+
+    def test_a_change_stop_on_a_damped_logit_step_needs_the_newton_decrement(self, monkeypatch):
+        """A small deviance change on a damped logit step far from the mode does not stop the fit.
+
+        Monkeypatching the first damped step to ``1e-12`` makes the deviance change fall below
+        tolerance far from the mode while the quadratic model still predicts a decrease, so
+        ``_change_stop_uncertified`` keeps iterating until the mode equations hold.  Mutation:
+        drop ``damped and self_concordant`` from ``_change_stop_uncertified``.
+        """
+        import superglm.solvers.irls_direct._search as search
+        from superglm.distributions import Binomial
+        from superglm.links import LogitLink
+
+        damped_from, cut = search.damped_newton_step, []
+
+        def cut_first(*args, **options):
+            if cut:
+                return damped_from(*args, **options)
+            cut.append(1e-12)
+            return cut[0], np.inf
+
+        monkeypatch.setattr(search, "damped_newton_step", cut_first)
+        x = np.tile([-1.0, 0.0, 1.0, 1.0], 10)
+        y = np.r_[np.tile([0.0, 0.0, 1.0, 1.0], 9), 1.0, 1.0, 0.0, 0.0]
+        result, _ = self._one_slope_fit(x, y, np.zeros(40), Binomial(), LogitLink())
+        assert cut and result.converged
+        fitted = 1.0 / (1.0 + np.exp(-(result.intercept + result.beta[0] * x)))
+        assert fitted.sum() == pytest.approx(y.sum(), abs=1e-4)
+        assert (fitted * x).sum() == pytest.approx((y * x).sum(), abs=1e-4)
 
     @staticmethod
     def _intercept_only_nb2(theta, y, offset=None, weights=None):

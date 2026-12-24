@@ -998,6 +998,7 @@ def _composite_kkt_violation(
             W,
             z,
             observed=True,
+            settles=True,
         )
         origin = state.eta_unclipped
     working_residual = z - origin
@@ -1565,7 +1566,17 @@ def _fit_pirls_inner(
             # zero on a row held against its outcome, where the block updates
             # would contract at the rate that mismatch sets.
             W, z = likelihood_working_rows(
-                family, link, y, weights, eta_unclipped, eta, mu, W, z, observed=True
+                family,
+                link,
+                y,
+                weights,
+                eta_unclipped,
+                eta,
+                mu,
+                W,
+                z,
+                observed=True,
+                settles=True,
             )
 
         # A dense group is updated in coordinates centred about its exact pair
