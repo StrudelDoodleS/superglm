@@ -132,6 +132,7 @@ def _stub_reading(*, degree=3, curve=lambda x: x**3 - x, spline="metadata"):
         interior_knots=np.array([0.5]),
         boundary=(0.0, 1.0),
         extrapolation="clip",
+        period=None,
     )
     return _TermInferenceStub(
         spline=metadata if spline == "metadata" else None,
