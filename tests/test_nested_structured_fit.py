@@ -731,26 +731,30 @@ def _noise_data(family: str):
     return frame.assign(noise=noise), y, offset, weight
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("direct_solve", ["gram", "structured"])
 @pytest.mark.parametrize("family", ["poisson", "tweedie"])
 def test_a_variance_at_its_boundary_converges_on_the_leverage_route(
     monkeypatch, family: str, direct_solve: str
 ) -> None:
-    """A random-effect variance at zero: the leverage route converges where the Grams do.
+    """Pins that a zero-variance random effect converges on both the Grams and leverage routes.
 
-    Near the boundary the noise direction is flat, so each route holds it
-    wherever its gradient falls below the hold bar (``hold_score_bar`` in
-    ``reml.convergence``), or reaches the ``1e10`` clip, and the two routes
-    stop it at different lambdas.  Along it the objective may still fall by up
-    to that bar per unit of log lambda, and along the others by the stopping
-    rule's ``tau (1 + |V|)``: the routes' objectives agree within the
-    sum.  The stop's cross terms read from the nested factor's penalty block in
-    place of its cross block fail here on the structured backend.
+    Sets both REML gradient routes explicitly (holding the reference fit on the Grams, as
+    the compact solver defaults to row leverages here) and checks that their objectives agree.
+    Near the boundary the noise direction is flat, so each route holds it wherever its
+    gradient falls below the hold bar (``hold_score_bar`` in ``reml.convergence``), or reaches
+    the ``1e10`` clip, and the two routes stop it at different lambdas.  Along it the
+    objective may still fall by up to that bar per unit of log lambda, and along the others by
+    the stopping rule's ``tau (1 + |V|)``: the routes' objectives agree within the sum.  The
+    stop's cross terms read from the nested factor's penalty block in place of its cross block
+    fail here on the structured backend.
     """
     from superglm.reml.convergence import _score_scale, hold_score_bar
 
     data = _noise_data(family)
-    gram = _fit(family, direct_solve, data=data, extra=("noise",))
+    with monkeypatch.context() as patch:
+        patch.setattr(direct_reml, "_LEVERAGE_MIN_PENALTIES", 99)
+        gram = _fit(family, direct_solve, data=data, extra=("noise",))
     monkeypatch.setattr(direct_reml, "_LEVERAGE_HESSIAN_MIN_GRAM_WORK", 0.0)
     leverage = _fit(family, direct_solve, data=data, extra=("noise",))
     names = [pc.name for pc in gram._reml_penalties]

@@ -940,18 +940,20 @@ def factor_smooth_prior_statistics(
 
 
 def release_leaf_memo(layout_cache: dict | None) -> None:
-    """Empty the lineage's leaf memo once a fit has published its state.
+    """Empty the lineage's data-system memos once a fit has published its state.
 
-    Otherwise its last system (pseudo-rows, error Grams, or an ``sz`` term's
-    triangles, ``K p^2`` each) stays alive with the design.
+    Clears both the ``FactorSmooth`` leaf-system memo (pseudo-rows, error Grams
+    or ``sz`` triangles, ``K p^2`` numbers each) and the nested-chain data-system
+    memo (its ``K q`` leaf means and the copies of the rows it was built from),
+    so neither stays alive on the design after fitting.
     """
     from superglm.solvers._structured.selection import shared_nesting_cache
 
     if layout_cache is None:
         return
-    memo = shared_nesting_cache(layout_cache).get(("fs_slot", "leaf_memo"))
-    if memo is not None:
-        memo.clear()
+    cache = shared_nesting_cache(layout_cache)
+    for slot in (("fs_slot", "leaf_memo"), ("nested_slot", "data_system")):
+        cache.get(slot, []).clear()
 
 
 def _lineage_slot(layout: FactorSmoothLeafLayout, name: str) -> list:

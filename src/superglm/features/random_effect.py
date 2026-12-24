@@ -46,11 +46,12 @@ class RandomEffect:
         in: every level of this effect belongs to exactly one of its levels (a
         region within a country).  Nesting is also detected from the level codes
         without it; the declaration is checked on the training rows, and a row that
-        breaks it is an error naming the row and both of the parent's levels.  When
-        this effect is the structured solver's leaf (the random effect with the
-        most levels, with no ``FactorSmooth`` in the model), the declared parent is
-        in its elimination chain unless its smoothing parameter is zero, which
-        moves it to the border; otherwise the declaration is only validated.
+        breaks it is an error naming the row and both of the parent's levels.
+        When the structured solver eliminates a random effect and this effect is
+        its leaf (the random effect with the most levels; a ``FactorSmooth`` may
+        stand beside it), the declared parent is in its elimination chain unless
+        its smoothing parameter is zero, which moves it to the border; otherwise
+        the declaration is only validated.
 
     Notes
     -----

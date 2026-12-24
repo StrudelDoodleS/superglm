@@ -281,19 +281,40 @@ def iter_grouped_design_chunks(dm: DesignMatrix) -> Iterator[tuple[int, int, NDA
         yield start, stop, np.asarray(dm.row_subset(rows).toarray(), dtype=np.float64)
 
 
+def augmented_rows(dm: DesignMatrix, rows: NDArray) -> scipy.sparse.csr_array:
+    """Return rows ``[1, x_i]`` of a grouped design as a CSR matrix.
+
+    One-hot groups are written sparsely from their codes; other groups are
+    materialised for ``rows`` only.
+    """
+    ones = scipy.sparse.csr_array(np.ones((len(rows), 1)))
+    blocks = [_sparse_row_block(gm, rows) for gm in dm.group_matrices]
+    return scipy.sparse.csr_array(scipy.sparse.hstack((ones, *blocks), format="csr"))
+
+
 def grouped_augmented_row_quadratic_forms(
-    dm: DesignMatrix, forms: Callable, active: NDArray | None = None
+    dm: DesignMatrix, factor: Any, weights: NDArray, active: NDArray | None = None
 ) -> NDArray:
     """Return ``[1, x_i] H_aug^+ [1, x_i]'`` per row of a grouped design.
 
-    ``forms`` is an augmented factor's ``row_quadratic_forms``, whose first
-    coordinate is the intercept.  Rows reach it as CSR blocks with a leading
-    column of ones; a categorical or random-effect group stays one-hot from its
-    codes, so a block is bounded by the entries stored per row, not the design
-    width: the block, its copy with the ones and three working copies.  With
-    an ``active`` mask only those rows are formed and every other row reads
-    ``0``, so a row outside it cannot overflow into a caller's sums.
+    ``factor`` is an augmented Hessian factor whose first coordinate is the
+    intercept.  A ``NestedSchurFactor`` delegates to ``nested_design_row_forms``,
+    which reads each row's stored border columns directly.  ``weights`` are the
+    numbers the caller multiplies the forms by; they only choose each leaf's
+    reference row (largest ``|weights|``) on that path, and the returned forms
+    are not multiplied by them.  Other factors receive CSR row blocks with a
+    leading column of ones through ``factor.row_quadratic_forms``; categorical
+    and random-effect groups stay one-hot from their codes, so each block is
+    bounded by the entries stored per row rather than the design width (the
+    block, its copy with ones and three working copies).  With an ``active``
+    mask only those rows are formed and every other row reads ``0``, so inactive
+    rows cannot overflow caller sums.
     """
+    from superglm.solvers._structured.nested import NestedSchurFactor
+    from superglm.solvers._structured.row_forms import nested_design_row_forms
+
+    if isinstance(factor, NestedSchurFactor):
+        return nested_design_row_forms(factor, dm, weights, active)
     stored = sum(
         1 if isinstance(gm, CategoricalGroupMatrix) else gm.shape[1] for gm in dm.group_matrices
     )
@@ -307,11 +328,7 @@ def grouped_augmented_row_quadratic_forms(
             rows = rows[active[start:stop]]
             if not rows.size:
                 continue
-        block = scipy.sparse.hstack(
-            [_sparse_row_block(gm, rows) for gm in dm.group_matrices], format="csr"
-        )
-        ones = scipy.sparse.csr_array(np.ones((rows.size, 1)))
-        result[rows] = forms(scipy.sparse.hstack((ones, block), format="csr"))
+        result[rows] = factor.row_quadratic_forms(augmented_rows(dm, rows))
     return result
 
 

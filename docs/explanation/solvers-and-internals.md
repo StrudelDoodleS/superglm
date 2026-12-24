@@ -897,9 +897,19 @@ for iter in 1, 2, ..., max_reml_iter:
 
 This is the cleanest path mathematically. The $W(\boldsymbol{\rho})$ correction, used from the first Newton step, accounts for the fact that changing $\boldsymbol{\lambda}$ changes $\hat{\boldsymbol{\beta}}$, which changes $\boldsymbol{\mu}$, which changes $\mathbf{W}$.
 
-Its gradient term is $\tfrac12\operatorname{tr}(\mathbf{H}^{-1}\mathbf{X}^\top\mathbf{D}_j\mathbf{X})$, with $\mathbf{D}_j$ the change of the weights along $\rho_j$. It equals $\tfrac12\sum_r d_{jr} h_r$, where $h_r = \mathbf{x}_r^\top\mathbf{H}^{-1}\mathbf{x}_r$ is row $r$'s leverage (Wood 2011, section 3.5.1). One pass over the rows therefore serves every smoothing parameter. The exact Newton Hessian also needs $\operatorname{tr}(\mathbf{H}^{-1}\mathbf{X}^\top\mathbf{D}_i\mathbf{X}\,\mathbf{H}^{-1}\mathbf{X}^\top\mathbf{D}_j\mathbf{X})$, which costs one $p \times p$ weighted cross-product per smoothing parameter. On the dense solver, a model with four or more smoothing parameters and no random-effect or factor-smooth term leaves that product out of the outer Hessian once those cross-products would cost about two seconds a step ($m\,n\,p^2 \ge 10^{11}$ multiply-adds). It keeps the terms the same pass forms. Binomial/logit on the dense solver
+Its gradient term is $\tfrac12\operatorname{tr}(\mathbf{H}^{-1}\mathbf{X}^\top\mathbf{D}_j\mathbf{X})$, with $\mathbf{D}_j$ the change of the weights along $\rho_j$. It equals $\tfrac12\sum_r d_{jr} h_r$, where $h_r = \mathbf{x}_r^\top\mathbf{H}^{-1}\mathbf{x}_r$ is row $r$'s leverage before the working weight multiplies it (Wood 2011, section 3.5.1). One pass over the rows therefore serves every smoothing parameter. The exact Newton Hessian also needs $\operatorname{tr}(\mathbf{H}^{-1}\mathbf{X}^\top\mathbf{D}_i\mathbf{X}\,\mathbf{H}^{-1}\mathbf{X}^\top\mathbf{D}_j\mathbf{X})$, which costs one $p \times p$ weighted cross-product per smoothing parameter. On the dense solver, a model with four or more smoothing parameters and no random-effect or factor-smooth term leaves that product out of the outer Hessian once those cross-products would cost about two seconds a step ($m\,n\,p^2 \ge 10^{11}$ multiply-adds). It keeps the terms the same pass forms. Binomial/logit on the dense solver
 takes this route at any size, since its derivative Grams cost several
-leverage passes. The gradient stays exact, so the fit stops at the same optimum; only the Newton steps that reach it can differ.
+leverage passes. A structured fit that eliminates random effects also takes this route at any
+size when it has four or more smoothing parameters, or any number beside a
+factor smooth, because its leverage pass reads only each row's nonzero columns.
+The gradient stays exact, so where the criterion has one optimum near the path
+the fit stops at the same optimum and only the Newton steps can differ. Where
+the criterion has more than one optimum, different steps can lead to a
+different one. When `w_correction_order=2` is requested, the exact Hessian's
+second-order weight derivatives read the same row leverages through one adjoint
+solve with a single right-hand side and one solve with a column per smoothing
+parameter (for the movement of the weighted mean), so they cost no weighted
+cross-product per pair of smoothing parameters.
 
 In this repo: `src/superglm/reml/direct.py::optimize_direct_reml`.
 

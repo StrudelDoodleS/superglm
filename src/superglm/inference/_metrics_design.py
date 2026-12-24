@@ -12,7 +12,11 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.group_matrix import DesignMatrix
-from superglm.solvers.centered_system import grouped_augmented_row_quadratic_forms
+from superglm.solvers._structured.nested import NestedSchurFactor
+from superglm.solvers.centered_system import (
+    augmented_rows,
+    grouped_augmented_row_quadratic_forms,
+)
 
 # Diagnostic algebra can keep the dense block, a shifted copy, a weighted copy,
 # and matrix-product workspaces live at the same time.  Budget five row-sized
@@ -22,6 +26,10 @@ from superglm.solvers.centered_system import grouped_augmented_row_quadratic_for
 _MAX_DESIGN_CHUNK_BYTES = 16 * 1024 * 1024
 _MAX_DESIGN_CHUNK_ROWS = 8192
 _LIVE_ALGEBRA_ROW_BUFFERS = 5
+
+# Leverage threshold above which a grouped NestedSchurFactor row form is read
+# again directly from the factor, which rounds less than the reference-row pass.
+_NEAR_ONE = 0.999
 
 
 class MappedColumnFactor:
@@ -367,20 +375,33 @@ def quadratic_form_diagonal(
     return result
 
 
-def augmented_row_quadratic_forms(design: MetricsDesign, forms) -> NDArray:
-    """Return ``[1, x_i] H_aug^+ [1, x_i]'`` per row from an augmented factor's row forms.
+def augmented_row_quadratic_forms(design: MetricsDesign, factor, weights: NDArray) -> NDArray:
+    """Return ``[1, x_i] H_aug^+ [1, x_i]'`` per row from an augmented factor.
 
-    ``forms`` is the augmented factor's ``row_quadratic_forms``, whose first
-    coordinate is the intercept.  A grouped design keeps its sparse one-hot
-    groups (``centered_system.grouped_augmented_row_quadratic_forms``); any
-    other design's bounded dense blocks gain a leading column of ones.
+    ``factor`` puts the intercept at index 0; ``weights`` are the working weights,
+    and returned forms are not multiplied by them.  On a grouped design, non-nested
+    factors already call ``factor.row_quadratic_forms`` once, so no second read is
+    made.  For ``NestedSchurFactor``, the first pass reads rows relative to each
+    level's heaviest row; rows with ``h = weights * forms > _NEAR_ONE`` are read
+    again directly in ``_bounded_chunk_rows`` chunks for the dense border, rounding
+    less where Cook's distance divides by ``(1 - h)^2`` (leverages sum to the
+    effective degrees of freedom, so at most about that many rows are read again).
+    Other designs add a leading column of ones to each bounded dense block.
     """
     if isinstance(design, DesignMatrix):
-        return grouped_augmented_row_quadratic_forms(design, forms)
+        forms = grouped_augmented_row_quadratic_forms(design, factor, weights)
+        if isinstance(factor, NestedSchurFactor):
+            near = np.flatnonzero(weights * forms > _NEAR_ONE)
+            size = _bounded_chunk_rows(algebra_width=len(factor.small_indices))
+            for start in range(0, len(near), size):
+                rows = near[start : start + size]
+                forms[rows] = factor.row_quadratic_forms(augmented_rows(design, rows))
+        return forms
     result = np.empty(design.shape[0], dtype=np.float64)
     for start, stop, block in iter_dense_chunks(design):
         ones = np.ones((stop - start, 1))
-        result[start:stop] = forms(np.hstack((ones, np.asarray(block, dtype=np.float64))))
+        rows = np.hstack((ones, np.asarray(block, dtype=np.float64)))
+        result[start:stop] = factor.row_quadratic_forms(rows)
     return result
 
 

@@ -310,18 +310,19 @@ def test_only_second_order_computes_mean_derivative_transposes(monkeypatch, orde
     monkeypatch.setattr(DesignMatrix, "rmatvec", counted)
     correction = w_derivatives.reml_w_correction(**kwargs, w_correction_order=order)
     assert correction is not None
-    assert calls == (0 if order == 1 else 5)  # Two means and three Hessian cross-terms.
+    assert calls == (0 if order == 1 else 3)  # Two weight moments and one adjoint.
 
 
 @pytest.mark.parametrize("moments", ["split", "rows"])
 @pytest.mark.parametrize(
     "route", ["first_order", "single", "second_order", "small_budget", "leverage_hessian"]
 )
-def test_only_the_first_order_route_batches_signed_grams(monkeypatch, route, moments):
-    # Beside a dense column the Grams take the split's moments or centred
-    # rows (``_split_pays``, forced here). On either, the directions batch
-    # only on the first-order route within its budget, all three in one
-    # request; the others form each Gram on its own, or none.
+def test_both_orders_batch_the_directions_signed_grams(monkeypatch, route, moments):
+    # Beside a dense column the derivative Grams use either split moments or
+    # centred rows (selected via _split_pays, forced here).  On both paths,
+    # both first- and second-order fits batch all directions within the memory
+    # budget, while a single direction or tiny budget forms each Gram
+    # separately and the leverage route forms none.
     monkeypatch.setattr(w_derivatives, "_split_pays", lambda split: moments == "split")
     kwargs = _correction_fixture(p=3, shift=1e8, storage="split")
     if route == "single":
@@ -347,7 +348,7 @@ def test_only_the_first_order_route_batches_signed_grams(monkeypatch, route, mom
         leverage_hessian=route == "leverage_hessian",
     )
     assert result is not None
-    assert batches == ([(moments, 3)] if route == "first_order" else [])
+    assert batches == ([(moments, 3)] if route.endswith("_order") else [])
 
 
 @pytest.mark.parametrize("storage", ["mixed", "split"])

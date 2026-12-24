@@ -65,6 +65,7 @@ _ROW_KNOBS = (
     ("superglm._group_matrix._lookup_tables", "_BLOCK_ROWS", ROWS),
     ("superglm._nb2_deviance", "_CHUNK", ROWS),
     ("superglm.solvers._structured.nested", "_LEAF_SCAN_ROWS", ROWS),
+    ("superglm.solvers._structured.row_forms", "_CHUNK_ROWS", ROWS),
 )
 # Functions whose chunk is a keyword default rather than a module constant.
 _DEFAULT_KNOBS = (
@@ -785,6 +786,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "inference/_metrics_design.py::EvaluationDesign.iter_dense_chunks": (
         "test_chunk_boundaries_design.py::test_evaluation_design_moments_sum_every_frame_chunk"
     ),
+    "inference/_metrics_design.py::augmented_row_quadratic_forms": (
+        "test_nested_row_forms.py::test_a_row_the_fit_passes_through_is_read_from_the_factor"
+    ),
     "inference/_metrics_design.py::iter_dense_chunks": (
         "test_chunk_boundaries_design.py::test_projected_design_moments_sum_every_design_chunk",
         "test_data_rank_grey_subspace.py::test_chunked_projection_is_the_rows_product",
@@ -847,6 +851,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "screening/_structured.py::_profile": (
         "test_screening_reference_variance.py::test_structured_variance_matches_the_observation_space_quadratic"
     ),
+    "reml/w_derivatives.py::_second_order_traces": (
+        "test_nested_row_forms.py::test_one_adjoint_solve_gives_every_pairs_second_weight_trace"
+    ),
     "screening/_structured.py::_profiled_curvature_trace": (
         "test_chunk_boundaries_design.py::test_structured_trace_and_base_rows_merge_every_level_chunk"
     ),
@@ -874,6 +881,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "solvers/_structured/nested.py::_square_diagonal_by_columns": (
         "test_chunk_boundaries_design.py::test_square_diagonal_fills_every_column_block"
     ),
+    "solvers/_structured/row_forms.py::nested_design_row_forms": (
+        "test_nested_row_forms.py::test_a_designs_row_forms_are_the_factors_on_its_rows"
+    ),
     "solvers/centered_system.py::_dense_chunks.chunks": (
         "test_centred_state_offsets.py::test_the_dense_block_takes_the_corrected_two_pass_at_every_offset"
     ),
@@ -884,7 +894,7 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
         "test_chunk_boundaries.py::test_a_reml_fit_reads_the_same_across_chunk_boundaries"
     ),
     "solvers/centered_system.py::grouped_augmented_row_quadratic_forms": (
-        "test_reml_leverage_hessian.py::test_the_nested_factor_takes_the_leverage_route_within_rounding"
+        "test_nested_row_forms.py::test_an_eliminated_factor_smooths_row_forms_read_every_chunk"
     ),
     "solvers/centered_system.py::grouped_projected_factor.blocks": (
         "test_data_rank_grey_subspace.py::test_grey_projection_is_the_rows_product"
