@@ -348,5 +348,15 @@ def test_a_row_with_no_law_reads_nan_and_leaves_the_others_their_answers(monkeyp
         assert np.isnan(values[1]) and np.all(np.isfinite(values[kept])), name
         if alone is not None:
             np.testing.assert_allclose(values[kept], alone(amounts[kept]), rtol=1e-14)
-    with pytest.warns(UserWarning), pytest.raises(ValueError, match=r"rows \[?2"):
-        model.predict_pdf(rows, np.array([800.0, 1200.0, np.nan]))
+    # a value the caller must correct is refused on every row, those without a distribution too
+    for row in (1, 2):
+        faulty = amounts.copy()
+        faulty[row] = np.nan
+        with pytest.raises(ValueError, match="finite"):
+            model.predict_cdf(rows, faulty)
+        for name in ("predict_pdf", "predict_mean_excess"):
+            with pytest.raises(ValueError, match=rf"rows \[?{row}"):
+                getattr(model, name)(rows, faulty)
+    theta = theta[[1, 1, 1]]
+    with pytest.raises(ValueError, match="between 0 and 1|\\(0, 1\\)"):
+        model.predict_quantile(rows, 1.5)

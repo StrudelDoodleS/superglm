@@ -162,7 +162,7 @@ def place_knots(
         explicit_boundary=spec._explicit_boundary,
         sample_weight=sample_weight,
     )
-    if spec._ends_on_boundary:
+    if spec._ends_on_boundary and spec._knot_strategy_actual in _spline_knots.QUANTILE_STRATEGIES:
         interior, spec._knot_strategy_actual = _spline_knots.knots_inside_boundary(
             interior, spec._knot_strategy_actual, lo=spec._lo, hi=spec._hi, n_knots=spec.n_knots
         )

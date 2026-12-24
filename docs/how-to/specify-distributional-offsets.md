@@ -141,6 +141,7 @@ If the threshold itself should scale with a known positive index $E_i$, fit on
 the deflated response $Y_i / E_i$ at the fixed threshold $u$ and rescale
 predictions by $E_i$.
 
-To test whether a declared offset scales predictions as assumed — and to add a
-penalised smooth of a single-column offset when it does not — see
-[Read the offset check](read-the-offset-check.md).
+To test whether a declared offset scales predictions as assumed, and to add a
+penalised smooth of a single-column offset when it does not and the offset is
+known when you predict (keeping the plain offset for a full-year prediction
+ahead of cover), see [Read the offset check](read-the-offset-check.md).

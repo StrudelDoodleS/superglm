@@ -52,6 +52,8 @@ from superglm.solvers.clip_rows import (
     likelihood_deviance,
     likelihood_working_rows,
     note_held_against,
+    note_solve,
+    published_rows,
 )
 from superglm.solvers.dispersion import pearson_dispersion_denominator
 from superglm.solvers.irls_state import (
@@ -375,13 +377,14 @@ class PIRLSResult:
     # binomial row (``clip_rows.ClipRows``): under ``"likelihood"`` its
     # deviance and working rows are the likelihood's own on every held row, so
     # a criterion read at it takes its likelihood term from ``deviance``.
+    # A logit result says ``"working"`` when it holds no positive-weight row.
     clip_rows: str = "working"
     # Positive-weight rows the returned state holds against their outcome;
     # nonzero only with ``termination_reason == "clip_held"``.
     clip_held_rows: int = 0
-    # Float64 holds none of the likelihood's information on any row of the
-    # returned state (``clip_rows.information_underflowed``): the data identify
-    # no coefficient there, so no reader shows a standard error
+    # The returned state's total Fisher information is too small for float64 to
+    # invert (``clip_rows.information_underflowed``): the data identify no
+    # coefficient there, so no reader shows a standard error
     # (``state_ops.standard_error_mask``), and the returned geometry is the
     # clipped rows'.
     information_underflowed: bool = False
@@ -1375,12 +1378,14 @@ def _fit_pirls_inner(
         return 2.0 * float(penalty.eval(values, groups))
 
     # Which rows the fit reads where the working clip holds a binomial row
-    # (``solvers.clip_rows``).  It starts on the solver's clipped rows; an outer
-    # iteration that would converge on a row held against its outcome moves it
-    # to the likelihood's, one way, and the iterations left solve those: every
-    # held row's deviance, working weight and response are then the
-    # likelihood's in its unclipped predictor, here and in the KKT test.
+    # (``solvers.clip_rows``).  A logit fit starts on the likelihood's rows
+    # (``note_solve``).  Probit and cloglog start on the solver's clipped rows,
+    # and an outer iteration that would converge on a row held against its
+    # outcome moves them to the likelihood's, one way, so the iterations left
+    # solve those: every held row's deviance, working weight and response are
+    # then the likelihood's in its unclipped predictor, here and in the KKT test.
     clip_rows = ClipRows()
+    note_solve(clip_rows, family, link)
 
     def likelihood_state_deviance(state: _IRLSState) -> float:
         return likelihood_deviance(
@@ -2484,7 +2489,9 @@ def _fit_pirls_inner(
             if termination_reason in ("mean_space_boundary", "clip_held")
             else None
         ),
-        clip_rows=clip_rows.state,
+        clip_rows=published_rows(
+            clip_rows, family, link, weights, eta_new_unclipped, eta_new, mu_new
+        ),
         clip_held_rows=clip_held_rows if termination_reason == "clip_held" else 0,
         information_underflowed=information_underflowed,
         separation_message=separation_message,

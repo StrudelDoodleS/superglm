@@ -736,6 +736,17 @@ class GeneralizedGammaLSS(
             return np.ones(len(values), dtype=bool)
         return mean_exists(values[:, 1], values[:, 2])
 
+    def with_law(self, theta: NDArray) -> NDArray[np.float64]:
+        """Return a copy of ``theta`` with shape 0 on every row (log-normal stand-in).
+
+        Shape 0 defines a valid log-normal distribution of the row's mean (or
+        location) and scale, so a reader can evaluate rows ``has_law`` rejects,
+        validate their amount or probability, and then blank their entries to NaN.
+        """
+        values = np.array(self._theta(theta, None), dtype=np.float64, copy=True)
+        values[:, 2] = 0.0
+        return values
+
     #: Explanation appended to the prediction warning for rows where ``has_law`` is False.
     no_law_reason = (
         "On those rows the shape is negative with scale * |shape| >= 1, where no generalised "

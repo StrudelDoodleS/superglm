@@ -212,57 +212,31 @@ def row_log_density(
 
 
 def row_density(
-    family: Any,
-    y: NDArray,
-    theta: NDArray,
-    *,
-    caller: str = "predict_pdf",
-    positions: NDArray[np.intp] | None = None,
+    family: Any, y: NDArray, theta: NDArray, *, caller: str = "predict_pdf"
 ) -> NDArray[np.float64]:
-    """Return the density per row at ``y``: ``0`` outside the response support, missing refused.
-
-    ``positions`` gives each row's index in the caller's table so errors for missing or
-    unrepresentable amounts name the caller's rows.
-    """
+    """The density per row at ``y``: ``0`` outside the support, a missing amount refused."""
     with np.errstate(over="ignore"):
-        return np.exp(row_log_density(family, y, theta, caller=caller, positions=positions))
+        return np.exp(row_log_density(family, y, theta, caller=caller))
 
 
-def finite_amounts(
-    v: NDArray, caller: str, positions: NDArray[np.intp] | None = None
-) -> NDArray[np.float64]:
-    """Return ``v`` as float64 values, refusing any missing or infinite amount by row.
-
-    ``positions`` gives each row's index in the caller's table so the error names the
-    caller's rows.
-    """
+def finite_amounts(v: NDArray, caller: str) -> NDArray[np.float64]:
+    """``v`` as floats, refusing a missing or infinite amount by row."""
     v = np.asarray(v, dtype=np.float64)
     bad = ~np.isfinite(v)
     if np.any(bad):
-        where = np.flatnonzero(bad) if positions is None else positions[bad]
         raise ValueError(
-            f"{caller} needs a finite amount for every row; rows {_rows(where)} "
+            f"{caller} needs a finite amount for every row; rows {_rows(np.flatnonzero(bad))} "
             "are missing or infinite."
         )
     return v
 
 
 def row_mean_excess(
-    family: Any,
-    v: NDArray,
-    theta: NDArray,
-    *,
-    caller: str = "predict_mean_excess",
-    positions: NDArray[np.intp] | None = None,
+    family: Any, v: NDArray, theta: NDArray, *, caller: str = "predict_mean_excess"
 ) -> NDArray[np.float64]:
-    """Return ``E[Y - v | Y > v]`` per row: ``E[Y] - v`` below support, ``inf`` without a mean.
-
-    ``positions`` gives each row's index in the caller's table so an error for a missing
-    or infinite amount names the caller's rows.
-    """
+    """``E[Y - v | Y > v]`` per row: ``E[Y] - v`` at or below the support, ``inf`` without a mean."""
     require_row_law(family, caller, mean_excess=True)
-    amounts = finite_amounts(v, caller, positions)
-    return np.asarray(family.mean_excess(amounts, theta), dtype=np.float64)
+    return np.asarray(family.mean_excess(finite_amounts(v, caller), theta), dtype=np.float64)
 
 
 def row_survival(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:

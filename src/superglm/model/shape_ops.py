@@ -430,10 +430,11 @@ def _profile_repaired_intercept(
     Returns the profiled predictor, its shift, the deviance's rounding there
     (``_deviance_rounding``) and the weighted deviance there, which the search holds
     (``None`` for the closed form), as ``_shape_candidate_objective`` forms it. A profile
-    that would hold a binomial row against its outcome is the likelihood's instead
-    (``_searched_intercept``, ``clip_rows``). A repair
-    call reads a profile it has formed from its memo (``constraints.reuse_repair_evidence``):
-    the zero-term fallback's in a second publication check, a continued repair's start.
+    holding a binomial row against its outcome takes the likelihood's intercept; a logit
+    profile also reads any positive-weight held row's deviance from the likelihood
+    (``_searched_intercept``, ``clip_rows``). A repair call reads a profile it has formed
+    from its memo (``constraints.reuse_repair_evidence``): the zero-term fallback's in a
+    second publication check, a continued repair's start.
     """
     from superglm.constraints import _fingerprint, _reused
 
@@ -769,31 +770,30 @@ def _searched_intercept(
             "optimization did not converge"
         )
     shift, state = found
-    # The fit's own rule (``clip_rows``): a solve that ends holding a row against its outcome
-    # stopped where the clip put it, since the clipped rows drop that row's score. Its
-    # intercept is then the likelihood's own, the one root of a concave problem with the
-    # curve as its offset (``likelihood_intercept``), and its deviance reads every held row
-    # from the likelihood, as the model published there does. A profile clear of such a row,
-    # and one whose likelihood has no finite intercept, keeps the searched shift.
+    # The fit's own rule (``clip_rows``): a profile holding a row against its outcome stopped where
+    # the clip put it, because the clipped rows drop that row's score. Its intercept is then
+    # searched again on the likelihood's rows, the one root of a concave problem with the curve as
+    # its offset (``likelihood_intercept``). Any other profile, or one with no finite root, keeps
+    # the searched shift; the deviance reads ``rescored_held_rows`` from the likelihood either way.
     from superglm.solvers.clip_rows import likelihood_intercept, rescored_held_rows, tail_rows
 
     family, link = model._distribution, model._link
     profiled = eta_base + shift
-    against = rescored_held_rows(family, link, y_arr, weights_arr, profiled)
-    if against is not None:
+    tail = rescored_held_rows(family, link, y_arr, weights_arr, profiled)
+    if tail is not None and tail.against(weights_arr):
         root = likelihood_intercept(family, link, y_arr, weights_arr, eta_base, start=shift)
         if root is not None:
             shift, state = root, evaluate(root, True, True)
             assert state is not None  # a rerun's evaluation enters any clamp
             profiled = eta_base + shift
-            against = rescored_held_rows(family, link, y_arr, weights_arr, profiled)
+            tail = rescored_held_rows(family, link, y_arr, weights_arr, profiled)
     deviance, rounding = state.deviance, state.deviance_rounding
-    if against is not None:
-        deviance += against.deviance_gap(weights_arr)
+    if tail is not None:
+        deviance += tail.deviance_gap(weights_arr)
         # A row read from the likelihood keeps its predictor's rounding through its own
         # slope, minus twice its score.
-        tail_eta = profiled[against.index]
-        slope = weights_arr[against.index] * tail_rows(link, against.y, tail_eta)[1]
+        tail_eta = profiled[tail.index]
+        slope = weights_arr[tail.index] * tail_rows(link, tail.y, tail_eta)[1]
         rounding += 2.0 * row_gamma * float(np.sum(np.abs(slope * tail_eta), dtype=np.float64))
     return profiled, shift, rounding, deviance
 
@@ -942,8 +942,9 @@ def _shape_candidate_objective(
 
     ``deviance``, where given, is the weighted deviance at ``eta`` as the intercept profile
     formed it (``_profile_repaired_intercept``), by the operations below; it is not formed again.
-    Either way a state that holds a row against its outcome is scored on the likelihood's rows
-    (``clip_rows.rescored_held_rows``), so two candidates are compared on the deviance a model
+    Either way held rows are scored from the likelihood when ``clip_rows.rescored_held_rows``
+    returns them (for a logit fit, any positive-weight held row; for probit and cloglog, once a
+    row is held against its outcome), so two candidates are compared on the deviance a model
     published at each would print.
     """
     beta_arr = np.asarray(beta, dtype=np.float64)
@@ -1385,8 +1386,9 @@ def _continued_repair(
             # no slope to lead it back inside; with ``inward`` it keeps its own derivatives,
             # which do (the line search still judges each step on the merit scored).
             flat = (eta_safe != eta) | (mu != unclipped)
-            # A state that holds a row against its outcome is scored on the likelihood's rows
-            # (``_searched_intercept``), where no held row is flat: the model reads them too.
+            # Where ``rescored_held_rows`` reads held rows from the likelihood (any
+            # positive-weight held row for a logit fit; probit and cloglog once a row is held
+            # against its outcome), no held row is flat: the model reads them too.
             held = rescored_held_rows(model._distribution, model._link, y, scoring_weights, eta)
             if held is not None:
                 flat[held.index] = False

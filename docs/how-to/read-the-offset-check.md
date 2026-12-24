@@ -145,7 +145,7 @@ offset_fig = model.plot(sg.OFFSET)        # or ask for the offset panel alone
   <p>&ldquo;In the held-out book, the shortest-exposure band (0.03-0.84 months) has 2.552 times the claims our predictions expected, and full-year policies have 0.830 times. A fixed slope of 1 is steeper than these data support: the free slope is 0.67 ± 0.02.&rdquo;</p>
   <p>&ldquo;When time on cover is known, keeping the offset and adding a smooth of it brings every band inside its interval (0 of 9 outside) and moves the free slope to 1.01 ± 0.02.&rdquo;</p>
   <p>&ldquo;For full-year predictions ahead of cover, we keep the plain offset: across every held-out policy, actual claims over full-year prediction times time on cover sit at 0.989 with the offset alone, against 1.205 with the smooth.&rdquo;</p>
-  <p>&ldquo;On calendar cuts in sample, policies under 1 month show 1.856 times expected claims against 0.828 at a full year — and because other terms absorb part of the gap in sample, we verify the fix on held-out rows.&rdquo;</p>
+  <p>&ldquo;On calendar cuts in sample, policies under 1 month show 1.856 times expected claims against 0.828 at a full year — and because other terms absorb part of the gap in sample, we repeat the check on held-out rows.&rdquo;</p>
   <p>&ldquo;This check says the offset&#x27;s slope does not fit these data. It does not say why.&rdquo;</p>
 </div>
 ```

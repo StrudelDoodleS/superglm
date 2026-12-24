@@ -367,7 +367,7 @@ def drop1(
         if not exponent:
             return fitted.result.deviance
         from superglm.model.base import score_rows
-        from superglm.solvers.clip_rows import weighted_deviance_sum
+        from superglm.solvers.clip_rows import on_likelihood_rows, weighted_deviance_sum
 
         # Re-form from the fitting means, predicting on the supplied frame
         # after row retirement. Lifting a rounded subnormal deviance afterwards
@@ -375,7 +375,7 @@ def drop1(
         # fit's deviance reads it: a binomial row past the solver's clip at the
         # clipped mean, or from the likelihood where the fit holds one (``score_rows``).
         mu, held = fitted._fit_mu, None
-        if mu is None or len(mu) != n:
+        if mu is None or len(mu) != n or on_likelihood_rows(fitted.result):
             mu, held = score_rows(
                 fitted, frame, offset, y, diagnostic_weights, fitted.predict(frame, offset=offset)
             )

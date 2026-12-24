@@ -9,6 +9,7 @@ from scipy import sparse
 
 from superglm._family_link import FamilyLinkPair, pair_of
 from superglm.features.categorical import Categorical
+from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, SparseGroupMatrix
 from superglm.model import SuperGLM
@@ -2207,10 +2208,10 @@ class TestDirectSolverBasic:
 
         Nine rows in one category hold one positive and eight negatives beside a 99% positive rate
         elsewhere. From the common start, the full Newton step for that category's coefficient
-        overshoots into the flat clipped region where deviance comparisons hide the harm; damping
-        keeps every step a descent so the fit converges across all four solver routes and matches
-        the unpenalised category's actual total at the mode. Mutation: remove
-        ``(Binomial, LogitLink)`` from ``_NEWTON_SELF_CONCORDANCE``.
+        throws those rows to the far side while still lowering the deviance a little, so comparing
+        deviances alone does not stop it; damping keeps every step a descent so the fit converges
+        across all four solver routes and matches the unpenalised category's actual total at the
+        mode. Mutation: remove ``(Binomial, LogitLink)`` from ``_NEWTON_SELF_CONCORDANCE``.
         """
         rng = np.random.default_rng(1)
         n, small = 4000, slice(0, 9)
@@ -2234,6 +2235,95 @@ class TestDirectSolverBasic:
         assert converged
         assert predicted.mean() == pytest.approx(y.mean(), abs=1e-6)
         assert predicted[small].sum() == pytest.approx(1.0, abs=0.01)
+
+    @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+    def test_a_yes_no_smooth_that_almost_separates_the_outcomes_converges(self, discrete):
+        """A binomial logit smooth over a near-threshold with two exceptions converges under REML.
+
+        Tested on both exact and binned REML routes. Because logit fits read held rows from the
+        likelihood from the first iteration, the mode score reaches the convergence certificate
+        instead of stalling at the clip's false score (unfixed code ended ``score_stagnated`` on
+        both routes). Mutation: drop ``note_solve`` from ``_IRLSDirectClipOverlay``.
+        """
+        rng = np.random.default_rng(7)
+        x = np.sort(rng.uniform(-1, 1, 200))
+        y = (x > 0.3).astype(float)
+        y[rng.choice(np.flatnonzero(x < 0.1), 2, replace=False)] = 1.0
+        frame = pd.DataFrame({"x": x})
+        model = SuperGLM(
+            family="binomial",
+            features={"x": Spline(k=8)},
+            selection_penalty=0.0,
+            discrete=discrete,
+        ).fit_reml(frame, y)
+        result = model.result
+        assert model.reml_diagnostics()["converged"] and result.converged
+        eta = model._dm.matvec(np.asarray(result.beta)) + result.intercept
+        assert np.ptp(eta) > 20 and result.clip_rows == "likelihood"
+        exact = 2.0 * float(np.sum(np.logaddexp(0.0, (1.0 - 2.0 * y) * eta)))
+        assert result.deviance == pytest.approx(exact, rel=1e-9)
+        assert model.predict(frame).mean() == pytest.approx(y.mean(), abs=1e-9)
+
+    @pytest.mark.pins_behaviour
+    def test_a_selection_fit_reaches_one_event_repeated_many_times(self):
+        """Pins that a selection-penalised logit fit with a heavily weighted event converges.
+
+        One event of frequency weight 100,000 among 237 rows with one penalised slope on the
+        proximal BCD route. With step damping alone and held rows still read at the clip, this
+        fit ended ``clip_held`` far from the maximum; reading held rows from the likelihood from
+        the first iteration preserves convergence at the mode. Mutation: drop ``note_solve`` from
+        ``_fit_pirls_inner``.
+        """
+        rng = np.random.default_rng(32)
+        x = rng.normal(size=240)
+        y = (rng.uniform(size=240) < 1 / (1 + np.exp(2 - 0.8 * x))).astype(float)
+        y[1:4] = [1.0, 1.0, 0.0]
+        weights = np.resize([1.0, 2.0, 3.0, 5.0], 240)
+        weights[1] = 100000.0
+        rows = slice(1, 238)
+        frame = pd.DataFrame({"x": x[rows]})
+        model = SuperGLM(
+            family="binomial",
+            features={"x": Numeric()},
+            selection_penalty=0.03,
+            weight_semantics="frequency",
+        ).fit(frame, y[rows], sample_weight=weights[rows])
+        assert model.result.converged
+        gap = np.average(model.predict(frame) - y[rows], weights=weights[rows])
+        assert gap == pytest.approx(0.0, abs=1e-8)
+        assert model.result.deviance == pytest.approx(3334.53, abs=0.01)
+
+    def test_a_perfectly_separated_logit_solve_stops_at_certainty(self):
+        """A perfectly separated logit solve stops as not converged once deviance reaches rounding.
+
+        With no finite maximum, every outcome is predicted with certainty once the deviance falls
+        at or below ``eps * sum(weights)``, so the solve ends ``score_stagnated`` well before the
+        budget runs out. Mutation: drop the certainty stop in
+        ``_IRLSDirectConvergence._criterion``; the solve then runs its whole budget.
+        """
+        from superglm.distributions import Binomial
+        from superglm.links import LogitLink
+        from superglm.solvers.irls_direct import fit_irls_direct
+
+        x = np.linspace(-1.0, 1.0, 40)
+        y = (x > 0.0).astype(float)
+        dm = DesignMatrix([DenseGroupMatrix(x[:, None])], n=40, p=1)
+        result, _ = fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=np.ones(40),
+            family=Binomial(),
+            link=LogitLink(),
+            groups=[GroupSlice(name="x", start=0, end=1, weight=1.0, penalized=False)],
+            lambda2=0.0,
+            max_iter=200,
+            convergence="mode_score",
+            separation="ignore",
+            weight_semantics="prior",
+        )
+        assert not result.converged and result.termination_reason == "score_stagnated"
+        assert result.n_iter < 60
+        assert result.deviance <= np.finfo(np.float64).eps * 40
 
     def test_a_damped_logit_step_lowers_the_deviance_by_what_it_proves(self):
         """The damped logit Newton bound with ``M = 1`` holds on random binomial problems.

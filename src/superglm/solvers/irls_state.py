@@ -2415,8 +2415,9 @@ def damped_newton_step(
     ``e^b`` along the step. The returned fraction is the largest at which no
     positive-weight row's guarded predictor moves past ``ln(1 + b) / M``, with
     ``b`` measured from the guarded start: that equals ``ln(1 + b) / b`` when
-    no row is past the guard, and a row past the guard changes the deviance
-    only once back inside.
+    no row is past the guard, and a row past the guard is measured from the
+    guard because its curvature terms there are at most about ``e^-20`` per
+    unit of weight.
 
     ``constant`` is ``M`` or ``None`` (``FamilyLinkPair.newton_self_concordance``),
     ``weights`` are the prior weights, ``working_weights`` the iteration's
@@ -2429,22 +2430,26 @@ def damped_newton_step(
     """
     if constant is None:
         return None
-    rows = weights > 0.0
+    rows = slice(None) if np.all(weights > 0.0) else weights > 0.0
     start, guarded = committed.eta_unclipped[rows], committed.eta[rows]
     target = proposal.eta_unclipped[rows]
-    move = constant * float(np.max(np.abs(target - guarded), initial=0.0))
+    gap = target - guarded
+    move = constant * max(float(np.max(gap, initial=0.0)), -float(np.min(gap, initial=0.0)))
     # With b <= 1 the row bound already proves the full step lowers the half-deviance
     # objective by at least (3 - e) times the squared Newton decrement.
     if move <= 1.0 or not math.isfinite(move):
         return None
     reach = math.log1p(move) / constant
-    # the rows whose guarded predictor the full step moves further than ``reach``
-    far = np.abs(proposal.eta[rows] - guarded) > reach
-    if not np.any(far):
+    # Rows whose guarded predictor moves further than ``reach``. Clamping the
+    # target inside the band never lengthens its move from ``guarded``, so
+    # these rows are a subset of ``|gap| > reach``, saving a full-array pass.
+    far = np.flatnonzero(np.abs(gap, out=gap) > reach)
+    far = far[np.abs(proposal.eta[rows][far] - guarded[far]) > reach]
+    if not far.size:
         return None
     with np.errstate(divide="ignore"):
         fraction = float(
-            np.min((np.abs(start - guarded)[far] + reach) / np.abs(target - start)[far])
+            np.min((np.abs(start[far] - guarded[far]) + reach) / np.abs(target[far] - start[far]))
         )
     if not fraction < 1.0:
         return None

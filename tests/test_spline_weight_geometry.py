@@ -346,3 +346,19 @@ def test_a_natural_cubic_curve_keeps_its_knots_inside_a_boundary_many_rows_share
     again = fit(knots=spec.fitted_knots, boundary=spec.fitted_boundary)
     grid = pd.DataFrame({"x": np.linspace(low, high, 50)})
     np.testing.assert_allclose(again.predict(grid), model.predict(grid), rtol=1e-9)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("select", [False, True], ids=["plain", "select"])
+def test_a_natural_cubic_curve_refuses_stated_knots_outside_its_boundary(select):
+    """Pins that an explicit natural-cubic knot outside the data boundary raises ValueError.
+
+    Unlike automatic quantile knots coinciding with a boundary, a user-supplied knot outside
+    the data range is refused rather than silently dropped, with or without ``select=True``.
+    """
+    x = np.random.default_rng(5).uniform(0.0, 20.0, 300)
+    frame, y = pd.DataFrame({"x": x}), np.ones(300)
+    curve = Spline(kind="cr", knots=[5.0, 10.0, 25.0], select=select)
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features={"x": curve})
+    with pytest.raises(ValueError, match="25"):
+        model.fit(frame, y)

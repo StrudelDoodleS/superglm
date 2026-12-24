@@ -23,7 +23,10 @@ or from its asymptotic series (``_logit_tail_rows``, ``_probit_event_rows``,
 ``_cloglog_event_rows``), and every other row keeps its closed form.
 
 ``ClipRows`` is the one tagged value that says which rows a fit reads where
-the clip holds one, with its table of moves and its only writer.
+the clip holds one, with its table of moves and its only writer.  A logit fit
+starts on ``likelihood`` from its first solve (its damped Newton step is proved
+on the likelihood's deviance); probit and cloglog start on ``working`` and move
+once a solve ends on a row held against its outcome.
 """
 
 from __future__ import annotations
@@ -51,13 +54,19 @@ if TYPE_CHECKING:
 
 type ClipRowsState = Literal["working", "likelihood"]
 
-#: The moves of ``ClipRows``, by event.  ``held_against`` is a coefficient
-#: solve, or a re-scoring of the fitted model at other coefficients (a shape
-#: repair, an editor edit), ending on a state that holds a row against its
-#: outcome.  ``rescored_clear`` is such a re-scoring ending on a state that
-#: holds none: the model reads the rows a fit ending there would.  A fit moves
-#: one way: no solve returns it to the working rows.
+#: The moves of ``ClipRows``, by event.  ``damped_solve`` is a coefficient
+#: solve of a pair that starts on the likelihood's rows
+#: (``starts_on_tail_rows``), recorded when the solve starts.  ``held_against``
+#: is a solve ending on a row held against its outcome, or a re-scoring of the
+#: fitted model at other coefficients (a shape repair, an editor edit) that
+#: reads held rows from the likelihood.  ``rescored_clear`` is such a
+#: re-scoring ending on a state whose held rows the model reads at the clip
+#: (for a logit, a state holding no positive-weight row): the model reads the
+#: rows a fit ending there would.  A fit moves one way: no solve returns it to
+#: the working rows.
 CLIP_ROWS_MOVES: dict[tuple[ClipRowsState, str], ClipRowsState] = {
+    ("working", "damped_solve"): "likelihood",
+    ("likelihood", "damped_solve"): "likelihood",
     ("working", "held_against"): "likelihood",
     ("likelihood", "held_against"): "likelihood",
     ("working", "rescored_clear"): "working",
@@ -89,6 +98,10 @@ _MILLS_SERIES_FROM = 20.0
 # The smallest normal float64: a smaller positive value is a subnormal, which
 # holds fewer digits.
 _TINY = float(np.finfo(np.float64).tiny)
+
+# Smallest total Fisher information whose reciprocal (the intercept's variance)
+# is still a finite float64 number.
+_LEAST_INFORMATION = 1.0 / float(np.finfo(np.float64).max)
 
 # ``t = e^eta`` below which ``t^2`` is a float64 subnormal: the cloglog event's
 # curvature is ``t / 2`` there and ``log(1 - e^-t)`` is ``eta``.
@@ -126,10 +139,11 @@ _MILLS_SERIES = _inverse_mills_series(14)
 class ClipRows:
     """Which rows a fit reads where the working clip holds one: ``working`` or ``likelihood``.
 
-    ``working`` is the solver's clipped row, on every fit whose coefficient
-    solves end clear of a row held against its outcome.  ``likelihood`` is the
-    row of ``tail_rows``.  The solves of one REML fit share one value, so a
-    later solve starts on the rows an earlier one moved to.
+    ``working`` is the solver's clipped row, read by probit and cloglog fits
+    whose solves end clear of a row held against its outcome (and by links
+    without tail rows).  ``likelihood`` is the row of ``tail_rows``: a logit
+    fit is on it from its first solve.  The solves of one REML fit share one
+    value, so a later solve starts on the rows an earlier one moved to.
     """
 
     __slots__ = ("state",)
@@ -148,6 +162,15 @@ def _move(rows: ClipRows, event: str) -> bool:
     return rows.state != before
 
 
+def note_solve(rows: ClipRows, family: Distribution, link: Link) -> bool:
+    """Record a coefficient solve starting on ``rows``; return whether the rows changed.
+
+    Moves a pair that starts on the likelihood's rows (``starts_on_tail_rows``,
+    binomial/logit) to ``likelihood``.
+    """
+    return pair_of(family, link).starts_on_tail_rows and _move(rows, "damped_solve")
+
+
 def note_held_against(rows: ClipRows) -> bool:
     """Record a solve that ended on a row held against its outcome; whether the rows changed."""
     return _move(rows, "held_against")
@@ -156,10 +179,34 @@ def note_held_against(rows: ClipRows) -> bool:
 def note_rescored(rows: ClipRows, held_against: bool) -> bool:
     """Record a re-scoring of the fitted model at other coefficients; whether the rows changed.
 
-    ``held_against`` says whether the scored state holds a row against its
-    outcome (``rescored_held_rows``).
+    ``held_against`` says whether ``rescored_held_rows`` found rows to read
+    from the likelihood: any positive-weight held row for a logit fit, and a
+    state with one held against its outcome for probit or cloglog.
     """
     return _move(rows, "held_against" if held_against else "rescored_clear")
+
+
+def published_rows(
+    rows: ClipRows,
+    family: Distribution,
+    link: Link,
+    weights: NDArray,
+    eta_unclipped: NDArray,
+    eta: NDArray,
+    mu: NDArray,
+) -> ClipRowsState:
+    """Return the label a result at this state carries (``PIRLSResult.clip_rows``).
+
+    A logit solve runs on the likelihood's rows from the start, so its result
+    reports ``likelihood`` only when the returned state holds a positive-weight
+    row.  Without one, both readings give the same numbers and downstream
+    readers keep their usual route.
+    """
+    if rows.state == "likelihood" and pair_of(family, link).starts_on_tail_rows:
+        low, high = held_rows(family, link, eta_unclipped, eta, mu)
+        if not np.any((low | high) & (weights > 0.0)):
+            return "working"
+    return rows.state
 
 
 def on_likelihood_rows(result: object) -> bool:
@@ -199,6 +246,8 @@ def held_rows(
     """
     low = np.zeros(eta.shape, dtype=bool)
     high = np.zeros(eta.shape, dtype=bool)
+    if pair_of(family, link).tail_rows and not clip_may_hold(family, link, mu):
+        return low, high
     moved = np.flatnonzero(eta_unclipped != eta)
     if moved.size:
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
@@ -379,17 +428,19 @@ def tail_working_rows(
 
 
 def information_underflowed(information: NDArray) -> bool:
-    """Whether a state's rows hold none of the likelihood's information in float64.
+    """Whether a state's total Fisher information is too small to invert in float64.
 
-    A held row's Fisher information underflows to 0 past a predictor of about
-    ``+-745`` (logit) or ``+-38.7`` (probit), and below ``-745`` or above
-    ``6.63`` (cloglog).  Where that leaves no row any, the data identify no
-    coefficient at that state: a fit returned there shows no standard error
-    (``PIRLSResult.information_underflowed``), and its geometry is formed
-    from the clipped state's rows, since a centred system needs a positive
-    total.
+    True when ``sum(information)`` is at or below ``_LEAST_INFORMATION`` (about
+    ``5.6e-309``), so its reciprocal, the intercept's variance, overflows
+    float64.  This happens both when every row's information underflows to 0
+    (past about ``+-745`` for logit, ``+-38.7`` for probit, and below ``-745``
+    or above ``6.63`` for cloglog) and when subnormal rows sum below that bound.
+    The data then identify no coefficient at that state: a fit returned there
+    shows no standard error (``PIRLSResult.information_underflowed``), and its
+    geometry is formed from the clipped state's rows, since a centred system
+    needs a positive total.
     """
-    return not np.any(information > 0.0)
+    return not float(np.sum(information)) > _LEAST_INFORMATION
 
 
 def likelihood_working_rows(
@@ -412,19 +463,28 @@ def likelihood_working_rows(
     which is every other row's own, so ``weights * (response -
     eta_unclipped)`` is the likelihood's score on every row.  ``exported``
     rows are the ones a fit returns for its covariance and rank, whose held
-    rows carry the Fisher information itself.  The same two arrays when the
-    clip holds no positive-weight row.
+    rows carry the Fisher information itself.  When an iteration's total
+    information falls at or below ``_LEAST_INFORMATION``
+    (``information_underflowed``), held rows set their response to their own
+    predictor and keep the clipped weights as the metric.  The same two arrays
+    are returned when the clip holds no positive-weight row.
     """
     low, high = held_rows(family, link, eta_unclipped, eta, mu)
     held = np.flatnonzero((low | high) & (weights > 0.0))
     if not held.size:
         return working_weights, response
-    working_weights = np.array(working_weights, dtype=np.float64, copy=True)
+    patched = np.array(working_weights, dtype=np.float64, copy=True)
     response = np.array(response, dtype=np.float64, copy=True)
-    working_weights[held], response[held] = tail_working_rows(
+    patched[held], response[held] = tail_working_rows(
         link, y[held], eta_unclipped[held], weights[held], observed=observed, exported=exported
     )
-    return working_weights, response
+    if not exported and information_underflowed(patched):
+        # Total information is too small to invert in float64, so this
+        # iteration cannot solve on the likelihood weights: held rows ask for
+        # no move (response equal to predictor) under the clipped weights.
+        response[held] = eta_unclipped[held]
+        return working_weights, response
+    return patched, response
 
 
 def exported_working_rows(
@@ -438,12 +498,12 @@ def exported_working_rows(
     working_weights: NDArray,
     response: NDArray,
 ) -> tuple[NDArray, NDArray, bool]:
-    """The working rows a fit returns, and whether float64 holds none of their information.
+    """The working rows a fit returns, and whether their total information underflowed.
 
     ``likelihood_working_rows`` with every held row's weight its Fisher
     information alone, which the fit's covariance, rank, EDF and
-    log-determinant read.  Where no row holds any (``information_underflowed``)
-    the two arrays come back as they are, the clipped state's.
+    log-determinant read.  Where ``information_underflowed`` holds, the two
+    arrays come back unchanged as the clipped state's.
     """
     patched = likelihood_working_rows(
         family,
@@ -548,14 +608,14 @@ def exported_information(
     sample_weight: NDArray,
     information: NDArray,
 ) -> tuple[NDArray, bool]:
-    """``information`` with every held row's entry the likelihood's, and whether float64 holds none.
+    """``information`` with held rows from the likelihood, and whether their total underflowed.
 
     The Fisher weights a fitted model's covariance reads, for a declared pair:
     a held row's clipped weight is the clip's (slope at the band's edge over
     the variance at the floored mean), not ``p'^2 / (p (1 - p))`` at its
     predictor.  The same array when no row is held, the pair declares no tail
-    rows, or no row holds any information (``information_underflowed``), which
-    the flag says.
+    rows, or the rows' total information is too small for float64 to invert
+    (``information_underflowed``), which the flag says.
     """
     if not pair_of(family, link).tail_rows:
         return information, False
@@ -929,6 +989,11 @@ class HeldRows:
         with np.errstate(over="ignore"):
             return float(np.sum(self.pearson(weights) ** 2))
 
+    def against(self, weights: NDArray) -> bool:
+        """Return whether a positive-weight row among these is held against its outcome."""
+        contradicts = np.where(self.eta < 0.0, self.y > 0.0, self.y < 1.0)
+        return bool(np.any(contradicts & (np.asarray(weights)[self.index] > 0.0)))
+
     def deviance_gap(self, weights: NDArray) -> float:
         """``deviance_sum`` less the clipped mean's sum on the held rows.
 
@@ -1010,7 +1075,8 @@ def clip_may_hold(family: Distribution, link: Link, mu: NDArray) -> bool:
         edges = stabilize_eta(np.array([-np.inf, np.inf]), link)
         low, high = clip_mu(link.inverse(edges), family)
     mu = np.asarray(mu, dtype=np.float64)
-    return bool(np.any((mu <= low) | (mu >= high)))
+    # Written with a negated strict check so a NaN mean answers True.
+    return bool(mu.size) and not (float(mu.min()) > low and float(mu.max()) < high)
 
 
 def rescored_held_rows(
@@ -1019,14 +1085,24 @@ def rescored_held_rows(
     """The held rows a model re-scored at ``eta_unclipped`` reads from the likelihood, or ``None``.
 
     The coefficients are the ones a shape repair or an editor edit scores, or
-    a fitted model's on other rows.  With a positive-weight row held against
-    its outcome and tail rows for the pair, every held row is read from the
-    likelihood, as a fit ending on that state reads it.  ``None`` otherwise:
-    the re-scored model keeps the clipped rows.  A held row whose loss float64
-    cannot hold is read from the likelihood too, and scores infinity: the
-    clipped mean would price it at ``-2 log 1e-7``, below an ordinary bad row.
+    a fitted model's on other rows.  For a logit fit, every held row is read
+    from the likelihood as soon as one held row has positive weight
+    (``published_rows``); without this, a no-op editor edit would move the
+    deviance by up to ``2e-7`` per held row.  For probit and cloglog, every
+    held row is read from the likelihood once a positive-weight row is held
+    against its outcome, as a fit ending on that state reads it.  ``None``
+    otherwise: the re-scored model keeps the clipped rows.  A held row whose
+    loss float64 cannot hold is read from the likelihood too, and scores
+    infinity: the clipped mean would price it at ``-2 log 1e-7``, below an
+    ordinary bad row.
     """
-    return held_likelihood_rows(family, link, y, eta_unclipped, against=weights)
+    starts_there = pair_of(family, link).starts_on_tail_rows
+    held = held_likelihood_rows(
+        family, link, y, eta_unclipped, against=None if starts_there else weights
+    )
+    if held is None or not np.any(np.asarray(weights)[held.index] > 0.0):
+        return None
+    return held
 
 
 def scored_held_rows(
@@ -1042,8 +1118,9 @@ def scored_held_rows(
     The rows may be the fit's own or others, with other responses.  A fit on
     the likelihood's rows (``on_likelihood_rows``) reads every held row there;
     any other reads them as a fit ending on these rows would
-    (``rescored_held_rows``), so a new row held against its outcome is scored
-    at its own predictor and not at the clip.
+    (``rescored_held_rows``), so a probit or cloglog row held against its
+    outcome, or any positive-weight held logit row, is scored at its own
+    predictor and not at the clip.
     """
     if on_likelihood_rows(result):
         return held_likelihood_rows(family, link, y, eta_unclipped)
@@ -1071,9 +1148,11 @@ def likelihood_intercept(
     predictor (Pratt 1981, JASA 76(373)), so the sum falls in ``b`` and has one
     root, which Brent's method (1973, *Algorithms for Minimization without
     Derivatives*, ch. 4) finds inside a bracket doubled about ``start``, by
-    default minus the offsets' median.  ``None`` where the pair declares no
-    tail rows, the positive-weight responses are all 0 or all 1 (no finite
-    root), or no bracket is found.
+    default minus the offsets' median.  For a logit link whose positive-weight
+    rows share one offset, the maximum is the logit of the weighted mean less
+    that offset in closed form, with no search.  ``None`` where the pair
+    declares no tail rows, the positive-weight responses are all 0 or all 1
+    (no finite root), or no bracket is found.
     """
     if not pair_of(family, link).tail_rows:
         return None
@@ -1086,6 +1165,13 @@ def likelihood_intercept(
     response, mass, carried_shift = y[carried], weights[carried], shift[carried]
     if not (np.any(response > 0.0) and np.any(response < 1.0)):
         return None
+    if type(link) is LogitLink and np.all(carried_shift == carried_shift[0]):
+        # Every positive-weight row shares one predictor, so the maximum is the
+        # logit of the weighted mean less that offset with no search.
+        events = float(np.sum(mass * response))
+        non_events = float(np.sum(mass * (1.0 - response)))
+        if events > 0.0 and non_events > 0.0:
+            return math.log(events) - math.log(non_events) - float(carried_shift[0])
 
     def score(intercept: float) -> float:
         with np.errstate(invalid="ignore", over="ignore"):

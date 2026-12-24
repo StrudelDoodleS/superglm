@@ -344,9 +344,9 @@ class FamilyLinkPair:
         - ``(Binomial, LogitLink)``: ``l''' = l'' (1 - 2 mu)``, so
           ``|l'''| <= |l''|``. Its information ``mu (1 - mu)`` vanishes as ``mu``
           nears 0 or 1, so a group of rows whose outcomes mostly oppose the
-          current prediction gets an enormous full Newton step; past the
-          predictor guard the deviance is flat, so comparing deviances cannot
-          detect that the step was bad.
+          current prediction gets an enormous full Newton step; that step can
+          throw the group to the far side while still lowering the deviance a
+          little, so comparing deviances alone does not stop it.
 
         The other concave pairs' observed rows stay within a fixed factor of
         Fisher's (Tweedie/log ``2 - p``, probit 0.84, cloglog 1/2), and take
@@ -392,6 +392,14 @@ class FamilyLinkPair:
     def tail_rows(self) -> bool:
         """Whether ``clip_rows.tail_rows`` has the pair's likelihood rows in ``eta``."""
         return self._exact in _TAIL_ROWS
+
+    @property
+    def starts_on_tail_rows(self) -> bool:
+        """Whether a fit reads ``clip_rows.tail_rows`` on held rows from its first iteration.
+
+        True for binomial/logit alone: its damped step is proved on the likelihood's deviance.
+        """
+        return self.tail_rows and self.newton_self_concordance is not None
 
     @property
     def compiled_rows(self) -> bool:
