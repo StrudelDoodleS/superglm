@@ -208,7 +208,33 @@ def test_a_rule_that_would_fall_back_to_even_spacing_is_refused_with_a_count_tha
     step = session.stage_structural("knots", "age", {"count": most, "strategy": "quantile_rows"})
     session.refit_pending()
     assert session.model._specs["age"]._knot_strategy_actual == "quantile_rows"
-    assert _knots(session.model, "age").size == most == step.metadata["count"]
+    assert most == step.metadata["count"] == session_payload(session)["age"]["knots"]["count"]
+    # One of those knots falls on the lowest age, 18, and is left out, so one fewer lies inside.
+    placed = _knots(session.model, "age")
+    assert placed.size == most - 1 and np.all(placed > 18.0)
+
+
+def test_a_knot_the_rule_puts_on_an_end_still_counts():
+    """The editor keeps the rule's count when a natural cubic curve leaves out a knot on an end.
+
+    With 12% of rows at the lowest age, asking for 10 then 11 knots by quantiles of rows puts
+    one on the end each time. The label, waiting change and refitted term must show 10 then 11,
+    with 9 then 10 positions, all above the lowest age.
+    """
+    X, y, w = _book(n=4000)
+    X = X.assign(age=np.where(np.arange(len(X)) % 100 < 12, 18.0, X["age"]))
+    session = EditorSession.from_model(_declared().fit(X, y), train_data=(X, y, np.ones(len(X))))
+    for count in (10, 11):
+        step = session.stage_structural(
+            "knots", "age", {"count": count, "strategy": "quantile_rows"}
+        )
+        waiting = session_payload(session)["age"]["pending"]["knots"]
+        session.refit_pending()
+        knots = session_payload(session)["age"]["knots"]
+        assert step.label == f"{count} knots, quantiles of rows in age"
+        assert count == step.metadata["count"] == waiting["count"] == knots["count"]
+        assert len(knots["positions"]) == len(waiting["positions"]) == count - 1
+        assert min(knots["positions"]) > knots["lo"]
 
 
 def test_an_ordered_term_takes_at_most_one_knot_fewer_than_its_levels(book):

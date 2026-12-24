@@ -399,7 +399,10 @@ Each term payload carries `knots`, the Knots tool's state, built by `superglm/ed
 
 ```text
 available, reason      whether the tool works on the term, and why not (its popover)
-positions, count       the interior knots in force, ascending, in chart coordinates
+positions              the interior knots in force, ascending, in chart coordinates
+count                  the count a rule was asked for, or the number of stated knots; positions
+                       can hold one or two fewer on a cubic regression spline ("cr"), which leaves
+                       out a quantile knot that falls on an end of its range
 strategy, alpha        the rule that placed them, or "explicit"; the tempered quantiles' power
 from_editor            the knots in force were set in the editor
 lo, hi                 knots lie strictly inside (lo, hi)

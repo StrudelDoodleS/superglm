@@ -1,10 +1,10 @@
 """Curvature-geometry contracts for knots that land on the fitted boundary.
 
-Data-driven knot placement puts an interior knot exactly on the fitted
-boundary whenever a predictor carries a point mass at its minimum -- the
-bonus-malus / age-floor shape.  The exact fit-time curvature geometry has to
-keep working on that layout on the QP engine, for a ``PSpline`` and a
-``CubicRegressionSpline``.
+When many rows share a column's lowest value (such as a bonus-malus minimum
+or an age floor), quantile placement puts an interior knot on that boundary
+for a ``PSpline``. A ``CubicRegressionSpline`` drops a quantile knot on an
+end, so one lies there only when stated, which is accepted. The exact fit-time
+curvature geometry must work on that layout on the QP engine for both.
 """
 
 import numpy as np
@@ -37,10 +37,10 @@ def _point_mass_at_minimum() -> tuple[np.ndarray, np.random.Generator]:
     return x, rng
 
 
-def _assert_first_interior_knot_is_on_the_boundary(spec_type) -> None:
+def _assert_first_interior_knot_is_on_the_boundary(spec_type, **placement) -> None:
     """Fail loudly if the fixture ever stops producing the hard layout."""
     x, _ = _point_mass_at_minimum()
-    probe = spec_type(n_knots=N_KNOTS, knot_strategy="quantile_rows")
+    probe = spec_type(**(placement or dict(n_knots=N_KNOTS, knot_strategy="quantile_rows")))
     probe.build(x)
     assert probe._knots[probe.degree + 1] == probe._lo
 
@@ -156,8 +156,13 @@ def test_qp_curvature_constraints_reject_a_repeated_interior_knot(degree):
         build_curvature_difference_constraints(knots, degree, "convex", domain=(0.0, 1.0))
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("penalty", ["ssp", "none"])
 def test_fit_time_convex_cr_spline_fits_a_point_mass_at_the_predictor_minimum(penalty, monkeypatch):
+    """Pins that a convex natural cubic with a stated knot at the minimum fits and stays convex.
+
+    Both penalties stay feasible and match their KKT certificate; ``penalty="none"`` converges.
+    """
     import superglm.solvers.irls_direct._qp as irls_direct_qp
     from superglm.solvers.rank import decompose_gram
 
@@ -177,8 +182,9 @@ def test_fit_time_convex_cr_spline_fits_a_point_mass_at_the_predictor_minimum(pe
         return result
 
     monkeypatch.setattr(irls_direct_qp, "solve_constrained_qp", record_working_qp)
-    _assert_first_interior_knot_is_on_the_boundary(CubicRegressionSpline)
     x, rng = _point_mass_at_minimum()
+    knots = np.quantile(x, np.linspace(0.0, 1.0, N_KNOTS + 2)[1:-1])
+    _assert_first_interior_knot_is_on_the_boundary(CubicRegressionSpline, knots=knots)
     y = 2.0 * x**2 + 0.5 * x + rng.normal(0.0, 0.05, x.size)
     frame = pd.DataFrame({"x": x})
 
@@ -187,10 +193,7 @@ def test_fit_time_convex_cr_spline_fits_a_point_mass_at_the_predictor_minimum(pe
         selection_penalty=0.0,
         features={
             "x": CubicRegressionSpline(
-                n_knots=N_KNOTS,
-                knot_strategy="quantile_rows",
-                penalty=penalty,
-                constraint=Constraint.fit.convex,
+                knots=knots, penalty=penalty, constraint=Constraint.fit.convex
             )
         },
     ).fit(frame, y)
