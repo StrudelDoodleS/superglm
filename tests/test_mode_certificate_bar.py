@@ -31,7 +31,7 @@ import pytest
 
 import superglm.reml.direct as direct_module
 import superglm.solvers.mode_score as mode_score
-from superglm import Categorical, LambdaPolicy, Numeric, RandomEffect, Spline, SuperGLM
+from superglm import Categorical, Numeric, Spline, SuperGLM
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.solvers.centered_system import build_centered_system
 from superglm.solvers.mode_score import penalized_mode_residual
@@ -214,63 +214,32 @@ def test_the_score_stop_is_reachable_on_gram_at_a_raw_offset(monkeypatch):
     assert model._reml_profile["reml_terminal_mode_certified"] is True
 
 
-def _stalling_fit(**fit_kwargs):
-    """A binomial level with one separated row at lambda 1e-7 and weights x1e4.
+@pytest.mark.pins_behaviour
+def test_a_score_that_stops_contracting_ends_the_solve(monkeypatch):
+    """Pins that a score that stops contracting ends the solve instead of running to ``max_iter``.
 
-    Its linear predictor walks to the link's overflow guard, where the score
-    stops moving (the stage-1 verifier's frozen 6.9e-6): no step can certify
-    this mode.
+    This control pins behaviour that already works. On a plain Poisson fit, the test forces a
+    stall by keeping every solve's score at three times its bar or more, whatever the fit's own
+    score does. Each score falls to three times its bar and stays there: a resolved score that
+    does not halve within ``stagnation_window`` cannot reach the bar within the budget. The
+    solve ends there (``score_stagnated``), none runs its 100 iterations, and the fit publishes
+    its mode as not converged. Mutation: no stagnation stop (``has_stagnated`` always false);
+    solves then run to ``max_iter``.
     """
-    rng = np.random.default_rng(5)
-    n, big = 1500, 35
-    popularity = rng.gamma(1.5, size=big)
-    g = np.concatenate(
-        [rng.choice(big, size=n - 5, p=popularity / popularity.sum()), np.arange(big, 40)]
-    )
-    g = g[rng.permutation(n)]
-    frame = pd.DataFrame(
-        {
-            "x1": rng.normal(size=n),
-            "u": rng.uniform(size=n),
-            "cat": np.array([f"c{c}" for c in rng.integers(0, 8, n)], dtype=object),
-            "g": np.array([f"g{c:02d}" for c in g], dtype=object),
-        }
-    )
-    eta = 0.1 + 0.3 * frame["x1"].to_numpy() + 0.4 * np.sin(4 * frame["u"].to_numpy())
-    eta = eta + rng.normal(0, 0.3, 40)[g]
-    y = (rng.uniform(size=n) < 1.0 / (1.0 + np.exp(-eta))).astype(float)
-    model = SuperGLM(
-        family="binomial",
-        features={
-            "x1": Numeric(),
-            "u": Spline(kind="ps", k=8),
-            "cat": Categorical(),
-            "g": RandomEffect(
-                levels=[f"g{c:02d}" for c in range(40)], lambda_policy=LambdaPolicy.fixed(1e-7)
-            ),
-        },
-        selection_penalty=0,
-    )
+    real = mode_score.ModeResidual.ratio
+    monkeypatch.setattr(mode_score.ModeResidual, "ratio", lambda self: max(3.0, real(self)))
+    calls = _recorded_calls(monkeypatch)
+    frame, eta, features, rng = _no_re_frame(3_000, "plain")
+    model = SuperGLM(family="poisson", features=features, selection_penalty=0)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model.fit_reml(frame, y, sample_weight=np.full(n, 1e4), **fit_kwargs)
-    return model
-
-
-@pytest.mark.slow
-def test_a_score_that_stops_contracting_ends_the_solve(monkeypatch):
-    """Mutation: no stagnation stop (every such call runs its 100 iterations).
-
-    A resolved score that does not halve within ``stagnation_window`` cannot
-    reach the bar within the budget (``mode_score.stagnation_window``): the
-    solve ends there and the fit publishes its mode as not converged.
-    """
-    calls = _recorded_calls(monkeypatch)
-    model = _stalling_fit()
+        model.fit_reml(frame, rng.poisson(np.exp(eta)).astype(float))
     assert "score_stagnated" in calls
     assert "max_iter" not in calls
     window = mode_score.stagnation_window(100)
     assert model._reml_profile["irls_iters"] <= len(calls) * 3 * window
+    assert model._reml_profile["reml_terminal_mode_certified"] is False
+    assert model._reml_result.converged is False
 
 
 def test_a_score_has_stagnated_unless_its_least_value_halved():

@@ -161,16 +161,22 @@ def test_pearson_preserves_representable_contribution(spec, case):
         _assert_bounded(actual, _d(weight) * (_d(y) - _d(mean)) ** 2 / variance)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("eta_value", (-20.0, 20.0))
 def test_binomial_weight_past_the_mean_floor_is_the_likelihoods_information(eta_value):
-    """A retained logit row whose mean passes ``clip_mu``'s floor weighs ``w p (1 - p)`` at its predictor.
+    """Pins that a retained logit row past ``clip_mu``'s floor weighs ``w p (1 - p)``.
 
-    The clipped row's ``w p'^2 / (mu (1 - mu))`` at the floored mean is the
-    clip's weight, ``2e-9`` of the likelihood's information there (#734).
+    This control pins behaviour that already works. The clipped row's
+    ``w p'^2 / (mu (1 - mu))`` at the floored mean is the clip's weight, 2% of the
+    likelihood's information at its predictor (#734). At predictors of ``-20`` and ``20``,
+    prior weight ``1e-299`` leaves an information of ``2e-308``: below the smallest normal
+    float64 number, and still with a finite reciprocal. Below ``5.6e-309`` the reciprocal
+    overflows and the fit counts the rows as holding no information
+    (``clip_rows.information_underflowed``), so it does not return the row's own weight.
     """
     family, link = Binomial(), LogitLink()
     eta = np.array([eta_value])
-    weights = np.array([1e-300])
+    weights = np.array([1e-299])
     actual = _rebuild(family, link, eta, weights)[0]
     with localcontext() as context:
         context.prec = 180

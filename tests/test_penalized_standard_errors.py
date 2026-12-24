@@ -245,8 +245,12 @@ def _unpriced_region(case: str):
       boundary for the scan to count.  In these three REML's diagnostics name the slope as
       weakly identified, and nothing else does; under ``separation="ignore"`` its warning is
       silenced (``event`` is ``None``), since the region's responses are all 0;
-    - ``not_converged``: binomial, the region a 0/1 column whose rows are all ones: no record
-      names the region, and the fit ends without meeting its convergence test.
+    - ``not_converged``: binomial, the region a 0/1 column whose rows are all ones, limited to
+      one smoothing round (``max_reml_iter=1``, passed by the test) and five iterations per
+      coefficient solve (``max_iter=5``). The region's coefficient is still moving when they
+      run out, so no record names the region and the fit ends without meeting its convergence
+      test. With the iterations it needs, this fit converges and its weak-identification warning
+      names the region, as in the ``weak`` cases.
     """
     frame, y = _separated_region()
     in_b = (frame["region"] == "B").to_numpy()
@@ -255,7 +259,7 @@ def _unpriced_region(case: str):
         y, options = np.where(in_b, 0.0, 2.0 + 0.1 * y), {"family": "gaussian", "link": "log"}
     if case == "not_converged":
         y = np.where(in_b, 1.0, np.random.default_rng(7).uniform(size=len(y)) < 0.3)
-        options, event = {"family": "binomial"}, "ConvergenceWarning"
+        options, event = {"family": "binomial", "max_iter": 5}, "ConvergenceWarning"
     if case in ("weak_numeric_level", "not_converged"):
         frame, region = frame.assign(region=in_b.astype(float)), Numeric()
     if case.startswith("weak"):
@@ -696,7 +700,8 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
         options = {key: value for key, value in options.items() if key == "offset"}
     elif case in _UNPRICED_REGION_CASES:
         frame, y, model, event = _unpriced_region(case)
-        caught = {type(w.message).__name__ for w in _fit(model, frame, y)}
+        limit = {"max_reml_iter": 1} if case == "not_converged" else {}
+        caught = {type(w.message).__name__ for w in _fit(model, frame, y, **limit)}
         if event is None:
             assert model._reml_profile["reml_weakly_identified"]
             assert not caught & {"WeakIdentificationWarning", "SeparationWarning"}
