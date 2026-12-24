@@ -52,10 +52,16 @@ from superglm.export.rating_tables import (
     _row_key_header,
     _weights_array,
     _weights_by_level,
+    per_unit_note,
     separated_block_note,
 )
 from superglm.features._spline_runtime import on_table
-from superglm.features.interaction import CategoricalInteraction, interaction_cells
+from superglm.features.interaction import (
+    CategoricalInteraction,
+    NumericCategorical,
+    SplineNumeric,
+    interaction_cells,
+)
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
 from superglm.links import _LOG_LINK_PROBE, _is_shifted_log_link
@@ -331,7 +337,9 @@ def _parameter_table(
             table = pd.DataFrame(
                 {name: ["per_unit"], "Relativity": [np.exp(sign * slope)], "Weight": [0.0]}
             )
-            main_effects.append(RatingTableBlock(name=name, kind="numeric", table=table))
+            main_effects.append(
+                RatingTableBlock(name=name, kind="numeric", table=table, note=per_unit_note(name))
+            )
         else:
             raise ValueError(
                 f"its term {name!r} is a {type(spec).__name__}, which has no exact rating table "
@@ -341,6 +349,11 @@ def _parameter_table(
     interactions: list[InteractionTableBlock] = []
     for name in compiled.interaction_order:
         ispec = compiled.interaction_specs[name]
+        if isinstance(ispec, SplineNumeric | NumericCategorical):
+            raise ValueError(
+                f"its interaction {name!r} is a {type(ispec).__name__}, a slope of a number, "
+                "which SuperLSS does not export as a rating table yet (SuperGLM does)."
+            )
         if not isinstance(ispec, CategoricalInteraction):
             raise ValueError(
                 f"its interaction {name!r} is a {type(ispec).__name__}, which is a surface and "

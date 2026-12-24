@@ -9,7 +9,8 @@ monotone or curvature constraints; `OFFSET` names the model's own offset as an
 input column and `offset_smooth` declares a penalised smooth of it (`SuperGLM`
 or a single-column-offset `SuperLSS` predictor). The interaction types the
 constructor builds from a pair of columns are on the
-[Internals](internals.md) page.
+[Internals](internals.md) page, including `SplineNumeric` for a numeric slope
+that varies smoothly along a curve.
 
 ```{eval-rst}
 .. autosummary::

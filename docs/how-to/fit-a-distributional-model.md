@@ -114,6 +114,10 @@ declared terms, assign each term once and pass both to
 `interaction(a, b, name=...)`, or pass a stretch such as `age.below(30)` to keep
 the interaction on part of a term (see
 [An interaction on part of a term](specify-interactions.md#an-interaction-on-part-of-a-term)).
+Pairing a spline (or ordered term) with a `Numeric` term fits a slope that
+varies smoothly along the curve in any parameter. `SuperLSS.plot` does not draw
+it yet; compare two predictions one step of the number apart to read the slope
+at any value.
 For an explicit interaction specification, use `interaction(spec, name=...)`
 and declare its parents in the same predictor.
 

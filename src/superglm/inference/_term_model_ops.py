@@ -12,7 +12,9 @@ from numpy.typing import NDArray
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
 from superglm.features._spline_runtime import closes
+from superglm.features.interaction import SplineNumeric
 from superglm.features.points import found_points
+from superglm.inference._number_slope import number_slope
 from superglm.inference._term_covariance import as_determinacy, feature_se_from_cov
 from superglm.inference._term_helpers import _VALID_CENTERING
 from superglm.inference._term_types import _safe_exp
@@ -42,7 +44,8 @@ def relativities(
     ``determines`` is ``term_inference``'s: each main-effect error the covariance does
     not determine is NaN, a random effect's levels aside.  A callable is the earlier
     form: ``determines(name)`` gives term ``name``'s decider of a contrast, or ``None``.
-    ``None`` reports every one.
+    ``None`` reports every one. ``SplineNumeric``, the one interaction that carries
+    standard errors here, queries ``determines`` under its own term name (``number_slope``).
     """
     if centering not in _VALID_CENTERING:
         raise ValueError(f"centering must be one of {_VALID_CENTERING}, got {centering!r}")
@@ -195,6 +198,20 @@ def relativities(
             out[name] = df
 
     for iname in interaction_order:
+        ispec = interaction_specs[iname]
+        if isinstance(ispec, SplineNumeric):
+            out[iname] = pd.DataFrame(
+                number_slope(
+                    iname,
+                    specs,
+                    interaction_specs,
+                    groups,
+                    result.beta,
+                    covariance_fn=covariance_fn if with_se else None,
+                    determines=_determinacy(iname),
+                )
+            )
+            continue
         raw = _reconstruct(iname)
 
         if "per_level" in raw and "x" in raw:

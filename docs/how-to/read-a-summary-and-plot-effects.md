@@ -157,6 +157,9 @@ model.plot(
 
 # Interaction
 model.plot("DrivAge:Area")
+
+# Varying slope along a curve: total slope, confidence band and exposure strip
+model.plot("value:year", X=df, sample_weight=exposure)
 ```
 
 `engine="matplotlib"` is the chart/export path. `engine="plotly"` is the multi-term main-effect explorer path and requires at least two main effects (or `terms=None`).
@@ -369,6 +372,67 @@ no exposure, reachable with `bin_strategy="uniform"` on a skewed exposure, repor
 its own interval at weight zero. Pass `offset_source=` to key the block on a raw column of the frame
 instead of on the multiplier.
 
+### The factor of a number is a power
+
+A `Numeric` main effect exports a single `per_unit` row whose `Relativity` is
+the factor for one unit, so a risk's multiplier is `Relativity ^ year` rather
+than `year × Relativity`. The block's note in the workbook states that formula
+(`factor = Relativity ^ year`).
+
+A number paired with a spline, an ordered term or a factor exports one
+`Relativity` per rating band or level for one step of the number, applied on
+top of the number's own row. The block's note states the formula and the
+average of the number where the pair's factor is 1 — the plain average over
+positive-weight rows (weighted only under `weight_semantics="frequency"`), taken
+over the training rows for a curve-by-number pair and over the rows passed to
+the export for a number-by-factor pair:
+
+```text
+factor = Relativity ^ (year - 2021.000533333), on top of the 'year' row
+```
+
+To rebuild a prediction by hand for a risk with `(value, year)`, multiply:
+
+```text
+base × (year's own row) ^ year × value's own curve × extra ^ ((year - average year) / per)
+```
+
+and any other term or interaction by its own rule (never use
+`total_relativity` from `relativities()` here, because it already includes
+`year`'s own row). Read the average year from the rating table's note, from
+`pair.centre`, or from `model.reconstruct_feature("value:year")["centre"]`.
+
+- When the display step is not 1, the note includes the divisor, for example
+  `factor = Relativity ^ ((sum_insured - 212000) / 100000), on top of the 'sum_insured' row`.
+- Beside a numeric-by-factor pair such as `year:area`, the factor's own block
+  in the rating table gives its relativities at that same export-row average
+  (where `year:area` is 1), and its note says so (`Factors at year =
+  2021.000533333, where year:area is 1.`). In Python, `relativities()["area"]`
+  remains evaluated at `year = 0`.
+- Per-unit and per-step factors are formatted to ten decimal places because
+  raising a factor to a power magnifies rounding error.
+- In a banded table, banding error grows with distance from the average year.
+  Under `bin_strategy="exact"`, the error limit is checked at the minimum and
+  maximum training values of the number, at both ends of `Numeric(boundary=)`,
+  and at its average — not at intermediate years.
+
+To fold the interaction into next year's one-way rating table in Python:
+
+```python
+payload = model.rating_table_payload(df, claims / exposure, sample_weight=exposure)
+value = next(block for block in payload.main_effects if block.name == "value").table
+pair = next(block for block in payload.interactions if block.name == "value:year")
+in_2024 = value["Relativity"] * pair.table["Relativity"] ** ((2024 - pair.centre) / pair.per)
+```
+
+Raising a calendar-year factor to `2024` can produce a very large or very small
+number (with the base relativity moving in the opposite direction, or even
+overflowing float64). Counting years from a fixed origin near the data (such as
+`year - 2020`, kept the same across models) gives the same predictions
+and slopes with a readable base relativity. Never count from the year being
+rated: shifting the origin between models breaks a relativity cap against last
+year's model.
+
 ### Continuous offsets: `offset_kind="per_unit"`
 
 An offset is not an estimated surface. Its coefficient is fixed at 1 by construction — no standard
@@ -387,15 +451,14 @@ through `offset_source=`, and the undeclared one that has nothing but the fitted
 | `"per_unit"` | always the relation |
 | `"binned"` | the exposure summary below; undeclared offsets only, a declared source rejects it |
 
-A per-unit block is one row, applied by multiplying the named column by its `Relativity`:
+A per-unit *offset* block is one row applied by multiplying the named column by its `Relativity` (not as a power):
 
 ```
 SumInsured | Relativity | Weight
 per_unit   | 1.0        | 6000.0
 ```
 
-`log(Exposure)` gives a scale of exactly `1.0`; `log(Term/12)` gives `1/12`. It is the same shape
-`Numeric` terms already export, for the same reason.
+`log(Exposure)` gives a scale of exactly `1.0`; `log(Term/12)` gives `1/12`.
 
 **It has no bounds and no extrapolation rule.** Nothing in it is estimated, so nothing is known only
 over a training range — the relation holds at a sum insured of 10m on a book that saw 442k for
@@ -446,7 +509,8 @@ guaranteed to fall — a finer grid shrinks the worst-case bound, but successive
 not nested, so a nearer node can carry a value further from a given row. Passing `impact_bins=()`
 skips the sweep, leaving the worksheet present with its headers and no rows.
 
-The sweep covers the binned and sampled model terms: main-effect spline and polynomial terms, and a
+The sweep covers the binned and sampled model terms: main-effect spline and polynomial terms,
+varying-slope interactions (`SplineNumeric`) across their spline rating bands, and a
 continuous-by-continuous interaction, which is sampled onto an `n_bins`-per-axis grid rather than
 binned into intervals. Its row is keyed on the interaction's name and its `actual_bins` counts the
 grid's *cells*, so an interaction swept at 20 reports 400 where a main effect reports 20. The metric

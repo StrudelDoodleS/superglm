@@ -1188,8 +1188,9 @@ class SuperGLM:
         main effects already explain.  The ``kind`` column names that refit
         target — ``ti`` for spline x spline, ``spline_cat`` for a spline
         crossed with a factor, ``cat_cat`` for two factors, ``numeric_cat``
-        for a per-level numeric slope and ``numeric_numeric`` for a product
-        of two numerics — and ``z`` normalizes each kind against its own
+        for a per-level numeric slope, ``numeric_numeric`` for a product
+        of two numerics and ``spline_numeric`` for a numeric slope varying along
+        a spline (refit with ``sg.interaction(value, year)``) — and ``z`` normalises each kind against its own
         noise floor, so the one sorted table ranks them together, though not
         on equal terms: the null maxima differ by kind, so compare like with
         like before spending a refit (see the floors in the screening
@@ -1222,6 +1223,12 @@ class SuperGLM:
         ``{feature: reason}`` mapping that is empty when everything fitted was
         screened.  Naming one of them in ``candidates`` raises with the same
         reason.
+
+        A ``spline_numeric`` row profiles out the numeric parent's squared term
+        first on the fitted model's working scale. That absorbs a mild bend (such
+        as a single unusual year) but not a strong curve, so check whether a
+        curved numeric column belongs as a spline before trusting the score. The
+        other numeric pair kinds do not profile out the square.
 
         The returned frame is sorted by ``z`` descending; rank by ``z`` —
         ``statistic``/``edf0``/``lambda0`` describe each pair's winning
@@ -1269,7 +1276,7 @@ class SuperGLM:
         ``k = 231``: a 22-level factor against a ``ps(8)`` margin with 46,119
         distinct values).  Third, the exhaustion of the binning fallback.
         Only ``spline_cat`` has that retry: ``ti`` and ``cat_cat`` are
-        gridded and dense-only, so for them the cap IS the refusal.  The two
+        gridded and dense-only, so for them the cap IS the refusal.  The three
         numeric kinds are neither — they enter through the z-moment kernels
         rather than the gridded one, and ``numeric_numeric`` contracts to a
         five-column design whatever the supports, so it never meets the cap at
@@ -1298,7 +1305,8 @@ class SuperGLM:
         applies the refit's own gate, which differs by kind: a ``ti`` refit
         bins its marginals only when BOTH parents resolve to fit-time
         discretization, a ``spline_cat`` refit bins its spline margin whenever
-        that ONE parent does, and the
+        that ONE parent does, a ``spline_numeric`` refit bins both the spline
+        column and the numeric column whenever its spline parent does, and the
         ``cat_cat``/``numeric_cat``/``numeric_numeric`` refits bin nothing.
         Lossless binning returns the exact support and stays ``approx=False``.
         Pairs already fitted as an interaction of any class are excluded from
@@ -2007,7 +2015,20 @@ class SuperGLM:
         Returns
         -------
         dict[str, pd.DataFrame]
-            Mapping from term name to its relativity table.
+            Mapping from term name to its relativity table. For a varying slope
+            along a spline or ordered term (``interaction(value, year)``), the
+            frame has columns ``x`` (curve value or level), ``per`` (display step
+            of the number, such as 1 for years or 100,000 for sum insured),
+            ``total_relativity`` and ``log_total_relativity`` (effect of one step
+            of the number at ``x``, averaged over other columns on the training
+            rows using the fitting weights), ``extra_relativity`` and
+            ``log_extra_relativity`` (the pair's own contribution on top of the
+            number's main effect), and with ``with_se=True`` the matching
+            ``se_log_total_relativity`` and ``se_log_extra_relativity`` columns.
+            When another term absorbs the number's overall trend (such as a
+            factor of the same year), ``se_log_total_relativity`` is ``NaN``
+            while ``se_log_extra_relativity`` remains finite. ``centering`` does
+            not alter these tables.
         """
         with self._parallel_scope():
             return TermResults(
@@ -2088,7 +2109,9 @@ class SuperGLM:
         -------
         TermInference or InteractionInference
             Fitted effect values, optional standard errors and intervals, and
-            term metadata.
+            term metadata. A varying slope along a curve has
+            ``kind="spline_numeric"`` and exposes the columns of its
+            ``relativities()`` table as attributes.
         """
         with self._parallel_scope():
             return explain_ops.term_inference(
@@ -2378,6 +2401,18 @@ class SuperGLM:
         - ``"age"`` — one main effect.
         - ``["age", "region"]`` — subset of main effects.
         - ``"age:region"`` — one interaction.
+
+        A varying slope along a curve (such as ``"value:year"``) is plotted as
+        the total relativity for one step of the number along the curve with its
+        pointwise confidence band (controlled by ``alpha``) and a dashed line at
+        the training-row average. The caption names any other interactions of the
+        number averaged over and any factor levels excluded from that average.
+        When another term shares the number's overall trend, the plot shows the
+        pair's extra relativity instead and labels the axis accordingly. Passing
+        ``X`` adds a density strip underneath and, for a spline, trims the
+        horizontal axis to the 0.1% and 99.9% quantiles of ``X`` (weighted by
+        ``sample_weight`` when given); without ``X`` — or for an ordered term —
+        the full range is drawn.
 
         Parameters
         ----------
@@ -2677,6 +2712,10 @@ class SuperGLM:
         These are the curves :meth:`factor_smooth` reports: each level's own
         curve for ``basis="fs"``, its deviation from the population curve for
         ``basis="sz"``.
+
+        A varying slope along a curve uses ``plot_kind="spline_numeric"``, with
+        ``effect`` holding its ``relativities(with_se=True)`` table evaluated at
+        ``n_points`` values.
 
         With ``centering="native"`` (default), relativity values are
         the exponentiated fitted term contributions under the model's

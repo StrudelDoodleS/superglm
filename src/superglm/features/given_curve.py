@@ -14,9 +14,10 @@ from numpy.polynomial.chebyshev import chebpts1, chebval, chebvander
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import linprog
 
-from superglm._warn import warn_feature
+from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_runtime import on_axis, period_of
-from superglm.features.constraint import rules_of
+from superglm.features.constraint import _fmt, rules_of
+from superglm.features.numeric import NumberScale, number_scale
 from superglm.features.points import points_of
 from superglm.links import _is_shifted_log_link
 from superglm.types import LinearConstraintSet
@@ -332,10 +333,36 @@ def round_the_circle(part: Any, spec: Any, rule: str, x: ArrayLike) -> Any:
     return replace(curve, jump=jump)
 
 
-def read_given(spec: Any, name: Hashable, parameter: str, x: NDArray) -> None:
-    """Attach the comparator curve or level table for ``parameter`` to a capped term before building.
+def say_apart(name: Hashable, column: Hashable, number: NumberScale, given: GivenCurve) -> None:
+    """Warn when ``column`` has disjoint training ranges here and in the model passed to ``against=``.
 
-    ``x`` is the term's column as its curve reads it.
+    Call on the main thread so ``warn_caller`` attributes the warning to the fit call.
+    """
+    lo, hi = given.cuts[[0, -1]]
+    if number.lo > hi or lo > number.hi:
+        warn_caller(
+            f"Cap on {name!r}: {column!r} runs from {_fmt(number.lo)} to {_fmt(number.hi)} "
+            f"here and from {_fmt(lo)} to {_fmt(hi)} in the model passed to against=, with no "
+            "value in common. That model's curve is read at this model's training average, "
+            "outside the values it was fitted on, along its straight line. If the two models "
+            "count this column from different origins, use one fixed origin in both (for "
+            "example, years since 2020)."
+        )
+
+
+def read_given(
+    spec: Any,
+    name: Hashable,
+    parameter: str,
+    x: NDArray,
+    number: Callable[[Hashable], NumberScale | None],
+) -> None:
+    """Attach ``parameter``'s comparator curve or level table to a capped term before building.
+
+    ``x`` is the term's column as its curve reads it; ``number(column)`` returns a numeric term's
+    ``NumberScale`` in this model, or ``None``. When the model passed to ``against=`` pairs this
+    term with a number, its curve is shifted to this model's training average of that number so
+    both curves represent the same value.
     """
     cap = next((rule for rule in rules_of(spec) if rule.against is not None), None)
     if cap is None:
@@ -349,13 +376,23 @@ def read_given(spec: Any, name: Hashable, parameter: str, x: NDArray) -> None:
             f"{cap.describe()} has no {found} for this term on the {parameter}. Give against= a model that has, "
             f"on a log link, or a table of relativities by {by}"
         )
-    spec._given = round_the_circle(spec._given, spec, cap.describe(), x)
-    spec._given_crossed = [
-        (other, round_the_circle(parts[name], spec, cap.describe(), x), part)
+    crossed = [
+        (other, parts[name], part)
         for (owner, _), parts in cap.against.crossed.items()
-        if cap.interactions and owner == parameter and name in parts
+        if owner == parameter and name in parts
         for other, part in parts.items()
         if other != name
+    ]
+    for other, along, across in () if cap.interactions else crossed:
+        own = number(other) if isinstance(across, GivenCurve) else None
+        if own is not None:
+            say_apart(name, other, own, across)
+            weights = np.append(1.0, across(np.array([own.centre])))
+            spec._given = weighed(side_by_side([spec._given, along]), weights)
+    close = partial(round_the_circle, spec=spec, rule=cap.describe(), x=x)
+    spec._given = close(spec._given)
+    spec._given_crossed = [
+        (other, close(along), across) for other, along, across in crossed if cap.interactions
     ]
 
 
@@ -364,42 +401,52 @@ def side_by_side(parts: Sequence[Any]) -> Any:
     if isinstance(parts[0], dict):
         levels = [level for level in parts[0] if all(level in part for part in parts)]
         return {level: np.hstack([part[level] for part in parts]) for level in levels}
-    return GivenCurve.read(
+    curve = GivenCurve.read(
         lambda x: np.column_stack([part(x) for part in parts]),
         np.concatenate([part.cuts for part in parts]),
         max(part.degree for part in parts),
         any(part.steps for part in parts),
     )
+    return replace(curve, period=parts[0].period)
+
+
+def weighed(given: Any, weights: Any) -> Any:
+    """Combine stacked reference parts along one column into a single part using ``weights``."""
+    if isinstance(given, GivenCurve):
+        return replace(given, pieces=given.pieces @ weights)
+    return {level: logs @ weights for level, logs in given.items()}
 
 
 def given_slice(spec: Any, given: Any, weights: Any) -> Any:
     """The term with its cap against the parts ``given``, weighed."""
     slice_ = copy.copy(spec)
-    if isinstance(given, GivenCurve):
-        slice_._given = replace(given, pieces=given.pieces @ weights)
-    else:
-        slice_._given = {level: logs @ weights for level, logs in given.items()}
+    slice_._given = weighed(given, weights)
     return slice_
 
 
 def read_given_crossing(
-    ispec: Any, name: Hashable, parameter: str, parents: Sequence[tuple], weight: NDArray | None
+    ispec: Any, name: Hashable, parameter: str, parents: Sequence[tuple]
 ) -> None:
     """Give an interaction whose cap is against another that one, before its build.
 
-    ``parents`` has each parent's spec and column. Both interactions are measured from one place:
-    a curve's average over the rows, a factor's base level, or outside a stretch.
+    ``parents`` holds each parent's spec, column array and margin-centring weights.
+    Both interactions are measured from the same baseline: a curve's mean over
+    this model's rows (under its margin-centring weights), a number's training
+    average (plain over positive-weight rows, weighted only under
+    ``weight_semantics="frequency"``), a factor's base level, or outside a
+    stretch.
     """
     cap = next((rule for rule in rules_of(ispec) if rule.against is not None), None)
     if cap is None:
         return
-    specs = [spec for spec, _ in parents]
+    specs = [spec for spec, _, _ in parents]
     parts = cap.against.crossed.get((parameter, _crossing(ispec)), {})
     parts = [parts.get(column) for column in ispec.parent_names]
     factors = all(spec._term_kind == "categorical" for spec in specs)
     if None in cap.against.levels and factors:
         parts = list(_by_pair(cap.against.levels[None], *map(_levels, specs)))
-    kinds = [GivenCurve if spec._term_kind == "spline" else dict for spec in specs]
+    curves = "spline", "numeric"
+    kinds = [GivenCurve if spec._term_kind in curves else dict for spec in specs]
     if not all(map(isinstance, parts, kinds)):
         raise ValueError(
             f"Interaction {name!r}: {cap.describe()} has nothing to follow on the {parameter}. "
@@ -408,7 +455,14 @@ def read_given_crossing(
         )
     ispec._given = []
     ends = getattr(ispec, "_stretch", (None, None))
-    for part, (spec, x), end in zip(parts, parents, ends, strict=True):
+    for part, (spec, x, weight), end in zip(parts, parents, ends, strict=True):
+        if spec._term_kind == "numeric":
+            number, part = number_scale(np.asarray(x, dtype=np.float64), weight), cast(Any, part)
+            part = part.less_average(np.array([number.centre]), None)
+            # A constant numeric column has no slope to constrain, so zero out the target.
+            varies = float(number.spread > 0.0)
+            ispec._given.append(replace(part, pieces=varies * part.pieces))
+            continue
         if isinstance(part, GivenCurve):
             if not end:
                 x = on_axis(spec, x)

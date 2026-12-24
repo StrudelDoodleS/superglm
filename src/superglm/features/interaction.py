@@ -1,6 +1,6 @@
 """Interaction features for SuperGLM.
 
-Seven interaction types covering all supported feature combinations:
+Eight interaction types covering all supported feature combinations:
 
 - SplineCategorical: per-level spline curves (varying coefficient)
 - PolynomialCategorical: per-level polynomial curves (varying coefficient)
@@ -9,6 +9,7 @@ Seven interaction types covering all supported feature combinations:
 - NumericInteraction: product of two numerics
 - PolynomialInteraction: cross-product of two polynomial bases
 - TensorInteraction: ti()-style tensor product spline interaction
+- SplineNumeric: slope of a number varying smoothly along a spline curve
 """
 
 from __future__ import annotations
@@ -71,8 +72,14 @@ from superglm.features.categorical import (
     _validate_missing_only,
     _warn_unseen_routed,
 )
-from superglm.features.constraint import ConstraintRules, ConstraintSpec, reaches_interactions
+from superglm.features.constraint import (
+    ConstraintRules,
+    ConstraintSpec,
+    _fmt,
+    reaches_interactions,
+)
 from superglm.features.given_curve import logs_of_pairs
+from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
     DiscreteTensorBuildResult,
@@ -1625,6 +1632,11 @@ class SplineCategorical:
             offset += n_cols
             yield level, part if raw_map is None else raw_map @ part
 
+    @property
+    def banded_levels(self) -> list:
+        """Return the levels tabulated as curves by ``diagnostics.discretize``."""
+        return self._non_base
+
     def level_design_rows(self, x: NDArray) -> Iterator[tuple[str, NDArray]]:
         """Each non-base level with the matrix taking its fitted coefficients to its curve at ``x``.
 
@@ -1976,7 +1988,7 @@ class NumericCategorical:
         # A cap on the factor that reaches this term is stated at the ends of this range.
         if reaches_interactions(cat_spec):
             rows, _ = knot_geometry_data(x_num, sample_weight)
-            self._num_range = (float(rows.min()), float(rows.max()))
+            self._num_range = num_spec.held_range(float(rows.min()), float(rows.max()))
 
         cols = []
         for level in self._non_base:
@@ -3823,8 +3835,7 @@ class TensorInteraction:
         )
 
         first = parent == self.feat1_name
-        m1, m2 = self._marginal1, self._marginal2
-        assert m1 is not None and m2 is not None
+        m1, m2 = self._rule_margins()
         own, other = (m1, m2) if first else (m2, m1)
         other_name = self.feat2_name if first else self.feat1_name
         own_knots = own.degree != spec.degree or not np.array_equal(own.knots, spec._knots)
@@ -3885,8 +3896,13 @@ class TensorInteraction:
                 self._given[axis],
             )
 
+        m1, m2 = self._rule_margins()
+        return side(0, self.feat1_name, m1), side(1, self.feat2_name, m2)
+
+    def _rule_margins(self) -> tuple[TensorMarginalInfo, TensorMarginalInfo]:
+        """Return the two margin descriptions read when assembling fit-time constraint rows."""
         assert self._marginal1 is not None and self._marginal2 is not None
-        return side(0, self.feat1_name, self._marginal1), side(1, self.feat2_name, self._marginal2)
+        return self._marginal1, self._marginal2
 
     def set_reparametrisation(self, R_inv: NDArray) -> None:
         self._R_inv = R_inv
@@ -4013,6 +4029,300 @@ class TensorInteraction:
         }
 
 
+# ── SplineNumeric ─────────────────────────────────────────────
+
+
+def _straight_line(lo: float, hi: float) -> Any:
+    """Build a linear B-spline margin on ``[lo, hi]`` that continues linearly past both ends."""
+    from superglm.features.spline import BSplineSmooth
+
+    # A single distinct value needs a non-degenerate span so the margin keeps one column.
+    hi = hi if hi > lo else lo + max(1.0, abs(lo))
+    line = BSplineSmooth(n_knots=0, degree=1, m=1, extrapolation="extend", boundary=(lo, hi))
+    line._straight_margin = True  # Unpenalised straight-line margin.
+    line._place_knots(np.array([lo, hi]))
+    return line
+
+
+class SplineNumeric(TensorInteraction):
+    """Varying-slope interaction ``g(x) * z`` whose linear slope in a number varies along a curve.
+
+    Built by ``interaction(value, year)``, this implements a varying-coefficient
+    model (Hastie & Tibshirani, *JRSS B* 55(4), 1993) as a tensor product whose
+    second margin is a straight line in spreads from the number's training
+    average (the plain average over positive-weight rows, weighted only under
+    ``weight_semantics="frequency"``). The curve ``g`` takes the basis, ``k``,
+    single smoothing penalty order and optional stretch of its parent spline or
+    ordered term, places its own knots, and carries one smoothing parameter of
+    its own. Centring ``g`` on the fitting weights keeps the number's own row as
+    the fitting-weight average slope (for example, weighted by exposure) unless
+    the number also enters a factor or numeric pair or the curve is on a
+    stretch, and keeps the curve's own row at that training average of the
+    number. Setting ``select=True`` on the parent spline adds a selection
+    penalty on the curve's null space so the extra slope can shrink to zero.
+    Outside the training range of the number, the term continues as a straight
+    line.
+
+    Parameters
+    ----------
+    spline_name, num_name : str
+        Names of the parent spline (or ordered term) and parent ``Numeric``
+        term.
+    stretch : tuple or None, optional
+        Sub-range specification as on ``TensorInteraction``; the numeric entry
+        is always ``None``.
+    constraint : ConstraintSpec, ConstraintRules or None, optional
+        Fit-time rules on the pair: ``cap``, ``max_step``,
+        ``increasing_differences`` or ``decreasing_differences``.
+    """
+
+    # Set at build time from the parent spline's ``select`` flag.
+    _select: bool = False
+
+    def __init__(
+        self,
+        spline_name: str,
+        num_name: str,
+        *,
+        stretch: Any = None,
+        constraint: ConstraintSpec | ConstraintRules | None = None,
+    ):
+        super().__init__(spline_name, num_name, stretch=stretch)
+        if constraint is not None:
+            stretches = {num_name: None, spline_name: self._stretch[0]}
+            self.constraint_rules = interaction_rules(
+                constraint, self.parent_names, stretches, number=num_name
+            )
+        # Set at build time: numeric summary, rule enforcement range, and endpoints
+        # checked when constructing exact rating bands.
+        self._number: NumberScale | None = None
+        self._held: tuple[float, float] | None = None
+        self._ends: list[float] = []
+        # Set after build by ``keep_averages``: training-row average slope contribution
+        # of each linear partner of the number, and factor levels excluded from those averages.
+        self._beside: dict[str, NDArray] = {}
+        self._levels_out: dict[Hashable, list] = {}
+
+    def _per_spread(self, values: NDArray) -> NDArray:
+        """Divide ``values`` by the number's spread, returning zeros when spread is zero."""
+        assert self._number is not None
+        spread = self._number.spread
+        return values / spread if spread > 0.0 else np.zeros_like(values)
+
+    def _in_spreads(self, z: NDArray) -> NDArray:
+        """Evaluate the numeric margin at ``z`` in spreads from its training average."""
+        assert self._number is not None
+        return self._per_spread(np.asarray(z, dtype=np.float64)[:, None] - self._number.centre)
+
+    @staticmethod
+    def _marginal_ingredients(
+        candidate,
+        x: NDArray,
+        *,
+        support: NDArray | None,
+        counts: NDArray | None,
+        geometry_weight: NDArray | None,
+        precision: NDArray | None = None,
+        root_coordinates: bool = True,
+    ) -> TensorMarginalInfo:
+        """Build the curve margin centred on the fitting weights so the numeric main effect averages over them."""
+        if precision is not None:
+            if support is None:
+                geometry_weight = precision
+            else:
+                counts = precision
+        return TensorInteraction._marginal_ingredients(
+            candidate,
+            x,
+            support=support,
+            counts=counts,
+            geometry_weight=geometry_weight,
+            precision=precision,
+            root_coordinates=root_coordinates,
+        )
+
+    def _prepare_marginal_infos(
+        self,
+        x1: NDArray,
+        x2: NDArray,
+        parent_specs: dict,
+        *,
+        geometry_weight: NDArray | None = None,
+        **options: Any,
+    ) -> tuple[TensorMarginalInfo, TensorMarginalInfo, tuple | None]:
+        """Prepare both margins, replacing the numeric parent with a centred straight-line margin."""
+        curve, number = (parent_specs[name] for name in self.parent_names)
+        if not isinstance(number, Numeric):
+            raise TypeError(f"Expected Numeric spec for {self.feat2_name}")
+        if len(getattr(curve, "_m_orders", ())) > 1:
+            raise NotImplementedError(
+                f"Interaction '{self.feat1_name}:{self.feat2_name}' supports only one penalty "
+                f"order, but {self.feat1_name!r} has m={curve._m_orders}. Pass a single integer "
+                "m to the spline."
+            )
+        self._select = bool(getattr(curve, "select", False))
+        if self._select:
+            curve = copy.copy(curve)
+            curve.select = False
+        z = np.asarray(x2, dtype=np.float64).ravel()
+        self._number = scale = number_scale(z, geometry_weight)
+        self._held = number.held_range(scale.lo, scale.hi)
+        # Ensure a non-degenerate upper end when the number takes one distinct value.
+        far = _straight_line(*self._held)._hi
+        self._ends = sorted({scale.lo, scale.hi, *(number.boundary or ()), far})
+        line = _straight_line(scale.lo, scale.hi)
+        m1, m2, bins = super()._prepare_marginal_infos(
+            x1,
+            z,
+            {self.feat1_name: curve, self.feat2_name: line},
+            geometry_weight=geometry_weight,
+            **options,
+        )
+        m2.projection = self._in_spreads(m2.knots[1:-1])  # Linear basis functions peak at knots.
+        m2.basis = self._in_spreads(z if bins is None else bins[1][0])
+        return m1, m2, bins
+
+    def _build_group_infos(
+        self,
+        omega_1: NDArray,
+        omega_2: NDArray,
+        projection: NDArray | None = None,
+        *,
+        unidentified: int = 0,
+    ) -> GroupInfo:
+        """Build one group under the curve's smoothing penalty, adding a null-space penalty when ``select=True``."""
+        del omega_2, unidentified
+        m1 = self._marginal1
+        assert m1 is not None
+        structural = m1.penalty if m1.structural_penalty is None else m1.structural_penalty
+        rank = _gapped_rank(np.linalg.eigvalsh(structural))
+        info = GroupInfo(
+            columns=None,
+            n_cols=omega_1.shape[0],
+            penalty_matrix=omega_1,
+            projection=projection,
+            penalty_in_term_coordinates=m1.penalty_nullity is not None,
+            structural_ranks=None if rank is None else {"": rank},
+        )
+        free = _penalty_null_space(omega_1, info) if self._select else np.empty((0, 0))
+        if free.size:  # A curve on a stretch has no unpenalised null space.
+            line = free @ free.T
+            info.penalty_matrix = omega_1 + line
+            info.penalty_components = [("null", line), ("wiggle", omega_1)]
+            info.component_types = {"null": "selection"}
+            info.structural_ranks = None if rank is None else {"wiggle": rank}
+        return info
+
+    def _rule_margins(self) -> tuple[TensorMarginalInfo, TensorMarginalInfo]:
+        """Return margins for constraint assembly, spanning ``Numeric.boundary`` on the numeric axis."""
+        m1, m2 = super()._rule_margins()
+        assert self._held is not None
+        line = _straight_line(*self._held)
+        return m1, replace(
+            m2,
+            knots=line._knots,
+            lo=line._lo,
+            hi=line._hi,
+            projection=self._in_spreads(line._knots[1:-1]),
+            raw_basis_eval=line._raw_basis_matrix,
+        )
+
+    def _held_text(self) -> str:
+        """Format the warning suffix naming the training range and the ``Numeric(boundary=...)`` remedy."""
+        assert self._number is not None
+        lo, hi, _, _, step = self._number
+        return (
+            f"{self.feat2_name!r} from {_fmt(lo)} to {_fmt(hi)} (its training range). Outside "
+            "that range the interaction continues as a straight line and the rule is not enforced. "
+            "To enforce it over values you will predict, pass "
+            f"sg.Numeric(boundary=({_fmt(lo)}, {_fmt(hi + step)}))."
+        )
+
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
+        """Return constraint-reach corners using the two endpoints of the enforced numeric range."""
+        del partner, intervals
+        line = cast(Any, self._rule_margins()[1].raw_basis_eval).__self__
+        return replace(super()._reach_corners(parent, spec, line, 1), within=self._held)
+
+    @property
+    def drawn(self) -> tuple[float, float]:
+        """Return the plotting range along the curve (the parent's full range on a stretch)."""
+        assert self._marginal1 is not None
+        return self._marginal1.drawn or (self._marginal1.lo, self._marginal1.hi)
+
+    def _margin_slope_rows(self, x: NDArray) -> NDArray:
+        """Return the per-unit numeric slope design rows at ``x`` in un-reparametrised coordinates."""
+        assert self._marginal1 is not None
+        x = np.asarray(x, dtype=np.float64)
+        return self._per_spread(self._centered_marginal_dense(x, self._marginal1))
+
+    def average_slope_row(self, x: NDArray, weight: NDArray) -> NDArray:
+        """Return the weighted mean of ``_margin_slope_rows`` over ``x`` in chunks."""
+        total = np.zeros(self._p1)
+        for start in range(0, len(x), _TENSOR_SCORE_CHUNK_SIZE):
+            rows = slice(start, start + _TENSOR_SCORE_CHUNK_SIZE)
+            total += weight[rows] @ self._margin_slope_rows(x[rows])
+        return total / weight.sum()
+
+    def slope_rows(self, x: NDArray) -> NDArray:
+        """Return per-unit slope design rows in fitted coefficient coordinates (``rows @ beta``)."""
+        rows = self._margin_slope_rows(x)
+        return rows if self._R_inv is None else rows @ self._R_inv
+
+    def reconstruct(self, beta: NDArray, n_points: int = 50, **options: Any) -> dict[str, Any]:
+        """Reconstruct the interaction's own per-unit numeric factor on an even grid along the curve.
+
+        For one step of the number, the returned factor multiplies the numeric
+        main effect to give the total change (a prediction raises it to
+        ``number - centre``); at ``centre`` the interaction contributes 1.0 at
+        every value of ``x``.
+        """
+        del options
+        assert self._number is not None
+        x = np.linspace(*self.drawn, n_points)
+        log_relativity = self.slope_rows(x) @ beta
+        return {
+            "x": x,
+            "centre": self._number.centre,
+            "log_relativity_per_unit": log_relativity,
+            "relativity_per_unit": np.exp(log_relativity),
+            "interaction": True,
+        }
+
+    # Methods matching ``SplineCategorical``'s banding contract in ``diagnostics.discretize``,
+    # evaluated at ``_ends`` (plus the average via the main curve): the log effect is linear in
+    # the number, though the SE-based error limit varies along it so intermediate values can sit
+    # slightly past the limit.
+
+    @property
+    def banded_levels(self) -> list[str]:
+        """Return formatted numeric endpoints as level keys for ``diagnostics.discretize``."""
+        return [_fmt(end) for end in self._ends]
+
+    def level_design_rows(self, x: NDArray) -> Iterator[tuple[str, NDArray]]:
+        """Yield each numeric endpoint with the design matrix mapping coefficients to its log effect at ``x``."""
+        assert self._number is not None
+        rows = self.slope_rows(x)
+        for end in self._ends:
+            yield _fmt(end), (end - self._number.centre) * rows
+
+    def level_log_deviations(self, x: NDArray, beta: NDArray) -> NDArray:
+        """Evaluate the interaction's log effect at ``x`` (rows) for each endpoint in ``_ends`` (columns)."""
+        return np.column_stack([rows @ beta for _, rows in self.level_design_rows(x)])
+
+    def per_step(self, cells: NDArray) -> NDArray:
+        """Convert endpoint log effects in ``cells`` into the log factor for one display step."""
+        assert self._number is not None
+        spanned = self._ends[-1] - self._ends[0]
+        return self._number.step / spanned * (cells[:, -1] - cells[:, 0])
+
+    def banded_deviation(self, band: NDArray, z: NDArray, cells: NDArray) -> NDArray:
+        """Evaluate each row's banded log effect from its band's per-step factor and numeric value ``z``."""
+        assert self._number is not None
+        steps = (np.asarray(z, dtype=np.float64) - self._number.centre) / self._number.step
+        return steps * self.per_step(cells)[band]
+
+
 # How each term kind pairs in an interaction. A smoothed ordinal pairs as its
 # spline: ``refuse_unsupported_interaction_parents`` refuses an OrderedCategorical
 # without one.
@@ -4035,6 +4345,7 @@ _INTERACTION_CLASSES: dict[tuple[str, str], type] = {
     ("numeric", "numeric"): NumericInteraction,
     ("polynomial", "polynomial"): PolynomialInteraction,
     ("spline", "spline"): TensorInteraction,
+    ("spline", "numeric"): SplineNumeric,
 }
 
 

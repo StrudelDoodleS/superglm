@@ -279,7 +279,9 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
     attach_reaching_rows(
         model._specs, model._interaction_specs, groups, matrices, positions=positions, warn=False
     )
-    attach_interaction_rows(model._specs, model._interaction_specs, groups, dm.group_matrices)
+    attach_interaction_rows(
+        model._specs, model._interaction_specs, groups, dm.group_matrices, warn=False
+    )
     short = [
         groups[index].name
         for index, _, rows in saved_state

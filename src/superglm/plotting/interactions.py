@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.features._spline_runtime import on_axis
-from superglm.features.interaction import interaction_cells
+from superglm.features.interaction import SplineNumeric, interaction_cells
 from superglm.plotting.common import (
     _LINE_WIDTH,
     _NEUTRAL_FILL,
@@ -27,6 +27,7 @@ from superglm.plotting.common import (
     _kde_2d,
     _style_matplotlib_axis,
 )
+from superglm.plotting.number_slope import draw_slope_mpl, draw_slope_plotly, slope_panel
 
 _CAT_BAR_COLOR = _PLOTLY_CAT_BAR_COLOR
 _LINE_COLOR = _PLOTLY_LINE_COLOR
@@ -63,6 +64,7 @@ def plot_interaction(
     show_main_effect_walls: bool = False,
     X: FrameLike | None = None,
     sample_weight: NDArray | None = None,
+    alpha: float = 0.05,
 ):
     """Plot an interaction surface/effect.
 
@@ -75,7 +77,8 @@ def plot_interaction(
     engine : {"matplotlib", "plotly"}
         Plotting backend.  ``"plotly"`` requires plotly to be installed.
     with_ci : bool
-        Show confidence bands where applicable (varying-coefficient only).
+        Show confidence bands where applicable (per-level curve interactions and
+        varying slopes).
     figsize : tuple, optional
         Figure size for matplotlib.
     colormap : str, optional
@@ -101,12 +104,18 @@ def plot_interaction(
     X : pandas or eager Polars DataFrame, optional
         Training data for a density overlay on surface plots (projected on the
         floor for 3D plotly, contour overlay for matplotlib). Unit row weights
-        are used when *sample_weight* is omitted.
+        are used when *sample_weight* is omitted. For a varying slope along a
+        curve, *X* draws a density strip underneath and, on a spline, trims the
+        horizontal axis to the 0.1% and 99.9% quantiles of *X* (weighted by
+        *sample_weight* when given; ordered terms are not trimmed).
     sample_weight : array-like, optional
         Display weights corresponding to rows of *X*. Both contracts' weights
         are used only as mass for this empirical density overlay; the display
         does not reinterpret a prior precision as replicated statistical
         rows.
+    alpha : float
+        Significance level for a varying slope's pointwise confidence band
+        (confidence level is ``1 - alpha``).
 
     Returns
     -------
@@ -119,7 +128,6 @@ def plot_interaction(
 
     ispec = model._interaction_specs[name]
     parent_names = ispec.parent_names
-    raw = _reconstruct_interaction(model, name, n_points=n_points)
     frame = None if X is None else as_eager_frame(X)
 
     density_data = None
@@ -143,6 +151,12 @@ def plot_interaction(
                 density_x2,
                 density_weight,
             )
+
+    if isinstance(ispec, SplineNumeric):
+        weight = None if sample_weight is None else density_weight
+        raw = {"slope": slope_panel(model, name, n_points, with_ci, alpha, frame, weight)}
+    else:
+        raw = _reconstruct_interaction(model, name, n_points=n_points)
 
     if engine == "matplotlib":
         return _dispatch_mpl(
@@ -168,7 +182,9 @@ def plot_interaction(
 
 
 def _dispatch_mpl(raw, name, parent_names, with_ci, figsize, colormap, show_contours, density_data):
-    if "per_level" in raw and "x" in raw:
+    if "slope" in raw:
+        return draw_slope_mpl(raw["slope"], name, figsize)
+    elif "per_level" in raw and "x" in raw:
         return _plot_varying_coefficient_mpl(raw, name, parent_names, with_ci, figsize, colormap)
     elif "pairs" in raw:
         return _plot_categorical_heatmap_mpl(raw, name, parent_names, figsize, colormap)
@@ -213,7 +229,9 @@ def _dispatch_plotly(
             f"{sorted(valid_views)}."
         )
 
-    if "per_level" in raw and "x" in raw:
+    if "slope" in raw:
+        return draw_slope_plotly(raw["slope"], name)
+    elif "per_level" in raw and "x" in raw:
         if interaction_view != "surface":
             raise ValueError(
                 f"interaction_view={interaction_view!r} is only supported for "

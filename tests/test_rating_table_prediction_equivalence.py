@@ -3500,6 +3500,27 @@ def test_only_the_level_combinations_present_in_the_data_are_banded(monkeypatch)
     assert shapes == [1 + 2 + 1 + 1]
 
 
+@pytest.mark.pins_behaviour
+def test_only_rows_of_two_levels_are_sorted_for_their_combinations(monkeypatch):
+    """Pin that without a numeric-slope partner, rows at the base of either factor are filtered
+    out before deduplicating combinations so exact banding does not sort the whole table."""
+    model, X, y = _two_interaction_fit()
+    real, rows = np.unique, []
+
+    def spy(values, *args, **options):
+        if options.get("axis") == 0:
+            rows.append(len(values))
+        return real(values, *args, **options)
+
+    monkeypatch.setattr(np, "unique", spy)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.discretization_impact(
+            X, y, bin_strategy="exact", features=["age:region", "age:fuel", "age"]
+        )
+    assert rows == [((X["region"] != "A") & (X["fuel"] != "D")).sum()]
+
+
 def test_the_joint_banding_receives_each_combinations_own_tolerance(monkeypatch):
     """A combination column's tolerance is ``min(band_se * SE(main + f + g), log(1 + max_error))``."""
     import superglm.diagnostics.exact_banding as exact_banding

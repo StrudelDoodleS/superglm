@@ -40,6 +40,7 @@ from superglm.features.given_curve import (
     read_given,
     read_given_crossing,
     refuse_unmeetable,
+    say_apart,
     say_free_levels,
 )
 from superglm.features.interaction import (
@@ -47,8 +48,10 @@ from superglm.features.interaction import (
     NumericCategorical,
     PolynomialCategorical,
     SplineCategorical,
+    SplineNumeric,
     TensorInteraction,
 )
+from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent_of,
@@ -72,7 +75,12 @@ _CATEGORICAL_BUILD = Categorical.build
 _TENSOR_BUILD = TensorInteraction.build
 _SPLINE_BY_LEVEL_BUILD = SplineCategorical.build
 # The term types that bin: exactly these, never a subclass (``_bins_as_built_in``).
-_BINNED_TYPES = _BUILT_IN_SPLINES | {TensorInteraction, SplineCategorical, FactorSmooth}
+_BINNED_TYPES = _BUILT_IN_SPLINES | {
+    TensorInteraction,
+    SplineNumeric,
+    SplineCategorical,
+    FactorSmooth,
+}
 
 
 def _bins_as_built_in(name: str, term: Any, asks: bool) -> bool:
@@ -449,6 +457,14 @@ class _Build:
         if stream == "reporting":
             return self.reporting_weight
         return self.sample_weight
+
+
+def _number_of(build: _Build, name: Hashable) -> NumberScale | None:
+    """Return the scale summary of a ``Numeric`` column, or ``None`` for other terms."""
+    if not isinstance(build.specs.get(cast(str, name)), Numeric):
+        return None
+    z = np.asarray(build.X.column_array(cast(str, name)), dtype=np.float64)
+    return number_scale(z, build.geometry_weight)
 
 
 def _adopt_level_universe(build: _Build, name: str, spec: Any) -> None:
@@ -977,8 +993,10 @@ def _build_interaction(
     p1, p2 = ispec.parent_names
     spec1, x1 = resolve_interaction_parent_of(ispec, specs.get(p1), build.X.column_array(p1))
     spec2, x2 = resolve_interaction_parent_of(ispec, specs.get(p2), build.X.column_array(p2))
-    declared = (specs.get(p1), x1), (specs.get(p2), x2)
-    read_given_crossing(ispec, iname, build.parameter, declared, weight)
+    # Centre the curve margin on the fitting weights for SplineNumeric.
+    along = sample_weight if isinstance(ispec, SplineNumeric) else weight
+    declared = (specs.get(p1), x1, along), (specs.get(p2), x2, weight)
+    read_given_crossing(ispec, iname, build.parameter, declared)
     records: list[tuple] = []
     if build.separation_boundaries and isinstance(ispec, CategoricalInteraction):
         records.append(("inter", iname, spec1, spec2, x1, x2, p1, p2))
@@ -1242,7 +1260,7 @@ def compile_predictor_design(
         # A build's messages are emitted from this frame, so they name the
         # compile's caller (``feature_build_messages``).
         with feature_build_messages(name):
-            read_given(term.spec, name, parameter, term.x_col)
+            read_given(term.spec, name, parameter, term.x_col, partial(_number_of, build))
             term.built = (
                 _exact_build(build, assembly, term) if term.n_bins is None else _spline_knots(term)
             )
@@ -1286,6 +1304,8 @@ def compile_predictor_design(
                 assembly.place(block, iname)
             _hold_interaction_transform(term)
             _disclose_unidentified_bilinear(build, iname, term)
+            if isinstance(ispec := term.spec, SplineNumeric) and ispec._given[1] is not None:
+                say_apart(iname, ispec.feat2_name, ispec._number, ispec._given[1])
     finally:
         # A raise in the loop leaves the generator parked inside the pool's
         # BLAS scope; closing it restores the BLAS policy and stops the pool.

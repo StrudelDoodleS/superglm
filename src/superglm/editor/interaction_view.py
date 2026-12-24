@@ -23,6 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
+from superglm.distributional.checks._aggregate import _weighted_quantiles
 from superglm.distributional.prediction_design import _score_feature, _score_interaction
 from superglm.editor.apply import _apply_term_edit
 from superglm.editor.controls import _term_coefficients, point_sizes
@@ -39,7 +40,7 @@ from superglm.features.factor_smooth import (
     group_term_level_values,
     population_curve_terms,
 )
-from superglm.features.interaction import SplineCategorical
+from superglm.features.interaction import SplineCategorical, SplineNumeric
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.features.points import points_of
 from superglm.model.fit_state import FittedStateRevision
@@ -57,6 +58,7 @@ _KINDS = {
     "NumericInteraction": "product",
     "PolynomialInteraction": "polynomial surface",
     "FactorSmooth": "factor smooth",
+    "SplineNumeric": "slope along a curve",
 }
 
 
@@ -205,10 +207,10 @@ def _axis(session: Any, key: str, column: str) -> Axis | None:
     return None if read is None else Axis(read[0], read[0], None, read[1])
 
 
-def _column(session: Any, column: str) -> tuple[NDArray, NDArray] | None:
+def _column(session: Any, column: str) -> tuple[NDArray, NDArray, NDArray] | None:
     """An input no term grids, read from the session's rows once (the session keeps it): an even
-    grid over its range and the rows' weight at each point, as a term's grid and weights are.
-    None without rows."""
+    grid over its range, the rows' weight at each point, and the weighted quantiles at
+    ``SLICES`` drawn from the column's actual values. Returns ``None`` without rows."""
     grids = session._interaction_grids
     if column not in grids:
         train = session._evaluation_data.get("train")
@@ -228,7 +230,10 @@ def _column(session: Any, column: str) -> tuple[NDArray, NDArray] | None:
             if column in frame.columns:
                 values = np.asarray(frame.column_array(column), dtype=np.float64)
                 grid = np.linspace(values.min(), values.max(), _GRID)
-                grids[column] = (grid, np.histogram(values, grid_edges(grid), weights=weights)[0])
+                share = np.histogram(values, grid_edges(grid), weights=weights)[0]
+                mass = np.ones(len(values)) if weights is None else weights
+                held = np.unique(_weighted_quantiles(values, mass, np.array(SLICES)))
+                grids[column] = (grid, share, held)
     return grids[column]
 
 
@@ -249,8 +254,12 @@ def _bands(session: Any, key: str, column: str) -> Bands | None:
         spec = session.model._specs.get(_term_key(session.model, key, column))
         first = len(axis.levels) == 2 or getattr(spec, "_term_kind", None) == "ordered"
         return Bands(axis.levels, axis.values, 0 if first else _base_index(spec, axis.values) or 0)
-    share = np.cumsum(axis.weights) / np.sum(axis.weights)
-    at = np.unique(axis.x[np.minimum(np.searchsorted(share, SLICES), axis.x.size - 1)])
+    slope = isinstance(session.model._interaction_specs[key], SplineNumeric)
+    if slope and (read := _column(session, column)) is not None:
+        at = read[2]  # Slice at observed numeric values (e.g. actual years), not grid nodes.
+    else:
+        share = np.cumsum(axis.weights) / np.sum(axis.weights)
+        at = np.unique(axis.x[np.minimum(np.searchsorted(share, SLICES), axis.x.size - 1)])
     return Bands([float(value) for value in at], at, 0)
 
 

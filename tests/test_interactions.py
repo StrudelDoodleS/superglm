@@ -19,6 +19,7 @@ from superglm.features.interaction import (
     PolynomialCategorical,
     PolynomialInteraction,
     SplineCategorical,
+    SplineNumeric,
     TensorInteraction,
 )
 from superglm.features.numeric import Numeric
@@ -1315,7 +1316,7 @@ class TestInteractionAPI:
         model.fit(X, y)
         assert isinstance(model._interaction_specs["a:b"], TensorInteraction)
 
-    def test_error_spline_numeric(self, simple_model_data):
+    def test_auto_detect_spline_numeric(self, simple_model_data):
         X, y = simple_model_data
         X["a"] = X["x"]
         X["b"] = X["x"] * 2.0
@@ -1323,8 +1324,8 @@ class TestInteractionAPI:
             features={"a": Spline(n_knots=5), "b": Numeric()},
             interactions=[("a", "b")],
         )
-        with pytest.raises(TypeError, match="Cannot create interaction"):
-            model.fit(X, y)
+        model.fit(X, y)
+        assert isinstance(model._interaction_specs["a:b"], SplineNumeric)
 
     def test_duplicate_interaction_in_constructor(self, simple_model_data):
         X, y = simple_model_data

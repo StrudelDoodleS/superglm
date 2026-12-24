@@ -11,7 +11,11 @@ import pytest
 
 import superglm as sg
 from superglm import Constraint, FactorSmooth, OrderedCategorical, Spline, SuperGLM, ti
+from superglm._frame import as_eager_frame
 from superglm.features._spline_ranges import PolynomialRange
+from superglm.features._spline_runtime import closes
+from superglm.plotting.number_slope import slope_panel
+from tests.test_periodic_against import _round
 from tests.test_periodic_readers import WEIGHT, _counted_on, _drawn, _rows, _same
 from tests.test_periodic_spline import _said
 
@@ -207,6 +211,108 @@ def test_every_report_of_a_crossing_reads_the_column_round_the_circle(discrete):
     """Multi-turn months and hours produce the same interaction reports, tables, and plots as single-turn inputs."""
     X = _rows()[0]
     _same(_reports(_counted_on(X), discrete), _reports(X, discrete))
+
+
+# -- A trend that varies round the year --------------------------------------------
+
+
+def _trend_book(seed, years):
+    """Simulate 12,000 policies across months 1–12 and ``years``.
+
+    Claims grow by about 11% a year in January and stay flat in July.
+    """
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"month": rng.integers(1, 13, 12_000), "year": rng.choice(years, 12_000)})
+    turn = np.cos(2 * np.pi * (X["month"] - 1) / 12)
+    log_rate = 0.4 * turn + (0.055 + 0.055 * turn) * (X["year"] - 2021)
+    return X, rng.poisson(np.exp(log_rate)).astype(float)
+
+
+def _trend(X, y, *, month=None, constraint=None, year=None, **model):
+    month, year = month or _month(), year or sg.term("year", sg.Numeric())
+    terms = [month, year, sg.interaction(month, year, constraint=constraint)]
+    return SuperGLM(family="poisson", terms=terms, **model).fit_reml(X, y)
+
+
+THIS_YEAR = functools.partial(_trend_book, 5, range(2019, 2025))
+_this_trend = functools.cache(lambda discrete=False: _trend(*THIS_YEAR(), discrete=discrete))
+
+
+def _log_at(model, month, year):
+    return np.log(model.predict(pd.DataFrame({"month": month, "year": float(year)})))
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_trend_by_month_closes(discrete):
+    model = _this_trend(discrete)
+    assert closes(model._specs, model._interaction_specs, "month:year")
+    for year in (2019, 2026):
+        whole = np.array([0.25, 3.0, 12.0])
+        np.testing.assert_allclose(
+            _log_at(model, whole + 12, year), _log_at(model, whole, year), atol=1e-11
+        )
+        before, at, after = _log_at(model, np.array([12 - 1e-4, 12.0, 12 + 1e-4]), year)
+        assert abs(after - before) < 1e-3 and abs(after + before - 2 * at) < 1e-7
+    moved = _trend(*THIS_YEAR(), month=_month(6), discrete=discrete)
+    X = THIS_YEAR()[0]
+    np.testing.assert_allclose(moved.predict(X), model.predict(X), rtol=1e-6)
+
+
+def test_the_tables_of_a_trend_by_month_give_the_prediction():
+    """Scoring a closed-month trend from its rating table matches ``predict()``.
+
+    The interaction's note states both the power rule and how to bring months into the table's range.
+    """
+    (X, y), model = THIS_YEAR(), _this_trend()
+    tables = model.rating_table_payload(X, y)
+    blocks = {block.name: block for block in (*tables.main_effects, *tables.interactions)}
+    pair = blocks["month:year"]
+    assert "factor = Relativity ^ (year - " in pair.note
+    assert "bring month by whole turns of 12 into the table's range first" in pair.note
+    row = (X["month"] - 1).to_numpy()
+    by_month, by_pair = (
+        blocks[name].table["Relativity"].to_numpy(float)[row] for name in ("month", "month:year")
+    )
+    per_year = float(blocks["year"].table["Relativity"].iloc[0])
+    priced = tables.base_relativity * by_month * per_year ** X["year"]
+    priced *= by_pair ** ((X["year"] - pair.centre) / pair.per)
+    np.testing.assert_allclose(priced, model.predict(X), rtol=1e-9)
+
+
+@pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
+def test_the_plot_of_a_trend_by_month_reads_the_rows_round_the_circle(engine):
+    """Plotting a closed-month trend draws the full turn and gives the same figure for months 13–24 as for 1–12."""
+    X, model = THIS_YEAR()[0], _this_trend()
+    later = X.assign(month=X["month"] + 12)
+    here, there = (_drawn(model.plot("month:year", X=rows, engine=engine)) for rows in (X, later))
+    _same(there, here)
+    panel = slope_panel(model, "month:year", 50, True, 0.05, as_eager_frame(X), None)
+    np.testing.assert_allclose(panel["slope"].x[[0, -1]], [0.0, 12.0], atol=1e-12)
+
+
+CUT_AT_3 = {"period": 12, "boundary": (3, 15)}
+
+
+@pytest.mark.parametrize(
+    "last, now", [(CUT_AT_3, {"period": 12}), ({}, {"period": 12}), (CUT_AT_3, {})]
+)
+def test_a_cap_against_a_trend_by_month_is_read_at_this_years_centre(last, now):
+    """A cap on ``month`` holds it to a prior model's curve at this model's average year.
+
+    The cap holds round the circle whether the prior model, the new model or both are closed.
+    """
+    before = _trend(*_trend_book(6, range(2016, 2022)), month=sg.s("month", **last))
+    (X, y), cap = THIS_YEAR(), C.cap(0.97, 1.03, against=before)
+    year = sg.term("year", sg.Numeric(boundary=(2016, 2024)))
+    model = _trend(X, y, month=sg.s("month", constraint=cap, **now), year=year)
+    centre, months = X["year"].mean(), X["month"].to_numpy(float)
+    at = np.linspace(0, 12, 601) if now else np.linspace(1, 12, 551)
+    given = functools.partial(_log_at, before, year=centre)
+    given = given if last else _round(given)
+    own = _log_at(model, at, centre) - _log_at(model, months, centre).mean()
+    ratio = np.exp(own - given(at) + given(months).mean())
+    assert 0.97 * (1 - 1e-6) < ratio.min() and ratio.max() < 1.03 * (1 + 1e-6)
+    assert ratio.max() - ratio.min() > 0.05  # Confirm the cap actually binds.
 
 
 # -- Empty seasons -------------------------------------------------------------------

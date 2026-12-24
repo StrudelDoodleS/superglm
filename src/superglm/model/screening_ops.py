@@ -8,14 +8,16 @@ top-ranked pairs is the gate.  The statistic is a ranking score, not a
 calibrated p-value.
 
 The ``kind`` column names the interaction class each pair would refit as:
-``ti`` (spline x spline), ``spline_cat``, ``cat_cat``, ``numeric_cat`` and
-``numeric_numeric``.  Gridded kinds run through the same cell kernels on a
+``ti`` (spline x spline), ``spline_cat``, ``cat_cat``, ``numeric_cat``,
+``numeric_numeric`` and ``spline_numeric`` (a numeric slope varying along a
+spline).  Gridded kinds run through the same cell kernels on a
 per-margin ``(codes, support size, menu, penalty)`` description; a categorical
 margin is a gridded margin whose menu is the (L, L-1) treatment-contrast block
 and whose penalty is absent.  A numeric margin never grids: it enters its probe
 linearly and becomes a factor (``screening/_pair_factor``), so such a pair is
 exact whenever it is computed and a factor too wide for the pair's blocks is
-refused with a NaN row.  A spline-mode ``OrderedCategorical`` margin rides the
+refused with a NaN row.  Beside a spline, the cells are its distinct values and
+the smoothing penalty is the spline's own.  A spline-mode ``OrderedCategorical`` margin rides the
 spline arm on its mapped level scores.
 
 ``z`` centres and scales the score with the fixed Gaussian reference mean and
@@ -42,6 +44,7 @@ marginal once, at the cost of holding those arrays in memory.
 
 from __future__ import annotations
 
+import copy
 from itertools import combinations
 
 import numpy as np
@@ -63,7 +66,7 @@ from superglm.features.categorical import (
     _resolve_categorical_labels,
 )
 from superglm.features.constraint import reaches_interactions
-from superglm.features.numeric import Numeric
+from superglm.features.numeric import Numeric, number_scale
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent,
@@ -187,14 +190,6 @@ def _validated_budgets(edf0) -> tuple[float, ...]:
     return tuple(float(b) for b in budgets)
 
 
-_DEFERRED_KIND_HINT = (
-    "spline x numeric screening is deferred until a varying-coefficient "
-    "interaction term exists; respec the Numeric parent as a Spline to screen "
-    "the pair as ti(), or see the screening guide. Polynomial margins are "
-    "likewise deferred."
-)
-
-
 def _margin_kind(spec) -> str | None:
     """Classify a fitted spec for screening; None means not screenable."""
     if interaction_parent_has_ranges(spec):
@@ -269,31 +264,48 @@ def _deferral_reason(spec) -> str:
     return f"{type(spec).__name__} margins are deferred: no screenable margin"
 
 
-# Every entry names a pair kind that has a real refit target; a combination
-# absent from this table is DEFERRED, not merely unimplemented, and is dropped
-# from the default sweep rather than reported as a null result.
+# Every margin pair maps to the interaction kind it refits as.
 _PAIR_KINDS = {
     frozenset(("spline",)): "ti",
     frozenset(("spline", "categorical")): "spline_cat",
     frozenset(("numeric", "categorical")): "numeric_cat",
     frozenset(("categorical",)): "cat_cat",
     frozenset(("numeric",)): "numeric_numeric",
+    frozenset(("spline", "numeric")): "spline_numeric",
 }
 
 
-def _pair_kind(kind_a: str, kind_b: str) -> str | None:
-    return _PAIR_KINDS.get(frozenset((kind_a, kind_b)))
+def _pair_kind(kind_a: str, kind_b: str) -> str:
+    return _PAIR_KINDS[frozenset((kind_a, kind_b))]
 
 
-def _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features):
+def _no_slope_along(spec) -> str | None:
+    """Return why a numeric slope cannot vary along spline ``spec``, or ``None`` if allowed."""
+    curve = spec._spline if isinstance(spec, OrderedCategorical) else spec
+    orders = getattr(curve, "_m_orders", ())
+    if len(orders) < 2:
+        return None
+    return (
+        f"cannot pair with a Numeric term when m={orders}: SplineNumeric supports only "
+        "one penalty order"
+    )
+
+
+def _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features, no_slope):
+    """Validate and return candidate pairs, rejecting splines listed in ``no_slope`` beside numerics."""
+
+    def refused(pair) -> str | None:
+        if _pair_kind(margin_kinds[pair[0]], margin_kinds[pair[1]]) != "spline_numeric":
+            return None
+        return no_slope.get(pair[0], no_slope.get(pair[1]))
+
     if candidates is None:
         # A pair the model already fits as an interaction is not a candidate: the
         # confirmation workflow would fail with "interaction already added".
         return [
             pair
             for pair in combinations(margin_kinds, 2)
-            if _pair_kind(margin_kinds[pair[0]], margin_kinds[pair[1]]) is not None
-            and frozenset(pair) not in fitted_pairs
+            if frozenset(pair) not in fitted_pairs and refused(pair) is None
         ]
     pairs = []
     for raw in candidates:
@@ -314,12 +326,8 @@ def _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features):
                 f"features; got {raw!r} (screenable features: "
                 f"{sorted(margin_kinds, key=repr)})"
             )
-        if _pair_kind(margin_kinds[pair[0]], margin_kinds[pair[1]]) is None:
-            raise ValueError(
-                f"candidates entry {raw!r} pairs kinds "
-                f"({margin_kinds[pair[0]]}, {margin_kinds[pair[1]]}) with no "
-                f"refit target — {_DEFERRED_KIND_HINT}"
-            )
+        if reason := refused(pair):
+            raise ValueError(f"candidates entry {raw!r}: {reason}")
         if frozenset(pair) in fitted_pairs:
             raise ValueError(
                 f"candidates entry {raw!r} is already fitted as an interaction; "
@@ -534,6 +542,7 @@ class _MarginStore:
         self.positive_rows: np.ndarray | None = None
         self._raw_x: dict[str, np.ndarray] = {}
         self._raw_labels: dict[str, np.ndarray] = {}
+        self._spread_cache: dict[str, np.ndarray | None] = {}
         self._source_cache: dict[str, tuple] = {}
         self._support_cache: dict[tuple[str, bool], dict] = {}
         self._marginal_cache: dict[tuple[str, bool, bool], tuple[np.ndarray, np.ndarray]] = {}
@@ -552,6 +561,7 @@ class _MarginStore:
         self.geometry_weight = None if np.all(geometry_weight == 1.0) else geometry_weight
         self._support_cache.clear()
         self._marginal_cache.clear()
+        self._spread_cache.clear()
 
     def prefetch_pairs(self, pairs) -> None:
         """Read and validate every feature referenced by ``pairs`` ahead of scoring."""
@@ -574,6 +584,18 @@ class _MarginStore:
                 )
             self._raw_x[name] = x
         return self._raw_x[name]
+
+    def in_spreads(self, name) -> np.ndarray | None:
+        """Return ``(z - centre) / spread`` so the column's scale does not affect numerical rank.
+
+        Returns ``None`` when positive-weight rows take only one distinct value.
+        """
+        if name not in self._spread_cache:
+            z = self.raw_numeric(name)
+            rows = slice(None) if self.positive_rows is None else self.positive_rows
+            scale = number_scale(z[rows], self.geometry_weight)
+            self._spread_cache[name] = (z - scale.centre) / scale.spread if scale.spread else None
+        return self._spread_cache[name]
 
     def raw_object(self, name) -> np.ndarray:
         """Cached column in native labels without float cast or finiteness gate."""
@@ -647,8 +669,14 @@ class _MarginStore:
             from superglm.features.interaction import TensorInteraction, _normalize_tensor_penalty
 
             s = self.support(name, binned)
+            spec = self.spec(name)
+            if getattr(spec, "select", False):
+                # Only ``spline_numeric`` reaches here with ``select=True``; score under its
+                # roughness penalty alone, matching the un-selected spline basis.
+                spec = copy.copy(spec)
+                spec.select = False
             m = TensorInteraction._marginal_from_spec(
-                self.spec(name),
+                spec,
                 s["x"],
                 None,
                 support=s["uniq"],
@@ -697,7 +725,7 @@ class _MarginStore:
         """Margins whose basis the confirmatory refit would discretise."""
         # By design: a numeric margin has no basis to bin, so numeric_cat and
         # numeric_numeric can never contribute a binned margin.
-        if kind not in ("ti", "spline_cat"):
+        if kind not in ("ti", "spline_cat", "spline_numeric"):
             return []
         splines = [
             name
@@ -707,7 +735,8 @@ class _MarginStore:
         ]
         if kind == "ti" and len(splines) < 2:
             return []
-        return splines
+        # A numeric partner is binned alongside its spline parent when the spline bins.
+        return [feat_a, feat_b] if kind == "spline_numeric" and splines else splines
 
     def pair_refits_discrete(self, kind: str, feat_a, feat_b) -> bool:
         """Whether the confirmatory refit would discretise at least one margin lossily."""
@@ -749,7 +778,8 @@ class _InteractionScreener:
         # Dispatch before any raw-column or support access, so a deferred kind
         # surfaces as its own error rather than a dtype failure downstream.
         kind = _pair_kind(self.margins.margin_kinds[feat_a], self.margins.margin_kinds[feat_b])
-        assert kind is not None
+        if kind == "spline_numeric":
+            return self._score_slope(feat_a, feat_b)
         if kind in ("numeric_cat", "numeric_numeric"):
             return self._score_numeric_pair(feat_a, feat_b, kind)
         return self._score_gridded_pair(feat_a, feat_b, kind)
@@ -789,6 +819,50 @@ class _InteractionScreener:
             kind,
             results,
             phi_hat=self.phi_hat,
+            n_cells=n_cells,
+            approx=approx,
+        )
+
+    def _score_slope(self, feat_a, feat_b) -> tuple:
+        """Score a ``spline_numeric`` pair using distinct spline values as cells and profiling ``z**2``."""
+        store = self.margins
+        curve, number = (
+            (feat_a, feat_b) if store.margin_kinds[feat_a] == "spline" else (feat_b, feat_a)
+        )
+        n_cells, z = store.support(curve, False)["n"], store.in_spreads(number)
+        # Bin distinct spline values only when they exceed the cell budget.
+        binned = n_cells > max(self.max_cells, store.screen_bins)
+        approx = binned or store.pair_refits_discrete("spline_numeric", feat_a, feat_b)
+        if n_cells == 1 or z is None:  # Constant curve or number carries no varying slope.
+            return _nan_row(feat_a, feat_b, "spline_numeric", n_cells, approx)
+        own_basis = _pair_on_own_bases(store.model._specs, feat_a, feat_b)
+        codes, n_cells, menu, S = store.margin(curve, binned, own_basis)
+        k = menu.shape[1]
+        if not (
+            _numeric_margin_within_budget(self.max_cells, k)
+            and _within_cubic_budget(self.max_cells, k, True)
+        ):
+            return _nan_row(feat_a, feat_b, "spline_numeric", n_cells, approx)
+        factor = numeric_cat_factor(
+            codes,
+            n_cells,
+            menu,
+            z,
+            self.score,
+            self.working_weights,
+            square=True,
+        )
+        # If the interaction has no direction left after profiling the mains and ``z**2``,
+        # the remainder is floating-point noise that would produce spurious large scores.
+        if penalized_score_statistic_ladder(factor, None)[0].edf0 == 0.0:
+            return _nan_row(feat_a, feat_b, "spline_numeric", n_cells, approx)
+        return self._finish_pair(
+            feat_a,
+            feat_b,
+            "spline_numeric",
+            factor=factor,
+            S_root=_pair_penalty(S, None, k, 1),
+            structured_results=None,
             n_cells=n_cells,
             approx=approx,
         )
@@ -1088,9 +1162,9 @@ def screen_interactions(
 
     Each pair is screened as the interaction class it would refit as, named in
     the ``kind`` column: ``ti`` (spline x spline), ``spline_cat``, ``cat_cat``,
-    ``numeric_cat`` (per-level numeric slope) and ``numeric_numeric``.  A
-    spline-mode ``OrderedCategorical`` margin screens as a spline on its mapped
-    level scores.  A kind whose block carries no penalty is evaluated at a single
+    ``numeric_cat`` (per-level numeric slope), ``numeric_numeric`` and ``spline_numeric``
+    (a numeric slope varying along a spline).  A spline-mode ``OrderedCategorical``
+    margin screens as a spline on its mapped level scores.  A kind whose block carries no penalty is evaluated at a single
     rung, so the ``edf0`` argument does not apply to it.  The ranking does not
     provide calibrated p-values; see the screening guide for measured null
     behaviour and evaluate promising candidates by refit on held-out data.
@@ -1111,7 +1185,14 @@ def screen_interactions(
     spline parents with ``polynomial_ranges``, step-mode ``OrderedCategorical``,
     any ``OrderedCategorical`` with ``specials=``) are excluded and reported in
     ``table.attrs["deferred_features"]``, a ``{feature: reason}`` mapping.
-    Naming one in ``candidates`` raises with the same reason.
+    Naming one in ``candidates`` raises with the same reason.  A spline with multiple
+    penalty orders (such as ``m=(1, 2)``) is also recorded there when the model contains
+    a numeric term, because its numeric pairs are excluded.
+
+    A ``spline_numeric`` row profiles out the numeric parent's squared term first on
+    the fitted model's working scale. That absorbs a mild bend (such as one unusual year)
+    but not a strong curve, so check whether a curved numeric column should be a spline
+    before trusting the score.
 
     Returns a frame sorted by ``z`` (descending) with columns ``feature_a,
     feature_b, kind, statistic, z, edf0, lambda0, n_cells, approx``;
@@ -1125,7 +1206,8 @@ def screen_interactions(
     and the row is flagged ``approx=True``.  Pairs within budget are computed
     exactly, though ``approx`` is also True when the confirmatory refit would
     discretize lossily (a ``ti`` refit bins only when both parents discretize, a
-    ``spline_cat`` refit when its spline parent does, and only when a margin's
+    ``spline_cat`` refit when its spline parent does, a ``spline_numeric`` refit bins both
+    columns when its spline parent does, and only when a margin's
     cardinality exceeds its bin count).  A pair still over budget after binning,
     or whose statistic degenerates, gets a NaN row (``n_cells`` reports the grid
     attempted); a pair whose tensor curvature block ``(k_a*k_b)^2`` alone exceeds
@@ -1141,7 +1223,8 @@ def screen_interactions(
     wide to fit ``max_cells`` (2235 levels at the default) or to be solved within
     it (1710 levels) gets a NaN row until ``max_cells`` is raised;
     ``numeric_numeric`` is never refused.  Their ``n_cells`` counts the other
-    margin's cells alone (1 when both are numeric).
+    margin's cells alone (1 when both are numeric).  A ``spline_numeric`` row reports
+    the spline's distinct values, binned to ``screen_bins`` only above ``max_cells``.
     """
     if getattr(model, "_result", None) is None:
         raise RuntimeError("screen_interactions requires a fitted model; call fit_reml first")
@@ -1209,7 +1292,8 @@ def screen_interactions(
     }
     # Every fitted main is either screenable or REPORTED as deferred.  The two
     # sets partition ``_feature_order``, so a caller can tell a feature that
-    # screened badly from one that was never screened at all.
+    # screened badly from one that was never screened at all.  ``no_slope`` is merged
+    # alongside them to explain splines excluded from numeric pairs.
     deferred_features = {
         name: _deferral_reason(model._specs.get(name))
         for name in model._feature_order
@@ -1223,17 +1307,33 @@ def screen_interactions(
         for spec in getattr(model, "_interaction_specs", {}).values()
         if hasattr(spec, "parent_names")
     }
-    pairs = _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features)
+    no_slope = {}
+    if "numeric" in margin_kinds.values():
+        no_slope = {
+            name: reason
+            for name, kind in margin_kinds.items()
+            if kind == "spline" and (reason := _no_slope_along(model._specs[name])) is not None
+        }
+    pairs = _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features, no_slope)
+    kinds = [_pair_kind(margin_kinds[feat_a], margin_kinds[feat_b]) for feat_a, feat_b in pairs]
 
+    # ``spline_numeric`` is the only pair kind permitted on a ``select=True`` spline parent.
     selected = sorted(
-        {name for pair in pairs for name in pair if _select_flag(model._specs, name)},
+        {
+            name
+            for pair, kind in zip(pairs, kinds, strict=True)
+            if kind != "spline_numeric"
+            for name in pair
+            if _select_flag(model._specs, name)
+        },
         key=repr,
     )
     if selected:
         raise ValueError(
             f"screen_interactions requires single-penalty parent smooths, but {selected} were "
             "fitted with select=True; ti() terms cannot be built on such parents either — "
-            "refit the mains without select"
+            "refit the mains without select. A spline paired with a Numeric term is allowed "
+            "with select=True: pass those pairs in candidates=."
         )
 
     distribution, link = model._distribution, model._link
@@ -1334,5 +1434,5 @@ def screen_interactions(
     table = pd.DataFrame(rows, columns=_RESULT_COLUMNS)
     table = table.sort_values("z", ascending=False, ignore_index=True)
     table.attrs["phi"] = phi_hat
-    table.attrs["deferred_features"] = deferred_features
+    table.attrs["deferred_features"] = {**deferred_features, **no_slope}
     return table

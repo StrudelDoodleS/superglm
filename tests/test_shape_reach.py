@@ -1513,7 +1513,8 @@ def test_cap_reaches_a_slope_per_level(span):
     said = (
         rf"^cap\(0\.8, 1\.25\)\.with_interactions on 'r' holds for 'x' inside its training range "
         rf"\[{lo:g}, {hi:g}\]; each level's line continues past it, where the rule is not held\. "
-        r"Keep 'x' inside that range when you predict$"
+        r"Keep 'x' inside that range when you predict, or state a wider range with "
+        r"sg\.Numeric\(boundary=\(lo, hi\)\)$"
     )
     with pytest.warns(UserWarning, match=said):
         model = fitted(True)

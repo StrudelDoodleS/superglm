@@ -98,7 +98,7 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
             sim_hi,
             color=_SIM_FILL,
             alpha=_SIM_ALPHA,
-            label="95% simultaneous band",
+            label=f"{100.0 * (1.0 - ti.alpha):g}% simultaneous band",
             zorder=1,
         )
         ax.plot(
@@ -130,7 +130,7 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
             pw_hi,
             color=_PW_FILL,
             alpha=_PW_ALPHA,
-            label="95% pointwise CI",
+            label=f"{100.0 * (1.0 - ti.alpha):g}% pointwise CI",
             zorder=3,
         )
         ax.plot(
@@ -233,7 +233,7 @@ def _plot_numeric_panel_continuous(
             color=_PW_FILL,
             alpha=_PW_ALPHA,
             linewidth=0,
-            label="95% pointwise CI",
+            label=f"{100.0 * (1.0 - ti.alpha):g}% pointwise CI",
         )
         ax.plot(
             x,

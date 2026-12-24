@@ -14,6 +14,7 @@ if _typing.TYPE_CHECKING:
         PolynomialCategorical,
         PolynomialInteraction,
         SplineCategorical,
+        SplineNumeric,
     )
     from superglm.features.numeric import Numeric
     from superglm.features.ordered_categorical import OrderedCategorical
@@ -40,6 +41,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "PolynomialCategorical",
         "PolynomialInteraction",
         "SplineCategorical",
+        "SplineNumeric",
     ),
     "superglm.features.numeric": ("Numeric",),
     "superglm.features.ordered_categorical": ("OrderedCategorical",),
@@ -72,6 +74,7 @@ __all__ = [
     "collapse_levels",
     "Numeric",
     "SplineCategorical",
+    "SplineNumeric",
     "PolynomialCategorical",
     "NumericCategorical",
     "CategoricalInteraction",

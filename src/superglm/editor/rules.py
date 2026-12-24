@@ -44,6 +44,7 @@ from superglm.features.constraint import (
     read_rule,
     rules_of,
 )
+from superglm.features.interaction import SplineNumeric
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
 from superglm.features.points import of_term, points_of, with_point
 from superglm.features.rebuild import (
@@ -344,16 +345,20 @@ def _kept_mean(model, name: str, spec, reach: bool) -> NDArray | None:
 
     The fit's ``R_inv`` centres the curve on the rows the mean counts, so the term's own cap rows
     read the same with the mean at 0, as a SuperLSS's interactions do; a SuperGLM centres its
-    interactions on frequency weights, so under them its reaching rows need the mean itself. None
-    where it is not needed, and where the fit released its rows with the design reaching rows are
-    read off. Refused where the rows the model holds are no longer the ones it was fitted on.
+    interactions on frequency weights, so under them its reaching rows need the mean itself;
+    the same applies to a varying slope along it, centred on the fitting weights in both models.
+    Returns ``None`` when unneeded or when training rows were released; refuses mismatched rows.
     """
-    rows = getattr(model, "_fit_X_ref", None)
     curve = not isinstance(spec, (Categorical, OrderedCategorical))
-    frequency = model_weight_semantics(model) == "frequency"
-    if not (
-        reach and curve and frequency and rows is not None and spec._training_basis_mean is None
-    ):
+    if not (reach and curve and spec._training_basis_mean is None):
+        return None
+    users = interaction_users(model, name)
+    slope = any(isinstance(model._interaction_specs[user], SplineNumeric) for user in users)
+    if slope and isinstance(model, LSSModelView):
+        kept = as_eager_frame(model.X_train)
+        return training_basis_mean(spec, kept.column_array(column_of(model, name)))
+    rows = getattr(model, "_fit_X_ref", None)
+    if rows is None or not (slope or model_weight_semantics(model) == "frequency"):
         return None
     fitted, offset, guard = model._fit_weights, model._fit_offset, model._fit_geometry_guard
     if guard is None or not guard.matches(

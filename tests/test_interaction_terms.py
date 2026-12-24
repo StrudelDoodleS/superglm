@@ -29,6 +29,7 @@ from superglm.features.interaction import (
     PolynomialCategorical,
     PolynomialInteraction,
     SplineCategorical,
+    SplineNumeric,
     TensorInteraction,
 )
 from superglm.sklearn import SuperGLMClassifier, SuperGLMRegressor
@@ -76,6 +77,9 @@ PAIRS = {
     "cat_spline": (lambda: (cat("g"), s("x", k=6)), SplineCategorical, ("x", "g")),
     "ordered_cat": (lambda: (_ordered("band"), cat("g")), SplineCategorical, ("band", "g")),
     "spline_spline": (lambda: (s("x", k=6), s("z", k=6)), TensorInteraction, ("x", "z")),
+    "spline_numeric": (lambda: (s("x", k=6), _numeric("z")), SplineNumeric, ("x", "z")),
+    "numeric_spline": (lambda: (_numeric("z"), s("x", k=6)), SplineNumeric, ("x", "z")),
+    "ordered_numeric": (lambda: (_ordered("band"), _numeric("z")), SplineNumeric, ("band", "z")),
     "cat_cat": (lambda: (cat("g"), cat("h")), CategoricalInteraction, ("g", "h")),
     "numeric_cat": (lambda: (_numeric("z"), cat("g")), NumericCategorical, ("z", "g")),
     "cat_numeric": (lambda: (cat("g"), _numeric("z")), NumericCategorical, ("z", "g")),

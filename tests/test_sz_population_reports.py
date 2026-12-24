@@ -222,6 +222,18 @@ def test_superlss_leaves_blank_what_nothing_determines() -> None:
     assert np.isnan(_intercept(indicator)[1]) and np.all(_shown(indicator)[2] > 0.0)
 
 
+@pytest.mark.pins_behaviour
+def test_a_robust_covariance_shows_the_errors_of_the_curve() -> None:
+    """Pin that a main curve keeps finite standard errors under a robust covariance
+    whose estimability mask hides coefficients of the two one-row levels' own curves."""
+    model = _fit("SuperGLM")
+    robust = model.sandwich_covariance()
+    assert not robust.coefficient_estimable.all()
+    frame = model.relativities(with_se=True, covariance=robust)["x"]
+    for shown in (frame, model.term_inference("x", covariance=robust)):
+        assert np.all((shown.se_log_relativity > 0.0) & (shown.se_log_relativity < 0.5))
+
+
 def test_a_report_beside_thin_levels_decomposes_no_null_space(monkeypatch) -> None:
     """Thin-level reports skip full null-space decompositions when no null direction escapes the block.
 

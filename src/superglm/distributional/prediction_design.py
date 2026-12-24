@@ -24,6 +24,7 @@ from superglm.features.interaction import (
     PolynomialCategorical,
     PolynomialInteraction,
     SplineCategorical,
+    SplineNumeric,
     TensorInteraction,
 )
 from superglm.features.numeric import Numeric
@@ -456,6 +457,7 @@ _TRANSFORM_TERMS = (
 )
 _TRANSFORM_PAIRS = (
     TensorInteraction,
+    SplineNumeric,
     SplineCategorical,
     PolynomialCategorical,
     NumericCategorical,
@@ -479,6 +481,7 @@ ROW_INDEPENDENT_TERMS = (
     Polynomial,
     Piecewise,
     TensorInteraction,
+    SplineNumeric,
     NumericInteraction,
     PolynomialInteraction,
 )

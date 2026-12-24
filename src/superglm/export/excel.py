@@ -74,6 +74,11 @@ _MAIN_EFFECT_ROLE_FORMATS = {
     "Weight": "#,##0.00",
 }
 
+# Per-unit and per-step numeric factors are raised to a power or multiplied by large
+# values, so rounding error magnifies; display ten decimal places.
+_PER_UNIT_NUMBER_FORMAT = "0.0000000000"
+_PER_UNIT_KINDS = ("numeric", "offset_per_unit")
+
 # The base relativity cell (``C2``, above the first block, so the per-block pass never
 # reaches it). It multiplies every row of the tariff, and under ``centering="mean"``
 # carries the transferred centering constant, so a displayed 0.37 for 0.3719954 is a
@@ -277,6 +282,8 @@ def _main_effect_number_format(block, column_name: str, offset: int) -> str | No
     block's ``kind``, so a column renamed in ``rating_tables`` cannot fall back to the default.
     """
     role = _MAIN_EFFECT_ROLE_FORMATS.get(column_name)
+    if column_name == "Relativity" and block.kind in _PER_UNIT_KINDS:
+        return _PER_UNIT_NUMBER_FORMAT
     if role is not None:
         return role
     if block.kind == "continuous_ppform" and offset >= _MAIN_EFFECT_BLOCK_STRIDE:
@@ -482,7 +489,7 @@ def _write_rating_blocks(ws, main_effects, interactions) -> None:
     ws[_BASE_RELATIVITY_CELL].number_format = _BASE_RELATIVITY_NUMBER_FORMAT
     _annotate_piecewise_blocks(ws, main_effects)
     _annotate_per_unit_offset_blocks(ws, main_effects)
-    # A categorical block's own note (its separated levels) in the same note row.
+    # Write each block's own note (separation, average-number, power rule or closed curve).
     for block, start_col in zip(
         main_effects, _main_effect_start_columns(main_effects), strict=True
     ):
@@ -504,7 +511,7 @@ def _write_rating_blocks(ws, main_effects, interactions) -> None:
             max_col=block.table.shape[1],
         ):
             for cell in row:
-                cell.number_format = "0.000000"
+                cell.number_format = "0.000000" if block.per is None else _PER_UNIT_NUMBER_FORMAT
         interaction_row = end_row + 3
 
 

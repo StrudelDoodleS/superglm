@@ -69,6 +69,7 @@ or across interactions, see
 |---|---|---|
 | Spline + Spline | `TensorInteraction` | `ti()`-style interaction, excluding parent main effects |
 | Spline + Categorical | `SplineCategorical` | Reference-coded, unpooled spline deviations |
+| Spline + Numeric | `SplineNumeric` | Smoothly varying slope of the numeric term along the curve, one smoothing parameter |
 | Polynomial + Categorical | `PolynomialCategorical` | Reference-coded polynomial deviations |
 | Numeric + Categorical | `NumericCategorical` | Per-level slopes |
 | Categorical + Categorical | `CategoricalInteraction` | Cross-level indicators |
@@ -82,12 +83,195 @@ thin-plate `tp()` APIs are not currently exposed.
 
 An `OrderedCategorical` parent participates as a spline on its
 mapped level scores — the same axis its own main effect uses — so
-`OrderedCategorical` + `Categorical` builds a `SplineCategorical` and
-`OrderedCategorical` + `Spline` builds a `TensorInteraction`. OC-parented tensors always use the exact
+`OrderedCategorical` + `Categorical` builds a `SplineCategorical`,
+`OrderedCategorical` + `Spline` builds a `TensorInteraction` and
+`OrderedCategorical` + `Numeric` builds a `SplineNumeric` (one slope per level). OC-parented tensors always use the exact
 prediction path: fit-time discretization is skipped for them, because the
 margin already lives on at most one score point per level and there is nothing
-for binning to compress. Such pairs also screen — as `ti` and `spline_cat`
-rows on the mapped scores; see [Interaction Screening](screen-interactions.md).
+for binning to compress. Such pairs also screen — as `ti`, `spline_cat` and
+`spline_numeric` rows on the mapped scores; see [Interaction Screening](screen-interactions.md).
+
+## A yearly trend that varies along a curve
+
+Suppose claims rise by 2% a year on low-value vehicles and by 10% a year on
+high-value ones. Passing a spline (or ordered term) and a `Numeric` term to
+`sg.interaction(value, year)` fits the yearly change as a smooth curve along
+`value`. This is not a random slope: here the trend varies smoothly along a
+number, whereas `RandomEffect` gives each level of a factor its own intercept
+shrunk towards the average where data are sparse.
+
+```python
+import superglm as sg
+
+value = sg.s("value", k=10)
+year = sg.term("year", sg.Numeric())
+
+model = sg.SuperGLM(
+    family="poisson",
+    terms=[value, year, sg.cat("area"), sg.interaction(value, year)],
+)
+model.fit_reml(df, claims / exposure, sample_weight=exposure)
+```
+
+Both parent terms must be declared in the same model. The older
+`interactions=[("value", "year")]` syntax builds the same term in either order.
+
+**Reading the fit:**
+
+- **`year`'s own row in `summary()`:** when `year` enters no other interaction
+  — or only other whole-curve pairs such as `age:year` — this is the average
+  yearly change weighted by the fit's weights (so by exposure when exposure is
+  `sample_weight`). It can shift when the pair is added: in this Poisson
+  example, the model without the pair fits a single slope weighted by claim
+  counts rather than exposure. Beside a factor (`year:area`) or another number
+  (`year:mileage`), `year`'s own row is no longer the overall average — it is
+  the base area's trend or the trend at mileage 0 (and on a stretch such as
+  `value.below(20)`, it is the trend outside the stretch). The plot's dashed
+  line shows the fitting-weight average over the training rows whenever the
+  total slope is shown.
+- **`value`'s own curve:** the effect of `value` at the average year — the plain
+  average over the positive-weight training rows (weighted only under
+  `weight_semantics="frequency"`), not the first or last year. Note that these
+  are two different averages: the average *trend* is weighted by the fit's
+  weights (such as exposure), whereas the average *year* counts each training
+  row once.
+- **`value:year` in `summary()`:** one smooth row with one smoothing parameter;
+  its test asks whether the yearly change differs by `value` at all.
+- **`model.plot("value:year", X=df, sample_weight=exposure)`:** plots the total
+  yearly change at each value as a relativity per year with its pointwise
+  confidence band (controlled by `alpha=`; simultaneous bands are not
+  available), a dashed line at the training-row average, and an exposure strip
+  underneath. For a spline, passing `X=` trims the horizontal axis to the
+  central 99.8% of the rows (or of `sample_weight=` when given); omitting `X=`
+  draws the full curve range, and an ordered term is not trimmed. The caption
+  names any other linear interactions of `year` averaged over, any factor levels
+  left out of that average because the rows do not identify their trend (such as
+  an area observed in only one year), and any factor smooth of `year` omitted
+  from the linear slope.
+- **Difference from the average:** the `summary()` test asks whether the trend
+  differs by `value` anywhere along the curve; to check whether it differs from
+  the average at a given `value`, read the pair's `extra_relativity` and its
+  standard error. The plot's confidence band covers the *total* yearly change
+  (including uncertainty in the average), so it can span the dashed line even
+  where the extra factor differs clearly from 1.
+- **When another term shares the overall trend:** if the same year also enters
+  as a categorical factor, the data cannot determine the overall trend, only how
+  it varies along `value`. The total standard errors are blank (`NaN`), and
+  `plot()` switches to drawing the extra relativity with its band, omitting the
+  dashed average line and noting why in the caption.
+- **Display step (`per`):** slopes are reported per round step of the number —
+  1 for calendar years, 10 for Bonus-Malus, 100,000 for a sum insured (the
+  largest power of ten not exceeding the column's standard deviation, and at
+  least 1 for whole numbers). Both `relativities()` (column `per`) and the
+  rating table state the step used.
+
+`model.relativities(with_se=True)["value:year"]` returns the table behind the
+plot:
+
+| Column | Meaning |
+|---|---|
+| `x` | Value along the curve (or level of an ordered term) |
+| `per` | Step size of the number that each factor applies to |
+| `total_relativity`, `log_total_relativity`, `se_log_total_relativity` | **Total:** effect of one step more of the number at `x`, including the number's own row and all linear interactions of it (averaged over other columns with the fitting weights; excluding any factor smooth of the number) |
+| `extra_relativity`, `log_extra_relativity`, `se_log_extra_relativity` | **Extra:** the pair's own factor on top of the number's own row — how much the change at `x` differs from the average (or, on a stretch, from the trend outside the stretch) |
+
+Both `total_relativity` and `extra_relativity` are for **one step** of the
+number: multiplying the number's own row by `extra_relativity` (and by any other
+linear interaction of the number) gives the total change for one step. Never
+multiply by `total_relativity`, which already includes the number's own row. To
+rebuild a full prediction by hand — raising each factor to its power using the
+average year (which is not in this frame) — see
+[The factor of a number is a power](read-a-summary-and-plot-effects.md#the-factor-of-a-number-is-a-power).
+
+**Practical details and limits:**
+
+- **Recoding the number:** writing calendar years as `2021`, years since 2019,
+  days, or negated years gives the same predictions and underlying slopes per
+  year (reported per display step `per`, such as per 100 days, or as the
+  reciprocal when negated).
+- **Stretches:** `sg.interaction(value.below(20), year)` lets the trend vary
+  only below 20; from 20 upward the extra factor is exactly 1.0, and `year`'s
+  own row is the trend from 20 upward rather than the overall average. A
+  `Numeric` term takes no stretch.
+- **Extrapolation into future years:** beyond the training years, the pair
+  continues as a straight line just like `year`'s own row — a 10% yearly trend
+  keeps compounding in 2024, 2025 and 2026. By contrast, fitting `year` as a
+  spline (`sg.interaction(value, sg.s("year", k=4))`) holds the curve flat after
+  the last training year. Choose whichever matches how you want to rate future
+  years.
+- **Boundary uncertainty:** slopes are least precisely estimated at the ends of
+  the curve where data are thinner.
+- **Individual rows vs aggregated cells:** fitting rates weighted by exposure on
+  aggregated cells differs from policy-level rows for two reasons: REML chooses
+  slightly different smoothing, and because the average year counts each row
+  once, aggregated cells shift the average year (moving `value`'s own curve to
+  that year and predictions by up to a few percent on a growing book, under 0.2%
+  on a level one). For a count model fitted with `offset=log(exposure)` and no
+  `sample_weight`, the average trend is also a plain row average rather than
+  exposure-weighted.
+- **Shrinkage with `select=True`:** setting `sg.s("value", k=10, select=True)`
+  allows REML to shrink the difference in trend across `value` towards zero
+  (leaving the average trend intact) while also shrinking `value`'s own curve,
+  which helps when fitting several candidate pairs at once. It is shrinkage
+  rather than a significance test.
+- **Ordered terms and `SuperLSS`:** replacing the spline with an
+  `OrderedCategorical` estimates one yearly trend per level. In `SuperLSS`, the
+  pair can be declared in any parameter (mean, scale, shape); `SuperLSS.plot`
+  and rating-table export do not support it yet, so read the slope from two
+  predictions one step apart.
+
+### Is the number a straight line?
+
+Check the shape of the numeric term itself before trusting a varying-slope
+interaction:
+
+- **Curved continuous features:** if the numeric column has a strong curve of
+  its own, fit it as a spline first. On `freMTPL2` (139,887 training policies,
+  60,113 held out), modelling `BonusMalus` as a spline reduces held-out deviance
+  by 83.4, compared with 8.5 or 10.1 when kept linear with a slope varying along
+  vehicle age or driver age.
+- **An unusual calendar year (such as 2020):** when calendar years do not follow
+  a straight line and portfolio mix shifts over time, the interaction test in
+  `summary()` can flag a false trend difference even when none exists (in
+  synthetic books with a 2020 dip and no value-by-year interaction, `p < 0.05`
+  occurred in 26 of 64 books of 46,000 claims and 10 of 64 books of 9,000
+  claims). While `screen_interactions` profiles out the number's square first,
+  the test in `summary()` does not.
+- **Checking a yearly trend with a per-year random effect:** keep `year` as
+  `Numeric` and add a random effect on a string copy of the year column so each
+  year can absorb its own overall shock:
+
+```python
+df["calendar"] = df["year"].astype(str)
+each = sg.SuperGLM(
+    family="poisson",
+    terms=[value, year, sg.re("calendar"), sg.interaction(value, year)],
+)
+each.fit_reml(df, claims / exposure, sample_weight=exposure)
+```
+
+In 48 synthetic books with a 2020 dip and no true interaction, adding
+`sg.re("calendar")` brought false positives at `p < 0.05` down from 10 to 4; in
+48 other books with a real difference, it detected the difference in 44 of 48
+(compared with 48 of 48 for the plain number). You can still read the average
+yearly change and predict next year; after a sharp dip the uncertainty band
+around the average is naturally wide (around ±8 percentage points per year
+across five uneven years).
+
+- **Under `fit_ncv`:** `fit_ncv` does not accept `RandomEffect`. Put
+  `sg.cat("calendar")` beside `year` to test the same question: the factor
+  absorbs the overall trend, so `year`'s own row is arbitrary, the total slope's
+  standard errors are blank, and `predict()` refuses unseen future years. Read
+  the pair's test in `summary()` and the extra relativity with its standard
+  error (which `plot()` displays automatically).
+- **Exporting a rating table:** neither recipe produces next year's rating
+  table — `export_rating_tables` does not export `RandomEffect` terms, and a
+  year factor has no row for a future year it has not seen. Use these models to
+  judge the pair and inspect the trend (or read `relativities()` directly), and
+  export the rating table from the model with `year` as `Numeric` alone.
+- **Keep a fixed year origin:** count years from one fixed year across models
+  (such as calendar year or years since 2020), never from the year being rated.
+  Shifting the origin breaks relativity caps against last year's model.
 
 ## An interaction on part of a term
 
@@ -277,7 +461,12 @@ $1.042 \times 1.078 \times 1.000 = 1.123$.
 - **Tensors, ordered terms and short export frames:** two-spline grids place a
   row or column at each stretch end; ordered terms have one row per level; if
   export rows stop short of 30, a `[30.0, 30.0]` band still appears.
-- **`SuperLSS`:** `SplineCategorical` and `TensorInteraction` are not exported
+- **Spline and numeric (`SplineNumeric`):** one `Relativity` column giving the
+  extra factor for one step of the number (1.0 outside the stretch), with a
+  power-rule note such as
+  `factor = Relativity ^ (year - 2021.000533333), on top of the 'year' row`
+  (see [The factor of a number is a power](read-a-summary-and-plot-effects.md#the-factor-of-a-number-is-a-power)).
+- **`SuperLSS`:** `SplineCategorical`, `TensorInteraction` and `SplineNumeric` are not exported
   to rating tables (stretched or whole); affected parameters are listed in
   `payload.omitted`, or `ValueError` is raised if no parameter qualifies.
 
@@ -285,7 +474,8 @@ $1.042 \times 1.078 \times 1.000 = 1.123$.
 
 - **Supported parents:** `cr`, `ps` and `bs` splines with a single penalty
   order `m`, `degree >= 1` and no `polynomial_ranges`, plus
-  `OrderedCategorical` terms with such a spline basis. Refused: unordered
+  `OrderedCategorical` terms with such a spline basis (including when paired
+  with a `Numeric` term, which takes no stretch itself). Refused: unordered
   `Categorical`, `Numeric`, `Polynomial`, `Piecewise`, `RandomEffect`,
   `NaturalSpline` (`kind="ns"`), `cr_cardinal`, multi-order `m=(1, 2)`,
   `polynomial_ranges`, `OrderedCategorical` with `select=True`,
@@ -333,6 +523,10 @@ crossed.fit_reml(df, claims, offset=offset)
 crossed.predict(pd.DataFrame({"month": ["Dec", "Jan"], "region": "West"}))  # [0.166, 0.1702]
 ```
 
+- **With a number:** `sg.interaction(month, year)` (or `("month", "year")`) fits
+  a yearly trend round the year whose value, slope and curvature meet at the
+  join, using the closed-curve test in `summary()`. Its rating table notes the
+  power rule (plus whole turns of 12 for numeric `month`); see [A yearly trend that varies along a curve](#a-yearly-trend-that-varies-along-a-curve).
 - **Stretches on a circle:** pass both ends — `month.within("Mar", "Aug")` on
   named levels, or `month.within(3, 8)` on a numeric column. The interaction is
   exactly `1.0` outside the stretch; a stretch crossing the join
@@ -384,7 +578,7 @@ level, not a finite two-way rating table.
 
 If a parent term carries a fit-time shape rule that must hold across its
 interactions (`Constraint.fit.*.with_interactions`), choose `SplineCategorical`,
-`TensorInteraction`, `CategoricalInteraction` or `NumericCategorical`. A
+`TensorInteraction`, `CategoricalInteraction`, `NumericCategorical` or `SplineNumeric`. A
 `FactorSmooth` and a `PolynomialCategorical` are refused for a reaching rule;
 see [A rule that reaches the interactions](constrain-interactions.md#a-rule-that-reaches-the-interactions).
 

@@ -193,17 +193,21 @@ either set of counts. Binning resolution is not the mechanism.
 
 ## Where FAST wins
 
+> **Note:** This comparison was run before `SplineNumeric` was added; PSST
+> scores spline x numeric pairs (`spline_numeric`) and `superglm` fits them.
+> The figures below are retained as measured at the time of the study.
+
 Under spec A, the pairs of a spline with `BonusMalus` are spline x numeric,
-which PSST defers, and on the corrected counts they are the best pairs in the
+which PSST deferred at the time, and on the corrected counts they are the best pairs in the
 study. `DrivAge x BonusMalus` is the top pair out of sample under spec B on
 both splits and the full book (+38.2 on 17.2 edf on this split), and
 `VehAge x BonusMalus` is 3rd on both splits (+13.5 on 5.5 edf). FAST ranks
 `DrivAge x BonusMalus` **1st** of 10 under spec A and `VehAge x BonusMalus`
-3rd; PSST cannot rank either.
+3rd; PSST could not rank either then.
 
-Stated fairly in both directions: superglm cannot *fit* those interactions
-under spec A either, so the deferral is internally consistent and the screen
-is not hiding something the model could exploit. And the remedy works — under
+Stated fairly in both directions: `superglm` could not *fit* those interactions
+under spec A at the time either, so the deferral was internally consistent and the screen
+was not hiding something the model could exploit. And the remedy works — under
 spec B PSST ranks `DrivAge x BonusMalus` **1st** (`z` = 5.09) and
 `VehAge x BonusMalus` 2nd (`z` = 4.99), against FAST's 2nd and 3rd.
 
@@ -212,9 +216,12 @@ spline uses **edf 7.9 of 11** with chi2(8.7) = 1519.6; specifying it linearly
 costs 235 deviance in sample and 83 on the holdout. It is a strongly curved
 feature, and the only reason these pairs were ever spline x numeric is that a
 worked example declared an obviously non-linear margin linear. The screening
-guide's example has since been respecified. What remains true is narrower: a
-practitioner who mis-specifies a curved numeric gets a queue with real
-interactions silently absent, and FAST's queue does not have that hole.
+guide's example has since been respecified. With `spline_numeric` in the queue,
+those pairs are scored after profiling out the number's own square (removing a
+bend that otherwise causes false alarms or hides real pairs: under spec A
+`DrivAge x BonusMalus` moves from 4th to 2nd once its square is explained).
+Even so, leaving a strongly curved numeric feature linear remains the larger
+loss: fit it as a spline first.
 
 ## Cost
 

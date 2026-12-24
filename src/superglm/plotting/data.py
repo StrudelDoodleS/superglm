@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm.features._spline_runtime import on_axis
-from superglm.features.interaction import interaction_cells
+from superglm.features.interaction import SplineNumeric, interaction_cells
 from superglm.inference._term_types import SmoothCurve, TermInference
 from superglm.plotting.common import (
     _exposure_kde,
@@ -20,6 +20,19 @@ from superglm.plotting.common import (
     _level_positions_with_specials,
 )
 from superglm.plotting.interactions import _highest_density_mass_field, _reconstruct_interaction
+
+# Columns included in a varying-slope plot frame (matching ``relativities(with_se=True)``;
+# standard-error columns are dropped when ``term_inference`` withholds them).
+_SLOPE_COLUMNS = (
+    "x",
+    "per",
+    "total_relativity",
+    "log_total_relativity",
+    "se_log_total_relativity",
+    "extra_relativity",
+    "log_extra_relativity",
+    "se_log_extra_relativity",
+)
 
 
 def build_main_effect_plot_data(
@@ -67,16 +80,22 @@ def build_interaction_plot_data(
 
     ispec = model._interaction_specs[name]
     parent_names = ispec.parent_names
-    raw = _reconstruct_interaction(model, name, n_points=n_points)
+    slope = isinstance(ispec, SplineNumeric)
+    raw = {} if slope else _reconstruct_interaction(model, name, n_points=n_points)
     sample_weight = _normalize_sample_weight(X, sample_weight)
 
     payload: dict[str, Any] = {
         "kind": "interaction",
         "name": name,
         "parents": list(parent_names),
-        "plot_kind": _interaction_plot_kind(raw),
+        "plot_kind": "spline_numeric" if slope else _interaction_plot_kind(raw),
         "metadata": {"n_points": n_points},
     }
+    if slope:
+        read = model.term_inference(name, n_points=n_points)
+        columns = {column: getattr(read, column) for column in _SLOPE_COLUMNS}
+        payload["effect"] = pd.DataFrame({k: v for k, v in columns.items() if v is not None})
+        return payload
 
     if "per_level" in raw and "x" in raw:
         payload["effect"] = _varying_coefficient_dataframe(raw, parent_names)

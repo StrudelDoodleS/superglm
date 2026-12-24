@@ -2226,12 +2226,16 @@ def test_main_effect_blocks_keep_a_three_column_stride_and_their_number_formats(
 
         # Every data row, not just the first: the format loop walks cells, so a
         # partial reformat is a real failure mode.
+        # A numeric per-unit factor is raised to a power, so display ten decimal places.
+        digits = "0.0000000000" if block.kind == "numeric" else "0.000000"
         for row in range(header_row + 1, header_row + 1 + len(block.table)):
-            assert ws.cell(row=row, column=start_col + 1).number_format == "0.000000"
+            assert ws.cell(row=row, column=start_col + 1).number_format == digits
             assert ws.cell(row=row, column=start_col + 2).number_format == "#,##0.00"
 
-        # Nothing is written in the gap the piecewise note later occupies.
-        assert ws.cell(row=title_row + 1, column=start_col).value is None
+        # The note row stays blank for splines and categoricals, while numeric blocks state their power rule.
+        assert (ws.cell(row=title_row + 1, column=start_col).value is None) == (
+            block.kind != "numeric"
+        )
 
     # The stride itself, stated as a relation between neighbouring blocks rather
     # than as three hard-coded column letters.
@@ -2685,9 +2689,12 @@ def test_a_per_unit_offset_block_states_its_multiply_rule_in_the_workbook(tmp_pa
     assert "multiply" in note.lower()
     assert per_unit.name in note
     assert "power" in note.lower(), "the rule it is NOT is half of what makes the note useful"
-    # And the note is what a consumer routes on, so the block taking the other
-    # rule must not carry one.
-    assert ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=starts[numeric.name]).value is None
+    # The numeric block states the power rule rather than the multiply rule.
+    power = ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=starts[numeric.name]).value
+    assert "factor = Relativity ^ score" in power and "multiply" not in power.lower()
+    for block in (per_unit, numeric):
+        cell = ws.cell(row=_MAIN_EFFECT_HEADER_ROW + 1, column=starts[block.name] + 1)
+        assert cell.number_format == "0.0000000000"
 
 
 def test_interactions_start_two_blank_rows_below_main_effects(tmp_path):

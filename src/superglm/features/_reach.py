@@ -695,18 +695,23 @@ def _reached(
                 f"{iname!r} yet: no rows are built for a {type(ispec).__name__}; drop "
                 ".with_interactions to hold the rule on the term alone"
             )
-        partner = specs.get(other)
+        partner: Any = specs.get(other)
         try:
             reached.append((iname, build(name, _curve(spec), partner, intervals)))
         except UnreachableError as why:
             raise _refuse(name, spec, iname, str(why)) from None
         within = reached[-1][1].within
-        if warn and within is not None:
+        # An explicit ``Numeric(boundary=...)`` already declares the intended range: skip warning.
+        if warn and within is not None and partner.boundary is None:
+            words = f"{rules_of(spec).describe()} on {name!r} holds for "
+            if not isinstance(spec, Categorical):
+                warn_caller(f"{words}{ispec._held_text()}")
+                continue
             warn_caller(
-                f"{rules_of(spec).describe()} on {name!r} holds for {other!r} inside its "
+                f"{words}{other!r} inside its "
                 f"training range [{within[0]:g}, {within[1]:g}]; each level's line continues "
                 f"past it, where the rule is not held. Keep {other!r} inside that range when "
-                "you predict"
+                "you predict, or state a wider range with sg.Numeric(boundary=(lo, hi))"
             )
         if warn and getattr(_curve(partner), "extrapolation", None) == "extend":
             lo, hi = _curve(partner)._lo, _curve(partner)._hi

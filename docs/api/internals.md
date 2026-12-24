@@ -25,6 +25,7 @@ says which combination produces which type.
    superglm.NumericCategorical
    superglm.CategoricalInteraction
    superglm.NumericInteraction
+   superglm.SplineNumeric
    superglm.PolynomialInteraction
 ```
 

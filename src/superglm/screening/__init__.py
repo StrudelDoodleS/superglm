@@ -1,9 +1,9 @@
 """Interaction screening kernels: score a candidate pair as the block it would refit as.
 
-Five kinds screen. The gridded ones (``ti``, ``spline_cat``, ``cat_cat``) run through
+Six kinds screen. The gridded ones (``ti``, ``spline_cat``, ``cat_cat``) run through
 the cell moments of ``_pair_moments``; a numeric margin never grids, and
 ``_pair_factor`` accumulates its z-weighted moments over the other margin's cells
-(``numeric_cat``, ``numeric_numeric``).
+(``numeric_cat``, ``numeric_numeric``, ``spline_numeric``).
 
 This package is internal and ``__all__`` is not a public-API claim: it names what
 these kernels offer ``screening_ops`` and the tests. The supported entry point is
