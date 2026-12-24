@@ -147,6 +147,8 @@ def test_grouped_term_inference_omits_only_groups_absent_from_the_fit(with_se, c
         variance = residual @ residual / (len(y) - 2)
         se_beta = np.sqrt(variance * (1 / 60 + 1 / 60))
         expected_se = se_beta * np.abs(contrast)
+        if declared:
+            expected_se[-1] = np.nan  # No training rows determine the empty group.
         np.testing.assert_allclose(effect.se_log_relativity, expected_se, rtol=1e-12, atol=1e-14)
     else:
         assert effect.se_log_relativity is None

@@ -28,7 +28,7 @@ coefficient keeps its fitted value exactly.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -39,8 +39,10 @@ from superglm.distributional.terms import (
     _block_beside,
     _free_level_slice,
     _level_domain,
+    _population_columns,
     _resolve_term,
     _term_design,
+    _term_kind,
 )
 from superglm.editor import apply as editor_apply
 from superglm.editor._types import EditableTerm
@@ -187,7 +189,8 @@ def _grid_design(
     A reordered level term carries display positions in ``term.x``, which are
     not values the term reads. The shown curve is measured from
     the reference level, so the term's own effect is the shown curve plus the
-    returned constant, and less its jumps and kinks, whose sizes the edit keeps.
+    returned constant, less its jumps and kinks (whose sizes the edit keeps)
+    and less any ``sz`` population-curve shift (``_population_columns``).
     """
     if term.levels is not None:
         native = _native_levels(view._specs[term.name])
@@ -197,13 +200,22 @@ def _grid_design(
     else:
         raise EditorValueError(f"{term.name!r} has no grid to project an edit from.")
     rows = view.reference_row()
+    at = rows[label].to_numpy()
     rows = rows.iloc[np.zeros(len(grid), dtype=np.intp)].reset_index(drop=True)
     rows[label] = grid
     design = _term_design(view._fitted, rows, state, term_slice)
-    centre = view.reference_log_effect(term.name)
+    centre: Any = view.reference_log_effect(term.name)
     if points_of(spec := view._specs[term.name]):
         beside = columns(spec, grid) - spec._point_means
-        return design, centre - beside @ point_sizes(view, term)
+        centre = centre - beside @ point_sizes(view, term)
+    if term.levels is None:
+        population = _population_columns(view._fitted, state.name, label, grid)
+        if population is not None:
+            added, parts = population
+            if _term_kind(spec) == "numeric":  # Measure against the column's training centre.
+                at_centre = _population_columns(view._fitted, state.name, label, at)
+                added = added - cast(tuple, at_centre)[0]
+            centre = centre - added @ (parts.T @ view._fitted.coefficients)
     return design, centre
 
 

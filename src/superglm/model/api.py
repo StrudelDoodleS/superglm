@@ -28,6 +28,7 @@ from superglm.types import FeatureSpec
 from . import (
     base,
     explain_ops,
+    fit_method,
     fit_ops,
     plot_ops,
     profile_ops,
@@ -477,8 +478,10 @@ class SuperGLM:
         """The model as Python that, run on the rows it was fitted on, fits this model again.
 
         Each term is one variable, places are ``sg.change_point`` objects, and the fit call
-        is the one a refit replays. Anything the text cannot carry, such as hand edits, is a
-        ``#`` line at its head.
+        is the one a refit replays, with the non-default arguments from the model's fit call
+        that apply to it (after ``fit_ncv``, a ``fit`` call at the chosen smoothing, without
+        the search arguments of ``fit_ncv``). Anything the text cannot carry, such as hand
+        edits, is a ``#`` line at its head.
         """
         from superglm.model_code import python_text
 
@@ -721,6 +724,7 @@ class SuperGLM:
             The fitted model (self).
         """
         with fit_record(self, "fit", locals()):
+            arguments = fit_method.changed_arguments(_FIT, locals())
             # Resolve fit controls: explicit kwargs > constructor fallback
             resolved_tol = tol if tol is not None else self._tol
             resolved_max_iter = max_iter if max_iter is not None else self._max_iter
@@ -756,6 +760,7 @@ class SuperGLM:
                     record_diagnostics=record_diagnostics,
                     compare_free_levels=compare_free_levels,
                     progress_callback=progress_callback,
+                    arguments=arguments,
                 )
 
     def fit_path(
@@ -935,6 +940,7 @@ class SuperGLM:
                 stacklevel=2,
             )
         with fit_record(self, "fit_reml", locals()):
+            arguments = fit_method.changed_arguments(_FIT_REML, locals())
             # Resolve PIRLS controls: explicit kwargs > constructor fallback
             resolved_pirls_tol = pirls_tol if pirls_tol is not None else self._tol
             resolved_max_pirls_iter = (
@@ -966,6 +972,7 @@ class SuperGLM:
                     w_correction_order=w_correction_order,
                     compare_free_levels=compare_free_levels,
                     progress_callback=progress_callback,
+                    arguments=arguments,
                 )
 
     def fit_ncv(
@@ -1131,6 +1138,7 @@ class SuperGLM:
         True
         """
         with fit_record(self, "fit_ncv", locals()):
+            arguments = fit_method.changed_arguments(_FIT_NCV, locals())
             from superglm.diagnostics.separation import disclosure_scope
             from superglm.model import ncv_ops
             from superglm.solvers.centered_system import reuse_data_factors
@@ -1155,6 +1163,7 @@ class SuperGLM:
                     pirls_tol=pirls_tol,
                     max_pirls_iter=max_pirls_iter,
                     lambda2_init=lambda2_init,
+                    arguments=arguments,
                 )
 
     def screen_interactions(
@@ -1963,6 +1972,18 @@ class SuperGLM:
     ) -> dict[str, pd.DataFrame]:
         """Extract plot-ready relativity DataFrames for all features.
 
+        With default ``centering="native"`` on a log link, the base that goes
+        with :meth:`relativities` is ``exp(model.summary()["intercept"])``.
+        Multiplied by the reported relativities, it gives the prediction of a
+        model made of curves, lines, factors and numbers; it leaves out a known
+        level's own ``sz`` or ``fs`` curve (``factor_smooth(name).curves``,
+        column ``effect``, on the log scale), a surface, and an offset.
+        ``result.intercept`` differs beside an ``OrderedCategorical`` with a
+        spline or polynomial basis, and beside a ``FactorSmooth(basis="sz")``
+        when some level cannot be estimated on its own — too few distinct values,
+        no weight, every response 0, or all positive responses at one value —
+        whatever the level's row count.
+
         Parameters
         ----------
         with_se : bool, default False
@@ -1975,10 +1996,6 @@ class SuperGLM:
             so the geometric mean of its relativities is 1 — a reporting
             convenience, not the fitted term decomposition. Because this changes
             the identifiability contrast, ``se_log_relativity`` changes with it.
-            A curve an ``sz`` term moves onto its population curve has no native
-            errors where its level trades against the intercept; its
-            ``"mean"`` report keeps them where the curve's shape is determined,
-            as centring removes only the constant.
         covariance : SandwichCovariance, optional
             Fit-bound robust covariance returned by
             :meth:`sandwich_covariance`. When supplied with ``with_se=True``,
@@ -2031,6 +2048,10 @@ class SuperGLM:
     ) -> TermInference | InteractionInference:
         """Per-term inference: curve, uncertainty, and metadata in one object.
 
+        When combining reported curves or relativities with an intercept to
+        reconstruct predictions, use ``summary()["intercept"]`` rather than
+        ``result.intercept`` (see :meth:`relativities`).
+
         Parameters
         ----------
         name : hashable
@@ -2054,10 +2075,6 @@ class SuperGLM:
             geometric mean of relativities is 1; standard errors and intervals
             then describe the centred contrast and the reference level no longer
             has zero width.
-            A curve an ``sz`` term moves onto its population curve has no native
-            errors or band where its level trades against the intercept; its
-            ``"mean"`` report keeps them where the curve's shape is determined,
-            as centring removes only the constant.
         covariance : SandwichCovariance, optional
             Fit-bound robust covariance returned by
             :meth:`sandwich_covariance`. When supplied, replaces the default
@@ -3109,3 +3126,6 @@ class SuperGLM:
 
 
 SuperGLM.__module__ = "superglm.model"
+# Original unbound fit methods whose defaults ``changed_arguments`` inspects,
+# in case a later wrapper on the class uses ``*args, **kwargs``.
+_FIT, _FIT_REML, _FIT_NCV = SuperGLM.fit, SuperGLM.fit_reml, SuperGLM.fit_ncv

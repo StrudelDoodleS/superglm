@@ -507,6 +507,7 @@ class _CoefTable:
             self.intercept_centre,
             self.estimable,
             self.contrast_estimable,
+            self.interaction_specs,
         )
 
     def function_determined(self, term_groups: list[GroupSlice]) -> bool:
@@ -568,9 +569,7 @@ class _CoefTable:
             )
 
         determines = (
-            None
-            if self.is_sandwich
-            else Determinacy(self.estimable, self.contrast_estimable, self.intercept_determined)
+            None if self.is_sandwich else Determinacy(self.estimable, self.contrast_estimable)
         )
         se = read(self.cov_from_aug(covariance_slope_view(self.XtWX_inv_aug)), determines)
         if self.undetermined is None or self.undetermined_metrics is None:
@@ -896,9 +895,11 @@ class _CoefTable:
         beta, groups, specs = self.beta, self.groups, self.specs
         feature_order = list(specs)
         intercept = ordered_reference_intercept(
-            self.result.intercept, beta, feature_order, specs, groups
+            self.result.intercept, beta, feature_order, specs, groups, self.interaction_specs
         )
-        full_contrast = ordered_reference_beta_contrast(len(beta), feature_order, specs, groups)
+        full_contrast = ordered_reference_beta_contrast(
+            len(beta), feature_order, specs, groups, self.interaction_specs
+        )
         augmented_contrast = np.zeros(self.XtWX_inv_aug.shape[0], dtype=np.float64)
         augmented_contrast[0] = 1.0
         original_groups = {group.name: group for group in groups}

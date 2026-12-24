@@ -1516,11 +1516,16 @@ A categorical level that carries exposure but whose responses all sit on the
 response boundary (every burn cost zero for Tweedie, every count zero for
 NB2) has no finite effect: the likelihood keeps increasing as the level's
 predictor walks to infinity. `separation="warn"` (the default)
-scans every `Categorical` term and `CategoricalInteraction` on every
+scans every `Categorical` term, every `CategoricalInteraction`, the `specials=`
+of every `OrderedCategorical`, and every two-value numeric column read by a
+`Numeric` term or bare column name (such as a yes/no indicator) on every
 predictor the family says can escape (mean and dispersion for `TweedieLSS`,
 mean and theta for `NegativeBinomialLS`) before any coefficient is fitted and
 emits a `SeparationWarning` naming the levels and the remedies; `"error"`
-refuses the design; `"ignore"` skips the scan. `GaussianLS` and `GammaLS`
+refuses the design; `"ignore"` skips the scan. In a predictor without an
+intercept, a value of a two-value `Numeric` term is scanned only when the other
+value is `0` (so value `0` itself is not named, as no single coefficient moves
+its rows alone). `GaussianLS` and `GammaLS`
 have no reachable boundary and are never scanned for it.
 
 Censoring has the same failure. A level whose rows are all censored on the
@@ -1530,9 +1535,11 @@ predictor that moves every such bound probability one way: the location or
 mean of `GaussianLS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`,
 `TweedieLSS`, `NegativeBinomialLS` and the two-piece families, the scale of
 `LomaxLSS` and `LogLogisticLSS`, and both predictors of
-`GeneralizedParetoLSS`. A fit with censored rows scans every `Categorical`
-term and `CategoricalInteraction` on those predictors for such levels and
-cells, under the same `separation` policy. When every row is censored on the
+`GeneralizedParetoLSS`. A fit with censored rows scans the same terms (`Categorical`,
+`CategoricalInteraction`, `OrderedCategorical` `specials=` and two-value
+`Numeric` terms, with the same rule when there is no intercept) on those
+predictors for such levels, values and cells, under
+the same `separation` policy. When every row is censored on the
 same side, as with `censored=True` for all rows, the predictor's intercept has
 no finite estimate either, and the scan reports the predictor itself. The scale
 of `GaussianLS` and `LogNormalLS` is scanned only on its default floored log
@@ -1580,8 +1587,9 @@ The scan reads only what the data decide before the fit:
   censored claim's probability runs along either depends on the fitted
   location and on the other one.
 
-Ordered-categorical smooths and a normal or log-normal scale on a link other
-than its default are not scanned. On a sqrt or power link only the censoring
+The ordered levels of an `OrderedCategorical` smooth and a normal or log-normal
+scale on a link other than its default are not scanned. On a sqrt or power link
+only the censoring
 side that walks to an end the link reaches as its predictor runs off is
 scanned: right-censored rows under sqrt or a positive power, left-censored
 rows under a negative power. Predictors of a custom family on those links are

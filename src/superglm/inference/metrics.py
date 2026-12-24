@@ -2124,20 +2124,6 @@ class ModelMetrics:
         _ = self._active_info
         return self.__dict__.get("_intercept_centre")
 
-    def _current_intercept_determined(self) -> bool:
-        """Whether the summary's intercept row is determined (``intercept_determined``)."""
-        from superglm.inference._term_covariance import intercept_determined
-
-        active_groups = self._active_info[4]
-        return intercept_determined(
-            self._model._specs,
-            self._groups,
-            {group.name for group in active_groups},
-            self._current_intercept_centre,
-            self._current_coefficient_estimable,
-            self._current_contrast_estimable,
-        )
-
     @cached_property
     def _current_coefficient_estimable(self) -> NDArray:
         """Coefficient estimability under this diagnostic design and weights."""
@@ -2430,9 +2416,7 @@ class ModelMetrics:
             return {"se": np.sqrt(np.maximum(variance, 0.0))}
         # Each error the fit does not determine is NaN, as on the summary's rows.
         determines = Determinacy(
-            self._current_coefficient_estimable,
-            self._current_contrast_estimable,
-            self._current_intercept_determined,
+            self._current_coefficient_estimable, self._current_contrast_estimable
         )
         if isinstance(spec, _SplineBase) and population_curve_terms(
             name, self._model._interaction_specs
@@ -2527,8 +2511,10 @@ class ModelMetrics:
         wood_inference = _requires_wood_inference(self._model, active_groups)
         if wood_inference:
             R_a = self._active_R_factor
-        # a re-formed face covariance reads its EDF on the projected rows
-        if wood_inference or self._face_projection is not None:
+        # A retained fit covariance already pairs with the fit's EDF and may avoid
+        # materialising dense blocks (for example, a high-cardinality random effect);
+        # a re-formed face covariance reads its EDF on the projected rows.
+        if wood_inference or self._reads_retained_covariance or self._face_projection is not None:
             edf, edf1 = self._influence_edf
         uses_fitted_rank = self._working_weights_match_fit(W)
         selected_names = {group.name for group in active_groups}

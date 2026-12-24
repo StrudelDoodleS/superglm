@@ -369,12 +369,12 @@ def test_native_categorical_base_level_keeps_its_zero(centering_model):
     assert ti.log_relativity[base] == 0.0
 
 
-def test_pinned_level_also_stops_being_certain_under_mean_centering():
-    """A declared level with no training rows has a zero row of ``V`` too.
+def test_a_level_without_rows_has_no_error_and_leaves_the_others_theirs():
+    """A declared level with no training rows has a zero row of ``V``, as the base has.
 
-    Its coefficient is fixed at zero, so ``native`` gives it the base's exactly
-    zero error.  Under centering it is a deviation from an estimated mean, so it
-    picks up ``sqrt(p'Vp)`` like the base does -- and the map is a selection
+    Because no training rows determine the pinned level, its standard error is
+    blank under both native and mean centring. The base keeps zero native error
+    and picks up ``sqrt(p'Vp)`` under mean centring, and the map is a selection
     narrower than the level table, which is the shape the correction has to
     survive.
     """
@@ -397,12 +397,11 @@ def test_pinned_level_also_stops_being_certain_under_mean_centering():
     assert spec._pinned_levels == ["d"]
     native = model.term_inference("band", centering="native")
     mean = model.term_inference("band", centering="mean")
-    positions = {level: i for i, level in enumerate(native.levels)}
-    for level in (spec._base_level, "d"):
-        assert native.se_log_relativity[positions[level]] == 0.0
-        assert mean.se_log_relativity[positions[level]] > 0.0
+    assert native.levels == ["a", "b", "c", "d"] and spec._base_level == "a"
+    assert np.isnan(native.se_log_relativity[3]) and np.isnan(mean.se_log_relativity[3])
+    assert native.se_log_relativity[0] == 0.0
     np.testing.assert_allclose(
-        mean.se_log_relativity, _contrast_se(model, "band"), rtol=RTOL, atol=ATOL
+        mean.se_log_relativity[:3], _contrast_se(model, "band")[:3], rtol=RTOL, atol=ATOL
     )
 
 

@@ -859,10 +859,9 @@ def test_summary_gives_a_pinned_level_its_own_row_marked_pinned(pinned_level_mod
     pinned = rows[-1]
     assert pinned.level_fit == "pinned"
     assert pinned.coef == 0.0
-    assert pinned.is_reference
+    # Only the base level is marked as a reference; the pinned level shows no error and no ``ref``.
+    assert [row.is_reference for row in rows] == [True, False, False, False]
     assert pinned.se is None and pinned.p is None
-    # The pin marks the pinned level alone; the base row is a reference for a
-    # different reason and the fitted levels are not pinned at all.
     assert [row.level_fit for row in rows[:-1]] == [None, None, None]
 
 

@@ -310,7 +310,7 @@ def build_summary_level_display(
                     group=term_prefix,
                     coef=0.0,
                     active=True,
-                    is_reference=True,
+                    estimable=False,
                     level_group=group_ids.get(fitted, ""),
                     level_fit="pinned",
                 )

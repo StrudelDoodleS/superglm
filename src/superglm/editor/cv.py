@@ -54,6 +54,7 @@ from superglm.editor.diagnose import (
 from superglm.editor.display import FoldTermDisplay, fold_chart_display, is_edited
 from superglm.editor.errors import EditorClientError, EditorValueError, no_quote_message
 from superglm.editor.evaluation import EvaluationDataset, training_export_dataset
+from superglm.editor.interaction_view import sz_parts
 from superglm.editor.jobs import JobCancelledError
 from superglm.editor.lss.availability import session_refit_reason
 from superglm.editor.lss.validation import (
@@ -174,9 +175,10 @@ FINAL_COLUMN_MISSING = (
 FOLD_FAILED = "Run CV stopped at fold {fold} and kept no result. {reason}"
 FOLD_NOT_FITTED = "That fold could not be fitted or scored."
 FOLD_SEPARATED = (
-    "That fold's training rows hold a level or crossed cell with exposure but only boundary "
-    "responses, such as no claims, so its effect is infinite and the model refuses it "
-    "(separation='error'); group that level with a neighbour."
+    "That fold's training rows hold a categorical level or crossed cell whose responses are "
+    "all on a boundary (for example, every response 0), so its effect has no finite estimate "
+    "and the model refuses it (separation='error'); group an affected categorical level or "
+    "crossed cell with a neighbour, or fit the term as a RandomEffect."
 )
 FOLD_DIVERGED = (
     "That fold's fit stopped with fitted values at the response boundary, such as no claims, "
@@ -220,9 +222,11 @@ FINAL_NOT_FITTED = (
     "its family does not allow."
 )
 FINAL_SEPARATED = (
-    "Final fit could not fit the {rows} rows: a level or crossed cell there has exposure but "
-    "only boundary responses, such as no claims, so its effect is infinite and the model "
-    "refuses it (separation='error'); group that level with a neighbour, or leave those rows out."
+    "Final fit could not fit the {rows} rows: a categorical level or crossed cell there has "
+    "responses all on a boundary (for example, every response 0), so its effect has no finite "
+    "estimate and the model refuses it (separation='error'); group an affected categorical "
+    "level or crossed cell with a neighbour, fit the term as a RandomEffect, or leave those "
+    "rows out."
 )
 FINAL_DIVERGED = (
     "Final fit could not fit the {rows} rows: the fit stopped with fitted values at the "
@@ -655,6 +659,7 @@ def fold_log_curves(model, terms: Mapping[str, EditableTerm]) -> dict[str, NDArr
                 values = _score_levels(spec, points, beta)
             else:
                 values = np.asarray(spec.score(grid.points, beta), dtype=np.float64)
+                values = values + sum(sz_parts(reader, name, grid.points).values())
         except (KeyError, ValueError):
             continue
         if np.isnan(values).all():

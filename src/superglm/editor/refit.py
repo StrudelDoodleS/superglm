@@ -30,6 +30,10 @@ def fit_refit_model(
 ) -> str:
     """Fit a refit model with the same fit/fit_reml mode resolution everywhere.
 
+    When refitting with the source model's replay fit method, non-default fit
+    arguments from the source call are carried over (``fit_method.refit_arguments``),
+    excluding ``lambda2_init`` (which only seeds the search for the source's own
+    smoothing parameters); explicit ``fit_kwargs`` take precedence.
     A SuperLSS replays the fit its source was made with; ``fit_kwargs`` and
     ``method`` do not apply (``editor.lss.refit``).
     """
@@ -37,7 +41,11 @@ def fit_refit_model(
         refit_model._replay_fit(X, y, sample_weight, offset)
         return refit_model._fit_settings["method"]
     resolved_method = resolve_refit_method(source_model, method)
-    kwargs = dict(fit_kwargs or {})
+    replayed = {}
+    if resolved_method == fit_method.traits_of(source_model).refit_as:
+        replayed = fit_method.refit_arguments(source_model)
+        replayed.pop("lambda2_init", None)
+    kwargs = {**replayed, **(fit_kwargs or {})}
     if resolved_method == "fit_reml":
         refit_model.fit_reml(
             X,

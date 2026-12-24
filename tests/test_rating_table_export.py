@@ -1230,7 +1230,8 @@ _CONTINUOUS_KIND_CLAIMS = (
     # block ships seven columns, not nine, and a consumer told to divide by
     # ``to - from`` has no such column to divide by.
     "u = (x - lower) / (upper - lower)",
-    "worst row was mis-rated by 60%",
+    "a band for each number",
+    "13.5% out",
     "SEVEN columns rather than three",
     "both bounds back out of the interval key",
     "un-upgraded loader still reads it as a step function",
@@ -1248,12 +1249,13 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _fit_ppform_doc_model():
+def _fit_ppform_doc_model(age_step=1.0):
     """A spline beside a polynomial, on a covariate with few distinct values.
 
     Three documented facts need exactly this shape: the spline converts, the
     polynomial does not, and the 30 distinct ages sit far under the default
-    ``n_bins`` budget without that making the binned block exact.
+    ``n_bins`` budget; ``age_step=0.5`` introduces half-integer decimals so
+    decimal binning can be tested alongside whole-number banding.
     """
     rng = np.random.default_rng(21)
     n = 400
@@ -1264,6 +1266,7 @@ def _fit_ppform_doc_model():
         }
     )
     eta = -1.0 + 0.15 * np.sin(X["age"].to_numpy() / 8.0) + 0.05 * X["score"].to_numpy()
+    X["age"] *= age_step
     y = rng.poisson(np.exp(eta)).astype(float)
     model = SuperGLM(
         family="poisson",
@@ -1314,19 +1317,23 @@ def test_the_continuous_kind_documentation_states_what_the_payload_emits():
         "score": "continuous",
     }
 
-    # ``n_bins`` is a budget, and staying under it does not make the block
-    # exact today -- 30 distinct ages under a budget of 150 are still binned,
-    # into fewer rows than the covariate has values.
-    binned = build_rating_table_payload(model, X, y, n_bins=150)
-    age = next(block for block in binned.main_effects if block.name == "age")
-    assert age.kind == "continuous"
-    assert len(age.table) < X["age"].nunique()
+    # ``n_bins`` is a budget: 30 whole ages under it get one row each, a budget of
+    # 29 forces binning, and 30 ages with half-integer decimals bin into fewer rows.
+    def ages(model, X, n_bins):
+        payload = build_rating_table_payload(model, X, y, n_bins=n_bins)
+        return next(block for block in payload.main_effects if block.name == "age")
+
+    assert ages(model, X, 150).kind == "continuous"
+    assert len(ages(model, X, 150).table) == X["age"].nunique() == 30
+    assert len(ages(model, X, 29).table) < 30
+    halved, X_halved, _ = _fit_ppform_doc_model(age_step=0.5)
+    assert len(ages(halved, X_halved, 150).table) < X_halved["age"].nunique() == 30
 
     for function in _CONTINUOUS_KIND_ENTRY_POINTS.values():
         assert "``Polynomial`` terms stay binned" in _flat(function.__doc__ or "")
     payload_doc = _flat(build_rating_table_payload.__doc__ or "")
     assert "``n_bins`` is a BUDGET" in payload_doc
-    assert "fewer distinct values than that budget is still binned" in payload_doc
+    assert "with decimals is binned even when it has fewer distinct values" in payload_doc
 
 
 def test_the_unbounded_tails_survive_the_workbook_as_text(tmp_path):
@@ -1386,7 +1393,8 @@ def test_the_unbounded_tails_survive_the_workbook_as_text(tmp_path):
         "both bounds back out of the interval key",
         "content digest",
         "`Polynomial` terms stay binned",
-        "mis-rated by 60%",
+        "30 distinct ages export as 30 rows",
+        "13.5% out",
         "`Constraint.postfit`",
         "allow_unbounded_extrapolation=True",
     ):

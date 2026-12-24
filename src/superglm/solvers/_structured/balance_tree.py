@@ -1902,7 +1902,8 @@ class SumToZeroTreeFactor:
         )
         if omega >= 0.25:
             omega = float("inf")
-        second = (2.0 * eta + math.sqrt(omega) * (r + 2.0 * eta)) ** 2
+        reach = r + 2.0 * eta  # Zero for an empty column, whose rounding error is zero too.
+        second = (2.0 * eta + np.where(reach > 0.0, math.sqrt(omega), 0.0) * reach) ** 2
         # t is free; it minimises the Jacobi-scaled sum over columns resolved
         # above their rounding. Exact-null columns (Schur diagonal within
         # 4 eta (r + eta) of zero) are excluded. A second majorant also excludes
@@ -2451,7 +2452,9 @@ class SumToZeroTreeFactor:
     def _verified_data_estimable(self) -> NDArray:
         """Data estimability on this (unpenalized) tree (``_verified_data_null``)."""
         null, _ = self._verified_data_null()
-        return np.linalg.norm(null, axis=1) <= SHARED_RANK_POLICY.factor_rcond
+        estimable = np.linalg.norm(null, axis=1) <= SHARED_RANK_POLICY.factor_rcond
+        estimable[self.small_indices[1:]] &= np.diag(self.penalized.A) > 0.0
+        return estimable
 
     def _verified_data_null(self) -> tuple[NDArray, NDArray]:
         """This (unpenalized) tree's certified nulls, confirmed on the rows, and their scale.
@@ -2466,7 +2469,10 @@ class SumToZeroTreeFactor:
         (``geometry._coefficient_estimable_from_null_basis``).
         """
         width = self.shape[0]
-        N_x = self._null_x
+        # Drop border columns with no data: each is its own null direction with zero
+        # scale, and rounding there would otherwise leak into other columns.
+        empty = self._border_x[np.diag(self.penalized.A) == 0.0]
+        N_x = self._null_x[:, ~np.any(self._null_x[empty], axis=0)]
         t = N_x.shape[1]
         if not t:
             return np.zeros((width, 0)), np.ones(width)

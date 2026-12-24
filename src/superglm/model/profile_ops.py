@@ -317,6 +317,7 @@ def _publish_profiled_family(
     only afterwards, and the model changes in the single install at the end.
     Returns what ``synchronize`` returns, allocated before that install.
     """
+    from superglm.model import fit_method
     from superglm.model.fit_workspace import FitWorkspace
 
     final_workspace = FitWorkspace.start(
@@ -342,10 +343,8 @@ def _publish_profiled_family(
         raise _publication_mode_failure(
             exc, parameter=parameter, value=float(value), decoupled=decoupled
         ) from exc
-    if precision:
-        from superglm.model import fit_method
-
-        fit_method.annotate(final_model, initial_precision=precision)
+    budget = {} if max_reml_iter is None else {"max_reml_iter": max_reml_iter}
+    fit_method.annotate(final_model, initial_precision=precision or None, arguments=budget)
     published = synchronize(final_model)
     _install_refit(model, final_workspace, family)
     from superglm.model import fit_ops

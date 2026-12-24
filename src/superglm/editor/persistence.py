@@ -427,22 +427,18 @@ def load_session(session_cls, path: str | Path, *, model):
         for name, labels in payload.get("level_orders", {}).items()
     }
     session._reapply_level_orders()
+    levels: dict[str, float] = {}
     for term_payload in term_payloads:
         term = session.terms[term_payload["name"]]
-        validate_loaded_term(term, term_payload)
-        term.edited_log_effect = np.asarray(term_payload["edited_log_effect"], dtype=np.float64)
+        level = levels[term.name] = validate_loaded_term(term, term_payload)
+        edited = np.asarray(term_payload["edited_log_effect"], dtype=np.float64)
+        term.edited_log_effect = edited + level
         if term_payload.get("weights") is not None:
             term.weights = np.asarray(term_payload["weights"], dtype=np.float64)
-        if term_payload.get("ci_lower_log_effect") is not None:
-            term.ci_lower_log_effect = np.asarray(
-                term_payload["ci_lower_log_effect"],
-                dtype=np.float64,
-            )
-        if term_payload.get("ci_upper_log_effect") is not None:
-            term.ci_upper_log_effect = np.asarray(
-                term_payload["ci_upper_log_effect"],
-                dtype=np.float64,
-            )
+        for band in ("ci_lower_log_effect", "ci_upper_log_effect"):
+            # A baseline-shifted curve keeps the freshly computed model band rather than the saved one.
+            if level == 0.0 and term_payload.get(band) is not None:
+                setattr(term, band, np.asarray(term_payload[band], dtype=np.float64))
 
     selection = payload.get("selection", {})
     for name, indices in selection.items():
@@ -450,7 +446,10 @@ def load_session(session_cls, path: str | Path, *, model):
             session.select_indices(name, indices)
 
     session._timeline.load_history(
-        [record_from_payload(record) for record in payload.get("history", [])]
+        [
+            record_from_payload(record, levels.get(record["term"], 0.0))
+            for record in payload.get("history", [])
+        ]
     )
     left_out = [str(change) for change in payload.get("left_out", [])]
     if left_out:

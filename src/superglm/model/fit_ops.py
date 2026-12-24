@@ -3342,8 +3342,14 @@ def fit(
     record_diagnostics=False,
     compare_free_levels=False,
     progress_callback=None,
+    arguments=None,
 ):
-    """Fit through an attempt-local workspace and publish one complete state."""
+    """Fit through an attempt-local workspace and publish one complete state.
+
+    ``arguments`` records caller fit arguments that differed from their defaults.
+    """
+    from superglm.model import fit_method
+
     _validate_pirls_iteration_limit(max_iter)
     X_ref = X
     y_ref = y
@@ -3374,10 +3380,7 @@ def fit(
             record_diagnostics=record_diagnostics,
             published=published,
         )
-    if precision:
-        from superglm.model import fit_method
-
-        fit_method.annotate(workspace.model, initial_precision=precision)
+    fit_method.annotate(workspace.model, initial_precision=precision or None, arguments=arguments)
     if compare_free_levels is not False:
         workspace.model._free_levels_model = fit_free_levels(
             workspace.model,
@@ -3390,6 +3393,7 @@ def fit(
                 max_iter=max_iter,
                 convergence=convergence,
                 record_diagnostics=record_diagnostics,
+                arguments=arguments,
             ),
             progress_callback,
         )
@@ -3744,8 +3748,13 @@ def fit_reml(
     w_correction_order=1,
     compare_free_levels=False,
     progress_callback=None,
+    arguments=None,
 ):
-    """Fit REML in a private workspace and atomically publish success."""
+    """Fit REML in a private workspace and atomically publish success.
+
+    ``arguments`` is recorded on the fit metadata as in ``fit``.
+    """
+    from superglm.model import fit_method
     from superglm.reml.w_derivatives import validate_w_correction_order
 
     _validate_pirls_iteration_limit(max_pirls_iter)
@@ -3835,10 +3844,7 @@ def fit_reml(
         if not durable_retain:
             workspace.model._retain_fit_state = False
             _maybe_release_fit_state(workspace.model)
-    if precision:
-        from superglm.model import fit_method
-
-        fit_method.annotate(workspace.model, initial_precision=precision)
+    fit_method.annotate(workspace.model, initial_precision=precision or None, arguments=arguments)
     _disclose_data_rank_route(workspace.model)
     if compare_free_levels is not False:
         workspace.model._free_levels_model = fit_free_levels(
@@ -3856,6 +3862,7 @@ def fit_reml(
                 interaction_mode=interaction_mode,
                 verbose=verbose,
                 w_correction_order=w_correction_order,
+                arguments=arguments,
             ),
             progress_callback,
         )

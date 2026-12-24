@@ -53,9 +53,11 @@ from superglm.distributional.prediction_design import (
     _score_feature,
     _score_interaction,
     _term_indices,
+    check_numbers,
     group_level_values,
     interaction_parent_columns,
     label_columns,
+    require_columns,
     warn_population_levels,
 )
 from superglm.distributional.predictor import (
@@ -695,23 +697,7 @@ class DenseDistributionalModel:
         frame = as_eager_frame(X)
         predictor_names = tuple(predictor.name for predictor in self.compiled_predictors)
         resolved_offsets = _prediction_offsets(offsets, predictor_names, len(frame))
-        required_columns = tuple(
-            dict.fromkeys(
-                name
-                for predictor in self.compiled_predictors
-                for name in (
-                    *predictor.compiled.feature_order,
-                    *(
-                        parent
-                        for interaction_name in predictor.compiled.interaction_order
-                        for parent in predictor.compiled.interaction_specs[
-                            interaction_name
-                        ].parent_names
-                    ),
-                )
-            )
-        )
-        frame.require_columns(required_columns)
+        require_columns(frame, self.compiled_predictors)
         named: list[str] = []
         if len(frame) >= POOLED_PREDICTION_ROWS:
             eta = _predict_eta_pooled(
@@ -1317,6 +1303,7 @@ def _fit_once(
             curves_read = separation_boundaries, scanned
             if bound_rows is not None:
                 curves_read = curve_scan(family, bound_rows, links, *curves_read)
+        check_numbers(retained_frame, ((p.features, p.interaction_specs) for p in templates))
         compiled = compile_predictors(
             retained_frame,
             resolved_weights,
@@ -1336,6 +1323,7 @@ def _fit_once(
     if separation_boundaries is not None:
         findings = scan_predictor_separation(
             compiled,
+            retained_frame,
             retained_y,
             resolved_weights.values,
             boundaries=separation_boundaries,

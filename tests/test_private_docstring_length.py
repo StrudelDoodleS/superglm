@@ -38,7 +38,6 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
     "editor/free_levels.py::_on_binding_face": (17, PR571),
     "export/rating_tables.py::_continuous_ppform_block": (67, PR571),
     "export/rating_tables.py::_emitted_relativities": (16, PR571),
-    "export/rating_tables.py::_format_interval": (14, PR571),
     "export/rating_tables.py::_impact_sweep": (15, PR571),
     "export/rating_tables.py::_offset_per_unit_block": (19, PR571),
     "export/rating_tables.py::_offset_per_unit_block_from_multiplier": (18, PR571),

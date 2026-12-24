@@ -208,18 +208,23 @@ def test_tabmat_is_not_a_runtime_dependency_and_never_imported_on_fit_or_unpickl
 
 @pytest.mark.pins_behaviour
 def test_scoring_a_saved_healthy_lss_needs_no_scalar_model_code(tmp_path):
-    """Pin the cold scoring boundary when neither prediction API has a separation to disclose."""
+    """Pin the cold scoring boundary when neither prediction API has a separation to disclose.
+
+    Also pins that finite numeric columns are checked without importing scalar
+    model code.
+    """
     import numpy as np
     import pandas as pd
 
-    from superglm import SuperLSS, cat
+    from superglm import Numeric, SuperLSS, cat, term
     from superglm.distributional import NegativeBinomialLS
 
     rng = np.random.default_rng(1)
-    X = pd.DataFrame({"lev": rng.choice(["A", "B", "C"], 400)})
+    X = pd.DataFrame({"lev": rng.choice(["A", "B", "C"], 400), "age": rng.integers(18, 90, 400)})
     y = rng.poisson(0.5 + 0.5 * (X["lev"] == "B"))
     family = NegativeBinomialLS()
-    model = SuperLSS(family, family.mean(cat("lev")), family.theta()).fit(X, y)
+    mean = family.mean(cat("lev"), term("age", Numeric()))
+    model = SuperLSS(family, mean, family.theta()).fit(X, y)
     path = tmp_path / "healthy.pkl"
     path.write_bytes(pickle.dumps(model))
     watched = ("superglm.model", "superglm.model.separated_levels")
@@ -228,7 +233,7 @@ def test_scoring_a_saved_healthy_lss_needs_no_scalar_model_code(tmp_path):
             "import pickle, pandas as pd\n"
             "from pathlib import Path\n"
             f"model = pickle.loads(Path({str(path)!r}).read_bytes())\n"
-            f"model.{method}(pd.DataFrame({{'lev': ['A', 'B']}}))"
+            f"model.{method}(pd.DataFrame({{'lev': ['A', 'B'], 'age': [30, 41]}}))"
         )
         assert _loaded_after(code, watched) == [], method
 

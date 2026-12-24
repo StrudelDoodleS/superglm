@@ -814,6 +814,7 @@ def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
         model._feature_order,
         model._specs,
         model._groups,
+        model._interaction_specs,
     )
     rows = [_CoefRow(name="Intercept", coef=intercept)]
     group_edf = getattr(model, "_group_edf", None)

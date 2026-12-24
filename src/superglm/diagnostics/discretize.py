@@ -228,7 +228,22 @@ def _winsorized_edges(x: NDArray, sample_weight: NDArray, n_bins: int) -> NDArra
 
 
 def _compute_edges(x: NDArray, sample_weight: NDArray, n_bins: int, strategy: str) -> NDArray:
-    """Dispatch to the appropriate binning strategy."""
+    """Return ascending rating-band edges for ``x`` under ``strategy``.
+
+    Under ``"exposure_quantile"`` and ``"winsorized"``, positive-weight whole
+    numbers with at most ``n_bins`` distinct values get one band each; repeating
+    the largest value closes the final band on it.
+    """
+    if strategy in ("exposure_quantile", "winsorized"):
+        held = x[sample_weight > 0.0]
+        # Round-tripped offsets such as exp(log(3)) or exp(log(5)) can sit one ULP
+        # either side of an integer; include both in the band.
+        whole = np.rint(held)
+        if (
+            np.allclose(held, whole, rtol=1e-12, atol=0.0)
+            and len(values := np.unique(np.minimum(held, whole))) <= n_bins
+        ):
+            return np.append(values, max(held.max(), whole.max()))
     if strategy == "exposure_quantile":
         return _weighted_quantile_edges(x, sample_weight, n_bins)
     elif strategy == "uniform":
@@ -292,11 +307,11 @@ def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
     for before, inside in zip(ends.before[::-1], ends.inside[::-1], strict=True):
         if inside <= edges[0]:
             edges = np.concatenate([[before, inside], edges[1:]])
-    for past in ends.past:
-        if past >= edges[-1]:
-            edges = np.concatenate([edges[:-1], [past, past]])
+    if ends.past.size and ends.past[-1] > edges[-1]:
+        edges = np.append(edges[:-1], ends.past[-1])
     cuts = np.union1d(ends.inside, ends.past)
-    cuts = cuts[(cuts > edges[0]) & (cuts < edges[-1])]
+    # Keep a stretch end at the largest value so that value gets its own band.
+    cuts = cuts[(cuts > edges[0]) & (cuts <= edges[-1])]
     return np.append(np.union1d(edges[:-1], cuts), edges[-1]) if cuts.size else edges
 
 
@@ -1317,7 +1332,9 @@ def discretization_impact(
         ``"winsorized"``, or ``"exact"``. ``"exposure_quantile"`` places edges
         at equal geometry-weight mass; ``"uniform"`` uses equal-width bins;
         ``"winsorized"`` uses geometry-weight quantiles on the interior
-        ``[p5, p95]`` with dedicated tail bins; ``"exact"`` chooses the fewest
+        ``[p5, p95]`` with dedicated tail bins (under either of these two
+        strategies, a whole-number column with at most ``n_bins`` distinct
+        values gets one band for each value); ``"exact"`` chooses the fewest
         bands that keep every positive-weight observed value's band average in
         ``X`` within ``min(band_se * SE, log(1 + band_max_error))`` of the curve
         (not unobserved values between them, where the curve can bend), then the

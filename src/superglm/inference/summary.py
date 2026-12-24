@@ -586,6 +586,16 @@ class ModelSummary:
     - ``print(summary)`` — ASCII table for terminals
     - Jupyter ``_repr_html_`` — HTML table for notebooks
     - ``summary['fit']`` — dict access (backward compat)
+    - ``summary['intercept']`` — reported intercept as printed: on a log link,
+      ``exp(summary['intercept'])`` is the base that pairs with ``relativities()``
+      and reported curves (giving ``predict`` for curves, lines, factors and
+      numbers, leaving out a known level's own ``sz`` or ``fs`` curve in
+      ``factor_smooth(name).curves['effect']``, surfaces and offsets). Differs
+      from ``result.intercept`` beside an ``OrderedCategorical`` with a spline or
+      polynomial basis, and beside a ``FactorSmooth(basis="sz")`` when some level
+      cannot be estimated on its own (too few distinct values, no weight, every
+      response 0, or all positive responses at one value, whatever its row count).
+      Returned as a scalar, not a section in ``items()`` or ``to_dict()``.
     - ``'fit' in summary`` — membership test (backward compat)
     - ``summary.to_dict()`` — full dict
 
@@ -652,10 +662,10 @@ class ModelSummary:
         return self._data
 
     def __contains__(self, key: str) -> bool:
-        return key in self._data
+        return key == "intercept" or key in self._data
 
     def __getitem__(self, key: str) -> Any:
-        return self._data[key]
+        return self._coef_rows[0].coef if key == "intercept" else self._data[key]
 
     def items(self):
         """Return ``(key, value)`` pairs from the underlying summary dictionary."""

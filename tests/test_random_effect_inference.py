@@ -10,7 +10,7 @@ import pytest
 import scipy.optimize
 
 import superglm.model.state_ops as state_ops
-from superglm import LambdaPolicy, Numeric, RandomEffect, Spline, SuperGLM
+from superglm import FactorSmooth, LambdaPolicy, Numeric, RandomEffect, Spline, SuperGLM
 from superglm.distributions import _VARIANCE_FLOOR, Binomial, Gamma, Gaussian, clip_mu
 from superglm.inference.covariance import (
     StructuredCovarianceAccessor,
@@ -24,6 +24,7 @@ from superglm.links import IdentityLink, LogitLink, LogLink, stabilize_eta
 from superglm.solvers._structured.state import (
     StructuredLinearSystemState,
 )
+from tests._traced_memory import own_traced_peak
 
 
 def _fit_pair(
@@ -328,6 +329,60 @@ def test_structured_summary_uses_selected_covariance_only(monkeypatch):
     summary = structured.summary()
     assert summary["fit"]["n_obs"] > 0
     assert np.isfinite(structured.metrics(X, y).coefficient_se["x"][0])
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("line", [False, True])
+def test_metrics_summary_of_many_levels_gives_the_dense_numbers(line: bool, discrete: bool):
+    """metrics().summary() reports the dense EDF and slope errors for a 300-level random effect without materialising a dense block.
+
+    If this fails, calling ``metrics().summary()`` on a high-cardinality random
+    effect raises a dense-block refusal error or drifts from the dense reference.
+    """
+    rng = np.random.default_rng(1)
+    codes = np.repeat(np.arange(300), 4)
+    x = rng.normal(size=len(codes))
+    y = rng.poisson(np.exp(0.2 + 0.1 * x + rng.normal(0.0, 0.5, 300)[codes])).astype(float)
+    X = pd.DataFrame({"broker": [f"b{code}" for code in codes], "x": x})
+    features = {"broker": RandomEffect(), **({"x": Numeric()} if line else {})}
+    model = SuperGLM(family="poisson", features=features, discrete=discrete).fit_reml(X, y)
+
+    design = np.column_stack([np.eye(300)[codes], x])[:, : 300 + line]
+    mu = model.predict(X)
+    centred = design - mu @ design / mu.sum()
+    gram = centred.T @ (mu[:, None] * centred)
+    penalty = np.repeat([model._reml_lambdas["broker"], 0.0], [300, line])
+    covariance = np.linalg.inv(gram + np.diag(penalty))
+    rows = {row.name: row for row in model.metrics(X, y).summary()._coef_rows}
+
+    edf = np.trace((covariance @ gram)[:300, :300])
+    assert rows["broker"].edf == pytest.approx(edf, rel=1e-9)
+    if line:
+        assert rows["x"].se == pytest.approx(np.sqrt(covariance[-1, -1]), rel=1e-9)
+
+
+@pytest.mark.parametrize("term", ["random_effect", "fs"])
+def test_metrics_summary_of_3000_coefficients_forms_no_matrix_of_them(term: str):
+    """metrics().summary() stays well below dense covariance memory on 3,000 structured coefficients."""
+    rng = np.random.default_rng(2)
+    n_levels = 3000 if term == "random_effect" else 500
+    codes = np.repeat(np.arange(n_levels), 6000 // n_levels)
+    X = pd.DataFrame({"g": [f"g{code}" for code in codes], "x": rng.uniform(size=len(codes))})
+    y = rng.normal(size=len(codes)) + rng.normal(size=n_levels)[codes]
+    if term == "random_effect":
+        model = SuperGLM(family="gaussian", features={"g": RandomEffect()})
+    else:
+        model = SuperGLM(
+            family="gaussian", features={}, interactions=[FactorSmooth("x", group="g", k=6)]
+        )
+    model.fit_reml(X, y, max_reml_iter=2)
+    assert len(model.result.beta) == 3000
+
+    peak, summary = own_traced_peak(lambda: model.metrics(X, y).summary())
+    row = next(row for row in summary._coef_rows if row.structured_kind is not None)
+    assert row.edf == model.summary()._coef_rows[1].edf > 1.0
+    # A dense 3,000 x 3,000 float64 matrix takes 72 MB.
+    assert peak < 3000**2 * 8 / 4
 
 
 def test_structured_metrics_recompute_covariance_for_new_evaluation_weights():

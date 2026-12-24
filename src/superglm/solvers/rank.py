@@ -873,6 +873,9 @@ def shared_function_estimable(
     null: NDArray, marked: NDArray, shared: SharedDirections, scale: NDArray
 ) -> bool:
     """Can every data null split into an internal direction and a transfer on the shared span?"""
+    outside = null[~marked]
+    if np.linalg.norm(outside) <= SHARED_RANK_POLICY.factor_rcond:
+        return True  # Every null direction lies inside the marked block.
     inside = null[marked]
     if sp.issparse(shared):
         # Each level (and each free main axis) has disjoint support. Normalize its
@@ -884,32 +887,26 @@ def shared_function_estimable(
             norms = np.hypot.reduceat(basis.data, basis.indptr[:-1])
             basis.data /= np.repeat(norms, np.diff(basis.indptr))
             inside = inside - basis @ (basis.T @ inside)
-        return _null_directions_decompose(inside, null[~marked])
+        return _null_directions_decompose(inside, outside)
     directions = np.asarray(shared)[marked] * scale[marked, None]
     if directions.size:
         left, singular, _ = np.linalg.svd(directions, full_matrices=False)
         cutoff = singular[0] * np.finfo(float).eps * max(directions.shape)
         basis = left[:, singular > cutoff]
         inside = inside - basis @ (basis.T @ inside)
-    return _null_directions_decompose(inside, null[~marked])
+    return _null_directions_decompose(inside, outside)
 
 
 def _null_directions_decompose(shape: NDArray, outside: NDArray) -> bool:
     """Whether each null direction splits into one on ``~outside`` and one on ``~shape``."""
     rcond = SHARED_RANK_POLICY.factor_rcond
     nullity = shape.shape[1]
-    if nullity == 0:
-        return True
     _, sv_shape, vt_shape = (
         np.linalg.svd(shape, full_matrices=shape.shape[0] < nullity)
         if shape.shape[0]
         else (None, np.zeros(0), np.eye(nullity))
     )
-    _, sv_out, vt_out = (
-        np.linalg.svd(outside, full_matrices=outside.shape[0] < nullity)
-        if outside.shape[0]
-        else (None, np.zeros(0), np.eye(nullity))
-    )
+    _, sv_out, vt_out = np.linalg.svd(outside, full_matrices=outside.shape[0] < nullity)
     ker_shape = vt_shape[int(np.count_nonzero(sv_shape > rcond)) :].T
     ker_out = vt_out[int(np.count_nonzero(sv_out > rcond)) :].T
     if ker_shape.shape[1] + ker_out.shape[1] < nullity:

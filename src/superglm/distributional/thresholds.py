@@ -36,12 +36,12 @@ from superglm.distributional.prediction_design import DesignRows, map_design_blo
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.splice import Splice, _aligned, _split_offsets
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
+from superglm.distributional.terms import _identified
 from superglm.distributional.weights import (
     LikelihoodWeightError,
     WeightContract,
     _weight_values,
 )
-from superglm.solvers._structured.arrow import kept
 
 __all__ = [
     "MeanExcessFigure",
@@ -703,17 +703,6 @@ def _book_mean_shape(fitted: Any, state: Any, book: _Book) -> tuple[float, NDArr
     # a mean lies between its smallest and largest term, which rounding must not undo at a wall
     mean = min(max(mean, min(part[2] for part in parts)), max(part[3] for part in parts))
     return float(mean), np.sum([part[1] for part in parts], axis=0)
-
-
-def _identified(result: Any, block: slice, gradient: NDArray) -> bool:
-    """Whether the fit's own rank decision identifies the functional ``gradient`` of ``block``."""
-    contrast = np.zeros(len(result.coefficients))
-    contrast[block] = gradient
-    face = result.coefficient_face
-    if face is None:
-        return bool(kept(result, "terminal_rank").is_estimable(contrast))
-    reduced = kept(result, "terminal_reduced_rank")
-    return bool(reduced.is_estimable(kept(face, "null_basis").T @ contrast))
 
 
 def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) -> dict[str, Any]:

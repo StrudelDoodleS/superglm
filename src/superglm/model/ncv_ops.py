@@ -161,11 +161,13 @@ def fit_ncv(
     pirls_tol=None,
     max_pirls_iter=None,
     lambda2_init=None,
+    arguments=None,
 ):
     """Fit by neighbourhood cross-validation in a private workspace and publish on success.
 
     A control left as None takes its default: the search's own for ``ncv_tol`` and
     ``max_ncv_iter``, the model's constructor ``tol`` and ``max_iter`` for the coefficient fits.
+    ``arguments`` is recorded on the fit metadata as in ``fit_ops.fit``.
     """
     tol = DEFAULT_NCV_TOL if ncv_tol is None else ncv_tol
     max_iter = DEFAULT_MAX_NCV_ITER if max_ncv_iter is None else max_ncv_iter
@@ -201,8 +203,7 @@ def fit_ncv(
             lambda2_init=lambda2_init,
             published=published,
         )
-    if precision:
-        fit_method.annotate(workspace.model, initial_precision=precision)
+    fit_method.annotate(workspace.model, initial_precision=precision or None, arguments=arguments)
     candidate = capture_fit_state(workspace, model, revision=model._fit_revision + 1)
     _install_fit_state(model, candidate)
     warn_published_ncv(model)

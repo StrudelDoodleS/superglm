@@ -22,7 +22,7 @@ from superglm.inference._term_model_ops import (
 from superglm.inference._term_ops import (
     term_inference as _term_inference,
 )
-from superglm.model.fit_state import fitted_lambda2, fitted_penalty, given_weights
+from superglm.model.fit_state import fitted_lambda2, given_weights
 
 _EDITOR_STALE_INFERENCE_MESSAGE = (
     "Editor coefficient edits make fitted standard errors and confidence "
@@ -101,22 +101,18 @@ def _default_determinacy(model, names):
     The mask is read without the rest of the fit's inference record
     (``fit_coefficient_mask``); the decider forms that record on the first contrast the
     mask leaves open (``fit_contrast_estimable``), and gives the same rule over data alone
-    to a result that keeps it (``fit_data_contrast_estimable``).  The summary intercept's
-    decision (``intercept_determined``) is read on request, on the summary's selection.
+    to a result that keeps it (``fit_data_contrast_estimable``).
     """
     from superglm.inference._term_covariance import (
         Determinacy,
         FitRule,
-        intercept_determined,
         reads_determinacy,
     )
     from superglm.model.state_ops import (
         fit_coefficient_mask,
         fit_contrast_estimable,
         fit_data_contrast_estimable,
-        fit_intercept_centre,
     )
-    from superglm.solvers.rank import selected_group_name_set
 
     if not any(reads_determinacy(model._specs.get(name)) for name in names):
         return None
@@ -126,16 +122,7 @@ def _default_determinacy(model, names):
         return decider is not None and bool(decider(*args, **kwargs))
 
     rule = FitRule(decide, partial(fit_data_contrast_estimable, model))
-    mask = fit_coefficient_mask(model)
-
-    def intercept() -> bool:
-        inference = model._fit_inference_info
-        centre = None if np.all(mask) else fit_intercept_centre(model, inference)
-        penalty = fitted_penalty(model)
-        selected = selected_group_name_set(model.result, model._groups, penalty=penalty)
-        return intercept_determined(model._specs, model._groups, selected, centre, mask, rule)
-
-    return Determinacy(mask, rule, intercept)
+    return Determinacy(fit_coefficient_mask(model), rule)
 
 
 _ALIASED_INFERENCE_MESSAGE = (

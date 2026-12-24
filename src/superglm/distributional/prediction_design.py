@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -484,6 +484,46 @@ ROW_INDEPENDENT_TERMS = (
 )
 
 
+def check_numbers(
+    frame: EagerFrame, predictors: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]
+) -> None:
+    """Raise ``ValueError`` if any column read as numeric by a built-in term has non-finite values.
+
+    Uses ``SuperGLM``'s column validator (``validate_x_columns``) so the error
+    names the offending column before a spline or curve could clamp an infinite
+    value to its boundary. ``predictors`` yields ``(features, interactions)``
+    pairs; label-based terms and user-defined term classes validate their own
+    columns.
+    """
+    names: list[str] = []
+    for features, interactions in predictors:
+        names += [name for name, spec in features.items() if type(spec) in ROW_INDEPENDENT_TERMS]
+        names += [
+            spec.variable
+            for spec in interactions.values()
+            if type(spec) is FactorSmooth
+            and not isinstance(features.get(spec.variable), OrderedCategorical)
+        ]
+    for name in dict.fromkeys(names):
+        if name in frame._finite_columns:
+            continue
+        values = frame.column_array(name)
+        if values.dtype.kind not in "biuf" or not np.isfinite(values).all():
+            # Lazy import so scoring numeric-dtype finite rows does not import ``superglm.model``.
+            from superglm.model.input_validation import validate_x_columns
+
+            validate_x_columns(frame, [name], numbers=True)
+        frame._finite_columns.add(name)
+
+
+def require_columns(frame: EagerFrame, predictors: Sequence[CompiledPredictor]) -> tuple[str, ...]:
+    """Return required column names after checking that none is missing and numeric columns are finite."""
+    names = _required_columns(predictors)
+    frame.require_columns(names)
+    check_numbers(frame, ((p.compiled.specs, p.compiled.interaction_specs) for p in predictors))
+    return names
+
+
 def _label_column(spec: Any, column: NDArray) -> NDArray[np.intp]:
     """The design column of each row's level (``-1`` for none), after the spec's own checks."""
     if type(spec) is Categorical:
@@ -770,8 +810,7 @@ def map_design_blocks(
     """
     predictors = _validated_predictors(compiled_predictors, layout)
     frame = as_eager_frame(X)
-    names = _required_columns(predictors)
-    frame.require_columns(names)
+    names = require_columns(frame, predictors)
     columns: dict[Any, NDArray] = {name: frame.column_array(name) for name in names}
     first, last = int(start), len(frame) if stop is None else int(stop)
     if not 0 <= first <= last <= len(frame):
@@ -823,13 +862,11 @@ def build_predictor_design(
     """
     frame = as_eager_frame(X)
     predictors = (predictor,)
-    frame.require_columns(_required_columns(predictors))
+    names = require_columns(frame, predictors)
     if not len(frame):
         width = state.coefficient_slice.stop - state.coefficient_slice.start
         return DesignRows(np.zeros((0, width)), np.arange(width), (), width)
-    columns: dict[Any, NDArray] = {
-        name: frame.column_array(name) for name in _required_columns(predictors)
-    }
+    columns: dict[Any, NDArray] = {name: frame.column_array(name) for name in names}
     return _predictor_rows(
         predictor,
         state,
@@ -874,10 +911,8 @@ def build_joint_prediction_design(
     """
     predictors = _validated_predictors(compiled_predictors, layout)
     frame = as_eager_frame(X)
-    frame.require_columns(_required_columns(predictors))
-    columns: dict[Any, NDArray] = {
-        name: frame.column_array(name) for name in _required_columns(predictors)
-    }
+    names = require_columns(frame, predictors)
+    columns: dict[Any, NDArray] = {name: frame.column_array(name) for name in names}
     labels = label_columns(frame, predictors)
     folded = _group_term_constants(predictors)
     rows = slice(0, len(frame))

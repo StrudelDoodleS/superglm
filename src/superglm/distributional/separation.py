@@ -4,7 +4,8 @@ Reuses the scalar path's exact indicator-block scan
 (:mod:`superglm.diagnostics.separation`) once per predictor, on the terms
 each compiled predictor recorded while its ``Categorical`` specs learned
 their levels, using the response boundaries the family declares for that
-predictor.
+predictor, along with the other main-effect levels carrying their own
+coefficients: ``OrderedCategorical`` specials and two-value numeric columns.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import CompiledPredictorDesign
 from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
+    UNITS,
     SeparatedCurve,
     SeparatedLevels,
     SeparatedTerm,
@@ -37,6 +39,7 @@ from superglm.diagnostics.separation import (
     level_lines,
     scan_categorical_term,
     scan_interaction_term,
+    scan_levels,
 )
 from superglm.distributional.family import (
     CensoredSeparationFamily,
@@ -49,7 +52,11 @@ from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, R
 from superglm.distributional.predictor import CompiledPredictor
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import CategoricalInteraction, driven_curves
-from superglm.features.ordered_categorical import resolve_interaction_parent_of
+from superglm.features.numeric import Numeric
+from superglm.features.ordered_categorical import (
+    OrderedCategorical,
+    resolve_interaction_parent_of,
+)
 from superglm.links import (
     CauchitLink,
     CloglogLink,
@@ -134,8 +141,47 @@ def curve_scan(
     return read, np.where(right, np.inf, response)
 
 
+def _scan_other_levels(
+    design: CompiledPredictorDesign,
+    name: str,
+    frame: EagerFrame,
+    response: NDArray,
+    weights: NDArray,
+    boundaries: tuple[str, ...],
+    *,
+    intercept: bool,
+) -> list[SeparatedTerm]:
+    """Return separated findings for non-``Categorical`` main effects with own coefficients:
+    ``OrderedCategorical`` specials and two-value ``Numeric`` columns."""
+    spec = design.specs[name]
+    if isinstance(spec, OrderedCategorical):
+        for group, matrix in zip(design.groups, design.design.group_matrices, strict=True):
+            if group.feature_name == name and group.subgroup_type == "special":
+                specials = [spec._special_display[j] for j in spec._active_special_cols]
+                places = cast(Any, matrix).codes
+                codes = np.where(places < len(specials), places, -1)
+                return scan_levels(
+                    name, specials, codes, response, weights, boundaries, kind="specials"
+                )
+    if isinstance(spec, Numeric) and boundaries:
+        column = frame.column_array(name)
+        x = np.asarray(column, dtype=np.float64).ravel()
+        ends = x.min(), x.max()
+        if ends[0] < ends[1] and np.all((x == ends[0]) | (x == ends[1])):
+            shown = column if column.dtype.kind in "biuf" else x
+            values = shown[[np.argmax(x == end) for end in ends]].tolist()
+            # Without an intercept, one value's rows can move alone only when the other value is 0.
+            bounded = [] if intercept else [v for v, other in zip(values, ends[::-1]) if other]
+            codes = (x == ends[1]).astype(np.intp)
+            return scan_levels(
+                name, values, codes, response, weights, boundaries, bounded=bounded, kind="values"
+            )
+    return []
+
+
 def scan_predictor_separation(
     compiled: Sequence[CompiledPredictor],
+    frame: EagerFrame,
     y: NDArray,
     weights: NDArray,
     *,
@@ -146,6 +192,8 @@ def scan_predictor_separation(
 
     Each compiled predictor records its scannable terms with their built specs
     and raw columns, delegating the scan itself to the scalar path.
+    ``OrderedCategorical`` specials and two-value numeric columns are read from
+    ``frame``, the rows the predictors were compiled on (``_scan_other_levels``).
     Varying-coefficient levels already held by the build (spline-by-factor
     curves, and numeric or polynomial levels that ``predict`` holds to their
     observed range) are reported via ``SeparationWarning`` rather than refused.
@@ -164,6 +212,19 @@ def scan_predictor_separation(
 
     for predictor, predictor_boundaries in zip(compiled_tuple, boundary_tuple, strict=True):
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
+        for term, spec in predictor.compiled.specs.items():
+            found = _scan_other_levels(
+                predictor.compiled,
+                term,
+                frame,
+                response,
+                weight_values,
+                predictor_boundaries,
+                intercept=predictor.intercept,
+            )
+            if found:
+                findings.extend(replace(f, term=f"{predictor.name}:{term}") for f in found)
+                record_separated_levels(spec, found)
         for record in predictor.compiled.separation_records:
             if record[0] == "curve":
                 curves.extend(_on_parameter(predictor, record[2]))
@@ -268,7 +329,7 @@ def warn_on_separated_prediction(
         for predictor in compiled
         if parameters is None or predictor.name in parameters
         for name, spec in predictor.compiled.specs.items()
-        if isinstance(spec, Categorical) and getattr(spec, "_separated_levels_at_fit", ())
+        if getattr(spec, "_separated_levels_at_fit", ())
     ]
     if not recorded:
         return
@@ -370,6 +431,11 @@ def _scan_design_cells(
     findings: list[SeparatedTerm] = []
     for name, spec in design.specs.items():
         if not isinstance(spec, Categorical):
+            findings.extend(
+                _scan_other_levels(
+                    design, name, frame, off_side, weights, ("zero",), intercept=intercept
+                )
+            )
             continue
         column = spec._canonical_level_labels(frame.column_array(name))
         found = scan_categorical_term(name, spec, column, off_side, weights, ("zero",))
@@ -505,12 +571,12 @@ def scan_censored_separation(
 
 
 def format_censored_separation_message(findings: list[SeparatedTerm]) -> str:
-    """One actionable message naming every cell whose rows are all censored on one side."""
+    """Format the censoring-separation message naming each affected term and its remedies."""
     n_total = sum(len(f.labels) for f in findings)
     what = (
-        "categorical cell(s) or intercept(s)"
+        "level(s), value(s), cell(s) or intercept(s)"
         if any(f.kind == "intercept" for f in findings)
-        else "categorical cell(s)"
+        else "level(s), value(s) or cell(s)"
     )
     lines = [
         f"Censoring separation: {n_total} {what} have rows censored on one side "
@@ -524,16 +590,16 @@ def format_censored_separation_message(findings: list[SeparatedTerm]) -> str:
                 f"  {f.term!r}: every row is {f.boundary}, so its intercept has no finite estimate"
             )
             continue
-        unit = "occupied cells" if f.kind == "cells" else "occupied levels"
         lines.append(
-            f"  {f.term!r}: {len(f.labels)} of {f.n_occupied} {unit} have only {f.boundary} "
-            f"rows: {_format_labels(f.labels)}"
+            f"  {f.term!r}: {len(f.labels)} of {f.n_occupied} {UNITS[f.kind]} have only "
+            f"{f.boundary} rows: {_format_labels(f.labels)}"
         )
     lines.append(
-        "Remedies: collapse the affected levels into neighbours "
-        "(collapse_levels / Categorical(grouping=...)), model the factor with RandomEffect "
-        "(its ridge bounds every level), or add rows whose response was observed. Pass "
-        "separation='error' to refuse such designs, or separation='ignore' to disable this check."
+        "Remedies: fit the term as a RandomEffect (its ridge bounds every level or value), "
+        "group categorical levels or crossed cells with neighbours "
+        "(collapse_levels / Categorical(grouping=...)), or add rows whose response was observed. "
+        "Set separation='warn' to fit with a warning, 'error' to refuse, or 'ignore' to disable "
+        "this check."
     )
     return "\n".join(lines)
 
@@ -550,7 +616,7 @@ def apply_separation_policy(
         return
     message = formatter(list(findings))
     if policy == "error":
-        levels = any(finding.kind != "intercept" for finding in findings)
+        levels = any(finding.kind in ("levels", "cells") for finding in findings)
         raise SeparationError(message, levels=levels)
     warnings.warn(message, SeparationWarning, stacklevel=stacklevel)
 

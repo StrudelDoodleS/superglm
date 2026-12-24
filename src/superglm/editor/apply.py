@@ -443,19 +443,16 @@ def _apply_projected_term(
     # (#432: main(x) + b(x)' c, ``term_inference``); the main effect's own
     # coefficients carry the curve without the offset, which stays with the
     # sz term (the Claude review of 84bef26: an edit wrote b'c into main).
-    from superglm.features.factor_smooth import population_curve_shift, population_curve_terms
+    from superglm.features.factor_smooth import population_curve_shift
 
-    shift = None
-    if population_curve_terms(term.name, model._interaction_specs):
-        shift = population_curve_shift(
-            term.name,
-            np.asarray(x_values, dtype=np.float64),
-            model._interaction_specs,
-            model._groups,
-            np.asarray(model.result.beta),
-        )
-    if shift is not None:
-        target = np.asarray(target, dtype=np.float64) - shift
+    target = np.asarray(target, dtype=np.float64) - population_curve_shift(
+        term.name,
+        spec,
+        x_values,
+        model._interaction_specs,
+        model._groups,
+        np.asarray(model.result.beta),
+    )
     sizes = np.zeros(0)
     if points_of(spec):
         # A jump or a kink keeps its size in the drawn curve, and the smooth alone is projected.

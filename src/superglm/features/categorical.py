@@ -309,6 +309,18 @@ def _route_unseen_to_group(x: NDArray, grouping, universe: list, group: Any) -> 
     return resolved
 
 
+def levels_without_rows(spec: Any) -> NDArray[np.bool_]:
+    """Return a boolean mask of levels carrying no positive-weight training rows.
+
+    Mask order matches the term's reporting table. Such levels are held fixed at
+    fit time (``Categorical._pinned_levels``, ``OrderedCategorical._pinned_specials``),
+    so their reported standard errors are blank.
+    """
+    held = {*getattr(spec, "_pinned_levels", ()), *getattr(spec, "_pinned_specials", ())}
+    levels = getattr(spec, "_ordered_levels", None) or spec._levels
+    return np.array([level in held for level in levels], dtype=bool)
+
+
 def _categorical_rules(constraint: ConstraintSpec | ConstraintRules | None) -> ConstraintRules:
     """The rules a ``Categorical`` stores for ``constraint``: a cap, or none."""
     if constraint is None:

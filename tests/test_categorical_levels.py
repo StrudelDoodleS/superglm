@@ -961,7 +961,7 @@ class TestIdentifiability:
 
 
 class TestPinnedLevelInference:
-    """A pinned level reports at base with zero uncertainty, not a crash."""
+    """A pinned level reports at base with a blank standard error, not a crash."""
 
     def _model(self):
         from superglm import SuperGLM
@@ -989,9 +989,9 @@ class TestPinnedLevelInference:
         assert ti.levels == ["a", "b", "ghost"]
         se = np.asarray(ti.se_log_relativity, dtype=np.float64)
         assert se.shape == (3,)
-        # The pin fixes the coefficient at zero, so its SE is zero for the same
-        # reason the base's is -- not "unknown", and not the neighbour's.
-        assert se[0] == 0.0 and se[2] == 0.0
+        # No training rows determine the pinned level, so its standard error is NaN
+        # rather than 0.0 (the base level's) or a neighbour's.
+        assert se[0] == 0.0 and np.isnan(se[2])
         assert se[1] > 0.0
         assert ti.log_relativity[2] == pytest.approx(0.0)
 
@@ -999,7 +999,7 @@ class TestPinnedLevelInference:
         table = self._model().relativities(with_se=True)["g"]
 
         assert list(table["level"]) == ["a", "b", "ghost"]
-        assert float(table.loc[table["level"] == "ghost", "se_log_relativity"].iloc[0]) == 0.0
+        assert np.isnan(table.loc[table["level"] == "ghost", "se_log_relativity"].iloc[0])
         assert float(table.loc[table["level"] == "ghost", "relativity"].iloc[0]) == pytest.approx(
             1.0
         )

@@ -301,10 +301,17 @@ def _reject_unhashable_values(name: object, values: NDArray) -> None:
         ) from exc
 
 
-def validate_x_columns(frame: EagerFrame, columns: Iterable[object]) -> None:
-    """Validate configured model columns before feature construction or scoring."""
+def validate_x_columns(
+    frame: EagerFrame, columns: Iterable[object], *, numbers: bool = False
+) -> None:
+    """Validate configured model columns before feature construction or scoring.
+
+    With ``numbers=True``, columns are validated as numeric inputs so string
+    spellings such as ``"inf"`` and ``"nan"`` are rejected while non-numeric
+    strings are left to the consuming term to reject.
+    """
     for name in tuple(dict.fromkeys(columns)):
-        if frame.arrow_strings(name) is not None:
+        if not numbers and frame.arrow_strings(name) is not None:
             continue  # every value is a string or missing, which no check below refuses
         values = frame.column_array(name)
         dtype_kind = getattr(values.dtype, "kind", None)
@@ -326,14 +333,17 @@ def validate_x_columns(frame: EagerFrame, columns: Iterable[object]) -> None:
             "mixed-integer-float",
         }
         physical_numeric = dtype_kind in {"b", "i", "u", "f"}
-        if (
+        numeric_column = (
             frame.column_kind(name) in {"numeric", "boolean"}
             or physical_numeric
             or numeric_like_object
-        ):
+        )
+        if numeric_column or numbers:
             try:
                 numeric = np.asarray(values, dtype=np.float64)
             except (TypeError, ValueError, OverflowError) as exc:
+                if not numeric_column:
+                    continue
                 raise ValueError(
                     f"X column {name!r} must contain only real numeric values"
                 ) from exc

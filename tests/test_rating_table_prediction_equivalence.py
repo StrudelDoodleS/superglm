@@ -87,7 +87,7 @@ _EPS = float(np.finfo(np.float64).eps)
 _RECONSTRUCTION_RTOL = 32 * _EPS
 
 _CENTERINGS = ("native", "mean")
-_INTERVAL = re.compile(r"^\[([^,]+), ([^)]+)\)$")
+_INTERVAL = re.compile(r"^\[([^,]+), ([^)\]]+)[)\]]$")
 
 _BAND_LEVELS = ["b1", "b2", "b3", "b4", "b5"]
 _TERRITORY_LEVELS = ["t1", "t2", "t3", "t4", "t5", "t6"]
