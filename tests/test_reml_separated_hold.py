@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, RandomEffect, Spline, SuperGLM
+from superglm import Categorical, Numeric, RandomEffect, Spline, SuperGLM
 from superglm.distributions import NegativeBinomial, Tweedie
 
 
@@ -460,8 +460,10 @@ def _bridge_book(cells, bridge, seed, rows):
     return pd.DataFrame({"a": a, "b": b, "x": x}), y
 
 
-def _bridge_model(**options):
+def _bridge_model(insured=None, **options):
     features = {"a": Categorical(base="A"), "b": Categorical(base="P"), "x": Spline(n_knots=6)}
+    if insured is not None:
+        features["insured"] = insured
     return SuperGLM(family="binomial", features=features, **options)
 
 
@@ -509,6 +511,28 @@ def test_a_held_direction_is_not_estimable(monkeypatch):
     monkeypatch.setattr(estimability_ops, "_BLOCK_ENTRIES", 1)  # a row per block
     rows = estimability_ops.held_direction_rows(model, frame, plan, "conditional")
     np.testing.assert_array_equal(rows, whole)
+
+
+def test_every_row_a_held_direction_moves_has_no_error():
+    """Rows moved by a REML-held separated bridge direction must have blank SEs even beside a large-scale numeric column or after dropping ``_dm``."""
+    from superglm.inference.undetermined import _SAID
+
+    X, y = _bridge_book(_TWO_BLOCKS, "BR", 5, 150)
+    X = X.assign(insured=np.random.default_rng(2).uniform(1e6, 9e6, len(X)))
+    model = _bridge_model(insured=Numeric())
+    new = pd.DataFrame({"a": list("ABCA"), "b": list("SRRQ"), "x": 0.5, "insured": 5e6})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(X, y)
+        del caught[:]
+        model.predict(new)
+        _, error = model.predict_link(new, se_fit=True)
+        del model.__dict__["_unclaimed_directions"]
+        model._dm = None
+        _, old = model.predict_link(new, se_fit=True)
+    assert [one.message.rows.tolist() for one in caught] == [[0, 1]] * 3
+    np.testing.assert_array_equal(np.isnan([error, old]), [[True, True, False, False]] * 2)
+    assert all(_SAID["unclaimed"] in str(one.message) for one in caught[1:])
 
 
 @pytest.mark.parametrize("discrete", [False, True])

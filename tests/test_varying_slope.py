@@ -547,6 +547,36 @@ def drawn_by(m, name, engine, **options):
     return lines, edges, " ".join(words), figure
 
 
+@pytest.mark.parametrize(("curve", "period"), [("value", None), ("month", 12)])
+def test_a_step_of_a_varying_trend_has_the_trends_own_error(curve, period) -> None:
+    """Check a one-year ``predict_link`` step against the pair's ``relativities(with_se=True)``.
+
+    If this failed, stepping the numeric term by one in ``predict_link`` or
+    ``term_contributions`` would disagree with the slope and standard error
+    reported for an open or closed curve, or attribute part of the step to the
+    unchanged curve.
+    """
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame(
+        {"value": rng.uniform(5.0, 60.0, 3000), "year": rng.integers(2018, 2024, 3000)}
+    )
+    X["month"] = rng.uniform(0.0, 12.0, len(X))
+    y = rng.poisson(np.exp(0.002 * X["value"] * (X["year"] - 2020) + 0.3 * np.cos(X["month"])))
+    model = SuperGLM(
+        family="poisson",
+        features={curve: sg.Spline(kind="cr", k=6, period=period), "year": Numeric()},
+        interactions=[(curve, "year")],
+    ).fit_reml(X, y.astype(float))
+    trend = model.relativities(with_se=True)[f"{curve}:year"]
+    rows = pd.DataFrame({curve: trend["x"], "year": 2021.0})
+    step, error = model.predict_link(rows, reference=rows.assign(year=2020.0), se_fit=True)
+    np.testing.assert_allclose(step, trend["log_total_relativity"], rtol=0.0, atol=1e-10)
+    np.testing.assert_allclose(error, trend["se_log_total_relativity"], rtol=1e-8)
+    parts = model.term_contributions(rows, reference=rows.assign(year=2020.0))
+    np.testing.assert_allclose(parts.sum(axis=1), step, rtol=0.0, atol=1e-10)
+    assert np.all(parts[curve] == 0.0)
+
+
 @pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
 def test_the_plot_draws_the_slope_and_its_band(fitted, engine):
     frame = fitted.relativities(with_se=True)["value:year"]

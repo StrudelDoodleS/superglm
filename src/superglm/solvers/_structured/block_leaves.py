@@ -2184,6 +2184,12 @@ class FactorSmoothLeafFactor:
         clone.system = system
         return clone
 
+    def null_slopes(self) -> NDArray:
+        """Return slope directions ``(p, t)`` dropped by the border (zero on the penalised level blocks)."""
+        found = np.zeros((self.shape[0], self._border.null.shape[1]))
+        found[self.small_indices[1:]] = self._border.null
+        return found[1:]
+
     @cached_property
     def _F(self) -> NDArray:
         """``F`` in raw coordinates, ``F_raw[:, :, j] = F_c[:, :, j] + c0_j F_c[:, :, 0]`` (``C = C_c T``).
@@ -2402,7 +2408,7 @@ class FactorSmoothLeafFactor:
     def logdet(self) -> float:
         return self._logdet
 
-    def row_quadratic_forms(self, rows) -> NDArray:
+    def row_quadratic_forms(self, rows, *, data: bool = True) -> NDArray:
         """``a_i' H^+ a_i`` per augmented data row ``a_i = [1, x_i]`` of ``rows`` ``(m, p)``.
 
         A row with level part ``z`` and border part ``a`` gives
@@ -2410,7 +2416,8 @@ class FactorSmoothLeafFactor:
         fixed-effect halves of the hat diagonal (Bates et al. 2015, eqs.
         63-65). The level half has no cancellation; ``y' Q^+ y`` reads the data
         side of the border (``BorderFactor.quadratic_data``). O(nnz k + m q^2).
-        Leverage is ``w_i`` times this.
+        Leverage is ``w_i`` times this. Pass ``data=False`` for arbitrary contrasts
+        that are not data rows (routes to ``BorderFactor.quadratic``).
         """
         import scipy.sparse
 
@@ -2433,8 +2440,11 @@ class FactorSmoothLeafFactor:
         owner = keys // K
         np.subtract.at(border, owner, cross)
         rest = border[:, 1:] - border[:, :1] * self._center_star[None, :]
-        result = np.bincount(owner, weights=tree, minlength=m)
-        result += border[:, 0] ** 2 / self._intercept_pivot + self._border.quadratic_data(rest)
+        form = self._border.quadratic_data if data else self._border.quadratic
+        # Avoid in-place addition: bincount on an empty owner array returns int64.
+        result = np.bincount(owner, weights=tree, minlength=m) + (
+            border[:, 0] ** 2 / self._intercept_pivot + form(rest)
+        )
         if not np.all(np.isfinite(result)):
             raise np.linalg.LinAlgError(
                 f"FactorSmooth term {self.term_name!r} row quadratic forms are not representable."

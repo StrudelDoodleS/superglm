@@ -253,17 +253,34 @@ def capture_binned_estimability(model, *, fresh_fit: bool) -> None:
     model._binned_estimability = record
 
 
-def data_null_directions(model) -> DataNullDirections | None:
-    """The tested directions of the published fit, or ``None`` for a silent fit."""
+def data_null_directions(model, *, curves: bool = False) -> DataNullDirections | None:
+    """Return the tested null directions of the published fit, or ``None`` for a silent fit.
+
+    Set ``curves=True`` to include fits containing a ``FactorSmooth`` term (where
+    ``predict`` itself stays silent).
+    """
+    if curves and _has_factor_smooth(model):
+        return _record_directions(model)
     if hasattr(model, "_binned_estimability"):
         return model._binned_estimability
-    # Preserve the original behavior of models saved before binned publication.
-    if getattr(model, "_discrete", False) or _has_binned_spline(model) or _has_factor_smooth(model):
+    # Preserve the behaviour of models saved before binned publication; a fit that bins
+    # no spline is an unbinned fit regardless of ``discrete``.
+    if _has_binned_spline(model) or _has_factor_smooth(model):
         return None
     return _record_directions(model)
 
 
+def keep_directions(model) -> None:
+    """Cache the fit's null directions before a post-fit revision clears solver rank records.
+
+    Revising coefficients changes neither the training design nor the smoothing penalties.
+    """
+    model.__dict__.setdefault("_fit_directions", _record_directions(model))
+
+
 def _record_directions(model) -> DataNullDirections | None:
+    if "_fit_directions" in model.__dict__:
+        return model._fit_directions
     result = getattr(model, "_result", None)
     if result is None:
         return None
@@ -317,7 +334,7 @@ def _dense_null(records, width: int):
 
 
 def _structured_null(model):
-    """``(dual, scale, mean_x, sum_w, outside)`` from a nested structured fit's factor, or ``None``.
+    """``(dual, scale, mean_x, sum_w, outside)`` from a structured fit's factor, or ``None``.
 
     The factor decided the penalised Hessian's rank itself, so its null basis is
     already the part no penalty curves: every direction its border dropped, exact
@@ -327,13 +344,12 @@ def _structured_null(model):
     lazy rebuild (a save from another build) is not rebuilt for this.
     """
     from superglm.solvers._structured.geometry import _centered_operator_column_scale
-    from superglm.solvers._structured.nested import ProfiledNestedSchurFactor
 
     state = getattr(model, "_linear_system_state", None)
     if state is None:
         return None
     factor = state.profiled_factor
-    if not isinstance(factor, ProfiledNestedSchurFactor) or "_retired_state" in vars(factor):
+    if not hasattr(type(factor), "null_directions") or "_retired_state" in vars(factor):
         return None
     null = factor.null_directions()
     if null.shape[1] == 0:

@@ -2456,6 +2456,29 @@ class SumToZeroTreeFactor:
         estimable[self.small_indices[1:]] &= np.diag(self.penalized.A) > 0.0
         return estimable
 
+    def _null_span(self) -> tuple[NDArray, NDArray, NDArray, NDArray, NDArray]:
+        """Return ``(N_x, beta, Q, R, root)`` for the border null directions in equilibrated public space.
+
+        ``root`` is the square root of the Hessian diagonal per public coordinate, with
+        ``root[:, None] * basis = Q R``.
+        """
+        K = self.n_levels
+        # Drop border columns with no data: each is its own null direction with zero
+        # scale, and rounding there would otherwise leak into other columns.
+        empty = self._border_x[np.diag(self.penalized.A) == 0.0]
+        N_x = self._null_x[:, ~np.any(self._null_x[empty], axis=0)]
+        beta = np.einsum("lke,et->lkt", self._S[:K], N_x)
+        basis = self._level_to_public(beta, N_x, self._coordinates(True))
+        basis[0] -= self._center @ basis[self.small_indices[1:]]
+        diagonal = np.empty(self.shape[0])
+        level_diagonal = np.diagonal(self.penalized.D, axis1=1, axis2=2)
+        diagonal[self.structured_indices] = level_diagonal[: K - 1] + level_diagonal[K - 1][None]
+        diagonal[self.small_indices[1:]] = np.diag(self.penalized.A)
+        diagonal[0] = self.system.sum_w
+        root = np.sqrt(np.maximum(diagonal, np.finfo(np.float64).tiny))
+        Q, R = np.linalg.qr(root[:, None] * basis)
+        return N_x, beta, Q, R, root
+
     def _verified_data_null(self) -> tuple[NDArray, NDArray]:
         """This (unpenalized) tree's certified nulls, confirmed on the rows, and their scale.
 
@@ -2468,27 +2491,12 @@ class SumToZeroTreeFactor:
         touches above ``factor_rcond`` is not estimable
         (``geometry._coefficient_estimable_from_null_basis``).
         """
-        width = self.shape[0]
-        # Drop border columns with no data: each is its own null direction with zero
-        # scale, and rounding there would otherwise leak into other columns.
-        empty = self._border_x[np.diag(self.penalized.A) == 0.0]
-        N_x = self._null_x[:, ~np.any(self._null_x[empty], axis=0)]
+        N_x, beta, Q, Rq, root = self._null_span()
         t = N_x.shape[1]
         if not t:
-            return np.zeros((width, 0)), np.ones(width)
-        K, k = self.n_levels, self.block_size
+            return Q, root
+        k = self.block_size
         q = len(self._border_x)
-        coordinates = self._coordinates(True)
-        beta = np.einsum("lke,et->lkt", self._S[:K], N_x)
-        basis = self._level_to_public(beta, N_x, coordinates)
-        basis[0] -= self._center @ basis[self.small_indices[1:]]
-        diagonal = np.empty(width)
-        level_diagonal = np.diagonal(self.penalized.D, axis1=1, axis2=2)
-        diagonal[self.structured_indices] = level_diagonal[: K - 1] + level_diagonal[K - 1][None]
-        diagonal[self.small_indices[1:]] = np.diag(self.penalized.A)
-        diagonal[0] = self.system.sum_w
-        root = np.sqrt(np.maximum(diagonal, np.finfo(np.float64).tiny))
-        Q, Rq = np.linalg.qr(root[:, None] * basis)
         leaf = self.system.leaf
         top = leaf.top
         # the triangles' leading rows, then their trailing rows (zero on the
@@ -2502,6 +2510,23 @@ class SumToZeroTreeFactor:
         residual = scipy.linalg.solve_triangular(Rq, stacked.T, trans="T").T
         singular, right = np.linalg.svd(residual, full_matrices=False)[1:]
         return Q @ right[singular <= SHARED_RANK_POLICY.factor_rcond].T, root
+
+    def null_slopes(self) -> NDArray:
+        """Return slope directions ``(p, t)`` that are border-null and carry negligible penalty curvature.
+
+        Rotates the border null basis to diagonalise the smoothing penalty first, so directions
+        weakly anchored by the penalty are kept separate from genuinely unpenalised nulls.
+        """
+        *_, Q, _, root = self._null_span()
+        found, small = Q / root[:, None], self.small_indices[1:]
+        levels, border = found[self.structured_indices], found[small]
+        levels = np.concatenate([levels, -np.sum(levels, axis=0, keepdims=True)])
+        curvature = np.einsum("lit,lij,lju->tu", levels, self.penalized.penalty_local, levels)
+        curvature += border.T @ self.penalized.penalty_small @ border
+        held, turn = np.linalg.eigh(curvature)
+        empty = small[np.diag(self.penalized.A) == 0.0]
+        # Relative to the Hessian diagonal; a unit contrast along a returned direction (held <= 1e-12) has SE > 1e6.
+        return np.hstack([found @ turn[:, held <= 1e-12], np.eye(len(found))[:, empty]])[1:]
 
     def _paths(self) -> tuple[NDArray, NDArray, NDArray, NDArray]:
         """``(leaf_parent, leaf_side, node_parent, node_side)`` of the balance tree."""
@@ -2519,7 +2544,7 @@ class SumToZeroTreeFactor:
         node_side[child[nodes, sides]] = sides
         return leaf_parent, leaf_side, node_parent, node_side
 
-    def row_quadratic_forms(self, rows) -> NDArray:
+    def row_quadratic_forms(self, rows, *, data: bool = True) -> NDArray:
         """``a_i' H^+ a_i`` per augmented public row ``a_i = [1, x_i]`` of ``rows`` ``(m, p)``.
 
         A row of level ``l`` with basis row ``b`` gives
@@ -2528,7 +2553,8 @@ class SumToZeroTreeFactor:
         eqs. 63-65). The tree half sums squares up the row's path
         (``_leaf_path_row_forms``); a last-level row is ``-b`` in every block;
         other patterns take the whole-tree pass (``_up_vectors``). No ``p x p``
-        block is formed. Leverage is ``w_i`` times this.
+        block is formed. Leverage is ``w_i`` times this. Pass ``data=False`` for
+        arbitrary contrasts that are not data rows (routes to ``BorderFactor.quadratic``).
         """
         import scipy.sparse
 
@@ -2595,11 +2621,12 @@ class SumToZeroTreeFactor:
             y[chosen] = np.einsum("lke,lkm->me", self._S[:K], U)
         y[:, 0] += a[:, 0]
         y[:, self._border_x] += a[:, 1:]
+        form = self._border.quadratic_data if data else self._border.quadratic
         if self._super_deferred:
-            border = self._border.quadratic_data(y)
+            border = form(y)
         else:
             rest = y[:, 1:] - y[:, :1] * self._center_star[None, :]
-            border = y[:, 0] ** 2 / self._intercept_pivot + self._border.quadratic_data(rest)
+            border = y[:, 0] ** 2 / self._intercept_pivot + form(rest)
         result = tree + border
         if not np.all(np.isfinite(result)):
             raise np.linalg.LinAlgError(

@@ -41,12 +41,33 @@ exponentiated link-scale contributions, not factors of the mean);
 {py:meth}`~superglm.SuperGLM.reconstruct_feature` returns one feature's fitted
 curve or effect on its original scale.
 
+Three methods add prediction uncertainty and attribution on the same rows (see
+[How sure is a quote, and what is driving it?](../../how-to/how-sure-is-a-quote.md)
+for a full walkthrough):
+
+- {py:meth}`~superglm.SuperGLM.mean_interval` returns `predict`'s mean beside
+  its lower and upper interval endpoints for the average of many such risks
+  (never the range of a single claim).
+- {py:meth}`~superglm.SuperGLM.predict_link` returns the linear predictor, its
+  standard error (`se_fit=True`), or the difference and error against a
+  `reference=` row.
+- {py:meth}`~superglm.SuperGLM.term_contributions` splits the linear predictor
+  into one column per term against a required `reference=`.
+
+Pass `covariance=model.sandwich_covariance()` to any of the three for robust
+standard errors matching robust rating tables; models containing a
+`RandomEffect` or `FactorSmooth` refuse it because a sandwich matrix omits the
+spread between levels.
+
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
    :nosignatures:
 
    ~superglm.SuperGLM.predict
+   ~superglm.SuperGLM.mean_interval
+   ~superglm.SuperGLM.predict_link
+   ~superglm.SuperGLM.term_contributions
    ~superglm.SuperGLM.relativities
    ~superglm.SuperGLM.reconstruct_feature
 ```
@@ -112,6 +133,19 @@ new_policies.assign(
     rate=model.predict(new_policies),
     half_year=model.predict(new_policies, offset=np.log(np.full(3, 0.5))),
 ).round(4)
+```
+
+For the same three policies, compute the confidence interval for each expected
+rate and each term's multiplicative factor relative to a typical risk:
+
+```{code-cell} ipython3
+model.mean_interval(new_policies).round(4)
+```
+
+```{code-cell} ipython3
+typical = {"age": 45.0, "region": "North", "veh_power": 8.0}
+parts, errors = model.term_contributions(new_policies, reference=typical, se_fit=True)
+np.exp(parts).round(3)
 ```
 
 `relativities` is the rating-engine view of the same fit: one table per

@@ -179,6 +179,7 @@ def revised_model(
     if isinstance(edited_terms, str):
         raise TypeError("edited_terms must be a sequence of term names, not one string")
     state = model.fit_state
+    state.know_spread(model.family)  # Record score spread on the original fit before rows refresh.
     earlier = state.hand_edit
     repaired_now = {repair.term for repair in repairs}
     kept = () if earlier is None else earlier.repairs

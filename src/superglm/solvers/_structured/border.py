@@ -510,6 +510,24 @@ class BorderFactor:
         block = rows[:, side.M]
         return np.sum((block @ side.inverse_kept) * block, axis=1)
 
+    def quadratic(self, rows: NDArray) -> NDArray:
+        """Return ``y' inverse y`` per row of arbitrary border contrasts ``rows`` ``(r, m)``.
+
+        Evaluates the completed square ``u' a_NN^-1 u + z' inverse_kept z`` with ``u = N' y``
+        and ``z = y_M - G u`` so the two non-negative terms do not cancel; ``quadratic_data``
+        drops the ``u`` term, which vanishes only on data rows.
+        """
+        side = self.data_side
+        if side is None or side.N is None or side.G is None:
+            return self.quadratic_data(rows)
+        assert (
+            side.source is not None
+        )  # Populated whenever side.G is present (non-reference border column).
+        u = rows @ side.N
+        z = rows[:, side.M] - u @ side.G.T
+        w = scipy.linalg.solve_triangular(side.source.a_lower, u.T, lower=True, check_finite=False)
+        return np.sum((z @ side.inverse_kept) * z, axis=1) + np.sum(w * w, axis=0)
+
     def near_cut_spectrum(self) -> tuple[NDArray, NDArray, NDArray]:
         """``(values, vectors, near)``: the eigenpairs of ``scaled_matrix``, ascending.
 

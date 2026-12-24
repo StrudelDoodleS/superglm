@@ -16,9 +16,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy.interpolate import BSpline
+from scipy.special import ndtri
 
 import superglm as sg
-from superglm import SuperLSS
+from superglm import NonEstimablePredictionWarning, SuperLSS
 from superglm._frame import as_eager_frame
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional import GaussianLS, Predictor
@@ -62,6 +63,7 @@ from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import CubicRegressionSpline
 from superglm.solvers._structured.arrow import Arrow, ArrowInverse, kept
+from tests._prediction_reference import errors_of
 from tests.bound_predictor_fixtures import model_from_templates
 
 U = np.finfo(np.float64).eps / 2
@@ -297,9 +299,8 @@ def test_blocks_stitch_to_the_whole_frame_design():
 def test_a_frame_is_priced_in_blocks_and_each_term_is_read_once_per_block(monkeypatch):
     """Work counts: no matrix with a row per observation, no column rebuilt per coefficient.
 
-    Mutation check: with ``_TRANSFORM_TERMS`` and ``_TRANSFORM_PAIRS`` emptied every term is read
-    one column at a time through ``score`` (the route before this change): ``column`` becomes the
-    coefficient count, ``transform`` zero, and the assertion fails.
+    Mutation check: with ``_TRANSFORM_TERMS`` emptied every main effect is read one column at a time
+    through ``score``, so ``column`` is no longer 0 and the assertion fails.
     """
     model = _fit("spline cat re tensor", discrete=True)
     fitted = model._require_fitted()
@@ -316,9 +317,9 @@ def test_a_frame_is_priced_in_blocks_and_each_term_is_read_once_per_block(monkey
         monkeypatch.setattr(design_module, attribute, counted)
     original_rows = design_module._predictor_rows
 
-    def sized(predictor, state, columns, labels, folded, rows, named):
+    def sized(predictor, state, columns, labels, folded, rows):
         calls["rows"].append(rows.stop - rows.start)
-        return original_rows(predictor, state, columns, labels, folded, rows, named)
+        return original_rows(predictor, state, columns, labels, folded, rows)
 
     monkeypatch.setattr(design_module, "_predictor_rows", sized)
     link_standard_errors(fitted, frame)
@@ -340,6 +341,8 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
     Rows at a base level and, of a random effect, at levels it never saw; offsets. Kills, of a
     row's variance, a level's own, its product with the dense columns or with another term's
     level; a level read at another term's column; and an unseen level read as the last one.
+    Unseen random-effect levels add between-level variance ``1 / lambda`` to standard errors
+    and sample prior draws; categorical interactions are coded by cell (``-1`` at base levels).
     """
     model = _fit(case, discrete=discrete, spread=0.2)
     fitted = model._require_fitted()
@@ -350,6 +353,8 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         designs, variance, scale = _dense(model, frame)
+        between = 1.0 / model.smoothing_parameters_.get("location:r#wiggle", np.inf)
+        variance[:10, 0], scale[:10, 0] = variance[:10, 0] + between, scale[:10, 0] + between
         monkeypatch.setattr(design_module, "CODED_LEVELS", 1)
         monkeypatch.setattr(design_module, "DESIGN_BLOCK_ROWS", 50)
         local = map_design_blocks(
@@ -359,9 +364,10 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
         # blocks with a row that has no level and without one
         parts = posterior_parameters(fitted, frame, draws, offsets=offsets, chunk_rows=50)
         drawn = np.concatenate([block for _, block in parts], axis=1)
+    compiled = fitted.compiled_predictors[0].compiled
     coded = sum(
-        type(spec) in (Categorical, RandomEffect)
-        for spec in fitted.compiled_predictors[0].compiled.specs.values()
+        type(spec) in (Categorical, RandomEffect, CategoricalInteraction)
+        for spec in (*compiled.specs.values(), *compiled.interaction_specs.values())
     )
     for block in local:
         assert len(block["location"].levels) == coded
@@ -371,7 +377,9 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
         np.testing.assert_allclose(built, dense, rtol=0.0, atol=tolerance)
     _assert_se_equals_dense(se, variance, scale, max(d.shape[1] for d in designs))
     location = draws.coefficients[:, fitted.layout.predictors[0].coefficient_slice] @ designs[0].T
-    np.testing.assert_allclose(drawn[:, :, 0], location + offsets["location"], atol=1e-11)
+    known = slice(10 if between else 0, None)
+    expected = (location + offsets["location"])[:, known]
+    np.testing.assert_allclose(drawn[:, known, 0], expected, atol=1e-11)
 
 
 def test_a_large_effects_rows_are_never_written_out(monkeypatch):
@@ -441,7 +449,10 @@ def test_a_band_over_levels_is_the_one_their_columns_give(monkeypatch):
 
 
 def test_terms_read_only_by_score_still_give_the_dense_se():
-    """A level declared with no weight sits at the population curve, which is not ``transform @ beta``."""
+    """A level declared with no weight sits at the population curve, which is not ``transform @ beta``.
+
+    Rows belonging to the weightless level ``d`` receive blank (``NaN``) standard errors.
+    """
     from tests.test_factor_smooth_sz_thin_and_influence import (
         _superlss_with_a_declared_empty_sz_level,
     )
@@ -455,8 +466,13 @@ def test_terms_read_only_by_score_still_give_the_dense_se():
     probe = pd.DataFrame({"x": np.linspace(-1.5, 1.5, 40), "g": np.tile(["a", "b", "c", "d"], 10)})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        _, se = model.predict_link(probe, se_fit=True)
+        link, se = model.predict_link(probe, se_fit=True)
+        change = model.predict_link(probe, reference=probe.iloc[[0]])
         _, variance, scale = _dense(model, probe)
+    np.testing.assert_allclose(change, link - link.iloc[0], atol=1e-12)
+    weightless = (probe["g"] == "d").to_numpy()
+    assert se["location"].isna().to_numpy().tolist() == weightless.tolist()
+    se, variance, scale = se[~weightless], variance[~weightless], scale[~weightless]
     _assert_se_equals_dense(se, variance, scale, len(model.coef_))
     assert np.all(se.to_numpy() > 0.0)
 
@@ -479,33 +495,38 @@ def _unseen_model() -> tuple[SuperLSS, pd.DataFrame]:
 
 
 @pytest.mark.parametrize(
-    "price",
+    ("price", "said"),
     [
-        lambda m, f: m.predict_link(f, se_fit=True),
-        lambda m, f: m.posterior_bounds(f, ("parameter", "location"), n_draws=4),
-        lambda m, f: m.posterior_predictive(f, n_draws=3),
+        (lambda m, f: m.predict_link(f, se_fit=True), "location: 'g' 'zz' (40 rows)"),
+        (
+            lambda m, f: m.posterior_bounds(f, ("parameter", "location"), n_draws=4),
+            "location: 'g' 'zz' (40 rows)",
+        ),
+        (lambda m, f: m.posterior_predictive(f, n_draws=3), "location: 'g' 'zz' (40 rows)"),
     ],
     ids=["se", "bounds", "predictive"],
 )
-def test_unseen_levels_are_reported_once_with_the_frames_count(price, monkeypatch):
+def test_unseen_levels_are_reported_once_with_the_frames_count(price, said, monkeypatch):
     """Each block would count only its own rows; the whole-frame prediction says it once."""
     model, test = _unseen_model()
     monkeypatch.setattr(design_module, "DESIGN_BLOCK_ROWS", 64)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         price(model, test)
-    routed = [w for w in caught if "unseen at fit" in str(w.message)]
-    assert len(routed) == 1 and "over 40 row(s)" in str(routed[0].message)
+    assert len(caught) == 1 and said in str(caught[0].message)
 
 
-def test_an_unseen_level_has_the_base_levels_se():
+def test_a_level_read_as_the_base_has_no_error_and_leaves_the_other_rows_alone():
+    """With ``unseen="base"``, unseen levels predict at the base level with ``NaN`` SEs while known rows stay unchanged."""
     model, test = _unseen_model()
     base = test.copy()
     base.loc[base["g"] == "zz", "g"] = "a"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        _, se = model.predict_link(test, se_fit=True)
-        _, base_se = model.predict_link(base, se_fit=True)
+        link, se = model.predict_link(test, se_fit=True)
+        base_link, base_se = model.predict_link(base, se_fit=True)
+    np.testing.assert_array_equal(link.to_numpy(), base_link.to_numpy())
+    base_se.loc[test["g"] == "zz", "location"] = np.nan
     np.testing.assert_array_equal(se.to_numpy(), base_se.to_numpy())
 
 
@@ -532,6 +553,7 @@ def test_the_streamed_draw_pushforward_equals_the_dense_one_and_its_sd_the_exact
 
 
 def test_the_corrected_covariance_gives_the_dense_form_and_never_less_variance():
+    """Corrected covariance must match dense SEs across rows, differences, per-term contributions, and single-parameter mean intervals."""
     model = _fit("spline cat re tensor", discrete=True)
     fitted = model._require_fitted()
     frame, _ = _frame(60, 10)
@@ -539,10 +561,36 @@ def test_the_corrected_covariance_gives_the_dense_form_and_never_less_variance()
         warnings.simplefilter("ignore", ConvergenceWarning)
         corrected = posterior_covariance(fitted, kind="corrected")
         _, se_corrected = model.predict_link(frame, se_fit=True, covariance="corrected")
-    _, variance, scale = _dense(model, frame, matrix=corrected)
+    designs, variance, scale = _dense(model, frame, matrix=corrected)
     _assert_se_equals_dense(se_corrected, variance, scale, corrected.shape[0])
     _, se = model.predict_link(frame, se_fit=True)
     assert np.all(se_corrected.to_numpy() >= se.to_numpy() * (1 - 64 * U))
+
+    asked = {"reference": frame.iloc[[3]], "se_fit": True, "covariance": "corrected"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        _, change = model.predict_link(frame, **asked)
+        _, errors = model.term_contributions(frame, **asked)
+        band = model.mean_interval(frame, covariance="corrected")
+    location = fitted.layout.predictors[0].coefficient_slice
+    T, V = designs[0] - designs[0][3], corrected[location, location]
+    np.testing.assert_allclose(change["location"], errors_of(T, V), rtol=1e-6, atol=1e-9)
+    own = np.zeros(T.shape[1], dtype=bool)
+    own[fitted.layout.term_slices["location:g"]] = True
+    np.testing.assert_allclose(errors["location", "g"], errors_of(T * own, V), rtol=1e-6, atol=1e-9)
+    half = (band["mean_upper"] - band["mean_lower"]) / 2.0
+    np.testing.assert_allclose(half, ndtri(0.975) * se_corrected["location"], rtol=1e-9)
+
+
+def test_an_interval_is_at_the_level_and_the_offsets_asked_for():
+    model, (frame, _) = _fit("spline cat re tensor", discrete=True), _frame(20, 10)
+    own = {"location": np.linspace(-1.0, 1.0, 20)}
+    error = model.predict_link(frame, se_fit=True)[1]["location"]
+    for level in (0.5, 0.95):
+        band = model.mean_interval(frame, offsets=own, level=level)
+        np.testing.assert_array_equal(band["mean"], model.predict(frame, offsets=own))
+        half = (band["mean_upper"] - band["mean_lower"]) / 2.0
+        np.testing.assert_allclose(half, ndtri(0.5 + level / 2) * error, rtol=1e-9)
 
 
 def test_an_empty_frame_and_a_missing_column_behave_as_predict_link_does():
@@ -765,7 +813,7 @@ def test_a_pooled_draw_pushforward_and_unseen_warning_match_the_inline_ones(monk
         warnings.simplefilter("always")
         pooled = model.posterior_bounds(test, ("parameter", "location"), n_draws=6, seed=1)
     np.testing.assert_allclose(pooled.to_numpy(), inline.to_numpy(), rtol=1e-12, atol=1e-13)
-    assert len([w for w in caught if "unseen at fit" in str(w.message)]) == 1
+    assert len([w for w in caught if "'g' 'zz' (40 rows)" in str(w.message)]) == 1
 
 
 def _warning_action(message: str) -> str:
@@ -831,8 +879,9 @@ def test_a_folded_sz_term_reads_its_group_term_once_on_the_callers_thread(monkey
     Reading the group term at each level runs ``warnings.catch_warnings``, which on two helpers at
     once left a filter that ignores everything for the life of the process. It is read once per
     group coefficient, on the caller's thread, whatever the number of blocks; the standard errors
-    equal the dense form. Mutation check: reading it per block inside ``_predictor_rows`` fails the
-    count, and the thread where the pool has helpers.
+    equal the dense form, except at the thin level, which has blank SEs. Row differences still
+    match ``predict_link(X) - predict_link(ref)`` at thin and unseen levels. Mutation check:
+    reading it per block inside ``_predictor_rows`` fails the count, and the thread where the pool has helpers.
     """
     from superglm._parallel import parallel_config
 
@@ -843,7 +892,7 @@ def test_a_folded_sz_term_reads_its_group_term_once_on_the_callers_thread(monkey
         predictors=(
             Predictor(
                 "location",
-                {"x": Spline("cr", k=6), "g": Categorical(base="a")},
+                {"x": Spline("cr", k=6), "g": Categorical(base="a", unseen="base")},
                 interaction_specs={"x:g:sz": FactorSmooth("x", group="g", basis="sz", k=5)},
             ),
             Predictor("scale", {"x": Spline("cr", k=5)}),
@@ -876,6 +925,14 @@ def test_a_folded_sz_term_reads_its_group_term_once_on_the_callers_thread(monkey
             se = link_standard_errors(fitted, frame)
         assert warnings.filters == filters
     assert reads.count(threading.current_thread()) == len(reads) == group_width
+    quotes = pd.concat([frame.head(10), frame.head(3).assign(g="never seen")])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        change = model.predict_link(quotes, reference=quotes.iloc[[9]])
+        link = model.predict_link(quotes)
+    np.testing.assert_allclose(change, link - link.iloc[9], atol=1e-11)
+    assert np.isnan(se[:3, 0]).all() and np.isfinite(se[:, 1]).all()
+    se, variance, scale = se[3:], variance[3:], scale[3:]
     assert np.all(np.abs(se**2 - variance) <= 4 * (len(beta) + 4) * U * scale)
 
 
@@ -998,7 +1055,8 @@ def test_a_column_with_no_covariance_sets_no_scale_for_the_standard_error(covari
     The row's scale was taken from its largest entry, so an irrelevant ``x`` of ``1e100`` scaled the
     real ``z`` of ``1e-200`` to underflow and the standard error read zero. The one coefficient with
     a variance gives the independent formula ``abs(z) sqrt(Vzz)``. Mutation check: the exponent over
-    every column fails the rows with a large ``x``.
+    every column fails the rows with a large ``x``. Because ``x`` is 0 on every training row,
+    rows whose ``x`` is non-negligible beside ``z`` receive blank (``NaN``) standard errors.
     """
     rng = np.random.default_rng(3)
     frame = pd.DataFrame({"x": np.zeros(400), "z": rng.standard_normal(400)})
@@ -1018,10 +1076,16 @@ def test_a_column_with_no_covariance_sets_no_scale_for_the_standard_error(covari
     state = fitted.layout.predictors[0].coefficient_slice
     block = posterior_covariance(fitted, kind=covariance)[state][:, state]
     assert not block[0].any() and block[1, 1] > 0.0
-    x = np.array([0.0, 1e100, -1e100, 1e300, 1e-100, 1e100, 1e100, 1e100])
+    x = np.array([0.0, 1e100, -1e100, 1e-300, 1e-100, 1e100, 1e100, 1e100])
     z = np.array([1e-200, 1e-200, 1e-200, 1e-200, 1e-200, 1e200, 0.0, 1.0])
-    _, se = model.predict_link(pd.DataFrame({"x": x, "z": z}), se_fit=True, covariance=covariance)
     expected = np.abs(z) * np.sqrt(block[1, 1])
+    roots = design_module.scaled_roots(np.column_stack([x, z]), block)
+    np.testing.assert_allclose(roots, expected, rtol=8 * U, atol=0.0)
+    with pytest.warns(NonEstimablePredictionWarning, match="'x'"):
+        _, se = model.predict_link(
+            pd.DataFrame({"x": x, "z": z}), se_fit=True, covariance=covariance
+        )
+    expected[[1, 2, 4, 6, 7]] = np.nan
     np.testing.assert_allclose(se["location"].to_numpy(), expected, rtol=8 * U, atol=0.0)
 
 
@@ -1031,7 +1095,7 @@ def test_a_row_of_a_predictor_with_no_covariance_at_all_has_a_zero_standard_erro
     Mutation check: taking the row's largest entry with no ``initial`` raises on no columns.
     """
     design = np.array([[1e100, 1e-200], [0.0, 3.0]])
-    assert posterior_module._scaled_roots(design, np.zeros((2, 2))).tolist() == [0.0, 0.0]
+    assert design_module.scaled_roots(design, np.zeros((2, 2))).tolist() == [0.0, 0.0]
 
 
 def _answer(read):
@@ -1108,14 +1172,13 @@ def test_a_bool_and_an_integer_universe_on_one_column_code_it_apart():
     beta = np.asarray(fitted.prediction_coefficients)
     location, scale = (state.coefficient_slice for state in fitted.layout.predictors)
     variance = posterior_covariance(fitted)
-    location_block, scale_block = variance[location, location], variance[scale, scale]
-    # False: both intercepts. True: the location's level; the scale knows no bool, so its base.
+    location_block = variance[location, location]
+    # False: both intercepts. True: location's level; scale has no bool level, so it routes to base
+    # with blank (NaN) standard error.
     expected_link = np.array(
         [[beta[location][0], beta[scale][0]], [beta[location].sum(), beta[scale][0]]]
     )
-    expected_se = np.sqrt(
-        [[location_block[0, 0], scale_block[0, 0]], [location_block.sum(), scale_block[0, 0]]]
-    )
+    expected_se = np.sqrt([[location_block[0, 0], np.nan], [location_block.sum(), np.nan]])
     for repeats in (1, 8192):
         test = pd.DataFrame({"g": np.tile([False, True], repeats)})
         with warnings.catch_warnings():
@@ -1142,7 +1205,9 @@ def test_bool_levels_are_not_found_by_the_numbers_they_equal():
     )
 
 
-def test_level_columns_are_coded_once_per_frame_and_a_quiet_entry_never_silences_a_warning():
+def test_level_columns_are_coded_once_per_frame_and_a_quiet_entry_never_silences_a_warning(
+    monkeypatch,
+):
     model, test = _unseen_model()
     frame = as_eager_frame(test)
     predictors = model._require_fitted().compiled_predictors
@@ -1156,6 +1221,19 @@ def test_level_columns_are_coded_once_per_frame_and_a_quiet_entry_never_silences
         )  # a caller that is to warn is not served quiet
         design_module.label_columns(frame, predictors)  # and what it coded is read back
     assert len([w for w in caught if "unseen at fit" in str(w.message)]) == 1
+
+    # Under pooled prediction, compute values first so the SE pass reuses the cached level codes.
+    monkeypatch.setattr("superglm.distributional.model.POOLED_PREDICTION_ROWS", 1)
+    coded, code = [], design_module._label_column
+    monkeypatch.setattr(
+        design_module, "_label_column", lambda *read: (coded.append(read), code(*read))[1]
+    )
+    for call in (lambda: model.predict_link(test, se_fit=True), lambda: model.mean_interval(test)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            call()
+        assert len(coded) == 1
+        coded.clear()
 
 
 def _assert_rows_agree_to_rounding(rows, reference, degree):

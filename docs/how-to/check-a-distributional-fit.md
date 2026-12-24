@@ -422,6 +422,12 @@ draws = model.posterior_predictive(frame, 200, sample_weight=exposure)
 total = model.posterior_predictive(frame, 500, reduce="sum", sample_weight=exposure)
 ```
 
+A few rules apply across these draw-based checks:
+
+- **Levels never seen in training** (for a `RandomEffect` or `FactorSmooth(basis="fs")`): one warning names the level, and each draw samples one between-level effect shared across all rows of that level (different unseen levels draw independently). Intervals are therefore wider, and on a log link the draws' mean sits around `exp(tau^2 / 2)` times `predict` — where `tau^2` is the estimated link-scale variance between levels (`1` divided by the term's smoothing parameter, such as `smoothing_parameters_["mean:broker#wiggle"]`) — including inside `reduce="sum"` and `portfolio` over unseen levels. That sits closer to the average unseen level than `predict` except on sparse counts averaging under about one claim per level (where the draws' mean is 1.19 times the true average against 0.87 for `predict`), and is not the average itself; see [A level the book never had](how-sure-is-a-quote.md#a-level-the-book-never-had) for how to calibrate against the book. Known levels draw only from the fitted parameter posterior.
+- **Undetermined rows**: `posterior_bounds` leaves `mean`, `sd`, `lower`, and `upper` as `NaN` on rows whose parameters are undetermined by training data — keeping `estimate` (the fitted model's value) — with one warning naming the cause, while all other rows answer just as when scored alone. `posterior_predictive` and `portfolio` emit the same warning and still draw those rows.
+- **Combining two models**: if you multiply draws from two separate models draw by draw, pass two different `seed` values so their draws stay independent.
+
 `quantity` may be `("parameter", name)`, `("quantile", p)`,
 `("exceedance", t)`, `("expected_shortfall", p)` or any callable of the `(m, k)`
 parameter matrix, so a derived quantity gets a posterior interval without any

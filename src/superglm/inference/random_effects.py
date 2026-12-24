@@ -29,6 +29,10 @@ from superglm.solvers._structured.state import (
 from superglm.solvers.working_rows import fisher_working_weights
 from superglm.types import GroupSlice
 
+#: Effective degrees of freedom below which an estimated random effect is treated as collapsed
+#: (flat-criterion stops leave 0.0001 to 0.01 EDF, while a small real spread leaves 0.1 or more).
+COLLAPSED_EDF = 0.05
+
 
 @dataclass(frozen=True)
 class RandomEffectResult:
@@ -319,34 +323,33 @@ def random_effect_result(
         raise RuntimeError("random_effects() requires a fitted model")
     group, spec = _resolve_random_effect(model, name)
     lambda_value = _lambda_for_group(model, group)
-    from superglm._weight_units import (
-        physical_variance,
-        scale_penalties,
-        standard_errors,
-    )
-    from superglm.model.reml_finalize import variance_component_scale
+    from superglm._weight_units import scale_penalties, standard_errors
+    from superglm.model.reml_finalize import variance_component, variance_component_scale
 
     solver = model._solver_pirls_result()
     # A variance component pairs lambda with the scale REML profiled it against.
     scale = variance_component_scale(model)
     phi = float(scale.phi)
     solver_lambda = scale_penalties(lambda_value, solver.weight_exponent)
-    tau_squared = float(
-        np.inf
-        if lambda_value == 0.0
-        else (
-            physical_variance(1.0 / solver_lambda, scale)
-            if solver.weight_exponent
-            else phi / lambda_value
-        )
-    )
+    tau_squared = variance_component(scale, lambda_value, solver.weight_exponent)
     box = fitted_lambda_box(model)
     at_lower_boundary = box.side(lambda_value) == "floor"
     at_upper_boundary = box.side(lambda_value) == "ceiling"
-    collapsed = at_upper_boundary
-    if collapsed:
+    effective_df = float((model._group_edf or {}).get(group.name, np.nan))
+    policy = spec._lambda_policy
+    # A user-fixed smoothing parameter was not estimated, so do not mark it as collapsed.
+    flat = effective_df < COLLAPSED_EDF and not (policy and policy.mode == "fixed")
+    collapsed = at_upper_boundary or flat
+    if at_upper_boundary:
         warnings.warn(
             f"RandomEffect term {group.name!r} is collapsed at the upper lambda boundary.",
+            UserWarning,
+            stacklevel=3,
+        )
+    elif flat:
+        warnings.warn(
+            f"RandomEffect term {group.name!r} is collapsed: no spread between levels was found "
+            f"(effective degrees of freedom {effective_df:.2g}), so its tau_squared understates level spread.",
             UserWarning,
             stacklevel=3,
         )
@@ -467,7 +470,6 @@ def random_effect_result(
             "collapsed": np.full(len(effect), collapsed, dtype=bool),
         }
     )
-    group_edf = model._group_edf or {}
     diagnostics = {
         "credibility_out_of_bounds": credibility_violation,
         "unpooled_finite": bool(np.all(np.isfinite(unpooled))),
@@ -488,7 +490,7 @@ def random_effect_result(
             if solver.weight_exponent and lambda_value
             else np.sqrt(tau_squared)
         ),
-        effective_df=float(group_edf.get(group.name, np.nan)),
+        effective_df=effective_df,
         collapsed=collapsed,
         at_lower_boundary=at_lower_boundary,
         at_upper_boundary=at_upper_boundary,

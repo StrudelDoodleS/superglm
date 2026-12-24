@@ -1714,6 +1714,32 @@ def test_a_border_column_without_data_is_the_one_not_determined(monkeypatch) -> 
     factor = SumToZeroTreeFactor(case["system"], case["penalized"])
     monkeypatch.setattr("superglm.solvers._structured.balance_tree._gamma", lambda count: 1e-2)
     assert np.flatnonzero(~factor.coefficient_estimable()).tolist() == [3]
+    free = np.diag([0.2, 0.5, 0.0])  # Unpenalised empty border column forms its own null direction.
+    penalized = SumToZeroPenalizedOperator.with_penalties(
+        case["system"].operator, free, case["penalized"].penalty_local
+    )
+    open_slopes = SumToZeroTreeFactor(case["system"], penalized).null_slopes()
+    np.testing.assert_array_equal(open_slopes, np.eye(len(open_slopes))[:, [2]])
+
+
+def test_a_direction_held_by_the_last_levels_penalty_alone_is_not_open(monkeypatch) -> None:
+    """A direction penalised only via the eliminated last sum-to-zero level must not be reported as unpenalised null."""
+    case = _case()
+    K, k = case["K"], case["k"]
+    penalty = np.zeros((K, k, k))
+    penalty[-1] = case["omega"]
+    penalized = SumToZeroPenalizedOperator.with_penalties(
+        case["system"].operator, case["S_b"], penalty
+    )
+    factor = SumToZeroTreeFactor(case["system"], penalized)
+    # Uniform across free levels: column 0 hits the penalised coordinate, column 1 hits the free one.
+    span = np.zeros((factor.shape[0], 2))
+    for column, coordinate in enumerate((0, k - 1)):
+        span[factor.structured_indices[:, coordinate], column] = 1.0 / np.sqrt(K - 1.0)
+    monkeypatch.setattr(factor, "_null_span", lambda: (None, None, span, None, np.ones(len(span))))
+    found = factor.null_slopes()
+    assert found.shape[1] == 1
+    np.testing.assert_allclose(np.abs(found[:, 0]), span[1:, 1], atol=1e-15)
 
 
 @pytest.mark.filterwarnings("ignore")

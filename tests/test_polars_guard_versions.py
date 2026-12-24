@@ -426,7 +426,7 @@ def test_free_levels_of_a_legacy_guard_compare_on_the_rows_both_fits_read(monkey
 def test_fitting_on_a_polars_frame_writes_a_guard_that_round_trips() -> None:
     rng = np.random.default_rng(3)
     X = pl.DataFrame({"group": ["a", "b", "c"] * 20})
-    y = rng.normal(size=60)
+    y = rng.normal(size=60) + np.tile([0.0, 1.0, 2.0], 20)
     model = sg.SuperGLM(family="gaussian", features={"group": sg.RandomEffect()}).fit_reml(X, y)
 
     restored = pickle.loads(pickle.dumps(model))

@@ -219,6 +219,7 @@ def test_paired_named_log_comparison_and_positional_order_refusal(fitted):
         ("threshold", lambda m, X, y: threshold_weighted_crps(m._model, X, y, 0.2)),
         ("Murphy", lambda m, X, y: m.compare(m, X, y, murphy_quantile=0.5)),
         ("share callable", lambda m, X, y: m.posterior_bounds(X, "mean")),
+        ("share callable", lambda m, X, y: m.mean_interval(X)),
         ("cdf", lambda m, X, y: m.posterior_bounds(X, quantity=("cdf", 0.3))),
         ("quantile", lambda m, X, y: m.posterior_bounds(X, ("quantile", 0.5))),
         ("exceedance", lambda m, X, y: m.posterior_bounds(X, ("exceedance", 0.3))),

@@ -812,6 +812,13 @@ RandomEffect(unseen="error")                # fail on an unseen level
 RandomEffect(levels=df["Region"].unique())  # bind the level universe
 ```
 
+For a level never seen during training, `predict` returns the middle level's
+prediction, while standard errors, intervals, and `SuperLSS` posterior draws
+include the estimated between-level spread (`random_effects("broker").tau_squared`
+on `SuperGLM`, or `1` divided by the term's smoothing parameter such as
+`smoothing_parameters_["mean:broker#wiggle"]` on `SuperLSS`). See
+[How sure is a quote, and what is driving it?](how-sure-is-a-quote.md).
+
 It is the SuperGLM analogue of mgcv's `s(group, bs="re")`. Unlike
 `Categorical`, it retains every level rather than choosing a reference level,
 and it requires `fit_reml()`. See [Credibility terms](../explanation/credibility-as-smoothing.md) for

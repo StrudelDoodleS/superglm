@@ -51,6 +51,8 @@ from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverConfig, DenseSolverResult
 from superglm.distributional.revision import HandEdit, check_hand_edit
 from superglm.distributional.solver.chunks import ChunkSize
+from superglm.distributional.solver.derivatives import transform_natural_derivatives
+from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.distributional.walls import PRESSED_STEP, outward_step, wall_rows
 from superglm.distributional.weights import (
@@ -303,6 +305,39 @@ class DistributionalFitState:
     shape_fit: ShapeFit | None = None
     # Where the fit put the change points its rules end at; None without one.
     change_points: Placements | None = None
+    # Cached per-parameter score-spread ratios from ``_score_spread``; None until first queried or if no rows were retained.
+    score_spread: tuple[float, ...] | None = None
+    # Cached per-parameter null directions separated only by boundary-only rows (``link_predictors._unclaimed``); None until first queried.
+    unclaimed: tuple | None = None
+
+    def know_spread(self, family: DistributionalFamily) -> tuple[float, ...]:
+        """Compute and cache ``score_spread`` on first query from retained training rows, or return ``()``."""
+        rows = self.retained_rows
+        if self.score_spread is None and rows is not None and self.hand_edit is None:
+            object.__setattr__(self, "score_spread", _score_spread(self.layout, family, rows))
+        return self.score_spread or ()
+
+    def excess_spread(self, family: DistributionalFamily, index: int | None = None) -> str:
+        """Return the overdispersion warning for parameter ``index`` (or all parameters if ``None``), or ``""``."""
+        named = [
+            f"{state.name}: about {math.sqrt(ratio):.1f} times too narrow"
+            for at, (state, ratio) in enumerate(
+                zip(self.layout.predictors, self.know_spread(family), strict=False)
+            )
+            if ratio > SPREAD_LIMIT and index in (None, at)
+        ]
+        if not named:
+            return ""
+        return (
+            "Training observations vary more than the law assumes, so standard errors and "
+            "intervals are too narrow over the book as a whole and p-values too small "
+            f"({', '.join(named)}; a single level can need more or less, least affected for "
+            "sparse or unseen levels). For the mean, try the same terms in a SuperGLM Gamma "
+            "(or SuperGLM Tweedie where some responses are 0), whose intervals reflect how "
+            "far the training rows vary; then consider capping extreme values; use a "
+            "heavier-tailed law only to model large values, after checking observed over "
+            "predicted by group."
+        )
 
     def resolved_weights(
         self, sample_weight: NDArray | None, n_rows: int
@@ -1062,6 +1097,48 @@ def _disclosures(
         if message:
             messages.append(message)
     return tuple(messages), wall
+
+
+#: Maximum training rows sampled by ``_score_spread`` to keep evaluation cost bounded on large books.
+_SPREAD_ROWS = 1 << 16
+#: Variance-ratio threshold above which excess spread is reported (corresponds to ~1.22x narrower intervals).
+SPREAD_LIMIT = 1.5
+#: Minimum effective curvature row count ``(sum h)^2 / sum h^2`` required before reporting excess spread.
+_SPREAD_HELD_BY = 10
+
+
+def _score_spread(
+    layout: StackedLayout, family: DistributionalFamily, kept: DistributionalRowState
+) -> tuple[float, ...]:
+    """Return per-parameter summed squared score over summed curvature (White 1982, Econometrica 50(1)).
+
+    Equals 1 under a well-specified law; values above 1 indicate average squared-error
+    understatement. Returns 1.0 unless the ratio clears 1 by more than 3 log-scale SEs
+    and at least ``_SPREAD_HELD_BY`` effective rows support the curvature sum.
+    """
+    response, eta, theta = kept.response, kept.fitted_eta, kept.fitted_parameters
+    plan = family.bind_likelihood(response, kept.likelihood_weights, kept.observation)
+    rows = np.arange(len(response))
+    if len(rows) > _SPREAD_ROWS:
+        rows = np.sort(np.random.default_rng(0).choice(rows, _SPREAD_ROWS, replace=False))
+    theta, taken = theta[rows], plan.take(rows)
+    natural = family.evaluate_natural(response[rows], theta, taken, derivative_order=2)
+    links = tuple(state.link for state in layout.predictors)
+    moved = transform_natural_derivatives(natural, eta[rows], links, theta=theta)
+    own = [at for at, (one, other) in enumerate(packed_pairs(len(links))) if one == other]
+    squares, curvature = moved.score_eta**2, moved.curvature_packed[:, own]
+    weight, meaning = taken.weights.values[:, None], taken.weights.provenance.contract.semantics
+    if meaning != "prior":
+        squares /= weight
+    # Treat zero-score / zero-curvature rows (for example fully censored data) as ratio 1.0.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = squares.sum(axis=0) / curvature.sum(axis=0)
+        copies = weight if meaning == "frequency" else 1.0
+        missed = (squares - ratio * curvature) ** 2 / copies
+        noise = np.sqrt(missed.sum(axis=0)) / squares.sum(axis=0)
+        held_by = curvature.sum(axis=0) ** 2 / (curvature**2 / copies).sum(axis=0)
+        clear = (np.log(np.maximum(ratio, 1.0)) > 3.0 * noise) & (held_by >= _SPREAD_HELD_BY)
+    return tuple(np.where(clear, ratio, 1.0).tolist())
 
 
 def prepare_distributional_fit_state(

@@ -238,6 +238,39 @@ def test_scoring_a_saved_healthy_lss_needs_no_scalar_model_code(tmp_path):
         assert _loaded_after(code, watched) == [], method
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("kind", ["SuperGLM", "SuperLSS"])
+def test_predicting_with_a_saved_model_loads_nothing_that_works_out_errors(tmp_path, kind):
+    """Pin lazy imports: calling ``predict`` on a saved model must not import prediction-error modules."""
+    import numpy as np
+    import pandas as pd
+
+    from superglm import Categorical, GammaLS, SuperGLM, SuperLSS, cat
+
+    X = pd.DataFrame({"level": ["A", "B", "C"] * 40})
+    y = np.random.default_rng(1).gamma(3.0, 1.0 + (X["level"] == "B"))
+    family = GammaLS()
+    model = (
+        SuperGLM(family="gamma", selection_penalty=0.0, features={"level": Categorical()})
+        if kind == "SuperGLM"
+        else SuperLSS(family, family.mean(cat("level")), family.scale())
+    ).fit(X, y)
+    path = tmp_path / "saved.pkl"
+    path.write_bytes(pickle.dumps(model))
+    code = (
+        "import pickle, pandas as pd\n"
+        "from pathlib import Path\n"
+        f"model = pickle.loads(Path({str(path)!r}).read_bytes())\n"
+        "model.predict(pd.DataFrame({'level': ['A', 'B']}))"
+    )
+    watched = (
+        "superglm.inference.prediction_errors",
+        "superglm.inference.undetermined",
+        "superglm.distributional.link_predictors",
+    )
+    assert _loaded_after(code, watched) == []
+
+
 def _type_checking_imports(package: str) -> set[tuple[str, str]]:
     """``(module, name)`` of every import a package keeps under ``typing.TYPE_CHECKING``."""
     path = Path(__file__).resolve().parents[1] / "src" / Path(*package.split(".")) / "__init__.py"

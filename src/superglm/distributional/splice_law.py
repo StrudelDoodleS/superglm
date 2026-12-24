@@ -563,12 +563,14 @@ class SplicedFit:
         )
         start = 0
         streams = []
-        for role, fit in (("body", self._body), ("tail", self._tail)):
+        pieces = (("body", self._body), ("tail", self._tail))
+        # Give each piece its own seed so unseen-level draws are independent across body and tail.
+        for (role, fit), seed in zip(pieces, piece_seeds(draws.seed), strict=False):
             names = tuple(fit.layout.coefficient_names)
             piece = PosteriorDraws(
                 coefficients=draws.coefficients[:, start : start + len(names)],
                 covariance_kind="fixed",
-                seed=draws.seed,
+                seed=seed,
                 coefficient_names=names,
                 provenance=_draw_provenance(fit),
             )

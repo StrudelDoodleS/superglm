@@ -15,6 +15,7 @@ constrain-a-smooth
 constrain-interactions
 compare-models-on-holdout
 read-a-summary-and-plot-effects
+how-sure-is-a-quote
 deploy-a-fitted-model
 export-distributional-rating-tables
 screen-interactions

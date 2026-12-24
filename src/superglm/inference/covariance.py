@@ -10,6 +10,7 @@ factorisation handed to them; coefficient covariance is published by
 from __future__ import annotations
 
 import numpy as np
+import scipy.sparse
 from numpy.typing import NDArray
 
 from superglm.group_matrix import (
@@ -263,6 +264,17 @@ class StructuredCovarianceAccessor(_SelectedBlockAccess):
         if values.shape != (self.shape[0],):
             raise ValueError(f"contrast must have shape ({self.shape[0]},).")
         return float(values @ self.solve(values))
+
+    def row_forms(self, rows) -> NDArray:
+        """Return ``t' V t`` per row of sparse public-coordinate contrasts ``(m, p + 1)``.
+
+        Accepts arbitrary contrasts (not only data rows) without forming any dense block
+        of the level covariance.
+        """
+        if np.any(self.intercept_shift):
+            shift = np.concatenate(([0.0], self.intercept_shift))[None, :]
+            rows = rows + rows[:, [0]] @ scipy.sparse.csr_array(shift)
+        return self.scale * self.augmented_factor.row_quadratic_forms(rows, data=False)
 
 
 def covariance_selected_block(covariance, indices: NDArray) -> NDArray:

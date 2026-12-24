@@ -3165,17 +3165,19 @@ def test_superlss_predicts_a_weightless_selected_sz_level_at_the_population() ->
     assert not np.allclose(spec.score(grid_x, level_d, beta), population)
 
     named = "predicted at the population value: location term 'x:g:sz' levels d."
-    for predict in (
-        model.predict_link,
-        lambda frame: model.posterior_predictive(frame, n_draws=4, seed=0),
-        lambda frame: model.posterior_bounds(frame, "mean", n_draws=4, seed=0),
+    # SE and draw calls emit the consolidated notice counting rows left open by the weightless level.
+    counted = "fills in what they leave open: location: 'x:g:sz' 'd' (7 rows)"
+    for predict, said in (
+        (model.predict_link, named),
+        (lambda frame: model.posterior_predictive(frame, n_draws=4, seed=0), counted),
+        (lambda frame: model.posterior_bounds(frame, "mean", n_draws=4, seed=0), counted),
     ):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             predict(pd.DataFrame({"x": grid_x, "g": level_d}))
             predict(pd.DataFrame({"x": grid_x, "g": "a"}))
         user = [w for w in caught if issubclass(w.category, UserWarning)]
-        assert [(str(w.message).endswith(named), w.filename) for w in user] == [(True, __file__)]
+        assert [(said in str(w.message), w.filename) for w in user] == [(True, __file__)]
 
 
 @pytest.mark.parametrize("unseen", ["error", "base"])

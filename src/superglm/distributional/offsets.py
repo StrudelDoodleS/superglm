@@ -7,7 +7,7 @@ prediction call; there is no cache or inference from the training row count.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from numbers import Real
 from typing import Any
 
@@ -215,6 +215,56 @@ def prediction_offsets(
     """Resolve a new-row sum, validating values only at retained positions."""
     shaped = shape_prediction_offsets(predictors, frame, offsets)
     return sum_offset_sources(shaped, np.arange(len(frame)) if positions is None else positions)
+
+
+def offset_changes(
+    predictors: Sequence,
+    frame: EagerFrame,
+    offsets: Mapping | None,
+    reference: EagerFrame,
+    reference_offsets: Mapping | None,
+) -> dict[str, NDArray | None]:
+    """Return each predictor's offset at ``frame`` minus its offset at ``reference``, or ``None`` when read at ``frame``'s offset.
+
+    For each parameter, the reference uses its ``reference_offsets`` entry if given (replacing
+    declared offset columns, or adding to declared arrays as in ``offsets``), else any declared
+    offset columns present in ``reference`` (returning an array of differences, zero if equal),
+    otherwise ``None`` (the reference is read at ``frame``'s offset).
+    """
+    own = prediction_offsets(predictors, frame, offsets)
+    given = {} if reference_offsets is None else reference_offsets
+    if not isinstance(given, Mapping):
+        raise TypeError(
+            "reference_offsets must be a mapping from parameter names to scalars or arrays."
+        )
+    supplied = {
+        name: np.full(len(reference), value) if np.ndim(value) == 0 else value
+        for name, value in given.items()
+    }
+    named = [
+        replace(predictor, offset=None)
+        if all(isinstance(source, str) for source in sources_of(predictor))
+        else predictor
+        for predictor in predictors
+        if predictor.name in supplied
+    ]
+    its = prediction_offsets(named, reference, supplied)
+
+    def total(columns: Sequence[str], side: EagerFrame, name: str) -> NDArray:
+        shaped = {name: tuple(_shaped(column, side, name) for column in columns)}
+        return sum_offset_sources(shaped, np.arange(len(side)))[name]
+
+    changes: dict[str, NDArray | None] = {}
+    for predictor in predictors:
+        name = predictor.name
+        shared = [s for s in sources_of(predictor) if isinstance(s, str) and s in reference.columns]
+        if name in its:
+            changes[name] = own[name] - its[name]
+        elif shared:
+            changes[name] = total(shared, frame, name) - total(shared, reference, name)
+        else:
+            changes[name] = None
+    return changes
 
 
 def take_prediction_replacements(

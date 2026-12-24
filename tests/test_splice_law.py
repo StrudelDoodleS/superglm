@@ -652,6 +652,29 @@ def test_held_out_draws_are_each_pieces_own(case, held):
     assert np.ptp(theta[..., 4], axis=0).min() > 0.0
 
 
+def test_a_level_never_seen_is_drawn_apart_in_each_piece(held):
+    """An unseen random-effect level shared by body and tail in a ``Splice`` must receive independent between-level draws in each piece."""
+    X, y = held
+    X = X.assign(broker=np.arange(len(X)) % 8)
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    broker = sg.re("broker", lambda_policy=sg.LambdaPolicy.fixed(4.0))
+    splice = Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(), body.scale(broker)),
+        tail=sg.SuperLSS(tail, tail.scale(broker), tail.shape()),
+        threshold=THRESHOLD,
+        method="layer",
+    )
+    _quiet(splice.fit, X, y)
+    reading, quotes, count = SplicedFit.of(splice), X.head(3).assign(broker=99), 400
+    theta = _drawn(reading, quotes, posterior_draws(reading, count, seed=17))
+    for piece, own, seed in zip((splice.body_, splice.tail_), (0, 2), _seeds(17), strict=False):
+        its = _piece_draws(piece, quotes, count, seed)
+        np.testing.assert_array_equal(theta[..., own : own + 2], its)
+    cv, sigma = np.log(theta[:, 0, 1]), np.log(theta[:, 0, 2])
+    assert min(cv.std(), sigma.std()) > 0.4  # Expected between-level SD is 1 / sqrt(4) = 0.5.
+    assert abs(np.corrcoef(cv, sigma)[0, 1]) < 4.5 / np.sqrt(count)
+
+
 def test_draws_do_not_depend_on_chunks_or_held_designs(case, held):
     _, splice = case
     X, _ = held

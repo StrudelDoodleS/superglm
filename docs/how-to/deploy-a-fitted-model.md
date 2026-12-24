@@ -364,7 +364,14 @@ pipe = Pipeline(
 
 pipe.fit(train_df, y)
 pred = pipe.predict(score_df)
+interval = pipe[-1].mean_interval(pipe[:-1].transform(score_df))
 ```
+
+`Pipeline` does not forward `mean_interval`, `predict_link`, or
+`term_contributions`, so call them on the last step (`pipe[-1]`) using the
+transformed rows; `interval["mean"]` matches `pred`. When passing a
+`reference=` row, transform it through `pipe[:-1].transform` as well so it sits
+in the pipeline's units rather than the raw inputs'.
 
 ## Why This Is Not Just A Spline Transformer
 
@@ -407,9 +414,18 @@ model = joblib.load("severity.joblib")  # runs once, when the instance starts
 
 def handler(request):
     rows = pd.DataFrame(request.get_json()["rows"])
-    link, se = model.predict_link(rows, se_fit=True)
-    return {"link": link.to_dict("list"), "se": se.to_dict("list")}
+    interval = model.mean_interval(rows)
+    return interval.astype(object).where(interval.notna(), None).to_dict("list")
 ```
+
+The handler returns three lists — `mean`, `mean_lower`, and `mean_upper` —
+converting any blank (`NaN`) endpoint into `None` so it serialises cleanly as
+JSON `null`. Strict JSON has no `NaN`, so returning `NaN` directly causes a web
+framework to raise and fail the entire batch (see
+[When an interval is blank](how-sure-is-a-quote.md#when-an-interval-is-blank)).
+If your service applies a referral rule to interval width, write
+`~(ratio <= 1.25)` with `ratio = interval["mean_upper"] / interval["mean"]` so
+blank rows are referred; writing `ratio > 1.25` lets them slip through.
 
 A server that answers on several threads should also make one prediction in
 that start-up code, before it serves. superglm loads each of its own modules
@@ -419,6 +435,10 @@ name at once (`import superglm.model` on one thread while another thread first
 reads a name) in a process that has not loaded them yet. A process that forks
 workers while another thread is in a first read waits for that read to finish,
 so the children do not start from a half-loaded module.
+
+If your service returns intervals, make that start-up warm-up call to
+`mean_interval` rather than `predict`, because the first interval call imports
+prediction-error modules that `predict` leaves unloaded.
 
 ### Keep a warm floor with the platform's own setting
 
@@ -450,7 +470,6 @@ on a shared 16-core host), for a fitted `SuperLSS` with three predictors and
 | `joblib.load` of the model, which imports numpy, pandas, SciPy and Numba | 0.8 to 0.9 s | 370 MiB |
 | first `predict_link` of one row | 3 ms | |
 | later `predict_link` of one row (median of 1,500 calls) | 0.9 ms | |
-| later `predict_link(..., se_fit=True)` of one row | 1.8 ms | |
 
 `import superglm` loads nothing until you use a name: plotting, scikit-learn,
 the diagnostics and the fitting code are imported when something asks for

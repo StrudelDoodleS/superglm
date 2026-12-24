@@ -1395,9 +1395,30 @@ class FactorSmooth:
     ) -> NDArray[np.float64]:
         """Materialize a small prediction matrix for compatibility and references."""
         numeric, codes = self.validate_prediction_values(x, group)
-        basis = self.marginal_basis(numeric)
+        return self._level_rows(self.marginal_basis(numeric), codes)
+
+    def prediction_rows(self, x: NDArray, group: NDArray) -> NDArray[np.float64]:
+        """Return the prediction design matrix matching ``_score_identified`` row for row.
+
+        For levels excluded from the population curve, the projected part ``b(x)' P``
+        reads the common curve while the remaining component reads the level's columns.
+        """
+        numeric, codes = self.validate_prediction_values(x, group)
+        basis, common = self.marginal_basis(numeric), self._population_contrast()
+        if common is None:
+            return self._level_rows(basis, codes)
+        whole = dict.fromkeys((-1, *self._levels_at_population()), np.eye(self.k))
+        shared = np.zeros_like(basis)
+        for level, projector in {**self._free_projectors(), **whole}.items():
+            shared[codes == level] = basis[codes == level] @ projector
+        rows, at = self._level_rows(basis - shared, codes), np.flatnonzero(shared.any(axis=1))
+        rows[at] += shared[at] @ common
+        return rows
+
+    def _level_rows(self, basis: NDArray, codes: NDArray) -> NDArray[np.float64]:
+        """Place each row's ``basis`` into its level's columns (or ``-basis`` across all blocks for the last ``sz`` level)."""
         coefficient_levels = len(self._levels) if self.basis == "fs" else len(self._levels) - 1
-        result = np.zeros((len(numeric), coefficient_levels * self.k), dtype=np.float64)
+        result = np.zeros((len(basis), coefficient_levels * self.k), dtype=np.float64)
         free_rows = np.flatnonzero((codes >= 0) & (codes < coefficient_levels))
         if len(free_rows):
             columns = codes[free_rows, None] * self.k + np.arange(self.k)[None, :]

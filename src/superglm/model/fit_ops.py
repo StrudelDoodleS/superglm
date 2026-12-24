@@ -2862,6 +2862,9 @@ def _maybe_release_fit_state(model) -> None:
         inf["active_groups"],
     )
     inf["W"] = np.empty(0, dtype=np.float64)
+    from superglm.inference.prediction_errors import keep_unclaimed
+
+    keep_unclaimed(model)
 
     model.__dict__.pop("_fit_active_info", None)
     model._dm = None

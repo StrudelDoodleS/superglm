@@ -1,0 +1,377 @@
+"""Adapter bridging fitted ``SuperLSS`` predictors to ``inference.prediction_errors`` and posterior row draws.
+
+``link_predictors`` exposes one ``LinkPredictor`` per parameter over its own coefficient
+slice. ``link_errors``, ``link_changes``, and ``term_parts`` back ``SuperLSS.predict_link``
+and ``SuperLSS.term_contributions``; ``undetermined_rows`` feeds ``posterior_bounds``;
+``RowDraws`` adds reproducible between-level draws for unseen levels and holds undetermined
+rows at the fitted predictor during simulation.
+
+Not here: posterior covariance assembly and coefficient sampling (``distributional.posterior``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, cast
+
+import numpy as np
+import pandas as pd
+from numpy.typing import NDArray
+
+import superglm.distributional.prediction_design as prediction_design
+from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._utils import declared
+from superglm._warn import warn_caller
+from superglm.distributional._common import row_index
+from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
+from superglm.inference.prediction_errors import (
+    INTERCEPT,
+    LinkPredictor,
+    fill,
+    fill_parts,
+    level_priors,
+    reference_frame,
+)
+from superglm.inference.undetermined import (
+    Directions,
+    LevelPrior,
+    claimless_rows,
+    unclaimed_directions,
+    warn_of,
+)
+from superglm.solvers._structured.arrow import Matrix, kept, principal_block
+
+
+def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkPredictor]:
+    """Build one ``LinkPredictor`` per parameter (without null directions) using active prediction coefficients.
+
+    Uses post-fit edited or repaired coefficients when present; pass ``covariance=None``
+    when standard errors are not requested.
+    """
+    edit, layout = fitted.fit_state.hand_edit, fitted.layout
+    coefficients = (fitted.fit_state.solver_result if edit is None else edit).coefficients
+    changed = np.zeros(len(coefficients), dtype=np.bool_)
+    for name in () if edit is None else edit.revised_terms:
+        changed[layout.term_slices[name]] = True
+    found = []
+    for predictor, state in zip(fitted.compiled_predictors, layout.predictors, strict=True):
+        own = state.coefficient_slice
+        term = {f"{state.name}:{g.name}": g.feature_name for g in predictor.compiled.groups}
+        found.append(
+            LinkPredictor(
+                predictor,
+                state,
+                np.asarray(coefficients)[own],
+                None if covariance is None else principal_block(covariance, own),
+                changed=changed[own],
+                priors=_level_priors(fitted, term),
+            )
+        )
+    return found
+
+
+def _level_priors(fitted: Any, term: Mapping[str, Any]) -> dict[Any, LevelPrior]:
+    """Build between-level priors (``1 / lambda``) for one parameter's terms keyed by qualified group name."""
+    from superglm.inference.random_effects import COLLAPSED_EDF
+
+    state = fitted.fit_state
+
+    def spread(component: Any) -> float:
+        smoothing = state.lambdas[component.name]
+        return 1.0 / smoothing if smoothing else np.inf
+
+    def flat(component: Any) -> bool:
+        found = state.smoothing is not None  # Smoothing parameters were user-supplied when None.
+        return found and bool(state.inference.term_edf[component.group_name] < COLLAPSED_EDF)
+
+    penalties = [(term[c.group_name], c) for c in fitted.layout.penalties if c.group_name in term]
+    return level_priors(penalties, spread, flat)
+
+
+def _with_directions(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredictor]:
+    """Attach terminal curvature null directions and boundary-only-row directions to each predictor.
+
+    Scales terminal penalised curvature nulls (projected from any exact face) by the root
+    curvature diagonal to match the fit's rank decision, then appends ``_unclaimed``.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    result = fitted.fit_state.solver_result
+    face = result.coefficient_face
+    rank = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")
+    dual = None
+    if rank.rank < rank.width:
+        null = rank.null_basis()
+        if face is not None:
+            null = kept(face, "null_basis") @ null
+        diagonal = kept(result, "terminal_penalized_curvature").diagonal()
+        scale = np.sqrt(np.where(diagonal > 0.0, diagonal, 1.0))
+        dual = np.linalg.qr(null * scale[:, None])[0]
+    found = []
+    for predictor, unclaimed in zip(predictors, _unclaimed(fitted, predictors), strict=True):
+        own, open_ones = predictor.state.coefficient_slice, []
+        if dual is not None and np.max(np.abs(dual[own]), initial=0.0) > PREDICTION_TOLERANCE:
+            share = dual[own] / scale[own, None]
+            open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
+        if unclaimed is not None:
+            moved = predictor.moved(unclaimed[0])
+            open_ones.append(Directions(moved, *unclaimed, cause="unclaimed"))
+        found.append(replace(predictor, directions=tuple(open_ones)))
+    return found
+
+
+def _unclaimed(fitted: Any, predictors: list[LinkPredictor]) -> tuple:
+    """Compute and cache per-parameter ``unclaimed_directions`` on ``fitted.fit_state``.
+
+    Any row separated in one parameter is excluded from all parameters' Gram checks.
+    """
+    state = fitted.fit_state
+    if state.unclaimed is None:
+        claimless = [claimless_rows(predictor.predictor.compiled) for predictor in predictors]
+        rows = ~np.any(claimless, axis=0)
+        found: list = [None] * len(predictors)
+        for at, predictor in enumerate([] if rows.all() else predictors):
+            own = predictor.predictor.penalties
+            pairs = zip(own, predictor.state.penalties, strict=True)
+            lambdas = {its.name: state.lambdas[full.name] for its, full in pairs}
+            found[at] = unclaimed_directions(predictor, rows, lambdas, own)
+        object.__setattr__(state, "unclaimed", tuple(found))
+    return state.unclaimed
+
+
+def _figures(
+    fitted: Any,
+    frame: EagerFrame,
+    beside: EagerFrame | None = None,
+    *,
+    covariance: Matrix | None = None,
+    index: int | None = None,
+    drawn: bool = False,
+) -> tuple[NDArray | None, NDArray | None, NDArray[np.bool_]]:
+    """Evaluate per-parameter differences, standard errors, and undetermined masks, emitting notices.
+
+    Restricts evaluation to parameter ``index`` when supplied; ``drawn`` forwards to
+    ``undetermined.warn_of``.
+    """
+    predictors = _with_directions(fitted, link_predictors(fitted, covariance))
+    if index is not None:
+        predictors = predictors[index : index + 1]
+    shape = len(frame), len(predictors)
+    values = None if beside is None else np.empty(shape)
+    errors = None if covariance is None else np.empty(shape)
+
+    def own(found: NDArray | None, at: int) -> NDArray | None:
+        return None if found is None else found[:, at : at + 1]
+
+    targets = [(p, own(values, at), own(errors, at)) for at, p in enumerate(predictors)]
+    causes, blank = fill(targets, frame, beside)
+    # Calls requesting neither values nor errors come from posterior_bounds (blanks intervals) or draw calls (drawn=True).
+    wanted = covariance is not None or beside is None
+    warn_of(causes, np.flatnonzero(blank), named=True, errors=wanted, drawn=drawn)
+    if covariance is not None or index is not None:
+        _say_spread(fitted, index)
+    return values, errors, blank
+
+
+def _say_spread(fitted: Any, index: int | None = None) -> None:
+    """Emit the excess-spread warning for parameter ``index`` (or all parameters when ``None``)."""
+    if excess := fitted.fit_state.excess_spread(fitted.family, index):
+        warn_caller(excess)
+
+
+def undetermined_rows(
+    fitted: Any, frame: EagerFrame, index: int | None = None, *, drawn: bool = False
+) -> NDArray[np.bool_]:
+    """Return a mask of rows undetermined for parameter ``index`` (or any parameter) and emit notices."""
+    return _figures(fitted, frame, index=index, drawn=drawn)[2]
+
+
+def link_errors(
+    fitted: Any, covariance: Matrix, frame: EagerFrame, index: int | None = None
+) -> NDArray[np.float64]:
+    """Return link-scale standard errors ``sqrt(x' V x)`` per row and parameter, emitting notices."""
+    return cast(NDArray, _figures(fitted, frame, covariance=covariance, index=index)[1])
+
+
+def link_changes(
+    fitted: Any,
+    covariance: Matrix | None,
+    frame: EagerFrame,
+    reference: Any,
+    offsets: Mapping[str, NDArray] | None,
+    reference_offsets: Mapping[str, Any] | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+    """Return per-parameter link differences against ``reference`` and optional SEs, emitting notices."""
+    beside, added = _reference(fitted, frame, reference, offsets, reference_offsets)
+    changes, errors, _ = _figures(fitted, frame, beside, covariance=covariance)
+    values = cast(NDArray, changes)
+    for column, state in zip(values.T, fitted.layout.predictors, strict=True):
+        if added[state.name] is not None:
+            column += added[state.name]
+    return values, errors
+
+
+def _reference(
+    fitted: Any,
+    frame: EagerFrame,
+    reference: Any,
+    offsets: Mapping[str, NDArray] | None,
+    reference_offsets: Mapping[str, Any] | None,
+) -> tuple[EagerFrame, dict[str, NDArray | None]]:
+    needed = prediction_design._required_columns(fitted.compiled_predictors)
+    beside = reference_frame(reference, frame, needed)
+    templates = fitted.fit_state.predictor_templates
+    return beside, offset_changes(templates, frame, offsets, beside, reference_offsets)
+
+
+def term_parts(
+    fitted: Any,
+    covariance: Matrix | None,
+    X: FrameLike | EagerFrame,
+    reference: Any,
+    offsets: Mapping[str, NDArray] | None,
+    reference_offsets: Mapping[str, Any] | None,
+) -> list[pd.DataFrame]:
+    """Return MultiIndex DataFrames of per-term contributions and optional SEs, emitting notices.
+
+    Without ``reference``, an ``"Offset"`` column is included for any parameter with a
+    declared or supplied offset.
+    """
+    frame = as_eager_frame(X)
+    if reference is None:
+        templates, beside = fitted.fit_state.predictor_templates, None
+        added = dict(prediction_offsets(templates, frame, offsets))
+        given = {p.name for p in templates if sources_of(p)} | set(offsets or ())
+        added = {name: total for name, total in added.items() if name in given}
+    else:
+        beside, added = _reference(fitted, frame, reference, offsets, reference_offsets)
+    values, errors, labels = fill_parts(
+        _with_directions(fitted, link_predictors(fitted, covariance)),
+        added,
+        frame,
+        beside,
+        errors=covariance is not None,
+        named=True,
+    )
+    if errors is not None:
+        _say_spread(fitted)
+        # Shape repair re-estimates its parameter's intercept, so its Intercept SE is blank as in summary().
+        edit = fitted.fit_state.hand_edit
+        repaired = {name.partition(":")[0] for name in (edit.repaired_terms if edit else ())}
+        errors[:, [part == INTERCEPT and own in repaired for own, part in labels]] = np.nan
+    columns = pd.MultiIndex.from_arrays(
+        [
+            [parameter for parameter, _ in labels],
+            pd.Index([term for _, term in labels], dtype=object, tupleize_cols=False),
+        ]
+    )
+    index = row_index(X, len(frame))
+    return [
+        pd.DataFrame(found, index=index, columns=columns, copy=False)
+        for found in (values, errors)
+        if found is not None
+    ]
+
+
+@dataclass(frozen=True)
+class _NewLevels:
+    """Unseen-level row positions, raw labels, loadings ``q``, and prior root ``F`` for one term."""
+
+    key: tuple
+    root: NDArray[np.float64]
+    at: NDArray[np.intp]
+    labels: NDArray
+    loadings: NDArray[np.float64]
+
+    def within(self, rows: slice) -> tuple[NDArray[np.intp], slice]:
+        """Return block-relative row indices and the slice of ``self.at`` inside ``rows``."""
+        own = slice(*np.searchsorted(self.at, (rows.start, rows.stop)))
+        return self.at[own] - rows.start, own
+
+    def add(self, eta: NDArray[np.float64], rows: slice, seed: int) -> None:
+        """Add between-level draws ``q' F z`` in place to ``eta`` ``(rows, draws)``, keyed by level."""
+        at, own = self.within(rows)
+        loadings = self.loadings[own]
+        codes, levels = pd.factorize(self.labels[own])
+        for code, level in enumerate(levels):
+            its = codes == code
+            key = repr((seed, *self.key, _plain(level))).encode()
+            rng = np.random.default_rng(int.from_bytes(hashlib.blake2b(key).digest(), "little"))
+            drawn = rng.standard_normal((eta.shape[1], self.root.shape[1]))
+            eta[at[its]] += loadings[its] @ self.root @ drawn.T
+
+
+def _plain(label: Any) -> Any:
+    """Canonicalise numeric-equal labels (such as ``5``, ``5.0``, ``np.int64(5)``) to one Python value."""
+    label = label.item() if isinstance(label, np.generic) else label
+    whole = isinstance(label, bool) or (isinstance(label, float) and label.is_integer())
+    return int(label) if whole else label
+
+
+def _new_levels(predictor: LinkPredictor, frame: EagerFrame) -> Iterator[_NewLevels]:
+    """Yield ``_NewLevels`` for each term of ``predictor`` with unseen levels and a finite prior root."""
+    compiled = predictor.predictor.compiled
+    codes = prediction_design.label_columns(frame, [predictor.predictor], quiet=True)
+    for name, prior in predictor.priors.items():
+        curve = compiled.interaction_specs.get(name)
+        if curve is None:
+            labels, code = frame.column_array(name), codes[predictor.name, name]
+        else:
+            x, labels = frame.column_array(curve.variable), frame.column_array(curve.group)
+            code = curve.validate_prediction_values(x, labels)[1]
+        at = np.flatnonzero(code < 0)
+        if at.size and prior.root is not None:
+            loadings = np.ones((len(at), 1)) if curve is None else curve.marginal_basis(x[at])
+            its = np.asarray(labels, dtype=object)[at]
+            yield _NewLevels((predictor.name, name), prior.root, at, its, loadings)
+
+
+class RowDraws:
+    """Per-row adjustments applied to posterior linear-predictor draws beside ``x' beta``.
+
+    For each unseen level of a random effect or ``fs`` factor smooth, draws one effect from
+    the between-level prior keyed by ``(seed, parameter, term, level)`` so identical levels
+    receive identical draws regardless of frame order, chunking, or refit. Rows marked in
+    ``held`` stay pinned at the fitted predictor so undetermined rows cannot fail evaluation.
+    """
+
+    def __init__(
+        self, fitted: Any, frame: EagerFrame, seed: int, held: NDArray[np.bool_] | None = None
+    ) -> None:
+        self._seed, self._held = seed, held
+        self._links = [state.link for state in fitted.layout.predictors]
+        self._new: Sequence[tuple[_NewLevels, ...]] = [
+            tuple(_new_levels(predictor, frame)) for predictor in link_predictors(fitted)
+        ]
+
+    def settle(
+        self, eta: NDArray[np.float64], rows: slice, index: int, at_fit: Callable[[], NDArray]
+    ) -> Callable[[], NDArray]:
+        """Apply unseen-level draws and undetermined-row holds in place to ``eta`` ``(rows, draws)``.
+
+        Returns a callable supplying expansion points for ``delta_inverse`` on bounded links:
+        fitted predictors for known levels, and the adjusted ``eta`` itself on unseen-level
+        rows so between-level draws transform through the link's own inverse rather than a
+        tangent around the middle level.
+        """
+        link, new = self._links[index], self._new[index]
+        between = cast("Callable | None", declared(link, "delta_inverse"))
+        its = np.concatenate([np.zeros(0, dtype=np.intp), *(one.within(rows)[0] for one in new)])
+        if between is not None and its.size:
+            eta[its] = link.link(between(eta[its], at_fit()[its]))
+        for one in new:
+            one.add(eta, rows, self._seed)
+        held = None if self._held is None else self._held[rows]
+        if held is not None and held.any():
+            eta[held] = at_fit()[held]
+
+        def about() -> NDArray:
+            found = at_fit()
+            if its.size:
+                found = np.repeat(found, eta.shape[1], axis=1)
+                found[its] = eta[its]
+            return found
+
+        return about

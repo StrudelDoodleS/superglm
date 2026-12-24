@@ -86,6 +86,7 @@ from superglm.distributional.posterior import (
     Quantity,
     _resolved_posterior_covariance,
     link_standard_errors,
+    mean_interval,
     posterior_bounds,
     posterior_draws,
     posterior_predictive,
@@ -139,6 +140,7 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 from superglm.features._change_point_rows import change_points_of
+from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.change_point import ChangePoint, FoundChangePoint
 from superglm.features.free_levels import FitProgress
 from superglm.links import Link, resolve_link
@@ -571,6 +573,10 @@ class SuperLSS:
         """
         from superglm.distributional.serialization import pickle_state
 
+        if (
+            self._model is not None
+        ):  # Compute score spread before dropping retained training rows on save.
+            self._model.fit_state.know_spread(self._model.family)
         state = {**self.__dict__, "_training_frame": None}
         return _restore_superlss, (type(self), pickle_state(state))
 
@@ -1292,18 +1298,26 @@ class SuperLSS:
         copied._model = revised
         return copied
 
-    def _warn_if_hand_edited(self, *, term: str | None = None, withheld: bool = False) -> None:
+    def _warn_if_hand_edited(
+        self, *, term: str | None = None, withheld: bool = False, alone: bool = False
+    ) -> None:
         """Say once, from the caller's line, that the inference quoted predates the revision.
 
         A term repaired after the fit is named too: with ``term``, only when it is that term,
         whose inference was withheld; with ``withheld``, as one of the summary's withheld
-        rows; otherwise as a term the joint covariance quoted does not describe.
+        rows; otherwise as a term the joint covariance quoted does not describe. Set
+        ``alone`` when the call can produce contrasts involving only revised terms (blanked).
         """
         edited = self._hand_edited_terms
+        blank = (
+            " Any contribution or difference involving only these terms is left blank (NaN)."
+            if alone
+            else ""
+        )
         if edited:
             warnings.warn(
                 f"Coefficients of {', '.join(edited)} were edited by hand; "
-                "standard errors, bands and tests are from the fit before the edit.",
+                f"standard errors, bands and tests are from the fit before the edit.{blank}",
                 EditedCoefficientsWarning,
                 stacklevel=3,
             )
@@ -1333,7 +1347,12 @@ class SuperLSS:
             message = (
                 f"{names} repaired after the fit to obey a Constraint.postfit rule; these "
                 "standard errors, bands and draws use the covariance of the fit before the "
-                "repair, which does not describe a repaired term."
+                f"repair, which does not describe a repaired term.{blank}"
+                + (
+                    " The Intercept contribution of each repaired term's parameter is also left blank (NaN)."
+                    if alone
+                    else ""
+                )
             )
         warnings.warn(message, ShapeRepairedWarning, stacklevel=3)
 
@@ -1387,6 +1406,8 @@ class SuperLSS:
         *,
         offsets: Mapping[str, NDArray] | None = None,
         se_fit: bool = False,
+        reference: Any = None,
+        reference_offsets: Mapping[str, Any] | None = None,
         covariance: CovarianceKind = "fixed",
     ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
         """Return each parameter's linear predictor as a DataFrame.
@@ -1402,23 +1423,141 @@ class SuperLSS:
         of rows at a time, one block's design and products per worker, so memory
         grows with the number of workers (``n_jobs``, capped by ``max_memory``)
         and not with the rows. ``covariance`` selects ``V`` (``"fixed"`` or
-        ``"corrected"``), as in :meth:`posterior_draws`.
+        ``"corrected"``), as in :meth:`posterior_draws`. ``"corrected"`` is
+        recomputed from the training rows on every call, so pass all rows to
+        score in a single DataFrame.
+
+        For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
+        the prediction is the middle level's and the standard error includes the
+        between-level spread. Where the training rows leave a prediction
+        undetermined, its standard error is ``NaN`` and one warning names the
+        cause, terms, levels, and rows.
+
+        ``reference`` accepts a mapping, ``Series``, or DataFrame of one row
+        (applied to every row of ``X``), or a DataFrame with one row per row of
+        ``X`` in matching index order. Values are ``predict_link(X) - predict_link(reference)``
+        and standard errors are for that difference (zero for identical rows).
+        ``reference_offsets`` maps parameter names to scalars or arrays; any
+        omitted parameter uses declared offset columns in ``reference`` if
+        present, otherwise ``X``'s offset.
         """
         model = self._require_fitted()
         # One adapter for both passes, so the columns and the coded levels are read from X once.
         frame = as_eager_frame(X) if se_fit else X
-        values = model.predict_eta(frame, offsets=offsets)
+        errors = None
+        if reference is not None:
+            from superglm.distributional.link_predictors import link_changes
+
+            matrix = _resolved_posterior_covariance(model, covariance)[0] if se_fit else None
+            values, errors = link_changes(
+                model, matrix, as_eager_frame(X), reference, offsets, reference_offsets
+            )
+        elif reference_offsets is not None:
+            raise ValueError("reference_offsets requires reference to be provided.")
+        elif se_fit:
+            with unseen_routing_quiet():  # link_standard_errors emits the consolidated notice.
+                values = model.predict_eta(frame, offsets=offsets)
+            errors = link_standard_errors(model, frame, covariance=covariance)
+        else:
+            values = model.predict_eta(frame, offsets=offsets)
         index = row_index(X, len(values))
         link = pd.DataFrame(values, columns=self.parameter_names_, index=index)
-        if not se_fit:
+        if errors is None:
             return link
-        errors = pd.DataFrame(
-            link_standard_errors(model, frame, covariance=covariance),
-            columns=self.parameter_names_,
-            index=index,
+        self._warn_if_hand_edited(alone=reference is not None)
+        return link, pd.DataFrame(errors, columns=self.parameter_names_, index=index)
+
+    def term_contributions(
+        self,
+        X: FrameLike | EagerFrame,
+        *,
+        offsets: Mapping[str, NDArray] | None = None,
+        reference: Any,
+        reference_offsets: Mapping[str, Any] | None = None,
+        se_fit: bool = False,
+        covariance: CovarianceKind = "fixed",
+    ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
+        """Return each term's contribution to every parameter's linear predictor relative to ``reference``.
+
+        Columns are grouped by parameter (for example ``parts["mean"]``), and each
+        parameter's row sums match :meth:`predict_link` with the same arguments; ``np.exp``
+        gives multiplicative factors on a log link. Passing ``reference=None`` explicitly
+        returns rating-table contributions measured from each term's own base together with
+        an ``"Intercept"`` column; without a shared reference, which term appears largest
+        depends on those bases. Per-term standard errors do not add up to the row's
+        standard error; use :meth:`predict_link` for the row's own error.
+
+        Parameters
+        ----------
+        X, offsets, reference_offsets, covariance
+            As in :meth:`predict_link`.
+        reference : mapping, Series, DataFrame or None
+            Required keyword argument. Reference row(s) as in :meth:`predict_link`, or
+            ``None`` for rating-table contributions from each term's own base.
+        se_fit : bool
+            If ``True``, return ``(contributions, se)`` as two DataFrames of the same shape.
+
+        Returns
+        -------
+        DataFrame or tuple of DataFrame
+            Indexed like ``X``, with MultiIndex columns ``(parameter, term)``:
+            ``"Intercept"`` first when ``reference=None``, one column per term under its
+            term name, and ``"Offset"`` last whenever offsets contribute.
+        """
+        from superglm.distributional.link_predictors import term_parts
+
+        model = self._require_fitted()
+        if reference is None and reference_offsets is not None:
+            raise ValueError("reference_offsets requires reference to be provided.")
+        matrix = _resolved_posterior_covariance(model, covariance)[0] if se_fit else None
+        frames = term_parts(model, matrix, X, reference, offsets, reference_offsets)
+        if not se_fit:
+            return frames[0]
+        self._warn_if_hand_edited(alone=True)
+        return frames[0], frames[1]
+
+    def mean_interval(
+        self,
+        X: FrameLike | EagerFrame,
+        *,
+        offsets: Mapping[str, NDArray] | None = None,
+        level: float = 0.95,
+        covariance: CovarianceKind = "fixed",
+    ) -> pd.DataFrame:
+        """Return each row's predicted mean and a confidence interval for that mean.
+
+        The interval is for the **average of many such risks** under the fitted model — how
+        far the predicted mean would move if refitted on other data from the same book —
+        never for one claim or single outcome (for one outcome, use :meth:`predict_quantile`
+        or :meth:`posterior_predictive`). It does not measure whether the model is correctly
+        specified at ``X``.
+
+        When the family's mean is a single parameter, endpoints map its link-scale interval
+        through the inverse link without simulation (asymmetric on non-identity links). When
+        the mean combines several parameters, endpoints come from 4,000 posterior draws as in
+        ``posterior_bounds(X, "mean")`` (which defaults to 90% and reports the draws' average
+        as ``mean``); ``mean_upper`` is ``inf`` when enough draws have no finite mean.
+
+        Parameters
+        ----------
+        X, offsets, covariance
+            As in :meth:`predict_link`.
+        level : float
+            Nominal central coverage, strictly between ``0`` and ``1``.
+
+        Returns
+        -------
+        DataFrame
+            Indexed like ``X``, with columns ``mean`` (matching :meth:`predict`),
+            ``mean_lower``, and ``mean_upper``. Both endpoints are ``NaN`` where the
+            training rows leave the prediction undetermined; an endpoint outside the
+            inverse link's domain is also ``NaN``.
+        """
+        found = mean_interval(
+            self._require_fitted(), X, level=level, covariance=covariance, offsets=offsets
         )
         self._warn_if_hand_edited()
-        return link, errors
+        return found
 
     def predict_parameters(
         self,
@@ -1472,7 +1611,8 @@ class SuperLSS:
 
         Custom families define their own default prediction quantity. Use
         ``predict_parameters`` for the complete parameter table and
-        ``predict_quantile`` for a chosen conditional quantile.
+        ``predict_quantile`` for a chosen conditional quantile. For an
+        interval around this mean, see :meth:`mean_interval`.
 
         A row whose predictor for a parameter leaves its link's domain has no
         value of that parameter (``eta <= 0`` under a negative-power
@@ -2473,6 +2613,14 @@ class SuperLSS:
         is the quantile of its own law; under frequency semantics there is no
         such slot and the call is refused.
 
+        Compared with :meth:`mean_interval`, this method defaults to ``level=0.90``
+        (rather than ``0.95``), reports the draws' average in ``mean``, and places
+        :meth:`predict`'s plug-in value in ``estimate``.
+
+        For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
+        each draw samples one between-level effect shared across all rows of that
+        level, and one warning names the level.
+
         A row with no value of a parameter, at the fit or at some draws (its
         predictor leaves the link's declared domain, as ``eta <= 0`` under a
         negative-power ``PowerLink``), has no posterior: its summaries read NaN,
@@ -2505,6 +2653,10 @@ class SuperLSS:
         makes a book-level total affordable.  ``sample_weight`` enters as the
         row's prior weight, and under frequency semantics the call is refused
         rather than simulating a law the weight does not describe.
+
+        For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
+        each draw samples one between-level effect shared across all rows of that
+        level, and one warning names the level.
 
         A row with no value of a parameter, at the fit or at some draws, reads NaN
         in every draw, with one warning; a ``reduce``, which cannot leave it out,
@@ -2540,6 +2692,10 @@ class SuperLSS:
         posterior band drawn from one shared draw set, so the curves are
         coherent with one another.  ``weights`` here are per swept point, not
         per training row: they state the exposure the curve is predicted at.
+
+        For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
+        each draw samples one between-level effect shared across all rows of that
+        level, and one warning names the level.
         """
         require_scalar_response(self.family, "risk_curves")
         curves = risk_curves(
@@ -2759,6 +2915,10 @@ class SuperLSS:
         enters twice under prior semantics -- every row is simulated on its own
         prior-weighted law and what the book pays is ``sum w y`` -- and is
         refused under frequency semantics, which has no row-law slot.
+
+        For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
+        each draw samples one between-level effect shared across all rows of that
+        level, and one warning names the level.
 
         A row with no value of a parameter, at the fit or at some draws, is
         refused with ``NoPredictedMeanError`` naming it: a total cannot leave it out.
