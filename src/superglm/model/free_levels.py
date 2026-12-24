@@ -43,9 +43,10 @@ def fit_free_levels(model, config, selector, data, fit, options, progress):
         progress("free_levels_fit", {"terms": tuple(replacements)})
     alternate = _clone_free_levels(model, replacements, config)
     lift_selection(alternate, model, replacements)
-    if "lambda2_init" in options:
-        starts = _without_smoothing(model, replacements, options["lambda2_init"])
-        options = {**options, "lambda2_init": starts}
+    if options.get("lambda2_init") is not None:
+        starts = _without_smoothing(model, replacements, options["lambda2_init"]) or None
+        given = {**options["arguments"], "lambda2_init": starts}
+        options = {**options, "lambda2_init": starts, "arguments": given}
     # A scope of its own: the primary has yet to state the separated levels its build held.
     with intentional_free_levels(), disclosure_scope(alternate):
         try:

@@ -39,18 +39,25 @@ def record_to_payload(record: EditRecord) -> dict[str, Any]:
     }
 
 
-def record_from_payload(payload: dict[str, Any]) -> EditRecord:
+def record_from_payload(payload: dict[str, Any], level: float = 0.0) -> EditRecord:
+    """Reconstruct an ``EditRecord`` from a saved payload, shifting its curve values by ``level``."""
     return EditRecord(
         term=str(payload["term"]),
         operation=str(payload["operation"]),
         indices=np.asarray(payload["indices"], dtype=np.intp),
-        before=np.asarray(payload["before"], dtype=np.float64),
-        after=np.asarray(payload["after"], dtype=np.float64),
+        before=np.asarray(payload["before"], dtype=np.float64) + level,
+        after=np.asarray(payload["after"], dtype=np.float64) + level,
         params=dict(payload.get("params", {})),
     )
 
 
-def validate_loaded_term(term: EditableTerm, payload: dict[str, Any]) -> None:
+def validate_loaded_term(term: EditableTerm, payload: dict[str, Any]) -> float:
+    """Validate a saved term payload against ``term`` and return any constant baseline shift.
+
+    Returns ``0.0`` when the saved baseline matches directly, or the constant shift
+    for a continuous curve saved under an older intercept convention; raises
+    ``ValueError`` on any shape, level, grid or baseline-shape mismatch.
+    """
     # Loaded artifacts are only valid against the same term shape/levels/grid.
     # Reject mismatches before mutating the fresh session.
     if term.kind != payload["kind"]:
@@ -65,9 +72,13 @@ def validate_loaded_term(term: EditableTerm, payload: dict[str, Any]) -> None:
             f"but model exposes {term.edited_log_effect.shape}."
         )
     original = np.asarray(payload.get("original_log_effect"), dtype=np.float64)
-    if original.shape != term.original_log_effect.shape or not np.allclose(
-        original,
-        term.original_log_effect,
+    shown, level = term.original_log_effect, 0.0
+    if original.shape == shown.shape and term.x is not None:
+        gap = shown - original
+        level = float(np.mean(gap)) if np.max(np.abs(gap)) > 1e-8 else 0.0
+    if original.shape != shown.shape or not np.allclose(
+        original + level,
+        shown,
         rtol=1e-8,
         atol=1e-10,
     ):
@@ -84,6 +95,7 @@ def validate_loaded_term(term: EditableTerm, payload: dict[str, Any]) -> None:
         loaded_x = np.asarray(payload.get("x"), dtype=np.float64)
         if loaded_x.shape != term.x.shape or not np.allclose(loaded_x, term.x):
             raise ValueError(f"Loaded x grid for term {term.name!r} does not match the model.")
+    return level
 
 
 def jsonable(value):

@@ -13,8 +13,7 @@ import numpy as np
 
 from superglm._warn import quiet_warnings
 from superglm.distributional.free_levels import clone_lss_free_levels, without_lss_smoothing
-from superglm.distributional.terms import _compiled_spec, _resolve_term
-from superglm.distributional.thresholds import _identified
+from superglm.distributional.terms import _compiled_spec, _identified, _resolve_term
 from superglm.editor.display import display_for
 from superglm.editor.errors import EditorValueError
 from superglm.editor.free_levels import _NO_DATA, free_level_overlay, holds_free_levels

@@ -81,7 +81,7 @@ def term_importance(
     reml_lam = getattr(model, "_reml_lambdas", None) or {}
     lambda2 = getattr(model, "lambda2", None)
 
-    from superglm.features.factor_smooth import FactorSmooth
+    from superglm.features.factor_smooth import FactorSmooth, population_curve_shift
     from superglm.model import base
     from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
 
@@ -132,9 +132,14 @@ def term_importance(
         term_beta[group_positions] = beta[term_indices[group_positions]]
         spec = term["spec"]
         if isinstance(spec, FactorSmooth) and spec._has_population_offset:
-            eta_g, _ = base._score_unidentified_factor_smooth(
-                term, frame, beta, population=False, features=features
+            # Subtract the unseen-level population curve, which is reported on the main curve.
+            own, shared = (
+                base._score_unidentified_factor_smooth(
+                    term, frame, beta, population=population, features=features
+                )[0]
+                for population in (False, True)
             )
+            eta_g = own - shared
         else:
             eta_g = base._score_prediction_term_local_exact(term, frame, term_beta)
         if term["name"] in main_names:
@@ -146,6 +151,11 @@ def term_importance(
                 ),
                 model._interaction_specs,
             )
+            if g.subgroup_type != "spline":
+                x = frame.column_array(term["name"])
+                eta_g = eta_g + population_curve_shift(
+                    term["name"], spec, x, model._interaction_specs, model._groups, beta
+                )
 
         # Centered weighted variance over the rows of positive weight: a row of weight
         # zero adds nothing, however far its term extrapolates.

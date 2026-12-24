@@ -1,6 +1,8 @@
 """A model as Python: run on the rows a Refit reads, the text fits the model a Refit gives."""
 
+import ast
 import functools
+import inspect
 import io
 
 import joblib
@@ -267,6 +269,139 @@ def test_the_text_refits_to_the_model_a_refit_gives(case):
         assert head in text and "predictions can differ" in text
 
 
+# Every argument of each fit call: what the user typed, what the text writes in its place where
+# that differs, and the arguments the text leaves out besides the rows' data.
+_DATA = {"self", "X", "y", "sample_weight", "offset", "progress_callback"}
+_REML = (
+    "max_reml_iter=2, reml_tol=0.001, pirls_tol=1e-08, max_pirls_iter=50, "
+    "lambda2_init={'x': 3.0, 'grade': 2.0}, interaction_mode='fast_candidate', verbose=True, "
+    "w_correction_order=2, compare_free_levels=grade"
+)
+_EFS = (
+    "max_reml_iter=3, reml_tol=0.0001, max_log_step=2.0, max_lambda=100000.0, "
+    "initial_lambda=2.0, max_inner_iter=60, inner_tol=1e-08, lambdas={'mean:x#wiggle': 2.0}, "
+    "retain_rows=False, acceleration='multisecant', acceleration_history=4, "
+    "acceleration_max_amplification=6.0, practical_reml=False, retain_history_rows=True, "
+    "practical_reml_parameter_tol=0.01, reml_plateau_tol=1e-06, outer='efs', "
+    "compare_free_levels=(family.mean, grade)"
+)
+CALLS = {
+    "SuperGLM.fit": (
+        "tol=0.001, max_iter=3, convergence='coefficients', record_diagnostics=True, "
+        "compare_free_levels=True",
+        None,
+        set(),
+    ),
+    # A deprecated argument that does nothing.
+    "SuperGLM.fit_reml": (_REML, None, {"runtime_validation"}),
+    # The text holds the smoothing the search chose, fitted by ``fit``.
+    "SuperGLM.fit_ncv": (
+        "max_ncv_iter=2, ncv_tol=0.01, pirls_tol=1e-09, max_pirls_iter=50, lambda2_init={'x': 3.0}",
+        "model.fit(X, y, tol=1e-09, max_iter=50)",
+        {"groups", "cv", "neighbours"},
+    ),
+    # Bounded rows are named at the head.
+    "SuperLSS.fit": (
+        "lambdas={'mean:x#wiggle': 2.0, 'mean:band#wiggle': 1.0, 'mean:grade#wiggle': 1.0}, "
+        "max_inner_iter=60, inner_tol=0.001, retain_rows=False, "
+        "compare_free_levels=(family.mean, grade)",
+        None,
+        {"truncation", "censored"},
+    ),
+    # ``method`` has one value.
+    "SuperLSS.fit_reml": (_EFS, None, {"truncation", "censored", "method", "phase_recorder"}),
+}
+
+
+def _declared_for(kind):
+    """The rows, and the unfitted model of ``kind`` with the names its fit call reads."""
+    X, y = _rows()
+    X = X.assign(grade=np.random.default_rng(5).choice(list("LMNOP"), len(X)))
+    y = np.round(y)
+    basis = sg.Spline(kind="ps", k=5)
+    x = sg.s("x", k=8)
+    band = sg.term("band", sg.OrderedCategorical(order=list("ABCDE"), basis=basis))
+    grade = sg.term("grade", sg.OrderedCategorical(order=list("LMNOP"), basis=basis))
+    family = sg.NegativeBinomialLS()
+    if kind == "SuperGLM":
+        model = sg.SuperGLM(family="poisson", spline_penalty=1.0, terms=[x, band, grade])
+    else:
+        model = sg.SuperLSS(family, family.mean(x, band, grade), family.theta())
+    return {"X": X, "y": y, "model": model, "grade": grade, "family": family}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("call", list(CALLS))
+def test_every_argument_of_the_fit_call_is_written(call):
+    """A new argument of a fit fails here until ``CALLS`` types it or names it as left out."""
+    given, written, left_out = CALLS[call]
+    kind, method = call.split(".")
+    typed = f"model.{method}(X, y, {given})"
+    keywords = [keyword.arg for keyword in ast.parse(typed).body[0].value.keywords]
+    signature = inspect.signature(getattr(getattr(sg, kind), method)).parameters
+    assert [name for name in signature if name not in _DATA | left_out] == keywords
+
+    names = _declared_for(kind)
+    model = eval(typed, names)
+    text = model.to_python()
+    assert text.splitlines()[-1] == (written or typed)
+    exec(text, run := {"X": names["X"], "y": names["y"]})
+    # A held-out search's last fit starts from the search's, so it stops a little elsewhere.
+    np.testing.assert_allclose(run["model"].predict(names["X"]), model.predict(names["X"]), 1e-6)
+    if model.free_levels_model_ is not None:  # fitted by the same call, less the freed smoothing
+        beside = typed.replace(", 'mean:grade#wiggle': 1.0", "").replace(", 'grade': 2.0", "")
+        beside = beside.rsplit(", compare", 1)[0] + ")"
+        assert model.free_levels_model_.to_python().splitlines()[-1] == beside
+
+
+def test_the_text_of_a_profiled_fit_writes_the_budget_of_its_refit():
+    """to_python() preserves the REML iteration budget passed to estimate_theta."""
+    X, y = _counts()
+    model = sg.SuperGLM(family=sg.NegativeBinomial(theta=1.0), terms=[sg.s("x", k=6)])
+    model.estimate_theta(X, y, fit_mode="reml", max_reml_iter=40)
+    assert model.to_python().splitlines()[-1] == "model.fit_reml(X, y, max_reml_iter=40)"
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml", "fit_ncv", "estimate_theta"])
+def test_the_text_says_that_an_older_file_does_not_record_its_fit_call(method):
+    """Older saved models lacking recorded fit arguments emit a single header comment noting the fit call defaults."""
+    X, y = _counts()
+    family = sg.NegativeBinomial(theta=1.0) if method == "estimate_theta" else "poisson"
+    model = sg.SuperGLM(family=family, terms=[sg.s("x", k=6)])
+    getattr(model, method)(X, y)
+    text, older = model.to_python().splitlines(), _saved(model)
+    older._last_fit_meta.pop("arguments", None)  # as 0.45.0 saved it
+    (line,) = set(older.to_python().splitlines()) - set(text)
+    assert line.startswith("# ") and "fit call" in line
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize(
+    ("method", "given", "replayed"),
+    [
+        ("fit", "tol=0.01, max_iter=2", "fit(X, y, tol=0.01, max_iter=2)"),
+        (
+            "fit_reml",
+            "max_reml_iter=1, reml_tol=0.01",
+            "fit_reml(X, y, max_reml_iter=1, reml_tol=0.01)",
+        ),
+        (
+            "fit_ncv",
+            "max_ncv_iter=2, pirls_tol=1e-09, max_pirls_iter=60",
+            "fit(X, y, tol=1e-09, max_iter=60)",
+        ),
+    ],
+)
+def test_a_refit_with_no_changes_takes_the_arguments_of_the_fit_call(method, given, replayed):
+    """What the editor's Refit fits is the opened model, stopped where its own call stopped."""
+    X, y = _counts()
+    model = sg.SuperGLM(family="poisson", terms=[sg.s("x", k=6), sg.cat("area")])
+    getattr(model, method)(X, y, **eval(f"dict({given})"))
+    refit, _ = _opened(model, X, y)._refit_with_drafts({})
+    np.testing.assert_allclose(refit.predict(X), model.predict(X), rtol=1e-6)
+    assert refit.to_python().splitlines()[-1] == f"model.{replayed}"
+
+
 def _against():
     terms = {"x": sg.s("x", k=8, constraint=C.cap(0.5, 2.0, against=_fit()))}
     return _opened(_model(**terms).fit(*_rows()))
@@ -453,3 +588,21 @@ def test_history_shows_each_structural_change_as_its_term_python():
     session.replace_with_knots("x", {"count": 6, "strategy": "uniform"})  # refitted at once
     (step,) = [step for step in timeline_payload(session) if step["kind"] == "structural"]
     assert step["params"]["python"] == "x = sg.s('x', kind='cr', n_knots=6)"
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize(
+    ("given", "drafts", "asked", "replayed"),
+    [
+        ({"max_reml_iter": 1}, {}, {"max_reml_iter": 40}, 40),
+        ({"max_reml_iter": 15, "lambda2_init": {"x": 3.0}}, {"x": sg.Numeric()}, {}, 15),
+    ],
+    ids=["the analyst's own", "a smoothing that is gone"],
+)
+def test_a_refit_replays_only_the_arguments_that_still_apply(given, drafts, asked, replayed):
+    """Editor refit lets explicit overrides win and never carries lambda2_init (a starting value only)."""
+    X, y = _counts()
+    model = sg.SuperGLM(family="poisson", terms=[sg.s("x", k=6), sg.cat("area")])
+    refit, _ = _opened(model.fit_reml(X, y, **given), X, y)._refit_with_drafts(drafts, **asked)
+    said = f"model.fit_reml(X, y, max_reml_iter={replayed})"
+    assert refit.to_python().splitlines()[-1] == said

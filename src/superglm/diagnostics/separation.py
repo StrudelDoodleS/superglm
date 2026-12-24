@@ -253,10 +253,12 @@ def format_drop1_runtime_message(findings: Sequence[tuple[str, str]]) -> str | N
 
 @dataclass(frozen=True)
 class SeparatedTerm:
-    """Separated cells found in one categorical or crossed-categorical term."""
+    """Separated levels, crossed cells, specials, numeric values or intercept of one term."""
 
     term: str
-    kind: str  # "levels" (main effect), "cells" (crossed) or "intercept"
+    # "levels" (Categorical), "cells" (crossed), "intercept",
+    # "specials" (OrderedCategorical specials), or "values" (two-value Numeric)
+    kind: str
     boundary: str  # "zero" or "one"
     labels: list[Any]  # level names, or (level1, level2) pairs
     n_occupied: int  # occupied levels/cells scanned in this term
@@ -392,6 +394,25 @@ def scan_categorical_term(
     the scan reads them instead of coding the column again.
     """
     codes, levels = _level_codes(x, spec, context=name, codes=build_codes)
+    return scan_levels(name, levels, codes, y, sample_weight, boundaries, bounded=bounded)
+
+
+def scan_levels(
+    name: str,
+    levels: list,
+    codes: NDArray,
+    y: NDArray,
+    sample_weight: NDArray,
+    boundaries: tuple[str, ...],
+    *,
+    bounded: Collection = (),
+    kind: str = "levels",
+) -> list[SeparatedTerm]:
+    """Return one ``SeparatedTerm`` per boundary for the separated entries of ``levels``.
+
+    ``codes`` maps each row to its index in ``levels``, or ``-1`` if the row
+    belongs to none of them.
+    """
     findings: list[SeparatedTerm] = []
     for boundary in boundaries:
         flags, n_occupied = _separated_flags(codes, len(levels), y, sample_weight, boundary)
@@ -400,7 +421,7 @@ def scan_categorical_term(
             findings.append(
                 SeparatedTerm(
                     term=name,
-                    kind="levels",
+                    kind=kind,
                     boundary=boundary,
                     labels=[levels[i] for i in np.flatnonzero(flags)],
                     n_occupied=n_occupied,
@@ -572,30 +593,43 @@ def _format_labels(labels: list[Any]) -> str:
     return text
 
 
+#: Plural unit label for each ``SeparatedTerm.kind`` in build-time messages.
+UNITS = {
+    "levels": "occupied levels",
+    "cells": "occupied cells",
+    "specials": "occupied special levels",
+    "values": "occupied values",
+}
+
+#: Singular noun for each kind in the fit warning; ``_counted`` appends ``"s"`` for plurals.
+NOUNS = {
+    "levels": "categorical level",
+    "specials": "special level",
+    "values": "numeric value",
+    "cells": "crossed cell",
+}
+
+
 def format_separation_message(findings: list[SeparatedTerm]) -> str:
-    """One actionable message naming every separated cell and the remedies."""
+    """Format the separation refusal naming each affected term and its remedies."""
     n_total = sum(len(f.labels) for f in findings)
     lines = [
-        f"Separation detected: {n_total} categorical cell(s) have exposure but only "
-        "boundary response values, so their maximum-likelihood effects are infinite. "
-        "IRLS will drift until the objective stagnates and the affected fitted values "
-        "collapse to the boundary instead of converging. Rank and aggregate metrics "
-        "(gini, balance) will look healthy on such a fit; only out-of-sample "
-        "likelihood/deviance exposes it."
+        f"Separation detected: {n_total} level(s), value(s) or cell(s) have rows whose "
+        "responses all sit on a boundary, so their maximum-likelihood effects are infinite. "
+        "The solver drifts until the objective stagnates and the affected fitted values "
+        "collapse to the boundary instead of converging."
     ]
     for f in findings:
-        response = "no positive response" if f.boundary == "zero" else "all-one response"
-        unit = "occupied cells" if f.kind == "cells" else "occupied levels"
+        response = "every response 0" if f.boundary == "zero" else "every response 1"
         lines.append(
-            f"  {f.term!r}: {len(f.labels)} of {f.n_occupied} {unit} have exposure "
-            f"but {response}: {_format_labels(f.labels)}"
+            f"  {f.term!r}: {len(f.labels)} of {f.n_occupied} {UNITS[f.kind]} have rows with "
+            f"{response}: {_format_labels(f.labels)}"
         )
     lines.append(
-        "Remedies: collapse the affected levels into neighbours "
-        "(collapse_levels / Categorical(grouping=...)), model the crossed factor "
-        "with RandomEffect (its ridge bounds every cell), or target the term with "
-        "a selection penalty. Pass separation='error' to refuse such designs, or "
-        "separation='ignore' to disable this check."
+        "Remedies: fit the term as a RandomEffect (its ridge bounds every level or value), "
+        "or — for categorical levels and crossed cells only — group affected levels with "
+        "neighbours (collapse_levels / Categorical(grouping=...)). Pass separation='warn' "
+        "to fit with a warning, or separation='ignore' to disable this check."
     )
     return "\n".join(lines)
 
@@ -627,7 +661,7 @@ class SeparatedLine:
     """What the disclosure says about one separated level or crossed cell."""
 
     term: str
-    kind: str  # "levels" or "cells"
+    kind: str  # ``SeparatedTerm.kind`` key from ``UNITS``
     label: Any  # a level, or a cell's (level1, level2)
     boundary: str  # "zero" or "one"
     rows: int
@@ -655,8 +689,10 @@ def level_lines(found: SeparatedLevels) -> list[SeparatedLine]:
     lines = []
     for finding in found.findings:
         spec = found.specs[finding.term]
-        cells = finding.kind == "cells"
-        base = (spec._base1, spec._base2) if cells else spec._base_level
+        if finding.kind == "cells":
+            base = (spec._base1, spec._base2)
+        else:  # Specials and two-value numeric columns have no reference level.
+            base = spec._base_level if finding.kind == "levels" else None
         for label, rows in zip(finding.labels, finding.rows, strict=True):
             weights = found.sample_weight[rows]
             # a total past float64's range is stated so (``_total``), never raised
@@ -800,15 +836,10 @@ def format_separated_levels(
     (``mode="error"``) and a build outside a fit call carry what the build counted.
     Every line is listed: each names a fitted value that is not an estimate.
     """
-    n_levels = sum(line.kind == "levels" for line in lines)
-    what = " and ".join(
-        part
-        for part in (
-            _counted(n_levels, "categorical level"),
-            _counted(len(lines) - n_levels, "crossed cell"),
-        )
-        if part
-    )
+    count = {kind: sum(line.kind == kind for line in lines) for kind in NOUNS}
+    # Only Categorical levels are flagged in inference; only they and crossed cells can be grouped.
+    n_levels, n_cells = count["levels"], count["cells"]
+    what = " and ".join(_counted(n, NOUNS[kind]) for kind, n in count.items() if n)
     one = len(lines) == 1
     boundaries = {line.boundary for line in lines}
     every = (
@@ -842,12 +873,12 @@ def format_separated_levels(
             _line_text(line, parameter_effects=parameter_effects)
             for line in sorted(term_lines, key=_rank)
         )
-    group = "group a level with similar levels " + (
+    group = "group a categorical level or crossed cell with similar levels " + (
         f"({example})" if example else "(collapse_levels builds the grouping)"
     )
     random_effect = "fit the term as a RandomEffect"
     if parameter_effects:
-        remedies = f"{group} or {random_effect}"
+        remedies = f"{group} or {random_effect}" if n_levels or n_cells else random_effect
     elif n_levels:
         remedies = (
             f"{group}, {random_effect}, or bound it with Constraint.fit.cap "

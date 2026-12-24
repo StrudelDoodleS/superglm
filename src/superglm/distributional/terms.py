@@ -89,7 +89,7 @@ import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -116,13 +116,19 @@ from superglm.distributional.prediction_design import (
 )
 from superglm.features._interaction_rules import rules_outcome
 from superglm.features._stretch import stretch_texts
-from superglm.features.categorical import Categorical
+from superglm.features.categorical import Categorical, levels_without_rows
 from superglm.features.change_point import FoundChangePoint
 from superglm.features.constraint import (
     declared_rules,
     held_with,
     rule_reach,
     together_with,
+)
+from superglm.features.factor_smooth import (
+    population_curve_columns,
+    population_curve_contrasts,
+    population_curve_terms,
+    population_intercept,
 )
 from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
@@ -173,6 +179,12 @@ _LEVEL_RANK_RTOL = 1.0e-7
 _NO_EFFECT_EDF = 1.0e-6
 #: What a term repaired after the fit reports in place of its inference.
 REPAIRED_NOTE = "repaired after the fit (Constraint.postfit): inference withheld"
+#: What a main curve reported on its ``sz`` population has in place of a test.
+POPULATION_NOTE = (
+    "test withheld: the reported curve is the unseen-level prediction less any constant placed "
+    "in the intercept, not this term's coefficients alone; judge it from its standard errors or "
+    "confidence band"
+)
 #: What the intercept of a parameter with a repaired term reports in place of its inference.
 REPAIRED_INTERCEPT_NOTE = (
     "re-estimated after the post-fit repair of {terms} (Constraint.postfit): inference withheld"
@@ -323,6 +335,11 @@ class _PreparedTermEffect:
     withheld: bool = False
     separated: NDArray[np.bool_] | None = None
     points: tuple[TermPoint, ...] = ()
+    # Main curve reported on its ``sz`` population (``population_curve_contrasts``):
+    # ``design`` acts on these coefficient contrasts rather than on ``columns``.
+    contrasts: NDArray[np.float64] | None = None
+    # Rows whose reported standard error is blank (unidentified, separated or without training rows).
+    blank: NDArray[np.bool_] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "lambdas", MappingProxyType(dict(self.lambdas)))
@@ -344,7 +361,8 @@ class _PreparedTermTest:
     design: NDArray[np.float64] | None
     alternative_edf: float | None
     term_basis: NDArray | None = None
-    withheld: bool = False
+    # Why there is no test, or "".
+    withheld: str = ""
     identified: NDArray[np.intp] | None = None
     separation_note: str = ""
     unrecorded_note: str = ""
@@ -362,7 +380,8 @@ def _level_domain(spec: Any) -> tuple[Any, ...] | None:
     ordered domain in ``_ordered_levels``.  Reading the compiled spec is what
     makes the reference level and any level pinned to it come back on the same
     footing as the estimated ones: neither owns a design column, so both read
-    back as an exact zero effect with a zero standard error.
+    back as an exact zero effect: the reference level carries a zero standard
+    error, whereas a pinned level carries a blank one (``levels_without_rows``).
     """
     for attribute in ("_levels", "_ordered_levels"):
         levels = getattr(spec, attribute, None)
@@ -489,6 +508,41 @@ def _compiled_spec(fitted: Any, parameter: str, term: Hashable) -> Any:
     """Return the compiled feature spec of a term, or ``None`` for an interaction."""
     specs = _compiled_predictor(fitted, parameter).compiled.specs
     return specs.get(_feature_label(fitted, parameter, term))
+
+
+def _interaction_blocks(fitted: Any, parameter: str) -> dict[Any, slice]:
+    """Return a mapping from each interaction key of ``parameter`` to its coefficient slice."""
+    specs = _compiled_predictor(fitted, parameter).compiled.interaction_specs
+    slices = fitted.layout.term_slices
+    return {key: slices[name] for key in specs if (name := f"{parameter}:{key}") in slices}
+
+
+def _population_columns(
+    fitted: Any, parameter: str, term: Hashable, x: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    """Return what active ``sz`` terms add to main curve ``term`` at ``x`` (``population_curve_columns``)."""
+    compiled = _compiled_predictor(fitted, parameter).compiled
+    name = _feature_label(fitted, parameter, term)
+    return population_curve_columns(
+        name,
+        compiled.specs.get(name),
+        x,
+        compiled.interaction_specs,
+        _interaction_blocks(fitted, parameter),
+        len(fitted.coefficients),
+        intercept=fitted.layout.predictor(parameter).intercept_index is not None,
+    )
+
+
+def _identified(result: Any, block: slice, gradient: NDArray) -> bool:
+    """Whether the fit's own rank decision identifies the functional ``gradient`` of ``block``."""
+    contrast = np.zeros(len(result.coefficients))
+    contrast[block] = gradient
+    face = result.coefficient_face
+    if face is None:
+        return bool(kept(result, "terminal_rank").is_estimable(contrast))
+    reduced = kept(result, "terminal_reduced_rank")
+    return bool(reduced.is_estimable(kept(face, "null_basis").T @ contrast))
 
 
 def _free_level_parent(fitted: Any, parameter: str, term: Hashable) -> str | None:
@@ -991,7 +1045,9 @@ def term_effect(
     (:func:`_reference_value`: missing values ignored, a tied mode going to the
     level first in the fitted level order); a term with levels reports one row per
     fitted level, the reference level (and any level pinned to it) reading back as
-    an exact zero.  A ``Numeric`` term is read against its column's training
+    an exact zero. Any level carrying no positive-weight training rows shows a
+    blank standard error and confidence interval. A ``Numeric`` term is read
+    against its column's training
     centre, so its effect is ``beta (x - x_ref)`` and is zero there.  Bands are the
     Bayesian pointwise interval and, unless ``simultaneous=False``, the
     max-deviation simultaneous band of Ruppert, Wand and Carroll (2003),
@@ -1063,6 +1119,19 @@ def _prepare_term_effect(
     columns = _coefficient_columns(*blocks)
     beta = np.asarray(fitted.coefficients, dtype=np.float64)
     effect = design @ beta[columns]
+    contrasts = blank = None
+    beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
+    if beside_it is not None:
+        added, parts = beside_it
+        if _term_kind(spec) == "numeric":  # Measure against the column's training centre.
+            centre = _reference_value(fitted, frame, _feature_label(fitted, parameter, term))
+            at = _population_columns(fitted, parameter, term, np.array([centre]))
+            added = added - cast(tuple, at)[0]
+        rows, contrasts = population_curve_contrasts(np.asarray(design), columns, added, parts)
+        effect = rows @ (contrasts.T @ beta)
+        design = DesignRows(rows, np.arange(rows.shape[1]), (), rows.shape[1])
+        whole = slice(None)
+        blank = np.array([not _identified(fitted.result, whole, contrasts @ row) for row in rows])
 
     draw_count: int | None = None
     resolved_seed: int | None = None
@@ -1087,6 +1156,10 @@ def _prepare_term_effect(
             _feature_label(fitted, parameter, term),
             spec._levels,
         )
+    if levels is not None:
+        blank = levels_without_rows(spec)
+        if separated is not None:
+            blank |= separated
     return _PreparedTermEffect(
         parameter=parameter,
         link=type(state.link).__name__,
@@ -1117,6 +1190,8 @@ def _prepare_term_effect(
                 declared, beta[columns[len(columns) - len(declared) :]], strict=True
             )
         ),
+        contrasts=contrasts,
+        blank=blank if blank is not None and blank.any() else None,
     )
 
 
@@ -1138,21 +1213,23 @@ def _term_effect_from_covariance(
         se = np.full(effect.shape, np.nan)
     else:
         whole = slice(int(columns[0]), int(columns[-1]) + 1)
-        if whole.stop - whole.start == len(columns):
+        if prepared.contrasts is not None:
+            block = prepared.contrasts.T @ (matrix @ prepared.contrasts)
+        elif whole.stop - whole.start == len(columns):
             block = principal_block(matrix, whole)
         else:
             block = matrix[np.ix_(columns, columns)]
         se = np.sqrt(_band_variance(design, block))
-    separated = prepared.separated
-    if separated is not None:
-        se[separated] = np.nan
+    separated, blank = prepared.separated, prepared.blank
+    if blank is not None:
+        se[blank] = np.nan
 
     critical: float | None = None
     lower_simultaneous: NDArray[np.float64] | None = None
     upper_simultaneous: NDArray[np.float64] | None = None
     if prepared.draw_count is not None:
-        healthy_design = design if separated is None else design[~separated]
-        healthy_se = se if separated is None else se[~separated]
+        healthy_design = design if blank is None else design[~blank]
+        healthy_se = se if blank is None else se[~blank]
         if len(healthy_se):
             assert prepared.seed is not None
             draws = _posterior_draws_from_covariance(
@@ -1162,8 +1239,13 @@ def _term_effect_from_covariance(
                 covariance=covariance_kind,
                 seed=prepared.seed,
             )
+            drawn, beta, read = draws.coefficients, prepared.beta, columns
+            if prepared.contrasts is not None:
+                # Project each posterior draw into the contrast coordinates that ``design`` uses.
+                drawn, beta = drawn @ prepared.contrasts, beta @ prepared.contrasts
+                read = np.arange(design.shape[1])
             critical = simultaneous_critical_value(
-                healthy_design, columns, draws, prepared.beta, healthy_se, alpha=prepared.alpha
+                healthy_design, read, drawn, beta, healthy_se, alpha=prepared.alpha
             )
         width = (np.nan if critical is None else critical) * se
         lower_simultaneous = effect - width
@@ -1301,6 +1383,14 @@ def _prepare_term_test(
             "levels. If a level's training responses were all 0, or all 1, this test is not "
             "reliable; refit the model to check."
         )
+    compiled = _compiled_predictor(fitted, parameter).compiled
+    withheld = ""
+    if _inference_withheld(fitted, qualified):
+        withheld = REPAIRED_NOTE
+    elif not level_term and population_curve_terms(
+        _feature_label(fitted, parameter, term), compiled.interaction_specs
+    ):
+        withheld = POPULATION_NOTE
     design: NDArray[np.float64] | None = None
     basis = None
     if not level_term:
@@ -1309,7 +1399,6 @@ def _prepare_term_test(
         else:
             evaluation, _, _ = _sweep(fitted, frame, parameter, term, points)
         design = _term_design(fitted, evaluation, state, term_slice)
-        compiled = _compiled_predictor(fitted, parameter).compiled
         for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
             if group.name == str(term):
                 basis = term_test_basis(group, matrix)
@@ -1331,7 +1420,7 @@ def _prepare_term_test(
         design=design,
         alternative_edf=None if level_term else _alternative_edf(fitted, term_slice, edf),
         term_basis=basis,
-        withheld=_inference_withheld(fitted, qualified),
+        withheld=withheld,
         identified=identified,
         separation_note=separation_note,
         unrecorded_note=unrecorded_note,
@@ -1368,7 +1457,7 @@ def _term_test_from_covariance(
             rank=float("nan"),
             p_value=float("nan"),
             edf=prepared.edf,
-            note=_join_notes(REPAIRED_NOTE if prepared.withheld else "", note),
+            note=_join_notes(prepared.withheld, note),
         )
     block = principal_block(matrix, prepared.term_slice)
     if prepared.random_effect is not None:
@@ -1406,27 +1495,42 @@ def _term_test_from_covariance(
     )
 
 
-def _intercept_row(
-    state: Any,
-    beta: NDArray[np.float64],
-    variances: NDArray[np.float64],
-    intercept_edf: Mapping[str, float],
-) -> dict[str, Any]:
+def _intercept_row(fitted: Any, state: Any, matrix: Matrix) -> dict[str, Any]:
+    """Build the summary row for one predictor's reported intercept (``population_intercept``).
+
+    When an ``sz`` term moves the intercept, leaves the standard error and test
+    statistic blank if the fit does not identify the shifted contrast.
+    """
     from scipy import stats
 
     index = state.intercept_index
-    estimate = float(beta[index])
-    se = math.sqrt(max(float(variances[index]), 0.0))
-    statistic = (estimate / se) ** 2 if se > 0.0 else float("nan")
+    fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
+    compiled = _compiled_predictor(fitted, state.name).compiled
+    contrast = population_intercept(
+        # Terms with discrete levels have no curve and report their own coefficients.
+        {name: spec for name, spec in compiled.specs.items() if _level_domain(spec) is None},
+        compiled.interaction_specs,
+        _interaction_blocks(fitted, state.name),
+        len(fit_beta),
+    )
+    moved = np.any(contrast)
+    contrast[index] = 1.0
+    if not moved:
+        se = math.sqrt(max(float(matrix.diagonal()[index]), 0.0))
+    elif _identified(fitted.result, slice(None), contrast):
+        se = math.sqrt(max(float(contrast @ (matrix @ contrast)), 0.0))
+    else:
+        se = float("nan")
+    statistic = (float(contrast @ fit_beta) / se) ** 2 if se > 0.0 else float("nan")
     return {
         "parameter": state.name,
         "term": _INTERCEPT,
-        "edf": float(intercept_edf[f"{state.name}:{_INTERCEPT}"]),
+        "edf": float(fitted.inference.intercept_edf[f"{state.name}:{_INTERCEPT}"]),
         "lambda": float("nan"),
         "statistic": statistic,
         "rank": 1.0,
         "p_value": float(stats.chi2.sf(statistic, 1.0)),
-        "estimate": estimate,
+        "estimate": float(contrast @ np.asarray(fitted.coefficients, dtype=np.float64)),
         "se": se,
         "note": "",
     }
@@ -1698,13 +1802,7 @@ def summary_table(
     rows: list[dict[str, Any]] = []
     for state in fitted.layout.predictors:
         if state.intercept_index is not None:
-            row = _intercept_row(
-                state,
-                fit_beta,
-                matrix.diagonal(),
-                fitted.inference.intercept_edf,
-            )
-            row["estimate"] = float(beta[state.intercept_index])
+            row = _intercept_row(fitted, state, matrix)
             repaired_here = [
                 name for name in repaired_terms(fitted) if name.partition(":")[0] == state.name
             ]
@@ -1724,8 +1822,10 @@ def summary_table(
             qualified, term, term_slice = prepared.qualified, prepared.term, prepared.term_slice
             outcome = _term_test_from_covariance(prepared, matrix)
             lambdas = _term_lambdas(fitted, qualified)
-            width = term_slice.stop - term_slice.start
-            single = width == 1
+            # A Numeric line beside thin ``sz`` levels has a different reported slope from its raw coefficient.
+            single = (
+                term_slice.stop - term_slice.start == 1 and prepared.withheld != POPULATION_NOTE
+            )
             rows.append(
                 {
                     "parameter": state.name,

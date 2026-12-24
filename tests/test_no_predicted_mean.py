@@ -1046,7 +1046,7 @@ def test_one_rows_overflowing_superlss_predictor_leaves_the_other_rows_their_quo
         )
         assert np.isnan(predicted[-1])
         assert_allclose(predicted[:-1], quote, rtol=1e-15)
-    with pytest.raises(ValueError, match="prediction contribution for 'x' is invalid"):
+    with pytest.raises(ValueError, match="X column 'x' must contain only finite values"):
         model.predict(pd.DataFrame({"x": [0.5, np.nan]}))
 
 

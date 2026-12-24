@@ -34,7 +34,11 @@ from superglm.editor.lss.view import column_of, interaction_users, lss_key, spli
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import grid_edges, native_log_effect_values
 from superglm.features.constraint import reaches_interactions, rules_of
-from superglm.features.factor_smooth import FactorSmooth, group_term_level_values
+from superglm.features.factor_smooth import (
+    FactorSmooth,
+    group_term_level_values,
+    population_curve_terms,
+)
 from superglm.features.interaction import SplineCategorical
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.features.points import points_of
@@ -139,6 +143,8 @@ def _view(session: Any, key: str) -> dict[str, Any] | None:
     main = _main(session, key, across, bands)
     constants = main if getattr(spec, "_folds_group_term", False) else None
     table = _table(model, key, along, axis.values, bands, level_constants=constants)
+    if axis.levels is None:
+        table -= sz_parts(model, _term_key(model, key, along), axis.values).get(key, 0.0)
     r, display = bands.reference, display_for(model, key)
     gap = table - table[r] + (main - main[r])[:, None]
     rules = rules_of(spec)
@@ -281,6 +287,20 @@ def _table(
         values = right if along == spec.parent_names[0] else left
         table -= _slice_means(spec, beta, along, values[::n], mean)[:, None]
     return table
+
+
+def sz_parts(model: Any, name: str, x: NDArray) -> dict[str, NDArray]:
+    """Return the ``sz`` population-offset contribution at ``x`` for main curve ``name``, keyed by term.
+
+    Includes the intercept's constant share (unlike ``population_curve_shift``),
+    covering every active ``sz`` interaction whose levels were left out of the population.
+    """
+    users = {key: model._interaction_specs[key] for key in interaction_users(model, name)}
+    parts = {}
+    for key, spec in population_curve_terms(column_of(model, name), users):
+        blocks = spec._level_blocks(_term_coefficients(model, key))
+        parts[key] = spec.marginal_basis(x) @ spec._population_offset(blocks)
+    return parts
 
 
 def _slice_means(spec: Any, beta: NDArray, along: str, values: NDArray, mean: NDArray) -> NDArray:

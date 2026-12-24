@@ -471,8 +471,9 @@ class SuperLSS:
         Bin count for discrete fitting, shared by all features or supplied
         by feature name. Check sensitivity to the grid for your data.
     separation : {"warn", "error", "ignore"}, default="warn"
-        How to handle categorical cells whose response values imply no finite
-        coefficient for a predictor. The family defines these boundaries.
+        How to handle categorical levels, crossed cells, ``OrderedCategorical``
+        specials and two-value ``Numeric`` columns whose responses sit on a
+        boundary the family declares for a predictor.
     coefficient_curvature : {"observed", "fisher"}, default="observed"
         Curvature used for coefficient updates. ``"fisher"`` requires a
         family that supplies expected information and complete (non-truncated,
@@ -608,13 +609,15 @@ class SuperLSS:
 
     @property
     def separation(self) -> str:
-        """Return the build-time policy for separated categorical cells.
+        """Return the build-time policy for separated levels, values and cells.
 
-        A ``Categorical`` level or ``CategoricalInteraction`` cell that carries
-        exposure but whose responses all sit on a boundary the family declares
-        for that predictor has no finite effect. ``"warn"`` (the default)
-        names separated categorical levels after a complete-response fit.
-        ``"error"`` raises ``SeparationError`` at build time and ``"ignore"``
+        A ``Categorical`` level, ``CategoricalInteraction`` cell,
+        ``OrderedCategorical`` special value or value of a two-value ``Numeric``
+        column whose training rows all sit on a response boundary declared by
+        the family for that predictor has no finite effect (in a predictor
+        without an intercept, value ``0`` is excluded). ``"warn"`` (the default)
+        names separated levels and values after a complete-response fit,
+        ``"error"`` raises ``SeparationError`` at build time, and ``"ignore"``
         skips the scan.
         """
         return self._separation
@@ -826,7 +829,9 @@ class SuperLSS:
         Parameters
         ----------
         X : DataFrame or EagerFrame
-            Input columns named in the predictor declarations.
+            Input columns named in the predictor declarations. Missing or
+            non-finite values in any column read as a number raise ``ValueError``
+            naming the column (rows of zero weight are skipped).
         y : array-like of shape (n_observations,) or (n_observations, n_components)
             Response values in the family's support, in the same row order as
             ``X``. Vector families such as ``DirichletLSS`` take one column per
@@ -945,7 +950,9 @@ class SuperLSS:
         Parameters
         ----------
         X : DataFrame or EagerFrame
-            Input columns named in the predictor declarations.
+            Input columns named in the predictor declarations. Missing or
+            non-finite values in any column read as a number raise ``ValueError``
+            naming the column (rows of zero weight are skipped).
         y : array-like of shape (n_observations,) or (n_observations, n_components)
             Response values in the family's support, in the same row order as
             ``X``.
@@ -1425,8 +1432,11 @@ class SuperLSS:
         natural scale after applying its inverse link. Gaussian columns are
         ``"location"`` and ``"scale"``; Tweedie columns are ``"mean"``,
         ``"dispersion"`` and ``"power"``. Frame indices are preserved.
-        Rows scored at a separated categorical level use the fitted value and
-        produce a ``SeparationWarning``, as in :meth:`predict`.
+        Rows scored at a separated categorical level, ``OrderedCategorical``
+        special or two-value numeric column value use the fitted value and
+        produce a ``SeparationWarning``, as in :meth:`predict`. Missing or
+        non-finite values in any column read as a number raise ``ValueError``
+        naming the column, here and in every other method that scores rows.
 
         Column offsets resolve from ``X``. Array sources require
         ``offsets={parameter: new_array_sum}``; a mixed declaration adds its
@@ -1471,8 +1481,9 @@ class SuperLSS:
         parameter's column), ``predict_cdf`` and ``predict_quantile``. A score
         of such a row is refused.
 
-        Rows scored at a separated categorical level in a parameter used
-        by the default prediction produce one ``SeparationWarning``.
+        Rows scored at a separated categorical level, ``OrderedCategorical``
+        special or two-value numeric column value in a parameter used by the
+        default prediction produce one ``SeparationWarning``.
         """
         model = self._require_fitted()
         values = model.predict(X, offsets=offsets)
@@ -2381,8 +2392,9 @@ class SuperLSS:
         """The model as Python that, run on the rows it was fitted on, fits this model again.
 
         Each term is one variable, places are ``sg.change_point`` objects, and the fit call
-        is the one a refit replays. Anything the text cannot carry, such as hand edits, is a
-        ``#`` line at its head.
+        is the one a refit replays, with the non-default fit settings from the model's fit
+        call (row-level bounds such as ``truncation`` and ``censored`` are noted at the head).
+        Anything the text cannot carry, such as hand edits, is a ``#`` line at its head.
         """
         from superglm.model_code import python_text
 

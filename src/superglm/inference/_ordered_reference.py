@@ -1,4 +1,8 @@
-"""Reference-level adjustments for ordered spline reporting."""
+"""Adjustments transferred from reported term effects to the reported intercept.
+
+Covers both an ordered spline's value at its reference level and the constant
+part of a main curve reported on its ``sz`` population.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
+
+from superglm.features.factor_smooth import population_intercept
 
 if TYPE_CHECKING:
     from superglm.types import GroupSlice
@@ -24,12 +30,23 @@ def _ordered_spline_specs(
             yield name, spec
 
 
+def _population_part(
+    n_coefficients: int,
+    specs: Mapping[str, Any],
+    groups: Sequence[GroupSlice],
+    interaction_specs: Mapping[Any, Any] | None,
+) -> NDArray[np.float64]:
+    blocks = {group.feature_name: group.sl for group in groups}
+    return population_intercept(specs, interaction_specs, blocks, n_coefficients)
+
+
 def ordered_reference_intercept(
     intercept: float,
     beta: NDArray,
     feature_order: Sequence[str],
     specs: Mapping[str, Any],
     groups: Sequence[GroupSlice],
+    interaction_specs: Mapping[Any, Any] | None = None,
 ) -> float:
     """Return the intercept corresponding to ordered-spline reference levels.
 
@@ -38,9 +55,12 @@ def ordered_reference_intercept(
     be added to the fitted intercept for the reported factors to reconstruct
     the model prediction. This helper is pure and never changes ``beta`` or a
     fitted result object.
+
+    When ``interaction_specs`` is supplied, also includes the constant shifted
+    from main curves reported on their ``sz`` population (``population_intercept``).
     """
     beta_arr = np.asarray(beta, dtype=np.float64)
-    adjustment = 0.0
+    adjustment = float(_population_part(len(beta_arr), specs, groups, interaction_specs) @ beta_arr)
     for name, spec in _ordered_spline_specs(feature_order, specs):
         feature_groups = [group for group in groups if group.feature_name == name]
         if not feature_groups:
@@ -55,6 +75,7 @@ def ordered_reference_beta_contrast(
     feature_order: Sequence[str],
     specs: Mapping[str, Any],
     groups: Sequence[GroupSlice],
+    interaction_specs: Mapping[Any, Any] | None = None,
 ) -> NDArray[np.float64]:
     """Return ``c`` where ``c @ beta`` is the ordered reference adjustment.
 
@@ -62,7 +83,7 @@ def ordered_reference_beta_contrast(
     propagating the full intercept/feature covariance into reporting standard
     errors without duplicating ordered-spline basis logic.
     """
-    contrast: NDArray[np.float64] = np.zeros(n_coefficients, dtype=np.float64)
+    contrast = _population_part(n_coefficients, specs, groups, interaction_specs)
     for name, spec in _ordered_spline_specs(feature_order, specs):
         feature_groups = [group for group in groups if group.feature_name == name]
         if not feature_groups:

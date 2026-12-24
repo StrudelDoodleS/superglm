@@ -2,7 +2,8 @@
 
 ``model._last_fit_meta`` holds the tag under ``"method"``, beside the facts that fit
 recorded (``"discrete"``, the direct backend, the smoothing strategy, the initial
-precision findings). Only this module writes it: ``record`` makes the moves,
+precision findings, and under ``"arguments"`` the non-default arguments of
+its fit call, or ``{}`` if none differed). Only this module writes it: ``record`` makes the moves,
 ``annotate`` adds facts to the recorded fit and ``copy_record`` gives another model
 a copy. Every other module reads the tag through ``method_of`` and what it implies
 through ``traits_of``.
@@ -17,7 +18,8 @@ recorded their method, holds no tag (``None``) and reads with the traits of ``fi
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import inspect
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
@@ -25,6 +27,13 @@ from typing import Any, Literal
 FitMethod = Literal["fit", "fit_path", "fit_reml", "fit_ncv"]
 FitState = FitMethod | None
 FAILED = "failed"
+
+# Fit-call parameters excluded from the record: input arrays, callbacks,
+# deprecated no-ops and ``compare_free_levels`` (inferred from the alternate model).
+_NOT_RECORDED = frozenset(
+    "self X y sample_weight offset groups cv neighbours compare_free_levels "
+    "progress_callback runtime_validation".split()
+)
 
 
 @dataclass(frozen=True)
@@ -36,7 +45,9 @@ class FitMethodTraits:
     for a method that searches no smoothing. ``profiles_scale`` is whether the
     likelihood scale is the REML profile. ``refit_as`` is the method an ``"auto"``
     or ``"inherit"`` refit replays. ``enforces_caps`` is whether the fit enforced
-    the terms' bounds and caps.
+    the terms' bounds and caps. ``refit_takes`` maps recorded fit-call argument
+    names to the parameter names accepted by ``refit_as``, or is ``None`` when
+    all recorded arguments pass through unchanged.
     """
 
     summary_label: str
@@ -44,6 +55,7 @@ class FitMethodTraits:
     profiles_scale: bool
     refit_as: FitMethod
     enforces_caps: bool
+    refit_takes: Mapping[str, str] | None = None
 
 
 FIT_METHODS: Mapping[FitMethod, FitMethodTraits] = MappingProxyType(
@@ -51,7 +63,9 @@ FIT_METHODS: Mapping[FitMethod, FitMethodTraits] = MappingProxyType(
         "fit": FitMethodTraits("ML", None, False, "fit", True),
         "fit_path": FitMethodTraits("ML", None, False, "fit", False),
         "fit_reml": FitMethodTraits("REML", "reml", True, "fit_reml", True),
-        "fit_ncv": FitMethodTraits("NCV", "ncv", False, "fit", True),
+        "fit_ncv": FitMethodTraits(
+            "NCV", "ncv", False, "fit", True, {"pirls_tol": "tol", "max_pirls_iter": "max_iter"}
+        ),
     }
 )
 
@@ -83,8 +97,42 @@ def record(model, method: FitMethod, **facts: Any) -> None:
 
 
 def annotate(model, **facts: Any) -> None:
-    """Add facts to the recorded fit without moving its method."""
-    model._last_fit_meta.update(facts)
+    """Add non-``None`` facts to the recorded fit metadata without changing its method."""
+    model._last_fit_meta.update({name: fact for name, fact in facts.items() if fact is not None})
+
+
+def arguments_unrecorded(model) -> bool:
+    """Return whether a fitted model lacks recorded fit-call arguments."""
+    meta = getattr(model, "_last_fit_meta", None) or {}
+    return meta.get("method") not in (None, "fit_path") and "arguments" not in meta
+
+
+def changed_arguments(function: Callable, params: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the non-default arguments passed to ``function``, read from ``params``.
+
+    Excludes ``_NOT_RECORDED`` and shallow-copies any mapping so later caller
+    mutations cannot alter the fit record.
+    """
+    given = {}
+    for name, parameter in inspect.signature(function).parameters.items():
+        value, default = params[name], parameter.default
+        if name in _NOT_RECORDED or value is default or (default is not None and value == default):
+            continue
+        given[name] = dict(value) if isinstance(value, Mapping) else value
+    return given
+
+
+def refit_arguments(model) -> dict[str, Any]:
+    """Return the model's recorded non-default fit arguments mapped for ``refit_as``.
+
+    Returns an empty dict when all arguments used defaults, for ``fit_path``,
+    or when the model carries no recorded arguments.
+    """
+    given = (getattr(model, "_last_fit_meta", None) or {}).get("arguments", {})
+    takes = traits_of(model).refit_takes
+    if takes is None:
+        return dict(given)
+    return {takes[name]: value for name, value in given.items() if name in takes}
 
 
 def copy_record(source, target) -> None:

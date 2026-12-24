@@ -100,58 +100,46 @@ def _population_curve_map(
     groups: list[GroupSlice],
     determines: Determinacy | None = None,
 ) -> tuple[NDArray, NDArray] | None:
-    """The covariance and estimability mask of the reported ``sz`` population grid.
+    """Return the covariance and estimability mask for a reported ``sz`` population curve.
 
-    The reported curve is ``f(x) = M(x) gamma + sum_terms b(x)' C theta``
-    (``factor_smooth.with_population_curve``; ``C`` each term's
-    ``FactorSmooth._population_contrast`` on its coefficients ``theta``), so
-    ``V_f = M V_mm M' + M V_m. L B' + B L' V_.m M' + B L' V L B'`` with ``L``
-    the terms' ``C'`` placed in their rows: one product of the covariance
-    with ``L``, ``k`` columns a term.  ``center`` maps ``f - mean f``: ``M``
-    and ``B`` less their column means.  None when no ``sz`` term moves the
-    curve, or the curve or a term is inactive.
+    Evaluates ``f(x) = M(x) gamma + B(x) L' beta`` via ``population_curve_columns``
+    and forms its covariance in one product with ``population_curve_contrasts``.
+    With ``center=True``, removes the grid column means from ``M`` and ``B``.
+    Returns ``None`` if no active ``sz`` term shifts the curve or the curve is inactive.
     """
-    from superglm.features.factor_smooth import population_curve_terms
+    from superglm.features.factor_smooth import (
+        population_curve_columns,
+        population_curve_contrasts,
+        population_curve_terms,
+    )
 
-    terms = population_curve_terms(name, interaction_specs)
     active_subs = [ag for ag in active_groups if ag.feature_name == name]
-    if not terms or not active_subs:
+    blocks = {ag.feature_name: ag.sl for ag in active_groups}
+    columns = population_curve_columns(
+        name, spline_spec, x_grid, interaction_specs, blocks, Cov_active.shape[0]
+    )
+    if columns is None or not active_subs:
         return None
-    term_groups = []
-    for key, term in terms:
-        group = next((ag for ag in active_groups if ag.feature_name == key), None)
-        if group is None:
-            return None
-        term_groups.append((group, term))
+    B, lifted = columns
     indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs])
     M = np.asarray(spline_spec.transform(x_grid), dtype=np.float64)
     M = M[:, _active_subgroup_columns(name, feature_groups, active_subs)]
-    lifted = np.zeros((Cov_active.shape[0], sum(term.k for _, term in term_groups)))
-    bases = []
-    column = 0
-    for group, term in term_groups:
-        contrast = np.asarray(term._population_contrast(), dtype=np.float64)
-        lifted[group.start : group.end, column : column + term.k] = contrast.T
-        bases.append(term.marginal_basis(x_grid))
-        column += term.k
-    B = np.concatenate(bases, axis=1)
     if center:
         M = M - M.mean(axis=0)
         B = B - B.mean(axis=0)
-    product = np.asarray(_covariance_apply(Cov_active, lifted), dtype=np.float64)
-    Cov_g = np.asarray(Cov_active[np.ix_(indices, indices)], dtype=np.float64)
-    cross = M @ product[indices] @ B.T
-    V_f = M @ Cov_g @ M.T + cross + cross.T + B @ (lifted.T @ product) @ B.T
+    scores, contrasts = population_curve_contrasts(M, indices, B, lifted)
+    V_f = scores @ (contrasts.T @ _covariance_apply(Cov_active, contrasts)) @ scores.T
     shown = np.ones(len(x_grid), dtype=bool)
     if determines is not None:
+        terms = population_curve_terms(name, interaction_specs)
         shown = _population_grid_determined(
-            name, terms, groups, active_groups, indices, M, B, lifted, determines, center
+            name, terms, groups, active_groups, indices, M, B, lifted, determines
         )
     return 0.5 * (V_f + V_f.T), shown
 
 
 def _population_grid_determined(
-    name, terms, groups, active_groups, indices, M, B, lifted, determines, center
+    name, terms, groups, active_groups, indices, M, B, lifted, determines
 ) -> NDArray:
     """Which population rows are invariant to aliases with other terms?
 
@@ -159,7 +147,8 @@ def _population_grid_determined(
     transfer can keep the sz blocks level-constant, its centered effect also equals
     that on the average identified level curve. A data-estimable row of that average
     then certifies the reported row. Otherwise only the reported row itself can certify it.
-    No native row is determined where the summary's intercept is not (``Determinacy``).
+    A constant shift moves neither the native nor the centred curve because the
+    intercept absorbs it (``_population_level``).
     """
     from superglm.features.factor_smooth import population_curve_level_constants
 
@@ -170,14 +159,9 @@ def _population_grid_determined(
         own[group.sl] = group.feature_name in own_names
     if np.all(determines.coefficient_estimable[own]):
         return np.ones(len(M), dtype=bool)
-    # The native curve's level is the intercept's other share: where the summary
-    # withholds the intercept, it withholds every native row with it.
-    if not center and determines.intercept is not None and not determines.intercept():
-        return np.zeros(len(M), dtype=bool)
     mask, decide = determines.coefficient_estimable, determines.contrast_estimable
     shared = population_curve_level_constants(terms, groups, width)
-    # A level constant moves the native curve by a constant, so it certifies only the centred one.
-    if center and function_determined(own, mask, decide, shared=shared):
+    if function_determined(own, mask, decide, shared=shared):
         return np.ones(len(M), dtype=bool)
     original = {group.name: group for group in groups}
     active = np.concatenate(
@@ -193,7 +177,7 @@ def _population_grid_determined(
         return values
 
     determined = _determined_rows(point_rule, active, map(row, range(len(M))))
-    if not center or decide is None or np.all(determined):
+    if decide is None or np.all(determined):
         return determined
 
     # Can all external transfers be made in the main effect and shared constants,
@@ -358,14 +342,11 @@ def _held_level_se(
 class Determinacy(NamedTuple):
     """What ``contrast_determined`` reads of a covariance: its coefficient mask over the
     fitted coefficients, and the decider of the decomposition the mask came from
-    (``RankDecomposition.is_estimable``), or ``None``.  ``intercept`` answers, on request,
-    whether the same covariance determines the summary's intercept
-    (``intercept_determined``); without it the intercept is taken as determined.
+    (``RankDecomposition.is_estimable``), or ``None``.
     """
 
     coefficient_estimable: NDArray
     contrast_estimable: Callable[..., bool] | None
-    intercept: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -450,6 +431,7 @@ def intercept_determined(
     intercept_centre: NDArray | None,
     coefficient_estimable: NDArray,
     contrast_estimable: Callable[..., bool] | None,
+    interaction_specs: Mapping[Any, Any] | None = None,
 ) -> bool:
     """Whether a covariance determines the summary's intercept, by its coefficient mask's rule.
 
@@ -457,11 +439,21 @@ def intercept_determined(
     (``ordered_reference_beta_contrast``) on the ``selected`` groups' coefficients, less
     ``intercept_centre' beta`` when the decider's decomposition was centred there; the
     centred intercept's unit weight is then decided with it (``contrast_determined``).
+    Beside an ``sz`` population curve, it also weighs the ``sz`` level constants
+    using the same null-space allowance as ``_population_grid_determined``.
     """
+    from superglm.features.factor_smooth import (
+        population_curve_level_constants,
+        population_curve_terms,
+    )
     from superglm.inference._ordered_reference import ordered_reference_beta_contrast
 
     width = len(coefficient_estimable)
-    contrast = ordered_reference_beta_contrast(width, list(specs), specs, groups)
+    contrast = ordered_reference_beta_contrast(width, list(specs), specs, groups, interaction_specs)
+    terms = [term for name in specs for term in population_curve_terms(name, interaction_specs)]
+    if terms and contrast_estimable is not None:
+        shared = population_curve_level_constants(terms, groups, width)
+        contrast_estimable = partial(contrast_estimable, shared=shared)
     if intercept_centre is not None:
         contrast = contrast - np.asarray(intercept_centre, dtype=np.float64)
     selected_columns = np.zeros(width, dtype=bool)
@@ -675,9 +667,10 @@ def feature_se_from_cov(
     calling reader's ``separated_levels.separation_flags``.  ``determines``
     leaves NaN each reported error whose row of the map it was formed with the
     covariance does not determine (``withhold_undetermined``); a random effect's
-    levels are reported as they are.
+    levels are reported as they are. Any level carrying no positive-weight
+    training rows returns ``NaN`` on every path (``levels_without_rows``).
     """
-    from superglm.features.categorical import Categorical
+    from superglm.features.categorical import Categorical, levels_without_rows
     from superglm.features.numeric import Numeric
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.piecewise import Piecewise
@@ -715,10 +708,10 @@ def feature_se_from_cov(
         determines=determines,
     )
     if held is not None:
-        return held
+        return np.where(levels_without_rows(spec), np.nan, held)
     if isinstance(spec, OrderedCategorical):
         if spec.basis == "spline":
-            return _spline_se(
+            se = _spline_se(
                 spec,
                 name,
                 feature_groups,
@@ -729,6 +722,7 @@ def feature_se_from_cov(
                 center=center,
                 determines=determines,
             )
+            return np.where(levels_without_rows(spec), np.nan, se)
         active_subs = [ag for ag in active_groups if ag.feature_name == name]
         if not active_subs:
             return np.zeros(len(spec._ordered_levels))
@@ -762,7 +756,7 @@ def feature_se_from_cov(
         if isinstance(spec, _SplineBase | Polynomial):
             return np.zeros(n_points)
         if isinstance(spec, Categorical):
-            return np.zeros(len(spec._levels))
+            return np.where(levels_without_rows(spec), np.nan, 0.0)
         if isinstance(spec, RandomEffect):
             return np.zeros(len(spec._levels))
         if isinstance(spec, Piecewise):
@@ -827,8 +821,7 @@ def feature_se_from_cov(
 
     if isinstance(spec, Categorical):
         levels = list(spec._levels)
-        # _non_base excludes pinned levels (declared, no effective rows); their
-        # coefficient is fixed at zero, so their SE stays 0.0 like the base's.
+        # ``_non_base`` leaves out the levels no row carries, which are blanked below.
         position = {lev: j for j, lev in enumerate(spec._non_base)}
         # A contrast a separating direction moves has no finite estimate, so it has
         # no standard error, and the centre is the mean over the levels it leaves
@@ -864,6 +857,7 @@ def feature_se_from_cov(
                     se_all[i] = se_nonbase[idx]
         if separated is not None:
             se_all[separated] = np.nan
+        se_all[levels_without_rows(spec)] = np.nan
         centre = _centre_weights(len(levels), centre_on) if center else None
         return _withhold_undetermined_levels(
             se_all, determines, columns, levels, spec._non_base, centre
@@ -1033,9 +1027,8 @@ def simultaneous_band_and_critical_value(
     if mapped is not None:
         from superglm.features.factor_smooth import population_curve_shift
 
-        shift = population_curve_shift(feature, x_grid, interaction_specs, groups, beta)
-        assert shift is not None
-        log_rel = log_rel + (shift - shift.mean() if center else shift)
+        shift = population_curve_shift(feature, spec, x_grid, interaction_specs, groups, beta)
+        log_rel = log_rel + (shift - np.mean(shift) if center else shift)
         covariance, shown = mapped
         se = np.where(shown, np.sqrt(np.maximum(np.diag(covariance), 0.0)), np.nan)
         f_sim = (

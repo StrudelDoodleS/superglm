@@ -1745,6 +1745,12 @@ class OrderedCategorical:
             )
         return out
 
+    def _predicted_levels(self, x: NDArray) -> set:
+        """Return the special-level labels that rows of raw ``x`` score at."""
+        labels = self._resolved_labels(pd.unique(np.asarray(x).ravel()))
+        met = self._special_mask(labels).any(axis=0)
+        return {level for level, hit in zip(self._special_display, met, strict=True) if hit}
+
     # ── Reconstruct ────────────────────────────────────────────────
 
     def _base_log_effect(self, beta: NDArray[np.floating]) -> float:

@@ -13,6 +13,8 @@ from scipy.stats import chi2
 from superglm import (
     CategoricalInteraction,
     Constraint,
+    Numeric,
+    OrderedCategorical,
     Spline,
     SplineCategorical,
     SuperLSS,
@@ -22,7 +24,7 @@ from superglm import (
     term,
 )
 from superglm.diagnostics.separation import SeparationError, SeparationWarning
-from superglm.distributional import NegativeBinomialLS
+from superglm.distributional import LomaxLSS, NegativeBinomialLS
 from superglm.terms import interaction
 
 from ._custom_margin_splines import InRangeRaw
@@ -596,3 +598,103 @@ def test_a_held_curve_is_reported_and_scored_without_its_levels_rows(spline, dis
     some_link, some_se = model.predict_link(X[others], se_fit=True)
     np.testing.assert_allclose(some_link, link[others], rtol=1e-9)
     np.testing.assert_allclose(some_se, se[others], rtol=1e-9)
+
+
+# Non-Categorical main-effect levels with own coefficients: ordered specials and two-value numerics.
+OTHER_LEVELS = {
+    "special": ("x", "blank", lambda blank: {}),
+    "True": ("flag", True, lambda blank: {"flag": blank}),
+    "1": ("flag", 1, lambda blank: {"flag": blank.astype(int)}),
+    "2": ("flag", 2, lambda blank: {"flag": 1 + blank.astype(int)}),
+    "0.0": ("flag", 0.0, lambda blank: {"flag": 1.0 - blank}),
+}
+
+
+@pytest.fixture(params=OTHER_LEVELS)
+def other_level(request):
+    """Build counts over ordered steps 0..5 where rows at ``level`` of ``term`` all have response 0."""
+    term, level, flag = OTHER_LEVELS[request.param]
+    rng = np.random.default_rng(3)
+    step, blank = rng.integers(0, 6, 600), np.arange(600) % 30 == 7
+    y = np.where(blank, 0, rng.poisson(np.exp(0.1 * step))).astype(float)
+    x = np.where(blank, "blank", step.astype(str)) if term == "x" else step.astype(str)
+    return term, level, pd.DataFrame({"x": x.astype(object), **flag(blank)}), y, blank
+
+
+def _other_model(term, *, parameter="mean", family=None, **kwargs):
+    family = NegativeBinomialLS() if family is None else family
+    steps = OrderedCategorical(
+        values={str(i): float(i) for i in range(6)},
+        basis=Spline(k=5),
+        specials=["never", "blank"] if term == "x" else None,  # no row is at "never"
+    )
+    terms = {"x": steps} if term == "x" else {"x": steps, "flag": Numeric()}
+    first, second = (p.name for p in family.parameters)
+    predictors = {name: getattr(family, name)() for name in (first, second)}
+    predictors[parameter] = getattr(family, parameter)(terms)
+    return SuperLSS(family, *predictors.values(), **kwargs)
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_special_or_a_yes_no_value_without_a_claim_is_disclosed(other_level, discrete):
+    """SuperLSS warns at fit and predict, and refuses under separation='error', for separated specials and two-value numerics."""
+    term, level, X, y, blank = other_level
+    options = {"lambdas": {"mean:x#wiggle": 1.0}}
+    with pytest.warns(SeparationWarning) as caught:
+        model = _other_model(term, discrete=discrete).fit(X, y, **options)
+    (said,) = (str(w.message) for w in caught if w.category is SeparationWarning)
+    assert f"'mean:{term}' level {level!r}: 20 rows, every response 0" in said
+    assert "categorical" not in said and "fit the term as a RandomEffect" in said
+    # Neither is true of these: no standard error is left blank, and no grouping takes them.
+    assert "Inference flags" not in said and "group a level" not in said
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SeparationWarning)
+        silent = _other_model(term, discrete=discrete, separation="ignore").fit(X, y, **options)
+        silent.predict(X)
+        model.predict(X[~blank])
+    np.testing.assert_array_equal(
+        silent.coef_by_predictor_["mean"], model.coef_by_predictor_["mean"]
+    )
+    restored = pickle.loads(pickle.dumps(model))
+    for method in ("predict", "predict_parameters"):
+        with pytest.warns(SeparationWarning, match=f"'mean:{term}' levels {level}") as caught:
+            getattr(restored, method)(X)
+        assert len(caught) == 1
+
+    with pytest.raises(SeparationError, match=rf"'mean:{term}': 1 of \d occupied .*{level!r}"):
+        _other_model(term, discrete=discrete, separation="error").fit(X, y, **options)
+    y[np.flatnonzero(blank)[0]] = 1.0  # one claim, and the level has an estimate
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SeparationWarning)
+        _other_model(term, discrete=discrete).fit(X, y, **options)
+
+
+@pytest.mark.parametrize("beside", [{}, {"u": Numeric()}], ids=["alone", "beside a slope"])
+@pytest.mark.parametrize(
+    ("level", "warned"),
+    [pytest.param(0.0, False, marks=pytest.mark.pins_behaviour), (1.0, True)],
+)
+def test_a_value_of_nought_without_an_intercept_has_no_estimate_to_lose(level, warned, beside):
+    """Pin that value 0 in an intercept-free predictor is not flagged: no single coefficient moves its rows alone."""
+    rng, blank, family = np.random.default_rng(3), np.arange(600) % 30 == 7, NegativeBinomialLS()
+    y = np.where(blank, 0, rng.poisson(1.5, 600)).astype(float)
+    X = pd.DataFrame({"flag": np.where(blank, level, 1.0 - level), "u": rng.uniform(0, 1, 600)})
+    mean = family.mean({"flag": Numeric(), **beside}, intercept=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        SuperLSS(family, mean, family.theta()).fit(X, y)
+    assert any(w.category is SeparationWarning for w in caught) == warned
+
+
+def test_a_special_or_a_yes_no_value_with_only_censored_rows_is_disclosed(other_level):
+    """Censored separation refuses ordered specials and two-value numeric columns whose rows are all right-censored."""
+    term, level, X, _, blank = other_level
+    family = LomaxLSS()
+    amount = np.random.default_rng(4).pareto(3.0, len(X)) + 0.01
+    options = {"censored": blank, "lambdas": {"scale:x#wiggle": 1.0}}
+    said = rf"'scale:{term}': 1 of \d occupied .* only right-censored rows: {level!r}"
+    with pytest.raises(SeparationError, match=said):
+        _other_model(term, parameter="scale", family=family, separation="error").fit(
+            X, amount, **options
+        )

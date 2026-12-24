@@ -602,7 +602,10 @@ carry — is **pinned to base** rather than rejected. No design column is emitte
 for it (so no all-zero column and no rank-deficiency roulette), one warning
 names it and the term, and its rows predict as the base level. It stays a
 *known* level: `reconstruct()` reports it at relativity 1.0 and the summary
-gives it a row whose `Fit` column reads `pinned`.
+gives it a row whose `Fit` column reads `pinned`. Because no training rows
+determine the level, its standard error and confidence interval are blank in
+every report (`relativities(with_se=True)`, `term_inference()`, `summary()` and
+the editor), in both `SuperGLM` and `SuperLSS`.
 
 Training rows *outside* a bound universe are the opposite case and a hard
 error. You declared the world; data exceeding it is a data bug, never something
@@ -976,7 +979,9 @@ is emitted for it, it contributes zero, one warning names it, and its `Fit`
 column reads `pinned` instead of `free`. An all-zero indicator has no
 identifiable coefficient, so the alternative was a hard error, and a thin
 special declared on the whole book but missing from one CV fold used to kill
-that fold. The level stays declared and keeps its row in the rating table. A
+that fold. The level stays declared and keeps its row in the rating table,
+with a blank standard error and confidence interval in every table that shows
+errors (in both `SuperGLM` and `SuperLSS`). A
 special may not be the reporting `base=`, and may not be merged into a level
 group. `specials=` works with every `basis=` — the main block comes first and
 the unpenalized special block second, always; interactions and PSST screening

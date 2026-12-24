@@ -57,12 +57,12 @@ def warn_separated_predictions(hits: list[str]) -> None:
     """Send one advisory for all of a prediction call's affected terms."""
     if hits:
         warn_caller(
-            "These rows reach categorical levels or crossed cells whose training rows all had "
+            "These rows reach levels, values or crossed cells whose training rows all had "
             "a response of 0, or all of 1, so the data give their effect no finite estimate: "
             + "; ".join(hits)
             + ". Their predictions use the fitted value, which is where the fit stopped, not "
-            "an estimate. Group those levels with similar levels, or fit the term as a "
-            "RandomEffect, and refit to estimate them.",
+            "an estimate. Fit the term as a RandomEffect — or, for categorical levels or "
+            "crossed cells, group them with similar levels — and refit.",
             SeparationWarning,
         )
 

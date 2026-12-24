@@ -105,6 +105,8 @@ def release_separated_level_summaries(model) -> None:
 
     A summary cached before its readers flagged such a level holds the level's Wald
     statistics; it is dropped, and the next ``summary()`` is formed from the same fit.
+    The same applies to a cached summary beside a pinned level with no
+    positive-weight training rows, whose standard error is blank.
     """
     specs = [
         *(model.__dict__.get("_specs") or {}).values(),
@@ -113,6 +115,8 @@ def release_separated_level_summaries(model) -> None:
     if any(
         getattr(spec, "_separated_levels_at_fit", ())
         or getattr(spec, "_separated_cells_at_fit", ())
+        or getattr(spec, "_pinned_levels", ())
+        or getattr(spec, "_pinned_specials", ())
         for spec in specs
     ):
         if model.__dict__.get("_summary_cache"):

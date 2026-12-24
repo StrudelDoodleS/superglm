@@ -3,7 +3,8 @@
 The text declares what the editor's Refit with no changes fits. For a SuperGLM that is the
 clone ``clone_with_replaced_features`` builds (the fitted family, penalty and level universes,
 and the fitted smoothing a ``fit`` holds), fitted by the method the Refit replays
-(``fit_method.traits_of(model).refit_as``). For a SuperLSS it is the predictors, constructor
+(``fit_method.traits_of(model).refit_as``), carrying over any non-default arguments from the
+model's fit call (``fit_method.refit_arguments``). For a SuperLSS it is the predictors, constructor
 settings and recorded fit settings that ``distributional.rebuild.replay_fit`` replays. A setting
 is printed only where it differs from its default, as scikit-learn's ``print_changed_only``
 prints an estimator. A column is named once: each term is one variable, and each place the fit
@@ -77,6 +78,10 @@ _POINTS_DROPPED = (
 _HAND_EDITS = (
     "Hand edits to {terms} are not in this text: they change the fitted curves, not the "
     "declaration. Save the edited model to keep them."
+)
+_CALL_UNKNOWN = (
+    "This saved model does not record the arguments of its fit call, so the call below uses the "
+    "defaults. Pass any non-default fit arguments by hand."
 )
 # Names the text itself uses, which a term's variable must not take.
 _TAKEN = frozenset({"sg", "model", "y", "sample_weight", "offset", "family"})
@@ -166,6 +171,18 @@ def _reml_only(spec) -> bool:
     return isinstance(spec, RandomEffect | FactorSmooth) or policy is not None
 
 
+def _compared(terms: Sequence[tuple[str, Any, Any]]) -> bool | _Code:
+    """Return the ``compare_free_levels`` argument reproduced from ``terms``.
+
+    Each entry of ``terms`` is ``(code, spec, free_spec)``. Returns the freed
+    ordered term's variable code when only one of several ordered terms was
+    freed, and ``True`` otherwise.
+    """
+    ordered = [(code, free) for code, spec, free in terms if isinstance(spec, OrderedCategorical)]
+    freed = [code for code, free in ordered if isinstance(free, Categorical)]
+    return _Code(freed[0]) if len(freed) == 1 < len(ordered) else True
+
+
 def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
     method = fit_method.traits_of(model).refit_as
     declared = [*model._specs.values(), *model._interaction_specs.values()]
@@ -197,12 +214,18 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         settings["spline_penalty"] = configured_lambda2(clone)
     settings["terms"] = _Code(f"[{', '.join(terms)}]")
     lines += ["", _wrapped("model = sg.SuperGLM", text.arguments(superglm.SuperGLM, **settings))]
+    arguments = fit_method.refit_arguments(model)
+    if fit_method.arguments_unrecorded(model):
+        text.head.append(_CALL_UNKNOWN)
+    if (beside := model.free_levels_model_) is not None:
+        written = [(name, model._specs[c], beside._specs[c]) for c, name in variables.items()]
+        arguments["compare_free_levels"] = _compared(written)
     fit = getattr(superglm.SuperGLM, method)
-    return lines, text.call(f"model.{method}", fit, "X", "y", **data)
+    return lines, text.call(f"model.{method}", fit, "X", "y", **data, **arguments)
 
 
 def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
-    settings = dict(model._fit_settings or {"method": "fit_reml"})
+    settings: dict[str, Any] = dict(model._fit_settings or {"method": "fit_reml"})
     method = settings.pop("method")
     state = None if model._model is None else model._model.fit_state
     if state is not None and (state.truncated_row_count or state.censored_row_count):
@@ -237,6 +260,13 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         "model = sg.SuperLSS", text.arguments(superglm.SuperLSS, "family", *calls, **built)
     )
     lines = [f"family = {text.object(family)}", *lines, "", lss]
+    if (beside := model.free_levels_model_) is not None:
+        written = []
+        for p, q, mine in zip(predictors, beside.predictors, variables, strict=True):
+            bound = f"sg.bind_predictor(family, {text.lit(p.name)})"
+            bound = f"family.{helpers[p.name]}" if p.name in helpers else bound
+            written += [(f"({bound}, {x})", p.features[c], q.features[c]) for c, x in mine.items()]
+        settings["compare_free_levels"] = _compared(written)
     fit = getattr(superglm.SuperLSS, method)
     return lines, text.call(f"model.{method}", fit, "X", "y", **data, **settings)
 

@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._link_display import transform_for_link
 from superglm.features.categorical import Categorical
+from superglm.features.factor_smooth import population_curve_shift
 from superglm.features.grouping import native_by_text
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
@@ -298,6 +299,14 @@ def _build_term_comparison_data(
                 label: {
                     "link": np.asarray(
                         model._specs[term].score(x, _feature_beta(model, term)), dtype=np.float64
+                    )
+                    + population_curve_shift(
+                        term,
+                        model._specs[term],
+                        x,
+                        model._interaction_specs,
+                        model._groups,
+                        np.asarray(model.result.beta),
                     ),
                 }
                 for label, model in normalized_models.items()

@@ -152,12 +152,18 @@ count, as a summary of the fitted exposure rather than something to rate from.
 
 ### Exact Smooth Terms: `continuous_kind="ppform"`
 
-A binned smooth term is the one part of the workbook that is an approximation by
-construction — a spline has no keys, so the exporter invents them by binning.
-`continuous_kind="ppform"` exports the fitted curve as the exact piecewise cubic
-it already is. On a real motor book the worst row of a binned `DrivAge` block was
-out by a factor of **0.600**; the same term as a ppform block is out by
-**2.4e-15**, in 13 rows rather than 61.
+Under the default `"exposure_quantile"` (or `"winsorized"`) binning, a column of
+whole numbers with at most `n_bins` distinct values gets one rating band per
+value and matches the fitted curve at each — on the French motor book at
+`n_bins=150`, `DrivAge` exports as 83 bands, `VehAge` as 78, `BonusMalus` as
+115 and `VehPower` as 12, each right at every value (`0.00%` error). Every other
+binned smooth — a column with decimals, or a whole-number column with more
+distinct values than `n_bins` — is an approximation by construction: on the same
+book, `LogDensity` (1,607 distinct values) exports as 145 bands, with the worst
+value **13.51% out** (7 policies; 6,728 policies more than 1% out).
+`continuous_kind="ppform"` exports any fitted spline as the piecewise cubic
+polynomial it already is: across the five curves of that book it matches
+`model.predict` within **4.9e-15**, in 13 rows rather than 145 for `LogDensity`.
 
 The block is a **superset** of the ordinary three-column shape, so a loader that
 has not been upgraded still finds it by the same header signature, slices the
@@ -186,13 +192,19 @@ Two rules a loader must implement, and one it must not assume:
    would get `NaN` on exactly the rows at the extremes of the book. The
    branch costs nothing — `-inf` does not cast to `DECIMAL`, so an unbounded key
    has to be recognised before it can be parsed at all.
-3. **Read the closing bracket.** Rows are `[lower, upper)` — except the last row
-   under `extrapolation="error"`, which is `[lower, upper]` so that the boundary
-   knot, which the model rates, has a row. Under `"clip"` the trailing unbounded
-   row covers it and every key is right-open. A binned block's last row can also
-   be closed, `[x, x]`, when it holds only the largest value: `bin_strategy="exact"`
-   gives that value a band of its own when its factor differs from its
-   neighbours', and any strategy does on a feature with a single value.
+3. **Read the closing bracket.** Each row is `[lower, upper)`: its upper bound
+   belongs to the next row. A block's last row is closed, `[lower, upper]`,
+   unless it is an unbounded tail row, because nothing follows it. In a binned
+   block — main effect, interaction or banded offset, under every
+   `bin_strategy` — the last rating band ends at the largest value in the data
+   and includes it: `[81.0, 90.0]`, or `[90.0, 90.0]` when that value has a
+   band of its own (holding 90 only). Within the table's range, the lookup rule
+   that works for every binned key is the last row whose lower end is at most
+   `x`; a loader that treats every key as `[lower, upper)` does not raise an
+   error and misses the largest value. In a `ppform` block under
+   `extrapolation="error"`, the last row ends at the boundary knot, which the
+   model rates; under `extrapolation="clip"`, the trailing unbounded row covers
+   the boundary, so every key stays right-open.
 
 If you fingerprint staged rows with a content digest over an allow-list of
 columns, **include the coefficients**. Two models differing only in `a b c d`

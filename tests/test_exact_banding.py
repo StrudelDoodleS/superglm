@@ -1107,7 +1107,7 @@ def test_exact_bands_refuse_a_model_carrying_editor_edits(banded_model):
         edited.discretization_impact(df, y, sample_weight=w, bin_strategy="exact", features=["age"])
 
 
-def test_only_a_last_single_value_band_gets_a_closed_key():
+def test_only_the_last_band_gets_a_closed_key():
     # Repeated uniform edges give zero-width rows too; they stay half-open and
     # empty, so a consumer never sees two matching rows.
     from superglm.export.rating_tables import _continuous_block
@@ -1115,13 +1115,13 @@ def test_only_a_last_single_value_band_gets_a_closed_key():
     table = pd.DataFrame(
         {
             "bin_from": [0.0, 1.0, 1.0, 2.0],
-            "bin_to": [1.0, 1.0, 2.0, 2.0],
+            "bin_to": [1.0, 1.0, 2.0, 3.0],
             "relativity": [1.0, 1.1, 1.2, 1.3],
             "sample_weight": [1.0, 0.0, 1.0, 1.0],
         }
     )
     keys = _continuous_block("x", table, 0.0).table["x"].tolist()
-    assert keys == ["[0.0, 1.0)", "[1.0, 1.0)", "[1.0, 2.0)", "[2.0, 2.0]"]
+    assert keys == ["[0.0, 1.0)", "[1.0, 1.0)", "[1.0, 2.0)", "[2.0, 3.0]"]
 
 
 @pytest.mark.parametrize("strategy", ["exposure_quantile", "exact"])

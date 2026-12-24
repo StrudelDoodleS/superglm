@@ -30,6 +30,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.offsets import prediction_offsets, sources_of
+from superglm.distributional.prediction_design import require_columns
 from superglm.distributional.terms import (
     _coefficient_columns,
     _compiled_predictor,
@@ -465,6 +466,9 @@ def build_lss_rating_table_payload(
     fitted = model._require_fitted()
     frame = as_eager_frame(X)
     weights = _weights_array(len(frame), sample_weight)
+    rated = weights > 0.0  # Zero-weight rows do not enter the rating tables.
+    rows = frame if rated.all() else as_eager_frame(frame.take_rows(np.flatnonzero(rated)))
+    require_columns(rows, fitted.compiled_predictors)
     resolved = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
     family = type(fitted.family).__name__
     tables: list[ParameterRatingTable] = []

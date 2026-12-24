@@ -481,12 +481,14 @@ def _disclose_thin_levels(profile: dict, factor) -> None:
     profile["structured_thin_levels"] = levels
     names = ", ".join(str(level) for level in levels)
     warnings.warn(
-        f"FactorSmooth term {factor.dominant_group_name!r} (basis='sz') has levels with fewer "
-        f"distinct x values than its penalty's null space, or no weight: {names}. Each such "
-        "level's deviation is aliased with the main effect along the polynomial the penalty "
-        "does not shrink. The fit keeps the level; the coefficients the alias touches, which "
-        "can be every coefficient of this term and of its main effect, have no standard error "
-        "(NaN).",
+        f"FactorSmooth term {factor.dominant_group_name!r} (basis='sz') has levels with too few "
+        "distinct values of its smooth column in positive-weight rows (fewer than m, 2 by "
+        f"default) to fit a curve of their own, or no weight: {names}. The fit keeps those "
+        "levels, so some raw coefficients of this term and its main effect — possibly all of "
+        "them — cannot be separated and carry no standard error. The reported main curve in "
+        "relativities(), term_inference() and summary() still keeps its standard errors where "
+        "the data determine its shape; use summary()['intercept'], not result.intercept, as the "
+        "base that goes with those curves.",
         UserWarning,
         stacklevel=4,
     )

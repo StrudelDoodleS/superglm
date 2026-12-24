@@ -261,7 +261,7 @@ bands:
 | `[43.0, 55.0)` | 0.884 | 1.000 | 1.000 | 1.000 |
 | `[55.0, 67.0)` | 0.845 | 1.000 | 1.000 | 1.000 |
 | `[67.0, 79.0)` | 0.854 | 1.000 | 1.000 | 1.000 |
-| `[79.0, 90.0)` | 0.844 | 1.000 | 1.000 | 1.000 |
+| `[79.0, 90.0]` | 0.844 | 1.000 | 1.000 | 1.000 |
 
 With Area B's main relativity at 1.078, the combined relativity at 28 is
 $1.115 \times 1.078 \times 1.226 = 1.474$, and at 30 it is
@@ -532,18 +532,55 @@ and `relativities()` report on the same footing: each level's curve is its
 deviation from the population curve, and the global curve is the population
 curve.
 
-The population curve's level can trade against the intercept in the same way:
-the fit predicts the same values whichever way that constant is split. When it
-can, `summary()` gives the intercept no standard error, and the global curve's
-native report (`term_inference()`, `relativities(with_se=True)` and
-`simultaneous_bands()`) keeps its values but gives no standard errors, intervals
-or band, and the summary prints no curve-error range for it. Centring removes
-only that constant: where the data determine the curve's shape, read it, with
-its errors, from `term_inference(name, centering="mean")` (add
-`simultaneous=True` for its band) or
-`relativities(with_se=True, centering="mean")`. If another term can also trade
-the shape, for example a second spline of the same column, the centred errors
-are blank too.
+A constant shift can also trade between the population curve and the intercept
+without changing any prediction. Both `SuperGLM` and `SuperLSS` settle that
+split in their reports: for a spline or `Polynomial`, the reported main curve
+averages zero over the training rows and the intercept shown by `summary()`
+takes the rest (in `SuperLSS`, a `Numeric` line is centred at the column's
+median and a `Piecewise` curve keeps its basis anchor; a `SuperLSS` predictor
+without an intercept keeps the constant in the curve).
+
+In `SuperGLM` with a log link, the base that goes with `relativities()` is
+`exp(model.summary()["intercept"])`. Multiplied by the reported relativities,
+it gives the prediction of a model made of curves, lines, factors and numbers;
+it leaves out a known level's own `sz` or `fs` curve
+(`factor_smooth(name).curves`, column `effect`, on the log scale), a surface,
+and an offset. `result.intercept` and the raw fitted coefficients stay the
+fit's own: `result.intercept` is a different number beside an
+`OrderedCategorical` with a spline or polynomial basis, and beside a
+`FactorSmooth(basis="sz")` when some level cannot be estimated on its own —
+too few distinct values, no weight, every response 0, or all positive
+responses at one value — whatever the level's row count. In `SuperLSS`, the
+`(intercept)` row is not the base beside a `Numeric` line or an ordered term;
+use `predict()` for prices.
+
+The reported curve carries its standard errors and simultaneous confidence
+band, except in `SuperLSS` when smoothing shrinks the curve to a straight line
+beside `sz` levels, where points of the curve can have blank standard errors.
+The intercept shows its standard error in `SuperLSS` unless another term
+trades with it; in `SuperGLM` it is blank where a level's rows leave part of
+its own curve open, or where `weight_semantics="frequency"` counts vary from
+row to row.
+
+If another term can trade with the curve's shape — such as a second spline or
+a line on the same column — the curve's standard errors are blank in
+`SuperGLM`. In `SuperLSS`, they are blank beside the same column as a line or
+a second spline of the same basis size, very large beside a second spline of a
+different size, and remain usable when the second spline carries
+`select=True`; the intercept keeps its standard error except beside the same
+column as a line.
+
+`summary()` gives this curve no whole-term test, because that test reads the
+main term's raw coefficients rather than the reported curve; judge the curve
+from its standard errors or confidence band instead.
+
+In `SuperLSS`, the main term on `x` can also be a `Numeric` line, a
+`Polynomial` or a `Piecewise` term, each reporting its unseen-level curve with
+the constant placed in the intercept as above. For a `Numeric` line, read the
+slope from its reported curve: its own row in `summary()` is blank because its
+raw coefficient is not the reported slope. A main term with discrete levels
+(`Categorical`, `OrderedCategorical` or `RandomEffect`) keeps the report of
+its own coefficients.
 
 If every level is in this position, or has a line that separates the response
 (next section), no level identifies the population curve.
@@ -569,7 +606,10 @@ move toward zero (or one) for as long as the fit runs.
 - `separation="ignore"` silences the warning; `separation="error"` does not
   refuse the fit for this case.
 - The population curve leaves these levels out of its average, so it does not
-  follow their lines.
+  follow their lines. The reported main curve and printed intercept settle the
+  constant between them in the same way as for thin levels (see
+  [SZ levels the data cannot identify](#sz-levels-the-data-cannot-identify) for
+  the base that goes with `relativities()` in `SuperGLM`).
 - `predict` does not follow those lines either: where the fit stopped along a
   line says nothing about the data, and away from the level's own rows the
   line can rise as steeply as it falls there.

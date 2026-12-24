@@ -738,7 +738,6 @@ def test_superglm_refuses_a_non_finite_input_even_at_weight_zero(bad):
         )
 
 
-@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("case", ["glm_exact", "glm_discrete"])
 def test_a_label_seen_only_at_weight_zero_is_a_known_level_pinned_at_one(case):
     clean, _ = _fitted(case, "clean")
@@ -746,10 +745,10 @@ def test_a_label_seen_only_at_weight_zero_is_a_known_level_pinned_at_one(case):
     table = padded.term_inference("g").to_dataframe().set_index("level")
 
     assert list(table.index) == [*clean.term_inference("g").to_dataframe()["level"], "zzz"]
-    # The convention of the fit: a level with no effective rows is pinned to the base level, and
-    # its standard error reads 0.0 ("known exactly") where nothing is known about it.  Changing
-    # that, say to mark the level unestimated, changes this assertion.
-    assert table.loc["zzz", ["log_relativity", "se_log_relativity"]].tolist() == [0.0, 0.0]
+    # The convention of the fit: a level with no effective rows is pinned to the base level,
+    # and its standard error is blank because no positive-weight rows determine it.
+    assert table.loc["zzz", "log_relativity"] == 0.0
+    assert np.isnan(table.loc["zzz", "se_log_relativity"])
 
 
 # ---- the printed centre and a cap's centre leave rows of weight zero out ----------------------

@@ -228,8 +228,11 @@ While changes wait:
 - the status line under the chart starts with the count, for example "2 changes waiting for
   refit".
 
-Choose **Refit**, or press R, to apply them. The refit runs in the background, so you can keep
-reading every term and tab while it does:
+Choose **Refit**, or press R, to apply them. Unless you switch fit method, the refit carries over
+the non-default arguments from the opened model's fit call — such as its tolerances and iteration
+limits, though never `lambda2_init`, which is a starting value only; **Final fit** does the same.
+The refit runs in the background, so you can keep reading
+every term and tab while it does:
 
 - A pill beside Refit shows how long it has run. Where the fit searches for a place, such as a turn
   or a jump, it counts the places tried: "Refit · place 15 of 28".

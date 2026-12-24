@@ -224,13 +224,25 @@ puts every risk in the same bin the model did.
 
 ### Exact continuous blocks with `continuous_kind="ppform"`
 
-A binned continuous block is an approximation, and the default `n_bins=150` is a **budget** rather
-than a target: the exporter emits at most that many intervals (and at most one more for each end of
-[an interaction on a stretch](specify-interactions.md#rating-tables)), and a covariate with fewer
-distinct values than the budget is still binned — 30 distinct ages export as 29 interval rows, not 30 exact
-ones. On a motor book with 81 distinct ages the worst row came out **mis-rated by 60%**,
-concentrated in the wide intervals the quantile strategy opens in the sparse tails, which is where
+The default `n_bins=150` is a **budget** rather than a target: the exporter emits at most that many
+intervals (and at most one more for each end of
+[an interaction on a stretch](specify-interactions.md#rating-tables)).
+
+Under `bin_strategy="exposure_quantile"` (the default) and `"winsorized"`, a column of whole numbers
+with at most `n_bins` distinct values gets a rating band for each value — `[30.0, 31.0)` and so on,
+with the last band closed on the largest value, `[47.0, 47.0]`. Thus 30 distinct ages export as 30 rows,
+each reading the curve at that age.
+
+Every other banded column is an approximation: a column with decimals is binned even when it has fewer
+distinct values than the budget, and a whole-number column with more than `n_bins` values groups
+several values into one band. On freMTPL2's log density (1,607 distinct values, 145 bands), the worst
+value reads **13.5% out** (7 policies, in the least dense communes) and 1% of the book reads more than
+1% out — concentrated in the wide intervals the quantile strategy opens in the sparse tails, where
 exposure is thinnest and a single large risk absorbs all of it.
+
+A key such as `[30.0, 31.0)` includes its lower bound and excludes its upper bound, which starts the
+next band. The last key in every banded block is closed at the largest value, `[81.0, 90.0]`, because
+no band follows it.
 
 A band's relativity averages the curve over the rows in the band. A band that holds no rows, which
 the equal-width bands of `bin_strategy="uniform"` can leave, takes the curve's own relativity inside
@@ -251,8 +263,9 @@ model.export_rating_tables(
 
 A consumer **reads both bounds back out of the interval key** — `"[18.0, 25.363636363636363)"` — and
 evaluates `exp(a + b*u + c*u**2 + d*u**3)` with `u = (x - lower) / (upper - lower)`. The result
-reproduces `model.predict` to machine precision — 2.4e-15 against 6.0e-01 for the binned block it
-replaces — in usually an order of magnitude fewer rows. `u` is **normalised** onto `[0, 1]`; a raw
+reproduces `model.predict` to machine precision — at most 4.9e-15 across the five curves of a
+freMTPL2 model, against 1.4e-01 for the binned log-density block — in usually an order of
+magnitude fewer rows (13 against 145 for log density). `u` is **normalised** onto `[0, 1]`; a raw
 `x - lower` on a covariate ranging to 1e5 loses enough precision in a fixed-scale decimal column to
 produce a 3.3× relativity error, which is worse than the binning it replaces.
 

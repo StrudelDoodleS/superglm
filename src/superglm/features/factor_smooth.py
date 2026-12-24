@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from superglm._lambda_box import LAMBDA_CEILING
 from superglm._warn import quiet_warnings
 from superglm.factor_smooth_geometry import expand_sum_to_zero_blocks
+from superglm.features.points import points_of
 from superglm.types import GroupInfo, LambdaPolicy
 
 if TYPE_CHECKING:
@@ -1448,7 +1449,7 @@ def population_curve_terms(name: Any, interaction_specs: Any) -> list[tuple[Any,
         if isinstance(spec, FactorSmooth)
         and spec.basis == "sz"
         and spec.variable == name
-        and spec._has_population_offset
+        and spec._left_out
     ]
 
 
@@ -1651,19 +1652,106 @@ def with_held_group_levels(
     return shifted
 
 
-def population_curve_shift(
-    name: Any, x: NDArray, interaction_specs: Any, groups: Any, beta: NDArray
-) -> NDArray[np.float64] | None:
-    """``sum_terms b(x)' c`` on ``x`` for feature ``name`` (``population_curve_terms``), or None."""
+def _population_level(term: FactorSmooth, spec: Any) -> NDArray[np.float64]:
+    """Return the length-``k`` weight vector ``q`` assigning ``q' c`` to the intercept.
+
+    ``c`` is ``term``'s population-offset coefficient vector in its marginal basis
+    (``_population_contrast``). Thin ``sz`` levels leave free whichever part of the
+    penalty null space ``N_P`` the main effect ``spec`` can represent. On that
+    representable subspace, ``q`` matches the constant projection beside ``spec``
+    (least squares across the training range) so traded constants cancel; on the
+    remainder, such as a slope across a flat stretch, it takes the training-row mean.
+    """
+    null = np.asarray(term._population_null_space)
+    ends = cast(Any, term._spline).fitted_boundary
+    places = [*ends, *getattr(spec, "_knots", ()), *(point.at for point in points_of(spec))]
+    cuts = np.unique(np.clip(places, *ends))
+    degrees = getattr(spec, "degrees", None) or (getattr(spec, "degree", 1),)
+    n = 1 + max(*degrees, null.shape[1])
+    x = (cuts[:-1, None] + np.outer(np.diff(cuts), (np.arange(n) + 0.5) / n)).ravel()
+    main = np.column_stack([np.ones(len(x)), spec.transform(x)])
+    lines = term.marginal_basis(x) @ null
+    beside = np.linalg.lstsq(main, lines, rcond=None)[0]
+    _, missed, turn = np.linalg.svd(lines - main @ beside, full_matrices=False)
+    drawn = turn[missed <= 1e-8 * np.linalg.norm(lines)]
+    mean = term._lowest_order_null_space(1)[:, 0]
+    return mean + null @ (drawn.T @ (drawn @ (beside[0] - null.T @ mean)))
+
+
+def population_curve_columns(
+    name: Any,
+    spec: Any,
+    x: NDArray,
+    interaction_specs: Any,
+    blocks: Any,
+    width: int,
+    *,
+    intercept: bool = True,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    """Return ``(rows, parts)`` giving the ``sz`` population offset added to main curve ``name``.
+
+    At evaluation points ``x``, the reported main curve equals its own columns'
+    curve plus ``rows @ (parts.T @ beta)``; returns ``None`` if no active ``sz``
+    term shifts it (``population_curve_terms``). ``spec`` is the main term and
+    ``blocks`` maps each interaction key to its slice within the ``width``
+    coefficients. When ``intercept`` is true, ``rows`` subtracts
+    ``_population_level`` from each term's ``b(x)`` so the intercept takes that
+    constant; without an intercept, the constant stays in the curve.
+    """
     terms = population_curve_terms(name, interaction_specs)
-    if not terms:
+    if not terms or any(key not in blocks for key, _ in terms):
         return None
-    shift = np.zeros(len(x), dtype=np.float64)
-    for key, spec in terms:
-        coefficients = np.concatenate([beta[g.sl] for g in groups if g.feature_name == key])
-        offset = spec._population_offset(spec._level_blocks(coefficients))
-        shift += spec.marginal_basis(np.asarray(x, dtype=np.float64)) @ offset
-    return shift
+    rows, parts = [], []
+    for key, term in terms:
+        rows.append(term.marginal_basis(x) - (_population_level(term, spec) if intercept else 0.0))
+        part = np.zeros((width, term.k))
+        part[blocks[key]] = cast(NDArray, term._population_contrast()).T
+        parts.append(part)
+    return np.hstack(rows), np.hstack(parts)
+
+
+def population_curve_contrasts(
+    own: NDArray, columns: NDArray, added: NDArray, parts: NDArray
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Return ``(scores, contrasts)`` such that the reported curve is ``scores @ (contrasts.T @ beta)``.
+
+    ``own`` holds the main term's evaluation rows on coefficient indices ``columns``;
+    ``added`` and ``parts`` come from ``population_curve_columns``. Projecting onto
+    the singular directions cancels any constant or slope traded between the main
+    effect and the ``sz`` levels inside ``contrasts`` before applying a covariance,
+    avoiding rounding loss when a near-separated level inflates that direction's variance.
+    """
+    place = np.zeros((len(parts), len(columns)))
+    place[columns, np.arange(len(columns))] = 1.0
+    left, size, turn = np.linalg.svd(np.hstack([own, added]), full_matrices=False)
+    return left * size, np.hstack([place, parts]) @ turn.T
+
+
+def population_curve_shift(
+    name: Any, spec: Any, x: NDArray, interaction_specs: Any, groups: Any, beta: NDArray
+) -> NDArray[np.float64] | float:
+    """Return what active ``sz`` terms add to main curve ``name`` at ``x``, or ``0.0`` if none."""
+    blocks = {group.feature_name: group.sl for group in groups}
+    columns = population_curve_columns(name, spec, x, interaction_specs, blocks, len(beta))
+    return 0.0 if columns is None else columns[0] @ (columns[1].T @ beta)
+
+
+def population_intercept(
+    specs: Any, interaction_specs: Any, blocks: Any, width: int
+) -> NDArray[np.float64]:
+    """Return the contrast of ``beta`` added to the fitted intercept for reported ``sz`` curves.
+
+    Aggregates ``_population_level`` across every main term in ``specs`` that has
+    active ``sz`` population-curve interactions in ``blocks``, returning zeros if
+    none applies.
+    """
+    contrast = np.zeros(width)
+    for name, spec in specs.items():
+        for key, term in population_curve_terms(name, interaction_specs):
+            if key in blocks:
+                population = cast(NDArray, term._population_contrast())
+                contrast[blocks[key]] = _population_level(term, spec) @ population
+    return contrast
 
 
 def with_population_curve(
@@ -1684,9 +1772,9 @@ def with_population_curve(
     raw = with_held_group_levels(raw, name, interaction_specs, spec, own)
     if "x" not in raw or "log_relativity" not in raw:
         return raw
-    shift = population_curve_shift(name, raw["x"], interaction_specs, groups, beta)
-    if shift is None:
+    if not population_curve_terms(name, interaction_specs):
         return raw
+    shift = population_curve_shift(name, spec, raw["x"], interaction_specs, groups, beta)
     shifted = dict(raw)
     shifted["log_relativity"] = np.asarray(raw["log_relativity"], dtype=np.float64) + shift
     shifted["relativity"] = np.exp(shifted["log_relativity"])

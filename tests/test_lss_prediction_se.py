@@ -1320,13 +1320,15 @@ def test_a_non_finite_covariate_is_refused_by_every_route_as_scipy_refuses_it(
     nans``, so the same row was an error or a price by the size of the call. A non-finite point is
     now a row of NaN on both, which hands the call to SciPy. Mutation check: the check taken out
     of ``_bspline_rows`` fails the kernel route, out of ``bspline_dense_python`` the Python one.
+    ``predict_link`` rejects non-finite numeric columns up front by column name at
+    every call size; the two spline-evaluation routes are checked directly below.
     """
     model = _one_spline_model(PSpline(n_knots=4, degree=0, m=1, extrapolation=extrapolation))
     frame = pd.DataFrame({"x": np.linspace(0.05, 0.95, rows)})
     frame.loc[frame.index[-1], "x"] = bad
-    with pytest.raises(ValueError, match="infs or nans"):
+    with pytest.raises(ValueError, match="X column 'x' must contain only finite values"):
         model.predict_link(frame)
-    with pytest.raises(ValueError, match="infs or nans"):
+    with pytest.raises(ValueError, match="X column 'x' must contain only finite values"):
         model.predict_link(frame, se_fit=True)
     knots = np.array([0.0, 0.0, 0.5, 1.0, 1.0])
     for degree in (0, 1, 3):

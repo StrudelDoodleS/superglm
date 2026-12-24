@@ -21,7 +21,7 @@ import pandas as pd
 import pytest
 import scipy.linalg
 
-from superglm import FactorSmooth, LambdaPolicy, Numeric, Spline, SuperGLM
+from superglm import Categorical, FactorSmooth, LambdaPolicy, Numeric, Spline, SuperGLM
 from superglm.solvers import centered_system
 from superglm.solvers._structured.balance_tree import (
     ProfiledSumToZeroTreeFactor,
@@ -562,7 +562,7 @@ def test_thin_levels_are_named_and_kept(discrete: bool) -> None:
     assert model.result.direct_fallback_reason is None
     assert model._reml_profile["structured_thin_levels"] == ("g00", "g01")
     messages = [
-        str(item.message) for item in caught if "fewer distinct x values" in str(item.message)
+        str(item.message) for item in caught if "too few distinct values" in str(item.message)
     ]
     assert len(messages) == 1 and "g00, g01" in messages[0]
     # The alias is exact only in exact arithmetic (a B-spline row's rounding
@@ -1697,3 +1697,59 @@ def test_coefficient_estimability_is_the_data_s(kwargs) -> None:
     null = rows[singular <= max(A.shape) * EPS * singular[0]]
     expected = ~np.any(np.abs(null) > np.sqrt(EPS), axis=0)
     np.testing.assert_array_equal(factor.coefficient_estimable(), expected)
+
+
+def test_a_border_column_without_data_is_the_one_not_determined(monkeypatch) -> None:
+    """An empty border column is flagged non-estimable without corrupting other columns' estimability.
+
+    When a large second-order rounding bound triggers alongside a zero-data border
+    column, leaving that column out prevents ``inf * 0`` NaNs from breaking the
+    row verification pass.
+    """
+
+    def empty_last(rng, n, levels):
+        return rng.normal(size=(n, 3)) * [1.0, 1.0, 0.0]
+
+    case = _case(border=empty_last)
+    factor = SumToZeroTreeFactor(case["system"], case["penalized"])
+    monkeypatch.setattr("superglm.solvers._structured.balance_tree._gamma", lambda count: 1e-2)
+    assert np.flatnonzero(~factor.coefficient_estimable()).tolist() == [3]
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("seed", [1, 3])
+def test_a_factor_level_without_a_claim_leaves_the_curve_its_errors(seed) -> None:
+    """A separated categorical level beside thin ``sz`` broker curves leaves curve standard errors intact.
+
+    The main curve keeps finite standard errors matching the dense solver while
+    the separated level's own error stays blank, rather than raising or blanking
+    every curve error.
+    """
+    rng = np.random.default_rng(seed)
+    share = 1.0 / np.arange(1, 61)
+    broker = np.r_[np.arange(60), rng.choice(60, 900, p=share / share.sum())]
+    frame = pd.DataFrame(
+        {"x": rng.uniform(size=960), "broker": [f"B{code:02d}" for code in broker]}
+    )
+    frame["h"] = rng.choice(list("abc"), 960)
+    rare = rng.permutation(960)[:12]
+    claims = rng.poisson(np.exp(0.4 * np.sin(5.0 * frame["x"]) - 0.5)).astype(float)
+    frame.loc[rare, "h"], claims[rare] = "rare", 0.0
+
+    def errors(solver):
+        curve, by_broker = (LambdaPolicy.fixed(value) for value in (5.0, 2.0))
+        model = SuperGLM(
+            family="poisson",
+            features={"x": Spline("ps", k=8, lambda_policy=curve), "h": Categorical()},
+            interactions=[
+                FactorSmooth("x", group="broker", basis="sz", k=6, lambda_policy=by_broker)
+            ],
+            direct_solve=solver,
+        ).fit_reml(frame, claims)
+        tables = model.relativities(with_se=True)
+        return [tables[name]["se_log_relativity"].to_numpy() for name in ("x", "h")]
+
+    (curve, levels), (dense_curve, dense_levels) = errors("structured"), errors("gram")
+    assert np.all(curve > 0.0) and np.isnan(levels).tolist() == [False, False, False, True]
+    np.testing.assert_allclose(curve, dense_curve, rtol=1e-5)
+    np.testing.assert_allclose(levels, dense_levels, rtol=1e-5)

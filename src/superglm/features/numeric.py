@@ -52,6 +52,10 @@ class Numeric:
         x = _numeric_values(x)
         return x * float(beta[0])
 
+    def _predicted_levels(self, x: NDArray) -> set:
+        """Return the distinct numeric values present in ``x`` for separation checks."""
+        return set(np.unique(_numeric_values(x)).tolist())
+
     def _centred_values(self, x: NDArray) -> NDArray[np.float64]:
         """The column ``_score_centred`` differences about its centre."""
         return _numeric_values(x)

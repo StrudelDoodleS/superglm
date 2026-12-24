@@ -216,19 +216,13 @@ def _format_number(value: float) -> str:
 
 
 def _format_interval(left: float, right: float, *, closed_right: bool = False) -> str:
-    """One half-open interval key, or one of the two CLOSED keys the export emits.
+    """Format one interval key: ``[lo, hi)``, or ``[lo, hi]`` when ``closed_right`` is true.
 
-    Every row of every banded block is ``[lo, hi)``, so that each row's upper
-    bound is identically the next row's lower bound and no value falls between
-    two rows.  One exception is a binned block whose last band holds only the
-    largest value, ``[x, x]``, which a half-open key would leave matching
-    nothing.  The other is the last row of a ppform block under
-    ``extrapolation="error"``, which has no next row to hand the endpoint to:
-    the block stops at the boundary knot, and a right-open key there leaves the
-    boundary itself matching nothing.  That value is normally the observed
-    training maximum, and the model rates it -- so the table would fail to rate
-    a row the model rates.  The bracket carries which rule applies, so a
-    consumer reads it off the key rather than being told separately.
+    Each row's upper bound equals the next row's lower bound and belongs to the
+    next row. A final bounded row has no successor, so its key is right-closed:
+    the last band of every binned block (``_interval_keys``) and the last knot
+    interval of a ppform block under ``extrapolation="error"``. Consumers read
+    the inclusion rule directly from the closing bracket.
     """
     bracket = "]" if closed_right else ")"
     return f"[{_format_number(left)}, {_format_number(right)}{bracket}"
@@ -239,17 +233,14 @@ def _format_axis_value(value: float) -> str:
 
 
 def _interval_keys(bin_from, bin_to) -> list[str]:
-    """The printed key of each bin, one rule for every block keyed on intervals."""
-    # A last band holding only the largest value has bin_from == bin_to, and
-    # its half-open key would match nothing, so it alone is closed. Other
-    # zero-width rows (repeated uniform edges) stay half-open and empty.
+    """Return the printed interval key for each rating band.
+
+    Only the last band is right-closed so it includes the largest value; earlier
+    zero-width bands from repeated uniform edges remain half-open and empty.
+    """
     last = len(bin_from) - 1
     return [
-        _format_interval(
-            float(lower),
-            float(upper),
-            closed_right=index == last and float(lower) == float(upper),
-        )
+        _format_interval(float(lower), float(upper), closed_right=index == last)
         for index, (lower, upper) in enumerate(zip(bin_from, bin_to, strict=True))
     ]
 
@@ -1274,7 +1265,7 @@ def _binned_offset_block(
     bin_idx = np.clip(bin_idx, 1, actual_n_bins) - 1
 
     rows: list[dict[str, str | float]] = []
-    for b in range(actual_n_bins):
+    for b, key in enumerate(_interval_keys(edges[:-1], edges[1:])):
         mask = bin_idx == b
         exposure = float(weights[mask].sum()) if np.any(mask) else 0.0
         # Branching on the WEIGHT rather than on emptiness, because those are
@@ -1311,7 +1302,7 @@ def _binned_offset_block(
             avg_multiplier = float(np.average(multiplier[mask], weights=weights[mask]))
         rows.append(
             {
-                "Offset Multiplier": _format_interval(float(edges[b]), float(edges[b + 1])),
+                "Offset Multiplier": key,
                 "Relativity": avg_multiplier,
                 "Weight": exposure,
             }
@@ -1998,10 +1989,17 @@ def build_rating_table_payload(
       averages (geometry-weighted under ``"frequency"``, unweighted per
       positive-weight physical row under ``"prior"``); a bin that no row of
       positive weight falls in, which ``bin_strategy="uniform"`` can leave, has
-      the curve's relativity inside it. Measured on a motor book
-      with 81 distinct ages at ``n_bins=150``, the worst row was mis-rated by
-      60% in sparse tail bins. ``n_bins`` is a BUDGET, not a target: a covariate
-      with fewer distinct values than that budget is still binned. Under
+      the curve's relativity inside it. ``n_bins`` is a BUDGET, not a target.
+      Under ``"exposure_quantile"`` and ``"winsorized"``, a column of whole
+      numbers with at most ``n_bins`` distinct values gets a band for each
+      number, reading the curve at that value. Every other banded column is an
+      approximation: a column with decimals is binned even when it has fewer
+      distinct values than that budget, and a band holding several values reads
+      their average. In every binned block (main effect, interaction or banded
+      offset, under every ``bin_strategy``), the last band's key is right-closed
+      at the largest value, such as ``[81.0, 90.0]``. On freMTPL2's log density
+      (1,607 distinct values) at ``n_bins=150``, the worst value reads 13.5% out
+      and 1% of policies read more than 1% out. Under
       ``bin_strategy="exact"``, the fewest bands up to ``n_bins`` are placed to
       keep the band average within
       ``min(band_se * SE, log(1 + band_max_error))`` of the curve at every
@@ -2498,8 +2496,10 @@ def export_rating_tables(
         How continuous main-effect terms are represented on the sheet:
 
         - ``"binned"`` writes a three-column lookup block of interval averages
-          (measured on a motor book with 81 distinct ages at ``n_bins=150``,
-          the worst row was mis-rated by 60% in sparse tail intervals).
+          (under ``"exposure_quantile"`` and ``"winsorized"``, a whole-number
+          column with at most ``n_bins`` distinct values gets a band for each
+          number; every other column is approximated — on freMTPL2's log density
+          at ``n_bins=150``, the worst value reads 13.5% out).
         - ``"ppform"`` writes each spline of ``degree <= 3`` in its exact
           piecewise-polynomial form as SEVEN columns rather than three:
           ``<feature>``, ``Relativity``, and ``Weight`` followed by ``a``,
