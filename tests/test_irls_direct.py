@@ -2344,7 +2344,7 @@ class TestDirectSolverBasic:
         With no finite maximum, each further step moves the slope while lowering a deviance
         already at or below ``eps``.  A ``coefficients`` solve ends converged there, while a
         ``mode_score`` solve ends ``score_stagnated`` (not converged), both well before the
-        iteration limit.  Mutation: drop the ``fit.dev`` stop from
+        iteration limit.  Mutation: drop the ``_objective_vanished`` stop from
         ``_IRLSDirectConvergence._criterion``; both solves then exhaust ``max_iter``.
         """
         from superglm.distributions import Binomial
@@ -2371,6 +2371,60 @@ class TestDirectSolverBasic:
         assert (result.converged, result.termination_reason) == ends[convergence]
         assert result.n_iter < 60
         assert result.deviance <= np.finfo(np.float64).eps
+
+    @pytest.mark.pins_behaviour
+    def test_a_coefficient_stop_reaches_the_mean_whatever_the_weights_unit(self):
+        """Pins that tiny prior weights do not stop a coefficient solve on its first iteration.
+
+        Eight rows, half events, each carry prior weight ``1e-17`` with one row at offset -25.
+        The whole deviance starts below float64 ``eps`` even though nothing is separated;
+        ``_objective_vanished`` also compares the penalised objective against ``eps`` times the
+        total prior weight, so the ``coefficients`` solve reaches the mode (predicted mean 0.5).
+        Mutation: drop the total prior weight check from ``_objective_vanished``; the solve then
+        ends on iteration one at a mean of about ``0.465``.
+        """
+        x, y = np.tile([0.0, 1.0], 4), np.array([0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0])
+        frame, offset = pd.DataFrame({"x": x}), np.r_[-25.0, np.zeros(7)]
+        model = SuperGLM(family="binomial", features={"x": Numeric()}, selection_penalty=0.0)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", "convergence='coefficients' is experimental")
+            model.fit(
+                frame, y, sample_weight=np.full(8, 1e-17), offset=offset, convergence="coefficients"
+            )
+        assert model.result.converged
+        assert model.predict(frame, offset=offset).mean() == pytest.approx(0.5, abs=1e-6)
+
+    def test_an_nb2_row_past_the_guard_is_damped_by_its_guarded_move(self):
+        """An NB2 step is damped by its guarded move; a logit step is damped by its full move.
+
+        The log link's guard holds the predictor at -80.  A row at -78 whose proposal lands at
+        -1078 moves only 2 inside the guard, below the damped reach ``ln(1 + 1000)`` (about
+        6.91), so an NB2 step (``compare_every_step=True``) is left undamped.  A logit fit
+        reads the likelihood past its ``-20`` guard, so the same 1000-unit move from -18 is
+        damped to ``ln(1 + 1000) / 1000``.  Mutation: drop the ``compare_every_step`` branch
+        that recomputes ``gap`` in ``irls_state.damped_newton_step``; the NB2 step is then
+        damped too.
+        """
+        from superglm.distributions import Binomial, NegativeBinomial
+        from superglm.links import LogitLink, LogLink
+        from superglm.solvers.irls_state import _evaluate_irls_state, damped_newton_step
+
+        dm = DesignMatrix([DenseGroupMatrix(np.array([[0.0], [1.0]]))], n=2, p=1)
+
+        def step(family, link, start, **options):
+            here, there = (
+                _evaluate_irls_state(
+                    dm, np.zeros(2), np.ones(2), family, link, np.zeros(2), np.array([slope]), 0.0
+                )
+                for slope in (start, start - 1000.0)
+            )
+            return damped_newton_step(
+                1.0, np.ones(2), np.ones(2), here, there, np.zeros_like, **options
+            )
+
+        assert step(NegativeBinomial(theta=2.0), LogLink(), -78.0, compare_every_step=True) is None
+        fraction, _ = step(Binomial(), LogitLink(), -18.0)
+        assert fraction == pytest.approx(np.log1p(1000.0) / 1000.0, rel=1e-12)
 
     def test_a_damped_logit_step_lowers_the_deviance_by_what_it_proves(self):
         """The damped logit Newton bound with ``M = 1`` holds on random binomial problems.

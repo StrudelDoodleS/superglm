@@ -184,15 +184,8 @@ def _separation_weight_ratio(
 
     Observed rows scale each Fisher weight by alpha = 1 + (y - mu)(V'/V + g''/g'),
     (2 - p) + (p - 1) y / mu for Tweedie/log, whose spread is not separation.
-    On a logit fit, held rows carry the likelihood's own weights, which a large
-    offset alone can make tiny enough to trip the separation bar on unseparated
-    data; when the ratio clears that bar, it is recomputed on the clipped state's
-    Fisher weights.
     """
-    from superglm.diagnostics.separation import EXTREME_WEIGHT_RATIO
-
-    on_tail_rows = pair_of(family, link).starts_on_tail_rows and w_ratio > EXTREME_WEIGHT_RATIO
-    if curvature_source == "fisher" and not on_tail_rows:
+    if curvature_source == "fisher":
         return w_ratio
     fisher = fisher_working_weights(
         distribution=family, link=link, mu=mu, eta=eta, sample_weight=weights
@@ -1930,17 +1923,17 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         clip = self.clip
         if clip is not None and clip.likelihood:
             # the solver's rows inside the guard, the likelihood's on every held row
-            working_rows = self.curvature.working_rows(self.mu, self.eta)
+            guarded_rows = self.curvature.working_rows(self.mu, self.eta)
             working_rows = clip.patched(
                 self,
-                working_rows,
+                guarded_rows,
                 self.eta_unclipped,
                 self.eta,
                 self.mu,
-                observed=working_rows.curvature_source == "observed",
+                observed=guarded_rows.curvature_source == "observed",
             )
         else:
-            working_rows = self.curvature.held_rows_guarded(
+            guarded_rows = working_rows = self.curvature.held_rows_guarded(
                 self.curvature.working_rows(self.mu, self.working_response_eta),
                 self.eta_unclipped,
                 self.eta,
@@ -1974,9 +1967,12 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         self.working_mu = self.mu
         # the diagnostics read the working rows' own curvature; the separation
         # backstop reads Fisher's, which its bar was set on (``_separation_weight_ratio``)
-        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(
-            working_rows.weights
-        )
+        # A logit fit measures both on the guarded rows, where that bar was set:
+        # held rows carry either the likelihood's own weight (which a large
+        # offset alone makes tiny, a false alarm) or a settled row's raised
+        # bound (which hides a drifting level).
+        rated_rows = guarded_rows if self.pair.starts_on_tail_rows else working_rows
+        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(rated_rows.weights)
         recorder.t_working += time.perf_counter() - _t0
 
         if w_ratio > 1e12:

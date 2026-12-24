@@ -74,6 +74,21 @@ def _change_stop_uncertified(fit: _IRLSDirectFit) -> bool:
     return False
 
 
+def _objective_vanished(fit: _IRLSDirectFit) -> bool:
+    """Return whether the penalised objective has fallen to float64 eps on the data's scale.
+
+    True when the penalised objective (the deviance when unpenalised) is at
+    most ``eps`` and also at most ``eps`` times the total prior weight.  The
+    weight check guards against tiny prior weights whose deviance starts below
+    ``eps`` without separation.
+    """
+    retained, eps = fit.retained, float(np.finfo(np.float64).eps)
+    objective = (
+        retained.deviance if retained.penalized_deviance is None else retained.penalized_deviance
+    )
+    return objective <= eps and objective <= eps * float(np.sum(fit.weights))
+
+
 class _IRLSDirectConvergence:
     """The fit's stop rule: whether an iteration's retained state ends the solve, and why.
 
@@ -275,14 +290,15 @@ class _IRLSDirectConvergence:
             fit.pair.starts_on_tail_rows
             and convergence in ("coefficients", "mode_score")
             and not converged_this_iter
-            and fit.dev <= np.finfo(np.float64).eps
+            and _objective_vanished(fit)
         ):
             # Under perfect separation there is no finite maximum. Once the
-            # deviance is at or below eps it can fall by at most its own value,
-            # below the last digit of the objective scale (1), while each step
-            # still moves the coefficients. A ``coefficients`` solve ends
-            # converged (unless the step was rejected); a ``mode_score`` solve
-            # ends ``score_stagnated`` so the search sees its mode has no
+            # penalised objective is at or below eps times the smaller of 1 and
+            # the total prior weight, any further drop is at most its own value,
+            # at the rounding floor of that scale, while each step still moves
+            # the coefficients. A ``coefficients`` solve ends converged (unless
+            # the step was rejected); a ``mode_score`` solve ends
+            # ``score_stagnated`` so the search sees its mode has no
             # certificate.
             converged_this_iter = convergence == "coefficients" and not step_rejected
             score_stagnated = convergence == "mode_score"

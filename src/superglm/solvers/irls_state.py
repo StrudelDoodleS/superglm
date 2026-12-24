@@ -2445,6 +2445,12 @@ def damped_newton_step(
     if move <= (0.0 if compare_every_step else 1.0) or not math.isfinite(move):
         return None
     reach = math.log1p(move) / constant
+    if compare_every_step:
+        # An NB2 fit reads a row past the guard at the guard, so damping
+        # checks how far each row moves inside the guard; a logit fit reads the
+        # likelihood past the guard, so its move from the guarded start counts
+        # in full.
+        gap = proposal.eta[rows] - guarded
     far = np.flatnonzero(np.abs(gap, out=gap) > reach)
     if not far.size:
         return None

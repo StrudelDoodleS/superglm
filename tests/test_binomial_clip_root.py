@@ -1889,14 +1889,19 @@ def test_a_fit_ends_beside_levels_whose_outcome_is_certain(selection_penalty, co
 
 @pytest.mark.parametrize("settles", [True, False])
 def test_a_settled_logit_row_asks_for_no_move(settles):
-    """Only a held logit row agreeing with its outcome on tiny information settles when enabled.
+    """Only an agreeing logit row past the guard with tiny working weight settles when enabled.
 
-    Of ten rows, the fifth and sixth (at -30 and 28, outcomes 0 and 1) carry at most
-    ``_SETTLED_SHARE`` of their prior-weight share of total information and settle when
-    ``settles=True``: their response equals their predictor and their weight rises to that bound.
-    Agreeing held rows with larger information, rows held against their outcome, and held
-    proportions (0.01 below the band, 0.99 above it) keep the likelihood's own rows, as every
-    held row does when ``settles=False`` (inside a smoothing search).
+    Of eleven rows, only the fifth and sixth (at -30 and 28, outcomes 0 and 1) lie past the
+    ``+-20`` predictor guard, agree with their outcome and carry at most ``_SETTLED_SHARE`` of
+    their prior-weight share of total working weight, so they settle when ``settles=True``:
+    their response equals their predictor and their weight rises to that bound.  Agreeing held
+    rows with larger working weight, rows held against their outcome, held proportions (0.01
+    below the band, 0.99 above it) and the eleventh row (an agreeing non-event at -19.8, inside
+    the ``+-20`` guard, whose working weight is below the bound too) keep the likelihood's own
+    rows, as every held row does when ``settles=False`` (inside a smoothing search).  Leaving
+    rows inside ``+-20`` unsettled ensures a drifting coefficient ends past the guard, where
+    the separation check looks.  Mutation: drop ``past_guard`` from ``likelihood_working_rows``;
+    the eleventh row then settles too.
     """
     from superglm.distributions import Binomial, clip_mu
     from superglm.links import stabilize_eta
@@ -1907,9 +1912,9 @@ def test_a_settled_logit_row_asks_for_no_move(settles):
     )
 
     family, link = Binomial(), LogitLink()
-    predictor = np.array([0.3, -0.4, -16.5, 17.0, -30.0, 28.0, -25.0, 26.0, -25.0, 26.0])
-    y = np.array([1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.01, 0.99])
-    weights = np.array([1.0, 2.0, 1.0, 3.0, 1.0, 5.0, 1.0, 1.0, 1.0, 1.0])
+    predictor = np.array([0.3, -0.4, -16.5, 17.0, -30.0, 28.0, -25.0, 26.0, -25.0, 26.0, -19.8])
+    y = np.array([1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.01, 0.99, 0.0])
+    weights = np.array([100.0, 2.0, 1.0, 3.0, 1.0, 5.0, 1.0, 1.0, 1.0, 1.0, 1.0])
     eta = stabilize_eta(predictor, link)
     mu = clip_mu(link.inverse(eta), family)
     inside = weights * mu * (1.0 - mu)
@@ -1927,7 +1932,7 @@ def test_a_settled_logit_row_asks_for_no_move(settles):
         settles=settles,
     )
     own_weight, own_response = tail_working_rows(link, y, predictor, weights, observed=False)
-    settled = np.zeros(10, dtype=bool)
+    settled = np.zeros(11, dtype=bool)
     settled[4:6] = settles
     own = ~settled
     own[:2] = False  # inside the clip
@@ -1936,7 +1941,8 @@ def test_a_settled_logit_row_asks_for_no_move(settles):
     np.testing.assert_array_equal(response[settled], predictor[settled])
     share = _SETTLED_SHARE * np.sum(inside[:2]) * weights / np.sum(weights)
     np.testing.assert_allclose(working[settled], share[settled], rtol=1e-6)
-    # what the settled rows leave out of the score is within their share of the information
+    assert own_weight[10] < share[10]  # the control: only the guard keeps the last row unsettled
+    # what the settled rows leave out of the score is within their share of total working weight
     assert np.all((own_weight * np.abs(own_response - predictor))[settled] <= share[settled])
 
 

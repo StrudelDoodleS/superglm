@@ -2083,7 +2083,11 @@ def _fit_pirls_inner(
             )
 
         # Warn on extreme working weight range (helps diagnose bad data)
-        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(W)
+        # A logit fit measures the range and ratio on the guarded rows, as
+        # irls_direct does (``_IRLSDirectFit._working``): the separation
+        # backstop's bar was set on them, not on likelihood or settled weights.
+        rated_weights = working_rows.weights if pair.starts_on_tail_rows else W
+        positive_w_min, positive_w_max, w_ratio = _positive_working_weight_stats(rated_weights)
         if w_ratio > 1e12:
             logger.debug(
                 f"PIRLS outer={outer + 1}: extreme W ratio {w_ratio:.1e} "
