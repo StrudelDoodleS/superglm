@@ -1116,18 +1116,18 @@ is tiny next to the trace term. The practical reading is:
 - pushing its lambda higher will not materially change the fitted mean
 - so the REML criterion is flat in that direction
 
-Two pieces of code act on this.
+At every Newton step, a direction whose gradient and curvature are both
+negligible at the stop resolution is held still for that step
+(`freeze_flat_directions` in `src/superglm/reml/convergence.py`), so a flat
+direction neither absorbs the step bound nor keeps the fit from stopping. A
+direction that is flat but concave, a shoulder, takes a bounded step downhill
+instead.
 
-- **At the start.** With `select=True`, a null-space component whose
-  bootstrap coefficient energy is below a tenth of its trace term starts at
-  the box's ceiling rather than at its fixed-point value, since almost any
-  $\lambda$ is a fixed point there.
-- **At every Newton step.** A direction whose gradient and curvature are
-  both negligible at the stop resolution is held still for that step
-  (`freeze_flat_directions` in `src/superglm/reml/convergence.py`), so a flat
-  direction neither absorbs the step bound nor keeps the fit from stopping.
-  A direction that is flat but concave, a shoulder, takes a bounded step
-  downhill instead.
+The bootstrap does not jump a component straight to the search box ceiling:
+at the ceiling the score can be flat even when the component does not belong
+there, so a wrong start could be held still rather than corrected. Wood, Pya
+and Säfken (2016, section 3.1) avoid the same trap by starting each smooth
+with its effective degrees of freedom away from the extremes.
 
 Holding a flat direction is Wood's "working infinity" (Wood 2008, section
 3.4), not a new statistical principle. The stop test leaves a held direction

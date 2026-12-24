@@ -2199,10 +2199,8 @@ def build_penalty_components(
                                 (n_levels - 1) * local_log_det + local_rank * np.log(n_levels)
                             ),
                             eigvals_omega=full_eigvals,
-                            # select=True's lines are a selection penalty, as Spline's null space
-                            # is, so the REML bootstraps' no-signal snap targets them.  For this
-                            # group, whose name holds ':', the bootstrap's step cap limits that
-                            # move to e**4 in lambda per bootstrap step.
+                            # select=True's null component is a selection penalty, like
+                            # Spline(select=True)'s null space; the tag only labels the penalty.
                             component_type="wiggle" if suffix == "wiggle" else "selection",
                             lambda_policy=lp_map.get(suffix),
                             penalty_kind="sum_to_zero",

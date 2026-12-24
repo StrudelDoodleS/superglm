@@ -671,15 +671,43 @@ class TestSelectNoiseSuppressionREML:
             )
 
 
-class TestSplitLinearSnapWeakSignal:
-    """Regression test: FP snap must not falsely suppress weak-but-real signals.
+class TestSelectStraightLineREML:
+    """REML with select=True keeps a straight-line effect as a line."""
 
-    Synthetic Poisson data with one strong signal, one weak (but real) signal,
-    and one pure noise spline. The snap should kill the noise but preserve
-    the weak signal with nontrivial EDF.
-    """
+    @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+    def test_straight_line_effect_stays_a_line(self, discrete):
+        """The true effect is a straight line, so the ordinary least-squares line is the
+        reference, independent of superglm. On both unbinned (exact) and binned fits the
+        fitted curve must stay within half of that line's standard error at every row."""
+        rng = np.random.default_rng(0)
+        n = 1000
+        x = np.minimum(rng.gamma(2.0, 4.0, n), 25.0)
+        y = 0.06 * x + rng.normal(size=n)
 
+        design = np.column_stack([np.ones(n), x])
+        coef, rss, _, _ = np.linalg.lstsq(design, y, rcond=None)
+        leverage = np.einsum("ij,ij->i", design @ np.linalg.inv(design.T @ design), design)
+        line_se = np.sqrt(rss[0] / (n - 2) * leverage)
+
+        X = pd.DataFrame({"x": x})
+        model = SuperGLM(
+            family="gaussian",
+            features={"x": Spline(kind="ps", k=10, select=True)},
+            discrete=discrete,
+        ).fit_reml(X, y)
+
+        gap = np.abs(model.predict(X) - design @ coef) / line_se
+        assert np.max(gap) < 0.5
+
+
+class TestSelectWeakSignalREML:
+    """REML with select=True keeps a weak real curve while shrinking pure noise."""
+
+    @pytest.mark.pins_behaviour
     def test_weak_signal_preserved_noise_killed(self):
+        """Pins binned REML with select=True on 40,000 simulated Poisson rows with a
+        strong real curve, a weak real curve and pure noise: the noise curve ends
+        below half a degree of freedom and the weak real curve keeps more than two."""
         rng = np.random.default_rng(42)
         n = 50_000
         n_train = 40_000
@@ -729,11 +757,9 @@ class TestSplitLinearSnapWeakSignal:
             if name in lambdas:
                 assert lambdas[name] > 1e2, f"{name} lambda={lambdas[name]:.1g}, expected > 1e2"
 
-        # Weak signal: should retain nontrivial EDF (not snapped out)
+        # Weak signal: keeps a real share of its degrees of freedom
         weak_total_edf = group_edf.get("weak", 0)
-        assert weak_total_edf > 2.0, (
-            f"Weak signal EDF={weak_total_edf:.3f}, expected > 2.0 (falsely suppressed?)"
-        )
+        assert weak_total_edf > 2.0, f"Weak signal EDF={weak_total_edf:.3f}, expected > 2.0"
 
         # Strong signal: should be well-fit
         strong_total_edf = group_edf.get("strong", 0)

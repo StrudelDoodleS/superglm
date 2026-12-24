@@ -2757,13 +2757,8 @@ def test_an_sz_term_selects_its_lines_when_declared() -> None:
 def test_selected_sz_lines_are_a_selection_component() -> None:
     """``select=True``'s ``null`` component carries the ``selection`` tag, as ``Spline(select=True)``'s does.
 
-    The exact and discrete REML bootstraps key their no-signal snap on that
-    tag (``quad << trace``: the Fellner-Schall update is then nearly a fixed
-    point for any lambda).  The snap targets the upper bound, but an ``sz``
-    group's name holds ``:``, so the bootstrap's step cap limits it to
-    ``e**4`` per step, where a ``Spline`` main effect jumps to the bound.
-    This test pins the tag only, not a change in any fit.  Mutation: the
-    component tagged ``"null"`` fails.
+    This test checks the tag only; no fitted number depends on it.
+    Mutation: the component tagged ``"null"`` fails.
     """
     rng = np.random.default_rng(11)
     n = 1500
