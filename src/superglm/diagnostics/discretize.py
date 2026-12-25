@@ -11,7 +11,7 @@ rating-table block is sampled on — and reports the impact.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 from functools import partial
 from inspect import signature
@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.features._spline_runtime import circle, on_table, period_of, turned
+from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import SplineCategorical, SplineNumeric
 from superglm.features.missing import paired, require_value, valued
 from superglm.features.points import points_of
@@ -61,7 +62,9 @@ class DiscretizationResult:
         ``features``, has one row per bin and non-base level: ``bin_from``,
         ``bin_to``, ``level``, ``relativity`` (the level's curve relative to the
         base level's at the bin's representative covariate) and
-        ``log_relativity``.  Under ``bin_strategy="exact"`` the bins are the
+        ``log_relativity``. A ``FactorSmooth`` uses the same layout with one row
+        per bin and fitted level, where ``relativity`` is that level's own factor.
+        Under ``bin_strategy="exact"`` the bins are the
         main effect's exact bands and a cell is the band's weighted mean of the
         level's deviation, not a point value (see ``band_diagnostics``).  When
         the spline parent is an ordered categorical
@@ -287,7 +290,7 @@ class StretchEnds(NamedTuple):
         return x if self.circle is None else turned(x, *self.circle)
 
 
-def stretch_ends(model, covariate: str, x: NDArray, n_bins: int) -> StretchEnds:
+def stretch_ends(model, covariate: Hashable | None, x: NDArray, n_bins: int) -> StretchEnds:
     """The stretch ends that the bands of ``covariate``, whose values are ``x``, keep an edge at.
 
     A jump or a kink in the covariate's own curve is an end too: a band starts at it. The
@@ -296,6 +299,8 @@ def stretch_ends(model, covariate: str, x: NDArray, n_bins: int) -> StretchEnds:
     whole-number covariate, gives each integer of the turn its own band (such as ``[12, 13)``
     for December), seen or not, whenever ``n_bins`` has room for a full turn.
     """
+    if covariate is None:
+        return StretchEnds(np.empty(0), np.empty(0), np.empty(0), False)
     terms = [
         model._interaction_specs[name] for name in banding_companions(model).get(covariate, [])
     ]
@@ -1014,15 +1019,37 @@ def _grid_reconstruction(
 
 
 def is_spline_categorical(ispec) -> bool:
-    """Whether ``ispec`` is a ``SplineCategorical``, by EXACT type.
+    """Return whether ``ispec`` is tabulated as a curve-by-level block, checking ``type(ispec)`` directly.
 
-    Exact for the reason ``_grid_reconstruction`` matches exact types: a
-    subclass can override ``reconstruct`` to return a surface, and the exporter
-    then ships it as a grid on the contract.  Both the exporter and the sweep
-    ask this, so the two cannot route one term differently. ``SplineNumeric``
-    is included too, using the endpoints of its numeric ranges as levels.
+    Subclasses are excluded for the reason ``_grid_reconstruction`` excludes
+    them: a subclass can override ``reconstruct`` to return a surface, which
+    the exporter then ships as a grid. Both the exporter and the sweep call
+    this so neither routes a term differently. Covers ``SplineCategorical``,
+    ``SplineNumeric`` (keyed on the endpoints of its numeric ranges) and
+    ``FactorSmooth`` (callers reject terms named by
+    ``unidentified_factor_smooths`` first).
     """
-    return type(ispec) in (SplineCategorical, SplineNumeric)
+    return type(ispec) in (SplineCategorical, SplineNumeric, FactorSmooth)
+
+
+def unidentified_factor_smooths(model) -> dict[Hashable, str]:
+    """Return each ``basis="sz"`` factor smooth whose levels lack identified curves, mapped to its formatted term and level labels.
+
+    For these levels, ``predict()`` substitutes a population-adjusted curve
+    that a per-level rating table cannot represent. Calls
+    ``_ensure_factor_smooth_levels_recorded`` first so models saved before
+    level tracking was stored are checked on the same footing.
+    """
+    from superglm.diagnostics.separation import _format_labels
+    from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
+
+    _ensure_factor_smooth_levels_recorded(model)
+    named: dict[Hashable, str] = {}
+    for name, spec in model._interaction_specs.items():
+        if isinstance(spec, FactorSmooth) and spec._has_population_offset:
+            codes = sorted({*spec._left_out, *spec._levels_at_population()})
+            named[name] = f"{name!r} levels {_format_labels([spec._levels[c] for c in codes])}"
+    return named
 
 
 def spline_categorical_bins(
@@ -1076,6 +1103,16 @@ def spline_categorical_bins(
     return edges, ispec.level_log_deviations(ends.on_curve(representatives), beta)
 
 
+def axis_term(ispec) -> Hashable | None:
+    """Return the main-effect name whose axis ``ispec`` shares, or ``None`` for a ``FactorSmooth``.
+
+    A ``FactorSmooth`` reads its numeric column directly rather than through
+    a main effect's closed-curve turn or ordered-factor scores, and that
+    column need not have a main effect of its own.
+    """
+    return None if isinstance(ispec, FactorSmooth) else ispec.parent_names[0]
+
+
 def has_ordinal_parent(model, ispec) -> bool:
     """Whether a ``SplineCategorical``'s spline parent is an ``OrderedCategorical``.
 
@@ -1084,7 +1121,22 @@ def has_ordinal_parent(model, ispec) -> bool:
     """
     from superglm.features.ordered_categorical import OrderedCategorical
 
-    return isinstance(model._specs[ispec.parent_names[0]], OrderedCategorical)
+    return isinstance(model._specs.get(axis_term(ispec)), OrderedCategorical)
+
+
+def refuse_exact_factor_smooths(model, names, bin_strategy: str) -> None:
+    """Raise ``ValueError`` when ``bin_strategy="exact"`` is asked for a ``FactorSmooth`` in ``names``.
+
+    Exact rating banding places rating bands using each level curve's
+    standard error, which is not yet computed for factor smooths.
+    """
+    curves = [n for n in names if isinstance(model._interaction_specs[n], FactorSmooth)]
+    if bin_strategy == "exact" and curves:
+        raise ValueError(
+            f"bin_strategy='exact' is not supported for factor smooth terms {curves!r}: exact "
+            "banding places bands from each level curve's standard error, which is not yet "
+            "available for factor smooths. Use another bin_strategy such as 'exposure_quantile'."
+        )
 
 
 def banding_companions(model, names=None) -> dict[str, list[str]]:
@@ -1098,7 +1150,7 @@ def banding_companions(model, names=None) -> dict[str, list[str]]:
     companions: dict[str, list[str]] = {}
     for name in model._interaction_order:
         ispec = model._interaction_specs[name]
-        if names is not None and name not in names:
+        if (names is not None and name not in names) or axis_term(ispec) is None:
             continue
         if is_spline_categorical(ispec) and not has_ordinal_parent(model, ispec):
             companions.setdefault(ispec.parent_names[0], []).append(name)
@@ -1403,6 +1455,10 @@ def discretization_impact(
         spline-by-categorical interaction is discretized only when named: its
         rating-table block bins the spline covariate, and the sweep measures
         that table. A varying slope along a spline covariate behaves the same way.
+        A ``FactorSmooth`` is tabulated the same way when named, except under
+        ``bin_strategy="exact"`` (raises ``ValueError``) or when a
+        ``basis="sz"`` term has levels whose own curves the data do not
+        identify (raises ``ValueError`` under every strategy).
     band_se : float, default 1.0
         Under ``"exact"``: the tolerance in pointwise standard errors of the
         term's log relativity (native centering).
@@ -1416,6 +1472,7 @@ def discretization_impact(
     """
     frame = as_eager_frame(X)
     result = model.result  # raises if not fitted
+    unidentified = unidentified_factor_smooths(model)
     n = len(frame)
     if n == 0:
         raise ValueError("X and y must be non-empty")
@@ -1495,6 +1552,13 @@ def discretization_impact(
                         "only continuous features can be discretized."
                     )
                 target_features.append(name)
+            elif name in unidentified:
+                raise ValueError(
+                    f"Cannot measure rating-table impact for {unidentified[name]}: the data do not "
+                    "identify their own curves, so predict() uses another curve and no rating table "
+                    "can be built for this term. Group those levels with similar ones, refit with "
+                    "basis='fs', or leave the term out of features."
+                )
             elif name in model._interaction_specs:
                 if _grid_for(name) is not None:
                     target_interactions.append(name)
@@ -1517,6 +1581,7 @@ def discretization_impact(
             name for name in model._interaction_order if _grid_for(name) is not None
         ]
 
+    refuse_exact_factor_smooths(model, target_spline_categorical, bin_strategy)
     from superglm.model.input_validation import validate_x_columns
 
     required = list(
@@ -1803,9 +1868,10 @@ def discretization_impact(
         log_rel_exact = scored(term)
         ispec = term["spec"]
         parent1, parent2 = term["parent_names"]
-        left_spec, right_spec = term.get("parent_specs", (None, None))
+        _, right_spec = term.get("parent_specs", (None, None))
         _, labels = resolve_interaction_parent_of(ispec, right_spec, frame.column_array(parent2))
-        x_values = on_table(left_spec, frame.column_array(parent1, dtype=np.float64))
+        axis = axis_term(ispec)
+        x_values = on_table(model._specs.get(axis), frame.column_array(parent1, dtype=np.float64))
         rows = paired(ispec, x_values)
         x_values, labels, log_rel_exact = x_values[rows], labels[rows], log_rel_exact[rows]
         if bin_strategy == "exact":
@@ -1837,7 +1903,7 @@ def discretization_impact(
                 geometry_weight[rows],
                 n_bins,
                 bin_strategy,
-                stretch_ends(model, parent1, x_values, n_bins),
+                stretch_ends(model, axis, x_values, n_bins),
             )
         band = np.clip(np.digitize(x_values, edges, right=False), 1, len(edges) - 1) - 1
         total_delta[rows] += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact

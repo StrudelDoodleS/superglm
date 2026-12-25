@@ -44,7 +44,7 @@ where p is the model's power.
 A parameter on any other link, such as the identity-link location of a Gaussian, has no table,
 because a term changes it by adding to it. A parameter holding a term that has no exact table is
 also left out: `Polynomial` and `Piecewise` terms, surface interactions (`ti`),
-spline-by-categorical interactions, and grouped categoricals. Each left-out parameter gets one
+spline-by-categorical interactions, factor smooths, and grouped categoricals. Each left-out parameter gets one
 sentence in `payload.omitted`, and the others are still exported. If no parameter qualifies,
 the call raises `ValueError` with every sentence.
 
@@ -56,5 +56,8 @@ the call raises `ValueError` with every sentence.
 as for a SuperGLM workbook in [Deployment](deploy-a-fitted-model.md); a closed spline (`period=`)
 emits bounded `[lower, upper)` rows with the first piece repeated one turn on and writes the same
 whole-turn lookup note above its table (under the block's title) as in `SuperGLM`. A categorical is one factor per level
-against its reference level. The tables follow the coefficients the model predicts with, so a model
+against its reference level. A random effect has one factor per fitted level followed by a trailing
+`(any other level)` row at `1.0` for any unlisted level (omitted under `unseen="error"`). Every level
+on these sheets is stored as text, including numbers (`str(level)`), so compare as text; a training
+level that is not found is a lookup mistake, not an unseen level. The tables follow the coefficients the model predicts with, so a model
 whose coefficients were edited by hand is tabulated as edited.

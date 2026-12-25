@@ -286,11 +286,13 @@ across five uneven years).
   standard errors are blank, and `predict()` refuses unseen future years. Read
   the pair's test in `summary()` and the extra relativity with its standard
   error (which `plot()` displays automatically).
-- **Exporting a rating table:** neither recipe produces next year's rating
-  table — `export_rating_tables` does not export `RandomEffect` terms, and a
-  year factor has no row for a future year it has not seen. Use these models to
-  judge the pair and inspect the trend (or read `relativities()` directly), and
-  export the rating table from the model with `year` as `Numeric` alone.
+- **Exporting a rating table:** the random-effect recipe exports directly —
+  next year is unlisted, so it reads the `(any other level)` row (`1.0`) and
+  moves on the numeric trend alone. The year-factor recipe does not produce next
+  year's table, because a categorical factor has no row for a future year it has
+  not seen; use that model to judge the pair and inspect the trend (or read
+  `relativities()` directly), and export the rating table from the model with
+  `year` as `Numeric` alone.
 - **Keep a fixed year origin:** count years from one fixed year across models
   (such as calendar year or years since 2020), never from the year being rated.
   Shifting the origin breaks relativity caps against last year's model.
@@ -752,6 +754,28 @@ at the population curve.
 conditional = model.predict(test)
 population = model.predict(test, random_effects="population")
 ```
+
+`export_rating_tables` writes a `FactorSmooth` as a two-way grid: one row per
+rating band of the numeric column, one column per fitted level (headed by the
+level value), and a trailing `(any other level)` column at `1.0` (omitted under
+`unseen="error"`, with no `(missing)` row or column). Like a
+spline-by-categorical interaction, the grid matches `predict()` when every
+observed whole number gets its own rating band, approximates other columns
+(such as decimals), and is measured on the impact sheet; it multiplies into the
+product whatever main effect the numeric column has (or none), stays banded
+under `continuous_kind="ppform"`, and refuses `bin_strategy="exact"`. Inside a
+data gap (see [Gaps without training rows](#gaps-without-training-rows)), a
+value reads the band spanning the gap — evaluated at its observed rows rather
+than the joined curve `predict()` evaluates — and the impact sheet has no rows
+there to show the difference.
+
+A `basis="sz"` term with levels whose own curves the data do not identify
+(next section) cannot be exported, because `predict()` substitutes another
+curve for those levels; export refuses the model, naming the term and levels.
+`basis="fs"` has no such levels, and neither does `select=True` when every
+level carries positive weight and no plain `basis="sz"` term shares the same
+group (next section). `SuperLSS` omits any parameter containing a
+`FactorSmooth` and records the reason in `payload.omitted`.
 
 `random_effects="population"` removes `RandomEffect` and `FactorSmooth`
 contributions while retaining fixed effects and the global spline. For SZ,

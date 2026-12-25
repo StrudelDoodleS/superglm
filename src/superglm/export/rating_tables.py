@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,8 +17,9 @@ from superglm._row_arrays import as_numbers
 from superglm.export._ppform import extract_ppform
 from superglm.export.summary import SummaryExportPayload, build_summary_export_payload
 from superglm.features._spline_runtime import on_table, period_of
-from superglm.features.categorical import Categorical
+from superglm.features.categorical import Categorical, _codes_against
 from superglm.features.constraint import _fmt, rules_of
+from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import NumericCategorical, SplineCategorical, SplineNumeric
 from superglm.features.missing import (
     LEVEL,
@@ -33,6 +34,7 @@ from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
+from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import _SplineBase
 from superglm.inference._ordered_reference import ordered_reference_intercept
 from superglm.inference._term_helpers import _VALID_CENTERING
@@ -59,6 +61,10 @@ class RatingTableBaseNotRepresentableError(OverflowError):
 # finite and positive but progressively less precise, so an exported subnormal
 # is not the number the model asked for -- see ``_base_relativity``.
 _SMALLEST_EXACT_BASE = float(np.finfo(np.float64).tiny)
+
+#: Label for the trailing row of a random-effect table and the trailing column of a factor-smooth
+#: grid, giving the factor for any level not listed. Loaders match this text as they match ``"(missing)"``.
+ANY_OTHER = "(any other level)"
 
 # Appended to overflow refusals where a numeric column far from zero can cause extreme bases.
 _COUNT_FROM_NEARBY = (
@@ -107,6 +113,9 @@ class InteractionTableBlock:
     values). A varying slope along a spline or ordered term uses the same two
     kinds with a single ``Relativity`` column giving the factor per ``per`` step
     of the number (documented in ``note``).
+    A ``FactorSmooth`` also exports as ``"spline_cells"``, with one column per
+    fitted level (keyed by the level value) and a trailing ``ANY_OTHER`` column
+    at ``1.0`` for unlisted levels (omitted under ``unseen="error"``).
     Recording ``kind`` here lets ``_gridded_interaction_names`` read
     the approximation set directly from the built blocks.
     """
@@ -165,10 +174,12 @@ def one_turn_note(curves: Mapping[str, Any], x: NDArray | None = None) -> str | 
     return f"{ONE_TURN}: {'; '.join(said)}." if said else None
 
 
-def _banded_note(model, frame: EagerFrame, name: str, n_bins: int) -> str | None:
+def _banded_note(model, frame: EagerFrame, name: Hashable | None, n_bins: int) -> str | None:
     """Return ``one_turn_note`` for a banded covariate, omitting gap notices when each integer has its own band."""
     from superglm.diagnostics.discretize import stretch_ends
 
+    if name is None:
+        return None
     spec = model._specs[name]
     if getattr(spec, "period", None) is None:
         return None
@@ -213,27 +224,16 @@ class RatingTablePayload:
 _OFFSET_SOURCE_RESERVED_COLUMNS = frozenset({"Relativity", "Weight"})
 
 
-def _unsupported_structured_export_terms(model: SuperGLM) -> list[str]:
-    from superglm.features.factor_smooth import FactorSmooth
-    from superglm.features.random_effect import RandomEffect
-
-    unsupported = [
-        name for name in model._feature_order if isinstance(model._specs[name], RandomEffect)
-    ]
-    unsupported.extend(
-        name
-        for name in model._interaction_order
-        if isinstance(model._interaction_specs[name], FactorSmooth)
-    )
-    return unsupported
-
-
 def _preflight_rating_table_terms(model: SuperGLM) -> None:
-    unsupported = _unsupported_structured_export_terms(model)
-    if unsupported:
+    from superglm.diagnostics.discretize import unidentified_factor_smooths
+
+    if named := unidentified_factor_smooths(model):
         raise NotImplementedError(
-            "Rating-table export does not yet support conditional or population-only "
-            f"RandomEffect/FactorSmooth terms {unsupported!r}; no payload was produced."
+            "Rating tables cannot be exported when a basis='sz' factor smooth has levels "
+            f"without data-identified curves: {'; '.join(named.values())}. "
+            "predict() substitutes another curve for those levels, so no table would match the "
+            "model. Group those levels with similar ones, refit with basis='fs', or use "
+            "predict() directly."
         )
 
 
@@ -602,8 +602,9 @@ def _require_exact_banding_settings(
     A binned offset has no fitted curve to band exactly, so that refusal comes
     before any main effect is solved rather than after.
     """
-    from superglm.diagnostics.discretize import _positive_finite
+    from superglm.diagnostics.discretize import _positive_finite, refuse_exact_factor_smooths
 
+    refuse_exact_factor_smooths(model, model._interaction_order, bin_strategy)
     _positive_finite("band_se", band_se)
     _positive_finite("band_max_error", band_max_error)
     if bin_strategy == "exact" and offset_kind == "binned" and _fit_used_offset(model):
@@ -737,7 +738,7 @@ def _categorical_block(
     name: str,
     sample_weight: NDArray | None,
     centering: str,
-    spec: Categorical | OrderedCategorical,
+    spec: Categorical | OrderedCategorical | RandomEffect,
 ) -> RatingTableBlock:
     ti = _main_effect_inference(model, name, centering)
     levels = list(ti.levels or [])
@@ -746,7 +747,7 @@ def _categorical_block(
     def fixed(level) -> bool:
         """A level with no coefficient (the base, a pinned level) reads 1 under native."""
         group = level if grouping is None else grouping.original_to_group.get(level, level)
-        return centering == "native" and group not in spec._non_base
+        return centering == "native" and group not in getattr(spec, "_non_base", levels)
 
     flags = [False] * len(levels) if ti.separated is None else list(ti.separated)
     marked = [str(lv) for lv, flag in zip(levels, flags, strict=True) if flag and not fixed(lv)]
@@ -883,10 +884,60 @@ def with_blanks(
     )
 
 
+def _unlisted_note(spec: RandomEffect | FactorSmooth) -> str:
+    """Return the block note explaining how unlisted levels and blanks are handled."""
+    other = f"reads {ANY_OTHER}"
+    if spec.unseen == "error":
+        other = "has no factor and is refused by the model (unseen='error')"
+    return f"Any unlisted level {other}. Blanks have no factor and must be filled first."
+
+
+def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
+    """Raise ``ValueError`` if any term with ``unseen="population"`` has a fitted level named ``ANY_OTHER``.
+
+    That label is reserved for the unlisted-level entry, so a fitted level
+    with the same name would leave a loader with two entries under one key.
+    """
+    for name, spec in specs.items():
+        if getattr(spec, "unseen", None) == "population" and ANY_OTHER in spec._levels:
+            raise ValueError(
+                f"{name!r} cannot be exported because it contains a level {ANY_OTHER!r}, "
+                "which is reserved for unlisted levels in the rating table. "
+                "Rename that level and refit."
+            )
+
+
+def with_any_other(
+    block: RatingTableBlock, spec: RandomEffect, column: NDArray, weights: NDArray
+) -> RatingTableBlock:
+    """Return ``block`` with prediction-matched weights, notes, and any trailing ``ANY_OTHER`` row.
+
+    Recomputes each fitted row's ``Weight`` by value matching (the same rule
+    as prediction) and excludes blank entries from every row. When
+    ``spec.unseen == "population"``, appends ``ANY_OTHER`` with factor
+    ``exp(-block.centering_shift)`` and the weight of unlisted non-blank
+    rows; omits that row under ``unseen="error"``.
+    """
+    read = (
+        "Fitted-level factors (already pulled towards 1 by credibility); "
+        "1 is the middle of the levels, not a base level."
+    )
+    note, levels = _joined(block.note, read, _unlisted_note(spec)), spec._levels
+    codes = _codes_against(column, levels)
+    listed, unlisted = codes >= 0, (codes < 0) & ~pd.isna(column)
+    table = block.table.assign(Weight=np.bincount(codes[listed], weights[listed], len(levels)))
+    if spec.unseen == "population":
+        last = [ANY_OTHER, np.exp(-block.centering_shift), np.sum(weights[unlisted])]
+        table = pd.concat([table, pd.DataFrame([last], columns=table.columns)], ignore_index=True)
+    return replace(block, table=table, note=note)
+
+
 def with_blank_cells(
     block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any]
 ) -> InteractionTableBlock:
     """Add 1.0 ``"(missing)"`` row/column entries and numeric-blank notes to an interaction block."""
+    if isinstance(ispec, FactorSmooth):
+        return block  # Prediction refuses blanks in either FactorSmooth column.
     one, two = (specs.get(name) for name in ispec.parent_names)
     table, note = block.table, block.note
     if block.per is not None:
@@ -940,23 +991,24 @@ def _require_log_link_export(model: SuperGLM) -> None:
 
 
 def _require_distinct_level_texts(model: SuperGLM) -> None:
-    """A spline-by-categorical block keys each level's column by the level's text.
+    """Raise ``ValueError`` when a curve-by-level interaction has distinct levels with the same text.
 
-    Two levels with one text (``1`` and ``"1"``) would share a column and price
-    one level with the other's curve, on every route the block takes.
+    A ``SplineCategorical`` keys columns by level text, so ``1`` and ``"1"``
+    would collide on one column. A ``FactorSmooth`` uses raw level values as
+    column headers, but text-comparing readers still could not tell them apart.
     """
     for name in model._interaction_order:
         ispec = model._interaction_specs[name]
-        if type(ispec) is not SplineCategorical:
+        if type(ispec) not in (SplineCategorical, FactorSmooth):
             continue
-        levels = [str(level) for level in ispec._cat_levels]
+        levels = [str(level) for level in getattr(ispec, "_cat_levels", ispec.banded_levels)]
         shared = sorted({text for text in levels if levels.count(text) > 1})
         if shared:
             parent = ispec.parent_names[1]
             raise ValueError(
                 f"Interaction {name!r} cannot be exported: levels of {parent!r} share the "
-                f"text {shared}, and a rating table keys each level by its text. Recode "
-                f"{parent!r} so that every level's text is distinct, then refit."
+                f"text {shared}, so a table reader comparing text cannot tell them apart. Recode "
+                f"{parent!r} so every level has distinct text, then refit."
             )
 
 
@@ -1816,6 +1868,7 @@ def _spline_categorical_block(
     """
     from superglm.diagnostics.discretize import (
         _validated_discretization_weights,
+        axis_term,
         banded_cells,
         has_ordinal_parent,
         ordinal_parent_cells,
@@ -1823,8 +1876,8 @@ def _spline_categorical_block(
         stretch_ends,
     )
 
-    parent1, _ = ispec.parent_names
-    closed = period_of(model._specs.get(parent1)) is None
+    parent1, axis = ispec.parent_names[0], axis_term(ispec)
+    closed = period_of(model._specs.get(axis)) is None
     if has_ordinal_parent(model, ispec):
         keys, log_deviation = ordinal_parent_cells(model, ispec, _interaction_beta(model, name))
         kind = "cells"
@@ -1839,7 +1892,7 @@ def _spline_categorical_block(
                 "are read from the training frame; pass frame=."
             )
         _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
-        x = on_table(model._specs.get(parent1), frame.column_array(parent1, dtype=np.float64))
+        x = on_table(model._specs.get(axis), frame.column_array(parent1, dtype=np.float64))
         rows = paired(ispec, x)
         x = x[rows]
         edges, log_deviation = spline_categorical_bins(
@@ -1849,20 +1902,26 @@ def _spline_categorical_block(
             geometry_weight[rows],
             n_bins,
             bin_strategy,
-            stretch_ends(model, parent1, x, n_bins),
+            stretch_ends(model, axis, x, n_bins),
         )
         keys = _interval_keys(edges[:-1], edges[1:], closed=closed)
         kind = "spline_cells"
-    note = None if frame is None else _banded_note(model, frame, parent1, n_bins)
+    note = None if frame is None else _banded_note(model, frame, axis, n_bins)
     if isinstance(ispec, SplineNumeric):  # One column: factor for one display step of the number.
         slopes, scale = ispec.per_step(log_deviation), ispec._number
         block = _per_step_block(
             name, parent1, keys, slopes, ispec.feat2_name, scale.centre, scale.step, kind
         )
         return block if note is None else replace(block, note=f"{block.note}. {note}")
-    factor = dict(zip(map(str, ispec._non_base), np.exp(log_deviation).T, strict=True))
-    ones = np.ones(len(keys))
-    levels = [str(level) for level in ispec._cat_levels]
+    curves, ones = np.exp(log_deviation).T, np.ones(len(keys))
+    if isinstance(ispec, FactorSmooth):
+        # Key columns by the raw level value, matching random-effect rows so value lookups find them.
+        factor = dict(zip(ispec.banded_levels, curves, strict=True))
+        levels = [*factor, *([ANY_OTHER] if ispec.unseen == "population" else [])]
+        note = _joined(note, _unlisted_note(ispec))
+    else:
+        factor = dict(zip(map(str, ispec._non_base), curves, strict=True))
+        levels = [str(level) for level in ispec._cat_levels]
     columns = {_row_key_header(parent1, levels): keys}
     for level in levels:
         columns[level] = factor.get(level, ones)
@@ -1975,7 +2034,7 @@ def _row_key_header(parent: str, levels) -> str:
     """
     names = {str(level) for level in levels}
     header = parent
-    while header in names:
+    while str(header) in names:
         header = f"{header} (axis 1)"
     return header
 
@@ -2231,6 +2290,14 @@ def build_rating_table_payload(
     ``OrderedCategorical`` parent, grouped or not, is keyed on the same raw
     level labels as its main block.
 
+    ``RandomEffect`` is also unbinned and matches default ``model.predict`` to
+    float64 round-off: one row per fitted level, followed by ``(any other
+    level)`` for any level not listed (factor ``1.0``, or
+    ``exp(-centering_shift)`` under ``centering="mean"``, matching
+    ``random_effects="population"``, with the weight of unlisted non-blank rows
+    in ``X``). That trailing row is omitted under ``unseen="error"``, and blank
+    values have no row because ``predict`` refuses them.
+
     A varying slope along a spline or ordered term exports one factor per rating
     band or level for one display step of the number (such as 1 for years or
     100,000 for sum insured), applied on top of the number's own row. Its
@@ -2365,7 +2432,13 @@ def build_rating_table_payload(
     non-``"exact"`` strategies, cells are evaluated at bin representatives
     (exact at representatives, approximate between them). When the spline parent
     is an ``OrderedCategorical``, the interaction exports as an exact
-    ``"cells"`` block and is excluded from the impact sheet.
+    ``"cells"`` block and is excluded from the impact sheet. ``FactorSmooth``
+    interactions export as ``"spline_cells"`` blocks keyed on bands of their
+    numeric column and raw level values as column headers, with a trailing
+    ``(any other level)`` column at ``1.0`` (omitted under ``unseen="error"``)
+    and no ``"(missing)"`` row or column; they are included in the
+    discretization-impact sweep, refuse distinct levels sharing the same text,
+    and refuse ``bin_strategy="exact"``.
 
     An interaction on a stretch of a term is exactly ``1.0`` outside the stretch
     in its block too. The bands of a covariate, its main effect's and its
@@ -2393,8 +2466,9 @@ def build_rating_table_payload(
     .. rubric:: Centering
 
     ``centering="native"`` keeps each term under its fit identifiability
-    constraint. ``centering="mean"`` shifts ``Categorical``, ``Piecewise``, and
-    continuous (binned and ``ppform``) blocks by their ``term_inference``
+    constraint. ``centering="mean"`` shifts ``Categorical``, ``RandomEffect``,
+    ``Piecewise``, and continuous (binned and ``ppform``) blocks by their
+    ``term_inference``
     centering shift and folds the sum into ``base_relativity`` so the workbook
     product is unchanged (Anderson et al., CAS Study Note, 3rd ed. 2007,
     s1.127–1.129; Goldburd et al., CAS Monograph 5, 2nd ed., s2.4.3; Werner &
@@ -2411,10 +2485,12 @@ def build_rating_table_payload(
         If ``centering``, ``continuous_kind``, or ``offset_kind`` is invalid;
         if ``band_se`` or ``band_max_error`` is not positive and finite; if
         ``bin_strategy="exact"`` is combined with ``offset_kind="binned"`` on an
-        offset-fitted model, a ``Constraint.postfit`` term, or an editor-edited
-        model; if the model link is not ``log`` or the family is ``Binomial``;
-        if a ``SplineCategorical`` parent has distinct levels sharing the same
-        string text; if ``offset`` or ``offset_source`` is missing, mismatched,
+        offset-fitted model, a ``FactorSmooth``, a ``Constraint.postfit`` term,
+        or an editor-edited model; if the model link is not ``log`` or the
+        family is ``Binomial``; if a ``SplineCategorical`` or ``FactorSmooth``
+        has distinct levels sharing the same string text; if a ``RandomEffect``
+        or ``FactorSmooth`` with ``unseen="population"`` has a fitted level
+        named ``"(any other level)"``; if ``offset`` or ``offset_source`` is missing, mismatched,
         non-proportional (``OffsetRelationError``), or exceeds
         ``offset_max_exact_levels`` under ``offset_kind="discrete"``; if
         ``model.predict`` saturates on ``X``; if any emitted relativity or
@@ -2433,8 +2509,9 @@ def build_rating_table_payload(
         Subclass of ``OverflowError`` raised if ``base_relativity`` overflows,
         underflows to zero, or is subnormal.
     NotImplementedError
-        If the model contains an unsupported term type (``RandomEffect``,
-        ``FactorSmooth``, a grid interaction over an unpositionable parent, or
+        If the model contains an unsupported term type (a ``FactorSmooth`` with
+        ``basis="sz"`` whose levels lack data-identified curves, refused before
+        anything is built; a grid interaction over an unpositionable parent; or
         an unsupported custom interaction).
     RuntimeError
         If ``model`` has not been fitted.
@@ -2468,12 +2545,10 @@ def build_rating_table_payload(
             _ppform_convertible_terms(model),
             allow_unbounded_extrapolation=allow_unbounded_extrapolation,
         )
-    # After the term preflight and before anything is built.  After, because an
-    # unsupported term type is the more fundamental complaint -- a model with a
-    # ``RandomEffect`` has no rating table under any link, and hearing about the
-    # link first would send the caller to change something that was not the
-    # problem.  Before the build, because the whole payload is a product of
-    # exponentials, which is the prediction only under a log link.
+    # Run after the term preflight and before building blocks: a factor smooth
+    # refused by preflight has no rating table under any link, so reporting the
+    # link first would mislead the caller. Before the build, because the product
+    # of exponentials matches predictions only under a log link.
     _require_log_link_export(model)
     # Beside the link gate because it is the same kind of complaint -- a property
     # of the model that no frame can rescue -- and before it would be wrong,
@@ -2481,6 +2556,7 @@ def build_rating_table_payload(
     _require_unclamped_response_export(model)
     # Also the model alone, and before the banding passes a refused term would waste.
     _require_distinct_level_texts(model)
+    require_no_level_named_any_other({**model._specs, **model._interaction_specs})
     _require_tables_with_stretch_ends(model)
 
     native_X = X
@@ -2605,7 +2681,7 @@ def build_rating_table_payload(
                     closed=period_of(spec) is None,
                 )
             )
-        elif isinstance(spec, Categorical | OrderedCategorical):
+        elif isinstance(spec, Categorical | OrderedCategorical | RandomEffect):
             main_effects.append(
                 _categorical_block(model, frame, name, sample_weight, centering, spec)
             )
@@ -2618,6 +2694,9 @@ def build_rating_table_payload(
             main_effects[-1] = with_blanks(
                 block, spec, value, frame.column_array(name), export_weights
             )
+        if isinstance(spec, RandomEffect):
+            values = frame.column_array(name)
+            main_effects[-1] = with_any_other(main_effects[-1], spec, values, export_weights)
 
     if export_offset is not None:
         if offset_source is None:

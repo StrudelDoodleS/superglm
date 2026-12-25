@@ -844,6 +844,15 @@ on `SuperGLM`, or `1` divided by the term's smoothing parameter such as
 `smoothing_parameters_["mean:broker#wiggle"]` on `SuperLSS`). See
 [How sure is a quote, and what is driving it?](how-sure-is-a-quote.md).
 
+`export_rating_tables` writes a `RandomEffect` with one row per fitted level
+using the credibility-shrunk factors that `predict` applies (the workbook
+omits credibilities; read them from `random_effects(name).table`), followed by
+a trailing `(any other level)` row at `1.0` under the default
+`centering="native"` (omitted under `unseen="error"`). A declared level with no
+training rows keeps its own row at `1.0` with weight `0` rather than falling
+into `(any other level)`. See [Deployment](deploy-a-fitted-model.md), loader
+rule 6.
+
 It is the SuperGLM analogue of mgcv's `s(group, bs="re")`. Unlike
 `Categorical`, it retains every level rather than choosing a reference level,
 and it requires `fit_reml()`. See [Credibility terms](../explanation/credibility-as-smoothing.md) for
@@ -865,7 +874,10 @@ is not the average customer (actual over expected on simulated renewals: 1.01
 counts, 1.38 claim amounts, 1.67 pure premium). Work out actual over expected
 on the training rows with every row given a label not in the book —
 `model.predict(X.assign(customer="not in the book"))` — and multiply
-new-customer predictions by it (0.99, 1.02, 1.00). `random_effects="population"`
+new-customer predictions by it (0.99, 1.02, 1.00). In an exported workbook,
+multiply the customer table's `(any other level)` factor by that ratio rather
+than overwriting it, because under `centering="mean"` the factor need not be
+`1.0`. `random_effects="population"`
 drops every random effect, brokers and vehicle models too. An unknown or
 misspelt label is predicted without a message unless the term sets
 `RandomEffect(unseen="error")`.

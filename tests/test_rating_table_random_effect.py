@@ -1,0 +1,187 @@
+"""Rating-table export for RandomEffect terms: one factor per fitted level and a trailing unlisted-level row."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+from openpyxl import load_workbook
+
+import superglm as sg
+from superglm.export.rating_tables import ANY_OTHER, build_rating_table_payload
+
+NEW_REGION, NEW_BROKER = "R7", 129
+
+
+def _book(n=3_000):
+    """Return a synthetic book with text and integer group labels, plus a mask holding out one level of each."""
+    rng = np.random.default_rng(20261225)
+    X = pd.DataFrame(
+        {
+            "area": rng.choice(["A", "B", "C"], n),
+            "region": rng.choice([f"R{i}" for i in range(8)], n),
+            "broker": rng.integers(100, NEW_BROKER + 1, n),
+        }
+    )
+    region, broker = rng.normal(0, 0.4, 8), rng.normal(0, 0.3, 30)
+    eta = (
+        -0.3 + 0.3 * (X.area == "B") + region[X.region.str[1].astype(int)] + broker[X.broker - 100]
+    )
+    seen = ((X.region != NEW_REGION) & (X.broker != NEW_BROKER)).to_numpy()
+    return X, rng.poisson(np.exp(eta)).astype(float), seen
+
+
+def _poisson(unseen="population"):
+    X, y, seen = _book()
+    terms = [sg.cat("area"), sg.re("region", unseen=unseen), sg.re("broker", unseen=unseen)]
+    return sg.SuperGLM(family="poisson", terms=terms).fit_reml(X[seen], y[seen]), X, y, seen
+
+
+def _read(sheet):
+    """Return the base relativity and each block from a saved sheet as ``{term: [(level, factor, weight), ...]}``."""
+    rows = list(sheet.iter_rows(values_only=True))
+    starts = [at for at, header in enumerate(rows[6]) if header == "Relativity"]
+    blocks = {
+        rows[6][at - 1]: [row[at - 1 : at + 2] for row in rows[7:] if row[at] is not None]
+        for at in starts
+    }
+    return rows[1][2], blocks
+
+
+def _rate(sheet, X):
+    """Rate ``X`` from a saved sheet, sending any unlisted level to ``ANY_OTHER``."""
+    base, blocks = _read(sheet)
+    product = np.full(len(X), base)
+    for term, rows in blocks.items():
+        factor = {level: value for level, value, _ in rows}
+        product *= [factor[value if value in factor else ANY_OTHER] for value in X[term]]
+    return product
+
+
+@pytest.mark.parametrize("centering", ["native", "mean"])
+def test_the_saved_workbook_rates_a_new_level_and_a_listed_one_as_predict_does(tmp_path, centering):
+    """A saved workbook would disagree with predict() on fitted or unseen random-effect levels, or misreport weights."""
+    model, X, y, seen = _poisson()
+    w = np.random.default_rng(1).uniform(0.2, 3, len(X))
+    path = model.export_rating_tables(
+        tmp_path / "t.xlsx", X, y, sample_weight=w, centering=centering
+    )
+
+    sheet = load_workbook(path)["Rating Tables"]
+    np.testing.assert_allclose(_rate(sheet, X), model.predict(X), rtol=1e-13)
+    _, blocks = _read(sheet)
+    assert [level for level, *_ in blocks["region"]] == [*(f"R{i}" for i in range(7)), ANY_OTHER]
+    assert [level for level, *_ in blocks["broker"]] == [*range(100, NEW_BROKER), ANY_OTHER]
+    for term, new in (("region", NEW_REGION), ("broker", NEW_BROKER)):
+        weight = dict((level, weight) for level, _, weight in blocks[term])
+        assert weight[ANY_OTHER] == pytest.approx(np.sum(w[X[term] == new]))
+        assert sum(weight.values()) == pytest.approx(np.sum(w))
+
+
+def test_a_mean_centred_table_of_an_edited_random_effect_moves_the_last_row_too():
+    """Mean-centring a hand-edited random effect would leave the unlisted-level row out of step with predict()."""
+    # Fitted random effects sum to zero, so shift by hand to produce a non-zero mean-centring offset.
+    model, X, y, seen = _poisson()
+    edited = model.result._mutable_copy()
+    edited.beta[next(g.sl for g in model._groups if g.name == "region")] += 0.25
+    model._result = model._solver_result = edited
+
+    payload = build_rating_table_payload(model, X, y, centering="mean")
+    region = payload.main_effects[1]
+    assert region.centering_shift == pytest.approx(0.25)
+    assert region.table.Relativity.iloc[-1] == pytest.approx(np.exp(-0.25), rel=1e-14)
+    factors = [dict(zip(b.table[b.name], b.table.Relativity)) for b in payload.main_effects]
+    product = payload.base_relativity * factors[0]["A"] * factors[1][ANY_OTHER]
+    new = pd.DataFrame({"area": ["A"], "region": ["new"], "broker": [0]})
+    assert product * factors[2][ANY_OTHER] == pytest.approx(model.predict(new)[0], rel=1e-13)
+
+
+def test_a_random_effect_that_refuses_a_new_level_lists_no_row_for_one():
+    """An unseen='error' workbook would still list an unlisted-level row that predict() refuses."""
+    model, X, y, seen = _poisson(unseen="error")
+    with pytest.raises(ValueError, match=NEW_REGION):
+        model.predict(X)
+
+    payload = build_rating_table_payload(model, X[seen], y[seen])
+    for block in payload.main_effects[1:]:
+        assert ANY_OTHER not in set(block.table[block.name])
+        assert "unseen='error'" in block.note
+
+
+def test_a_level_with_the_last_rows_name_is_refused_as_one_name_would_have_two_factors():
+    """Exporting a fitted level literally named '(any other level)' would write duplicate keys under unseen='population'."""
+    X, y, seen = _book()
+    X = X[seen].replace({"region": {"R1": ANY_OTHER}})
+    models = {
+        unseen: sg.SuperGLM(family="poisson", terms=[sg.re("region", unseen=unseen)])
+        for unseen in ("population", "error")
+    }
+    for model in models.values():
+        model.fit_reml(X, y[seen])
+
+    # Checked on the model before validating X/y length, so a truncated y still raises this error first.
+    with pytest.raises(ValueError, match=r"'region' .* a level '\(any other level\)'"):
+        build_rating_table_payload(models["population"], X, y[:1])
+    fam = sg.GammaLS()
+    model = sg.SuperLSS(fam, fam.mean(sg.re("region")), fam.scale()).fit_reml(X, y[seen] + 0.5)
+    assert repr(ANY_OTHER) in model.rating_table_payload(X).omitted["mean"]
+    # Under unseen="error" there is no trailing row, so a fitted level may carry this label.
+    (block,) = build_rating_table_payload(models["error"], X, y[seen]).main_effects
+    assert list(block.table["region"]).count(ANY_OTHER) == 1
+
+
+@pytest.mark.parametrize("family", ["gamma", "negative binomial"])
+def test_every_parameter_of_a_distribution_has_the_same_last_row(tmp_path, family):
+    """A SuperLSS workbook would omit the unlisted-level row, misstate its note, or disagree with predict_parameters()."""
+    X, y, seen = _book()
+    fam = sg.GammaLS() if family == "gamma" else sg.NegativeBinomialLS()
+    spread = fam.scale if family == "gamma" else fam.theta
+    mean = fam.mean(sg.cat("area"), sg.re("region"), sg.re("broker"))
+    model = sg.SuperLSS(fam, mean, spread(sg.re("region")))
+    y = y + 0.5 if family == "gamma" else y
+    model.fit_reml(X[seen], y[seen])
+
+    w = np.random.default_rng(1).uniform(0.2, 3, len(X))
+    book = load_workbook(model.export_rating_tables(tmp_path / "t.xlsx", X, sample_weight=w))
+    parameters = model.predict_parameters(X)
+    for sheet, truth in zip(book.worksheets, parameters.items(), strict=False):
+        name, values = truth
+        # SuperLSS sheets store every level label as text, including integer broker codes.
+        rated = _rate(sheet, X.astype(str))
+        rated = 1 / rated if name == "theta" else rated
+        np.testing.assert_allclose(rated, values, rtol=1e-13)
+        _, blocks = _read(sheet)
+        new = pytest.approx(np.sum(w[X.region == NEW_REGION]))
+        assert blocks["region"][-1] == (ANY_OTHER, 1.0, new)
+    for block in model.rating_table_payload(X).parameters[0].main_effects[1:]:
+        assert "compare as text" in block.note
+
+
+@pytest.mark.parametrize("kind", ["SuperGLM", "SuperLSS"])
+def test_each_row_weighs_the_policies_a_prediction_gives_its_factor(kind):
+    """Row weights would drop float-cast integers, misplace string codes, or count blanks under the unlisted-level row."""
+    X, y, seen = _book()
+    y, w = y + 0.5, np.random.default_rng(1).uniform(0.2, 3, len(X))
+    if kind == "SuperGLM":
+        model, response = sg.SuperGLM(family="gamma", terms=[sg.re("broker")]), (y,)
+    else:
+        fam, response = sg.GammaLS(), ()
+        model = sg.SuperLSS(fam, fam.mean(sg.re("broker")), fam.scale())
+    model.fit_reml(X[seen], y[seen])
+
+    def weights(broker):
+        payload = model.rating_table_payload(X.assign(broker=broker), *response, sample_weight=w)
+        (block,) = getattr(payload, "parameters", [payload])[0].main_effects
+        return block.table.Weight
+
+    row = X.broker.to_numpy() - 100  # Hold-out broker level maps to the trailing row's index.
+    # Pandas casts integer columns with blanks to float; 100.0 still matches fitted level 100.
+    labelled = X.broker.astype(float).astype(object).mask(X.broker == NEW_BROKER, "unknown")
+    np.testing.assert_allclose(weights(labelled), np.bincount(row, w))
+    # String codes do not match integer fitted levels in predict(), so all rows weigh on the trailing row.
+    np.testing.assert_allclose(weights(X.broker.astype(str)), [*np.zeros(row.max()), w.sum()])
+    if kind == "SuperLSS":
+        # SuperLSS export accepts blank levels, which are excluded from every row's weight.
+        blank = np.arange(len(X)) < 100
+        priced = np.bincount(row[~blank], w[~blank])
+        np.testing.assert_allclose(weights(X.broker.mask(blank)), priced)

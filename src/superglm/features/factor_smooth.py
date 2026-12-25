@@ -1106,6 +1106,20 @@ class FactorSmooth:
         )
         return result
 
+    @property
+    def banded_levels(self) -> list:
+        """Return the fitted levels tabulated as curves by ``diagnostics.discretize``."""
+        return self._levels
+
+    def level_log_deviations(self, x: NDArray, beta: NDArray) -> NDArray[np.float64]:
+        """Return each fitted level's log deviation at ``x``, with one row per value and one column per level."""
+        return self.marginal_basis(x) @ self._level_blocks(beta).T
+
+    def banded_deviation(self, band: NDArray, group: NDArray, cells: NDArray) -> NDArray:
+        """Return each row's banded log deviation from ``cells`` (bands by levels), or 0 for an unlisted level."""
+        codes = pd.Index(self._levels).get_indexer(np.asarray(group).ravel())
+        return np.where(codes < 0, 0.0, cells[band, codes])
+
     def _record_unidentified_levels(
         self,
         design,
