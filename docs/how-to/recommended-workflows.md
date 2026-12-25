@@ -9,6 +9,7 @@ Use this when you want a spline-based GAM-style pricing model with automatic
 smoothness selection and clean post-fit inference.
 
 ```python
+import numpy as np
 from superglm import Constraint, PSpline, SuperGLM
 
 model = SuperGLM(
@@ -16,10 +17,13 @@ model = SuperGLM(
     selection_penalty=0.0,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure)
+model.fit_reml(df, claims, offset=np.log(exposure))
 ```
 
-This is the default recommendation for tariff development.
+Here `claims` is each policy's claim count and `exposure` is its years on risk
+(above 0); `model.predict(df)` gives expected claims in a full year (pass
+`offset=np.log(exposure)` for each policy's own time). This is the default
+recommendation for tariff development.
 
 ## 2. Large-`n` Production REML
 
@@ -34,7 +38,7 @@ model = SuperGLM(
     n_bins=256,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure)
+model.fit_reml(df, claims, offset=np.log(exposure))
 ```
 
 This is the preferred path for large frequency datasets.
@@ -52,7 +56,7 @@ model = SuperGLM(
     spline_penalty=0.1,
     features=features,
 )
-model.fit(df, y, sample_weight=exposure)
+model.fit(df, claims, offset=np.log(exposure))
 ```
 
 This is useful for screening, challenger compression, and lambda-path analysis.
@@ -74,7 +78,7 @@ model = SuperGLM(
     selection_penalty=0.0,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure)
+model.fit_reml(df, claims, offset=np.log(exposure))
 ```
 
 Use this when you want REML-native shrinkage rather than sparse group
@@ -110,15 +114,16 @@ Use the same folds across all candidate models and keep holdout untouched until
 you are ready to judge challengers.
 
 ```python
+import numpy as np
 from sklearn.model_selection import KFold
 from superglm import cross_validate
 
 result = cross_validate(
     model,
     train_df,
-    y_train,
+    claims_train,
     cv=KFold(n_splits=5, shuffle=True, random_state=42),
-    sample_weight=exposure_train,
+    offset=np.log(exposure_train),
     fit_mode="fit_reml",
     scoring=("deviance", "nll", "gini"),
     return_oof=True,

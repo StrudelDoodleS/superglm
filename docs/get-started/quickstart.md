@@ -10,6 +10,7 @@ For pricing models with spline terms, the default starting point is an explicit
 feature spec plus `fit_reml()` with `selection_penalty=0`.
 
 ```python
+import numpy as np
 from superglm import Categorical, Numeric, Spline, SuperGLM
 
 features = {
@@ -25,16 +26,21 @@ model = SuperGLM(
     selection_penalty=0.0,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure, max_reml_iter=30)
+model.fit_reml(df, claims, offset=np.log(exposure), max_reml_iter=30)
 
 predictions = model.predict(df)
 print(model.summary())
 ```
 
+Here `claims` is each policy's claim count and `exposure` is its years on risk
+(above 0); `model.predict(df)` gives expected claims in a full year (pass
+`offset=np.log(exposure)` for each policy's own time).
+
 The same model can be declared as one list of terms, the form that `SuperLSS`
 predictors take. Main effects keep the order you list them in.
 
 ```python
+import numpy as np
 from superglm import SuperGLM, cat, s
 
 terms = [
@@ -46,7 +52,7 @@ terms = [
 ]
 
 model = SuperGLM(family="poisson", selection_penalty=0.0, terms=terms)
-model.fit_reml(df, y, sample_weight=exposure, max_reml_iter=30)
+model.fit_reml(df, claims, offset=np.log(exposure), max_reml_iter=30)
 ```
 
 [Declaring terms](../how-to/specify-features.md#declaring-terms) shows both
@@ -64,7 +70,7 @@ model = SuperGLM(
     n_bins=256,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure, max_reml_iter=30)
+model.fit_reml(df, claims, offset=np.log(exposure), max_reml_iter=30)
 ```
 
 ## Legacy Auto-Detection
@@ -77,6 +83,7 @@ environments should migrate named smooths to
 `features={"column": Spline(kind="ps")}` before upgrading.
 
 ```python
+import numpy as np
 from superglm import Spline, SuperGLM
 
 model = SuperGLM(
@@ -88,7 +95,7 @@ model = SuperGLM(
         "BonusMalus": Spline(n_knots=10),
     },
 )
-model.fit_reml(df, y, sample_weight=exposure)
+model.fit_reml(df, claims, offset=np.log(exposure))
 ```
 
 ## Eager Polars Input
@@ -128,29 +135,34 @@ model = SuperGLM(
     spline_penalty=0.1,
     features=features,
 )
-model.fit(df, y, sample_weight=exposure)
+model.fit(df, claims, offset=np.log(exposure))
 ```
 
 ## Weights And Offsets
 
-For the Poisson frequency examples on this page, `sample_weight=exposure`
-weights a per-exposure rate response by exposure. It does not enter the linear
-predictor or automatically multiply the mean. Weight semantics are
-family-specific. In particular, Tweedie uses finite, strictly positive EDM prior
-weights with `Var(Y_i | x_i) = phi * mu_i**p / w_i`, not replication counts.
-The `exposure=` fit alias has been removed.
-
-Two common patterns for count models:
+For the Poisson frequency examples on this page, `claims` holds whole claim
+counts and `offset=np.log(exposure)` scales each policy's expected count by its
+years on risk. You can instead fit claims per year (`claims / exposure`) with
+`sample_weight=exposure` when your column already holds a rate: both give the
+same Poisson model, though checks that need whole counts work only with the
+offset form. Never pass both together, or exposure counts twice.
 
 ```python
 import numpy as np
 
-# Raw count target: offset absorbs exposure, model estimates a rate
-model.fit(df, claim_counts, offset=np.log(exposure))
+# Claim counts: offset absorbs exposure; predict(df) returns expected claims per year
+model.fit(df, claims, offset=np.log(exposure))
 
-# Rate target (count / exposure): sample_weight carries exposure
-model.fit(df, claim_rate, sample_weight=exposure)
+# Claims per year (claims / exposure): use when your column already holds a rate
+model.fit(df, claims / exposure, sample_weight=exposure)
 ```
+
+`sample_weight` does not enter the linear predictor or automatically multiply
+the mean. Weight semantics are family-specific. In particular, Tweedie uses
+finite, strictly positive EDM prior weights with
+`Var(Y_i | x_i) = phi * mu_i**p / w_i`, not replication counts, and a Tweedie
+cost model is not equivalent under an offset. The `exposure=` fit alias has
+been removed.
 
 Next steps:
 

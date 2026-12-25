@@ -28,12 +28,14 @@ it?
 
 - For any fitted `SuperGLM`, `SuperLSS`, `Splice`, `Forecast`, or array of
   stored predictions, call `superglm.mean_reliability(model, X, y, sample_weight=exposure)`
-  (pass `exposure=` explicitly for count models fitted with `offset=log(exposure)`).
+  for a rate response `y` (for count models fitted with `offset=np.log(exposure)`,
+  pass claim counts with `offset=np.log(exposure)` and `exposure=exposure` explicitly).
   It draws the exposure-weighted CORP isotonic staircase with a whole-graph 95%
   consistency band, a zero strip, and the MCB / DSC / UNC decomposition. See
   [Read a reliability diagram](../how-to/read-reliability-diagram.md).
-- For a `SuperGLM`, `model.plot_diagnostics(X, y, sample_weight=exposure)` also
-  shows binned actual against expected beside the quantile residual checks.
+- For a `SuperGLM`, `model.plot_diagnostics(X, y, sample_weight=exposure)` (with
+  `y` a rate; pass claim counts and `offset=np.log(exposure)` for a count model)
+  also shows binned actual against expected beside the quantile residual checks.
 - For a `SuperLSS`, call `model.actual_expected(X, y, covariate)` to check
   actual over expected by segment or covariate band, as a ratio of weighted sums
   with a standard error from the fitted law.
@@ -55,7 +57,9 @@ check says *where* the gain sits.
 
 - Compare any two fitted models (or stored predictions) on the same held-out
   rows with `superglm.compare(a, b, X, y, sample_weight=exposure, murphy="mean")`
-  (or `a.compare(b, ...)` on `SuperGLM` or `SuperLSS`). It returns the paired
+  for a rate response `y` (for count models fitted with an offset, pass claim
+  counts with `offset=np.log(exposure)` and `exposure=exposure`; or call
+  `a.compare(b, ...)` on `SuperGLM` or `SuperLSS`). It returns the paired
   score difference per unit of weight with HC1 or cluster-robust (`clusters=`)
   standard errors, a per-segment breakdown (`by=`), a Tweedie power sweep, and
   the mean Murphy diagram with a simultaneous sup-t band. See

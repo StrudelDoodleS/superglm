@@ -675,6 +675,7 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "claim_counts": y,
             "claim_rate": y / exposure,
             "claims": y,
+            "claims_train": y,
             "col": index % 5,
             "counts_train": exposure,
             "counts_val": exposure,
@@ -1158,6 +1159,7 @@ def test_workflow_cross_validation_example_supplies_splitter(
         *,
         cv,
         sample_weight=None,
+        offset=None,
         fit_mode="fit",
         scoring=("deviance",),
         return_oof=False,
@@ -1169,6 +1171,7 @@ def test_workflow_cross_validation_example_supplies_splitter(
                 "y": y,
                 "cv": cv,
                 "sample_weight": sample_weight,
+                "offset": offset,
                 "fit_mode": fit_mode,
                 "scoring": scoring,
                 "return_oof": return_oof,
@@ -1184,7 +1187,7 @@ def test_workflow_cross_validation_example_supplies_splitter(
     namespace = {
         "model": object(),
         "train_df": object(),
-        "y_train": np.arange(10, dtype=np.float64),
+        "claims_train": np.arange(10, dtype=np.float64),
         "exposure_train": np.ones(10, dtype=np.float64),
     }
 

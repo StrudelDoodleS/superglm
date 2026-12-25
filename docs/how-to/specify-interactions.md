@@ -46,6 +46,7 @@ continue to work. Use an explicit spec when setting options on the interaction
 class itself:
 
 ```python
+import numpy as np
 import superglm as sg
 
 model = sg.SuperGLM(
@@ -56,7 +57,8 @@ model = sg.SuperGLM(
     ],
     selection_penalty=0.01,
 )
-model.fit(df, y, sample_weight=exposure)
+# claims is the claim count; exposure is years on risk
+model.fit(df, claims, offset=np.log(exposure))
 ```
 
 See [Declaring terms](specify-features.md#declaring-terms). For shape rules on

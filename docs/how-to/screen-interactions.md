@@ -34,6 +34,10 @@ print(table.head())
 #  feature_a feature_b kind  statistic      z  edf0  lambda0  n_cells  approx
 ```
 
+Here `y` is claims per year (`claims / exposure`) weighted by exposure; for
+claim counts, pass `claims` with `offset=np.log(exposure)` instead of
+`sample_weight` to both `fit_reml` and `screen_interactions`.
+
 The test asks, for each pair: *after profiling out what the pair's own main
 effects already explain, does the working residual carry structure shaped like
 the block this pair would refit as?* For the penalized kinds the probe is

@@ -33,13 +33,18 @@ shrinkage.
 This is the intended path for spline-based GAM-style pricing models.
 
 ```python
+import numpy as np
+
 model = SuperGLM(
     family="poisson",
     selection_penalty=0.0,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure, max_reml_iter=30)
+model.fit_reml(df, claims, offset=np.log(exposure), max_reml_iter=30)
 ```
+
+Here `claims` is each policy's claim count and `exposure` is its years on risk
+(above 0); `model.predict(df)` gives expected claims in a full year.
 
 Use this when:
 
@@ -63,7 +68,7 @@ that cannot use `RandomEffect`. If rows share a customer you cannot name, stay
 with `fit_reml()` rather than calling `fit_ncv()` without `groups=`:
 
 ```python
-model.fit_ncv(df, y, offset=np.log(exposure), groups=df["policy_id"])
+model.fit_ncv(df, claims, offset=np.log(exposure), groups=df["policy_id"])
 ```
 
 `fit_ncv()` is currently supported on `SuperGLM` for Gaussian (identity link)
@@ -85,7 +90,7 @@ model = SuperGLM(
     n_bins=256,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure, max_reml_iter=30)
+model.fit_reml(df, claims, offset=np.log(exposure), max_reml_iter=30)
 ```
 
 This is the preferred production path for large spline-heavy frequency models.
@@ -171,9 +176,9 @@ or next year's book, can start its smoothing search where an earlier fit
 ended. That usually takes fewer iterations.
 
 ```python
-first = model.fit_reml(train_df, y_train, sample_weight=exposure_train)
+first = model.fit_reml(train_df, claims_train, offset=np.log(exposure_train))
 start = first.reml_diagnostics()["lambdas"]
-refit = model.clone_unfitted().fit_reml(df, y, sample_weight=exposure, lambda2_init=start)
+refit = model.clone_unfitted().fit_reml(df, claims, offset=np.log(exposure), lambda2_init=start)
 ```
 
 - **The answer is the refit's own.** The search still runs to its own
@@ -284,7 +289,7 @@ model = SuperGLM(
     direct_solve="auto",
     selection_penalty=0.0,
 )
-model.fit_reml(df, y, offset=np.log(df["Exposure"]))
+model.fit_reml(df, claims, offset=np.log(df["Exposure"]))
 ```
 
 `Region` needs no term of its own: a term on the group is redundant, because
@@ -355,7 +360,7 @@ model = SuperGLM(
     direct_solve="auto",
     selection_penalty=0.0,
 )
-model.fit_reml(df, y, offset=np.log(exposure))
+model.fit_reml(df, claims, offset=np.log(exposure))
 ```
 
 The factor smooth stays in its compact form, the level codes and one shared
@@ -389,7 +394,7 @@ model = SuperGLM(
     spline_penalty=0.1,
     features=features,
 )
-model.fit(df, y, sample_weight=exposure)
+model.fit(df, claims, offset=np.log(exposure))
 ```
 
 This is a good fit for:
@@ -414,7 +419,7 @@ model = SuperGLM(
     selection_penalty=0.0,
     features=features,
 )
-model.fit_reml(df, y, sample_weight=exposure)
+model.fit_reml(df, claims, offset=np.log(exposure))
 ```
 
 Current guard rails:
@@ -432,6 +437,7 @@ Current guard rails:
 `fit_path()` is for fixed-penalty models, not the main REML path.
 
 ```python
+import numpy as np
 from superglm import Categorical, GroupLasso, Poisson, Spline, SuperGLM
 
 model = SuperGLM(
@@ -442,7 +448,7 @@ model = SuperGLM(
         "Area": Categorical(base="most_exposed"),
     },
 )
-result = model.fit_path(df, y, sample_weight=exposure, n_lambda=50, lambda_ratio=1e-3)
+result = model.fit_path(df, claims, offset=np.log(exposure), n_lambda=50, lambda_ratio=1e-3)
 
 result.lambda_seq
 result.coef_path
