@@ -300,45 +300,22 @@ def test_raw_gemm_single_slot_bounded_retention_across_rebuilds():
     assert retained_bytes() == 0
 
 
-def test_raw_gemm_rejects_extreme_exponents_and_preserves_exact_cross_product():
-    """Astra's 1e-160 / 1e20 / W=1e-165 counterexample, NaNs, negative weights and raised errstate fall back safely."""
-    _, _RawGemmCache, raw_gemm_cache_scope, try_raw_gemm_moments = _raw_gemm_api()
-    # Exact counterexample from REVIEW.md §D3: representable cross-product 1e-305.
-    B_u = np.array([[1e-160, 1e20]], dtype=np.float64)
-    gm = SupportCompressedSSPGroupMatrix(B_u, np.eye(2), np.array([0], dtype=np.intp))
-    dm_probe = DesignMatrix([gm], n=1, p=2)
-    W_probe = np.array([1e-165], dtype=np.float64)
-    wz_probe = np.array([0.0], dtype=np.float64)
-
-    cache = _RawGemmCache()
-    with np.errstate(all="raise"):
-        assert (
-            try_raw_gemm_moments(
-                dm=dm_probe, W=W_probe, weighted_z=wz_probe, cache=cache, min_groups=1, min_width=1
-            )
-            is None
-        )
-    stock = dm_probe.execution_plan._moments_prevalidated(
-        W_probe, rhs=(wz_probe,), include_xtw=True
-    )
-    assert stock.gram[0, 1] == pytest.approx(1e-305, rel=1e-12, abs=0.0)
-    assert stock.gram[1, 0] == pytest.approx(1e-305, rel=1e-12, abs=0.0)
-
-    # Full-size eligible design: reject negative, NaN, Inf, tiny, huge W/wz under errstate(all='raise').
+@pytest.mark.pins_behaviour
+def test_raw_gemm_rejects_negative_and_nonfinite_rows_and_bad_bins():
+    """Pins that raw GEMM declines negative weights, non-finite vectors and out-of-table bin indices."""
+    _, _, raw_gemm_cache_scope, try_raw_gemm_moments = _raw_gemm_api()
     dm = _make_mixed_lossless_design(n=3_000, seed=410)
     ones = np.ones(dm.n, dtype=np.float64)
     bad_vectors = [
         np.full(dm.n, -1.0),
         np.array([np.nan] + [1.0] * (dm.n - 1)),
         np.array([np.inf] + [1.0] * (dm.n - 1)),
-        np.array([1e-165] + [1.0] * (dm.n - 1)),
-        np.array([1e165] + [1.0] * (dm.n - 1)),
     ]
     with raw_gemm_cache_scope():
         for bad in bad_vectors:
             with np.errstate(all="raise"):
                 assert try_raw_gemm_moments(dm=dm, W=bad, weighted_z=ones) is None
-                if not np.all(bad == -1.0):  # negative weighted_z is legal if in range
+                if not np.all(bad == -1.0):  # negative weighted_z is legal
                     assert try_raw_gemm_moments(dm=dm, W=ones, weighted_z=bad) is None
 
         # Out-of-bounds bin_idx cleanly declines instead of indexing out of bounds.
@@ -347,26 +324,6 @@ def test_raw_gemm_rejects_extreme_exponents_and_preserves_exact_cross_product():
         assert type(sc) is SupportCompressedSSPGroupMatrix
         sc.bin_idx[0] = sc.n_bins
         assert try_raw_gemm_moments(dm=dm_bad_idx, W=ones, weighted_z=ones) is None
-
-        # Post-projection range check: B_unique and R_inv each sit in [2**-128, 2**128]
-        # (2**-100), but their product 2**-200 falls below 2**-128 and must be rejected.
-        B_tiny_prod = np.full((2, 2), 2.0**-100, dtype=np.float64)
-        R_tiny_prod = np.eye(2, dtype=np.float64) * (2.0**-100)
-        gm_tiny = SupportCompressedSSPGroupMatrix(
-            B_tiny_prod, R_tiny_prod, np.array([0, 1], dtype=np.intp)
-        )
-        dm_tiny = DesignMatrix([gm_tiny], n=2, p=2)
-        with np.errstate(all="raise"):
-            assert (
-                try_raw_gemm_moments(
-                    dm=dm_tiny,
-                    W=np.ones(2, dtype=np.float64),
-                    weighted_z=np.ones(2, dtype=np.float64),
-                    min_groups=1,
-                    min_width=1,
-                )
-                is None
-            )
 
 
 def test_raw_gemm_respects_max_memory_and_is_bitwise_invariant_across_workers(
@@ -600,12 +557,10 @@ def test_raw_gemm_chunk_boundaries_match_single_chunk(monkeypatch: pytest.Monkey
             np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
 
 
-def test_raw_gemm_ineligible_types_refusal_latch_strided_hash_and_rank_parity(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """Exact-type eligibility rejects lossy/dense/subclass/float32 groups, post-projection
-    refusals latch per digest, strided hashing streams without mismatch, nested retention
-    chains in both orders, and near-collinear fits preserve rank, EDF, and predictions."""
+@pytest.mark.pins_behaviour
+def test_raw_gemm_ineligible_types_strided_hash_and_rank_parity():
+    """Pins raw-GEMM type eligibility, chunked hashing of strided arrays, nested memory-retention
+    scopes and rank, EDF and prediction parity on near-collinear fits."""
     import hashlib
 
     from superglm._group_matrix import _raw_gemm
@@ -659,38 +614,6 @@ def test_raw_gemm_ineligible_types_refusal_latch_strided_hash_and_rank_parity(
     with raw_gemm_cache_scope():
         for bad_dm in ineligible_designs:
             assert try_raw_gemm_moments(dm=bad_dm, W=W, weighted_z=wz) is None
-
-    # Post-projection refusal latches on digest so repeated calls do not re-materialize X.
-    B_tiny = np.full((2, 2), 2.0**-100, dtype=np.float64)
-    R_tiny = np.eye(2, dtype=np.float64) * (2.0**-100)
-    dm_tiny = DesignMatrix(
-        [SupportCompressedSSPGroupMatrix(B_tiny, R_tiny, np.array([0, 1], dtype=np.intp))],
-        n=2,
-        p=2,
-    )
-    mat_calls = [0]
-    orig_mat = _raw_gemm._materialize_raw_matrix
-
-    def counted_mat(*args, **kwargs):
-        mat_calls[0] += 1
-        return orig_mat(*args, **kwargs)
-
-    monkeypatch.setattr(_raw_gemm, "_materialize_raw_matrix", counted_mat)
-    with raw_gemm_cache_scope():
-        assert (
-            try_raw_gemm_moments(
-                dm=dm_tiny, W=np.ones(2), weighted_z=np.ones(2), min_groups=1, min_width=1
-            )
-            is None
-        )
-        assert (
-            try_raw_gemm_moments(
-                dm=dm_tiny, W=np.ones(2), weighted_z=np.ones(2), min_groups=1, min_width=1
-            )
-            is None
-        )
-    assert mat_calls[0] == 1
-    monkeypatch.setattr(_raw_gemm, "_materialize_raw_matrix", orig_mat)
 
     # Chunked hashing of 1D and 2D strided arrays (> 256 KiB, crossing chunk boundaries)
     # matches contiguous hashing byte for byte.

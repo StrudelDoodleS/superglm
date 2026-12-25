@@ -117,14 +117,13 @@ def test_discrete_cached_trials_carry_the_factors_centred_intercept(shift):
 
 @pytest.mark.parametrize("basis", ["fs", "sz"])
 def test_discrete_factor_smooth_trials_carry_the_leaf_centred_intercept(basis):
-    """Item 1 through the fs and sz leaf factors' cached solves.
+    """Cached ``fs`` and ``sz`` factor-smooth trials carry the leaf system's border centre.
 
-    ``solve_cached_block_structured`` and ``solve_cached_sum_to_zero_structured``
-    read the border centre from the leaf system (``system.leaf.center``), the
-    nested solve from its operator's.  ``x1`` sits in the border at 1e16.
-    Mutation: a zero centre for a leaf system in
-    ``assembly._cached_centred_solution`` (the trial's ``alpha`` is then
-    carried as if it were about zero).
+    ``solve_cached_structured`` reads the border centre from ``system.leaf.center`` for ``fs``
+    and ``sz`` leaf systems (and from ``system.operator.leaf.center`` for nested chains), keeping
+    fits invariant when border column ``x1`` sits at 1e16.
+    Mutation: a zero centre for a leaf system in ``assembly._cached_centred_solution`` carries
+    the trial's ``alpha`` as if it were about zero.
     """
     frame, _, rng, _ = _frame(K=12, n=1500, seed=5)
     z = 2.0 * rng.integers(-4, 5, len(frame)).astype(float)

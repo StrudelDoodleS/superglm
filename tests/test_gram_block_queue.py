@@ -202,11 +202,6 @@ def _kernel_calls():
         "_level_disc_disc_hist": lambda: kernels._level_disc_disc_hist(
             level_rows, idx1, idx2, W, n1, n2
         ),
-        "_tensor_operand_in_reassociation_range": lambda: (
-            kernels._tensor_operand_in_reassociation_range(dense)
-        ),
-        "_float64_operand_exponent_bounds": lambda: kernels._float64_operand_exponent_bounds(dense),
-        "_operand_exponent_bounds": lambda: kernels._operand_exponent_bounds(dense),
         "_indexed_row_dot": lambda: kernels._indexed_row_dot(table1, table2, idx1, idx2),
         "_csr_weighted_gram": lambda: kernels._csr_weighted_gram(data, indices, indptr, W, 6),
         "_csr_weighted_gram_channels": lambda: kernels._csr_weighted_gram_channels(

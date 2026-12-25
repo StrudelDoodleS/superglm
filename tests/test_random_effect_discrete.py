@@ -18,7 +18,7 @@ from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.discrete import _solve_cached_profiled_system
 from superglm.reml.penalty_algebra import build_penalty_context
 from superglm.solvers._structured.assembly import (
-    solve_cached_nested_structured,
+    solve_cached_structured as solve_cached_nested_structured,
 )
 from superglm.solvers._structured.layout import (
     build_nested_structured_layout,

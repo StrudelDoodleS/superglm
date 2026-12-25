@@ -610,32 +610,24 @@ def test_the_split_forms_signed_grams_where_it_costs_less_than_rows():
     assert not w_derivatives._split_pays(centered_system._dense_split(splines))
 
 
+@pytest.mark.pins_behaviour
 def test_derivative_channels_project_each_fixed_support_once(monkeypatch):
+    """Pins that ``reml_w_correction`` projects each fixed support once across all derivative channels."""
     # Removing derivative-local reuse repeats this real B_unique @ R_inv.
     kwargs = _correction_fixture(p=3, shift=0, storage="mixed")
     original = algebra._BlockWeightCache.solver_support
     builds = []
-    group = kwargs["dm"].group_matrices[0]
-    bounds = algebra._operand_exponent_bounds
-    scans = {id(group.B_unique): 0, id(group.R_inv): 0}
 
     def counted(cache, group):
         if group not in cache._supports:
             builds.append(group)
         return original(cache, group)
 
-    def scanned(values):
-        if id(values) in scans:
-            scans[id(values)] += 1
-        return bounds(values)
-
     monkeypatch.setattr(algebra._BlockWeightCache, "solver_support", counted)
-    monkeypatch.setattr(algebra, "_operand_exponent_bounds", scanned)
     result = w_derivatives.reml_w_correction(**kwargs)
     assert result is not None
     assert len(result[1]) == 3
     assert len(builds) == 1
-    assert list(scans.values()) == [1, 1]
 
 
 def _assert_poisson_correction(kwargs, correction):

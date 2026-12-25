@@ -387,10 +387,6 @@ class CallRecorder:
         # observe calls through an already compiled Numba dispatcher.
         targets = (
             ("superglm._group_matrix._group_matrix_discretized", "_indexed_row_dot"),
-            (
-                "superglm._group_matrix._group_matrix_discretized",
-                "_tensor_operand_in_reassociation_range",
-            ),
             ("superglm.distributional.kernels.gamma", "_small_shape_series"),
             ("superglm.distributional.solver.solver", "_reuse_observed_initial_result"),
         )
@@ -425,9 +421,6 @@ class CallRecorder:
                     if reuse_mode is not None:
                         outcome = "refused" if result is None else "accepted"
                         self.endpoint_reuse_results[f"{reuse_mode}:{outcome}"] += 1
-                    elif name == "_tensor_operand_in_reassociation_range":
-                        outcome = "accepted" if bool(result) else "refused"
-                        self.kernel_results[f"{key}:{outcome}"] += 1
                     else:
                         self.kernel_results[f"{key}:returned"] += 1
                     return result

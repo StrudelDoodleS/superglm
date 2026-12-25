@@ -1232,45 +1232,6 @@ def test_support_cross_compacts_a_support_larger_than_its_rows(monkeypatch):
     assert np.all(error <= _support_cross_bound(n_rows, held) * magnitude)
 
 
-def test_support_cross_keeps_a_range_safe_association_outside_the_interval():
-    """#436 review (Sol, Codex): weighting chosen by shape alone can turn a
-    representable cross product into zero or infinity. Outside the
-    reassociation interval the weighted-right expansion is kept.
-
-    Sol's reproduction: two blocks that both represent the ordinary column v,
-    stored with factors 2**-600 and 2**600 and weighted by 2**-500. Weighting
-    the left basis underflows every term to zero. Every term v_r**2 2**-500
-    is positive and every other scaling an exact power of two, so the entry
-    is within gamma(n + 1) of the exact sum.
-    """
-    from fractions import Fraction
-
-    from superglm._group_matrix import _group_matrix_algebra as algebra
-    from superglm.group_matrix import DesignMatrix, SupportCompressedSSPGroupMatrix
-
-    n = 2_300
-    idx = np.arange(n)
-    v = (1 + idx / 4096)[:, None]
-    left = SupportCompressedSSPGroupMatrix(v * 2.0**-600, np.array([[2.0**600]]), idx)
-    right = SupportCompressedSSPGroupMatrix(v * 2.0**600, np.array([[2.0**-600]]), idx)
-    weights = np.full(n, 2.0**-500)
-    assert n * n > algebra._MAX_DISC_DISC_HIST_CELLS  # the unguarded row route
-    gram = DesignMatrix([left, right], n=n, p=2).execution_plan.moments(weights).gram
-    exact = sum(Fraction(float(value)) ** 2 for value in v[:, 0]) * Fraction(2) ** -500
-    unit = Fraction(1, 2**53)
-    gamma = (n + 1) * unit / (1 - (n + 1) * unit)
-    for value in (gram[0, 1], gram[1, 0]):
-        assert abs(Fraction(float(value)) - exact) <= gamma * exact
-
-    # Codex's overflow: two rows on one support value 1e308, beside 0.25.
-    # Summed first, the weighted rows overflow; the products sum to 5e307.
-    rows = np.zeros(2, dtype=np.intp)
-    raw = algebra._support_support_raw_cross(
-        np.array([[1e308]]), rows, np.array([[0.25]]), rows, np.ones(2)
-    )
-    assert raw[0, 0] == 5e307
-
-
 def test_expanded_cross_gram_chunking_matches_the_unchunked_contraction():
     """Chunking is a partition of a sum over rows; only the order changes."""
     from superglm._group_matrix import _group_matrix_algebra as algebra

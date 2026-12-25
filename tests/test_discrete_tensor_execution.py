@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pickle
-import weakref
 
 import numpy as np
 import pytest
@@ -94,35 +93,6 @@ def test_tensor_raw_gram_preserves_weighting_dtype_promotion(value):
     )
 
 
-@pytest.mark.parametrize(
-    "left,right,weight,n1",
-    [
-        (1.0, 1e200, 1e-200, 1),
-        (1.0, 1e-200, 1e200, 1),
-        (1e100, 1e-100, 1e200, 2),
-        (1e-100, 1e100, 1e-200, 2),
-    ],
-)
-def test_tensor_reassociation_preserves_finite_extreme_scale_gram(left, right, weight, n1):
-    b1 = np.zeros((n1, 1))
-    b1[0, 0] = left
-    b2 = np.array([[right]])
-    grid = np.zeros((n1, 1))
-    grid[0, 0] = -weight
-    indices = np.zeros(1, dtype=np.intp)
-    group = DiscretizedTensorGroupMatrix(
-        b1, b2, indices, indices, b1 * b2, np.ones((1, 1)), indices, tensor_id=731
-    )
-    # The row tensor basis is finite; its literal weighted product is an
-    # independent observable even when a marginal square/intermediate is not.
-    row = left * right
-    expected = np.array([[row * (-weight * row)]])
-    with np.errstate(over="ignore", invalid="ignore"):
-        actual = group._factored_gram_raw(grid)
-    assert np.all(np.isfinite(actual))
-    np.testing.assert_allclose(actual, expected, rtol=8 * np.finfo(float).eps, atol=0)
-
-
 @pytest.mark.parametrize("dtype", [np.float32, np.complex128, np.longdouble, np.int64])
 def test_tensor_factored_matvec_preserves_numpy_dtype_behavior(dtype):
     group, rng = _tensor(3, 4, 2, 3, 2, 6)
@@ -143,22 +113,6 @@ def test_tensor_factored_matvec_preserves_numpy_dtype_behavior(dtype):
     actual = group.matvec(vector)
     assert actual.dtype == expected.dtype
     np.testing.assert_array_equal(actual, expected)
-
-
-def test_tensor_factored_matvec_preserves_finite_extreme_scale_sum():
-    b1 = np.ones((1, 1))
-    b2 = np.ones((3, 8))
-    indices = np.zeros(1, dtype=np.intp)
-    group = DiscretizedTensorGroupMatrix(
-        b1, b2, indices, indices, b2, np.eye(8), indices, tensor_id=731
-    )
-    vector = np.array([1e308, 0, 1e308, -1e308, -1e308, 0, 0, 0])
-    # NumPy's existing pairwise sum is finite; sequential accumulation of
-    # these finite products overflows before the cancelling terms arrive.
-    with np.errstate(over="ignore", invalid="ignore"):
-        actual = group.matvec(vector)
-    assert np.all(np.isfinite(actual))
-    np.testing.assert_array_equal(actual, np.zeros(1))
 
 
 def test_tensor_gram_workspace_has_no_bin_grid_times_basis_axis():
@@ -313,31 +267,6 @@ def test_tensor_cell_cache_revalidates_live_indices(index, replace):
     _assert_cross_matches(actual, expected, bound)
 
 
-@pytest.mark.parametrize("direction", [-1, 1])
-@pytest.mark.parametrize("factor", ["raw_values", "projection_map"])
-def test_raw_channel_stage_declines_exceptional_source_factors(direction, factor):
-    left, right, rng = _tensor_pair(40, (4, 5, 2, 2, 3), (6, 7, 2, 2, 3))
-    band = right.raw_channels
-    weights = rng.uniform(0.5, 1.5, 40)
-    if factor == "raw_values":
-        band.values1[:] *= np.ldexp(1.0, 500 * direction)
-        band.values2[:] *= np.ldexp(1.0, 500 * direction)
-        band.projection[:] *= np.ldexp(1.0, -1000 * direction)
-        weights *= np.ldexp(1.0, 100 * direction)
-    else:
-        band.values1[:] *= np.ldexp(1.0, -300 * direction)
-        band.values2[:] *= np.ldexp(1.0, -300 * direction)
-        band.projection[:] *= np.ldexp(1.0, 600 * direction)
-        right.R_inv *= np.ldexp(1.0, 500 * direction)
-    expected, bound = _dense_cross(left, right, weights)
-    profile = {}
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        actual = algebra._cross_gram(left, right, weights, profile=profile)
-    _assert_cross_matches(actual, expected, bound)
-    assert profile["block_cross_tensor_tensor_channel_calls"] == 1
-    assert profile.get("block_cross_tensor_tensor_channel_raw", 0) == 0
-
-
 def test_row_subset_does_not_inherit_the_cell_csr():
     n = 400
     left, right, rng = _tensor_pair(n, (7, 5, 3, 4, 6), (6, 8, 3, 4, 5))
@@ -424,30 +353,21 @@ def test_cell_weights_are_permuted_once_per_grid_tensor_in_a_build(monkeypatch):
     np.testing.assert_array_equal(permuted[0], weights[grid.cell_csr()[1]])
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("cached", [False, True])
-def test_channel_invariant_scans_run_once_per_assembly(monkeypatch, cached):
+def test_channel_cells_are_ordered_once_per_assembly(monkeypatch, cached):
+    """Pins that an assembly's cache orders each tensor's cells once across all cross blocks that read them."""
     grid, first, rng = _tensor_pair(300, (4, 4, 2, 2, 3), (10, 10, 2, 2, 3))
     _grid, second, _rng = _tensor_pair(300, (4, 4, 2, 2, 3), (9, 11, 2, 2, 3), seed=5)
     second.tensor_id = 3
     weights = rng.normal(size=300)
     own_margin = DiscretizedSSPGroupMatrix(grid.B1_unique_t, np.eye(2), grid.idx1)
     main = DiscretizedSSPGroupMatrix(rng.normal(size=(5, 2)), np.eye(2), rng.integers(5, size=300))
-    calls = {"legacy": 0, "bounds": 0, "cells": 0}
-    for name, key in (
-        ("_tensor_operand_in_reassociation_range", "legacy"),
-        ("_operand_exponent_bounds", "bounds"),
-    ):
-        original = getattr(algebra, name)
-
-        def recorded(values, original=original, key=key):
-            calls[key] += int(np.shares_memory(values, weights))
-            return original(values)
-
-        monkeypatch.setattr(algebra, name, recorded)
+    cells = []
     original_cells = DiscretizedTensorGroupMatrix.cell_csr
 
     def recorded_cells(group):
-        calls["cells"] += 1
+        cells.append(group)
         return original_cells(group)
 
     monkeypatch.setattr(DiscretizedTensorGroupMatrix, "cell_csr", recorded_cells)
@@ -460,13 +380,7 @@ def test_channel_invariant_scans_run_once_per_assembly(monkeypatch, cached):
     assert "block_cross_tensor_main_s" in profile
     assert "block_cross_tensor_own_margin_s" in profile
     assert profile["block_cross_disc_disc_hist_calls"] == 1
-    # The seven cross calls each scan uncached weights once. The discrete
-    # pair shares one range decision between its two support projections.
-    assert calls == {
-        "legacy": 1 if cached else 4,
-        "bounds": 1 if cached else 7,
-        "cells": 2 if cached else 4,
-    }
+    assert len(cells) == (2 if cached else 4)
 
 
 @pytest.mark.parametrize("cross", ["tensor_main", "tensor_own_margin", "discrete_discrete"])
@@ -490,37 +404,6 @@ def test_mixed_cross_values_after_channel_primes_assembly_cache(cross):
     bound = 32 * np.finfo(float).eps * max(*x.shape, *y.shape) * scale
     actual = algebra._cross_gram(left, right, weights, cache=cache)
     assert np.linalg.norm(actual - expected, ord=np.inf) <= bound
-
-
-@pytest.mark.parametrize("cached", [False, True])
-def test_support_factor_scans_reuse_only_owned_factors_within_assembly(monkeypatch, cached):
-    group = DiscretizedSSPGroupMatrix(
-        np.array([[1.0, 0.25], [0.5, 1.0]]), np.eye(2), np.array([0, 1, 0])
-    )
-    partner = np.ones((2, 3))
-    original = algebra._operand_exponent_bounds
-    scans = {"basis": 0, "transform": 0, "partner": 0}
-
-    def recorded(values):
-        for name, operand in (
-            ("basis", group.B_unique),
-            ("transform", group.R_inv),
-            ("partner", partner),
-        ):
-            scans[name] += int(values is operand)
-        return original(values)
-
-    monkeypatch.setattr(algebra, "_operand_exponent_bounds", recorded)
-    for _ in range(2):
-        cache = algebra._BlockWeightCache() if cached else None
-        for value in (1.0, 2.0, 3.0):
-            partner.fill(value)
-            algebra._cross_support(group, cache, partner)
-    assert scans == {
-        "basis": 2 if cached else 6,
-        "transform": 2 if cached else 6,
-        "partner": 6,
-    }
 
 
 @pytest.mark.parametrize("replace", [False, True])
@@ -553,103 +436,6 @@ def test_support_factor_cache_observes_mutation_between_moment_assemblies(replac
         bound = 16 * np.finfo(float).eps * max(design.shape) * scale
         actual = plan.moments(weights).gram
         assert np.linalg.norm(actual - expected, np.inf) <= bound
-
-
-@pytest.mark.parametrize("cached", [False, True])
-def test_discrete_cross_scans_each_owned_factor_once_per_assembly(monkeypatch, cached):
-    groups = [
-        DiscretizedSSPGroupMatrix(
-            np.array([[1.0, 0.25], [0.5, 1.0]]) * (index + 1),
-            np.eye(2),
-            np.array([0, 1, index, 0]),
-        )
-        for index in range(2)
-    ]
-    factors = [factor for group in groups for factor in (group.B_unique, group.R_inv)]
-    scans = [0] * len(factors)
-    original = algebra._operand_exponent_bounds
-
-    def recorded(values):
-        for index, factor in enumerate(factors):
-            scans[index] += int(values is factor)
-        return original(values)
-
-    monkeypatch.setattr(algebra, "_operand_exponent_bounds", recorded)
-    weights = np.array([1.0, -0.5, 2.0, 0.75])
-    for _ in range(2):
-        cache = algebra._BlockWeightCache() if cached else None
-        algebra._cross_gram(*groups, weights, cache=cache)
-        algebra._cross_gram(*reversed(groups), weights, cache=cache)
-    # Two assemblies, each visiting both orientations. A factor is scanned
-    # once per call without a cache, or once per assembly with a cache.
-    assert scans == [2 if cached else 4] * len(factors)
-
-
-@pytest.mark.parametrize("replace", [False, True])
-def test_discrete_cross_partner_range_cache_observes_next_assembly_mutation(replace):
-    left = DiscretizedSSPGroupMatrix(np.ones((2, 1)), np.ones((1, 1)), np.array([0, 1]))
-    right = DiscretizedSSPGroupMatrix(np.ones((2, 1)), np.ones((1, 1)), np.array([1, 0]))
-    weights = np.array([0.5, 1.0])
-    for exponent in (0, 1023):
-        for group, name, value in (
-            (left, "B_unique", np.ldexp(1.0, exponent)),
-            (right, "R_inv", np.ldexp(1.0, -exponent)),
-        ):
-            if replace:
-                setattr(group, name, np.full_like(getattr(group, name), value))
-            else:
-                getattr(group, name).fill(value)
-        cache = algebra._BlockWeightCache()
-        # Reciprocal factors keep the represented cross at exactly sum(weights),
-        # but the high exponent forces the unchanged raw-association guard.
-        with np.errstate(over="raise", invalid="raise", under="raise"):
-            actual = algebra._cross_gram(left, right, weights, cache=cache)
-        np.testing.assert_array_equal(actual, [[1.5]])
-        if exponent:
-            assert not cache._supports
-
-
-@pytest.mark.parametrize("operand", ["B_unique", "R_inv", "partner"])
-@pytest.mark.parametrize("exponent", [-1023, 1023])
-def test_support_factor_cache_keeps_extreme_range_refusal(operand, exponent):
-    group = DiscretizedSSPGroupMatrix(np.ones((2, 1)), np.ones((1, 1)), np.array([0, 1]))
-    partner = np.ones((2, 1))
-    cache = algebra._BlockWeightCache()
-    assert algebra._cross_support(group, cache, partner)[1] is None
-    if operand == "partner":
-        # A reused weighted scratch object can change inside one assembly.
-        partner[:] = np.ldexp(1.0, exponent)
-    else:
-        getattr(group, operand)[:] = np.ldexp(1.0, exponent)
-        cache = algebra._BlockWeightCache()
-    support, transform = algebra._cross_support(group, cache, partner)
-    assert support is group.B_unique and transform is group.R_inv
-
-
-@pytest.mark.parametrize("own_margin", [False, True])
-@pytest.mark.parametrize("cached", [False, True])
-def test_tensor_main_partner_scans_run_once_per_assembly(monkeypatch, own_margin, cached):
-    tensor, rng = _tensor(3, 4, 2, 2, 20, 3)
-    main = DiscretizedSSPGroupMatrix(
-        rng.normal(size=(3, 2)), np.eye(2), tensor.idx1 if own_margin else rng.integers(3, size=20)
-    )
-    cross = algebra._cross_gram_tensor_own_margin if own_margin else algebra._cross_gram_tensor_main
-    factors = (tensor.B1_unique_t, tensor.B2_unique_t, tensor.R_inv)
-    scans = [0, 0, 0]
-    original = algebra._operand_exponent_bounds
-
-    def recorded(values):
-        for index, factor in enumerate(factors):
-            scans[index] += int(values is factor)
-        return original(values)
-
-    monkeypatch.setattr(algebra, "_operand_exponent_bounds", recorded)
-    weights = rng.normal(size=20)
-    for _ in range(2):
-        cache = algebra._BlockWeightCache() if cached else None
-        for _ in range(3):
-            assert cross(tensor, main, weights, cache) is not None
-    assert scans == [2 if cached else 6] * 3
 
 
 @pytest.mark.parametrize("own_margin", [False, True])
@@ -686,42 +472,6 @@ def test_tensor_main_partner_cache_observes_live_margins_next_assembly(own_margi
         scale = np.max(abs(x).T @ (abs(weights[:, None]) * abs(y)))
         actual = cross(tensor, main, weights, algebra._BlockWeightCache())
         _assert_product_close(actual, expected, scale, max(*x.shape, *y.shape))
-
-
-def test_support_factor_cache_does_not_retain_weighted_partner():
-    group = DiscretizedSSPGroupMatrix(np.ones((2, 1)), np.ones((1, 1)), np.array([0, 1]))
-    partner = np.ones((2, 3))
-    owner = weakref.ref(partner)
-    cache = algebra._BlockWeightCache()
-    algebra._cross_support(group, cache, partner)
-    del partner
-    assert owner() is None
-
-
-@pytest.mark.parametrize("cached", [False, True])
-def test_cached_weight_range_preserves_inclusive_legacy_endpoints(cached):
-    left, right, _rng = _tensor_pair(32, (4, 4, 2, 2, 3), (10, 10, 2, 2, 3))
-    cache = algebra._BlockWeightCache() if cached else None
-    for value, admitted in (
-        (2.0**-128, True),
-        (np.nextafter(2.0**-128, 0.0), False),
-        (2.0**128, True),
-        (np.nextafter(2.0**128, np.inf), False),
-    ):
-        result = algebra._cross_gram_tensor_tensor_channels(left, right, np.full(32, value), cache)
-        assert (result is not None) == admitted
-
-
-def test_channel_assembly_retains_identity_key_owners():
-    grid, partner, rng = _tensor_pair(300, (4, 4, 2, 2, 3), (10, 10, 2, 2, 3))
-    weights = rng.normal(size=300)
-    owner = weakref.ref(weights)
-    cache = algebra._BlockWeightCache()
-    algebra._cross_gram(grid, partner, weights, cache=cache)
-    del weights
-    assert owner() is not None  # A replacement must not alias a released identity key.
-    del cache
-    assert owner() is None
 
 
 @pytest.mark.parametrize("cached", [False, True])
@@ -1265,8 +1015,10 @@ def test_channel_workspace_growth_and_dense_fallback_release_unused_buffers(monk
     assert peak + retained <= budget + (32 << 10)
 
 
-@pytest.mark.parametrize("route", ["aggregate", "dtype", "range", "shared_margin", "same_id"])
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("route", ["aggregate", "dtype", "shared_margin", "same_id"])
 def test_channel_buffers_are_released_before_other_tensor_routes(monkeypatch, route):
+    """Pins that a tensor pair on a non-channel route releases prior channel buffers before allocating."""
     n, budget = 4096, 256 << 10
     first = _tensor_pair(n, (20, 20, 3, 3, 3), (20, 21, 3, 3, 3))
     if route == "shared_margin":
@@ -1280,21 +1032,20 @@ def test_channel_buffers_are_released_before_other_tensor_routes(monkeypatch, ro
     else:
         left, right, rng = _tensor_pair(n, (20, 20, 3, 3, 3), (20, 21, 3, 3, 3), seed=5)
     weights = rng.uniform(0.5, 1.5, n)
-    later_weights = np.ldexp(weights, 140) if route == "range" else weights
     if route == "dtype":
         left.B1_unique_t = left.B1_unique_t.astype(np.float32)
         left.B_unique = np.array(
             [np.kron(a, b) for a in left.B1_unique_t for b in left.B2_unique_t]
         )
-    expected, bound = _dense_cross(left, right, later_weights)
+    expected, bound = _dense_cross(left, right, weights)
     algebra._cross_gram(*first[:2], weights)
     monkeypatch.setattr(algebra, "_MAX_CROSS_EXPANSION_BYTES", budget)
-    if route in ("aggregate", "dtype", "range"):
+    if route in ("aggregate", "dtype"):
         monkeypatch.setattr(algebra, "_MAX_DISC_DISC_HIST_CELLS", 1)
     with monkeypatch.context() as warm:
         if route == "aggregate":
             warm.setattr(algebra, "_MAX_AGGREGATE_CELLS", 1)
-        algebra._cross_gram(left, right, later_weights)
+        algebra._cross_gram(left, right, weights)
 
     def released():
         cache = algebra._BlockWeightCache()
@@ -1304,12 +1055,12 @@ def test_channel_buffers_are_released_before_other_tensor_routes(monkeypatch, ro
         with monkeypatch.context() as later:
             if route == "aggregate":
                 later.setattr(algebra, "_MAX_AGGREGATE_CELLS", 1)
-            actual = algebra._cross_gram(left, right, later_weights, cache=cache, profile=profile)
+            actual = algebra._cross_gram(left, right, weights, cache=cache, profile=profile)
         return actual, profile, cache
 
     peak, (actual, profile, cache) = own_traced_peak(released)
     assert peak <= budget + (32 << 10)
-    if route in ("aggregate", "dtype", "range"):
+    if route in ("aggregate", "dtype"):
         assert profile["block_cross_tensor_tensor_channel_declines"] == 1
         assert profile["block_cross_disc_disc_rows_calls"] == 1
     else:

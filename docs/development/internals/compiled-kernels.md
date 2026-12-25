@@ -100,10 +100,6 @@ building the $n \times p$ design or a temporary like `W[:, None] * M`.
   for a TSQR leaf (the QR solve option and the data rank).
   `_gather_table_rows` and `_scatter_table_rows` project rows onto the data
   rank's few grey directions without forming the rows in full.
-- **Range scans.** `_float64_operand_exponent_bounds` and its relatives bound
-  an operand's binary exponents in one pass, without scratch arrays, so a
-  caller can decide whether reassociating a tensor product stays inside the
-  normal float64 range.
 
 `MatrixExecutionPlan.moments`, in
 `src/superglm/_group_matrix/_group_matrix_execution.py`, is the orchestrator.

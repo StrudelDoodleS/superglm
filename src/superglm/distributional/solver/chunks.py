@@ -56,7 +56,6 @@ from superglm.distributional.solver._joint_tables import (
     STACK_BLOCK_ROWS,
     JointTablePlan,
     joint_table_plan,
-    stack_in_range,
 )
 from superglm.distributional.solver._likelihood_cache import _BUILTIN_FAMILIES
 from superglm.distributional.solver._ordinary_packing import predictor_panels
@@ -64,7 +63,6 @@ from superglm.distributional.solver.assembly import (
     DenseJointGeometry,
     GroupedGeometryAccumulator,
     _grouped_predictor_plans,
-    layout_pair_factor_exps,
     pass_table_bytes,
     with_formation,
 )
@@ -1159,27 +1157,6 @@ def _chunk_design_floats(layout: StackedLayout) -> int:
     return floats
 
 
-# A block's level and bin sums run over up to all its rows, and the design then
-# multiplies them by products of entries up to about 2**23. Where a sum of that many channel
-# values could leave float64's range, the block contracts chunk by chunk, so its
-# sums are the chunk stream's. The pass tables sum over every block they have
-# seen, so they are contracted before a block that would take them past it.
-_BLOCK_SUM_LIMIT = 2.0**1000
-
-
-def _channel_peak(*channels: NDArray[np.float64]) -> float:
-    return max(max(float(np.max(values)), -float(np.min(values))) for values in channels)
-
-
-def _curvature_channel_peaks(curvature_channel_major: NDArray[np.float64]) -> list[float]:
-    """Per-channel ``max(|curv|)`` without allocating a full-size absolute copy."""
-    if curvature_channel_major.shape[1] == 0:
-        return [0.0] * curvature_channel_major.shape[0]
-    hi = np.max(curvature_channel_major, axis=1)
-    lo = np.min(curvature_channel_major, axis=1)
-    return [float(value) for value in np.maximum(hi, -lo)]
-
-
 def contraction_block_rows(n_observations: int, row_bytes: int | None, chunk_rows: int) -> int:
     """Rows contracted at once: whole likelihood chunks within the contraction allowance.
 
@@ -1327,11 +1304,10 @@ def _compiled_geometry(rows, joint, joint_tables, tables, constants) -> float | 
             completed, value = rows.evaluate(start, 0, count, stack, 2)
             if turn:
                 added[shard, turn - 1].wait()
-            if not completed or not joint_tables.add_block(
-                shard, stack, 0, count, start, joint.n_inputs
-            ):
+            if not completed:
                 declined[0] = True
                 return
+            joint_tables.add_block(shard, stack, 0, count, start)
             values[shard, turn] += value
 
     def task(item) -> None:
@@ -1364,10 +1340,10 @@ def _compiled_one_table_set(rows, joint, joint_tables, tables, constants) -> flo
         def morsel(first: int, last: int, start: int = start) -> float | None:
             joint.fill_predictors(stack, first, last, start, tables, constants)
             completed, value = rows.evaluate(start, first, last, stack, 2)
-            ready = completed and joint_tables.prepare_rows(
-                stack, first, last, start, joint.n_inputs
-            )
-            return value if ready else None
+            if not completed:
+                return None
+            joint_tables.prepare_rows(stack, first, last, start)
+            return value
 
         values = pooled_row_blocks(morsel, count, MORSEL_ROWS)
         if None in values:
@@ -1445,17 +1421,11 @@ def assemble_chunked_geometry(
     # The stream evaluates rows in ranges and builds no chunk designs; each
     # block reads its rows from the layout's own designs.
     formation = FormationAccumulator(layout, range_geometry=True)
-    # Rows and channel peak the pass tables have summed; a table entry sums at
-    # most that many rows of that size.
-    summed = [0, 0.0]
-    # Rows the joint tables took, for the certificate's statistics.
-    joint_rows = [0]
 
     def published() -> DenseJointGeometry:
         if joint is not None:
             accumulator.joint_tables.merge()
-        if joint_rows[0]:
-            formation.add_joint_rows(joint_rows[0], joint.n_shards, accumulator.joint_tables)
+            formation.add_joint_rows(n_observations, joint.n_shards, accumulator.joint_tables)
         return with_formation(accumulator.finish(), formation.finish())
 
     compiled = (
@@ -1476,7 +1446,6 @@ def assemble_chunked_geometry(
                 _compiled=False,
             )  # fmt: skip
         accumulator.note_joint_rows()
-        joint_rows[0] = n_observations
         if _likelihood_sums is not None:
             _likelihood_sums[0] += total
             _likelihood_sums[1] += compiled.carrier
@@ -1493,43 +1462,6 @@ def assemble_chunked_geometry(
         if joint is None
         else stack[n_channels : joint.n_inputs]
     )
-
-    block_pair_exps = (
-        layout_pair_factor_exps(layout, panels) if joint is None and block_rows > chunk_rows else {}
-    )
-    channel_peaks = [0.0] * n_channels
-
-    def _sum_exceeds_limit(rows: int, peak: float, factor_exp: int = 0) -> bool:
-        if rows <= 0 or peak <= 0.0:
-            return False
-        if not math.isfinite(peak):
-            return True
-        rm, re = math.frexp(float(rows))
-        pm, pe = math.frexp(peak)
-        m, e = math.frexp(rm * pm)
-        prod_exp = re + pe + e
-        # Exact check for rows * peak > 2**1000 without float64 overflow.
-        if prod_exp > 1001 or (prod_exp == 1001 and m > 0.5):
-            return True
-        return prod_exp + factor_exp > 1023 or (prod_exp + factor_exp == 1023 and m > 0.5)
-
-    def keep_tables_in_range(rows: int, peak: float, curv_peaks: list[float]) -> None:
-        if not math.isfinite(peak) or peak > summed[1]:
-            summed[1] = peak
-        next_rows = int(summed[0]) + rows
-        for c, c_peak in enumerate(curv_peaks):
-            if not math.isfinite(c_peak) or c_peak > channel_peaks[c]:
-                channel_peaks[c] = c_peak
-        if _sum_exceeds_limit(next_rows, summed[1], 0):
-            accumulator.release_tables()
-        elif tables is not None and not tables.empty:
-
-            def _should_release(key: tuple[int, ...], factor_exp: int) -> bool:
-                return _sum_exceeds_limit(next_rows, channel_peaks[key[0]], factor_exp)
-
-            if tables.has_exceeding(_should_release):
-                accumulator.release_tables(_should_release)
-        summed[0] = next_rows
 
     def row_plans(start: int, stop: int):
         if start == 0 and stop == n_observations and not packed:
@@ -1567,58 +1499,16 @@ def assemble_chunked_geometry(
         )
 
     def contract(start: int, stop: int) -> None:
-        filled = stop - start
-        step = filled
-        if joint is not None and stack_in_range(stack[: joint.n_inputs], filled):
+        if joint is not None:
             accumulator.add_joint_rows(start, stop, stack)
-            joint_rows[0] += filled
             return
-        # Channels at the edge of float64's range keep the group routes, in their score layout.
-        block_score = score[:filled] if joint is None else score[:, :filled].T
-        split_pairs: set[tuple[int, int, int]] = set()
-        if (tables is not None and not tables.empty) or filled > chunk_rows:
-            curv_slice = curvature[:, :filled]
-            peak = _channel_peak(block_score, curv_slice)
-            curv_peaks = _curvature_channel_peaks(curv_slice)
-            if tables is not None and not tables.empty:
-                keep_tables_in_range(filled, peak, curv_peaks)
-            if filled > chunk_rows:
-                if _sum_exceeds_limit(filled, peak, 0):
-                    step = chunk_rows
-                elif block_pair_exps:
-                    split_pairs = {
-                        key
-                        for key, p_exp in block_pair_exps.items()
-                        if (tables is None or not tables.keeps(key))
-                        and _sum_exceeds_limit(filled, curv_peaks[key[0]], p_exp)
-                    }
-        if split_pairs:
-            accumulator.add_block(
-                row_plans(start, stop),
-                block_score,
-                curvature[:, :filled],
-                beside=formation_task(start, stop, curvature[:, :filled].T),
-                skip_pairs=frozenset(split_pairs),
-            )
-            ordered_pairs = sorted(split_pairs)
-            for piece in range(start, stop, chunk_rows):
-                end = min(piece + chunk_rows, stop)
-                piece_plans = row_plans(piece, end)
-                rows = slice(piece - start, end - start)
-                for key in ordered_pairs:
-                    accumulator.add_pair_block(piece_plans, key, curvature[key[0], rows])
-            return
-        for piece in range(start, stop, step):
-            end = min(piece + step, stop)
-            plans = row_plans(piece, end)
-            rows = slice(piece - start, end - start)
-            # One add per contracted piece, over its contiguous channel rows.
-            accumulator.add_block(
-                plans,
-                block_score[rows],
-                curvature[:, rows],
-                beside=formation_task(piece, end, curvature[:, rows].T),
-            )
+        rows = slice(0, stop - start)
+        accumulator.add_block(
+            row_plans(start, stop),
+            score[rows],
+            curvature[:, rows],
+            beside=formation_task(start, stop, curvature[:, rows].T),
+        )
 
     iterator = iter_likelihood_chunks(
         family,
@@ -1638,12 +1528,6 @@ def assemble_chunked_geometry(
         for chunk in iterator:
             length = len(chunk.score_eta)
             if per_chunk:
-                if tables is not None and not tables.empty:
-                    keep_tables_in_range(
-                        length,
-                        _channel_peak(chunk.score_eta, chunk.curvature_packed),
-                        _curvature_channel_peaks(chunk.curvature_packed.T),
-                    )
                 accumulator.add_block(
                     row_plans(position, position + length),
                     chunk.score_eta,
@@ -1699,8 +1583,6 @@ def _joint_moments(
         rows = slice(start, min(start + joint.block_rows, n_rows))
         stack = np.zeros((joint.stack_rows, rows.stop - start))
         place(joint, stack, rows)
-        if not stack_in_range(stack[: joint.n_inputs], rows.stop - start):
-            return None
         accumulator.add_joint_rows(start, rows.stop, stack)
     tables = accumulator.joint_tables
     assert tables is not None
@@ -1727,14 +1609,10 @@ def joint_least_squares(
 def joint_curvature(
     layout: StackedLayout, channels: NDArray, levels: tuple[slice, ...], pass_factors
 ) -> Arrow | None:
-    """``X' W X`` for the rows' packed ``channels``, an arrow; None where the tables do not take them.
-
-    A weight below the tables' range (:func:`stack_in_range`) is nothing beside a curvature's.
-    """
+    """``X' W X`` for the rows' packed ``channels``, an arrow; None where the tables do not take them."""
 
     def place(joint, stack, rows) -> None:
-        own = channels[:, rows]
-        stack[: joint.n_channels] = np.where(np.abs(own) < 2.0**-128, 0.0, own)
+        stack[: joint.n_channels] = channels[:, rows]
 
     nothing = ArrowSum(layout.n_coefficients, levels).arrow()
     geometry = _joint_moments(layout, channels.shape[1], place, nothing, pass_factors)

@@ -12,75 +12,15 @@ from ._group_matrix_kernels import (
     _cell_csr,
     _cell_csr_matches,
     _disc_disc_2d_hist,
-    _exact_ssp_moments,
-    _float64_operand_exponent_bounds,
     _fused_2d_bincount_2,
     _fused_bincount_2,
     _indexed_row_dot,
     _native,
-    _scan_form,
-    _ssp_gram_needs_exact,
-    _tensor_operand_in_reassociation_range,
 )
 from ._row_lookup import build_row_lookup
 
 if TYPE_CHECKING:
     from ..types import TensorRawChannels
-
-
-def _range_shift(weights: NDArray) -> int | None:
-    """``k`` with every nonzero of ``2**k * weights`` in ``[2**-128, 2**128]``, or ``None``.
-
-    That range is what the exact-moment gate (``_ssp_gram_needs_exact``)
-    admits; a finite float64 vector spanning at most 255 binades gets there by
-    a power of two.
-    """
-    weights = np.asarray(weights)
-    # The type, not dtype equality: longdouble compares equal to float64 where
-    # it is binary64 (macOS ARM64, Windows) and must keep the exact route.
-    if weights.dtype.type is not np.float64 or weights.ndim != 1:
-        return None
-    low, high = _float64_operand_exponent_bounds(_scan_form(weights.reshape(-1, 1)))
-    if high - low > 255:
-        return None
-    return -((low + high) // 2)
-
-
-def _shifted_moments(compute, factors: tuple, weights: tuple, owners: tuple) -> tuple | None:
-    """The ordinary route's moments of out-of-range weights, at a power-of-two shift.
-
-    Each moment is linear in one weight vector (``owners[i]`` indexes it),
-    so the ordinary route runs on ``w' = 2**k w`` and returns ``2**-k`` times
-    its result. Inside the gate's range nothing underflows, so bin sums of
-    ``n`` rows and a length-``m`` contraction give the route's usual bound
-    ``|M^ - M(w)| <= gamma_{n+m} |S|'(|S| o |w|_b)`` (Higham 2002, eq. 3.5);
-    both power-of-two shifts are exact, the back-shift checked to round-trip.
-    ``None`` when the factors fail the gate or the weights' span cannot be
-    placed; the caller then keeps the exact route.
-    """
-    # Uncertified factors only: a support the execution plan certified
-    # arrives as ``factors=()``, admitted by the plan's own dtype test.
-    if any(np.asarray(factor).dtype.type is not np.float64 for factor in factors):
-        return None
-    # The shift places every weight inside the gate, so only the factors can fail it.
-    if factors and _ssp_gram_needs_exact(*factors):
-        return None
-    shifts: list[int] = []
-    for vector in weights:
-        shift = _range_shift(vector)
-        if shift is None:
-            return None
-        shifts.append(shift)
-    shifted = tuple(np.ldexp(vector, shift) for vector, shift in zip(weights, shifts, strict=True))
-    moments = compute(*shifted)
-    back = []
-    with np.errstate(over="ignore", under="ignore"):
-        for moment, owner in zip(moments, owners, strict=True):
-            restored = np.ldexp(moment, -shifts[owner])
-            if not np.array_equal(np.ldexp(restored, shifts[owner]), moment):
-                return None
-            back.append(restored)
-    return tuple(back)
 
 
 class DiscretizedSSPGroupMatrix:
@@ -141,29 +81,8 @@ class DiscretizedSSPGroupMatrix:
         W: NDArray,
         *,
         _support: NDArray | None = None,
-        _support_factors_in_range: bool = False,
     ) -> NDArray:
-        # Project before accumulation: raw moments can cancel after R_inv. Only
-        # the execution layer's same-call float64 check may certify factors.
-        factors = () if _support_factors_in_range else (self.B_unique, self.R_inv)
-        if _ssp_gram_needs_exact(*factors, W):
-            # Weights alone out of range take the ordinary route at a
-            # power-of-two shift (``_shifted_moments``).
-            shifted = _shifted_moments(
-                lambda w: (
-                    self.gram(
-                        w,
-                        _support=_support,
-                        _support_factors_in_range=_support_factors_in_range,
-                    ),
-                ),
-                factors,
-                (W,),
-                (0,),
-            )
-            if shifted is not None:
-                return shifted[0]
-            return _exact_ssp_moments(self.B_unique, self.R_inv, W, bin_indices=self.bin_idx)[0]
+        # Project before accumulation: raw moments can cancel after R_inv.
         W_agg = np.bincount(self.bin_idx, weights=W, minlength=self.n_bins)
         if self.B_unique.dtype != np.float64 or self.R_inv.dtype != np.float64:
             # Weighting promotes integer/float32 inputs before projection in
@@ -179,34 +98,13 @@ class DiscretizedSSPGroupMatrix:
         Wz: NDArray,
         *,
         _support: NDArray | None = None,
-        _support_factors_in_range: bool = False,
         _bin_sums: NDArray | None = None,
     ) -> tuple[NDArray, NDArray, NDArray]:
-        """Compute gram(W), rmatvec(W), rmatvec(Wz) with shared bincount.
+        """Compute ``gram(W)``, ``rmatvec(W)`` and ``rmatvec(Wz)`` with a shared bincount.
 
-        Returns (gram, XtW, XtWz). Only the execution layer may certify the
-        factors; weights and RHS keep their own checks. A batched caller whose
-        ``Wz`` is ``W`` passes W's bin sums as ``_bin_sums``.
+        Returns ``(gram, XtW, XtWz)``. A batched caller whose ``Wz`` is ``W`` passes
+        ``W``'s bin sums as ``_bin_sums``.
         """
-        factors = () if _support_factors_in_range else (self.B_unique, self.R_inv)
-        if _ssp_gram_needs_exact(*factors, W, Wz):
-            shifted = _shifted_moments(
-                lambda w, wz: self.gram_rmatvec(
-                    w,
-                    wz,
-                    _support=_support,
-                    _support_factors_in_range=_support_factors_in_range,
-                ),
-                factors,
-                (W, Wz),
-                (0, 0, 1),
-            )
-            if shifted is not None:
-                return shifted[0], shifted[1], shifted[2]
-            gram, xtw, xtwz = _exact_ssp_moments(
-                self.B_unique, self.R_inv, W, Wz, bin_indices=self.bin_idx
-            )
-            return gram, cast(NDArray, xtw), cast(NDArray, xtwz)
         if _bin_sums is None:
             W_agg, Wz_agg = _fused_bincount_2(
                 _native(self.bin_idx), _native(W), _native(Wz), self.n_bins
@@ -627,17 +525,7 @@ class DiscretizedTensorGroupMatrix(DiscretizedSSPGroupMatrix):
         # Forming B2's outer product before weighting changes integer/float32
         # promotion, so only float64 operands reassociate.
         float64_inputs = B1.dtype == B2.dtype == w_grid.dtype == np.float64
-        # Five factors make each raw Gram term: nonzeros within 2**(+/-128)
-        # cannot overflow even through two 2**63-term sums (640 + 126 < 1024).
-        # Operands outside that range keep the weighting-first order.
-        reassociate = (
-            float64_inputs
-            and outer_cells + min(left_cells, right_cells) <= old_cells
-            and _tensor_operand_in_reassociation_range(_scan_form(B1))
-            and _tensor_operand_in_reassociation_range(_scan_form(B2))
-            and _tensor_operand_in_reassociation_range(_scan_form(w_grid))
-        )
-        if reassociate:
+        if float64_inputs and outer_cells + min(left_cells, right_cells) <= old_cells:
             # Marginal tables can be mutable aliases: recompute, never cache.
             B2_outer = (B2[:, :, None] * B2[:, None, :]).reshape(n2, K2 * K2)
             if right_cells <= left_cells:
@@ -694,13 +582,7 @@ class DiscretizedTensorGroupMatrix(DiscretizedSSPGroupMatrix):
         K1, K2 = B1.shape[1], B2.shape[1]
         u = (self.R_inv @ v).reshape(K1, K2)
         B1u = B1 @ u  # (n_bins1, K2)
-        # The fused kernel sums sequentially, so its range differs from NumPy's
-        # pairwise sum; extreme operands keep NumPy's.
-        if (
-            B1u.dtype == B2.dtype == np.float64
-            and _tensor_operand_in_reassociation_range(_scan_form(B1u))
-            and _tensor_operand_in_reassociation_range(_scan_form(B2))
-        ):
+        if B1u.dtype == B2.dtype == np.float64:
             return _indexed_row_dot(B1u, B2, self.idx1, self.idx2)
         return np.sum(B1u[self.idx1] * B2[self.idx2], axis=1)
 

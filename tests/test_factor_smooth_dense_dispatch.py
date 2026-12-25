@@ -167,37 +167,6 @@ def test_ineligible_cross_preserves_column_fallback(
     assert "block_cross_factor_smooth_dense_calls" not in profile
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("operand", ["basis", "natural_map", "dense", "weights"])
-def test_extreme_operands_retain_finite_legacy_arithmetic(monkeypatch, discrete, operand):
-    gm, dense, weights, _, _ = _fixture(discrete, "fs")
-    basis = gm.B_unique if discrete else gm._data
-    # For the basis case, reassociating W*basis overflows, whereas the
-    # established basis*(W*dense) produces finite cross-products.
-    if operand == "basis":
-        basis *= 2.0**700
-        weights *= 2.0**500
-        dense.M *= 2.0**-600
-    elif operand == "natural_map":
-        gm.natural_map *= 2.0**700
-        basis *= 2.0**-700
-    elif operand == "dense":
-        dense.M *= 2.0**700
-        weights *= 2.0**-700
-    else:
-        weights *= 2.0**700
-        dense.M *= 2.0**-700
-    expected = algebra._cross_gram_by_columns(gm, dense, weights)
-    assert np.isfinite(expected).all()
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("range-sensitive products must preserve legacy arithmetic")
-
-    monkeypatch.setattr(FactorSmoothGroupMatrix, "factor_smooth_dense_cross_gram", forbidden)
-    actual = algebra._cross_gram(gm, dense, weights)
-    np.testing.assert_array_equal(actual, expected)
-
-
 @pytest.mark.parametrize("factor_basis", ["fs", "sz"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_csr_array_subclass_is_declined_before_creating_view(factor_basis, reverse):

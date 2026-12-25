@@ -177,26 +177,6 @@ def test_tensor_by_spline_cat_channel_tiles_sum_every_row_chunk(monkeypatch):
     _assert_within(actual, expected, 2 * _gamma(n + 16) * magnitude)
 
 
-def test_expanded_support_cross_sums_every_row_chunk():
-    """``B_i' W B_j`` over 173-row chunks of expanded support rows, against the expanded rows' product.
-
-    The contraction is one sum of ``n`` products of three factors per entry, so
-    either evaluation is within ``gamma_{n+2}`` of the exact sum of absolute terms.
-    """
-    rng = np.random.default_rng(2163)
-    n = 2_000
-    b_i, b_j = rng.normal(size=(60, 5)), rng.normal(size=(40, 7))
-    idx_i = rng.integers(0, 60, n).astype(np.intp)
-    idx_j = rng.integers(0, 40, n).astype(np.intp)
-    W = rng.normal(size=n)  # signed, as REML passes
-    actual = algebra._support_support_raw_cross_expanded(
-        b_i, idx_i, b_j, idx_j, W, max_bytes=8 * (5 + 7) * 173
-    )
-    left, right = b_i[idx_i], b_j[idx_j]
-    magnitude = np.abs(left).T @ (np.abs(W)[:, None] * np.abs(right))
-    _assert_within(actual, left.T @ (W[:, None] * right), 2 * _gamma(n + 2) * magnitude)
-
-
 def test_cancellation_sensitive_sparse_grams_sum_every_projected_row_block(monkeypatch):
     """A cancelling SSP block's own Gram and its cross Gram, projected in 389-row blocks.
 

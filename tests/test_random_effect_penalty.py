@@ -63,7 +63,9 @@ def test_dense_oracle_fills_random_effect_penalty_diagonal_without_identity_matr
     np.testing.assert_array_equal(penalty, np.diag([2.0, 2.0, 2.0]))
 
 
-def test_identity_penalty_helpers_use_vector_and_diagonal_algebra():
+@pytest.mark.pins_behaviour
+def test_identity_penalty_helpers_use_vector_algebra():
+    """Pins the quadratic form, matrix-vector product and weighted total of an identity penalty."""
     gm = RandomEffectGroupMatrix(np.array([0, 1, 2, 1], dtype=np.intp), n_levels=3)
     group = GroupSlice(name="broker", start=0, end=3)
     component = build_penalty_components(
@@ -71,13 +73,6 @@ def test_identity_penalty_helpers_use_vector_and_diagonal_algebra():
         collect_reml_groups([group], [gm]),
     )[0]
     beta = np.array([0.5, -0.25, 1.0])
-    inverse_block = np.array(
-        [
-            [0.4, 0.01, -0.02],
-            [0.01, 0.3, 0.03],
-            [-0.02, 0.03, 0.2],
-        ]
-    )
 
     assert penalty_algebra.penalty_component_quadratic(component, beta) == pytest.approx(
         beta @ beta
@@ -86,12 +81,6 @@ def test_identity_penalty_helpers_use_vector_and_diagonal_algebra():
         penalty_algebra.penalty_component_matvec(component, beta),
         beta,
     )
-    assert penalty_algebra.penalty_component_trace(component, inverse_block) == pytest.approx(
-        np.trace(inverse_block)
-    )
-    assert penalty_algebra.penalty_component_trace(
-        component, np.diag(inverse_block)
-    ) == pytest.approx(np.trace(inverse_block))
     assert penalty_algebra.total_penalty_quadratic(
         beta,
         {"broker": 2.0},

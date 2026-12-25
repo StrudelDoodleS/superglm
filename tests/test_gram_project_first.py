@@ -8,14 +8,15 @@ import pandas as pd
 import pytest
 import scipy.linalg
 
-from superglm import Spline, SuperGLM
+from superglm import Categorical, Spline, SuperGLM
 from superglm._group_matrix._group_matrix_algebra import _cross_gram_tensor_own_margin
 from superglm._group_matrix._group_matrix_centered import _TensorGridCache
 from superglm._group_matrix._group_matrix_execution import MatrixExecutionPlan
+from superglm._roundoff import gamma
 from superglm.group_matrix import DenseGroupMatrix, DiscretizedSSPGroupMatrix
 from superglm.solvers import rank
 from superglm.solvers.centered_system import build_centered_system
-from tests._exact_reference import exact_matmul, two_product, two_sum
+from tests._exact_reference import exact_matmul, exact_weighted_gram, two_product, two_sum
 
 
 @pytest.mark.parametrize("dtype", [np.int64, np.float32])
@@ -51,25 +52,6 @@ def test_non_float64_supports_retain_weight_promoted_moments(dtype, signed):
             np.testing.assert_allclose(
                 moments.xt_rhs[0], rhs[0] * np.array([x, 1]), rtol=8 * np.finfo(float).eps, atol=0
             )
-
-
-@pytest.mark.parametrize("fused", [False, True])
-@pytest.mark.parametrize("signed", [False, True])
-def test_exceptional_moments_defer_projection_until_the_exact_range_guard(fused, signed):
-    large = np.ldexp(1.0, 600)
-    group = DiscretizedSSPGroupMatrix(
-        np.array([[large, large, 1.0]]), np.array([[large], [-large], [1.0]]), np.zeros(1, int)
-    )
-    plan = MatrixExecutionPlan((group,), n=1)
-    weights = np.array([-1.0 if signed else 1.0])
-    with np.errstate(over="raise", invalid="raise"):
-        moments = plan.moments(
-            weights, rhs=(weights,) if fused else (), include_xtw=fused, signed=signed
-        )
-    np.testing.assert_array_equal(moments.gram, weights[:, None])
-    if fused:
-        np.testing.assert_array_equal(moments.xtw, weights)
-        np.testing.assert_array_equal(moments.xt_rhs[0], weights)
 
 
 def _year_frame(width=4e-5, side=1.0):
@@ -148,6 +130,34 @@ def test_whole_year_gram_resolves_cross_blocks_and_null_subspace(discrete, pairs
     angles = scipy.linalg.subspace_angles(vectors[:, :cutoff], actual_vectors[:, :cutoff])
     assert np.sin(angles).max(initial=0) <= 4 * bar / gap
     assert np.linalg.norm(actual_eq @ vectors[:, :cutoff], 2) <= 4 * bar
+
+
+@pytest.mark.pins_behaviour
+def test_a_year_columns_cross_with_each_level_rounds_at_its_projected_supports():
+    """Pins the accuracy of a binned year spline's cross blocks with ``group`` and ``year:group`` levels.
+
+    Each entry stays within ``gamma_(n + 512) |X_i|' W |X_j|`` of the exact product of the
+    represented rows; mapping ``B_i' H B_j`` by both ``R`` factors after summing breaks the bound.
+    """
+    frame, rng = _year_frame()
+    frame["group"] = rng.choice(list("abc"), len(frame))
+    model = SuperGLM(
+        family="gaussian",
+        features={"year": Spline(kind="ps", k=10), "group": Categorical()},
+        discrete=True,
+        n_bins=256,
+        selection_penalty=None,
+        interactions=[("year", "group")],
+    )
+    model._build_design_matrix(frame, rng.normal(size=len(frame)), np.ones(len(frame)), None)
+    dm = model._dm
+    weights = rng.uniform(0.5, 1.5, dm.n)
+    gram = dm.execution_plan.moments(weights).gram
+    design = np.hstack([group.toarray() for group in dm.group_matrices])
+    exact = exact_weighted_gram(design, design, weights)
+    magnitude = abs(design).T @ (weights[:, None] * abs(design))
+    crosses = np.s_[: dm.group_matrices[0].shape[1], dm.group_matrices[0].shape[1] :]
+    assert np.all(abs(gram - exact)[crosses] <= gamma(dm.n + 2 * 256) * magnitude[crosses])
 
 
 @pytest.mark.parametrize("width", [1e-3, 1e-5, 1e-7])

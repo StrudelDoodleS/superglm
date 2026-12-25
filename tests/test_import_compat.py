@@ -1430,9 +1430,6 @@ _FIRST_USE: dict[str, str] = {
     _STRUCTURED + "leaf_kernels._sparse_rows": (
         "a RandomEffect leaf pass whose border has a row its tables cannot code: none in the census"
     ),
-    _GROUP + "_operand_exponent_bounds": (
-        "the non-float64 scan: fits pass float64 operands to _float64_operand_exponent_bounds"
-    ),
     **dict.fromkeys(
         (
             _GROUP + "_dense_small_weighted_moments",
@@ -1487,7 +1484,6 @@ import json
 
 import numpy as np
 import superglm
-from superglm._group_matrix import _group_matrix_algebra as group_algebra
 from superglm._group_matrix import _group_matrix_kernels as group_kernels
 from superglm._group_matrix import _group_matrix_support as support_scans
 from superglm.features import interaction
@@ -1537,21 +1533,6 @@ for diagonal, expected in (([0.0, 0.0, 0.0], 0.0), ([0.0, 2.0, 0.0], 4.0), ([0.0
     entries = _penalty_entries(penalty)
     for coefficients in (np.array([1.0, 2.0, 3.0]), readonly(np.array([1.0, 2.0, 3.0]))[0]):
         assert _half_penalty_quadratic(penalty, coefficients, entries) == expected
-
-# Every layout a caller holds reaches the range scans through ``_native``, as
-# their call sites pass it: C, Fortran and strided, writable or read-only.
-for values in (
-    np.ones((3, 4)),
-    np.asfortranarray(np.ones((3, 4))),
-    np.ones((6, 4))[::2, ::2],
-    np.ones((3, 4))[::-1],
-    np.ones(9)[::2, None],
-):
-    for operand in (values, *readonly(values.copy() if values.flags.owndata else values.view())):
-        assert group_kernels._tensor_operand_in_reassociation_range(
-            group_kernels._scan_form(operand)
-        )
-        assert group_algebra._operand_exponent_bounds(operand) == (0, 1)
 
 # A weight kernel's call site hands it a read-only C operand (``_native``),
 # whatever the caller holds: SuperGLM's weights, SuperLSS's read-only channel

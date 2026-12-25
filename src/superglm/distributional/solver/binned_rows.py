@@ -38,7 +38,6 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSplineCategoricalGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm._group_matrix._group_matrix_kernels import _ssp_gram_needs_exact
 from superglm._group_matrix._lookup_tables import (
     CROSS_ACCUMULATE,
     CROSS_BLOCK_ROWS,
@@ -260,7 +259,6 @@ class BinnedRows:
         "_cross_groups_plan",
         "_cross_packed",
         "_crosses_plan",
-        "_exact_tables",
         "_leverage_plan",
         "_partitions",
         "_terms",
@@ -284,7 +282,6 @@ class BinnedRows:
         self.layout = layout
         self._codes: NDArray[np.int32] | None = None
         self._partitions: list[_Partition] | None = None
-        self._exact_tables: bool | None = None
         self._cross_packed: tuple | None = None
         self._cross_bound: tuple[int, int] | None = None
         self._cross_groups_plan: tuple[list[_CrossGroup], int] | None = None
@@ -545,10 +542,8 @@ class BinnedRows:
         than rows or both sides are one-hot, else the narrower support's rows, or a dense
         term's, accumulated by the other side's (their Algorithms 1-3). Each pair's sums take the
         rows in row order and its block is its own, so the bits depend neither on the workers nor
-        on which job sweeps it. None for weights or tables outside the range the group route reads
-        without its exact arithmetic (``_ssp_gram_needs_exact`` on the weights, tables and
-        the factors ``B``, ``R`` the tables round; no route reads dense values exactly), or
-        index or scratch past a quarter of ``max_memory``.
+        on which job sweeps it. Returns ``None`` when the index and scratch exceed a quarter
+        of ``max_memory``, or when any product is non-finite.
         """
         section = self.cross_jobs(first, eta, slices, width)
         if section is None:
@@ -567,7 +562,7 @@ class BinnedRows:
         every row's; the caller runs the jobs on the fit's crew.
         """
         terms = self._flat_terms()
-        if not self._index_fits() or self._tables_need_exact():
+        if not self._index_fits():
             return None
         n_sets = eta.shape[2]
         # A job holds its groups' tables, and one member's relabelled copy or sums at a time. The
@@ -580,13 +575,12 @@ class BinnedRows:
         codes = self._index()
         batches, *packed = self._cross_packing(slices)
         out = np.zeros((n_sets, width, width), dtype=np.float64)
-        plain = [True] * len(batches)
 
         def sweep(at: int) -> None:
-            plain[at] = _cross_job(*batches[at], codes, *packed, first, eta, out)
+            _cross_job(*batches[at], codes, *packed, first, eta, out)
 
         def finish() -> NDArray | None:
-            return 0.5 * (out + np.transpose(out, (0, 2, 1))) if all(plain) else None
+            return 0.5 * (out + np.transpose(out, (0, 2, 1))) if np.isfinite(out).all() else None
 
         jobs = [partial(sweep, at) for at in range(len(batches))]
         return jobs, finish, 16 * cells * n_sets
@@ -711,23 +705,6 @@ class BinnedRows:
             batches[-1].append(g)
             cells += own
         return batches
-
-    def _tables_need_exact(self) -> bool:
-        """Whether a table, or a factor ``B``, ``R`` it rounds, is outside the range the group
-        route reads without its exact arithmetic (``_ssp_gram_needs_exact``).
-
-        The tables are rounded products: the range is read on the factors they come from, as
-        the group route reads it. Owner: this reader; the factors are the layout's fixed bases.
-        """
-        if self._exact_tables is None:
-            operands = []
-            for _, term in self._flat_terms():
-                if term.groups and not (term.one_hot or term.dense):
-                    operands.append(term.table)
-                    for group in term.groups:
-                        operands += [group.B_unique, group.R_inv]
-            self._exact_tables = bool(operands) and _ssp_gram_needs_exact(*operands)
-        return self._exact_tables
 
     def _cross_pairs(self) -> tuple[list[tuple[int, int, int, int, int]], int]:
         """Each term pair's ``(t, u, form, x, y)`` for :meth:`crosses`, and the most cells one holds.

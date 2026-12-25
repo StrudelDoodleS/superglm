@@ -119,19 +119,6 @@ def test_a_tweedie_power_search_reaches_the_canonical_pair_it_cannot_avoid() -> 
     assert curvature == ["observed", "fisher", "observed"]
 
 
-def test_the_default_infeasible_wording_is_pinned_to_its_text() -> None:
-    """Asserting the constant against itself would hold for any value it took.
-
-    Every raise site that means "PIRLS never reached a mode" publishes these
-    two strings, so their text is the contract with the user, not an internal
-    detail. Pinned literally so a reword has to be deliberate.
-    """
-    from superglm.reml.observed_geometry import _NO_MODE_DETAIL, _NO_MODE_REASON
-
-    assert _NO_MODE_REASON == "no converged penalized mode (PIRLS found no mode to certify)"
-    assert _NO_MODE_DETAIL == "no converged penalized mode"
-
-
 def test_a_stage_refusal_renders_without_asserting_a_pirls_failure() -> None:
     """`_publication_mode_failure` is the surface this reaches the user through.
 

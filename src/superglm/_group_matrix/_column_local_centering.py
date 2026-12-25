@@ -15,7 +15,7 @@ from ._group_matrix_centered import (
     _raw_centering_admitted,
     _reads_as_float64,
 )
-from ._group_matrix_kernels import _fused_bincount_2, _native, _ssp_gram_needs_exact
+from ._group_matrix_kernels import _fused_bincount_2, _native
 
 # Support rows anchored at a time: bounds the (rows, raw width) transient.
 _SUPPORT_CHUNK_BYTES = 8 << 20
@@ -70,13 +70,12 @@ def _admitted_readers(group_matrices, supports) -> list | None:
     """How the repair reads each group's admitted columns, so it multiplies their values alone.
 
     A categorical, SCOP, sparse or dense group: ``None`` (its ``rmatvec`` multiplies
-    its values alone).  A discretized SSP group or spline-by-category level:
+    its values alone).  A discretised SSP group or spline-by-category level:
     ``(support, codes, rows)``, its support projected before any product, because
     ``rmatvec`` would sum ``B_unique`` first and multiply the sum's rounding by a
     projection that cancels.  ``support`` is the projection the rejected build
     formed (``supports``), else ``None`` for ``_admitted_products`` to form from
-    float64 factors in the range in which the raw Gram projects
-    (``_ssp_gram_needs_exact``).  ``None`` overall for any other group or factors.
+    float64 factors.  ``None`` overall for any other group or factors.
     """
     from superglm.group_matrix import (
         CategoricalGroupMatrix,
@@ -102,11 +101,7 @@ def _admitted_readers(group_matrices, supports) -> list | None:
         if not isinstance(gm, projected):
             return None
         support = None if supports is None else supports.get(gm)
-        if support is None and (
-            gm.B_unique.dtype != np.float64
-            or gm.R_inv.dtype != np.float64
-            or _ssp_gram_needs_exact(gm.B_unique, gm.R_inv)
-        ):
+        if support is None and (gm.B_unique.dtype != np.float64 or gm.R_inv.dtype != np.float64):
             return None
         level = isinstance(gm, DiscretizedSplineCategoricalGroupMatrix)
         codes, rows = (gm.bin_idx_level, gm.row_idx) if level else (gm.bin_idx, None)

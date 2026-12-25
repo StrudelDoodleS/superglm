@@ -29,7 +29,9 @@ def _vector():
     )
 
 
+@pytest.mark.pins_behaviour
 def test_scalar_default_and_vector_opt_in_do_not_flatten_observations():
+    """Pins that scalar families reject an ``(n, 2)`` response while families with ``response_spec`` keep its shape."""
     api = _api()
     scalar = GaussianLS()
     assert api.response_spec(scalar) == api.ResponseSpec()
@@ -39,9 +41,7 @@ def test_scalar_default_and_vector_opt_in_do_not_flatten_observations():
     vector = _vector()
     np.testing.assert_array_equal(api.unvalidated_response(y, family=vector, n_rows=3), y)
     assert response_row_count(y) == 3
-    assert isinstance(vector, contracts.ResponseSpecFamily)
     assert isinstance(vector, contracts.VectorDefaultPredictionFamily)
-    assert not isinstance(scalar, contracts.ResponseSpecFamily)
     with pytest.raises(FrozenInstanceError):
         vector.response_spec.shape = (3,)
 

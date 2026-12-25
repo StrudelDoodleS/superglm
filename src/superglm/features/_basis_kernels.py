@@ -45,8 +45,7 @@ KERNEL_MIN_ROWS = 8192
 #: same either way at 16 rows and more with the loop beyond.
 SCALAR_MAX_ROWS = 16
 #: A B-spline value smaller than this is dropped: it is what rounding leaves of a zero where a
-#: point meets a knot. A row sums to one, so it adds nothing, but the fast moment kernels read
-#: no smaller value (``_ssp_gram_needs_exact``) and one would send the whole fit to slow ones.
+#: point meets a knot. A row sums to one, so it adds nothing.
 SMALLEST_VALUE = 2.0**-128
 
 

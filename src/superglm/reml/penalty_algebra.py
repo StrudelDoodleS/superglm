@@ -43,7 +43,6 @@ from superglm.group_matrix import (
 )
 from superglm.reml.result import PenaltyCache
 from superglm.solvers.hessian_factor import (
-    _component_trace_with_omega,
     _expanded_component_omega,
     _repeated_penalty_geometry,
     _sum_to_zero_penalty_geometry,
@@ -1394,25 +1393,6 @@ def penalty_component_magnitude_matvec(
         repeat_count, block_width = _repeated_penalty_geometry(component)
         return (magnitude.reshape(repeat_count, block_width) @ omega.T).ravel()
     return omega @ magnitude
-
-
-def penalty_component_trace(
-    component: PenaltyComponent,
-    inverse_block_or_diagonal: NDArray,
-    group_matrix: GroupMatrix | None = None,
-) -> float:
-    """Return ``trace(H^-1_jj Omega)`` from a selected block or identity diagonal."""
-    inverse = np.asarray(inverse_block_or_diagonal, dtype=np.float64)
-    if component.penalty_kind == "identity":
-        if inverse.ndim == 1:
-            return float(np.sum(inverse))
-        if inverse.ndim == 2:
-            return float(np.trace(inverse))
-        raise ValueError("Identity penalty trace requires an inverse diagonal or square block.")
-    width = component.group_sl.stop - component.group_sl.start
-    omega = _penalty_component_omega_ssp(component, group_matrix)
-    assert omega is not None  # identity components were handled above
-    return _component_trace_with_omega(component, inverse, omega, width)
 
 
 def total_penalty_quadratic(

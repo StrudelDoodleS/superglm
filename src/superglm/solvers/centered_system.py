@@ -26,7 +26,6 @@ from superglm._group_matrix._group_matrix_centered import (
 from superglm._group_matrix._group_matrix_core import ONE_HOT_CODE_TYPES
 from superglm._group_matrix._group_matrix_kernels import (
     _native,
-    _ssp_gram_needs_exact,
     _weighted_bincount_2d,
 )
 from superglm._group_matrix._lookup_tables import table_centred_system, table_gram_plan
@@ -1613,11 +1612,8 @@ def _bounded_transpose_products(
     summed = []
     for gm in dm.group_matrices:
         if type(gm) in supports and gm not in formed:
-            in_range = (
-                gm.B_unique.dtype == gm.R_inv.dtype == np.float64
-                and not _ssp_gram_needs_exact(gm.B_unique, gm.R_inv)
-            )
-            formed[gm] = gm.B_unique @ gm.R_inv if in_range else None
+            is_float64 = gm.B_unique.dtype == gm.R_inv.dtype == np.float64
+            formed[gm] = gm.B_unique @ gm.R_inv if is_float64 else None
         summed.append(
             formed[gm] is not None
             if type(gm) in supports
