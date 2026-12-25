@@ -423,7 +423,11 @@ def test_free_levels_of_a_legacy_guard_compare_on_the_rows_both_fits_read(monkey
         np.testing.assert_array_equal(found[2].gap_var, found[0].gap_var)
 
 
+@pytest.mark.pins_behaviour
 def test_fitting_on_a_polars_frame_writes_a_guard_that_round_trips() -> None:
+    """Pins that a saved and loaded Polars fit recognises training rows and reports random effects
+    without warning. Groups differ on purpose; zero spread warns on its own.
+    """
     rng = np.random.default_rng(3)
     X = pl.DataFrame({"group": ["a", "b", "c"] * 20})
     y = rng.normal(size=60) + np.tile([0.0, 1.0, 2.0], 20)
