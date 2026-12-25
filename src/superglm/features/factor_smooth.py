@@ -1860,8 +1860,14 @@ def population_intercept(
     active ``sz`` population-curve interactions in ``blocks``, returning zeros if
     none applies.
     """
+    from superglm.features.categorical import Categorical
+    from superglm.features.ordered_categorical import OrderedCategorical
+    from superglm.features.random_effect import RandomEffect
+
     contrast = np.zeros(width)
     for name, spec in specs.items():
+        if isinstance(spec, Categorical | OrderedCategorical | RandomEffect):
+            continue  # Discrete level terms have no curve for an ``sz`` smooth to shift.
         for key, term in population_curve_terms(name, interaction_specs):
             if key in blocks:
                 population = cast(NDArray, term._population_contrast())

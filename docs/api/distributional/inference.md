@@ -32,11 +32,17 @@ else:
     raise FileNotFoundError("superglm.mplstyle: run this page from its own directory")
 ```
 
-{py:meth}`~superglm.SuperLSS.summary` gives one row per intercept and per term
-of every parameter: effective degrees of freedom, smoothing parameter, the
-Wood (2013) statistic with its p-value and, for single-coefficient terms, the
-estimate and standard error; a random effect's statistic is read against its
-effective degrees of freedom, since its levels are shrunk. {py:meth}`~superglm.SuperLSS.term_inference`
+When printed or shown in a notebook, {py:meth}`~superglm.SuperLSS.summary`
+displays a report grouped by parameter: each term's test followed by the
+levels of factors and ordered factors, categorical interaction cells, slopes
+by level and broken-line knots (random effects, curves by level and surfaces
+show their test line only). Underneath, it returns a `DataFrame` of per-term
+and intercept rows (plus rows for special levels, non-categorical `(missing)`
+levels, jumps, kinks and individual curves of a curve-by-level interaction);
+per-level figures appear in the report only, so use
+{py:meth}`~superglm.SuperLSS.term_inference` or
+{py:meth}`~superglm.SuperLSS.term_contributions` to retrieve them as arrays
+or tables. {py:meth}`~superglm.SuperLSS.term_inference`
 sweeps one term of one parameter over its training range with pointwise and
 simultaneous bands, and {py:meth}`~superglm.SuperLSS.term_test` is the test
 that the term is flat; all three read the training frame, so a model restored
@@ -110,15 +116,15 @@ The fit certified its smoothing parameters, so the summary below reads as a
 converged fit rather than a stopping point.
 
 ```{code-cell} ipython3
-model.summary().round(3)
+model.summary()
 ```
 
-One row per intercept and per term of each parameter. The age smooth in
-`location` spends 6.3 effective degrees of freedom of the eight basis
+The display groups terms by parameter; call `model.summary().copy()` to view
+the underlying DataFrame of summary rows. The age
+smooth in `location` spends 6.3 effective degrees of freedom of the eight basis
 functions it was given; the age smooth in `scale` spends 2.1 of six, so the
-standard deviation moves with age far more gently than the location does. Every term's
-Wood statistic is large enough that its p-value rounds to zero at three
-decimal places.
+standard deviation moves with age far more gently than the location does.
+Every term's test prints `p <0.001`.
 
 `term_inference` returns one term of one parameter swept over its training
 range: the centred effect on the link scale, identity here, so log-amount

@@ -295,7 +295,7 @@ year = sg.term("year", sg.Numeric(boundary=(2019, 2025)))
 ### Reading the summary of an interaction rule
 
 `summary()` prints one line under the interaction heading. `SuperLSS` prints
-the same text in its `note` column, level by level and without `qp`:
+the same text under the interaction, level by level and without `qp`:
 
 ```text
   mono=cap(0.8, 1.25) (qp, held: 8 of 714 checkpoints bind, moved it by at most 40.2%)
@@ -504,9 +504,9 @@ parameter.
 - A rule the term itself cannot take warns (`ShapeConstraintIgnoredWarning`)
   and drops from the term and its interactions; an unreachable interaction
   raises `ValueError` as in `SuperGLM`.
-- `summary()` prints the reaching text in the `note` column (without `qp`, and
-  ending `(could not be applied)` on the term and its interactions if the
-  constrained refit could not start). `diagnose()` reports binding checkpoints,
+- `summary()` prints the reaching text under the term (without `qp`, and ending
+  `(could not be applied)` on the term and its interactions if the constrained
+  refit could not start). `diagnose()` reports binding checkpoints,
   the largest combined change and any reaching flat stretch.
 - In the model editor, hand edits of a `SuperLSS` term stay inside its reaching
   rules with the interactions left fixed, refusing edits with no room.

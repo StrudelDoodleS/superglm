@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import textwrap
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -216,6 +217,9 @@ class _CoefRow:
     point: Point | None = None
     # On a linear numeric term's blank-row level: (log_against_average, se_against_average).
     beside_average: tuple[float, float] | None = None
+    # On the first level, cell or slope row of a group: the joint block test drawn above the rows.
+    # Stored as a heading rather than an extra row so downstream row readers do not count it.
+    heading: _CoefRow | None = None
 
 
 @dataclass
@@ -328,6 +332,11 @@ def _rules_text(row: _CoefRow) -> str:
     return text
 
 
+def _level_tests(rows: list[_CoefRow]) -> dict[str, _CoefRow]:
+    """Map each group name to the block-test heading attached to its first row."""
+    return {row.group: row.heading for row in rows if row.heading is not None}
+
+
 def _level_rule_notes(rows: list[_CoefRow], width: int = 0) -> dict[str, list[str]]:
     """The rule line of each term shown as level rows, which have no spline row to carry it.
 
@@ -429,6 +438,9 @@ _GROUP_TEST_KIND_LABELS = {
     "ordered_piecewise": "ordered piecewise",
     "ordered_polynomial": "ordered polynomial",
     "curvature": "curvature",
+    "factor": "factor",
+    "cells": "cells",
+    "slopes": "slopes",
 }
 
 
@@ -474,6 +486,19 @@ def _sig_stars(p: float | None) -> str:
     if p < 0.1:
         return "."
     return ""
+
+
+#: ASCII box-drawing fallback used when the output encoding lacks Unicode box characters.
+_ASCII_BOX = str.maketrans("╔╗╚╝╠╣╟╢═─║╡╞", "++++++++=-|[]")
+
+
+def _printable(text: str) -> bool:
+    """Return whether ``sys.stdout``'s encoding can encode ``text`` without error."""
+    try:
+        text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _format_ascii_number(value: float | None, *, decimals: int, width: int) -> str:
@@ -587,7 +612,8 @@ def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
     params = f"{row.n_params} params"
     if not row.active:
         return _GroupText(kind, f"[{kind}, {params}, inactive]", False, "", "")
-    detail = [f"rank={row.n_params}"]
+    # Level, cell and slope blocks already show each coefficient below, so omit the rank line.
+    detail = [] if kind in ("factor", "cells", "slopes") else [f"rank={row.n_params}"]
     if row.period is not None:
         detail.append(f"period {row.period:g}")
     if row.edf is not None:
@@ -899,7 +925,8 @@ class ModelSummary:
         lines.extend(self._text_body(box))
         lines.append(box.bot())
         lines.extend(self._text_footer(box.W))
-        return "\n".join(lines)
+        text = "\n".join(lines)
+        return text if _printable(text) else text.translate(_ASCII_BOX)
 
     def __repr__(self) -> str:
         return self.__str__()
@@ -908,6 +935,7 @@ class ModelSummary:
         """The coefficient rows, under a separator wherever the group changes."""
         lines: list[str] = []
         level_rules = _level_rule_notes(self._display_rows, box.W - 2)
+        level_tests = _level_tests(self._display_rows)
         prev_group = None
         for row in self._display_rows:
             if row.group and row.group != prev_group:
@@ -918,6 +946,8 @@ class ModelSummary:
                 if row.stretch is not None:
                     wrapped = textwrap.wrap(row.stretch, width=box.W - 2)
                     lines.extend(box.row(f"  {line}") for line in wrapped)
+                if row.group in level_tests:
+                    lines.extend(self._text_row(box, level_tests[row.group]))
             prev_group = row.group
             lines.extend(self._text_row(box, row))
         return lines
@@ -1015,6 +1045,7 @@ class ModelSummary:
     def _html_body(self, page: _HtmlTable) -> list[str]:
         parts: list[str] = []
         level_rules = _level_rule_notes(self._display_rows)
+        level_tests = _level_tests(self._display_rows)
         prev_group = None
         for row in self._display_rows:
             if row.group and row.group != prev_group:
@@ -1022,6 +1053,8 @@ class ModelSummary:
                 parts.extend(page.rule_line(line) for line in level_rules.get(row.group, ()))
                 if row.stretch is not None:
                     parts.append(page.rule_line(row.stretch))
+                if row.group in level_tests:
+                    parts.extend(self._html_row(page, level_tests[row.group]))
             prev_group = row.group
             parts.extend(self._html_row(page, row))
         return parts

@@ -162,20 +162,34 @@ TENTHS = [round(0.1 * i, 1) for i in range(11)]
 ORDERED = OrderedCategorical(order=TENTHS, basis=Spline(k=6))
 
 
+LEVELLED, LEVELLED_IDS = [Categorical(), ORDERED, RandomEffect()], ["factor", "ordered", "random"]
+
+
+def _tenths(main):
+    """Fit ``main`` on ``x`` in tenths beside its ``sz`` smooth."""
+    return _fit("SuperLSS", term("x", main), rows=lambda X: X.round({"x": 1}))
+
+
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize(
-    "main", [Categorical(), ORDERED, RandomEffect()], ids=["factor", "ordered", "random"]
-)
+@pytest.mark.parametrize("main", LEVELLED, ids=LEVELLED_IDS)
 def test_superlss_keeps_the_report_of_a_main_term_with_levels(main) -> None:
-    """Pin that discrete main terms keep their own coefficient tables, tests and intercept beside thin ``sz`` levels."""
-    model = _fit("SuperLSS", term("x", main), rows=lambda X: X.round({"x": 1}))
+    """Pin that discrete main terms keep their own coefficient tables and tests beside thin ``sz`` levels."""
+    model = _tenths(main)
     fitted, table = model._require_fitted(), model.term_inference("mean", "x")
     own = fitted.coefficients[fitted.layout.term_slices["mean:x"]]
     spec = fitted.compiled_predictors[0].compiled.specs["x"]
     rows = spec.transform(np.array(TENTHS)) @ own
     np.testing.assert_allclose(table.effect - table.effect[0], rows - rows[0], atol=1e-12)
     assert model.term_test("mean", "x").p_value < 1e-6
-    assert _intercept(model)[0] == fitted.coefficients[0]
+
+
+@pytest.mark.parametrize("main", LEVELLED, ids=LEVELLED_IDS)
+def test_the_intercept_beside_a_main_term_with_levels_is_the_one_of_its_parts(main) -> None:
+    """Calling ``term_contributions(reference=None)`` beside an ``sz`` smooth on a discrete main term would raise or disagree with the summary intercept."""
+    model, rows = _tenths(main), _book()[0].round({"x": 1}).iloc[:5]
+    parts = model.term_contributions(rows, reference=None)["mean"]
+    np.testing.assert_allclose(parts["Intercept"], _intercept(model)[0], rtol=1e-12)
+    np.testing.assert_allclose(parts.sum(axis=1), model.predict_link(rows)["mean"])
 
 
 def _covariance(model):

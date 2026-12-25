@@ -779,6 +779,7 @@ LOADED = """
     import joblib, json, sys
     import numpy as np
     import pandas as pd
+    sys.stdout.reconfigure(encoding="utf-8")
     loaded = joblib.load(sys.argv[1])
     rows = pd.read_parquet(sys.argv[2])
     found, = loaded.change_points

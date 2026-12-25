@@ -968,7 +968,7 @@ class SpliceSummary:
             lines.append("Weights: prior (unit weights only)")
         lines += ["", self.pieces.to_string()]
         for role, table in self.tables.items():
-            text = table.to_string() if isinstance(table, pd.DataFrame) else str(table)
+            text = table.to_string() if type(table) is pd.DataFrame else str(table)
             lines += ["", f"{role}:", text]
         return "\n".join(lines)
 

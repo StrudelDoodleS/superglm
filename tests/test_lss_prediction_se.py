@@ -405,32 +405,50 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
 def test_a_summary_reads_the_training_rows_once_and_a_block_at_a_time(case, monkeypatch):
     """Interaction summary tests match Wood's test on the full design while streaming rows once.
 
-    If this fails, SuperLSS interaction summaries either report wrong test statistics and
-    p-values, materialise the full training matrix, or re-read rows per interaction.
+    Categorical cells and numeric-by-level slopes use the block Wald test without reading rows;
+    smooth interactions build only their own columns and reuse cached QR factors across calls.
+    If this fails, SuperLSS summaries either report wrong interaction tests, build unnecessary
+    columns, materialise the full training matrix, or re-read rows on repeated calls.
     """
     model = _fit(case, discrete=True)
     fitted, (frame, _) = model._require_fitted(), _frame(500, 1)
     whole = _dense(model, frame)[0][0]
-    laid, original = [], design_module._predictor_rows
+    frame = as_eager_frame(frame)
+    laid, original = [], design_module._interaction_rows
     monkeypatch.setattr(terms_module, "DESIGN_BLOCK_ROWS", 128)
     monkeypatch.setattr(terms_module, "_reference_value", None)
-    monkeypatch.setattr(
-        design_module, "_predictor_rows", lambda *read: (laid.append(read[-1]), original(*read))[1]
-    )
-    table = summary_table(fitted, frame).set_index(["parameter", "term"])
-    assert [rows.stop - rows.start for rows in laid] == [128, 128, 128, 116]
 
+    def lay(predictor, name, left, right):
+        laid.append((name, len(left)))
+        return original(predictor, name, left, right)
+
+    # Guard against full-design builds: calling _predictor_rows would raise TypeError.
+    monkeypatch.setattr(design_module, "_predictor_rows", None)
+    monkeypatch.setattr(design_module, "_interaction_rows", lay)
+    first, second = summary_table(fitted, frame), summary_table(fitted, frame)
+    pd.testing.assert_frame_equal(first, second)
+    table = first.set_index(["parameter", "term"])
     compiled, inference = fitted.compiled_predictors[0].compiled, fitted.inference
+    by_level = (CategoricalInteraction, NumericCategorical)
+    read = [n for n, spec in compiled.interaction_specs.items() if not isinstance(spec, by_level)]
+    assert sorted(laid) == sorted((name, rows) for rows in (128, 128, 128, 116) for name in read)
+    monkeypatch.setattr(terms_module, "_KEPT_FACTOR_SIZE", 0)
+    other = as_eager_frame(_frame(500, 1)[0])
+    pd.testing.assert_frame_equal(first, summary_table(fitted, other))
+    assert not other._row_factors
+
     influence, covariance = np.asarray(inference.influence), np.asarray(inference.covariance)
     for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
         if group.feature_name not in compiled.interaction_specs:
             continue
         at = fitted.layout.term_slices[f"location:{group.name}"]
+        edf = 2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at])
+        whole_rank = isinstance(compiled.interaction_specs[group.feature_name], by_level)
         statistic, p_value, _ = wood_test_smooth(
             np.asarray(fitted.coefficients)[at],
             whole[:, at],
             covariance[at, at],
-            2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at]),
+            round(edf) if whole_rank else edf,
             term_basis=term_test_basis(group, matrix),
         )
         row = table.loc["location", group.name]
@@ -438,21 +456,23 @@ def test_a_summary_reads_the_training_rows_once_and_a_block_at_a_time(case, monk
         np.testing.assert_allclose(row["p_value"], p_value, rtol=1e-8)
 
 
-@pytest.mark.pins_behaviour
 def test_a_summary_read_on_no_rows_answers():
-    """Pin that ``summary(X_train=)`` on a zero-row frame answers for a factor-and-interaction model.
+    """Summarising a model on a zero-row ``X_train`` would error on a smooth interaction or drop a categorical interaction's block test.
 
-    If this fails, summarising a model with only categoricals and their interaction on an
-    empty frame errors instead of reporting statistic 0 and p-value 1 for the interaction.
+    A smooth interaction reports statistic 0 and p-value 1 on empty rows, while a categorical cell
+    interaction needs no rows and keeps the same statistic as with the training frame.
     """
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"g": rng.choice(list("ABC"), 600), "h": rng.choice(["u", "v"], 600)})
+    X = X.assign(r=rng.choice(["s", "t"], 600), x=rng.uniform(0.0, 1.0, 600))
     family = sg.GammaLS()
     g, h = sg.cat("g"), sg.cat("h")
-    model = SuperLSS(family, family.mean(g, h, sg.interaction(g, h)), family.scale())
-    model.fit(X, rng.gamma(3.0, 1.0, 600))
-    row = model.summary(X_train=X.iloc[:0]).set_index("term").loc["g:h"]
-    assert row["statistic"] == 0 and row["p_value"] == 1
+    curves = sg.interaction(FactorSmooth("x", group="r", basis="fs", k=5))
+    model = SuperLSS(family, family.mean(g, h, sg.interaction(g, h), curves), family.scale())
+    model.fit_reml(X, rng.gamma(3.0, 1.0, 600))
+    read, empty = (model.summary(X_train=rows).set_index("term") for rows in (X, X.iloc[:0]))
+    assert empty.loc["x:r:fs", "statistic"] == 0 and empty.loc["x:r:fs", "p_value"] == 1
+    assert empty.loc["g:h", "statistic"] == read.loc["g:h", "statistic"] > 0
 
 
 @pytest.mark.pins_behaviour

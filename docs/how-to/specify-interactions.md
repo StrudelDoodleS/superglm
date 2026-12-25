@@ -433,7 +433,7 @@ interaction so they share one position.
 
 `summary()` prints the stretch under the interaction heading in `SuperGLM`
 (also in `summary().to_dict()["stretches"]` and `term_inference(name).stretch`)
-and in the `note` column in `SuperLSS` (also `term_test(parameter, term).note`
+and under the interaction in `SuperLSS` as well (also `term_test(parameter, term).note`
 and `.to_json()["note"]`):
 
 ```text
@@ -844,8 +844,9 @@ fit's own: `result.intercept` is a different number beside an
 `FactorSmooth(basis="sz")` when some level cannot be estimated on its own —
 too few distinct values, no weight, every response 0, or all positive
 responses at one value — whatever the level's row count. In `SuperLSS`, the
-`(intercept)` row is not the base beside a `Numeric` line or an ordered term;
-use `predict()` for prices.
+intercept stands at the base level of every factor (including ordered
+factors), matching `term_contributions()` and the rating tables, though it is
+not the base beside a `Numeric` line; use `predict()` for prices.
 
 The reported curve carries its standard errors and simultaneous confidence
 band, except in `SuperLSS` when smoothing shrinks the curve to a straight line

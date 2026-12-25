@@ -100,10 +100,23 @@ def _level_priors(fitted: Any, term: Mapping[str, Any]) -> dict[Any, LevelPrior]
 
 
 def _with_directions(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredictor]:
-    """Attach terminal curvature null directions and boundary-only-row directions to each predictor.
+    """Attach terminal curvature null directions and boundary-only-row directions to each predictor."""
+    found = []
+    predictors = with_aliases(fitted, predictors)
+    for predictor, unclaimed in zip(predictors, _unclaimed(fitted, predictors), strict=True):
+        if unclaimed is not None:
+            moved = predictor.moved(unclaimed[0])
+            beside = Directions(moved, *unclaimed, cause="unclaimed")
+            predictor = replace(predictor, directions=(*predictor.directions, beside))
+        found.append(predictor)
+    return found
 
-    Scales terminal penalised curvature nulls (projected from any exact face) by the root
-    curvature diagonal to match the fit's rank decision, then appends ``_unclaimed``.
+
+def with_aliases(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredictor]:
+    """Attach the unidentifiable directions from the fit's rank decision to each predictor.
+
+    Reads no training rows. Scales terminal penalised curvature null directions (projected
+    from any exact face) by the root curvature diagonal to match the fit's rank decision.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
@@ -119,14 +132,11 @@ def _with_directions(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkP
         scale = np.sqrt(np.where(diagonal > 0.0, diagonal, 1.0))
         dual = np.linalg.qr(null * scale[:, None])[0]
     found = []
-    for predictor, unclaimed in zip(predictors, _unclaimed(fitted, predictors), strict=True):
+    for predictor in predictors:
         own, open_ones = predictor.state.coefficient_slice, []
         if dual is not None and np.max(np.abs(dual[own]), initial=0.0) > PREDICTION_TOLERANCE:
             share = dual[own] / scale[own, None]
             open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
-        if unclaimed is not None:
-            moved = predictor.moved(unclaimed[0])
-            open_ones.append(Directions(moved, *unclaimed, cause="unclaimed"))
         found.append(replace(predictor, directions=tuple(open_ones)))
     return found
 

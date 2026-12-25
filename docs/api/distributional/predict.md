@@ -69,7 +69,8 @@ For row-level uncertainty and attribution across every parameter (see
 - When training observations vary beyond the fitted law by more than 1.5 in
   variance, `predict_link(..., se_fit=True)`, `term_contributions(..., se_fit=True)`,
   single-parameter `mean_interval`, and single-parameter `posterior_bounds` warn —
-  and the `(intercept)` row of `summary()` notes — that errors and intervals are
+  and `summary()` notes below the box (and on the `(intercept)` row of its underlying
+  `DataFrame`) — that errors and intervals are
   too narrow over the book as a whole (by about the reported factor; a single level
   can need more or less) and p-values are too small. Other calls (`term_inference`,
   multi-parameter `mean_interval`, quantiles, draws, and rating tables) stay

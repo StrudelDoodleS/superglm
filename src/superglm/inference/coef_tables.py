@@ -489,9 +489,9 @@ class _CoefTable:
             return matrix
         return coefficient_covariance(matrix, self.result, known_scale=self.known_scale)
 
-    def group_block(self, active_group: GroupSlice) -> NDArray:
-        """An active group's coefficient covariance block."""
-        return self.cov_from_aug(augmented_group_block(self.XtWX_inv_aug, active_group))
+    def group_block(self, active_group: GroupSlice, own: NDArray | slice = slice(None)) -> NDArray:
+        """Return an active group's coefficient covariance block, or the sub-block for ``own`` columns."""
+        return self.cov_from_aug(augmented_group_block(self.XtWX_inv_aug, active_group, own))
 
     def coef_stats(self, coef: float, se: float, group_name: str):
         """z, p and interval of one coefficient; a penalised block's robust z and p are blank."""
@@ -621,33 +621,39 @@ class _CoefTable:
             return _GroupTest(None, None, None)
         return _GroupTest(float("nan"), float("nan"), float(size))
 
-    def block_wald(self, g: GroupSlice, V_block: NDArray) -> _GroupTest:
-        """The chi-square of ``beta = 0`` on active group ``g``'s unpenalised block.
+    def block_wald(
+        self, g: GroupSlice, V_block: NDArray, own: NDArray | slice = slice(None)
+    ) -> _GroupTest:
+        """Return the Wald chi-square test of ``beta = 0`` on active group ``g``'s unpenalised block.
 
-        Each coefficient is a tested contrast: the test is withheld unless the covariance
-        in hand determines every one (``block_determines``).
+        Withholds the test unless the covariance determines every tested contrast. When ``own`` is
+        given, tests only those column indices using their covariance sub-block ``V_block``.
         """
         from scipy.stats import chi2 as chi2_dist
 
-        b_block, ref_df = self.beta[g.sl], float(g.size)
-        if not np.all(self.block_determines(g)(np.eye(g.size))):
+        b_block = self.beta[g.sl][own]
+        ref_df = float(b_block.size)
+        # Coefficients already marked estimable need no dense identity-matrix check.
+        shown = np.all(self.estimable[g.sl][own])
+        if not (shown or np.all(self.block_determines(g)(np.eye(g.size)[own]))):
             return _WITHHELD
         if self.is_sandwich:
-            return self._robust_block_wald(b_block, V_block, g.sl, g.name, ref_df)
+            tested = np.arange(g.start, g.end)[own]
+            return self._robust_block_wald(b_block, V_block, tested, g.name, ref_df)
         try:
             stat = covariance_wald_statistic(b_block, V_block)
             return _GroupTest(stat, 1.0 - chi2_dist.cdf(stat, ref_df), ref_df)
         except np.linalg.LinAlgError:
             return _GroupTest(float("nan"), float("nan"), ref_df)
 
-    def _robust_block_wald(self, b_block, V_block, g_slice, group_name, ref_df) -> _GroupTest:
+    def _robust_block_wald(self, b_block, V_block, tested, group_name, ref_df) -> _GroupTest:
         from superglm.inference._sandwich_core import wald_block_statistic
 
         # The penalty that voids an ordinary Wald test is the one on this block.
         if (
             group_name in self.sandwich_penalized
-            or not np.all(self.estimable[g_slice])
-            or any(self.moves(idx) for idx in range(g_slice.start, g_slice.stop))
+            or not np.all(self.estimable[tested])
+            or any(self.moves(idx) for idx in tested)
         ):
             return _GroupTest(None, None, None)
         stat, p = wald_block_statistic(b_block, V_block, df_limit=self.wald_df_limit)
@@ -656,6 +662,23 @@ class _CoefTable:
     def group_wald_test(self, g: GroupSlice) -> _GroupTest:
         """The chi-square on an active group's whole block (``block_wald``)."""
         return self.block_wald(g, self.group_block(self.active_by_name[g.name]))
+
+    def with_level_test(self, g: GroupSlice, kind: str, rows: list[_CoefRow]) -> list[_CoefRow]:
+        """Attach a block Wald test heading to the first row of ``rows`` for group ``g``.
+
+        Excludes separated columns (``moves``) from the test, matching ``SuperLSS.summary``.
+        Groups shrunk by a selection penalty receive an active heading without a test.
+        """
+        if not rows:
+            return rows
+        test = None
+        if g.name in self.selected:
+            own = np.flatnonzero([not self.moves(column) for column in range(g.start, g.end)])
+            test = _GroupTest(None, None, None)
+            if own.size and g.name not in (self.selection_shrunk_group_names or ()):
+                test = self.block_wald(g, self.group_block(self.active_by_name[g.name], own), own)
+        rows[0].heading = self.group_row(g, test, subgroup_type=kind)
+        return rows
 
     def wood_test(
         self,
@@ -1265,7 +1288,7 @@ class _CoefTable:
                     monotone_engine=engine,
                 )
             )
-        return rows
+        return self.with_level_test(g, "factor", rows)
 
     def blank_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """Build the summary coefficient row for a term's fitted blank-row level."""
@@ -1329,19 +1352,21 @@ class _CoefTable:
 
     def crossed_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """One row per crossed cell, a separated cell blank."""
-        return [
+        rows = [
             self.coefficient_row(
                 g, i, f"{g.name}[{lev1}:{lev2}]", g.name, blank=self.moves(g.start + i)
             )
             for i, (lev1, lev2) in enumerate(spec._pairs)
         ]
+        return self.with_level_test(g, "cells", rows)
 
     def numeric_by_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """One slope row per non-base level."""
-        return [
+        rows = [
             self.coefficient_row(g, i, f"{g.name}[{level}]", g.name)
             for i, level in enumerate(spec._non_base)
         ]
+        return self.with_level_test(g, "slopes", rows)
 
     def numeric_interaction_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """Up to four coefficient rows, else one Wald test row."""

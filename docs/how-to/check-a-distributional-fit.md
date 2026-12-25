@@ -291,23 +291,87 @@ coefficients live in a separate `<term>:special` block of the layout.
 The simultaneous critical value is floored at the pointwise normal critical value,
 so Monte Carlo variation can never make the
 simultaneous band narrower than the pointwise band.
-In `model.summary()` those rows are labelled `"<term> (special level)"`,
-and the `note` column says `"absorbed by <interaction>"` when a
-categorical's coefficients are aliased by a factor-smooth deviation on the
-same feature: the coefficient is then a by-product to rebase, never a
-number to read.
+In `model.summary()`, the printed report shows special levels under `special levels`
+measured from the base level (with their test against the ordered levels' average),
+whereas the underlying `DataFrame` row `"<term> (special level)"` holds the contrast
+against the ordered average (so `exp()` of that table entry is not the relativity to
+the base). Its `note` column (printed as a line under the term) says `"absorbed by
+<interaction>"` when a categorical's coefficients are aliased by a factor-smooth
+deviation on the same feature: the coefficient is then a by-product to rebase, never
+a number to read.
 ```
 
-The table over all of them:
+The summary over all parameters:
 
 ```python
 summary = model.summary()
+print(summary)
 ```
 
-One row per intercept and per term of every parameter, carrying the effective
-degrees of freedom, the smoothing parameter, and the Wood (2013) test that the
-term is flat, with its rank and p-value. Because the scale is itself modelled,
-the reference distribution is a chi-squared and not an F.
+```text
+╔══════════════════════════════ SuperLSS Results ══════════════════════════════╗
+║ Family:                        Gamma    Rows:                         20,000 ║
+║ Log-likelihood:            -35,806.6    Effective df:                   16.3 ║
+║ Fit:                            REML    Converged:                       yes ║
+╠══════════════════════════════════════════════════════════════════════════════╣
+║ Term                  coef   std err        z    P>|z|   [0.025   0.975] Sig ║
+╠══════════════════════════ mean: log link, edf 14.3 ══════════════════════════╣
+║ The mean: the expected value of the response.                                ║
+║ Intercept           0.8950    0.0105    85.56   <0.001    0.875    0.916 *** ║
+║ x                [curve, chi2(7) = 4,589.9, p <0.001] ***                    ║
+║                   edf 6.8, λ 5.8, error 0.012 to 0.041                       ║
+║ z                [curve, chi2(5.4) = 216.1, p <0.001] ***                    ║
+║                   edf 4.5, λ 272, error 0.011 to 0.025                       ║
+║ band             [3 levels, chi2(2) = 0.3, p = 0.853]                        ║
+║   high              0.0072    0.0146     0.50    0.620   -0.021    0.036     ║
+║   low               0.0002    0.0145     0.01    0.989   -0.028    0.029     ║
+║   mid                    0      base                                         ║
+╠══════════════════════════ scale: log link, edf 2.0 ══════════════════════════╣
+║ Coefficient of variation (CV): standard deviation ÷ mean. A positive         ║
+║ coefficient raises scale, which widens the spread.                           ║
+║ Intercept          -0.4008    0.0045   -89.90   <0.001   -0.409   -0.392 *** ║
+║ x                [curve, chi2(1) = 1,478.8, p <0.001] ***                    ║
+║                   edf 1.0, λ 2.0e+10, error 2.4e-05 to 0.0077                ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+```
+
+How to read the report:
+
+- **Fit line:** `given smoothing` means fixed `lambdas=`, `ML` means no smoothed term,
+  and `, binned` means `discrete=True`; fit-wide notices (non-convergence, truncated or
+  censored rows, post-fit edits or repairs, unavailable corrected errors) print once
+  under the heading.
+- **Intercept:** the linear predictor with every factor (including ordered factors) at
+  its base level, every curve at its training average, and every `Numeric` slope at `0`.
+- **Term tests and curves:** each term's line tests whether it has any effect (Wood
+  2013 for curves and random effects; Wald chi-square for factors, ordered factors,
+  cells and slopes). `no test` appears for a searched change point, a separated base or
+  all non-base levels separated, collinear terms, a common curve beside an `sz` smooth,
+  or a post-fit repair. Under a smooth, `edf` and `λ` appear, plus `error a to b`
+  (smallest to largest standard error along the curve) on an ordinary curve or
+  polynomial (not ordered factors, curves by level or surfaces).
+- **Levels, cells, slopes and knots:** each line is the link-scale contrast against the
+  base (matching `term_contributions(se_fit=True)` in coefficient and standard error);
+  under a log link, `exp(coef)` is the rating-table relativity (`exp(-coef)` for
+  negative binomial `theta` overdispersion). Ordered levels and a `Numeric` term's
+  `(missing)` line omit z and p; searched change points omit intervals too. Beside an
+  interaction, a factor's levels and test hold at the other factor's base level, at `0`
+  of a `Numeric`, or at a curve's training average — read the interaction's test line
+  too. Omitted interaction cells (up to three named, then `and N more`) have no training
+  row combining both levels, or hold every row of one level.
+- **In place of an error:** `SEP: no finite estimate` marks a boundary-only level or
+  cell (excluded from the test) or a level whose cell at the other factor's base has
+  none; when the **base level** itself lies on the boundary, every other level and the
+  intercept print `SEP`, the term prints `no test`, and the note asks for a healthy
+  base. `not determined by the training rows` marks an aliased coefficient (collinear
+  with another term, an `sz` smooth with a thin level, or the intercept). `no training
+  rows: read as the base` marks a declared level absent from training.
+- **Underlying `DataFrame`:** ten columns (`parameter`, `term`, `edf`, `lambda`,
+  `statistic`, `rank`, `p_value`, `estimate`, `se`, `note`) with one row per intercept
+  and per term, plus rows for special levels, non-categorical `(missing)`, jumps, kinks
+  and each curve of a curve-by-level interaction. On a `(special level)` row, `estimate`
+  is against the ordered levels' average (not the base, so `exp()` is not the base
+  relativity). Call `summary.copy()` to view the raw columns.
 
 A random effect's row asks whether its levels differ at all. Its levels are
 shrunk, so the statistic is read against what shrinkage leaves rather than
