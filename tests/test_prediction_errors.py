@@ -662,7 +662,7 @@ def test_errors_after_a_curve_was_changed_by_hand_or_repaired(how) -> None:
 
 
 def test_robust_errors_are_the_robust_tables() -> None:
-    """Passing ``sandwich_covariance()`` must match robust rating tables and refuse models containing a random effect."""
+    """Passing ``sandwich_covariance()`` must match robust rating tables across rows, term contributions and interval bounds, including beside a random effect."""
     X, offset, counts, *_ = _book()
     features = {"value": Spline(kind="cr", k=5), "density": Numeric(), "region": Categorical()}
     model = SuperGLM(family="poisson", features=features).fit_reml(X, counts, offset=offset)
@@ -682,5 +682,9 @@ def test_robust_errors_are_the_robust_tables() -> None:
     )
 
     shrunk = _fitted("fit_reml")
-    with pytest.raises(ValueError, match="broker"):
-        shrunk.predict_link(rows, se_fit=True, covariance=shrunk.sandwich_covariance())
+    robust = shrunk.sandwich_covariance()
+    brokers = shrunk.relativities(with_se=True, covariance=robust)["broker"].set_index("level")
+    parts = shrunk.term_contributions(rows, reference=None, se_fit=True, covariance=robust)[1]
+    np.testing.assert_allclose(
+        parts["broker"], brokers["se_log_relativity"][rows["broker"]], rtol=1e-9
+    )

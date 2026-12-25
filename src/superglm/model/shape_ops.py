@@ -1698,6 +1698,7 @@ def _refresh_repaired_scale_and_statistics(
     """
     from superglm.distributions import _VARIANCE_FLOOR
     from superglm.model.fit_ops import _compute_fit_stats
+    from superglm.model.reml_finalize import has_group_spread
 
     y = np.asarray(model._fit_y_ref, dtype=np.float64)
     weights = np.asarray(model._fit_weights, dtype=np.float64)
@@ -1815,6 +1816,7 @@ def _refresh_repaired_scale_and_statistics(
         solver_result=model._solver_result,
         likelihood_eta=scored.likelihood_eta,
         null_held=scored.null_held,
+        row_noise=has_group_spread(model),
     )
     model._summary_cache = None
 

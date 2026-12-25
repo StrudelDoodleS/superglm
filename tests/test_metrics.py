@@ -697,7 +697,6 @@ class TestMetricsCaching:
             result=model.result,
             X_a=grouped_design,
             W=W,
-            XtWX_inv=inverse,
             XtWX_inv_aug=inverse_augmented,
             active_groups=active_groups,
             known_scale=model._distribution.scale_known,

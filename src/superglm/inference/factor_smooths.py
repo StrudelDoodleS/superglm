@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Literal
 
 import numpy as np
@@ -34,6 +36,11 @@ class FactorSmoothResult:
 
     Fully penalized ``fs`` reports include local credibility diagnostics.
     Sum-to-zero ``sz`` reports instead describe centered deviation curves.
+
+    ``phi`` is the dispersion paired with the first entry of
+    ``variance_components`` (the likelihood dispersion for a REML-estimated
+    component, or Pearson's dispersion for a fixed smoothing parameter). When
+    a term mixes fixed and estimated components, read ``variance_components``.
     """
 
     name: str
@@ -161,47 +168,38 @@ def _stored_support(
 
 
 def _population_deviations(
-    spec: FactorSmooth,
-    blocks: NDArray,
-    raw_inverse_blocks: NDArray,
-    covariance,
-    public_group_indices: NDArray,
-) -> tuple[NDArray, NDArray]:
-    """Each ``sz`` level's deviation from the population curve as predicted, and its covariance.
+    spec: FactorSmooth, blocks: NDArray, covariance, public_group_indices: NDArray
+) -> tuple[NDArray, Callable[[int], NDArray]]:
+    """Return each ``sz`` level's predicted deviation from the population curve and its covariance callback.
 
     ``predict(level) - predict(population)`` is ``b(x)' d_t`` with ``d_t =
-    Q_t (beta_t - c)`` (``FactorSmooth._identified_blocks``): ``Q_t =
-    I - P_t`` for a thin or separated level with weight (``P_t`` its
-    projector, ``FactorSmooth._free_projectors``), ``0`` for one predicted
-    at the population value (``_levels_at_population``),
-    ``I`` for every other level, and ``c = C theta`` the population offset
-    (``_population_contrast``).  So ``cov(d_t) = Q_t (S_tt - X_t - X_t' +
-    S_cc) Q_t'`` with ``X_t = cov(beta_t, c)`` and ``S_cc = cov(c)``, all from
-    one product of the covariance with ``C'`` (``k`` columns).
+    Q_t (beta_t - c)`` (``FactorSmooth._identified_blocks``): ``Q_t`` is
+    ``I - P_t`` for thin or separated weighted levels (``_free_projectors``),
+    ``0`` for levels at the population curve (``_levels_at_population``), and
+    ``I`` otherwise, with ``c = C theta`` (``_population_contrast``). Forming
+    ``Q_t (E_t - C)`` before applying the covariance avoids catastrophic
+    cancellation between large equal blocks beside under-identified levels.
     """
     from superglm.inference._term_covariance import _covariance_apply
 
     identified, offset = spec._identified_blocks(blocks)
-    deviations = identified - offset[None, :]
-    contrast = spec._population_contrast()
-    n_levels, k = blocks.shape
-    lifted = np.zeros((covariance.shape[0], k))
-    lifted[public_group_indices] = np.asarray(contrast).T
-    product = np.asarray(_covariance_apply(covariance, lifted), dtype=np.float64)
-    offset_covariance = lifted.T @ product
-    free = product[public_group_indices].reshape(n_levels - 1, k, k)
-    cross = np.concatenate([free, -free.sum(axis=0, keepdims=True)])
-    covariances = (
-        raw_inverse_blocks - cross - np.transpose(cross, (0, 2, 1)) + offset_covariance[None]
-    )
-    keep = np.broadcast_to(np.eye(k), (n_levels, k, k)).copy()
-    weightless = set(spec._levels_at_population())
-    for level, projector in spec._free_projectors().items():
-        keep[level] = np.eye(k) - projector
-    for level in weightless:
-        keep[level] = 0.0
-    covariances = keep @ covariances @ np.transpose(keep, (0, 2, 1))
-    return deviations, 0.5 * (covariances + np.transpose(covariances, (0, 2, 1)))
+    population, projectors = np.asarray(spec._population_contrast()), spec._free_projectors()
+    held, n_levels, k = set(spec._levels_at_population()), len(spec._levels), spec.k
+
+    def level_covariance(level: int) -> NDArray:
+        raw = np.zeros((k, n_levels, k))
+        raw[:, level] = 0.0 if level in held else np.eye(k)
+        rows = (raw[:, :-1] - raw[:, -1:]).reshape(k, -1)
+        if level not in held:
+            rows -= population
+        if level in projectors:
+            rows -= projectors[level] @ rows
+        contrasts = np.zeros((covariance.shape[0], k))
+        contrasts[public_group_indices] = rows.T
+        block = contrasts.T @ _covariance_apply(covariance, contrasts)
+        return 0.5 * (block + block.T)
+
+    return identified - offset[None, :], level_covariance
 
 
 def _grid_values(spec: FactorSmooth, grid: int | NDArray | None) -> NDArray:
@@ -281,15 +279,22 @@ def factor_smooth_result(
         for component in penalties
     }
     from superglm._weight_units import scale_penalties
-    from superglm.model.reml_finalize import variance_component, variance_component_scale
+    from superglm.model.reml_finalize import (
+        variance_component,
+        variance_component_scale,
+        warn_overstated_spread,
+    )
+    from superglm.model.state_ops import unscaled_covariance
 
     solver = model._solver_pirls_result()
-    # A variance component pairs lambda with the scale REML profiled it against.
-    scale = variance_component_scale(model)
-    phi = float(scale.phi)
+    scales = {
+        _component_suffix(group.name, component.name): variance_component_scale(model, component)
+        for component in penalties
+    }
+    phi = float(next(iter(scales.values())).phi)
     solver_lambdas = scale_penalties(fitted_lambdas, solver.weight_exponent)
     variance_components = {
-        component: variance_component(scale, value, solver.weight_exponent)
+        component: variance_component(scales[component], value, solver.weight_exponent)
         for component, value in lambdas.items()
     }
     box = fitted_lambda_box(model)
@@ -308,6 +313,8 @@ def factor_smooth_result(
             UserWarning,
             stacklevel=3,
         )
+    elif collapsed is False:
+        warn_overstated_spread(model, group.name, penalties)
 
     support = _stored_support(model, group)
     if support is None:
@@ -441,7 +448,7 @@ def factor_smooth_result(
         def fs_level_covariance(level_index: int) -> NDArray:
             local_start = active_group.start + level_index * spec.k
             augmented_indices = np.arange(1 + local_start, 1 + local_start + spec.k, dtype=np.intp)
-            return covariance_selected_block(inference["XtWX_inv_aug"], augmented_indices)
+            return covariance_selected_block(unscaled_covariance(model), augmented_indices)
 
         curves = _level_curves(
             spec,
@@ -468,19 +475,22 @@ def factor_smooth_result(
             1 + active_group.end,
             dtype=np.intp,
         )
-        raw_inverse_blocks = np.stack(
-            [
-                covariance_factor_smooth_raw_level_block(
-                    inference["XtWX_inv_aug"],
-                    public_group_indices,
-                    level=level_index,
-                    n_levels=n_levels,
-                    block_size=spec.k,
-                    term_name=group.name,
-                )
-                for level_index in range(n_levels)
-            ]
-        )
+
+        def raw_level_block(inverse, level_index: int) -> NDArray:
+            return covariance_factor_smooth_raw_level_block(
+                inverse,
+                public_group_indices,
+                level=level_index,
+                n_levels=n_levels,
+                block_size=spec.k,
+                term_name=group.name,
+            )
+
+        # Level EDF reads the fit inverse; curve standard errors read unscaled_covariance.
+        errors = unscaled_covariance(model)
+        raw_inverse_blocks = [
+            raw_level_block(inference["XtWX_inv_aug"], level) for level in range(n_levels)
+        ]
         base_level_df = active_group.size / n_levels
         level_edf = np.asarray(
             [
@@ -506,14 +516,10 @@ def factor_smooth_result(
         # The curves are each level's deviation from the population curve as
         # predicted (#432): with levels left out of the population, the
         # fit's coordinates are one arbitrary point of an alias family.
-        deviations, level_covariances = coefficients, raw_inverse_blocks
+        deviations, level_covariance = coefficients, partial(raw_level_block, errors)
         if spec._has_population_offset:
-            deviations, level_covariances = _population_deviations(
-                spec,
-                coefficients,
-                raw_inverse_blocks,
-                inference["XtWX_inv_aug"],
-                public_group_indices,
+            deviations, level_covariance = _population_deviations(
+                spec, coefficients, errors, public_group_indices
             )
         table = pd.DataFrame(
             {
@@ -531,7 +537,7 @@ def factor_smooth_result(
             basis,
             selected_level_indices,
             deviations,
-            level_covariances.__getitem__,
+            level_covariance,
             solver,
             critical_value,
         )

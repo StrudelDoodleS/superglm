@@ -716,6 +716,34 @@ def coefficient_working_rows(
     )
 
 
+def score_dispersion(
+    *,
+    distribution: Distribution,
+    link: Link,
+    y: NDArray,
+    mu: NDArray,
+    sample_weight: NDArray,
+    copies: bool,
+) -> float:
+    """Return the score-based row dispersion: summed squared scores over expected Fisher information.
+
+    When ``copies`` is true (frequency weights), a row of weight ``w`` counts
+    as ``w`` independent rows; otherwise it counts as one weighted row, and
+    zero-weight rows are excluded. Unlike Pearson's estimator, tiny-weight
+    rows do not carry the same leverage as unit-weight rows.
+    """
+    rows = sample_weight > 0.0
+    y, mu, sample_weight = y[rows], mu[rows], sample_weight[rows]
+    eta, ones = link.link(mu), np.ones_like(mu)
+    information = fisher_working_weights(
+        distribution=distribution, link=link, mu=mu, eta=eta, sample_weight=ones
+    )
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        scores = information * (y - mu) / link.deriv_inverse(eta)
+        squared = (sample_weight if copies else sample_weight**2) @ scores**2
+        return float(squared / (sample_weight @ information))
+
+
 def pearson_chi2(
     *,
     distribution: Distribution,

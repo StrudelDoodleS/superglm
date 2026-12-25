@@ -82,6 +82,32 @@ def release_saved_mask_summaries(model) -> None:
         model.__dict__["_summary_cache"] = None
 
 
+def release_single_scale_errors(model) -> None:
+    """``SuperGLM.__setstate__``'s part for a model saved before a group's spread had a dispersion of its own.
+
+    For models with a random effect or factor smooth, drops single-dispersion
+    cached errors and rebuilds the recorded covariance from the inference record
+    (``state_ops.with_group_part``) when the fit state was released. Sets
+    ``_two_scale_errors`` so subsequent copies (including ``copy.deepcopy``)
+    keep their caches.
+    """
+    if model.__dict__.get("_two_scale_errors", False):
+        return
+    model.__dict__["_two_scale_errors"] = True
+    from superglm.model.reml_finalize import has_group_spread
+
+    if model.__dict__.get("_result") is None or not has_group_spread(model):
+        return
+    model.__dict__.pop("_coef_covariance", None)
+    for name in ("_fit_metrics_cache", "_fit_metrics_cache_signature", "_summary_cache"):
+        if name in model.__dict__:
+            model.__dict__[name] = None
+    if model.__dict__.get("_dm") is None and "_fit_inference_info" in model.__dict__:
+        from superglm.model.state_ops import recorded_coef_covariance
+
+        model.__dict__["_coef_covariance"] = recorded_coef_covariance(model)
+
+
 def release_capped_separation_records(model) -> None:
     """``SuperGLM.__setstate__``'s part for a model saved before a fit-time cap exempted its levels.
 

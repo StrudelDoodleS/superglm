@@ -9,6 +9,9 @@ factorisation handed to them; coefficient covariance is published by
 
 from __future__ import annotations
 
+import copy
+from functools import cached_property
+
 import numpy as np
 import scipy.sparse
 from numpy.typing import NDArray
@@ -23,10 +26,15 @@ from superglm.solvers._structured.balance_tree import ProfiledSumToZeroTreeFacto
 from superglm.solvers._structured.block_leaves import (
     ProfiledFactorSmoothLeafFactor,
 )
+from superglm.solvers._structured.factors import _ProfiledInterceptFactor
 from superglm.solvers._structured.nested import (
     ProfiledNestedSchurFactor,
 )
-from superglm.solvers.hessian_factor import HessianFactor, _expanded_component_omega
+from superglm.solvers.hessian_factor import (
+    HessianFactor,
+    _expanded_component_omega,
+    _right_multiply_component_omega,
+)
 from superglm.types import GroupSlice
 
 
@@ -112,7 +120,7 @@ class StructuredSlopeCovarianceAccessor(_SelectedBlockAccess):
 
     def __init__(
         self,
-        factor: HessianFactor,
+        factor: HessianFactor | _SlopesOf,
         *,
         scale: float = 1.0,
     ):
@@ -138,6 +146,100 @@ class StructuredSlopeCovarianceAccessor(_SelectedBlockAccess):
     def trace(self) -> float:
         indices = np.arange(self.shape[0], dtype=np.intp)
         return float(np.sum(self.selected_diagonal(indices)))
+
+
+def penalty_times(component, values: NDArray) -> NDArray:
+    """Multiply ``values`` by a grouped penalty component's ``Omega`` without expanding across levels."""
+    if component.penalty_kind == "identity":
+        return values
+    rows = values.reshape(len(values), -1).T
+    product = _right_multiply_component_omega(rows, component, component.omega_ssp, len(values))
+    return product.T.reshape(values.shape)
+
+
+#: Byte budget for one dense solve block when evaluating ``sz`` row quadratic forms.
+_SOLVED_BYTES = 1 << 20
+
+
+class _WithGroupPart:
+    """View of an augmented factor with inverse ``B`` evaluated as ``B + B M B``.
+
+    ``M`` is the sum of ``weight * Omega`` over ``pieces``, where each piece
+    pairs a penalty component (sliced in factor coordinates, intercept first)
+    with its scalar weight.
+    """
+
+    def __init__(self, factor, pieces: list):
+        self.factor, self.pieces, self.shape = factor, pieces, factor.shape
+        self.max_structured_inverse_block = factor.max_structured_inverse_block
+
+    def __getstate__(self) -> dict:
+        # Factors from another state format rebuild on unpickling, so drop cached halves.
+        return {name: value for name, value in self.__dict__.items() if name != "_halves"}
+
+    @cached_property
+    def _halves(self) -> tuple:
+        """Cached penalty halves owned by this view; computed on first row query and omitted from pickles."""
+        return self.factor.penalty_halves(self.pieces)
+
+    def _times(self, solved: NDArray) -> NDArray:
+        """Return ``M @ solved``."""
+        product = np.zeros_like(solved)
+        for component, weight in self.pieces:
+            at = component.group_sl
+            product[at] += weight * penalty_times(component, solved[at])
+        return product
+
+    def _block(self, contrasts: NDArray) -> NDArray:
+        """Return ``contrasts.T @ B @ M @ B @ contrasts`` for dense ``(p, m)`` contrasts."""
+        solved = self.factor.solve(contrasts)
+        return solved.T @ self._times(solved)
+
+    def _rows(self, rows) -> NDArray:
+        """Return ``t' B M B t`` per sparse row, using structured halves when available or batched solves for ``sz``."""
+        if hasattr(self.factor, "row_penalty_forms"):
+            return self.factor.row_penalty_forms(rows, self._halves)
+        forms, at_once = np.empty(rows.shape[0]), max(1, _SOLVED_BYTES // (8 * self.shape[0]))
+        for start in range(0, len(forms), at_once):
+            chunk = slice(start, start + at_once)
+            solved = self.factor.solve(rows[chunk].toarray().T)
+            forms[chunk] = np.sum(solved * self._times(solved), axis=0)
+        return forms
+
+    def solve(self, rhs: NDArray, **options) -> NDArray:
+        solved = self.factor.solve(rhs, **options)
+        return solved + self.factor.solve(self._times(solved), **options)
+
+    def row_quadratic_forms(self, rows, *, data: bool = True) -> NDArray:
+        return self.factor.row_quadratic_forms(rows, data=data) + self._rows(rows)
+
+    def selected_inverse_block(self, indices: NDArray) -> NDArray:
+        unit = np.zeros((self.shape[0], len(indices)))
+        unit[indices, np.arange(len(indices))] = 1.0
+        return self.factor.selected_inverse_block(indices) + self._block(unit)
+
+    def selected_inverse_diagonal(self, indices: NDArray) -> NDArray:
+        m = len(indices)
+        unit = scipy.sparse.csr_array(
+            (np.ones(m), (np.arange(m), indices)), shape=(m, self.shape[0])
+        )
+        return self.factor.selected_inverse_diagonal(indices) + self._rows(unit)
+
+    def raw_level_inverse_block(self, level: int) -> NDArray:
+        """Return one ``sz`` level's raw inverse block (the last level is minus the sum of the others)."""
+        own = self.factor.structured_indices
+        contrasts = np.zeros((self.shape[0], own.shape[1]))
+        last = level == len(own)
+        contrasts[own if last else own[level]] = (-1.0 if last else 1.0) * np.eye(own.shape[1])
+        return self.factor.raw_level_inverse_block(level) + self._block(contrasts)
+
+
+class _SlopesOf(_ProfiledInterceptFactor):
+    """Slope-block view over ``augmented_factor`` matching a profiled factor's interface."""
+
+    def __init__(self, profiled, augmented_factor):
+        self.augmented_factor, self.shape = augmented_factor, profiled.shape
+        self._solve_options = profiled._solve_options
 
 
 class StructuredCovarianceAccessor(_SelectedBlockAccess):
@@ -175,11 +277,17 @@ class StructuredCovarianceAccessor(_SelectedBlockAccess):
         self.slopes = StructuredSlopeCovarianceAccessor(factor, scale=self.scale)
 
     def scaled(self, scale: float) -> StructuredCovarianceAccessor:
-        return StructuredCovarianceAccessor(
-            self.factor,
-            intercept_shift=self.intercept_shift,
-            scale=self.scale * float(scale),
-        )
+        scaled = copy.copy(self)
+        scaled.scale, scaled.slopes = self.scale * float(scale), self.slopes.scaled(scale)
+        return scaled
+
+    def with_group_part(self, pieces: list) -> StructuredCovarianceAccessor:
+        """Return a shallow view reading inverse ``B`` as ``B + B M B`` while leaving ``factor`` unchanged."""
+        view = copy.copy(self)
+        view.augmented_factor = _WithGroupPart(self.augmented_factor, pieces)
+        slopes = _SlopesOf(self.factor, view.augmented_factor)
+        view.slopes = StructuredSlopeCovarianceAccessor(slopes, scale=self.scale)
+        return view
 
     def _solver_contrasts(self, public_indices: NDArray) -> NDArray:
         selected = np.asarray(public_indices, dtype=np.intp)
@@ -212,6 +320,8 @@ class StructuredCovarianceAccessor(_SelectedBlockAccess):
     def selected_block(self, indices: NDArray) -> NDArray:
         selected = np.asarray(indices, dtype=np.intp)
         self._check_block_request(selected)
+        if np.all(selected > 0):
+            return self.slopes.selected_block(selected - 1)
         contrasts = self._solver_contrasts(selected)
         solved = self.augmented_factor.solve(contrasts)
         return self.scale * (contrasts.T @ solved)
@@ -339,7 +449,7 @@ def covariance_factor_smooth_raw_level_block(
         )
         and (term_name is None or covariance.factor.dominant_group_name == term_name)
     ):
-        return covariance.scale * covariance.factor.raw_level_inverse_block(level)
+        return covariance.scale * covariance.augmented_factor.raw_level_inverse_block(level)
 
     if level < n_levels - 1:
         start = level * block_size

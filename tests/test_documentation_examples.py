@@ -494,7 +494,14 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
         "rating_table_payload",
         return_value=results["rating_payload"],
     )
-    for name in ("export_rating_tables", "plot", "relativities", "plot_diagnostics"):
+    for name in (
+        "export_rating_tables",
+        "plot",
+        "relativities",
+        "plot_diagnostics",
+        "predict_link",
+        "sandwich_covariance",
+    ):
         _method_double(monkeypatch, superglm.SuperGLM, name, return_value={})
     _method_double(
         monkeypatch,

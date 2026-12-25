@@ -494,11 +494,30 @@ fits, shape repair and `estimate_p`):
   amount (`above=`), the Vuong test and variance components (`RandomEffect`,
   factor smooths: `tau² = phi_likelihood / lambda`) read it. mgcv makes the
   same split: its covariance carries `scale` and its
-  log-likelihood and `gam.vcomp` carry `reml.scale`. A variance component
-  always pairs lambda with the REML profile lambda was selected against, so
+  log-likelihood and `gam.vcomp` carry `reml.scale`. A REML-estimated variance
+  component always pairs lambda with the REML profile lambda was selected
+  against (unlike a user-stated constant below), so
   after `estimate_p(fit_mode="reml")`, whose `phi_likelihood` is the
   maximum-likelihood `phi_hat`, it reads the REML profile at the published fit,
   the value `fit_reml` would publish at the same `p`.
+- **Standard errors beside `RandomEffect` or `FactorSmooth`:** row noise and
+  ordinary smooths use `result.phi`, while the pull towards the average uses the
+  variance component's dispersion (`random_effects(name).phi`: REML's profile
+  dispersion, which differs from `result.phi_likelihood` after
+  `estimate_p(fit_mode="reml")`), so a level with no training rows reads the
+  printed spread $\sqrt{\tau^2}$. For count and binary fits both scales are 1.
+- **Checking `posterior_se` by hand:** leaving aside the intercept's and other
+  terms' error, a level's error is `spread * sqrt((1 - Z) * (1 - Z + Z * r))`
+  rather than the textbook `spread * sqrt(1 - Z)`, where `Z` is `credibility`
+  and `r = model.result.phi / model.random_effects("broker").phi`.
+- **A user-stated constant (`LambdaPolicy.fixed(k)`):** both noise and pull use
+  `result.phi`, and `tau² = result.phi / k`. Setting `k = s2 / a` recovers your
+  own `a` when `s2` is this fit's `result.phi`: `k` is measured in claims for
+  amounts (`s2` and `a` both over the squared mean), expected claims for counts,
+  and exposure years times `mean ** (2 - p)` for loss cost.
+- **Count and binary fits in `metrics()`:** `coefficient_se`, `intercept_se`
+  and `feature_se` keep Pearson's dispersion (which need not be 1) rather than
+  the fixed scale 1 used by the tables.
 
 `result.phi_method` and `result.phi_likelihood_method` name the two
 estimators, and the summary prints both. On data heavier-tailed than the

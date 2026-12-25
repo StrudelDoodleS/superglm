@@ -32,6 +32,7 @@ from superglm import (
 from superglm.editor import EditorSession, edit
 from superglm.editor.cv import fold_log_curves
 from superglm.editor.interaction_view import interaction_views
+from superglm.model.state_ops import unscaled_covariance
 from superglm.plotting.comparison import _build_term_comparison_data
 from superglm.solvers import rank
 
@@ -188,7 +189,7 @@ def _covariance(model):
     inference = model._fit_inference_info
     groups = {g.feature_name: g for g in inference["active_groups"]}
     blocks = [slice(1 + groups[name].start, 1 + groups[name].end) for name in ("x", "x:g:sz")]
-    covariance = model.result.phi * np.asarray(inference["XtWX_inv_aug"])
+    covariance = model.result.phi * np.asarray(unscaled_covariance(model))
     return covariance, (0, *blocks), model._specs, model._interaction_specs
 
 

@@ -385,7 +385,9 @@ class SuperGLM:
         a separated level is dropped (``release_capped_separation_records``,
         ``release_separated_level_summaries``), as is one cached beside a blank in the
         saved mask, from before it blanked what a fit does not determine
-        (``release_undetermined_row_summaries``). Summaries cached before AIC
+        (``release_undetermined_row_summaries``), and standard errors cached beside a
+        random effect or factor smooth saved before between-level spreads used their
+        own dispersion (``release_single_scale_errors``). Summaries cached before AIC
         counted estimated smoothing or family parameters are dropped
         (``release_uncounted_summaries``), and claim-free levels omitted from
         saved REML ``effective_df`` values are counted on load
@@ -402,6 +404,7 @@ class SuperGLM:
             release_retired_tweedie_state,
             release_saved_mask_summaries,
             release_separated_level_summaries,
+            release_single_scale_errors,
             release_uncounted_summaries,
             release_undetermined_row_summaries,
             release_v0_35_nb_summaries,
@@ -417,6 +420,7 @@ class SuperGLM:
         release_capped_separation_records(self)
         release_separated_level_summaries(self)
         release_undetermined_row_summaries(self)
+        release_single_scale_errors(self)
         release_uncounted_summaries(self)
         count_saved_held_levels(self)
         from superglm.features._spline_build import mark_kindless_saved_on_scop
@@ -1420,7 +1424,17 @@ class SuperGLM:
         sample_weight: NDArray | None = None,
         offset: NDArray | None = None,
     ) -> RandomEffectResult:
-        """Return variance-component and per-level credibility diagnostics."""
+        """Return variance-component and per-level credibility diagnostics.
+
+        ``posterior_se`` pairs row noise at ``result.phi`` with the pull towards
+        the average at ``random_effects(name).phi`` (REML's dispersion when REML
+        estimates ``lambda``, or ``result.phi`` when ``lambda`` is fixed); a
+        level with no training rows has standard error ``sqrt(tau_squared)``.
+        Warns when row noise and credibilities indicate that ``tau_squared`` and
+        ``credibility`` are likely overstated so new rows are expected to show
+        less than half of a fitted effect (verify on held-out data); silent when
+        ``lambda`` is fixed.
+        """
         with self._parallel_scope():
             from superglm.inference.random_effects import random_effect_result
 
@@ -1442,7 +1456,15 @@ class SuperGLM:
         levels: list[object] | tuple[object, ...] | None = None,
         confidence_level: float = 0.95,
     ) -> FactorSmoothResult:
-        """Return basis-aware penalties, level diagnostics, and smooth curves."""
+        """Return basis-aware penalties, level diagnostics, and smooth curves.
+
+        Standard errors follow the same two-dispersion rule as
+        :meth:`random_effects`. For ``basis="fs"``, checks only whether row
+        noise exceeds twice the likelihood dispersion and warns that the spread
+        and credibilities are overstated without estimating how much of a curve
+        holds on new rows (verify on held-out data); silent for ``basis="sz"``
+        and when smoothing parameters are fixed.
+        """
         with self._parallel_scope():
             from superglm.inference.factor_smooths import factor_smooth_result
 
@@ -1817,9 +1839,34 @@ class SuperGLM:
         """Compute an opt-in, fit-bound robust (sandwich) covariance estimate.
 
         Holds the fitted basis, quadratic penalty, and smoothing parameters
-        fixed (including after :meth:`fit_reml`), using the negative observed
-        Hessian of the fitted estimating equation as the bread and independent
-        observation or one-way cluster scores as the meat.
+        fixed (including after :meth:`fit_reml`), with observation or one-way
+        cluster scores as the meat. The bread is the negative observed Hessian,
+        except when ``cluster`` is supplied beside a ``RandomEffect`` or
+        ``FactorSmooth``, where both the bread and the cluster shares use
+        expected Fisher information (with uncentred scores).
+
+        On a penalised fit, scores capture row noise while the penalties' prior
+        contribution (``phi * S``, using each spread's own dispersion for random
+        effects and factor smooths) is added as in the model covariance.
+
+        Beside a ``RandomEffect`` or ``FactorSmooth``, each cluster carries its
+        share of every level's pull by that level's Fisher working information.
+        A level inside one cluster reads the model's own standard error given
+        what the clusters show of the rest; in a correctly specified linear
+        model the squared errors are right on average. An unmodelled cluster
+        effect cannot be detected for a level inside one cluster and must enter
+        the model. Clusters should hold whole levels or split each into many; in
+        count or binary fits, read the model's own standard error for levels
+        with few or no events, however many rows.
+
+        A level counts as lying in one or two clusters when most of its
+        information comes from one cluster or two uneven ones; two equal halves
+        are not counted, so silence does not mean no level is cut in two.
+        Without a ``RandomEffect`` or ``FactorSmooth``, such levels of a
+        categorical term, factor pair or factor-by-spline interaction (and the
+        intercept when the base level is affected) read understated standard
+        errors, with one warning giving the count per term (not which levels);
+        factor-by-numeric slopes behave similarly without a warning.
 
         Parameters
         ----------
@@ -1853,9 +1900,12 @@ class SuperGLM:
         SandwichCovariance
             A fit-bound result with ``status="available"`` or
             ``status="unavailable"`` (with ``unavailable_reason`` and
-            ``message``). Pass available results as ``covariance=`` to
-            :meth:`summary`, :meth:`relativities`, :meth:`term_inference`, or
-            :meth:`simultaneous_bands`.
+            ``message``). On an available result, ``message`` gives the count of
+            levels concentrated in one or two clusters for each affected term
+            and how that affects their standard errors; :meth:`summary` repeats
+            it. Pass available results as ``covariance=`` to :meth:`summary`, :meth:`relativities`,
+            :meth:`term_inference`, :meth:`predict_link`, :meth:`mean_interval`,
+            :meth:`term_contributions` or :meth:`simultaneous_bands`.
         """
         with self._parallel_scope():
             from superglm.inference.sandwich import compute_superglm_sandwich_covariance
@@ -2944,8 +2994,10 @@ class SuperGLM:
             Whether to include fitted random-effect and factor-smooth deviations, as in
             :meth:`predict`.
         covariance : SandwichCovariance, optional
-            Robust covariance from :meth:`sandwich_covariance`. Refused for models with a
-            ``RandomEffect`` or ``FactorSmooth``.
+            Robust covariance from :meth:`sandwich_covariance`, matching robust
+            rating tables. A covariance saved by superglm 0.45 or earlier is
+            refused when the model contains a ``RandomEffect`` or
+            ``FactorSmooth``; recompute it with :meth:`sandwich_covariance`.
 
         Returns
         -------

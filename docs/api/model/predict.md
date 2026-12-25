@@ -55,9 +55,10 @@ for a full walkthrough):
   into one column per term against a required `reference=`.
 
 Pass `covariance=model.sandwich_covariance()` to any of the three for robust
-standard errors matching robust rating tables; models containing a
-`RandomEffect` or `FactorSmooth` refuse it because a sandwich matrix omits the
-spread between levels.
+standard errors matching robust rating tables, including models with a
+`RandomEffect` or `FactorSmooth`. A `SandwichCovariance` saved by superglm 0.45
+or earlier is refused beside those terms because it omits the spread between
+levels; call `model.sandwich_covariance(...)` again on the loaded model.
 
 ```{eval-rst}
 .. autosummary::

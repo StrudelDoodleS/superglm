@@ -59,6 +59,12 @@ UNAVAILABLE_REASONS: frozenset[str] = frozenset(
 )
 
 
+_WITHOUT_PRIORS = (
+    "Saved by superglm 0.45 or earlier: these standard errors omit the penalties and are "
+    "too small; call sandwich_covariance() again."
+)
+
+
 def _freeze(array: NDArray) -> NDArray:
     out = np.array(array, copy=True)
     out.setflags(write=False)
@@ -226,7 +232,15 @@ class SandwichCovariance:
 
     Constructed via :meth:`superglm.SuperGLM.sandwich_covariance` (and future
     ``SuperLSS`` equivalents) and passed as ``covariance=`` to ``summary()``,
-    ``relativities()``, ``term_inference()``, and ``simultaneous_bands()``.
+    ``relativities()``, ``term_inference()``, ``simultaneous_bands()``,
+    ``predict_link()``, ``mean_interval()`` and ``term_contributions()``.
+
+    ``message`` explains why an unavailable result failed; on an available
+    result it reports how many levels of each affected term lie in too few
+    clusters for the clusters to judge (not which levels), or notes that the
+    object was saved by superglm 0.45 or earlier (``with_priors=False``), in
+    which case tables still display it while prediction errors beside random
+    effects or factor smooths refuse it.
 
     ``se`` is NaN for a coefficient the fit does not determine: a slope
     ``coefficient_estimable`` marks False, the intercept where
@@ -263,6 +277,14 @@ class SandwichCovariance:
     active_groups: tuple[CoefficientBlock, ...] = ()
     penalized_group_names: frozenset[str] = frozenset()
     telemetry: SandwichTelemetry | None = None
+    #: Whether ``covariance`` includes the penalty contribution (``False`` on objects saved by 0.45 or earlier; unpenalised fits lack nothing).
+    with_priors: bool = False
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore state, setting ``message`` on older penalised covariances without changing their numbers."""
+        self.__dict__.update(state)
+        if self.available and self.penalized and not self.with_priors:
+            self.__dict__["message"] = _WITHOUT_PRIORS
 
     @property
     def available(self) -> bool:
@@ -351,6 +373,7 @@ class SandwichCovariance:
 def build_available_covariance(
     *,
     binding: FitBinding,
+    message: str | None = None,
     cov_type: SandwichCovType,
     clustered: bool,
     correction: bool,
@@ -378,7 +401,7 @@ def build_available_covariance(
     return SandwichCovariance(
         status=status,
         unavailable_reason=None,
-        message=None,
+        message=message,
         binding=binding,
         cov_type=cov_type,
         clustered=clustered,
@@ -422,6 +445,7 @@ def build_available_covariance(
         ),
         penalized_group_names=frozenset(penalized_group_names),
         telemetry=telemetry,
+        with_priors=True,
     )
 
 
@@ -694,34 +718,31 @@ class ScaledGramAccumulator:
         return out if np.all(np.isfinite(out)) else None
 
 
-def _shewchuk_grow(partials: list[float], value: float) -> None:
-    """In-place Shewchuk grow-expansion step for exact float64 summation."""
-    if value == 0.0:
-        return
-    kept = 0
-    for idx in range(len(partials)):
-        other = partials[idx]
-        if abs(value) < abs(other):
-            value, other = other, value
-        high = value + other
-        low = other - (high - value)
-        if low != 0.0:
-            partials[kept] = low
-            kept += 1
-        value = high
-    del partials[kept:]
-    if value != 0.0:
-        partials.append(value)
+def _compensated_sum(rows: NDArray) -> list[NDArray]:
+    """Return column sums of ``rows`` and their accumulated rounding errors as two rows.
+
+    Uses pairwise Sum2 compensated summation (Ogita, Rump & Oishi 2005), as
+    accurate as a sum carried in twice the working precision and then rounded.
+    """
+    lost = np.zeros(rows.shape[1])
+    while len(rows) > 1:
+        half = len(rows) // 2
+        left, right = rows[:half], rows[half : 2 * half]
+        total = left + right
+        shown = total - left
+        lost += np.sum((left - (total - shown)) + (right - shown), axis=0)
+        rows = np.concatenate((total, rows[2 * half :]))
+    return [rows[0], lost]
 
 
 class ClusterScoreAccumulator:
-    """Cluster score accumulator with C-speed SpMM and exact cancellation refinement.
+    """Cluster score accumulator with C-speed SpMM and compensated cancellation refinement.
 
     Accumulates per-cluster sums and absolute-value sums in chunks. Any cluster
-    column whose condition number ``sum |g| / |sum g|`` exceeds 16 (within OR
-    across chunks) is refined by exact Shewchuk summation (``math.fsum``) over
-    all its contributing rows, preserving full binary64 accuracy under severe
-    within-cluster cancellation (e.g. ``[+1e16, +1, -1e16]``).
+    column whose condition number ``sum |g| / |sum g|`` exceeds ``2**26`` (within
+    or across chunks) is refined with compensated sums (``_compensated_sum``) over
+    all its contributing rows, preserving binary64 accuracy under severe
+    within-cluster cancellation (for example ``[+1e16, +1, -1e16]``).
     """
 
     def __init__(self, n_clusters: int, width: int, codes: NDArray[np.intp]) -> None:
@@ -751,7 +772,7 @@ class ClusterScoreAccumulator:
         self.abs_totals[unique_c] += indicator @ np.abs(s_pos)
 
     def cancelled_clusters(self, *, max_chunk_rows: int = 8192) -> NDArray[np.intp]:
-        """Return the clusters that lost more than 4 bits to cancellation.
+        """Return the clusters that lost more than half their mantissa (26 bits) to cancellation.
 
         Decided a batch of clusters at a time, and the absolute sums, which are
         read for nothing else, are released with the decision.
@@ -760,7 +781,7 @@ class ClusterScoreAccumulator:
         for start in range(0, self.n_clusters, max_chunk_rows):
             batch = slice(start, start + max_chunk_rows)
             cancelled[batch] = np.any(
-                self.abs_totals[batch] > 16.0 * np.abs(self.totals[batch]), axis=1
+                self.abs_totals[batch] > 2.0**26 * np.abs(self.totals[batch]), axis=1
             )
         self.abs_totals = np.empty((0, self.width), dtype=np.float64)
         return np.flatnonzero(cancelled)
@@ -772,7 +793,7 @@ class ClusterScoreAccumulator:
         *,
         max_chunk_rows: int = 8192,
     ) -> None:
-        """Recompute cancelled clusters with exact float64 summation over all their rows."""
+        """Recompute cancelled clusters with compensated sums (``_compensated_sum``) over all their rows."""
         if len(cancelled) == 0:
             return
         mask = np.isin(self._codes, cancelled)
@@ -788,20 +809,11 @@ class ClusterScoreAccumulator:
         stops = np.concatenate((boundaries, [len(rows_sorted)]))
         for seg_start, seg_stop in zip(starts, stops, strict=True):
             cid = int(codes_sorted[seg_start])
-            c_rows = rows_sorted[seg_start:seg_stop]
-            if len(c_rows) <= max_chunk_rows:
-                block = row_scores_fn(c_rows)
-                for col in range(self.width):
-                    self.totals[cid, col] = math.fsum(block[:, col])
-            else:
-                partials: list[list[float]] = [[] for _ in range(self.width)]
-                for pos in range(0, len(c_rows), max_chunk_rows):
-                    block = row_scores_fn(c_rows[pos : pos + max_chunk_rows])
-                    for col in range(self.width):
-                        for val in block[:, col]:
-                            _shewchuk_grow(partials[col], float(val))
-                for col in range(self.width):
-                    self.totals[cid, col] = math.fsum(partials[col])
+            parts: list[NDArray] = []
+            for pos in range(seg_start, seg_stop, max_chunk_rows):
+                chunk = rows_sorted[pos : min(pos + max_chunk_rows, seg_stop)]
+                parts += _compensated_sum(row_scores_fn(chunk))
+            self.totals[cid] = [math.fsum(column) for column in zip(*parts)]
 
 
 def wald_block_statistic(

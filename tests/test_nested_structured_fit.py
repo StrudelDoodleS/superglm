@@ -424,10 +424,15 @@ def _assert_same_fit(nested: SuperGLM, dense: SuperGLM, frame, y, offset, weight
         nested_metrics._influence_edf, dense_metrics._influence_edf, strict=True
     ):
         assert np.max(np.abs(nested_edf - dense_edf)) <= 8 * budget
-    for term in TERMS:
+    # REML-estimated smoothing pairs group spreads with phi_likelihood, whereas a fixed
+    # constant pairs them with Pearson's phi; between the two, only raw (phi=1) SEs match.
+    alike = nested._specs["make"]._lambda_policy == dense._specs["make"]._lambda_policy
+    for term in TERMS if alike else ():
         nested_se, dense_se = nested_metrics.feature_se(term), dense_metrics.feature_se(term)
         key = "se" if "se" in dense_se else "se_log_relativity"
         assert _relative(nested_se[key], dense_se[key]) <= 8 * budget
+    for group, dense_se in dense_metrics.coefficient_se_raw.items():
+        assert _relative(nested_metrics.coefficient_se_raw[group], dense_se) <= 8 * budget
 
 
 # ── Complete fits ─────────────────────────────────────────────────────────

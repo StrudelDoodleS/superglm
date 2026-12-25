@@ -531,11 +531,11 @@ def _glm_covariance(model, covariance: Any, changed: frozenset, shrunk: frozense
         from superglm.inference.sandwich import bound_covariance
 
         bound = bound_covariance(model, covariance)
-        if shrunk:
+        if shrunk and not bound.with_priors:
             raise ValueError(
-                "Sandwich covariance omits the spread between levels of "
-                f"{sorted(map(str, shrunk))}, which would understate standard errors for sparse "
-                "levels; omit covariance=."
+                "This robust covariance was saved by superglm 0.45 or earlier and omits the spread "
+                f"between levels of {sorted(map(str, shrunk))}, which would understate standard "
+                "errors for levels with few rows. Recompute it with model.sandwich_covariance(...)."
             )
         return bound.covariance
     if changed:
@@ -616,16 +616,16 @@ def _glm_directions(model, predictor: LinkPredictor) -> tuple[Directions, ...]:
 
 
 def _glm_priors(model, predictor: LinkPredictor) -> dict[Any, LevelPrior]:
-    """Build between-level priors using the REML dispersion scale paired with each smoothing parameter."""
+    """Build between-level priors from each penalty component's own ``variance_component_scale``."""
     from superglm.inference.random_effects import COLLAPSED_EDF
     from superglm.model.reml_finalize import variance_component, variance_component_scale
 
     if not predictor.shrunk:
         return {}
     exponent, lambdas = model._solver_pirls_result().weight_exponent, model._reml_lambdas
-    scale = variance_component_scale(model)
 
     def spread(component: Any) -> float:
+        scale = variance_component_scale(model, component)
         return variance_component(scale, lambdas[component.name], exponent)
 
     def flat(component: Any) -> bool:

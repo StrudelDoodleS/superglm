@@ -360,19 +360,31 @@ def profiled_likelihood_scale(
     return phi, REML_PROFILE if isinstance(distribution, Gaussian | Gamma) else DEVIANCE_FORM
 
 
-def variance_component_scale(model):
-    """The scale a variance component pairs with lambda, as a ``likelihood_scale`` view.
+def variance_component_scale(model, component=None):
+    """The scale a penalty component's variance pairs with lambda, as a ``likelihood_scale`` view.
 
     It is the REML profile lambda was selected against (mgcv's ``gam.vcomp`` pairs
     ``sp`` with ``reml.scale``), which every REML route publishes as ``phi_likelihood``.
     ``estimate_p(fit_mode="reml")`` publishes the ML ``phi_hat`` there for its densities
     and keeps its REML profile as ``variance_component_phi``.
+    Uses Pearson's dispersion ``phi`` when ``component`` has a fixed smoothing
+    parameter (``LambdaPolicy.fixed``) or belongs to a term without a
+    between-level spread (ordinary smooths, tensor surfaces or ridge). This is
+    the single authority for dispersion pairing; pass ``component=None`` for
+    the REML profile scale of the search itself.
     """
     from types import SimpleNamespace
 
     from superglm.solvers.dispersion import REML_PROFILE, scale_fields
 
     solver = model._solver_pirls_result()
+    if component is not None:
+        feature = model._groups[component.group_index].feature_name
+        term = model._specs.get(feature) or model._interaction_specs.get(feature)
+        if _is_stated(component) or not getattr(term, "requires_reml", False):
+            unit = {name: getattr(solver, name, None) for name in ("phi", "solver_phi")}
+            exponent = getattr(solver, "weight_exponent", 0)
+            return likelihood_scale(SimpleNamespace(**unit, weight_exponent=exponent))
     phi = getattr(getattr(model, "_reml_result", None), "variance_component_phi", None)
     if phi is None:
         return likelihood_scale(solver)
@@ -382,6 +394,57 @@ def variance_component_scale(model):
     return likelihood_scale(
         SimpleNamespace(phi=solver.phi, weight_exponent=solver.weight_exponent, **fields)
     )
+
+
+def _is_stated(component) -> bool:
+    """Return whether ``component`` carries a fixed smoothing parameter."""
+    policy = component.lambda_policy
+    return policy is not None and policy.mode == "fixed"
+
+
+def has_group_spread(model) -> bool:
+    """Return whether ``model`` includes a random effect or factor smooth with a between-level spread."""
+    terms = [*model._specs.values(), *(getattr(model, "_interaction_specs", None) or {}).values()]
+    return any(getattr(term, "requires_reml", False) for term in terms)
+
+
+def warn_overstated_spread(model, name, components, credibility=None) -> None:
+    """Warn when row noise is far above the likelihood dispersion REML used for a group spread.
+
+    Compares ``FitStats.row_noise`` against the likelihood dispersion REML used
+    for the spread. For a random effect (``credibility`` supplied), ``own`` is
+    the part of the printed variance between levels that is not noise, times the
+    sum of squared credibilities; warns when expected out-of-sample effects fall
+    below half of the fitted ones (below half, the fit predicts better without
+    the term). For a ``FactorSmooth(basis="fs")`` (``credibility is None``),
+    checks only whether row noise exceeds twice the likelihood dispersion and
+    makes no claim about new rows. Silent for fixed smoothing parameters and for
+    models saved before ``FitStats.row_noise`` was recorded.
+    """
+    noise = getattr(getattr(model, "_fit_stats", None), "row_noise", None)
+    estimated = [component for component in components if not _is_stated(component)]
+    if noise is None or not estimated:
+        return
+    times = noise / float(variance_component_scale(model, estimated[0]).phi)
+    told = times > 2.0
+    if credibility is not None:
+        z = credibility[credibility < 1.0]
+        square = z @ z
+        own = square - (times - 1.0) * (z @ (1.0 - z))
+        # 1.25 guards against sampling noise in ``times`` when the distribution holds.
+        told = times > 1.25 and own * (z @ (z / (1.0 - z))) < (times * square - own) * square
+    if told:
+        # Curves check row noise only, so their warning makes no claim about new rows.
+        shown = (
+            "The spread between levels and their credibility are overstated."
+            if credibility is None
+            else "The spread between levels and their credibility are overstated, and new rows are "
+            "expected to show less than half of a fitted effect."
+        )
+        warn_caller(
+            f"{name!r}: the rows vary {times:.1f} times as much as the fitted distribution allows. "
+            f"{shown} Cap the largest responses, use broader levels, or leave the term out."
+        )
 
 
 def variance_component(scale, lambda_value: float, exponent: int = 0) -> float:
@@ -1294,6 +1357,7 @@ def finalize_reml_fit(
         likelihood_scale(model._result).phi,
         weight_semantics=model_weight_semantics(model),
         likelihood_eta=eta_unclipped if on_likelihood_rows(model._result) else None,
+        row_noise=has_group_spread(model),
     )
     model._solver_result = corrected
 

@@ -2052,24 +2052,29 @@ class NestedSchurFactor:
         the shares of the tree and of the intercept, and ``Q`` is the
         intercept-profiled border Schur complement.
         """
+        _, border, reached, solved = self._row_halves(rows)
+        n_nodes = self._tree.n_nodes
+        pivots = np.concatenate(self._pivots)[reached % n_nodes]
+        part = np.bincount(
+            reached // n_nodes, weights=solved * solved / pivots, minlength=len(border)
+        )
+        rest = border[:, 1:] - border[:, :1] * self._center_star[None, :]
+        return part + border[:, 0] ** 2 / self._intercept_pivot, rest
+
+    def _row_halves(self, rows) -> tuple[list, NDArray, NDArray, NDArray]:
+        """Return per-level sparse tree entries ``b``, centred border rows ``y = a - F' b``, and ``L^-1 b``.
+
+        ``L^-1 b`` is returned as sorted keys ``row * n_nodes + node`` and matching values
+        for every ``(row, node)`` pair reached by ``rows``.
+        """
         values = scipy.sparse.csr_array(rows, dtype=np.float64)
         if values.shape[1] != self.shape[0]:
             raise ValueError(f"rows must have shape (m, {self.shape[0]}), got {values.shape}.")
         border = values[:, self.small_indices].toarray()
         # R' x: the centred border columns lose c times the intercept entry.
         border -= border[:, :1] * self._center
-        part = self._reduce_tree(values, border)
-        rest = border[:, 1:] - border[:, :1] * self._center_star[None, :]
-        return part + border[:, 0] ** 2 / self._intercept_pivot, rest
-
-    def _reduce_tree(self, values, border: NDArray) -> NDArray:
-        """Return each row's tree term ``||D^-1/2 L^-1 b||^2`` and reduce ``border`` in place.
-
-        Subtracts ``F' b`` from ``border`` so callers can evaluate the remaining
-        border quadratic form without copying it.
-        """
         tree = self._tree
-        keys, terms = [], []
+        entries, keys, terms = [], [], []
         for level, (start, stop) in enumerate(zip(tree.offsets[:-1], tree.offsets[1:])):
             level_rows = values[:, self.structured_indices[start:stop]].tocoo()
             row, local = (np.asarray(index, dtype=np.intp) for index in level_rows.coords)
@@ -2081,14 +2086,63 @@ class NestedSchurFactor:
             reach = np.vstack(
                 (-self._sigma[level][local] * self._path[level][:, local], np.ones(len(local)))
             )
+            entries.append(level_rows)
             keys.append((row * tree.n_nodes + self._ancestor[level][:, local]).ravel())
             terms.append((level_rows.data * reach).ravel())
         reached, slot = np.unique(np.concatenate(keys), return_inverse=True)
-        solved = np.bincount(slot, weights=np.concatenate(terms))
-        pivots = np.concatenate(self._pivots)[reached % tree.n_nodes]
-        return np.bincount(
-            reached // tree.n_nodes, weights=solved * solved / pivots, minlength=values.shape[0]
-        )
+        return entries, border, reached, np.bincount(slot, weights=np.concatenate(terms))
+
+    def penalty_halves(self, pieces) -> tuple[NDArray, list[NDArray], NDArray, NDArray]:
+        """Precompute structured pieces of ``M = sum(weight * Omega)`` for ``row_penalty_forms``.
+
+        Returns chain-level penalty multipliers ``Lambda``, per-level
+        ``T^-1 Lambda F Q^+``, border matrix ``Q^+ (F' Lambda F + M_b) Q^+``
+        (``M_b`` being the border block of ``M``), and node multipliers ``h``
+        in one ``O(K * q^2)`` tree solve.
+        """
+        levels, middle = np.zeros(self._tree.depth), np.zeros_like(self._Q_inverse)
+        for component, weight in pieces:
+            kind, at = self._classify(component)
+            if kind == "level":
+                levels[at] += weight
+            else:
+                own, omega = at
+                middle[np.ix_(own, own)] += weight * (np.eye(len(own)) if omega is None else omega)
+        weighted = [weight * F for weight, F in zip(levels, self._F, strict=True)]
+        middle += sum(F.T @ part for F, part in zip(self._F, weighted, strict=True))
+        beside = [part @ self._Q_inverse for part in self._tree_solve(weighted)]
+        middle = self._Q_inverse @ middle @ self._Q_inverse
+        return levels, beside, middle, np.concatenate(self._selector_h(list(levels)))
+
+    def row_penalty_forms(self, rows, halves) -> NDArray:
+        """Return ``t' H^+ M H^+ t`` for each row ``t`` of ``rows`` ``(m, p)`` using ``penalty_halves``.
+
+        Evaluates ``b' T^-1 Lambda T^-1 b - 2 b' T^-1 Lambda F Q^+ y + y' Q^+ (F' Lambda F + M_b) Q^+ y``
+        in ``O(nnz(b) * depth + m * q^2)`` work, walking ``v = T^-1 b`` down each
+        row's path (``v_n = z_n - sigma_n * V`` where ``V`` sums ancestors) and
+        adding ``h_n`` times the squared path sum for off-path branches.
+        """
+        levels, beside, middle, below = halves
+        entries, border, reached, solved = self._row_halves(rows)
+        tree, sigma, rho = self._tree, self._sigma_all, self._rho_all
+        row, node = reached // tree.n_nodes, reached % tree.n_nodes
+        level = np.searchsorted(tree.offsets, node, side="right") - 1
+        z, weight = solved / np.concatenate(self._pivots)[node], levels[level]
+        total, share = np.empty(len(node)), np.empty(len(node))
+        for depth in range(tree.depth):
+            at = np.flatnonzero(level == depth)
+            n, above = node[at], np.zeros(len(at))
+            if depth:
+                parent = self._ancestor[depth][-2, n - tree.offsets[depth]]
+                above = total[np.searchsorted(reached, row[at] * tree.n_nodes + parent)]
+            v = z[at] - sigma[n] * above
+            total[at] = above + v
+            share[at] = weight[at] * v**2 + below[n] * total[at] ** 2
+            share[at] -= (weight[at] * sigma[n] ** 2 + rho[n] ** 2 * below[n]) * above**2
+        cross = sum(part @ half for part, half in zip(entries, beside, strict=True))
+        forms = np.einsum("ij,ij->i", border @ middle, border)
+        forms -= 2.0 * np.einsum("ij,ij->i", cross, border)
+        return forms + np.bincount(row, weights=share, minlength=len(border))
 
     # -- the rows of a grouped design (``row_forms.nested_design_row_forms``) ------
     @property

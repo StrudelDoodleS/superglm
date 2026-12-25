@@ -986,10 +986,10 @@ def _coefficient_deltas(
     """``count`` draws of the intercept and the ``selected`` coefficients less their fitted
     values, one row per draw, as :func:`_coefficient_shifts` draws them."""
     from superglm._weight_units import coefficient_covariance
+    from superglm.model.state_ops import unscaled_covariance
 
-    augmented = model._fit_inference_info["XtWX_inv_aug"]
     delta = _covariance_draws(
-        coefficient_covariance(augmented, model.result),
+        coefficient_covariance(unscaled_covariance(model), model.result),
         rng.standard_normal((count, len(selected) + 1)),
     )
     if scales is not None:

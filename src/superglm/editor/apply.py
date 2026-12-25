@@ -796,6 +796,7 @@ def _refresh_fit_statistics(
         _required_fit_columns,
     )
     from superglm.model.input_validation import validate_fit_input
+    from superglm.model.reml_finalize import has_group_spread
     from superglm.offset_input import OFFSET, model_reads_offset, offset_frame
     from superglm.solvers.clip_rows import (
         clip_may_hold,
@@ -967,6 +968,7 @@ def _refresh_fit_statistics(
             solver_result=model.result,
             likelihood_eta=scored.likelihood_eta,
             null_held=null_held,
+            row_noise=has_group_spread(model),
         )
         if statistics
         else None

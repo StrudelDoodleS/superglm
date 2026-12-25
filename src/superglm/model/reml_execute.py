@@ -8,7 +8,7 @@ from typing import Any
 
 from superglm._weight_units import likelihood_scale
 from superglm.model import change_point_ops
-from superglm.model.reml_finalize import profiled_likelihood_scale
+from superglm.model.reml_finalize import has_group_spread, profiled_likelihood_scale
 from superglm.reml.observed_geometry import ObservedModeNotConvergedError
 from superglm.solvers.clip_rows import on_likelihood_rows
 from superglm.solvers.dispersion import model_weight_semantics, publish_scales
@@ -218,6 +218,7 @@ def run_fixed_monotone_reml(
         likelihood_scale(result).phi,
         weight_semantics=model_weight_semantics(model),
         likelihood_eta=eta_unclipped if on_likelihood_rows(result) else None,
+        row_noise=has_group_spread(model),
     )
     model._solver_result = result
     from superglm.model import fit_method

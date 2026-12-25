@@ -77,6 +77,8 @@ from superglm.model.state_ops import (
     refit_shows_every_standard_error,
     saved_standard_error_note,
     standard_error_mask,
+    unscaled_covariance,
+    with_group_part,
 )
 from superglm.penalties.base import selection_shrunk_group_names
 from superglm.profiling._reporting import (
@@ -1672,6 +1674,19 @@ class ModelMetrics:
         augmented = _public_augmented_covariance(self._model, augmented, active_groups)
         return X_a, W, inverse, augmented, active_groups
 
+    @cached_property
+    def _unscaled_covariance(self):
+        """Return the augmented inverse with two-dispersion group terms for the rows held by this metrics object."""
+        if self._reads_retained_covariance:
+            return unscaled_covariance(self._model)
+        _, _, _, augmented, active_groups = self._active_info
+        exponent = self._geometry_weight_exponent
+        return with_group_part(self._model, augmented, active_groups, exponent)
+
+    def _augmented_inverse(self, scaled: bool):
+        """Return ``_unscaled_covariance`` when ``scaled`` is true, or the plain fit inverse for raw standard errors."""
+        return self._unscaled_covariance if scaled else self._active_info[3]
+
     def _reformed_covariance(self, X_a, W, active_groups, group_matrices, face, *, centre_shift):
         """The coefficient inverse and augmented covariance re-formed on these rows and weights.
 
@@ -2190,9 +2205,8 @@ class ModelMetrics:
             if g.name not in selected_names:
                 values = np.zeros(g.size)
             else:
-                _, _, _, XtWX_inv_aug, active_groups = self._active_info
-                ag = next(ag for ag in active_groups if ag.name == g.name)
-                var_diag = augmented_group_diagonal(XtWX_inv_aug, ag)
+                ag = next(ag for ag in self._active_info[4] if ag.name == g.name)
+                var_diag = augmented_group_diagonal(self._augmented_inverse(scaled), ag)
                 values = self._variance_standard_errors(var_diag, scaled=scaled)
                 values[~self._current_coefficient_estimable[g.sl]] = np.nan
             if separated is not None:
@@ -2223,8 +2237,7 @@ class ModelMetrics:
             return np.nan
         if self._current_information_underflowed:
             return np.nan
-        _, _, _, XtWX_inv_aug, _ = self._active_info
-        icpt_var = float(XtWX_inv_aug[0, 0])
+        icpt_var = float(self._augmented_inverse(scaled)[0, 0])
         if icpt_var <= 0:
             return 0.0
         return float(self._variance_standard_errors(icpt_var, scaled=scaled))
@@ -2295,7 +2308,7 @@ class ModelMetrics:
             penalty=fitted_penalty(self._model),
         )
         if isinstance(spec, OrderedCategorical) and spec.basis == "spline":
-            _, _, _, XtWX_inv_aug, active_groups = self._active_info
+            XtWX_inv_aug, active_groups = self._augmented_inverse(phi_scale), self._active_info[4]
             phi = (
                 phi_unit
                 if phi_unit is not None
@@ -2333,7 +2346,7 @@ class ModelMetrics:
                 return {"se_coef": 0.0}
 
         # Gather covariance from all active subgroups (use augmented inverse)
-        _, _, _, XtWX_inv_aug, active_groups = self._active_info
+        XtWX_inv_aug, active_groups = self._augmented_inverse(phi_scale), self._active_info[4]
         phi = (
             phi_unit
             if phi_unit is not None
@@ -2450,7 +2463,7 @@ class ModelMetrics:
 
     def _build_coef_rows(self, alpha: float = 0.05) -> list[_CoefRow]:
         """Build coefficient table rows for the summary."""
-        X_a, W, XtWX_inv, XtWX_inv_aug, active_groups = self._active_info
+        X_a, W, _, fit_inverse, active_groups = self._active_info
         R_a = None
         edf = None
         edf1 = None
@@ -2489,8 +2502,7 @@ class ModelMetrics:
             result=self._inference_unit_result,
             X_a=X_a,
             W=W,
-            XtWX_inv=XtWX_inv,
-            XtWX_inv_aug=XtWX_inv_aug,
+            XtWX_inv_aug=self._unscaled_covariance,
             active_groups=active_groups,
             known_scale=self._known_scale,
             group_edf_map=group_edf_map,
@@ -2514,6 +2526,7 @@ class ModelMetrics:
                 if self._reads_retained_covariance
                 else None
             ),
+            fit_inverse=fit_inverse,
             coefficient_estimable_override=self._current_coefficient_estimable,
             contrast_estimable=self._current_contrast_estimable,
             information_underflowed=self._current_information_underflowed,
@@ -2684,7 +2697,7 @@ class ModelMetrics:
 
         coef_rows = self._build_coef_rows(alpha=alpha)
 
-        X_a, W, XtWX_inv, XtWX_inv_aug, active_groups = self._active_info
+        XtWX_inv_aug, active_groups = self._unscaled_covariance, self._active_info[4]
         specs = self._model._specs
         basis_detail = build_basis_detail(
             groups=self._groups,
