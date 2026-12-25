@@ -138,9 +138,16 @@ def test_panel_lies_below_a_chart_that_keeps_the_column(open_lss_editor_page, vi
         assert panel["y"] >= metrics["y"] + metrics["height"]
         assert 0 < column["y"] + column["height"] - panel["y"] <= 40
 
-        page.locator(".plot-column").evaluate("column => column.scrollTo(0, column.scrollHeight)")
-        panel = page.locator("#distributionPanel").bounding_box()
-        assert panel["y"] + panel["height"] <= column["y"] + column["height"] + 1
+        # The panel grows as its readouts arrive, so keep scrolling until its foot is in view.
+        page.wait_for_function(
+            """() => {
+              const column = document.querySelector(".plot-column");
+              const panel = document.querySelector("#distributionPanel");
+              column.scrollTo(0, column.scrollHeight);
+              const foot = panel.getBoundingClientRect().bottom;
+              return foot <= column.getBoundingClientRect().bottom + 1;
+            }"""
+        )
 
 
 def test_panel_moves_during_a_drag_without_requests(open_lss_editor_page):

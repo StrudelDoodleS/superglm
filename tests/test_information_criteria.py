@@ -2,9 +2,10 @@
 
 Checks the smoothing's part against independent references with no superglm
 formula: closed-form balanced designs, mgcv's ``bam()``
-(``tests/oracles/aic_count_reference.R``) and finite-difference refits; checks
-the criteria and whole parameter count against other engines on a deterministic
-formula book.
+(``tests/oracles/aic_count_reference.R``) and finite-difference refits. Checks
+the criteria and whole parameter count on a deterministic formula book against
+glmmTMB, MASS, gamlss and mgcv's ``gam()``, including per-row refits
+(``tests/oracles/aic_engines_reference.R``).
 """
 
 from __future__ import annotations

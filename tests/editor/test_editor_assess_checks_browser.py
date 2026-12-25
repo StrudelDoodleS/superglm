@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import numpy as np
 import pandas as pd
 import pytest
+from tests.editor._chart_layout import wait_for_chart_to_fit
 from tests.editor._editor_waits import hold_requests, wait_for_editor_idle
 from tests.editor.assess_table import bare_glm_session, open_report, wait_for_report
 from tests.test_editor_checks import (
@@ -1150,10 +1151,25 @@ def test_a_click_on_the_check_makes_the_wheel_zoom_it_and_a_click_outside_hands_
         widget.close()
 
 
+def _turn_the_wheel_until_the_column_scrolls(page) -> None:
+    """Turn the wheel down at the pointer until ``.plot-column`` scrolls.
+
+    Repeats the turn because the browser can lose a wheel event on a busy machine.
+    """
+    column = page.locator(".plot-column")
+    for _ in range(20):
+        page.mouse.wheel(0, 120)
+        page.wait_for_timeout(250)
+        if column.evaluate("c => c.scrollTop") > 0:
+            return
+    raise AssertionError("twenty turns of the wheel did not scroll the column")
+
+
 def test_a_click_on_the_editor_chart_makes_the_wheel_zoom_it_and_a_click_outside_hands_it_back(
     checks_page,
 ):
     with checks_page() as page:
+        wait_for_chart_to_fit(page)
         column = page.locator(".plot-column")
         chart = page.locator("#chart")
         assert column.evaluate("c => c.scrollHeight > c.clientHeight")
@@ -1163,8 +1179,7 @@ def test_a_click_on_the_editor_chart_makes_the_wheel_zoom_it_and_a_click_outside
         whole = page.evaluate(span)
         box = chart.bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        page.mouse.wheel(0, 120)
-        page.wait_for_function("() => document.querySelector('.plot-column').scrollTop > 0")
+        _turn_the_wheel_until_the_column_scrolls(page)
         assert page.evaluate(span) == whole
         assert page.evaluate(_ACTIVE) == []
         column.evaluate("c => { c.scrollTop = 0; }")
@@ -1179,8 +1194,7 @@ def test_a_click_on_the_editor_chart_makes_the_wheel_zoom_it_and_a_click_outside
         assert page.evaluate(_ACTIVE) == []
         zoomed = page.evaluate(span)
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        page.mouse.wheel(0, 120)
-        page.wait_for_function("() => document.querySelector('.plot-column').scrollTop > 0")
+        _turn_the_wheel_until_the_column_scrolls(page)
         assert page.evaluate(span) == zoomed
 
 
