@@ -238,6 +238,21 @@ def test_count_bodies_read_whole_numbers():
         assert body["largest_count"] == int(np.max(held.y)) < len(body["scores"]["z"])
 
 
+def test_a_model_of_events_per_year_reads_amounts():
+    """Prior-weighted count models report rate thresholds as amounts rather than integer events.
+
+    Prevents the editor threshold cards from labelling rates per unit weight as raw event
+    counts. Mutation check: inspecting the family kind alone returns ``"count"``.
+    """
+    full, flat, held, _ = _two_nb_models()
+    yearly = dataclasses.replace(held, y=held.y / 0.5, sample_weight=np.full(held.n_obs, 0.5))
+    for body in (
+        calibration_body(full, None, yearly),
+        compare_threshold_body(full, flat, yearly, None),
+    ):
+        assert body["available"] and body["kind"] == "amount" and not body["scores"]["lattice"]
+
+
 def test_count_calibration_names_a_largest_count_its_unc_cannot_place():
     """Every Validation row at 30 events makes UNC 0 at every count, so UNC cannot place the
     largest observed count; Calibration by threshold names it, as By threshold does, and the

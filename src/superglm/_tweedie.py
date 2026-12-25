@@ -17,10 +17,12 @@ from functools import cached_property
 import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
+from scipy import special
 from scipy.special import digamma, gammaln, lambertw, polygamma
 
 from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import TINY as _TINY
+from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
 from superglm._tweedie_series import _LOG_CUTOFF, log_peak_index, series_moments
 
 _LOG_TWO_PI = math.log(2.0 * math.pi)
@@ -778,6 +780,51 @@ def tweedie_unit_deviance(y: NDArray, mu: NDArray, p: float) -> NDArray:
         deviance = deviance.copy()
         deviance[negative_roundoff] = 0.0
     return deviance
+
+
+def _compound_survival(y, rate, shape, scale):
+    """Return ``P(Y > y)`` for compound Poisson-gamma rows at ``y > 0``.
+
+    Sums ``P(N = k) Q(k * shape, y / scale)`` for ``N ~ Poisson(rate)`` — where ``Q`` is
+    the regularised upper incomplete gamma function — outward from the mode
+    ``m = max(1, floor(rate))`` in both directions, summing the tail the way Dunn and Smyth
+    (2005, *Statistics and Computing* 15(4)) sum the density. Remaining upper terms are
+    bounded by ``P(N > k)`` and lower terms by ``Q(k * shape, x) P(N < k)``, each Poisson
+    tail bounded geometrically; a direction stops once its bound is at most ``u`` times the
+    running sum.
+    """
+    import scipy.spatial
+    from scipy.stats import poisson
+
+    x, shape = y / scale, np.broadcast_to(shape, y.shape)
+    mode = np.maximum(np.floor(rate), 1.0)
+    mass = poisson.pmf(mode, rate)
+    total = mass * special.gammaincc(mode * shape, x)
+    # Order k and Poisson mass for upward and downward sweeps from the mode.
+    k_up, k_down, mass_up, mass_down = mode.copy(), mode.copy(), mass.copy(), mass.copy()
+    up, down = np.arange(len(y)), np.flatnonzero(mode > 1.0)
+    while up.size or down.size:
+        k_up[up] += 1.0
+        mass_up[up] *= rate[up] / k_up[up]
+        mass_down[down] *= k_down[down] / rate[down]
+        k_down[down] -= 1.0
+        orders, rows = np.r_[k_up[up], k_down[down]], np.r_[up, down]
+        tail = special.gammaincc(orders * shape[rows], x[rows])
+        upper, lower = tail[: up.size], tail[up.size :]
+        total[up] += mass_up[up] * upper
+        total[down] += mass_down[down] * lower
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # P(N > k) <= P(N = k + 1) / (1 - rate / (k + 2)), once k + 2 > rate.
+            ratio = rate[up] / (k_up[up] + 2.0)
+            next_up = mass_up[up] * rate[up] / (k_up[up] + 1.0)
+            left_up = np.where(ratio < 1.0, next_up / (1.0 - ratio), np.inf)
+            # P(N < k) <= P(N = k - 1) / (1 - (k - 1) / rate), and k <= rate.
+            k, lam = k_down[down], rate[down]
+            left_down = lower * mass_down[down] * (k / lam) / (1.0 - (k - 1.0) / lam)
+        # NaN bounds (overflowing rates) also evaluate false and stop their rows.
+        up = up[left_up > _UNIT_ROUNDOFF * total[up]]
+        down = down[(k > 1.0) & (left_down > _UNIT_ROUNDOFF * total[down])]
+    return total
 
 
 def generate_tweedie_cpg(n: int, mu, phi, p: float, rng=None) -> NDArray:

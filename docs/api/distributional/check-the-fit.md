@@ -162,6 +162,8 @@ All four regions land
 within 1.3% of parity and every ratio is inside one standard error of one, so
 there is no region the fit is systematically under-predicting.
 
+Pass `above=` to count rows instead of totals: `model.actual_expected(book, amount, "region", above=5_000)` compares the observed number of claims above 5,000 in each region with the number the model expects.
+
 `scores` gives proper scores per row; the mean log score is the average
 negative log-likelihood on these rows and the CRPS is in the units of the
 claim itself. Both are only meaningful against another candidate.

@@ -32,9 +32,9 @@ from superglm.distributional.offsets import take_prediction_replacements
 from superglm.distributional.posterior import posterior_predictive
 from superglm.distributional.residuals import (
     ResidualSet,
+    _drawn,
     _law_windows,
     _log_tails,
-    _quantiles,
     _residual_rng,
     _sample_residuals,
     _validate_residual_evaluation,
@@ -158,21 +158,19 @@ def _simulated_envelope(
             else family.cdf(values, stacked),
             dtype=np.float64,
         )
-        left, drawn, r = transform, transform, np.ones(len(values))
+        left = transform
         if isinstance(family, AtomFamily):
             left = np.asarray(
                 family.cdf_left_limit(values, stacked, weights=stacked_weights),
                 dtype=np.float64,
             )
-            atoms = left < transform
-            r = np.where(atoms, atom_rng.uniform(size=len(values)), 1.0)
-            drawn = np.where(atoms, left + (transform - left) * r, transform)
-        # Scored as ``compute_residuals`` scores the rows: past the clip, from the log tails.
-        windows = _law_windows(family, values, stacked, stacked_weights)
-        block_residuals = _quantiles(drawn, r, _log_tails(left, transform, windows))[0].reshape(
-            stop - start, width
+        log_tails = _log_tails(
+            left, transform, _law_windows(family, values, stacked, stacked_weights)
         )
-        sorted_draws[start:stop] = np.sort(block_residuals, axis=1)
+        block_residuals = _drawn(
+            left, transform, log_tails, lambda atoms: atom_rng.uniform(size=len(atoms))
+        )[1]
+        sorted_draws[start:stop] = np.sort(block_residuals.reshape(stop - start, width), axis=1)
 
     lower, upper = np.percentile(sorted_draws, [_LOWER_PERCENTILE, _UPPER_PERCENTILE], axis=0)
     return lower, upper

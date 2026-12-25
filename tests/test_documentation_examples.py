@@ -140,6 +140,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "documents two-step drift and feature comparisons across SuperGLM and SuperLSS; "
         "exercised with real APIs in tests/docs/test_model_check_guides.py"
     ),
+    "docs/how-to/check-claim-free-policies.md": (
+        "chains SuperLSS fits across two public datasets; exercised sequentially with real APIs "
+        "on small synthetic books in tests/docs/test_claim_free_policies_guide.py"
+    ),
 }
 
 

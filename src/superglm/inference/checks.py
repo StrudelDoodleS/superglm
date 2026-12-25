@@ -51,7 +51,16 @@ expected table, and an editor draws from ``to_json()`` alone.
     which the payload says (the negative binomial's ``V`` is ``mu + mu^2 /
     theta``, which is why it does not take the Poisson interval). Both are
     Bonferroni over groups and treat ``E`` as known, as the standardised-ratio
-    literature does.
+    literature does. For event counts among trials (a binomial model's totals,
+    or rows exceeding an amount under ``above=``), groups whose event-count
+    variance ``sum p (1 - p)`` is below 30 use Clopper and Pearson's (1934,
+    *Biometrika* 26(4), 404-413) exact binomial limits at the group's trial
+    count and mean probability, and the normal interval elsewhere. Independent
+    trials with unequal probabilities have no heavier tails than a binomial
+    with their mean probability (Hoeffding 1956, *Ann. Math. Statist.* 27(3),
+    713-721: ``P(S >= k)`` is at most the binomial's for ``k >= sum p + 1``,
+    and ``P(S <= k)`` for ``k <= sum p - 1``), so the familywise level is at
+    most about as stated.
 
 **Levels.** Each check flags when any point or group leaves its band, and
 holds that chance to ``alpha`` for the whole check. By default the band has its
@@ -84,7 +93,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -2158,15 +2168,26 @@ class ActualExpectedTable:
         Gaussian model's total is normal.
     ``"normal_approximation"``
         The same interval for any other total, whose normal law is an approximation that a group
-        of few rows can miss by a wide margin (one Bernoulli row at ``p = 0.1`` flags one time in
-        ten at ``alpha = 0.05``).
+        of few rows can miss by a wide margin.
+    ``"binomial_or_normal"``
+        Event counts among trials: rows exceeding a threshold (``above=``) and binomial
+        model totals. Groups with event-count variance below 30 use Clopper and Pearson's
+        (1934) exact binomial limits at the group's trials and mean probability; groups
+        with variance 30 or more use ``"normal_approximation"``. Unequal row probabilities
+        spread less than the matching binomial (Hoeffding 1956).
 
-    The flag's level holds as stated only where the interval is ``"exact_poisson"`` or
-    ``"normal"``; with ``replicates`` it is Barnard's level of totals drawn from the model's own
-    law, which holds for every interval. ``outside`` counts groups whose interval excludes 1.
-    ``local_level`` is the two-sided level each group is tested at, ``alpha / groups`` by
-    default; ``statistic`` the least two-sided level of any group. ``overall`` is the totals over
-    every row.
+    The flag's level holds as stated for ``"exact_poisson"`` and ``"normal"``, is at most
+    about as stated for ``"binomial_or_normal"``, and is only approximate for
+    ``"normal_approximation"`` (a small group can miss it widely); with ``replicates`` it is
+    Barnard's level over totals drawn from the model's law, which holds for every interval.
+    ``outside`` counts groups whose interval excludes 1. ``local_level`` is the two-sided
+    level each group is tested at, ``alpha / groups`` by default; ``statistic`` is the
+    smallest two-sided level of any group. ``overall`` gives the totals across all rows.
+
+    ``above`` is ``None`` for totals. With ``above=``, the table counts rows whose outcome
+    strictly exceeds the threshold (``actual``) against the sum of their exceedance
+    probabilities (``expected``), and ``above`` stores that scalar or ``"per_row"``.
+    ``label``, ``lo``, ``hi``, ``center``, ``n`` and ``weight`` match the totals table.
     """
 
     name: str
@@ -2194,6 +2215,7 @@ class ActualExpectedTable:
     replicate_log_statistics: NDArray[np.float64] | None = None
     kind: str = "actual_expected_table"
     schema_version: int = 1
+    above: float | str | None = None
 
     def to_json(self) -> dict[str, Any]:
         """Return a JSON-safe payload of lists, numbers, strings and ``None``."""
@@ -2226,6 +2248,7 @@ class ActualExpectedTable:
                 "log_statistic": self.log_statistic,
                 "replicate_log_statistics": self.replicate_log_statistics,
                 "weight_semantics": self.weight_semantics,
+                **({} if self.above is None else {"above": self.above}),
             }
         )
 
@@ -2247,6 +2270,8 @@ def _exact_log_levels(actual: NDArray, expected: NDArray) -> NDArray:
 
 #: Bisection steps of a deep Garwood limit in logs at most: each halves a bracket of ``log m``.
 _GARWOOD_STEPS = 200
+#: Event-count variance cutoff below which a group uses Clopper-Pearson limits (below it the normal interval flags a right model too often).
+_LITTLE_VARIANCE = 30.0
 
 
 def _poisson_counts(family, y: NDArray, w: NDArray, weight_semantics: str) -> bool:
@@ -2322,6 +2347,26 @@ def _garwood_at(actual: NDArray, level: _Level) -> tuple[NDArray, NDArray]:
     return lower, upper
 
 
+def _clopper_pearson(
+    actual: NDArray, trials: NDArray, expected: NDArray, level: float
+) -> tuple[NDArray, NDArray, NDArray]:
+    """Return log two-sided binomial p-values and Clopper-Pearson expected-count limits.
+
+    Evaluates ``2 min(P(N <= A), P(N >= A))`` for ``N ~ Binomial(trials, expected / trials)``
+    and Clopper and Pearson's (1934) two-sided ``1 - level`` limits scaled by ``trials``.
+    """
+    chance = np.minimum(expected / trials, 1.0)
+    some, others = np.maximum(actual, 1.0), np.maximum(trials - actual, 1.0)
+    at_least = np.where(actual > 0.0, special.betainc(some, trials - actual + 1.0, chance), 1.0)
+    at_most = np.where(actual < trials, special.betaincc(actual + 1.0, others, chance), 1.0)
+    with np.errstate(divide="ignore"):
+        levels = np.minimum(_LOG_TWO + np.log(np.minimum(at_least, at_most)), 0.0)
+    tail = level / 2.0
+    lower = np.where(actual > 0.0, special.betaincinv(some, trials - actual + 1.0, tail), 0.0)
+    upper = np.where(actual < trials, special.betainccinv(actual + 1.0, others, tail), 1.0)
+    return levels, lower * trials, upper * trials
+
+
 def _table(
     family,
     density_scale,
@@ -2344,7 +2389,7 @@ def _table(
     ``totals``, one ``(draws, rows)`` block of the ``replicates``' ``w y``, give the level by
     Barnard's rule; without them it is ``alpha / groups``.
     """
-    from superglm.distributions import Gaussian, Poisson
+    from superglm.distributions import Binomial, Gaussian, Poisson
 
     if isinstance(family, Poisson):
         invalid = np.count_nonzero(~(np.isfinite(y) & (y >= 0.0)))
@@ -2361,6 +2406,9 @@ def _table(
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = actual / expected
     exact = _poisson_counts(family, y, w, weight_semantics)
+    # Event counts among trials; simulated replicates still use the normal statistic.
+    counted = isinstance(family, Binomial) and totals is None
+    counted = counted and _poisson_counts(Poisson(), y, w, weight_semantics)
     if exact:
         log_levels = _exact_log_levels(actual, expected)
     else:
@@ -2408,6 +2456,12 @@ def _table(
             z = _normal_critical(level)
             half_width = z * sd / np.abs(expected)
             lower, upper = ratio - half_width, ratio + half_width
+            if counted:
+                few = np.flatnonzero(sd * sd < _LITTLE_VARIANCE)
+                log_levels[few], low, high = _clopper_pearson(
+                    actual[few], mass[few], expected[few], level.value
+                )
+                lower[few], upper[few] = low / expected[few], high / expected[few]
     outside = int(np.count_nonzero(log_levels < level.log()))
     total_actual, total_expected = float(np.sum(w * y)), float(np.sum(w * mu))
     log_statistic = float(np.min(log_levels))
@@ -2415,6 +2469,8 @@ def _table(
         interval = "exact_poisson"
     elif isinstance(family, Gaussian):
         interval = "normal"
+    elif counted:
+        interval = "binomial_or_normal"
     else:
         interval = "normal_approximation"
     return ActualExpectedTable(
@@ -2462,6 +2518,7 @@ def actual_expected_table(
     replicates: GLMNullReplicates | None = None,
     local_level: float | None = None,
     log: bool = False,
+    above: ArrayLike | None = None,
 ) -> ActualExpectedTable:
     """Return actual over expected of ``model`` on rows ``X``, ``y`` in groups of ``by``.
 
@@ -2470,20 +2527,34 @@ def actual_expected_table(
     the predicted mean holding equal weight, ties kept together (``score_bins``, as
     :func:`superglm.lift_chart` cuts them); a numeric ``by``, one value per row of ``X``, is cut
     the same way, and any other ``by`` is read one group per value. A Poisson model's interval
-    is Garwood's exact one on ``actual`` where every row's total is a Poisson count; every other
-    total's is normal, with the model's variance of the total ``sum w phi V(mu)``: exact for a
-    Gaussian model, an approximation otherwise (``ActualExpectedTable.interval`` says which).
+    is Garwood's exact one on ``actual`` where every row's total is a Poisson count; a binomial
+    model's uses exact Clopper-Pearson limits where the event-count variance is below 30; every
+    other total's is normal, with the model's variance of the total ``sum w phi V(mu)``: exact
+    for a Gaussian model, an approximation otherwise (``ActualExpectedTable.interval`` says
+    which).
     Each group is tested two-sided at ``alpha / groups`` (Bonferroni), or with ``replicates``
     (:func:`glm_null_replicates` on these rows) at Barnard's level over the replicates' totals,
     whose statistics ``replicate_log_statistics`` holds. A given ``local_level`` (with ``log``,
     its natural log) overrides both, as when one level is read over several tables at once.
     Both treat the expected totals as known.
 
+    With ``above`` set to a scalar or one amount per row of ``X`` (aligned by position),
+    the table instead counts rows whose outcome strictly exceeds the threshold (``actual``)
+    against the sum of their model exceedance probabilities (``expected``) in the same
+    groups; outcomes equal to the threshold are not counted. For counts, ``above=0`` counts
+    positive outcomes and ``above=1`` counts outcomes of two or more. For rates (counts
+    divided by prior weights), ``above=1`` tests rates above 1, whereas
+    ``above=1.5 / sample_weight`` counts rows with two or more events regardless of rate
+    rounding. With ``above`` set, a count model refuses outcomes that are not whole counts on
+    their row (the totals table does not). Intervals follow the binomial rule above;
+    ``replicates`` hold simulated totals and cannot be combined with ``above``.
+
     Raises
     ------
     ValueError
-        If ``y`` is not one-dimensional, a weight is refused as in :func:`glm_residual_rows`, or
-        ``by`` does not hold one value per row.
+        If ``y`` is not one-dimensional, a weight is refused as in :func:`glm_residual_rows`,
+        ``by`` does not hold one value per row, ``above`` is neither one finite amount nor one
+        per row (or is a string), or ``above`` is combined with ``replicates``.
     """
     level_alpha = _check_alpha(alpha)
     family = getattr(model, "_distribution")
@@ -2495,6 +2566,11 @@ def actual_expected_table(
         family, sample_weight, len(y_input), weight_semantics=weight_semantics
     )
     _check_replicates(replicates, len(weights), "totals")
+    if above is not None and replicates is not None:
+        raise ValueError(
+            "replicates hold each row's simulated total, not whether it was above an amount; "
+            "omit replicates when passing above= to test each group at alpha / groups."
+        )
     metrics = model.metrics(
         X,
         np.asarray(y_input, dtype=np.float64),
@@ -2519,12 +2595,24 @@ def actual_expected_table(
                 / np.bincount(groups.codes, weights=w)
             )
         label = "by" if name is None else name
-    return _table(
+    scale, counts = likelihood_scale(model.result), w
+    if above is not None:
+        from superglm.distributions import Binomial
+        from superglm.evaluation._law import glm_rows_above
+
+        weight = np.bincount(groups.codes, weights=w)
+        if center is None:
+            center = np.bincount(groups.codes, weights=w * mu) / weight
+        response, mu, shown = glm_rows_above(model, mu, response, w, above, len(weights), kept)
+        family, scale = Binomial(), SimpleNamespace(phi=1.0)
+        if weight_semantics == PRIOR_WEIGHTS:
+            counts = np.ones(len(kept))
+    table = _table(
         family,
-        likelihood_scale(model.result),
+        scale,
         response,
         mu,
-        w,
+        counts,
         groups,
         name=label,
         alpha=level_alpha,
@@ -2535,6 +2623,9 @@ def actual_expected_table(
         local_level=local_level,
         log=log,
     )
+    if above is None:
+        return table
+    return replace(table, weight=_readonly(weight), above=shown)
 
 
 def _rows_table(model, rows: GLMResidualRows, *, n_bins: int, alpha: float):

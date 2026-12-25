@@ -73,7 +73,7 @@ from superglm.editor.checks import (
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.evaluation._bregman import BregmanScore
 from superglm.evaluation._isotonic import PooledIsotonic
-from superglm.evaluation._tail import counts, exceedance_probability
+from superglm.evaluation._tail import exceedance_probability
 from superglm.evaluation.forecast import (
     _OCCURRENCE_BLOCK,
     Forecast,
@@ -199,9 +199,14 @@ def _label_text(value: Any) -> str:
     return str(value)
 
 
-def response_kind(family: Any) -> Literal["count", "amount"]:
-    """``"count"`` for a family of whole numbers of events, ``"amount"`` for any other."""
-    return "count" if counts(family) else "amount"
+def response_kind(family: Any, prior_law: NDArray | None = None) -> Literal["count", "amount"]:
+    """Return ``"count"`` for unscaled count responses and ``"amount"`` otherwise.
+
+    When ``prior_law`` carries non-unit prior weights, a count family's outcomes are
+    per-unit rates rather than raw counts, so this returns ``"amount"``.
+    """
+    whole = getattr(family, "count_response", False) and prior_law is None
+    return "count" if whole else "amount"
 
 
 def split_columns(dataset: EvaluationDataset | None) -> list[dict[str, str]]:

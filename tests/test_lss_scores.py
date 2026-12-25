@@ -1891,8 +1891,11 @@ def test_negative_binomial_crps_count_refusal_names_the_callers_rows(responses, 
 
 def test_negative_binomial_crps_beta_refusal_names_the_callers_rows(monkeypatch) -> None:
     """A non-finite incomplete beta, forced here, is refused at the caller's row."""
-    nan_beta = SimpleNamespace(betainc=lambda *args: np.full(np.broadcast(*args).shape, np.nan))
-    monkeypatch.setattr(scores_module, "special", nan_beta)
+    monkeypatch.setattr(
+        scores_module,
+        "negative_binomial_tail",
+        lambda count, *law, above=False: np.full(np.shape(count), np.nan),
+    )
     theta = np.tile([3.0, 2.0], (3, 1))
     with pytest.raises(ValueError, match="response of 64 or more \\(rows \\[2\\]\\)"):
         crps_closed_form(NegativeBinomialLS(), np.array([0.0, 1.0, 70.0]), theta)
@@ -1979,7 +1982,13 @@ def _nb_rows(seed: int, weight_semantics: str):
     return model, pd.DataFrame({"x": x}), y, weight
 
 
+@pytest.mark.pins_behaviour
 def test_negative_binomial_crps_prior_weights_select_the_prior_weighted_law() -> None:
+    """Pin that prior-weighted negative binomial CRPS scores ``C / w`` rather than the unit-weight law.
+
+    If this fails, prior weights are ignored in CRPS. The unit-weight comparison runs only on
+    rows whose outcome is already a whole count, as non-integer rows are refused without weights.
+    """
     model, X, y, weight = _nb_rows(20261111, "prior")
     fitted, frame, response, prior = model._require_fitted(), X.iloc[:12], y[:12], weight[:12]
     closed = crps(fitted, frame, response, sample_weight=prior)
@@ -1992,8 +2001,9 @@ def test_negative_binomial_crps_prior_weights_select_the_prior_weighted_law() ->
         for (mean, size), value, w in zip(theta, response, prior, strict=True)
     ]
     np.testing.assert_allclose(closed, expected, rtol=1e-12)
-    unit = crps(fitted, frame, response)
-    assert np.max(np.abs(closed - unit) / unit) > 0.05  # the weights are not ignored
+    whole = response == np.rint(response)
+    unit = crps(fitted, frame[whole], response[whole])
+    assert np.max(np.abs(closed[whole] - unit) / unit) > 0.05  # the weights are not ignored
 
 
 def test_negative_binomial_crps_frequency_weights_replicate_the_unit_score() -> None:

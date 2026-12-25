@@ -9,6 +9,7 @@ import re
 import numpy as np
 import pandas as pd
 import pytest
+from tests._lss_editor_fixtures import no_distribution_case, open_case
 from tests.editor._editor_waits import wait_for_interception
 from tests.editor.test_editor_assess_add_graph_browser import PICKER
 from tests.editor.test_editor_assess_checks_browser import _average_mean_x, _open_overview
@@ -49,10 +50,7 @@ NO_WEIGHTED_CARD = (
     "This model's family has no distribution function under weights other than 1, so it has "
     "no calibration by threshold."
 )
-NO_WEIGHTED_MODE = (
-    "This model's family has no distribution function under weights other than 1, so it has "
-    "no By threshold mode."
-)
+NO_MODE = "This model's family has no distribution function, so it has no By threshold mode."
 # The subpaths of each role's path in the drawn plot: one per bar, tick or dot.
 _SUBPATHS = """() => Object.fromEntries([...document.querySelectorAll("#checkFrame svg.check-plot path")]
   .map((path) => [path.getAttribute("class").replace(/^check-/, ""),
@@ -76,8 +74,9 @@ def _train_only_session() -> EditorSession:
 
 
 def _weighted_nb_session() -> EditorSession:
-    """The negative binomial of ``_nb_session`` read on validation rows weighted 1 to 3, which it
-    scores but gives no distribution function under."""
+    """The edited negative binomial of ``_nb_session``, read on validation rows with prior weights
+    of 1, 2 or 3; the family gives a distribution function under them. Each row's response is a
+    rate (count divided by weight), so its thresholds are amounts, not whole counts."""
     full, _flat, held, (X, y) = _two_nb_models()
     weights = np.random.default_rng(3).integers(1, 4, len(held.y)).astype(np.float64)
     session = EditorSession.from_model(
@@ -102,6 +101,15 @@ def _weighted_lognormal_session() -> EditorSession:
         train_data=(X.iloc[:300], y[:300]),
         validation_data=(X.iloc[300:].reset_index(drop=True), y[300:], rng.uniform(0.5, 2.0, 200)),
     )
+
+
+def _no_distribution_session() -> EditorSession:
+    """The GaussianLS example of ``no_distribution_case()``, whose family declares no distribution
+    function, with the first four points of the ``location:age`` curve shifted by 0.2."""
+    session = open_case(no_distribution_case())
+    session.select_indices("location:age", [0, 1, 2, 3])
+    session.shift("location:age", 0.2)
+    return session
 
 
 @pytest.fixture
@@ -476,9 +484,10 @@ def test_a_threshold_view_opened_in_a_new_window_reads_without_update(threshold_
 
 
 def test_a_model_without_a_distribution_function_says_why(threshold_page):
-    """Row 13. Under prior weights a family without a distribution function there gives the
-    card its sentence, and Edit against fit no By threshold button but one line why; neither
-    sends a threshold request. Mutation: the reason line dropped -> no line."""
+    """Row 13. Under prior weights other than 1 a lognormal has no distribution function, so
+    opening Calibration by threshold gives the card its sentence, unflagged. On a family with no
+    distribution function at all, Edit against fit offers no By threshold button, shows one line
+    saying why and sends no threshold request. Mutation: the reason line dropped -> no line."""
     with threshold_page(_weighted_lognormal_session) as page:
         _open_picker(page)
         _add_card(page)
@@ -489,15 +498,37 @@ def test_a_model_without_a_distribution_function_says_why(threshold_page):
         page.locator(f'#assessCards [data-card="{CARD}"][data-freshness="current"]').wait_for()
         assert NO_WEIGHTED_CARD in card.inner_text()
         assert card.get_attribute("data-flagged") != "true"
-    with threshold_page(_weighted_nb_session) as page:
+    with threshold_page(_no_distribution_session) as page:
         _open_picker(page)
         asked = _report_requests(page)
         _add_compare(page)
         _open_graph(page, COMPARE)
         modes = page.locator("#checkMeanControls button[data-mode]")
         assert modes.evaluate_all("nodes => nodes.map((n) => n.dataset.mode)") == ["mean"]
-        assert page.locator("#checkMeanControls .check-mode-note").inner_text() == NO_WEIGHTED_MODE
+        assert page.locator("#checkMeanControls .check-mode-note").inner_text() == NO_MODE
         assert _threshold_asks(asked) == []
+
+
+def test_a_count_model_under_prior_weights_reads_by_threshold(threshold_page):
+    """Under prior weights a negative binomial has a distribution function, so Edit against fit
+    offers both Mean and By threshold. By threshold draws the edit's and the fit's curves as
+    lines (as for amounts), not one bar per count, and its axis is not "Threshold (count)".
+    Mutation: the family's distribution function under prior weights removed -> Mean is the only
+    mode offered."""
+    with threshold_page(_weighted_nb_session) as page:
+        _open_picker(page)
+        _add_compare(page)
+        _open_graph(page, COMPARE)
+        modes = page.locator("#checkMeanControls button[data-mode]")
+        assert modes.evaluate_all("nodes => nodes.map((n) => n.dataset.mode)") == [
+            "mean",
+            "threshold",
+        ]
+        _mode(page, "threshold")
+        page.locator("#checkFrame svg.check-plot path.check-original").wait_for(state="attached")
+        drawn = page.evaluate(_SUBPATHS)
+        assert drawn["line"] == 2 and drawn["original"] == 1
+        assert "Threshold (count)" not in _titles(page)
 
 
 def test_a_check_answers_while_a_threshold_body_computes(threshold_page, choose_feature):

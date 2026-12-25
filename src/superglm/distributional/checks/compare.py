@@ -401,11 +401,7 @@ def compare_models(
 
     for fitted, fitted_rows in zip((a_fitted, b_fitted), rows, strict=True):
         if not response_spec(fitted.family).shape:
-            _refuse_lss_outside_support(
-                fitted.family,
-                fitted_rows.response,
-                np.asarray(fitted_rows.positions, dtype=np.intp),
-            )
+            _refuse_lss_outside_support(fitted.family, fitted_rows)
 
     scores = [
         _row_scores(fitted, fitted_rows, which, n_nodes)

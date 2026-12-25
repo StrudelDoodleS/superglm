@@ -1249,11 +1249,12 @@ def test_every_law_route_leaves_a_zero_weight_row_unread(law_pairs) -> None:
         assert json.dumps(chart.to_json()) == json.dumps(reference.to_json())
 
 
-def test_a_family_without_a_distribution_function_is_compared_on_its_law(law_pairs) -> None:
-    """NegativeBinomialLS has no distribution-function object, as #828 found for its quantile.
-    Against a SuperGLM its log score is SciPy's negative binomial pmf and the route returns,
-    and ``crps_by_threshold`` reads its counts' CDF, SciPy's at a size that is not whole: the
-    area under the curve is the CRPS, for it and for an NB2 SuperGLM of size 3.5."""
+@pytest.mark.pins_behaviour
+def test_a_count_family_is_compared_on_its_law(law_pairs) -> None:
+    """Against a SuperGLM the log score of NegativeBinomialLS is SciPy's negative binomial pmf
+    and the route returns, and ``crps_by_threshold`` reads its counts' CDF, SciPy's at a size
+    that is not whole: the area under the curve is the CRPS, for it and for an NB2 SuperGLM of
+    size 3.5."""
     glm, nb, X, y, _ = law_pairs["glm, lss"]
     theta = nb.predict_parameters(X)
     size = theta["theta"].to_numpy()

@@ -43,18 +43,25 @@ class _PriorWeightedExpectedShortfallOnly:
         return np.zeros(len(theta))
 
 
+class _CountsWithoutADistribution(NegativeBinomialLS):
+    """Negative binomial stub with ``cdf`` and ``quantile`` removed to test protocol refusals."""
+
+    cdf = quantile = None
+
+
 def test_protocol_membership_is_structural():
     distribution_families = (
         GaussianLS(),
         GammaLS(),
         TweedieLSS(),
         GeneralizedGammaLSS(),
+        NegativeBinomialLS(),
     )
     assert all(isinstance(family, DistributionFunctionFamily) for family in distribution_families)
     assert all(
         family.capabilities.cdf and family.capabilities.quantile for family in distribution_families
     )
-    assert not isinstance(NegativeBinomialLS(), DistributionFunctionFamily)
+    assert not isinstance(_CountsWithoutADistribution(), DistributionFunctionFamily)
     # Both two-piece families keep their declared capabilities aligned with
     # their structural protocol implementation.
     for two_piece in (TwoPieceLogNormalLSS(), TwoPieceNormalLSS()):
@@ -120,7 +127,13 @@ def test_gaussian_and_gamma_functionals_match_scipy():
         GammaLS().quantile(np.array([0.5, 1.0]), theta_gamma)
 
 
+@pytest.mark.pins_behaviour
 def test_facade_round_trips_quantile_and_cdf_and_refuses_without_the_protocol():
+    """Pins round-trip CDF/quantile behaviour on fitted models and refusal without the protocol.
+
+    Ensures scalar and per-row calls invert each other on ``GammaLS``, while a family without
+    ``DistributionFunctionFamily`` raises ``NotImplementedError``.
+    """
     frame, rng = _frame()
     y = rng.gamma(4.0, np.exp(0.4 * frame["x"].to_numpy()) / 4.0)
     model = model_from_templates(
@@ -134,7 +147,7 @@ def test_facade_round_trips_quantile_and_cdf_and_refuses_without_the_protocol():
     assert per_row.shape == (len(frame),)
     counts = rng.poisson(2.0, len(frame)).astype(float)
     nb = model_from_templates(
-        family=NegativeBinomialLS(),
+        family=_CountsWithoutADistribution(),
         predictors=(Predictor("mean", {"x": Numeric()}), Predictor("theta", {})),
     ).fit(frame, counts)
     with pytest.raises(NotImplementedError, match="distribution function"):

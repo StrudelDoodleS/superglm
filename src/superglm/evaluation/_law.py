@@ -39,14 +39,22 @@ from typing import Any, Literal
 
 import numpy as np
 import scipy.linalg  # entered before scipy.special, as tests/test_import_compat.py holds
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy import special
 
+from superglm._count_lattice import (
+    between_counts,
+    negative_binomial_tail,
+    recorded_count,
+    refuse_broken_counts,
+)
 from superglm._roundoff import UNIT_ROUNDOFF
 
 LawKind = Literal["law", "spliced"]
 #: ``log 2^-969``: a splice body's mass below its threshold under this is divided in logs.
 _DEEP_NORM = -969.0 * float(np.log(2.0))
+#: Scalar threshold or one threshold per indexed row.
+Threshold = float | NDArray[np.float64]
 #: ``cdf(z, rows)``: each listed retained row's ``P(Y <= z)``.
 RowCdf = Callable[[float, NDArray[np.intp]], NDArray[np.float64]]
 #: ``read(levels, at)``: ``P(Y <= levels[k])`` at row ``at[k]``'s parameters, elementwise.
@@ -60,10 +68,13 @@ _GRID_CELLS = 1 << 18
 
 @dataclass(frozen=True, eq=False)
 class GridCdf:
-    """A law's ``P(Y <= z)`` read at one threshold (a call, as :data:`RowCdf`) or over a whole
-    grid of thresholds at once (``grid``)."""
+    """Evaluate ``P(Y <= z)`` at one threshold (callable, like :data:`RowCdf`) or over a grid.
 
-    point: RowCdf
+    For ``SuperGLM`` laws, ``point(z, rows, above=True)`` also evaluates ``P(Y > z)``
+    directly, where ``z`` is a scalar or one threshold per listed row.
+    """
+
+    point: Callable[..., NDArray[np.float64]]
     grid: GridReader
 
     def __call__(self, z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
@@ -198,6 +209,39 @@ def row_law(
     )
 
 
+def row_amounts(
+    above: ArrayLike, n_rows: int, positions: NDArray[np.intp], counts: NDArray | None
+) -> tuple[NDArray[np.float64], float | str]:
+    """Validate ``above`` and return per-row thresholds plus the table label (scalar or ``"per_row"``).
+
+    ``above`` is a scalar or one amount per input row aligned by position (like
+    ``sample_weight``); missing or infinite values on retained rows are refused. When
+    ``counts`` gives a count law's weights (``None`` for continuous laws), thresholds are
+    shifted halfway between counts via :func:`between_counts`.
+    """
+    if isinstance(above, str):
+        raise ValueError(
+            f"above must be a numeric amount or one amount per row of X "
+            f"(for a column, pass its values such as X[{above!r}]); got string {above!r}"
+        )
+    amounts = np.asarray(above, dtype=np.float64)
+    if amounts.shape not in ((), (n_rows,)):
+        raise ValueError(
+            f"above must be a single amount or one per row of X ({n_rows}); "
+            f"got shape {amounts.shape}"
+        )
+    kept = np.broadcast_to(amounts, (n_rows,))[positions]
+    if not np.all(np.isfinite(kept)):
+        rows = positions[~np.isfinite(kept)]
+        raise ValueError(
+            f"above must be finite on every row with positive weight; {len(rows)} "
+            f"missing or infinite (first: {rows[:5].tolist()}). Supply finite values "
+            "or set their weight to zero."
+        )
+    label = float(amounts) if amounts.ndim == 0 else "per_row"
+    return kept if counts is None else between_counts(kept, counts), label
+
+
 def same_rows(a: RowLaw, b: RowLaw) -> None:
     """Refuse two laws that read different rows, outcomes or counts, saying why."""
     if not (
@@ -293,9 +337,7 @@ def _lss_law(
     if rows.bounds is not None:
         flags[np.asarray(rows.bounds.censored_rows(), dtype=np.intp)] = True
     cdf = _lss_cdf(family, theta, prior)
-    floor = _refuse_lss_outside_support(
-        family, rows.response, np.asarray(rows.positions, dtype=np.intp)
-    )
+    floor = _refuse_lss_outside_support(family, rows)
     return RowLaw(
         kind="law",
         source="SuperLSS",
@@ -315,21 +357,19 @@ def _lss_law(
 
 
 def distribution_function_reason(family: Any, prior: NDArray | None) -> str | None:
-    """Why a SuperLSS family gives no ``P(Y <= z)`` for rows of prior weights ``prior``
-    (``None`` for unit weights), in words; ``None`` when it gives one.
+    """Return why a SuperLSS family cannot supply ``P(Y <= z)`` under ``prior``, or ``None``.
 
-    The negative binomial reads its own at unit weights, a distribution function family any
-    at unit weights, and a prior-weighted one under prior weights (``cdf_prior_weighted``).
-    :func:`crps_by_threshold` reads its Brier curves by this rule, and the editor offers its
-    threshold views by it.
+    A family implementing ``DistributionFunctionFamily`` supplies unit-weight CDFs
+    (``prior is None``); a family implementing ``PriorWeightedDistributionFunctionFamily``
+    supplies CDFs under non-unit prior weights. Used by :func:`crps_by_threshold` and the
+    editor's threshold views.
     """
-    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
     from superglm.distributional.family import (
         DistributionFunctionFamily,
         PriorWeightedDistributionFunctionFamily,
     )
 
-    if prior is None and isinstance(family, NegativeBinomialLS | DistributionFunctionFamily):
+    if prior is None and isinstance(family, DistributionFunctionFamily):
         return None
     if prior is not None and isinstance(family, PriorWeightedDistributionFunctionFamily):
         return None
@@ -358,7 +398,8 @@ def _lss_cdf(family: Any, theta: NDArray, prior: NDArray | None) -> RowCdf:
 
         return refused
     if isinstance(family, NegativeBinomialLS):
-        return _negative_binomial_cdf(theta[:, 0], theta[:, 1], np.ones(len(theta)))
+        w = np.ones(len(theta)) if prior is None else prior
+        return _negative_binomial_cdf(w * theta[:, 0], w * theta[:, 1], w)
     if prior is None:
         return _elementwise_cdf(lambda levels, at: family.cdf(levels, theta[at]))
     return _elementwise_cdf(
@@ -440,8 +481,7 @@ def _splice_law(
 def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> RowLaw:
     from superglm._frame import as_eager_frame
     from superglm._utils import contract_weights
-    from superglm._weight_units import likelihood_scale
-    from superglm.distributions import _FLOAT64_MIN_NORMAL, Binomial
+    from superglm.distributions import Binomial
     from superglm.evaluation.forecast import _retained_glm_rows
     from superglm.solvers.dispersion import model_weight_semantics
 
@@ -469,20 +509,16 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
             "every retained row needs a finite predicted mean and outcome; give the other rows "
             "weight zero"
         )
-    precision = weights[positions] if semantics == "prior" else np.ones(len(positions))
+    precision, dispersion = _glm_dispersion(model, weights[positions])
     mass = np.ones(len(positions)) if semantics == "prior" else weights[positions]
-    # Each row's dispersion phi / w. An exact fit's 0 is read at the least normal float, as its
-    # likelihood is, and the floor holds after the weight, so a gamma's shape stays finite.
-    phi = float(likelihood_scale(model.result).phi)
-    dispersion = np.maximum(phi / precision, _FLOAT64_MIN_NORMAL)
     cdf, log_score, crps, lattice, lower = _glm_family_law(
         family, kept, outcome, precision, dispersion, complement
     )
     upper = 1.0 if isinstance(family, Binomial) else np.inf
     _refuse_outside_support(type(family).__name__, outcome, positions, lower, upper)
-    # A count law reads the outcome y as the count w y, on its lattice when rounding that to a
-    # whole count and dividing back gives y again, as a rate k / w does.
-    quasi = (np.rint(precision * outcome) / precision != outcome) & lattice
+    # A count law reads the outcome y as the count w y, on its lattice when y is a recorded
+    # rate, a whole count k stored as k / w.
+    quasi = (recorded_count(outcome, precision) / precision != outcome) & lattice
     return RowLaw(
         kind="law",
         source="SuperGLM",
@@ -501,6 +537,46 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     )
 
 
+def _glm_dispersion(model: Any, weights: NDArray) -> tuple[NDArray, NDArray]:
+    """Return each row's prior precision weight (1 for non-prior semantics) and dispersion ``phi / w``."""
+    from superglm._weight_units import likelihood_scale
+    from superglm.distributions import _FLOAT64_MIN_NORMAL
+    from superglm.solvers.dispersion import model_weight_semantics
+
+    precision = weights if model_weight_semantics(model) == "prior" else np.ones(len(weights))
+    # An exact fit's 0 is read at the least normal float, as its likelihood is, and the floor
+    # holds after the weight, so a gamma's shape stays finite.
+    phi = float(likelihood_scale(model.result).phi)
+    return precision, np.maximum(phi / precision, _FLOAT64_MIN_NORMAL)
+
+
+def glm_rows_above(
+    model: Any,
+    mu: NDArray,
+    outcome: NDArray,
+    weights: NDArray,
+    above: ArrayLike,
+    n_rows: int,
+    positions: NDArray[np.intp],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], float | str]:
+    """Return exceedance indicators, model survival probabilities and label for ``actual_expected_table(above=...)``.
+
+    Validates finite outcomes (and integer counts for discrete families), resolves
+    ``above`` via :func:`row_amounts`, and evaluates ``P(Y > amount)`` at ``mu``.
+    """
+    if not np.all(np.isfinite(outcome)):
+        raise ValueError(
+            "Every row with positive weight requires a finite outcome; give other rows weight zero."
+        )
+    precision, dispersion = _glm_dispersion(model, weights)
+    law, _, _, lattice, _ = _glm_family_law(model._distribution, mu, outcome, precision, dispersion)
+    if lattice:
+        refuse_broken_counts(outcome, precision, positions)
+    amounts, label = row_amounts(above, n_rows, positions, precision if lattice else None)
+    chance = law.point(amounts, np.arange(len(mu)), above=True)
+    return (outcome > amounts).astype(np.float64), chance, label
+
+
 def _lss_support_lower(family: Any) -> float:
     """Lower endpoint of a scalar SuperLSS family's response support, or ``-inf``."""
     support = getattr(family, "response_support", None)
@@ -508,12 +584,17 @@ def _lss_support_lower(family: Any) -> float:
     return -np.inf if lower is None else float(lower)
 
 
-def _refuse_lss_outside_support(
-    family: Any, response: NDArray, positions: NDArray[np.intp]
-) -> float:
-    """Refuse retained outcomes below a scalar SuperLSS family's support and return its floor."""
+def _refuse_lss_outside_support(family: Any, rows: Any) -> float:
+    """Refuse outcomes outside ``family``'s support (or non-integer count rows) and return its lower bound.
+
+    ``rows`` is a ``_ScoringRows`` holding the retained observations.
+    """
     floor = _lss_support_lower(family)
-    _refuse_outside_support(type(family).__name__, response, positions, floor, np.inf)
+    positions = np.asarray(rows.positions, dtype=np.intp)
+    _refuse_outside_support(type(family).__name__, rows.response, positions, floor, np.inf)
+    if getattr(family, "count_response", False):
+        weights = np.ones(len(rows.response)) if rows.prior_law is None else rows.prior_law
+        refuse_broken_counts(rows.response, weights, positions)
     return floor
 
 
@@ -567,8 +648,9 @@ def _glm_family_law(
         trials = np.rint(w)
         if not np.array_equal(trials, w):
             raise ValueError(
-                "a binomial law counts whole trials, and these weights are not whole; compare "
-                "the predicted means with which='squared_error' instead"
+                "A binomial law requires whole trials, and these weights are not whole. "
+                "Compare predicted means with compare(..., which='squared_error'), or call "
+                "actual_expected_table() without above= instead."
             )
         failure = 1.0 - mu if complement is None else complement
         return (*_binomial_law(mu, failure, w * y, trials), True, 0.0)
@@ -644,12 +726,13 @@ def _joined(
     parts = ((mask, inside), (~mask, outside))
     local = np.where(mask, np.cumsum(mask) - 1, np.cumsum(~mask) - 1)
 
-    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+    def point(z: Threshold, at: NDArray[np.intp], above: bool = False) -> NDArray[np.float64]:
         out = np.empty(len(at))
+        level = np.broadcast_to(z, len(at))
         for side, law in parts:
             mine = side[at]
             if np.any(mine):
-                out[mine] = law[0](z, local[at[mine]])
+                out[mine] = law[0].point(level[mine], local[at[mine]], above)
         return out
 
     def grid(z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray[np.float64]:
@@ -670,7 +753,7 @@ def _joined(
 
         return read
 
-    return GridCdf(cdf, grid), scores(1), scores(2)
+    return GridCdf(point, grid), scores(1), scores(2)
 
 
 def _lss_family_law(
@@ -679,8 +762,12 @@ def _lss_family_law(
     from superglm.distributional.checks.scores import crps_closed_form
     from superglm.distributional.family import bounded_observation
     from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+    from superglm.evaluation._tail import row_chance_above
 
-    cdf = _elementwise_cdf(lambda levels, at: family.cdf(levels, theta[at]))
+    cdf = _elementwise_cdf(
+        lambda levels, at: family.cdf(levels, theta[at]),
+        lambda levels, at: row_chance_above(family, family.cdf, levels, theta[at], None)[0],
+    )
 
     def log_score() -> NDArray[np.float64]:
         # The family's own likelihood at unit weight, the prior weight already in theta.
@@ -694,13 +781,16 @@ def _lss_family_law(
     return cdf, log_score, lambda: crps_closed_form(family, y, theta)
 
 
-def _elementwise_cdf(read: ElementCdf) -> GridCdf:
-    """A family's ``P(Y <= y)`` read elementwise by ``read``: at one threshold over the listed
-    rows, or over a grid as one call per block of rows by thresholds (at most ``_GRID_CELLS``
-    cells), each cell the same expression at the same operands either way."""
+def _elementwise_cdf(read: ElementCdf, survival: ElementCdf | None = None) -> GridCdf:
+    """Wrap elementwise ``P(Y <= y)`` reader ``read`` (and optional ``P(Y > y)`` ``survival``) as a :class:`GridCdf`.
 
-    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        return np.asarray(read(np.full(len(at), float(z)), at), dtype=np.float64)
+    Evaluates single thresholds directly and grids in row-by-threshold blocks of at most
+    ``_GRID_CELLS`` cells, keeping identical operands in both paths.
+    """
+
+    def point(z: Threshold, at: NDArray[np.intp], above: bool = False) -> NDArray[np.float64]:
+        side = survival if above else read
+        return np.asarray(side(np.full(len(at), z, dtype=np.float64), at), dtype=np.float64)
 
     def grid(z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray[np.float64]:
         out = np.empty((len(rows), len(z)))
@@ -714,25 +804,12 @@ def _elementwise_cdf(read: ElementCdf) -> GridCdf:
     return GridCdf(point, grid)
 
 
-def _lattice_count(z: Any, w: NDArray) -> NDArray[np.float64]:
-    """``floor(z w)``, the greatest count ``k`` with ``k / w <= z``, for thresholds ``z`` that
-    broadcast against the weights ``w``.
-
-    A threshold ``k / w`` is stored rounded, so ``z w`` can land one rounding below ``k``. The
-    outcome reads ``y`` as the count ``k`` when ``rint(w y) / w == y``, and the same test reads
-    such a threshold as ``k``, so a threshold at an outcome holds that outcome's mass.
-    """
-    scaled = np.multiply(z, w)
-    whole = np.rint(scaled)
-    return np.where(whole / w == z, whole, np.floor(scaled))
-
-
 #: A count law's ``log P(C = k)`` at counts ``k`` of ``rows``.
 CountRead = Callable[[NDArray[np.float64], NDArray[np.intp]], NDArray[np.float64]]
 
 
 def _count_cdf(
-    point: RowCdf,
+    point: Callable[..., NDArray[np.float64]],
     w: NDArray,
     law: int,
     parameters: tuple[NDArray, NDArray, NDArray],
@@ -757,7 +834,7 @@ def _count_cdf(
     walked = walkable & (mode < _WALK_COUNTS - 1)
 
     def grid(z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray[np.float64]:
-        counts = _lattice_count(z[None, :], w[rows][:, None])
+        counts = recorded_count(z[None, :], w[rows][:, None])
         out = np.empty((len(rows), len(z)))
         inside = np.flatnonzero(walked[rows])
         at = rows[inside]
@@ -788,9 +865,10 @@ def _poisson_law(
     from superglm.distributions import _poisson_log_density, _poisson_log_mass
     from superglm.evaluation._threshold_kernels import POISSON
 
-    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        k = _lattice_count(z, w[at])
-        return np.where(k >= 0.0, special.pdtr(np.maximum(k, 0.0), rate[at]), 0.0)
+    def point(z: Threshold, at: NDArray[np.intp], above: bool = False) -> NDArray[np.float64]:
+        k = recorded_count(z, w[at])
+        tail = (special.pdtrc if above else special.pdtr)(np.maximum(k, 0.0), rate[at])
+        return np.where(k >= 0.0, tail, 1.0 if above else 0.0)
 
     cdf = _count_cdf(
         point, w, POISSON, (rate, rate, rate), np.floor(rate), rate > 0.0,
@@ -836,34 +914,16 @@ def _negative_binomial_law(
 
 
 def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
-    """``P(C / w <= z)`` with ``C`` NB2 of mean ``mean`` and size ``size``.
-
-    ``P(C <= k) = I_p(size, k + 1) = 1 - I_(1-p)(k + 1, size)``, the regularised incomplete
-    beta at the success chance ``p``, which holds for a size that is not whole (``nbdtr``
-    truncates it to one that is). ``p`` and ``1 - p`` are each formed directly, and the beta is
-    read at the smaller, since the library forms the other as one minus it (DiDonato and Morris
-    1992, *ACM TOMS* 18(3), take both for that reason): near the Poisson limit ``p`` rounds to
-    one, while ``1 - p = mean / (size + mean)`` keeps its digits.
-    """
+    """``P(C / w <= z)`` with ``C`` NB2 of mean ``mean`` and size ``size``."""
     from superglm.distributions import _negative_binomial_log_mass
     from superglm.evaluation._threshold_kernels import NEGATIVE_BINOMIAL
 
     success = size / (size + mean)
     failure = mean / (size + mean)
-    by_success = success <= failure
 
-    def below(k: NDArray, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        upper = k + 1.0
-        near, sizes = by_success[at], size[at]
-        out = np.empty(len(at))
-        out[near] = special.betainc(sizes[near], upper[near], success[at][near])
-        far = ~near
-        out[far] = special.betaincc(upper[far], sizes[far], failure[at][far])
-        return out
-
-    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        k = _lattice_count(z, w[at])
-        return np.where(k >= 0.0, below(np.maximum(k, 0.0), at), 0.0)
+    def point(z: Threshold, at: NDArray[np.intp], above: bool = False) -> NDArray[np.float64]:
+        k = recorded_count(z, w[at])
+        return negative_binomial_tail(k, size[at], success[at], failure[at], above=above)
 
     with np.errstate(over="ignore"):
         mode = np.where(size > 1.0, np.floor((size - 1.0) * (mean / size)), 0.0)
@@ -888,11 +948,13 @@ def _binomial_law(
     from superglm.distributions import _binomial_log_mass
     from superglm.evaluation._threshold_kernels import BINOMIAL
 
-    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+    def point(z: Threshold, at: NDArray[np.intp], above: bool = False) -> NDArray[np.float64]:
         n = trials[at]
-        k = _lattice_count(z, n)
-        inside = _binomial_below(np.clip(k, 0.0, n - 1.0), n, p[at], q[at])
-        return np.where(k < 0.0, 0.0, np.where(k >= n, 1.0, inside))
+        k = recorded_count(z, n)
+        side = _binomial_above if above else _binomial_below
+        inside = side(np.clip(k, 0.0, n - 1.0), n, p[at], q[at])
+        none, all_ = (1.0, 0.0) if above else (0.0, 1.0)
+        return np.where(k < 0.0, none, np.where(k >= n, all_, inside))
 
     cdf = _count_cdf(
         point, trials, BINOMIAL, (p, q, trials),

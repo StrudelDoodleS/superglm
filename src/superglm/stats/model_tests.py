@@ -309,6 +309,12 @@ def zero_inflation_index(
     ``sample_weight`` is a replication weight here: both counts and the index
     denominator use the corresponding replicated-row measure.
 
+    This index summarises all rows in one number and shows whether zeros are
+    excessive overall, not where. Use :func:`superglm.actual_expected_table`
+    or :meth:`superglm.SuperLSS.actual_expected` with ``above=0`` to compare
+    observed against expected positive-outcome counts by covariate; the
+    *check-claim-free-policies* how-to guide sets out the full workflow.
+
     Parameters
     ----------
     y : array-like
@@ -409,6 +415,11 @@ def score_test_zi(
 
     A rejection says the fitted Poisson model does not account for the zeros, not that a
     zero-inflated model should replace it; a wrong mean or other overdispersion makes it reject.
+
+    To see where excess zeros arise across any covariate, call
+    ``actual_expected_table(model, X, y, by, offset=offset, above=0)``, which
+    compares observed and expected row counts with a positive outcome. The
+    *check-claim-free-policies* how-to guide continues from there.
 
     **When the result can be trusted**
 

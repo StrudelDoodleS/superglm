@@ -38,7 +38,7 @@ from superglm.distributional.residuals import ResidualSet, _sample_residuals
 from superglm.distributional.row_law import DistributionCurve, blank_curve_note
 from superglm.distributional.surfaces import DensityFan, Histogram, Portfolio, RiskCurves, Spread
 from superglm.distributional.terms import ParameterTermEffect
-from superglm.plotting.common import parted_at_jumps
+from superglm.plotting.common import actual_expected_bars, parted_at_jumps
 from superglm.plotting.editor_style import (
     CHART,
     LABEL_PT,
@@ -483,7 +483,8 @@ def plot_binned_2d(payload: BinnedCheck2D, *, ax: Axes | None = None) -> Figure:
 
 
 def plot_actual_expected(payload: ActualExpected, *, ax: Axes | None = None) -> Figure:
-    """Draw the actual-over-expected ratio per bin above its exposure."""
+    """Draw the actual-over-expected ratio per bin above its weight or row-count bars."""
+    bars, unit, counted = actual_expected_bars(payload)
     centers = np.asarray(payload.centers, dtype=np.float64)
     ratio = np.asarray(payload.ratio, dtype=np.float64)
     error = _TWO_SIDED_95 * np.asarray(payload.ratio_se, dtype=np.float64)
@@ -492,13 +493,13 @@ def plot_actual_expected(payload: ActualExpected, *, ax: Axes | None = None) -> 
         exposure_axis = _twin(ax)
         exposure_axis.bar(
             centers,
-            np.asarray(payload.weight, dtype=np.float64),
+            bars,
             width=_step(centers),
             zorder=1,
             **_bars(CHART["exposure"]),
         )
-        exposure_axis.set_ylabel("exposure")
-        peak = float(np.max(payload.weight))
+        exposure_axis.set_ylabel(unit)
+        peak = float(np.max(bars))
         if peak > 0.0:
             # Exposure is context, not the subject: keep it to a strip along the
             # bottom rather than letting it fill the panel behind the ratio.
@@ -520,7 +521,7 @@ def plot_actual_expected(payload: ActualExpected, *, ax: Axes | None = None) -> 
         overall = (
             f"{float(np.sum(payload.actual)) / expected:.3f}" if expected != 0.0 else "undefined"
         )
-        ax.set_title(f"{payload.covariate}: actual over expected, overall {overall}")
+        ax.set_title(f"{payload.covariate}: {counted}actual over expected, overall {overall}")
         ax.set_xlabel(payload.covariate)
         ax.set_ylabel("actual / expected")
         return _finish(fig, [ax])

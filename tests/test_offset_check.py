@@ -873,6 +873,22 @@ def test_each_parameter_with_an_offset_is_checked_on_its_own(gamma_lss):
     assert abs(mean.slope - 1) < 3 * mean.slope_se
 
 
+@pytest.mark.pins_behaviour
+def test_the_bands_of_a_superlss_expect_the_mean_and_not_the_first_parameter():
+    """Pins ``offset_check`` expected totals to the predicted mean rather than the first parameter.
+
+    Uses ``LogNormalLS(parametrisation="location")``, whose first parameter is ``E[log Y]``
+    rather than ``E[Y]``.
+    """
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"o": rng.uniform(-1, 1, 400)})
+    y = rng.lognormal(1.0 + X["o"], 0.6)
+    family = sg.LogNormalLS(parametrisation="location")
+    model = sg.SuperLSS(family, family.location(offset="o"), family.scale()).fit(X, y)
+    bands = model.offset_check(X, y).bands
+    assert bands["expected"].sum() == pytest.approx(model.predict(X).sum(), rel=1e-12)
+
+
 def test_a_model_with_two_offsets_asks_which_parameter(gamma_lss):
     model, X, y = gamma_lss
     with pytest.raises(ValueError, match="Several parameters have an offset"):

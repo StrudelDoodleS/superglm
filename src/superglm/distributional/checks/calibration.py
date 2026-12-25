@@ -25,18 +25,19 @@ weights replicate rows.
 from __future__ import annotations
 
 import functools
-import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import pandas as pd
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import isotonic_regression
 
+from superglm._count_lattice import refuse_broken_counts
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._roundoff import TINY
 from superglm._utils import score_bins
 from superglm.distributional._common import json_number, readonly
 from superglm.distributional.checks._aggregate import grouped_ratio
@@ -51,7 +52,6 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedVarianceFamily,
-    ResponseWindowFamily,
     VarianceFamily,
 )
 
@@ -64,7 +64,6 @@ from superglm.distributional.offsets import take_prediction_replacements
 from superglm.distributional.posterior import _predictive_variance
 from superglm.distributional.residuals import (
     ResidualSet,
-    _log_windows,
     _residual_rng,
     _sample_residuals,
     _validate_residual_evaluation,
@@ -78,6 +77,8 @@ from superglm.distributional.surfaces import (
 )
 from superglm.distributional.weights import resolve_likelihood_weights
 from superglm.evaluation._bregman import BregmanScore
+from superglm.evaluation._law import row_amounts
+from superglm.evaluation._tail import row_chance_above
 from superglm.evaluation.reliability import corp_decomposition
 
 #: Groups a decile table cuts rows into.
@@ -128,6 +129,18 @@ class ActualExpected:
     ``"unit_law_draws"``
         plug-in predictive draws on the unit law while the rows carry non-unit
         prior weights, because the family cannot express its weighted law.
+    ``"event"``
+        used only with ``above=``: ``p * (1 - p)`` from each row's exceedance
+        probability ``p`` under its own law.
+
+    ``ratio_se`` reflects outcome variability given the fitted model, not
+    parameter estimation error. ``above`` is ``None`` for totals; otherwise the
+    table counts rows whose outcome strictly exceeds the threshold (``actual``)
+    against the sum of their exceedance probabilities (``expected``), and
+    ``above`` records that scalar threshold or ``"per_row"``. Each row counts
+    once under prior weights and ``weight`` times under frequency weights;
+    ``edges``, ``levels``, ``centers``, ``n`` and ``weight`` match the totals
+    table.
     """
 
     covariate: str
@@ -144,6 +157,7 @@ class ActualExpected:
     weight_semantics: str
     kind: str = "actual_expected"
     schema_version: int = SCHEMA_VERSION
+    above: float | str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -161,6 +175,7 @@ class ActualExpected:
             "ratio_se": _json_vector(self.ratio_se),
             "variance_law": str(self.variance_law),
             "weight_semantics": str(self.weight_semantics),
+            **({} if self.above is None else {"above": self.above}),
         }
 
 
@@ -427,6 +442,15 @@ def _row_law(family: Any, prior_law: NDArray | None) -> tuple[Any, Any]:
     return weighted_cdf, weighted_quantile
 
 
+def _count_weights(family: Any, rows: _Rows) -> NDArray[np.float64] | None:
+    """Return per-row count weights after validating count outcomes, or ``None`` for non-count families."""
+    if not getattr(family, "count_response", False):
+        return None
+    weights = np.ones(len(rows.response)) if rows.prior_law is None else rows.prior_law
+    refuse_broken_counts(rows.response, weights, rows.positions)
+    return weights
+
+
 def _exceedance(
     family: Any,
     cdf: Callable[[NDArray, NDArray], NDArray],
@@ -434,39 +458,15 @@ def _exceedance(
     theta: NDArray,
     prior_law: NDArray | None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """``P(Y > t)`` per row, the chance of the tail table's event ``y > t``, and the logs of it
-    and of ``P(Y <= t)``.
+    """Return ``P(Y > t)``, ``log P(Y > t)`` and ``log P(Y <= t)`` per row.
 
-    A family with a window probability reads them in logs, each row's smaller one from its own
-    window, ``(t, inf]`` or ``(-inf, t]``, and the other from it: one minus a distribution
-    function rounds to zero once the chance falls below float64's spacing at one, ``2**-53``.
-    A row whose window the family refuses, whatever rows share the call (``_log_windows``), and
-    every row of a family without one, read the distribution function ``F(t)``: ``1 - F(t)``
-    and the logs of it and of ``F(t)``.
+    Infinite thresholds are clipped to ``±1e300``, beyond any finite outcome.
     """
-    n_rows = len(theta)
-    t = np.full(n_rows, threshold)
-    log_above = np.full(n_rows, np.nan)
-    log_below = np.full(n_rows, np.nan)
-    if isinstance(family, ResponseWindowFamily):
-        log_above = _log_windows(family, t, np.full(n_rows, np.inf), theta, prior_law)
-        with np.errstate(divide="ignore"):
-            log_below = np.log(-np.expm1(log_above))
-        likely = np.flatnonzero(log_above > -math.log(2.0))
-        if likely.size:
-            law = None if prior_law is None else prior_law[likely]
-            log_below[likely] = _log_windows(
-                family, np.full(likely.size, -np.inf), t[likely], theta[likely], law
-            )
-    with np.errstate(under="ignore"):
-        chance = np.exp(log_above)
-    refused = np.isnan(log_above) | np.isnan(log_below)
-    if np.any(refused):
-        below = np.asarray(cdf(t, theta), dtype=np.float64)[refused]
-        chance[refused] = 1.0 - below
-        with np.errstate(divide="ignore"):
-            log_above[refused], log_below[refused] = np.log(chance[refused]), np.log(below)
-    return chance, log_above, log_below
+    t = np.full(len(theta), np.clip(threshold, -1e300, 1e300))
+    below = cdf(t, theta)
+    chance, log_above = row_chance_above(family, lambda *_: below, t, theta, prior_law)
+    with np.errstate(divide="ignore"):
+        return chance, log_above, np.log(below)
 
 
 def _log_sums(codes: NDArray[np.intp], logs: NDArray, width: int) -> NDArray[np.float64]:
@@ -561,6 +561,7 @@ def actual_expected_check(
     sample_weight: NDArray | None = None,
     n_bins: int = 20,
     offsets: Mapping[str, NDArray] | None = None,
+    above: ArrayLike | None = None,
     n_draws: int = _VARIANCE_DRAWS,
     seed: int = 42,
 ) -> ActualExpected:
@@ -571,10 +572,16 @@ def actual_expected_check(
     total's under the fitted law (``sum w^2 Var(Y)`` under prior weights,
     ``sum w Var(Y)`` under frequency weights) over ``|expected|``, so
     ``|ratio - 1| <= 3 ratio_se`` means within three standard deviations.
+
+    With ``above`` set to a scalar or one amount per row of ``X`` (aligned by
+    position), counts rows whose outcome strictly exceeds the threshold against
+    the sum of their exceedance probabilities under each row's law
+    (:class:`ActualExpected`), using the same groups. An outcome equal to the
+    threshold is not counted.
     """
     family = fitted.family
     require_scalar_response(family, "actual_expected")
-    if not isinstance(family, DefaultPredictionFamily):
+    if above is None and not isinstance(family, DefaultPredictionFamily):
         raise NotImplementedError(
             "an actual-versus-expected table needs a family that names a default prediction; "
             "this one has none"
@@ -584,33 +591,69 @@ def actual_expected_check(
         raise ValueError("covariate must give one value per row of X")
 
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
+    counts = _count_weights(family, rows)
     binning = _covariate_bins(grouped[rows.positions], n_bins)
     # A row with no value of a parameter is refused by name: its bin's ratio would read it.
     theta = np.asarray(
         fitted.parameters_from_eta(fitted.predict_eta(rows.frame, offsets=rows.offsets)),
         dtype=np.float64,
     )
+    if above is not None:
+        amounts, label = row_amounts(above, len(grouped), rows.positions, counts)
+        return _rows_above(family, rows, theta, binning, amounts, name=name, above=label)
     variance = functools.partial(
         _row_variance, fitted, rows, theta, n_draws=int(n_draws), seed=int(seed)
     )
-    return _actual_expected(fitted, rows, theta, binning, name=name, variance=variance)
+    mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+    return _actual_expected(rows, mean, binning, name=name, variance=variance)
+
+
+def _rows_above(
+    family: Any,
+    rows: _Rows,
+    theta: NDArray[np.float64],
+    binning: _Binning,
+    amounts: NDArray[np.float64],
+    *,
+    name: str,
+    above: float | str,
+) -> ActualExpected:
+    """Build the ``above=`` table from per-row exceedance indicators and probabilities.
+
+    Prior weights enter each row's law so each row counts once; frequency weights
+    replicate each row ``weight`` times.
+    """
+    cdf, _ = _row_law(family, rows.prior_law)
+    # Clamp below at TINY so an observed exceedance with underflowed probability still yields a finite ratio and SE.
+    chance = np.maximum(row_chance_above(family, cdf, amounts, theta, rows.prior_law)[0], TINY)
+    events = rows._replace(
+        response=(rows.response > amounts).astype(np.float64),
+        weights=np.ones(len(amounts)) if rows.semantics == "prior" else rows.weights,
+    )
+    table = _actual_expected(
+        events,
+        chance,
+        binning,
+        name=name,
+        variance=lambda: (chance * (1.0 - chance), "event"),
+    )
+    weight = np.bincount(binning.codes, weights=rows.weights, minlength=binning.n_groups)
+    return replace(table, weight=readonly(weight), above=above)
 
 
 def _actual_expected(
-    fitted: Any,
     rows: _Rows,
-    theta: NDArray[np.float64],
+    mean: NDArray[np.float64],
     binning: _Binning,
     *,
     name: str,
     variance: Callable[[], tuple[NDArray[np.float64], str]],
 ) -> ActualExpected:
-    """:func:`actual_expected_check` of the retained ``rows`` at their parameters ``theta``,
+    """:func:`actual_expected_check` of the retained ``rows`` at their predicted ``mean``,
     grouped by ``binning``. ``variance`` returns each row's predictive variance and its law, as
     :func:`_row_variance` does; it is asked once the group sums are formed, so a caller building
     several tables of the same rows can compute it once."""
     width = binning.n_groups
-    mean = np.asarray(fitted.family.default_prediction(theta), dtype=np.float64)
     weights = rows.weights
 
     actual, exposure, _ = grouped_ratio(

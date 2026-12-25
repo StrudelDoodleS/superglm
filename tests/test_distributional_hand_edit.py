@@ -296,8 +296,15 @@ def _posterior_calls(model: SuperLSS, case, parameter: str):
         calls["posterior_predictive"] = lambda: model.posterior_predictive(
             rows, 16, seed=3, offsets=offsets
         )
+        swept = None if case.offsets is None else {k: v[:5] for k, v in case.offsets.items()}
         calls["risk_curves"] = lambda: model.risk_curves(
-            case.X.iloc[0], "age", X_train=case.X, quantiles=(0.5,), n_points=5, n_draws=32
+            case.X.iloc[0],
+            "age",
+            X_train=case.X,
+            quantiles=(0.5,),
+            n_points=5,
+            n_draws=32,
+            offsets=swept,
         )
         calls["portfolio"] = lambda: model.portfolio(rows, n_draws=16, seed=3, offsets=offsets)
     return calls

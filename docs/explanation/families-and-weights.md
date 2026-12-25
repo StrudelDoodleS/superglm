@@ -490,9 +490,10 @@ fits, shape repair and `estimate_p`):
   the REML profile on the REML routes, and the maximum-likelihood scale at the
   fitted mean on `fit` and `fit_path` (`estimate_p` reports it as
   `result.phi_hat`). The log-likelihood, AIC and BIC, held-out NLL, quantile
-  residuals, the diagnostic Q-Q envelope, the Vuong test and variance
-  components (`RandomEffect`, factor smooths: `tau² = phi_likelihood / lambda`)
-  read it. mgcv makes the same split: its covariance carries `scale` and its
+  residuals, the diagnostic Q-Q envelope, the counts and chances above an
+  amount (`above=`), the Vuong test and variance components (`RandomEffect`,
+  factor smooths: `tau² = phi_likelihood / lambda`) read it. mgcv makes the
+  same split: its covariance carries `scale` and its
   log-likelihood and `gam.vcomp` carry `reml.scale`. A variance component
   always pairs lambda with the REML profile lambda was selected against, so
   after `estimate_p(fit_mode="reml")`, whose `phi_likelihood` is the

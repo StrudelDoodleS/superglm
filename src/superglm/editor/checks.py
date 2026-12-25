@@ -117,9 +117,9 @@ from superglm.distributional.residuals import (
     _PROBABILITY_CEILING,
     _PROBABILITY_FLOOR,
     ResidualSet,
+    _drawn,
     _law_windows,
     _log_tails,
-    _quantiles,
     _residual_rng,
     _ResidualSample,
     _sample_residuals,
@@ -716,7 +716,8 @@ def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance, zero
     # A missing label, which a fit with an unseen-level rule accepts, is a group of its own.
     binning = _binning(covariate, AE_BINS)
     try:
-        table = _actual_expected(fitted, rows, theta, binning, name=name, variance=variance)
+        mean = np.asarray(fitted.family.default_prediction(theta), dtype=np.float64)
+        table = _actual_expected(rows, mean, binning, name=name, variance=variance)
     except NoPredictedMeanError:
         raise
     except UnrepresentableLawError:
@@ -1639,7 +1640,7 @@ def _transforms(
     split: _Split,
     span: slice,
     responses: NDArray,
-    randomise: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None,
+    uniforms: Callable[[NDArray[np.bool_]], NDArray],
 ) -> tuple[NDArray, NDArray]:
     """Each response's transform under the fitted law, randomised and clipped as the split's,
     and its quantile residual, read past the clip from its log tails as the split's are."""
@@ -1651,24 +1652,18 @@ def _transforms(
     upper = np.asarray(
         family.cdf(values, theta) if law is None else family.cdf_prior_weighted(values, theta, law),
         dtype=np.float64,
-    ).reshape(count, width)
-    lower, drawn, r = upper, upper, np.ones(upper.shape)
-    if randomise is not None:
-        lower = np.asarray(
-            family.cdf_left_limit(values, theta, weights=law), dtype=np.float64
-        ).reshape(count, width)
-        drawn, r = randomise(lower, upper)
-    windows = _law_windows(family, values, theta, law)
-    quantiles = _quantiles(
-        drawn.ravel(), r.ravel(), _log_tails(lower.ravel(), upper.ravel(), windows)
-    )[0]
-    return np.clip(drawn, _PROBABILITY_FLOOR, _PROBABILITY_CEILING), quantiles.reshape(count, width)
+    )
+    lower = upper
+    if isinstance(family, AtomFamily):
+        lower = np.asarray(family.cdf_left_limit(values, theta, weights=law), dtype=np.float64)
+    log_tails = _log_tails(lower, upper, _law_windows(family, values, theta, law))
+    drawn, quantiles, _, _ = _drawn(lower, upper, log_tails, uniforms)
+    transforms = np.clip(drawn, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
+    return transforms.reshape(count, width), quantiles.reshape(count, width)
 
 
-def _atom_randomiser(
-    split: _Split, count: int
-) -> Callable[[NDArray, NDArray], tuple[NDArray, NDArray]]:
-    """Each replicate's transforms, each atom ``lower < upper`` drawn as the split's own are.
+def _atom_uniforms(split: _Split, count: int) -> Callable[[NDArray[np.bool_]], NDArray]:
+    """Each replicate's uniforms, one a row, read at its atoms as the split's own are.
 
     ``compute_residuals`` draws ``uniform(lower, upper)`` for every row, atom or not, from
     stream 0 of ``CHECK_SEED``, and ``_sample_residuals`` keeps those under prior or unit
@@ -1678,19 +1673,16 @@ def _atom_randomiser(
     """
     streams = [_residual_rng(CHECK_SEED, 1 if split.per_occurrence else 0) for _ in range(count)]
 
-    def randomise(lower: NDArray, upper: NDArray) -> tuple[NDArray, NDArray]:
-        drawn = np.array(upper, dtype=np.float64)
-        r = np.ones(drawn.shape)
-        for stream, row, at, low, high in zip(streams, drawn, r, lower, upper, strict=True):
-            atoms = low < high
+    def uniforms(atoms: NDArray[np.bool_]) -> NDArray:
+        r = np.ones((count, atoms.size // count))
+        for stream, row, jumps in zip(streams, r, atoms.reshape(r.shape), strict=True):
             if split.per_occurrence:
-                at[atoms] = stream.uniform(size=np.count_nonzero(atoms))
+                row[jumps] = stream.uniform(size=np.count_nonzero(jumps))
             else:
-                at[atoms] = stream.uniform(size=len(low))[atoms]
-            row[atoms] = low[atoms] + (high[atoms] - low[atoms]) * at[atoms]
-        return drawn, r
+                row[:] = stream.uniform(size=len(row))
+        return r.ravel()
 
-    return randomise
+    return uniforms
 
 
 def _cell_totals(codes: NDArray[np.intp], values: NDArray, width: int) -> NDArray:
@@ -1812,7 +1804,7 @@ def _scores(
     """
     occurrences = len(split.rows)
     randomised = isinstance(split.fitted.family, AtomFamily)
-    randomise = _atom_randomiser(split, count) if randomised else None
+    uniforms = _atom_uniforms(split, count)
     grid = np.asarray(QUANTILE_GRID)
     thresholds = _quantile_thresholds(split) if split.complete and not randomised else None
     starts = np.cumsum([0] + [table.check.expected.size for table in tables])
@@ -1833,7 +1825,7 @@ def _scores(
     for span, responses in blocks:
         rows = split.rows[span]
         lo, hi = np.searchsorted(by_occurrence, (span.start, span.stop))
-        transforms, quantiles = _transforms(split, span, responses, randomise)
+        transforms, quantiles = _transforms(split, span, responses, uniforms)
         read[:, order[lo:hi]] = transforms[:, by_occurrence[lo:hi] - span.start]
         read_quantiles[:, order[lo:hi]] = quantiles[:, by_occurrence[lo:hi] - span.start]
         if thresholds is not None:

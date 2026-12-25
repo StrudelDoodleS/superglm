@@ -294,6 +294,31 @@ def test_actual_expected_bars_exposure_beside_the_ratio(case) -> None:
     assert f"{overall:.3f}" in fig.axes[0].get_title()
 
 
+def test_actual_expected_above_an_amount_bars_its_rows(case) -> None:
+    """``plot_actual_expected`` with ``above=`` draws row-count bars and names the threshold.
+
+    Checks prior weights (row counts, not exposure), frequency weights (replicated rows), case
+    weights (labelled as weight, not rows), and per-row thresholds in the title.
+    """
+    fitted, frame, y, _ = case
+    payload = actual_expected_check(
+        fitted, frame, y, frame["x"].to_numpy(), name="x", n_bins=6, above=1.25
+    )
+    ax, bars = plot_actual_expected(payload).axes
+    assert [bar.get_height() for bar in bars.patches] == payload.n.tolist()
+    assert "exposure" not in bars.get_ylabel()
+    assert "1.25" in ax.get_title()
+    years = replace(payload, weight=0.5 * payload.weight)
+    copies = replace(payload, weight=3.0 * payload.weight, weight_semantics="frequency")
+    for table, rows in ((years, payload.n), (copies, 3 * payload.n)):
+        _, bars = plot_actual_expected(table).axes
+        assert [bar.get_height() for bar in bars.patches] == rows.tolist()
+    scaled = replace(payload, weight=3.0 * payload.weight, weight_semantics="case")
+    assert "rows" not in plot_actual_expected(scaled).axes[1].get_ylabel()
+    own, _ = plot_actual_expected(replace(payload, above="per_row")).axes
+    assert "own amount" in own.get_title()
+
+
 def test_actual_expected_uses_levels_as_ticks(case) -> None:
     fitted, frame, y, _ = case
     payload = actual_expected_check(fitted, frame, y, frame["g"].to_numpy(), name="g")

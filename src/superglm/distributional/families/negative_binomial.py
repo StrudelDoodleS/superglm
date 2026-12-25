@@ -12,11 +12,17 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy import special
 
-from superglm._count_lattice import _not_a_whole_number
+from superglm._count_lattice import (
+    COUNT_OUTCOMES,
+    _not_a_whole_number,
+    negative_binomial_tail,
+    recorded_count,
+)
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.families._base import (
     array_digest,
     immutable,
+    readonly,
     scalar_response_row_count,
     typed_plan,
     validated_observation_response,
@@ -217,18 +223,24 @@ def _certified_count_mapping(response, weights, semantics) -> NDArray[np.float64
     return count
 
 
+def _refuse_outcomes(broken, response, weights) -> None:
+    if np.any(broken):
+        y, w = float(response[broken][0]), float(weights[broken][0])
+        raise UnsupportedLikelihoodContractError(
+            f"An outcome is not a whole count: y = {y!r} at weight {w!r} gives {y * w!r}. "
+            f"{COUNT_OUTCOMES}"
+        )
+
+
 def _certified_count_rows(response, weights, semantics) -> NDArray[np.float64]:
     if semantics in ("frequency", "case"):
-        if np.any(_not_a_whole_number(response)):
-            raise UnsupportedLikelihoodContractError(f"{semantics} NB2 responses must be counts")
+        _refuse_outcomes(_not_a_whole_number(response), response, np.ones(len(response)))
         count = np.rint(response)
     elif semantics == "prior":
-        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-            scaled = weights * response
-        if not np.all(np.isfinite(scaled)):
-            raise UnsupportedLikelihoodContractError("prior NB2 counts must be representable")
-        count = np.rint(scaled)
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            count = recorded_count(response, weights)
+            if not np.all(np.isfinite(count)):
+                raise UnsupportedLikelihoodContractError("prior NB2 counts must be representable")
             inverse = count / weights
             lower_inverse = (count - 1.0) / weights
             upper_inverse = (count + 1.0) / weights
@@ -237,10 +249,7 @@ def _certified_count_rows(response, weights, semantics) -> NDArray[np.float64]:
             & ((count == 0.0) | (lower_inverse != response))
             & ((count == _MAX_EXACT_COUNT - 1.0) | (upper_inverse != response))
         )
-        if np.any(~exact):
-            raise UnsupportedLikelihoodContractError(
-                "prior NB2 response must have one unique exact binary64 integer count"
-            )
+        _refuse_outcomes(~exact, response, weights)
     else:
         raise UnsupportedLikelihoodContractError("NB2 plan has unsupported weight semantics")
     if np.any(count < 0.0) or np.any(count >= _MAX_EXACT_COUNT):
@@ -272,7 +281,7 @@ def _count_sets(response, count, observation, prior):
     return L, U, OL, OU, empty | observed_empty
 
 
-_CAPABILITIES = FamilyCapabilities(2, True, False, False, False, True, censored_response=True)
+_CAPABILITIES = FamilyCapabilities(2, True, True, True, False, True, censored_response=True)
 
 
 @dataclass(frozen=True)
@@ -542,6 +551,115 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
             f"Fit a constant size (family.theta() with {dropped}) or the Poisson family instead."
         )
         return f"{head} {remedy}"
+
+    def cdf(self, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+        """Return ``P(Y <= y)`` per row at unit prior weight."""
+        return self.cdf_prior_weighted(y, theta, np.ones(1))
+
+    def cdf_prior_weighted(
+        self, y: NDArray, theta: NDArray, weights: NDArray
+    ) -> NDArray[np.float64]:
+        """Return ``P(Y <= y)`` per row under prior weights ``weights``.
+
+        Each row's response is the rate ``Y = N / w`` of a count ``N`` with mean ``w * mean``
+        and size ``w * theta``.
+        """
+        return self._distribution_tail(y, theta, weights)
+
+    def survival(
+        self, y: NDArray, theta: NDArray, weights: NDArray | None = None
+    ) -> NDArray[np.float64]:
+        """Return ``P(Y > y)`` per row, formed directly to preserve precision in the upper tail.
+
+        ``weights`` enters as in :meth:`cdf_prior_weighted` when supplied.
+        """
+        prior = np.ones(1) if weights is None else weights
+        return self._distribution_tail(y, theta, prior, above=True)
+
+    def _distribution_tail(
+        self, y: NDArray, theta: NDArray, weights: NDArray, *, above: bool = False
+    ) -> NDArray[np.float64]:
+        mean, size, w = self._count_law(theta, weights)
+        thresholds = np.broadcast_to(np.asarray(y, dtype=_FLOAT), w.shape)
+        if not np.all(np.isfinite(thresholds)):
+            raise ValueError("NegativeBinomialLS CDF thresholds must be finite")
+        total, count = mean + size, recorded_count(thresholds, w)
+        return readonly(
+            negative_binomial_tail(count, size, size / total, mean / total, above=above)
+        )
+
+    def cdf_left_limit(
+        self, y: NDArray, theta: NDArray, weights: NDArray | None = None
+    ) -> NDArray[np.float64]:
+        """Return ``P(Y < y)`` per row by evaluating the CDF at the float64 value below ``y``.
+
+        Every discrete count value carries point mass, so the left limit differs from ``cdf``
+        at every recorded lattice value.
+        """
+        return self.cdf_prior_weighted(
+            np.nextafter(y, -np.inf), theta, np.ones(1) if weights is None else weights
+        )
+
+    def quantile(self, p: NDArray, theta: NDArray) -> NDArray[np.float64]:
+        """Return the smallest whole count ``k`` with ``cdf(k, theta) >= p`` at unit prior weight.
+
+        ``p`` must lie strictly inside ``(0, 1)``.
+        """
+        return self.quantile_prior_weighted(p, theta, np.ones(1))
+
+    def quantile_prior_weighted(
+        self, p: NDArray, theta: NDArray, weights: NDArray
+    ) -> NDArray[np.float64]:
+        """Return the smallest recorded rate ``q = k / w`` with ``cdf(q) >= p`` per row.
+
+        ``p`` must lie strictly inside ``(0, 1)``. Satisfies ``cdf(q) >= p > cdf_left_limit(q)``
+        under this class's evaluation, returning ``NaN`` where the count reaches ``2**53``.
+        """
+        mean, size, w = self._count_law(theta, weights)
+        levels = np.broadcast_to(np.asarray(p, dtype=_FLOAT), w.shape)
+        if not np.all((levels > 0.0) & (levels < 1.0)):
+            raise ValueError("quantile probabilities must lie strictly inside (0, 1)")
+        success, failure = size / (mean + size), mean / (mean + size)
+        # Bracket each quantile between short (< p) and enough (>= p): double upward from the mean, then bisect.
+        short, enough = np.full(w.shape, -1.0), np.full(w.shape, np.inf)
+        count, live = np.zeros(w.shape), np.arange(len(w))
+        while live.size:
+            k = count[live]
+            tail = negative_binomial_tail(k, size[live], success[live], failure[live])
+            met = tail >= levels[live]
+            enough[live[met]], short[live[~met]] = k[met], k[~met]
+            low, high = short[live], enough[live]
+            count[live] = np.where(
+                np.isfinite(high),
+                np.floor(0.5 * (low + high)),
+                np.maximum(2.0 * low, np.ceil(mean[live])),
+            )
+            live = live[(high - low > 1.0) & (low < _MAX_EXACT_COUNT)]
+        return readonly(np.where(enough < _MAX_EXACT_COUNT, enough, np.nan) / w)
+
+    def variance(self, theta: NDArray) -> NDArray[np.float64]:
+        """Return ``Var(Y) = mean * (1 + mean / theta)`` per row at unit prior weight."""
+        return self.variance_prior_weighted(theta, np.ones(1))
+
+    def variance_prior_weighted(self, theta: NDArray, weights: NDArray) -> NDArray[np.float64]:
+        """Return ``Var(Y) = mean * (1 + mean / theta) / w`` per row under prior weights ``weights``."""
+        mean, size, w = self._count_law(theta, weights)
+        return readonly(mean / w * (1.0 + mean / size) / w)
+
+    def _count_law(
+        self, theta: NDArray, weights: NDArray
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """Return the scaled count mean ``w * mean``, size ``w * theta``, and validated weights ``w``."""
+        values = _validated_parameter_matrix(
+            theta,
+            n_observations=None,
+            parameters=self.parameters,
+            family_name="NegativeBinomialLS",
+        )
+        w = np.broadcast_to(np.asarray(weights, dtype=_FLOAT), (len(values),))
+        if not np.all(np.isfinite(w) & (w > 0.0)):
+            raise ValueError("prior weights must be finite and strictly positive")
+        return w * values[:, 0], w * values[:, 1], w
 
     def expected_information_natural(
         self,

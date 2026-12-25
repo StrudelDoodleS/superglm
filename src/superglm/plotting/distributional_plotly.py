@@ -20,6 +20,7 @@ import numpy as np
 from superglm._utils import bin_rows, score_bins
 from superglm.plotting.common import (
     _CHANGE_POINT_COLOR,
+    actual_expected_bars,
     band_outline,
     change_point_marks,
     parted_at_jumps,
@@ -721,6 +722,7 @@ def plotly_actual_expected(payload: Any) -> go.Figure:
     error = np.asarray(payload.ratio_se, dtype=np.float64)
     counts = np.asarray(payload.n, dtype=np.float64)
     weight = np.asarray(payload.weight, dtype=np.float64)
+    bars, unit, counted = actual_expected_bars(payload)
 
     fig = make_subplots(
         rows=3,
@@ -728,7 +730,7 @@ def plotly_actual_expected(payload: Any) -> go.Figure:
         shared_xaxes=True,
         row_heights=[0.46, 0.3, 0.24],
         vertical_spacing=0.07,
-        subplot_titles=("actual and expected", "actual / expected", "exposure"),
+        subplot_titles=(f"{counted}actual and expected", "actual / expected", unit),
     )
     fig.add_trace(
         go.Scatter(
@@ -781,11 +783,11 @@ def plotly_actual_expected(payload: Any) -> go.Figure:
     fig.add_trace(
         go.Bar(
             x=centers,
-            y=weight,
+            y=bars,
             marker=dict(_EXPOSURE_MARKER),
-            name="weight",
+            name=(label := "weight" if payload.above is None else unit),
             showlegend=False,
-            hovertemplate="%{x:.4g}<br>weight %{y:,.3f}<extra></extra>",
+            hovertemplate=f"%{{x:.4g}}<br>{label} %{{y:,.3f}}<extra></extra>",
         ),
         row=3,
         col=1,

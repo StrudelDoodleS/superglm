@@ -867,13 +867,17 @@ def test_a_total_too_large_to_represent_has_no_ratio():
 
 
 def test_a_family_without_a_predicted_variance_offers_no_ae():
-    """An intercept-only NegativeBinomialLS names a Mean but has neither a variance nor a
-    quantile function, so actual over expected has no interval: it is not offered, and asked
-    for, it is unavailable with the page's sentence, on the widget's lane as by the body. Its
-    own count law gives a distribution function, so Calibration by threshold is offered.
-    Mutation check: without the capability test in ``_unsupported`` the variance fallback
-    raises ``NotImplementedError`` and the report fails."""
-    family = NegativeBinomialLS()
+    """A count family with neither variance nor quantile hides actual-expected in the editor.
+
+    When requested directly via the body or widget lane, ``check_ae`` reports unavailable
+    instead of crashing. Mutation check: omitting the capability guard in ``_unsupported``
+    causes the variance fallback to raise ``NotImplementedError``.
+    """
+
+    class CountsWithoutAVariance(NegativeBinomialLS):
+        quantile = variance = None
+
+    family = CountsWithoutAVariance()
     X = pd.DataFrame({"x": np.arange(100.0)})
     y = np.random.default_rng(123).negative_binomial(2, 0.3, 100).astype(np.float64)
     lss = SuperLSS(family, family.mean(), family.theta()).fit(X.iloc[:80], y[:80])
@@ -886,7 +890,7 @@ def test_a_family_without_a_predicted_variance_offers_no_ae():
         "outside": 0,
         "cells": 0,
     }
-    mean_cards = ["check_mean", "check_exceedance", "check_compare", "check_threshold_calibration"]
+    mean_cards = ["check_mean", "check_exceedance", "check_compare"]
     assert offered_checks(lss) == mean_cards
     assert check_body("check_ae", lss, _validation(held, y[80:]), inputs=[]) == unavailable
     session = EditorSession.from_model(
@@ -898,6 +902,61 @@ def test_a_family_without_a_predicted_variance_offers_no_ae():
         assert _ask(widget, "check_ae")["models"]["edited"] == unavailable
     finally:
         _close_widgets(session)
+
+
+def test_a_count_model_opens_every_check():
+    """A fitted ``NegativeBinomialLS`` enables all eleven editor checks and matches Python payloads.
+
+    Verifies that all seven distribution-based checks produce valid JSON agreeing with
+    direct Python calls, and that simulated replicates with far-tail counts score identically
+    to observed splits.
+    """
+    rng = np.random.default_rng(SEED)
+    n = 900
+    X = pd.DataFrame(
+        {"x": rng.uniform(size=n), "z": rng.uniform(size=n), "g": rng.choice(GROUPS, n)}
+    )
+    mean = np.exp(0.8 * X["x"] - 0.5)
+    y = rng.negative_binomial(1.5, 1.5 / (1.5 + mean)).astype(np.float64)
+    family = NegativeBinomialLS()
+    lss = SuperLSS(family, family.mean("x", "z", cat("g")), family.theta()).fit(X[:500], y[:500])
+    held, observed = X[500:].reset_index(drop=True), y[500:]
+    split, inputs = _validation(held, observed), ["x", "z", "g"]
+    assert offered_checks(lss) == [*CHECK_REPORTS, *GRAPH_ARGUMENTS]
+    picked = {**dict.fromkeys(SIMULATED_REPORTS, ()), "check_residual_map": ("x", "z")}
+    picked["check_worm"] = ("g",)
+    levels = null_replicates(lss, split, inputs=inputs)
+    body = {
+        report: check_body(
+            report, lss, split, inputs=inputs, graph_inputs=columns, replicates=levels
+        )
+        for report, columns in picked.items()
+    }
+    assert len(body) == 7
+    for report, answer in body.items():
+        assert answer["available"], (report, answer)
+        json.dumps(answer, allow_nan=False)
+
+    own = compute_residuals(lss._require_fitted(), held, observed, seed=CHECK_SEED)
+    predicted = lss.predict(held)
+    assert body["check_ae"]["overall"]["ratio"] == pytest.approx(observed.sum() / predicted.sum())
+    pit = np.histogram(own.pit, bins=checks.PIT_BINS, range=(0.0, 1.0))[0]
+    assert body["check_pit"]["counts"] == pit.tolist()
+    by_group = next(p for p in body["check_residuals"]["panels"] if p["name"] == "g")
+    first = own.quantile[held["g"].to_numpy() == by_group["levels"][0]]
+    assert by_group["mean"][0] == pytest.approx(first.mean(), rel=1e-12)
+    at_median = body["check_calibration"]["quantiles"]["p"].index(0.5)
+    passed = body["check_calibration"]["quantiles"]["realised_exceedance"][at_median]
+    assert passed == np.mean(own.pit > 0.5)
+    assert np.sum(body["check_residual_map"]["count"]) == len(held)
+    assert body["check_worm"]["panels"][0]["n"] == len(first)
+    ends = body["check_qq"]["observed"][0], body["check_qq"]["observed"][-1]
+    assert ends == (own.quantile.min(), own.quantile.max())
+
+    observed[:40] = 60.0
+    scored = checks._scored_replicates(lss, split, inputs=inputs, responses=observed[None, :])
+    own = compute_residuals(lss._require_fitted(), held, observed, seed=CHECK_SEED)
+    np.testing.assert_array_equal(scored.occurrences[0], own.quantile)
 
 
 @pytest.mark.parametrize(

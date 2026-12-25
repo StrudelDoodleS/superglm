@@ -30,6 +30,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy import special
 
+from superglm._count_lattice import negative_binomial_tail
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._parallel import parallel_config, pooled_row_blocks
 from superglm.distributional._common import row_index
@@ -428,22 +429,11 @@ def _negative_binomial_shortfall(
             f"NegativeBinomialLS CRPS needs responses below 2**53 (rows {named} are not); "
             "the family's counts end there"
         )
-    # F(k) = I_p(size, k + 1) = 1 - I_r(k + 1, size), evaluated on whichever of
-    # p = size / (mean + size) and r = mean / (mean + size) is smaller: the other
-    # rounds to one when the law is far from even odds.
     total = mean + size
     p, r = size / total, mean / total
     with np.errstate(all="ignore"):
-        cdf = np.where(
-            p <= r,
-            special.betainc(size, count + 1.0, p),
-            1.0 - special.betainc(count + 1.0, size, r),
-        )
-        shifted = np.where(
-            p <= r,
-            special.betainc(size + 1.0, count, p),
-            1.0 - special.betainc(count, size + 1.0, r),
-        )
+        cdf = negative_binomial_tail(count, size, p, r)
+        shifted = negative_binomial_tail(count - 1.0, size + 1.0, p, r)
     if not np.all(np.isfinite(cdf)):
         named = rows[~np.isfinite(cdf)][:10].tolist()
         raise ValueError(
@@ -691,6 +681,14 @@ def crps_numeric(
     if not isinstance(family, DistributionFunctionFamily):
         raise NotImplementedError(
             "the numeric CRPS needs a family with a cdf and a quantile function; this one has neither"
+        )
+    law = family._family if isinstance(family, _PriorWeightedRowLaw) else family
+    if getattr(law, "count_response", False):
+        raise NotImplementedError(
+            f"Numeric quantile-score integration does not support count laws such as "
+            f"{type(law).__name__}. Use scores(..., method='auto') or "
+            "superglm.distributional.crps_closed_form() for the closed form, or "
+            "superglm.crps_by_threshold() to score by threshold."
         )
     order = int(n_nodes)
     if order < 1:
@@ -1061,9 +1059,7 @@ def _retained_crps(
         )
     from superglm.evaluation._law import _refuse_lss_outside_support
 
-    _refuse_lss_outside_support(
-        fitted.family, rows.response, np.asarray(rows.positions, dtype=np.intp)
-    )
+    _refuse_lss_outside_support(fitted.family, rows)
     if theta is None:
         theta = np.asarray(
             fitted._predict_parameters_resolved(rows.frame, rows.offsets), dtype=np.float64
@@ -1261,9 +1257,7 @@ def score_table(
     if rows.bounds is None and ("crps" in names or thresholds):
         from superglm.evaluation._law import _refuse_lss_outside_support
 
-        _refuse_lss_outside_support(
-            fitted.family, rows.response, np.asarray(rows.positions, dtype=np.intp)
-        )
+        _refuse_lss_outside_support(fitted.family, rows)
     columns: dict[str, NDArray[np.float64]] = {}
     if "log" in names:
         log_values = np.full(rows.n_observations, np.nan, dtype=np.float64)

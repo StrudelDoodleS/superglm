@@ -798,18 +798,18 @@ def _rare_binomial():
     return _unpenalised(Binomial(), X, np.r_[np.ones(10), np.zeros(90)])
 
 
-def test_normal_bands_of_non_gaussian_totals_say_they_are_approximate():
-    """One held-out Bernoulli row at ``p = 0.1``: the normal band at ``alpha = 0.05`` flags
-    ``y = 1``, one time in ten under the model, so the payload names its interval
-    ``normal_approximation``. With 99 replicates the level is Barnard's of totals drawn from the
-    binomial law, and ``y = 1`` does not flag.
+def test_one_row_with_an_event_of_one_in_ten_does_not_flag():
+    """A single Bernoulli row at ``p = 0.1`` with ``y = 1`` is not falsely flagged at 5%.
 
-    Mutation check: naming every normal interval ``normal`` fails the label.
+    Without replicates the table uses exact Clopper-Pearson limits (``binomial_or_normal``);
+    with 99 replicates it uses Barnard's Monte Carlo level on ``normal_approximation`` and
+    stays calm. Mutation check: a plain normal interval flags ``y = 1``; labelling every
+    normal interval ``"normal"`` fails the interval check.
     """
     model = _rare_binomial()
     one = pd.DataFrame({"x": [0.0]})
     table = checks.actual_expected_table(model, one, [1.0])
-    assert table.flagged and table.interval == "normal_approximation"
+    assert not table.flagged and table.interval == "binomial_or_normal"
     rows = checks.glm_residual_rows(model, one, [1.0])
     replicates = checks.glm_null_replicates(
         model, one, rows, n_draws=99, seed=3, parameter_uncertainty=False
