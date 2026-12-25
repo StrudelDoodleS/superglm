@@ -46,6 +46,7 @@ from superglm._frame import (
     as_eager_frame,
     is_supported_eager_frame,
 )
+from superglm._warn import quiet_warnings
 from superglm.distributions import Distribution
 from superglm.model import SuperGLM
 from superglm.offset_input import OFFSET
@@ -634,7 +635,9 @@ def _fit_common(
         raise ValueError(
             f"smoothing must be one of {tuple(_SMOOTHING_METHODS)}, got {wrapper.smoothing!r}"
         )
-    model = SuperGLM(**model_kwargs)
+    # The deprecation warning targets callers passing ``splines=`` directly, not ``spline_features``.
+    with quiet_warnings(FutureWarning, "`splines=` auto-detection is deprecated"):
+        model = SuperGLM(**model_kwargs)
     getattr(model, _SMOOTHING_METHODS[wrapper.smoothing])(
         _select_feature_frame(X_frame, feature_cols),
         y,
@@ -1096,18 +1099,32 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
     ) -> SuperGLMClassifier:
         """Fit the binary binomial classifier to ``X`` and ``y`` and return ``self``.
 
-        Raises ``ValueError`` if ``y`` is not binary in ``{0, 1}`` or contains
-        only one class.
+        ``y`` may hold any two distinct labels (such as strings, dates, or two
+        numbers). For numeric ``0`` and ``1`` or booleans, ``classes_`` is stored
+        as ``[0.0, 1.0]`` and :meth:`predict` returns integer ``0`` and ``1``
+        (not booleans, so do not use it as a boolean mask). For any other two
+        labels, ``classes_`` stores them in sorted order, matching scikit-learn,
+        and :meth:`predict` returns those labels. The model estimates the
+        probability of ``classes_[1]``. Raises ``ValueError`` if ``y`` contains
+        fewer or more than two distinct classes, or any missing value.
         """
         from superglm.distributions import Binomial, validate_response
 
-        y = np.asarray(y, dtype=np.float64)
-        validate_response(y, Binomial())
-
-        classes = np.unique(y)
-        if len(classes) < 2:
+        codes, classes = pd.factorize(np.ravel(y), sort=True)
+        if set(classes.tolist()) <= {0, 1}:
+            y, classes = np.asarray(y, dtype=np.float64), np.array([0.0, 1.0])
+        elif len(classes) == 2:
+            # Map missing labels (-1 from factorize) to NaN so validate_response rejects them.
+            y = np.where(codes < 0, np.nan, codes)
+        else:
             raise ValueError(
-                f"SuperGLMClassifier requires both classes in y, but got only {classes}."
+                f"SuperGLMClassifier requires exactly two distinct classes in y; "
+                f"got {len(classes)}: {classes[:5].tolist()}."
+            )
+        validate_response(y, Binomial())
+        if len(np.unique(y)) < 2:
+            raise ValueError(
+                f"SuperGLMClassifier requires both classes in y, but got only {np.unique(y)}."
             )
 
         fitted = _fit_common(self, X, y, sample_weight, family="binomial")
@@ -1132,9 +1149,13 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         return np.column_stack([p0, p1])
 
     def predict(self, X) -> NDArray:
-        """Return class labels (0 or 1) using the threshold."""
-        proba = self.predict_proba(X)
-        return (proba[:, 1] >= self.threshold).astype(int)
+        """Return predicted class labels, choosing ``classes_[1]`` at or above ``threshold``.
+
+        Returns integer ``0`` and ``1`` when ``classes_`` is ``[0.0, 1.0]``, and
+        values from ``classes_`` otherwise.
+        """
+        second = (self.predict_proba(X)[:, 1] >= self.threshold).astype(int)
+        return second if np.array_equal(self.classes_, (0, 1)) else self.classes_[second]
 
     def decision_function(self, X) -> NDArray:
         """Return log-odds (linear predictor)."""

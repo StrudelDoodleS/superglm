@@ -211,6 +211,16 @@ def test_the_density_is_the_closed_form_of_each_family(name):
 
 
 @pytest.mark.parametrize("name", sorted(LAWS))
+def test_a_frame_without_rows_is_answered_without_rows(name):
+    """Prediction methods on a zero-row frame return empty arrays rather than raising."""
+    model, X = _fitted(name)
+    none = X.iloc[:0]
+    answers = [model.predict(none), model.predict_quantile(none, 0.5)]
+    answers += [getattr(model, f"predict_{of}")(none, 1.0) for of in ("cdf", "pdf", "mean_excess")]
+    assert [answer.shape for answer in answers] == [(0,)] * 5
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
 def test_the_density_over_a_window_is_the_difference_of_the_cdf(name):
     model, X = _fitted(name)
     row = X.iloc[[0]]

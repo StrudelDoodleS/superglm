@@ -91,6 +91,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from functools import reduce
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
@@ -112,10 +113,13 @@ from superglm.distributional.posterior import (
     simultaneous_critical_value,
 )
 from superglm.distributional.prediction_design import (
+    DESIGN_BLOCK_ROWS,
     DesignRows,
     _required_columns,
     build_feature_rows,
     build_predictor_design,
+    map_blocks,
+    read_design,
 )
 from superglm.features._interaction_rules import rules_outcome
 from superglm.features._spline_runtime import circle, closes
@@ -149,6 +153,7 @@ from superglm.solvers._structured.arrow import (
     row_forms,
     square_trace,
 )
+from superglm.solvers.rank import _leaf_qr, _tsqr_merge
 from superglm.stats.wood_pvalue import shrunk_tail, term_test_basis, wood_test_smooth
 from superglm.terms import resolve_label
 
@@ -363,6 +368,7 @@ class _PreparedTermTest:
     # Fixed-covariance block read by the test of a random effect or closed curve
     # (paired with ``closed_influence``).
     random_effect: Matrix | None
+    # For interactions, populated as the QR ``R`` factor over the rows by ``_with_row_factors``.
     design: NDArray[np.float64] | None
     alternative_edf: float | None
     closed_influence: NDArray[np.float64] | None = None
@@ -802,6 +808,19 @@ def _reference_value(fitted: Any, frame: EagerFrame, name: Hashable) -> Any:
     return labels[max(members, key=lambda code: counts[code])]
 
 
+def _term_grid(
+    frame: EagerFrame, spec: Any, column: Hashable, n_points: int
+) -> NDArray[np.float64]:
+    """Return the sweep grid for a non-level main effect, including its declared points."""
+    # Draw a closed curve over one turn regardless of how many turns the data span.
+    drawn = (
+        _numeric_range(frame, column, n_points)
+        if getattr(spec, "period", None) is None
+        else np.linspace(*circle(spec), n_points)
+    )
+    return with_points_on(drawn, spec)
+
+
 def _sweep(
     fitted: Any,
     frame: EagerFrame,
@@ -839,14 +858,7 @@ def _sweep(
         grid = None
         names = tuple(str(level) for level in levels)
     else:
-        # Draw a closed curve over one turn regardless of how many turns the data span.
-        drawn = (
-            _numeric_range(frame, column, n_points)
-            if getattr(spec, "period", None) is None
-            else np.linspace(*circle(spec), n_points)
-        )
-        grid = with_points_on(drawn, spec)
-        swept = grid
+        swept = grid = _term_grid(frame, spec, column, n_points)
         names = None
 
     rows = len(swept)
@@ -874,6 +886,17 @@ def _reference_row(
     return np.asarray(design[at : at + 1])[0]
 
 
+def _own_columns(
+    fitted: Any, state: Any, column: Hashable, values: NDArray, *term_slices: slice
+) -> NDArray[np.float64]:
+    """Return a non-level main effect's design columns evaluated from ``values`` alone."""
+    local = build_feature_rows(_compiled_predictor(fitted, state.name), state, column, values)
+    offset = state.coefficient_slice.start
+    return np.hstack(
+        [local[:, block.start - offset : block.stop - offset] for block in term_slices]
+    )
+
+
 def _numeric_anchor(
     fitted: Any, frame: EagerFrame, parameter: str, term: str, state: Any, *term_slices: slice
 ) -> NDArray[np.float64]:
@@ -885,11 +908,7 @@ def _numeric_anchor(
     """
     column = _feature_label(fitted, parameter, term)
     values = np.array([_reference_value(fitted, frame, column)])
-    local = build_feature_rows(_compiled_predictor(fitted, state.name), state, column, values)
-    offset = state.coefficient_slice.start
-    return np.hstack(
-        [local[0, block.start - offset : block.stop - offset] for block in term_slices]
-    )
+    return _own_columns(fitted, state, column, values, *term_slices)[0]
 
 
 def _reference_design(
@@ -1351,13 +1370,15 @@ def term_test(
             edf=0.0,
             note=absent,
         )
+    frame = as_eager_frame(X_train)
     prepared = _prepare_term_test(
         fitted,
-        X_train,
+        frame,
         parameter,
         term,
         n_points=n_points,
     )
+    [prepared] = _with_row_factors(fitted, frame, fitted.layout.predictor(parameter), [prepared])
     matrix, resolved = _resolved_posterior_covariance(fitted, covariance)
     note = _covariance_note(covariance, resolved)
     if prepared.separation_note:
@@ -1431,11 +1452,10 @@ def _prepare_term_test(
     design: NDArray[np.float64] | None = None
     basis = None
     if not (level_term or closed):
-        if spec is None:
-            evaluation: FrameLike | EagerFrame = frame
-        else:
-            evaluation, _, _ = _sweep(fitted, frame, parameter, term, points)
-        design = _term_design(fitted, evaluation, state, term_slice)
+        if spec is not None:
+            column = _feature_label(fitted, parameter, term)
+            grid = _term_grid(frame, spec, column, points)
+            design = _own_columns(fitted, state, column, grid, term_slice)
         for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
             if group.name == str(term):
                 basis = term_test_basis(group, matrix)
@@ -1470,6 +1490,41 @@ def _prepare_term_test(
         points=tested,
         found=isinstance(spec, Piecewise) and bool(found_points(spec)),
     )
+
+
+def _with_row_factors(
+    fitted: Any, frame: EagerFrame, state: Any, tests: list[_PreparedTermTest]
+) -> list[_PreparedTermTest]:
+    """Return ``tests`` with each interaction's ``design`` set to its row-block QR ``R`` factor.
+
+    Streams ``frame`` once in row blocks for all waiting interactions of ``state``, reducing
+    each block via ``_leaf_qr`` and merging with ``_tsqr_merge`` so no full dense matrix is built.
+    """
+    waiting = [
+        test
+        for test in tests
+        if test.design is None and test.alternative_edf is not None and not test.withheld
+    ]
+    if not waiting:
+        return tests
+    start = state.coefficient_slice.start
+    blocks = [slice(t.term_slice.start - start, t.term_slice.stop - start) for t in waiting]
+
+    def block_factors(_: slice, designs: Mapping[str, DesignRows]) -> list[NDArray[np.float64]]:
+        parts = [np.asarray(designs[state.name].part(block)) for block in blocks]
+        # Drop all-zero rows (such as other levels' rows) before each block QR.
+        return [_leaf_qr(part[part.any(axis=1)]) for part in parts]
+
+    read = read_design(frame, (_compiled_predictor(fitted, state.name),), (state,))
+    widest = max(block.stop - block.start for block in blocks)
+    found = map_blocks(read, block_factors, block_rows=max(DESIGN_BLOCK_ROWS, 2 * widest))
+    # A zero-row frame yields no blocks; seed empty factors so zip(*found) aligns with waiting.
+    found = found or [[np.empty((0, block.stop - block.start)) for block in blocks]]
+    factors = {
+        test.qualified: reduce(_tsqr_merge, parts)
+        for test, parts in zip(waiting, zip(*found, strict=True), strict=True)
+    }
+    return [replace(test, design=factors.get(test.qualified, test.design)) for test in tests]
 
 
 def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
@@ -1837,6 +1892,8 @@ def summary_table(
                 n_points=200,
             )
             prepared_tests.setdefault(state.name, []).extend(_each_point(fitted, prepared))
+        if tests := prepared_tests.get(state.name):
+            prepared_tests[state.name] = _with_row_factors(fitted, frame, state, tests)
 
     if not has_intercept and not prepared_tests:
         return pd.DataFrame(columns=list(_SUMMARY_COLUMNS))

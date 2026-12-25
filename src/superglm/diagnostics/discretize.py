@@ -1019,27 +1019,6 @@ def is_spline_categorical(ispec) -> bool:
     return type(ispec) in (SplineCategorical, SplineNumeric)
 
 
-@dataclass(frozen=True)
-class SplineCategoricalBins:
-    """A per-level spline deviation tabulated on one set of bins.
-
-    ``log_deviation[b, j]`` is non-base level ``levels[j]``'s curve, relative
-    to the base level's, at ``representatives[b]``, the point a consumer's row
-    in bin ``b`` is rated at.
-    """
-
-    edges: NDArray
-    representatives: NDArray
-    levels: list[str]
-    log_deviation: NDArray
-
-    def row_representatives(self, x: NDArray) -> NDArray:
-        """The representative of the bin each ``x`` falls in, as the export's lookup finds it."""
-        n_bins = len(self.representatives)
-        index = np.clip(np.digitize(x, self.edges, right=False), 1, n_bins) - 1
-        return self.representatives[index]
-
-
 def spline_categorical_bins(
     ispec,
     beta: NDArray,
@@ -1048,8 +1027,11 @@ def spline_categorical_bins(
     n_bins: int,
     bin_strategy: str,
     ends: StretchEnds,
-) -> SplineCategoricalBins:
-    """Bin a ``SplineCategorical``'s covariate and tabulate every level's curve.
+) -> tuple[NDArray, NDArray]:
+    """Bin a ``SplineCategorical`` covariate and tabulate each level's curve.
+
+    Returns ``(edges, log_deviation)``, where ``log_deviation`` has one row per
+    rating band and one column per level in ``ispec.banded_levels``.
 
     Shared by the rating-table export and the impact sweep, so the table a
     workbook ships and the table the sheet measures are one computation.
@@ -1085,12 +1067,7 @@ def spline_categorical_bins(
         mean = np.where(mass > 0.0, moment / mass, middle)
     representatives = np.clip(mean, edges[:-1], edges[1:])
 
-    return SplineCategoricalBins(
-        edges=edges,
-        representatives=representatives,
-        levels=[str(level) for level in ispec.banded_levels],
-        log_deviation=ispec.level_log_deviations(ends.on_curve(representatives), beta),
-    )
+    return edges, ispec.level_log_deviations(ends.on_curve(representatives), beta)
 
 
 def has_ordinal_parent(model, ispec) -> bool:
@@ -1330,6 +1307,7 @@ def discretization_impact(
     band_se: float = 1.0,
     band_max_error: float = 0.10,
     _offset_delta: NDArray | None = None,
+    _scores: dict[str | None, NDArray] | None = None,
 ) -> DiscretizationResult:
     """Analyse the impact of discretizing the smooth terms of a fit.
 
@@ -1543,7 +1521,24 @@ def discretization_impact(
     # predict's predictor, without its warning (#440 review): the deltas below
     # read only the binned main effects and continuous interactions. Its means
     # are predict's (``base.response_mean``).
-    eta_raw = base.predict_eta_raw_exact(model, frame, offset, warn=False)
+    # Per-row unbinned values invariant across bin counts: raw linear predictor under
+    # None and each binned term's contribution under its name, shared across an export sweep.
+    scores = _scores
+    if scores is None:
+        scores = {None: base.predict_eta_raw_exact(model, frame, offset, warn=False)}
+    eta_raw = scores[None]
+
+    def scored(term: dict[str, Any]) -> NDArray:
+        if term["name"] not in scores:
+            scores[term["name"]] = base._score_prediction_term_exact(term, frame, beta)
+        return scores[term["name"]]
+
+    # Score spline-by-categorical terms first while few other cached arrays are live,
+    # as their temporary evaluation arrays dominate peak memory.
+    for name in target_spline_categorical:
+        if not has_ordinal_parent(model, interaction_terms[name]["spec"]):
+            scored(interaction_terms[name])
+
     eta_orig = stabilize_eta(eta_raw, model._link)
     original_predictions, no_mean = base._response_mean_and_missing(model, eta_raw)
     # A weighted row the fitted terms give no mean is left out, from the bins too, as at
@@ -1599,10 +1594,7 @@ def discretization_impact(
         if term is None:
             raise RuntimeError(f"prediction plan does not define fitted term {name!r}")
         beta_feature = beta[np.asarray(term["beta_idx"], dtype=np.intp)]
-        log_rel_smooth = np.asarray(
-            base._score_prediction_term_local_exact(term, frame, beta_feature),
-            dtype=np.float64,
-        ).ravel()
+        log_rel_smooth = scored(term)
         main_at = partial(base._score_feature, term["spec"], beta=beta_feature)
 
         # Compute bin edges using the selected strategy
@@ -1634,37 +1626,27 @@ def discretization_impact(
         # digitize returns 1-based; clip to valid range
         bin_idx = np.clip(bin_idx, 1, actual_n_bins) - 1
 
-        # Replication-weighted under the frequency contract; physical-row mean
-        # under the prior one.
-        bin_log_rel = np.zeros(actual_n_bins)
-        bin_weight = np.zeros(actual_n_bins)
-        bin_n_obs = np.zeros(actual_n_bins, dtype=int)
-
-        for b in range(actual_n_bins):
-            mask = bin_idx == b
-            if np.any(mask):
-                bin_n_obs[b] = mask.sum()
-                bin_weight[b] = float(np.sum(evaluation_weight[mask], dtype=np.float64))
-                geometry_mass = geometry_weight[mask]
-                if np.any(geometry_mass > 0.0):
-                    bin_log_rel[b] = np.average(
-                        log_rel_smooth[mask],
-                        # Scaled by the largest, which only ratios see: a weight
-                        # near the largest double would overflow weight * value.
-                        weights=geometry_mass / geometry_mass.max(),
-                    )
-
+        bin_n_obs = np.bincount(bin_idx, minlength=actual_n_bins)
+        bin_weight = np.bincount(bin_idx, weights=evaluation_weight, minlength=actual_n_bins)
         if exact_factors is None:
+            # Replication-weighted under the frequency contract; physical-row mean under
+            # the prior one. Scaled by the largest, which only ratios see: a weight near
+            # the largest double would overflow weight * value.
+            top = geometry_weight.max()
+            mass = np.bincount(bin_idx, weights=geometry_weight / top, minlength=actual_n_bins)
+            moment = np.bincount(
+                bin_idx, weights=geometry_weight / top * log_rel_smooth, minlength=actual_n_bins
+            )
             # A bin that holds no row of positive weight carries the curve inside it.
-            empty = np.bincount(bin_idx[geometry_weight > 0.0], minlength=actual_n_bins) == 0
+            empty = mass == 0.0
+            bin_log_rel = moment / np.where(empty, 1.0, mass)
             if np.any(empty):
                 inside = _points_inside(edges, ends.whole)[empty]
                 bin_log_rel[empty] = main_at(ends.on_curve(inside))
-
-        # Exact bands export the factors they were certified with, one per band,
-        # rather than a re-averaged copy that can differ by a rounding.
-        if exact_factors is not None:
-            bin_log_rel = np.asarray(exact_factors, dtype=np.float64).copy()
+        else:
+            # Exact bands export the factors they were certified with, one per band,
+            # rather than a re-averaged copy that can differ by a rounding.
+            bin_log_rel = np.asarray(exact_factors, dtype=np.float64)
 
         # Build rating table
         table_rows = []
@@ -1694,10 +1676,7 @@ def discretization_impact(
     for name in target_interactions:
         term = interaction_terms[name]
         beta_term = _interaction_beta(name)
-        log_rel_exact = np.asarray(
-            base._score_prediction_term_local_exact(term, frame, beta_term),
-            dtype=np.float64,
-        ).ravel()
+        log_rel_exact = scored(term)
 
         # The same grid the export ships, at the same resolution: ``n_bins``
         # nodes per axis. Reading it back from the spec rather than
@@ -1771,11 +1750,10 @@ def discretization_impact(
             }
         )
 
-    # A spline-by-categorical interaction is BINNED on its spline covariate, one
-    # factor per bin and level.  Under the other strategies a row is rated at its
-    # bin's representative on its own level's curve: scoring the term at that
-    # representative is the replacement -- the same arithmetic ``predict`` runs,
-    # at the point the exported table is tabulated at.
+    # A spline-by-categorical interaction is binned on its spline covariate, giving
+    # one factor per rating band and level. Under strategies other than exact banding,
+    # each cell holds its level's curve at the band representative; under every strategy
+    # each row takes its value from its cell in the exported table.
     for name in target_spline_categorical:
         term = interaction_terms[name]
         beta_term = _interaction_beta(name)
@@ -1795,10 +1773,7 @@ def discretization_impact(
                 }
             )
             continue
-        log_rel_exact = np.asarray(
-            base._score_prediction_term_local_exact(term, frame, beta_term),
-            dtype=np.float64,
-        ).ravel()
+        log_rel_exact = scored(term)
         ispec = term["spec"]
         parent1, parent2 = term["parent_names"]
         left_spec, right_spec = term.get("parent_specs", (None, None))
@@ -1825,11 +1800,8 @@ def discretization_impact(
                 band_diagnostics.update(banded.diagnostics)
             edges = joint_bands[parent1].edges
             log_deviation = joint_bands[parent1].cells[name]
-            band = np.clip(np.digitize(x_values, edges, right=False), 1, len(edges) - 1) - 1
-            total_delta += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact
-            levels = [str(level) for level in ispec.banded_levels]
         else:
-            bins = spline_categorical_bins(
+            edges, log_deviation = spline_categorical_bins(
                 ispec,
                 beta_term,
                 x_values,
@@ -1838,13 +1810,9 @@ def discretization_impact(
                 bin_strategy,
                 stretch_ends(model, parent1, x_values, n_bins),
             )
-            total_delta += (
-                base._score_interaction(
-                    ispec, bins.row_representatives(x_values), labels, beta_term
-                )
-                - log_rel_exact
-            )
-            edges, log_deviation, levels = bins.edges, bins.log_deviation, bins.levels
+        band = np.clip(np.digitize(x_values, edges, right=False), 1, len(edges) - 1) - 1
+        total_delta += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact
+        levels = [str(level) for level in ispec.banded_levels]
         n_levels = len(levels)
         interaction_tables[name] = pd.DataFrame(
             {

@@ -349,7 +349,9 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
   check_exceedance: Object.freeze({
     title: "Exceedance reliability",
     body: "The same staircase for the chance of a value at least a threshold: each step's share of rows at least "
-      + "the threshold against its predicted chance. The corner splits the Brier score into MCB, DSC and UNC. The "
+      + "the threshold against its predicted chance. The threshold is on the model's own response scale: for a "
+      + "count, at least 2 matches Python's above=1; for a rate such as events per year, at least 2 means two per "
+      + "year, not two events. The corner splits the Brier score into MCB, DSC and UNC. The "
       + "threshold is typed or picked when the graph is added, and changed in its header; each threshold is its own "
       + `graph. ${CHECKS_END}`,
   }),

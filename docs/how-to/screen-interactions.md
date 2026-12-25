@@ -149,9 +149,13 @@ would need a composite margin. Each deferred feature is reported in
 one in `candidates` raises with that same reason. A `Categorical` carrying a
 `grouping=` is eligible too: screening and
 the confirmatory interaction refit both validate original labels and apply the
-same grouping once. A spline with several penalty orders (such as `m=(1, 2)`) cannot be paired by
-the screen; screen with a single penalty order, or name the other pairs in
-`candidates=`.
+same grouping once.
+
+A spline with multiple penalty orders (such as `m=(1, 2)`), or an
+`OrderedCategorical` using such a spline, is deferred in the same way: it is
+listed in `table.attrs["deferred_features"]` with its reason while every other
+eligible pair is screened. To screen its pairs, refit the main effect with a
+single penalty order (such as `m=2`).
 
 When a numeric column moves with a spline column (for example, vehicle values
 rising over calendar years), a bend in the number's own effect — such as a

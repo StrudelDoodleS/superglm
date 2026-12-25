@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from superglm.sklearn import SuperGLMClassifier
 
@@ -46,6 +46,25 @@ class TestClassifierContract:
         preds = clf.predict(X)
         assert set(np.unique(preds)).issubset({0, 1})
         assert preds.shape == y.shape
+
+    @pytest.mark.parametrize("labels", [("claim", "none"), (1, 2), (-1.0, 1.0)])
+    def test_any_two_labels_are_fitted_and_predicted(self, binary_data, labels):
+        """Binary string or numeric labels are sorted into ``classes_`` and returned by ``predict``.
+
+        If this fails, non-0/1 labels either fail to fit, reverse class ordering when the higher
+        label appears first, or predict codes instead of the original labels.
+        """
+        X, y = binary_data
+        X, y = X.iloc[3:], y[3:]
+        assert y[0] == 1  # Ensure the label that sorts second appears first in y.
+        words = np.where(y == 1, labels[1], labels[0])
+        numbers = SuperGLMClassifier(selection_penalty=0).fit(X, y)
+        clf = SuperGLMClassifier(selection_penalty=0).fit(X, words)
+        assert clf.classes_.tolist() == list(labels)
+        assert_array_equal(clf.predict_proba(X), numbers.predict_proba(X))
+        assert numbers.predict(X).dtype.kind == "i"
+        assert_array_equal(clf.predict(X), np.where(numbers.predict(X), labels[1], labels[0]))
+        assert clf.score(X, words) == numbers.score(X, y) > 0.5
 
     def test_predict_proba_shape(self, binary_data):
         X, y = binary_data
@@ -230,6 +249,13 @@ class TestClassifierEdgeCases:
         clf = SuperGLMClassifier(selection_penalty=0)
         with pytest.raises(ValueError, match="requires both classes"):
             clf.fit(X, y_all_zero)
+        with pytest.raises(
+            ValueError, match=r"requires exactly two distinct classes.* got 3: \['a', 'b', 'c'"
+        ):
+            clf.fit(X, np.resize(["a", "b", "c"], len(X)))
+        missing = np.resize(np.array(["claim", None, "none"], dtype=object), len(X))
+        with pytest.raises(ValueError, match="only finite values"):
+            clf.fit(X, missing)
 
     def test_classes_from_data(self, binary_data):
         X, y = binary_data

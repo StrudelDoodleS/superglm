@@ -190,9 +190,15 @@ def _validated_budgets(edf0) -> tuple[float, ...]:
     return tuple(float(b) for b in budgets)
 
 
+def _penalty_orders(spec) -> tuple[int, ...]:
+    """Return the penalty orders (``m=``) of a spline, or of an ordered term's inner spline."""
+    curve = spec._spline if isinstance(spec, OrderedCategorical) else spec
+    return getattr(curve, "_m_orders", ())
+
+
 def _margin_kind(spec) -> str | None:
     """Classify a fitted spec for screening; None means not screenable."""
-    if interaction_parent_has_ranges(spec):
+    if interaction_parent_has_ranges(spec) or len(_penalty_orders(spec)) > 1:
         return None
     if isinstance(spec, _SplineBase):
         return "spline"
@@ -225,6 +231,12 @@ def _deferral_reason(spec) -> str:
     """
     if interaction_parent_has_ranges(spec):
         return "polynomial_ranges margins are deferred: SuperGLM cannot refit interactions on them"
+    if len(orders := _penalty_orders(spec)) > 1:
+        return (
+            f"spline margins with multiple penalty orders (m={orders}) are deferred: "
+            "interaction screening requires one penalty order per spline margin; refit the "
+            "main effect with a single order (such as m=2) to screen its pairs"
+        )
     if isinstance(spec, OrderedCategorical):
         if spec.has_specials:
             return (
@@ -279,33 +291,12 @@ def _pair_kind(kind_a: str, kind_b: str) -> str:
     return _PAIR_KINDS[frozenset((kind_a, kind_b))]
 
 
-def _no_slope_along(spec) -> str | None:
-    """Return why a numeric slope cannot vary along spline ``spec``, or ``None`` if allowed."""
-    curve = spec._spline if isinstance(spec, OrderedCategorical) else spec
-    orders = getattr(curve, "_m_orders", ())
-    if len(orders) < 2:
-        return None
-    return (
-        f"cannot pair with a Numeric term when m={orders}: SplineNumeric supports only "
-        "one penalty order"
-    )
-
-
-def _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features, no_slope):
-    """Validate and return candidate pairs, rejecting splines listed in ``no_slope`` beside numerics."""
-
-    def refused(pair) -> str | None:
-        if _pair_kind(margin_kinds[pair[0]], margin_kinds[pair[1]]) != "spline_numeric":
-            return None
-        return no_slope.get(pair[0], no_slope.get(pair[1]))
-
+def _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features):
     if candidates is None:
         # A pair the model already fits as an interaction is not a candidate: the
         # confirmation workflow would fail with "interaction already added".
         return [
-            pair
-            for pair in combinations(margin_kinds, 2)
-            if frozenset(pair) not in fitted_pairs and refused(pair) is None
+            pair for pair in combinations(margin_kinds, 2) if frozenset(pair) not in fitted_pairs
         ]
     pairs = []
     for raw in candidates:
@@ -326,8 +317,6 @@ def _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features, 
                 f"features; got {raw!r} (screenable features: "
                 f"{sorted(margin_kinds, key=repr)})"
             )
-        if reason := refused(pair):
-            raise ValueError(f"candidates entry {raw!r}: {reason}")
         if frozenset(pair) in fitted_pairs:
             raise ValueError(
                 f"candidates entry {raw!r} is already fitted as an interaction; "
@@ -1181,13 +1170,12 @@ def screen_interactions(
     ``T`` is scaled by the fit's Pearson dispersion estimate (module docstring);
     the value used is ``table.attrs["phi"]`` and ``phi=`` overrides it.
 
-    Fitted mains with no screenable margin (``Polynomial``, ``RandomEffect``,
-    spline parents with ``polynomial_ranges``, step-mode ``OrderedCategorical``,
-    any ``OrderedCategorical`` with ``specials=``) are excluded and reported in
-    ``table.attrs["deferred_features"]``, a ``{feature: reason}`` mapping.
-    Naming one in ``candidates`` raises with the same reason.  A spline with multiple
-    penalty orders (such as ``m=(1, 2)``) is also recorded there when the model contains
-    a numeric term, because its numeric pairs are excluded.
+    Fitted mains with no screenable margin — ``Polynomial``, ``RandomEffect``,
+    splines with ``polynomial_ranges`` or multiple penalty orders such as
+    ``m=(1, 2)``, step-mode ``OrderedCategorical``, and ``OrderedCategorical``
+    terms with ``specials=`` or such an inner spline — are excluded and
+    reported in ``table.attrs["deferred_features"]``, a ``{feature: reason}``
+    mapping. Naming one in ``candidates`` raises with the same reason.
 
     A ``spline_numeric`` row profiles out the numeric parent's squared term first on
     the fitted model's working scale. That absorbs a mild bend (such as one unusual year)
@@ -1292,8 +1280,7 @@ def screen_interactions(
     }
     # Every fitted main is either screenable or REPORTED as deferred.  The two
     # sets partition ``_feature_order``, so a caller can tell a feature that
-    # screened badly from one that was never screened at all.  ``no_slope`` is merged
-    # alongside them to explain splines excluded from numeric pairs.
+    # screened badly from one that was never screened at all.
     deferred_features = {
         name: _deferral_reason(model._specs.get(name))
         for name in model._feature_order
@@ -1307,14 +1294,7 @@ def screen_interactions(
         for spec in getattr(model, "_interaction_specs", {}).values()
         if hasattr(spec, "parent_names")
     }
-    no_slope = {}
-    if "numeric" in margin_kinds.values():
-        no_slope = {
-            name: reason
-            for name, kind in margin_kinds.items()
-            if kind == "spline" and (reason := _no_slope_along(model._specs[name])) is not None
-        }
-    pairs = _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features, no_slope)
+    pairs = _validated_pairs(candidates, margin_kinds, fitted_pairs, deferred_features)
     kinds = [_pair_kind(margin_kinds[feat_a], margin_kinds[feat_b]) for feat_a, feat_b in pairs]
 
     # ``spline_numeric`` is the only pair kind permitted on a ``select=True`` spline parent.
@@ -1434,5 +1414,5 @@ def screen_interactions(
     table = pd.DataFrame(rows, columns=_RESULT_COLUMNS)
     table = table.sort_values("z", ascending=False, ignore_index=True)
     table.attrs["phi"] = phi_hat
-    table.attrs["deferred_features"] = {**deferred_features, **no_slope}
+    table.attrs["deferred_features"] = deferred_features
     return table

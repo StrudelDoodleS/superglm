@@ -295,7 +295,13 @@ Limits:
   (for instance, calendar years in `last_year` and years since 2020 here), the
   fit warns and names both ranges.
 - An unmeetable cap is refused before the fit (reporting how far the closest
-  curve misses), as is a term absent from `last_year`.
+  curve misses), as is a term absent from `last_year`. A narrow cap can fail
+  when default knots or the covariate's range shift between years; to reuse
+  last year's placement from a `SuperGLM`, read
+  `own = last_year.knot_summary()["age"]` and pass
+  `knots=own["interior_knots"]` and `boundary=own["boundary"]` to this year's
+  term. Where `last_year` is a `SuperLSS`, which has no `knot_summary()`,
+  state the same `knots=` and `boundary=` in both years.
 - This holds the main curve alone. To cap an interaction or every slice against
   last year, see [Shape rules on and across interactions](constrain-interactions.md#a-cap-against-last-years-interaction).
 

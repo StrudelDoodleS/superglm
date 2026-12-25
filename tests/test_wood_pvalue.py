@@ -1177,3 +1177,35 @@ def test_davies_fourier_passes_share_their_abscissae(monkeypatch):
     assert 0.0 < p < 1.0
     # distinct weights: a repeated argument is a repeated evaluation
     assert len(arguments) == len(set(arguments))
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["levels apart", "an intercept beside them"])
+@pytest.mark.parametrize("alike", [False, True], ids=["weights of their own", "all weights one"])
+@pytest.mark.parametrize("seed", range(6))
+def test_columns_of_one_length_give_one_statistic(seed, alike, linked):
+    """Equal-norm columns break orientation ties by declared order rather than rounding noise.
+
+    If this fails, reordering rows of a full factor-smooth table can change the printed
+    test statistic when rounding flips which column has the largest norm.
+    """
+    rng = np.random.default_rng(seed)
+    x = np.linspace(0.0, 1.0, 40)
+    curve = np.exp(-0.5 * ((x[:, None] - np.linspace(0, 1, 6)) / 0.2) ** 2)
+    rows, bend = np.kron(np.eye(4), curve), np.diff(np.eye(6), 2, axis=0)
+    own = np.repeat([1.0, 1.6, 0.6, 2.3], 40) * np.tile(np.exp(-x), 4)
+    weight = np.ones(160) if alike else own
+    penalty = np.kron(np.eye(4), 3.0 * bend.T @ bend + 0.3 * np.eye(6))
+    whole = np.column_stack([np.full(160, float(linked)), rows])
+    gram = whole.T @ (weight[:, None] * whole)
+    gram[0, 0] += float(not linked)
+    inverse = np.linalg.inv(gram + np.pad(penalty, ((1, 0), (1, 0))))
+    influence = inverse @ gram
+    edf1 = 2 * np.trace(influence[1:, 1:]) - np.trace(influence[1:, :] @ influence[:, 1:])
+    beta = rng.normal(0, 0.3, 24)
+    longest = int(np.argmax(np.linalg.norm(curve, axis=0)))
+    printed = []
+    for level in range(4):
+        nudge = np.ones(24)
+        nudge[6 * level + longest] += 2.0**-50
+        printed.append(wood_test_smooth(beta, rows * nudge, inverse[1:, 1:], edf1)[0])
+    np.testing.assert_allclose(printed, printed[0], rtol=1e-9)

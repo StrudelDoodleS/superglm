@@ -190,7 +190,13 @@ Limits:
 - Knots, base levels and the order of the two terms may differ between years.
 - Refused before the fit: a pair last year did not cross, a stretch it was not
   on, a level of a spline's factor that it lacks, or an unmeetable cap (which
-  reports how far the closest curve misses).
+  reports how far the closest curve misses). A narrow cap can fail when an
+  interaction's default knots shift between years: a default spline places
+  interaction knots from each year's rows, and `knot_summary()` lists the main
+  spline's knots alone. Pass the same `knots=` and `boundary=` on the spline in
+  both models (on `basis=Spline(...)` for an `OrderedCategorical`, refitting
+  `last_year` with them if needed). A cap on a curve by a factor can still be
+  refused on the same knots where a level has few claims.
 - For two factors, a pair of levels last year has no estimate for is left free
   with a warning naming it. Any level or pair with no rows being fitted is 1.0.
 - For two factors, `against=` also accepts a dict keyed by level pairs in term

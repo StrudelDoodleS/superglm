@@ -2358,6 +2358,24 @@ def test_offset_refit_rejects_terms_used_by_interactions():
         session.refit_with_edited_offset("x", method="fit")
 
 
+def test_an_edited_offset_refuses_the_values_predict_refuses():
+    """``edited_offset()`` refuses out-of-range spline values when ``extrapolation='error'``.
+
+    If this fails, edited offsets silently clip values outside the training range instead of
+    raising the same error as ``predict()``.
+    """
+    x = np.linspace(25.0, 70.0, 200)
+    curve = Spline(kind="ps", n_knots=6, extrapolation="error")
+    model = SuperGLM(family="gaussian", features={"x": curve})
+    model.fit(pd.DataFrame({"x": x}), np.sin(x / 9.0))
+    session = EditorSession.from_model(model, terms=["x"])
+    session.edited_offset("x", X=pd.DataFrame({"x": [25.0, 70.0]}))
+    rows = pd.DataFrame({"x": [18.0, 40.0]})
+    for read in (model.predict, lambda rows: session.edited_offset("x", X=rows)):
+        with pytest.raises(ValueError, match=r"outside training range \[25, 70\]"):
+            read(rows)
+
+
 def test_a_fit_reml_offset_refit_keeps_a_fixed_lambda_policy():
     """A fit_reml source's offset refit replays fit_reml with each lambda policy as declared.
 

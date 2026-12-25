@@ -561,6 +561,18 @@ def refuse_unmeetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> N
                 f"period={spec.period:.12g} runs through and cannot stay within the limits on "
                 f"these knots; refit an open comparator model with period=, {remedy}"
             )
+        elif (
+            rules.against
+            and len(rules) == 1
+            and not isinstance(spec._given, dict)
+            and rules.rules[0].against.label != "table"
+        ):
+            # A curve with no other rule can take the comparator's shape on the same knots;
+            # factors and tables have no knots, and another rule may conflict with it regardless.
+            remedy = (
+                "a curve whose knots or boundary differ between models can miss a narrow cap: "
+                f"pass the same knots= and boundary= in both models, {remedy}"
+            )
         raise ValueError(
             f"Feature {name!r}: nothing meets {rules.describe()}. The closest misses by "
             f"{100 * np.expm1(miss):.2g}%; {remedy}, or drop a rule"

@@ -107,26 +107,32 @@ def test_candidates_rejects_deferred_and_ineligible_kinds():
         model2.screen_interactions(df2, y, candidates=[("age", "nope")])
 
 
+@pytest.mark.parametrize("reason", ["polynomial_ranges", "one penalty order"])
 @pytest.mark.parametrize("ordered", [False, True], ids=["spline", "ordered-spline"])
-def test_polynomial_ranges_are_deferred_before_scoring(ordered):
+def test_a_spline_that_cannot_be_a_margin_is_deferred_before_scoring(ordered, reason):
+    """Splines with polynomial_ranges or multiple penalty orders are deferred without halting the screen.
+
+    If this fails, a single unscreenable spline either aborts screening of all other pairs or
+    fails to report its deferral reason in ``deferred_features`` and ``candidates=`` errors.
+    """
     df, rng = _mixed_frame(n=800)
     y = _null_y(df, rng)
+    name, low, high = ("band", "26-35", "46-55") if ordered else ("age", 30.0, 50.0)
+    option = {"polynomial_ranges": [PolynomialRange(low, high, 1)]}
+    if reason == "one penalty order":
+        option = {"m": (1, 2)}
+    spline = Spline(kind="cr", k=6, **option)
     if ordered:
-        name = "band"
-        basis = Spline(kind="cr", k=6, polynomial_ranges=[PolynomialRange("26-35", "46-55", 1)])
-        ranged = OrderedCategorical(order=BANDS, basis=basis)
-    else:
-        name = "age"
-        ranged = Spline(kind="cr", k=6, polynomial_ranges=[PolynomialRange(30.0, 50.0, 1)])
+        spline = OrderedCategorical(order=BANDS, basis=spline)
     model = SuperGLM(
-        features={name: ranged, "region": Categorical(), "brand": Categorical()},
+        features={name: spline, "region": Categorical(), "brand": Categorical()},
     ).fit_reml(df, y)
 
     screen = model.screen_interactions(df, y)
     assert len(screen) == 1
     assert screen.iloc[0]["kind"] == "cat_cat"
-    assert "polynomial_ranges" in screen.attrs["deferred_features"][name]
-    with pytest.raises(ValueError, match="polynomial_ranges"):
+    assert reason in screen.attrs["deferred_features"][name]
+    with pytest.raises(ValueError, match=reason):
         model.screen_interactions(df, y, candidates=[(name, "region")])
 
 
@@ -646,19 +652,27 @@ def test_a_slope_with_no_direction_of_its_own_has_no_score():
     assert screened(moved)["edf0"] == pytest.approx(2.0) and abs(screened(moved)["z"]) < 4.0
 
 
-def test_a_slope_is_scored_in_few_merges_however_many_values_the_curve_takes(monkeypatch):
-    """Check that high-cardinality spline columns merge in large chunks rather than a few cells at a time."""
+def test_a_pair_is_scored_in_few_merges_however_many_values_the_curve_takes(monkeypatch):
+    """High-cardinality spline pairs beside a numeric or small factor merge in large chunks.
+
+    If this fails, screening a continuous curve against a numeric column or small factor runs
+    thousands of tiny QR merges instead of a handful.
+    """
     from superglm.screening import _pair_factor as pair_factor
 
     df, y = _rising_slope(n=6000)
-    model = SuperGLM(family="poisson", features={"age": Spline(n_knots=6), "bm": Numeric()})
-    model.fit_reml(df, y)
+    features = {"age": Spline(n_knots=6), "bm": Numeric(), "fuel": Categorical()}
+    model = SuperGLM(family="poisson", features=features).fit_reml(df, y)
     merges, merge = [], pair_factor._combine_row_factors
     monkeypatch.setattr(
         pair_factor, "_combine_row_factors", lambda *rows: merges.append(1) or merge(*rows)
     )
-    assert model.screen_interactions(df, y)["n_cells"].iloc[0] == df["age"].nunique() > 5000
-    assert len(merges) < 10
+    values = df["age"].nunique()
+    for partner, cells in (("bm", values), ("fuel", 2 * values)):
+        merges.clear()
+        row = model.screen_interactions(df, y, candidates=[("age", partner)]).iloc[0]
+        assert row["n_cells"] == cells > 5000 and not row["approx"]
+        assert len(merges) < 10
 
 
 def _wide_numeric_cat(L, reps=2):

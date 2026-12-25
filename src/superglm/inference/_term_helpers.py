@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import replace
 from typing import Any, cast
 
@@ -440,18 +440,24 @@ def _resolve_group_lambda(
     group_name: str,
     reml_lambdas: dict[str, float] | None,
     lambda2: float | dict | None,
+    groups: Iterable[str] = (),
 ) -> float | None:
-    """Look up REML lambda for a group, handling multi-penalty component keys.
+    """Return the representative REML smoothing parameter for ``group_name``.
 
-    For single-penalty groups, returns ``reml_lambdas[group_name]`` directly.
-    For multi-penalty groups (e.g. select=True, multi-m), the keys are
-    ``"group:suffix"``; returns the geometric mean of all component lambdas
-    as the representative smoothing level.
+    Returns ``reml_lambdas[group_name]`` for single-penalty groups. For
+    multi-penalty groups (such as ``select=True`` or multiple penalty orders),
+    returns the geometric mean of its ``"group:suffix"`` components, using
+    ``groups`` to exclude keys belonging to longer group names such as an
+    interaction ``"a:b"`` beside ``"a"``.
     """
     if reml_lambdas:
         if group_name in reml_lambdas:
             return reml_lambdas[group_name]
-        comp_keys = [k for k in reml_lambdas if k.startswith(f"{group_name}:")]
+        prefix = f"{group_name}:"
+        longer = tuple(f"{name}:" for name in groups if name.startswith(prefix))
+        comp_keys = [
+            k for k in reml_lambdas if k.startswith(prefix) and not f"{k}:".startswith(longer)
+        ]
         if comp_keys:
             import numpy as np
 
@@ -482,7 +488,7 @@ def spline_group_enrichment(
     from superglm.features._spline_penalties import difference_penalty_kind
 
     edf = group_edf.get(group_name) if group_edf else None
-    lam = _resolve_group_lambda(group_name, reml_lambdas, lambda2)
+    lam = _resolve_group_lambda(group_name, reml_lambdas, lambda2, group_edf or ())
     period = getattr(spec, "period", None)
     return {
         "edf": edf,

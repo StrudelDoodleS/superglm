@@ -322,9 +322,9 @@ def wood_test_smooth(
     term_basis : NDArray or None, default None
         Optional transformation such that ``X_j @ term_basis`` holds the term's
         columns after its identifiability constraint; column order orients the
-        boundary eigenvectors for the reported statistic. Omitting it orients
-        from the pivoted QR factorization. The p-value averages both signs in
-        either case.
+        boundary eigenvectors for the reported statistic. When ``None``, columns
+        are ordered by descending Euclidean norm (breaking near-ties by declared
+        column order). The p-value averages both signs in either case.
 
     Returns
     -------
@@ -355,11 +355,17 @@ def wood_test_smooth(
         return 0.0, 1.0, 0.0
 
     if frac > 0.0:
-        if term_basis is not None:
-            first = max(rank_floor - 1, 0)
-            _frame_tied_boundary(evals, evecs, first, working_dim, r_factor, piv, term_basis)
-            if working_dim >= 2:
-                _orient_boundary(evecs[:, first:working_dim], r_factor, piv, term_basis)
+        if term_basis is None:
+            # Order columns by descending norm (matching pivoted QR on the first
+            # column) and break rounding-level ties by declared order, so row order
+            # does not flip a boundary eigenvector and shift the statistic.
+            length = np.linalg.norm(r_factor[:, np.argsort(piv)], axis=0)
+            order = np.argsort(-np.round(length / length.max(), 10), kind="stable")
+            term_basis = np.eye(p_g)[:, order]
+        first = max(rank_floor - 1, 0)
+        _frame_tied_boundary(evals, evecs, first, working_dim, r_factor, piv, term_basis)
+        if working_dim >= 2:
+            _orient_boundary(evecs[:, first:working_dim], r_factor, piv, term_basis)
         pos_map, neg_map, weights, ref_df = _fractional_rank_maps(
             evecs, evals, rank_floor, frac, working_dim, target_rank
         )

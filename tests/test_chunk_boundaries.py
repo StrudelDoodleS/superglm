@@ -846,13 +846,13 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
         "test_chunk_boundaries.py::test_the_signed_offset_pair_reads_both_chunks"
     ),
     "screening/_pair_factor.py::numeric_cat_factor": (
-        "test_pair_design_factor.py::test_the_numeric_cat_factor_reproduces_its_own_moments"
+        "test_pair_design_factor.py::test_a_factor_fills_its_merges_and_reads_every_chunk"
     ),
     "screening/_pair_factor.py::numeric_numeric_factor": (
         "test_chunk_boundaries_design.py::test_the_numeric_numeric_factor_reduces_every_row_chunk"
     ),
     "screening/_pair_factor.py::pair_design_factor": (
-        "test_structured_screening.py::test_a_level_with_no_mass_cannot_carry_a_free_degree_of_freedom"
+        "test_pair_design_factor.py::test_a_factor_fills_its_merges_and_reads_every_chunk"
     ),
     "screening/_structured.py::_filter_factor_sum": (
         "test_screening_reference_variance.py::test_structured_variance_matches_the_observation_space_quadratic"

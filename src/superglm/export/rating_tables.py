@@ -961,8 +961,8 @@ def _require_unsaturated_predictor_export(
     model: SuperGLM,
     frame: EagerFrame,
     offset: NDArray | None,
-) -> None:
-    """A saturated row stops the export, because a clip is not a factor either.
+) -> NDArray:
+    """Return the raw linear predictor per row, refusing export if any row saturates.
 
     ``stabilize_eta`` clips a log-link predictor to ``[-80, 80]`` before the
     inverse link, so a quasi-separated row is predicted at ``exp(80)`` while the
@@ -994,7 +994,7 @@ def _require_unsaturated_predictor_export(
     stabilized = stabilize_eta(raw, model._link)
     clipped = int(np.count_nonzero(raw != stabilized))
     if not clipped:
-        return
+        return raw
 
     raise ValueError(
         "Rating-table export is refused because model.predict saturates on this "
@@ -1747,7 +1747,7 @@ def _spline_categorical_block(
             )
         _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
         x = on_table(model._specs.get(parent1), frame.column_array(parent1, dtype=np.float64))
-        bins = spline_categorical_bins(
+        edges, log_deviation = spline_categorical_bins(
             ispec,
             _interaction_beta(model, name),
             x,
@@ -1756,8 +1756,7 @@ def _spline_categorical_block(
             bin_strategy,
             stretch_ends(model, parent1, x, n_bins),
         )
-        keys = _interval_keys(bins.edges[:-1], bins.edges[1:], closed=closed)
-        log_deviation = bins.log_deviation
+        keys = _interval_keys(edges[:-1], edges[1:], closed=closed)
         kind = "spline_cells"
     note = None if frame is None else _banded_note(model, frame, parent1, n_bins)
     if isinstance(ispec, SplineNumeric):  # One column: factor for one display step of the number.
@@ -1980,6 +1979,7 @@ def _impact_sweep(
     exported_n_bins: int,
     band_se: float,
     band_max_error: float,
+    scores: dict[str | None, NDArray],
 ) -> pd.DataFrame:
     """One row per approximated block per swept resolution.
 
@@ -2024,6 +2024,7 @@ def _impact_sweep(
                 band_se=band_se,
                 band_max_error=band_max_error,
                 _offset_delta=offset_delta,
+                _scores=scores,
             )
         except OverflowError as error:
             # Only the exported resolution refuses; a comparison rung float64
@@ -2398,7 +2399,8 @@ def build_rating_table_payload(
     # it inspects.  The gates before it read the model alone; this one is the
     # first that needs the frame, so it is also the first that can be answered
     # only once there is data to answer it about.
-    _require_unsaturated_predictor_export(model, frame, export_offset)
+    # Per-row unbinned values shared across every bin count in discretization_impact below.
+    scores = {None: _require_unsaturated_predictor_export(model, frame, export_offset)}
 
     # Unconditionally, and before any block is built.  Every other consumer of
     # these weights validates them on the way past; this is the one call that
@@ -2435,6 +2437,7 @@ def build_rating_table_payload(
             features=binned_continuous + companion_names,
             band_se=band_se,
             band_max_error=band_max_error,
+            _scores=scores,
         )
         if binned_continuous or companion_names
         else None
@@ -2581,6 +2584,7 @@ def build_rating_table_payload(
             band_se=band_se,
             band_max_error=band_max_error,
             features=swept,
+            scores=scores,
         )
     return RatingTablePayload(
         base_relativity=_base_relativity(
