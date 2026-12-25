@@ -876,6 +876,9 @@ def publish_revised_coefficients(model, beta_before) -> None:
     published state (``_read_solver_state_from_public``), and fit-specific
     mode identity and runtime separation findings are cleared.
     """
+    from superglm.model.estimability_ops import keep_directions
+
+    keep_directions(model)
     _carry_revised_columns(model, beta_before)
     _read_solver_state_from_public(model)
 

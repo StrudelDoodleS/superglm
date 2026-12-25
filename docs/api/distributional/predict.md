@@ -41,7 +41,44 @@ parameter on its natural scale, one column per name in
 {py:meth}`~superglm.SuperLSS.predict_link` the same columns on the link scale,
 offsets included. `predict_link(book, se_fit=True)` also returns each column's
 standard error: exact, with no simulation, and quick enough to run over a whole
-book row by row. {py:meth}`~superglm.SuperLSS.predict_cdf` and
+book row by row.
+
+For row-level uncertainty and attribution across every parameter (see
+[How sure is a quote, and what is driving it?](../../how-to/how-sure-is-a-quote.md)):
+
+- `predict_link(..., reference=...)` gives the link-scale difference from
+  another row (and its standard error with `se_fit=True`);
+  {py:meth}`~superglm.SuperLSS.term_contributions` splits each parameter's
+  predictor by term (for example `parts["mean"]`);
+  {py:meth}`~superglm.SuperLSS.mean_interval` returns `predict`'s mean beside
+  its interval for the average of many such risks — computed analytically
+  without simulation when the mean is a single parameter, and from 4,000
+  posterior draws when it combines several parameters.
+- Where the training data leave a row or part undetermined, its standard errors
+  and interval endpoints are `NaN` (fitted predictions and contributions stay)
+  with one warning naming the cause, terms, levels, and rows.
+- For an unseen level of a `RandomEffect` or `FactorSmooth(basis="fs")`,
+  standard errors and posterior draws include the spread between levels; on a
+  log link, the draws' mean sits around `exp(tau^2 / 2)` times `predict`, where
+  `tau^2` is the estimated link-scale variance between levels (`1` divided by
+  the term's smoothing parameter, such as
+  `smoothing_parameters_["mean:broker#wiggle"]`). That is closer to the average
+  unseen level than `predict` except on sparse counts averaging under about one
+  claim per level (where the draws' mean can overshoot more than `predict`
+  undershoots), and is not the average itself.
+- When training observations vary beyond the fitted law by more than 1.5 in
+  variance, `predict_link(..., se_fit=True)`, `term_contributions(..., se_fit=True)`,
+  single-parameter `mean_interval`, and single-parameter `posterior_bounds` warn —
+  and the `(intercept)` row of `summary()` notes — that errors and intervals are
+  too narrow over the book as a whole (by about the reported factor; a single level
+  can need more or less) and p-values are too small. Other calls (`term_inference`,
+  multi-parameter `mean_interval`, quantiles, draws, and rating tables) stay
+  silent; nothing is said either when the ratio is within its own noise, when fewer
+  than ten effective rows hold the information, or when `retain_rows=False` (or an
+  older saved model) leaves no spread recorded, so silence on a small book proves
+  nothing.
+
+{py:meth}`~superglm.SuperLSS.predict_cdf` and
 {py:meth}`~superglm.SuperLSS.predict_quantile` evaluate the fitted law per
 row. On continuous scalar families (and on {py:class}`~superglm.Splice`),
 the experimental methods {py:meth}`~superglm.SuperLSS.predict_pdf` and
@@ -65,6 +102,8 @@ probability or an expected shortfall to give per-row intervals, and
    ~superglm.SuperLSS.predict
    ~superglm.SuperLSS.predict_parameters
    ~superglm.SuperLSS.predict_link
+   ~superglm.SuperLSS.term_contributions
+   ~superglm.SuperLSS.mean_interval
    ~superglm.SuperLSS.predict_cdf
    ~superglm.SuperLSS.predict_pdf
    ~superglm.SuperLSS.predict_mean_excess

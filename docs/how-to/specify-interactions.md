@@ -217,8 +217,10 @@ average year (which is not in this frame) — see
 - **Ordered terms and `SuperLSS`:** replacing the spline with an
   `OrderedCategorical` estimates one yearly trend per level. In `SuperLSS`, the
   pair can be declared in any parameter (mean, scale, shape); `SuperLSS.plot`
-  and rating-table export do not support it yet, so read the slope from two
-  predictions one step apart.
+  and rating-table export do not support it yet, so call
+  `predict_link(rows, reference=other, se_fit=True)` with `rows` and `other`
+  differing only by one step of the number to read each parameter's link-scale
+  slope and its standard error.
 
 ### Is the number a straight line?
 

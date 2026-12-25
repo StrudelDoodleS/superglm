@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import create_autospec
 
 import joblib
@@ -129,6 +131,10 @@ _EXEMPT_PAGES: dict[str, str] = {
     "docs/how-to/read-crps-by-threshold.md": (
         "documents superglm.crps_by_threshold and Splice scoring/evaluation methods on fitted "
         "models; exercised with real APIs in tests/docs/test_model_check_guides.py"
+    ),
+    "docs/how-to/how-sure-is-a-quote.md": (
+        "written for freMTPL2; exercised with real fits on simulated frames "
+        "in test_the_quote_guide_runs_as_written"
     ),
     "docs/how-to/compare-an-old-model-with-new-data.md": (
         "documents two-step drift and feature comparisons across SuperGLM and SuperLSS; "
@@ -513,6 +519,12 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
     )
     _method_double(
         monkeypatch,
+        superglm.SuperGLMRegressor,
+        "mean_interval",
+        side_effect=lambda _model, X, **_kwargs: pd.DataFrame({"mean": np.ones(len(X))}),
+    )
+    _method_double(
+        monkeypatch,
         superglm.SuperGLMClassifier,
         "fit",
         side_effect=return_fitted_estimator,
@@ -785,6 +797,81 @@ def test_distributional_offset_guide_executes_with_supplied_rows():
         + new_adjustment
     )
     np.testing.assert_allclose(namespace["prediction"], expected, rtol=2e-13)
+
+
+def _quote_book() -> dict[str, object]:
+    """Generate synthetic motor policy and claim frames matching the columns of the quote-uncertainty guide."""
+    rng = np.random.default_rng(20261224)
+    n = 3_000
+    book = pd.DataFrame(
+        {
+            "DrivAge": rng.integers(18, 91, n).astype(float),
+            "VehAge": rng.integers(0, 21, n).astype(float),
+            "BonusMalus": rng.choice([50.0, 57.0, 68.0, 95.0], n, p=[0.55, 0.15, 0.15, 0.15]),
+            "VehPower": rng.integers(4, 16, n).astype(float),
+            "VehBrand": rng.choice(["B1", "B2", "B12"], n),
+            "Region": rng.choice([f"R{one}" for one in range(70, 80)], n),
+        },
+        index=[f"policy {one}" for one in rng.permutation(n)],
+    )
+    log_exposure = np.log(rng.uniform(0.2, 1.0, n))
+    by_region = 0.3 * np.sin(book["Region"].str[1:].astype(int).to_numpy())
+    rate = np.exp(-0.7 + 0.02 * (book["BonusMalus"].to_numpy() - 50.0) + by_region)
+    claims = book.sample(900, replace=True, random_state=2)[["DrivAge", "VehBrand"]]
+    amount = rng.gamma(2.0, 500.0 * np.exp(0.004 * claims["DrivAge"].to_numpy()))
+    return {
+        "book": book,
+        "log_exposure": log_exposure,
+        "n_claims": rng.poisson(rate * np.exp(log_exposure)).astype(float),
+        "claims": claims,
+        "amount": amount,
+    }
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_the_quote_guide_runs_as_written() -> None:
+    """Every Python block in ``how-sure-is-a-quote.md`` must execute cleanly and reproduce the combined frequency-severity predictions."""
+    page = _ROOT / "docs/how-to/how-sure-is-a-quote.md"
+    shown = _quote_book()
+    for index, block in enumerate(_python_blocks(page), 1):
+        exec(compile(block, f"{page}#python-{index}", "exec"), shown)
+    frequency, quotes, typical = (shown[name] for name in ("frequency", "quotes", "typical"))
+
+    parts = shown["parts"].sum(axis=1)
+    ratio = frequency.predict(quotes) / frequency.predict(typical)
+    np.testing.assert_allclose(np.exp(parts), ratio, rtol=1e-9)
+    assert shown["change"].shape == (1000,) and not shown["refer"].any()
+    loss_cost = [block for block in _python_blocks(page) if "np.hypot" in block]
+    for asked in (quotes, pd.concat([quotes, typical.set_axis(["Q19"])])):
+        shown["quotes"] = asked
+        for block, severity in zip(loss_cost, ("severity", "severity_law"), strict=True):
+            exec(compile(block, f"{page}#loss-cost", "exec"), shown)
+            cost = shown["loss_cost" if severity == "severity" else "loss_cost_law"]
+            expected = frequency.predict(asked) * np.asarray(shown[severity].predict(asked))
+            np.testing.assert_allclose(cost["mean"], expected, rtol=1e-12)
+            assert (cost["low"] < cost["mean"]).all() and (cost["mean"] < cost["high"]).all()
+            assert cost.index.equals(asked.index)
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_the_deployed_service_answers_a_quote_without_an_error(tmp_path, monkeypatch) -> None:
+    """The deployment handler must serialise undetermined interval endpoints as JSON ``null`` rather than failing on ``NaN``."""
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"brand": rng.choice(["B1", "B2", "B14"], 900)})
+    y = np.where(X["brand"] == "B14", 0.0, rng.poisson(0.8, 900))
+    family = superglm.NegativeBinomialLS()
+    model = superglm.SuperLSS(family, family.mean(superglm.cat("brand")), family.theta())
+    joblib.dump(model.fit(X, y), tmp_path / "severity.joblib")
+    monkeypatch.chdir(tmp_path)
+    page = (_ROOT / "docs/how-to/deploy-a-fitted-model.md").read_text(encoding="utf-8")
+    (block,) = [one for one in re.findall(r"```py\n(.*?)```", page, re.S) if "def handler" in one]
+    service: dict = {}
+    exec(compile(block, "the deployed service", "exec"), service)
+    request = SimpleNamespace(get_json=lambda: {"rows": {"brand": ["B1", "B14"]}})
+    body = json.loads(json.dumps(service["handler"](request), allow_nan=False))
+    assert None not in body["mean"]
+    for end in ("mean_lower", "mean_upper"):
+        assert [found is None for found in body[end]] == [False, True]
 
 
 def _large_loss_claims(low_limits: bool) -> pd.DataFrame:

@@ -2842,6 +2842,7 @@ class SuperGLM:
             the link's inverse with no floor or cap: a row whose mean is 1e-16
             predicts 1e-16. Float64 ends it: a row within 1e-16 of certainty
             predicts exactly 1.0, and one below about 1e-308 can predict 0.0.
+            For an interval around this mean, see :meth:`mean_interval`.
 
         Warns
         -----
@@ -2892,6 +2893,172 @@ class SuperGLM:
 
         disclose_non_estimable(self, frame, random_effects)
         return mu
+
+    def predict_link(
+        self,
+        X: FrameLike,
+        offset: NDArray | None = None,
+        *,
+        se_fit: bool = False,
+        reference: Any = None,
+        reference_offset: Any = None,
+        random_effects: str = "conditional",
+        covariance: Any = None,
+    ) -> Any:
+        """Return each row's linear predictor, its standard error, or its difference from a reference row.
+
+        Standard errors describe uncertainty in the fitted mean on the link scale, not the
+        spread of an individual outcome, using the same covariance as :meth:`summary` and
+        rating tables. When ``reference`` is given, returns ``predict_link(X) - predict_link(reference)``
+        and the standard error of that difference (zero for identical rows).
+
+        For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``, the value
+        is the middle level's prediction and the standard error includes the between-level
+        spread. Where the training rows leave a value undetermined, its standard error is
+        ``NaN`` and one warning names the cause, terms, levels, and rows.
+
+        Parameters
+        ----------
+        X : pandas or eager Polars DataFrame
+            Rows to evaluate, with the same columns as :meth:`predict`.
+        offset : NDArray or None
+            Optional link-scale offset, as in :meth:`predict`; shifts values without adding
+            uncertainty.
+        se_fit : bool
+            If ``True``, return ``(link, se)``.
+        reference : mapping, Series or DataFrame, optional
+            One row applied to every row of ``X``, or a frame with one row per row of ``X``
+            in matching index order.
+        reference_offset : NDArray or float, optional
+            Offset for ``reference``. When omitted, ``reference`` uses ``X``'s offset.
+        random_effects : {"conditional", "population"}
+            Whether to include fitted random-effect and factor-smooth deviations, as in
+            :meth:`predict`.
+        covariance : SandwichCovariance, optional
+            Robust covariance from :meth:`sandwich_covariance`. Refused for models with a
+            ``RandomEffect`` or ``FactorSmooth``.
+
+        Returns
+        -------
+        NDArray or tuple of NDArray
+            Linear-predictor values (or differences), or ``(values, se)`` when ``se_fit=True``.
+        """
+        from superglm.inference.prediction_errors import glm_link
+
+        with self._parallel_scope():
+            return glm_link(
+                self,
+                X,
+                offset,
+                se_fit=se_fit,
+                reference=reference,
+                reference_offset=reference_offset,
+                random_effects=random_effects,
+                covariance=covariance,
+            )
+
+    def term_contributions(
+        self,
+        X: FrameLike,
+        offset: NDArray | None = None,
+        *,
+        reference: Any,
+        reference_offset: Any = None,
+        se_fit: bool = False,
+        random_effects: str = "conditional",
+        covariance: Any = None,
+    ) -> Any:
+        """Return each term's contribution to the linear predictor relative to a reference row.
+
+        Row sums match :meth:`predict_link` with the same arguments, and ``np.exp`` of each
+        column gives a multiplicative factor on a log link. Passing ``reference=None``
+        explicitly returns rating-table contributions measured from each term's own base
+        together with an ``"Intercept"`` column; without a shared reference, which term
+        appears largest depends on those bases. Per-term standard errors do not add up to
+        the row's standard error; use :meth:`predict_link` for the row's own error.
+
+        Parameters
+        ----------
+        X, offset, reference_offset, random_effects, covariance
+            As in :meth:`predict_link`.
+        reference : mapping, Series, DataFrame or None
+            Required keyword argument. Reference row(s) as in :meth:`predict_link`, or
+            ``None`` for rating-table contributions from each term's own base.
+        se_fit : bool
+            If ``True``, return ``(contributions, se)`` as two DataFrames of the same shape.
+
+        Returns
+        -------
+        DataFrame or tuple of DataFrame
+            Indexed like ``X``, with ``"Intercept"`` first when ``reference=None``, one
+            column per term under its term name, and ``"Offset"`` last whenever offsets
+            contribute. Columns are assembled by position, so a term named ``"Offset"`` is
+            preserved alongside the offset column.
+        """
+        from superglm.inference.prediction_errors import glm_parts
+
+        with self._parallel_scope():
+            return glm_parts(
+                self,
+                X,
+                offset,
+                reference=reference,
+                reference_offset=reference_offset,
+                se_fit=se_fit,
+                random_effects=random_effects,
+                covariance=covariance,
+            )
+
+    def mean_interval(
+        self,
+        X: FrameLike,
+        offset: NDArray | None = None,
+        *,
+        level: float = 0.95,
+        random_effects: str = "conditional",
+        covariance: Any = None,
+    ) -> pd.DataFrame:
+        """Return each row's predicted mean and a confidence interval for that mean.
+
+        The interval is for the **average of many such risks** under the fitted model — how
+        far the predicted mean would move if refitted on other data from the same book —
+        never for one claim or single outcome (for one outcome, use
+        ``SuperLSS.predict_quantile`` or ``SuperLSS.posterior_predictive``). It does not
+        measure whether the model is correctly specified at ``X``. Endpoints map the
+        link-scale interval ``eta -/+ q * se`` through the inverse link, so they are
+        asymmetric on non-identity links.
+
+        The interval excludes smoothing-parameter uncertainty and post-selection bias. After
+        fitting with a selection penalty (``selection_penalty=``), intervals can be much too
+        narrow; call :meth:`refit_unpenalised` first, or fit with ``select=True`` under
+        :meth:`fit_reml`.
+
+        Parameters
+        ----------
+        X, offset, random_effects, covariance
+            As in :meth:`predict_link`.
+        level : float
+            Nominal central coverage, strictly between ``0`` and ``1``.
+
+        Returns
+        -------
+        DataFrame
+            Indexed like ``X``, with columns ``mean`` (matching :meth:`predict`),
+            ``mean_lower``, and ``mean_upper``. Both endpoints are ``NaN`` where the
+            training rows leave the prediction undetermined; an endpoint outside the inverse
+            link's domain is also ``NaN``.
+        """
+        from superglm.inference.prediction_errors import glm_mean_interval
+
+        with self._parallel_scope():
+            return glm_mean_interval(
+                self,
+                X,
+                offset,
+                level=level,
+                random_effects=random_effects,
+                covariance=covariance,
+            )
 
     def compare(self, other: Any, X: FrameLike, y: NDArray, **kwargs: Any) -> Any:
         """Compare this model's predictions with ``other``'s on the same rows, row by row.

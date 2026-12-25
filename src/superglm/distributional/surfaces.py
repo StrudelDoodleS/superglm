@@ -463,6 +463,7 @@ def risk_curves(
     policy at full exposure.
     """
     from superglm.model.base import no_mean_warning_quiet
+    from superglm.model.estimability_ops import non_estimable_warning_quiet
 
     require_scalar_response(fitted.family, "risk_curves")
     asked = _asked_quantiles(quantiles, what="risk curves")
@@ -473,7 +474,10 @@ def risk_curves(
     for index, probability in enumerate(asked):
         # One draw set: a point with no posterior value has none at every quantile, and the
         # first quantile's bounds name it once.
-        with no_mean_warning_quiet() if index else contextlib.nullcontext():
+        with contextlib.ExitStack() as quiet:
+            if index:
+                quiet.enter_context(no_mean_warning_quiet())
+                quiet.enter_context(non_estimable_warning_quiet())
             bounds = cast(
                 "pd.DataFrame",
                 posterior_bounds(

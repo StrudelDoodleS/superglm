@@ -384,6 +384,21 @@ def variance_component_scale(model):
     )
 
 
+def variance_component(scale, lambda_value: float, exponent: int = 0) -> float:
+    """Return the prior variance ``phi / lambda_value`` under ``scale``, or ``inf`` at ``0``.
+
+    ``exponent`` is the solver's ``weight_exponent`` used to lift smoothing penalties into
+    the objective unit.
+    """
+    from superglm._weight_units import physical_variance, scale_penalties
+
+    if lambda_value == 0.0:
+        return float("inf")
+    if exponent:
+        return float(physical_variance(1.0 / scale_penalties(lambda_value, exponent), scale))
+    return float(scale.phi) / float(lambda_value)
+
+
 def maybe_qp_passthrough_refit(
     model,
     *,

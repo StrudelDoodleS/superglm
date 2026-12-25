@@ -208,7 +208,7 @@ def scan_predictor_separation(
     curves: list = []
     level_curves: list = []
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.
-    from superglm.model.separated_levels import record_separated_levels
+    from superglm.model.separated_levels import record_separated_cells, record_separated_levels
 
     for predictor, predictor_boundaries in zip(compiled_tuple, boundary_tuple, strict=True):
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
@@ -251,20 +251,20 @@ def scan_predictor_separation(
                 record_separated_levels(spec, found)
             else:
                 _, term, left_spec, right_spec, left, right, left_name, right_name = record
-                findings.extend(
-                    scan_interaction_term(
-                        f"{predictor.name}:{term}",
-                        left_spec,
-                        right_spec,
-                        left,
-                        right,
-                        left_name,
-                        right_name,
-                        response,
-                        weight_values,
-                        predictor_boundaries,
-                    )
+                found = scan_interaction_term(
+                    f"{predictor.name}:{term}",
+                    left_spec,
+                    right_spec,
+                    left,
+                    right,
+                    left_name,
+                    right_name,
+                    response,
+                    weight_values,
+                    predictor_boundaries,
                 )
+                findings.extend(found)
+                record_separated_cells(predictor.compiled.interaction_specs[term], found)
     for predictor in compiled_tuple:
         predictor.compiled.scan_codes.clear()
     emit_curve_separation(curves, "warn", parameter_effects=True)

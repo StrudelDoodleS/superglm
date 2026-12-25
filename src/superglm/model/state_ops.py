@@ -15,6 +15,7 @@ from superglm.features._spline_runtime import closes
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import MappedColumnFactor, factor_from_gram
 from superglm.inference.covariance import (
+    BinaryScaledCovariance,
     StructuredCovarianceAccessor,
     StructuredSlopeCovarianceAccessor,
 )
@@ -436,18 +437,22 @@ def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
 
 def _rank_augmented_covariance(model, rank_info, active_groups):
     """Transform centered retained covariance to solver and public intercepts."""
-    p_active = len(rank_info.selected_columns)
-    feature_covariance = rank_info.covariance_inverse()
-    mean_x = rank_info.mean_x[rank_info.selected_columns]
-    intercept_cross = -(feature_covariance @ mean_x)
-    solver_covariance = np.empty((p_active + 1, p_active + 1), dtype=np.float64)
-    solver_covariance[0, 0] = (1.0 / rank_info.sum_w if rank_info.sum_w > 0.0 else 0.0) + float(
-        mean_x @ feature_covariance @ mean_x
+    solver_covariance = _uncentred(
+        rank_info.covariance_inverse(),
+        rank_info.mean_x[rank_info.selected_columns],
+        1.0 / rank_info.sum_w if rank_info.sum_w > 0.0 else 0.0,
     )
-    solver_covariance[0, 1:] = intercept_cross
-    solver_covariance[1:, 0] = intercept_cross
-    solver_covariance[1:, 1:] = feature_covariance
     return _public_augmented_covariance(model, solver_covariance, active_groups)
+
+
+def _uncentred(slopes: NDArray, centre: NDArray, own: float) -> NDArray:
+    """Build the augmented ``(intercept, slopes)`` covariance from centred-column ``slopes``.
+
+    ``own`` is the independent variance of the centred intercept.
+    """
+    cross = -(slopes @ centre)
+    corner = own + float(centre @ slopes @ centre)
+    return np.block([[corner, cross], [cross[:, None], slopes]])
 
 
 def _structured_covariance_state(
@@ -501,6 +506,29 @@ def coef_covariance(model):
     W = _solver_space_working_weights(model)
     _, active_groups, _, _, _, profile_inverse, _ = _legacy_active_state(model, solver, W)
     return coefficient_covariance(profile_inverse, solver), active_groups
+
+
+def augmented_covariance(model):
+    """Return the phi-scaled public covariance over ``(intercept, active coefficients)`` and active groups.
+
+    Reads no training rows: dense fits uncentre their cached slope covariance, while fits
+    without a rank record (repaired, edited, or older saved models) use ``_fit_inference_info``.
+    """
+    solver = model._solver_pirls_result()
+    state, rank_info = retained_linear_state(model), solver.rank_info
+    if isinstance(state, StructuredLinearSystemState):
+        _, augmented, active_groups = _structured_covariance_state(model, state)
+        return coefficient_covariance(augmented, solver), active_groups
+    if rank_info is None:
+        inference = model._fit_inference_info
+        return coefficient_covariance(inference["XtWX_inv_aug"], solver), inference["active_groups"]
+    slopes, active_groups = model._coef_covariance
+    own = coefficient_covariance(np.array([[1.0 / rank_info.sum_w]]), solver)
+    centre = rank_intercept_centre(model, rank_info)[rank_info.selected_columns]
+    if isinstance(slopes, BinaryScaledCovariance):  # Both share the solver's objective unit.
+        whole = _uncentred(slopes.base, centre, own.base[0, 0])
+        return BinaryScaledCovariance(whole, slopes.exponent), active_groups
+    return _uncentred(slopes, centre, own[0, 0]), active_groups
 
 
 def fit_active_info(model):

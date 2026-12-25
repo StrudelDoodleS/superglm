@@ -46,6 +46,12 @@ def record_separated_levels(spec: Any, findings=()) -> None:
     spec._separated_levels_at_fit = tuple(label for finding in findings for label in finding.labels)
 
 
+def record_separated_cells(spec: Any, findings=()) -> None:
+    """Replace an interaction spec's separated-cell and occupied-cell records from this build."""
+    spec._separated_cells_at_fit = tuple(label for finding in findings for label in finding.labels)
+    spec._occupied_cells_at_fit = findings[0].occupied if findings else None
+
+
 def predicted_separated_levels(name, spec, values: NDArray) -> str | None:
     """Name the recorded levels that the fitted categorizer actually scores."""
     met = spec._predicted_levels(values)

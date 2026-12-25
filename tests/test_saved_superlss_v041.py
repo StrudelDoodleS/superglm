@@ -103,3 +103,16 @@ def test_a_superlss_saved_by_v0_41_0_loads_predicts_and_reads_its_fit(name: str)
     # fitted state take it through X_train=.
     assert len(model.summary(X_train=frame)) > 0
     assert str(model.diagnose())
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_a_superlss_saved_by_v0_41_0_has_errors_parts_and_an_interval(name: str) -> None:
+    """Models saved by v0.41.0 must compute ``predict_link``, ``term_contributions``, and ``mean_interval`` without refitting."""
+    model = joblib.load(FIXTURES / f"{name}.model.joblib.xz")
+    frame = joblib.load(FIXTURES / f"{name}.reference.joblib.xz")["frame"]
+    link, error = model.predict_link(frame, se_fit=True)
+    parts, band = model.term_contributions(frame, reference=None), model.mean_interval(frame)
+    assert np.isfinite(error).all(axis=None) and (error > 0.0).all(axis=None)
+    for parameter in model.parameter_names_:
+        np.testing.assert_allclose(parts[parameter].sum(axis=1), link[parameter], atol=1e-9)
+    assert (band["mean_lower"] < band["mean"]).all() and (band["mean"] < band["mean_upper"]).all()

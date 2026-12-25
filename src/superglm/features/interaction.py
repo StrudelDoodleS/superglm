@@ -2089,10 +2089,15 @@ def _pair_codes(
     """
     from superglm.features.categorical import _codes_against
 
-    idx1 = _codes_against(x_cat1, non_base1)
-    idx2 = _codes_against(x_cat2, non_base2)
+    return _grid_codes(
+        _codes_against(x_cat1, non_base1), _codes_against(x_cat2, non_base2), len(non_base2)
+    )
+
+
+def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
+    """Map pre-coded parent non-base indices onto flat pair codes, or ``-1`` off the grid."""
     on_grid = (idx1 >= 0) & (idx2 >= 0)
-    return np.where(on_grid, idx1 * len(non_base2) + idx2, -1).astype(np.intp, copy=False)
+    return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
@@ -2255,7 +2260,10 @@ class CategoricalInteraction:
 
         # One-hot over the occupied cells, carried as codes so the builder makes a
         # CategoricalGroupMatrix and reaches the structured Gram kernels.
-        codes = _pair_codes(x_cat1, x_cat2, self._non_base1, self._non_base2)
+        idx1 = _codes_against(x_cat1, self._non_base1)
+        idx2 = _codes_against(x_cat2, self._non_base2)
+        nb2 = len(self._non_base2)
+        codes = _grid_codes(idx1, idx2, nb2)
 
         # Prune the cells this fit cannot identify, as Categorical.build pins levels
         # with no effective rows:
@@ -2278,16 +2286,15 @@ class CategoricalInteraction:
             if sample_weight is None
             else np.asarray(sample_weight, dtype=np.float64)
         )
-        on_grid = codes >= 0
+        on_grid, positive = codes >= 0, weights > 0.0
         effective = np.bincount(codes[on_grid], weights=weights[on_grid], minlength=n_pairs)
         grid_occupied = effective > 0.0
+        # Record every observed cell, including base-level cells not represented by fitted columns.
+        cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive]
+        self._seen_cells_at_fit = np.flatnonzero(np.bincount(cells))
         if bool(grid_occupied.any()):
             drop = ~grid_occupied
             if alias_prune:
-                idx1 = _codes_against(x_cat1, self._non_base1)
-                idx2 = _codes_against(x_cat2, self._non_base2)
-                positive = weights > 0.0
-                nb2 = len(self._non_base2)
                 for i1 in range(len(self._non_base1)):
                     rows = (idx1 == i1) & positive
                     if rows.any() and bool(np.all(idx2[rows] >= 0)):
@@ -2364,6 +2371,20 @@ class CategoricalInteraction:
             second = second._replace(given=np.eye(1))
         return first, second
 
+    def _never_seen(self) -> NDArray[np.bool_] | None:
+        """Return a mask of cells with no positive-weight training row, indexed by ``i * (n_2 + 1) + j``.
+
+        Index ``0`` on either axis is that parent's base level; the trailing entry (for code
+        ``-1``) is ``False``. Returns ``None`` if every cell was observed or no record exists.
+        """
+        seen = getattr(self, "_seen_cells_at_fit", None)
+        size = (len(self._non_base1) + 1) * (len(self._non_base2) + 1)
+        if seen is None or len(seen) == size:
+            return None
+        never = np.ones(size + 1, dtype=np.bool_)
+        never[seen] = never[-1] = False
+        return never
+
     def _pruned_codes(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
         """Row codes in EMITTED column space; ``-1`` off-grid or pruned.
 
@@ -2379,7 +2400,8 @@ class CategoricalInteraction:
             codes = np.where(codes >= 0, grid_to_col[np.maximum(codes, 0)], -1)
         return codes
 
-    def transform(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
+    def prediction_cells(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray[np.intp]:
+        """Validate parent labels and return each row's emitted interaction column index, or ``-1``."""
         x_cat1 = _categorical_predict_labels(
             x_cat1,
             grouping=self._cat1_grouping,
@@ -2394,33 +2416,18 @@ class CategoricalInteraction:
             unseen=self._cat2_unseen,
             context=self.cat2_name,
         )
-        n = len(x_cat1)
-        n_pairs = len(self._pairs)
-        if n_pairs == 0:
-            return np.empty((n, 0))
-        codes = self._pruned_codes(x_cat1, x_cat2)
-        out = np.zeros((n, n_pairs), dtype=np.float64)
+        return self._pruned_codes(x_cat1, x_cat2)
+
+    def transform(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
+        codes = self.prediction_cells(x_cat1, x_cat2)
+        out = np.zeros((len(codes), len(self._pairs)), dtype=np.float64)
         on_grid = codes >= 0
         out[np.flatnonzero(on_grid), codes[on_grid]] = 1.0
         return out
 
     def score(self, x_cat1: NDArray, x_cat2: NDArray, beta: NDArray) -> NDArray:
-        x_cat1 = _categorical_predict_labels(
-            x_cat1,
-            grouping=self._cat1_grouping,
-            universe=self._cat1_levels,
-            unseen=self._cat1_unseen,
-            context=self.cat1_name,
-        )
-        x_cat2 = _categorical_predict_labels(
-            x_cat2,
-            grouping=self._cat2_grouping,
-            universe=self._cat2_levels,
-            unseen=self._cat2_unseen,
-            context=self.cat2_name,
-        )
+        codes = self.prediction_cells(x_cat1, x_cat2)
         beta = np.asarray(beta, dtype=np.float64).ravel()
-        codes = self._pruned_codes(x_cat1, x_cat2)
         # Pad with a zero sink so the off-grid rows (-1) gather 0.0.
         beta_ext = np.zeros(len(self._pairs) + 1, dtype=np.float64)
         beta_ext[: len(self._pairs)] = beta[: len(self._pairs)]

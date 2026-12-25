@@ -1813,6 +1813,25 @@ def test_border_penalty_traces_read_only_their_own_rows_and_columns():
     assert peak < 8 * q * q, (peak, q)
 
 
+def test_one_rows_form_reads_its_own_levels_rows_of_the_level_table():
+    """Evaluating one row's quadratic form must not copy the full ``(K, q)`` cross-table ``F``."""
+    fx = _make_fixture(
+        seed=13, sizes=[2000], n=2000, lam=[0.5], extra=(0,), zero_leaves=(), crossed=100
+    )
+    factor = _factor(fx)
+    factor._F = tuple(map(np.asfortranarray, factor._F))
+    row = np.zeros((1, factor.shape[0]))
+    row[0, [factor.small_indices[0], factor.structured_indices[5], factor.small_indices[-1]]] = 1.0
+    factor.row_quadratic_forms(row)
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    factor.row_quadratic_forms(row)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    table = 8 * 2000 * factor.small_indices.size
+    assert peak < 0.25 * table, (peak, table)
+
+
 def test_the_between_node_scatter_skips_the_exact_zeros_of_indicator_columns():
     """``values' diag(s) values`` with its random-effect columns sparse equals the dense
     product without its copy.

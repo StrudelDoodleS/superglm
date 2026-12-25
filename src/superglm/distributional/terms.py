@@ -817,8 +817,10 @@ def _sweep(
             curve, number = ispec.parent_names
             raise NotImplementedError(
                 f"term {parameter}:{term!r} is a slope showing how the effect of {number!r} varies "
-                f"along {curve!r}, which SuperLSS does not plot or tabulate yet; compare two "
-                f"predictions of {parameter!r} one step of {number!r} apart at any {curve!r}"
+                f"along {curve!r}, which SuperLSS does not plot or tabulate yet; to read the "
+                f"{parameter!r} link-scale slope and its standard error at any {curve!r}, call "
+                f"predict_link(rows, reference=..., se_fit=True) with rows one step of {number!r} "
+                "apart"
             )
         raise NotImplementedError(
             f"term {parameter}:{term!r} is an interaction and has no one-dimensional "
@@ -1621,6 +1623,10 @@ def _separated_intercept_note(fitted: Any, parameter: str) -> str:
         for name, spec in compiled.specs.items()
         if isinstance(spec, Categorical) and spec._base_level in separated_labels(spec)
     ]
+    # Include any separated base cell of a categorical interaction.
+    for name, spec in compiled.interaction_specs.items():
+        cell = (getattr(spec, "_base1", None), getattr(spec, "_base2", None))
+        names += [f"{name!r} {cell!r}"] if cell in separated_labels(spec) else []
     return f"SEP: The intercept depends on separated reference levels {', '.join(names)}."
 
 
@@ -1845,7 +1851,8 @@ def summary_table(
         for term, note in left_out_notes(predictor.compiled.interaction_specs).items()
     }
     rows: list[dict[str, Any]] = []
-    for state in fitted.layout.predictors:
+    for at, state in enumerate(fitted.layout.predictors):
+        first = len(rows)
         if state.intercept_index is not None:
             row = _intercept_row(fitted, state, matrix)
             repaired_here = [
@@ -1905,6 +1912,9 @@ def summary_table(
                     ),
                 }
             )
+        for row in rows[first : first + 1]:
+            spread_note = fitted.fit_state.excess_spread(fitted.family, at)
+            row["note"] = _join_notes(row["note"], spread_note)
     return pd.DataFrame(rows, columns=list(_SUMMARY_COLUMNS))
 
 

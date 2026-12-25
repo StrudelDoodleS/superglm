@@ -2028,23 +2028,24 @@ class NestedSchurFactor:
         block = self.solve(unit)[selected]
         return 0.5 * (block + block.T)
 
-    def row_quadratic_forms(self, rows: NDArray) -> NDArray:
+    def row_quadratic_forms(self, rows: NDArray, *, data: bool = True) -> NDArray:
         """Return ``x_i' H^+ x_i`` for each row of ``rows`` ``(m, p)``, forming no ``K x K`` block.
 
         A row with tree part ``b`` and border part ``a`` gives
         ``||D^-1/2 L^-1 b||^2 + y' Q^+ y`` with ``y = a - F' b`` (Bates et al.
         2015, eqs. 63-65). ``L^-1 e_u`` lives on the ancestors of ``u``
-        (Gilbert and Peierls 1988), so the cost is O(nnz(b) depth + m q^2). The
-        rows must be data rows whose border levels all carry prior weight, so
-        ``y' Q^+ y`` reads the data side (``BorderFactor.quadratic_data``).
+        (Gilbert and Peierls 1988), so the cost is O(nnz(b) depth + m q^2).
+        Data rows whose border levels carry prior weight use ``BorderFactor.quadratic_data``;
+        pass ``data=False`` for arbitrary contrasts (routes to ``BorderFactor.quadratic``).
         """
         part, border = self.reduced_rows(rows)
         # A data row [1, x] whose border levels all carry prior weight is orthogonal
         # to the structural nulls; every caller multiplies zero-weight rows by zero.
-        return part + self._border.quadratic_data(border)
+        form = self._border.quadratic_data if data else self._border.quadratic
+        return part + form(border)
 
     def reduced_rows(self, rows) -> tuple[NDArray, NDArray]:
-        """Return ``(part, y)`` per data row so its quadratic form is ``part + y' Q^+ y``.
+        """Return ``(part, y)`` per row so its quadratic form is ``part + y' Q^+ y``.
 
         ``part`` holds the terms of the eliminated tree and of the intercept.
         ``y``, of shape ``(m, q - 1)``, is each row's centred border entries less
@@ -2071,8 +2072,12 @@ class NestedSchurFactor:
         keys, terms = [], []
         for level, (start, stop) in enumerate(zip(tree.offsets[:-1], tree.offsets[1:])):
             level_rows = values[:, self.structured_indices[start:stop]].tocoo()
-            border -= level_rows @ self._F[level]
             row, local = (np.asarray(index, dtype=np.intp) for index in level_rows.coords)
+            read, at = np.unique(
+                local, return_inverse=True
+            )  # Gather only the rows of _F touched by this batch.
+            shares = (level_rows.data, (row, at)), (len(border), len(read))
+            border -= scipy.sparse.csr_array(*shares) @ self._F[level][read]
             reach = np.vstack(
                 (-self._sigma[level][local] * self._path[level][:, local], np.ones(len(local)))
             )

@@ -1043,7 +1043,7 @@ def _scan_separation(
     """
     from superglm.features.categorical import Categorical
     from superglm.features.constraint import rule_reach
-    from superglm.model.separated_levels import record_separated_levels
+    from superglm.model.separated_levels import record_separated_cells, record_separated_levels
 
     for spec in compiled.specs.values():
         if isinstance(spec, Categorical):
@@ -1144,10 +1144,7 @@ def _scan_separation(
             )
             findings.extend(found)
             # the standard-error rule reads these cells (state_ops._names_an_unpriced_level)
-            cross_spec._separated_cells_at_fit = tuple(
-                label for finding in found for label in finding.labels
-            )
-            cross_spec._occupied_cells_at_fit = found[0].occupied if found else None
+            record_separated_cells(cross_spec, found)
             cross_spec._bounded_groups_at_fit = bounded
     compiled.scan_codes.clear()
     levels = SeparatedLevels(

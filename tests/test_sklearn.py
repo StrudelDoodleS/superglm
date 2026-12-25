@@ -1222,3 +1222,98 @@ class TestNativeFeaturesPipeline:
         preds = pipe.predict(df)
         assert preds.shape == (n,)
         assert np.all(preds > 0)
+
+
+class TestMeanAndErrors:
+    """Tests that scikit-learn wrappers delegate ``predict_link``, ``term_contributions``, and ``mean_interval`` cleanly."""
+
+    @pytest.fixture
+    def book(self, sample_data):
+        X, y, exposure = sample_data
+        return X.assign(log_exposure=np.log(exposure)), y
+
+    @staticmethod
+    def _terms():
+        from superglm import cat, s
+
+        return [s("age", k=8), cat("region"), "density"]
+
+    def _regressor(self, book, terms=None):
+        terms = self._terms() if terms is None else terms
+        return SuperGLMRegressor(terms=terms, offset="log_exposure", smoothing="reml").fit(*book)
+
+    def test_regressor_is_the_fitted_model_at_its_offset_column(self, book):
+        """Regressor link, contribution, and interval outputs must match the underlying ``SuperGLM`` across pandas, Polars, dict, and offset references."""
+        from superglm import SuperGLM
+
+        X, y = book
+        wrapped, offset = self._regressor(book), X.log_exposure.to_numpy()
+        model = SuperGLM(family="poisson", terms=self._terms())
+        model.fit_reml(X.drop(columns="log_exposure"), y, offset=offset)
+        typical = pd.DataFrame({"age": [45.0], "region": ["B"], "density": [5.0]})
+        for ours, asked in (
+            (typical, {}),
+            (typical.assign(log_exposure=0.3), {"reference_offset": 0.3}),
+        ):
+            asked |= {"reference": typical, "se_fit": True}
+            for name in ("predict_link", "term_contributions"):
+                want = getattr(model, name)(X, offset, **asked)
+                for given, reference in (
+                    (X, ours),
+                    (X, ours.iloc[0].to_dict()),
+                    (_to_polars(X), _to_polars(ours)),
+                ):
+                    found = getattr(wrapped, name)(given, reference=reference, se_fit=True)
+                    for one, other in zip(found, want, strict=True):
+                        np.testing.assert_allclose(one, other, rtol=1e-12, atol=1e-14)
+                    assert name == "predict_link" or list(found[0]) == list(want[0])
+        want = model.mean_interval(X, offset, level=0.8)
+        for given in (X, _to_polars(X)):
+            found = wrapped.mean_interval(given, level=0.8)
+            np.testing.assert_allclose(found, want, rtol=1e-12)
+            np.testing.assert_array_equal(found["mean"], wrapped.predict(given))
+            np.testing.assert_allclose(wrapped.predict_link(given), model.predict_link(X, offset))
+
+    def test_a_curve_of_the_exposure_changes_with_the_references_exposure(self, book):
+        from superglm import offset_smooth
+
+        X, _ = book
+        wrapped = self._regressor(book, [*self._terms(), offset_smooth(k=5)])
+        half = X.assign(log_exposure=np.log(0.5))
+        change, error = wrapped.predict_link(X, reference=half, se_fit=True)
+        np.testing.assert_allclose(
+            change, wrapped.predict_link(X) - wrapped.predict_link(half), atol=1e-12
+        )
+        assert (error > 0.0).all()
+        np.testing.assert_array_equal(
+            wrapped.predict_link(X, reference=half.drop(columns="log_exposure")), 0.0
+        )
+
+    def test_the_classifiers_interval_is_for_its_second_class(self, book):
+        X, y = book
+        classifier = SuperGLMClassifier(terms=self._terms()).fit(X, (y > 0).astype(int))
+        found = classifier.mean_interval(X)
+        np.testing.assert_allclose(found["mean"], classifier.predict_proba(X)[:, 1], rtol=1e-14)
+        assert (0.0 <= found.mean_lower).all() and (found.mean_lower < found["mean"]).all()
+        assert (found["mean"] < found.mean_upper).all() and (found.mean_upper <= 1.0).all()
+        np.testing.assert_allclose(classifier.predict_link(X), classifier.decision_function(X))
+
+    def test_a_pipelines_last_step_reads_the_transformed_rows(self, book):
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import FunctionTransformer
+
+        X, y = book
+        halves = FunctionTransformer(lambda d: d.assign(density=d.density / 2.0))
+        last = SuperGLMRegressor(terms=self._terms(), offset="log_exposure")
+        pipe = make_pipeline(halves, last).fit(X, y)
+        rows = pipe[:-1].transform(X)
+        np.testing.assert_array_equal(pipe[-1].mean_interval(rows)["mean"], pipe.predict(X))
+
+    def test_an_array_is_read_by_position(self, book):
+        X, y = book
+        values = X[["age", "density", "log_exposure"]].to_numpy()
+        model = SuperGLMRegressor(spline_features=[0], offset=2).fit(values, y)
+        change = model.predict_link(values, reference=values[:1])
+        np.testing.assert_allclose(
+            change, model.predict_link(values) - model.predict_link(values[:1]), atol=1e-12
+        )

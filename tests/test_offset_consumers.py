@@ -180,6 +180,29 @@ def _threshold_scores(side: Side) -> np.ndarray:
     return np.append(chart.brier_a, [chart.totals["a"]["crps"], chart.totals["a"]["area"]])
 
 
+def _errors(model: Any, V: pd.DataFrame, beside: pd.DataFrame, **offsets) -> np.ndarray:
+    """Return concatenated link predictions, differences, term contributions, SEs, and mean intervals."""
+    own = {name: value for name, value in offsets.items() if name == "offset"}
+    found = [
+        *model.predict_link(V, se_fit=True, **own),
+        *model.predict_link(V, reference=beside, se_fit=True, **offsets),
+        *model.term_contributions(V, reference=beside, se_fit=True, **offsets),
+        model.mean_interval(V, **own),
+    ]
+    return np.concatenate([np.asarray(one, dtype=np.float64).ravel() for one in found])
+
+
+def _mean_and_errors(side: Side) -> np.ndarray:
+    n = len(side.V)
+    return _errors(side.model, side.V, side.X[:n], offset=side.ov, reference_offset=side.o[:n])
+
+
+def _wrapped_errors(estimator: Any, side: Side) -> np.ndarray:
+    n = len(side.V)
+    beside = side.wrapped(side.X[:n], side.o[:n])
+    return _errors(estimator, side.wrapped(side.V, side.ov), beside)
+
+
 def _regressor(side: Side) -> np.ndarray:
     # Declared as terms=, the smooth of the offset as offset_smooth() declares it.
     smooth = sg.offset_smooth(k=6) if side.name == sg.OFFSET else sg.s("o", k=6, select=True)
@@ -187,7 +210,8 @@ def _regressor(side: Side) -> np.ndarray:
     estimator = SuperGLMRegressor(family="poisson", terms=terms, offset="log_e")
     estimator.fit(side.wrapped(side.X, side.o), side.y)
     held = side.wrapped(side.V, side.ov)
-    return np.append(estimator.predict(held), estimator.score(held, side.yv))
+    errors = _wrapped_errors(estimator, side)
+    return np.concatenate([estimator.predict(held), [estimator.score(held, side.yv)], errors])
 
 
 def _regressor_offset_only(side: Side) -> np.ndarray:
@@ -209,6 +233,7 @@ def _classifier(side: Side) -> np.ndarray:
             estimator.decision_function(held),
             estimator.predict(held),
             [estimator.score(held, (side.yv > 0).astype(float))],
+            _wrapped_errors(estimator, side),
         ]
     )
 
@@ -292,6 +317,10 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
         lambda s: [len(s.fresh().bind_levels(s.X, offset=s.o)._level_bindings or ())],
     ),
     "predict": (("SuperGLM.predict",), lambda s: s.model.predict(s.V, offset=s.ov)),
+    "mean_and_errors": (
+        ("SuperGLM.predict_link", "SuperGLM.term_contributions", "SuperGLM.mean_interval"),
+        _mean_and_errors,
+    ),
     "pickle": ((), lambda s: pickle.loads(pickle.dumps(s.model)).predict(s.V, offset=s.ov)),
     "metrics": (
         ("SuperGLM.metrics",),
@@ -398,7 +427,14 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
     ),
     "crps_by_threshold": (("sg.crps_by_threshold",), _threshold_scores),
     "regressor": (
-        ("SuperGLMRegressor.fit", "SuperGLMRegressor.predict", "SuperGLMRegressor.score"),
+        (
+            "SuperGLMRegressor.fit",
+            "SuperGLMRegressor.predict",
+            "SuperGLMRegressor.score",
+            "SuperGLMRegressor.predict_link",
+            "SuperGLMRegressor.term_contributions",
+            "SuperGLMRegressor.mean_interval",
+        ),
         _regressor,
     ),
     "regressor_offset_only": (
@@ -412,6 +448,9 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
             "SuperGLMClassifier.predict_proba",
             "SuperGLMClassifier.decision_function",
             "SuperGLMClassifier.score",
+            "SuperGLMClassifier.predict_link",
+            "SuperGLMClassifier.term_contributions",
+            "SuperGLMClassifier.mean_interval",
         ),
         _classifier,
     ),

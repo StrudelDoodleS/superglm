@@ -754,15 +754,17 @@ class DenseDistributionalModel:
         offsets: Mapping[str, NDArray] | None,
         *,
         warn: bool = True,
+        eta: NDArray | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
         """The rows' parameters, a stand-in where one has no value, and where that is.
 
         The stand-in is a valid parameter (``parameter_from_eta``'s ``"interior"``),
         so a prediction formed from the parameters reads every row and then sets
         those rows to NaN. One warning names them, unless ``warn`` is false, for a
-        reader that names them itself.
+        reader that names them itself. Pass precomputed linear predictors via ``eta`` to
+        avoid recomputing them.
         """
-        eta = self.predict_eta(X, offsets=offsets)
+        eta = self.predict_eta(X, offsets=offsets) if eta is None else eta
         outside = self.outside_domain(eta)
         theta = self.parameters_from_eta(eta, outside_domain="interior")
         if warn and np.any(outside):

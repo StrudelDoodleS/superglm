@@ -444,6 +444,12 @@ def _add_centred_term(
     )
 
 
+def check_random_effects(value: object) -> None:
+    """Raise ``ValueError`` unless ``value`` is ``"conditional"`` or ``"population"``."""
+    if value not in ("conditional", "population"):
+        raise ValueError(f"random_effects must be 'conditional' or 'population', got {value!r}")
+
+
 def _predict_eta(
     model,
     X,
@@ -461,10 +467,7 @@ def _predict_eta(
     treats ``sz`` levels the data identify only in part
     (``FactorSmooth._identified_blocks``) and warns of them unless ``warn`` is false.
     """
-    if random_effects not in ("conditional", "population"):
-        raise ValueError(
-            f"random_effects must be 'conditional' or 'population', got {random_effects!r}"
-        )
+    check_random_effects(random_effects)
 
     from superglm.features.factor_smooth import SZ_POPULATION_PREDICTION, FactorSmooth
     from superglm.features.random_effect import RandomEffect
@@ -1217,6 +1220,11 @@ def predict_exact(
     iteration, and a row inside both is the same bit for bit.
     """
     eta = predict_eta_raw_exact(model, X, offset, random_effects=random_effects, warn=warn)
+    return predicted_mean(model, eta, warn=warn)
+
+
+def predicted_mean(model, eta: NDArray[np.floating], *, warn: bool = True) -> NDArray:
+    """Map raw linear predictors ``eta`` to predicted means with ``predict_exact``'s domain warnings."""
     if pair_of(model._distribution, model._link).tail_rows:
         missing = _no_mean_rows(model, eta)
         if not np.any(missing):

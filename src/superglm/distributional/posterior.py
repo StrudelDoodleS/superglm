@@ -63,7 +63,8 @@ from superglm.distributional.revision import CORRECTED_COVARIANCE_NEEDS_THE_FIT
 from superglm.distributional.smoothing.derivatives import LamlDerivatives, laml_derivatives
 from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.distributional.solver.binned_rows import binned_layout
-from superglm.links import _declared_with
+from superglm.features.categorical import unseen_routing_quiet
+from superglm.links import SqrtLink, _declared_with
 from superglm.reml.multi_penalty import (
     _UNIT_ROUNDOFF,
     _gamma,
@@ -79,8 +80,6 @@ from superglm.solvers._structured.arrow import (
     Matrix,
     is_finite,
     kept,
-    principal_block,
-    row_forms,
 )
 
 CovarianceKind = Literal["fixed", "corrected"]
@@ -1013,13 +1012,16 @@ def _posterior_blocks(
     name_levels: bool,
     shift: NDArray[np.float64] | None = None,
     designs: list[tuple[slice, dict[str, Any]]] | None = None,
+    held: NDArray[np.bool_] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
     """``posterior_parameters``' blocks, a stand-in where a draw has no value, and where that is.
 
     The stand-in is a valid parameter (``inverse_on_domain``), so a quantity
     formed from the block reads every cell; the caller sets the cells, or the
-    rows, that have no value to NaN, or refuses them.
+    rows, that have no value to NaN, or refuses them. ``held`` forwards to ``RowDraws``.
     """
+    from superglm.distributional.link_predictors import RowDraws
+
     _check_draws(fitted, draws)
     layout = fitted.layout
     frame = as_eager_frame(X)
@@ -1039,6 +1041,7 @@ def _posterior_blocks(
         shift = np.asarray(shift, dtype=np.float64)
         if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
             raise ValueError("shift must be finite, one value per row and parameter")
+    row_draws = RowDraws(fitted, frame, draws.seed, held)
 
     def predictors(coefficients: NDArray, rows: slice, design: DesignRows, index: int) -> NDArray:
         state = layout.predictors[index]
@@ -1058,7 +1061,8 @@ def _posterior_blocks(
                 predictors, fitted.prediction_coefficients[None, :], rows, design, index
             )
             eta = predictors(draws.coefficients, rows, design, index)
-            values, lost = _drawn_parameter(fitted, eta, index, at_fit)
+            about = row_draws.settle(eta.T, rows, index, lambda: at_fit().T)
+            values, lost = _drawn_parameter(fitted, eta, index, lambda: about().T)
             block[:, cells, index] = values
             outside[:, cells, index] = lost
 
@@ -1306,15 +1310,19 @@ def _map_named_quantity(
     offsets: Mapping[str, NDArray] | None,
     weights: NDArray[np.float64] | None,
     chunk_rows: int | None,
+    held: NDArray[np.bool_],
 ) -> NDArray[np.bool_]:
     """Pass a named quantity's draws to ``keep(rows, values, lost)``; return the parameters lost.
 
     ``values`` is ``(rows, draws)``, a row's draws together and ``_PIECE_CELLS`` at a time, and
     ``lost`` marks the draws with no value of a parameter, ``None`` where all have one. The
     pieces run on the worker pool, each row in one of them. A quantity that is the one
-    parameter ``read`` pushes that one alone.
+    parameter ``read`` pushes that one alone. ``held`` forwards to ``RowDraws``.
     """
+    from superglm.distributional.link_predictors import RowDraws
+
     _check_draws(fitted, draws)
+    row_draws = RowDraws(fitted, frame, draws.seed, held)
     layout = fitted.layout
     resolved_offsets = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
     pushed = range(len(layout.predictors)) if read is None else (read,)
@@ -1353,7 +1361,8 @@ def _map_named_quantity(
                 design = local[name][piece.start - rows.start : piece.stop - rows.start]
                 at_fit = partial(predictors_at_fit, piece, design, index)
                 eta = predictors(coefficients[index], piece, design, name)
-                drawn, outside = _drawn_parameter(fitted, eta, index, at_fit)
+                about = row_draws.settle(eta, piece, index, at_fit)
+                drawn, outside = _drawn_parameter(fitted, eta, index, about)
                 theta.append(drawn)
                 if outside.any():
                     lost_parameters[index] = True
@@ -1417,7 +1426,14 @@ def posterior_bounds(
     one, the distribution-function quantities read each row's own
     prior-weighted law (:func:`resolve_quantity`) and are chunked in step with
     the rows they belong to.
+
+    Where any parameter read by ``quantity`` is undetermined
+    (``link_predictors.undetermined_rows``), ``estimate`` stays and summary columns are
+    ``NaN`` with one consolidated warning. For ``"mean"``, draws where the law has no
+    finite mean count as ``inf``, preserving ``lower`` while allowing ``upper`` to be ``inf``.
     """
+    from superglm.distributional.link_predictors import undetermined_rows
+
     coverage = float(level)
     if not 0.0 < coverage < 1.0:
         raise ValueError("level must lie strictly inside (0, 1)")
@@ -1436,22 +1452,28 @@ def posterior_bounds(
     # A row with no value of a parameter the quantity may read, at the fit or at a draw, has no
     # posterior summary: it reads NaN, with one warning, and its quantity is evaluated at a
     # stand-in.
-    theta_hat, outside_hat = fitted._predicted_parameters(frame, offsets, warn=False)
+    with unseen_routing_quiet():  # undetermined_rows emits the consolidated level notice.
+        theta_hat, outside_hat = fitted._predicted_parameters(frame, offsets, warn=False)
     read = None if callable(quantity) else _single_parameter(fitted.family, quantity)
     if read is not None:
         outside_hat = outside_hat & (np.arange(outside_hat.shape[1]) == read)
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
+    undetermined = undetermined_rows(fitted, frame, read)
+    mean_asked = not callable(quantity) and quantity in ("mean", ("mean",))
+
+    def answered(values: NDArray[np.float64]) -> NDArray[np.bool_]:
+        return np.isfinite(values) | (mean_asked & np.isposinf(values))
+
     estimate = np.array(evaluate(theta_hat), dtype=np.float64)
     if estimate.shape != (n_observations,):
         raise ValueError("a posterior quantity must return one value per row")
-    if not callable(quantity) and not np.all(np.isfinite(estimate[~no_value])):
+    if not callable(quantity) and not np.all(answered(estimate[~no_value])):
         raise ValueError(
             f"non-finite plug-in values from named posterior quantity {quantity!r}; "
             "posterior bounds are undefined"
         )
     estimate[no_value] = np.nan
-    summarized = ~no_value
 
     tail = 0.5 * (1.0 - coverage)
     summaries = {
@@ -1465,10 +1487,10 @@ def posterior_bounds(
     def keep(rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_] | None) -> None:
         """Summarise ``rows``, whose draws are the rows of ``values``."""
         if lost is not None:
-            summarized[rows] &= ~lost.any(axis=1)
+            no_value[rows] |= lost.any(axis=1)
         if not callable(quantity):
-            finite = np.isfinite(values)
-            if not np.all(finite if lost is None else finite | lost):
+            has_value = answered(values)
+            if not np.all(has_value if lost is None else has_value | lost):
                 raise ValueError(
                     f"non-finite draws from named posterior quantity {quantity!r}; "
                     "posterior bounds are undefined"
@@ -1476,17 +1498,30 @@ def posterior_bounds(
         if quantity_draws is not None:
             quantity_draws[:, rows] = values.T
         mean = values.mean(axis=1, keepdims=True)
+        endless = mean_asked & np.isposinf(mean[:, 0])
+        with np.errstate(invalid="ignore"):
+            spread = values.std(axis=1, ddof=1, mean=mean)
+            ends = np.quantile(values, [tail, 1.0 - tail], axis=1)
+        if endless.any():
+            # Linear interpolation adjacent to +inf gives NaN; the higher order statistic is its limit.
+            spread[endless] = np.inf
+            above = np.quantile(values[endless], [tail, 1.0 - tail], axis=1, method="higher")
+            ends[:, endless] = np.where(np.isnan(ends[:, endless]), above, ends[:, endless])
         summaries["mean"][rows] = mean[:, 0]
-        summaries["sd"][rows] = values.std(axis=1, ddof=1, mean=mean)
-        summaries["lower"][rows], summaries["upper"][rows] = np.quantile(
-            values, [tail, 1.0 - tail], axis=1
-        )
+        summaries["sd"][rows] = spread
+        summaries["lower"][rows], summaries["upper"][rows] = ends
 
-    # The plug-in estimate above already named any population-predicted level.
+    # Unseen levels were already reported by undetermined_rows above.
     if callable(quantity):
         step = max(1, _PIECE_CELLS // draws.n_draws)
         for rows, block, outside in _posterior_blocks(
-            fitted, frame, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=False
+            fitted,
+            frame,
+            draws,
+            offsets=offsets,
+            chunk_rows=chunk_rows,
+            name_levels=False,
+            held=undetermined,
         ):
             width = block.shape[1]
             values = np.asarray(evaluate(block.reshape(-1, block.shape[2])), dtype=np.float64)
@@ -1516,18 +1551,20 @@ def posterior_bounds(
             offsets=offsets,
             weights=row_weights,
             chunk_rows=chunk_rows,
+            held=undetermined,
         )
 
-    if not np.all(summarized):
-        # The posterior of such a row puts mass where it has no value, so no summary of it
-        # exists; its plug-in estimate stands where the fit gives it one.
-        for summary in summaries.values():
-            summary[~summarized] = np.nan
-        if quantity_draws is not None:
-            quantity_draws[:, ~summarized] = np.nan
+    # Rows with no parameter value or undetermined contrasts have no posterior summary;
+    # their plug-in estimate stands where the fit defines one.
+    blank = no_value | undetermined
+    for summary in summaries.values():
+        summary[blank] = np.nan
+    if quantity_draws is not None:
+        quantity_draws[:, blank] = np.nan
+    if np.any(no_value):
         _warn_no_posterior_value(
             fitted,
-            ~summarized,
+            no_value,
             lost_parameters,
             "their posterior summaries are NaN",
             draws=True,
@@ -1556,49 +1593,76 @@ def link_standard_errors(
     ``1e200`` squares to infinity, one of ``1e-200`` to zero, though the standard error is an
     ordinary number) is taken again from its row scaled by a power of two, which is exact:
     ``sqrt(x' V x) = 2^e sqrt(y' V y)`` with ``y = 2^-e x``.
+
+    Unseen levels of a random effect or ``fs`` factor smooth include the between-level
+    prior spread; undetermined rows return ``NaN`` with one consolidated warning.
     """
+    from superglm.distributional.link_predictors import link_errors
+
     matrix = _resolved_posterior_covariance(fitted, covariance)[0]
-    layout = fitted.layout
-    frame = as_eager_frame(X)
-    blocks = [principal_block(matrix, state.coefficient_slice) for state in layout.predictors]
-    forms = [row_forms(block) for block in blocks]
-    errors = np.empty((len(frame), len(blocks)), dtype=np.float64)
-
-    def standard_errors(rows: slice, local: dict[str, DesignRows]) -> None:
-        for index, state in enumerate(layout.predictors):
-            design = local[state.name]
-            variance = forms[index](design)
-            root = np.sqrt(np.maximum(variance, 0.0))
-            # one comparison of the extremes: the rows out of range are the rare case
-            if not (variance.min() >= _NORMAL_MIN and variance.max() <= _FLOAT_MAX):
-                outside = ~((variance >= _NORMAL_MIN) & (variance <= _FLOAT_MAX))
-                beyond = np.asarray(design[outside])
-                root[outside] = _scaled_roots(beyond, np.asarray(blocks[index]))
-            errors[rows, index] = root
-
-    map_design_blocks(
-        frame, fitted.compiled_predictors, layout, standard_errors, blas_one_thread=True
-    )
-    return errors
+    return link_errors(fitted, matrix, as_eager_frame(X))
 
 
-#: The smallest normal float64 and the largest finite one: a variance outside them has lost its
-#: relative accuracy (or is infinite, or is NaN where an infinity met its opposite).
-_NORMAL_MIN = float(np.finfo(np.float64).tiny)
-_FLOAT_MAX = float(np.finfo(np.float64).max)
+#: Posterior draws used by ``mean_interval`` when a family's mean combines several parameters
+#: (at 1,000 draws an end misses by >6% of half-width on a quarter of seeds; at 4,000 on 0 of 40).
+_MEAN_DRAWS = 4000
 
 
-def _scaled_roots(design: NDArray, block: NDArray) -> NDArray:
-    """``sqrt(x' V x)`` of each row, each row first scaled by the power of two of its largest entry.
+def mean_interval(
+    fitted: Any,
+    X: FrameLike | EagerFrame,
+    *,
+    level: float = 0.95,
+    covariance: CovarianceKind = "fixed",
+    offsets: Mapping[str, NDArray] | None = None,
+) -> pd.DataFrame:
+    """Return ``mean``, ``mean_lower``, and ``mean_upper`` for each row of ``X``.
 
-    A column with no covariance (a dropped coefficient) is not in the form, so it sets no scale.
+    When the mean is a single parameter, transforms its link-scale interval through the
+    inverse link without draws; when it combines several parameters, delegates to
+    ``posterior_bounds(X, "mean")`` with ``_MEAN_DRAWS`` draws. Endpoints bracket ``mean``
+    or are ``NaN`` on undetermined rows.
     """
-    active = block.any(axis=0)
-    design, block = design[:, active], block[np.ix_(active, active)]
-    exponent = np.frexp(np.abs(design).max(axis=1, initial=0.0))[1]
-    scaled = np.ldexp(design, -exponent[:, None])
-    variance = np.einsum("ij,ij->i", scaled @ block, scaled)
-    return np.ldexp(np.sqrt(np.maximum(variance, 0.0)), exponent)
+    from superglm.distributional.link_predictors import link_errors
+    from superglm.inference.prediction_errors import mean_ends, mean_frame, normal_quantile
+
+    frame = as_eager_frame(X)
+    resolve_quantity(fitted.family, "mean")  # Validate family support before any work.
+    quantile = normal_quantile(level)
+    if not len(frame):  # Return empty frame directly because predict() rejects empty frames.
+        return mean_frame(row_index(X, 0), *np.empty((3, 0)))
+    read = _single_parameter(fitted.family, "mean")
+    if read is None:
+        bounds = cast(
+            "pd.DataFrame",
+            posterior_bounds(
+                fitted,
+                frame,
+                "mean",
+                level=level,
+                n_draws=_MEAN_DRAWS,
+                covariance=covariance,
+                offsets=offsets,
+            ),
+        )
+        mean, lower, upper = (bounds[name].to_numpy() for name in ("estimate", "lower", "upper"))
+        ends = np.minimum(lower, mean), np.maximum(upper, mean)
+        return mean_frame(row_index(X, len(mean)), mean, *ends)
+
+    matrix = _resolved_posterior_covariance(fitted, covariance)[0]
+    with unseen_routing_quiet():  # link_errors emits the consolidated level notice.
+        every = fitted.predict_eta(frame, offsets=offsets)
+    theta, outside = fitted._predicted_parameters(frame, offsets, eta=every)
+    eta, mean = every[:, read], np.where(outside.any(axis=1), np.nan, theta[:, read])
+    error = link_errors(fitted, matrix, frame, read)[:, 0]
+
+    def mean_at(at: NDArray[np.float64]) -> NDArray[np.float64]:
+        values, outside = fitted.inverse_on_domain(at, read)
+        return np.where(outside, np.nan, values)
+
+    squared = isinstance(fitted.layout.predictors[read].link, SqrtLink)
+    ends = mean_ends(eta, quantile * error, mean, mean_at, squared=squared)
+    return mean_frame(row_index(X, len(mean)), mean, *ends)
 
 
 def _resolved_reduce(reduce: Any) -> Callable[[NDArray], NDArray] | None:
@@ -1627,9 +1691,13 @@ def _theta_blocks(
     broadcasts of one row each.
     """
     if parameter_uncertainty:
-        # A row with no value at the fitted coefficients has none in its draws either. This
-        # whole-frame prediction also gives the unseen-level notices, so the blocks do not.
-        _, at_fit = fitted._predicted_parameters(frame, offsets, warn=False)
+        from superglm.distributional.link_predictors import undetermined_rows
+
+        # A row with no value at the fitted coefficients has none in its draws either;
+        # undetermined_rows emits the consolidated unseen-level notice once for the frame.
+        with unseen_routing_quiet():
+            _, at_fit = fitted._predicted_parameters(frame, offsets, warn=False)
+        undetermined_rows(fitted, frame, drawn=True)
         draws = posterior_draws(fitted, n_draws, covariance=covariance, seed=seed)
         for rows, block, outside in _posterior_blocks(
             fitted, frame, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=False
@@ -1975,6 +2043,7 @@ def simultaneous_critical_value(
 __all__ = [
     "PosteriorDraws",
     "link_standard_errors",
+    "mean_interval",
     "posterior_bounds",
     "posterior_covariance",
     "posterior_draws",

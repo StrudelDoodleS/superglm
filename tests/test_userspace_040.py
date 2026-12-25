@@ -30,6 +30,7 @@ state its saver scored with.
 from __future__ import annotations
 
 import json
+import lzma
 import pickle
 import sys
 import warnings
@@ -76,6 +77,28 @@ def test_a_model_saved_by_v0_40_0_loads_predicts_and_refits(name: str) -> None:
         assert str(model.summary())
         getattr(loaded, record["fit"])(frame, y)
     assert np.all(np.isfinite(np.asarray(loaded.predict(frame), dtype=np.float64)))
+
+
+@pytest.mark.parametrize("name", [*GLM_RECORDS, "0.45.0"])
+def test_a_saved_model_has_errors_parts_and_an_interval(name: str) -> None:
+    """Models saved by v0.40.0 and v0.45.0 (including a REML-held level) must compute link SEs, contributions, and intervals without refitting."""
+    if name == "0.45.0":
+        with lzma.open(FIXTURES.parent / "saved_v0_45_0" / "held_level.pkl.xz", "rb") as handle:
+            record = pickle.load(handle)
+    else:
+        record = _load(name)
+    model = record["model"]
+    rows = record["frame" if "frame" in record else "quotes"].iloc[:12]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        link, error = model.predict_link(rows, se_fit=True)
+        parts, band = model.term_contributions(rows, reference=None), model.mean_interval(rows)
+        change, its_error = model.predict_link(rows, reference=rows.iloc[[3]], se_fit=True)
+    assert np.isfinite(error).all() and (error > 0.0).all()
+    np.testing.assert_allclose(parts.sum(axis=1), link, atol=1e-8)
+    np.testing.assert_allclose(change, link - link[3], atol=1e-12)
+    assert np.isfinite(its_error).all() and its_error[3] < 1e-12
+    assert (band["mean_lower"] < band["mean"]).all() and (band["mean"] < band["mean_upper"]).all()
 
 
 def test_a_model_saved_with_fast_prediction_metadata_loads_without_it() -> None:

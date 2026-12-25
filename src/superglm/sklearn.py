@@ -25,6 +25,7 @@ auto-upgrades a missing penalty to ``"group_lasso"``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from numbers import Real
 from typing import Any, Literal, cast
@@ -686,6 +687,33 @@ def _prepare_predict(
     return X_frame, feature_cols, offset_array
 
 
+def _mean_and_errors(wrapper, name: str, X, reference: Any = None, **asked: Any) -> Any:
+    """Delegate prediction-uncertainty method ``name`` to ``wrapper._model`` after normalising ``X`` and ``reference``.
+
+    A reference without the estimator's offset columns reuses ``X``'s offset; one that
+    includes them uses its own offset.
+    """
+    X_frame, feature_cols, offset_array = _prepare_predict(wrapper, X)
+    if reference is not None:
+        from superglm.inference.prediction_errors import reference_frame
+
+        if not isinstance(reference, Mapping | pd.Series):
+            columns = wrapper._resolved_columns_
+            reference, _, _ = _normalize_X(
+                reference, feature_names=None, resolved_columns=columns, fitting=False
+            )
+        beside = reference_frame(reference, X_frame, feature_cols)
+        if any(column in beside.columns for column in wrapper._offset_cols_):
+            asked["reference_offset"], _ = _resolve_offset(
+                None, beside, [], False, fitting=False, stored_cols=wrapper._offset_cols_
+            )
+        reference = beside.native
+    if name != "mean_interval":
+        asked["reference"] = reference
+    frame = _select_feature_frame(X_frame, feature_cols)
+    return getattr(wrapper._model, name)(frame, offset_array, **asked)
+
+
 # ── Regressor ─────────────────────────────────────────────────────
 
 
@@ -844,6 +872,34 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
             _select_feature_frame(X_frame, feature_cols),
             offset=offset_array,
         )
+
+    def predict_link(self, X, *, se_fit: bool = False, reference: Any = None) -> Any:
+        """Return each row's linear predictor, its standard error, or its difference from a reference.
+
+        Accepts a mapping, ``Series``, DataFrame, or array for ``reference`` (one row for
+        every row of ``X``, or one row per row of ``X``). If ``reference`` omits the
+        estimator's offset columns, it uses ``X``'s offset; if it includes them, it uses
+        its own. Set ``se_fit=True`` to return ``(link, se)``. See
+        :meth:`SuperGLM.predict_link`.
+        """
+        return _mean_and_errors(self, "predict_link", X, reference, se_fit=se_fit)
+
+    def term_contributions(self, X, *, reference: Any, se_fit: bool = False) -> Any:
+        """Return each term's contribution to the linear predictor relative to ``reference``.
+
+        Pass ``reference=None`` explicitly for rating-table contributions from each term's
+        own base. Accepts ``reference`` and ``se_fit`` as in :meth:`predict_link`. See
+        :meth:`SuperGLM.term_contributions`.
+        """
+        return _mean_and_errors(self, "term_contributions", X, reference, se_fit=se_fit)
+
+    def mean_interval(self, X, *, level: float = 0.95) -> pd.DataFrame:
+        """Return a DataFrame with ``mean``, ``mean_lower``, and ``mean_upper`` for each row.
+
+        The interval is for the **average of many such risks**, never for one outcome. See
+        :meth:`SuperGLM.mean_interval`.
+        """
+        return _mean_and_errors(self, "mean_interval", X, level=level)
 
     def score(self, X, y, sample_weight=None) -> float:
         """R² of ``predict`` on ``X``, as scikit-learn's ``RegressorMixin.score``.
@@ -1082,6 +1138,29 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
             _select_feature_frame(X_frame, feature_cols),
             offset=offset_array,
         )
+
+    def predict_link(self, X, *, se_fit: bool = False, reference: Any = None) -> Any:
+        """Return each row's linear predictor, its standard error, or its difference from a reference.
+
+        With ``X`` alone, returns the same values as :meth:`decision_function`. Accepts
+        ``reference`` and ``se_fit`` as in :meth:`SuperGLMRegressor.predict_link`.
+        """
+        return _mean_and_errors(self, "predict_link", X, reference, se_fit=se_fit)
+
+    def term_contributions(self, X, *, reference: Any, se_fit: bool = False) -> Any:
+        """Return each term's contribution to the linear predictor relative to ``reference``.
+
+        Accepts ``reference`` and ``se_fit`` as in :meth:`SuperGLMRegressor.term_contributions`.
+        """
+        return _mean_and_errors(self, "term_contributions", X, reference, se_fit=se_fit)
+
+    def mean_interval(self, X, *, level: float = 0.95) -> pd.DataFrame:
+        """Return a DataFrame with ``mean``, ``mean_lower``, and ``mean_upper`` for the probability of ``classes_[1]``.
+
+        The interval is for the **average rate across many such risks**, never for one
+        outcome. See :meth:`SuperGLM.mean_interval`.
+        """
+        return _mean_and_errors(self, "mean_interval", X, level=level)
 
     def diagnostics(self) -> dict[str, Any]:
         """Return per-group diagnostic statistics from the fitted model."""

@@ -405,6 +405,35 @@ def test_binned_nested_geography_warns_once(per_term, method):
     assert "the training data do not determine (rows 1)" in str(found[0])
 
 
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_binned_fit_without_a_spline_warns_as_the_exact_fit(method):
+    """A ``discrete=True`` fit with no splines is unbinned and must emit the same non-estimable warning as ``discrete=False``, including after pickling."""
+    X, y, new = _nested_geography()
+    found = {}
+    for discrete in (False, True):
+        model = _fit(
+            X,
+            y,
+            {
+                "area": Categorical(base="N"),
+                "region": Categorical(base="r1"),
+                "x": Numeric(),
+                "grp": RandomEffect() if method == "fit_reml" else Categorical(),
+            },
+            family=superglm.families.poisson(),
+            method=method,
+            selection_penalty=0.0,
+            discrete=discrete,
+            retain_fit_state=False,
+        )
+        saved = pickle.loads(pickle.dumps(model))
+        prices, warned = _disclosures(lambda model=saved: model.predict(new))
+        found[discrete] = [w.rows.tolist() for w in warned]
+        np.testing.assert_allclose(prices, model.predict(new), rtol=1e-15)
+        assert not _disclosures(lambda model=model: model.predict(X))[1]
+    assert found[True] == found[False] == [[1]]
+
+
 @pytest.mark.pins_behaviour
 def test_default_binned_spline_is_silent_on_a_training_copy():
     """Pin silence on training quotes with default bins and a second-order penalty."""
