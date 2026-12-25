@@ -23,6 +23,21 @@ collapsed together, each exact original label remains visible and a separate `Le
 shows IDs such as `G1`. Grouped mode shows one row per fitted group and a membership legend instead.
 These IDs restart within each feature, exist only for presentation, and never rename level labels.
 
+Above a categorical factor's levels, `summary()` prints one joint test line such as
+`[factor, 4 params, chi2(4.0)=31.2, p=<0.001]`, and does the same for a categorical
+interaction's cells (`cells`) and numeric-by-level slopes (`slopes`). This is the Wald
+chi-square test that all fitted levels equal the base, with one degree of freedom per
+identified level (levels marked `SEP` are excluded), using clustered or robust covariance
+when supplied. Beside an interaction, a factor's joint line tests its levels at the other
+factor's base level, at `0` of a `Numeric`, or at a curve's average over the training rows,
+while the interaction's line tests whether the effect differs across the other term. The line
+prints `[factor, 4 params, active]` without a test (`inactive` if dropped) when a selection
+penalty shrinks the factor, any tested level is undetermined, all levels are separated, or
+the tested levels reach the number of clusters.
+
+For distributional models, `SuperLSS.summary()` prints a per-parameter report in the same
+style; see [Checking and Explaining a Distributional Fit](check-a-distributional-fit.md).
+
 The same `level_display="expanded"` or `"grouped"` option is available from a metrics summary:
 
 ```python

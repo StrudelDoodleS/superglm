@@ -731,6 +731,23 @@ def test_a_special_level_edited_by_hand_leaves_the_ordered_curve_its_errors():
             np.testing.assert_array_equal(own, want)
 
 
+def test_the_summarys_intercept_stands_at_the_base_level_of_an_ordered_factor():
+    """A SuperLSS summary beside an ordered factor would report the raw intercept instead of the linear predictor, standard error and test at every factor's base level."""
+    X, y, _ = _book(600)
+    X = X.assign(band=np.resize([*"12345", "none"], len(X)))
+    region = sg.cat("region", base="A")
+    order = {"order": list("12345"), "specials": ["none"], "basis": Spline("cr", k=4)}
+    band, family = sg.term("band", sg.OrderedCategorical(base="2", **order)), sg.GammaLS()
+    model = SuperLSS(family, family.mean(region, band), family.scale(band)).fit_reml(X, y)
+    summary = model.summary().set_index(["term", "parameter"]).loc["(intercept)"]
+    base = X.iloc[[0]].assign(region="A", band="2")
+    link, error = model.predict_link(base, se_fit=True)
+    for parameter, row in summary.iterrows():
+        assert row["estimate"] == pytest.approx(link[parameter].item(), rel=1e-12)
+        assert row["se"] == pytest.approx(error[parameter].item(), rel=1e-9)
+        assert row["statistic"] == pytest.approx((row["estimate"] / row["se"]) ** 2, rel=1e-9)
+
+
 def test_a_parameter_without_an_intercept_has_no_intercept_part():
     X, y, _ = _book(300)
     predictors = Predictor("mean", {"age": Numeric()}, intercept=False), Predictor("scale", {})

@@ -397,8 +397,9 @@ position as given and do not account for the search.
   read the smooth curve without its jumps or kinks.
 - **Rating tables, editor and `SuperLSS`:** rating tables start a band at each
   jump or kink; dragging the curve in the editor keeps their size. `SuperLSS`
-  accepts jumps and kinks on any parameter (printed in `summary()`'s `note`
-  column and `model.term_inference("mean", "age").points`).
+  accepts jumps and kinks on any parameter: `summary()` prints a `jump at 25`
+  line under the term with its size, standard error and note (also available on
+  `model.term_inference("mean", "age").points`).
 - **Search details and limits:** see
   [A jump or a kink the fit finds](constrain-a-smooth.md#a-jump-or-a-kink-the-fit-finds).
 

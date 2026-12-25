@@ -17,6 +17,7 @@ from superglm import (
     OrderedCategorical,
     Spline,
     SplineCategorical,
+    SuperGLM,
     SuperLSS,
     cat,
     collapse_levels,
@@ -25,6 +26,8 @@ from superglm import (
 )
 from superglm.diagnostics.separation import SeparationError, SeparationWarning
 from superglm.distributional import LomaxLSS, NegativeBinomialLS
+from superglm.distributional import terms as terms_module
+from superglm.distributions import NegativeBinomial
 from superglm.terms import interaction
 
 from ._custom_margin_splines import InRangeRaw
@@ -95,6 +98,72 @@ def test_joint_wald_uses_the_healthy_marginal_covariance(separated_fit, separate
         "SEP" in corrected.note
         and "corrected covariance unavailable: fixed shown" in corrected.note
     )
+
+
+@pytest.fixture(scope="module")
+def crossed():
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame(
+        {
+            "area": rng.choice(list("ABCDEF"), 6000),
+            "gas": rng.choice(["Diesel", "Regular"], 6000),
+            "value": rng.uniform(0.0, 1.0, 6000),
+        }
+    )
+    claims = rng.poisson(rng.gamma(2.0, 0.3 * np.exp(0.3 * (X["area"] == "B"))) + 0.2)
+    return X, claims.astype(float)
+
+
+AREA, GAS = cat("area", base="A"), cat("gas", base="Regular")
+
+
+@pytest.mark.parametrize(
+    "empty", ["", "Diesel", "Regular"], ids=["free", "cell without a claim", "base cell without"]
+)
+def test_cells_are_tested_as_superglm_tests_them(crossed, empty, monkeypatch):
+    """Categorical interaction tests in ``SuperLSS`` would disagree with ``SuperGLM``, read training rows, or keep separated cells in the test.
+
+    At the same ``theta``, both classes must report the same Wald chi-square and degrees of
+    freedom; a separated cell reduces the interaction's degrees of freedom, and one at the
+    partner's base level also excludes the affected main-effect level.
+    """
+    X, claims = crossed
+    y = np.where((X["area"] == "E") & (X["gas"] == empty), 0.0, claims)
+    family, terms = NegativeBinomialLS(), [AREA, GAS, interaction(AREA, GAS)]
+    model = SuperLSS(family, family.mean(*terms), family.theta())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        model.fit(X, y)
+        theta = model.predict_parameters(X.iloc[[0]])["theta"].item()
+        glm = SuperGLM(NegativeBinomial(theta=theta), terms=terms).fit(X, y, tol=1e-12)
+    monkeypatch.setattr(terms_module, "map_blocks", None)
+    table = model.summary().query("parameter == 'mean'").set_index("term")
+    tests = [row.heading for row in glm.summary()._coef_rows if row.heading is not None]
+    assert [test.group for test in tests] == ["area", "gas", "area:gas"]
+    for test in tests:
+        row = table.loc[test.group]
+        assert row["rank"] == test.ref_df
+        assert row["statistic"] == pytest.approx(test.wald_chi2, rel=1e-6)
+    assert table.loc["area:gas", "rank"] == 5 - bool(empty)
+    assert table.loc["area", "rank"] == 5 - (empty == "Regular")
+    assert ("'E:Diesel'" in table.loc["area:gas", "note"]) == bool(empty)
+
+
+def test_capped_cells_and_slopes_keep_a_degree_of_freedom_each(crossed):
+    """Capped categorical cells or numeric-by-level slopes would lose degrees of freedom instead of reporting the full block Wald test ``b' V^-1 b``."""
+    X, y = crossed
+    value = term("value", Numeric())
+    cells = interaction(AREA, GAS, constraint=Constraint.fit.cap(0.95, 1.02))
+    family = NegativeBinomialLS()
+    mean = family.mean(AREA, GAS, value, cells, interaction(value, AREA))
+    model = SuperLSS(family, mean, family.theta()).fit(X, y)
+    fitted, table = model._require_fitted(), model.summary().set_index("term")
+    for name in ("area:gas", "value:area"):
+        own = fitted.layout.term_slices[f"mean:{name}"]
+        beta, block = fitted.coefficients[own], np.asarray(model.covariance_)[own, own]
+        assert table.loc[name, "rank"] == 5
+        wald = beta @ np.linalg.solve(block, beta)
+        assert table.loc[name, "statistic"] == pytest.approx(wald, rel=1e-6)
 
 
 def test_a_model_saved_before_the_record_says_its_levels_were_not_checked(

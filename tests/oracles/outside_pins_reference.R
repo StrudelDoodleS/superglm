@@ -114,6 +114,14 @@ show("chance of a claim", 1 - chance[, 1])
 show("chance of two or more", 1 - chance[, 1] - chance[, 2])
 show("claims", predict(fit, quotes, type="response"))
 
+d$region <- factor(d$region)
+d$span <- factor(ifelse(d$months < 12, "short", "year"), levels=c("year", "short"))
+crossed <- function(formula, ...) anova(gam(formula, data=d, control=gam.control(epsilon=1e-14, maxit=500), ...))$pTerms.table[-1, 2]
+cat("test_the_tests_of_two_factors_and_their_cells_are_mgcvs\n")
+show("poisson, chi-square", crossed(claims ~ age + region * span + offset(log(months / 12)), family=poisson))
+show("gaussian, F", crossed(claims ~ age + region * span))
+show("gamma, F", crossed(claims + 1 ~ age + region * span, family=Gamma(link="log")))
+
 fit <- glm(claims ~ age + region + offset(log(months / 12)), family=poisson, data=d, epsilon=1e-14)
 seen <- tapply(d$claims > 1, d$region, sum)
 policies <- table(d$region)

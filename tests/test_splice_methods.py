@@ -1275,6 +1275,8 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
         assert report.pieces.loc["exceedance", "terms"] == "x"
         assert str(report.tables["exceedance"]) == str(splice.exceedance_.summary())
     text = str(report)
+    # Body and tail summaries print as full SuperLSS reports.
+    assert text.count("SuperLSS Results") == 2
     assert f"Splice(LogNormalLS, GeneralizedParetoLSS, {which}) at threshold u = " in text
     observed = f"observed (Kaplan-Meier) {np.mean(is_tail):.4f}"
     assert f"{observed}, fitted mean of q {np.mean(q):.4f} ({source})" in text
@@ -1289,6 +1291,10 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
     for role, table in report.tables.items():
         if isinstance(table, pd.DataFrame):
             pd.testing.assert_frame_equal(again.tables[role], table)
+    # A pickled SpliceSummary falls back to printing plain DataFrame tables.
+    filed = str(pickle.loads(pickle.dumps(report)))
+    assert "SuperLSS Results" not in filed
+    assert pd.DataFrame(report.tables["body"]).to_string() in filed
 
 
 def test_the_observed_share_is_kaplan_meier_under_limits_below_u():

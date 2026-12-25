@@ -1,14 +1,16 @@
-"""Pin four features against numbers from outside statistical programs.
+"""Pin five features against numbers from outside statistical programs.
 
-The four features are closed curves, a trend that varies along a curve, standard errors of
-predictions and of their differences, and chances and row tables above an amount. Three tests
-cover each feature: eleven compare against stored numbers, and one calls SciPy inside the test.
+The five features are closed curves, a trend that varies along a curve, standard errors of
+predictions and of their differences, chances and row tables above an amount, and the joint
+chi-square test of a factor and an interaction in ``SuperGLM.summary()``. Thirteen tests
+cover them: twelve compare against stored numbers, and one calls SciPy inside the test.
 
 ``tests/oracles/outside_pins_reference.R`` and ``tests/oracles/outside_pins_reference.py``
 print the stored numbers, one block per test under the test's name. The stored numbers come
 from R 4.5.0, mgcv 1.9-5, glmmTMB 1.1.15.2, sandwich 3.1-3, pscl 1.5.9, statsmodels 0.15.0 and
-patsy 1.0.3 on four small made-up tables in ``tests/fixtures/outside_pins/``. All tests call
-public functions only.
+patsy 1.0.3 on four small made-up tables in ``tests/fixtures/outside_pins/``. All tests fit and
+query through public methods (the joint factor-test pin reads ``summary()._coef_rows`` for
+unrounded statistics).
 """
 
 from __future__ import annotations
@@ -386,6 +388,32 @@ def test_the_two_models_for_claims_are_pscls_hurdle():
     np.testing.assert_allclose(share * given.predict(POLICIES), pscl, rtol=SOLVED)
     pscl = [0.3182380908, 0.2015328825, 0.06445454047, 0.458039846]
     np.testing.assert_allclose(share * (1 - given.predict_cdf(POLICIES, 1)), pscl, rtol=SOLVED)
+
+
+def test_the_tests_of_two_factors_and_their_cells_are_mgcvs():
+    """The joint test line above a factor or categorical interaction in ``SuperGLM.summary()`` would disagree with mgcv.
+
+    Pins the Wald chi-square (divided by its degrees of freedom) for ``region``, ``span`` and
+    ``region:span`` against ``anova.gam`` in mgcv 1.9-5 for ``gam(y ~ age + region * span, ...)``:
+    Poisson with ``offset(le)``, and Gaussian and log-link Gamma where mgcv reports F = chi2 / df.
+    """
+    d = _policies()
+    d["span"] = np.where(d["months"] < 12, "short", "year")
+    region, span = sg.cat("region", base="A"), sg.cat("span", base="year")
+    terms = ["age", region, span, sg.interaction(region, span)]
+    mgcv = {
+        "poisson": [25.75120121 / 2, 0.6022360436, 2.369676913 / 2],
+        "gaussian": [6.512532877, 1.034253082, 2.409073114],
+        "gamma": [5.789799672, 3.073075535, 1.362520988],
+    }
+    for family, outside in mgcv.items():
+        claims = d["claims"] + (family == "gamma")
+        model = sg.SuperGLM(family, link="identity" if family == "gaussian" else "log", terms=terms)
+        model.fit(d, claims, offset=d["le"] if family == "poisson" else None, tol=1e-12)
+        rows = [row.heading for row in model.summary()._coef_rows if row.heading is not None]
+        assert [row.name for row in rows] == ["region", "span", "region:span"]
+        ratio = [row.wald_chi2 / row.ref_df for row in rows]
+        np.testing.assert_allclose(ratio, outside, rtol=SOLVED)
 
 
 @pytest.mark.pins_behaviour

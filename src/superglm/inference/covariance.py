@@ -408,9 +408,9 @@ def augmented_group_indices(active_group) -> NDArray[np.intp]:
     return np.arange(1 + active_group.start, 1 + active_group.end, dtype=np.intp)
 
 
-def augmented_group_block(covariance, active_group) -> NDArray:
-    """An active group's block of an augmented covariance."""
-    return covariance_selected_block(covariance, augmented_group_indices(active_group))
+def augmented_group_block(covariance, active_group, own: NDArray | slice = slice(None)) -> NDArray:
+    """Return an active group's block of an augmented covariance, or the sub-block for ``own`` columns."""
+    return covariance_selected_block(covariance, augmented_group_indices(active_group)[own])
 
 
 def augmented_group_diagonal(covariance, active_group) -> NDArray:

@@ -132,7 +132,8 @@ the effective degrees of freedom and the fit statistics, then each feature gets
 its own section. A spline is reported as one block — its basis size, its
 effective degrees of freedom, the smoothing parameter REML chose and a Wood
 (2013) test — rather than as nine uninterpretable coefficients. The
-categorical levels are shown against the reference level.
+categorical levels are shown against the reference level, headed by a single
+Wald chi-square test of all levels together.
 
 ```{code-cell} ipython3
 print(model.summary())

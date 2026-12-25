@@ -706,6 +706,22 @@ def _coded_terms(
     return [name for name in coded if len(_term_indices(compiled.groups, name)) >= CODED_LEVELS]
 
 
+def _interaction_rows(
+    predictor: CompiledPredictor, name: str, left: NDArray, right: NDArray
+) -> NDArray:
+    """Return interaction ``name``'s design block for parent arrays ``left`` and ``right``.
+
+    Columns span all groups of the interaction side by side. ``left`` and ``right``
+    must already be converted via ``interaction_parent_columns``; wrong shapes or
+    non-finite values raise ``ValueError``.
+    """
+    interaction = predictor.compiled.interaction_specs[name]
+    curves = isinstance(interaction, FactorSmooth)
+    read = interaction.prediction_rows if curves else interaction.transform
+    width = len(_term_indices(predictor.compiled.groups, name))
+    return _term_rows(read(left, right), n_observations=len(left), width=width, term_name=name)
+
+
 def _predictor_rows(
     predictor: CompiledPredictor,
     state: Any,
@@ -770,11 +786,7 @@ def _predictor_rows(
             own = np.append(slope_indices + intercept_width, -1)  # the last is no cell's
             levels.append(own[interaction.prediction_cells(left, right)])
             continue
-        curves = isinstance(interaction, FactorSmooth)
-        read = interaction.prediction_rows if curves else interaction.transform
-        values = _term_rows(
-            read(left, right), n_observations=n_rows, width=len(slope_indices), term_name=name
-        )
+        values = _interaction_rows(predictor, name, left, right)
         _assign_term(matrix, assigned, place[slope_indices], values, term_name=name)
         constants = folded.get((predictor.name, name))
         if constants is not None:
@@ -885,6 +897,49 @@ def read_design(
     )
 
 
+@dataclass(frozen=True)
+class InteractionReader:
+    """Slice reader for ``map_blocks`` building only the interactions in ``names`` for one predictor.
+
+    Calling the reader with a row slice returns ``{group_name: array}`` for every group
+    belonging to those interactions (a multi-group interaction such as a curve by level
+    contributes one entry per group). Intercepts, main effects, offsets and other
+    interactions are not built.
+    """
+
+    frame: EagerFrame
+    predictor: CompiledPredictor
+    names: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for name in require_columns(self.frame, (self.predictor,)):
+            # Extract and cache columns once on the calling thread so worker threads only slice.
+            self.frame.column_array(name)
+
+    def __call__(self, rows: slice) -> dict[str, NDArray]:
+        found, compiled = {}, self.predictor.compiled
+        with naming_blanks(self.frame, designs_of((self.predictor,))):
+            for name in self.names:
+                interaction = compiled.interaction_specs[name]
+                parents = (self.frame.column_array(p)[rows] for p in interaction.parent_names)
+                sides = interaction_parent_columns(self.predictor, interaction, *parents)
+                values = _interaction_rows(self.predictor, name, *sides)
+                first = _term_indices(compiled.groups, name)[0]
+                for group in compiled.groups:
+                    if group.feature_name == name:
+                        found[group.name] = values[:, group.start - first : group.end - first]
+        return found
+
+    @property
+    def n_rows(self) -> int:
+        return len(self.frame)
+
+    @property
+    def widest(self) -> int:
+        groups = self.predictor.compiled.groups
+        return sum(len(_term_indices(groups, name)) for name in self.names)
+
+
 def map_design_blocks(
     X: FrameLike | EagerFrame,
     compiled_predictors: Sequence[CompiledPredictor],
@@ -898,17 +953,18 @@ def map_design_blocks(
 
 
 def map_blocks(
-    read: DesignReader,
-    fn: Callable[[slice, dict[str, DesignRows]], Any],
+    read: DesignReader | InteractionReader,
+    fn: Callable[[slice, Any], Any],
     *,
     start: int = 0,
     stop: int | None = None,
     block_rows: int | None = None,
     blas_one_thread: bool = False,
 ) -> list:
-    """``[fn(rows, {predictor: local design}), ...]`` over blocks of rows, in row order.
+    """Apply ``fn(rows, block)`` over row blocks of ``read`` in row order and return the list of results.
 
-    A local design is a ``DesignRows``.
+    ``block`` depends on the reader: a ``DesignReader`` yields ``{predictor: DesignRows}``
+    while an ``InteractionReader`` yields ``{group: array}``.
 
     The blocks do not depend on the worker count, so the list is the same at any ``n_jobs``.
     More than one block runs on ``superglm``'s own pool (``_parallel.pooled_for``, BLAS held at

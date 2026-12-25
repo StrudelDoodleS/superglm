@@ -670,6 +670,15 @@ def test_helper_guards_hold_their_edges(fit_case, absorbed_case, specials_case) 
     assert module._interaction_on(absorbed, "location", "unrelated") is None
 
 
+def test_a_level_whose_error_ran_away_hides_no_other() -> None:
+    """One level with a runaway standard error would push a strongly significant level (z = 5) below the rank cutoff, leaving the factor's joint test at p = 1."""
+    from superglm.distributional.terms import _block_wald
+
+    errors = np.array([0.1, 1e6, 0.0])
+    statistic, rank, p_value = _block_wald(np.array([0.5, 3.0, 0.0]), np.diag(errors**2), 1e-7)
+    assert (statistic, rank) == (pytest.approx(25.0), 2.0) and p_value < 1e-5
+
+
 def test_unknown_parameter_and_term_are_refused(fit_case) -> None:
     fitted, frame = fit_case
 

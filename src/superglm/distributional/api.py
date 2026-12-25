@@ -130,7 +130,6 @@ from superglm.distributional.terms import (
     found_change_points,
     repair_covering,
     repaired_terms,
-    summary_table,
     term_effect,
     term_test,
 )
@@ -552,6 +551,9 @@ class SuperLSS:
         # saw.  It is kept by reference, not copied, and pickling does not
         # carry it: a restored model is given one through ``X_train=``.
         self._training_frame: FrameLike | EagerFrame | None = None
+        # Cached interaction QR factors shared with views of ``_training_frame`` so
+        # repeated ``summary()`` and ``term_test()`` calls avoid re-reading rows; not pickled.
+        self._row_factors: dict[Any, Any] = {}
 
     to_bytes = _RemovedMethod(
         "SuperLSS.to_bytes() was removed. Save a fitted model with "
@@ -577,7 +579,7 @@ class SuperLSS:
             self._model is not None
         ):  # Compute score spread before dropping retained training rows on save.
             self._model.fit_state.know_spread(self._model.family)
-        state = {**self.__dict__, "_training_frame": None}
+        state = {**self.__dict__, "_training_frame": None, "_row_factors": {}}
         return _restore_superlss, (type(self), pickle_state(state))
 
     def __deepcopy__(self, memo: dict[int, Any]) -> SuperLSS:
@@ -762,6 +764,7 @@ class SuperLSS:
         self._model = candidate
         self._fit_phase_snapshot = phase_snapshot
         self._training_frame = training_frame
+        self._row_factors = {}
         self._fit_settings = settings
         self._free_levels_model = alternate
         # A fit whose final curvature fell back, or whose size has rows at the
@@ -1931,6 +1934,13 @@ class SuperLSS:
             )
         return self._training_frame
 
+    def _term_test_frame(self, X_train: FrameLike | EagerFrame | None) -> EagerFrame:
+        """Return the eager training frame for term tests, sharing ``_row_factors`` when ``X_train`` is ``None``."""
+        frame = as_eager_frame(self._term_training_frame(X_train))
+        if X_train is None:
+            frame._row_factors = self._row_factors
+        return frame
+
     def _parameter_terms(self, parameter: str, asked: tuple[str, ...] | None) -> tuple[str, ...]:
         """Terms of one predictor that have a one-dimensional effect grid."""
         fitted = self._require_fitted()
@@ -2559,22 +2569,26 @@ class SuperLSS:
         X_train: FrameLike | EagerFrame | None = None,
         **kwargs: Any,
     ) -> TermTest:
-        """Return the Wood (2013) test that one term of one parameter is flat.
+        """Return the joint test that one term of one parameter has no effect.
 
-        The statistic is a Wald form on the rank-truncated pseudo-inverse of
-        the term's Bayesian covariance, with the rank tied to the term's
-        effective degrees of freedom; because the scale is itself modelled the
-        reference is a chi-squared and not an F.  A random effect has a test of
-        its own (Wood 2013, *Biometrika* 100(4), 1005-1010), whose ``rank`` is
-        its effective degrees of freedom.  A closed curve with ``period=``, and
-        an interaction with the whole of one, use the same test.  Like
-        :meth:`term_inference`
-        it evaluates on the training frame, so a restored model needs
-        ``X_train=``.
+        Smooth curves, polynomials, piecewise lines and smooth interactions use
+        the Wood (2013) test: a Wald form on the rank-truncated pseudo-inverse
+        of the term's Bayesian covariance, with the rank tied to the term's
+        effective degrees of freedom; because the scale is itself modelled, the
+        reference is chi-squared rather than F. Factors, ordered factors (and
+        their special levels), categorical cells, numeric-by-level slopes,
+        jumps, kinks and blank-row levels use the Wald chi-square of their
+        coefficient block, with one degree of freedom per identified coefficient
+        (excluding separated levels or cells). A random effect uses Wood (2013,
+        *Biometrika* 100(4), 1005-1010), whose ``rank`` is its effective degrees
+        of freedom; a closed curve with ``period=``, and an interaction with the
+        whole of one, use a shrunk chi-square test weighted by the term's own
+        influence eigenvalues. Like :meth:`term_inference`, this method expects
+        the training frame, so a restored model needs ``X_train=``.
         """
         test = term_test(
             self._require_fitted(),
-            self._term_training_frame(X_train),
+            self._term_test_frame(X_train),
             parameter,
             term,
             covariance=covariance,
@@ -2637,24 +2651,44 @@ class SuperLSS:
         covariance: CovarianceKind = "fixed",
         X_train: FrameLike | EagerFrame | None = None,
     ) -> pd.DataFrame:
-        """Return one row per intercept and per term of every parameter.
+        """Return a summary ``DataFrame`` by parameter, displayed as a structured report.
 
-        The columns are the term's effective degrees of freedom, its smoothing
-        parameter where it has exactly one, the Wood (2013) statistic with its
-        rank and p-value, the estimate and standard error where the term holds
-        a single coefficient, and a ``note`` where the row needs one, such as
-        the stretch an interaction is on or where a change point landed.  It
-        reads the training frame the same way
-        :meth:`term_test` does, so a restored model needs ``X_train=``.
+        When printed or shown in a notebook, the returned object displays a
+        report grouped by parameter: each term's test followed by the levels of
+        each factor and ordered factor, each cell of a categorical interaction,
+        each slope by level and each knot of a broken line — with coefficient,
+        standard error, z-value, p-value and 95% interval on the link scale,
+        measured from the term's base as :meth:`term_contributions` measures
+        it. Random effects, curves by level and surfaces show their test line
+        (and curve diagnostics where applicable) without per-level rows. These
+        per-level lines appear in the report only and are not columns of the
+        underlying ``DataFrame``. Beside an interaction, a factor's levels and
+        test hold at the other factor's base level, at ``0`` of a ``Numeric``,
+        or at a curve's average over the training rows.
+
+        As a ``DataFrame``, the table has one row per intercept and per term
+        (plus separate rows for special levels, non-categorical ``(missing)``
+        levels, jumps, kinks and each curve of a curve-by-level interaction),
+        holding effective degrees of freedom, the single smoothing parameter
+        where a term has exactly one (``NaN`` when a term has two or more,
+        whereas the report prints all of them), test statistic, rank and
+        p-value, the estimate and standard error for single-coefficient rows
+        and the intercept (at every factor's base level; a special-level row's
+        ``estimate`` is against the ordered levels' average), and a ``note``
+        column where applicable. Any pandas operation on the table (such as
+        ``summary().copy()``, slicing or rounding), or editing it in place,
+        yields or displays as a plain ``DataFrame`` showing its columns. To
+        compare with a saved copy, call ``summary.compare(saved)``. Like
+        :meth:`term_test`, a restored model needs ``X_train=``.
 
         See Also
         --------
         curve_check : Check whether each parameter's curves need more functions; not run by ``summary()``.
         """
-        table = summary_table(
-            self._require_fitted(),
-            self._term_training_frame(X_train),
-            covariance=covariance,
+        from superglm.distributional.summary_report import summary
+
+        table = summary(
+            self._require_fitted(), self._term_test_frame(X_train), covariance=covariance
         )
         self._warn_if_hand_edited(withheld=True)
         return table
