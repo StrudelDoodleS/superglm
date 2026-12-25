@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from superglm._lambda_box import LAMBDA_CEILING
 from superglm._warn import quiet_warnings
 from superglm.factor_smooth_geometry import expand_sum_to_zero_blocks
+from superglm.features.missing import refuse_option
 from superglm.features.points import points_of
 from superglm.types import GroupInfo, LambdaPolicy
 
@@ -41,7 +42,6 @@ _PACKAGE_DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASES = ("fs", "sz")
 KINDS = ("ps",)
 UNSEEN_POLICIES = ("population", "error")
-MISSING_POLICIES = ("error",)
 
 
 def _combine_qr_r(
@@ -498,8 +498,7 @@ class FactorSmooth:
             raise ValueError(f"m must be between 1 and k - 1, got m={m}, k={k}")
         if unseen not in UNSEEN_POLICIES:
             raise ValueError(f"unseen must be 'population' or 'error', got {unseen!r}")
-        if missing not in MISSING_POLICIES:
-            raise ValueError(f"missing must be 'error', got {missing!r}")
+        refuse_option(missing)
         if name is not None and (not isinstance(name, str) or not name):
             raise ValueError("name must be a non-empty string when supplied")
         if not isinstance(select, bool):

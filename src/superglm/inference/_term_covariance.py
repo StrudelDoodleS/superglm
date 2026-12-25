@@ -13,6 +13,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._roundoff import EPS, SQRT_EPS, TINY
+from superglm.features.missing import centred_on, curve_alone, without_level
 from superglm.features.points import curve_grid
 from superglm.inference._term_helpers import _spline_se, mean_centered_variance
 from superglm.inference._term_types import _safe_exp
@@ -566,6 +567,38 @@ def knot_map(spec) -> NDArray:
     return spec._columns_of(spec._raw_basis_matrix(spec._knots))
 
 
+def blank_level(
+    spec,
+    name: Hashable,
+    groups: list[GroupSlice],
+    beta: NDArray,
+    *,
+    centre: NDArray | None = None,
+    covariance: tuple[Any, list[GroupSlice]] | None = None,
+    determines: Determinacy | None = None,
+) -> tuple[float, float | None]:
+    """Return ``(log_effect, se)`` for a non-categorical term's blank rows on its reporting scale.
+
+    Evaluates the blank design row minus the mean over ``centre`` on a mean-centred
+    curve, or minus the base row on an ordered term. Returns ``se=None`` without
+    ``covariance``, and ``NaN`` where ``determines`` marks the contrast undetermined.
+    """
+    own, blank = [g for g in groups if g.feature_name == name], np.array([np.nan])
+    row = spec.transform(blank)[0]
+    if spec._term_kind == "ordered":
+        centre = np.array([spec._base_level], dtype=object)
+    if centre is not None:
+        row = row - spec.transform(centre).mean(axis=0)
+    value = float(row @ np.concatenate([beta[g.sl] for g in own]))
+    if covariance is None:
+        return value, None
+    slopes, active = covariance
+    se = _spline_se(
+        spec, name, own, active, slopes, x_eval=blank, reference_x=centre, determines=determines
+    )
+    return value, float(se[0])
+
+
 @dataclass(frozen=True, eq=False, repr=False)
 class KnotCombinations:
     """A Piecewise term's knot covariance before any value was blanked, beside the rule
@@ -711,15 +744,18 @@ def feature_se_from_cov(
         return np.where(levels_without_rows(spec), np.nan, held)
     if isinstance(spec, OrderedCategorical):
         if spec.basis == "spline":
+            every = np.array(spec._ordered_levels, dtype=object)
+            valued = centred_on(spec, len(every)) if center else None
+            base = np.array([spec._base_level], dtype=object)
             se = _spline_se(
                 spec,
                 name,
                 feature_groups,
                 active_groups,
                 Cov_active,
-                x_eval=np.array(spec._ordered_levels, dtype=object),
-                reference_x=np.array([spec._base_level], dtype=object),
-                center=center,
+                x_eval=every,
+                reference_x=base if valued is None else every[valued],
+                center=center and valued is None,
                 determines=determines,
             )
             return np.where(levels_without_rows(spec), np.nan, se)
@@ -751,7 +787,7 @@ def feature_se_from_cov(
                 se_all[i] = se_nonbase[idx]
         return se_all
 
-    active_subs = [ag for ag in active_groups if ag.feature_name == name]
+    active_subs = without_level(ag for ag in active_groups if ag.feature_name == name)
     if not active_subs:
         if isinstance(spec, _SplineBase | Polynomial):
             return np.zeros(n_points)
@@ -812,7 +848,7 @@ def feature_se_from_cov(
 
     if isinstance(spec, Polynomial):
         x_grid = np.linspace(spec._lo, spec._hi, n_points)
-        M = np.asarray(spec.transform(x_grid), dtype=np.float64)
+        M = np.asarray(curve_alone(spec).transform(x_grid), dtype=np.float64)
         if center:
             M = M - M.mean(axis=0)
         Q = M @ Cov_g
@@ -910,7 +946,7 @@ def piecewise_knot_covariance(
             return None
         with np.errstate(over="ignore"):
             return np.ldexp(covariance, Cov_active.exponent)
-    active_subs = [ag for ag in active_groups if ag.feature_name == name]
+    active_subs = without_level(ag for ag in active_groups if ag.feature_name == name)
     if not active_subs:
         return None
     indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs])
@@ -983,9 +1019,9 @@ def simultaneous_band_and_critical_value(
     if isinstance(Cov_active, BinaryScaledCovariance):
         Cov_active, exponent = Cov_active.base, Cov_active.exponent
     beta = result.beta
-    feature_groups = [g for g in groups if g.feature_name == feature]
+    feature_groups = without_level(g for g in groups if g.feature_name == feature)
 
-    active_subs = [ag for ag in active_groups if ag.feature_name == feature]
+    active_subs = without_level(ag for ag in active_groups if ag.feature_name == feature)
     if not active_subs:
         raise ValueError(f"Feature '{feature}' is inactive (all coefficients zeroed).")
 

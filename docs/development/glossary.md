@@ -53,6 +53,7 @@ it with its noun on first mention in a module:
 - **join** (`features/_spline_runtime.py`, `features/spline.py`): Point where a closed curve's circle is cut open for plotting and tables, representing both the lower end `a` and the upper end `a + period`; a value at the join is read as the upper end on the spline axis.
 - **closed** (`features/spline.py`, `features/_spline_runtime.py`): A spline curve whose value, slope and curvature match across the join.
 - **own block** (of the influence matrix $F$, `inference/covariance.py:own_influence`, `distributional/terms.py`): Diagonal block $F_{tt}$ of rows and columns belonging to one term; its trace is the term's EDF and its eigenvalues weight the closed-curve Wald test.
+- **level of the blank rows** (`features/missing.py`, `_predictor_compiler.py`): One unpenalised indicator column, 1 on the blank rows and 0 elsewhere, appended to a non-categorical term that opts in with `missing="level"`, while the term's own columns hold its average row on those rows (or zeros for `Piecewise` and `OrderedCategorical` when they own a fitted level, so the level measures from base). Which term holds the level when several columns mark the same blank rows is decided once for a predictor, before any block is built.
 
 ### Design fidelity and storage routes
 

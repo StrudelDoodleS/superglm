@@ -19,6 +19,7 @@ import numpy as np
 from superglm._frame import as_eager_frame
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.evaluation import EvaluationDataset, coerce_evaluation_data
+from superglm.editor.lss.open import refuse_blank_terms
 from superglm.editor.lss.view import rows_describe_fit
 from superglm.editor.splice.rows import counts_order_reason
 from superglm.editor.splice.view import (
@@ -120,6 +121,9 @@ def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv
     censored = _censored_rows(state, splice.method)
     if censored:
         raise EditorValueError(CENSORED.format(n=censored))
+    for piece in (state.body, state.exceedance, state.tail):
+        if piece is not None:
+            refuse_blank_terms(piece)
     for model in (state.body, state.tail):
         from superglm.distributional.prediction_design import _required_columns
 

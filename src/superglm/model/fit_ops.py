@@ -19,6 +19,7 @@ import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
 
+from superglm._frame import as_eager_frame
 from superglm._group_matrix._lookup_tables import release_lookup_plan
 from superglm._utils import _explained_deviance, weighted_row_sum
 from superglm._warn import quiet_warnings, warn_caller
@@ -38,6 +39,7 @@ from superglm.features._change_point_rows import change_points_of, stretches_to_
 from superglm.features.change_point import Placement, Placements
 from superglm.features.free_levels import check_free_level_selector
 from superglm.features.interaction import declared_group_names
+from superglm.features.missing import naming_blanks, record_claims
 from superglm.features.points import finds_points, note_stretches, to_find
 from superglm.links import Link, stabilize_eta
 from superglm.model import change_point_ops, path_ops, runtime_canonicalize
@@ -2188,18 +2190,24 @@ def _validate_entrypoint_input(model, X, y, sample_weight, offset, *, theta_role
 
     distribution = resolve_distribution(configured_family(model))
     config = model._config
-    X = offset_frame(model, X, offset, fitting=True)
-    validated = validate_fit_input(
-        X,
-        y,
-        sample_weight,
-        offset,
-        family=distribution,
-        required_columns=_required_fit_columns(model),
-        check_all_columns=config.splines is not None and not config.feature_templates,
-        weight_semantics=model_weight_semantics(model),
-        theta_role=theta_role,
-    )
+    X = as_eager_frame(offset_frame(model, X, offset, fitting=True))
+    terms = dict(config.feature_templates)
+    designs = [(terms, dict(config.interaction_templates).values())]
+    columns = _required_fit_columns(model)
+    check_all_columns = config.splines is not None and not terms
+    with naming_blanks(X, designs, X.columns if check_all_columns else columns):
+        validated = validate_fit_input(
+            X,
+            y,
+            sample_weight,
+            offset,
+            family=distribution,
+            required_columns=columns,
+            check_all_columns=check_all_columns,
+            weight_semantics=model_weight_semantics(model),
+            theta_role=theta_role,
+            terms=terms,
+        )
     if (
         not config.features_explicit
         and config.splines is None
@@ -2682,7 +2690,6 @@ def _prime_fit_caches(
     null_mu: NDArray | None = None,
 ) -> None:
     """Store fit-data caches for summary/metrics fast paths."""
-    from superglm._frame import as_eager_frame
     from superglm.model.fit_data_guard import FitDataGuard, FitGeometryGuard
 
     guard_columns = list(model._feature_order)
@@ -2716,6 +2723,7 @@ def _prime_fit_caches(
         )
     model._fit_mu = mu
     model._fit_null_mu = null_mu
+    record_claims([(model._specs, ())], X_ref, y_arr, model._fit_weights, lambda: mu)
     nb_profile_result = getattr(model, "_nb_profile_result", None)
     if nb_profile_result is not None:
         model._nb_profile_result = nb_profile_result._at_mean(y_arr, mu, model._fit_weights)

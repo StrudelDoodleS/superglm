@@ -140,6 +140,7 @@ if _typing.TYPE_CHECKING:
     from superglm.inference._sandwich_core import SandwichCovariance
     from superglm.inference._term_types import (
         InteractionInference,
+        MissingLevel,
         TermInference,
     )
     from superglm.inference._term_types import (
@@ -357,6 +358,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.inference._sandwich_core": ("SandwichCovariance",),
     "superglm.inference._term_types": (
         "InteractionInference",
+        "MissingLevel",
         "SmoothCurve",
         "SplineMetadata",
         "TermInference",
@@ -699,6 +701,7 @@ __all__ = [
     "n_knots_from_k",
     "TermInference",
     "InteractionInference",
+    "MissingLevel",
     "ConvergenceWarning",
     "ExperimentalWarning",
     "FitPrecisionWarning",

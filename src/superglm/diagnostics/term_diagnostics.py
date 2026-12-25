@@ -13,6 +13,7 @@ import pandas as pd  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm.features.missing import BLOCK, without_level
 from superglm.inference._term_helpers import _resolve_group_lambda
 
 if TYPE_CHECKING:
@@ -100,11 +101,16 @@ def term_importance(
         return _resolve_group_lambda(g_name, reml_lam, lambda2, group_edf)
 
     rows = []
-    for g in model._groups:
-        b_g = beta[g.sl]
-        norm_g = float(np.linalg.norm(b_g))
+    # Fold each term's blank-row level block into the term's first diagnostic row.
+    levels = {g.feature_name: [g] for g in model._groups if g.subgroup_type == BLOCK}
+    for g in without_level(model._groups):
+        own = [g, *levels.pop(g.feature_name, ())]
+        columns = np.concatenate([np.arange(part.start, part.end) for part in own])
+        norm_g = float(np.linalg.norm(beta[columns]))
+        edf = [group_edf[part.name] for part in own if part.name in group_edf]
+        edf_g = sum(edf) if edf else None
 
-        if not np.any(b_g):
+        if not np.any(beta[columns]):
             rows.append(
                 {
                     "term": g.name,
@@ -112,7 +118,7 @@ def term_importance(
                     "subgroup_type": g.subgroup_type,
                     "variance_eta": 0.0,
                     "sd_eta": 0.0,
-                    "edf": group_edf.get(g.name),
+                    "edf": edf_g,
                     "lambda": _diag_lambda(g.name),
                     "group_norm": norm_g,
                 }
@@ -123,8 +129,8 @@ def term_importance(
         if term is None:
             raise RuntimeError(f"prediction plan does not define fitted term {g.feature_name!r}")
         term_indices = np.asarray(term["beta_idx"], dtype=np.intp)
-        group_positions = (term_indices >= g.start) & (term_indices < g.end)
-        if np.count_nonzero(group_positions) != g.size:
+        group_positions = np.isin(term_indices, columns)
+        if np.count_nonzero(group_positions) != len(columns):
             raise RuntimeError(
                 f"prediction plan coefficient layout disagrees with group {g.name!r}"
             )
@@ -171,7 +177,7 @@ def term_importance(
                 "subgroup_type": g.subgroup_type,
                 "variance_eta": var_eta,
                 "sd_eta": float(np.sqrt(var_eta)),
-                "edf": group_edf.get(g.name),
+                "edf": edf_g,
                 "lambda": _diag_lambda(g.name),
                 "group_norm": norm_g,
             }

@@ -31,12 +31,12 @@ from superglm._warn import warn_caller
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
+from superglm.distributional.inference import _identified
 from superglm.distributional.offsets import prediction_offsets, shape_fit_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.splice import Splice, _aligned, _split_offsets
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
-from superglm.distributional.terms import _identified
 from superglm.distributional.weights import (
     LikelihoodWeightError,
     WeightContract,

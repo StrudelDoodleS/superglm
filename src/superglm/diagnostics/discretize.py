@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.features._spline_runtime import circle, on_table, period_of, turned
 from superglm.features.interaction import SplineCategorical, SplineNumeric
+from superglm.features.missing import paired, require_value, valued
 from superglm.features.points import points_of
 from superglm.offset_input import offset_frame
 
@@ -1127,7 +1128,10 @@ def ordinal_parent_cells(model, ispec, beta: NDArray) -> tuple[list, NDArray]:
     parent = ispec.parent_names[0]
     labels = list(model.term_inference(parent, with_se=False).levels)
     _, scores = resolve_interaction_parent(model._specs[parent], np.asarray(labels, dtype=object))
-    return labels, ispec.level_log_deviations(scores, beta)
+    # Blank rows have no axis score and contribute 0 to the interaction.
+    rows, cells = paired(ispec, scores), np.zeros((len(labels), len(ispec.banded_levels)))
+    cells[rows] = ispec.level_log_deviations(scores[rows], beta)
+    return labels, cells
 
 
 _INTERACTION_TABLE_RESERVED_COLUMNS = ("relativity", "log_relativity", "n_obs", "sample_weight")
@@ -1517,7 +1521,7 @@ def discretization_impact(
         )
     )
     frame.require_columns(tuple(required))
-    validate_x_columns(frame, required)
+    validate_x_columns(frame, required, model._specs)
     # predict's predictor, without its warning (#440 review): the deltas below
     # read only the binned main effects and continuous interactions. Its means
     # are predict's (``base.response_mean``).
@@ -1567,7 +1571,9 @@ def discretization_impact(
     )
     joint_bands: dict[str, _ExactBands] = {}
 
-    def _companion_terms(covariate: str) -> list[tuple[str, Any, NDArray, Callable[[], NDArray]]]:
+    def _companion_terms(
+        covariate: str, rows: NDArray[np.bool_] | slice
+    ) -> list[tuple[str, Any, NDArray, Callable[[], NDArray]]]:
         from superglm.features.ordered_categorical import resolve_interaction_parent_of
 
         def labels_of(term: str) -> Callable[[], NDArray]:
@@ -1577,7 +1583,7 @@ def discretization_impact(
                 _, right_spec = interaction_terms[term].get("parent_specs", (None, None))
                 return resolve_interaction_parent_of(
                     spec, right_spec, frame.column_array(spec.parent_names[1])
-                )[1]
+                )[1][rows]
 
             return labels
 
@@ -1588,13 +1594,21 @@ def discretization_impact(
 
     for name in target_features:
         x_raw = on_table(model._specs[name], frame.column_array(name, dtype=np.float64))
+        # Blank rows sit outside every rating band and incur no banding error.
+        rows = valued(model._specs[name], x_raw)
+        x_raw, band_geometry, band_weight = (
+            x_raw[rows],
+            geometry_weight[rows],
+            evaluation_weight[rows],
+        )
+        require_value(name, band_geometry)
 
         # Per-observation smooth log-relativity for this feature
         term = terms_by_name.get(name)
         if term is None:
             raise RuntimeError(f"prediction plan does not define fitted term {name!r}")
         beta_feature = beta[np.asarray(term["beta_idx"], dtype=np.intp)]
-        log_rel_smooth = scored(term)
+        log_rel_smooth = scored(term)[rows]
         main_at = partial(base._score_feature, term["spec"], beta=beta_feature)
 
         # Compute bin edges using the selected strategy
@@ -1604,8 +1618,8 @@ def discretization_impact(
                 name,
                 x_raw,
                 log_rel_smooth,
-                geometry_weight,
-                _companion_terms(name),
+                band_geometry,
+                _companion_terms(name, rows),
                 main_at=main_at,
                 max_bands=n_bins,
                 band_se=band_se,
@@ -1616,7 +1630,7 @@ def discretization_impact(
         else:
             ends = stretch_ends(model, name, x_raw, n_bins)
             edges = _edges_at_stretch_ends(
-                _compute_edges(x_raw, geometry_weight, n_bins, bin_strategy), ends
+                _compute_edges(x_raw, band_geometry, n_bins, bin_strategy), ends
             )
             exact_factors = None
         actual_n_bins = len(edges) - 1
@@ -1627,15 +1641,15 @@ def discretization_impact(
         bin_idx = np.clip(bin_idx, 1, actual_n_bins) - 1
 
         bin_n_obs = np.bincount(bin_idx, minlength=actual_n_bins)
-        bin_weight = np.bincount(bin_idx, weights=evaluation_weight, minlength=actual_n_bins)
+        bin_weight = np.bincount(bin_idx, weights=band_weight, minlength=actual_n_bins)
         if exact_factors is None:
             # Replication-weighted under the frequency contract; physical-row mean under
             # the prior one. Scaled by the largest, which only ratios see: a weight near
             # the largest double would overflow weight * value.
-            top = geometry_weight.max()
-            mass = np.bincount(bin_idx, weights=geometry_weight / top, minlength=actual_n_bins)
+            top = band_geometry.max()
+            mass = np.bincount(bin_idx, weights=band_geometry / top, minlength=actual_n_bins)
             moment = np.bincount(
-                bin_idx, weights=geometry_weight / top * log_rel_smooth, minlength=actual_n_bins
+                bin_idx, weights=band_geometry / top * log_rel_smooth, minlength=actual_n_bins
             )
             # A bin that holds no row of positive weight carries the curve inside it.
             empty = mass == 0.0
@@ -1665,7 +1679,7 @@ def discretization_impact(
 
         # Per-observation delta: replace smooth with bin mean
         binned_log_rel = bin_log_rel[bin_idx]
-        total_delta += binned_log_rel - log_rel_smooth
+        total_delta[rows] += binned_log_rel - log_rel_smooth
 
     # Interactions: sampled at grid nodes rather than averaged over bins, so
     # the per-observation replacement is the node a consumer's lookup lands on.
@@ -1732,9 +1746,11 @@ def discretization_impact(
         left_spec, right_spec = term.get("parent_specs", (None, None))
         _, values1 = resolve_interaction_parent_of(ispec, left_spec, frame.column_array(parent1))
         _, values2 = resolve_interaction_parent_of(ispec, right_spec, frame.column_array(parent2))
-        index1 = _nearest_grid_index(axis1, np.asarray(values1, dtype=np.float64))
-        index2 = _nearest_grid_index(axis2, np.asarray(values2, dtype=np.float64))
-        total_delta += surface[index1, index2] - log_rel_exact
+        values1, values2 = (np.asarray(x, dtype=np.float64) for x in (values1, values2))
+        rows = paired(ispec, values1, values2)
+        index1 = _nearest_grid_index(axis1, values1[rows])
+        index2 = _nearest_grid_index(axis2, values2[rows])
+        total_delta[rows] += surface[index1, index2] - log_rel_exact[rows]
 
         n_cells = len(axis1) * len(axis2)
         cell = index1 * len(axis2) + index2
@@ -1746,7 +1762,9 @@ def discretization_impact(
                 "relativity": np.exp(surface).ravel(),
                 "log_relativity": surface.ravel(),
                 "n_obs": np.bincount(cell, minlength=n_cells),
-                "sample_weight": np.bincount(cell, weights=evaluation_weight, minlength=n_cells),
+                "sample_weight": np.bincount(
+                    cell, weights=evaluation_weight[rows], minlength=n_cells
+                ),
             }
         )
 
@@ -1779,6 +1797,8 @@ def discretization_impact(
         left_spec, right_spec = term.get("parent_specs", (None, None))
         _, labels = resolve_interaction_parent_of(ispec, right_spec, frame.column_array(parent2))
         x_values = on_table(left_spec, frame.column_array(parent1, dtype=np.float64))
+        rows = paired(ispec, x_values)
+        x_values, labels, log_rel_exact = x_values[rows], labels[rows], log_rel_exact[rows]
         if bin_strategy == "exact":
             # A band carries the weighted mean of the level's deviation, the
             # cell that keeps main + cell the level's certified band factor,
@@ -1791,8 +1811,8 @@ def discretization_impact(
                     parent1,
                     x_values,
                     None,
-                    geometry_weight,
-                    _companion_terms(parent1),
+                    geometry_weight[rows],
+                    _companion_terms(parent1, rows),
                     max_bands=n_bins,
                     band_se=band_se,
                     band_max_error=band_max_error,
@@ -1805,13 +1825,13 @@ def discretization_impact(
                 ispec,
                 beta_term,
                 x_values,
-                geometry_weight,
+                geometry_weight[rows],
                 n_bins,
                 bin_strategy,
                 stretch_ends(model, parent1, x_values, n_bins),
             )
         band = np.clip(np.digitize(x_values, edges, right=False), 1, len(edges) - 1) - 1
-        total_delta += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact
+        total_delta[rows] += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact
         levels = [str(level) for level in ispec.banded_levels]
         n_levels = len(levels)
         interaction_tables[name] = pd.DataFrame(

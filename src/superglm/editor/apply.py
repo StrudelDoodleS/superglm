@@ -842,6 +842,7 @@ def _refresh_fit_statistics(
             family=model._distribution,
             required_columns=_required_fit_columns(model),
             weight_semantics=model_weight_semantics(model),
+            terms=model._specs,
         )
         X_ref = validated_override.X
         y_arr = validated_override.y

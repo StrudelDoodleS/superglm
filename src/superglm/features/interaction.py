@@ -18,9 +18,9 @@ import copy
 import inspect
 import itertools
 import warnings
-from collections.abc import Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from functools import partial
+from functools import partial, wraps
 from typing import Any, cast
 
 import numpy as np
@@ -79,6 +79,7 @@ from superglm.features.constraint import (
     reaches_interactions,
 )
 from superglm.features.given_curve import logs_of_pairs
+from superglm.features.missing import Blank, off_every_level, paired, unpaired
 from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
@@ -89,6 +90,32 @@ from superglm.types import (
     TensorMarginalInfo,
     TensorRawChannels,
 )
+
+
+def _zero_where_unpaired(read: Callable) -> Callable:
+    """Wrap an interaction scorer to return 0 on rows where a continuous parent is blank.
+
+    Checks for blanks only when a parent opted in (``_reads_blanks`` set at build).
+    """
+
+    @wraps(read)
+    def evaluate(self, x1, x2, *rest):
+        if not self._reads_blanks or not (gap := unpaired(x1, x2)).any():
+            return read(self, x1, x2, *rest)
+        rows = np.asarray(read(self, x1[~gap], x2[~gap], *rest))
+        out = np.zeros((len(gap), *rows.shape[1:]), dtype=rows.dtype)
+        out[~gap] = rows
+        return out
+
+    return evaluate
+
+
+def _zero_at_blanks(spec: Any) -> Any:
+    """Return a copy of a built parent whose blank-row design row is zeros for an interaction margin."""
+    margin = copy.deepcopy(spec)
+    if spec._blank is not None:
+        margin._blank = Blank(False, None, 0, np.zeros(len(spec._blank.row)))
+    return margin
 
 
 def _categorical_build_labels(x: NDArray, cat_spec, *, context: str) -> NDArray:
@@ -627,6 +654,8 @@ class SplineCategorical:
     _base_outside_only: bool = False
     # The interaction its cap is against (``given_curve.read_given_crossing``).
     _given: Any = (None, None)
+    # Whether either parent opts in to blank values (``_zero_where_unpaired``).
+    _reads_blanks: bool = False
 
     # level -> raw directions of its curve that its fitted rows and the penalty do not see
     # (``_declare_curve``).
@@ -1533,6 +1562,7 @@ class SplineCategorical:
             level: arr[:, i * n_cols : (i + 1) * n_cols] for i, level in enumerate(self._non_base)
         }
 
+    @_zero_where_unpaired
     def transform(self, x_spline: NDArray, x_cat: NDArray) -> NDArray:
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
         x_cat = _categorical_predict_labels(
@@ -1561,6 +1591,7 @@ class SplineCategorical:
             blocks.append(B_level)
         return np.hstack(blocks)
 
+    @_zero_where_unpaired
     def score(self, x_spline: NDArray, x_cat: NDArray, beta: NDArray) -> NDArray:
         """Score the interaction directly from its public runtime blocks."""
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
@@ -1573,6 +1604,7 @@ class SplineCategorical:
         )
         return self._score_resolved(x_spline, x_cat, beta)
 
+    @_zero_where_unpaired
     def unseen_rows(self, x_spline: NDArray, x_cat: NDArray, tolerance: float) -> NDArray:
         """Rows whose curve reads a direction ``_unseen`` past ``tolerance`` of the basis row."""
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
@@ -1813,7 +1845,7 @@ class PolynomialCategorical:
 
         # Deep copy the fitted parent: margins evaluate through the same
         # stored orthonormalization factor as the main effect.
-        self._poly = copy.deepcopy(poly_spec)
+        self._poly = _zero_at_blanks(poly_spec)
         self._n_poly_cols = len(poly_spec.powers)
         self._lo = poly_spec._lo
         self._hi = poly_spec._hi
@@ -2290,7 +2322,9 @@ class CategoricalInteraction:
         effective = np.bincount(codes[on_grid], weights=weights[on_grid], minlength=n_pairs)
         grid_occupied = effective > 0.0
         # Record every observed cell, including base-level cells not represented by fitted columns.
-        cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive]
+        # Blank rows reading an averaged categorical parent belong to no cell.
+        out = off_every_level(cat1_spec, x_cat1) | off_every_level(cat2_spec, x_cat2)
+        cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
         self._seen_cells_at_fit = np.flatnonzero(np.bincount(cells))
         if bool(grid_occupied.any()):
             drop = ~grid_occupied
@@ -2612,8 +2646,8 @@ class PolynomialInteraction:
                 "must be built before the interaction."
             )
 
-        self._poly1 = copy.deepcopy(s1)
-        self._poly2 = copy.deepcopy(s2)
+        self._poly1 = _zero_at_blanks(s1)
+        self._poly2 = _zero_at_blanks(s2)
         self._n1, self._lo1, self._hi1 = len(s1.powers), s1._lo, s1._hi
         self._n2, self._lo2, self._hi2 = len(s2.powers), s2._lo, s2._hi
 
@@ -2859,13 +2893,15 @@ def _declare_curve(term, level, info: GroupInfo, rows: Any, weights: NDArray) ->
     (raw coefficients' differences) of those that differ by it. ``term._unseen`` keeps it.
     """
     info.null_coordinates = declared_null_coordinates(term._spline_spec, info, rows, weights)
-    if info.null_coordinates is not None or not weights.size:
+    if info.null_coordinates is not None:
         return
     omega = np.zeros((info.n_cols,) * 2) if info.penalty_matrix is None else info.penalty_matrix
     projection = np.eye(info.n_cols) if info.projection is None else info.projection
     null = _penalty_null_space(omega, info)
-    sizes, turn = np.linalg.svd(np.linalg.qr(rows @ (projection @ null), mode="r"))[1:]
-    seen = int(np.count_nonzero(sizes > SHARED_RANK_POLICY.factor_rcond * abs(rows).max()))
+    seen, turn = 0, np.eye(null.shape[1])
+    if weights.size:
+        sizes, turn = np.linalg.svd(np.linalg.qr(rows @ (projection @ null), mode="r"))[1:]
+        seen = int(np.count_nonzero(sizes > SHARED_RANK_POLICY.factor_rcond * abs(rows).max()))
     unseen = projection @ (null @ turn[seen:].T)
     if not 0 < unseen.shape[1] < info.n_cols:
         return
@@ -3087,6 +3123,8 @@ class TensorInteraction:
     _no_row_inside: bool = False
     # The interaction its cap is against (``given_curve.read_given_crossing``).
     _given: Any = (None, None)
+    # Whether either parent opts in to blank values (``_zero_where_unpaired``).
+    _reads_blanks: bool = False
 
     def __init__(
         self,
@@ -3914,6 +3952,7 @@ class TensorInteraction:
     def set_reparametrisation(self, R_inv: NDArray) -> None:
         self._R_inv = R_inv
 
+    @_zero_where_unpaired
     def transform(self, x1: NDArray, x2: NDArray) -> NDArray:
         """Design rows: the row-wise Kronecker product of the margins, times ``R_inv``.
 
@@ -3935,6 +3974,7 @@ class TensorInteraction:
             design[start:stop] = rows if self._R_inv is None else rows @ self._R_inv
         return design
 
+    @_zero_where_unpaired
     def score(self, x1: NDArray, x2: NDArray, beta: NDArray) -> NDArray:
         """Score the tensor interaction without materialising the row-Kronecker block."""
         x1 = np.asarray(x1, dtype=np.float64).ravel()
@@ -4264,11 +4304,12 @@ class SplineNumeric(TensorInteraction):
         return self._per_spread(self._centered_marginal_dense(x, self._marginal1))
 
     def average_slope_row(self, x: NDArray, weight: NDArray) -> NDArray:
-        """Return the weighted mean of ``_margin_slope_rows`` over ``x`` in chunks."""
-        total = np.zeros(self._p1)
+        """Return the weighted mean of ``_margin_slope_rows`` over ``x`` in chunks, 0 at blanks."""
+        total, there = np.zeros(self._p1), paired(self, x)
+        x, own = x[there], weight[there]
         for start in range(0, len(x), _TENSOR_SCORE_CHUNK_SIZE):
             rows = slice(start, start + _TENSOR_SCORE_CHUNK_SIZE)
-            total += weight[rows] @ self._margin_slope_rows(x[rows])
+            total += own[rows] @ self._margin_slope_rows(x[rows])
         return total / weight.sum()
 
     def slope_rows(self, x: NDArray) -> NDArray:
@@ -4323,6 +4364,7 @@ class SplineNumeric(TensorInteraction):
         spanned = self._ends[-1] - self._ends[0]
         return self._number.step / spanned * (cells[:, -1] - cells[:, 0])
 
+    @_zero_where_unpaired
     def banded_deviation(self, band: NDArray, z: NDArray, cells: NDArray) -> NDArray:
         """Evaluate each row's banded log effect from its band's per-step factor and numeric value ``z``."""
         assert self._number is not None

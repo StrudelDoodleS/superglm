@@ -19,7 +19,7 @@ assembly (``model.state_ops.augmented_covariance``, ``inference.sandwich``).
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
@@ -37,8 +37,10 @@ from superglm._warn import warn_caller
 from superglm.distributional import prediction_design
 from superglm.distributional._common import row_index
 from superglm.distributional.prediction_design import DesignReader, DesignRows, scaled_roots
+from superglm.distributional.predictor import designs_of
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.missing import blanks_pass, naming_blanks, warn_blanks
 from superglm.features.random_effect import RandomEffect
 from superglm.inference import undetermined
 from superglm.inference._ordered_reference import ordered_reference_beta_contrast
@@ -443,11 +445,14 @@ def mean_frame(index: pd.Index, mean: NDArray, lower: NDArray, upper: NDArray) -
     return pd.DataFrame({"mean": mean, "mean_lower": lower, "mean_upper": upper}, index=index)
 
 
-def reference_frame(reference: Any, frame: EagerFrame, needed: Sequence[Any]) -> EagerFrame:
+def reference_frame(
+    reference: Any, frame: EagerFrame, needed: Sequence[Any], blanks: Collection[Any] = ()
+) -> EagerFrame:
     """Validate and coerce ``reference`` to a single-row or row-matched ``EagerFrame``.
 
     A mapping or ``Series`` is converted column by column so numeric columns keep numeric
-    dtypes rather than upcasting to object.
+    dtypes rather than upcasting to object. Columns listed in ``blanks``
+    (``features.missing.blanks_pass``) may hold blank values on a single-row reference.
     """
     if isinstance(reference, Mapping | pd.Series):
         reference = pd.DataFrame({name: [value] for name, value in reference.items()})
@@ -464,7 +469,7 @@ def reference_frame(reference: Any, frame: EagerFrame, needed: Sequence[Any]) ->
     if len(taken) == 1:
         for name in needed:
             value = taken.column_array(name)[0]
-            if not isinstance(value, Hashable) or pd.isna(value):
+            if not isinstance(value, Hashable) or (name not in blanks and pd.isna(value)):
                 raise ValueError(
                     f"reference column {name!r}: one value is required, got {value!r}."
                 )
@@ -707,17 +712,20 @@ def _glm_rows(
     _ensure_factor_smooth_levels_recorded(model)
     predictor = _glm_predictor(model, population=random_effects == "population")
     needed = prediction_design._required_columns([predictor.predictor])
+    designs, terms = designs_of([predictor.predictor]), predictor.predictor.compiled.specs
     frame = as_eager_frame(offset_frame(model, X, offset))
     index = row_index(X, len(frame))
     frame.require_columns(needed)
-    validate_x_columns(frame, needed)
+    with naming_blanks(frame, designs):
+        validate_x_columns(frame, needed, terms)
     added = validate_prediction_offset(offset, len(frame), frame=frame)
     if reference is None:
         if reference_offset is not None:
             raise ValueError("reference_offset requires reference to be provided.")
-        beside = None
+        beside = given = None
     else:
-        beside = reference_frame(reference, frame, [name for name in needed if name != OWN_OFFSET])
+        columns = [name for name in needed if name != OWN_OFFSET]
+        beside = given = reference_frame(reference, frame, columns, blanks_pass(designs))
         if reference_offset is not None and np.ndim(reference_offset) == 0:
             reference_offset = np.full(len(beside), reference_offset, dtype=np.float64)
         its_offset = validate_prediction_offset(
@@ -730,13 +738,15 @@ def _glm_rows(
                 beside = as_eager_frame(beside.take_rows(np.zeros(len(frame), dtype=np.intp)))
         beside = as_eager_frame(offset_frame(model, beside.native, read_at))
         try:
-            validate_x_columns(beside, needed)
+            with naming_blanks(beside, designs):
+                validate_x_columns(beside, needed, terms)
         except ValueError as refused:
             raise ValueError(f"Invalid reference: {refused}") from refused
         if its_offset is None:
             added = None
         else:
             added = np.broadcast_to((0.0 if added is None else added) - its_offset, len(frame))
+    warn_blanks(frame, designs, given)
     predictor = replace(predictor, directions=_glm_directions(model, predictor))
     if errors:
         changed = _changed_terms(model)

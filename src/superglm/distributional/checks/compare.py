@@ -55,6 +55,7 @@ from superglm.evaluation.murphy import (
     _murphy_diagram,
     murphy_diagram,
 )
+from superglm.features.missing import grouped
 
 ScoreName = Literal["log", "crps"]
 
@@ -226,15 +227,14 @@ def _segment_table(
     differences: NDArray[np.float64],
     aggregation_mass: NDArray[np.float64],
 ) -> pd.DataFrame:
-    grouped = pd.DataFrame(
-        {"segment": labels, "difference": differences, "mass": aggregation_mass}
-    ).groupby("segment", sort=True)
+    codes, names = grouped(pd.Series(labels))
+    segments = pd.DataFrame({"difference": differences, "mass": aggregation_mass}).groupby(codes)
     rows = [
         {
             "segment": name,
             **_paired_summary(group["difference"].to_numpy(), group["mass"].to_numpy()),
         }
-        for name, group in grouped
+        for name, (_, group) in zip(names, segments, strict=True)
     ]
     table = pd.DataFrame(rows).set_index("segment")
     return table[["n", "mean_diff", "se", "t"]]
@@ -429,8 +429,6 @@ def compare_models(
     segments = None
     if by is not None:
         labels = _segment_labels(by, frame, n_observations)[rows[0].positions]
-        if np.any(pd.isna(labels)):
-            raise ValueError("segment labels must not be missing")
         segments = (
             _segment_table(labels, differences, aggregation_mass)
             if cluster_labels is None and not case_weighted
@@ -512,7 +510,7 @@ def _clustered_segment_table(
 ) -> pd.DataFrame:
     """Each segment's paired summary with HC1 or cluster-robust standard errors within it."""
     obs = aggregation_mass if observation_mass is None else observation_mass
-    codes, segment_names = pd.factorize(pd.Series(labels), sort=True)
+    codes, segment_names = grouped(pd.Series(labels))
     rows = []
     for code, name in enumerate(segment_names):
         inside = codes == code

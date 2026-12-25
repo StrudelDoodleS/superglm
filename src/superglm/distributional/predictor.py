@@ -23,6 +23,7 @@ from superglm.distributional.weights import ResolvedLikelihoodWeights
 from superglm.features._spline_config import clear_shape_rules, set_shape_rules
 from superglm.features.constraint import ConstraintRules, RuledTerm, rules_of
 from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.missing import BLOCK
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
 from superglm.features.random_effect import validate_declared_nesting
@@ -469,6 +470,19 @@ def terms_of(compiled: Sequence[CompiledPredictor]) -> dict[str, tuple[int, Any,
     }
 
 
+def designs_of(compiled: Sequence[Any]) -> list[tuple[Any, ...]]:
+    """Return ``(specs, interaction_specs[, parameter_name])`` tuples for blank checks.
+
+    Each ``CompiledPredictor`` in ``SuperLSS`` appends its parameter name;
+    a single ``SuperGLM`` predictor has no parameter name and yields a 2-tuple.
+    """
+    return [
+        (p.compiled.specs, p.compiled.interaction_specs.values())
+        + ((p.name,) if isinstance(p, CompiledPredictor) else ())
+        for p in compiled
+    ]
+
+
 @dataclass(frozen=True)
 class _ParameterLinkDefaults:
     default_link: str | Link
@@ -482,18 +496,7 @@ def _centering_target(spec: Any) -> Any:
     basis (``OrderedCategorical(basis=Spline(...))``), which the wrapper
     delegates every numeric path to.
     """
-    if not hasattr(type(spec), "_basis_spline"):
-        return spec
-    if list(getattr(spec, "_active_special_cols", ())):
-        # An active special's rows are structural zeros in the smooth block,
-        # which centering would shift at fit time but not at predict time, so
-        # refuse. A pinned special (absent from training) leaves the block an
-        # identical spec without ``specials=`` would build, so it is allowed.
-        raise ValueError(
-            "a centered select smooth cannot declare an active specials= level; "
-            "drop specials= or select=False on the inner basis"
-        )
-    return spec._basis_spline
+    return spec._basis_spline if hasattr(type(spec), "_basis_spline") else spec
 
 
 def _record_selected_sz_levels(compiled: CompiledPredictorDesign, weights: NDArray) -> None:
@@ -517,13 +520,28 @@ def _record_selected_sz_levels(compiled: CompiledPredictorDesign, weights: NDArr
             spec._record_unidentified_levels(matrix, weights)
 
 
+def _off_the_curve(basis: NDArray) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
+    """Return row indices whose raw spline basis does not sum to 1 and their curve shares.
+
+    Ordered free levels have row sum 0; blank rows averaged across smooth and free
+    levels carry the smooth levels' share.
+    """
+    share = basis.sum(axis=1)
+    off = np.flatnonzero(np.abs(share - 1.0) > 1e-9)
+    return off, share[off, None]
+
+
 def _center_selected_smooths(
     compiled: CompiledPredictorDesign,
     geometry_weight: NDArray,
     *,
     intercept: bool,
 ) -> CompiledPredictorDesign:
-    """Center selected smooths while preserving dense or compressed storage."""
+    """Center selected smooths while preserving dense or compressed storage.
+
+    Centres over rows on the curve; off-curve rows subtract only their share of the
+    centre (``_off_the_curve``).
+    """
     if not intercept:
         return compiled
     matrices = list(compiled.design.group_matrices)
@@ -536,7 +554,8 @@ def _center_selected_smooths(
         group_indices = [
             index
             for index, group in enumerate(compiled.groups)
-            if group.feature_name == feature_name and group.subgroup_type != "points"
+            if group.feature_name == feature_name
+            and group.subgroup_type not in ("points", "special", BLOCK)
         ]
         if len(group_indices) != 1:
             raise ValueError("a centered select smooth must compile to exactly one group")
@@ -547,8 +566,13 @@ def _center_selected_smooths(
         if isinstance(matrix, SparseSSPGroupMatrix):
             source = matrix
             basis = matrix.B.toarray()
-            basis_mean = np.average(basis, axis=0, weights=geometry_weight)
-            centered = SparseSSPGroupMatrix(sp.csr_matrix(basis - basis_mean), matrix.R_inv)
+            off, share = _off_the_curve(basis)
+            on_curve = np.array(geometry_weight)
+            on_curve[off] = 0.0
+            basis_mean = np.average(basis, axis=0, weights=on_curve)
+            rows = basis - basis_mean
+            rows[off] = basis[off] - share * basis_mean
+            centered = SparseSSPGroupMatrix(sp.csr_matrix(rows), matrix.R_inv)
         elif type(matrix) in (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix):
             # Both storages are one row per distinct design row plus an index;
             # rebuild through ``type(matrix)`` so a lossless support block is not
@@ -560,15 +584,15 @@ def _center_selected_smooths(
                 weights=geometry_weight,
                 minlength=compressed.n_bins,
             )
+            off, share = _off_the_curve(compressed.B_unique)
+            support_weight[off] = 0.0
             basis_mean = (support_weight @ compressed.B_unique) / np.sum(
                 support_weight,
                 dtype=np.float64,
             )
-            centered = type(compressed)(
-                compressed.B_unique - basis_mean,
-                compressed.R_inv,
-                compressed.bin_idx,
-            )
+            rows = compressed.B_unique - basis_mean
+            rows[off] = compressed.B_unique[off] - share * basis_mean
+            centered = type(compressed)(rows, compressed.R_inv, compressed.bin_idx)
         else:
             raise TypeError("distributional select centering requires an SSP spline group")
         centered.omega = source.omega
@@ -702,6 +726,7 @@ def compile_predictors(
     lambda2: float | dict[str, float] = 0.1,
     separation_boundaries: Sequence[tuple[str, ...]] | None = None,
     separation_response: NDArray | None = None,
+    response_ends: Sequence[tuple[str, ...]] | None = None,
     rules_must_hold: bool = False,
 ) -> tuple[CompiledPredictor, ...]:
     """Compile retained predictors under one resolved likelihood-weight root.
@@ -718,6 +743,10 @@ def compile_predictors(
     too, each varying-coefficient term holds the levels whose curves
     separate under that predictor's boundaries, as SuperGLM's build does
     (``compile_predictor_design``).
+
+    ``response_ends`` supplies the family's separation boundaries regardless of the
+    separation policy so blank-row level eligibility can be decided in
+    ``compile_predictor_design``.
 
     ``rules_must_hold=True`` refuses a shape rule that a fit ignores with a warning.
     """
@@ -802,6 +831,9 @@ def compile_predictors(
                     intercept=predictor.intercept,
                     weighted_centre=True,
                     parameter=predictor.name,
+                    response_ends=() if response_ends is None else response_ends[parameter_index],
+                    # Later parameters require at least ten informative blank rows for stability.
+                    least_blank_rows=10 if parameter_index else 1,
                 )
                 break
             except FeatureBuildError as exc:

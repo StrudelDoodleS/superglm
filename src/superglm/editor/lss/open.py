@@ -4,9 +4,9 @@ Every scalar-response family opens, in any parametrisation and on any link, with
 terms in any parameter; each curve is drawn by the link it was fitted on
 (``superglm.editor.display``). The refusals are checked in a fixed order, so a
 model that breaks several rules is told about the first: a model never fitted,
-truncated or censored rows, a column named by something other than a string,
-missing training rows, a centering other than native, the offsets, then training
-rows that are not the fit's.
+truncated or censored rows, a term that takes blank values, a column named by something
+other than a string, missing training rows, a centering other than native, the offsets,
+then training rows that are not the fit's.
 """
 
 from __future__ import annotations
@@ -18,13 +18,26 @@ from superglm.distributional.prediction_design import _required_columns
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.evaluation import coerce_dataset, coerce_evaluation_data
 from superglm.editor.lss.terms import lss_editable_terms
-from superglm.editor.lss.view import NATIVE_ONLY, LSSModelView
+from superglm.editor.lss.view import NATIVE_ONLY, LSSModelView, is_lss
+from superglm.features.missing import takes_blanks
 
 _NEEDS_ROWS = (
     "Opening a SuperLSS model needs its training rows: pass "
     "train_data=(X, y, sample_weight, offsets), with offsets a dict keyed by parameter name, "
     "or None."
 )
+
+
+def refuse_blank_terms(model: Any) -> None:
+    """Reject a ``SuperGLM`` or ``SuperLSS`` whose terms opt in to blank values (``missing=``)."""
+    declared = [each.features for each in model.predictors] if is_lss(model) else [model._specs]
+    names = {str(name): None for terms in declared for name in terms if takes_blanks(terms[name])}
+    if names:
+        raise EditorValueError(
+            "The editor cannot open a model with terms that opt in to blank values "
+            f"(missing= on {', '.join(map(repr, names))}). Inspect it in Python, or refit "
+            "without missing= on rows with no blanks to open it in the editor."
+        )
 
 
 def _data_columns(lss) -> tuple[Any, ...]:
@@ -55,6 +68,7 @@ def _refuse_unopenable(lss, train_data, centering: str) -> None:
             "The editor opens models fitted without truncation or censoring; this model has "
             f"{state.truncated_row_count} truncated and {state.censored_row_count} censored rows."
         )
+    refuse_blank_terms(lss)
     unnamed = [name for name in _data_columns(lss) if not isinstance(name, str)]
     if unnamed:
         raise EditorValueError(

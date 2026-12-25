@@ -119,6 +119,7 @@ from superglm.group_matrix import (
     DiscretizedSSPGroupMatrix,
     FactorSmoothGroupMatrix,
     SparseSSPGroupMatrix,
+    SupportCompressedSSPGroupMatrix,
 )
 
 _CHUNK = 8192
@@ -325,8 +326,9 @@ def column_sums(
     ``magnitudes = (a, b, w)``, all non-negative, ``positive`` the rows of
     positive prior weight, ``x~ = x - mean_x``.  A factor-smooth (``fs``) block
     takes every failing column in one pass over rows
-    (``_factor_smooth_level_sums``); any other column is formed through its
-    own group matrix (one product over that block, not the whole design).
+    (``_factor_smooth_level_sums``), a distinct-row support block weighs each
+    distinct row once, and any other column is formed through its own group
+    matrix (one product over that block, not the whole design).
     The sums have non-negative terms, so any order is within ``gamma_n``.
     """
     rows = np.vstack([*magnitudes, np.asarray(positive, dtype=np.float64)])
@@ -364,6 +366,11 @@ def column_sums(
                     rows,
                 )
                 result[:, inside] = sums[:, local]
+            elif isinstance(matrix, SupportCompressedSSPGroupMatrix):
+                # Accumulate each distinct row once from the sums over its rows.
+                table, sums = matrix.distinct_rows(rows[3] > 0.0, *rows)
+                size = np.abs(table[:, local] - mean_x[offset + local])
+                result[:2, inside], result[2:, inside] = sums[:2] @ size, sums[2:] @ size**2
             else:
                 for position, column in zip(inside, local, strict=True):
                     unit = np.zeros(width)
@@ -423,7 +430,8 @@ def column_spreads(
     min_o x_oj``; every other row is masked to an exact 0 before it is
     squared, as in ``column_sums``.  A column is formed the first time it is
     asked for, as ``column_sums`` forms it: an ``fs`` block whole, in its one
-    pass over the rows, with ``extent`` left at 0 (not known).  ``None`` for a
+    pass over the rows, with ``extent`` left at 0 (not known), and a distinct-row
+    support block whole.  ``None`` for a
     design without a layout cache.  Owner: the design.  Lifetime: the design
     (the layout cache is not pickled).  Invalidation: a block's entries are
     reused only while the digest of its arrays and of ``positive``
@@ -462,6 +470,11 @@ def column_spreads(
             full[block] = centre
             zeros = np.zeros(dm.n)
             block_spread[:] = column_sums(dm, block, full, (zeros, zeros, zeros), positive)[3]
+            missing = missing[:0]
+        elif missing.size and isinstance(matrix, SupportCompressedSSPGroupMatrix):
+            table, counts = matrix.distinct_rows(positive, rows)
+            block_spread[:] = counts[0] @ (table - centre) ** 2
+            block_extent[:] = np.ptp(table, axis=0) if len(table) else 0.0
             missing = missing[:0]
         for column in missing:
             unit = np.zeros(matrix.shape[1])

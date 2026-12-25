@@ -33,6 +33,7 @@ from superglm.distributions import (
     prior_weights_in_normalizer,
     resolve_distribution,
 )
+from superglm.features.missing import warn_no_level
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
@@ -841,6 +842,8 @@ def _coded_group(info: GroupInfo) -> GroupMatrix:
             lambda_policies=info.lambda_policies,
             nested_in=info.random_effect_nested_in,
         )
+    if isinstance(info.row_support, tuple):  # Categorical block whose blank rows read the average.
+        return _build_ssp_group(None, np.eye(info.n_cols), None, info.row_support)
     return CategoricalGroupMatrix(cast(NDArray, info.cat_codes), info.n_cols)
 
 
@@ -1244,9 +1247,8 @@ def build_design_matrix(
     # loops below, scanned once the GroupSlices exist so an active selection
     # penalty can exempt the blocks it bounds.  An empty boundary tuple means
     # this family/link cannot separate, and the scan costs nothing.
-    separation_boundaries = (
-        response_boundaries(distribution, link) if separation != "ignore" else ()
-    )
+    response_ends = response_boundaries(distribution, link)
+    separation_boundaries = response_ends if separation != "ignore" else ()
 
     # Frequency weights are replicated rows, so learned geometry follows them.
     # Prior weights are precisions, so model geometry (knot placement,
@@ -1287,7 +1289,9 @@ def build_design_matrix(
         term_coordinates=eigenbasis_turn,
         centre_held_as_scored=True,
         separation_offset=offset if is_multiplicative(link) else None,
+        response_ends=response_ends,
     )
+    warn_no_level([(compiled.specs, ())])
     if compiled.left_out:
         sample_weight = np.array(sample_weight, dtype=np.float64)
         sample_weight[np.concatenate(compiled.left_out)] = 0.0

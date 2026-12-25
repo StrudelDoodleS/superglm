@@ -72,7 +72,7 @@ from superglm.editor.lss.availability import (
     follow_training_rows,
     require_available,
 )
-from superglm.editor.lss.open import open_lss, refuse_unopenable_fit
+from superglm.editor.lss.open import open_lss, refuse_blank_terms, refuse_unopenable_fit
 from superglm.editor.lss.refit import lss_refit_with_drafts
 from superglm.editor.lss.rules import holds_rules
 from superglm.editor.lss.terms import lss_editable_terms
@@ -653,6 +653,7 @@ class EditorSession:
             raise EditorValueError("amount_unit applies to SuperLSS models.")
         if getattr(model, "_result", None) is None:
             raise RuntimeError("Model must be fitted before creating an editor session.")
+        refuse_blank_terms(model)
 
         evaluation_data = coerce_evaluation_data(
             train_data=train_data,

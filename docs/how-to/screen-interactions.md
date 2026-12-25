@@ -343,7 +343,15 @@ must beat, and the confirmatory refit is what settles the question.
   one distinct value (such as one year of data), when the number takes one value
   per level of an ordered term so no slope direction remains after profiling out
   the mains and the number's square, or when the spline basis exceeds the
-  budget. All such rows sort last.
+  budget. Any pair whose numeric or ordered parents opted in to blanks gets a
+  NaN row when no positive-weight row has values in both columns. All such rows
+  sort last.
+- **Blank values on opted-in terms:** when a numeric or ordered parent opts in
+  with `missing=` and has blanks, each pair is tested on rows where both columns
+  have values and the output adds a `rows_left_out` column counting omitted rows
+  (present only when an opted-in numeric or ordered term has blanks). A
+  categorical parent's fitted `(missing)` level screens as a level; see
+  [Rate policies with a blank value](rate-blank-values.md).
 - **`approx=True` means the row's probe basis differs from what a confirmatory
   refit would build** — either a spline margin was quantile-binned for the
   screen, or that pair's refit would discretize *lossily*. Only rows with a

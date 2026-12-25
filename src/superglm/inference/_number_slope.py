@@ -23,6 +23,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     _categorical_build_labels,
 )
+from superglm.features.missing import off_every_level, valued, without_level
 from superglm.features.ordered_categorical import resolve_interaction_parent
 from superglm.inference._term_covariance import Determinacy, withhold_undetermined
 from superglm.inference._term_types import _safe_exp
@@ -41,33 +42,37 @@ def keep_averages(X: Any, specs: Mapping, interaction_specs: Mapping, weight: ND
 
     Called once separated factor levels are known. Every partner interaction of
     a number is averaged over the same ``weight`` vector, excluding rows in any
-    factor level whose own numeric slope has no finite estimate.
+    factor level whose own numeric slope has no finite estimate, and rows where
+    the numeric column is blank (where its partner is blank, the pair contributes 0).
     """
     slopes = [ispec for ispec in interaction_specs.values() if isinstance(ispec, SplineNumeric)]
     for number in {slope.feat2_name for slope in slopes}:
         own = [slope for slope in slopes if slope.feat2_name == number]
         z = X.column_array(number, dtype=np.float64)
+        there = valued(specs[number], z)
+        z, its = z[there], weight[there]
         columns: dict[Hashable, NDArray] = {}
-        kept, levels_out = weight, {}
+        kept, levels_out = its, {}
         for name, ispec in interaction_specs.items():
             if not isinstance(ispec, _LINES_IN_A_NUMBER) or number not in ispec.parent_names:
                 continue
             first, second = ispec.parent_names
             other = second if first == number else first
-            column = resolve_interaction_parent(specs[other], X.column_array(other))[1]
+            column = resolve_interaction_parent(specs[other], X.column_array(other)[there])[1]
             if first == second:  # Quadratic z * z: a step adds 2 * z * step + step ** 2.
                 column = 2.0 * z + own[0]._number.step
             elif isinstance(ispec, NumericCategorical):
                 levels = [ispec._base_level, *ispec._non_base]
                 labels = _categorical_build_labels(column, specs[other], context=other)
                 column = _codes_against(labels, ispec._non_base) + 1  # 0 denotes the base level.
-                is_open = _open_levels(ispec, levels, column, z, weight)
+                own_level = np.where(off_every_level(specs[other], labels), 0.0, its)
+                is_open = _open_levels(ispec, levels, column, z, own_level)
                 if is_open.any():
                     kept = np.where(is_open[column], 0.0, kept)
                     levels_out[other] = [levels[i] for i in np.flatnonzero(is_open)]
             columns[name] = column
         if not kept.any():
-            kept, levels_out = weight, {}
+            kept, levels_out = its, {}
         beside = {name: _average(interaction_specs[name], columns[name], kept) for name in columns}
         for slope in own:
             slope._beside, slope._levels_out = beside, levels_out
@@ -121,8 +126,8 @@ def _unit_rows(
 
 
 def _slices(groups: Sequence[GroupSlice]) -> dict[Hashable, slice]:
-    """Map each term name to its coefficient slice (every term read here is one group)."""
-    return {group.feature_name: group.sl for group in groups}
+    """Map each term name to its coefficient slice, excluding any blank-row level block."""
+    return {group.feature_name: group.sl for group in without_level(groups)}
 
 
 def average_slope(
@@ -187,7 +192,7 @@ def _errors(
 ) -> NDArray:
     """Compute standard errors for the ``n`` linear contrasts defined by ``rows``."""
     covariance, active = covariance_fn()
-    read = [group for group in active if group.feature_name in rows]
+    read = [group for group in without_level(active) if group.feature_name in rows]
     if not read:
         return np.zeros(n)  # Every contributing term was dropped by selection.
     contrast = np.hstack([np.broadcast_to(rows[g.feature_name], (n, g.size)) for g in read])

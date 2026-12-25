@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -41,6 +41,7 @@ from superglm.features.interaction import (
     PolynomialCategorical,
     SplineCategorical,
 )
+from superglm.features.missing import LEVEL, averaged_codes, reads_average
 from superglm.features.random_effect import RandomEffect
 
 #: Sentinel key for whole-row figures; per-term figures are keyed by term name.
@@ -181,7 +182,8 @@ class _Factor:
     """Integer-coded categorical levels across sides (0 for base, fitted levels, then unseen).
 
     ``open`` maps each cause to a boolean mask over ``labels``; ``routed`` marks rows on
-    each side whose unseen label was mapped onto a configured group.
+    each side whose unseen label was mapped onto a configured group. ``crossed`` holds
+    the codes used inside interactions, where averaged blank rows act like the base.
     """
 
     name: Any
@@ -189,6 +191,7 @@ class _Factor:
     codes: list[NDArray[np.intp]]
     open: dict[str, NDArray[np.bool_]]
     routed: list[NDArray[np.bool_]]
+    crossed: list[NDArray[np.intp]]
 
 
 def _has_open_levels(spec: Any) -> bool:
@@ -221,7 +224,10 @@ def _factor(spec: Categorical, name: Any, sides: Sequence[Side], n: int) -> _Fac
         for cause, held in known.items()
     }
     opened["base"] = np.arange(len(levels) + len(new)) >= len(levels)
-    return _Factor(name, [*levels, *new], codes, opened, routed)
+    crossed = codes
+    if reads_average(spec):
+        crossed = [np.where(code == levels.index(LEVEL), 0, code) for code in codes]
+    return _Factor(name, [*levels, *new], codes, opened, routed, crossed)
 
 
 def _alike(sides: Sequence[Side], name: Any, n: int) -> list[NDArray[np.intp]]:
@@ -250,6 +256,7 @@ def _curve_codes(predictor, spec, sides: Sequence[Side], own: _Factor, n: int) -
         x, _ = interaction_parent_columns(predictor.predictor, spec, *parents)
         along.append(np.broadcast_to(np.asarray(x, dtype=np.float64), n)[at])
     x, place = np.unique(np.concatenate(along), return_inverse=True)
+    x = x[~np.isnan(x)]  # Blank values sit past the end and map to no basis row (code -1).
     rows = x[:, None]
     if isinstance(spec, SplineCategorical):
         rows = spec._raw_rows(x)
@@ -257,7 +264,7 @@ def _curve_codes(predictor, spec, sides: Sequence[Side], own: _Factor, n: int) -
         rows = spec._poly_basis(x)
     rows = np.concatenate([np.zeros((1, rows.shape[1])), rows])
     code = np.unique(rows, axis=0, return_inverse=True)[1].ravel()
-    code = np.where(code[1:] == code[0], -1, code[1:])[place]
+    code = np.append(np.where(code[1:] == code[0], -1, code[1:]), -1)[place]
     codes[:, at] = code.reshape(len(sides), len(at))
     return list(codes)
 
@@ -287,8 +294,12 @@ def claimless_rows(compiled: Any) -> NDArray[np.bool_]:
     coded = {group.feature_name: matrix for group, matrix in blocks}
 
     def places(name: Any) -> NDArray[np.intp]:
-        """Map design codes to ``_own_levels`` order (moving the base level from last to 0)."""
-        return (coded[name].codes + 1) % (coded[name].n_levels + 1)
+        """Map design codes to ``_own_levels`` order (base at 0; ``-1`` for averaged blank rows)."""
+        matrix = coded[name]
+        codes = getattr(matrix, "codes", None)
+        if codes is None:
+            codes = cast(NDArray, averaged_codes(matrix, compiled.specs[name]))
+        return np.where(codes < 0, -1, (codes + 1) % (matrix.shape[1] + 1))
 
     found = np.zeros(design.n, dtype=np.bool_)
     for name, spec in compiled.specs.items():
@@ -299,7 +310,8 @@ def claimless_rows(compiled: Any) -> NDArray[np.bool_]:
     for spec in compiled.interaction_specs.values():
         if isinstance(spec, CategoricalInteraction) and "no_claims" in (masks := _cell_masks(spec)):
             first, second = map(places, spec.parent_names)
-            found |= masks["no_claims"][first * (len(spec._non_base2) + 1) + second]
+            cells = first * (len(spec._non_base2) + 1) + second
+            found |= masks["no_claims"][np.where((first < 0) | (second < 0), -1, cells)]
     return found
 
 
@@ -428,26 +440,31 @@ def _open_levels(found: Found, factor: _Factor) -> None:
     _open_loadings(found, figures, _level_causes(factor, 0))
 
 
-def _open_cells(found, name, spec, one: _Factor, second, others, causes: list[_Cause]) -> None:
+def _open_cells(
+    found, name, spec, one: _Factor, second, others, crossed_with, causes: list[_Cause]
+) -> None:
     """Flag rows whose whole-row or term contrasts retain an undetermined cell ``(i, j)``.
 
     For categorical interactions the parts are ``(i, 0) - (0, 0)``, ``(0, j) - (0, 0)``,
     and the residual interaction cell; for continuous-by-categorical terms they are
-    ``(0, j)`` and ``(i, j) - (0, j)``.
+    ``(0, j)`` and ``(i, j) - (0, j)``. ``crossed_with`` carries the partner codes as
+    evaluated inside the interaction (``_Factor.crossed``).
     """
     crossed = isinstance(spec, CategoricalInteraction)
     figures: dict[Any, list] = {one.name: [], second: [], name: []} if found.parts else {ROW: []}
-    for sign, i, j in zip((1, -1), one.codes, others, strict=False):
+    sides = zip((1, -1), one.codes, others, one.crossed, crossed_with, strict=False)
+    for sign, i, j, its, theirs in sides:
         zero = np.zeros_like(i)
         if not found.parts:
             figures[ROW] += [(sign, i, j)]
         elif crossed:
             figures[one.name] += [(sign, i, zero), (-sign, zero, zero)]
             figures[second] += [(sign, zero, j), (-sign, zero, zero)]
-            figures[name] += [(sign, i, j), (-sign, i, zero), (-sign, zero, j), (sign, zero, zero)]
+            figures[name] += [(sign, its, theirs), (-sign, its, zero)]
+            figures[name] += [(-sign, zero, theirs), (sign, zero, zero)]
         else:
             figures[second] += [(sign, zero, j)]
-            figures[name] += [(sign, i, j), (-sign, zero, j)]
+            figures[name] += [(sign, its, j), (-sign, zero, j)]
     _open_loadings(found, {figure: its for figure, its in figures.items() if its}, causes)
 
 
@@ -495,11 +512,11 @@ def read_inputs(
                 one, two = factor(first), factor(second)
                 causes = _level_causes(one, 0) + _level_causes(two, 1)
                 causes += _cell_causes(name, spec, one, two)
-                _open_cells(found, name, spec, one, second, two.codes, causes)
+                _open_cells(found, name, spec, one, second, two.codes, two.crossed, causes)
         elif _has_open_levels(specs.get(first)):
             one = factor(first)
             others = _curve_codes(predictor, spec, sides, one, n)
-            _open_cells(found, name, spec, one, second, others, _level_causes(one, 0))
+            _open_cells(found, name, spec, one, second, others, others, _level_causes(one, 0))
         if getattr(spec, "_unseen", None):
             _unseen_stretch(found, predictor, name, spec, sides)
     return found

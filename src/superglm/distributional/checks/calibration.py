@@ -60,7 +60,7 @@ from superglm.distributional.family import (
 from superglm.distributional.model import (
     _unvalidated_response_shape,
 )
-from superglm.distributional.offsets import take_prediction_replacements
+from superglm.distributional.offsets import prediction_offsets, take_prediction_replacements
 from superglm.distributional.posterior import _predictive_variance
 from superglm.distributional.residuals import (
     ResidualSet,
@@ -593,11 +593,10 @@ def actual_expected_check(
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
     counts = _count_weights(family, rows)
     binning = _covariate_bins(grouped[rows.positions], n_bins)
+    new = prediction_offsets(fitted.fit_state.predictor_templates, rows.frame, rows.offsets)
+    eta = fitted._predict_eta_resolved(fitted.prediction_coefficients, rows.frame, new)
     # A row with no value of a parameter is refused by name: its bin's ratio would read it.
-    theta = np.asarray(
-        fitted.parameters_from_eta(fitted.predict_eta(rows.frame, offsets=rows.offsets)),
-        dtype=np.float64,
-    )
+    theta = np.asarray(fitted.parameters_from_eta(eta), dtype=np.float64)
     if above is not None:
         amounts, label = row_amounts(above, len(grouped), rows.positions, counts)
         return _rows_above(family, rows, theta, binning, amounts, name=name, above=label)

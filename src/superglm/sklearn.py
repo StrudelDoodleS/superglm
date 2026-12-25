@@ -705,7 +705,8 @@ def _mean_and_errors(wrapper, name: str, X, reference: Any = None, **asked: Any)
             reference, _, _ = _normalize_X(
                 reference, feature_names=None, resolved_columns=columns, fitting=False
             )
-        beside = reference_frame(reference, X_frame, feature_cols)
+        # Defer per-column blank validation to the underlying model's own check.
+        beside = reference_frame(reference, X_frame, feature_cols, blanks=feature_cols)
         if any(column in beside.columns for column in wrapper._offset_cols_):
             asked["reference_offset"], _ = _resolve_offset(
                 None, beside, [], False, fitting=False, stored_cols=wrapper._offset_cols_

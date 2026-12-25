@@ -8,13 +8,22 @@ as a unit.  Degree 2-3 is the typical insurance choice.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import scipy.linalg as la
 from numpy.polynomial.legendre import legvander
 from numpy.typing import NDArray
 
+from superglm.features.missing import (
+    Blank,
+    numbers_of,
+    option_text,
+    own_columns,
+    rows_at,
+    set_option,
+    with_level,
+)
 from superglm.types import GroupInfo
 
 # Rank guard threshold: a diagonal entry of R below this fraction of the
@@ -78,6 +87,11 @@ class Polynomial:
         coincide, dropping a middle power leaves the retained coefficients
         unchanged.  Excluding "power 3" excludes the degree-3 orthogonal component,
         not the raw ``x**3`` monomial.
+    missing : {"error", "level", "average"}, default "error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them. ``"level"`` gives
+        blank rows an unpenalised number of their own beside the polynomial.
+        ``"average"`` gives them no level and reads the polynomial's average.
 
     Notes
     -----
@@ -96,12 +110,18 @@ class Polynomial:
     # (``_predictor_compiler._Build.weight``). Standardisation follows the reporting weights.
     _term_kind = "polynomial"
     _build_weight = "reporting"
+    # Blank-value policy and the built term's blank-row state (``features.missing``).
+    missing: Literal["error", "level", "average"] = "error"
+    _blank: Blank | None = None
 
     def __init__(
         self,
         degree: int | None = None,
         powers: Sequence[int] | None = None,
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
+        set_option(self, missing)
         if degree is not None and powers is not None:
             raise ValueError("Pass either degree= or powers=, not both.")
         if powers is None:
@@ -121,9 +141,10 @@ class Polynomial:
         self._R: NDArray | None = None
 
     def __repr__(self) -> str:
+        option = option_text(self, ", ")
         if self.powers == tuple(range(1, self.degree + 1)):
-            return f"Polynomial(degree={self.degree})"
-        return f"Polynomial(powers={list(self.powers)})"
+            return f"Polynomial(degree={self.degree}{option})"
+        return f"Polynomial(powers={list(self.powers)}{option})"
 
     def __setstate__(self, state: dict) -> None:
         # Pre-0.22 pickles have no stored factor or powers.  Default them so restore
@@ -231,7 +252,10 @@ class Polynomial:
         Pushes x through the stored min/max scaling, the Legendre seed,
         and the stored triangular factor.
         """
-        x = np.asarray(x, dtype=np.float64).ravel()
+        x = numbers_of(self, x)
+        return with_level(self, x, rows_at(self, x, Polynomial._at))
+
+    def _at(self, x: NDArray[np.float64]) -> NDArray:
         return self._components(self._seed_basis(self._scale(x)))
 
     def score(self, x: NDArray, beta: NDArray) -> NDArray:
@@ -248,7 +272,7 @@ class Polynomial:
             "relativity": np.exp(log_rels),
             "degree": self.degree,
             "powers": self.powers,
-            "coefficients": beta,
+            "coefficients": own_columns(self, beta),
         }
 
 

@@ -64,6 +64,7 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
+from superglm.features.missing import grouped
 from superglm.terms import resolve_label
 
 #: Payload schema version shared by the surface serializers.
@@ -883,10 +884,8 @@ def _resolved_segments(
         if labels.shape != (rows,):
             raise ValueError("by must give one segment label per row of X")
         name = None
-    codes, uniques = pd.factorize(labels, sort=True)
-    if np.any(codes < 0):
-        raise ValueError("by has missing segment labels; every row needs a segment")
-    return _Segmentation(name, np.asarray(codes, dtype=np.intp), tuple(uniques))
+    codes, segments = grouped(labels)
+    return _Segmentation(name, codes, tuple(segments))
 
 
 def portfolio(

@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.features._spline_runtime import on_axis
 from superglm.features.interaction import SplineNumeric, interaction_cells
+from superglm.features.missing import paired
 from superglm.plotting.common import (
     _LINE_WIDTH,
     _NEUTRAL_FILL,
@@ -144,12 +145,14 @@ def plot_interaction(
         ):
             density_x1 = on_axis(model._specs.get(p0), frame.column_array(p0, dtype=np.float64))
             density_x2 = on_axis(model._specs.get(p1), frame.column_array(p1, dtype=np.float64))
+            rows = paired(ispec, density_x1, density_x2)
+            density_x1, density_x2 = density_x1[rows], density_x2[rows]
             if not np.all(np.isfinite(density_x1)) or not np.all(np.isfinite(density_x2)):
                 raise ValueError("interaction density columns must contain only finite values")
             density_data = (
                 density_x1,
                 density_x2,
-                density_weight,
+                density_weight[rows],
             )
 
     if isinstance(ispec, SplineNumeric):

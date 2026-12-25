@@ -1,0 +1,683 @@
+"""Blank-value handling for model terms (``missing=``).
+
+Entry points: ``Blank`` (stored blank-row state read by fitting, prediction,
+tables and inference), ``set_option`` and ``refuse_option`` (policy validation),
+``blank_rows``, ``labelled`` and ``rows_at`` (row detection and evaluation),
+``naming_blanks`` and ``refuse_blanks`` (grouped blank refusals), ``warn_no_level``
+and ``warn_blanks`` (fit and prediction warnings), ``cap_on_level`` and
+``level_in_cap`` (relativity cap extension), and ``record_claims`` (observed and
+fitted response totals).
+
+One rule governs every term and both model classes:
+- A blank is ``NaN``, ``None``, pandas ``NA``, Polars ``null``, or—for categorical
+  and ordered terms—the label ``"(missing)"`` (including raw labels that a
+  grouping maps into ``"(missing)"``).
+- Evidence for a level is counted separately against each separating boundary
+  (0, 1 for binary responses, or right-censored): for each boundary,
+  positive-weight blank rows with a response off that boundary must meet the
+  threshold (at least one row in ``SuperGLM`` and the first ``SuperLSS``
+  parameter; ten in later parameters). Thus a binary fit requires blank rows
+  with both 0 and 1.
+- The term's average is taken over non-blank rows using the term's own geometry
+  weights, excluding levels or values that separate unless held by a relativity
+  cap or a curve (``shares``).
+- Who holds a level: with too little evidence, no term holds it and blank rows
+  read the term's average; if another uncapped categorical or two-value numeric
+  column without blanks marks the same rows, that term holds it; if several
+  opted-in terms are blank on the same rows, one holds it (a single-level-or-blank
+  indicator first, then the widest relativity cap room, then the largest blank
+  sample weight, then declaration order); otherwise the term holds its own.
+
+Not here: choosing which term holds a level (decided once per predictor before
+building) and widening blocks built on non-blank rows live in
+``_predictor_compiler``; categorical ``"(missing)"`` encoding lives in
+``features.categorical``.
+
+Method: missing-indicator encoding inside one term, ``[(1 - r) B(x) + r a, r]``
+with ``a`` the term's average row. Informative-row criteria follow Santos Silva,
+J.M.C. and Tenreyro, S. (2010), *On the existence of the maximum likelihood
+estimates in Poisson regression*, Economics Letters 107, 310–312, and Correia,
+S., Guimarães, P. and Zylkin, T. (2019), *Verifying the existence of maximum
+likelihood estimates for generalized linear models*, arXiv:1903.01633,
+Proposition 1 (which covers columns differing in one direction; sharing one
+level when columns differ both ways is superglm's own rule).
+"""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from functools import partial
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from superglm._row_arrays import as_numbers
+from superglm.types import LinearConstraintSet
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+LEVEL = "(missing)"
+# ``GroupSlice.subgroup_type`` for a non-categorical term's blank-row level block.
+BLOCK = "missing"
+NUMBER_KINDS = ("numeric", "spline", "polynomial", "piecewise")
+# Valid values of ``missing=`` on opted-in terms and on group terms (random effects, factor smooths).
+POLICIES = ("error", "level", "average")
+GROUP_POLICIES = ("error",)
+# Minimum row count before an all-blank column warns of a possible failed join.
+FILE_ROWS = 100
+# Reason attached when a term with ``missing="level"`` cannot fit a level.
+TOO_FEW = (
+    "responses on blank rows are all 0, all 1, or all right-censored "
+    "(or fewer than ten off a boundary in a later SuperLSS parameter)"
+)
+
+
+def set_option(spec: Any, missing: Any) -> None:
+    """Validate ``missing`` and store it on ``spec`` when opting in.
+
+    Leaving the default ``"error"`` unset keeps ``spec``'s instance dict
+    unchanged for ``SandwichCovariance`` attribute checks.
+    """
+    if missing not in POLICIES:
+        raise ValueError(
+            f"Invalid missing={missing!r}. Use 'error' to refuse blanks, 'level' to give blank "
+            "rows a number of their own, or 'average' so they read the term's average."
+        )
+    if missing != "error":
+        spec.missing = missing
+
+
+def refuse_option(missing: Any) -> None:
+    """Reject non-``"error"`` ``missing`` values on random effects and factor smooths."""
+    if missing not in GROUP_POLICIES:
+        raise ValueError(
+            f"missing must be 'error', got {missing!r}. Random effects and factor smooths do "
+            'not accept blanks: give a grouping column a label such as .fillna("unknown"), '
+            "or fill blank numeric values before fitting."
+        )
+
+
+def takes_blanks(spec: Any) -> bool:
+    """Return whether ``spec`` opted in to blank values."""
+    return getattr(spec, "missing", "error") != "error"
+
+
+def option_text(spec: Any, lead: str = "") -> str:
+    """Return ``missing=...`` prefixed by ``lead`` for reprs, or empty for ``"error"``."""
+    return f"{lead}missing={spec.missing!r}" if takes_blanks(spec) else ""
+
+
+@dataclass(frozen=True, eq=False)
+class Blank:
+    """Blank-row state attached to a built term.
+
+    Fields: ``fitted`` (whether this term owns a blank-row level column),
+    ``held_by`` (other term holding the level, if any), ``n_rows`` (positive-weight
+    blank training rows), ``row`` (average design row, or level shares on an
+    averaged categorical term), ``claims`` (weighted observed and fitted response
+    totals on blank rows when no level is held), ``apart`` (counts of blank rows
+    outside the holder and non-blank rows inside it), ``parameter`` (``SuperLSS``
+    parameter name after the first, else ``None``), and ``ends`` (min/max training
+    values for a linear numeric term).
+    """
+
+    fitted: bool
+    held_by: Hashable | None
+    n_rows: int
+    row: NDArray[np.float64] = field(default_factory=partial(np.empty, 0))
+    claims: tuple[float, float] | None = None
+    apart: tuple[int, int] = (0, 0)
+    parameter: str | None = None
+    ends: tuple[float, float] | None = None
+
+
+def has_level(spec: Any) -> bool:
+    """Return whether a built term has a fitted blank-row level as its last column."""
+    blank = getattr(spec, "_blank", None)
+    return blank is not None and blank.fitted
+
+
+def reads_average(spec: Any) -> bool:
+    """Return whether blank rows have no level in ``spec`` and read its stored average row.
+
+    On a categorical term, ``"(missing)"`` is then the last level and carries no column.
+    """
+    blank = getattr(spec, "_blank", None)
+    return blank is not None and not blank.fitted and blank.row.size > 0
+
+
+def shares(
+    counts: NDArray, codes: NDArray, informative: Iterable[NDArray[np.bool_]], held: Any = False
+) -> NDArray[np.float64]:
+    """Return each discrete value's share of the term's average from ``counts``.
+
+    Values absent from any mask in ``informative`` separate and receive weight zero
+    unless ``held`` marks them as anchored by a relativity cap or curve; if none
+    remain, all ``counts`` are kept.
+    """
+    runs_off = [np.bincount(codes[rows], minlength=len(counts)) == 0 for rows in informative]
+    share = np.where(np.any(runs_off, axis=0) & np.logical_not(held), 0.0, counts)
+    share = share if share.any() else counts
+    return share / share.sum()
+
+
+def centred_on(spec: Any, n_levels: int) -> NDArray[np.bool_] | None:
+    """Return the level mask for mean-centred categorical reports, or ``None`` for all levels.
+
+    Excludes the trailing ``"(missing)"`` level when it reads the average of the others.
+    """
+    return np.arange(n_levels) < n_levels - 1 if reads_average(spec) else None
+
+
+def _without_level(spec: Any) -> bool:
+    """Return whether ``spec`` asked for a level that neither it nor another term holds."""
+    blank = getattr(spec, "_blank", None)
+    asked = blank is not None and spec.missing == "level"
+    return asked and not blank.fitted and blank.held_by is None
+
+
+def curve_alone(spec: Any) -> Any:
+    """Return a shallow copy of ``spec`` with its blank-row state stripped."""
+    if getattr(spec, "_blank", None) is None:
+        return spec
+    curve = copy.copy(spec)
+    curve._blank = None
+    return curve
+
+
+def own_columns(spec: Any, beta: NDArray) -> NDArray:
+    """Return ``beta`` without the trailing blank-row level coefficient, if present."""
+    return beta[:-1] if has_level(spec) else beta
+
+
+def without_level(groups: Iterable[Any]) -> list:
+    """Return ``groups`` excluding any blank-row level ``GroupSlice``."""
+    return [group for group in groups if group.subgroup_type != BLOCK]
+
+
+def numbers_of(spec: Any, x: Any) -> NDArray[np.float64]:
+    """Return a numeric column as 1-D float64 with blanks as ``NaN``.
+
+    When ``spec`` does not opt in, datetime and timedelta blanks keep their raw
+    float64 cast (``-2**63``).
+    """
+    x = np.asarray(x)
+    if x.dtype.kind in "mM" and not takes_blanks(spec):
+        return x.astype(np.float64).ravel()
+    return as_numbers(x).ravel()
+
+
+def rows_at(
+    spec: Any, x: NDArray, evaluate: Callable, start: int = 0, stop: int | None = None
+) -> NDArray:
+    """Evaluate ``evaluate(spec, x)``, filling blank rows from ``blank.row[start:stop]``."""
+    blank = getattr(spec, "_blank", None)
+    if blank is None:
+        return evaluate(spec, x)
+    x = as_numbers(x).ravel()
+    gap = np.isnan(x)
+    if not gap.any():
+        return evaluate(spec, x)
+    row = blank.row[start:stop]
+    out = np.empty((len(x), len(row)))
+    out[gap] = row
+    out[~gap] = evaluate(spec, x[~gap])
+    return out
+
+
+def valued(spec: Any, x: NDArray) -> NDArray[np.bool_] | slice:
+    """Return a selector for non-blank rows of ``x``, or ``slice(None)`` when not opted in."""
+    return ~np.isnan(x) if takes_blanks(spec) else slice(None)
+
+
+def require_value(name: Hashable, weight: NDArray) -> None:
+    """Raise ``ValueError`` if no non-blank row of column ``name`` has positive weight."""
+    if not np.any(weight > 0):
+        raise ValueError(f"X column {name!r} has no row with a value: did a join fail?")
+
+
+def with_level(spec: Any, x: NDArray, columns: NDArray) -> NDArray:
+    """Append the blank-row indicator column to ``columns`` when ``spec`` has a fitted level."""
+    if not has_level(spec):
+        return columns
+    return np.column_stack([columns, np.isnan(as_numbers(x).ravel())])
+
+
+# ── Categorical labels ──────────────────────────────────────────────────
+
+
+def blanks_last(
+    gap: NDArray, codes: NDArray, names: Iterable[Any]
+) -> tuple[NDArray[np.intp], list[Any]]:
+    """Append ``"(missing)"`` as the final group for rows where ``gap`` is true.
+
+    ``codes`` gives each non-blank row's index into ``names``, in row order.
+    """
+    named = [*names]
+    every = np.full(len(gap), len(named), dtype=np.intp)
+    every[~gap] = codes
+    return every, [*named, LEVEL] if gap.any() else named
+
+
+def grouped(labels: NDArray | pd.Series) -> tuple[NDArray[np.intp], list[Any]]:
+    """Factorise ``labels`` in sorted order with blank rows placed last as ``"(missing)"``."""
+    import pandas as pd
+
+    codes, names = pd.factorize(labels, sort=True)
+    return blanks_last(codes < 0, codes[codes >= 0], names)
+
+
+def labelled(spec: Any, x: Any) -> Any:
+    """Replace blanks in ``x`` with ``"(missing)"`` when ``spec`` opts in.
+
+    Aligns whole-number columns to the int or ``.0`` spelling used by
+    ``spec._grouping`` (pandas and Polars cast integer columns with nulls to float).
+    Returns ``x`` unchanged when there are no blanks, except that whole-number
+    arrays are cast to match ``spec._grouping``'s integer or ``.0`` spelling.
+    """
+    if not takes_blanks(spec):
+        return x
+    import pandas as pd
+
+    if isinstance(x, pd.arrays.ArrowStringArray):
+        return x.fillna(LEVEL) if x.isna().any() else x
+    x, grouping = np.asarray(x).ravel(), getattr(spec, "_grouping", None)
+    gap = np.asarray(pd.isna(x))
+    if grouping is not None and x.dtype.kind in "iuf":
+        whole = np.where(gap, 0, x)
+        if np.all(whole == np.floor(whole)):
+            point = any(str(level).endswith(".0") for level in grouping.all_original_levels)
+            x = whole.astype(np.float64 if point else np.int64)
+    return np.where(gap, LEVEL, x.astype(object)) if gap.any() else x
+
+
+def level_of_a_blank(spec: Any) -> Any:
+    """Return the categorical level or group that receives blank values for ``spec``."""
+    grouping = getattr(spec, "_grouping", None)
+    return LEVEL if grouping is None else grouping.original_to_group.get(LEVEL, LEVEL)
+
+
+def covering_blanks(grouping: Any) -> Any:
+    """Return ``grouping`` with a ``"(missing)"`` group added unless blanks are already mapped."""
+    if LEVEL in grouping.original_to_group:
+        return grouping
+    groups = grouping.group_to_originals
+    groups = {**groups, LEVEL: [*groups.get(LEVEL, ()), LEVEL]}
+    return replace(
+        grouping,
+        original_to_group={**grouping.original_to_group, LEVEL: LEVEL},
+        group_to_originals=groups,
+        all_original_levels=[*grouping.all_original_levels, LEVEL],
+        grouped_levels=list(dict.fromkeys([*grouping.grouped_levels, LEVEL])),
+    )
+
+
+# ── Built block rows ────────────────────────────────────────────────────
+
+
+def placed(index: NDArray, kept: NDArray[np.bool_], at: int) -> NDArray:
+    """Scatter ``index`` onto ``kept`` rows and fill all other rows with ``at``."""
+    place = np.full(len(kept), at, dtype=np.intp)
+    place[kept] = index
+    return place
+
+
+def coded_support(codes: NDArray, blank: NDArray[np.bool_], row: NDArray) -> tuple:
+    """Build distinct-row support ``(B_unique, bin_idx)`` placing ``row`` on ``blank`` rows.
+
+    Non-blank rows use one-hot columns for ``codes >= 0`` and an all-zero row for ``-1``.
+    """
+    n = len(row)
+    rows = np.vstack([np.eye(n), np.zeros(n), row])
+    return rows, np.where(blank, n + 1, np.where(codes < 0, n, codes))
+
+
+def averaged_codes(matrix: Any, spec: Any) -> NDArray | None:
+    """Return per-row level codes for an averaged categorical block, or ``None``.
+
+    Non-base levels map to ``0..k-1``, the base level to ``k``, and blank rows to ``-1``.
+    """
+    if not reads_average(spec) or spec._term_kind != "categorical":
+        return None
+    return np.where(matrix.bin_idx > len(spec._blank.row), -1, matrix.bin_idx)
+
+
+def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:
+    """Return a boolean mask of ``labels`` rows that read the average on an averaged factor."""
+    return (labels == LEVEL) if reads_average(spec) else np.zeros(len(labels), dtype=bool)
+
+
+# ── Interaction pairs ───────────────────────────────────────────────────
+
+
+def unpaired(*columns: Any) -> NDArray[np.bool_]:
+    """Return a boolean mask of rows where any float column in ``columns`` is ``NaN``."""
+    numbers = [x for x in map(np.asarray, columns) if x.dtype.kind == "f"]
+    return np.any([np.isnan(x) for x in numbers] or np.zeros((1, len(columns[0]))), axis=0)
+
+
+def paired(ispec: Any, *columns: Any) -> NDArray[np.bool_] | slice:
+    """Return a selector for rows where both interaction parents have values."""
+    return ~unpaired(*columns) if getattr(ispec, "_reads_blanks", False) else slice(None)
+
+
+def check_values(name: Hashable, x: Any) -> None:
+    """Raise ``ValueError`` if an opted-in numeric column contains non-numeric or infinite values."""
+    try:
+        infinite = np.count_nonzero(np.isinf(as_numbers(x)))
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"X column {name!r} must contain only numbers: {error}") from error
+    if infinite:
+        raise ValueError(
+            f"X column {name!r} must contain only finite values; {infinite} of {len(x)} rows are "
+            "infinite"
+        )
+
+
+def blank_rows(spec: Any, x: Any) -> NDArray[np.bool_]:
+    """Return a boolean mask of rows in ``x`` that ``spec`` treats as blank."""
+    if spec._term_kind in NUMBER_KINDS:
+        return np.isnan(as_numbers(x))
+    import pandas as pd
+
+    ordered = spec._term_kind == "ordered"
+    codes, distinct = pd.factorize(x)
+    labels = (spec._canonical if ordered else spec._canonical_level_labels)(distinct)
+    to_group = {} if spec._grouping is None else spec._grouping.original_to_group
+    marks = [to_group.get(str(label), label) == LEVEL for label in labels]
+    # Factorised blanks have code -1, which indexes the trailing entry.
+    return np.array([*marks, level_of_a_blank(spec) == LEVEL])[codes]
+
+
+# ── Relativity caps ─────────────────────────────────────────────────────
+
+
+def cap_of(spec: Any) -> Any:
+    """Return the relativity cap rule attached to ``spec``, or ``None``."""
+    from superglm.features.constraint import rules_of
+
+    return next((rule for rule in rules_of(spec) if rule.kind == "cap"), None)
+
+
+def cap_on_level(spec: Any) -> Any:
+    """Return the relativity cap that applies to ``spec``'s blank-row level, or ``None``.
+
+    Categorical caps always apply; on other terms, caps against a reference curve
+    or reaching interactions leave the blank-row level unconstrained.
+    """
+    cap = cap_of(spec)
+    if cap is None or spec._term_kind == "categorical":
+        return cap
+    return None if cap.interactions or cap.against is not None else cap
+
+
+def level_in_cap(spec: Any, name: Hashable, rows: LinearConstraintSet) -> LinearConstraintSet:
+    """Append linear constraints binding ``spec``'s blank-row level within its relativity cap.
+
+    Works in raw coordinates: the printed level is its own coefficient, minus the
+    curve at the base level for an ordered term. Categorical caps already include it.
+    """
+    cap = cap_on_level(spec)
+    if cap is None or spec._term_kind == "categorical" or not has_level(spec):
+        return rows
+    least, most = cap._log_bounds
+    sign, bound = np.array([1.0, -1.0]), np.array([least, -most])
+    sign, bound = sign[np.isfinite(bound)], bound[np.isfinite(bound)]
+    base = np.zeros(rows.n_params)
+    if spec._term_kind == "ordered":
+        base = spec._raw_rows([spec._level_to_value[spec._base_level]])[0]
+    level = np.concatenate([np.zeros(rows.n_constraints), sign])[:, None]
+    linked = [(other, np.pad(part, ((0, len(sign)), (0, 0)))) for other, part in rows.linked]
+    bends = None if rows.bends is None else np.append(rows.bends, np.zeros(len(sign), dtype=bool))
+    return replace(
+        rows,
+        A=np.vstack([rows.A, -np.outer(sign, base)]),
+        b=np.append(rows.b, bound),
+        linked=(*linked, (f"{name}[{LEVEL}]", level)),
+        bends=bends,
+    )
+
+
+# ── Messages and warnings ───────────────────────────────────────────────
+
+
+# Per predictor: ``(specs, interaction_specs)`` in SuperGLM, plus the parameter name in SuperLSS.
+type Designs = Sequence[tuple[Any, ...]]
+
+
+def _terms(designs: Designs) -> list[tuple[Any, Any]]:
+    return [term for terms, *_ in designs for term in terms.items()]
+
+
+@contextmanager
+def naming_blanks(frame: Any, designs: Designs, columns: Iterable[Any] = ()) -> Iterator[None]:
+    """Re-raise any ``ValueError`` inside as ``refuse_blanks`` when blanks are present.
+
+    Columns are scanned only on failure so complete inputs incur no extra pass.
+    """
+    try:
+        yield
+    except ValueError:
+        refuse_blanks(frame, designs, columns)
+        raise
+
+
+def _refusing(designs: Designs) -> list[tuple[Any, str, str]]:
+    """Return ``(column, kind, term)`` for every column read without a ``missing=`` option.
+
+    ``kind`` is ``"term"`` (may opt in), ``"labels"`` (random effect or factor-smooth
+    group), or ``"number"`` (factor-smooth variable); ``term`` prefixes the parameter
+    name in ``SuperLSS`` (for example ``"theta:age"``).
+    """
+    from superglm.features.factor_smooth import FactorSmooth
+    from superglm.features.random_effect import RandomEffect
+
+    read: list[tuple[Any, str, Any, list]] = []
+    for terms, crossed, *at in designs:
+        read += [
+            (name, "labels" if isinstance(spec, RandomEffect) else "term", name, at)
+            for name, spec in terms.items()
+            if not takes_blanks(spec)
+        ]
+        smooths = [spec for spec in crossed if isinstance(spec, FactorSmooth)]
+        read += [(smooth.variable, "number", smooth.name, at) for smooth in smooths]
+        read += [(smooth.group, "labels", smooth.name, at) for smooth in smooths]
+    return [(column, how, ":".join([*at, str(term)])) for column, how, term, at in read]
+
+
+def blanks_pass(designs: Designs) -> set:
+    """Return column names read exclusively by terms that opted in to blanks."""
+    return set(dict(_terms(designs))) - {column for column, *_ in _refusing(designs)}
+
+
+def _is_text(values: Any) -> bool:
+    try:
+        np.asarray(values, dtype=np.float64)
+    except (TypeError, ValueError):
+        return True
+    return False
+
+
+def refuse_blanks(frame: Any, designs: Designs, columns: Iterable[Any] = ()) -> None:
+    """Raise one ``ValueError`` naming every refused blank column and its count, if any.
+
+    ``columns`` lists extra columns without built specs yet (such as shorthand
+    feature lists). Columns blank on identical rows are grouped into one set.
+    Non-numeric text columns read by numeric terms are left to type validation.
+    """
+    import pandas as pd
+
+    terms, refusing = _terms(designs), _refusing(designs)
+    asked = set(columns) - set(dict(terms)) | {column for column, *_ in refusing}
+    numbers = {name for name, spec in terms if getattr(spec, "_term_kind", "") in NUMBER_KINDS}
+    n = len(frame)
+    sets: dict[bytes, tuple[int, list]] = {}
+    for name in filter(asked.__contains__, frame.columns):
+        values = frame.column_labels(name)
+        gap = np.asarray(pd.isna(values))
+        if gap.any() and not (name in numbers and _is_text(values[~gap])):
+            sets.setdefault(gap.tobytes(), (int(gap.sum()), []))[1].append(name)
+    if not sets:
+        return
+    named = [(name, count) for count, names in sets.values() for name in names]
+    opted = {name for name, spec in terms if takes_blanks(spec)}
+    (first, count), *_ = named
+    held = pd.api.types.infer_dtype(frame.column_labels(first), skipna=True)
+    counted = held in {"floating", "integer", "mixed-integer-float", "decimal"}
+    number = first in numbers or first not in dict(terms) and counted
+    clause = "must contain only finite values" if number else "contains missing values"
+    are = "is" if count == 1 else "are"
+    said = [f"X column {first!r} {clause}; {count} of {counted_rows(n)} {are} blank."]
+    if len(named) > 1:
+        listed = [
+            f"{_listed(names)} ({counted_rows(count)}"
+            f"{', the same one' + 's' * (count > 1) if len(names) > 1 else ''})"
+            for count, names in sets.values()
+        ]
+        said.append(f"Blank columns by row set: {'; '.join(listed)}.")
+    if empty := [name for name, count in named if count == n >= FILE_ROWS]:
+        said.append(f"Every row is blank in {_listed(empty)}: did a join fail?")
+    partly = [name for name, _ in named if name not in empty]
+    lacking = [reader for name in partly for reader in refusing if reader[0] == name]
+    if set(partly) - {name for name, how, _ in lacking if how != "term"}:
+        said.append(
+            'On each term (not a column-name list), use missing="level" to give blank rows '
+            'a number of their own. Use missing="average" when another column explains the '
+            'blank, or to read the term\'s average on blank new rows. Avoid "level" for a '
+            "field completed only after the response is known: use its earlier value, or drop it."
+        )
+    sentences = (
+        (
+            [reader for reader in lacking if reader[0] in opted],
+            "{read}: another term on the same column does not opt in: {by}.",
+        ),
+        (
+            [reader for reader in lacking if reader[1] == "number"],
+            "A factor smooth does not accept blank numeric values: fill the blank values of "
+            "{read}, or leave {by} out (a term of its own on the column then needs missing=).",
+        ),
+        (
+            [reader for reader in lacking if reader[1] == "labels"],
+            "{read}: read by a random effect or factor smooth, which cannot opt in; "
+            'use .fillna("unknown") on a column of labels to give blank rows a group.',
+        ),
+    )
+    for readers, sentence in sentences:
+        if readers:
+            read, _, by = (_listed(dict.fromkeys(part)) for part in zip(*readers, strict=True))
+            said.append(sentence.format(read=read, by=by))
+    raise ValueError(" ".join(said)) from None
+
+
+def _said_as(name: Any, spec: Any) -> Any:
+    """Format ``name`` for blank-row messages, prefixing ``parameter:`` after the first."""
+    later = spec._blank.parameter
+    return name if later is None else f"{later}:{name}"
+
+
+def warn_no_level(designs: Designs) -> None:
+    """Emit one warning listing terms that requested a level but could not fit one."""
+    counts = {
+        _said_as(name, spec): spec._blank.n_rows
+        for name, spec in _terms(designs)
+        if _without_level(spec) and spec._blank.n_rows
+    }
+    if counts:
+        from superglm._warn import warn_caller
+
+        warn_caller(
+            f"No level fitted for the blank rows of {_counted(counts)}: {TOO_FEW}. "
+            "They read the term's average."
+        )
+
+
+def warn_blanks(frame: Any, designs: Designs, reference: Any = None) -> None:
+    """Emit one prediction warning for unheld blank levels or all-blank columns.
+
+    When ``reference`` is given, warnings for the reference rows are reported separately.
+    """
+    said = _said_of_blanks(frame, designs)
+    if reference is not None:
+        said += [
+            f"In the reference, {text[0].lower()}{text[1:]}"
+            for text in _said_of_blanks(reference, designs)
+        ]
+    if said:
+        from superglm._warn import warn_caller
+
+        warn_caller(" ".join(said))
+
+
+def _said_of_blanks(frame: Any, designs: Designs) -> list[str]:
+    import pandas as pd
+
+    unread, empty, n = {}, {}, len(frame)
+    for name, spec in _terms(designs):
+        unheld, file = _without_level(spec), n >= FILE_ROWS and takes_blanks(spec)
+        column = frame.column_labels(name) if unheld or file else ()
+        # Check the first row before scanning the full column to skip populated files cheaply.
+        if file and np.all(pd.isna(column[:1])) and np.all(pd.isna(column)):
+            empty[name] = n
+        elif unheld and (count := int(blank_rows(spec, column).sum())):
+            unread[_said_as(name, spec)] = count
+    said = []
+    if unread:
+        said.append(
+            f"Blank values in {_counted(unread)}: the fit had no level for them, so they read "
+            "the term's average."
+        )
+    if empty:
+        said.append(f"Every row is blank in {_counted(empty)}: did a join fail?")
+    return said
+
+
+def record_claims(
+    designs: Designs,
+    X: Any,
+    y: NDArray,
+    weight: NDArray,
+    mean: Callable[[], NDArray],
+    *,
+    again: bool = False,
+) -> None:
+    """Populate ``Blank.claims`` with weighted observed and fitted totals on blank rows.
+
+    Evaluates ``mean()`` only when at least one unheld opted-in term needs totals.
+    Pass ``again=True`` after post-fit repair to refresh previously recorded totals.
+    """
+    unheld = [
+        (name, spec)
+        for name, spec in _terms(designs)
+        if (blank := getattr(spec, "_blank", None)) is not None
+        and blank.n_rows
+        and not blank.fitted
+        and blank.held_by is None
+        and (blank.claims is not None or not again)
+    ]
+    if not unheld:
+        return
+    from superglm._frame import as_eager_frame
+
+    frame, fitted = as_eager_frame(X), np.asarray(mean(), dtype=np.float64)
+    for name, spec in unheld:
+        gap = blank_rows(spec, frame.column_labels(name))
+        seen, expected = (float(weight[gap] @ np.asarray(values)[gap]) for values in (y, fitted))
+        spec._blank = replace(spec._blank, claims=(seen, expected))
+
+
+def _listed(names: Iterable[Any]) -> str:
+    return ", ".join(repr(name) for name in names)
+
+
+def counted_rows(count: int, kind: str = "") -> str:
+    """Return ``count`` with its noun, such as ``"1 blank row"`` or ``"12 rows"``."""
+    return f"{count} {kind}row{'' if count == 1 else 's'}"
+
+
+def _counted(counts: Mapping[Any, int]) -> str:
+    return ", ".join(f"{name!r} ({counted_rows(count)})" for name, count in counts.items())

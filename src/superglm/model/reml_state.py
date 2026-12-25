@@ -31,7 +31,8 @@ def update_reml_r_inv(model, reml_groups, lambdas) -> None:
             for fg in fgroups:
                 fg_idx = next(i for i, gg in enumerate(model._groups) if gg.name == fg.name)
                 fg_gm = model._dm.group_matrices[fg_idx]
-                if isinstance(fg_gm, _SSP_LIKE):
+                # Ordered free-level columns carry no SSP reparametrisation regardless of storage.
+                if isinstance(fg_gm, _SSP_LIKE) and fg.subgroup_type != "special":
                     r_inv_parts.append(fg_gm.R_inv)
             if r_inv_parts:
                 spec.set_reparametrisation(

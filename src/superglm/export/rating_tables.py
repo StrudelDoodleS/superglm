@@ -13,12 +13,22 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._row_arrays import as_numbers
 from superglm.export._ppform import extract_ppform
 from superglm.export.summary import SummaryExportPayload, build_summary_export_payload
 from superglm.features._spline_runtime import on_table, period_of
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import _fmt, rules_of
 from superglm.features.interaction import NumericCategorical, SplineCategorical, SplineNumeric
+from superglm.features.missing import (
+    LEVEL,
+    NUMBER_KINDS,
+    labelled,
+    paired,
+    reads_average,
+    require_value,
+    valued,
+)
 from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
@@ -26,7 +36,7 @@ from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
 from superglm.inference._ordered_reference import ordered_reference_intercept
 from superglm.inference._term_helpers import _VALID_CENTERING
-from superglm.inference._term_types import TermInference
+from superglm.inference._term_types import TermInference, blank_note
 from superglm.links import is_multiplicative
 from superglm.offset_input import offset_frame
 
@@ -119,6 +129,10 @@ def per_unit_note(number, centre: float = 0.0, per: float = 1.0) -> str:
     return f"factor = Relativity ^ {power}"
 
 
+# Leading words of ``one_turn_note``, used by Excel export to detect closed-curve notes.
+ONE_TURN = "Closed curve"
+
+
 def one_turn_note(curves: Mapping[str, Any], x: NDArray | None = None) -> str | None:
     """Return the table note for closed columns in ``curves``, or None if none has a period.
 
@@ -145,7 +159,7 @@ def one_turn_note(curves: Mapping[str, Any], x: NDArray | None = None) -> str | 
             "(use continuous_kind='ppform' for the full curve)"
             for start, end in zip(seen[wide], after[wide], strict=True)
         ]
-    return f"Closed curve: {'; '.join(said)}." if said else None
+    return f"{ONE_TURN}: {'; '.join(said)}." if said else None
 
 
 def _banded_note(model, frame: EagerFrame, name: str, n_bins: int) -> str | None:
@@ -156,6 +170,7 @@ def _banded_note(model, frame: EagerFrame, name: str, n_bins: int) -> str | None
     if getattr(spec, "period", None) is None:
         return None
     x = on_table(spec, frame.column_array(name, dtype=np.float64))
+    x = x[valued(spec, x)]
     each = stretch_ends(model, name, x, n_bins).edges is not None
     return one_turn_note({name: spec}, None if each else x)
 
@@ -669,20 +684,19 @@ def _require_ppform_exportable(
 
 
 def _weights_by_level(
-    X: EagerFrame,
-    name: str,
+    values: NDArray,
     levels: list[str],
     sample_weight: NDArray | None,
 ) -> np.ndarray:
     weights = (
-        np.ones(len(X), dtype=np.float64)
+        np.ones(len(values), dtype=np.float64)
         if sample_weight is None
         else np.asarray(sample_weight, dtype=np.float64)
     )
     grouped = (
         pd.DataFrame(
             {
-                "level": pd.Series(X.column_array(name)).astype(str),
+                "level": pd.Series(values).astype(str),
                 "weight": weights,
             }
         )
@@ -743,9 +757,12 @@ def _categorical_block(
         if centering == "mean":  # Mean over estimated levels, counting each group once.
             every = dict(zip(keys, log_relativity, strict=True))
             out = {key for key, flag in zip(keys, flags, strict=True) if flag}
+            # Exclude averaged ``(missing)`` from the mean centre (``missing.centred_on``).
+            out |= {LEVEL} if reads_average(spec) else set()
             own = [value for key, value in every.items() if key not in out]
             shift = float(np.mean(own or list(every.values())))
         relativity = np.exp(log_relativity - shift)
+    labels = labelled(spec, X.column_array(name))
     return RatingTableBlock(
         name=name,
         kind="categorical",
@@ -753,7 +770,7 @@ def _categorical_block(
             {
                 name: levels,
                 "Relativity": relativity,
-                "Weight": _weights_by_level(X, name, levels, sample_weight),
+                "Weight": _weights_by_level(labels, levels, sample_weight),
             }
         ),
         centering_shift=shift,
@@ -765,7 +782,10 @@ def _scale_of(model, number: str, frame: EagerFrame, sample_weight: NDArray | No
     from superglm.diagnostics.discretize import _validated_discretization_weights
 
     _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
-    return number_scale(frame.column_array(number, dtype=np.float64), geometry_weight)
+    z = frame.column_array(number, dtype=np.float64)
+    rows = valued(model._specs[number], z)
+    require_value(number, geometry_weight[rows])
+    return number_scale(z[rows], geometry_weight[rows])
 
 
 def _at_average_numbers(
@@ -832,6 +852,53 @@ def _numeric_block(model: SuperGLM, name: str, centering: str) -> RatingTableBlo
         centering_shift=float(ti.centering_shift),
         note=per_unit_note(name),
     )
+
+
+def _joined(*notes: str | None) -> str | None:
+    """Join non-empty block notes with a full stop after each note except the last."""
+    said = [note for note in notes if note]
+    return " ".join([*(f"{note.removesuffix('.')}." for note in said[:-1]), *said[-1:]]) or None
+
+
+def with_blanks(
+    block: RatingTableBlock, spec: Any, value: float, column: NDArray, weights: NDArray
+) -> RatingTableBlock:
+    """Attach a ``"(missing)"`` row (on numeric terms) and any holder note to ``block``."""
+    held = blank_note(spec) if spec._blank.held_by is not None else None
+    if spec._term_kind not in NUMBER_KINDS:
+        return replace(block, note=_joined(block.note, held))
+    key, *factors = block.table.columns
+    with np.errstate(over="ignore", under="ignore"):
+        known = {"Relativity": np.exp(value), "Log relativity": value}
+    known["Weight"] = np.sum(weights[np.isnan(as_numbers(column))])
+    known |= dict(zip(_PPFORM_COLUMNS, (value, *_PPFORM_TAIL_COEFFICIENTS), strict=True))
+    row = pd.DataFrame([[LEVEL, *(known[name] for name in factors)]], columns=block.table.columns)
+    return replace(
+        block,
+        table=pd.concat([block.table.astype({key: object}), row], ignore_index=True),
+        note=_joined(block.note, held, f"{LEVEL}: for blank values, read Relativity directly"),
+    )
+
+
+def with_blank_cells(
+    block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any]
+) -> InteractionTableBlock:
+    """Add 1.0 ``"(missing)"`` row/column entries and numeric-blank notes to an interaction block."""
+    one, two = (specs.get(name) for name in ispec.parent_names)
+    table, note = block.table, block.note
+    if block.per is not None:
+        if by_factor := isinstance(ispec, NumericCategorical):
+            one, two = two, one
+        if (blank := getattr(two, "_blank", None)) is not None:
+            at = _fmt(blank.row[0] if by_factor else block.centre)
+            note = _joined(note, f"Blank numeric values in this pair are read as {at}")
+        two = None
+    if getattr(two, "_blank", None) is not None and LEVEL not in table.columns:
+        table = table.assign(**{LEVEL: 1.0})
+    if getattr(one, "_blank", None) is not None and LEVEL not in set(table.iloc[:, 0]):
+        row = pd.DataFrame([[LEVEL, *np.ones(table.shape[1] - 1)]], columns=table.columns)
+        table = pd.concat([table.astype({table.columns[0]: object}), row], ignore_index=True)
+    return replace(block, table=table, note=note)
 
 
 def _fit_used_offset(model: SuperGLM) -> bool:
@@ -1747,11 +1814,13 @@ def _spline_categorical_block(
             )
         _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
         x = on_table(model._specs.get(parent1), frame.column_array(parent1, dtype=np.float64))
+        rows = paired(ispec, x)
+        x = x[rows]
         edges, log_deviation = spline_categorical_bins(
             ispec,
             _interaction_beta(model, name),
             x,
-            geometry_weight,
+            geometry_weight[rows],
             n_bins,
             bin_strategy,
             stretch_ends(model, parent1, x, n_bins),
@@ -1863,7 +1932,10 @@ def _interaction_blocks(
                 name=name, table=table, kind="cells", note=separated_block_note(model, name, marked)
             )
         )
-    return blocks
+    return [
+        with_blank_cells(block, model._interaction_specs[block.name], model._specs)
+        for block in blocks
+    ]
 
 
 def _row_key_header(parent: str, levels) -> str:
@@ -2478,14 +2550,10 @@ def build_rating_table_payload(
             # ``centering="mean"`` the shift is that call's grid mean; a
             # constant computed here, on a differently sized grid, would be
             # the wrong constant for the curve the block emits.
+            values = on_table(spec, frame.column_array(name, dtype=np.float64))
+            rows = valued(spec, values)
             main_effects.append(
-                _continuous_ppform_block(
-                    model,
-                    name,
-                    centering,
-                    export_weights,
-                    on_table(spec, np.asarray(frame.column_array(name), dtype=np.float64)),
-                )
+                _continuous_ppform_block(model, name, centering, export_weights[rows], values[rows])
             )
         elif selected is not None and name in selected.tables:
             # Through the same term the exact blocks read their shift from,
@@ -2510,6 +2578,13 @@ def build_rating_table_payload(
             )
         elif isinstance(spec, Numeric):
             main_effects.append(_numeric_block(model, name, centering))
+        if getattr(spec, "_blank", None) is not None:
+            block, missing = main_effects[-1], _main_effect_inference(model, name, "native").missing
+            assert missing is not None
+            value = missing.log_relativity - block.centering_shift
+            main_effects[-1] = with_blanks(
+                block, spec, value, frame.column_array(name), export_weights
+            )
 
     if export_offset is not None:
         if offset_source is None:

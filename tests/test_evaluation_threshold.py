@@ -2070,7 +2070,7 @@ def test_an_outcome_below_a_laws_support_is_refused_in_words_on_every_law_route(
         with pytest.raises(ValueError, match=refusal):
             sg.crps_by_threshold(model, X, y)
         for which in ("crps", "log"):
-            with pytest.raises(ValueError, match=refusal):
+            with pytest.raises(ValueError, match=refusal.replace("^", "^model a: ")):
                 sg.compare(model, anchor if name in lss else model, X, y, which=which)
     gaussian = glm["Gaussian"]
     negative = np.array([-5.0, -120.0, 3.0, 0.0])

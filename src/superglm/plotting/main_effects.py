@@ -40,9 +40,13 @@ from superglm.plotting.common import (
     _make_effect_axes,
     _ordered_level_spacing,
     _style_matplotlib_axis,
+    blank_name,
+    blank_place,
     change_point_marks,
+    mark_blank,
     parted_at_jumps,
     piecewise_display_term,
+    value_range,
 )
 from superglm.plotting.group_display import (
     GroupedTermDisplay,
@@ -78,6 +82,37 @@ def _mark_change_points(ax, ti: TermInference | ParameterTermEffect, levels=None
             label="Fits about as well",
             zorder=6,
         )
+
+
+def _mark_blank(ax, ti: TermInference, interval: str | None, place: float) -> None:
+    """Draw the blank-row marker and interval at ``place`` after the main curve is plotted."""
+    level = ti.missing
+    if level is None or level.relativity is None:
+        return
+    ends = (None, None) if interval is None else (level.ci_lower, level.ci_upper)
+    mark = mark_blank(ti.name, level, ax.dataLim.intervaly, level.relativity, *ends)
+    if np.any(mark.arms):
+        ax.errorbar(
+            [place],
+            [mark.at],
+            yerr=mark.arms,
+            fmt="none",
+            ecolor=_SPECIAL_COLOR,
+            capsize=3,
+            zorder=5,
+        )
+    ax.plot(
+        [place],
+        [mark.at],
+        color=_SPECIAL_COLOR,
+        linestyle="None",
+        marker=mark.shape[0],
+        markersize=5,
+        clip_on=False,
+        label=mark.name,
+        zorder=6,
+    )
+    ax.set_ylim(mark.axis)
 
 
 def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool):
@@ -167,6 +202,10 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
         )
 
     _mark_change_points(ax, ti)
+    if ti.missing is not None:  # Draw blank level past the upper axis limit behind a dotted line.
+        place, line = blank_place(x)
+        ax.axvline(line, linestyle=":", linewidth=_REF_LW, color=_REF_COLOR, zorder=1)
+        _mark_blank(ax, ti, interval, place)
     _style_matplotlib_axis(ax, title=ti.name)
 
 
@@ -254,6 +293,9 @@ def _plot_numeric_panel_continuous(
 
     # Flat relativity line
     ax.plot(x, np.full_like(x, rel), color=_LINE_COLOR, linewidth=_LINE_WIDTH, label="Relativity")
+    if ti.missing is not None:  # Whole factor against 0: show in legend rather than per-unit axis.
+        value = ti.missing.relativity
+        ax.plot([], [], " ", label=blank_name(ti.name, ti.missing, value, "against a value of 0"))
 
     ax.set_ylabel("Relativity")
     _style_matplotlib_axis(ax, title=ti.name)
@@ -344,7 +386,7 @@ def plot_term(
         needs_strip = has_density and ti.name in frame.columns
         if frame is not None and ti.name in frame.columns:
             x_vals = frame.column_array(ti.name, dtype=np.float64)
-            x_grid = np.linspace(x_vals.min(), x_vals.max(), 200)
+            x_grid = np.linspace(*value_range(x_vals), 200)
         else:
             x_grid = np.linspace(0.0, 1.0, 200)
 
@@ -506,10 +548,12 @@ def _plot_ordered_spline_panel(
             zorder=4,
         )
 
-    # Per-level dots with error bars — ordered and free levels drawn separately
+    # Per-level dots with error bars — ordered and free levels drawn separately;
+    # any trailing blank-row level is drawn by ``_mark_blank``.
+    free = is_special & (ti.missing is None or np.arange(n_levels) < n_levels - 1)
     marker_specs = (
         ("Relativity", ~is_special, "o", _LINE_COLOR),
-        ("Free levels", is_special, "D", _SPECIAL_COLOR),
+        ("Free levels", free, "D", _SPECIAL_COLOR),
     )
     if interval is not None and ti.ci_lower is not None:
         ci_lo = np.asarray(ti.ci_lower)
@@ -545,6 +589,7 @@ def _plot_ordered_spline_panel(
                 label=label,
             )
 
+    _mark_blank(ax, ti, interval, float(x_pos[-1]))
     if is_special.any() and (~is_special).any():
         divider = 0.5 * (float(x_pos[~is_special].max()) + float(x_pos[is_special].min()))
         ax.axvline(divider, linestyle=":", linewidth=_REF_LW, color=_REF_COLOR, zorder=1)
@@ -609,6 +654,9 @@ def _plot_categorical_panel_vertical(
         )
     else:
         ax.scatter(x_pos, rel, color=_LINE_COLOR, s=25, zorder=5, label="Relativity")
+    if ti.missing is not None and ti.missing.held_by is not None:
+        # Categorical blanks plot with the other levels; add a legend entry naming the holder.
+        ax.plot([], [], " ", label=blank_name(ti.name, ti.missing))
 
     ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=_REF_LW, zorder=0)
     _set_level_ticks(ax if ax_support is None else ax_support, levels, x_pos)
@@ -781,7 +829,7 @@ def plot_relativities(
         elif display_ti.kind == "numeric":
             if X is not None and display_ti.name in X.columns:
                 x_vals = X.column_array(display_ti.name, dtype=np.float64)
-                x_grid = np.linspace(x_vals.min(), x_vals.max(), 200)
+                x_grid = np.linspace(*value_range(x_vals), 200)
             else:
                 x_grid = np.linspace(0.0, 1.0, 200)
             _plot_numeric_panel_continuous(ax, display_ti, interval, x_grid)

@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.layout import StackedLayout
-from superglm.distributional.predictor import CompiledPredictor
+from superglm.distributional.predictor import CompiledPredictor, designs_of
 from superglm.features.categorical import (
     _UNSEEN_ROUTING_QUIET,
     Categorical,
@@ -29,6 +29,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     TensorInteraction,
 )
+from superglm.features.missing import naming_blanks, reads_average, takes_blanks
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -555,18 +556,21 @@ def check_numbers(
     names the offending column before a spline or curve could clamp an infinite
     value to its boundary. ``predictors`` yields ``(features, interactions)``
     pairs; label-based terms and user-defined term classes validate their own
-    columns.
+    columns. ``NaN`` passes when the column's first reader opts in; any other
+    reader that does not opts out when scored.
     """
-    names: list[str] = []
+    terms: dict[str, Any] = {}
     for features, interactions in predictors:
-        names += [name for name, spec in features.items() if type(spec) in ROW_INDEPENDENT_TERMS]
-        names += [
-            spec.variable
+        read = [(name, s) for name, s in features.items() if type(s) in ROW_INDEPENDENT_TERMS]
+        read += [
+            (spec.variable, spec)
             for spec in interactions.values()
             if type(spec) is FactorSmooth
             and not isinstance(features.get(spec.variable), OrderedCategorical)
         ]
-    for name in dict.fromkeys(names):
+        for name, spec in read:
+            terms.setdefault(name, spec)
+    for name, spec in terms.items():
         if name in frame._finite_columns:
             continue
         values = frame.column_array(name)
@@ -574,7 +578,7 @@ def check_numbers(
             # Lazy import so scoring numeric-dtype finite rows does not import ``superglm.model``.
             from superglm.model.input_validation import validate_x_columns
 
-            validate_x_columns(frame, [name], numbers=True)
+            validate_x_columns(frame, [name], terms={name: spec}, numbers=True)
         frame._finite_columns.add(name)
 
 
@@ -582,7 +586,8 @@ def require_columns(frame: EagerFrame, predictors: Sequence[CompiledPredictor]) 
     """Return required column names after checking that none is missing and numeric columns are finite."""
     names = _required_columns(predictors)
     frame.require_columns(names)
-    check_numbers(frame, ((p.compiled.specs, p.compiled.interaction_specs) for p in predictors))
+    with naming_blanks(frame, designs_of(predictors)):
+        check_numbers(frame, ((p.compiled.specs, p.compiled.interaction_specs) for p in predictors))
     return names
 
 
@@ -616,14 +621,15 @@ def label_columns(
     standard errors after the point predictions, reads the columns back, and a quiet entry
     never stands in for a call that is to warn. The key holds each level's type beside its value:
     ``False == 0``, yet pandas matches a bool only against bool levels, so equal universes of
-    different types code a column differently.
+    different types code a column differently. The key also records whether the
+    term opts in to blanks so a non-opting term still refuses them.
     """
     found: dict[tuple[str, str], NDArray[np.intp]] = {}
     memo = frame._label_columns
     for predictor in predictors:
         for name in predictor.compiled.feature_order:
             spec = predictor.compiled.specs[name]
-            if type(spec) is Categorical:
+            if type(spec) is Categorical and not reads_average(spec):
                 grouping = spec._grouping
                 key: tuple = (
                     name,
@@ -632,6 +638,7 @@ def label_columns(
                     tuple(spec._levels),
                     tuple(map(type, spec._levels)),
                     tuple(spec._non_base),
+                    takes_blanks(spec),
                     None if grouping is None else tuple(grouping.original_to_group.items()),
                 )
             elif type(spec) is RandomEffect:
@@ -817,15 +824,17 @@ class DesignReader:
     columns: Mapping[Any, NDArray]
     labels: Mapping[tuple[str, str], NDArray]
     folded: Mapping[tuple[str, str], Sequence[NDArray[np.float64]]]
+    frame: EagerFrame  # Retained only to report blank column names on validation errors.
     n_rows: int
 
     def __call__(self, rows: slice) -> dict[str, DesignRows]:
-        return {
-            state.name: _predictor_rows(
-                predictor, state, self.columns, self.labels, self.folded, rows
-            )
-            for predictor, state in zip(self.predictors, self.states, strict=True)
-        }
+        with naming_blanks(self.frame, designs_of(self.predictors)):
+            return {
+                state.name: _predictor_rows(
+                    predictor, state, self.columns, self.labels, self.folded, rows
+                )
+                for predictor, state in zip(self.predictors, self.states, strict=True)
+            }
 
     def of(self, names: Collection[str]) -> DesignReader:
         """Return a reader restricted to the predictors in ``names``."""
@@ -863,12 +872,15 @@ def read_design(
     """
     frame = as_eager_frame(X)
     names = require_columns(frame, predictors)
+    with naming_blanks(frame, designs_of(predictors)):
+        labels = label_columns(frame, predictors, quiet=True)
     return DesignReader(
         predictors=tuple(predictors),
         states=tuple(states),
         columns={name: frame.column_array(name) for name in names},
-        labels=label_columns(frame, predictors, quiet=True),
+        labels=labels,
         folded=_group_term_constants(predictors),
+        frame=frame,
         n_rows=len(frame),
     )
 

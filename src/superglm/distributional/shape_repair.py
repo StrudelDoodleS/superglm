@@ -41,6 +41,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.results.shape import ShapeRepairRecord
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.features.constraint import rules_of
+from superglm.features.missing import record_claims
 from superglm.links import _is_shifted_log_link
 
 REPAIR_NEEDS_THE_ROWS = (
@@ -1259,6 +1260,7 @@ def repaired_model(
         shape_slack_tolerance,
         shape_sum_tolerance,
     )
+    from superglm.distributional.predictor import designs_of
     from superglm.distributional.revision import NO_TRAINING_FRAME, _rows_of_the_fit, revised_model
     from superglm.model.shape_ops import (
         _curve_spec,
@@ -1455,6 +1457,15 @@ def repaired_model(
                     + float(coefficients[index] - before_settling[index]),
                 )
     revised = revised_model(fitted, coefficients, (), frame, repairs=records)
+    if (kept := revised.fit_state.retained_rows) is not None:
+        record_claims(
+            designs_of(fitted.compiled_predictors),
+            frame,
+            kept.response,
+            kept.likelihood_weights.values,
+            lambda: fitted.family.default_prediction(kept.fitted_parameters),
+            again=True,
+        )
     for message in flat:
         warnings.warn(message, RuntimeWarning, stacklevel=3)
     return revised

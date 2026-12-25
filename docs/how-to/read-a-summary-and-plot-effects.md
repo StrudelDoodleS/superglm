@@ -27,6 +27,8 @@ m = model.metrics(df, y, sample_weight=exposure)
 print(m.summary(level_display="grouped"))
 ```
 
+On a term that opted in to blank values with `missing="level"`, `summary()` prints a `term[(missing)]` row with its standard error (in `SuperLSS.summary()`, a plain `Categorical` keeps `(missing)` among its levels and puts any note on the factor's row). `SuperGLM.summary()` flags low credibility only when blank rows are fewer than 20 and weigh less than 20 average rows; `SuperLSS.summary()` adds no such flag. On a linear `Numeric` slope, the printed row is measured against `0` and omits z, p-value and stars (in `SuperLSS`, statistic, rank and p-value), while the footer note gives the ratio against the column's average value with its interval. Footer notes also report when no row was blank with positive weight at fit time, when another term holds the level (naming differing row counts if any), when blank rows read the term's average (with observed against expected totals, refreshed after `apply_shape_postfit`, on the first parameter only in `SuperLSS`), a blank level sitting on its relativity cap, a blank interval wholly below every value the term gives its other rows (or zero events seen where many were expected), or an undetermined standard error with its remedy (see [Rate policies with a blank value](rate-blank-values.md)).
+
 The summary does not check whether a curve has enough functions; call
 `model.curve_check()` to see which curves miss a pattern their rows leave and
 what to type — see [Check the size of a curve](check-the-size-of-a-curve.md).
@@ -80,6 +82,8 @@ geometric mean of relativities is 1, pass `centering="mean"` explicitly:
 ```python
 ti = model.term_inference("DrivAge", centering="mean")
 ```
+
+On an opted-in term, `ti.missing` (and `SuperLSS.term_inference(parameter, term).missing`) returns a `superglm.MissingLevel` carrying `log_relativity`, `relativity`, `se_log_relativity`, `ci_lower`, `ci_upper`, `fitted`, `n_rows`, and `held_by`. `ti.missing` is `None` when the term did not opt in, or when a categorical grouping folds blanks into another group; `held_by` is `None` when no other term holds the level. On a linear `Numeric` slope, `log_relativity`, `relativity`, `ci_lower` and `ci_upper` are measured against a value of `0`, while `average`, `log_against_average` and `se_against_average` compare against the column's average on the log scale (the summary footer note prints that ratio with its interval). On numeric terms that opted in, `relativities()` appends the blank row last with `x` as `NaN` (see [Rate policies with a blank value](rate-blank-values.md)).
 
 ### Closed curves (`period=`)
 
@@ -176,6 +180,8 @@ model.plot("value:year", X=df, sample_weight=exposure)
 `engine="matplotlib"` is the chart/export path. `engine="plotly"` is the multi-term main-effect explorer path and requires at least two main effects (or `terms=None`).
 
 Options: `ci` (`"pointwise"`, `"simultaneous"`, `"both"`, `None`, `False`), `show_knots`, `show_density`, `title`, `subtitle`, `engine`.
+
+For terms that opt in to blank values, both `matplotlib` and `plotly` (in `SuperGLM` and `SuperLSS`) draw a numeric term's blank level past the upper end of the axis behind a dotted divider, and draw a factor's or ordered term's `(missing)` with its other levels. The vertical axis expands to include the marker and its interval while the curve keeps at least half the height (or expands freely beside a flat curve), clipping wider intervals and placing out-of-range values at the axis edge with their value in the legend. On a `Numeric` slope, `SuperGLM` reports the blank's whole factor in the legend (`against a value of 0`), while `SuperLSS` draws both the line and the blank marker against the column's median; where another term holds the level, the legend names it. Model-comparison plots include `(missing)` on factors and ordered terms and draw numeric curves over non-blank values alone (see [Rate policies with a blank value](rate-blank-values.md)).
 
 ## Plot data export
 

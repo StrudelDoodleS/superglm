@@ -18,12 +18,19 @@ from typing import Any
 import numpy as np
 
 from superglm._utils import bin_rows, score_bins
+from superglm.features.missing import LEVEL
 from superglm.plotting.common import (
     _CHANGE_POINT_COLOR,
     actual_expected_bars,
     band_outline,
+    blank_name,
+    blank_place,
     change_point_marks,
+    drawn_blank,
+    link_interval,
+    mark_blank,
     parted_at_jumps,
+    value_range,
 )
 from superglm.plotting.editor_style import (
     BODY_PT,
@@ -1259,6 +1266,7 @@ def _effect_traces(
                 **cell,
             )
         _change_point_traces(fig, effect, domain, cell)
+        _blank_trace(fig, effect, cell)
         return
 
     fig.add_trace(
@@ -1303,6 +1311,43 @@ def _effect_traces(
         **cell,
     )
     _change_point_traces(fig, effect, None, cell)
+    _blank_trace(fig, effect, cell)
+
+
+def _blank_trace(fig: go.Figure, effect: Any, cell: dict[str, Any]) -> None:
+    """Add a continuous term's blank-row trace past the axis end, or a factor's holder legend."""
+    level = drawn_blank(effect)
+    if level is None or (effect.x is None and level.held_by is None):
+        return
+    marker = dict(size=9, color=CHART["point_selected"]["face"])
+    if effect.x is None:
+        name = blank_name(effect.term, level)
+        fig.add_trace(
+            go.Scatter(x=[None], y=[None], mode="markers", marker=marker, name=name), **cell
+        )
+        return
+    drawn = [effect.lower, effect.upper, effect.lower_simultaneous, effect.upper_simultaneous]
+    drawn = value_range(np.concatenate([effect.effect, *(b for b in drawn if b is not None)]))
+    value, whisker = level.log_relativity, None
+    mark = mark_blank(effect.term, level, drawn, value, *link_interval(level, effect.alpha))
+    text = f"{effect.term} {LEVEL}<br>{effect.parameter} effect {value:.4f}"
+    if level.se_log_relativity is not None:
+        text += f"<br>se {level.se_log_relativity:.4f}"
+        whisker = _whisker(*reversed(mark.arms))
+    fig.update_yaxes(range=mark.axis, **cell)
+    fig.add_trace(
+        go.Scatter(
+            x=[blank_place(effect.x)[0]],
+            y=[mark.at],
+            mode="markers",
+            marker=dict(marker, symbol=mark.shape[1]),
+            error_y=whisker,
+            cliponaxis=False,
+            name=mark.name,
+            hovertemplate=text + "<extra></extra>",
+        ),
+        **cell,
+    )
 
 
 def _change_point_traces(

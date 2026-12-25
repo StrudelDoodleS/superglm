@@ -21,8 +21,9 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
+from superglm._row_arrays import as_numbers
 from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_config import (
     PERIODIC_N_KNOTS,
@@ -31,6 +32,7 @@ from superglm.features._spline_config import (
 )
 from superglm.features._spline_runtime import circle, on_axis, period_of, read_elsewhere, turned
 from superglm.features.categorical import (
+    _codes_against,
     _grouping_labels,
     _validate_categorical_levels,
     _validate_missing_only,
@@ -42,6 +44,18 @@ from superglm.features.constraint import (
     rules_of,
 )
 from superglm.features.given_curve import cap_shifts
+from superglm.features.missing import (
+    LEVEL,
+    Blank,
+    covering_blanks,
+    has_level,
+    labelled,
+    option_text,
+    own_columns,
+    set_option,
+    shares,
+    takes_blanks,
+)
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.types import GroupInfo, LinearConstraintSet
@@ -381,6 +395,14 @@ class OrderedCategorical:
         sparse bands better than free levels do. A label listed here is
         removed from ``order``/``values`` if also present there, and never
         receives a numeric position on the smooth's axis.
+    missing : {"error", "level", "average"}, default "error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them at fit and predict
+        time (literal ``"(missing)"`` is treated as an ordinary label unless
+        undeclared). ``"level"`` gives blank rows and any literal ``"(missing)"``
+        a free unpenalised level ``"(missing)"`` off the ordered curve.
+        ``"average"`` gives them no level and reads the term's average over
+        non-blank rows.
 
     Examples
     --------
@@ -407,6 +429,9 @@ class OrderedCategorical:
     _term_kind = "ordered"
     # The log relativities its cap is against, read at each fit (``given_curve.read_given``).
     _given: dict | None = None
+    # Blank-value policy and the last fit's blank-row state (``features.missing``).
+    missing: Literal["error", "level", "average"] = "error"
+    _blank: Blank | None = None
 
     @property
     def _build_weight(self) -> str:
@@ -448,8 +473,17 @@ class OrderedCategorical:
         base: Literal["most_exposed", "first"] | str = "most_exposed",
         grouping: Any = None,
         specials: list[str] | None = None,
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
         from superglm.features.spline import Spline, _SplineBase
+
+        set_option(self, missing)
+        # ``(missing)`` is always the blank rows' own level, never an ordered band or special.
+        blank = {LEVEL} if takes_blanks(self) else set()
+        if blank:
+            grouping = grouping and covering_blanks(grouping)
+            specials = [level for level in specials or () if str(level) != LEVEL]
 
         if values is not None and order is not None:
             raise ValueError("Specify exactly one of 'values' or 'order', not both.")
@@ -484,7 +518,7 @@ class OrderedCategorical:
         # How each special is reported: the label its domain spells it with, in
         # the same namespace as the smooth levels. Refined below.
         self._special_display: list[Any] = list(self._special_raw)
-        special_set = set(self._specials)
+        special_set = set(self._specials) | blank
         # A special declared as `9` must be admissible in both the raw and the
         # string form its mask matches on, or it is rejected as unseen.
         known_special_labels: set[Any] = set(special_set)
@@ -541,6 +575,11 @@ class OrderedCategorical:
         elif not isinstance(basis, _SplineBase | Piecewise | Polynomial):
             raise ValueError(
                 f"basis must be a Spline, Piecewise or Polynomial object, or None; got {basis!r}"
+            )
+        if takes_blanks(basis):
+            raise ValueError(
+                "Pass missing= on OrderedCategorical, not on its basis=: "
+                f"OrderedCategorical(..., basis=..., {option_text(basis)})."
             )
         if isinstance(basis, Piecewise) and basis.constraint_rules:
             raise ValueError(
@@ -624,6 +663,8 @@ class OrderedCategorical:
                 for text in (coerced, str(shown))
             },
         )
+        # Text labels may be grouped into ``(missing)`` alongside blanks.
+        grouped_specials |= blank
         self._original_level_to_value: dict[str, float] | None = None
         if grouping is not None:
             # Original level->value map for plot expansion, keyed by the
@@ -660,14 +701,14 @@ class OrderedCategorical:
                         "of the grouping."
                     )
             # Specials are exempt: a free level has no coordinate on the axis.
-            missing = [
+            unplaced = [
                 g
                 for g in grouping.grouped_levels
                 if g not in grouped_ltv and str(g) not in grouped_specials
             ]
-            if missing:
+            if unplaced:
                 raise ValueError(
-                    f"OrderedCategorical grouping produced level(s) {missing!r} with no "
+                    f"OrderedCategorical grouping produced level(s) {unplaced!r} with no "
                     f"numeric position; known levels are {sorted(by_text)}. The grouping "
                     "and the declaration disagree about how levels are named."
                 )
@@ -682,6 +723,7 @@ class OrderedCategorical:
         else:
             self._known_levels = set(self._smooth_levels) | known_special_labels
         self._ordered_levels = list(self._smooth_levels) + list(self._special_display)
+        self._ordered_levels += blank  # Groupings folding ``(missing)`` into a band failed above.
         self._n_levels = len(self._smooth_levels)
 
         # Piecewise/Polynomial bases evaluate on level positions 0..L-1, since
@@ -1026,6 +1068,20 @@ class OrderedCategorical:
             scale = np.ones_like(scale)
         return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
 
+    def _raw_rows(self, values: ArrayLike) -> NDArray:
+        """Evaluate the inner basis densely at ``values`` in raw coordinates.
+
+        Uses the inner extrapolation policy, clamping to the range under ``"error"``.
+        """
+        inner = cast(Any, self._basis_spline)  # ty: the knots are set per instance at the build
+        values = np.asarray(values, dtype=np.float64)
+        if self.basis_kind != "spline":
+            return inner.transform(values)
+        if inner.extrapolation == "error":
+            values = np.clip(values, inner._lo, inner._hi)
+        rows: Any = inner._basis_matrix(values)
+        return rows.toarray() if sp.issparse(rows) else np.asarray(rows, dtype=np.float64)
+
     def _level_differences(
         self, held: tuple[float, float] | None = None, curve: NDArray | None = None
     ) -> tuple[NDArray, NDArray]:
@@ -1041,14 +1097,11 @@ class OrderedCategorical:
         axis that is held past a range is scored there. ``curve`` gives the rows ``B``
         of another curve at the levels in order.
         """
-        inner = cast(Any, self._basis_spline)  # ty: the knots are set per instance at the build
         levels = sorted(self._smooth_levels, key=self._level_to_value.__getitem__)
         own = np.array([self._level_to_value[level] for level in levels], dtype=np.float64)
-        values = own if held is None else np.clip(own, *held)
-        if inner.extrapolation == "error":
-            values = np.clip(values, inner._lo, inner._hi)
-        B: Any = inner._basis_matrix(values) if curve is None else curve
-        B = B.toarray() if sp.issparse(B) else np.asarray(B, dtype=np.float64)
+        B = curve
+        if B is None:
+            B = self._raw_rows(own if held is None else np.clip(own, *held))
         blocks: list[NDArray] = []
         bounds: list[NDArray] = []
         for rule in self._level_rules:
@@ -1083,13 +1136,11 @@ class OrderedCategorical:
         so engines must resolve it through the wrapper as ``transform`` does.
         ``specials=`` rows have no coordinate and are absent from the first
         return value; the mask lets a caller drop the same rows from per-row
-        weights.
+        weights. Blank rows (``"(missing)"``) are omitted in the same way.
         """
-        labels = self._resolved_labels(x)
-        if not self.has_specials:
-            return self._map_to_numeric(labels), np.ones(len(labels), dtype=bool)
-        ordered_mask = np.asarray(~self._special_mask(labels).any(axis=1), dtype=bool)
-        return self._map_to_numeric(labels[ordered_mask]), ordered_mask
+        axis = self._map_to_numeric(self._resolved_labels(x))
+        on_axis = ~np.isnan(axis)
+        return axis[on_axis], on_axis
 
     def _build_monotone_constraints_raw(self) -> LinearConstraintSet:
         """Forward the inner spline's raw monotone geometry to the builder.
@@ -1125,12 +1176,17 @@ class OrderedCategorical:
         )
 
     def __repr__(self) -> str:
-        n = self._n_levels
+        n, blanks = self._n_levels, option_text(self, ", ")
         if self._spline is not None:
-            return f"OrderedCategorical(basis={self._spline!r}, {n} levels)"
+            return f"OrderedCategorical(basis={self._spline!r}, {n} levels{blanks})"
         # Reachable only by a pre-0.24 step-mode pickle; repr must not raise,
         # since it is exactly what someone debugging such a pickle prints.
         return f"OrderedCategorical(basis={self.basis!r}, {n} levels)"
+
+    @property
+    def _free_levels(self) -> list:
+        """Return levels fitted off the curve: declared specials followed by ``"(missing)"``."""
+        return self._ordered_levels[len(self._smooth_levels) :]
 
     @property
     def has_specials(self) -> bool:
@@ -1537,7 +1593,7 @@ class OrderedCategorical:
         if self._grouping is not None:
             declared = list(self._grouping.all_original_levels) + declared
         match = _declared_matcher(declared)
-        return np.array([match(value) for value in x], dtype=object)
+        return np.array([match(value) for value in labelled(self, x)], dtype=object)
 
     def build(
         self,
@@ -1750,6 +1806,30 @@ class OrderedCategorical:
         )
         return [spline_info, special_info]
 
+    def _shares(
+        self, x: NDArray, weight: NDArray | None, informative: Sequence[NDArray[np.bool_]]
+    ) -> NDArray[np.float64]:
+        """Return each non-blank level's weight share in ``x`` for blank-row averaging.
+
+        Ordered smooth levels are anchored by the curve, so only declared specials can separate.
+        """
+        places, distinct = pd.factorize(x)
+        labels = self._resolved_labels(np.asarray(distinct))
+        codes, n = _codes_against(labels, self._smooth_levels), len(self._ordered_levels) - 1
+        if self.has_specials:
+            free = self._special_mask(labels)
+            codes = np.where(free.any(axis=1), self._n_levels + free.argmax(axis=1), codes)
+        codes = codes[places]
+        counts = np.bincount(codes, weights=weight, minlength=n)
+        return shares(counts, codes, informative, held=np.arange(n) < self._n_levels)
+
+    def _average_columns(self) -> NDArray[np.float64]:
+        """Return the average design row read by blank rows across smooth and special columns."""
+        share = cast(Blank, self._blank).row
+        curve = self._raw_rows([self._level_to_value[level] for level in self._smooth_levels])
+        free = share[self._n_levels :][self._active_special_cols]
+        return np.append(share[: self._n_levels] @ curve, free)
+
     def _special_mask(self, x: NDArray) -> NDArray[np.bool_]:
         """(n, n_specials) boolean membership matrix, column j == self._specials[j].
 
@@ -1794,7 +1874,7 @@ class OrderedCategorical:
         width check is an equality, because the spline block alone is longer
         than ``n_special`` and would otherwise split silently.
         """
-        beta = np.asarray(beta, dtype=np.float64).ravel()
+        beta = own_columns(self, np.asarray(beta, dtype=np.float64).ravel())
         if not self.has_specials:
             return beta, np.empty(0, dtype=np.float64)
         n_special = self._n_special_cols
@@ -1858,6 +1938,17 @@ class OrderedCategorical:
     def transform(self, x: NDArray) -> NDArray:
         """Build design matrix for new data using learned parameters."""
         x = self._resolved_labels(x)
+        if self._blank is None:
+            return self._columns(x)
+        gap = x == LEVEL
+        columns = self._columns(np.where(gap, self._smooth_levels[0], x))
+        if gap.any():
+            levels = np.array(self._ordered_levels[:-1], dtype=object)
+            columns[gap] = self._blank.row @ self._columns(levels)
+        return np.column_stack([columns, gap]) if has_level(self) else columns
+
+    def _columns(self, x: NDArray) -> NDArray:
+        """Evaluate the design matrix on non-blank fitted labels, excluding the blank-level column."""
         if not self.has_specials:
             return self._basis_spline.transform(self._map_to_numeric(x))
         special_mask = self._special_mask(x)
@@ -1875,6 +1966,18 @@ class OrderedCategorical:
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
         """Score the fitted ordered-categorical contribution directly on new data."""
         x = self._resolved_labels(x)
+        if self._blank is None or not (gap := x == LEVEL).any():
+            return self._scored(x, beta)
+        out = np.full(len(x), self._at_a_blank(beta))
+        out[~gap] = self._scored(x[~gap], beta)
+        return out
+
+    def _at_a_blank(self, beta: NDArray) -> float:
+        """Return the linear-predictor contribution of a blank row."""
+        return float(self.transform(np.array([LEVEL], dtype=object))[0] @ np.asarray(beta).ravel())
+
+    def _scored(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
+        """Evaluate the linear-predictor contribution on non-blank fitted labels."""
         spline_beta, special_beta = self._split_beta(beta)
         if not self.has_specials:
             return self._basis_spline.score(self._map_to_numeric(x), spline_beta)
@@ -1939,11 +2042,13 @@ class OrderedCategorical:
         # in the rating table.
         special_effects = np.zeros(len(self._specials), dtype=np.float64)
         special_effects[self._active_special_cols] = np.asarray(special_beta, dtype=np.float64)
+        if self._blank is not None:
+            special_effects = np.append(special_effects, self._at_a_blank(beta))
         all_log_rels = np.concatenate([level_log_rels, special_effects - base_shift])
 
         raw["base_level"] = self._base_level
         raw["levels"] = all_levels
-        raw["special_levels"] = list(self._special_display)
+        raw["special_levels"] = self._free_levels
         raw["pinned_specials"] = list(getattr(self, "_pinned_specials", ()))
         # Keyed on the smooth levels only — a special never receives a coordinate
         # on the spline's axis.
@@ -1969,9 +2074,18 @@ def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:
     validation, and score mapping its own ``build``/``transform`` apply.
     A term carrying ``specials=`` cannot parent an interaction: a special is
     a free level with no position on the spline axis, so there is no single
-    marginal smooth to cross with.
+    marginal smooth to cross with. Categorical blanks resolve to their label
+    (giving cells or a curve when fitted, or 1.0 when averaged); linear numeric
+    blanks evaluate at their training average; smooth, polynomial and ordered
+    blanks stay ``NaN`` so the interaction contributes 1.0.
     """
     if not isinstance(spec, OrderedCategorical):
+        if takes_blanks(spec) and spec._term_kind == "categorical":
+            x = labelled(spec, x)
+        elif takes_blanks(spec):
+            x = as_numbers(x).ravel()
+            if spec._term_kind == "numeric":
+                x = np.where(np.isnan(x), spec._blank.row[0], x)
         return spec, on_axis(spec, x)
     if spec.has_specials:
         raise NotImplementedError(
@@ -2003,10 +2117,14 @@ def resolve_interaction_parent_of(ispec: Any, spec: Any, x: NDArray) -> tuple[An
     Identical to it except for ``FactorSmooth``, whose second parent is a
     grouping column read as labels: mapping it to level scores would re-key
     the term's levels, so a ``FactorSmooth`` takes both columns as the frame
-    carries them.
+    carries them. For ``SplineNumeric``, linear numeric blanks stay ``NaN`` so
+    the interaction contributes 1.0, matching the term's average.
     """
     from superglm.features.factor_smooth import FactorSmooth
+    from superglm.features.interaction import SplineNumeric
 
     if isinstance(ispec, FactorSmooth):
         return spec, x
+    if isinstance(ispec, SplineNumeric) and takes_blanks(spec) and spec._term_kind == "numeric":
+        return spec, as_numbers(x).ravel()
     return resolve_interaction_parent(spec, x)

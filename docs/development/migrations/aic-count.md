@@ -110,7 +110,10 @@ the stored AIC and `log(n)` per level above the stored BIC (section 2 below).
 
 - Both columns now report AIC and BIC changes when each term is dropped (previously `NaN`);
   positive values favour keeping the term, with other terms' smoothing and any estimated size or
-  power held fixed.
+  power held fixed. On a term with `missing="level"`, the blank-row level counts as one parameter
+  in AIC and BIC (just like a separate indicator column beside the term), while `missing="average"`
+  adds none; dropping the term in `term_drop_diagnostics()` or `drop1()` removes its blank-row
+  level too (see [Rate policies with a blank value](../../how-to/rate-blank-values.md)).
 - Do not trust `delta_aic` on overdispersed claim amounts: on freMTPL2's 26,383 amounts (Gamma,
   capped at 100,000), a factor whose 40 levels were dealt out at random reads `delta_aic = +109`
   beside `p = 0.93` and `delta_bic = -210`. `summary()` warns while the drop table does not; read

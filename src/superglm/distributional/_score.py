@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._group_matrix._group_matrix_core import ONE_HOT_CODE_TYPES, DenseGroupMatrix
+from superglm._group_matrix._group_matrix_discretized import SupportCompressedSSPGroupMatrix
 from superglm._group_matrix._group_matrix_range import group_row_range
 from superglm.distributional.layout import StackedLayout
 
@@ -23,6 +24,9 @@ def _group_limits(group, chunk_size, weights, with_intercept):
         # weighting. Count its support without expanding the categorical design.
         counts = np.bincount(group.codes, minlength=width + 1)[:width]
         return (counts == rows).astype(float), (counts > 0).astype(float)
+    if type(group) is SupportCompressedSSPGroupMatrix and weights is None:
+        table, _ = group.distinct_rows(np.ones(rows, dtype=bool))
+        return table.min(axis=0), table.max(axis=0)
     chunk_size = rows if chunk_size is None else chunk_size
 
     def blocks():

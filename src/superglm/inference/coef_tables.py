@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -16,10 +16,12 @@ from superglm._weight_units import coefficient_covariance, standard_errors
 from superglm.features._spline_runtime import closes
 from superglm.features._stretch import stretch_texts
 from superglm.features.constraint import declared_rules, held_with, rule_reach, rules_of
+from superglm.features.missing import BLOCK, LEVEL, averaged_codes
 from superglm.features.points import found_points, points_of
 from superglm.inference._metrics_design import MetricsDesign, factor_from_gram, weighted_moments
 from superglm.inference._term_covariance import (
     Determinacy,
+    blank_level,
     contrast_determined,
     feature_se_from_cov,
     function_determined,
@@ -264,6 +266,7 @@ def _error_reader(result: Any, known_scale: bool, is_sandwich: bool) -> Callable
 def _level_diagnostics(
     groups: list[GroupSlice],
     group_matrices: list | None,
+    specs: dict,
     sample_weights: NDArray | None,
     weight_semantics: str | None,
 ) -> dict[str, dict[int, tuple[int, float, bool]]]:
@@ -275,13 +278,17 @@ def _level_diagnostics(
     total_weight = float(np.sum(sample_weights))
     diagnostics = {}
     for gm, g in zip(group_matrices, groups):
-        if not isinstance(gm, CategoricalGroupMatrix):
+        K = g.size
+        if isinstance(gm, CategoricalGroupMatrix):
+            codes = gm.codes
+        elif (codes := averaged_codes(gm, specs.get(g.feature_name))) is None:
             continue
-        K = gm.n_levels
-        n_per = np.bincount(gm.codes, minlength=K + 1)[:K]
-        exp_per = np.bincount(gm.codes, weights=sample_weights, minlength=K + 1)[:K]
+        else:
+            codes = np.where(codes < 0, K, codes)
+        n_per = np.bincount(codes, minlength=K + 1)[:K]
+        exp_per = np.bincount(codes, weights=sample_weights, minlength=K + 1)[:K]
         exp_share = exp_per / max(total_weight, 1e-300)
-        thin = _thin_levels(gm.codes, K, sample_weights, weight_semantics)
+        thin = _thin_levels(codes, K, sample_weights, weight_semantics)
         diagnostics[g.name] = {
             i: (int(n_per[i]), float(exp_share[i]), bool(thin[i])) for i in range(K)
         }
@@ -413,12 +420,16 @@ class _CoefTable:
         )
         self.read_errors = _error_reader(result, self.known_scale, self.is_sandwich)
         self.active_by_name = {group.name: group for group in self.active_groups}
+        # Blank-row level column index by feature name for non-categorical terms.
+        self.blank_columns = {
+            g.feature_name: g.start for g in self.active_groups if g.subgroup_type == BLOCK
+        }
         self.errors = {g.name: self._group_errors(g) for g in self.groups}
         # The coefficients a separated level or cell moves (``separated_coefficients``,
         # the intercept last): each keeps its estimate, with its Wald fields blank.
         self.separated = separated_coefficients(self.groups, self.specs, self.interaction_specs)
         self.level_diag = _level_diagnostics(
-            self.groups, self.group_matrices, self.sample_weights, self.weight_semantics
+            self.groups, self.group_matrices, self.specs, self.sample_weights, self.weight_semantics
         )
         self.repaired = self.monotone_repairs or {}
         self._moments = self.precomputed_design_moments
@@ -442,6 +453,8 @@ class _CoefTable:
                 (method for kinds, method in producers if isinstance(spec, kinds)),
                 _CoefTable.default_rows,
             )
+            if g.subgroup_type == BLOCK:
+                produce = _CoefTable.blank_level_rows
             produced = produce(self, g, spec)
             self.mark_reach(g, produced)
             rows.extend(produced)
@@ -574,6 +587,10 @@ class _CoefTable:
                 dtype=np.float64,
             )
 
+        return self.determined_errors(read)
+
+    def determined_errors(self, read: Callable[..., NDArray]) -> NDArray:
+        """Compute standard errors via ``read(covariance, determines)``, blanking undetermined ones."""
         determines = (
             None if self.is_sandwich else Determinacy(self.estimable, self.contrast_estimable)
         )
@@ -591,7 +608,7 @@ class _CoefTable:
         contract), so the tail is dropped.
         """
         se_curve = self.feature_se(feature_name)
-        n_special = len(getattr(self.specs.get(feature_name), "_specials", ()) or ())
+        n_special = len(getattr(self.specs.get(feature_name), "_free_levels", ()))
         if n_special and len(se_curve) > n_special:
             se_curve = np.asarray(se_curve)[:-n_special]
         return float(np.min(se_curve)), float(np.max(se_curve))
@@ -663,6 +680,10 @@ class _CoefTable:
         edf, edf1 = self.influence_edf()
         rank = float(np.sum(edf1[columns]))
         design = R_a[:, columns]
+        if (at_blank := self.blank_columns.get(term_groups[0].feature_name)) is not None:
+            # Project out the blank-level indicator so the curve test uses non-blank rows only.
+            own = R_a[:, at_blank]
+            design = design - np.outer(own, own @ design) / (own @ own)
         residual_df = self.wood_residual_df(edf)
         try:
             return _GroupTest(
@@ -1154,7 +1175,8 @@ class _CoefTable:
         pinned_labels = set(raw.get("pinned_specials") or ())
         main_fit = "smooth" if inner_kind == "spline" else inner_kind
         rows = []
-        for i, level in enumerate(raw["levels"]):
+        # Trailing ``(missing)`` is reported separately by ``blank_level_rows``.
+        for i, level in enumerate(raw["levels"][: None if spec._blank is None else -1]):
             coef = float(raw["level_log_relativities"][level])
             se: float | None = (
                 float(se_levels[i]) if feature_active and i < len(se_levels) else None
@@ -1223,6 +1245,8 @@ class _CoefTable:
         for i, level in enumerate(spec._non_base):
             blank = self.moves(g.start + i)
             n_obs, exposure_share, thin = diag.get(i, (None, None, False))
+            if level == LEVEL and spec._blank is not None:
+                n_obs = spec._blank.n_rows
             # a blank row's interval is not shown, so no note about it is either
             thin = thin and not blank
             rows.append(
@@ -1243,6 +1267,41 @@ class _CoefTable:
             )
         return rows
 
+    def blank_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
+        """Build the summary coefficient row for a term's fitted blank-row level."""
+        name, level = g.feature_name, partial(blank_level, spec, g.feature_name, self.groups)
+
+        def error(covariance: Any, determines: Determinacy | None = None) -> NDArray:
+            slopes = covariance, self.active_groups
+            return np.array([level(self.beta, covariance=slopes, determines=determines)[1]])
+
+        coef, se = level(self.beta)[0], float(self.determined_errors(error)[0])
+        z, p, low, high = self.coef_stats(coef, se, g.name)
+        beside = None
+        if spec._term_kind == "numeric":
+            # Whole factor against 0: omit z/p and store contrast against the column average.
+            z, p, beside = None, None, (float(self.beta[g.start]), float(self.errors[g.name][0]))
+        _, share, thin = self.level_diag.get(g.name, {}).get(0, (None, None, False))
+        row = _CoefRow(
+            name=f"{name}[{LEVEL}]",
+            group=_polynomial_heading(spec, name) if spec._term_kind == "polynomial" else str(name),
+            coef=coef,
+            se=se,
+            z=z,
+            p=p,
+            ci_low=low,
+            ci_high=high,
+            edf=self.group_edf().get(g.name, 0.0),
+            subgroup_type=BLOCK,
+            beside_average=beside,
+            level_fit="free" if getattr(spec, "has_specials", False) else None,
+            level_n_obs=spec._blank.n_rows,
+            level_exposure_share=share,
+            quasi_separated=thin,
+            advisory_trigger="thin_level" if thin else "",
+        )
+        return [row]
+
     def spline_by_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """A by-level curve's Wood test row."""
         if g.name not in self.selected:
@@ -1259,11 +1318,7 @@ class _CoefTable:
 
     def polynomial_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """One row per stated power: with powers={1, 2, 4} the third row is [P4]."""
-        powers = spec.powers
-        if powers == tuple(range(1, spec.degree + 1)):
-            group = f"{g.name} P({spec.degree})"
-        else:
-            group = f"{g.name} P({','.join(str(p) for p in powers)})"
+        powers, group = spec.powers, _polynomial_heading(spec, g.name)
         return [self.coefficient_row(g, i, f"{g.name}[P{powers[i]}]", group) for i in range(g.size)]
 
     def polynomial_by_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
@@ -1358,6 +1413,13 @@ class _CoefTable:
     def default_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         estimable = bool(self.estimable[g.start])
         return [self.coefficient_row(g, 0, g.name, g.name, estimable=estimable)]
+
+
+def _polynomial_heading(spec: Any, name: Hashable) -> str:
+    """The heading of a polynomial's rows: its degree, or its powers where it leaves one out."""
+    powers = spec.powers
+    whole = powers == tuple(range(1, spec.degree + 1))
+    return f"{name} P({spec.degree if whole else ','.join(str(p) for p in powers)})"
 
 
 def _rule_rows(groups: list[GroupSlice], term: Hashable) -> int:

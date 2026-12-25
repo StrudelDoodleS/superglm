@@ -417,6 +417,8 @@ PSpline(n_knots=10, constraint=Constraint.fit.increasing)        # QP
 
 See [Monotone Splines](constrain-a-smooth.md) for the full decision guide.
 
+On a term with `missing="level"`, a relativity cap (`Constraint.fit.cap(0.7, 1.5)`) holds the blank rows' printed relativity inside the bounds too (and `summary()` notes when the level sits on its cap), whereas shape rules such as `decreasing` leave the level unconstrained. On a numeric or ordered term, a cap against a reference model or one reaching interactions leaves the blank-row level unconstrained and warns; on a `Categorical`, `(missing)` is constrained like any other level (against a reference model where that model had `(missing)`). See [Rate policies with a blank value](rate-blank-values.md).
+
 ## Polynomial
 
 Orthogonal polynomials are a good option when the shape is simple and stable.
@@ -466,7 +468,9 @@ knot rows *are* the model under linear interpolation, so the workbook alone
 reproduces every prediction exactly. Any higher degree would break that
 workbook-alone contract, so a numeric-axis `degrees=` other than all-1 refuses
 loudly. Higher-degree shapes on a numeric axis belong to `Spline`, which can
-carry [a jump or a kink](#a-jump-or-a-kink) as well.
+carry [a jump or a kink](#a-jump-or-a-kink) as well. `Piecewise` also accepts
+`missing="level"` or `missing="average"` directly for blank numeric values (see
+[Rate policies with a blank value](rate-blank-values.md)).
 
 ### A break the fit finds
 
@@ -536,6 +540,8 @@ Categorical(base="first")
 Categorical(base="B")
 ```
 
+With `missing="level"` or `missing="average"`, blank values take a trailing `(missing)` level (matching any literal `"(missing)"` label in the data); it is never chosen automatically as the base, and `base="(missing)"` requires a fitted level (under `missing="average"`, another level becomes the base with a warning; see [Rate policies with a blank value](rate-blank-values.md)).
+
 ### The level universe
 
 A `Categorical` fits the levels it was *bound* to, not "the levels this
@@ -566,9 +572,10 @@ A list or tuple *is* the universe, in the order given, so `base="first"` means
 first-declared. A Series or array of plain object data contributes its sorted
 uniques; a Series of *categorical* data contributes the dtype's declared
 categories in dtype order, which is how a level that exists but was not sampled
-still gets counted. A `CategoricalDtype` contributes its `.categories`. Labels
-must be unique, and a `NaN` anywhere in the source is an error — a level cannot
-be missing.
+still gets counted. A `CategoricalDtype` contributes its `.categories`. Labels must be unique. By default, a `NaN` anywhere in the source is an error — a level
+cannot be missing; with `missing="level"` or `missing="average"`, blanks in the source are
+ignored and `(missing)` need not be declared (see
+[Rate policies with a blank value](rate-blank-values.md)).
 
 An already-fitted encoder's vocabulary is a plain array, so pass it directly:
 
@@ -693,7 +700,10 @@ training rows (knots, penalty scaling, coefficients) still binds per fold.
 
 For a filed model, state it on the term anyway: `levels=` plus an explicit
 `base=` makes the term completely data-independent, so the same spec builds the
-same design on any slice, in any order, at any refresh.
+same design on any slice, in any order, at any refresh. Across folds or refits,
+an opted-in term keeps its `missing=` setting and each fit decides again which
+term holds the blank-row level; `cross_validate` warns when a validation fold
+contains blanks for which that fold's fit had no level.
 
 ### True holdouts and level universes
 
@@ -769,6 +779,14 @@ expands the groups present in that fit. It keeps every original member of a
 fitted group, even a member absent from the subset, and omits groups with no
 fitted level. Use `levels=` or `bind_levels(book)` to retain an absent group
 in the fitted universe; its members then report the base level's value.
+
+With `missing="level"` or `missing="average"`, `collapse_levels` ignores blanks
+in the column and keeps `(missing)` as its own group unless `groups=` maps it
+(on an `OrderedCategorical`, only a group named `"(missing)"` may hold blanks
+and alternative blank spellings; any other group is refused when the term is
+constructed). Whole-number code columns with blanks — which pandas casts from
+integers such as `4` to floats such as `4.0` — match the grouping consistently
+at fit and prediction time (see [Rate policies with a blank value](rate-blank-values.md)).
 
 #### Where a merged group sits on an ordered axis
 
@@ -992,7 +1010,12 @@ OrderedCategorical(
 The smooth then spans the ordered levels only, and the special reports its own
 base-relative relativity beside them. Use this for levels that are
 *structurally* different, never for merely sparse ones: the penalty already
-handles a sparse band better than a free level does.
+handles a sparse band better than a free level does. For actual blank values
+(`NaN`, `None`, `pd.NA`), pass `missing="level"` on `OrderedCategorical` (not
+on its `basis=`) instead of replacing blanks with text: blank rows become a
+trailing free `(missing)` level while `specials=` stays for structural levels.
+Pass `missing="average"` to read the term's average without fitting a blank-row
+level (see [Rate policies with a blank value](rate-blank-values.md)).
 
 A numeric column can also contain values that do not belong on the curve, such
 as the steps of a Bonus-Malus scale; `model.curve_check()` names them. Keep the
@@ -1292,7 +1315,9 @@ strict.predict(pd.DataFrame({"month_number": [1, 13]}))  # 13 is read as January
   `.dt.total_seconds() / 3600`), and string names in `Spline(period=...)` (use
   `OrderedCategorical(order=[...], basis=Spline(period=...))`). All are refused
   at fit, `predict()` and `predict_parameters()`.
-- **Missing or infinite values**, as on any spline.
+- **Infinite values, and blank values** unless the term opts in with
+  `missing="level"` or `missing="average"` (see
+  [Rate policies with a blank value](rate-blank-values.md)).
 - **Foreign cyclic names and open-end policies:** `kind="cc"`, `kind="cp"`,
   `extrapolation="periodic"`, `extrapolation="extend"`.
 - **Incompatible structure:** `.jump()` or `.kink()`, a one-way rule over the

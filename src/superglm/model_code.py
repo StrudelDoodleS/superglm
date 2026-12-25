@@ -367,7 +367,8 @@ class _Text:
             base = spec.base if pinned is None else pinned
             base = self._base(column, base, spec._base_is_level or pinned is not None)
             settings = {"base": base, "levels": _declared(spec), "unseen": spec.unseen}
-            return self.call("sg.cat", cat, col, **settings, grouping=spec._grouping, **ruled)
+            settings |= {"grouping": spec._grouping, "missing": spec.missing}
+            return self.call("sg.cat", cat, col, **settings, **ruled)
         if isinstance(spec, OrderedCategorical):
             return f"sg.term({col}, {self._ordered(column, spec, ruled)})"
         if isinstance(spec, RandomEffect):
@@ -417,6 +418,7 @@ class _Text:
             "specials": spec._special_raw or None,
             "grouping": spec._grouping,
             "basis": basis,
+            "missing": spec.missing,
         }
         return self.call("sg.OrderedCategorical", OrderedCategorical, **settings)
 
@@ -580,7 +582,7 @@ def _spline(spline) -> dict[str, Any]:
     orders, knots = spline._m_orders, spline._named_knots
     if spline._explicit_knots is not None:
         knots = spline._explicit_knots.tolist()
-    same = "degree knot_strategy penalty select discrete n_bins extrapolation knot_alpha"
+    same = "degree knot_strategy penalty select discrete n_bins extrapolation knot_alpha missing"
     boundary, kind = spline._explicit_boundary, _spline_kind_name(spline)
     if spline.period is not None:  # period= implies kind='cr' and default boundary (0, period)
         kind, boundary = None, None if boundary == (0.0, spline.period) else boundary

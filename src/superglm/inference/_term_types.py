@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import InitVar, dataclass, field
+from collections.abc import Hashable, Mapping
+from dataclasses import InitVar, dataclass, field, replace
 from typing import Any, cast
 
 import numpy as np
@@ -10,6 +11,7 @@ import pandas as pd  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from superglm.features.change_point import FoundChangePoint
+from superglm.features.missing import LEVEL, TOO_FEW, Blank, cap_on_level, counted_rows
 from superglm.features.points import TermPoint
 
 # Overflow guard for exp(log_rel ± z * se).  exp(500) ≈ 1.4e217, safely
@@ -21,6 +23,227 @@ _MAX_LOG_REL = 500.0
 def _safe_exp(x: np.ndarray | float) -> np.ndarray | float:
     """Exponentiate with overflow protection for CI bounds."""
     return cast(np.ndarray | float, np.exp(np.clip(x, -_MAX_LOG_REL, _MAX_LOG_REL)))
+
+
+@dataclass(frozen=True)
+class MissingLevel:
+    """Fitted or averaged effect for blank rows of an opted-in term.
+
+    Measured on the same scale as the term's other reported values. On a linear
+    numeric slope, ``log_relativity``, ``relativity``, ``ci_lower`` and ``ci_upper``
+    are measured against a value of 0 (the whole blank-row factor); ``average``,
+    ``log_against_average`` and ``se_against_average`` compare against the training
+    average on the log scale.
+
+    Attributes
+    ----------
+    log_relativity : float
+        Log-scale effect assigned to blank rows on the term's reporting scale.
+    relativity : float or None
+        Exponentiated effect (``exp(log_relativity)``), or ``None`` on a non-log link.
+    se_log_relativity : float or None
+        Standard error of ``log_relativity``; ``None`` without a fitted level or SEs, ``NaN`` if undetermined.
+    ci_lower : float or None
+        Lower confidence bound on the reported scale, or ``None`` without a standard error.
+    ci_upper : float or None
+        Upper confidence bound on the reported scale, or ``None`` without a standard error.
+    fitted : bool
+        ``True`` if this term owns a fitted blank-row level; ``False`` if blank rows read the average.
+    n_rows : int
+        Positive-weight training rows that were blank in this column.
+    held_by : hashable or None
+        Name of another term whose own column absorbs these blank rows' level, or ``None``.
+    average : float or None
+        Training average of non-blank values on a linear numeric term (excluding a
+        separated endpoint on a two-value column unless held by a cap), or ``None``
+        on other terms.
+    log_against_average : float or None
+        On a linear numeric term, log effect of a blank row relative to a row at ``average``.
+    se_against_average : float or None
+        Standard error of ``log_against_average`` on a linear numeric term, or ``None``.
+    """
+
+    log_relativity: float
+    relativity: float | None
+    se_log_relativity: float | None
+    ci_lower: float | None
+    ci_upper: float | None
+    fitted: bool
+    n_rows: int
+    held_by: Hashable | None = None
+    average: float | None = None
+    log_against_average: float | None = None
+    se_against_average: float | None = None
+
+    @classmethod
+    def _of(
+        cls,
+        spec: Any,
+        value: float,
+        se: float | None,
+        critical: float,
+        *,
+        ratio: bool = True,
+        beside: tuple[float, float | None] | None = None,
+    ) -> MissingLevel:
+        """Build a ``MissingLevel`` from ``value``, ``se`` and interval multiplier ``critical``.
+
+        Pass ``ratio=False`` on non-log links to omit ``relativity`` and keep bounds on
+        the link scale. ``beside`` supplies ``(log_against_average, se_against_average)``
+        for linear numeric terms.
+        """
+        blank: Blank = spec._blank
+        scale = _safe_exp if ratio else float
+        se = se if blank.fitted else None
+        ends = (None, None) if se is None else (value - critical * se, value + critical * se)
+        lower, upper = (None if end is None else float(scale(end)) for end in ends)
+        relativity = float(_safe_exp(value)) if ratio else None
+        found = cls(value, relativity, se, lower, upper, blank.fitted, blank.n_rows, blank.held_by)
+        if spec._term_kind != "numeric":
+            return found
+        own, error = beside or (0.0, None)
+        return replace(
+            found, average=float(blank.row[0]), log_against_average=own, se_against_average=error
+        )
+
+    def _below(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """Append this blank-row level as the last row of ``frame`` (``x`` as ``NaN`` or ``"(missing)"``)."""
+        row = {column: getattr(self, column, None) for column in frame.columns}
+        row = {column: np.nan if value is None else value for column, value in row.items()}
+        if "label" in row:
+            row["label"] = LEVEL
+        return pd.concat([frame, pd.DataFrame([row])], ignore_index=True)
+
+
+_HOW_BLANK = (
+    "How did these rows come to be blank? If the field is only completed after the response is "
+    'known, avoid missing="level" and use its earlier value'
+)
+
+
+def _below_every_value(spec: Any, half_width: float, beta: NDArray) -> bool:
+    """Return whether the blank rows' effect plus ``half_width`` lies below all other values of ``spec``.
+
+    Uses the fitted blank level when present, or the term's average otherwise, and
+    excludes separated categorical levels.
+    """
+    from superglm.model.separated_levels import separated_labels
+
+    if spec._term_kind == "numeric":  # Compare both ends against the column's training average.
+        ends = np.subtract(spec._blank.ends, spec._blank.row[0]) * beta[0]
+        return (beta[-1] if spec._blank.fitted else 0.0) + half_width < ends.min()
+    raw = spec.reconstruct(beta)
+    values = raw.get("level_log_relativities", raw.get("log_relativities"))
+    if values is None:
+        own, others = spec.transform(np.array([np.nan]))[0] @ beta, raw.get("log_relativity", ())
+    else:
+        unread = {LEVEL, *separated_labels(spec)}
+        own, others = values[LEVEL], [value for at, value in values.items() if at not in unread]
+    return own + half_width < min(others, default=-np.inf)
+
+
+def blank_notes(
+    read: Mapping[Any, tuple[Any, Any, NDArray]], critical: float, *, counted: bool
+) -> dict[Any, str]:
+    """Return summary footer notes keyed by term name for all opted-in terms in one predictor.
+
+    ``read`` maps each term name to ``(spec, level, beta)`` where ``level`` is a
+    ``MissingLevel`` (or ``None`` when no level was fitted) and ``beta`` holds the
+    term's coefficients with any blank-row level last. Pass ``counted=True`` when
+    response totals represent event counts.
+    """
+    # Collect levels with undetermined SEs; one-level flags have no average to fall back on.
+    unsure = {
+        name: getattr(spec, "_non_base", None) == [LEVEL]
+        for name, (spec, level, _) in read.items()
+        if level is not None and np.isnan(level.se_log_relativity or 0.0)
+    }
+    able = [name for name, flag in unsure.items() if not flag]
+    named = able or list(unsure)
+    which = f"{'one of ' if len(named) > 1 else ''}{', '.join(map(repr, named))}"
+    remedy = (
+        f'Use missing="average" on {which}'
+        if able
+        else f"Leave {which} out, or combine the columns that mark these rows into one"
+    )
+    return {
+        name: blank_note(spec, level, critical, beta, remedy=remedy, counted=counted)
+        for name, (spec, level, beta) in read.items()
+    }
+
+
+def blank_note(
+    spec: Any,
+    level: Any = None,
+    critical: float = 0.0,
+    beta: NDArray | None = None,
+    *,
+    remedy: str = "",
+    counted: bool = False,
+) -> str:
+    """Return the summary footer note for one opted-in term, or ``""`` when none applies.
+
+    A term whose blank level is held by another term needs only ``spec``;
+    ``blank_notes`` supplies the remaining arguments for all other cases.
+    """
+    blank, rows = spec._blank, counted_rows(spec._blank.n_rows, "blank ")
+    if not blank.n_rows:
+        return (
+            "no row was blank with positive weight at fit time (codes such as 999 are read as "
+            "values); blank rows read the term's average"
+        )
+    if blank.held_by is not None:
+        missed, more = blank.apart
+        but = f" (differing on {missed} blank, {more} non-blank)" if missed or more else ""
+        return (
+            f"{rows}: level is in {blank.held_by!r}, which marks the same rows{but}; "
+            "this term reads its average"
+        )
+    if not blank.fitted:
+        why = f"no level fitted, {TOO_FEW}; " if spec.missing == "level" else ""
+        said = f"{rows}: {why}{'it reads' if blank.n_rows == 1 else 'they read'} the term's average"
+        if blank.claims is None or not 0.0 < blank.claims[1] < np.inf:
+            return said
+        seen, expected = blank.claims
+        said = f"{said}: {seen:.6g} seen, {expected:.6g} expected ({seen / expected:.3g})"
+        # Rule of three (Hanley & Lippman-Hand 1983, JAMA 249(13), 1743-1745): a Poisson count
+        # with mean 3 has P(0) = exp(-3) ~ 5%, giving upper 95% ratio 3 / expected when 0 are seen.
+        low = (
+            counted
+            and seen == 0.0
+            and spec.missing == "level"
+            and _below_every_value(spec, np.log(3.0 / expected), cast(NDArray, beta))
+        )
+        return f"{said}. {_HOW_BLANK}" if low else said
+    said, cap, se = [], cap_on_level(spec), level.se_log_relativity
+    assert beta is not None
+    if level.average is not None:
+        own, se = level.log_against_average, level.se_against_average
+        half = np.nan if se is None else critical * se
+        read = [
+            f"{end if level.relativity is None else np.exp(end):.4g}"
+            for end in (own, own - half, own + half)
+        ]
+        said.append(
+            f"{rows}: measured against 0 with the slope; against the average value "
+            f"{level.average:.6g}: {read[0]}"
+            + (f" ({read[1]} to {read[2]})" if np.isfinite(half) else "")
+        )
+    if cap is not None and cap.against is None:
+        away = np.abs(np.subtract(cap._log_bounds, level.log_relativity)).min()
+        said += ["the blank rows' level sits on the term's cap"] if away <= 1e-6 else []
+    if np.isnan(level.se_log_relativity or 0.0):
+        # Covers columns blank on the same or opposite rows, a union of blanks, or a capped holder.
+        said.append(
+            "no standard error for the blank rows' level because other terms already determine "
+            f"those rows. {remedy}"
+        )
+    if se is not None and _below_every_value(spec, critical * se, beta):
+        said.append(
+            "the confidence interval of the blank rows lies below every value the term gives its "
+            f"other rows. {_HOW_BLANK}"
+        )
+    return ". ".join(said[:1] + [text[0].upper() + text[1:] for text in said[1:]])
 
 
 @dataclass(frozen=True)
@@ -181,6 +404,9 @@ class TermInference:
     # A spline's jumps and kinks with their sizes, in the order declared.
     points: tuple[TermPoint, ...] = ()
 
+    # Blank-row level for opted-in terms; ``None`` otherwise or when blanks fold into another group.
+    missing: MissingLevel | None = None
+
     # Piecewise only, on a fit that leaves a knot value open: the knot covariance before it
     # was blanked and the fit's rule over data alone, which the display between knots reads
     # (a ``KnotCombinations``).  None otherwise, and on a result saved before it was kept.
@@ -210,7 +436,7 @@ class TermInference:
             if self.ci_lower_simultaneous is not None:
                 d["ci_lower_simultaneous"] = self.ci_lower_simultaneous
                 d["ci_upper_simultaneous"] = self.ci_upper_simultaneous
-            return pd.DataFrame(d)
+            return self._with_blank(pd.DataFrame(d))
 
         elif self.kind == "categorical":
             d = {
@@ -239,7 +465,10 @@ class TermInference:
             if self.ci_lower is not None:
                 d["ci_lower"] = self.ci_lower
                 d["ci_upper"] = self.ci_upper
-            return pd.DataFrame(d)
+            return self._with_blank(pd.DataFrame(d))
+
+    def _with_blank(self, frame: pd.DataFrame) -> pd.DataFrame:
+        return frame if self.missing is None else self.missing._below(frame)
 
 
 @dataclass(frozen=True)
@@ -312,6 +541,7 @@ __all__ = [
     "_MAX_LOG_REL",
     "_safe_exp",
     "InteractionInference",
+    "MissingLevel",
     "SmoothCurve",
     "SplineMetadata",
     "TermInference",

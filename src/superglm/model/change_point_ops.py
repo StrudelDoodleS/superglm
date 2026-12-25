@@ -72,6 +72,7 @@ from superglm.features.change_point import (
     Wording,
 )
 from superglm.features.constraint import ConstraintRules, _fmt, reaches_interactions, rules_of
+from superglm.features.missing import rows_at as rows_at_blanks
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import columns, to_find, with_places, yet_to_find
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
@@ -259,7 +260,8 @@ def with_found_columns(
         restore_qp_constraints(design, strip_qp_constraints(placed))
     for name, spec in specs.items():
         if n := len(to_find(spec)):
-            found = columns(with_places(spec, positions), X.column_array(name))[:, -n:]
+            at, x = with_places(spec, positions), X.column_array(name)
+            found = rows_at_blanks(at, x, lambda spec, x: columns(spec, x)[:, -n:], -n)
             block = GroupSlice(f"{name}:found", p, p + n, penalized=False)
             placed.append(replace(block, feature_name=name, subgroup_type="found"))
             matrices.append(DenseGroupMatrix(found))

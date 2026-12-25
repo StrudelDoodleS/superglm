@@ -323,4 +323,15 @@ def compute_joint_inference(
     )
 
 
+def _identified(result: DenseSolverResult, block: slice | NDArray, gradient: NDArray) -> bool:
+    """Whether the fit's own rank decision identifies the functional ``gradient`` of ``block``."""
+    contrast = np.zeros(len(result.coefficients))
+    contrast[block] = gradient
+    face = result.coefficient_face
+    if face is None:
+        return bool(kept(result, "terminal_rank").is_estimable(contrast))
+    reduced = kept(result, "terminal_reduced_rank")
+    return bool(reduced.is_estimable(kept(face, "null_basis").T @ contrast))
+
+
 __all__ = ["JointInference", "compute_joint_inference"]

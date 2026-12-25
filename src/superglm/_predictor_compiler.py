@@ -9,25 +9,33 @@ adapts those concerns in :mod:`superglm.dm_builder`, which calls
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import cache, cached_property, partial
 from types import MappingProxyType
 from typing import Any, NamedTuple, cast
 
 import numpy as np
+import pandas as pd
+import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support, one_value_a_bin
 from superglm._group_matrix._group_matrix_core import _bincount_levels
+from superglm._group_matrix._group_matrix_support import gather_rows
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller, warn_feature
 from superglm.features._change_point_rows import stretch_at, stretches_to_find
 from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
 from superglm.features._shape_rule_rows import with_bends
-from superglm.features._spline_build import finish_penalties, qp_geometry, shape_engine
+from superglm.features._spline_build import (
+    average_row,
+    finish_penalties,
+    qp_geometry,
+    shape_engine,
+)
 from superglm.features._spline_config import refuse_rules_off_circle
 from superglm.features._spline_penalties import structural_penalty_ranks
 from superglm.features._spline_runtime import bin_knots, on_axis, read_elsewhere
@@ -51,7 +59,30 @@ from superglm.features.interaction import (
     SplineNumeric,
     TensorInteraction,
 )
-from superglm.features.numeric import NumberScale, Numeric, number_scale
+from superglm.features.missing import (
+    BLOCK,
+    LEVEL,
+    NUMBER_KINDS,
+    Blank,
+    blank_rows,
+    cap_of,
+    cap_on_level,
+    check_values,
+    coded_support,
+    has_level,
+    labelled,
+    level_in_cap,
+    level_of_a_blank,
+    numbers_of,
+    placed,
+    refuse_blanks,
+    require_value,
+    shares,
+    takes_blanks,
+    unpaired,
+    valued,
+)
+from superglm.features.numeric import NumberScale, Numeric, number_scale, two_values
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent_of,
@@ -319,6 +350,8 @@ def _interaction_build_row_bytes(
 
 def _group_name(term: Any, info: GroupInfo, level: Any = None) -> str:
     """A block's group name: its term, the term's subgroup, or the term's level."""
+    if info.subgroup_name == BLOCK:
+        level = LEVEL
     if level is not None:
         return f"{term}[{level}]"
     return f"{term}:{info.subgroup_name}" if info.subgroup_name else f"{term}"
@@ -438,6 +471,18 @@ class _Build:
     weighted_centre: bool = False
     separation_offset: NDArray | None = None
     parameter: str = "mean"
+    response_ends: tuple = ()
+    least_blank_rows: int = 1
+
+    @cached_property
+    def informative(self) -> list[NDArray[np.bool_]]:
+        """Return one mask per boundary in ``response_ends`` of positive-weight rows away from it.
+
+        When ``response_ends`` is empty (for example Gamma or Gaussian), returns ``[live]``.
+        """
+        live, y = self.sample_weight > 0.0, np.asarray(self.separation_response)
+        limits = {"zero": 0.0, "one": 1.0, "right-censored": np.inf}
+        return [live & (y != limits[end]) for end in self.response_ends] or [live]
 
     @property
     def scan_curves(self) -> bool:
@@ -458,13 +503,63 @@ class _Build:
             return self.reporting_weight
         return self.sample_weight
 
+    def on_rows(self, kept: NDArray[np.bool_] | None) -> _Build:
+        """Return a copy of this build restricted to ``kept`` rows, or ``self`` if ``None``."""
+        if kept is None:
+            return self
+        geometry = self.geometry_weight
+        return replace(
+            self,
+            sample_weight=self.sample_weight[kept],
+            geometry_weight=None if geometry is None else geometry[kept],
+            reporting_weight=self.reporting_weight[kept],
+        )
+
+    def pair(self, ispec: Any) -> tuple[_Build, list[tuple], NDArray[np.bool_] | None]:
+        """Resolve an interaction's parent specs and columns for build time.
+
+        Returns ``(build, parents, gap)`` where ``gap`` masks rows with a blank
+        continuous parent (or ``None``). Those rows carry zero weight in ``build``
+        and a placeholder value during construction before ``_build_interaction``
+        zeroes their design rows.
+        """
+        parents = [
+            resolve_interaction_parent_of(ispec, self.specs.get(name), self.X.column_array(name))
+            for name in ispec.parent_names
+        ]
+        # FactorSmooth does not opt in; let its build refuse blanks in either column
+        # regardless of any main-effect ``missing=`` setting.
+        smooth = isinstance(ispec, FactorSmooth)
+        if smooth or not any(takes_blanks(self.specs.get(name)) for name in ispec.parent_names):
+            return self, parents, None
+        ispec._reads_blanks = True
+        gap = unpaired(*(x for _, x in parents))
+        if not gap.any():
+            return self, parents, None
+        live = ~gap & (self.sample_weight > 0.0)
+        if not live.any():
+            raise ValueError(
+                f"Interaction {ispec.parent_names}: no row has a value in both columns; "
+                "drop the interaction."
+            )
+        first = int(np.argmax(live))
+        geometry = np.ones(len(gap)) if self.geometry_weight is None else self.geometry_weight
+        build = replace(
+            self,
+            sample_weight=np.where(gap, 0.0, self.sample_weight),
+            geometry_weight=np.where(gap, 0.0, geometry),
+        )
+        return build, [(spec, np.where(gap, x[first], x)) for spec, x in parents], gap
+
 
 def _number_of(build: _Build, name: Hashable) -> NumberScale | None:
     """Return the scale summary of a ``Numeric`` column, or ``None`` for other terms."""
-    if not isinstance(build.specs.get(cast(str, name)), Numeric):
+    spec, weight = build.specs.get(cast(str, name)), build.geometry_weight
+    if not isinstance(spec, Numeric):
         return None
-    z = np.asarray(build.X.column_array(cast(str, name)), dtype=np.float64)
-    return number_scale(z, build.geometry_weight)
+    z = numbers_of(spec, build.X.column_array(cast(str, name)))
+    rows = valued(spec, z)
+    return number_scale(z[rows], None if weight is None else weight[rows])
 
 
 def _adopt_level_universe(build: _Build, name: str, spec: Any) -> None:
@@ -489,6 +584,8 @@ class _MainEffect:
 
     ``n_bins`` is set for a spline that bins at fit time; ``scan`` says the
     separation scan reads its levels; ``points`` is a spline's jumps and kinks.
+    ``kept`` masks non-blank rows on non-categorical terms with blanks (``None``
+    when all rows are used).
     """
 
     name: str
@@ -499,10 +596,180 @@ class _MainEffect:
     scan: bool
     built: Any = None
     points: GroupInfo | None = None
+    kept: NDArray[np.bool_] | None = None
 
 
-def _main_effect(build: _Build, name: str) -> _MainEffect:
-    """A main effect's inputs: its spec, its column, the weights it learns from and its route."""
+def _blanks(build: _Build, order: Sequence[str]) -> dict[str, tuple[Blank | None, NDArray]]:
+    """Determine each opted-in term's ``Blank`` state and blank-row mask.
+
+    Skips scanning when no term opts in. Returns ``None`` for ``Blank`` when a
+    grouping folds blanks into another group.
+    """
+    specs, column = cast(dict[str, Any], build.specs), build.X.column_labels
+    gaps: dict[str, NDArray[np.bool_]] = {}
+    for name in order:
+        if takes_blanks(specs[name]):
+            if specs[name]._term_kind in NUMBER_KINDS:
+                check_values(name, column(name))
+            gaps[name] = blank_rows(specs[name], column(name))
+    live = build.sample_weight > 0.0
+    later = build.parameter if build.least_blank_rows > 1 else None
+    held = _level_holders(build, order, gaps) if gaps else {}
+    read: dict[str, tuple[Blank | None, NDArray]] = {}
+    for name, gap in gaps.items():
+        require_value(name, live & ~gap)
+        holder, apart = held.get(name, (None, (0, 0)))
+        own, n_rows = holder == name, int(np.count_nonzero(gap & live))
+        blank = Blank(own, None if own else holder, n_rows, apart=apart, parameter=later)
+        read[name] = blank if level_of_a_blank(specs[name]) == LEVEL else None, gap
+    return read
+
+
+def _level_holders(
+    build: _Build, order: Sequence[str], gaps: Mapping[str, NDArray[np.bool_]]
+) -> dict[str, tuple[str, tuple[int, int]]]:
+    """Choose the term holding each eligible ``missing="level"`` term's blank level.
+
+    Returns ``name -> (holder, apart)``; omitted terms lack ``least_blank_rows``
+    informative blank rows at some boundary and read the average. Applies the
+    holder precedence rule documented in ``features.missing``.
+    """
+    specs, column = cast(dict[str, Any], build.specs), build.X.column_labels
+    live, holders, shared = build.sample_weight > 0.0, {}, []
+
+    @cache
+    def may_tell(name: str) -> bool:
+        """Return whether ``name`` is an uncapped, complete factor or two-value numeric."""
+        kind = getattr(specs[name], "_term_kind", None)
+        if kind not in ("numeric", "categorical") or cap_of(specs[name]) is not None:
+            return False
+        if name in gaps and (gaps[name] & live).any():
+            return False
+        if kind == "categorical":
+            return True
+        # Sampling 200 rows rejects multi-valued numerics without scanning the full column.
+        x, some = column(name), np.flatnonzero(live)[:200]
+        return build.intercept and len(pd.unique(x[some])) <= 2 and len(pd.unique(x[live])) == 2
+
+    for position, name in enumerate(gaps):
+        spec, gap = specs[name], gaps[name] & live
+        if spec.missing != "level" or not gap.any():
+            continue
+        sides = [(np.flatnonzero(gap & at), np.flatnonzero(at & ~gap)) for at in build.informative]
+        if min(len(inside) for inside, _ in sides) < build.least_blank_rows:
+            continue
+        flag = spec._term_kind == "categorical" and _is_one_level(spec, column(name), live & ~gap)
+        for other in () if flag else order:
+            if other != name and may_tell(other) and (levels := _told(build, other, sides)):
+                marked = _at_levels(specs[other], column(other), levels) & live
+                holders[name] = other, _apart(gap, marked)
+                break
+        else:
+            marks = {(end, inside.tobytes()) for end, (inside, _) in enumerate(sides)}
+            mass = float(build.sample_weight[gap].sum())
+            shared.append((not flag, *_room(spec), -mass, position, name, marks))
+    held: list[tuple[str, set]] = []
+    for follows, _, _, _, _, name, marks in sorted(shared, key=lambda term: term[:5]):
+        holder = next((other for other, theirs in held if follows and marks & theirs), name)
+        holders[name] = holder, _apart(gaps[name] & live, gaps[holder] & live)
+        if holder == name:
+            held.append((name, marks))
+    return holders
+
+
+def _apart(blank: NDArray[np.bool_], marked: NDArray[np.bool_]) -> tuple[int, int]:
+    return int(np.count_nonzero(blank & ~marked)), int(np.count_nonzero(marked & ~blank))
+
+
+def _labels_of(spec: Any, values: Any) -> list:
+    """Map raw ``values`` to the grouped level labels that index ``spec``'s coefficients."""
+    grouping = getattr(spec, "_grouping", None)
+    labels = np.asarray(labelled(spec, values)).tolist()
+    if grouping is None:
+        return labels
+    return [grouping.original_to_group.get(str(label), str(label)) for label in labels]
+
+
+def _at_levels(spec: Any, x: Any, levels: set) -> NDArray[np.bool_]:
+    """Return a boolean mask of rows in ``x`` matching any label in ``levels``."""
+    codes, distinct = pd.factorize(x, use_na_sentinel=False)
+    return np.array([level in levels for level in _labels_of(spec, distinct)])[codes]
+
+
+def _is_one_level(spec: Any, x: Any, rows: NDArray[np.bool_]) -> bool:
+    some = np.flatnonzero(rows)[:200]
+    return all(len(set(_labels_of(spec, pd.unique(x[at])))) < 2 for at in (some, rows))
+
+
+def _told(build: _Build, name: str, sides: Sequence[tuple[NDArray, NDArray]]) -> set:
+    """Return levels of ``name`` that exclusively cover one blank side in ``sides``, or empty.
+
+    Without an intercept, the base level carries no column and cannot hold a level.
+    Checks 200 rows per side first to reject non-separating columns cheaply.
+    """
+    spec, x = cast(Any, build.specs[name]), build.X.column_labels(name)
+    clear: list[set] = []
+    for size in (200, None):
+        found = [[{*_labels_of(spec, pd.unique(x[at[:size]]))} for at in side] for side in sides]
+        clear = [inside for inside, outside in found if not inside & outside]
+        if not clear:
+            return set()
+    if not build.intercept and spec.resolve_binding(x, build.weight(spec)).base in clear[0]:
+        return set()
+    return clear[0]
+
+
+def _room(spec: Any) -> tuple[bool, float]:
+    """Return ``(is_capped, -log_span)`` for ranking holder priority by relativity cap room."""
+    cap = cap_on_level(spec)
+    return (False, 0.0) if cap is None else (True, float(np.subtract(*cap._log_bounds)))
+
+
+def _say_level_is_free(spec: Any) -> None:
+    """Warn at build time when a term's relativity cap does not constrain its blank-row level."""
+    cap = cap_of(spec)
+    if cap is None or not has_level(spec) or cap_on_level(spec) is not None:
+        return
+    why = "it is against a given curve" if cap.against is not None else "it reaches interactions"
+    warn_feature(
+        f"{cap.describe()} does not hold the level of the blank rows ({why}); "
+        "that level remains unconstrained.",
+        None,
+    )
+
+
+def _average_row(
+    spec: Any, x: NDArray, weight: NDArray | None, informative: Sequence[NDArray[np.bool_]]
+) -> NDArray:
+    """Compute the average design row (or ordered level shares) over non-blank ``x``.
+
+    Excludes separating values on two-value numerics via ``shares``. Piecewise and
+    ordered terms with a fitted level use zeros so their level measures from base.
+    """
+    kind, level = spec._term_kind, has_level(spec)
+    if kind == "ordered":
+        n_levels = len(spec._ordered_levels) - 1
+        return np.zeros(n_levels) if level else spec._shares(x, weight, informative)
+    if kind == "spline":
+        return average_row(spec, x, weight)
+    if kind == "piecewise" and level:
+        return np.zeros(spec.transform(x[:1]).shape[1] - 1)
+    x = numbers_of(spec, x)
+    ends = two_values(x if weight is None else x[weight > 0.0]) if kind == "numeric" else None
+    if ends is not None:
+        high = (x == ends[1]).astype(np.intp)
+        counts = np.bincount(high, weights=weight, minlength=2).astype(np.float64)
+        return np.array([shares(counts, high, informative) @ ends])
+    return np.average(spec.transform(x)[:, : -1 if level else None], axis=0, weights=weight)
+
+
+def _main_effect(
+    build: _Build, name: str, blanks: dict[str, tuple[Blank | None, NDArray]]
+) -> _MainEffect:
+    """A main effect's inputs: its spec, its column, the weights it learns from and its route.
+
+    Non-categorical opted-in terms restrict ``x_col`` and ``weight`` to non-blank rows.
+    """
     from superglm.dm_builder import resolve_discrete_n_bins, spline_bins
 
     spec = build.specs[name]
@@ -514,14 +781,20 @@ def _main_effect(build: _Build, name: str) -> _MainEffect:
         spec._weighted_centre = build.weighted_centre
     codes_labels = getattr(spec.build, "__func__", None) is _CATEGORICAL_BUILD
     x_col = build.X.column_labels(name) if codes_labels else build.X.column_array(name)
-    if isinstance(spec, _SplineBase) and spec.period is not None:
-        x_col = _round_the_circle(name, spec, x_col)
     scan = bool(build.separation_boundaries) and isinstance(spec, Categorical)
     _adopt_level_universe(build, name, spec)
     weight = build.weight(spec)
     bins = _bins_as_built_in(name, spec, spline_bins(spec, build.model_discrete))
     n_bins = resolve_discrete_n_bins(name, spec, build.n_bins_config) if bins else None
-    return _MainEffect(name, spec, x_col, weight, n_bins, scan)
+    term = _MainEffect(name, spec, x_col, weight, n_bins, scan)
+    if name in blanks:
+        term.spec._blank, gap = blanks.pop(name)
+        if gap.any() and term.spec._term_kind != "categorical":
+            term.kept, term.x_col = ~gap, term.x_col[~gap]
+            term.weight = None if term.weight is None else term.weight[~gap]
+    if isinstance(spec, _SplineBase) and spec.period is not None:
+        term.x_col = _round_the_circle(name, spec, term.x_col)
+    return term
 
 
 def _round_the_circle(name: str, spec: _SplineBase, column: NDArray) -> NDArray:
@@ -603,8 +876,9 @@ def _exact_build(build: _Build, assembly: _Assembly, term: _MainEffect):
     if build_method is _CATEGORICAL_BUILD:
         # The scan reads the build's codes; any other build() leaves the scan
         # to code its column itself.
+        informative = build.informative if takes_blanks(spec) else ()
         result, row_codes = cast(Categorical, spec)._build_with_codes(
-            x_col, sample_weight=weight, feature_name=name
+            x_col, sample_weight=weight, feature_name=name, informative=informative
         )
         # Held until the scan, across every other term's build:
         # one byte a row for the usual few levels, not eight.
@@ -648,7 +922,7 @@ def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: 
             f"cannot build QP constraints for feature {name!r}: "
             "its raw constraint geometry is unavailable"
         )
-    raw_constraints = with_bends(of_term(raw_builder(), name), spec)
+    raw_constraints = level_in_cap(spec, name, with_bends(of_term(raw_builder(), name), spec))
     constraints = raw_constraints if r_inv is None else raw_constraints.compose(r_inv)
     if constraints.n_params != n_cols:
         raise RuntimeError(
@@ -674,6 +948,56 @@ def _sz_turn(build: _Build, info: GroupInfo, name: str, binned, label: Hashable)
     )
 
 
+def _widen(info: GroupInfo, kept: NDArray[np.bool_], fill: NDArray) -> None:
+    """Expand ``info`` from ``kept`` rows back to full length, placing ``fill`` on other rows."""
+    columns, support = info.columns, info.row_support
+    if info.cat_codes is not None:
+        info.cat_codes = placed(info.cat_codes, kept, -1)
+        info.row_support = coded_support(info.cat_codes, ~kept, fill) if fill.any() else None
+    if columns is not None:
+        place = placed(np.arange(columns.shape[0]), kept, columns.shape[0])
+        if sp.issparse(columns):
+            one = sp.vstack([columns, sp.csr_matrix(fill[None, :])], format="csr")
+            info.columns = gather_rows(one, place)
+        else:
+            info.columns = np.vstack([np.asarray(columns), fill])[place]
+    if isinstance(support, tuple):
+        rows, index = support
+        info.row_support = np.vstack([rows, fill]), placed(index, kept, len(rows))
+
+
+def _on_every_row(
+    build: _Build, term: _MainEffect, infos: list[GroupInfo], binned: BinnedRows | None
+) -> tuple[list[GroupInfo], BinnedRows | None]:
+    """Restore blank rows onto ``infos`` and ``binned`` using the average row and any level block."""
+    spec, kept = term.spec, cast(NDArray[np.bool_], term.kept)
+    row = spec._average_columns() if spec._term_kind == "ordered" else spec._blank.row
+    beside = infos[-1] if infos[-1].subgroup_name in ("points", "special") else None
+    curve = row[: None if beside is None else -beside.n_cols]
+    beside_curve = row[len(curve) :]
+    projection = infos[0].projection
+    if projection is not None and np.abs(curve @ projection).max(initial=0.0) <= 1e-12:
+        curve = np.zeros_like(curve)  # Zero out rounding residue to keep centred columns sparse.
+    for info in infos:
+        _widen(info, kept, beside_curve if info is beside else curve)
+    if binned is not None:
+        blank = build.sample_weight[~kept].sum()
+        binned = BinnedRows(
+            np.vstack([binned.B_unique, curve]),
+            placed(binned.bin_idx, kept, len(binned.B_unique)),
+            np.append(binned.exposure_agg, blank),
+        )
+    if spec._blank.fitted:
+        codes = np.where(kept, -1, 0)
+        infos = [
+            *infos,
+            GroupInfo(
+                columns=None, n_cols=1, cat_codes=codes, penalized=False, subgroup_name=BLOCK
+            ),
+        ]
+    return infos, binned
+
+
 def _place_main_effect(
     build: _Build, assembly: _Assembly, term: _MainEffect, sz_labels: Sequence[Hashable]
 ) -> None:
@@ -687,7 +1011,7 @@ def _place_main_effect(
     name, spec = term.name, term.spec
     binned = None
     if term.n_bins is not None:
-        infos, binned = _binned_spline_infos(build, term)
+        infos, binned = _binned_spline_infos(build.on_rows(term.kept), term)
     else:
         infos = term.built if isinstance(term.built, list) else [term.built]
     if term.scan:
@@ -699,6 +1023,8 @@ def _place_main_effect(
     _resolve_lambda_policies(spec, infos)
     if term.points is not None:
         infos = [*infos, term.points]
+    if term.kept is not None:
+        infos, binned = _on_every_row(build, term, infos, binned)
 
     r_inv_parts: list[NDArray] = []
     for info in infos:
@@ -708,7 +1034,7 @@ def _place_main_effect(
             sample_weight=build.sample_weight,
             lambda2=build.lambda2,
             # A point need not be a bin's edge, so its column is read from the rows.
-            binned=None if info is term.points else binned,
+            binned=None if info.subgroup_name in ("points", BLOCK) else binned,
             eigenbasis_turn=build.eigenbasis_turn,
             term_coordinates=build.term_coordinates
             and all(_sz_turn(build, info, name, binned, label) for label in sz_labels),
@@ -817,24 +1143,21 @@ def _place_stretches(
         name = f"Interaction {iname!r}"
         ends: list[_Placed | None] = []
         read: list[Ends | None] = []
-        for parent, declared in zip(ispec.parent_names, stretch):
+        paired, parents, _ = build.pair(ispec)
+        weight = paired.weight(ispec)
+        for parent, (_, x), declared in zip(ispec.parent_names, parents, stretch):
             if declared is None:
                 ends.append(None)
                 read.append(None)
                 continue
             spec = build.specs[parent]
-            column = build.X.column_array(parent)
-            _, x = resolve_interaction_parent_of(ispec, spec, column)
             if isinstance(spec, _SplineBase) and stretches_to_find(spec):
-                weight = build.weight(ispec)
-                spec._support = support(
-                    spec, column, np.ones(len(column)) if weight is None else weight
-                )
+                spec._support = support(spec, x, np.ones(len(x)) if weight is None else weight)
             found = getattr(spec, "_found", None)
             reports = [] if found is None else found.reports.values()
             at = stretch_at(spec, declared, {r.point: r.position for r in reports})
             read.append(stretch_at(spec, declared, {r.point: r.shown(r.position) for r in reports}))
-            ends.append(placed_stretch(parent, spec, x, build.weight(ispec), at, name=name))
+            ends.append(placed_stretch(parent, spec, x, weight, at, name=name))
         ispec._read_stretch = stretch = (read[0], read[1])
         key = (type(ispec), frozenset(zip(ispec.parent_names, ends)))
         if key in owners:
@@ -977,6 +1300,44 @@ def _built_separation_records(
     return [("level_curve", iname, list(ispec._separated_ranges))]
 
 
+def _on_a_zero_row(rows: NDArray, index: NDArray, gap: NDArray[np.bool_]) -> tuple:
+    return np.concatenate([rows, np.zeros_like(rows[:1])]), np.where(gap, len(rows), index)
+
+
+def _zero_rows(infos: Iterable[GroupInfo], gap: NDArray[np.bool_]) -> None:
+    """Zero out ``gap`` rows in place across an interaction's built ``GroupInfo`` blocks."""
+    done: dict[tuple, tuple] = {}
+    for info in infos:
+        columns, support = info.columns, info.row_support
+        if info.spline_cat_mask is not None:
+            info.spline_cat_mask = info.spline_cat_mask & ~gap
+            continue
+        # Tensor subgroups share one basis and support object; transform each once.
+        shared = id(columns), id(support)
+        if shared not in done:
+            if sp.issparse(columns):
+                columns = sp.csr_matrix(sp.diags_array((~gap).astype(np.float64)) @ columns)
+            elif columns is not None:
+                columns = np.where(gap[:, None], 0.0, np.asarray(columns))
+            if isinstance(support, tuple):
+                support = _on_a_zero_row(*support, gap)
+            done[shared] = columns, support
+        info.columns, info.row_support = done[shared]
+
+
+def _zero_bins(tensor: DiscreteTensorBuildResult, gap: NDArray[np.bool_]) -> None:
+    """Route ``gap`` rows of a binned tensor onto an appended zero bin on each axis."""
+    for rows, index in (("B_joint", "pair_idx"), ("B1_unique", "idx1"), ("B2_unique", "idx2")):
+        table, at = _on_a_zero_row(getattr(tensor, rows), getattr(tensor, index), gap)
+        setattr(tensor, rows, table)
+        setattr(tensor, index, at)
+    if (raw := tensor.raw_channels) is not None:
+        bands = ("offsets1", "values1", "offsets2", "values2")
+        zeros = {name: np.zeros_like(getattr(raw, name)[:1]) for name in bands}
+        longer = {name: np.concatenate([getattr(raw, name), zeros[name]]) for name in bands}
+        tensor.raw_channels = replace(raw, **longer)
+
+
 def _build_interaction(
     build: _Build,
     iname: str,
@@ -991,11 +1352,10 @@ def _build_interaction(
     """
     from superglm.dm_builder import resolve_discrete_n_bins
 
+    p1, p2 = ispec.parent_names
+    build, ((spec1, x1), (spec2, x2)), gap = build.pair(ispec)
     specs, sample_weight, n_bins_config = build.specs, build.sample_weight, build.n_bins_config
     weight = build.weight(ispec)
-    p1, p2 = ispec.parent_names
-    spec1, x1 = resolve_interaction_parent_of(ispec, specs.get(p1), build.X.column_array(p1))
-    spec2, x2 = resolve_interaction_parent_of(ispec, specs.get(p2), build.X.column_array(p2))
     # Centre the curve margin on the fitting weights for SplineNumeric.
     along = sample_weight if isinstance(ispec, SplineNumeric) else weight
     declared = (specs.get(p1), x1, along), (specs.get(p2), x2, weight)
@@ -1032,6 +1392,8 @@ def _build_interaction(
             intercept=build.intercept,
             margins=margins,
         )
+        if gap is not None:
+            _zero_bins(tensor_build, gap)
         result = tensor_build.infos
         exposure_agg = np.bincount(
             tensor_build.pair_idx, weights=sample_weight, minlength=tensor_build.B_joint.shape[0]
@@ -1057,6 +1419,8 @@ def _build_interaction(
     else:
         result = _exact_interaction_build(build, ispec, x1, x2, parent_specs, weight, margins)
     records.extend(_built_separation_records(build, iname, ispec, x1, x2))
+    if gap is not None:
+        _zero_rows(result if isinstance(result, list) else [result], gap)
     blocks = _interaction_blocks(build, iname, ispec, result, binned)
     return _BuiltInteraction(ispec, result, blocks, records)
 
@@ -1156,6 +1520,8 @@ def compile_predictor_design(
     weighted_centre: bool = False,
     separation_offset: NDArray | None = None,
     parameter: str = "mean",
+    response_ends: tuple = (),
+    least_blank_rows: int = 1,
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1190,6 +1556,12 @@ def compile_predictor_design(
     scalar SuperGLM's penalty algebra reads them.  ``intercept=False`` says the
     predictor has none: a tensor's null products are not centred against one
     (``_rows_identify_null_products``).
+
+    ``response_ends`` names the response boundaries at which a level can separate
+    regardless of the separation policy (``separation_boundaries`` is empty under
+    ``"ignore"``). Together with ``separation_response`` and ``least_blank_rows``,
+    it determines whether blank rows carry enough evidence for a level
+    (``_level_holders``).
 
     ``first_tensor_id`` numbers this design's discrete tensors from that
     value; equal ids share marginals, so a caller pairing two compiled designs
@@ -1252,24 +1624,39 @@ def compile_predictor_design(
         weighted_centre=weighted_centre,
         separation_offset=separation_offset,
         parameter=parameter,
+        response_ends=response_ends,
+        least_blank_rows=least_blank_rows,
     )
+    refuse = partial(refuse_blanks, X, [(specs, interaction_specs.values())])
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}
     for ispec in interaction_specs.values():
         if isinstance(ispec, FactorSmooth) and ispec.basis == "sz" and not ispec._selects_lines:
             sz_groups.setdefault(ispec.variable, []).append(ispec.group)
+    blanks = _blanks(build, feature_order)
     for name in feature_order:
-        term = _main_effect(build, name)
+        term = _main_effect(build, name, blanks)
+        rows = build.on_rows(term.kept)
         # A build's messages are emitted from this frame, so they name the
         # compile's caller (``feature_build_messages``).
-        with feature_build_messages(name):
+        with feature_build_messages(name, refuse):
             read_given(term.spec, name, parameter, term.x_col, partial(_number_of, build))
             term.built = (
-                _exact_build(build, assembly, term) if term.n_bins is None else _spline_knots(term)
+                _exact_build(rows, assembly, term) if term.n_bins is None else _spline_knots(term)
             )
             say_free_levels(term.spec)
+            _say_level_is_free(term.spec)
             if points_of(term.spec):
-                term.points = points_block(term.spec, term.x_col, sample_weight)
+                term.points = points_block(term.spec, term.x_col, rows.sample_weight)
+            blank = getattr(term.spec, "_blank", None)
+            if blank is not None and term.spec._term_kind != "categorical":
+                kept = slice(None) if term.kept is None else term.kept
+                known = [at_end[kept] for at_end in build.informative]
+                row, ends = _average_row(term.spec, term.x_col, term.weight, known), None
+                if isinstance(term.spec, Numeric):
+                    x = numbers_of(term.spec, term.x_col)
+                    ends = float(x.min()), float(x.max())
+                term.spec._blank = replace(blank, row=row, ends=ends)
         _place_main_effect(build, assembly, term, sz_groups.get(name, ()))
 
     # Resolve pending interactions from constructor
@@ -1309,6 +1696,9 @@ def compile_predictor_design(
             _disclose_unidentified_bilinear(build, iname, term)
             if isinstance(ispec := term.spec, SplineNumeric) and ispec._given[1] is not None:
                 say_apart(iname, ispec.feat2_name, ispec._number, ispec._given[1])
+    except ValueError:
+        refuse()
+        raise
     finally:
         # A raise in the loop leaves the generator parked inside the pool's
         # BLAS scope; closing it restores the BLAS policy and stops the pool.

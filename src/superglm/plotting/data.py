@@ -18,6 +18,8 @@ from superglm.plotting.common import (
     _exposure_kde,
     _kde_2d,
     _level_positions_with_specials,
+    level_weights,
+    value_range,
 )
 from superglm.plotting.interactions import _highest_density_mass_field, _reconstruct_interaction
 
@@ -255,21 +257,12 @@ def _main_effect_density_dataframe(
 
     if ti.kind == "numeric":
         x_vals = X.column_array(ti.name, dtype=np.float64)
-        x_grid = np.linspace(float(x_vals.min()), float(x_vals.max()), 200)
+        x_grid = np.linspace(*value_range(x_vals), 200)
         density = _exposure_kde(x_vals, sample_weight, x_grid)
         return pd.DataFrame({"x": x_grid, "density": density})
 
     levels = list(ti.levels)
-    exp = (
-        pd.DataFrame(
-            {
-                "level": pd.Series(X.column_array(ti.name), name=ti.name).astype(str),
-                "sample_weight": sample_weight,
-            }
-        )
-        .groupby("level", sort=False)["sample_weight"]
-        .sum()
-    )
+    exp = level_weights(ti.name, X, sample_weight)
     weights = np.array([float(exp.get(level, 0.0)) for level in levels], dtype=np.float64)
     peak = float(weights.max()) if weights.size else 0.0
     if peak > 0:

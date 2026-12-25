@@ -30,6 +30,7 @@ from superglm.distributional._common import json_floats, json_number, readonly_f
 from superglm.distributional.checks.qq import order_statistic_grid
 from superglm.distributional.checks.scores import _standard_normal_pdf
 from superglm.distributional.residuals import ResidualSet, _sample_residuals
+from superglm.features.missing import blanks_last
 
 #: Pointwise band multiplier: the two-sided 95 % normal critical value.
 _BAND_CRITICAL_VALUE = 1.96
@@ -223,11 +224,17 @@ def _covariate_groups(
     if len(series) != n_rows:
         raise ValueError("covariate must give one value per row of the residuals")
     if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-        if not np.all(np.isfinite(series.to_numpy(dtype=np.float64))):
+        if np.any(np.isinf(series.to_numpy(dtype=np.float64, na_value=np.nan))):
             raise ValueError("a numeric covariate must be finite")
-    elif series.isna().any():
-        raise ValueError("covariate group labels must not be missing")
     selected = series.iloc[rows]
+    if (gap := selected.isna().to_numpy()).any():
+        # Build panels for non-blank rows first, then append a final panel for blank rows.
+        codes, labels, bounds = np.empty(0), [], []
+        if not gap.all():
+            some = np.flatnonzero(~gap)
+            codes, labels, bounds = _covariate_groups(selected, some, len(gap), n_intervals)
+        codes, labels = blanks_last(gap, codes, labels)
+        return codes, labels, [*bounds, None]
     if pd.api.types.is_numeric_dtype(selected) and not pd.api.types.is_bool_dtype(selected):
         codes, labels, bounds = _interval_codes(selected.to_numpy(dtype=np.float64), n_intervals)
         return codes, labels, list(bounds)

@@ -93,7 +93,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from functools import reduce
 from types import MappingProxyType
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -105,6 +105,7 @@ from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
 from superglm.diagnostics.separation import left_out_notes
 from superglm.distributional._common import json_floats, json_number
+from superglm.distributional.inference import _identified
 from superglm.distributional.posterior import (
     CovarianceKind,
     _posterior_draw_count,
@@ -139,6 +140,7 @@ from superglm.features.factor_smooth import (
     population_intercept,
 )
 from superglm.features.interaction import SplineNumeric, declared_group_names
+from superglm.features.missing import BLOCK, LEVEL
 from superglm.features.numeric import _numeric_values
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
@@ -156,6 +158,9 @@ from superglm.solvers._structured.arrow import (
 from superglm.solvers.rank import _leaf_qr, _tsqr_merge
 from superglm.stats.wood_pvalue import shrunk_tail, term_test_basis, wood_test_smooth
 from superglm.terms import resolve_label
+
+if TYPE_CHECKING:
+    from superglm.inference._term_types import MissingLevel
 
 TermKind = Literal["spline", "categorical", "numeric", "other"]
 
@@ -218,6 +223,8 @@ class ParameterTermEffect:
 
     ``change_points`` is what the fit found for each change point the term's
     rules end at, and ``points`` a spline's jumps and kinks with their sizes.
+    ``missing`` holds a :class:`MissingLevel` for opted-in terms, on the same
+    scale as the summary (for ``Numeric``, against a value of 0).
     """
 
     parameter: str
@@ -243,6 +250,7 @@ class ParameterTermEffect:
     separated: tuple[bool, ...] | None = None
     change_points: tuple[FoundChangePoint, ...] = ()
     points: tuple[TermPoint, ...] = ()
+    missing: MissingLevel | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "lambdas", MappingProxyType(dict(self.lambdas)))
@@ -279,6 +287,11 @@ class ParameterTermEffect:
             payload["change_points"] = [found.to_dict() for found in self.change_points]
         if self.points:
             payload["points"] = [asdict(point) for point in self.points]
+        if self.missing is not None:
+            payload["missing"] = {
+                name: json_number(value) if isinstance(value, float) else value
+                for name, value in asdict(self.missing).items()
+            }
         return payload
 
 
@@ -317,6 +330,29 @@ class TermTest:
         }
 
 
+@dataclass(frozen=True, eq=False)
+class _BlankContrast:
+    """Linear contrast ``row`` over ``columns`` giving a term's reported blank-row effect.
+
+    ``shown`` is true when the fit identifies the contrast; ``runs_off`` is true when
+    the reference value (base level or a two-value numeric's zero) is separated.
+    """
+
+    columns: NDArray[np.intp]
+    row: NDArray[np.float64]
+    shown: bool
+    runs_off: bool
+
+    def value(self, beta: NDArray) -> float:
+        return float(self.row @ beta[self.columns])
+
+    def error(self, matrix: Matrix) -> float:
+        if self.runs_off or not self.shown:
+            return float("nan")
+        block = matrix[np.ix_(self.columns, self.columns)]
+        return math.sqrt(max(float(self.row @ block @ self.row), 0.0))
+
+
 @dataclass(frozen=True)
 class _PreparedTermEffect:
     """Covariance-independent state of one fully validated effect panel."""
@@ -344,6 +380,8 @@ class _PreparedTermEffect:
     withheld: bool = False
     separated: NDArray[np.bool_] | None = None
     points: tuple[TermPoint, ...] = ()
+    # Opted-in term spec and blank-row contrast, or ``None``.
+    at_blank: tuple[Any, _BlankContrast] | None = None
     # Main curve reported on its ``sz`` population (``population_curve_contrasts``):
     # ``design`` acts on these coefficient contrasts rather than on ``columns``.
     contrasts: NDArray[np.float64] | None = None
@@ -381,8 +419,11 @@ class _PreparedTermTest:
     stretch_note: str = ""
     # The jumps and kinks that the block's coefficients are the sizes of.
     points: tuple[Point, ...] = ()
-    # Whether the block's are the values of a line with a break that its fit found.
+    # True for discovered change-point knot values or a linear numeric blank-row level
+    # (whole factor against 0, not tested against 1).
     found: bool = False
+    # Contrast printed for a blank-row level block, or ``None``.
+    at_blank: _BlankContrast | None = None
 
 
 def _level_domain(spec: Any) -> tuple[Any, ...] | None:
@@ -407,9 +448,9 @@ def _special_domain(spec: Any) -> tuple[str, ...]:
 
     ``OrderedCategorical`` reports each special under the label its own domain
     spells it with, which is the namespace ``_level_domain`` returns them in, so
-    the two line up by string without re-deriving either list.
+    the two line up by string without re-deriving either list (including ``"(missing)"``).
     """
-    return tuple(str(level) for level in getattr(spec, "_special_display", ()))
+    return tuple(str(level) for level in getattr(spec, "_free_levels", ()))
 
 
 def _term_kind(spec: Any) -> TermKind:
@@ -546,17 +587,6 @@ def _population_columns(
     )
 
 
-def _identified(result: Any, block: slice, gradient: NDArray) -> bool:
-    """Whether the fit's own rank decision identifies the functional ``gradient`` of ``block``."""
-    contrast = np.zeros(len(result.coefficients))
-    contrast[block] = gradient
-    face = result.coefficient_face
-    if face is None:
-        return bool(kept(result, "terminal_rank").is_estimable(contrast))
-    reduced = kept(result, "terminal_reduced_rank")
-    return bool(reduced.is_estimable(kept(face, "null_basis").T @ contrast))
-
-
 def _free_level_parent(fitted: Any, parameter: str, term: Hashable) -> str | None:
     """The feature that owns the block ``term`` (``_BESIDE``), or None for any other term.
 
@@ -564,7 +594,7 @@ def _free_level_parent(fitted: Any, parameter: str, term: Hashable) -> str | Non
     alone do not make them a block of another term.
     """
     for group in _compiled_predictor(fitted, parameter).compiled.groups:
-        if group.name == term and group.subgroup_type in _BESIDE:
+        if group.name == term and group.subgroup_type in (*_BESIDE, BLOCK):
             return str(group.feature_name)
     return None
 
@@ -575,6 +605,12 @@ def _block_beside(fitted: Any, parameter: str, term: Hashable) -> str | None:
         if group.subgroup_type in _BESIDE and str(group.feature_name) == str(term):
             return f"{parameter}:{group.name}"
     return None
+
+
+def _all_blocks(fitted: Any, parameter: str, term: Hashable) -> list[str]:
+    """Return every compiled block name of ``term`` in column order, blank-level block last."""
+    groups = _compiled_predictor(fitted, parameter).compiled.groups
+    return [group.name for group in groups if str(group.feature_name) == str(term)]
 
 
 def _free_level_slice(fitted: Any, parameter: str, term: Hashable) -> slice | None:
@@ -723,7 +759,7 @@ def _column_levels(fitted: Any, frame: EagerFrame, name: Hashable) -> list[Any] 
 
 def _numeric_range(frame: EagerFrame, name: Hashable, n_points: int) -> NDArray[np.float64]:
     """Return ``n_points`` points spanning a numeric column's range, missing values ignored."""
-    values = np.asarray(frame.column_array(name), dtype=np.float64)
+    values = frame.column_array(name, dtype=np.float64)
     return np.linspace(float(np.nanmin(values)), float(np.nanmax(values)), n_points)
 
 
@@ -957,6 +993,53 @@ def _reference_design(
     return _term_design(fitted, evaluation, state, *term_slices)[0]
 
 
+def _blank_contrast(
+    fitted: Any, parameter: str, term: str, state: Any, spec: Any
+) -> _BlankContrast:
+    """Build the contrast giving ``term``'s blank-row effect on its reporting scale."""
+    from superglm.model.separated_levels import separated_labels
+
+    names = _all_blocks(fitted, parameter, term)
+    blocks = [fitted.layout.term_slices[f"{parameter}:{name}"] for name in names]
+    column = _feature_label(fitted, parameter, term)
+    row = _own_columns(fitted, state, column, np.array([np.nan]), *blocks)[0]
+    columns, held = _coefficient_columns(*blocks), separated_labels(spec)
+    if _level_domain(spec) is None:  # Only a two-value numeric slope can separate at 0.
+        runs_off = bool(held) and row[0] != 0.0
+    else:
+        row = row - _own_columns(fitted, state, column, np.array([spec._base_level]), *blocks)[0]
+        runs_off = spec._base_level in held
+    shown = spec._blank.fitted and _identified(fitted.result, columns, row)
+    return _BlankContrast(columns, row, shown, runs_off)
+
+
+def _missing_level(
+    fitted: Any,
+    spec: Any,
+    contrast: _BlankContrast,
+    beta: NDArray,
+    matrix: Matrix,
+    critical: float,
+    *,
+    ratio: bool,
+    withheld: bool,
+) -> MissingLevel:
+    """Convert ``contrast`` into a ``MissingLevel`` (with ``NaN`` SE when ``withheld``).
+
+    On a linear numeric term, also computes the contrast against the column average.
+    """
+    from superglm.inference._term_types import MissingLevel
+
+    def read(part: _BlankContrast) -> tuple[float, float]:
+        return part.value(beta), np.nan if withheld else part.error(matrix)
+
+    beside = None
+    if spec._blank.fitted and _term_kind(spec) == "numeric":
+        at, own = contrast.columns[-1:], np.ones(1)
+        beside = read(_BlankContrast(at, own, _identified(fitted.result, at, own), False))
+    return MissingLevel._of(spec, *read(contrast), critical, ratio=ratio, beside=beside)
+
+
 def _term_rows(
     fitted: Any,
     evaluation_frame: FrameLike | EagerFrame,
@@ -1158,6 +1241,8 @@ def _prepare_term_effect(
     declared = points_of(spec)
     beside = _block_beside(fitted, parameter, term)
     names = (qualified,) if beside is None else (qualified, beside)
+    if levels is not None:  # Ordered blank rows belong to the level table via all blocks.
+        names = tuple(f"{parameter}:{name}" for name in _all_blocks(fitted, parameter, term))
     blocks = tuple(fitted.layout.term_slices[name] for name in names)
     design = _term_rows(fitted, evaluation, state, *blocks)
     if _term_kind(spec) == "numeric":
@@ -1168,6 +1253,9 @@ def _prepare_term_effect(
     columns = _coefficient_columns(*blocks)
     beta = np.asarray(fitted.coefficients, dtype=np.float64)
     effect = design @ beta[columns]
+    at_blank = None
+    if getattr(spec, "_blank", None) is not None:
+        at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec)
     contrasts = blank = None
     beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
     if beside_it is not None:
@@ -1190,7 +1278,7 @@ def _prepare_term_effect(
         resolved_seed = int(seed)
 
     special: tuple[bool, ...] | None = None
-    if levels is not None and beside is not None:
+    if levels is not None and len(names) > 1:
         marked = set(_special_domain(spec))
         special = tuple(str(level) in marked for level in levels)
     from superglm.model.separated_levels import level_flags, separated_labels
@@ -1209,6 +1297,8 @@ def _prepare_term_effect(
         blank = levels_without_rows(spec)
         if separated is not None:
             blank |= separated
+        if at_blank is not None:
+            blank[-1] |= at_blank[1].runs_off or not at_blank[1].shown
     return _PreparedTermEffect(
         parameter=parameter,
         link=type(state.link).__name__,
@@ -1233,6 +1323,7 @@ def _prepare_term_effect(
         seed=resolved_seed,
         withheld=withheld,
         separated=separated,
+        at_blank=at_blank,
         points=tuple(
             TermPoint(**vars(point), size=float(size), se=None)
             for point, size in zip(
@@ -1272,6 +1363,17 @@ def _term_effect_from_covariance(
     separated, blank = prepared.separated, prepared.blank
     if blank is not None:
         se[blank] = np.nan
+    missing = None
+    if prepared.at_blank is not None:
+        missing = _missing_level(
+            fitted,
+            *prepared.at_blank,
+            prepared.beta,
+            matrix,
+            prepared.pointwise_critical,
+            ratio=prepared.multiplier is not None,
+            withheld=prepared.withheld,
+        )
 
     critical: float | None = None
     lower_simultaneous: NDArray[np.float64] | None = None
@@ -1332,6 +1434,7 @@ def _term_effect_from_covariance(
                 prepared.points, columns[len(columns) - len(prepared.points) :], strict=True
             )
         ),
+        missing=missing,
     )
 
 
@@ -1403,14 +1506,23 @@ def _prepare_term_test(
     qualified, state, term_slice = _resolve_term(fitted, parameter, term)
     frame = as_eager_frame(X_train)
     # A test is of the fit: a hand edit moves the curve, not the evidence behind it.
-    beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)[term_slice]
+    fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
+    beta = fit_beta[term_slice]
     edf = float(fitted.inference.term_edf[qualified])
 
     parent = _free_level_parent(fitted, parameter, term)
     spec = _compiled_spec(fitted, parameter, term if parent is None else parent)
-    tested = () if parent is None else points_of(spec)
+    at_blank = None
+    if parent is not None and term == f"{parent}[{LEVEL}]":
+        at_blank = _blank_contrast(fitted, parameter, parent, state, spec)
+        beta = np.array([at_blank.value(fit_beta)])
+    tested = () if parent is None or at_blank is not None else points_of(spec)
     # A jump or a kink is tested as a level is.
-    level_term = bool(tested) or (spec is not None and _level_domain(spec) is not None)
+    level_term = (
+        bool(tested)
+        or at_blank is not None
+        or (spec is not None and _level_domain(spec) is not None)
+    )
     identified = None
     separation_note = ""
     from superglm.model.separated_levels import separated_labels
@@ -1428,6 +1540,11 @@ def _prepare_term_test(
             separation_note = f"SEP: Joint test excluded separated levels {labels}."
             if not identified.size:
                 separation_note += " There are no identified contrasts."
+    elif at_blank is not None and at_blank.runs_off:
+        separation_note = (
+            "SEP: standard error omitted because the reference value is separated "
+            "(responses there are all 0, all 1, or all right-censored)."
+        )
     unrecorded_note = ""
     if isinstance(spec, Categorical) and _scanned_without_record(fitted, parameter, spec):
         unrecorded_note = (
@@ -1488,7 +1605,12 @@ def _prepare_term_test(
         unrecorded_note=unrecorded_note,
         stretch_note=_stretch_note(fitted, parameter, term),
         points=tested,
-        found=isinstance(spec, Piecewise) and bool(found_points(spec)),
+        found=(
+            isinstance(spec, Piecewise) and bool(found_points(spec))
+            if at_blank is None
+            else _term_kind(spec) == "numeric"
+        ),
+        at_blank=at_blank,
     )
 
 
@@ -1540,6 +1662,8 @@ def _term_test_from_covariance(
     note: str = "",
 ) -> TermTest:
     """Evaluate one fully prepared term test from a resolved covariance."""
+    from scipy import stats
+
     note = _join_notes(
         prepared.stretch_note, prepared.separation_note, prepared.unrecorded_note, note
     )
@@ -1557,7 +1681,10 @@ def _term_test_from_covariance(
             note=_join_notes(prepared.withheld, note),
         )
     block = principal_block(matrix, prepared.term_slice)
-    if prepared.closed_influence is not None:
+    if prepared.at_blank is not None:
+        statistic, rank = float((prepared.beta[0] / prepared.at_blank.error(matrix)) ** 2), 1.0
+        p_value = float(stats.chi2.sf(statistic, rank))
+    elif prepared.closed_influence is not None:
         assert prepared.random_effect is not None
         statistic, rank, p_value = _closed_curve_wald(
             prepared.beta, prepared.random_effect, prepared.closed_influence
@@ -1746,7 +1873,9 @@ def _covariance_note(requested: CovarianceKind, resolved: CovarianceKind) -> str
 
 
 def _join_notes(*notes: str) -> str:
-    return "; ".join(note for note in notes if note)
+    """Join non-empty notes with ``"; "``, stripping any trailing full stop before a semicolon."""
+    said = [note for note in notes if note]
+    return "; ".join([*(note.removesuffix(".") for note in said[:-1]), *said[-1:]])
 
 
 def found_change_points(fitted: Any) -> tuple[FoundChangePoint, ...]:
@@ -1768,7 +1897,7 @@ def _change_point_notes(fitted: Any, reach_notes: Mapping[str, str]) -> dict[str
         for group in predictor.compiled.groups:
             on = f"{predictor.name}:{group.feature_name}"
             said = [" ".join(point.sentences) for point in found if on in point.terms]
-            if said and group.subgroup_type not in _BESIDE:
+            if said and group.subgroup_type not in (*_BESIDE, BLOCK):
                 declared = declared_rules(predictor.compiled.specs[group.feature_name])
                 rules = fitted.fit_state.change_points.read(declared).describe()
                 row = f"{predictor.name}:{group.name}"
@@ -1823,6 +1952,39 @@ def _reach_notes(fitted: Any) -> dict[str, str]:
     return notes
 
 
+def _blank_notes(fitted: Any, matrix: Matrix) -> dict[str, str]:
+    """Return ``blank_notes`` across all predictors, keyed by qualified level or term row."""
+    from scipy import stats
+
+    from superglm.inference._term_types import blank_notes
+
+    notes: dict[str, str] = {}
+    counted = getattr(fitted.family, "count_response", False)
+    beta = np.asarray(fitted.coefficients, dtype=np.float64)
+    critical = float(stats.norm.isf(0.025))
+    for predictor, state in zip(fitted.compiled_predictors, fitted.layout.predictors, strict=True):
+        read: dict[Any, tuple] = {}
+        rows: dict[Any, str] = {}
+        for name, spec in predictor.compiled.specs.items():
+            if getattr(spec, "_blank", None) is None or getattr(spec, "_base_level", 0) == LEVEL:
+                continue
+            row, level = f"{state.name}:{name}", None
+            contrast = _blank_contrast(fitted, state.name, name, state, spec)
+            if spec._blank.fitted:
+                withheld, ratio = _inference_withheld(fitted, row), _is_shifted_log_link(state.link)
+                level = _missing_level(
+                    fitted, spec, contrast, beta, matrix, critical, ratio=ratio, withheld=withheld
+                )
+                if withheld or contrast.runs_off:  # Row-level note already explains the missing SE.
+                    level = replace(level, se_log_relativity=None)
+                if _all_blocks(fitted, state.name, name)[-1] != name:
+                    row = f"{row}[{LEVEL}]"
+            read[name], rows[name] = (spec, level, beta[contrast.columns]), row
+        said = blank_notes(read, critical, counted=counted)
+        notes |= {rows[name]: note for name, note in said.items()}
+    return notes
+
+
 def summary_table(
     fitted: Any,
     X_train: FrameLike | EagerFrame,
@@ -1841,7 +2003,12 @@ def summary_table(
 
     A term's free level block reads as ``"<term> (special level)"`` rather than
     under its raw ``:special`` suffix, a jump or a kink has a row of its own, as
-    in ``"age[jump at 25]"``, with its size in words, and ``note`` carries what a row cannot
+    in ``"age[jump at 25]"``, with its size in words, and a fitted blank-row
+    level on a non-categorical term has a row ``"age[(missing)]"`` whose
+    ``estimate`` uses the term's own reporting reference (base level, curve
+    average, or 0 for ``Numeric``, which is not tested; a plain ``Categorical``
+    keeps ``"(missing)"`` among its levels and attaches any blank note to the
+    term's row); and ``note`` carries what a row cannot
     state in numbers: ``"absorbed by <interaction>"`` where a level term has no
     estimable direction left because an interaction on the same feature spans
     it; where an interaction on a stretch applies and where it is 1.0, as in
@@ -1902,6 +2069,7 @@ def summary_table(
 
     reach_notes = _reach_notes(fitted)
     change_point_notes = _change_point_notes(fitted, reach_notes)
+    blank_notes = _blank_notes(fitted, matrix)
     left_out = {
         f"{predictor.name}:{term}": note
         for predictor in fitted.compiled_predictors
@@ -1935,11 +2103,24 @@ def summary_table(
             single = (
                 term_slice.stop - term_slice.start == 1 and prepared.withheld != POPULATION_NOTE
             )
+            at_blank = prepared.at_blank
+            estimate = error = float("nan")
+            if at_blank is not None:
+                estimate, error = at_blank.value(beta), at_blank.error(matrix)
+            elif single:
+                estimate = float(beta[term_slice][0])
+                if _identified(fitted.result, term_slice, np.ones(1)):
+                    error = math.sqrt(max(float(matrix.diagonal()[term_slice.start]), 0.0))
+                else:
+                    outcome = replace(outcome, statistic=np.nan, rank=np.nan, p_value=np.nan)
             rows.append(
                 {
                     "parameter": state.name,
                     "term": _summary_label(
-                        term, special_parent=_free_level_parent(fitted, state.name, term)
+                        term,
+                        special_parent=None
+                        if at_blank is not None
+                        else _free_level_parent(fitted, state.name, term),
                     ),
                     "edf": outcome.edf,
                     "lambda": (
@@ -1948,17 +2129,16 @@ def summary_table(
                     "statistic": outcome.statistic,
                     "rank": outcome.rank,
                     "p_value": outcome.p_value,
-                    "estimate": float(beta[term_slice][0]) if single else float("nan"),
+                    "estimate": estimate,
                     "se": (
-                        math.sqrt(max(float(matrix.diagonal()[term_slice.start]), 0.0))
-                        if single and not prepared.withheld and not prepared.separation_note
-                        else float("nan")
+                        float("nan") if prepared.withheld or prepared.separation_note else error
                     ),
                     "note": _join_notes(
                         _size_note(prepared, state, beta),
                         reach_notes.get(qualified, ""),
                         outcome.note,
                         left_out.get(qualified, ""),
+                        blank_notes.get(f"{state.name}:{term}", ""),
                         _absorption_note(
                             fitted, state.name, term, outcome.edf, fit_beta[term_slice]
                         ),

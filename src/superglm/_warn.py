@@ -8,7 +8,7 @@ import re
 import sys
 import threading
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import local
@@ -36,14 +36,20 @@ class FeatureBuildError(ValueError):
 
 
 @contextmanager
-def feature_build_messages(name: str) -> Iterator[None]:
-    """Name a feature's errors and report its built-in warnings at the build's caller."""
+def feature_build_messages(name: str, refuse: Callable[[], None] | None = None) -> Iterator[None]:
+    """Name a feature's errors and report its built-in warnings at the build's caller.
+
+    When ``refuse`` is given, it runs before wrapping a ``ValueError`` so a more
+    specific refusal can be raised first.
+    """
     pending: list[tuple[str, type[Warning]]] = []
     previous = getattr(_feature_warnings, "build", (None, None))
     _feature_warnings.build = name, pending
     try:
         yield
     except ValueError as err:
+        if refuse is not None:
+            refuse()
         refused = FeatureBuildError(f"Feature {name!r}: {err}")
         refused.feature = name
         raise refused from err

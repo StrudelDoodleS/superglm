@@ -1021,9 +1021,9 @@ def test_nullable_missing_labels_form_their_own_group():
     rows = checks.glm_residual_rows(model, X, y)
     column = pd.array(["a", pd.NA] * 10, dtype="string")
     groups = checks.residual_bins(rows, column, name="g")
-    assert groups.label == ["(missing)", "a"] and list(groups.n) == [10, 10]
+    assert groups.label == ["a", "(missing)"] and list(groups.n) == [10, 10]
     payload = model.diagnostics_data("residuals_by", X.assign(g=column), y, covariate="g")
-    assert payload["groups"]["label"] == ["(missing)", "a"]
+    assert payload["groups"]["label"] == ["a", "(missing)"]
 
 
 def test_a_held_out_row_40_sds_out_leaves_a_band_at_a_replicate_level():

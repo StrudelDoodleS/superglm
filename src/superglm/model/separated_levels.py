@@ -30,6 +30,7 @@ from superglm.diagnostics.separation import (
     take_held_levels,
 )
 from superglm.distributions import Binomial, scale_is_known
+from superglm.features.missing import averaged_codes, centred_on, reads_average
 from superglm.links import LogLink
 from superglm.model import fit_method
 
@@ -455,20 +456,22 @@ def level_flags(
     spec = specs.get(name)
     if not isinstance(spec, Categorical):
         return None, None
+    levels = list(levels)
+    valued = centred_on(spec, len(levels))
     flags = separation_flags(groups, specs, interaction_specs) if flags is None else flags
     held = frozenset() if flags is None else flags.record.levels.get(name, frozenset())
     blocks = [] if flags is None else flags.of(name)
     if not (held or blocks):
-        return None, None
-    levels = list(levels)
+        return None, valued
     recorded = np.fromiter((level in held for level in levels), dtype=bool, count=len(levels))
     group = _term_group(groups, name, len(spec._non_base))
     at = {} if group is None else {level: group.start + j for j, level in enumerate(spec._non_base)}
     column = np.fromiter((at.get(level, -1) for level in levels), dtype=np.intp, count=len(levels))
     against_base = recorded | _moved(blocks, column)
-    centre = ~against_base
+    valued = np.ones(len(levels), dtype=bool) if valued is None else valued
+    centre = valued & ~against_base
     if not centre.any():
-        centre = ~recorded
+        centre = valued & ~recorded
     centre_on = centre if centre.any() and not centre.all() else None
     if centering != "mean":
         out = against_base
@@ -593,6 +596,7 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
     for group, matrix in zip(model._groups, model._dm.group_matrices, strict=True):
         spec = model._specs.get(group.feature_name)
         codes = getattr(matrix, "codes", None)
+        codes = averaged_codes(matrix, spec) if codes is None else codes
         if (
             isinstance(spec, Categorical)
             and group.size == len(spec._non_base)
@@ -632,8 +636,11 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         bounded[name] = b
         (codes1, labels1), (codes2, labels2) = parents
         n2 = len(labels2)
+        crossed = codes1 * n2 + codes2
+        if reads_average(spec2):
+            crossed[codes2 < 0] = -1  # Averaged blank rows (code -1) belong to no cell.
         live, by_boundary = _crossed_boundary_flags(
-            codes1 * n2 + codes2,
+            crossed,
             labels1,
             labels2,
             spec1,

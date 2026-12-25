@@ -99,6 +99,7 @@ def spline_redundancy(
     geometry summarized here. ``offset`` is the rows' offset, which a smooth of
     the model's own offset (``offset_smooth``) reads.
     """
+    from superglm.features.missing import curve_alone, require_value, valued, without_level
     from superglm.features.spline import _SplineBase
     from superglm.offset_input import offset_frame
 
@@ -106,8 +107,7 @@ def spline_redundancy(
         raise RuntimeError("Model must be fitted.")
 
     frame = as_eager_frame(X)
-    geometry_weight = _redundancy_geometry_weights(model, sample_weight, len(frame))
-    geometry_total = float(np.sum(geometry_weight, dtype=np.float64))
+    row_weight = _redundancy_geometry_weights(model, sample_weight, len(frame))
     # The rows as the model reads them: a smooth of its own offset reads ``offset``.
     frame = as_eager_frame(offset_frame(model, X, offset))
     results = {}
@@ -117,6 +117,11 @@ def spline_redundancy(
             continue
 
         x_col = on_axis(spec, frame.column_array(name, dtype=np.float64))
+        # Evaluate knot support on non-blank rows only; blanks lie near no knot.
+        rows = valued(spec, x_col)
+        x_col, geometry_weight = x_col[rows], row_weight[rows]
+        require_value(name, geometry_weight)
+        geometry_total = float(np.sum(geometry_weight, dtype=np.float64))
 
         # Knot info
         interior_knots = spec.fitted_knots
@@ -144,7 +149,7 @@ def spline_redundancy(
             )
 
         # Adjacent basis correlation
-        B = spec.transform(x_col)
+        B = curve_alone(spec).transform(x_col)
         n_cols = B.shape[1]
         adj_corr = np.zeros(max(n_cols - 1, 0))
         for j in range(n_cols - 1):
@@ -153,7 +158,7 @@ def spline_redundancy(
 
         # Coefficient energy in penalized directions
         beta = model.result.beta
-        groups = [g for g in model._groups if g.feature_name == name]
+        groups = without_level(g for g in model._groups if g.feature_name == name)
         beta_combined = np.concatenate([beta[g.sl] for g in groups])
         coef_energy = beta_combined**2
 

@@ -1010,6 +1010,8 @@ class TestPlotlyMainEffects:
         fig = fitted_model.plot(engine="plotly", scale="link")
         y_title = fig.layout.yaxis.title.text
         assert "η" in y_title or "link" in y_title.lower()
+        # Link-scale view autoranges to the link trace rather than keeping the response-scale range.
+        assert fig.layout.yaxis.range is None and fig.layout.yaxis.autorange is True
 
     def test_scale_link_fitted_line_name(self, fitted_model):
         """Link-scale fitted line keeps name 'Relativity'; hover shows η."""

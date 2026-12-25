@@ -6,12 +6,12 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
-import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm.features.ordered_categorical import OrderedCategorical, group_axis_position
 from superglm.inference._term_types import SmoothCurve, TermInference
+from superglm.plotting.common import level_weights
 
 
 @dataclass(frozen=True)
@@ -107,19 +107,7 @@ def grouped_level_exposure(
     """Aggregate exposure for displayed categorical levels."""
     if display is None or X is None or sample_weight is None or display.term.name not in X.columns:
         return None
-    raw = (
-        pd.DataFrame(
-            {
-                "level": pd.Series(
-                    X.column_array(display.term.name),
-                    name=display.term.name,
-                ).astype(str),
-                "sample_weight": sample_weight,
-            }
-        )
-        .groupby("level", sort=False)["sample_weight"]
-        .sum()
-    )
+    raw = level_weights(display.term.name, X, sample_weight)
     return np.asarray(
         [
             float(sum(raw.get(source_level, 0.0) for source_level in source_levels))

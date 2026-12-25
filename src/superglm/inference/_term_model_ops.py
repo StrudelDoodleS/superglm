@@ -13,11 +13,12 @@ from superglm._frame import FrameLike, as_eager_frame
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
 from superglm.features._spline_runtime import closes
 from superglm.features.interaction import SplineNumeric
+from superglm.features.missing import centred_on
 from superglm.features.points import found_points
 from superglm.inference._number_slope import number_slope
-from superglm.inference._term_covariance import as_determinacy, feature_se_from_cov
+from superglm.inference._term_covariance import as_determinacy, blank_level, feature_se_from_cov
 from superglm.inference._term_helpers import _VALID_CENTERING
-from superglm.inference._term_types import _safe_exp
+from superglm.inference._term_types import MissingLevel, _safe_exp
 from superglm.inference.covariance import covariance_selected_block, own_influence
 from superglm.inference.information import (
     carry_estimates,
@@ -99,6 +100,22 @@ def relativities(
         df["relativity"] = _safe_exp(df["log_relativity"].values)
         return df
 
+    def _with_blank(name: str, df: pd.DataFrame, centre: NDArray | None = None) -> pd.DataFrame:
+        """Append the blank-row relativity row below a numeric term's table when opted in."""
+        spec = specs[name]
+        if getattr(spec, "_blank", None) is None:
+            return df
+        value, se = blank_level(
+            spec,
+            name,
+            groups,
+            result.beta,
+            centre=centre,
+            covariance=(Cov_active, active_groups) if with_se else None,
+            determines=_determinacy(name) if with_se else None,
+        )
+        return MissingLevel._of(spec, value, se, 0.0)._below(df)
+
     out: dict[str, pd.DataFrame] = {}
     for name in feature_order:
         raw = _reconstruct(name)
@@ -125,7 +142,7 @@ def relativities(
                     center=center_se,
                     determines=_determinacy(name),
                 )
-            out[name] = _center_df(df)
+            out[name] = _center_df(df, centred_on(spec_cur, len(levels)))
             continue
 
         if "x" in raw:
@@ -148,7 +165,7 @@ def relativities(
                     center=center_se,
                     determines=_determinacy(name),
                 )
-            out[name] = _center_df(df)
+            out[name] = _with_blank(name, _center_df(df), raw["x"] if center_se else None)
         elif "levels" in raw:
             levels = raw["levels"]
             rels = raw["relativities"]
@@ -200,7 +217,7 @@ def relativities(
                     interaction_specs,
                     determines=_determinacy(name),
                 )
-            out[name] = df
+            out[name] = _with_blank(name, df)
 
     for iname in interaction_order:
         ispec = interaction_specs[iname]

@@ -28,6 +28,7 @@ from superglm.features import (
     _spline_subclass_ops,
 )
 from superglm.features.constraint import ConstraintRules, reaches_interactions
+from superglm.features.missing import Blank, option_text, set_option, takes_blanks
 from superglm.types import GroupInfo, LambdaPolicy, LinearConstraintSet, TensorMarginalInfo
 
 if TYPE_CHECKING:
@@ -119,6 +120,9 @@ class _SplineBase:
     # (``_predictor_compiler._Build.weight``). Knots and centring follow the model geometry.
     _term_kind = "spline"
     _build_weight = "geometry"
+    # Blank-value policy and the built term's blank-row state (``features.missing``).
+    missing: Literal["error", "level", "average"] = "error"
+    _blank: Blank | None = None
 
     # ── Basis capability metadata (override in subclasses) ────────
     _penalty_semantics: str = "difference"
@@ -176,7 +180,7 @@ class _SplineBase:
     # rows have each, while there is a place to find, and the places found.
     _points: tuple[Point, ...] = ()
     _point_means: NDArray | None = None
-    _support: tuple[NDArray, NDArray] | None = None
+    _support: tuple[NDArray, ...] | None = None
     _found: Found | None = None
     # True when every bin of a binned fit holds one distinct column value, read by curve_check().
     _one_value_a_bin: bool = False
@@ -243,7 +247,10 @@ class _SplineBase:
         m: int | tuple[int, ...] = 2,
         lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
         polynomial_ranges: Sequence[PolynomialRange] | None = None,
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
+        set_option(self, missing)
         _spline_config.initialize_spec(
             self,
             n_knots=n_knots,
@@ -313,6 +320,8 @@ class _SplineBase:
             parts.append("select=True")
         if self.degree != 3:
             parts.append(f"degree={self.degree}")
+        if takes_blanks(self):
+            parts.append(option_text(self))
         return f"{cls}({', '.join(parts)})"
 
     def _build_penalty(self) -> NDArray:
@@ -769,6 +778,10 @@ class PSpline(_BSplineBase):
         Discrete difference order(s) for the penalty.
     lambda_policy : LambdaPolicy, dict of LambdaPolicy, or None, default None
         Per-component smoothing parameter policy for ``fit_reml()``.
+    missing : {"error", "level", "average"}, default "error"
+        Blank-value policy; see :func:`Spline`. ``"error"`` refuses blanks,
+        ``"level"`` adds an unpenalised blank-row level, and ``"average"``
+        reads the curve's average.
     shape_engine : {"qp", "scop"}, default "qp"
         Engine for fit-time shape constraints. ``"qp"`` uses the constrained
         QP solver. ``"scop"`` names the retired SCOP reparameterisation
@@ -800,6 +813,8 @@ class PSpline(_BSplineBase):
         m: int | tuple[int, ...] = 2,
         lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
         shape_engine: Literal["qp", "scop"] = "qp",
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
         if shape_engine not in _spline_config.SHAPE_ENGINES:
             raise ValueError(
@@ -820,6 +835,7 @@ class PSpline(_BSplineBase):
             constraint=constraint,
             m=m,
             lambda_policy=lambda_policy,
+            missing=missing,
         )
         if shape_engine == "scop":
             fit_time = getattr(self, "constraint_kind", None) is not None and (
@@ -913,6 +929,10 @@ class BSplineSmooth(_IntegratedPenaltySpline, _BSplineBase):
         Integrated derivative order(s) for the penalty.
     lambda_policy : LambdaPolicy, dict of LambdaPolicy, or None, default None
         Per-component smoothing parameter policy for ``fit_reml()``.
+    missing : {"error", "level", "average"}, default "error"
+        Blank-value policy; see :func:`Spline`. ``"error"`` refuses blanks,
+        ``"level"`` adds an unpenalised blank-row level, and ``"average"``
+        reads the curve's average.
     polynomial_ranges : sequence of PolynomialRange or None, default None
         Ranges of the axis on which the curve is pinned to a polynomial of
         the range's degree; the rest stays the penalised smooth, and the
@@ -940,6 +960,8 @@ class BSplineSmooth(_IntegratedPenaltySpline, _BSplineBase):
         m: int | tuple[int, ...] = 2,
         lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
         polynomial_ranges: Sequence[PolynomialRange] | None = None,
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
         super().__init__(
             n_knots,
@@ -957,6 +979,7 @@ class BSplineSmooth(_IntegratedPenaltySpline, _BSplineBase):
             m=m,
             lambda_policy=lambda_policy,
             polynomial_ranges=polynomial_ranges,
+            missing=missing,
         )
 
     def _build_monotone_constraints_raw(self) -> LinearConstraintSet:
@@ -1019,6 +1042,10 @@ class NaturalSpline(_SplineBase):
         Discrete difference order(s) for the penalty.
     lambda_policy : LambdaPolicy, dict of LambdaPolicy, or None, default None
         Per-component smoothing parameter policy for ``fit_reml()``.
+    missing : {"error", "level", "average"}, default "error"
+        Blank-value policy; see :func:`Spline`. ``"error"`` refuses blanks,
+        ``"level"`` adds an unpenalised blank-row level, and ``"average"``
+        reads the curve's average.
     """
 
     _select_supported = False
@@ -1040,6 +1067,8 @@ class NaturalSpline(_SplineBase):
         knot_alpha: float = 0.2,
         m: int | tuple[int, ...] = 2,
         lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
         super().__init__(
             n_knots,
@@ -1055,6 +1084,7 @@ class NaturalSpline(_SplineBase):
             select=select,
             m=m,
             lambda_policy=lambda_policy,
+            missing=missing,
         )
 
     def _build_penalty_for_order(self, order: int) -> NDArray:
@@ -1147,6 +1177,10 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
         Integrated derivative order(s) for the penalty (at most 3).
     lambda_policy : LambdaPolicy, dict of LambdaPolicy, or None, default None
         Per-component smoothing parameter policy for ``fit_reml()``.
+    missing : {"error", "level", "average"}, default "error"
+        Blank-value policy; see :func:`Spline`. ``"error"`` refuses blanks,
+        ``"level"`` adds an unpenalised blank-row level, and ``"average"``
+        reads the curve's average.
     polynomial_ranges : sequence of PolynomialRange or None, default None
         Ranges of the axis on which the curve is pinned to a polynomial of
         the range's degree; the rest stays the penalised smooth, and the
@@ -1184,6 +1218,8 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
         lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
         polynomial_ranges: Sequence[PolynomialRange] | None = None,
         period: float | None = None,
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
         if period is not None:
             self.period, boundary = _spline_config.periodic_settings(
@@ -1205,6 +1241,7 @@ class CubicRegressionSpline(_IntegratedPenaltySpline):
             m=m,
             lambda_policy=lambda_policy,
             polynomial_ranges=polynomial_ranges,
+            missing=missing,
         )
         if period is not None:
             # A closed curve's roughness penalty acts on every non-constant direction, so select adds none.
@@ -1302,6 +1339,10 @@ class CardinalCRSpline(_SplineBase):
         ``Constraint.postfit.convex``, and ``Constraint.postfit.concave``.
         Fit-time shape constraints are not implemented for this experimental
         basis and raise ``NotImplementedError``.
+    missing : {"error", "level", "average"}, default "error"
+        Blank-value policy; see :func:`Spline`. ``"error"`` refuses blanks,
+        ``"level"`` adds an unpenalised blank-row level, and ``"average"``
+        reads the curve's average.
     """
 
     _penalty_semantics = "fixed"
@@ -1330,6 +1371,8 @@ class CardinalCRSpline(_SplineBase):
         constraint=None,
         m: int | tuple[int, ...] = 2,
         lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
+        *,
+        missing: Literal["error", "level", "average"] = "error",
     ):
         super().__init__(
             n_knots,
@@ -1346,6 +1389,7 @@ class CardinalCRSpline(_SplineBase):
             constraint=constraint,
             m=m,
             lambda_policy=lambda_policy,
+            missing=missing,
         )
         if self._m_orders != (2,):
             raise ValueError(
@@ -1557,6 +1601,7 @@ def Spline(
     polynomial_ranges: Sequence[PolynomialRange] | None = None,
     shape_engine: Literal["qp", "scop"] = "qp",
     period: float | None = None,
+    missing: Literal["error", "level", "average"] = "error",
 ) -> _SplineBase:
     """Create a spline feature specification.
 
@@ -1636,6 +1681,11 @@ def Spline(
         outside one turn are read round the circle with a warning at fit; pass
         ``extrapolation="wrap"`` to accept them silently or ``"error"`` to
         refuse them.
+    missing : {"error", "level", "average"}, default "error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them. ``"level"`` gives
+        blank rows an unpenalised number of their own beside the curve.
+        ``"average"`` gives them no level and reads the curve's average.
 
     Returns
     -------
@@ -1764,6 +1814,7 @@ def Spline(
                 constraint=constraint,
                 m=m,
                 lambda_policy=lambda_policy,
+                missing=missing,
                 **range_kwargs,
                 **engine_kwargs,
             ),
@@ -1785,6 +1836,7 @@ def Spline(
                 constraint=constraint,
                 m=m,
                 lambda_policy=lambda_policy,
+                missing=missing,
                 **range_kwargs,
             ),
         )
@@ -1804,6 +1856,7 @@ def Spline(
             knot_alpha=knot_alpha,
             m=m,
             lambda_policy=lambda_policy,
+            missing=missing,
         ),
     )
 

@@ -1336,8 +1336,8 @@ def test_portfolio_refuses_a_segmentation_it_cannot_index(gamma_case) -> None:
     fitted, X, _ = gamma_case
     with pytest.raises(ValueError, match="one segment label per row"):
         portfolio(fitted, X, n_draws=20, by=np.array(["a", "b"]))
-    with pytest.raises(ValueError, match="missing segment labels"):
-        portfolio(fitted, X, n_draws=20, by=np.where(np.arange(len(X)) == 0, None, "a"))
+    first = np.where(np.arange(len(X)) == 0, None, "a")
+    assert portfolio(fitted, X, n_draws=20, by=first).by_segment.n.tolist() == [len(X) - 1, 1]
     with pytest.raises(ValueError, match="not a column"):
         portfolio(fitted, X, n_draws=20, by="nonesuch")
     with pytest.raises(ValueError, match="distinct"):

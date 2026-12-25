@@ -1496,8 +1496,8 @@ def test_a_quote_compiles_no_basis_kernel_and_a_full_block_reads_them(monkeypatc
     for rows in (kernels.SCALAR_MAX_ROWS + 1, 1000, kernels.KERNEL_MIN_ROWS - 1):
         assert routes(rows) == (False, False)
     assert routes(kernels.KERNEL_MIN_ROWS) == (False, True)
-    # The main effect's transform and the tensor margins' raw basis both reach them.
-    assert set(reached["kernel"]) == {"transform", "_margin_rows"}
+    # The main effect's rows and the tensor margins' raw basis both reach them.
+    assert set(reached["kernel"]) == {"rows_at", "_margin_rows"}
     whole = model.predict_link(block).to_numpy()
     tolerance = 64 * U * float(np.abs(whole).max())
     for rows in (1, kernels.SCALAR_MAX_ROWS, 1000):

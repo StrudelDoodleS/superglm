@@ -9,6 +9,7 @@ import numpy as np
 
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import SplineCategorical, TensorInteraction
+from superglm.features.missing import BLOCK
 from superglm.features.ordered_categorical import (
     _STEP_MODE_REMOVED_MESSAGE,
     OrderedCategorical,
@@ -373,7 +374,11 @@ def _term_rows(model: SuperGLM, source: _CompactSummarySource) -> tuple[SummaryT
         kind = (
             _group_test_kind(model, row, source_groups)
             if is_group_row
-            else (_level_row_kind(row) if row.name in level_names else "coefficient")
+            else "free level"  # Blank-row level for a non-categorical term.
+            if row.subgroup_type == BLOCK
+            else _level_row_kind(row)
+            if row.name in level_names
+            else "coefficient"
         )
         statistic = _finite_float(
             row.wald_chi2 if is_group_test else (None if is_structured_metadata else row.z)
@@ -435,6 +440,7 @@ def _summary_notes(
     notes.extend(info.get("change_point_notes") or ())
     notes.extend(info.get("shared_cell_rows") or ())
     notes.extend(info.get("left_out_rows") or ())
+    notes.extend(info.get("blank_notes") or ())
     if info.get("standard_error_note"):
         notes.append(info["standard_error_note"])
     notes.extend(note for _, note in information_notes(info))
