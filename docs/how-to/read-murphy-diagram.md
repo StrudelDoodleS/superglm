@@ -110,6 +110,8 @@ the gap by year, region or channel.
 ```python
 import superglm as sg
 
+# Rate models: y_held is claims per policy-year; for count models pass
+# claim counts with offset=np.log(exposure_held) and exposure=exposure_held
 result = sg.compare(
     model_with_bm,
     model_without_bm,

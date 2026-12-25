@@ -133,7 +133,9 @@ distinct ratios gives fewer bins of uneven exposure.
 
 ## Diagnostic Plots
 
-Use diagnostics after you have a candidate worth defending.
+Use diagnostics after you have a candidate worth defending (here `y` is the
+claim rate, as above; for a count model fitted with an offset, pass claim counts
+and `offset=np.log(exposure)` instead of `sample_weight`).
 
 ```python
 model.plot_diagnostics(X, y, sample_weight=exposure)

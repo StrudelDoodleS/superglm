@@ -85,7 +85,7 @@ is never read as exposure.
 ```python
 import superglm as sg
 
-# Rate model with exposure as sample_weight
+# Rate model (y_held = claims / exposure) with exposure as sample_weight
 chart = sg.mean_reliability(model, X_held, y_held, sample_weight=exposure_held)
 
 print(

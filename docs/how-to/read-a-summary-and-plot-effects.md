@@ -1,8 +1,11 @@
 # Inspecting Results
 
-The examples on this page assume the Poisson rate workflow with
-`weight_semantics="frequency"`, where `exposure` is a replication weight. The
-contract is declared per model and the default is `"prior"`; see
+The examples on this page assume the Poisson rate workflow (`y = claims / exposure`,
+claims per year) with `weight_semantics="frequency"`, where `exposure` is a
+replication weight (for claim counts fitted with `offset=np.log(exposure)`, pass
+`claims` and `offset=np.log(exposure)` instead of `sample_weight` to `metrics`,
+`plot_diagnostics` and `export_rating_tables`). The contract is declared per
+model and the default is `"prior"`; see
 [Families & Dispersion](../explanation/families-and-weights.md#weight-semantics) before carrying this
 spelling into another fit.
 
@@ -220,7 +223,9 @@ rels = model.relativities(with_se=True, centering="mean")
 ## Rating table export
 
 Use `export_rating_tables()` to create deployment-oriented Excel tables with
-binned spline effects:
+binned spline effects (here `y_train` is claims per year; for a count model
+fitted with an offset, pass `claims_train` and `offset=np.log(exposure_train)`
+instead of `sample_weight`):
 
 ```python
 model.export_rating_tables(

@@ -24,6 +24,7 @@ The browser model editor is included.
 ## Fit a pricing model
 
 ```python
+import numpy as np
 from superglm import Categorical, Numeric, Spline, SuperGLM
 
 features = {
@@ -34,9 +35,13 @@ features = {
     "LogDensity": Numeric(),
 }
 model = SuperGLM(family="poisson", features=features)
-model.fit_reml(train_df, y_train, sample_weight=exposure_train)
+model.fit_reml(df, claims, offset=np.log(exposure))
 print(model.summary())
 ```
+
+Here `claims` is each policy's claim count and `exposure` is its years on risk
+(above 0); `model.predict(df)` gives expected claims in a full year (pass
+`offset=np.log(exposure)` for each policy's own time).
 
 REML chooses the smoothness of every spline. Monotone and curvature
 constraints are enforced inside the fit. `SuperLSS` fits location, scale and

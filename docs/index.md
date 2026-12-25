@@ -56,9 +56,10 @@ Why REML, what weights mean, how credibility becomes smoothing, what screening c
 ```{rst-class} sg-section-title
 ```
 
-## Twelve lines to a fitted model
+## Fit a pricing model
 
 ```python
+import numpy as np
 from superglm import Categorical, Numeric, Spline, SuperGLM
 
 features = {
@@ -69,9 +70,13 @@ features = {
     "LogDensity": Numeric(),
 }
 model = SuperGLM(family="poisson", features=features)
-model.fit_reml(df, y, sample_weight=exposure)
+model.fit_reml(df, claims, offset=np.log(exposure))
 print(model.summary())
 ```
+
+Here `claims` is each policy's claim count and `exposure` is its years on risk
+(above 0); `model.predict(df)` gives expected claims in a full year (pass
+`offset=np.log(exposure)` for each policy's own time).
 
 Why the fitted curves look the way they do: [How REML chooses smoothness](explanation/how-reml-chooses-smoothness.md).
 
