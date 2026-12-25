@@ -64,7 +64,7 @@ from superglm.distributional.smoothing.derivatives import LamlDerivatives, laml_
 from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.distributional.solver.binned_rows import binned_layout
 from superglm.evaluation._tail import row_chance_above
-from superglm.features.categorical import unseen_routing_quiet
+from superglm.features.categorical import Categorical, unseen_routing_quiet
 from superglm.links import SqrtLink, _declared_with
 from superglm.reml.multi_penalty import (
     _UNIT_ROUNDOFF,
@@ -932,12 +932,12 @@ def posterior_parameters(
 ) -> Generator[tuple[slice, NDArray[np.float64]], None, None]:
     """Yield ``(row_slice, theta)`` blocks of shape ``(draws, rows, parameters)``.
 
-    ``name_levels`` gives the prediction warning for ``sz`` levels predicted
-    at the population curve; a caller that already predicted the frame
-    through ``predict_parameters`` passes ``False``. ``shift``, one value per
-    row and parameter, is added to every draw's predictors on the link scale
-    before the inverse link: a hand edit's change in predictor, which moves
-    each draw as it moved the fit.
+    ``name_levels`` emits the consolidated prediction warning (unseen or
+    population-curve levels, undetermined rows, and predictors held at the
+    fitted value); a caller that already warned on the frame passes ``False``.
+    ``shift``, one value per row and parameter, is added to every draw's
+    predictors on the link scale before the inverse link: a hand edit's change
+    in predictor, which moves each draw as it moved the fit.
 
     Each predictor's local prediction design multiplies the draw matrix on the
     link scale, the predictor offset is added there, and the fitted inverse link
@@ -960,6 +960,15 @@ def posterior_parameters(
     row. At the wall itself the fit has no curvature on the link scale, so the
     draws hold the parameter there and do not carry its uncertainty; at
     covariate values unlike any the fit saw, they can still be too wide.
+
+    A ``mean`` or ``location`` predictor stays at its fitted value in every draw
+    on rows scored at a separated categorical level or pair (every training
+    response is 0), where the effect has no finite estimate; a scalar ``size``
+    predictor (intercept-only, unfloored ``LogLink``) also stays at its fitted
+    value across all rows when its log-scale standard error is missing or exceeds
+    1 (``link_predictors.held_in_draws``). A ``size`` predictor with terms on rows
+    whose training responses are all 0 is drawn rather than held, with a warning
+    that its simulated total comes out at about half of ``predict()``.
 
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that
@@ -1015,13 +1024,14 @@ def _posterior_blocks(
     designs: list[tuple[slice, dict[str, Any]]] | None = None,
     held: NDArray[np.bool_] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
-    """``posterior_parameters``' blocks, a stand-in where a draw has no value, and where that is.
+    """Yield ``posterior_parameters`` blocks with valid stand-ins and an out-of-domain mask.
 
-    The stand-in is a valid parameter (``inverse_on_domain``), so a quantity
-    formed from the block reads every cell; the caller sets the cells, or the
-    rows, that have no value to NaN, or refuses them. ``held`` forwards to ``RowDraws``.
+    Each stand-in lies in the parameter's domain (``inverse_on_domain``) so
+    downstream quantities can evaluate every cell before blanking or refusing
+    out-of-domain draws. ``held`` forwards to ``RowDraws`` and defaults to
+    ``held_in_draws(fitted, frame, said=name_levels)``.
     """
-    from superglm.distributional.link_predictors import RowDraws
+    from superglm.distributional.link_predictors import RowDraws, held_in_draws
 
     _check_draws(fitted, draws)
     layout = fitted.layout
@@ -1034,10 +1044,9 @@ def _posterior_blocks(
     if designs is not None:
         rows_per_chunk = max(n_observations, 1)
     resolved_offsets = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
-    if name_levels:
-        # Design blocks leave out the unseen-level and population-level notices, since each would
-        # count only its own rows; one whole-frame prediction gives them as a prediction would.
-        fitted._predict_eta_resolved(fitted.prediction_coefficients, frame, resolved_offsets)
+    if held is None:
+        # Emit one consolidated notice for the whole frame rather than per design block.
+        held = held_in_draws(fitted, frame, said=name_levels)
     if shift is not None:
         shift = np.asarray(shift, dtype=np.float64)
         if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
@@ -1063,7 +1072,7 @@ def _posterior_blocks(
             )
             eta = predictors(draws.coefficients, rows, design, index)
             about = row_draws.settle(eta.T, rows, index, lambda: at_fit().T)
-            values, lost = _drawn_parameter(fitted, eta, index, lambda: about().T)
+            values, lost = _drawn_parameter(fitted, eta, index, lambda: about().T, frame, rows, 0)
             block[:, cells, index] = values
             outside[:, cells, index] = lost
 
@@ -1100,12 +1109,19 @@ def _check_draws(fitted: Any, draws: PosteriorDraws) -> None:
 
 
 def _drawn_parameter(
-    fitted: Any, eta: NDArray[np.float64], index: int, at_fit: Callable[[], NDArray[np.float64]]
+    fitted: Any,
+    eta: NDArray[np.float64],
+    index: int,
+    at_fit: Callable[[], NDArray[np.float64]],
+    frame: EagerFrame,
+    rows: slice,
+    draws_axis: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """One parameter at drawn predictors ``eta``, a stand-in where a draw has no value, and where
-    that is. A draw outside the parameter's support is refused.
+    """Map drawn predictors ``eta`` to natural parameters with out-of-domain stand-ins and mask.
 
-    One its link keeps between two walls is drawn on its own scale, about the fitted predictors
+    Refuses with ``ValueError`` if any draw leaves parameter support, naming the
+    first affected row's categorical levels for non-mean, non-location parameters.
+    Parameters with bounded two-wall links are drawn on the natural scale around
     ``at_fit()``.
     """
     values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
@@ -1115,8 +1131,22 @@ def _drawn_parameter(
     if delta_inverse is not None:
         values = delta_inverse(eta, at_fit())
     parameter = fitted.family.parameters[index]
-    if not np.all(parameter.support.contains(values)):
-        raise ValueError(f"Posterior draws put {parameter.name} outside its supported range")
+    inside = parameter.support.contains(values)
+    if not np.all(inside):
+        refusal = f"Posterior draws put {parameter.name} outside its supported range"
+        row = rows.start + int(np.argmin(inside.all(axis=draws_axis)))
+        specs = fitted.compiled_predictors[index].compiled.specs
+        factors = [term for term, spec in specs.items() if isinstance(spec, Categorical)]
+        at = ", ".join(f"{term!r} {str(frame.column_array(term)[row])!r}" for term in factors)
+        # Mean and location predictors hold separated levels at the fit, so another cause applies.
+        if at and parameter.role not in ("mean", "location"):
+            refusal += (
+                f" on a row at {at}. If a level has too little data to determine "
+                f"{parameter.name}, remove the term from {parameter.name} or merge that "
+                "level with one that has enough observations (and responses above 0 for "
+                "count models), and refit."
+            )
+        raise ValueError(refusal)
     return values, outside.reshape(eta.shape)
 
 
@@ -1363,7 +1393,7 @@ def _map_named_quantity(
                 at_fit = partial(predictors_at_fit, piece, design, index)
                 eta = predictors(coefficients[index], piece, design, name)
                 about = row_draws.settle(eta, piece, index, at_fit)
-                drawn, outside = _drawn_parameter(fitted, eta, index, about)
+                drawn, outside = _drawn_parameter(fitted, eta, index, about, frame, piece, 1)
                 theta.append(drawn)
                 if outside.any():
                     lost_parameters[index] = True
@@ -1461,6 +1491,7 @@ def posterior_bounds(
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
     undetermined = undetermined_rows(fitted, frame, read)
+    held = np.broadcast_to(undetermined[:, None], outside_hat.shape)
     mean_asked = not callable(quantity) and quantity in ("mean", ("mean",))
 
     def answered(values: NDArray[np.float64]) -> NDArray[np.bool_]:
@@ -1522,7 +1553,7 @@ def posterior_bounds(
             offsets=offsets,
             chunk_rows=chunk_rows,
             name_levels=False,
-            held=undetermined,
+            held=held,
         ):
             width = block.shape[1]
             values = np.asarray(evaluate(block.reshape(-1, block.shape[2])), dtype=np.float64)
@@ -1552,7 +1583,7 @@ def posterior_bounds(
             offsets=offsets,
             weights=row_weights,
             chunk_rows=chunk_rows,
-            held=undetermined,
+            held=held,
         )
 
     # Rows with no parameter value or undetermined contrasts have no posterior summary;
@@ -1692,16 +1723,13 @@ def _theta_blocks(
     broadcasts of one row each.
     """
     if parameter_uncertainty:
-        from superglm.distributional.link_predictors import undetermined_rows
-
         # A row with no value at the fitted coefficients has none in its draws either;
-        # undetermined_rows emits the consolidated unseen-level notice once for the frame.
+        # ``_posterior_blocks`` emits the consolidated notice once for the frame.
         with unseen_routing_quiet():
             _, at_fit = fitted._predicted_parameters(frame, offsets, warn=False)
-        undetermined_rows(fitted, frame, drawn=True)
         draws = posterior_draws(fitted, n_draws, covariance=covariance, seed=seed)
         for rows, block, outside in _posterior_blocks(
-            fitted, frame, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=False
+            fitted, frame, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=True
         ):
             yield rows, block, outside.any(axis=0) | at_fit[rows]
         return
@@ -1841,11 +1869,15 @@ def posterior_predictive(
 
     ``parameter_uncertainty=True`` draws ``theta`` from the posterior per draw;
     ``False`` repeats the plug-in ``theta_hat`` (the plug-in Q-Q envelope).
-    ``reduce`` maps each ``(draws, rows)`` block so an aggregate never
-    materialises all rows; it must be additive across row chunks (sums and
-    counts, not means) and return finite values. A ``(draws,)`` result is
-    summed across chunks, a ``(draws, columns)`` one concatenated;
-    ``reduce="sum"`` is the named convenience.
+    With ``parameter_uncertainty=True``, a ``mean`` or ``location`` predictor
+    stays at its fitted value in every draw on rows scored at a separated
+    categorical level or pair whose training responses are all 0, and an
+    undetermined scalar ``size`` predictor stays at its fitted value on every
+    row, each with one warning. ``reduce`` maps each ``(draws, rows)`` block
+    so an aggregate never materialises all rows; it must be additive across
+    row chunks (sums and counts, not means) and return finite values. A
+    ``(draws,)`` result is summed across chunks, a ``(draws, columns)`` one
+    concatenated; ``reduce="sum"`` is the named convenience.
 
     ``weights`` are one prior weight per row of ``X``. Where they are not all
     one, responses are drawn through ``quantile_prior_weighted``, and a family

@@ -46,7 +46,8 @@ def test_iteration_cap_reports_the_budget_and_last_test(discrete, weight):
     assert evidence["gradient_bar"] == pytest.approx(min(relative, 1e-3))
     assert evidence["objective_change"] is None
     assert evidence["objective_roundoff"] is None
-    assert report["coefficients"]["converged"]
+    # Coefficients converged while the search did not: ``result.converged`` matches ``summary()``.
+    assert report["coefficients"]["converged"] and not model.result.converged
 
 
 def test_a_saved_result_without_stop_evidence_still_reports_the_reason():

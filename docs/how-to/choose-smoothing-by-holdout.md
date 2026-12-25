@@ -604,7 +604,7 @@ identity model (if knots or factor levels are rebuilt per fold, the two differ
 by that rebuild). For Poisson, they stay close only where every level keeps
 claims outside each fold (within 0.04% to 0.24% without a thin factor); with
 thin levels, rows whose level has no claim outside the fold make
-`criterion_mean` 16% to 25% lower (4 of 4 simulated books with about 140
+`criterion_mean` 15% to 25% lower (4 of 4 simulated books with about 140
 vehicle models and ten customer folds). Quote `cross_validate`.
 
 Do not use AIC to choose between `fit_ncv` and `fit_reml`: for a `fit_ncv` fit,
@@ -741,7 +741,33 @@ and `criterion="ncv"` (no REML score) and points to `ncv_diagnostics()`.
 If `fit_ncv` does not converge, or a curve has an odd end, start it at
 `fit_reml()`'s smoothing:
 `model.fit_ncv(..., lambda2_init=reml.reml_diagnostics()["lambdas"])`, where
-`reml` is the same specification fitted with `fit_reml()`.
+`reml` is the same specification fitted with `fit_reml()`. Where a categorical
+level or a crossed cell has no claim in training, `fit_ncv` starts from
+`fit_reml()`'s smoothing automatically (starting any such level's own
+interaction curve nearly straight), unless `lambda2_init` names every estimated
+component or `separation="ignore"` is set.
+
+The held-out deviance can have two local minima — one at a wigglier curve and
+one at a smoother one — and `fit_ncv` stops in whichever basin its local search
+reaches first. To check for another minimum, fit the same specification twice
+more and keep the fit with the lowest `ncv_diagnostics()["criterion_mean"]`:
+once from 100 times the first fit's smoothing
+(`model.fit_ncv(..., lambda2_init={name: 100 * value for name, value in first.ncv_diagnostics()["lambdas"].items()})`)
+and once from `1.0` for every component
+(`lambda2_init=dict.fromkeys(first.ncv_diagnostics()["lambdas"], 1.0)`), where
+`first` is the initial fitted model. Starting the second check from `1.0`
+rather than a hundredth of the chosen smoothing matters when a curve came out
+nearly straight, because a hundredth of a very large smoothing parameter still
+leaves the curve nearly straight. Running both checks costs two extra `fit_ncv`
+fits. On the 24 simulated fleet books [above](#rows-that-share-a-customer-or-a-month),
+one of the two restarts finds a lower `criterion_mean` in 5 books, reducing the
+curve error in 4 and raising it in 1 (mean error moving from 0.198 to 0.131 on
+those 5, and from 0.136 to 0.122 across all 24). A lower held-out deviance is a
+check of the search rather than a guarantee of a better curve: on 24 simulated
+books of 680 policies with a separate curve per region and one claim-free
+region, one of the two restarts finds a lower `criterion_mean` in 8 books,
+reducing the log-rate error in 5 and raising it in 3 (mean error moving from
+0.266 to 0.301 on those 8, and from 0.261 to 0.273 across all 24).
 
 ### Warnings you may see
 

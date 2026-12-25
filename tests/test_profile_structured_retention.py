@@ -243,7 +243,8 @@ def test_constrained_reml_reaches_the_route_with_structured_terms(
     model.fit_reml(X, y, max_reml_iter=2)
 
     assert route_calls, "the constrained route was never entered"
-    assert model.result.converged
+    assert model._solver_pirls_result().converged
+    assert model.result.converged == model.diagnostics()["_model"]["converged"]
     if term_kind == "re":
         assert model.random_effects(term_name).variance_component > 0.0
 

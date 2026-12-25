@@ -82,6 +82,8 @@ def cell(block, one, two):
             [
                 LEVEL
                 if pd.isna(value)
+                else value  # Ordered parents key their axis on level names.
+                if isinstance(value, str)
                 else min(set(keys) - {LEVEL}, key=lambda key: abs(float(key) - float(value)))
                 for value in values
             ]

@@ -742,12 +742,17 @@ def test_infeasible_trial_inside_a_real_search(monkeypatch):
     assert_first_order(c, result)
 
 
-def test_infeasible_start_is_retried_from_the_declared_smoothing(monkeypatch):
-    """An uncertified inner mode at the start: the search goes on from where the provisional fit stood."""
+@pytest.mark.parametrize("trust_start", [False, True])
+def test_infeasible_start_is_retried_from_the_declared_smoothing(monkeypatch, trust_start):
+    """An infeasible start must fall back to declared smoothing, even under ``trust_start=True``.
+
+    If this fails, an uncertified inner mode at a trusted start would abort the search
+    instead of retrying from the provisional fit.
+    """
     c = curve()
     free = search(c.problem, c.nb, configured=c.configured).result
     replace_trials(monkeypatch, lambda index, rho: infeasible() if index == 0 else None)
-    result = search(c.problem, c.nb, configured=c.configured).result
+    result = search(c.problem, c.nb, configured=c.configured, trust_start=trust_start).result
     assert result.start_lambdas == free.start_lambdas
     assert result.lambda_history[0] == {"t": pytest.approx(c.configured["t"])}
     assert result.infeasible_trials == 1

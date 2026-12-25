@@ -769,34 +769,39 @@ def _is_continuous_feature(model: SuperGLM, name: str) -> bool:
 _GRID_RECONSTRUCTION_KEYS = frozenset({"x1", "x2", "relativity"})
 
 
-def stretch_nodes(model, ispec) -> tuple[NDArray, NDArray] | None:
-    """The values each axis of a tensor's grid needs a node at; None without a stretch.
+def grid_nodes(model, ispec, n_points: int) -> dict[str, Any] | None:
+    """Return sampling kwargs for ``TensorInteraction.reconstruct``, or ``None`` for even grids.
 
-    The grid is read at its nearest node. One at a stretch end, where the surface is 1.0,
-    is nearer every value past the end than any node inside. A set of an ordered term's
-    levels ends in a step, so each level has its own node.
+    Lookup uses the nearest grid node. Placing a node at each finite stretch end
+    (where the surface is ``1.0``) ensures values outside the stretch match that
+    boundary node rather than an interior one. For an ``OrderedCategorical`` parent,
+    only its smooth levels' axis scores are sampled (``n_points=0`` on that axis),
+    giving one node per level with no interpolation across scores.
     """
     from superglm.features.interaction import TensorInteraction
+    from superglm.features.ordered_categorical import OrderedCategorical
 
-    if not isinstance(ispec, TensorInteraction) or ispec._stretch == (None, None):
+    if type(ispec) is not TensorInteraction:  # Subclasses may define their own grid layout.
         return None
-    nodes = []
+    even, nodes = [], []
     for parent, info in zip(ispec.parent_names, (ispec._marginal1, ispec._marginal2)):
-        lo, hi, levels = info.inside or (-np.inf, np.inf, False)
         spec = model._specs[parent]
-        ends = (
-            [spec._level_to_value[level] for level in spec._smooth_levels] if levels else [lo, hi]
-        )
-        nodes.append(np.array([end for end in ends if np.isfinite(end)]))
-    return nodes[0], nodes[1]
+        ordered = isinstance(spec, OrderedCategorical)
+        ends = (info.inside or ())[:2]
+        at = [spec._level_to_value[level] for level in spec._smooth_levels] if ordered else ends
+        even.append(0 if ordered else n_points)
+        nodes.append(np.array([value for value in at if np.isfinite(value)], dtype=np.float64))
+    if all(even) and not any(map(len, nodes)):
+        return None
+    return {"n_points": tuple(even), "also_at": tuple(nodes)}
 
 
 def reconstruct_interaction(
-    ispec, beta: NDArray, n_points: int, nodes: tuple[NDArray, NDArray] | None = None
+    ispec, beta: NDArray, n_points: int, nodes: dict[str, Any] | None = None
 ) -> dict:
     """Reconstruct an interaction, passing ``n_points`` only if it accepts one.
 
-    ``nodes`` is the term's ``stretch_nodes``, which its grid also samples.
+    ``nodes`` is the term's ``grid_nodes`` at ``n_points``.
 
     Shared with the rating-table export so both decide whether an interaction
     reconstructs as a grid in the same way. A custom spec whose
@@ -807,7 +812,7 @@ def reconstruct_interaction(
     if reconstruct is None:
         raise TypeError(f"{type(ispec).__name__} has no reconstruct()")
     if nodes is not None:
-        return reconstruct(beta, n_points=n_points, also_at=nodes)
+        return reconstruct(beta, **nodes)
     try:
         takes_n_points = "n_points" in signature(reconstruct).parameters
     except (TypeError, ValueError):
@@ -974,7 +979,7 @@ def _grid_log_surface(
 
 
 def _grid_reconstruction(
-    ispec, beta: NDArray, n_points: int, nodes: tuple[NDArray, NDArray] | None = None
+    ispec, beta: NDArray, n_points: int, nodes: dict[str, Any] | None = None
 ) -> dict | None:
     """The spec's reconstruction if it is a sampled surface, else ``None``.
 
@@ -1119,19 +1124,23 @@ def ordinal_parent_cells(model, ispec, beta: NDArray) -> tuple[list, NDArray]:
 
     The ordinal parent's main block lists its levels, and a row is rated at its
     level's score, so a cell is the level's curve at that score and nothing is
-    binned.  The labels come from the main effect and the scores through the
-    resolver ``predict`` uses.  ``log_deviation[i, j]`` is non-base level
-    ``ispec.banded_levels[j]`` at ``labels[i]``.
+    binned.  ``log_deviation[i, j]`` is non-base level ``ispec.banded_levels[j]``
+    at ``labels[i]``.
     """
-    from superglm.features.ordered_categorical import resolve_interaction_parent
-
-    parent = ispec.parent_names[0]
-    labels = list(model.term_inference(parent, with_se=False).levels)
-    _, scores = resolve_interaction_parent(model._specs[parent], np.asarray(labels, dtype=object))
+    labels, scores = ordinal_parent_levels(model, ispec.parent_names[0])
     # Blank rows have no axis score and contribute 0 to the interaction.
     rows, cells = paired(ispec, scores), np.zeros((len(labels), len(ispec.banded_levels)))
     cells[rows] = ispec.level_log_deviations(scores[rows], beta)
     return labels, cells
+
+
+def ordinal_parent_levels(model, parent: str) -> tuple[list, NDArray]:
+    """Return an ordinal parent's main-block labels and the axis scores ``predict`` uses."""
+    from superglm.features.ordered_categorical import resolve_interaction_parent
+
+    labels = list(model.term_inference(parent, with_se=False).levels)
+    _, scores = resolve_interaction_parent(model._specs[parent], np.asarray(labels, dtype=object))
+    return labels, scores
 
 
 _INTERACTION_TABLE_RESERVED_COLUMNS = ("relativity", "log_relativity", "n_obs", "sample_weight")
@@ -1459,7 +1468,7 @@ def discretization_impact(
         if name not in grids:
             ispec = model._interaction_specs[name]
             grids[name] = _grid_reconstruction(
-                ispec, _interaction_beta(name), n_bins, stretch_nodes(model, ispec)
+                ispec, _interaction_beta(name), n_bins, grid_nodes(model, ispec, n_bins)
             )
         return grids[name]
 

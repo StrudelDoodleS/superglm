@@ -13,6 +13,7 @@ import pytest
 import superglm as sg
 from superglm.distributional import GammaLS, NegativeBinomialLS
 
+from ._prediction_reference import said_by
 from .test_missing_level import (
     EITHER,
     NUMBER,
@@ -167,6 +168,27 @@ def test_blank_rows_all_stopped_at_their_limit_hold_no_level(separation):
     assert "no level" in note and "seen" not in note
     at_average = model.predict(X[~blank]).mean()
     assert 0.5 * at_average < model.predict(X[blank][:1])[0] < 2.0 * at_average
+
+
+@pytest.mark.parametrize("missing", OPTION)
+@pytest.mark.parametrize("base", ["A", "F"])
+def test_a_books_draws_hold_a_level_without_a_claim_and_not_the_blank_rows(base, missing):
+    """Portfolio draws must hold only the zero-response level and still draw informative blank rows.
+
+    Tests ``region='F'`` (all-zero responses) both as a non-base level and as the base level
+    under ``missing='level'`` and ``missing='average'``; if this fails, blank rows with
+    positive responses would be wrongly held at their fitted mean.
+    """
+    rng = np.random.default_rng(3)
+    region = rng.choice(["A", "B", "F", None], 3000, p=[0.5, 0.25, 0.1, 0.15])
+    X = pd.DataFrame({"region": region, "use": rng.choice(["x", "y"], 3000)})
+    y = rng.poisson(0.2, 3000) * (X.region != "F").to_numpy(float)
+    region, use = sg.cat("region", base=base, missing=missing), sg.cat("use")
+    for terms in ([region], [region, use, sg.interaction(region, use)]):
+        fitted, _ = said_by(lambda: counts(*terms).fit(X, y))
+        for rows, held in ((X, (X.region == "F").sum()), (X[X.region.isna()], 0)):
+            drawn, _ = said_by(lambda: fitted.portfolio(rows, n_draws=50))
+            assert drawn.held_rows.get("mean", 0) == held and drawn.total_sd > 0
 
 
 @pytest.mark.parametrize("rows", [9, 10])

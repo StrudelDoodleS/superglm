@@ -2751,6 +2751,12 @@ class SuperLSS:
         row's prior weight, and under frequency semantics the call is refused
         rather than simulating a law the weight does not describe.
 
+        With ``parameter_uncertainty=True``, a ``mean`` predictor stays at its
+        fitted value in every draw on rows scored at a categorical level, pair,
+        or base level whose training responses are all 0 (so those rows add no
+        spread), and an undetermined scalar ``theta`` stays at its fitted value
+        on every row, each with one warning.
+
         For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
         each draw samples one between-level effect shared across all rows of that
         level, and one warning names the level.
@@ -3019,6 +3025,12 @@ class SuperLSS:
 
         A row with no value of a parameter, at the fit or at some draws, is
         refused with ``NoPredictedMeanError`` naming it: a total cannot leave it out.
+        With ``parameter_uncertainty=True``, ``Portfolio.held_rows`` records, per
+        parameter, how many rows every draw keeps at their fitted value: for a held
+        mean the total does not carry the risk of those rows, and for a held scalar
+        size draws omit that parameter's uncertainty. It is empty when
+        ``parameter_uncertainty=False`` (when every parameter stays at its fitted
+        value).
         """
         require_scalar_response(self.family, "portfolio")
         self._refuse_frequency_row_law(sample_weight)

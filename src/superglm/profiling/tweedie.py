@@ -309,7 +309,7 @@ class _PowerProfile:
             # predict's values without its user-facing warning
             mu = base.predict_exact(clone, self.X, self.offset, warn=False)
         # None for a model with no REML-eligible term: fit_reml is an ordinary fit.
-        return mu, bool(clone.result.converged), clone._reml_result
+        return mu, bool(clone._solver_pirls_result().converged), clone._reml_result
 
 
 def _clone_profile_model(model, X, sample_weight):

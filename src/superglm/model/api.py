@@ -1127,8 +1127,12 @@ class SuperGLM:
             Starting smoothing parameters (default ``None``), mapping penalty
             component names (the keys of ``ncv_diagnostics()["lambdas"]``) or
             term names to finite positive values. Unnamed estimated components
-            use the default data-scaled start, fixed components keep their
-            values, and unknown keys are ignored with a ``UserWarning``.
+            use the default data-scaled start, or ``fit_reml()``'s smoothing
+            when a categorical level or crossed cell has only zero responses
+            (with any such level's own interaction curve starting nearly
+            straight), unless ``separation="ignore"`` is set. Fixed components
+            keep their values, and unknown keys are ignored with a
+            ``UserWarning``.
 
         Returns
         -------
@@ -1347,6 +1351,14 @@ class SuperGLM:
     @property
     def result(self) -> PIRLSResult:
         """The fitted public PIRLS result (canonical coefficients and fit stats).
+
+        ``converged`` reports whether the whole fit converged, matching
+        ``summary()`` and ``diagnostics()``: it is ``False`` after a
+        ``fit_reml()`` or ``fit_ncv()`` whose smoothing search stopped early
+        (a model saved by an older version keeps the flag it was saved with
+        until refitted). ``termination_reason`` and ``n_iter`` describe the
+        final coefficient fit; the smoothing search's stop reason is in
+        ``summary()`` and ``diagnostics()``.
 
         Raises ``RuntimeError`` if the model has not been fitted.
         """

@@ -246,7 +246,7 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
     unconverged = [
         fit
         for fit, model in (("free fit", free_model), ("model in force", session.model))
-        if not bool(getattr(model.result, "converged", True))
+        if not bool(getattr(model._solver_pirls_result(), "converged", True))
     ]
     reference = str(spec._base_level)
     relative = _from_reference(free_model, name, gaps.labels, reference)
@@ -348,7 +348,7 @@ def _fitted_glm_comparison(model, free, term, spec, name):
         notes.append(f"Unidentified levels have no free estimate: {', '.join(undetermined)}.")
     if separated:
         notes.append(f"Separated levels have no free estimate: {', '.join(sorted(separated))}.")
-    if not free.result.converged:
+    if not free._solver_pirls_result().converged:
         notes.append("The free-level fit stopped before it converged.")
     relative = _from_reference(free, name, labels, reference)
     estimates = {}

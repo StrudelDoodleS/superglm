@@ -1530,7 +1530,7 @@ def test_a_tensor_on_a_set_of_levels(band_book, method):
     assert np.ptp(drawn["relativity"][:, drawn["x1"] <= third]) > 0.05
     assert model.summary().to_dict()["stretches"] == {BAND_SURFACE: LOW_BANDS}
     cells = model.rating_table_payload(X, y, impact_bins=()).interactions[0].table.set_index("Band")
-    assert np.all(cells[cells.index.astype(float) > third] == 1.0)
+    assert list(cells.index) == BANDS and np.all(cells.loc[["B4", "B5", "B6"]] == 1.0)
 
 
 def test_a_tensor_on_a_set_of_levels_and_a_stretch_of_a_spline(band_book):

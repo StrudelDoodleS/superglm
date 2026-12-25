@@ -451,7 +451,57 @@ total = model.posterior_predictive(frame, 500, reduce="sum", sample_weight=expos
 A few rules apply across these draw-based checks:
 
 - **Levels never seen in training** (for a `RandomEffect` or `FactorSmooth(basis="fs")`): one warning names the level, and each draw samples one between-level effect shared across all rows of that level (different unseen levels draw independently). Intervals are therefore wider, and on a log link the draws' mean sits around `exp(tau^2 / 2)` times `predict` — where `tau^2` is the estimated link-scale variance between levels (`1` divided by the term's smoothing parameter, such as `smoothing_parameters_["mean:broker#wiggle"]`) — including inside `reduce="sum"` and `portfolio` over unseen levels. That sits closer to the average unseen level than `predict` except on sparse counts averaging under about one claim per level (where the draws' mean is 1.19 times the true average against 0.87 for `predict`), and is not the average itself; see [A level the book never had](how-sure-is-a-quote.md#a-level-the-book-never-had) for how to calibrate against the book. Known levels draw only from the fitted parameter posterior.
-- **Undetermined rows**: `posterior_bounds` leaves `mean`, `sd`, `lower`, and `upper` as `NaN` on rows whose parameters are undetermined by training data — keeping `estimate` (the fitted model's value) — with one warning naming the cause, while all other rows answer just as when scored alone. `posterior_predictive` and `portfolio` emit the same warning and still draw those rows.
+- **Undetermined rows**: `posterior_bounds` leaves `mean`, `sd`, `lower`, and
+  `upper` as `NaN` on rows whose parameters are undetermined by training data —
+  keeping `estimate` (the fitted model's value) — with one warning naming the
+  cause, while all other rows answer just as when scored alone.
+  `posterior_predictive` and `portfolio` emit the same warning and still draw
+  those rows, except in the held-parameter cases below.
+- **Levels or pairs with only zero responses in `mean`**: in
+  `posterior_predictive` and `portfolio`, rows whose `mean` is scored at a
+  categorical level or pair whose training responses are all 0 (including an
+  unseen level routed to such a base level) keep their fitted value (near 0) in
+  every draw, because that effect has no finite estimate. **The simulated total
+  does not carry the risk of those rows** — they add neither expected claims nor
+  spread, however many rows there are, so do not read those draws as a posterior
+  for that segment. One warning and `portfolio(...).held_rows` report how many
+  rows were held. Merge each affected level (or the base level, when an unseen
+  level is routed there) with a level that has responses above 0, or fit the
+  term as a `RandomEffect` with `fit_reml()`, and refit, to include their risk.
+  A free level (`specials=`) of an ordered factor with only zero responses, or a
+  0/1 numeric indicator whose ones have only zero responses, is not held and
+  refuses draws for the whole book (`ValueError: non-finite predictive draws
+  cannot be represented or reduced`); writing a 0/1 indicator as `cat(...)` uses
+  the held-mean rule above.
+- **Levels with only zero responses in `theta` (and non-mean range refusals)**:
+  in a `size` predictor (`theta`), a level whose training responses are all 0 is
+  drawn rather than held. Its fitted `theta` sits near 0 with an enormous
+  standard error, so each draw gives those rows either their whole expected
+  claims or none, and their simulated total comes out at about half of
+  `predict()` (a very small book may still refuse if a draw leaves `theta`'s
+  range). One warning names `theta`, counts those rows, and gives the cure:
+  merge the level with a level that has responses above 0, or leave the term out
+  of `theta`, and refit. Whenever a draw leaves a non-mean parameter's supported
+  range — such as that small-book `theta` overflow, or a single-observation
+  level driving a `LogNormalLS`, `GaussianLS`, or `TwoPieceLogNormalLSS` `scale`
+  to its floor — draws are refused; when that parameter has `Categorical` terms,
+  the error names the parameter and the categorical levels on the first affected
+  row so you can remove the term from that parameter or merge that level and
+  refit.
+- **Undetermined scalar `theta` (`NegativeBinomialLS`)**: in
+  `posterior_predictive` and `portfolio`, when `theta` is a single intercept
+  with the default unfloored log link and its log-scale standard error is
+  missing or above 1, every draw keeps `theta` at its fitted value on every row
+  while the mean is drawn as usual, with one warning and
+  `portfolio(...).held_rows` counting every row under `"theta"`. This means the
+  data do not determine `theta` — for example on a small book or one with little
+  overdispersion — not that overdispersion is absent. On a small book with real
+  overdispersion, predictive intervals omit `theta`'s parameter uncertainty and
+  can hold next year's total a few percentage points less often than their
+  nominal level (a 90% interval held 84.8% against 87.7% with `theta` drawn on
+  simulated small overdispersed books). To test sensitivity to another fixed
+  `theta` (here `1.0`), pass a link-scale offset:
+  `model.portfolio(frame, offsets={"theta": np.log(1.0) - model.predict_link(frame)["theta"]})`.
 - **Combining two models**: if you multiply draws from two separate models draw by draw, pass two different `seed` values so their draws stay independent.
 
 `quantity` may be `("parameter", name)`, `("quantile", p)`,

@@ -191,10 +191,12 @@ def group_axis_position(member_values: Sequence[float], spline: Any = None) -> f
 
 
 def _regroup_to_declared(grouping: Any, declared_levels: list[Any]):
-    """Return ``grouping`` with its ORIGINAL levels re-spelled as declared.
+    """Return ``grouping`` with original levels re-spelled and ordered as in ``declared_levels``.
 
-    Group LABELS are new names the caller chose and are left alone; only the
-    original levels are references to levels this spec already knows.
+    Custom group labels keep their caller-chosen spelling; identity group labels
+    share the level's declared spelling. Each group sits at its earliest member's
+    declared position, and any undeclared level sorts last, so positions ``0..L-1``
+    and every listing follow the declaration regardless of the grouping's input order.
     """
     if grouping is None:
         return None
@@ -212,6 +214,11 @@ def _regroup_to_declared(grouping: Any, declared_levels: list[Any]):
             return respell(label)
         return str(label)
 
+    place = {str(level): at for at, level in enumerate(declared_levels)}
+
+    def placed(members: list) -> int:
+        return min((place.get(m, len(place)) for m in members), default=len(place))
+
     labels = {
         label: respell_label(label, members)
         for label, members in grouping.group_to_originals.items()
@@ -227,17 +234,23 @@ def _regroup_to_declared(grouping: Any, declared_levels: list[Any]):
             "names are matched against the declaration. Rename the group so it does not "
             "clash with a level label."
         )
+    members_of = {
+        labels.get(label, label): [respell(m) for m in members]
+        for label, members in grouping.group_to_originals.items()
+    }
     return _replace(
         grouping,
         original_to_group={
             respell(k): labels.get(v, v) for k, v in grouping.original_to_group.items()
         },
-        group_to_originals={
-            labels.get(label, label): [respell(m) for m in members]
-            for label, members in grouping.group_to_originals.items()
-        },
-        all_original_levels=[respell(level) for level in grouping.all_original_levels],
-        grouped_levels=[labels.get(label, label) for label in grouping.grouped_levels],
+        group_to_originals=members_of,
+        all_original_levels=sorted(
+            map(respell, grouping.all_original_levels), key=lambda level: placed([level])
+        ),
+        grouped_levels=sorted(
+            (labels.get(label, label) for label in grouping.grouped_levels),
+            key=lambda label: placed(members_of.get(label, [label])),
+        ),
     )
 
 
@@ -1501,6 +1514,30 @@ class OrderedCategorical:
         at = self._level_to_value.values()
         return min(at) + period - max(at)
 
+    def _placed(self) -> OrderedCategorical:
+        """Return ``self`` or a copy with grouped levels placed in declared order.
+
+        Applies to grouped ``Polynomial`` and ``Piecewise`` terms whose stored
+        grouping is out of declared order (such as a loaded older save), rebuilding
+        their ``0..L-1`` position axis and inner basis. Returns ``self`` unchanged
+        when already ordered or under a ``Spline`` basis, which reads level values.
+        """
+        basis = getattr(self, "_spline_obj", None)
+        if self._grouping is None or not isinstance(basis, Piecewise | Polynomial):
+            return self
+        declared = [*self._declared_smooth_levels, *self._special_display]
+        grouping = _regroup_to_declared(self._grouping, declared)
+        if grouping.grouped_levels == self._grouping.grouped_levels:
+            return self
+        placed, special = copy.copy(self), {str(level) for level in self._special_display}
+        placed._grouping = grouping
+        placed._smooth_levels = [lev for lev in grouping.grouped_levels if lev not in special]
+        placed._non_base = [lev for lev in placed._smooth_levels if lev != self._base_level]
+        placed._ordered_levels = [*placed._smooth_levels, *self._special_display]
+        placed._install_position_axis()
+        placed._init_spline()
+        return placed
+
     def _init_spline(self) -> None:
         """Create the internal basis: a deep copy of ``basis`` that we own,
         resolved against the declared levels (band names to positions or
@@ -1622,6 +1659,7 @@ class OrderedCategorical:
         feature_name: str | None = None,
     ) -> GroupInfo | list[GroupInfo]:
         """Build with explicit outer reporting mass and inner geometry mass."""
+        vars(self).update(vars(self._placed()))
         x = self._canonical(np.asarray(x).ravel())
 
         if self._grouping is not None:

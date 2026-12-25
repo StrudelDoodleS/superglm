@@ -1352,11 +1352,11 @@ def test_summary_reports_an_unfinished_smoothing_search_as_not_converged(book):
     _quiet(splice.fit_reml, X, y, censored=censored, max_reml_iter=1)
     converged = _quiet(splice.summary).pieces["converged"].to_dict()
     assert converged == {"body": False, "tail": False, "exceedance": False}
-    # A SuperLSS result already counts its smoothing search.
+    # Every piece's public ``converged`` flag includes its smoothing search.
     for piece in (splice.body_, splice.tail_):
         assert piece.smoothing_convergence_reason_ == "max_iterations"
         assert not piece.result_.converged
-    assert splice.exceedance_.result.converged  # the last coefficient fit alone
+    assert not splice.exceedance_.result.converged
     assert "False (" in str(splice.exceedance_.summary())
     finished = _quiet(
         Splice(LogNormalLS(), threshold=u, terms=terms).fit_reml, X, y, censored=censored

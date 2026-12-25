@@ -532,12 +532,16 @@ not nested, so a nearer node can carry a value further from a given row. Passing
 skips the sweep, leaving the worksheet present with its headers and no rows.
 
 The sweep covers the binned and sampled model terms: main-effect spline and polynomial terms,
-varying-slope interactions (`SplineNumeric`) across their spline rating bands, and a
-continuous-by-continuous interaction, which is sampled onto an `n_bins`-per-axis grid rather than
-binned into intervals. Its row is keyed on the interaction's name and its `actual_bins` counts the
-grid's *cells*, so an interaction swept at 20 reports 400 where a main effect reports 20. The metric
-columns are **joint** over everything discretized at that resolution — within one `n_bins` group only
-`feature` and `actual_bins` vary.
+varying-slope interactions (`SplineNumeric`) across their spline rating bands, and surface
+interactions (`TensorInteraction` and `PolynomialInteraction`), which are sampled onto a grid rather
+than binned into intervals. Each surface interaction's row is keyed on the interaction's name and
+its `actual_bins` counts the grid's *cells*: a continuous-by-continuous interaction is sampled at
+`n_bins` points per axis (so 20 reports 400 where a main effect reports 20), whereas an ordered
+factor (`OrderedCategorical`) crossed with a curve prints one row or column per level name rather
+than sampling the factor axis, so `actual_bins` counts its distinct level scores times `n_bins`.
+Crossing two ordered factors exports an exact cell table with no binning and is omitted from the
+sweep. The metric columns are **joint** over everything discretised at that resolution — within one
+`n_bins` group only `feature` and `actual_bins` vary.
 
 An **offset multiplier** block asked for as `offset_kind="binned"` is swept too, under its own
 `Offset Multiplier` row, and its approximation is part of the joint metrics; under the default the

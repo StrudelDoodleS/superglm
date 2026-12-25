@@ -497,7 +497,8 @@ class TestFitModes:
                 return_estimators=True,
             )
         folds = result.fold_scores
-        assert all(est._result.converged for est in result.estimators)
+        assert all(est._solver_pirls_result().converged for est in result.estimators)
+        assert not any(est.result.converged for est in result.estimators)
         assert not any(folds["converged"])
         assert list(folds["n_reml_iter"]) == [1, 1, 1]
 
