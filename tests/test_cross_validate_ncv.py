@@ -406,7 +406,8 @@ def test_fold_whose_search_stops_short_is_disclosed_not_refused():
     assert not any(folds["converged"])
     assert list(folds["n_ncv_iter"]) == [1, 1, 1]
     assert np.all(np.isfinite(folds["deviance"]))
-    assert all(est.result.converged for est in result.estimators)
+    assert all(est._solver_pirls_result().converged for est in result.estimators)
+    assert not any(est.result.converged for est in result.estimators)
     stops = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
     assert len(stops) == 3
     assert all("because it reached the max_ncv_iter limit" in text for text in stops)

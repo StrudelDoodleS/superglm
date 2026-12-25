@@ -271,6 +271,7 @@ def rebuilt_ordered_spec(
     level must be one :func:`freed_levels` records. The levels taken off keep
     what they need to go back on the spec, ``FREED_LEVELS_ATTRIBUTE``.
     """
+    spec = spec._placed()
     named = level or str(base) not in SYMBOLIC_BASE_POLICIES
     values, native_base = _ordered_original_values(spec, grouping, data, base, named=named)
     # Clone the raw declarations, not the string-coerced ``_specials``: a
@@ -291,8 +292,6 @@ def rebuilt_ordered_spec(
         # values stably, so a level appended last would follow its equals.
         place = {label: i for i, label in enumerate(order)}
         values = dict(sorted(values.items(), key=lambda item: place.get(str(item[0]), 0)))
-        if grouping is not None:
-            grouping = _grouping_in_axis_order(grouping, values, place)
     for label in freed:
         key = next(key for key in values if str(key) == label)
         before = order[: order.index(label)]
@@ -344,42 +343,6 @@ def full_level_order(spec: OrderedCategorical) -> list[str]:
         after = next((name for name in before if name in order), None)
         order.insert(0 if after is None else order.index(after) + 1, label)
     return order
-
-
-def _grouping_in_axis_order(
-    grouping: LevelGrouping, values: dict, place: dict[str, int]
-) -> LevelGrouping:
-    """``grouping`` in axis order: a level put back on the curve takes its place.
-
-    A term's bands follow its grouping's order, its levels as shown follow the
-    grouping's originals, and a grouping made while a level was special lists
-    that level last in both. Each original sits at its value and each group at
-    its members' mean; a special, with no value, keeps its place after them.
-    Equal values follow ``place``, each original's place in the term's order,
-    and a group's is its first member's.
-    """
-    axis = {str(key): float(at) for key, at in values.items()}
-
-    def placed(label) -> int:
-        members = grouping.group_to_originals.get(label, [label])
-        return min((place.get(str(m), len(place)) for m in members), default=len(place))
-
-    def position(label) -> float:
-        members = [
-            axis[str(m)] for m in grouping.group_to_originals.get(label, [label]) if str(m) in axis
-        ]
-        return sum(members) / len(members) if members else float("inf")
-
-    return dataclasses.replace(
-        grouping,
-        grouped_levels=sorted(
-            grouping.grouped_levels, key=lambda label: (position(label), placed(label))
-        ),
-        all_original_levels=sorted(
-            grouping.all_original_levels,
-            key=lambda original: (axis.get(str(original), float("inf")), placed(original)),
-        ),
-    )
 
 
 def states_positional_breaks(spec) -> bool:

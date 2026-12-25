@@ -11,8 +11,11 @@ as it was.  Its steps, in order:
    :func:`_refuse_constrained_terms`, :func:`_refuse_ineligible_route`,
    :func:`_refuse_removed_levels`).
 2. **The search** over the estimated smoothing parameters, by the criterion of
-   :mod:`superglm.ncv.engine` (``search.search_smoothing``).  Rows that stop identifying the
-   model once a neighbourhood is removed are refused there, after its first two coefficient
+   :mod:`superglm.ncv.engine` (``search.search_smoothing``).  When a categorical
+   level or crossed cell has only zero training responses, the search starts from
+   ``fit_reml``'s smoothing (:func:`_reml_start`) and trusts a stationary start
+   rather than retrying another.  Rows that stop identifying the model once a
+   neighbourhood is removed are refused there, after its first two coefficient
    fits and before any step.
 3. **Publication** (:func:`_publish`).  The design is rebuilt in the basis the chosen
    smoothing gives and fitted once more there, on the solver route the model is configured
@@ -50,8 +53,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from superglm._lambda_box import LambdaBox
-from superglm._warn import warn_caller
+from superglm._lambda_box import LambdaBox, fitted_lambda_box
+from superglm._warn import quiet_warnings, warn_caller
 from superglm.diagnostics.convergence import (
     initial_precision_advisory,
     warn_ncv_bounds,
@@ -88,6 +91,7 @@ from superglm.model.fit_workspace import FitWorkspace
 from superglm.model.reml_finalize import smoothing_identification
 from superglm.model.reml_setup import collect_reml_groups, initialize_component_lambdas
 from superglm.model.reml_state import update_reml_r_inv
+from superglm.model.separated_levels import separated_labels, separated_terms
 from superglm.ncv.engine import (
     DEFAULT_NCV_TOL,
     LeaveOutRankError,
@@ -113,6 +117,11 @@ from superglm.solvers.mode_score import centred_warm_start
 
 CONVERGED_STOPS = ("gradient", "no_smoothing_parameters")
 """The stops of a search that met its test (``result.STOP_REASONS``)."""
+
+STRAIGHT_START = 0.01
+"""Starting smoothing for a separated level's own interaction curve, as a share of the
+search box ceiling: nearly straight, while staying strictly inside the ceiling reported
+by ``warn_ncv_bounds``."""
 
 
 @dataclass(frozen=True)
@@ -422,19 +431,22 @@ def _fit_ncv_in_workspace(
             max_pirls_iter=max_pirls_iter,
         )
 
+    names = (group.name for group in model._groups)
+    start = _start_map(
+        lambda2_init, penalties, [*names, *declared_group_names(model._interaction_specs)]
+    )
+    claimless = bool(separated_terms(model))
+    if claimless:
+        start = _reml_start(
+            model, X_ref, y_ref, sample_weight_ref, offset_ref, penalties, estimated, start
+        )
     # The search's problem lives for this call only, and its cross-product cache with it.
     outcome = search_smoothing(
         problem_of(penalties),
         nb,
         configured={name: value for name, value in lambdas.items() if name in estimated},
-        start=_start_map(
-            lambda2_init,
-            penalties,
-            [
-                *(group.name for group in model._groups),
-                *declared_group_names(model._interaction_specs),
-            ],
-        ),
+        start=start,
+        trust_start=claimless,
         tol=tol,
         max_iter=max_iter,
     )
@@ -496,6 +508,38 @@ def _start_map(lambda2_init, penalties, group_names) -> dict[str, float]:
         if name in lambda2_init:
             start[component.name] = lambda2_init[name]
     return start
+
+
+def _reml_start(
+    model, X, y, sample_weight, offset, penalties, estimated, start
+) -> dict[str, float]:
+    """Complete ``start`` with ``fit_reml`` smoothing when separated categorical levels exist.
+
+    Skips ``fit_reml`` when ``start`` already covers every estimated component;
+    otherwise fits ``fit_reml`` quietly (which holds separated levels while
+    choosing smoothing) and keeps caller entries in ``start`` intact. Any
+    interaction curve belonging to a separated level receives no bending from
+    its rows, so ``fit_reml`` leaves its smoothing as declared and this helper
+    starts it at ``STRAIGHT_START`` times the search box ceiling instead.
+    """
+    if set(estimated) <= set(start):
+        return start
+    other = model._config.materialize(type(model))
+    other._discarded_fit = True
+    with quiet_warnings():
+        other.fit_reml(X, y, sample_weight=sample_weight, offset=offset)
+    straight = STRAIGHT_START * fitted_lambda_box(other).ceiling
+    empty = {
+        group.name
+        for group in model._groups
+        if group.level is not None
+        and any(
+            group.level in separated_labels(model._specs.get(parent))
+            for parent in model._interaction_specs[group.feature_name].parent_names
+        )
+    }
+    own_curves = {part.name: straight for part in penalties if part.group_name in empty}
+    return {**other._reml_lambdas, **own_curves, **start}
 
 
 def _publish(

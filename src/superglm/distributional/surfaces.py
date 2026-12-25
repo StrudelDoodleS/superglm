@@ -18,7 +18,7 @@ import functools
 import os
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, NamedTuple, cast
 
@@ -283,7 +283,15 @@ Spread.__init__ = _spread_init  # ty: ignore[invalid-assignment]
 
 @dataclass(frozen=True)
 class Portfolio:
-    """Simulated total loss for a book of rows, overall and per segment."""
+    """Simulated total loss for a book of rows, overall and per segment.
+
+    With ``parameter_uncertainty=True``, ``held_rows`` maps each affected
+    parameter name to the number of rows kept at their fitted value in every
+    draw: for a held mean, the simulated total does not carry the risk of those
+    rows; for a held scalar size, draws omit that parameter's uncertainty while
+    still drawing the mean and responses. ``held_rows`` is empty when
+    ``parameter_uncertainty=False`` (every parameter stays at its fitted value).
+    """
 
     quantiles: tuple[float, ...]
     total_quantiles: Mapping[float, float]
@@ -297,6 +305,7 @@ class Portfolio:
     parameter_uncertainty: bool
     kind: str = "portfolio"
     schema_version: int = SCHEMA_VERSION
+    held_rows: Mapping[str, int] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -312,6 +321,7 @@ class Portfolio:
             "n_draws": int(self.n_draws),
             "seed": int(self.seed),
             "parameter_uncertainty": bool(self.parameter_uncertainty),
+            "held_rows": dict(self.held_rows),
         }
 
 
@@ -978,6 +988,12 @@ def portfolio(
     if not np.all(np.isfinite(total_quantiles)) or not np.all(np.isfinite([total_mean, total_sd])):
         raise ValueError("Portfolio summary produced non-finite values")
 
+    held = {}
+    if parameter_uncertainty:
+        from superglm.distributional.link_predictors import held_in_draws
+
+        rows = held_in_draws(fitted, frame, said=False).sum(axis=0)
+        held = {p.name: int(n) for p, n in zip(fitted.family.parameters, rows, strict=True) if n}
     return Portfolio(
         quantiles=asked,
         total_quantiles=MappingProxyType(
@@ -991,6 +1007,7 @@ def portfolio(
         n_draws=draws,
         seed=int(seed),
         parameter_uncertainty=bool(parameter_uncertainty),
+        held_rows=held,
     )
 
 

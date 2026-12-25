@@ -4039,9 +4039,18 @@ class TensorInteraction:
         return result
 
     def reconstruct(
-        self, beta: NDArray, n_points: int = 50, *, also_at: tuple[NDArray, NDArray] | None = None
+        self,
+        beta: NDArray,
+        n_points: int | tuple[int, int] = 50,
+        *,
+        also_at: tuple[NDArray, NDArray] | None = None,
     ) -> dict[str, Any]:
-        """The surface on ``n_points`` even values of each axis, and at the values ``also_at`` adds."""
+        """Evaluate the interaction surface on an axis grid, returning coordinates and relativities.
+
+        Samples ``n_points`` evenly spaced values per axis and merges any extra
+        coordinates from ``also_at``. Passing a pair ``(n1, n2)`` sets each axis's
+        count separately; ``0`` uses only that axis's ``also_at`` values.
+        """
         # Map from SSP space to original space
         if self._R_inv is not None:
             beta_orig = self._R_inv @ beta
@@ -4056,8 +4065,9 @@ class TensorInteraction:
 
         # Evaluate on grid
         # A margin on a stretch is drawn over its parent's range, where it leaves the term at 1.0.
-        x1_grid = np.linspace(*(m1.drawn or (m1.lo, m1.hi)), n_points)
-        x2_grid = np.linspace(*(m2.drawn or (m2.lo, m2.hi)), n_points)
+        n1, n2 = np.broadcast_to(n_points, 2)
+        x1_grid = np.linspace(*(m1.drawn or (m1.lo, m1.hi)), n1)
+        x2_grid = np.linspace(*(m2.drawn or (m2.lo, m2.hi)), n2)
         if also_at is not None:
             x1_grid, x2_grid = np.union1d(x1_grid, also_at[0]), np.union1d(x2_grid, also_at[1])
 

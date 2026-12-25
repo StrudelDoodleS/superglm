@@ -302,7 +302,7 @@ def diagnostics(model) -> dict[str, Any]:
     )
     out["_model"]["convergence"] = {
         "smoothing": None if reml is None else stop_report(reml, smoothing=True),
-        "coefficients": stop_report(res, refit_reason=refit_reason),
+        "coefficients": stop_report(model._solver_pirls_result(), refit_reason=refit_reason),
         "rank_dependencies": dependencies,
         "near_aliases": aliases,
         "separation": _separation_report(res, model._specs, model._interaction_specs),

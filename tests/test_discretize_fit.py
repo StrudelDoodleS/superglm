@@ -2389,7 +2389,8 @@ class TestDiscretizedTensorInteraction:
         assert profile["requested_max_reml_iter"] == 12
         assert profile["effective_max_reml_iter"] == 5
         assert profile["n_reml_iter"] <= 5
-        assert model.result.converged
+        assert model._solver_pirls_result().converged
+        assert model.result.converged == model._reml_result.converged
         assert np.all(np.isfinite(model.predict(X.iloc[:25])))
 
     def test_fast_candidate_interaction_mode_does_not_cap_main_effect_models(

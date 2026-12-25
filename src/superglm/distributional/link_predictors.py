@@ -3,7 +3,8 @@
 ``link_predictors`` exposes one ``LinkPredictor`` per parameter over its own coefficient
 slice. ``link_errors``, ``link_changes``, and ``term_parts`` back ``SuperLSS.predict_link``
 and ``SuperLSS.term_contributions``; ``undetermined_rows`` feeds ``posterior_bounds``;
-``RowDraws`` adds reproducible between-level draws for unseen levels and holds undetermined
+``held_in_draws`` marks which rows and parameters stay at the fitted value during draws;
+``RowDraws`` adds reproducible between-level draws for unseen levels and holds marked
 rows at the fitted predictor during simulation.
 
 Not here: posterior covariance assembly and coefficient sampling (``distributional.posterior``).
@@ -43,7 +44,13 @@ from superglm.inference.undetermined import (
     unclaimed_directions,
     warn_of,
 )
+from superglm.links import LogLink
 from superglm.solvers._structured.arrow import Matrix, kept, principal_block
+
+#: Log-scale SE threshold above which posterior draws keep a scalar negative-binomial size
+#: fixed at its fitted value: beyond 1, the overdispersion ``1 / theta`` is less than one SE
+#: from zero and normal log-scale draws push ``theta`` near zero, producing extreme totals.
+_LOOSE_SIZE = 1.0
 
 
 def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkPredictor]:
@@ -150,7 +157,7 @@ def _figures(
     *,
     covariance: Matrix | None = None,
     index: int | None = None,
-    drawn: bool = False,
+    drawn: Sequence[str] | None = None,
 ) -> tuple[NDArray | None, NDArray | None, NDArray[np.bool_]]:
     """Evaluate per-parameter differences, standard errors, and undetermined masks, emitting notices.
 
@@ -169,7 +176,8 @@ def _figures(
 
     targets = [(p, own(values, at), own(errors, at)) for at, p in enumerate(predictors)]
     causes, blank = fill(targets, frame, beside)
-    # Calls requesting neither values nor errors come from posterior_bounds (blanks intervals) or draw calls (drawn=True).
+    # Calls requesting neither values nor errors come from posterior_bounds (blanking intervals)
+    # or posterior draw calls (where ``drawn`` is passed).
     wanted = covariance is not None or beside is None
     warn_of(causes, np.flatnonzero(blank), named=True, errors=wanted, drawn=drawn)
     if covariance is not None or index is not None:
@@ -184,10 +192,69 @@ def _say_spread(fitted: Any, index: int | None = None) -> None:
 
 
 def undetermined_rows(
-    fitted: Any, frame: EagerFrame, index: int | None = None, *, drawn: bool = False
+    fitted: Any, frame: EagerFrame, index: int | None = None, *, drawn: Sequence[str] | None = None
 ) -> NDArray[np.bool_]:
     """Return a mask of rows undetermined for parameter ``index`` (or any parameter) and emit notices."""
     return _figures(fitted, frame, index=index, drawn=drawn)[2]
+
+
+def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArray[np.bool_]:
+    """Return a ``(rows, parameters)`` mask of predictors held at their fitted values in draws.
+
+    Marks two cases:
+
+    - A ``mean`` or ``location`` predictor on rows scored at a separated categorical level
+      or pair (every training response is 0), where the effect has no finite estimate and
+      the boundary limit is a valid prediction.
+    - A scalar ``size`` predictor (intercept-only, unfloored ``LogLink``) whose log-scale
+      standard error is missing or exceeds ``_LOOSE_SIZE``, marked across all rows or none.
+
+    Rows with only zero training responses in a ``size`` predictor with terms are drawn
+    rather than held: their ``size`` sits near 0 with a huge error, so each draw gives
+    them either their whole expected total or none and a simulated total comes out at
+    about half of ``predict()`` (a very small book may still refuse if a draw leaves
+    parameter support). When ``said`` is ``True``, emits the consolidated draw warning
+    via ``undetermined_rows``, including that notice when such rows are present.
+    """
+    held = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
+    kept_at_fit = []
+    layout, family = fitted.layout.predictors, fitted.family.parameters
+    parameters = zip(family, fitted.compiled_predictors, layout, strict=True)
+    for at, (parameter, predictor, state) in enumerate(parameters):
+        if parameter.role in ("mean", "location"):
+            held[:, at] = claimless_rows(predictor.compiled, frame)
+            if n := int(held[:, at].sum()):
+                kept_at_fit.append(
+                    f"{n} row{'s' * (n != 1)} kept at the fitted {parameter.name} in every draw "
+                    "(every training response there is 0): the draws and their total do not carry "
+                    "the risk of those rows — merge each affected level with a level that has "
+                    "responses above 0, or fit the term as a RandomEffect with fit_reml(), "
+                    "and refit, to include it"
+                )
+        elif parameter.role == "size" and predictor.compiled.groups:
+            if n := int(claimless_rows(predictor.compiled, frame).sum()):
+                kept_at_fit.append(
+                    f"{n} row{'s' * (n != 1)} whose {parameter.name} the data put near 0 "
+                    "(every training response there is 0): drawn rather than held, so a "
+                    "simulated total counts those rows at about half of predict() — merge "
+                    "each affected level with a level that has responses above 0, or leave "
+                    f"the term out of {parameter.name}, and refit"
+                )
+        elif parameter.role == "size" and type(state.link) is LogLink and predictor.intercept:
+            block = principal_block(kept(fitted.inference, "covariance"), state.coefficient_slice)
+            error = np.sqrt(block.diagonal()[0])  # 0 when the fit found no curvature in the size.
+            if not 0.0 < error <= _LOOSE_SIZE:
+                held[:, at] = True
+                kept_at_fit.append(
+                    f"the data do not determine {parameter.name} (the book is small, or shows "
+                    "little overdispersion): kept at its fitted value in every draw, so draws "
+                    "omit its parameter uncertainty — pass "
+                    f'offsets={{"{parameter.name}": ...}} to try another value, or use more '
+                    "data if that uncertainty matters"
+                )
+    if said:
+        undetermined_rows(fitted, frame, drawn=kept_at_fit)
+    return held
 
 
 def link_errors(
@@ -338,8 +405,9 @@ class RowDraws:
 
     For each unseen level of a random effect or ``fs`` factor smooth, draws one effect from
     the between-level prior keyed by ``(seed, parameter, term, level)`` so identical levels
-    receive identical draws regardless of frame order, chunking, or refit. Rows marked in
-    ``held`` stay pinned at the fitted predictor so undetermined rows cannot fail evaluation.
+    receive identical draws regardless of frame order, chunking, or refit. Entries marked in
+    ``held`` (shape ``(rows, parameters)``) stay pinned at the fitted predictor so
+    undetermined rows cannot fail evaluation.
     """
 
     def __init__(
@@ -368,7 +436,7 @@ class RowDraws:
             eta[its] = link.link(between(eta[its], at_fit()[its]))
         for one in new:
             one.add(eta, rows, self._seed)
-        held = None if self._held is None else self._held[rows]
+        held = None if self._held is None else self._held[rows, index]
         if held is not None and held.any():
             eta[held] = at_fit()[held]
 

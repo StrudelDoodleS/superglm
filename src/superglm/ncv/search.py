@@ -43,6 +43,11 @@ can be stationary at a maximum, so a start at which the search takes no step is 
 the answer while another start remains: the half-EDF point, then the configured smoothing
 (where the provisional fit was usable), are searched in turn until one moves, and the
 lowest end is returned.  A start with no finite criterion passes to the next in the same way.
+When ``trust_start`` is true (used when a model has separated categorical levels or
+crossed cells and starts from ``fit_reml``'s smoothing, since this search does not hold
+those levels fixed), a feasible start at which the search takes no step is accepted as
+the answer rather than falling back to the half-EDF start; an infeasible start still
+advances to the next candidate.
 
 **Infeasible trials.**  A trial with no usable inner mode, or no finite criterion and
 gradient, is never handed to the optimiser as it is: it reads as far above the point the search
@@ -261,10 +266,14 @@ class Descent:
         """``point``'s first-order state at this search's tolerance."""
         return first_order(point.rho, point.gradient, point.value, self.box, self.tol)
 
-    def descend(self, starts: Sequence[NDArray[np.float64]]) -> None:
-        """Search from each start in turn until a search accepts a step."""
+    def descend(self, starts: Sequence[NDArray[np.float64]], trust: bool = False) -> None:
+        """Search ``starts`` in order until one accepts a step.
+
+        With ``trust=True``, stops as soon as any start produces a finite criterion,
+        even when no step is accepted.
+        """
         for start in starts:
-            if self.run(start):
+            if self.run(start) or (trust and self.ends):
                 return
 
     def run(self, start: NDArray[np.float64]) -> bool:
@@ -404,6 +413,7 @@ def search(
     *,
     configured: Mapping[str, float],
     start: Mapping[str, float] | None = None,
+    trust_start: bool = False,
     box: LambdaBox | None = None,
     tol: float = DEFAULT_NCV_TOL,
     max_iter: int = DEFAULT_MAX_NCV_ITER,
@@ -417,9 +427,11 @@ def search(
     declares when given none.  ``start`` names
     estimated components by component name and the smoothing to start each from; a name that is
     not an estimated component of ``problem`` is not read, so a fixed component keeps its value
-    in every inner fit.  ``box`` defaults to the fit's own (``glm_lambda_box``).  ``tol`` is the
-    first-order tolerance relative to the criterion and ``max_iter`` the limit on accepted
-    steps.
+    in every inner fit.  With ``trust_start=True``, a feasible start at which the search
+    takes no step is returned immediately without trying later starts; an infeasible start
+    still falls through to the next candidate.  ``box`` defaults to the fit's own
+    (``glm_lambda_box``).  ``tol`` is the first-order tolerance relative to the criterion
+    and ``max_iter`` the limit on accepted steps.
 
     Every evaluation is made without held-out pairs: the result holds none, and they are read
     from the fit published at the returned smoothing (``evaluate_fit``).  A model with nothing
@@ -456,7 +468,7 @@ def search(
     first = np.array(
         [asked.get(name, rho) for name, rho in zip(problem.names, default.tolist(), strict=True)]
     )
-    descent.descend(_distinct([first, default, declared]))
+    descent.descend(_distinct([first, default, declared]), trust_start)
     return _outcome(problem, descent, first)
 
 

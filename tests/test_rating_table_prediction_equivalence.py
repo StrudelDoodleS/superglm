@@ -65,6 +65,7 @@ from superglm.export.rating_tables import (
     build_rating_table_payload,
 )
 from superglm.features.grouping import collapse_levels
+from superglm.features.ordered_categorical import resolve_interaction_parent
 from superglm.features.piecewise import Piecewise
 from superglm.links import LogLink, stabilize_eta
 from superglm.model.base import predict_eta_raw_exact
@@ -482,15 +483,18 @@ def _interaction_multiplier(block, X: pd.DataFrame) -> np.ndarray:
         assert (column >= 0).all(), "every level of the frame has a column"
         return cells.to_numpy(dtype=np.float64)[row - 1, column]
 
-    gridded = all(pd.api.types.is_numeric_dtype(X[parent]) for parent in (parent1, parent2))
-    if gridded:
-        axis1 = table[parent1].to_numpy(dtype=np.float64)
-        axis2 = np.array([float(column) for column in table.columns[1:]], dtype=np.float64)
-        cells = table.iloc[:, 1:].to_numpy(dtype=np.float64)
-        return cells[
-            _nearest(axis1, X[parent1].to_numpy(dtype=np.float64)),
-            _nearest(axis2, X[parent2].to_numpy(dtype=np.float64)),
-        ]
+    numeric = [pd.api.types.is_numeric_dtype(X[parent]) for parent in (parent1, parent2)]
+    if all(numeric) or block.kind == "grid":
+        at1, at2 = (
+            _nearest(np.asarray(keys, dtype=np.float64), X[parent].to_numpy(dtype=np.float64))
+            if number
+            else pd.Index(keys).get_indexer(X[parent])
+            for keys, parent, number in zip(
+                (table[parent1], table.columns[1:]), (parent1, parent2), numeric, strict=True
+            )
+        )
+        assert min(at1.min(), at2.min()) >= 0, "every level of the frame has a row or a column"
+        return table.iloc[:, 1:].to_numpy(dtype=np.float64)[at1, at2]
 
     # Down the key column and across each cell column, as the main block's lookup
     # reads its columns, and not row by row: a row of a frame whose key column is
@@ -2927,6 +2931,87 @@ def test_the_sheet_measures_no_binning_change_for_an_ordinal_spline_parent(kind)
             table.loc[table["level"] == level, "relativity"].to_numpy(),
             block.table[level].to_numpy(),
         )
+
+
+_SURFACES = {
+    "rows": ("string labels", ("band", "age")),
+    "columns": ("integer labels", ("age", "band")),
+    "grouped": ("string labels", ("band", "age")),
+    "two ordered": ("string labels", ("band", "size")),
+}
+
+
+@cache
+def _ordinal_surface_fit(case: str):
+    """Fit an ordered-factor tensor surface for each test case.
+
+    Covers an ordered factor as first or second parent with a spline, grouped ordered
+    bands with a spline, and two ordered factors crossed.
+    """
+    labels, pair = _SURFACES[case]
+    order, sizes = _BAND_ORDERS[labels], ["small", "medium", "large"]
+    rng = np.random.default_rng(20261225)
+    n = 1500
+    place, size, age = rng.integers(0, 5, n), rng.integers(0, 3, n), rng.uniform(18.0, 80.0, n)
+    X = pd.DataFrame({"band": np.array(order)[place], "size": np.array(sizes)[size], "age": age})
+    y = rng.poisson(np.exp(-0.5 + 0.1 * (place - 2) * (size - 1 + (age - 49.0) / 20.0))).astype(
+        float
+    )
+    groups = {f"{order[2]} or {order[3]}": [str(order[2]), str(order[3])]}
+    grouping = collapse_levels(X["band"], groups=groups) if case == "grouped" else None
+    features = {
+        "band": OrderedCategorical(order=order, basis=Spline(n_knots=3), grouping=grouping),
+        "size": OrderedCategorical(order=sizes, basis=Spline(n_knots=2)),
+        "age": Spline(n_knots=4),
+    }
+    model = SuperGLM(
+        selection_penalty=0.0, features={name: features[name] for name in pair}, interactions=[pair]
+    )
+    return model.fit(X, y), X, y
+
+
+@pytest.mark.parametrize("case", list(_SURFACES))
+def test_an_ordered_factor_crossed_with_a_curve_is_keyed_on_its_levels(case):
+    """An ordered-factor interaction table must key that axis on level names, matching the model.
+
+    If this fails, a rating-table reader sees arbitrary sampled axis numbers instead of
+    level labels (or wrong cell relativities and impact-sheet figures) when crossing an
+    ordered factor with a spline or with another ordered factor.
+    """
+    model, X, y = _ordinal_surface_fit(case)
+    payload = build_rating_table_payload(model, X, y, n_bins=12, impact_bins=(12,))
+    (block,) = payload.interactions
+    printed = dict(zip(block.name.split(":"), (block.table.iloc[:, 0], block.table.columns[1:])))
+    values = {}
+    for name, keys in printed.items():
+        if name == "age":
+            assert len(keys) == 12
+            values[name] = np.asarray(keys, dtype=np.float64)
+            continue
+        main = next(b for b in payload.main_effects if b.name == name)
+        assert [str(key) for key in keys] == [str(level) for level in main.table[name]]
+        levels = np.asarray(main.table[name], dtype=object)
+        values[name] = resolve_interaction_parent(model._specs[name], levels)[1]
+
+    # The factor the model gives each printed pair, read from the fitted term.
+    first, second = values.values()
+    log_factor = model._interaction_specs[block.name].score(
+        np.repeat(first, len(second)),
+        np.tile(second, len(first)),
+        rating_tables._interaction_beta(model, block.name),
+    )
+    cells = block.table.iloc[:, 1:].to_numpy(dtype=np.float64)
+    np.testing.assert_allclose(cells.ravel(), np.exp(log_factor), rtol=_GRID_CELL_RTOL, atol=0.0)
+
+    # Discretisation-impact sheet error matches the workbook's actual prediction error.
+    error = np.abs(_predict_from_payload(payload, X) / model.predict(X) - 1.0).max() * 100.0
+    if case == "two ordered":
+        assert block.kind == "cells" and payload.discretization_impact.empty
+        assert error < 100.0 * _RECONSTRUCTION_RTOL
+    else:
+        sheet = payload.discretization_impact.set_index("feature")
+        assert sheet.loc[block.name, "max_abs_prediction_change_pct"] == pytest.approx(error)
+        assert sheet.loc[block.name, "actual_bins"] == 12 * len(set(values["band"]))
 
 
 @cache

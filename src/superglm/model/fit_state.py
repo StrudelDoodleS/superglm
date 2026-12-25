@@ -1026,9 +1026,12 @@ def _validate_workspace_result(
     )
     if not unavailable:
         public_solver_scalars += (deviances,)
+    # Revisions of a published model carry the whole-fit convergence flag set by
+    # ``_capture_model_state``, whereas fresh workspaces carry the coefficient solver's flag.
+    fits = (solver_result, getattr(work_model, "_reml_result", None))
+    verdicts = [bool(one.converged) for one in fits if one is not None]
     if any(float(public) != float(solver) for public, solver in public_solver_scalars) or (
-        int(result.n_iter) != int(solver_result.n_iter)
-        or bool(result.converged) is not bool(solver_result.converged)
+        int(result.n_iter) != int(solver_result.n_iter) or bool(result.converged) not in verdicts
     ):
         raise RuntimeError("fit candidate public and solver scalar results are inconsistent")
     if work_model._distribution is None or work_model._link is None:
@@ -1155,6 +1158,10 @@ def _capture_model_state(
     from superglm.model.estimability_ops import capture_binned_estimability
 
     selection_penalty = _validate_workspace_result(work_model, edited_statistics)
+    if getattr(work_model, "_reml_result", None) is not None:
+        # Public ``result.converged`` reflects the whole fit (smoothing search included);
+        # ``_solver_result`` keeps the final coefficient fit's own flag.
+        work_model._result.converged = bool(work_model._reml_result.converged)
     capture_binned_estimability(work_model, fresh_fit=fresh_fit)
     _freeze_candidate_arrays(work_model, auxiliary=freeze_auxiliary_arrays)
     projections = {

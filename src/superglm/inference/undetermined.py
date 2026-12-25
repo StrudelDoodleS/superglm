@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from superglm._frame import EagerFrame
 from superglm._warn import warn_caller
 from superglm.distributional.prediction_design import (
     DesignReader,
@@ -287,21 +288,33 @@ def _cell_masks(spec: CategoricalInteraction) -> dict[str, NDArray[np.bool_]]:
     return found
 
 
-def claimless_rows(compiled: Any) -> NDArray[np.bool_]:
-    """Return a mask of training rows belonging to separated categorical levels or pairs."""
+def claimless_rows(compiled: Any, frame: EagerFrame | None = None) -> NDArray[np.bool_]:
+    """Return a boolean mask of rows belonging to separated categorical levels or pairs.
+
+    When ``frame`` is ``None``, masks the training rows; otherwise masks ``frame``
+    using each row's scored level (so a level routed to a separated base is marked,
+    while blank rows scored at the average are not).
+    """
     design = compiled.design
     blocks = zip(compiled.groups, design.group_matrices, strict=True)
     coded = {group.feature_name: matrix for group, matrix in blocks}
 
     def places(name: Any) -> NDArray[np.intp]:
         """Map design codes to ``_own_levels`` order (base at 0; ``-1`` for averaged blank rows)."""
+        spec = compiled.specs[name]
+        if frame is not None:
+            place = _place([spec._base_level, *spec._non_base])
+            if reads_average(spec):
+                place[LEVEL] = -1
+            own = np.array([place.get(level, 0) for level in spec._levels])
+            return own[spec._scored_codes(frame.column_array(name))]
         matrix = coded[name]
         codes = getattr(matrix, "codes", None)
         if codes is None:
-            codes = cast(NDArray, averaged_codes(matrix, compiled.specs[name]))
+            codes = cast(NDArray, averaged_codes(matrix, spec))
         return np.where(codes < 0, -1, (codes + 1) % (matrix.shape[1] + 1))
 
-    found = np.zeros(design.n, dtype=np.bool_)
+    found = np.zeros(design.n if frame is None else len(frame), dtype=np.bool_)
     for name, spec in compiled.specs.items():
         if isinstance(spec, Categorical) and spec._separated_levels_at_fit:
             place = _place([spec._base_level, *spec._non_base])
@@ -653,17 +666,17 @@ def warn_of(
     *,
     named: bool = False,
     errors: bool = True,
-    drawn: bool = False,
+    drawn: Sequence[str] | None = None,
 ) -> None:
     """Emit one consolidated warning summarising each undetermined or unseen-level cause.
 
     Emits ``NonEstimablePredictionWarning`` carrying ``rows`` when any row is undetermined,
     and ``UserWarning`` otherwise. Set ``named`` to prefix each cause with its predictor
-    name, ``errors`` when standard errors or intervals are requested, and ``drawn`` when
-    returning posterior draws (which leave no row ``NaN``). Suppressed inside
-    ``non_estimable_warning_quiet``.
+    name, ``errors`` when standard errors or intervals are requested, and ``drawn`` to a
+    sequence of draw-hold notes when returning posterior draws (which leave no row ``NaN``
+    and append those notes last). Suppressed inside ``non_estimable_warning_quiet``.
     """
-    if not causes:
+    if not causes and not drawn:
         return
     from superglm.model.estimability_ops import _QUIET, NonEstimablePredictionWarning
 
@@ -688,11 +701,11 @@ def warn_of(
         more = f" and {len(labels) - _NAMED} more" if len(labels) > _NAMED else ""
         of_errors = _SAID_OF_ERRORS.get(cause, "") if errors else ""
         said.append(f"{_SAID[cause]}{of_errors}: {where} {shown}{more}")
-    text = "Prediction: " + "; ".join(said)
+    text = "Prediction: " + "; ".join([*said, *(drawn or ())])
     if not rows.size:
         warn_caller(text)
         return
-    blank = errors and not drawn
+    blank = errors and drawn is None
     what = (
         "left with NaN standard errors or intervals"
         if blank

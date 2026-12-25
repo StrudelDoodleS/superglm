@@ -94,12 +94,15 @@ class InteractionTableBlock:
     """One two-way interaction rating-table block.
 
     ``kind`` records how the block represents the interaction: ``"cells"`` is an
-    exact cell table (categorical-by-categorical, or spline-by-categorical on an
-    ordinal parent), ``"grid"`` is an approximate continuous surface sampled at
-    ``n_bins`` nodes per axis (not exact between grid nodes), and
-    ``"spline_cells"`` is an approximate spline-by-categorical deviation
-    tabulated per covariate bin and categorical level (evaluated at each bin's
-    representative, or as the band's weighted mean under
+    unbinned cell table (categorical-by-categorical, spline-by-categorical on an
+    ordinal parent, or a tensor of two ordinal parents), ``"grid"`` is an
+    approximate continuous surface sampled at ``n_bins`` nodes per continuous
+    axis (not exact between grid nodes; when one parent is an
+    ``OrderedCategorical``, that axis has one row for a first parent or one
+    column for a second per level at its score, and only the other axis is
+    sampled), and ``"spline_cells"`` is an approximate spline-by-categorical
+    deviation tabulated per covariate bin and categorical level (evaluated at
+    each bin's representative, or as the band's weighted mean under
     ``bin_strategy="exact"``; not exact between representatives or at unobserved
     values). A varying slope along a spline or ordered term uses the same two
     kinds with a single ``Relativity`` column giving the factor per ``per`` step
@@ -961,7 +964,7 @@ def _require_tables_with_stretch_ends(model: SuperGLM) -> None:
     """Refuse an interaction on a stretch whose table this module does not lay out.
 
     Its tables keep an edge or a node at each stretch end (``stretch_ends``,
-    ``stretch_nodes``). Any other class draws its own, which may apply the
+    ``grid_nodes``). Any other class draws its own, which may apply the
     interaction outside its stretch.
     """
     from superglm.features._stretch import stretch_texts
@@ -1690,11 +1693,31 @@ def _interaction_beta(model: SuperGLM, name: str) -> np.ndarray:
     return np.concatenate([model.result.beta[g.sl] for g in groups])
 
 
+def _grid_axis_keys(model: SuperGLM, parent: str, nodes: NDArray) -> tuple[list, NDArray]:
+    """Return axis labels and node indices for ``parent`` on a surface block.
+
+    An ``OrderedCategorical`` parent uses its non-blank main-block level labels,
+    each mapped to the node nearest its axis score (matching the impact sweep);
+    any other parent uses the formatted node values in order.
+    """
+    from superglm.diagnostics.discretize import _nearest_grid_index, ordinal_parent_levels
+
+    if not isinstance(model._specs[parent], OrderedCategorical):
+        return [_format_axis_value(node) for node in nodes], np.arange(len(nodes))
+    levels, scores = ordinal_parent_levels(model, parent)
+    # Blank rows have no axis score; ``with_blank_cells`` adds their 1.0 row or column.
+    placed = np.isfinite(scores)
+    keys = [level for level, its in zip(levels, placed, strict=True) if its]
+    return keys, _nearest_grid_index(nodes, scores[placed])
+
+
 def _continuous_interaction_block(
+    model: SuperGLM,
     name: str,
     raw: dict,
     parent1: str,
     parent2: str,
+    kind: str,
     note: str | None = None,
 ) -> InteractionTableBlock:
     from superglm.diagnostics.discretize import _ascending_grid, orient_grid_surface
@@ -1710,9 +1733,12 @@ def _continuous_interaction_block(
     # row, and the sheet would describe a factor the workbook does not carry.
     x1, x2, relativity = _ascending_grid(x1, x2, relativity)
 
-    table = pd.DataFrame(relativity, columns=[_format_axis_value(v) for v in x2])
-    table.insert(0, parent1, [_format_axis_value(v) for v in x1])
-    return InteractionTableBlock(name=name, table=table, kind="grid", note=note)
+    (rows, at1), (columns, at2) = (
+        _grid_axis_keys(model, parent, nodes) for parent, nodes in ((parent1, x1), (parent2, x2))
+    )
+    table = pd.DataFrame(relativity[np.ix_(at1, at2)], columns=[str(key) for key in columns])
+    table.insert(0, _row_key_header(parent1, columns), rows)
+    return InteractionTableBlock(name=name, table=table, kind=kind, note=note)
 
 
 def _per_step_block(
@@ -1873,11 +1899,10 @@ def _interaction_blocks(
             continue
         # Shared with the impact sweep, so "does this spec take n_points" and
         # "which orientation is this surface" are answered in one place.
-        from superglm.diagnostics.discretize import reconstruct_interaction, stretch_nodes
+        from superglm.diagnostics.discretize import grid_nodes, reconstruct_interaction
 
-        raw = reconstruct_interaction(
-            ispec, _interaction_beta(model, name), n_bins, stretch_nodes(model, ispec)
-        )
+        nodes = grid_nodes(model, ispec, n_bins)
+        raw = reconstruct_interaction(ispec, _interaction_beta(model, name), n_bins, nodes)
         # The sweep's predicate, imported rather than respelled.  Four review
         # rounds found the same failure -- the exporter routes a grid on one
         # rule and the sweep re-decides with a second, and where they disagree
@@ -1902,7 +1927,11 @@ def _interaction_blocks(
                 )
             parent2 = ispec.parent_names[1]
             note = one_turn_note({p: model._specs[p] for p in (parent1, parent2)})
-            blocks.append(_continuous_interaction_block(name, raw, parent1, parent2, note))
+            # Two ordered parents cover every level pair unbinned, so skip the impact sweep.
+            kind = "cells" if nodes and not any(nodes["n_points"]) else "grid"
+            blocks.append(
+                _continuous_interaction_block(model, name, raw, parent1, parent2, kind, note)
+            )
             continue
 
         if "log_relativities_per_unit" in raw:
@@ -2192,14 +2221,15 @@ def build_rating_table_payload(
     .. rubric:: Exact blocks
 
     ``Categorical``, ``OrderedCategorical``, ``Numeric``, ``Piecewise``, and
-    categorical-by-categorical (or ordinal-parent spline-by-categorical)
-    interactions are tabulated without binning and reproduce ``model.predict``
-    to float64 round-off. Two interaction limitations apply: interactions whose
-    categorical parent uses ``grouping=`` are keyed on grouped level labels while
-    the main-effect block expands to raw labels with no map between them (so the
-    multiplicative product contract holds for ungrouped interaction parents), and
-    continuous grids with a spline-mode ``OrderedCategorical`` parent print
-    mapped-score axes rather than level labels.
+    categorical-by-categorical (or ordinal-parent spline-by-categorical, or
+    ordinal-by-ordinal tensor) interactions are tabulated without binning and
+    reproduce ``model.predict`` to float64 round-off. One interaction limitation
+    applies: interactions whose ``Categorical`` parent uses ``grouping=`` are
+    keyed on grouped level labels while the main-effect block expands to raw
+    labels with no map between them (so the multiplicative product contract
+    holds for ungrouped categorical interaction parents). An
+    ``OrderedCategorical`` parent, grouped or not, is keyed on the same raw
+    level labels as its main block.
 
     A varying slope along a spline or ordered term exports one factor per rating
     band or level for one display step of the number (such as 1 for years or
@@ -2319,9 +2349,12 @@ def build_rating_table_payload(
     .. rubric:: Interactions and discretization impact
 
     Continuous-by-continuous interactions export as ``"grid"`` blocks sampled at
-    ``n_bins`` nodes per axis (nearest-node lookup, not interval binning); a
-    custom grid-shaped interaction over a ``Categorical`` or unspec'd parent is
-    refused with ``NotImplementedError``. ``SplineCategorical`` interactions on
+    ``n_bins`` nodes per continuous axis (nearest-node lookup, not interval
+    binning). An ``OrderedCategorical`` parent's axis has one row or column per
+    level instead, and a tensor of two ``OrderedCategorical`` parents exports as
+    an unbinned ``"cells"`` block excluded from the impact sheet. A custom
+    grid-shaped interaction over a ``Categorical`` or unspec'd parent is refused
+    with ``NotImplementedError``. ``SplineCategorical`` interactions on
     numeric parents export as ``"spline_cells"`` blocks keyed on covariate bins
     and categorical level text (base level ``1.0``; distinct levels sharing one
     text raise ``ValueError``). A level unseen in training has no column and

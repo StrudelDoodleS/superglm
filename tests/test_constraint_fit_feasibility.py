@@ -575,7 +575,8 @@ def test_qp_passthrough_finally_preserves_restored_constraints_after_state_relea
 
     assert finally_calls == [(True, True, True)]
     assert model._dm is None
-    assert model.result.converged
+    assert model._solver_pirls_result().converged
+    assert model.result.converged == model._reml_result.converged
     assert model.result.termination_reason == "converged"
     assert model._groups[0].constraints is not None
 

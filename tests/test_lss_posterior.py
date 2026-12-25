@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import threading
 import warnings
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -15,11 +16,16 @@ from scipy import linalg, special, stats
 from superglm import (
     Categorical,
     GeneralizedParetoLSS,
+    LogNormalLS,
+    LomaxLSS,
+    NegativeBinomialLS,
     Numeric,
     Spline,
     SuperLSS,
     TweedieLSS,
     TwoPieceNormalLSS,
+    cat,
+    term,
 )
 from superglm import _blas_threads as blas_threads
 from superglm._frame import as_eager_frame
@@ -29,7 +35,7 @@ from superglm.distributional import Predictor
 from superglm.distributional import posterior as posterior_module
 from superglm.distributional import prediction_design as design_module
 from superglm.distributional.families.gamma import GammaLS
-from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.gaussian import GaussianLS, LowerBoundedLogLink
 from superglm.distributional.model import DenseDistributionalModel
 from superglm.distributional.posterior import (
     PosteriorDraws,
@@ -42,6 +48,7 @@ from superglm.distributional.posterior import (
     simultaneous_critical_value,
 )
 from superglm.distributional.prediction_design import build_joint_prediction_design
+from tests._prediction_reference import said_by
 from tests.bound_predictor_fixtures import model_from_templates
 
 
@@ -440,6 +447,91 @@ def test_draws_of_a_tail_shape_near_a_wall_spread_as_the_shapes_own_law(shape) -
     law = np.quantile(1.0 - np.abs(1.0 - law), p)
     np.testing.assert_allclose(np.quantile(drawn, p), law, rtol=0.0, atol=0.015)
     assert np.mean(1.0 / (1.0 - drawn)) < 100.0 / (1.0 - estimate)
+
+
+_counts = partial(np.repeat, np.arange(4.0))
+
+
+@pytest.mark.parametrize(
+    ("family", "y", "terms", "link", "held"),
+    [
+        (NegativeBinomialLS(), _counts([280, 102, 17, 1]), (), None, True),
+        (NegativeBinomialLS(), _counts([280, 95, 21, 4]), (), None, True),
+        (NegativeBinomialLS(), _counts([283, 92, 21, 4]), (), None, False),
+        (NegativeBinomialLS(), _counts([280, 95, 21, 4]), (cat("sex"),), None, False),
+        (NegativeBinomialLS(), _counts([280, 95, 21, 4]), (), LowerBoundedLogLink(3.0), False),
+        (LomaxLSS(), np.arange(0.975, 0.0, -0.05) ** (-1 / 3) - 1, (), None, False),
+    ],
+    ids=["no overdispersion", "error 1.12", "error 0.93", "with a term", "a floor", "a shape"],
+)
+def test_a_count_models_one_size_is_held_where_its_error_is_above_one(
+    monkeypatch, family, y, terms, link, held
+) -> None:
+    """Hold a scalar negative-binomial size fixed only when its log SE is missing or above 1.
+
+    If this fails, small or near-Poisson count portfolios refuse or produce wildly inflated
+    spreads from near-zero ``theta`` draws, or else well-identified sizes, covariate sizes,
+    floored links, and other families' parameters lose their parameter uncertainty.
+    """
+    X = pd.DataFrame({"sex": np.resize(["f", "m"], len(y))})
+    first, second = (getattr(family, parameter.name) for parameter in family.parameters)
+    model = SuperLSS(family, first(), second(*terms, link=link)).fit(X, y)
+    fitted = model._require_fitted()
+    draws = posterior_draws(fitted, 200)
+    (_, drawn), said = said_by(lambda: next(iter(posterior_parameters(fitted, X.head(1), draws))))
+    assert (np.ptp(drawn[..., 1]) == 0.0) == held
+    assert ["do not determine theta" in str(one) for one in said] == [True] * held
+    book, _ = said_by(lambda: model.portfolio(X, n_draws=2000))
+    assert book.held_rows == ({"theta": len(y)} if held else {})
+    if held:
+        assert book.total_sd == pytest.approx(np.sqrt(2.0 * y.sum()), rel=0.1)
+        # A fit with zero variance on the size intercept (no curvature) also counts as held.
+        monkeypatch.setitem(vars(fitted.inference), "covariance", np.diag([0.01, 0.0]))
+        book, _ = said_by(lambda: model.portfolio(X, n_draws=20))
+        assert book.held_rows == {"theta": len(y)}
+
+
+def test_refused_draws_name_the_level_they_are_at() -> None:
+    """Refused non-mean posterior draws must name the offending parameter and categorical level.
+
+    If this fails, a single-observation level that drives a ``LogNormalLS`` scale to its
+    floor (log SE ~390) fails without telling the user which level caused the refusal,
+    while a mean refusal from a numeric indicator must not blame a categorical level.
+    """
+    X = pd.DataFrame({"region": [*"A" * 300, *"B" * 200, "Z"]})
+    y = np.exp(np.random.default_rng(1).normal(7.0, 0.8, len(X)))
+    family = LogNormalLS()
+    model = SuperLSS(family, family.mean(cat("region")), family.scale(cat("region"))).fit(X, y)
+    for ask in (model.portfolio, lambda X: model.posterior_bounds(X, ("quantile", 0.99))):
+        with pytest.raises(ValueError, match="put scale outside .* on a row at 'region' 'Z'"):
+            ask(X)
+    # Mean refusals come from non-categorical causes (all-zero 0/1 numeric); no level named.
+    X["new"], claims = (X.index >= 450) * 1.0, (np.arange(501) % 3 == 0) & (X.index < 450)
+    family = NegativeBinomialLS()
+    model = SuperLSS(family, family.mean(cat("region"), term("new", Numeric())), family.theta())
+    said_by(lambda: model.fit(X, claims * 1.0))
+    with pytest.raises(ValueError, match="put mean outside its supported range$"):
+        said_by(lambda: model.portfolio(X))
+
+
+def test_a_total_over_rows_whose_size_runs_to_zero_says_that_it_is_too_low() -> None:
+    """Warn when a level with only zero responses in ``theta`` halves its simulated total.
+
+    Rows of such a level are drawn rather than held, with ``theta`` near 0 and a huge error,
+    so each draw gives them either their whole expected count or none and the total comes out
+    at about half of ``predict()``. If this fails, a user gets that low total without the
+    notice naming ``theta``, the row count, and the cure, or an intercept-only model warns.
+    """
+    rng = np.random.default_rng(1010)
+    X = pd.DataFrame({"zone": np.repeat(["A", "D"], [1000, 10])})
+    y = rng.negative_binomial(1.5, 1.5 / 1.72, 1010) * (X.zone == "A").to_numpy(float)
+    rows, family = pd.DataFrame({"zone": ["D"] * 100}), NegativeBinomialLS()
+    for terms, warned in (((cat("zone"),), True), ((), False)):
+        model, _ = said_by(lambda: SuperLSS(family, family.mean(), family.theta(*terms)).fit(X, y))
+        book, said = said_by(lambda: model.portfolio(rows, n_draws=200, quantiles=(0.3,), seed=1))
+        told = "100 rows whose theta the data put near 0" in " ".join(map(str, said))
+        often_none = book.total_quantiles[0.3] == 0.0
+        assert (told, often_none, book.held_rows) == (warned, warned, {})
 
 
 @pytest.mark.pins_behaviour

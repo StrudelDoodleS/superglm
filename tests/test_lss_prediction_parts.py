@@ -28,7 +28,7 @@ from superglm import (
 )
 from superglm.distributional import Predictor
 from superglm.distributional.link_predictors import _NewLevels
-from superglm.distributional.posterior import posterior_parameters
+from superglm.distributional.posterior import posterior_draws, posterior_parameters
 from superglm.distributional.solver import chunks
 from superglm.features.interaction import CategoricalInteraction
 from superglm.links import PowerLink, SqrtLink
@@ -356,6 +356,12 @@ _HOLES = {
     ),
     "town": (None, ("town", "county"), "(town < 'w') != (county == 'N')", "'town', 'county'"),
     "level read as the base": (None, ("region", "fuel"), "region == 'Z'", "'region' 'Z'"),
+    "level read as a base without a claim": (
+        "region == 'A'",
+        ("region", "fuel"),
+        "region in ('A', 'Z')",
+        "'region' 'Z'",
+    ),
 }
 
 
@@ -377,7 +383,7 @@ def test_the_rows_the_training_rows_leave_open_are_blank_for_every_reader(hole):
         y[X.eval(claimless).to_numpy()] = 0.0
     specs = {name: Categorical(base="first") for name in terms if ":" not in name}
     specs = {**specs, "age": Numeric()}
-    if hole == "level read as the base":
+    if "read as" in hole:
         specs["region"] = Categorical(base="first", unseen="base")
     crossed = {"region:fuel": CategoricalInteraction("region", "fuel")}
     model = model_from_templates(
@@ -389,7 +395,7 @@ def test_the_rows_the_training_rows_leave_open_are_blank_for_every_reader(hole):
     )
     model = said_by(lambda: model.fit(X, y))[0]
     quotes = X.head(300).assign(county=rng.choice(["N", "S"], 300))
-    if hole == "level read as the base":
+    if "read as" in hole:
         quotes.loc[quotes.index[:20], "region"] = "Z"
     blank = quotes.eval(opened).to_numpy()
     assert 0 < blank.sum() < 300
@@ -421,6 +427,30 @@ def test_the_rows_the_training_rows_leave_open_are_blank_for_every_reader(hole):
     if hole == "base cell":
         summary = model.summary().set_index(["parameter", "term"])
         assert named in summary.loc[("mean", "(intercept)"), "note"]
+
+    # Whole-frame posterior draws hold all-zero mean levels at the fit while drawing other
+    # undetermined rows and ``theta``; where an all-zero level in ``theta`` leaves parameter
+    # support, draws are refused, naming the parameter and level.
+    if "theta" in hole:
+        with pytest.raises(ValueError, match="put theta outside .* on a row at 'region' 'D'"):
+            model.portfolio(quotes, n_draws=200)
+        return
+    fitted, held = model._require_fitted(), blank & (claimless is not None)
+    draws = posterior_draws(fitted, 200, seed=3)
+
+    def pushed(q):
+        return np.concatenate([b for _, b in posterior_parameters(fitted, q, draws)], axis=1)
+
+    whole, said = said_by(lambda: pushed(quotes))
+    assert len(said) == 1 and named in str(said[0])
+    fit = np.broadcast_to(model.predict(quotes)[held], (200, held.sum()))
+    np.testing.assert_allclose(whole[:, held, 0], fit, rtol=1e-10)
+    np.testing.assert_allclose(whole[:, ~blank], pushed(quotes[~blank]), rtol=1e-8)
+    spread = whole.std(axis=0)
+    assert spread[~held, 0].min() > 0.01 and spread[:, 1].min() > 0.01
+    book, said = said_by(lambda: model.portfolio(quotes, n_draws=200))
+    assert len(said) == 1 and abs(book.total_mean - model.predict(quotes).sum()) < book.total_sd
+    assert book.held_rows == ({"mean": held.sum()} if held.any() else {})
 
 
 def _brokers_80():

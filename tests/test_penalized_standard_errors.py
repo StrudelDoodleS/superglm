@@ -576,8 +576,8 @@ def test_a_reml_stopped_early_shows_the_standard_errors_of_the_penalty_it_reache
     frame, y = _zero_claim_levels(900, levels="ABCDEFZ")
     model = _random_effect_model()
     caught = {type(w.message).__name__ for w in _fit(model, frame, y, max_reml_iter=1)}
-    assert "ConvergenceWarning" in caught and model.result.converged
-    assert not model.diagnostics()["_model"]["converged"]
+    assert "ConvergenceWarning" in caught and model._solver_pirls_result().converged
+    assert not model.result.converged and not model.diagnostics()["_model"]["converged"]
     raw = _flat(model, model.metrics(frame, y).coefficient_se_raw)
     np.testing.assert_allclose(raw, dense_raw_standard_errors(model, frame), rtol=1e-9)
 

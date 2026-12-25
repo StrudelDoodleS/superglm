@@ -32,6 +32,7 @@ from sklearn.model_selection import KFold, RepeatedKFold, ShuffleSplit, TimeSeri
 
 from superglm import Constraint, FactorSmooth, RandomEffect, SuperGLM
 from superglm.diagnostics.convergence import ConvergenceWarning
+from superglm.diagnostics.separation import SeparationWarning
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
@@ -439,6 +440,56 @@ def test_poisson_search_meets_its_test_where_fits_to_one_bar_stalled_it(exposure
     assert report["n_evaluations"] <= 20 and report["infeasible_trials"] == 0
 
 
+@pytest.mark.parametrize("crossed", [None, "age", "fuel"])
+def test_a_region_without_a_claim_starts_the_search_at_fit_remls_smoothing(monkeypatch, crossed):
+    """``fit_ncv`` must start from ``fit_reml`` when a level or cell has only zero responses.
+
+    If this fails, ``fit_ncv`` can converge to distorted curves (predictions down to 1e-4 of
+    ``fit_reml``'s) or fail to converge on books with a zero-response region, a region-by-age
+    curve (whose empty region's curve must start nearly straight), or a zero-response crossed
+    cell. Also verifies that the internal ``fit_reml`` start suppresses duplicate warnings and
+    respects caller ``lambda2_init`` overrides.
+    """
+    rng, n = np.random.default_rng(5), 2500
+    X = pd.DataFrame(
+        {
+            "age": rng.exponential(7, n).round().clip(0, 60),
+            "bonus": (50 + rng.gamma(1.0, 25, n)).round().clip(50, 230),
+            "region": rng.choice(list("ABC"), n, p=[0.6, 0.37, 0.03]),
+        }
+    )
+    y = rng.poisson(0.12 * np.exp(-0.04 * X.age + 0.01 * (X.bonus - 50))).astype(float)
+    X["fuel"] = rng.choice(["diesel", "petrol"], n)
+    empty = (X.region == "C") & ((crossed != "fuel") | (X.fuel == "diesel"))
+    y[empty] = 0.0
+    terms = {name: Spline(kind="ps", k=10) for name in ("age", "bonus")}
+    terms |= {name: Categorical() for name in ("region", "fuel")}
+    split = {"interactions": [(crossed, "region")]} if crossed else {}
+    models = [model_of("poisson", terms, **split) for _ in range(3)]
+    fit_reml = SuperGLM.fit_reml
+
+    def telling(self, *args, **settings):
+        warnings.warn("of the fit that gives the start", ConvergenceWarning, stacklevel=2)
+        return fit_reml(self, *args, **settings)
+
+    with monkeypatch.context() as patch, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        patch.setattr(SuperGLM, "fit_reml", telling)
+        own = models[0].fit_ncv(X, y)
+    assert [w.category for w in caught] == [SeparationWarning] * (1 + (crossed == "age"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        reml = models[1].fit_reml(X, y)
+        given = models[2].fit_ncv(X, y, lambda2_init={"age": 3.0})
+    priced, report = X[~empty], own.ncv_diagnostics()
+    assert own.result.converged and np.min(own.predict(priced) / reml.predict(priced)) > 0.5
+    straight = {"age:region[C]": report["lambda_ceiling"] / 100} if crossed == "age" else {}
+    start = {**reml._reml_lambdas, **straight}
+    assert report["start_lambdas"] == pytest.approx(start)
+    assert report["lambdas"] == report["start_lambdas"] and report["n_evaluations"] == 1
+    assert given.ncv_diagnostics()["start_lambdas"] == pytest.approx({**start, "age": 3.0})
+
+
 # ── row 5: the diagnostics ────────────────────────────────────────────────────
 
 
@@ -659,7 +710,7 @@ def test_search_stopped_at_its_step_limit_is_disclosed_and_its_fit_is_good():
     report = model.ncv_diagnostics()
     assert (report["termination_reason"], report["n_iter"]) == ("max_iter", 1)
     assert not report["search_converged"] and not report["converged"]
-    assert report["coefficients_converged"] and model.result.converged
+    assert report["coefficients_converged"] and not model.result.converged
     assert report["criterion"] < report["criterion_history"][0]
     assert report["criterion"] > curve_fit().ncv_diagnostics()["criterion"]
     assert report["heldout_available"] and len(model.ncv_heldout()) == len(b.y)
@@ -889,7 +940,7 @@ def test_failed_search_is_disclosed_in_the_words_of_each_reason_its_trials_gave(
     assert ADVICE.keys() == TRIAL_FAILURES.keys() and ADVICE[reason] in message
     report = model.ncv_diagnostics()
     assert not report["converged"] and not report["search_converged"]
-    assert report["coefficients_converged"] and model.result.converged
+    assert report["coefficients_converged"] and not model.result.converged
     assert report["criterion"] is None and not report["heldout_available"]
     assert report["lambdas"] == report["start_lambdas"]
     oracle = fit_at_chosen(model, b)
@@ -1497,10 +1548,15 @@ def far_fit(name, level, report):
 FAR = [("curve", 1e7), ("curve", 1e8), ("twin", 1e7), ("twin", 1e8)]
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("report", AT_THE_FLOAT_LIMIT)
 @pytest.mark.parametrize(("name", "level"), FAR)
 def test_response_far_from_zero_chooses_the_curve_of_the_response_at_zero(name, level, report):
     """A Gaussian response 1e7 and 1e8 from zero: the smoothing, EDF and curve of the response at zero.
+
+    Pins the recovered curve and convergence reporting at the float64 limit:
+    ``result.converged`` reflects the whole fit (including the smoothing search),
+    while ``_solver_pirls_result().converged`` keeps the coefficient fit's own flag.
 
     That far out a coefficient fit ends at the limit of float64, a rounding to either side
     of the acceptance bar.  The fit is made as the solver reports its solves, with every one
@@ -1537,7 +1593,7 @@ def test_response_far_from_zero_chooses_the_curve_of_the_response_at_zero(name, 
     assert mine["heldout_available"] and mine["heldout_failure"] is None
     assert mine["criterion"] == model.ncv_heldout().heldout_deviance.to_numpy().sum()
 
-    used, at_limit = mine["work"]["stagnated_fits"], not model.result.converged
+    used, at_limit = mine["work"]["stagnated_fits"], not model._solver_pirls_result().converged
     assert mine["search_converged"] and mine["termination_reason"] == "gradient"
     assert mine["infeasible_trials"] == 0 and final[-1].certified != at_limit
     assert mine["converged"] == mine["coefficients_converged"] == (not used and not at_limit)
@@ -1599,7 +1655,8 @@ def test_fits_at_the_limit_of_float64_are_used_and_disclosed_in_one_warning(wher
     assert report["search_converged"] and report["termination_reason"] == "gradient"
     assert not report["converged"] and not report["coefficients_converged"]
     assert report["coefficient_termination"] == "score_stagnated"
-    assert model.result.converged == (where == "search")
+    assert model._solver_pirls_result().converged == (where == "search")
+    assert not model.result.converged
     used = 0 if where == "final" else report["n_evaluations"]
     assert report["work"]["stagnated_fits"] == used and reached["work"]["stagnated_fits"] == 0
     assert [(solve.bar, solve.start is not None) for solve in final] == {

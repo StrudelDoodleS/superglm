@@ -113,7 +113,8 @@ def test_a_ceiling_that_does_not_bind_leaves_a_cross_with_empty_cells_as_it_was(
         terms = [sg.s("x", k=8), a, b, sg.interaction(a, b)]
         with pytest.warns(SeparationWarning):
             model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms).fit_reml(X, y)
-        assert model.result.converged
+        assert model._solver_pirls_result().converged
+        assert model.result.converged == model.diagnostics()["_model"]["converged"]
         fits.append(model.predict(X)[y > 0])
     np.testing.assert_allclose(*fits, rtol=1e-2)
 

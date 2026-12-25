@@ -13,14 +13,26 @@ positions.
 
 from __future__ import annotations
 
+import copy
+import pickle
 import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import OrderedCategorical, Piecewise, Polynomial, Spline, SuperGLM
+from superglm import (
+    GaussianLS,
+    OrderedCategorical,
+    Piecewise,
+    Polynomial,
+    Spline,
+    SuperGLM,
+    SuperLSS,
+    term,
+)
 from superglm.editor.collapse import rebuilt_ordered_spec
+from superglm.features import ordered_categorical
 from superglm.features.grouping import collapse_levels
 from superglm.features.ordered_categorical import resolve_interaction_parent
 from superglm.types import GroupInfo
@@ -373,6 +385,106 @@ def test_within_segment_collapse_re_resolves_the_break() -> None:
     # Seven grouped levels; the named break follows its level to position 3.
     assert spec._spline.breaks == [3.0]
     assert spec._spline.upper == 6.0
+
+
+AGES = ["0", "1", "2-4", "5-9", "10-14", "15-19", "20+"]
+
+
+def _ages():
+    """Build a synthetic band frame, numeric-position reference, responses, and unsorted grouping.
+
+    ``collapse_levels`` without ``order=`` lists bands lexicographically (``"10-14"`` before
+    ``"2-4"``); the last two bands are grouped into ``"15+"``.
+    """
+    rng = np.random.default_rng(43)
+    place = np.minimum(at := rng.integers(0, len(AGES), 1500), 5).astype(float)
+    X, numbers = (
+        pd.DataFrame({"band": band}) for band in (np.array(AGES, dtype=object)[at], place)
+    )
+    y = 1.0 - 0.1 * np.abs(place - 3.0) + rng.normal(0.0, 0.1, len(X))
+    grouping = collapse_levels(X["band"], groups={"15+": ["15-19", "20+"]})
+    assert grouping.all_original_levels != AGES
+    return X, numbers, y, grouping
+
+
+@pytest.mark.parametrize(
+    ("basis", "on_places"),
+    [
+        (Polynomial(degree=1), Polynomial(degree=1)),
+        (Polynomial(degree=3), Polynomial(degree=3)),
+        (Piecewise(breaks=["5-9"]), Piecewise(breaks=[3.0])),
+    ],
+    ids=["line", "cubic", "broken line"],
+)
+def test_a_grouping_built_in_another_order_keeps_the_declared_places(basis, on_places) -> None:
+    """A line, cubic or broken line over grouped ordered bands must follow the declared band order.
+
+    If the basis instead followed the grouping's lexicographic order, users would get wrong
+    fitted values and misordered level listings in both ``SuperGLM`` and ``SuperLSS``.
+    Reference: the same basis fitted on numeric band positions.
+    """
+    X, numbers, y, grouping = _ages()
+    bands = OrderedCategorical(order=AGES, basis=basis, grouping=grouping)
+
+    def fitted(band, frame):
+        return SuperGLM(selection_penalty=0.0, features={"band": band}).fit(frame, y)
+
+    model, reference = fitted(bands, X), fitted(on_places, numbers)
+    np.testing.assert_allclose(model.predict(X), reference.predict(numbers), atol=1e-10)
+    assert list(model.relativities()["band"]["level"]) == [*AGES[:5], "15+"]
+    assert list(model.term_inference("band").levels) == AGES
+    assert list(model.rating_table_payload(X, y).main_effects[0].table.iloc[:, 0]) == AGES
+
+    family = GaussianLS()
+    joint, by_place = (
+        SuperLSS(family, family.location(term("band", b)), family.scale()).fit(frame, y)
+        for b, frame in ((bands, X), (on_places, numbers))
+    )
+    np.testing.assert_allclose(joint.predict(X), by_place.predict(numbers), atol=1e-8)
+    assert list(joint.term_inference("location", "band").levels) == [*AGES[:5], "15+"]
+
+
+@pytest.mark.parametrize(
+    ("basis", "on_places"),
+    [
+        (Polynomial(degree=1), Polynomial(degree=1)),
+        (Piecewise(breaks=["2-4"]), Piecewise(breaks=[2.0])),
+    ],
+    ids=["line", "broken line"],
+)
+def test_a_term_saved_with_its_groups_in_another_order_refits_in_the_declared_one(
+    basis, on_places, monkeypatch
+) -> None:
+    """A saved grouped ordered term must keep its predictions on load and refit in declared order.
+
+    A model loaded from an older save whose stored grouping is lexicographically sorted
+    reproduces its saved predictions, while refitting, fitting an unfitted save, or
+    ungrouping in the editor restores the declared band order (matching numeric positions).
+    """
+    X, numbers, y, grouping = _ages()
+    family = GaussianLS()
+
+    def glm(band, frame):
+        return SuperGLM(selection_penalty=0.0, features={"band": band}).fit(frame, y)
+
+    def lss(band, frame):
+        return SuperLSS(family, family.location(term("band", band)), family.scale()).fit(frame, y)
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(ordered_categorical, "_regroup_to_declared", lambda own, declared: own)
+        saved = OrderedCategorical(order=AGES, basis=basis, grouping=grouping)
+        model = glm(copy.deepcopy(saved), X)
+    loaded, reference = pickle.loads(pickle.dumps(model)), glm(on_places, numbers).predict(numbers)
+    np.testing.assert_array_equal(loaded.predict(X), model.predict(X))
+    assert np.max(np.abs(model.predict(X) - reference)) > 0.05
+    bands = loaded._specs["band"]
+    apart = rebuilt_ordered_spec(bands, grouping=None, base="most_exposed", data=X["band"])
+    assert apart._ordered_levels == AGES
+    for refitted in (loaded.fit(X, y), glm(copy.deepcopy(saved), X)):
+        np.testing.assert_allclose(refitted.predict(X), reference, atol=1e-10)
+        assert list(refitted.relativities()["band"]["level"]) == [*AGES[:5], "15+"]
+    joint, by_place = lss(saved, X).predict(X), lss(on_places, numbers).predict(numbers)
+    np.testing.assert_allclose(joint, by_place, atol=1e-8)
 
 
 def test_editor_collapse_and_ungroup_round_trip_stays_green() -> None:

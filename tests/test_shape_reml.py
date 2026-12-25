@@ -102,7 +102,8 @@ def test_scop_fit_reml_recovers_both_slope_orientations(
         kind,
     )
 
-    assert model.result.converged
+    assert model._solver_pirls_result().converged
+    assert model.result.converged == model._reml_result.converged
     assert r_squared > 0.995
     assert np.ptp(curve) > 1.0
     assert model._reml_lambdas["x"] > 0.0

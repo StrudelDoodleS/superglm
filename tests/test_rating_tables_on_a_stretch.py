@@ -369,7 +369,8 @@ def test_a_tensor_on_a_set_of_levels_reads_each_level_on_its_side(book, n_bins):
     block = _block(_payload(model, book, n_bins=n_bins), "Band:VehPower")
     scores = model._specs["Band"]._map_to_numeric(np.array(BANDS, dtype=object))
     powers = block.table.columns[1:].astype(float).to_numpy()
-    cells = _cells(block, scores, powers)
+    assert list(block.table["Band"]) == BANDS and len(powers) == n_bins
+    cells = block.table.iloc[:, 1:].to_numpy()
     assert np.all(cells[[0, 4, 5]] == 1.0)
     spec = model._interaction_specs[block.name]
     beta = np.concatenate(
