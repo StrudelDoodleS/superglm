@@ -79,7 +79,7 @@ OTHER_REPEATS = {
     ("*", "dm_builder:_whitening_map"): PENALTY,
     ("numpy.linalg.eigh", "solvers.centered_system:_equilibrated_block_root"): PENALTY,
     ("numpy.linalg.eigvalsh", "reml.efs_update:"): PENALTY,
-    ("numpy.linalg.eigvalsh", "features._spline_penalties:_interval_blocks"): PENALTY,
+    ("numpy.linalg.eigvalsh", "features._spline_penalties:_interval_nodes"): PENALTY,
     ("build_centered_system", "solvers.irls_direct._fit:get_centered_system"): QP,
     ("numpy.linalg.cholesky", "solvers.centered_system:_attach_centered_penalty"): QP,
     ("*", "solvers.rank:_decompose_gram"): RANK,

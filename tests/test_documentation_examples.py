@@ -136,6 +136,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "written for freMTPL2; exercised with real fits on simulated frames "
         "in test_the_quote_guide_runs_as_written"
     ),
+    "docs/how-to/check-the-size-of-a-curve.md": (
+        "documents SuperGLM.curve_check on a fitted model, which the doubles do not hold; executed "
+        "on a made book in test_curve_size_guide_executes_on_a_made_book"
+    ),
     "docs/how-to/compare-an-old-model-with-new-data.md": (
         "documents two-step drift and feature comparisons across SuperGLM and SuperLSS; "
         "exercised with real APIs in tests/docs/test_model_check_guides.py"
@@ -739,6 +743,26 @@ def test_all_published_guide_python_blocks_execute(
         exercised.append(block.filename)
 
     assert exercised == [block.filename for block in published]
+
+
+def test_curve_size_guide_executes_on_a_made_book():
+    """A reader copying the curve-size guide's code blocks would hit an error or fail to clear values 58 and 62."""
+    path = _ROOT / "docs/how-to/check-the-size-of-a-curve.md"
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"BonusMalus": rng.integers(50, 101, 40_000).astype(float)})
+    rate = 0.01 * (X["BonusMalus"] - 50) + 0.7 * X["BonusMalus"].isin([58, 62])
+    y = rng.poisson(0.5 * np.exp(rate)).astype(float)
+    features = {"BonusMalus": superglm.Spline(k=10)}
+
+    def fit():
+        model = superglm.SuperGLM(family="poisson", features=features, discrete=True)
+        return model.fit_reml(X, y)
+
+    namespace = dict(Categorical=superglm.Categorical, X=X, features=features, model=fit())
+    for index, block in enumerate(_python_blocks(path), 1):
+        exec(compile(block, f"{path}#python-{index}", "exec"), namespace)
+    assert '"58"' in namespace["table"]["try"][0] and '"62"' in namespace["table"]["try"][0]
+    assert (fit().curve_check()["try"] == "").all()
 
 
 @pytest.mark.slow

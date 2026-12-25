@@ -39,6 +39,7 @@ from superglm.features.rebuild import (
     base_names_level,
     clone_with_replaced_features,
     declared_spline,
+    even_knots_only,
     pristine_basis,
     rebuilt_ordered_spec,
     respaced_spline,
@@ -48,7 +49,6 @@ from superglm.features.rebuild import (
 from superglm.features.spline import (
     CardinalCRSpline,
     NaturalSpline,
-    PSpline,
     _BSplineBase,
     _SplineBase,
 )
@@ -516,16 +516,11 @@ def _require_uneven_allowed(name: str, source: _SplineBase) -> None:
 
 
 def _even_only_reason(name: str, source: _SplineBase) -> str | None:
-    """Why ``source`` takes only evenly spaced knots, or None when it takes any.
-
-    A natural spline keeps the standard difference penalty, and a P-spline
-    whose penalty order exceeds its degree has no general difference penalty.
-    """
-    if isinstance(source, NaturalSpline):
-        return _EVEN_ONLY_NS.format(term=name)
-    if isinstance(source, PSpline) and max(source._m_orders) > source.degree:
-        return _EVEN_ONLY_ORDER.format(term=name)
-    return None
+    """Why ``source`` takes only evenly spaced knots, or None when it takes any."""
+    if not even_knots_only(source):
+        return None
+    reason = _EVEN_ONLY_NS if isinstance(source, NaturalSpline) else _EVEN_ONLY_ORDER
+    return reason.format(term=name)
 
 
 def _waiting_spline(session, name: str) -> _SplineBase:

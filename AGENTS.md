@@ -37,11 +37,12 @@ every test on every platform. A change to
 `solvers/constrained_qp.py` also runs `benchmarks/qp_random_search.py` before
 its first push, and its pull request reports the counts.
 
-Seven suites are anchored to the real freMTPL2 book and skip without a local
-copy of it, and all seven need both `freMTPL2freq.parquet` and
+Eight suites are anchored to the real freMTPL2 book and skip without a local
+copy of it, and all eight need both `freMTPL2freq.parquet` and
 `freMTPL2sev.parquet`. `tests/test_screening_guide_numbers.py`,
-`tests/test_mixed_interaction_screening.py`, `tests/test_fremtpl2_data.py` and
-`tests/test_offset_check_fremtpl2.py` recount `ClaimNb` from the severity file
+`tests/test_mixed_interaction_screening.py`, `tests/test_fremtpl2_data.py`,
+`tests/test_offset_check_fremtpl2.py` and
+`tests/test_curve_check_fremtpl2.py` recount `ClaimNb` from the severity file
 (`examples/fremtpl2_data.py`);
 `tests/test_realdata_parity.py`,
 `tests/test_distributional_fremtpl_convergence.py` and

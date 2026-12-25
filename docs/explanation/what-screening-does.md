@@ -80,8 +80,8 @@ Two specifications were run, because the choice turns out to be load-bearing:
 
 | spec | DrivAge | VehAge | BonusMalus | VehBrand | Region |
 |---|---|---|---|---|---|
-| A | `Spline(ps, k=8)` | `Spline(ps, k=6)` | `Numeric()` | `Categorical()` | `Categorical()` |
-| B | `Spline(ps, k=8)` | `Spline(ps, k=6)` | `Spline(ps, k=8)` | `Categorical()` | `Categorical()` |
+| A | `Spline(kind="ps", k=12)` | `Spline(kind="ps", k=10)` | `Numeric()` | `Categorical()` | `Categorical()` |
+| B | `Spline(kind="ps", k=12)` | `Spline(kind="ps", k=10)` | `Spline(kind="ps", k=12)` | `Categorical()` | `Categorical()` |
 
 FAST was handed the fitted superglm baseline as `init_score` on the link
 scale, verified equivalent by two independent checks: the Poisson deviance
@@ -265,18 +265,30 @@ refits above:
 on the published counts, but it is not noise to be explained away: it
 generalises. Stated plainly because it is the result.
 
-Two things follow. First, on the corrected counts the gap is explained by
-neither knot resolution nor regularization of the factors:
+Two things follow. First, neither of the two simple variants tried below closes
+the gap on the corrected counts, whereas giving `BonusMalus` room for its
+individual values closes it and moves ahead:
 
 | variant | holdout | gap to EBM closed |
 |---|---:|---:|
-| baseline (k=8/6/8, fixed factors) | 14,339.7 | — |
-| richer splines (k=20 each) | 14,334.7 | 5 of 60 |
+| baseline (12, 10 and 12 functions, fixed factors) | 14,339.7 | — |
+| richer splines (24 functions each) | 14,334.7 | 5 of 60 |
 | credibility factors (`RandomEffect`) | 14,335.0 | 5 of 60 |
+| `BonusMalus` with `Spline(k=48, knot_strategy="quantile_tempered")` | 14,232.3 | all 60, and 47 more |
+| that, plus two values held off (`specials=["76", "72"]`) | 14,221.4 | all 60, and 58 more |
 
 On the published counts richer splines closed about half the gap and
-credibility factors almost none. On the corrected counts each closes a
-twelfth, and most of the gap is left unexplained by either.
+credibility factors almost none. On the corrected counts each closes a twelfth.
+The rest of the gap sits on individual `BonusMalus` values: in the training
+split, a policy-year at 62 brings 0.288 claims between 0.072 at 60 and 0.064 at
+64 (0.247 against 0.058 and 0.062 on holdout). On this baseline, `curve_check()`
+reports `Spline(k=48, knot_strategy="quantile_tempered")` (estimated to save
+237 ± 34 on as many new rows); refitted so, it next reports
+`specials=["76", "72"]` (32 ± 12), and after that nothing. Those two refits are
+the last two rows above (76.4 and 73.8 effective degrees of freedom against
+49.4). Twenty-four evenly spaced functions cannot isolate single values, so
+"richer splines" missed them; 48 functions with knots concentrated where the
+rows sit can. See [Check the size of a curve](../how-to/check-the-size-of-a-curve.md).
 
 Second — and this is why the deviance table is not the end of it — the shape
 EBM buys it with is not one a pricing model can ship. Measuring monotonicity
@@ -285,41 +297,47 @@ the log scale against BM=50 at every integer from 50 to 230:
 
 | fit | dips | **total violation** | violation up to BM=150 | log-relativity at BM=230 |
 |---|---:|---:|---:|---:|
-| superglm, ps k=8 uniform | 34 | 0.773 | 0.017 | 2.772 |
-| superglm, ps k=12 `quantile_tempered` | 36 | 0.615 | 0.068 | 2.770 |
+| superglm, ps 12 functions uniform | 34 | 0.773 | 0.017 | 2.772 |
+| superglm, ps 16 functions `quantile_tempered` | 36 | 0.615 | 0.068 | 2.770 |
 | **EBM mains** | 16 | **2.598** | **2.598** | 3.599 |
 
 EBM's total violation is **3.4× the penalized spline's**, down from 23× on
 the published counts, but the totals hide where it sits. Above BM=150, where
 0.02% of the training exposure lies, the spline drifts down by 0.76 as it
 extrapolates a smooth through a nearly empty tail; up to BM=150 its violation
-is 0.017 and EBM's is 2.598, about 150 times as much. EBM's is not diffuse
-wiggle. Its fitted log-relativity is 1.258 at BM=75 and **0.919 at BM=80** —
-the model asserts that a driver at bonus-malus 80 has about 29% lower claim
-frequency than one at 75. That is a reversal in the middle of the scale, on
-the one variable in the book whose direction is a matter of contractual
-definition rather than inference.
+is 0.017 and EBM's is 2.598, about 150 times as much. EBM's is not diffuse wiggle. Its fitted log-relativity is 1.258 at BM=75 and
+**0.919 at BM=80** — about 29% lower claim frequency at 80 than at 75. That
+drop is in the claims themselves rather than an artefact of the tree model:
+claims per policy-year are 0.286 at 75 (33 claims) and 0.093 at 80 (143 claims)
+in training, and 0.277 (13 claims) and 0.093 (62 claims) on holdout, just as
+frequency jumps at 62 (0.288 training, 0.247 holdout) between 60 (0.072, 0.058)
+and 64 (0.064, 0.062). Under the French scale, 75 is where a driver at 60 lands
+after a claim (60 × 1.25), whereas 80 sits on the claim-free ladder down from
+100 (95, 90, 85, 80). The numeric order is contractual, while the values between
+claim-free steps follow a claim. A 48-function spline bends
+to follow those values; holding them off with `specials=` (or a factor beside
+the curve) states them openly while keeping a smooth curve through the rest.
 
-So the honest summary is that EBM wins 60 holdout deviance and loses the
-shape, and on a rating factor like Bonus-Malus the shape is the binding
-constraint. This is the ordinary penalized-GAM-against-boosting trade, and it
-is stated here rather than left out because the deviance comparison alone
-would be misleading in our favour.
+So the honest summary on this split of this book is that the baseline GAM's
+60-deviance gap to EBM sits on single Bonus-Malus values that a 12-function
+curve has no room for. The boosted model could follow single values because it
+has a bin for each of the main ones; a curve with 48 well placed functions does
+here what the boosted model's bins do, and holding two values off moves 58
+deviance ahead on holdout, though that is one split of one book. Where a rating
+factor must stay monotone by contract, keeping that shape remains a separate
+modelling choice rather than something the raw claims satisfy.
 
-Two practical notes fell out of the same measurements:
+One practical note fell out of the same measurements:
 
-- **Tempered-quantile knots on Bonus-Malus** improve holdout deviance only
-  slightly here (14,339.7 to 14,336.6) and do not cut the dips (34 to 36),
-  where on the published counts they had cut them from 41 to 8. The first
-  version of this page also found plain `quantile_rows` **bit-identical to
-  uniform** on this feature, because 57% of the mass sits at the scale
-  minimum and the interior knots collapsed onto it. That no longer holds on
-  the current release, on either set of counts: `quantile_rows` gives a
-  holdout deviance of 14,337.1 here, with 49 dips and a total violation of
+- **Tempered-quantile knots on a 16-function Bonus-Malus curve** improve
+  holdout deviance only slightly here (14,339.7 to 14,336.6) and do not cut the
+  dips (34 to 36), where on the published counts they had cut them from 41 to
+  8. The first version of this page also found plain `quantile_rows`
+  **bit-identical to uniform** on this feature, because 57% of the mass sits at
+  the scale minimum and the interior knots collapsed onto it. That no longer
+  holds on the current release, on either set of counts: `quantile_rows` gives
+  a holdout deviance of 14,337.1 here, with 49 dips and a total violation of
   0.217.
-- Enforcing monotonicity directly is the obvious response to the shape
-  problem, and it does not currently work through `fit_reml()`. See
-  [issue #189](https://github.com/StrudelDoodleS/superglm/issues/189).
 
 ## From rank to decision: does the pair pay for its own df?
 
@@ -799,8 +817,9 @@ python benchmarks/fremtpl_screening_study.py report --out OUT
 (`--no-refit`, then one `--pair A:B` run per refit), and `--book raw` the
 published counts. On the published counts the script reproduces the first
 version's spec B mains deviances (44,419.8 train, 18,933.8 holdout), its
-credibility-factor holdout and its k=8 Bonus-Malus shape row to the printed
-digit, its k=20 holdout to within 0.1, and its EBM deviances to within 0.2%.
+credibility-factor holdout and its 12-function Bonus-Malus shape row to the
+printed digit, its 24-function holdout to within 0.1, and its EBM deviances to
+within 0.2%.
 Figures that depend on knot placement that has changed since (the tempered
 and `quantile_rows` rows) do not reproduce. The split behind the first
 version's pair study could not be reconstructed, so its pair-level figures

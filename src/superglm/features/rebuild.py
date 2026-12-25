@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -34,7 +34,13 @@ from superglm.features.ordered_categorical import (
     OrderedCategorical,
     _spline_kind_name,
 )
-from superglm.features.spline import CardinalCRSpline, PSpline, Spline, _SplineBase
+from superglm.features.spline import (
+    CardinalCRSpline,
+    NaturalSpline,
+    PSpline,
+    Spline,
+    _SplineBase,
+)
 
 # The declared bases a fit resolves to a level itself.
 SYMBOLIC_BASE_POLICIES = frozenset({"first", "most_exposed"})
@@ -138,11 +144,11 @@ def clone_with_replaced_features(
     return new_model
 
 
-def interaction_users(model, term: str) -> list[str]:
-    """The interactions that use ``term`` as a parent."""
+def interaction_users(interactions: Mapping[Any, Any], term: str) -> list[str]:
+    """The names of the ``interactions`` that use ``term`` as a parent."""
     return [
         str(name)
-        for name, spec in getattr(model, "_interaction_specs", {}).items()
+        for name, spec in interactions.items()
         if term in getattr(spec, "parent_names", ())
     ]
 
@@ -481,7 +487,7 @@ def shape_unavailable_reason(model, name: str, source=None) -> str | None:
         # A shaped term is rebuilt with a derivative penalty, whose order the
         # degree bounds; a difference penalty (ps) is not bounded so.
         return "Shapes need a penalty order no higher than the spline's degree."
-    if interaction_users(model, name):
+    if interaction_users(getattr(model, "_interaction_specs", {}), name):
         return RESHAPE_USED_BY_INTERACTION
     return None
 
@@ -612,6 +618,17 @@ def stated_knots(spline: _SplineBase) -> Any:
     if getattr(spline, SHAPE_FROZEN_ATTRIBUTE, None) is not None:
         return None
     return spline._named_knots or spline._explicit_knots
+
+
+def even_knots_only(spline: _SplineBase) -> bool:
+    """Whether ``spline``'s penalty is right for evenly spaced knots only.
+
+    A natural spline keeps the standard difference penalty, and a P-spline
+    whose penalty order exceeds its degree has no general difference penalty.
+    """
+    return isinstance(spline, NaturalSpline) or (
+        isinstance(spline, PSpline) and max(spline._m_orders) > spline.degree
+    )
 
 
 def respaced_spline(

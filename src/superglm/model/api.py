@@ -1818,6 +1818,10 @@ class SuperGLM:
 
         An editor revision reports the statistics of its scoring rows. When
         those statistics are unavailable, this method raises with the reason.
+
+        See Also
+        --------
+        curve_check : Check whether each curve needs more functions; not run by ``summary()``.
         """
         with self._parallel_scope():
             return report_ops.summary(
@@ -2421,6 +2425,95 @@ class SuperGLM:
             edges=edges,
             alpha=alpha,
         )
+
+    # ── Curve check ───────────────────────────────────────────────
+
+    def curve_check(self, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
+        """Check whether each fitted curve misses a pattern its rows leave, without refitting.
+
+        Reads the retained fit rows and returns one row per smooth term. Rows
+        with something to type in ``try`` come first, then the remaining rows,
+        each group sorted by descending ``saves``. Nothing is refitted and the
+        model is unchanged; ``summary()`` does not run this check.
+
+        Each row stands alone with all other curves held fixed. An empty ``try``
+        cell does not prove a curve is large enough: small patterns below the
+        reporting thresholds and step jumps are not reported. Because the check
+        searches across curves and sizes, a saving that only just clears the
+        thresholds reads high on average.
+
+        Parameters
+        ----------
+        k : int, optional
+            Evaluate this basis size (at least 3) for every curve instead of
+            searching across sizes and values held off the curve.
+        cluster : array-like, optional
+            Group label for each row passed to the fit when rows are not
+            independent (for example repeated customers or towns). After
+            ``fit_ncv(groups=...)`` those groups are used automatically. No
+            saving is reported when a curve would use degrees of freedom for
+            half the clusters or more.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per smooth term, with columns:
+
+            - ``term``: term name.
+            - ``k``: current number of basis functions (missing when a term is
+              skipped before its curve is read, such as a random effect,
+              interaction or flat curve; every unchecked term has ``NaN`` in
+              ``saves``).
+            - ``try``: what to type, or ``""`` when no change clears the thresholds
+              (``Spline(...)`` for a larger curve or better placed knots, or
+              ``specials=[...]`` for values held off the curve).
+            - ``saves``: estimated deviance saved on as many new rows from the
+              same book by the best change looked at (typed or not), after
+              paying for the extra coefficients — estimating the drop in
+              ``deviance + 2 * dispersion * effective_df`` on refit (equal to
+              ``-2 * log_likelihood + 2 * effective_df`` when dispersion is 1,
+              and ``result.phi`` times it when dispersion is estimated, so
+              divide by ``result.phi`` before comparing with AIC; smoothing's
+              own AIC cost is excluded).
+            - ``saves_se``: empirical standard error of ``saves``.
+            - ``values``: each held-off value with its weighted actual-to-expected
+              ratio (or weighted mean residual on an identity link).
+            - ``note``: caveats, competing remedies, random-levels advice for
+              distinct places or customers, or why a term was not checked.
+
+            ``attrs["explained"]`` holds the deviance the whole model saves
+            against the intercept alone.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is unfitted, was fitted with ``retain_fit_state=False``,
+            was hand-edited or rescored on different rows, or has an active
+            selection penalty (call ``curve_check()`` on the model returned by
+            :meth:`refit_unpenalised`).
+        TypeError
+            If ``k`` is not an integer.
+        ValueError
+            If ``k`` is smaller than 3, or if ``cluster`` does not match the
+            number of rows passed to the fit.
+
+        Examples
+        --------
+        To hold values off a numeric spline curve, keep the curve unchanged and
+        add a categorical factor beside it with one level per named value and
+        one for all others (an ``OrderedCategorical`` accepts ``specials=[...]``
+        directly):
+
+        >>> print(model.curve_check().loc[0, "try"])
+        specials=["62", "58"]
+        >>> label = X["BonusMalus"].map("{:.10g}".format)
+        >>> X["apart"] = label.where(label.isin(["62", "58"]), "other")
+        >>> features["apart"] = Categorical(base="other")
+        """
+        from superglm.curve_diagnostics import glm_curve_check
+
+        with self._parallel_scope():
+            return glm_curve_check(self, k=k, cluster=cluster)
 
     # ── Plotting ──────────────────────────────────────────────────
 
