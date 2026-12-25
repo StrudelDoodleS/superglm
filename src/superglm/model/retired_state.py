@@ -138,6 +138,38 @@ def release_undetermined_row_summaries(model) -> None:
         model.__dict__["_summary_cache"] = None
 
 
+def release_uncounted_summaries(model) -> None:
+    """Drop cached summaries saved before ``aic_df`` existed so ``summary()`` matches ``metrics()``."""
+    cache = model.__dict__.get("_summary_cache")
+    if any("aic_df" not in getattr(summary, "_info", {}) for summary in (cache or {}).values()):
+        model.__dict__["_summary_cache"] = None
+
+
+def count_saved_held_levels(model) -> None:
+    """Count claim-free held levels on saved REML fits whose ``effective_df`` omitted them.
+
+    Adds 1 per ``held_level_columns`` entry to total ``effective_df`` and per-term
+    EDF during ``SuperGLM.__setstate__``. A held level identical to a level of
+    another factor is counted twice because older saves do not record overlaps.
+    """
+    from superglm.model.state_ops import count_held_levels
+
+    state = model.__dict__
+    results = {id(result): result for result in map(state.get, ("_result", "_solver_result"))}
+    old = [
+        result
+        for result in results.values()
+        if getattr(result, "held_level_columns", ()) and result.held_level_repeats is None
+    ]
+    for result in old:
+        edf = result.effective_df + len(result.held_level_columns)
+        object.__setattr__(result, "effective_df", edf)
+        object.__setattr__(result, "held_level_repeats", np.zeros((len(result.beta), 0)))
+    if old and "_fit_inference_info" in state:
+        count_held_levels(model, state["_fit_inference_info"])
+        state["_group_edf"] = dict(state["_fit_inference_info"]["group_edf_map"])
+
+
 def retained_linear_state(model):
     """The model's retained structured linear system, rebuilt once if it was retired."""
     state = getattr(model, "_linear_system_state", None)

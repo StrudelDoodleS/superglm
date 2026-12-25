@@ -140,6 +140,10 @@ class FitGeometryGuard:
         except (TypeError, ValueError, OverflowError):
             return False
 
+    def begins(self, y) -> bool:
+        """Return whether ``y`` matches or begins with the fitted response (e.g. an editor Final fit)."""
+        return _numeric_vector_digest(np.asarray(y)[: self.n_rows]) == (self.n_rows, self.y_digest)
+
     def matches(self, X, sample_weight, offset, *, own_frame: bool = False) -> bool:
         """Return whether evaluation rows, weights, and offset match the fit.
 

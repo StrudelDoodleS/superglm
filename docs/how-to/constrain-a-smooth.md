@@ -1045,6 +1045,12 @@ Theorem 3):
 - In the editor, **Free levels** moves along the active face, so a level held
   flat does not move with its data.
 
+AIC adds what choosing the smoothing cost, read on the same active face. Because
+the smoothing search ran without the rule, AIC can differ by more than 0.5 up or
+down in roughly one small book in nine and be a few points off in rare fits,
+mostly too low (5.5 too low and 3.4 too high were the worst of twelve books held
+against refits); compare constrained models on held-out rows.
+
 The coefficient covariance does not come from the face.
 
 ### What the intervals of a ruled term mean

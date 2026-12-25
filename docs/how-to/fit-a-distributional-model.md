@@ -2118,6 +2118,10 @@ Using local FreMTPL2 CSVs with SHA-256
 | Predicted scale, 99th percentile | 1.13492 | 1.27924 |
 | Training AIC | 61,831.92 | 61,622.56 |
 
+This training AIC is computed by hand from the coefficient count; `SuperLSS` does
+not print an AIC. With smooth terms it omits what choosing the smoothing cost, so
+do not set it beside a `SuperGLM` AIC, which counts it.
+
 The nested likelihood-ratio statistic is `217.35` on four added scale
 coefficients (`p = 6.96e-46` under the ordinary model assumptions). The fitted
 scale-link effects and joint observed-curvature standard errors were:

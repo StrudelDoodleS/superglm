@@ -7,7 +7,6 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-from superglm.editor.diagnose import _glm_penalties
 from superglm.editor.errors import EditorValueError
 from superglm.editor.lss.view import is_lss
 from superglm.editor.terms import resolve_refit_method
@@ -15,6 +14,7 @@ from superglm.features._spline_build import held_splines
 from superglm.features.random_effect import RandomEffect
 from superglm.features.rebuild import EDITOR_SMOOTHING_ATTRIBUTE, source_spline
 from superglm.model.fit_state import fitted_lambda2
+from superglm.model.reml_setup import fitted_penalties
 from superglm.types import LambdaPolicy
 
 _SHRINK_OFF_WAITS = (
@@ -57,7 +57,7 @@ def smoothing_components(session) -> dict:
                 else component.name.removeprefix(f"{component.group_name}:"),
                 value,
             )
-            for component, value in _glm_penalties(model) or ()
+            for component, value in fitted_penalties(model) or ()
         )
     pending = {
         (step.term, step.params["component"]): {

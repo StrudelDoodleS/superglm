@@ -27,6 +27,7 @@ from superglm.features.piecewise import Piecewise
 from superglm.features.points import points_of
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
+from superglm.inference.information import counted_parameters
 from superglm.model.fit_state import (
     FittedStateRevision,
     move_public_intercept,
@@ -86,6 +87,7 @@ def _copy_model_for_editor_edits(
     views, and starts without the metrics cache, which is bound to its model
     and is rebuilt when asked.
     """
+    counted_parameters(model)  # Compute once here so revision copies reuse the cached count.
     shared_names: tuple[str, ...] = _EDITOR_SHARED_ROW_INPUTS
     if share_transient_state:
         shared_names += _EDITOR_EDIT_ONLY_MEMO_STATE

@@ -23,6 +23,7 @@ from superglm.model.fit_state import fitted_lambda2, fitted_penalty
 from superglm.model.reml_level_hold import (
     held_direction_moves,
     held_direction_support,
+    held_level_edf,
     inference_design,
 )
 from superglm.model.retired_state import retained_linear_state
@@ -943,6 +944,26 @@ def fit_inference_info(model):
         edf1 : Wood's alternative EDF vector
         group_edf_map : per-group summed EDF dict
     """
+    info = _free_inference_info(model)
+    if getattr(model._solver_pirls_result(), "held_level_repeats", None) is not None:
+        count_held_levels(model, info)
+    return info
+
+
+def count_held_levels(model, info) -> None:
+    """Add the fit's held-column EDF contributions (``held_level_edf``) to ``info`` in place."""
+    result, names = model._solver_pirls_result(), {group.name for group in info["active_groups"]}
+    active = [j for g in model._groups if g.name in names for j in range(g.start, g.end)]
+    free = np.zeros(len(result.beta))
+    free[active] = info["edf"]
+    share = held_level_edf(result, free)[active]
+    info["edf"], info["edf1"] = info["edf"] + share, info["edf1"] + share
+    for group in info["active_groups"]:
+        info["group_edf_map"][group.name] += float(share[group.sl].sum())
+
+
+def _free_inference_info(model):
+    """Compute ``fit_inference_info`` from the free design's rank record (held columns have EDF 0)."""
     solver = model._solver_pirls_result()
     # first: a retired state without its design raises the refit message here
     linear_state = retained_linear_state(model)

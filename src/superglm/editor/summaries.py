@@ -8,7 +8,7 @@ import numpy as np
 
 from superglm.editor.display import display_for
 from superglm.editor.terms import native_log_effect_values
-from superglm.inference.summary import editor_shape_notes
+from superglm.inference.summary import editor_shape_notes, information_notes
 from superglm.inference.summary_levels import validate_level_display
 from superglm.model.fit_state import edited_statistics_fallback_note, edited_statistics_unavailable
 
@@ -87,6 +87,7 @@ def summary_payload(
     summary = model.summary(level_display=level_display)
     compact = _compact_summary_payload(summary, source, offset_terms, offset_labels)
     notes = [_summary_note(source), *editor_shape_notes(summary._info)]
+    notes.extend(note for _, note in information_notes(summary._info))
     fallback = edited_statistics_fallback_note(model)
     if fallback:
         notes.insert(0, fallback)
@@ -198,6 +199,7 @@ def _compact_summary_payload(
             "penalty": _compact_scalar(info.get("penalty")),
             "n_obs": _compact_scalar(info.get("n_obs")),
             "effective_df": _compact_scalar(info.get("effective_df")),
+            "aic_df": _compact_scalar(info.get("aic_df")),
             "deviance": _compact_scalar(info.get("deviance")),
             "aic": _compact_scalar(info.get("aic")),
             "bic": _compact_scalar(info.get("bic")),

@@ -682,7 +682,10 @@ def vuong_test(
     offset : array-like or None
         Optional offset.
     correction : str
-        Complexity correction: ``"none"``, ``"aic"``, or ``"bic"``.
+        Complexity correction: ``"none"``, ``"aic"``, or ``"bic"``. Uses the
+        same parameter counts as :meth:`~superglm.SuperGLM.metrics`: both add
+        1 for each estimated family parameter, and ``"aic"`` also includes what
+        choosing the smoothing cost.
 
     Returns
     -------
@@ -851,15 +854,14 @@ def vuong_test(
             model_weight_semantics(compared),
         )
 
-    # Model complexities
-    p_a = model_a.result.effective_df
-    p_b = model_b.result.effective_df
+    # Apply complexity correction using each criterion's parameter count.
+    from superglm.inference.information import counted_parameters
 
-    # Apply correction
+    a, b = counted_parameters(model_a), counted_parameters(model_b)
     if correction == "aic":
-        mean_m -= (p_a - p_b) / likelihood_size
+        mean_m -= (a.aic_df - b.aic_df) / likelihood_size
     elif correction == "bic":
-        mean_m -= (p_a - p_b) * np.log(likelihood_size) / (2 * likelihood_size)
+        mean_m -= (a.bic_df - b.bic_df) * np.log(likelihood_size) / (2 * likelihood_size)
 
     # Essentially identical: the per-row differences are small beside the
     # per-row spread of the log-likelihoods themselves, over the rows and

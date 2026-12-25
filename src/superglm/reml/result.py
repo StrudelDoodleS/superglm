@@ -129,6 +129,8 @@ class REMLResult:
     # Scalar comparisons at the smoothing search's stop. The final coefficient
     # refit can publish a different candidate and has its own stop.
     stop_evidence: dict | None = None
+    # Per-parameter smoothing costs cached on first read by ``inference.information``.
+    smoothing_shares: dict[str, float] | None = field(default=None, repr=False, compare=False)
 
 
 def _map_beta_between_bases(

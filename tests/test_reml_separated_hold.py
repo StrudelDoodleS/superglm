@@ -7,8 +7,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, Numeric, RandomEffect, Spline, SuperGLM
+from superglm import Categorical, Constraint, Numeric, RandomEffect, Spline, SuperGLM
 from superglm.distributions import NegativeBinomial, Tweedie
+from superglm.model.telemetry_ops import edf_by_term
 
 
 def test_refused_and_accepted_trials_use_the_cold_price(monkeypatch):
@@ -155,7 +156,8 @@ def test_separated_cross_prices_match_the_cold_fit_and_explicit_offsets(monkeypa
     oracle.fit_reml(frame, y, offset=offset)
     np.testing.assert_allclose(model.predict(X), oracle.predict(frame, offset=offset), rtol=2e-6)
     assert model._reml_result.objective == pytest.approx(oracle._reml_result.objective, rel=1e-8)
-    assert model.result.effective_df == pytest.approx(oracle.result.effective_df, rel=2e-6)
+    # The two held cells count 1 each; the oracle moves them into an explicit offset.
+    assert model.result.effective_df == pytest.approx(oracle.result.effective_df + 2, rel=2e-6)
 
     restored = pickle.loads(pickle.dumps(model))
     holdout = np.arange(0, len(y), 3)
@@ -288,7 +290,8 @@ def test_a_separated_price_is_independent_of_the_smoothing_budget(family, link, 
         model.predict(frame)
 
 
-def test_random_effect_reml_matches_the_same_rows_with_an_explicit_fixed_offset():
+@pytest.mark.parametrize("solve", ["auto", "structured"])
+def test_random_effect_reml_matches_the_same_rows_with_an_explicit_fixed_offset(solve):
     rng = np.random.default_rng(0)
     n = 20000
     lev = rng.choice(list("ABCDE"), n, p=[0.4, 0.3, 0.2, 0.098, 0.002])
@@ -303,6 +306,7 @@ def test_random_effect_reml_matches_the_same_rows_with_an_explicit_fixed_offset(
         return SuperGLM(
             family="poisson",
             selection_penalty=0,
+            direct_solve=solve,
             features={"lev": Categorical(base="A"), "grp": RandomEffect()},
         ).fit_reml(frame, y, offset=offset)
 
@@ -322,7 +326,7 @@ def test_random_effect_reml_matches_the_same_rows_with_an_explicit_fixed_offset(
         reference.predict(healthy, offset=np.where(hit, price, 0.0)),
         rtol=1e-7,
     )
-    assert model.result.effective_df == pytest.approx(reference.result.effective_df, rel=1e-7)
+    assert model.result.effective_df == pytest.approx(reference.result.effective_df + 1, rel=1e-7)
     restored = pickle.loads(pickle.dumps(model))
     np.testing.assert_array_equal(restored.predict(frame), model.predict(frame))
     model.fit_reml(healthy, y)
@@ -773,7 +777,7 @@ def test_fixed_lambda_tweedie_keeps_the_rows_in_the_profile(semantics):
         reference = fit({}, offset)
         assert m._reml_result.objective == pytest.approx(reference._reml_result.objective, rel=1e-9)
         assert m.result.phi_likelihood == pytest.approx(reference.result.phi_likelihood, rel=1e-7)
-        assert m.result.effective_df == pytest.approx(reference.result.effective_df, rel=1e-7)
+        assert m.result.effective_df == pytest.approx(reference.result.effective_df + 1, rel=1e-7)
         np.testing.assert_allclose(m.predict(X), reference.predict(X, offset=offset), rtol=1e-7)
 
 
@@ -871,3 +875,178 @@ def test_a_held_direction_is_zero_on_columns_held_in_earlier_rounds():
     with pytest.warns(NonEstimablePredictionWarning) as caught:
         model.predict(frame.iloc[::40])
     assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[3, 4, 5]]
+
+
+def _claim_free_book():
+    """Synthetic 4,000-row count book with three claim-free levels of ``g`` and nested factors.
+
+    ``h`` merges two claim-free levels into one level, ``zone`` groups all levels of
+    ``g`` (two claim-free levels alone and one with claim-bearing levels), ``pair``
+    groups ``g`` two by two, and ``x`` carries no signal.
+    """
+    rng = np.random.default_rng(0)
+    n = 4000
+    share = [0.3, 0.2, 0.12, 0.1, 0.08, 0.06, 0.05, 0.04, 0.02, 0.01, 0.01, 0.01]
+    g = rng.choice([f"L{i}" for i in range(12)], n, p=share)
+    y = rng.poisson(0.06, n).astype(float)
+    y[np.isin(g, ["L9", "L10", "L11"])] = 0.0
+    h = np.where(np.isin(g, ["L9", "L10"]), "Z", rng.choice(["P", "Q"], n))
+    X = pd.DataFrame({"g": g, "h": h, "x": rng.uniform(size=n), "e": rng.uniform(0.2, 1, n)})
+    zones = {level: "ABC"[(level > 3) + (level > 9)] for level in range(12)}
+    level = X["g"].str[1:].astype(int)
+    return X.assign(zone=level.map(zones), pair=(level // 2).astype(str)), y
+
+
+def _unheld_twin(X, y, features, offset=None, **options):
+    """Return a ``fit_reml`` model and an unheld ``fit`` model at the same smoothing."""
+    options = {"family": "poisson", "selection_penalty": 0} | options
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        held = SuperGLM(features=features(), **options).fit_reml(X, y, offset=offset)
+        lambdas = held.reml_diagnostics()["lambdas"]
+        free = SuperGLM(features=features(), spline_penalty=lambdas, **options).fit(
+            X, y, offset=offset
+        )
+    assert held.result.held_level_columns and not free.result.held_level_columns
+    return held, free
+
+
+@pytest.mark.parametrize(
+    "terms, options",
+    [
+        ("g x", {}),
+        ("g x", {"discrete": True}),
+        ("g x", {"offset": True}),
+        ("base x", {}),
+        ("g h x", {}),
+        ("h g x", {}),
+        ("g zone x", {}),
+        ("zone g x", {}),
+        ("g pair x", {}),
+        ("pair g x", {}),
+    ],
+    ids=[
+        "exact",
+        "bins",
+        "offset",
+        "base without a claim",
+        "level inside a level",
+        "a level's part before it",
+        "levels, then their groups",
+        "groups, then their levels",
+        "levels, then pairs of them",
+        "pairs of levels, then the levels",
+    ],
+)
+def test_a_level_without_a_claim_counts_in_the_edf_as_in_an_unheld_fit(terms, options):
+    """A REML fit with claim-free levels must report the same total and per-term EDF as ``fit()``.
+
+    If broken, each held claim-free level drops out of ``effective_df`` and the
+    factor's own EDF (or double-counts redundant nested levels instead of matching
+    an unheld rank record).
+    """
+    X, y = _claim_free_book()
+    options = dict(options)
+    offset = np.log(X["e"].to_numpy()) if options.pop("offset", False) else None
+    known = {
+        "g": lambda: Categorical(base="L0"),
+        "base": lambda: Categorical(base="L9"),
+        "h": lambda: Categorical(base="P"),
+        "zone": lambda: Categorical(base="A"),
+        "pair": lambda: Categorical(base="0"),
+        "x": lambda: Spline(kind="cr", k=8),
+    }
+    names = {"base": "g"}
+    held, free = _unheld_twin(
+        X, y, lambda: {names.get(t, t): known[t]() for t in terms.split()}, offset, **options
+    )
+    assert held.result.effective_df == pytest.approx(free.result.effective_df, abs=1e-6)
+    own, unheld = (edf_by_term(m) for m in (held, free))
+    assert 1.0 + own["total"] == pytest.approx(held.result.effective_df, abs=1e-9)
+    assert own["by_feature"] == pytest.approx(unheld["by_feature"], abs=1e-6)
+
+
+def test_a_held_set_no_level_names_counts_one_in_the_edf():
+    """Pivoted separated cell sets must count 1 per independent set in total and per-term EDF.
+
+    Covers a bridge cell between disconnected blocks and an aliased cell requiring
+    two pivots that still represents one independent direction.
+    """
+    chain = (
+        [("A", "P")] + [(a, b) for a in "BC" for b in "QR"] + [(a, b) for a in "DE" for b in "ST"]
+    )
+    for cells, bridge, seed, rows in ((_TWO_BLOCKS, "BR", 5, 150), (chain, "CS", 7, 120)):
+        X, y = _bridge_book(cells, bridge, seed, rows)
+        held, free = _unheld_twin(X, y, lambda: _bridge_model().features, family="binomial")
+        assert held.result.effective_df == pytest.approx(free.result.effective_df, abs=1e-4)
+        own, unheld = (edf_by_term(m)["by_feature"] for m in (held, free))
+        assert own == pytest.approx(unheld, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    "terms, whole", [("g zone", (11, 0)), ("zone g", (2, 9)), ("g pair zone", None)]
+)
+def test_a_level_without_a_claim_counts_beside_an_effect_solved_in_blocks(terms, whole):
+    """Structured REML fits beside claim-free levels must preserve total factor EDF without negatives.
+
+    Without a full rank record, redundant held columns split their deduction across
+    copies so total factor EDF equals column rank (11) and each non-redundant case
+    matches ``fit()``.
+    """
+    X, y = _claim_free_book()
+    X["r"] = np.random.default_rng(1).integers(0, 40, len(X)).astype(str)
+    bases = {"g": "L0", "zone": "A", "pair": "0"}
+    features = {term: Categorical(base=bases[term]) for term in terms.split()}
+    options = {"family": "poisson", "selection_penalty": 0, "direct_solve": "structured"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(features=features | {"r": RandomEffect()}, **options).fit_reml(X, y)
+    edf = edf_by_term(model)
+    own = [edf["by_feature"][term] for term in features]
+    assert sum(own) == pytest.approx(11.0, abs=1e-6)
+    assert 1.0 + edf["total"] == pytest.approx(model.result.effective_df, abs=1e-9)
+    assert min(own) > -1e-9
+    assert whole is None or own == pytest.approx(whole, abs=1e-6)
+
+
+def test_a_level_without_a_claim_counts_in_pearson_dispersion_and_drop1():
+    """Claim-free levels must be counted in Pearson dispersion, both summaries and ``drop1()``.
+
+    If broken, Tweedie's ``phi`` uses the wrong residual degrees of freedom, the
+    factor's EDF row is too low in ``metrics().summary()``, and ``drop1()``
+    subtracts held levels from other terms' ``delta_df`` (producing false small
+    p-values for an inactive spline).
+    """
+    X, y = _claim_free_book()
+
+    def features():
+        return {"g": Categorical(base="L0"), "x": Spline(kind="cr", k=8)}
+
+    def factor(summary):  # Combined EDF reported for factor ``g``.
+        return next(row.edf for row in summary._coef_rows if row.name.startswith("g"))
+
+    held, free = _unheld_twin(X, y, features, family=Tweedie(p=1.5))
+    assert held.result.phi == pytest.approx(free.result.phi, rel=1e-6)
+    for summary in (held.summary(), held.metrics(X, y).summary()):
+        assert factor(summary) == pytest.approx(11.0, abs=1e-6)
+    held, _ = _unheld_twin(X, y, features)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        table = held.drop1(X, y).set_index("feature")
+    own = edf_by_term(held)["by_feature"]["x"]
+    assert table.loc["x", "delta_df"] == pytest.approx(own, abs=1e-3)
+    assert table.loc["x", "p_value"] > 0.01
+
+
+def test_a_repair_counts_a_level_without_a_claim_as_an_unheld_fit_does():
+    """Post-fit ``monotonize()`` on a REML fit with claim-free levels must succeed and keep their EDF.
+
+    Guards against writing into a read-only array when adding held-level EDF on a
+    repaired fit.
+    """
+    X, y = _claim_free_book()
+    rising = Spline(kind="cr", k=8, constraint=Constraint.postfit.increasing)
+    held, free = _unheld_twin(X, y, lambda: {"g": Categorical(base="L0"), "x": rising})
+    own, unheld = (edf_by_term(model.monotonize(X))["by_feature"] for model in (held, free))
+    assert own == pytest.approx(unheld, abs=1e-4)
+    assert own["g"] == pytest.approx(11.0, abs=1e-6)

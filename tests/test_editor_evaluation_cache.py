@@ -160,6 +160,7 @@ def test_model_metric_signature_tracks_metric_affecting_model_state():
     class Family:
         p = 1.45
         theta = 2.75
+        scale_known = False
 
     class Link:
         pass
@@ -184,6 +185,8 @@ def test_model_metric_signature_tracks_metric_affecting_model_state():
         Link.__qualname__,
         0.5,
         4.25,
+        5.25,  # AIC and BIC also count the estimated dispersion parameter.
+        5.25,
     )
 
 
@@ -497,7 +500,7 @@ def test_validation_and_test_datasets_use_exact_prediction_fallback(
     )
     null_deviance = float(np.sum(weight_eval * model._distribution.deviance_unit(y_eval, null_mu)))
     pearson = float(np.sum(weight_eval * (y_eval - mu) ** 2 / model._distribution.variance(mu)))
-    edf = float(model.result.effective_df)
+    edf = float(model.result.effective_df) + 1  # Include the estimated dispersion parameter.
     likelihood_size = float(np.sum(weight_eval))
     aic = -2.0 * log_likelihood + 2.0 * edf
     aicc_denom = likelihood_size - edf - 1.0
@@ -577,7 +580,8 @@ def test_editor_bic_preserves_fractional_frequency_likelihood_size():
     assert np.sum(weights) == pytest.approx(0.5)
     assert editor_metrics["bic"] == pytest.approx(core_metrics.bic)
     assert editor_metrics["bic"] == pytest.approx(
-        -2.0 * core_metrics.log_likelihood + np.log(np.sum(weights)) * core_metrics.effective_df
+        -2.0 * core_metrics.log_likelihood
+        + np.log(np.sum(weights)) * (core_metrics.effective_df + 1)
     )
 
 
@@ -610,7 +614,7 @@ def test_editor_tweedie_criteria_keep_physical_row_count():
     )
 
     metrics = compute_dataset_metrics(model, dataset)
-    edf = model.result.effective_df
+    edf = model.result.effective_df + 1  # Include the estimated dispersion parameter.
     log_likelihood = metrics["log_likelihood"]
     aic = -2.0 * log_likelihood + 2.0 * edf
 

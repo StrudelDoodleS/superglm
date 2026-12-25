@@ -24,10 +24,8 @@ from superglm.diagnostics.convergence import (
 from superglm.diagnostics.fit_report import phase_label, status_sentence
 from superglm.editor.lss.view import is_lss
 from superglm.model import fit_method
-from superglm.model.fit_state import fitted_lambda2
-from superglm.model.reml_setup import collect_reml_groups
+from superglm.model.reml_setup import fitted_penalties
 from superglm.model_selection import _fingerprint_columns, _take_offset, fold_adapter
-from superglm.reml.penalty_algebra import build_penalty_components
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -260,34 +258,6 @@ def _lss_trace(lss) -> dict[str, Any]:
     }
 
 
-def _glm_penalties(model) -> list[tuple[Any, float]] | None:
-    """Each smoothing penalty of a fit with its value, searched or held fixed.
-
-    None where a fit with no search released the design that says which terms
-    it penalised. A group-wide key sets every penalty of its group that is not
-    listed by its full name, as it does in the solver.
-    """
-    reml = getattr(model, "_reml_result", None)
-    if reml is not None:
-        penalties = getattr(model, "_reml_penalties", None) or reml.reml_penalties or ()
-        return [(item, float(reml.lambdas[item.name])) for item in penalties]
-    if model._dm is None:
-        return None
-    matrices = model._dm.group_matrices
-    fixed = fitted_lambda2(model)
-    return [
-        (
-            item,
-            float(
-                fixed.get(item.name, fixed.get(item.group_name, 0.0))
-                if isinstance(fixed, Mapping)
-                else fixed
-            ),
-        )
-        for item in build_penalty_components(matrices, collect_reml_groups(model._groups, matrices))
-    ]
-
-
 def _glm_cell(
     edf: float,
     width: int,
@@ -318,7 +288,7 @@ def _glm_terms(model, *, searched: bool) -> dict[Hashable, dict[str, Any]]:
         name = group.feature_name
         width[name] = width.get(name, 0) + group.end - group.start
         edf[name] = edf.get(name, 0.0) + group_edf.get(group.name, 0.0)
-    recorded = _glm_penalties(model)
+    recorded = fitted_penalties(model)
     if recorded is None:
         return {
             name: {

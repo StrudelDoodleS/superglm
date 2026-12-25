@@ -38,6 +38,72 @@ def _likelihood_scale_rows(info, fmt) -> list[tuple[str, str, str, str]]:
     return [("Likelihood phi", f"{fmt(info['phi_likelihood'])} ({label})", "", "")]
 
 
+def _printed_aic_df(info, fmt) -> str | None:
+    """Return formatted ``aic_df`` when it prints differently from ``effective_df``, else ``None``."""
+    df = info.get("aic_df")
+    text = None if df is None else fmt(df)
+    return None if text == fmt(info["effective_df"]) else text
+
+
+# Scale ratio above which AIC starts retaining useless multi-level factors while this note
+# stays quiet on well-specified fits.
+_SCALES_APART = 1.3
+_FAMILY_PARAMETERS = {"dispersion": "dispersion", "p": "power p", "theta": "size theta"}
+# Warning notes emitted when a component of ``CountedParameters`` is ``None``.
+_UNREAD = {
+    "smoothing_df": (
+        "The degrees of freedom spent on choosing the smoothing are not known because an earlier "
+        "release edited or refitted this model, or saved it in a format this release does not "
+        "read. AIC and AICc omit them and read too low. Fit the model again to count them."
+    ),
+    "held_df": (
+        "The degrees of freedom of the terms held in the offset cannot be read because an "
+        "earlier release's editor refitted this model with them there. AIC, AICc, BIC and EBIC "
+        "omit them and read too low. Fit the model again with those terms included to count them."
+    ),
+}
+
+
+def information_notes(info: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(style, text)`` notes shown beside AIC across text, HTML, export and editor views.
+
+    Emits the breakdown of ``aic_df`` when it prints differently from
+    ``effective_df``, a warning for each unrecoverable count part, and an
+    overdispersion warning for non-Gaussian estimated-scale fits whose Pearson
+    dispersion exceeds the likelihood scale (rescaled to residual df after
+    ``fit()``) by more than ``_SCALES_APART``.
+    """
+    from superglm.solvers.dispersion import ML_AT_MEAN
+
+    fmt, notes = ModelSummary._fmt_scalar, []
+    counted = _printed_aic_df(info, fmt)
+    if counted is not None:
+        parts = [f"{fmt(info['effective_df'])} for the fit"]
+        if info["smoothing_df"]:
+            smoothing = fmt(info["smoothing_df"])
+            parts.append(f"{smoothing} for estimating the smoothing (not counted by BIC and EBIC)")
+        parts.extend(f"1 for the {_FAMILY_PARAMETERS[name]}" for name in info["family_estimated"])
+        if info["held_df"]:
+            parts.append(f"{fmt(info['held_df'])} for the terms held in the offset")
+        notes.append(("count", f"AIC and AICc count {counted} df: {', '.join(parts)}."))
+    notes += [("warning", _UNREAD[part]) for part in _UNREAD if info.get(part, 0.0) is None]
+    size = info.get("likelihood_size")  # Absent in summaries pickled by earlier releases.
+    if size and _likelihood_scale_rows(info, fmt) and info["family"] != "Gaussian":
+        likelihood = info["phi_likelihood"]
+        if info["phi_likelihood_method"] == ML_AT_MEAN:
+            # Rescale ML dispersion from ``n`` to ``n - effective_df`` to match Pearson's denominator.
+            likelihood *= size / max(size - info["effective_df"], 1.0)
+        if _SCALES_APART * likelihood < info["phi"]:
+            apart = (
+                f"The responses vary {info['phi'] / likelihood:.1f} times more than the "
+                "likelihood behind AIC and BIC allows: AIC can keep terms that do nothing, "
+                "whereas BIC mostly will not. The tests in the table and cross_validate do not "
+                "share this fault."
+            )
+            notes.append(("warning", apart))
+    return notes
+
+
 def _robust_covariance_header_rows(info, fmt) -> list[tuple[str, str, str, str]]:
     """Header row displaying robust sandwich covariance method and sample/cluster count."""
     method = info.get("covariance_method")
@@ -567,12 +633,13 @@ def _escaped_with_breaks(text: str) -> str:
 
 # Each footer note's style: the text summary wraps the long free-text ones; the HTML
 # summary gives each its colour and escaping.  HTML shows no penalty abbreviations.
-_TEXT_WRAPPED_NOTES = frozenset({"warning", "change_point", "shared_cell"})
+_TEXT_WRAPPED_NOTES = frozenset({"warning", "count", "change_point", "shared_cell"})
 _HTML_NOTES: dict[str, tuple[str, Callable[[str], str]] | None] = {
     "legend": ("color:#666;border:none;", _plain),
     "low_credibility": ("color:#c60;border:none;", _with_breaks),
     "separated": ("color:#c60;border:none;", _escaped_with_breaks),
     "abbrevs": None,
+    "count": ("white-space:normal;border:none;", html_escape),
     "warning": ("color:#c60;white-space:normal;border:none;", html_escape),
     "editor": ("color:#8a4b00;font-style:italic;border:none;", _plain),
     "change_point": ("white-space:normal;border:none;", html_escape),
@@ -715,6 +782,8 @@ class ModelSummary:
         edf_text = fmt(info["effective_df"])
         if smooth_edf > 0 or (suffix_on_parametric and parametric_edf > 0):
             edf_text = f"{fmt(info['effective_df'])} ({fmt(smooth_edf)} smooth)"
+        counted = _printed_aic_df(info, fmt)
+        log_likelihood = fmt(info["log_likelihood"]) + (f" ({counted} df)" if counted else "")
         rows = [
             ("Family", info["family"], "No. Observations", str(info["n_obs"])),
             ("Link", info["link"], "Df (effective)", edf_text),
@@ -725,7 +794,7 @@ class ModelSummary:
                 "Pearson chi2",
                 fmt(info.get("pearson_chi2", "")),
             ),
-            ("Log-Likelihood", fmt(info["log_likelihood"]), "AIC", fmt(info["aic"])),
+            ("Log-Likelihood", log_likelihood, "AIC", fmt(info["aic"])),
             ("AICc", fmt(info["aicc"]), "BIC", fmt(info["bic"])),
             (
                 "EBIC",
@@ -774,6 +843,7 @@ class ModelSummary:
         abbrevs = info.get("penalty_abbrevs", {})
         if abbrevs:
             notes.append(("abbrevs", "; ".join(f"{k}: {v}" for k, v in abbrevs.items())))
+        notes.extend(information_notes(info))
         for note in (
             info.get("convergence_note"),
             info.get("smoothing_bound_note"),

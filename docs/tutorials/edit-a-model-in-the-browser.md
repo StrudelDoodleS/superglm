@@ -709,14 +709,17 @@ launcher.
 ### Summary
 
 Summary shows the current model: its family, link and method, four tiles for deviance, AIC, BIC
-and total EDF, and a section for each term.
+and total EDF, and a section for each term. When AIC counts more than Total EDF, hovering or
+focusing **Total EDF** shows what AIC counts, and the note above the terms lists the parts: the
+fit, what choosing the smoothing cost, and 1 for each family parameter the fit estimated.
 
 **Smoothing** shows the current term's EDF and its fitted λ, the strength of its smoothing penalty.
 Type another λ and press Enter, and the change waits for **Refit** like any structural change. On a
 model whose smoothing was estimated, **Mode** says whether the next Refit holds the λ (**Fixed**) or
 estimates it again (**Auto**). A term with several penalties lists each one under **Penalty
 components**. A λ of 0 takes that penalty off and leaves the term's own basis, which is not the same
-as **Free levels**: there each level has its own estimate.
+as **Free levels**: there each level has its own estimate. Typing a λ keeps the smoothing cost of
+the estimate it replaced, so AIC moves with the fit rather than because a value was typed.
 
 - The search box at the top keeps the terms and levels whose names contain the text, ignoring
   case, highlights the matches and counts what it found. Escape clears it.
@@ -1190,7 +1193,9 @@ Two paired summaries accompany hand edits across both model types:
   header gains an **Undone by the refit** tile beside Deviance, AIC, BIC and Total EDF showing the
   share `±` SE as percentages. Hovering or focusing the tile explains its scale: `0%` leaves the
   edit alone and `100%` undoes it, read on the rows the refit used. When the edit moves no
-  prediction, the tile is hidden.
+  prediction, the tile is hidden. AIC and BIC still count the terms held in the offset, which
+  those data estimated; **Total EDF** does not, though hovering or focusing it shows what AIC
+  counts.
 
 ### Bands and splits
 
@@ -1270,7 +1275,8 @@ Two buttons run jobs in the background, each with a **Cancel** button while it r
   marked **held**: it is the same curve on every fold.
 - **Final fit on all rows** uses the train and validation rows and leaves the test rows out, when
   there are any. It puts your hand edits back too. Its result appears under **Final fit**, with
-  a line saying whether the refit converged, and Export offers it as **Final fit model**.
+  a line saying whether the refit converged, and Export offers it as **Final fit model**. Both
+  summary tables there include a **Df (AIC)** row beside **Total EDF**.
 
 Run CV scores the folds with whichever of deviance, Gini and NLL the supplied result scored, or
 with all three when it scored none of them. It fits each fold with the method the result records:

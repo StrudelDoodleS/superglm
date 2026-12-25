@@ -359,7 +359,7 @@ def test_densities_read_the_likelihood_scale(family, route):
     p = float(getattr(model._distribution, "p", 1.5))
     expected = float(np.sum(_log_density(family, y, mu, phi_likelihood, w, p)))
     assert metrics.log_likelihood == pytest.approx(expected, rel=RTOL)
-    assert metrics.aic == pytest.approx(-2.0 * expected + 2.0 * metrics.effective_df, rel=RTOL)
+    assert metrics.aic == pytest.approx(-2.0 * expected + 2.0 * metrics.aic_df, rel=RTOL)
     if family == "tweedie":
         return  # a Tweedie PIT is randomised on its point mass
     if family == "gamma":

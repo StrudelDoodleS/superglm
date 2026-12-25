@@ -385,18 +385,24 @@ class SuperGLM:
         a separated level is dropped (``release_capped_separation_records``,
         ``release_separated_level_summaries``), as is one cached beside a blank in the
         saved mask, from before it blanked what a fit does not determine
-        (``release_undetermined_row_summaries``).
+        (``release_undetermined_row_summaries``). Summaries cached before AIC
+        counted estimated smoothing or family parameters are dropped
+        (``release_uncounted_summaries``), and claim-free levels omitted from
+        saved REML ``effective_df`` values are counted on load
+        (``count_saved_held_levels``).
         """
         self.__dict__.update(state)
         restore_legacy_edited_statistics(self)
         # Metadata of a retired fast discrete predictor; nothing reads it.
         self.__dict__.pop("_fast_prediction_state", None)
         from superglm.model.retired_state import (
+            count_saved_held_levels,
             mark_retired_linear_state,
             release_capped_separation_records,
             release_retired_tweedie_state,
             release_saved_mask_summaries,
             release_separated_level_summaries,
+            release_uncounted_summaries,
             release_undetermined_row_summaries,
             release_v0_35_nb_summaries,
         )
@@ -411,6 +417,8 @@ class SuperGLM:
         release_capped_separation_records(self)
         release_separated_level_summaries(self)
         release_undetermined_row_summaries(self)
+        release_uncounted_summaries(self)
+        count_saved_held_levels(self)
         from superglm.features._spline_build import mark_kindless_saved_on_scop
 
         mark_kindless_saved_on_scop(self)
@@ -3225,7 +3233,24 @@ class SuperGLM:
         offset : array-like, optional
             Training or refit linear-predictor offset.
         mode : {"refit", "holdout"}, default "refit"
-            ``"refit"`` calls :meth:`drop1` and adds delta AIC/BIC columns.
+            ``"refit"`` calls :meth:`drop1` and appends ``delta_aic`` and
+            ``delta_bic`` (how far AIC and BIC change when each term is dropped;
+            positive values favour keeping the term under that criterion). Other
+            terms' smoothing parameters and any estimated family size or power
+            stay fixed at this fit's values, so a fresh :meth:`fit_reml` without
+            the term can differ slightly — or by several points, sign included,
+            when the dropped term was the only smoothed term, because an
+            unsmoothed fit uses a different dispersion estimator. The dropped
+            term's smoothing share leaves with it. On claim amounts that vary
+            more than the family allows (noted by :meth:`summary`),
+            ``delta_aic`` favours keeping terms that do nothing; use ``p_value``
+            or ``cross_validate`` instead. Both columns return ``NaN`` with one
+            warning whenever ``y``, ``sample_weight`` or ``offset`` does not
+            match the fit (only those three vectors are compared, so a wrong
+            ``X`` is not noticed). Refuses models with a random effect or a
+            curve per level (:class:`NotImplementedError`). After a hand edit
+            both columns are populated, except that ``delta_aic`` is ``NaN``
+            for models edited in an earlier release.
             ``"holdout"`` zeroes each term on a validation set without refitting.
         X_val : pandas or eager Polars DataFrame, optional
             Validation features for ``mode="holdout"``.

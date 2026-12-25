@@ -13,6 +13,7 @@ from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.validation import lss_metric_signature
 from superglm.editor.lss.view import is_lss
 from superglm.editor.splice.view import is_splice
+from superglm.inference.information import counted_parameters
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ def model_metric_signature(model) -> tuple[Any, ...]:
         return splice_metric_signature(model)
     family = model._distribution
     link = model._link
+    counted = counted_parameters(model)
     return (
         type(family).__module__,
         type(family).__qualname__,
@@ -67,7 +69,9 @@ def model_metric_signature(model) -> tuple[Any, ...]:
         type(link).__qualname__,
         # The likelihood scale: every cached scalar is a density or a deviance.
         float(likelihood_scale(model.result).phi),
-        float(model.result.effective_df),
+        counted.fit,
+        counted.aic_df,
+        counted.bic_df,
     )
 
 

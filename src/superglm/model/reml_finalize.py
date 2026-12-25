@@ -1205,14 +1205,8 @@ def finalize_reml_fit(
             pirls_result=final_pirls,
         )
 
-    corrected = publish_scales(
-        final_pirls,
-        distribution=model._distribution,
-        likelihood_phi=likelihood_phi,
-        likelihood_method=likelihood_method,
-    )
     if level_hold is not None:
-        corrected = level_hold.lift(model, corrected)
+        final_pirls = level_hold.lift(model, final_pirls, sample_weight)
         disclosed = IdentifiedLaplace.for_design(
             model._dm,
             sample_weight,
@@ -1221,6 +1215,12 @@ def finalize_reml_fit(
             distribution=model._distribution,
             link=model._link,
         )
+    corrected = publish_scales(
+        final_pirls,
+        distribution=model._distribution,
+        likelihood_phi=likelihood_phi,
+        likelihood_method=likelihood_method,
+    )
     model._result = corrected
     model._reml_result.pirls_result = corrected
     # Under "error" a separated fit is refused before anything describes it.

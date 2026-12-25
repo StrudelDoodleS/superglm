@@ -210,7 +210,9 @@ def term_drop_diagnostics(
         ``log w``; every other combination admits a zero weight. In holdout
         mode these are reused only when ``X_val is X`` and ``y_val is y``.
     mode : {"refit", "holdout"}
-        ``"refit"``: calls ``drop1()`` and adds delta_aic, delta_bic columns.
+        ``"refit"``: the ``drop1()`` table with ``delta_aic`` and ``delta_bic``
+        (see :meth:`~superglm.SuperGLM.term_drop_diagnostics` for their meaning
+        and when they return ``NaN``).
         ``"holdout"``: zeros each term's contribution on validation set,
         computes loss delta without refitting.
     X_val, y_val : validation rows and response, optional
@@ -263,46 +265,44 @@ def term_drop_diagnostics(
 
 
 def _drop_term_refit(model, X, y, sample_weight, offset) -> pd.DataFrame:
-    """Refit-based drop-term diagnostics using drop1()."""
+    """Compute refit-based drop-term diagnostics via ``drop1()``.
 
-    drop1_df = model.drop1(
-        X,
-        y,
-        sample_weight=sample_weight,
-        offset=offset,
-    )
+    Populates ``delta_aic`` and ``delta_bic`` only when ``y``, ``sample_weight``
+    and ``offset`` match the fitted data, because AIC and BIC compare fits on
+    the same data only.
+    """
+    from superglm._warn import warn_caller
+    from superglm.diagnostics.separation import disclosure_scope
+    from superglm.inference._term_model_ops import drop1
 
-    # Compute IC deltas
-    full_ll = model._fit_stats.log_likelihood if model._fit_stats else 0.0
-    full_edf = model.result.effective_df
-    n = len(y)
-    weights = (
-        np.ones(n, dtype=np.float64)
-        if sample_weight is None
-        else np.asarray(sample_weight, dtype=np.float64)
-    )
+    with model._parallel_scope(), disclosure_scope(model):
+        own = _on_the_fitted_data(model, y, sample_weight, offset)
+        table = drop1(model, X, y, sample_weight, offset, criteria=own)
+    if not own:
+        warn_caller(
+            "delta_aic and delta_bic are NaN because these rows could not be matched with the "
+            "rows the model was fitted on; AIC and BIC compare fits on the same data only. Pass "
+            "the X, y, sample_weight and offset of the fit, or fit the model again if it was "
+            "saved by release 0.14 or earlier."
+        )
+        table[["delta_aic", "delta_bic"]] = np.nan
+    return table
 
-    from superglm.solvers.dispersion import (
-        model_weight_semantics,
-        observation_count,
-    )
 
-    likelihood_size = observation_count(
-        weights,
-        weight_semantics=model_weight_semantics(model),
-    )
+def _on_the_fitted_data(model, y, sample_weight, offset) -> bool:
+    """Return whether ``y``, ``sample_weight`` and ``offset`` match ``model``'s fit.
 
-    full_aic = -2.0 * full_ll + 2.0 * full_edf
-    full_bic = -2.0 * full_ll + np.log(likelihood_size) * full_edf
+    An omitted vector matches a fit made without one, and rows excluded by the
+    fit receive weight 0. ``X`` is not hashed because identical rows in pandas
+    and Polars produce different frame digests.
+    """
+    from superglm.diagnostics.separation import left_out_notes
 
-    # Add delta columns
-    result = drop1_df.copy()
-    if "delta_aic" not in result.columns:
-        result["delta_aic"] = result["aic"] - full_aic if "aic" in result.columns else np.nan
-    if "delta_bic" not in result.columns:
-        result["delta_bic"] = result["bic"] - full_bic if "bic" in result.columns else np.nan
-
-    return result
+    guard, n, fitted = model._fit_geometry_guard, len(y), model._fit_weights
+    weights = np.ones(n) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
+    if left_out_notes(model._interaction_specs) and np.shape(fitted) == weights.shape:
+        weights = np.where(fitted == 0.0, 0.0, weights)
+    return guard is not None and guard.records_vectors(y, weights, offset)
 
 
 def _drop_term_holdout(

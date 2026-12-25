@@ -1063,7 +1063,8 @@ def test_a_term_the_constraint_holds_flat_publishes_its_face_statistics(kind):
 
     The fit is then the intercept alone (Meyer and Woodroofe 2000: the degrees
     of freedom of a constrained fit are its face's), so the EDF is 1, the
-    Gaussian scale is ``RSS / (n - 1)`` and the AIC charges one parameter.
+    Gaussian scale is ``RSS / (n - 1)`` and the AIC charges that parameter plus
+    the estimated dispersion.
     Mutation: the export's face dropped (``_active_face_basis`` returning
     ``None``) publishes the unconstrained trace, 4.7 for ``ps``, and its scale.
 
@@ -1088,7 +1089,7 @@ def test_a_term_the_constraint_holds_flat_publishes_its_face_statistics(kind):
     rss = float(np.sum((y - mu) ** 2))
     np.testing.assert_allclose(solver.phi, rss / (n - 1.0), rtol=gamma(n))
     metrics = model.metrics(pd.DataFrame({"x": x}), y)
-    np.testing.assert_allclose(metrics.aic + 2.0 * metrics.log_likelihood, 2.0, rtol=gamma(n))
+    np.testing.assert_allclose(metrics.aic + 2.0 * metrics.log_likelihood, 4.0, rtol=gamma(n))
     covariance, _ = coef_covariance(model)
     free = _qp_fit(kind, x, y, constrained=False)
     free_covariance, _ = coef_covariance(free)

@@ -20,6 +20,7 @@ from superglm.editor.lss.availability import unavailable_evidence
 from superglm.editor.lss.validation import RowScores, lss_dataset_scores
 from superglm.editor.lss.view import is_lss
 from superglm.editor.splice.view import is_splice
+from superglm.inference.information import counted_parameters, information_criteria
 from superglm.solvers.dispersion import model_weight_semantics, observation_count
 from superglm.solvers.working_rows import pearson_chi2
 
@@ -454,10 +455,7 @@ def _compute_metrics(
     )
     if held is not None:
         log_likelihood += held.log_likelihood_sum(w)
-    aic = float(-2.0 * log_likelihood + 2.0 * edf)
-    bic = float(-2.0 * log_likelihood + np.log(likelihood_size) * edf)
-    denom = likelihood_size - edf - 1.0
-    aicc = float(aic + 2.0 * edf * (edf + 1.0) / denom) if denom > 0 else float("inf")
+    criteria = information_criteria(log_likelihood, counted_parameters(model), likelihood_size)
     null_deviance, null_mu = _null_deviance_and_mu(
         model, y_arr, w, offset_arg, likelihood_rows=held is not None
     )
@@ -475,9 +473,7 @@ def _compute_metrics(
         pearson += held.pearson_sum(w)
     return {
         "deviance": deviance,
-        "aic": aic,
-        "aicc": aicc,
-        "bic": bic,
+        **criteria,
         "log_likelihood": log_likelihood,
         "explained_deviance": explained,
         "pearson_chi2": pearson,

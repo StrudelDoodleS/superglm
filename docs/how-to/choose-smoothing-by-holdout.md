@@ -607,6 +607,8 @@ thin levels, rows whose level has no claim outside the fold make
 `criterion_mean` 16% to 25% lower (4 of 4 simulated books with about 140
 vehicle models and ten customer folds). Quote `cross_validate`.
 
+Do not use AIC to choose between `fit_ncv` and `fit_reml`: for a `fit_ncv` fit,
+`aic_df` counts roughly half of what refitting shows its smoothing choice cost.
 To check honestly on your own book whether choosing smoothing by `fit_ncv`
 improves out-of-sample predictions over `fit_reml`, run an outer
 `cross_validate` over your groups with `fit_mode="fit_ncv"` beside

@@ -277,8 +277,11 @@ def test_dropping_a_term_is_compared_on_the_fitted_rows():
     other = without_the_rows(model, X, y, out)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SeparationWarning)
-        found = model.drop1(X, y).set_index("feature").sort_index()
-    expected = other.drop1(X[~out], y[~out]).set_index("feature").sort_index()
+        found, expected = (
+            fit.term_drop_diagnostics(*rows).set_index("feature").sort_index()
+            for fit, rows in ((model, (X, y)), (other, (X[~out], y[~out])))
+        )
+    assert found["delta_aic"].notna().all()
     pd.testing.assert_frame_equal(found, expected, rtol=1e-6)
 
 

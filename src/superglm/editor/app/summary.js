@@ -463,8 +463,18 @@ function renderModelTiles(model) {
     ["Deviance", model.deviance],
     ["AIC", model.aic],
     ["BIC", model.bic],
-    ["Total EDF", model.effective_df]
-  ].map(([label, value]) => `<div class="summary-tile"><span>${escapeHTML(label)}</span><strong title="${escapeHTML(formatFullNumber(value))}">${escapeHTML(formatSummaryValue(value))}</strong></div>`).join("");
+    ["Total EDF", model.effective_df, totalEdfNote(model)]
+  ].map(([label, value, note]) => `<div class="summary-tile"${note
+    ? ` tabindex="0" data-popover-title="${escapeHTML(label)}" data-popover-body="${escapeHTML(note)}"` : ""
+  }><span>${escapeHTML(label)}</span><strong title="${escapeHTML(formatFullNumber(value))}">${escapeHTML(formatSummaryValue(value))}</strong></div>`).join("");
+}
+
+// Describe Total EDF, and add the AIC parameter count when it prints differently.
+function totalEdfNote(model) {
+  const counted = formatSummaryValue(model.aic_df);
+  const other = Number.isFinite(model.aic_df) && counted !== formatSummaryValue(model.effective_df);
+  return "Effective degrees of freedom across all terms: how flexible the fitted model is."
+    + (other ? ` AIC counts ${counted}: also choosing the smoothing, any estimated family parameters, and any terms held in the offset.` : "");
 }
 
 function summaryViewOf(nodes) {

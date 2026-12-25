@@ -268,13 +268,19 @@ def test_saved_scop_model_predicts_and_reports_as_saved_and_refits_on_the_qp() -
         metrics = model.metrics(frame, y)
         leverage, cooks = np.asarray(metrics.leverage), np.asarray(metrics.cooks_distance)
         from superglm.export.rating_tables import build_rating_table_payload
+        from superglm.inference.information import CountedParameters, information_criteria
 
         payload = build_rating_table_payload(model, frame, y)
     # Master 71b133b2 (the SCOP engine) on this fixture: the saved model's
     # diagnostics and rating tables read what it saved, so they do not move.
     np.testing.assert_allclose(leverage.sum(), 5.0197227810892695, rtol=1e-9)
     np.testing.assert_allclose(cooks.sum(), 1.1744743077217192, rtol=1e-9)
-    np.testing.assert_allclose(_numeric_sum(payload), 9388.896825679873, rtol=1e-9)
+    # Account for the smoothing cost added to AIC and AICc and the new Df (AIC) overview row.
+    then = information_criteria(
+        metrics.log_likelihood, CountedParameters(metrics.effective_df), len(y)
+    )
+    moved = metrics.aic_df + metrics.aic - then["aic"] + metrics.aicc - then["aicc"]
+    np.testing.assert_allclose(_numeric_sum(payload) - moved, 9388.896825679873, rtol=1e-9)
     group = _group(model)
     covariance = np.asarray(model._solver_result.scop_inference.augmented_inverse)[1:, 1:]
     covariance = covariance[group.start : group.end, group.start : group.end]

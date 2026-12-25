@@ -99,6 +99,7 @@ from superglm.editor.timeline import Timeline
 from superglm.editor.unseen import UnseenChoice
 from superglm.features.piecewise import Piecewise
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
+from superglm.inference.information import carry_estimates
 from superglm.model import fit_method
 from superglm.model.fit_state import given_weights
 from superglm.model_selection import CrossValidationResult
@@ -1855,6 +1856,7 @@ class EditorSession:
             sample_weight=sample_weight_ref,
             offset=combined_offset,
             fit_kwargs=fit_kwargs,
+            held_terms=names,
         )
 
         refit_model._editor_offset = _held_offset_tag(
@@ -1917,13 +1919,15 @@ class EditorSession:
             kwargs.setdefault("progress_callback", progress_callback)
 
         def search():
-            return getattr(profile_model, method_name)(
+            found = getattr(profile_model, method_name)(
                 X_ref,
                 y_ref,
                 sample_weight=sample_weight_ref,
                 offset=base_offset,
                 **kwargs,
             )
+            carry_estimates(begun_model, profile_model, y_ref)
+            return found
 
         def apply(result):
             if (

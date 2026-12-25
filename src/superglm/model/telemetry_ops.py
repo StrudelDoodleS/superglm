@@ -17,6 +17,7 @@ from superglm.diagnostics.convergence import (
     search_nonconvergence_message,
 )
 from superglm.features.constraint import RuledTerm, rules_of
+from superglm.inference.information import counted_parameters
 from superglm.model import fit_method
 from superglm.model.fit_state import edited_statistics_unavailable
 
@@ -237,6 +238,7 @@ def metrics_for_logging(model, *, prefix: str = "train") -> dict[str, float]:
     metrics: dict[str, float] = {
         f"{prefix}.deviance": float(result.deviance),
         f"{prefix}.effective_df": float(result.effective_df),
+        f"{prefix}.aic_df": counted_parameters(model).aic_df,
         f"{prefix}.phi": float(result.phi),
         f"{prefix}.n_iter": float(result.n_iter),
         f"{prefix}.converged": 1.0 if bool(result.converged) else 0.0,
@@ -303,6 +305,7 @@ def _fit_payload(model, result) -> dict[str, Any]:
         "fit_meta": fit_meta,
         "deviance": float(result.deviance),
         "effective_df": float(result.effective_df),
+        "aic_df": counted_parameters(model).aic_df,
         "phi": float(result.phi),
         "n_iter": int(result.n_iter),
         "converged": bool(result.converged),

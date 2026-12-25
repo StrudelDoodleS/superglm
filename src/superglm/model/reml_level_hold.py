@@ -1,11 +1,14 @@
 """An affine restriction of a REML design to its freely fitted level and cell effects."""
 
 from dataclasses import dataclass, replace
+from typing import cast
 
 import numpy as np
+import scipy.sparse
 
 from superglm._family_link import pair_of
 from superglm.diagnostics.separation import response_boundaries
+from superglm.distributions import scale_is_known
 from superglm.features.constraint import rule_reach, rules_of
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.model.estimability_ops import PREDICTION_TOLERANCE
@@ -15,7 +18,9 @@ from superglm.reml.identified import (
     random_effect_columns,
     separated_bases,
 )
+from superglm.solvers.dispersion import model_weight_semantics, pearson_dispersion_denominator
 from superglm.solvers.mode_score import one_hot_blocks
+from superglm.solvers.rank import _earliest_representatives
 
 
 @dataclass(frozen=True)
@@ -136,7 +141,65 @@ def _cells_below(model, cross, owners) -> set:
     return loose
 
 
-def _hold_separated_sets(model, blocks, y, weights, penalties):
+def _repeated_sets(owners, weights, columns, moves, p) -> np.ndarray:
+    """Return ``(p, m)`` null directions for held sets spanned by other held sets.
+
+    ``owners`` holds ``(row_indices, held_column)`` pairs and ``moves`` maps
+    pivoted columns to their single-set directions. Iteratively peels off held
+    sets with a unique positive-weight row, then takes the zero eigenvectors of
+    the remaining indicator Gram matrix.
+    """
+    at, held = (np.concatenate(part) for part in zip(*owners, strict=True))
+    sets = scipy.sparse.csr_array((1.0 * (weights[at] > 0), (at, held)), (weights.size, p))
+    sets.eliminate_zeros()
+    among, own = sets[:, columns], columns
+    while own.size and columns.size:
+        own = np.unique(among[np.diff(among.indptr) == 1].indices)
+        columns = np.delete(columns, own)
+        among = sets[:, columns]
+    gram = (among.T @ among).toarray()
+    size = np.sqrt(np.maximum(np.diag(gram), 1.0))
+    values, vectors = np.linalg.eigh(gram / np.outer(size, size))
+    mixes = vectors[:, values <= 1e-10] / size[:, None]
+    repeats = np.zeros((p, mixes.shape[1]))
+    for column, mix in zip(columns.tolist(), mixes, strict=True):
+        if column in moves:
+            repeats += np.outer(moves[column], mix)
+        else:
+            repeats[column] += mix
+    return repeats
+
+
+def held_level_edf(result, free) -> np.ndarray:
+    """Return the ``(p,)`` EDF adjustment added by a REML fit's held columns to ``free``.
+
+    Each held column adds 1. For each redundant held direction in
+    ``result.held_level_repeats``, one column gives up its 1 — the last moving
+    column after accounting for the free design's structural aliases, matching
+    an unheld rank record. Structured fits lack a full rank record and split
+    redundant 1s across copies, deducting whole 1s only.
+    """
+    held, p = list(result.held_level_columns), len(free)
+    edf = np.zeros(p)
+    edf[held] = 1.0
+    if not result.held_level_repeats.shape[1]:
+        return edf
+    record = getattr(result.rank_info, "augmented", None)
+    if record is None:
+        order, null = np.flatnonzero(free + edf > 1.0 - 1e-6), np.zeros((p, 0))
+    else:
+        left_out, null = record.structural_aliases.copy(), record.parameter_null_basis
+        left_out[held], null = False, null[:, ~null[held].any(axis=0)]
+        order = np.argsort(left_out, kind="stable")
+    whole = np.column_stack((null, result.held_level_repeats))
+    for directions, change in ((whole, -1.0), (null, 1.0)):
+        basis = np.linalg.qr(directions[order])[0]
+        kept = _earliest_representatives(basis, order.size - basis.shape[1])
+        edf[np.delete(order, cast(np.ndarray, kept))] += change
+    return edf
+
+
+def _hold_separated_sets(model, blocks, owners, moves, y, weights, penalties):
     """Pin, in ``blocks``, every separated set they leave free; ``(sets, directions)``.
 
     A set of rows the one-hot columns move alone, every response at a boundary the link
@@ -181,6 +244,8 @@ def _hold_separated_sets(model, blocks, y, weights, penalties):
             basis[sunk] = 0.0
             _pin(model, blocks, pivot)
             members = _set_rows(free, described)
+            inside = np.flatnonzero(members)
+            owners.append((inside, np.full(inside.size, pivot)))
             # the intercept part that, with ``basis``, moves no row outside the set
             row = int(np.argmin(members))
             moved = sum(
@@ -191,6 +256,7 @@ def _hold_separated_sets(model, blocks, y, weights, penalties):
             direction = np.concatenate(([float(members[row]) - moved], basis))
             direction[np.abs(direction) <= PREDICTION_TOLERANCE * np.max(np.abs(basis))] = 0.0
             directions.append(direction)
+            moves[pivot] = direction[1:]
             if not any(np.array_equal(members, seen) for seen in rows):
                 rows.append(members)
                 sets.append(described)
@@ -217,6 +283,7 @@ class REMLLevelHold:
     @classmethod
     def for_model(cls, model, weights, offset, anchors, *, y=None, penalties=None):
         blocks = {}
+        owners, moves = [], {}  # Collected for ``_repeated_sets``.
         separated_columns = []
         bounded = _bounded_columns(model)
         for i, (group, matrix) in enumerate(
@@ -252,33 +319,48 @@ class REMLLevelHold:
                 )
                 if ref is not None:
                     held.append(ref)
+                    moves[group.start + ref] = np.zeros(model._dm.p)
+                    moves[group.start + ref][group.sl] = -1.0
             if held:
                 local = np.asarray(held)
                 free = _free_indicators(matrix, local)
                 blocks[i] = _HeldIndicators(matrix, free, local, group.start + local)
                 separated_columns.extend(blocks[i].columns[:n_separated])
+                # A column held for a separated reference level represents the reference level's rows.
+                own = np.full(matrix.n_levels + 1, -1)
+                own[[*held[:n_separated], matrix.n_levels][: len(held)]] = blocks[i].columns
+                inside = np.flatnonzero(own[matrix.codes] >= 0)
+                owners.append((inside, own[matrix.codes[inside]]))
         held_sets, directions = (
-            ((), None) if y is None else _hold_separated_sets(model, blocks, y, weights, penalties)
+            ((), None)
+            if y is None
+            else _hold_separated_sets(model, blocks, owners, moves, y, weights, penalties)
         )
         if not blocks:
             return None
+        columns = np.concatenate([block.columns for block in blocks.values()])
         return cls(
             blocks,
+            columns,
             np.zeros_like(weights) if offset is None else offset.copy(),
             anchors,
             separated_columns,
             held_sets,
             directions,
+            _repeated_sets(owners, weights, columns, moves, model._dm.p),
         )
 
-    def __init__(self, blocks, offset, anchors, separated_columns, held_sets=(), directions=None):
+    def __init__(
+        self, blocks, columns, offset, anchors, separated_columns, held_sets, directions, repeats
+    ):
         self.blocks = blocks
+        self.columns = columns
         self.offset = offset
         self.anchors = anchors
-        self.columns = np.concatenate([block.columns for block in blocks.values()])
         self.separated_columns = separated_columns
         self.held_sets = held_sets
         self.directions = directions
+        self.repeats = repeats
         if anchors:
             self._add_offset()
 
@@ -313,15 +395,32 @@ class REMLLevelHold:
         # The next solve re-centres the raw intercept in the free design.
         return replace(result, beta=beta, centred_intercept=None, state_center=None), inverse, gram
 
-    def lift(self, model, result):
+    def lift(self, model, result, weights):
         model._dm = self.design(model._dm, original=True)
         beta = result.beta.copy()
         beta[self.columns] = [self.anchors[j] for j in self.columns]
+        # The free design omits held columns, so its EDF excludes them. Each independent
+        # unpenalised held direction counts 1 (``held_level_edf``) and reduces Pearson's
+        # residual degrees of freedom accordingly.
+        edf = result.effective_df + self.columns.size - self.repeats.shape[1]
+        rescale = 1.0
+        if not scale_is_known(model._distribution):
+            free, whole = (
+                pearson_dispersion_denominator(
+                    weights, df, weight_semantics=model_weight_semantics(model)
+                )
+                for df in (result.effective_df, edf)
+            )
+            rescale = free / whole
         # The free design's centre is zero on the held columns, so its
         # centred intercept is also valid with their contributions restored.
         return replace(
             result,
             beta=beta,
+            effective_df=edf,
+            phi=result.phi * rescale,
+            solver_phi=None if result.solver_phi is None else result.solver_phi * rescale,
             held_level_columns=tuple(map(int, self.columns)),
+            held_level_repeats=self.repeats,
             held_directions=self.directions,
         )
