@@ -9,6 +9,7 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm.features.hand_drawn import drawn_on
 from superglm.features.missing import BLOCK
 from superglm.features.points import curve_grid
 from superglm.inference._term_types import (
@@ -258,6 +259,7 @@ def _build_spline_metadata(spec) -> SplineMetadata:
         knot_alpha=knot_alpha,
         difference_penalty=difference_penalty_kind(spec),
         period=spec.period,
+        drawn=drawn_on(spec),
     )
 
 

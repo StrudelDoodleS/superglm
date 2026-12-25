@@ -295,7 +295,9 @@ Limits:
   (for instance, calendar years in `last_year` and years since 2020 here), the
   fit warns and names both ranges.
 - An unmeetable cap is refused before the fit (reporting how far the closest
-  curve misses), as is a term absent from `last_year`. A narrow cap can fail
+  curve misses), as is a term absent from `last_year`. Against a model with a
+  step drawn by hand in the editor, a cap narrower than the step cannot be met
+  by a smooth curve and is refused. A narrow cap can fail
   when default knots or the covariate's range shift between years; to reuse
   last year's placement from a `SuperGLM`, read
   `own = last_year.knot_summary()["age"]` and pass
@@ -1127,6 +1129,11 @@ model.apply_shape_postfit(df)
 
 Combinations, stretches, `flat`, caps, `max_step` and `.with_interactions` are
 fit-time only and are refused by `Constraint.postfit`.
+
+A curve changed by hand in the editor that already obeys the shape rule, to
+within 0.1%, stays as drawn. One that breaks the rule is first replaced by the
+nearest curve its knots allow, and that curve is repaired if it still breaks the
+rule.
 
 How it works:
 

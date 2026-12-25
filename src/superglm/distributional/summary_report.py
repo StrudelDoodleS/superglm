@@ -51,6 +51,7 @@ from superglm.distributional.terms import (
 )
 from superglm.features.categorical import Categorical, levels_without_rows
 from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.hand_drawn import drawn_at_base, drawn_part
 from superglm.features.interaction import (
     CategoricalInteraction,
     NumericCategorical,
@@ -256,11 +257,13 @@ class _Reader:
             case OrderedCategorical():
                 # A blank-row level on an ordered factor is appended last and reported on its own row.
                 levels = spec._ordered_levels[: -1 if takes_blanks(spec) else None]
-                inputs = _level_inputs((spec,), levels, np.array([], dtype=object))
+                read = _level_inputs((spec,), levels, np.array([], dtype=object))
+                inputs = np.array(read, dtype=object)
                 base, free = levels.index(spec._base_level), _special_domain(spec)
-                rows = self._at(group.feature_name, np.array(inputs, dtype=object), base)
+                rows = self._at(group.feature_name, inputs, base)
+                moved = drawn_part(spec, inputs) - drawn_at_base(spec)
                 # Ordered levels share one curve: report intervals without per-level z- or p-values.
-                lines = self._values(row, levels, rows, _known(spec), printed=4)
+                lines = self._values(row, levels, rows, _known(spec), printed=4, moved=moved)
                 values = [line for line in lines if (line.name in free) == special]
                 kind = _count(len(values), "level")
                 return kind if special else f"ordered, {kind}", values
@@ -268,7 +271,8 @@ class _Reader:
                 base, printed = spec._base_index, 2 if row.prepared.found else 6
                 names = [f"at {float(knot):.10g}" for knot in spec._knots]
                 rows = self._at(group.feature_name, spec._knots, base)
-                values = self._values(row, names, rows, {base: _BASE}, printed=printed)
+                known, moved = {base: _BASE}, drawn_part(spec, spec._knots) - drawn_at_base(spec)
+                values = self._values(row, names, rows, known, printed=printed, moved=moved)
                 return f"broken line, {_count(len(names) - 2, 'break')}", values
             case CategoricalInteraction():
                 names = [_cell(pair) for pair in spec._pairs]
@@ -389,10 +393,14 @@ class _Reader:
         known: Mapping[int, str] = MappingProxyType({}),
         *,
         printed: int = 6,
+        moved: NDArray | float = 0.0,
     ) -> list[Line]:
-        """Build value lines for ``rows``, using ``known`` to override error labels at given indices."""
+        """Build value lines for ``rows``, using ``known`` to override error labels at given indices.
+
+        ``moved`` adds any link-scale hand edit carried beside the coefficients.
+        """
         separated = rows.only(self.separated).nonzero()
-        values, fits = rows @ self.predictor.coefficients, rows @ self.fit
+        values, fits = rows @ self.predictor.coefficients + moved, rows @ self.fit
         found = []
         for i, (name, value, se) in enumerate(zip(names, values, self._errors(rows), strict=True)):
             why = _WITHHELD if row.why == "withheld" else _SEPARATED if separated[i] else ""

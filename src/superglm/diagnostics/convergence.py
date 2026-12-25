@@ -328,7 +328,7 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
     named by its reason), and the final coefficient fit at the selected
     smoothing parameters missing its convergence certificate. A search reason
     that means it converged is never named as the cause. A model whose
-    coefficients were revised after fitting (``"coefficients_revised"``)
+    curves were changed after fitting (``"coefficients_revised"``)
     publishes nothing here: the editor's own note discloses that.
     """
     if reml_result is None or bool(getattr(reml_result, "converged", True)):
@@ -636,7 +636,7 @@ def ncv_nonconvergence_message(result: Any) -> str | None:
     solver ended at the limit of floating-point accuracy stands for the mode, so the
     statement then says the smoothing is the search's and what brings that limit about;
     a final fit that stopped short in any other way leaves the model without held-out
-    results.  A model whose coefficients were revised after fitting publishes nothing here.
+    results. A model whose curves were changed after fitting publishes nothing here.
     """
     if result is None or bool(getattr(result, "converged", True)):
         return None

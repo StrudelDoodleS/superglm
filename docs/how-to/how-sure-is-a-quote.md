@@ -293,7 +293,7 @@ An error or interval is left blank when a row depends on:
 - a level of `FactorSmooth(basis="sz")` that was never seen (predicted at the common curve), or whose training rows are too few or have responses all 0 or all 1 to settle its whole curve (the common curve fills in what they leave open);
 - an unseen level of a `RandomEffect` or `FactorSmooth(basis="fs")` whose smoothing parameter is fixed at `0`.
 
-If coefficients were edited in the editor or adjusted by a post-fit shape repair, one warning names the changed terms: whole-row predictions and unaffected terms keep standard errors, while a term contribution or row difference that depends only on the changed terms is blank. Passing `reference=` with the same undetermined level cancels that open part out — for instance, comparing two ages for a town paired with the wrong county still has a finite error, even though the town's own prediction does not.
+If curves were changed by hand in the editor or adjusted by a post-fit shape repair, one warning names the changed terms: whole-row predictions and unaffected terms keep standard errors, while a term contribution or row difference that depends only on the changed terms is blank. Passing `reference=` with the same undetermined level cancels that open part out — for instance, comparing two ages for a town paired with the wrong county still has a finite error, even though the town's own prediction does not.
 
 When writing an underwriting or referral rule on interval width, negate the pass condition so blanks are referred rather than waved through:
 

@@ -70,9 +70,9 @@ _NCV_STOP_TEXT = {
     "met the set tolerance",
     "line_search": "no further step lowered the held-out deviance",
     "no_finite_criterion": "the held-out deviance could not be computed at any smoothing it tried",
-    "coefficients_revised": "the coefficients were edited after fitting",
+    "coefficients_revised": "the curves were changed after fitting",
 }
-_GLM_EDITED = "The coefficients were edited by hand after fitting, so they are not the fit's own."
+_GLM_EDITED = "The curves were changed by hand after fitting, so they are not the fit's own."
 # A quoted term of a finding: ``'mean:power'``, or one of its penalties, ``'mean:power#wiggle'``.
 _QUOTED_TERM = re.compile(r"'([^':#]+:[^'#]+)(?:#[^']*)?'")
 _LSS_STOP_TEXT = {
@@ -118,7 +118,7 @@ _STOP_TEXT = {
     "converged_at_precision": "the REML score cannot be improved at the computer's numerical "
     "precision",
     "bootstrap_uncertified": "no coefficient fit at the starting smoothing parameters settled",
-    "coefficients_revised": "the coefficients were edited after fitting",
+    "coefficients_revised": "the curves were changed after fitting",
 }
 
 

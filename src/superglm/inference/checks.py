@@ -713,7 +713,7 @@ class GLMNullReplicates:
     ``parameter_uncertainty`` says whether each replicate first drew its coefficients from the
     fit's posterior, as a check on rows held out from the fit needs, or kept the fitted ones;
     ``dispersion_drawn`` whether it also drew an estimated dispersion; ``inference_stale`` that
-    the model's coefficients were edited after its fit, so its replicates kept them.
+    the model's curves were changed after its fit, so its replicates kept the fitted parameters.
     """
 
     quantile: NDArray[np.float64]
@@ -1201,9 +1201,10 @@ def glm_null_replicates(
     On rows held out from the fit, this is the holdout predictive check (Moran, Blei and
     Ranganath 2024; Li and Huggins 2024): the fit's noise is shared by every held-out row, so
     the replicates must carry it. On the fitted rows the known-parameter levels are
-    conservative and need no replicate. A model whose coefficients were edited after its fit
-    (its summary reports ``inference_stale``) has no covariance for them: its replicates keep the
-    fitted parameters, and say so (``inference_stale``, ``parameter_uncertainty`` false).
+    conservative and need no replicate. A model whose curves were changed after its fit
+    (its summary reports ``inference_stale``) has no covariance for the changes: its replicates
+    keep the fitted parameters and report ``inference_stale=True`` with
+    ``parameter_uncertainty=False``.
 
     Raises
     ------

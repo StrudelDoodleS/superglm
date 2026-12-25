@@ -65,6 +65,7 @@ from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.distributional.solver.binned_rows import binned_layout
 from superglm.evaluation._tail import row_chance_above
 from superglm.features.categorical import Categorical, unseen_routing_quiet
+from superglm.features.hand_drawn import drawn_on, drawn_part
 from superglm.links import SqrtLink, _declared_with
 from superglm.reml.multi_penalty import (
     _UNIT_ROUNDOFF,
@@ -1043,7 +1044,7 @@ def _posterior_blocks(
     )
     if designs is not None:
         rows_per_chunk = max(n_observations, 1)
-    resolved_offsets = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
+    beside = _beside_coefficients(fitted, frame, offsets)
     if held is None:
         # Emit one consolidated notice for the whole frame rather than per design block.
         held = held_in_draws(fitted, frame, said=name_levels)
@@ -1056,7 +1057,7 @@ def _posterior_blocks(
     def predictors(coefficients: NDArray, rows: slice, design: DesignRows, index: int) -> NDArray:
         state = layout.predictors[index]
         eta = design.predictors(coefficients[:, state.coefficient_slice])
-        eta += resolved_offsets[state.name][rows][None, :]
+        eta += beside[state.name][rows][None, :]
         if shift is not None:
             eta += shift[rows, index][None, :]
         return eta
@@ -1096,6 +1097,22 @@ def _posterior_blocks(
         else:
             _pushed(designs, push)
         yield slice(start, stop), block, outside
+
+
+def _beside_coefficients(
+    fitted: Any, frame: EagerFrame, offsets: Mapping[str, NDArray] | None
+) -> dict[str, NDArray[np.float64]]:
+    """Return each parameter's fixed additive term beside its design-times-coefficients predictor.
+
+    Sums the parameter's offset with any hand edits carried beside its compiled terms,
+    both shared across all posterior draws.
+    """
+    beside = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
+    for built in fitted.compiled_predictors:
+        for name, spec in built.compiled.specs.items():
+            if drawn_on(spec) is not None:
+                beside[built.name] = beside[built.name] + drawn_part(spec, frame.column_array(name))
+    return beside
 
 
 def _check_draws(fitted: Any, draws: PosteriorDraws) -> None:
@@ -1355,7 +1372,7 @@ def _map_named_quantity(
     _check_draws(fitted, draws)
     row_draws = RowDraws(fitted, frame, draws.seed, held)
     layout = fitted.layout
-    resolved_offsets = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
+    beside = _beside_coefficients(fitted, frame, offsets)
     pushed = range(len(layout.predictors)) if read is None else (read,)
     coefficients = {
         index: np.array(
@@ -1373,7 +1390,7 @@ def _map_named_quantity(
 
     def predictors(coefficients: NDArray, rows: slice, design: DesignRows, name: str) -> NDArray:
         eta = design @ coefficients
-        eta += resolved_offsets[name][rows, None]
+        eta += beside[name][rows, None]
         return eta
 
     def predictors_at_fit(rows: slice, design: DesignRows, index: int) -> NDArray:

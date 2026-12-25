@@ -1579,7 +1579,7 @@ class SuperGLM:
             - ``"method"`` : ``"fit_ncv"``.
             - ``"criterion"`` : float or None. Summed weighted held-out
               deviance at the chosen smoothing; ``None`` if no finite criterion
-              was found or after post-fit coefficient revision.
+              was found or after a curve was changed post-fit.
             - ``"criterion_mean"`` : float or None. ``criterion`` divided by
               the likelihood size of the scored pairs (sum of weights under
               ``weight_semantics="frequency"``, count of positive-weight scored
@@ -1603,7 +1603,7 @@ class SuperGLM:
               ``"gradient"`` or ``"no_smoothing_parameters"`` (converged);
               ``"max_iter"``, ``"line_search"``, ``"criterion_settled"`` or
               ``"no_finite_criterion"`` (unconverged); or
-              ``"coefficients_revised"`` after a post-fit coefficient edit.
+              ``"coefficients_revised"`` after a curve was changed post-fit.
             - ``"converged"`` : bool. ``True`` only when both
               ``search_converged`` and ``coefficients_converged`` are ``True``.
             - ``"search_converged"`` : bool. Whether the smoothing search met
@@ -1611,7 +1611,7 @@ class SuperGLM:
             - ``"coefficients_converged"`` : bool. Whether every coefficient
               fit the result rests on met its convergence test: the final fit
               at the chosen smoothing and each fit the search took a criterion
-              from (``False`` too after the coefficients were revised).
+              from (also ``False`` after a curve was changed post-fit).
             - ``"coefficient_termination"`` : str or None. Why a coefficient
               fit fell short, else ``None``: the final fit's termination
               reason, or ``"score_stagnated"`` when fits of the search or the
@@ -1627,7 +1627,7 @@ class SuperGLM:
               parameter for each estimated component.
             - ``"gradient"`` : list[float] or None. Slope of the criterion in
               each estimated log smoothing parameter at ``lambdas``; ``None``
-              if no finite criterion was found or after coefficient revision.
+              if no finite criterion was found or after a curve was changed post-fit.
             - ``"at_bound"`` : list[tuple[str, str]]. ``(component, side)``
               pairs (``"floor"`` or ``"ceiling"``) for estimated components
               sitting on a search-range limit.
@@ -1656,8 +1656,8 @@ class SuperGLM:
 
         Notes
         -----
-        After coefficients are revised post-fit (for example in the browser
-        editor or by a post-fit shape repair), ``"termination_reason"`` becomes
+        After a curve is changed post-fit (by hand in the browser editor or by a
+        post-fit shape repair), ``"termination_reason"`` becomes
         ``"coefficients_revised"``, all convergence flags read ``False``, and
         ``"criterion"``, ``"criterion_mean"``, ``"gradient"``,
         ``"bound_pressure"`` and the held-out tables are withdrawn because they
@@ -2080,7 +2080,7 @@ class SuperGLM:
         with_se : bool, default False
             If True, include link-scale standard errors (``se_log_relativity``)
             where available. Withheld with a ``UserWarning`` for post-fit
-            shape-repaired terms or after editor coefficient edits.
+            shape-repaired terms or after curves were changed by hand.
         centering : {"native", "mean"}, default "native"
             ``"native"`` returns the canonical fitted term contribution under
             the model's identifiability constraint. ``"mean"`` shifts each term

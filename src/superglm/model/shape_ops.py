@@ -17,6 +17,7 @@ from superglm.distributions import (
     scale_is_known,
 )
 from superglm.features.constraint import rules_of
+from superglm.features.hand_drawn import carrying, drawn_on, drawn_part, follows
 from superglm.features.missing import curve_alone, numbers_of, record_claims
 from superglm.group_matrix import DesignMatrix, GroupMatrix
 from superglm.links import IdentityLink
@@ -1603,8 +1604,12 @@ def _pending_repairs(model) -> list[_PendingRepair]:
             continue
         kind = postfit.kind
         groups = spline_groups([group for group in model._groups if group.feature_name == name])
-        if groups and any(np.any(beta[group.sl] != 0.0) for group in groups):
-            pending.append(_PendingRepair(name, spec, _curve_spec(name, spec), kind, groups))
+        edited = drawn_on(spec) is not None
+        if groups and (edited or any(np.any(beta[group.sl] != 0.0) for group in groups)):
+            repair = _PendingRepair(name, spec, _curve_spec(name, spec), kind, groups)
+            # Leave an edited curve as drawn when it already obeys its post-fit rule.
+            if not edited or _repair_changes_coefficients(model, repair):
+                pending.append(repair)
     return pending
 
 
@@ -1631,9 +1636,50 @@ def _repair_changes_coefficients(model, pending_repair: _PendingRepair) -> bool:
     from superglm.constraints import shape_constraint_is_roundoff_feasible
 
     term_beta = np.concatenate([model.result.beta[group.sl] for group in pending_repair.groups])
+    if drawn_on(pending_repair.spec) is not None:
+        return not follows(pending_repair.curve_spec, term_beta, pending_repair.kind)
     return not shape_constraint_is_roundoff_feasible(
         pending_repair.curve_spec, term_beta, pending_repair.kind
     )
+
+
+def _drawn_in_basis(curve, beta, x, weights, n_grid: int) -> tuple[float, NDArray]:
+    """Return the intercept shift and coefficients closest to an edited curve in its basis."""
+    from superglm.editor.apply import _solve_with_intercept
+    from superglm.editor.terms import grid_edges
+
+    at = np.linspace(curve._lo, curve._hi, n_grid)
+    # Weight each grid point by its binned row weight, as the editor does,
+    # so values without rows do not pull the curve.
+    grid_weights = np.maximum(np.histogram(x, bins=grid_edges(at), weights=weights)[0], 1e-12)
+    return _solve_with_intercept(curve.transform(at), curve.score(at, beta), grid_weights)
+
+
+def _edits_in_coefficients(model, repairs, frame, n_grid: int) -> list[_PendingRepair]:
+    """Project rule-breaking hand edits into ``model``'s coefficients and return repairs still needed.
+
+    Each broken edited curve is replaced by the weighted least-squares curve in its basis,
+    giving post-fit repair the same starting point before any cone projection.
+    """
+    edited = [repair for repair in repairs if drawn_on(repair.spec) is not None]
+    if not edited:
+        return repairs
+    before = np.array(model.result.beta, dtype=np.float64)
+    beta, weights = before.copy(), np.asarray(model._fit_weights, dtype=np.float64)
+    specs = dict(model._specs)
+    for repair in edited:
+        x, rows = _repair_axis_column(repair, frame)
+        own = _term_indices(repair.groups)
+        shift, beta[own] = _drawn_in_basis(repair.curve_spec, beta[own], x, weights[rows], n_grid)
+        move_public_intercept(model, shift)
+        specs[repair.name] = carrying(repair.spec, None)
+    model._specs, model._prediction_plan = specs, None
+    _replace_result_beta(model, beta)
+    publish_revised_coefficients(model, before)
+    # Exclude any projected curve that already obeys its rule so it is not re-projected or flattened.
+    return [
+        repair for repair in _pending_repairs(model) if _repair_changes_coefficients(model, repair)
+    ]
 
 
 def _refresh_repaired_geometry(model, prior_working_weights, prior_selected_names) -> None:
@@ -1900,6 +1946,7 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
     work_model = revision.model
     work_model._shape_repairs = dict(getattr(model, "_shape_repairs", {}))
     work_model._monotone_repairs = dict(getattr(model, "_monotone_repairs", {}))
+    pending_repairs = _edits_in_coefficients(work_model, pending_repairs, frame, n_grid)
     revision_beta = np.array(work_model.result.beta, dtype=np.float64)
 
     scoring_weights_arr = np.asarray(work_model._fit_weights, dtype=np.float64)
@@ -1919,6 +1966,10 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
         work_model._solver_result,
         None if scoring_offset is None else np.asarray(scoring_offset, dtype=np.float64),
     )
+    # Add hand edits kept on unaffected terms, which the fitted design omits.
+    beside = {name: spec for name, spec in work_model._specs.items() if drawn_on(spec) is not None}
+    for name, spec in beside.items():
+        current_eta = current_eta + drawn_part(spec, frame.column_array(name))
 
     # An ordered term carrying `specials=` passes the centering check below because
     # the wrapper builds its inner spline on the ordered rows alone and zero-fills the
@@ -2012,7 +2063,8 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
         offset=scoring_offset,
         # The rows are the fitted ones, verified above. A binned fit's statistics are its
         # bins', as unrepaired; an exact fit's are read through its predictions.
-        use_fitted_design=any(_binned(matrix) for matrix in work_model._dm.group_matrices),
+        use_fitted_design=not beside
+        and any(_binned(matrix) for matrix in work_model._dm.group_matrices),
         frame=frame,
         # Formed once the repaired scale is (_refresh_repaired_scale_and_statistics).
         statistics=False,

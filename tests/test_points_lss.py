@@ -262,7 +262,7 @@ def test_the_editor_keeps_the_points(fitted, data):
     edited = session.move_control_point("mean:age", 1, handle + 0.2).to_model()
     assert jump(edited) == pytest.approx(jump(fitted), abs=1e-9)
     drawn = session.terms["mean:age"].edited_log_effect
-    with pytest.warns(UserWarning, match="edited by hand"):
+    with pytest.warns(UserWarning, match="changed by hand"):
         taken = edited.term_inference("mean", "age", simultaneous=False).effect
     # The spline takes the rest of the drawn curve, as near as its natural ends let it.
     assert np.ptp(drawn - taken) < 0.15

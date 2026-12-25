@@ -40,6 +40,7 @@ from superglm.distributional.prediction_design import DesignReader, DesignRows, 
 from superglm.distributional.predictor import designs_of
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part
 from superglm.features.missing import blanks_pass, check_numbers, naming_blanks, warn_blanks
 from superglm.features.random_effect import RandomEffect
 from superglm.inference import undetermined
@@ -156,6 +157,32 @@ class LinkPredictor:
                 compiled.interaction_specs,
             )
         return row
+
+    @cached_property
+    def drawn_at_origin(self) -> dict[Any, float]:
+        """Return each hand edit's link-scale contribution at ``origin``, keyed by term.
+
+        Every editable term belongs to a predictor with an intercept.
+        """
+        specs = self.predictor.compiled.specs.items()
+        return {name: drawn_at_base(spec) for name, spec in specs if drawn_on(spec) is not None}
+
+    def add_drawn(
+        self, values: NDArray, read: DesignReader, beside: DesignReader | None, parts: bool
+    ) -> None:
+        """Add hand edits carried beside the coefficients to ``values`` in place.
+
+        Subtracts the hand edit at the reference row when ``beside`` is given, or at
+        ``origin`` when computing unreferenced term contributions (``parts=True``).
+        """
+        for name, at_origin in self.drawn_at_origin.items():
+            spec = self.predictor.compiled.specs[name]
+            moved = drawn_part(spec, read.columns[name])
+            if beside is not None:
+                moved = moved - drawn_part(spec, beside.columns[name])
+            elif parts:
+                moved = moved - at_origin
+            values[:, list(self.columns).index(name) if parts else 0] += moved
 
     @cached_property
     def shrunk(self) -> frozenset[Any]:
@@ -364,6 +391,9 @@ def fill(
         blas_one_thread=bool(designed),
     ):
         causes += its_causes
+    for predictor, values, _ in targets:
+        if values is not None:
+            predictor.add_drawn(values, read, beside, parts)
     return causes, open_rows
 
 
@@ -405,7 +435,8 @@ def fill_parts(
             its_causes = undetermined.open_intercept(predictor, row)
             causes |= Counter(dict.fromkeys(its_causes, len(frame)))  # Applies to every row.
             blank |= bool(its_causes)
-            values[:, place.start - 1] = (row @ predictor.coefficients)[0]
+            at_origin = (row @ predictor.coefficients)[0]
+            values[:, place.start - 1] = at_origin + sum(predictor.drawn_at_origin.values())
             if found is not None:
                 found[:, place.start - 1] = np.nan if its_causes else predictor.errors(row)[0]
         offset = offsets.get(predictor.name)
@@ -503,7 +534,7 @@ def reference_frame(
 
 
 def _changed_terms(model) -> frozenset[str]:
-    """Return term names whose coefficients were replaced after fitting by an edit or shape repair."""
+    """Return names of terms changed after fitting by a hand edit or shape repair."""
     from superglm.model.report_ops import shape_repaired_feature_names
 
     edited = getattr(model, "_editor_edits", None) or {}
@@ -561,12 +592,13 @@ def _glm_covariance(model, covariance: Any, changed: frozenset, shrunk: frozense
             )
             return None
         read = (
-            "after a shape repair, so standard errors are computed again at the repaired coefficients"
+            "after the fit by a shape repair, so standard errors are computed again at the "
+            "repaired coefficients"
             if repaired
-            else "in the editor, so standard errors are taken from the original fit"
+            else "by hand in the editor, so standard errors are taken from the original fit"
         )
         warn_caller(
-            f"Coefficients of {sorted(changed)} were replaced {read}, and any contribution or "
+            f"The curves of {sorted(changed)} were changed {read}, and any contribution or "
             "difference involving only these terms is left blank (NaN)."
         )
     fitted, active_groups = augmented_covariance(model)

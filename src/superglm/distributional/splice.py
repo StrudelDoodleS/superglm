@@ -800,17 +800,22 @@ def _layout(model: object) -> tuple | None:
     reference level, or a spline on other knots, keeps its width and its names. The
     digest records a level value such as a date by its class alone, so the values
     themselves (``_level_values``, compared by their own equality) and the GLM's
-    coefficient labels are compared too.
+    coefficient labels are compared too. Hand edits carried beside a term's coefficients
+    do not alter coefficient meaning and are omitted from the digest.
     """
+    from superglm.features.hand_drawn import carrying
     from superglm.inference.sandwich import _feed_state, _settings, _terms_digest
     from superglm.reml.identified import coefficient_labels
+
+    def as_fitted(specs: Mapping[Any, Any]) -> dict[Any, Any]:
+        return {name: carrying(spec, None) for name, spec in specs.items()}
 
     if isinstance(model, SuperLSS) and model._model is not None:
         fitted: Any = model._model
         encoding = hashlib.blake2b(digest_size=16)
         for predictor in fitted.compiled_predictors:
             design = predictor.compiled
-            terms = (design.specs, design.interaction_specs)
+            terms = (as_fitted(design.specs), design.interaction_specs)
             _feed_state(encoding, (predictor.name, _settings(predictor.link), *terms))
         _feed_state(encoding, (model._discrete, model._n_bins))
         names = tuple(fitted.fitted_result.coefficient_names)
@@ -819,8 +824,9 @@ def _layout(model: object) -> tuple | None:
         ]
         values = tuple(_level_values(terms))
         return ("lss", fitted.family.to_config(), names, encoding.digest(), values)
-    glm: Any = model
     if isinstance(model, SuperGLM) and getattr(model, "_result", None) is not None:
+        glm: Any = copy.copy(model)
+        glm._specs = as_fitted(glm._specs)
         family = (_settings(glm._distribution), _settings(glm._link))
         groups = tuple((group.name, group.start, group.end) for group in glm._groups)
         specs = {**glm._specs, **glm._interaction_specs}
@@ -885,7 +891,7 @@ def _exceedance_table(model: Any) -> Any:
     if model._fit_stats is not None:
         return model.summary()
     return edited_statistics_unavailable(model) or (
-        "This model has no fit statistics. Its coefficients were edited for prediction "
+        "This model has no fit statistics. Its curves were edited for prediction "
         "only, so they were not computed for the edit."
     )
 
@@ -1586,16 +1592,16 @@ class Splice:
         exceedance: SuperGLM | None = None,
         statistics: bool = True,
     ) -> Splice:
-        """A new fitted splice whose given pieces, this one's with hand-edited coefficients in
-        the same family and layout, replace its own; this splice is unchanged. It keeps the
-        configuration, fit method, smoothing strengths and rows, and records the pieces'
-        revisions, so refitting one refuses as on any splice. The fitted share above the
-        threshold is recomputed on the training rows ``X``, ``sample_weight`` and ``offsets``
-        by the piece that sets the chance above (the exceedance model, or the body in the layer
-        method), on its own rows; NaN where rows without a law leave it undefined.
-        By default the exceedance kept must carry fit statistics for :meth:`summary`;
-        ``statistics=False`` builds a splice only to predict and score, whose summary says why
-        they are missing.
+        """Return a new fitted splice with given pieces replaced by copies whose curves were changed by hand.
+
+        This splice is unchanged. It keeps the configuration, fit method, smoothing
+        strengths and rows, and records the pieces' revisions, so refitting refuses as on
+        any splice. The fitted share above the threshold is recomputed on ``X``,
+        ``sample_weight`` and ``offsets`` by the exceedance model (or the body under the
+        layer method), giving NaN where rows have no defined law. By default the kept
+        exceedance model must carry fit statistics for :meth:`summary`; pass
+        ``statistics=False`` for a predict-and-score splice whose summary says why they
+        are missing.
         """
         state = self._current()
         if self.method == "layer" and exceedance is not None:

@@ -294,9 +294,9 @@ class DistributionalFitState:
     # Rows read as truncated and as censored; class defaults read older pickles.
     truncated_row_count: int = 0
     censored_row_count: int = 0
-    # Coefficients the model predicts with when they were edited by hand; the
-    # solver result, inference and covariance keep describing the fit. The class
-    # default reads older pickles as unedited.
+    # Coefficients used for prediction after curves are changed by hand (changes the
+    # basis cannot hold live on the compiled term); solver result, inference and
+    # covariance keep describing the fit. Default reads older pickles as unedited.
     hand_edit: HandEdit | None = None
     # What the fit's ``Constraint.fit`` rules did: the smoothing was chosen without them and
     # the coefficients refitted under them (``solver/shape.py``); the class default reads older

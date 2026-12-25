@@ -59,5 +59,5 @@ whole-turn lookup note above its table (under the block's title) as in `SuperGLM
 against its reference level. A random effect has one factor per fitted level followed by a trailing
 `(any other level)` row at `1.0` for any unlisted level (omitted under `unseen="error"`). Every level
 on these sheets is stored as text, including numbers (`str(level)`), so compare as text; a training
-level that is not found is a lookup mistake, not an unseen level. The tables follow the coefficients the model predicts with, so a model
-whose coefficients were edited by hand is tabulated as edited.
+level that is not found is a lookup mistake, not an unseen level. The tables follow the curves the
+model predicts with, so a model whose curves were changed by hand is tabulated as drawn.

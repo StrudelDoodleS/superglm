@@ -788,9 +788,9 @@ def _held(model, reader: str) -> HeldOut:
     result = _ncv_result(model, reader)
     if result.termination_reason == "coefficients_revised":
         raise RuntimeError(
-            f"{reader} has no held-out results to read: the coefficients were revised after "
-            "fitting, and the held-out results described the fitted ones; refit with fit_ncv "
-            "to compute them for this model."
+            f"{reader} has no held-out results to read: the curves were changed after "
+            "fitting, and the held-out results described the fitted model; refit with "
+            "fit_ncv to compute them for this model."
         )
     if result.heldout is None:
         raise RuntimeError(

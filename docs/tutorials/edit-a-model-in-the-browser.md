@@ -187,8 +187,8 @@ example `spline · period 12`).
   without dipping at the ends.
 - **Grouping across the join:** on closed ordered levels, December and January can be selected and
   grouped into one level across New Year, and ungrouped back apart.
-- **Hand edits:** dragging points at one end alone leaves the displayed ends apart on screen, while
-  the exported model remains a closed curve.
+- **Hand edits:** the two ends represent the same point on the circle, so editing either end moves
+  both together, and **Reset** restores both.
 - **Tools off on a circle:** **Shape**, **Jump**, **Kink** and **Shrink** are disabled, each
   stating its reason on hover; **Kind** offers Cubic regression only; **Knots** places knots
   (requiring at least two beside the join) without drawing basis pieces.
@@ -232,6 +232,29 @@ The floating palette acts on the current selection:
 
 The icons remain compact so the plot stays large. Their delayed hover and immediate focus
 explanations describe the action before it is run.
+
+### What the saved model holds
+
+The saved model (**Export**, `to_model()`, `save_model()`) predicts with the curves drawn on the
+charts, across `SuperGLM`, `SuperLSS`, `Splice`, and every kind of curve:
+
+- Raising a stretch by 10% lifts predictions by 10% at every value inside it, while values left
+  untouched keep the fit's predictions unchanged. Between two chart points the change runs in a
+  straight line on the link scale (or stays level on a flattened stretch), and the saved curve stays
+  within 0.1% of that everywhere.
+- Past the ends of the training data, an edit stays at its boundary shift: raising ages 75 and above
+  by 10% keeps that 10% lift at age 110 too.
+- Fitted coefficients (`coef_`, `coef_by_predictor_`, `result.beta`), standard errors and effective
+  degrees of freedom remain the fit's — they describe the original fit, not the hand edits. Score
+  with `predict()`, `predict_parameters()`, or the exported rating tables rather than reading
+  coefficients directly.
+- Refitting the saved copy in Python drops hand edits. Running **Refit** inside the editor reapplies
+  them as drawn on terms that were not restructured: see
+  [Waiting Changes and Refit](#waiting-changes-and-refit).
+- Tools act on the chart's grid points, so an edit fades out between the last selected grid point
+  and the next one. For integer covariates, end the selection between two whole numbers so the final
+  whole value moves in full — for example `session.select_x("DrivAge", 18, 24.5)` to cover ages 18
+  to 24.
 
 ## Waiting Changes and Refit
 

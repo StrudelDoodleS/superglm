@@ -11,13 +11,15 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._weight_units import likelihood_scale
-from superglm.editor.controls import point_sizes
+from superglm.editor.controls import _term_coefficients, point_sizes
 from superglm.editor.display import display_for, is_edited, transform_for_link, unit_tolerance
 from superglm.editor.errors import EditorValueError, no_quote_message
+from superglm.editor.lss.rules import holds_rules
 from superglm.editor.lss.view import is_lss
 from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
+from superglm.features.hand_drawn import carrying, drawn_part, hand_drawn
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import (
     _STEP_MODE_REMOVED_MESSAGE,
@@ -39,6 +41,7 @@ from superglm.solvers.mode_score import linear_predictor
 if TYPE_CHECKING:
     from superglm._frame import EagerFrame, FrameLike
     from superglm.editor.session import EditableTerm
+    from superglm.features.given_curve import GivenCurve
     from superglm.solvers.clip_rows import HeldRows
     from superglm.types import GroupSlice
 
@@ -191,8 +194,8 @@ def apply_edits_to_model_copy_with_data(
     )
     if changed_terms and not has_explicit_rows and not has_retained_rows:
         raise RuntimeError(
-            "coefficient edits require scoring data; supply both X and y or refit with "
-            "retain_fit_state=True"
+            "Applying a curve changed by hand needs scoring data: supply both X and y, "
+            "or refit with retain_fit_state=True."
         )
     copied_model = _copy_model_for_editor_edits(
         model,
@@ -431,13 +434,67 @@ def _apply_term_edit(model, term: EditableTerm, *, keep_pinned: bool = False) ->
     raise NotImplementedError(f"Editing is not implemented for term {term.name!r}.")
 
 
+#: Link-scale tolerance within which a basis fit counts as matching the drawn curve.
+_AS_DRAWN = 1e-7
+
+
+def _as_drawn(design: NDArray, intercept: float, beta: NDArray, target: NDArray) -> bool:
+    """Return whether ``intercept + design @ beta`` matches ``target`` within ``_AS_DRAWN``."""
+    return bool(np.max(np.abs(intercept + design @ beta - target), initial=0.0) <= _AS_DRAWN)
+
+
+def written_whole(model, name: str) -> bool:
+    """Return whether edits to numeric term ``name`` always land in its coefficients.
+
+    ``SuperGLM`` linear and piecewise terms absorb any drawn edit directly; ``SuperLSS``
+    linear terms and terms under fit-time rules project edits onto the nearest feasible curve
+    (:func:`superglm.editor.lss.apply.kept_inside_rules`).
+    """
+    if is_lss(model):
+        return holds_rules(model, name)
+    return isinstance(model._specs[name], Numeric | Piecewise)
+
+
+def drawn_beside_fit(
+    spec, term: EditableTerm, beta: NDArray[np.float64], x_values: NDArray
+) -> GivenCurve:
+    """Return the hand edit carried beside the fit for ``spec`` matching ``term`` as drawn.
+
+    ``beta`` holds the fitted coefficients, which remain unchanged, and ``x_values`` the
+    charted points. Grouped levels of an ordered categorical share one axis position and
+    move by their weight-averaged change.
+    """
+    change = np.asarray(term.edited_log_effect - term.original_log_effect, dtype=np.float64)
+    if not isinstance(spec, OrderedCategorical):
+        return hand_drawn(spec, beta, np.asarray(x_values, dtype=np.float64), change)
+    place = spec._map_to_numeric(spec._resolved_labels(x_values))
+    on = np.isfinite(place)  # Special levels sit off the ordered spline axis.
+    at, group = np.unique(place[on], return_inverse=True)
+    weight = _term_weights(term)[on]
+    change = np.bincount(group, weight * change[on]) / np.bincount(group, weight)
+    return hand_drawn(spec._basis_spline, spec._split_beta(beta)[0], at, change)
+
+
+def _hold_beside_fit(model, spec, term: EditableTerm, x_values: NDArray) -> None:
+    """Attach the drawn curve beside ``model``'s fitted coefficients without altering ``beta``."""
+    drawn = drawn_beside_fit(spec, term, _term_coefficients(model, term.name), x_values)
+    model._specs = {**model._specs, term.name: carrying(spec, drawn)}
+
+
 def _apply_projected_term(
     model,
     spec,
     groups: list[GroupSlice],
     term: EditableTerm,
     x_values: NDArray,
+    base_shift: float = 0.0,
 ) -> None:
+    """Write the drawn curve into coefficients when the basis holds it, else beside the fit.
+
+    Moves the basis can hold (such as a whole-curve shift or a step from a jump onwards)
+    update the coefficients while leaving any existing hand edit in place. ``base_shift``
+    restores the constant removed from base-relative targets.
+    """
     B = _as_dense(spec.transform(x_values))
     weights = _term_weights(term)
     target = native_log_effect_values(term)
@@ -455,6 +512,7 @@ def _apply_projected_term(
         model._groups,
         np.asarray(model.result.beta),
     )
+    target = target - drawn_part(spec, x_values)
     sizes = np.zeros(0)
     if points_of(spec):
         # A jump or a kink keeps its size in the drawn curve, and the smooth alone is projected.
@@ -466,7 +524,11 @@ def _apply_projected_term(
         target,
         weights,
     )
+    if not _as_drawn(B, intercept_delta, beta_new, target):
+        _hold_beside_fit(model, spec, term, x_values)
+        return
     _adjust_intercept(model, intercept_delta, term)
+    _adjust_intercept(model, base_shift, term)
     _patch_beta_block(model, groups, np.concatenate([beta_new, sizes]))
 
 
@@ -524,12 +586,11 @@ def _apply_ordered_spline_term(
     # gets for free from `target[base] = 0`.
     base_shift = _ordered_spline_base_shift(model, spec, groups)
     if not spec.has_specials:
-        _apply_projected_term(model, spec, groups, term, x_values)
-        _adjust_intercept(model, base_shift, term)
+        _apply_projected_term(model, spec, groups, term, x_values, base_shift)
         return
 
     B = _as_dense(spec.transform(x_values))
-    targets = native_log_effect_values(term)
+    targets = native_log_effect_values(term) - drawn_part(spec, x_values)
     weights = _term_weights(term)
     labels = [str(level) for level in x_values]
     # Match on the DISPLAY namespace, which is what `x_values` carries. `_specials`
@@ -566,11 +627,18 @@ def _apply_ordered_spline_term(
     )
     n_spline = spec._split_beta(np.zeros(B.shape[1], dtype=np.float64))[0].size
 
+    on_curve = B[smooth_rows, :n_spline]
     intercept_delta, spline_beta = _solve_with_intercept(
-        B[smooth_rows, :n_spline],
+        on_curve,
         targets[smooth_rows],
         weights[smooth_rows],
     )
+    if not _as_drawn(on_curve, intercept_delta, spline_beta, targets[smooth_rows]):
+        beta = _term_coefficients(model, term.name)
+        beta[n_spline:] += (term.edited_log_effect - term.original_log_effect)[special_rows]
+        _hold_beside_fit(model, spec, term, x_values)
+        _patch_beta_block(model, groups, beta)
+        return
     special_beta = targets[special_rows] - intercept_delta
     _adjust_intercept(model, intercept_delta + base_shift, term)
     _patch_beta_block(model, groups, np.concatenate([spline_beta, special_beta]))
@@ -1018,8 +1086,8 @@ def _stamp_stale_inference(model, edited_terms: list[str]) -> None:
         "terms": list(edited_terms),
         "inference": "stale",
         "message": (
-            "Manual editor coefficient edits were applied. Standard errors, "
-            "confidence intervals, and p-values from the original fit are "
-            "reference-only until the model is refit."
+            "Curves were changed by hand in the editor. Standard errors, confidence "
+            "intervals and p-values belong to the original fit and are reference-only "
+            "until the model is refit."
         ),
     }

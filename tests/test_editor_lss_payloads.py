@@ -13,7 +13,6 @@ import pytest
 from scipy import stats
 
 from superglm import GammaLS, Numeric, OrderedCategorical, Spline, SuperLSS, term
-from superglm.distributional.terms import _resolve_term, _term_design
 from superglm.editor import EditorSession, edit
 from superglm.editor.cv import fold_log_curves, fold_term_items
 from superglm.editor.display import ADDITIVE
@@ -470,7 +469,7 @@ def test_an_ordered_spread_curve_is_the_models_relativity_at_each_level():
 
 
 @pytest.mark.parametrize("key", ["mean:band", "scale:band"])
-def test_an_ordered_spline_handle_writes_the_weighted_projection_of_its_curve(key):
+def test_an_ordered_spline_handle_is_saved_as_drawn(key):
     session, order = _ordered_gamma_session()
     term_payload = session_payload(session)[key]
     assert term_payload["spline_view"]["available"] is True
@@ -488,16 +487,7 @@ def test_an_ordered_spline_handle_writes_the_weighted_projection_of_its_curve(ke
     view = session.model
     before = view.lss.predict_link(rows)[parameter].to_numpy()
     after = lss_model_with_edits(view, session.terms).predict_link(rows)[parameter].to_numpy()
-
-    # The model holds what the term's columns and the intercept can carry of the curve.
-    _, state, term_slice = _resolve_term(view._fitted, parameter, "band")
-    columns = np.column_stack(
-        [np.ones(len(order)), _term_design(view._fitted, rows, state, term_slice)]
-    )
-    root = np.sqrt(np.asarray(edited.weights, dtype=np.float64))[:, None]
-    carried, *_ = np.linalg.lstsq(root * columns, root[:, 0] * moved, rcond=None)
-    np.testing.assert_allclose(after - before, columns @ carried, rtol=0.0, atol=1e-9)
-    assert np.abs(after - before).max() > 0.01
+    np.testing.assert_allclose(after - before, moved, rtol=0.0, atol=1e-9)
 
 
 def test_a_small_edit_of_an_ordered_term_moves_the_model_by_that_much():

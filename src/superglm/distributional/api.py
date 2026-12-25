@@ -1193,7 +1193,11 @@ class SuperLSS:
 
     @property
     def coef_(self) -> Mapping[str, float]:
-        """Read-only mapping from qualified coefficient names to fitted values."""
+        """Read-only mapping from qualified coefficient names to fitted values.
+
+        Hand edits to part of a curve in the editor are held beside the coefficients;
+        predict with :meth:`predict_parameters` or the rating tables.
+        """
         model = self._require_fitted()
         return MappingProxyType(
             dict(
@@ -1207,7 +1211,11 @@ class SuperLSS:
 
     @property
     def coef_by_predictor_(self) -> Mapping[str, NDArray[np.float64]]:
-        """Mapping from parameter name to its fitted coefficient vector."""
+        """Mapping from parameter name to its fitted coefficient vector.
+
+        Hand edits to part of a curve in the editor are held beside these coefficients;
+        predict with :meth:`predict_parameters` or the rating tables.
+        """
         return self._require_fitted().predictor_coefficients
 
     @property
@@ -1265,7 +1273,7 @@ class SuperLSS:
 
     @property
     def _hand_edited_terms(self) -> tuple[str, ...]:
-        """Qualified names of the terms whose coefficients were edited by hand."""
+        """Return qualified names of terms whose curves were changed by hand."""
         edit = self._require_fitted().fit_state.hand_edit
         return () if edit is None else edit.edited_terms
 
@@ -1275,19 +1283,19 @@ class SuperLSS:
         *,
         edited_terms: Sequence[str],
         X_train: FrameLike | EagerFrame | None = None,
+        drawn: Mapping[str, Any] | None = None,
         refresh_training_rows: bool = True,
     ) -> SuperLSS:
-        """Return a model that predicts with ``coefficients``; this one is unchanged.
+        """Return a copy predicting with ``coefficients`` and ``drawn``; this model is unchanged.
 
-        ``coefficients`` is the full vector in the fit's layout. It may differ
-        from the fit's only inside ``edited_terms`` (qualified names such as
-        ``"scale:age"``), at their parameters' intercepts, and in the terms of
-        earlier revisions. Predictions, term effects, ``coef_`` and
-        ``coef_by_predictor_`` follow the edit; ``result_``, ``covariance_``, term
-        tests and the rest of the inference describe the fit. An edit may write a
-        non-zero value onto a coefficient the fit publishes at zero as aliased;
-        its standard error stays 0. The fitted rows are recomputed from the training
-        frame attached, else ``X_train``; a split-scoring predictor may skip them.
+        ``coefficients`` is the full vector in the fit's layout and may differ from the fit's
+        only inside ``edited_terms`` (for example ``"scale:age"``), at their parameters'
+        intercepts, and in earlier revisions. Predictions and term effects follow both
+        ``coefficients`` and ``drawn`` (:func:`revised_model`); ``coef_`` and
+        ``coef_by_predictor_`` expose ``coefficients``; ``result_``, ``covariance_`` and
+        tests describe the fit. An edit may set a non-zero value on an aliased coefficient
+        (its standard error stays 0). Fitted rows refresh from the attached frame or
+        ``X_train`` unless skipped for split scoring.
         """
         frame = self._training_frame if X_train is None else X_train
         revised = revised_model(
@@ -1295,6 +1303,7 @@ class SuperLSS:
             coefficients,
             edited_terms,
             frame,
+            drawn=drawn,
             refresh_training_rows=refresh_training_rows,
         )
         copied = copy.copy(self)
@@ -1319,8 +1328,8 @@ class SuperLSS:
         )
         if edited:
             warnings.warn(
-                f"Coefficients of {', '.join(edited)} were edited by hand; "
-                f"standard errors, bands and tests are from the fit before the edit.{blank}",
+                f"The curves of {', '.join(edited)} were changed by hand; "
+                f"standard errors, bands and tests are from the fit before the change.{blank}",
                 EditedCoefficientsWarning,
                 stacklevel=3,
             )

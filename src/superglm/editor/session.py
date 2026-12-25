@@ -97,7 +97,7 @@ from superglm.editor.terms import (
 )
 from superglm.editor.timeline import Timeline
 from superglm.editor.unseen import UnseenChoice
-from superglm.features._spline_runtime import prepare_eval_points
+from superglm.features._spline_runtime import period_of, prepare_eval_points
 from superglm.features.missing import numbers_of
 from superglm.features.piecewise import Piecewise
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
@@ -1077,7 +1077,8 @@ class EditorSession:
         if idx.size == 0:
             idx = np.arange(editable.size, dtype=np.intp)
         else:
-            idx = self._expand_collapsed_level_indices(term, idx)
+            together = [one for one in self._held_as_one(term) if np.isin(one, idx).any()]
+            idx = np.concatenate([idx, *together])
         idx = np.unique(np.asarray(idx, dtype=np.intp))
         before = editable.edited_log_effect[idx].copy()
         restored = editable.original_log_effect[idx].copy()
@@ -1577,6 +1578,11 @@ class EditorSession:
     def to_model(self, *, X=None, y=None, sample_weight=None, offset=None):
         """Return an edited copy of the source model.
 
+        The copy predicts with the curves shown on the charts, while values left
+        untouched keep the fit's predictions. Fitted coefficients (``coef_``),
+        standard errors and effective degrees of freedom remain the fit's; refitting
+        the copy in Python drops the hand edits.
+
         Explicit scoring data refreshes scalar fit statistics on the copy.
         By default, edits are scored on supplied or retained training rows,
         with a labelled holdout fallback when no training rows are available.
@@ -1897,8 +1903,8 @@ class EditorSession:
             raise EditorValueError(_PROFILE_WHILE_WAITING)
         if self.edited_terms():
             raise RuntimeError(
-                "Cannot re-profile distribution parameters while manual coefficient edits "
-                "are pending. Reset edits, apply them as fixed offsets, or refit first."
+                "Distribution parameters cannot be re-profiled while curves changed by "
+                "hand are pending. Reset them, apply them as fixed offsets, or refit first."
             )
         X_ref, y_ref, sample_weight_ref, base_offset = self._resolve_refit_data(
             X,
@@ -2701,27 +2707,28 @@ class EditorSession:
         return expanded_idx, expanded_values
 
     def _collapsed_level_index_groups(self, term: str) -> dict[int, tuple[int, ...]]:
+        if self._require_term(term).levels is None:
+            return {}
+        return {int(index): tuple(one) for one in self._held_as_one(term) for index in one}
+
+    def _held_as_one(self, term: str) -> list[NDArray[np.intp]]:
+        """Return index groups of charted points constrained to share one value.
+
+        Covers collapsed level groups, the two ends of a closed curve, and the knots of
+        a flat stretch on a constrained ``Piecewise`` term in a ``SuperGLM``.
+        """
         editable = self._require_term(term)
-        if editable.levels is None or self.model is None:
-            return {}
         spec = getattr(self.model, "_specs", {}).get(term)
-        grouping = getattr(spec, "_grouping", None)
-        if grouping is None:
-            return {}
-        level_to_index = {str(level): i for i, level in enumerate(editable.levels)}
-        index_groups: dict[int, tuple[int, ...]] = {}
-        for group_label in grouping.grouped_levels:
-            members = [
-                level_to_index[str(level)]
-                for level in grouping.group_to_originals.get(group_label, [])
-                if str(level) in level_to_index
-            ]
-            if len(members) < 2:
-                continue
-            member_group = tuple(sorted(set(int(index) for index in members)))
-            for index in member_group:
-                index_groups[index] = member_group
-        return index_groups
+        grouping, place = getattr(spec, "_grouping", None), np.arange(editable.size)
+        if editable.levels is not None and grouping is not None:
+            group = grouping.original_to_group
+            place = [str(group.get(str(level), level)) for level in editable.levels]
+        elif editable.levels is None and period_of(spec) is not None:
+            place[-1] = place[0]
+        elif isinstance(spec, Piecewise) and spec.constraint_rules and not is_lss(self.model):
+            place = spec._knot_column
+        _, place, members = np.unique(place, return_inverse=True, return_counts=True)
+        return [np.flatnonzero(place == each) for each in np.flatnonzero(members > 1)]
 
     def _require_control_term(self, term: str) -> tuple[EditableTerm, OrderedSplineGeometry | None]:
         """The term and, for an ordered spline, its geometry; refuse a term without handles."""
@@ -2871,14 +2878,15 @@ class EditorSession:
         recorded = {**params, **_edit_span(editable, indices)} if span else dict(params)
         curve = editable.edited_log_effect.copy()
         curve[indices] = after
-        spec = getattr(self.model, "_specs", {}).get(term)
-        if isinstance(spec, Piecewise) and spec.constraint_rules and not is_lss(self.model):
-            # The knots of a flat stretch share one value, so an edit of one moves them all.
-            column, edited = spec._knot_column, np.flatnonzero(curve != editable.edited_log_effect)
-            indices = np.flatnonzero(np.isin(column, column[edited]))
-            same = column[indices, None] == column[edited]
-            curve[indices] = same @ curve[edited] / same.sum(1)
-            before, after = editable.edited_log_effect[indices].copy(), curve[indices]
+        for one in self._held_as_one(term):
+            moved = one[curve[one] != editable.edited_log_effect[one]]
+            if moved.size and np.ptp(curve[one]):
+                # Keep tied points equal: average the moved points for continuous curves,
+                # or all members by weight for a collapsed level group.
+                given = moved if editable.levels is None else one
+                curve[one] = np.average(curve[given], weights=apply._term_weights(editable)[given])
+                indices = np.union1d(indices, one)
+        before, after = editable.edited_log_effect[indices].copy(), curve[indices]
         kept = kept_inside_rules(self.model, editable, curve)
         if kept is not None:
             # The projection floors a value without rows at a tiny weight, so an edit of only

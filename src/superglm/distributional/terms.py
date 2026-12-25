@@ -141,6 +141,7 @@ from superglm.features.factor_smooth import (
     population_curve_contrasts,
     population_curve_terms,
 )
+from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part, point_change
 from superglm.features.interaction import SplineNumeric, declared_group_names
 from superglm.features.missing import BLOCK, LEVEL, numbers_of
 from superglm.features.piecewise import Piecewise
@@ -421,6 +422,8 @@ class _PreparedTermTest:
     stretch_note: str = ""
     # The jumps and kinks that the block's coefficients are the sizes of.
     points: tuple[Point, ...] = ()
+    # Link-scale jump or slope change added by a hand edit at the point.
+    point_move: float = 0.0
     # True for discovered change-point knot values or a linear numeric blank-row level
     # (whole factor against 0, not tested against 1).
     found: bool = False
@@ -1279,6 +1282,9 @@ def _prepare_term_effect(
         design = DesignRows(rows, np.arange(rows.shape[1]), (), rows.shape[1])
         whole = slice(None)
         blank = np.array([not _identified(fitted.result, whole, contrasts @ row) for row in rows])
+    if drawn_on(spec) is not None:
+        swept = evaluation[_feature_label(fitted, parameter, term)].to_numpy()
+        effect = effect + drawn_part(spec, swept) - drawn_at_base(spec)
 
     draw_count: int | None = None
     resolved_seed: int | None = None
@@ -1335,7 +1341,9 @@ def _prepare_term_effect(
         separated=separated,
         at_blank=at_blank,
         points=tuple(
-            TermPoint(**vars(point), size=float(size), se=None)
+            TermPoint(
+                **vars(point), size=float(size) + point_change(drawn_on(spec), point), se=None
+            )
             for point, size in zip(
                 declared, beta[columns[len(columns) - len(declared) :]], strict=True
             )
@@ -1774,11 +1782,11 @@ def _term_test_from_covariance(
 
 
 def _intercept_row(
-    fitted: Any, state: Any, origin: NDArray, matrix: Matrix
+    fitted: Any, state: Any, own: LinkPredictor, matrix: Matrix
 ) -> tuple[dict[str, Any], float]:
     """Return the summary row and pre-edit estimate for one predictor's reported intercept.
 
-    Evaluates the intercept at ``origin`` (every factor's base level plus any ``sz``
+    Evaluates the intercept at ``own.origin`` (every factor's base level plus any ``sz``
     population curve shift), leaving the standard error and test statistic as NaN if the
     shifted contrast is not identifiable.
     """
@@ -1787,7 +1795,7 @@ def _intercept_row(
     index = state.intercept_index
     fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
     contrast = np.zeros(len(fit_beta))
-    contrast[state.coefficient_slice] = origin
+    contrast[state.coefficient_slice] = own.origin
     moved = np.any(contrast)
     contrast[index] = 1.0
     if not moved:
@@ -1806,7 +1814,8 @@ def _intercept_row(
         "statistic": statistic,
         "rank": 1.0,
         "p_value": float(stats.chi2.sf(statistic, 1.0)),
-        "estimate": float(contrast @ np.asarray(fitted.coefficients, dtype=np.float64)),
+        "estimate": float(contrast @ np.asarray(fitted.coefficients, dtype=np.float64))
+        + sum(own.drawn_at_origin.values()),
         "se": se,
     }
     return row, fit
@@ -1817,12 +1826,14 @@ def _each_point(fitted: Any, prepared: _PreparedTermTest) -> list[_PreparedTermT
     if not prepared.points:
         return [prepared]
     parent = _free_level_parent(fitted, prepared.parameter, prepared.term)
+    drawn = None if parent is None else drawn_on(_compiled_spec(fitted, prepared.parameter, parent))
     edf = np.diag(fitted.inference.influence)[prepared.term_slice]
     return [
         replace(
             prepared,
             term=f"{parent}[{point}]",
             points=(point,),
+            point_move=point_change(drawn, point),
             term_slice=slice(prepared.term_slice.start + i, prepared.term_slice.start + i + 1),
             beta=prepared.beta[[i]],
             edf=float(edf[i]),
@@ -1831,11 +1842,10 @@ def _each_point(fitted: Any, prepared: _PreparedTermTest) -> list[_PreparedTermT
     ]
 
 
-def _size_note(prepared: _PreparedTermTest, state: Any, beta: NDArray[np.float64]) -> str:
+def _size_note(prepared: _PreparedTermTest, state: Any, size: float) -> str:
     """A jump's or a kink's size in words; ``""`` for any other term."""
     if not prepared.points:
         return ""
-    size = float(beta[prepared.term_slice.start])
     point = TermPoint(**vars(prepared.points[0]), size=size, se=None)
     return point.sentence(_is_shifted_log_link(state.link), state.name)
 
@@ -2159,7 +2169,7 @@ def summary_rows(
     for at, (state, own) in enumerate(zip(fitted.layout.predictors, predictors, strict=True)):
         rows: list[SummaryRow] = []
         if state.intercept_index is not None:
-            cells, fit = _intercept_row(fitted, state, own.origin, matrix)
+            cells, fit = _intercept_row(fitted, state, own, matrix)
             repaired = ", ".join(
                 name for name in repaired_terms(fitted) if name.partition(":")[0] == state.name
             )
@@ -2189,6 +2199,8 @@ def summary_rows(
                 error = at_blank.error(matrix)
             elif single:
                 estimate, fit = float(beta[term_slice][0]), float(fit_beta[term_slice][0])
+                if prepared.point_move:
+                    estimate += prepared.point_move
                 if _identified(fitted.result, term_slice, np.ones(1)):
                     error = math.sqrt(max(float(matrix.diagonal()[term_slice.start]), 0.0))
                 else:
@@ -2211,7 +2223,7 @@ def summary_rows(
             }
             no_test = bool(prepared.separation_note) and prepared.identified is None
             notes = (
-                (_size_note(prepared, state, beta), True),
+                (_size_note(prepared, state, estimate), True),
                 (reach_notes.get(qualified, ""), True),
                 (prepared.withheld, True),
                 (prepared.stretch_note, True),

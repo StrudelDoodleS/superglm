@@ -834,8 +834,8 @@ def compute_superglm_sandwich_covariance(
         return build_unavailable_covariance(
             unavailable_reason="editor_stale",
             message=(
-                "Manual editor coefficient edits invalidate estimating-equation sandwich "
-                "covariance; refit the model before requesting sandwich_covariance()."
+                "Curves changed by hand in the editor invalidate the estimating-equation "
+                "sandwich covariance; refit the model before requesting sandwich_covariance()."
             ),
             binding=binding,
             n_obs=n_obs,

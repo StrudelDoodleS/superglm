@@ -430,7 +430,7 @@ class TestLocality:
 
         # The round trip is exact, not approximate: the assignment is direct,
         # so what the editor shows is what the refitted term reports.
-        with pytest.warns(UserWarning, match="Editor coefficient edits"):
+        with pytest.warns(UserWarning, match="changed by hand"):
             inference = edited.term_inference("x")
         assert_array_equal(inference.log_relativity, target)
 

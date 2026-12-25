@@ -3,7 +3,9 @@
 An edited curve lives on the term's grid, on the link scale of its parameter.
 A categorical term takes each non-base level's coefficient straight from the
 edited curve. Every other term is projected onto its basis by weighted least
-squares, the way ``editor.apply`` projects a SuperGLM spline; the term's design
+squares, as ``editor.apply`` projects a SuperGLM spline; where the basis cannot
+hold the drawn curve, the fitted coefficients stay unchanged and the term carries
+the change beside them (``features/hand_drawn.py``). The term's design
 comes from the compiled spec at the reference row, so a select-centred basis is
 projected through the columns the model predicts with. What a curve cannot
 carry, its level, moves the intercept of its parameter.
@@ -49,10 +51,12 @@ from superglm.editor._types import EditableTerm
 from superglm.editor.controls import point_sizes
 from superglm.editor.display import display_for, is_edited
 from superglm.editor.errors import EditorValueError
-from superglm.editor.lss.rules import TermRows, term_rows
+from superglm.editor.lss.rules import TermRows, holds_rules, term_rows
 from superglm.editor.lss.view import LSSModelView, split_key
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
+from superglm.features.given_curve import GivenCurve
+from superglm.features.hand_drawn import drawn_part
 from superglm.features.points import columns, points_of
 from superglm.solvers.irls_direct._qp import (
     _QP_FEASIBILITY_TOL,
@@ -78,14 +82,16 @@ def lss_model_with_edits(
     if not changed:
         return view.lss
     coefficients = np.array(view._fitted.coefficients, dtype=np.float64)
+    drawn: dict[str, GivenCurve] = {}
     for term in changed:
-        _write_term(view, term, coefficients, keep_pinned=keep_pinned)
+        _write_term(view, term, coefficients, drawn, keep_pinned=keep_pinned)
     edited = [term.name for term in changed]
     points = [_block_beside(view._fitted, *split_key(name)) for name in edited]
     return view.lss._with_revised_coefficients(
         coefficients,
         edited_terms=[*edited, *filter(None, points)],
         X_train=view.X_train if refresh_training_rows else None,
+        drawn=drawn,
         refresh_training_rows=refresh_training_rows,
     )
 
@@ -98,21 +104,11 @@ def _write_term(
     view: LSSModelView,
     term: EditableTerm,
     coefficients: NDArray[np.float64],
+    drawn: dict[str, GivenCurve],
     *,
     keep_pinned: bool,
 ) -> None:
-    state, term_slice, block, shift = _term_block(view, term, keep_pinned=keep_pinned)
-    coefficients[term_slice] = block
-    coefficients[state.intercept_index] += shift
-    if points_of(view._specs[term.name]):  # as large as they are drawn
-        block = _block_beside(view._fitted, *split_key(term.name))
-        coefficients[view._fitted.layout.term_slices[block]] = point_sizes(view, term)
-
-
-def _term_block(
-    view: LSSModelView, term: EditableTerm, *, keep_pinned: bool
-) -> tuple[Any, slice, NDArray[np.float64], float]:
-    """The term's state and slice, its edited coefficients and the level it puts on the intercept."""
+    """Write the drawn curve into ``coefficients`` in place, or into ``drawn`` when the basis cannot hold it."""
     label, state, term_slice = _editable_slice(view, term)
     spec = view._specs[term.name]
     rows = term_rows(view, term.name)
@@ -128,12 +124,22 @@ def _term_block(
         shift, block = _projection(
             design, target, editor_apply._term_weights(term), rows, term.name, inside=inside
         )
+        if not (
+            holds_rules(view, term.name) or editor_apply._as_drawn(design, shift, block, target)
+        ):
+            beta = view.term_coefficients(term.name)
+            drawn[term.name] = editor_apply.drawn_beside_fit(spec, term, beta, _grid(view, term))
+            return
     if block.size != term_slice.stop - term_slice.start:
         raise EditorValueError(
             f"The edit to {term.name!r} has {block.size} coefficients, but the term holds "
             f"{term_slice.stop - term_slice.start}. Reopen the editor on this model."
         )
-    return state, term_slice, block, shift
+    coefficients[term_slice] = block
+    coefficients[state.intercept_index] += shift
+    if points_of(spec):  # as large as they are drawn
+        block = _block_beside(view._fitted, *split_key(term.name))
+        coefficients[view._fitted.layout.term_slices[block]] = point_sizes(view, term)
 
 
 def _editable_slice(view: LSSModelView, term: EditableTerm) -> tuple[str, Any, slice]:
@@ -179,6 +185,16 @@ def _level_block(term: EditableTerm, spec: Categorical) -> tuple[NDArray[np.floa
     return block, base
 
 
+def _grid(view: LSSModelView, term: EditableTerm) -> Any:
+    """Return the term's charted covariate values, mapping categorical labels to native levels."""
+    if term.levels is not None:
+        native = _native_levels(view._specs[term.name])
+        return [native[str(level)] for level in term.levels]
+    if term.x is None:
+        raise EditorValueError(f"{term.name!r} has no grid to project an edit from.")
+    return np.asarray(term.x)
+
+
 def _grid_design(
     view: LSSModelView, term: EditableTerm, label: str, state: Any, term_slice: slice
 ) -> tuple[NDArray[np.float64], float | NDArray[np.float64]]:
@@ -189,23 +205,19 @@ def _grid_design(
     A reordered level term carries display positions in ``term.x``, which are
     not values the term reads. The shown curve is measured from
     the reference level, so the term's own effect is the shown curve plus the
-    returned constant, less its jumps and kinks (whose sizes the edit keeps)
-    and less any ``sz`` population-curve shift (``_population_columns``).
+    returned constant, less its jumps and kinks (whose sizes the edit keeps),
+    any earlier hand edit carried beside the coefficients, and any ``sz``
+    population-curve shift (``_population_columns``).
     """
-    if term.levels is not None:
-        native = _native_levels(view._specs[term.name])
-        grid: Any = [native[str(level)] for level in term.levels]
-    elif term.x is not None:
-        grid = np.asarray(term.x)
-    else:
-        raise EditorValueError(f"{term.name!r} has no grid to project an edit from.")
+    grid = _grid(view, term)
     rows = view.reference_row()
     at = rows[label].to_numpy()
     rows = rows.iloc[np.zeros(len(grid), dtype=np.intp)].reset_index(drop=True)
     rows[label] = grid
     design = _term_design(view._fitted, rows, state, term_slice)
-    centre: Any = view.reference_log_effect(term.name)
-    if points_of(spec := view._specs[term.name]):
+    spec = view._specs[term.name]
+    centre: Any = view.reference_log_effect(term.name) - drawn_part(spec, grid)
+    if points_of(spec):
         beside = columns(spec, grid) - spec._point_means
         centre = centre - beside @ point_sizes(view, term)
     if term.levels is None:
@@ -273,11 +285,12 @@ _NO_MOVE = 1e-9
 def kept_inside_rules(
     model: Any, term: EditableTerm, curve: NDArray[np.float64]
 ) -> NDArray[np.float64] | None:
-    """``curve``, edited on ``term``'s grid, as the nearest curve inside the term's rules.
+    """Return ``curve`` projected onto the nearest curve the term can hold on its grid.
 
-    None when ``model`` is not a SuperLSS view or the term has no fit-time rule.
-    The returned curve is the one the model takes when the edit is written into
-    its coefficients, so it is drawn and recorded in place of ``curve``.
+    Returns ``None`` when ``model`` is not a SuperLSS view or the term is neither linear nor
+    under a fit-time rule. A linear term has one slope, so its nearest line is the curve kept.
+    The returned curve is the one written into the model's coefficients, so it is drawn and
+    recorded in place of ``curve``.
 
     On a term with levels, the base stays where it is unless the edit moves it.
     On a term that gives each level its own coefficient, an unordered
@@ -288,11 +301,9 @@ def kept_inside_rules(
     the levels the edit leaves follow the nearest curve, as on an unruled term.
     The current curve meets the rules and every hold, and the QP starts from it.
     """
-    if not isinstance(model, LSSModelView):
+    if not holds_rules(model, term.name):
         return None
     rows = term_rows(model, term.name)
-    if rows is None:
-        return None
     label, state, term_slice = _editable_slice(model, term)
     design, centre = _grid_design(model, term, label, state, term_slice)
     # A SuperLSS term opens on its native scale (``NATIVE_ONLY``), so the curve is the effect.
@@ -316,14 +327,12 @@ def kept_inside_rules(
 
 
 def prepare_ruled_edit(model: Any, key: str) -> None:
-    """Build what an edit of the ruled term ``key`` reads, so its first edit does not wait.
+    """Precompute the reference row and term design read when editing a ruled or linear term.
 
-    That is the view's reference row, read from every training row once, and the
-    term's design at its reference level. Nothing for a term without rules, or a
-    model that is not a SuperLSS view. Opening builds neither: only the terms a
-    user shows pay for it, before they edit them.
+    Does nothing outside a SuperLSS view or on a term that neither carries fit-time rules
+    nor is linear. Opening a session skips this work so only inspected terms pay for it.
     """
-    if isinstance(model, LSSModelView) and term_rows(model, key) is not None:
+    if holds_rules(model, key):
         model.reference_row()
         model.reference_design(key)
 

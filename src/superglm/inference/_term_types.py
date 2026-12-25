@@ -262,6 +262,8 @@ class SplineMetadata:
     difference_penalty: str | None = None
     # Units in one turn of a closed curve; None for an open curve.
     period: float | None = None
+    # Hand edit carried beside the spline basis (``GivenCurve``); None for a fitted curve.
+    drawn: Any = None
 
 
 @dataclass(frozen=True)

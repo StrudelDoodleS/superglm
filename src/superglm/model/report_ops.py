@@ -18,6 +18,7 @@ from superglm.diagnostics.convergence import (
 from superglm.diagnostics.separation import left_out_notes
 from superglm.distributions import scale_is_known
 from superglm.features._stretch import stretch_texts
+from superglm.features.hand_drawn import drawn_on, point_change
 from superglm.features.missing import LEVEL
 from superglm.features.points import points_of
 from superglm.inference._term_helpers import (
@@ -917,7 +918,10 @@ def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
         if g.subgroup_type == "points":
             rows.extend(
                 _CoefRow(
-                    name=f"{g.feature_name}[{point}]", group=g.feature_name, coef=size, point=point
+                    name=f"{g.feature_name}[{point}]",
+                    group=g.feature_name,
+                    coef=size + point_change(drawn_on(spec), point),
+                    point=point,
                 )
                 for point, size in zip(points_of(spec), beta_g.tolist(), strict=True)
             )

@@ -1,10 +1,12 @@
-"""Revised coefficients: predictions follow the revision, the fit's records do not.
+"""Post-fit revisions held beside a distributional fit's coefficients and compiled terms.
 
-A revision is a full coefficient vector that may differ from the fit's only
-inside the terms it names, and at the intercept of each named term's
-parameter. Its terms were edited by hand, or repaired after the fit to obey a
-``Constraint.postfit`` rule (``shape_repair.py``), or both. It lives in the fit state beside the fit's own solver result,
-inference and covariance, which keep describing the fit.
+A revision holds a full coefficient vector that may differ from the fit's only
+inside the terms it names and at each named term's parameter intercept. A drawn
+curve the basis cannot hold leaves the fitted coefficients unchanged and travels on
+the compiled term instead (``features/hand_drawn.py``). Revised terms were changed
+by hand, repaired after the fit to obey a ``Constraint.postfit`` rule
+(``shape_repair.py``), or both. The revision sits in the fit state beside the fit's
+solver result, inference and covariance, which keep describing the fit.
 
 Models and row states are typed ``Any``: ``fit_state`` imports this module for
 ``HandEdit``, so it cannot import ``fit_state`` or ``model`` back
@@ -14,7 +16,7 @@ cycles even under ``TYPE_CHECKING``).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -25,6 +27,8 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional._common import readonly_finite
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.shape import ShapeRepairRecord
+from superglm.features.given_curve import GivenCurve
+from superglm.features.hand_drawn import carrying
 
 NO_TRAINING_FRAME = (
     "Pass X_train= to revise the coefficients of a model whose training frame is not attached."
@@ -47,10 +51,11 @@ class HandEdit:
     """Prediction coefficients that differ from the fit's inside ``revised_terms``.
 
     ``coefficients`` is the full vector in the fit's layout, read-only.
-    ``edited_terms`` are the qualified term names edited by hand, such as
-    ``"scale:age"``; ``repairs`` record the terms a ``Constraint.postfit`` rule
-    repaired after the fit, one current record per term, in the order they were
-    last repaired. The class default reads older pickles as unrepaired.
+    ``edited_terms`` are the qualified term names changed by hand, such as
+    ``"scale:age"``, whether held in ``coefficients`` or beside them on the compiled
+    term; ``repairs`` record terms repaired after the fit under ``Constraint.postfit``,
+    one current record per term, in the order they were last repaired. The class
+    default reads older pickles as unrepaired.
     """
 
     coefficients: NDArray[np.float64]
@@ -155,6 +160,15 @@ def _recomputed_rows(
     return replace(rows, fitted_eta=eta, fitted_parameters=model.parameters_from_eta(eta))
 
 
+def _with_curves(built: Any, drawn: Mapping[str, GivenCurve | None]) -> Any:
+    """Return one parameter's compiled predictor with ``drawn`` attached to shallow copies of named terms."""
+    specs = {
+        name: carrying(spec, drawn[key]) if (key := f"{built.name}:{name}") in drawn else spec
+        for name, spec in built.compiled.specs.items()
+    }
+    return replace(built, compiled=replace(built.compiled, specs=specs))
+
+
 def revised_model(
     model: Any,
     coefficients: NDArray,
@@ -162,18 +176,20 @@ def revised_model(
     X_train: FrameLike | EagerFrame | None,
     *,
     repairs: Sequence[ShapeRepairRecord] = (),
+    drawn: Mapping[str, GivenCurve | None] | None = None,
     refresh_training_rows: bool = True,
 ) -> Any:
-    """A model predicting with ``coefficients``; ``model`` is left as it was.
+    """Return a copy predicting with ``coefficients`` and ``drawn``; ``model`` is unchanged.
 
     Terms edited or repaired earlier stay so, a term in ``repairs`` replaces its
     earlier repair record (a term holds one current repair), and every difference
-    is judged against the fit's coefficients. The
-    retained fitted rows are recomputed from the revision, which needs the
-    training rows. Where the revision leaves a retained row with no value of a
-    parameter (its predictor outside the link's declared domain), the revision
-    stands without retained rows, as a SuperGLM edit scored on rows with no
-    prediction stands without fit statistics: a reader that needs the rows is given
+    is judged against the fit's coefficients. ``drawn`` maps qualified term names to
+    hand edits carried beside their coefficients (or ``None`` to clear one); unlisted
+    terms keep any existing edit. Retained fitted rows are recomputed from the
+    revision, which needs the training rows. Where the revision leaves a retained row
+    with no value of a parameter (its predictor outside the link's declared domain),
+    the revision stands without retained rows, as a SuperGLM edit scored on rows with
+    no prediction stands without fit statistics: a reader that needs the rows is given
     them, and a score of that row is refused by name.
     """
     if isinstance(edited_terms, str):
@@ -189,6 +205,10 @@ def revised_model(
         (*(record for record in kept if record.term not in repaired_now), *repairs),
     )
     check_hand_edit(edit, state.layout, state.result.coefficients)
+    if drawn:
+        compiled = tuple(_with_curves(built, drawn) for built in state.compiled_predictors)
+        state = replace(state, compiled_predictors=compiled)
+        model = replace(model, _fit_state=state)
     rows = state.retained_rows if refresh_training_rows else None
     if rows is not None:
         from superglm.model.base import NoPredictedMeanError
