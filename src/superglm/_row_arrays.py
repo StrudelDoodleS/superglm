@@ -1,7 +1,8 @@
 """Arrays as long as a fit's rows, allocated without asking Linux for huge pages.
 
-``as_numbers`` reads a column as float64 with blanks as ``NaN``, loading pandas only for an
-object column.
+``as_numbers`` reads a column as float64 with blanks as ``NaN`` and dates or durations in
+seconds; ``holds_dates`` reports whether a column holds dates or durations. Both import pandas
+only for object-dtype columns.
 """
 
 from __future__ import annotations
@@ -15,6 +16,10 @@ from numpy.typing import NDArray
 
 # The bytes from which NumPy asks Linux to back an array by huge pages.
 _HUGE_PAGE_BYTES = 1 << 22
+# Counts per second for each date and duration unit.
+PER_SECOND = {"s": 1, "ms": 10**3, "us": 10**6, "ns": 10**9}
+# Seconds from 1970-01-01 to the end of year 9999 (the limit of Python's datetime).
+LAST_SECOND = 253_402_300_800
 
 
 def row_array(*shape: int, dtype: type | np.dtype = np.float64) -> NDArray[Any]:
@@ -66,16 +71,66 @@ def row_take(values: NDArray, index: NDArray[np.intp]) -> NDArray[Any]:
     return np.take(values, index, out=out, mode="clip")
 
 
-def as_numbers(values: Any) -> NDArray[np.float64]:
-    """Convert ``values`` to float64 with every blank as ``NaN``.
+def holds_dates(values: NDArray) -> bool:
+    """Return whether ``values`` holds NumPy, Python, or pandas dates or durations."""
+    if values.dtype != object:
+        return values.dtype.kind in "mM"
+    import pandas as pd
 
-    Direct float conversion fails on pandas ``NA`` and maps ``NaT`` to ``-2**63``.
+    kinds = ("date", "datetime", "datetime64", "timedelta", "timedelta64")
+    return pd.api.types.infer_dtype(values, skipna=True) in kinds
+
+
+def as_numbers(values: Any, unit: str | None = "s") -> NDArray[np.float64]:
+    """Return ``values`` as float64 with blanks as ``NaN`` and dates or durations in ``unit``.
+
+    Dates are measured since 1970-01-01 and produce the same float64 values regardless of the
+    input unit or container. Pass ``unit=None`` to keep the column's own raw integer counts
+    (matching models saved by 0.45.0 or earlier); raises ``TypeError`` if the column has no
+    sub-day unit (whole days or date objects) or carries a time zone.
     """
     values = np.asarray(values)
-    if values.dtype == object:
-        import pandas as pd
+    if not holds_dates(values):
+        if values.dtype == object:
+            import pandas as pd
 
-        values = np.where(pd.isna(values), np.nan, values)
-    if values.dtype.kind in "mM":
-        return np.where(np.isnat(values), np.nan, values.astype(np.float64))
-    return np.asarray(values, dtype=np.float64)
+            values = np.where(pd.isna(values), np.nan, values)
+        return np.asarray(values, dtype=np.float64)
+    if values.dtype == object or np.datetime_data(values.dtype)[0] not in PER_SECOND:
+        if unit is None:
+            raise TypeError(
+                "the model has no record of the unit of its dates, and this column holds "
+                "whole days or date objects; convert it to the fit's unit, such as "
+                ".astype('datetime64[us]'), or refit the model"
+            )
+        values = _with_a_unit(values)
+    own = np.datetime_data(values.dtype)[0]
+    counts, have, want = values.astype(np.int64), PER_SECOND[own], PER_SECOND[unit or own]
+    if want >= have:
+        read = counts * float(want // have)
+    else:
+        whole, part = np.divmod(counts, have // want)
+        read = whole + part / (have // want)
+    return np.where(np.isnat(values), np.nan, read)
+
+
+def typed_end(end: Any) -> float:
+    """Convert a scalar term boundary or knot to float, reading dates in seconds since 1970-01-01."""
+    given = np.asarray([end])
+    return float(as_numbers(given)[0] if holds_dates(given) else end)
+
+
+def _with_a_unit(dates: NDArray) -> NDArray:
+    """Convert whole-day or object date and duration arrays to unit-bearing NumPy arrays; refuses time zones."""
+    if dates.dtype != object:
+        return dates.astype(f"{dates.dtype.kind}8[s]")
+    import pandas as pd
+
+    lengths = pd.api.types.infer_dtype(dates, skipna=True).startswith("timedelta")
+    found = pd.to_timedelta(dates) if lengths else pd.to_datetime(dates)
+    if getattr(found, "tz", None) is not None:
+        raise TypeError(
+            "dates carry a time zone; remove it first, for example with "
+            ".dt.tz_convert('UTC').dt.tz_localize(None)"
+        )
+    return found.to_numpy()

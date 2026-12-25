@@ -394,7 +394,8 @@ class SuperGLM:
         counted estimated smoothing or family parameters are dropped
         (``release_uncounted_summaries``), and claim-free levels omitted from
         saved REML ``effective_df`` values are counted on load
-        (``count_saved_held_levels``).
+        (``count_saved_held_levels``). Terms saved before date units were recorded
+        take their unit from the retained training frame (``mark_saved_dates``).
         """
         self.__dict__.update(state)
         restore_legacy_edited_statistics(self)
@@ -403,6 +404,7 @@ class SuperGLM:
         from superglm.model.retired_state import (
             count_saved_held_levels,
             mark_retired_linear_state,
+            mark_saved_dates,
             release_capped_separation_records,
             release_retired_tweedie_state,
             release_saved_mask_summaries,
@@ -416,6 +418,7 @@ class SuperGLM:
 
         # A retained frame carrying the model's own offset column is still the library's.
         remember_retained_frame(self)
+        mark_saved_dates(self)
         mark_retired_linear_state(self)
         release_retired_tweedie_state(self)
         release_v0_35_nb_summaries(self)

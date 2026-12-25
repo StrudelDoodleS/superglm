@@ -8,6 +8,7 @@ from typing import Any, Literal, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._row_arrays import typed_end
 from superglm.features.missing import (
     Blank,
     numbers_of,
@@ -123,7 +124,7 @@ class Numeric:
         if boundary is None:
             return
         try:
-            lo, hi = map(float, boundary)
+            lo, hi = map(typed_end, boundary)
         except (TypeError, ValueError):
             lo = hi = math.nan
         if not -math.inf < lo < hi < math.inf:

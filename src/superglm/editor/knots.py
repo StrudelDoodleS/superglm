@@ -31,6 +31,7 @@ from superglm.features._change_point_rows import check_combinations
 from superglm.features._spline_penalties import difference_penalty_kind
 from superglm.features._spline_ranges import RangeError
 from superglm.features._spline_runtime import circle, on_axis, period_of
+from superglm.features.missing import numbers_of
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import support, to_find
 from superglm.features.rebuild import (
@@ -488,7 +489,7 @@ def _crowded_value(model, name: str, spec, X, sample_weight) -> str:
     if isinstance(spec, OrderedCategorical):
         return ""
     column = as_eager_frame(X).column_array(column_of(model, name))
-    x = np.asarray(on_axis(spec, column), dtype=np.float64).ravel()
+    x = on_axis(spec, numbers_of(model._specs[name], column))
     weights = knot_geometry_weight(sample_weight, model._weight_semantics)
     keep = np.isfinite(x) if weights is None else np.isfinite(x) & (np.asarray(weights) > 0)
     values, mass = np.unique(x[keep], return_counts=True)
@@ -678,7 +679,7 @@ def _placed_spline(model, name: str, replacement, X, sample_weight, *, raw: bool
                 )
                 built = probe._basis_spline
             else:
-                x = np.asarray(column, dtype=np.float64).ravel()
+                x = numbers_of(model._specs[name], column)
                 keep = np.isfinite(x)
                 binned = should_discretize(probe, model._discrete)
                 n_bins = resolve_discrete_n_bins(label, probe, model._n_bins) if binned else None

@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 from superglm._lambda_box import LAMBDA_CEILING
 from superglm._warn import quiet_warnings
 from superglm.factor_smooth_geometry import expand_sum_to_zero_blocks
-from superglm.features.missing import refuse_option
+from superglm.features.missing import numbers_of, refuse_option
 from superglm.features.points import points_of
 from superglm.types import GroupInfo, LambdaPolicy
 
@@ -661,10 +661,9 @@ class FactorSmooth:
             f"{self.group!r})) for the rule to reach, or drop .with_interactions"
         )
 
-    @staticmethod
-    def _validate_numeric(values: NDArray) -> NDArray[np.float64]:
+    def _validate_numeric(self, values: NDArray) -> NDArray[np.float64]:
         try:
-            numeric = np.asarray(values, dtype=np.float64).ravel()
+            numeric = numbers_of(self, values)
         except (TypeError, ValueError) as exc:
             raise TypeError("FactorSmooth variable must be numeric.") from exc
         if not np.all(np.isfinite(numeric)):

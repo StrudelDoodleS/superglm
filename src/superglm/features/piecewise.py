@@ -27,6 +27,7 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from superglm._row_arrays import as_numbers, typed_end
 from superglm._warn import quiet_warnings, warn_feature
 from superglm.features._shape_rule_rows import scaled_rows
 from superglm.features._spline_config import EXTRAPOLATIONS, _normalize_constraint
@@ -42,6 +43,7 @@ from superglm.features.constraint import (
 from superglm.features.missing import (
     Blank,
     curve_alone,
+    numbers_of,
     option_text,
     own_columns,
     rows_at,
@@ -337,14 +339,16 @@ class Piecewise(RuledTerm):
         # and a numeric-axis build refuses it.
         if not isinstance(breaks, int | np.integer) and not _breaks_contain_names(breaks):
             typed = [entry for entry in breaks if entry not in found]
-            requested = np.asarray(typed, dtype=np.float64).ravel()
+            requested = as_numbers(typed).ravel()
             if not np.all(np.isfinite(requested)):
                 raise ValueError(
                     f"Piecewise breaks must be finite, got {_format_values(requested)}."
                 )
         for bound_name, bound in (("lower", lower), ("upper", upper)):
-            if bound is not None and not np.isfinite(float(bound)):
-                raise ValueError(f"Piecewise {bound_name} must be finite, got {float(bound):.10g}.")
+            if bound is not None and not np.isfinite(typed_end(bound)):
+                raise ValueError(
+                    f"Piecewise {bound_name} must be finite, got {typed_end(bound):.10g}."
+                )
         self.breaks = breaks if isinstance(breaks, int | np.integer) else list(breaks)
         self.base = base
         self.strategy = strategy
@@ -400,7 +404,7 @@ class Piecewise(RuledTerm):
         elif self._points or _breaks_contain_names(breaks):
             shown = "[" + ", ".join(repr(entry) for entry in breaks) + "]"
         else:
-            shown = _format_values(np.asarray(breaks, dtype=np.float64))
+            shown = _format_values(as_numbers(breaks))
         head = f"Piecewise(breaks={shown}, base={self.base!r}{option_text(self, ', ')})"
         if self.degrees is not None:
             head = f"{head[:-1]}, degrees={list(self.degrees)})"
@@ -634,7 +638,7 @@ class Piecewise(RuledTerm):
                 "Piecewise with per-segment degrees has no per-knot handle basis; "
                 "its columns are knot-value groups plus curvature columns."
             )
-        return self._hat_basis(_finite_x(x))
+        return self._hat_basis(_finite_x(numbers_of(self, x)))
 
     # ── segmented (degrees=) structure ───────────────────────────────
 
@@ -733,7 +737,7 @@ class Piecewise(RuledTerm):
         else:
             reports = {} if self._found is None else self._found.reports
             at = self._breaks_at({point: found.position for point, found in reports.items()})
-            requested = np.asarray(at, dtype=np.float64).ravel()
+            requested = as_numbers(at).ravel()
             if requested.size == 0 and not self._points:
                 raise ValueError(
                     "Piecewise(breaks=[]) has no breakpoints: a piecewise term with no "
@@ -764,8 +768,8 @@ class Piecewise(RuledTerm):
         # frequency weight is zero replicated rows and must not widen the defaults or
         # move data-adaptive knots.
         positive = weights > 0.0
-        lo = float(x[positive].min()) if self.lower is None else float(self.lower)
-        hi = float(x[positive].max()) if self.upper is None else float(self.upper)
+        lo = float(x[positive].min()) if self.lower is None else typed_end(self.lower)
+        hi = float(x[positive].max()) if self.upper is None else typed_end(self.upper)
         if not lo < hi:
             raise ValueError(
                 f"Piecewise needs lower < upper, got lower={lo:.10g}, upper={hi:.10g}."
@@ -1222,9 +1226,10 @@ class Piecewise(RuledTerm):
         return with_level(self, x, rows_at(self, x, Piecewise._at))
 
     def _at(self, x: NDArray) -> NDArray[np.float64]:
+        x = _finite_x(numbers_of(self, x))
         if self._degrees_active:
-            return self._segmented_transform(_finite_x(x))
-        return self._columns_of(self._hat_basis(_finite_x(x)))
+            return self._segmented_transform(x)
+        return self._columns_of(self._hat_basis(x))
 
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
         """Score the fitted piecewise contribution directly on new data."""

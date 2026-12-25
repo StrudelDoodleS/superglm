@@ -1,15 +1,16 @@
-"""Blank-value handling for model terms (``missing=``).
+"""Blank-value handling (``missing=``), numeric column validation, and date-unit reading.
 
 Entry points: ``Blank`` (stored blank-row state read by fitting, prediction,
 tables and inference), ``set_option`` and ``refuse_option`` (policy validation),
-``blank_rows``, ``labelled`` and ``rows_at`` (row detection and evaluation),
-``naming_blanks`` and ``refuse_blanks`` (grouped blank refusals), ``warn_no_level``
-and ``warn_blanks`` (fit and prediction warnings), ``cap_on_level`` and
-``level_in_cap`` (relativity cap extension), and ``record_claims`` (observed and
-fitted response totals).
+``numbers_of``, ``mark_dates``, ``refuse_counts`` and ``check_numbers`` (numeric
+validation and per-term date units), ``blank_rows``, ``labelled`` and ``rows_at``
+(row detection and evaluation), ``naming_blanks`` and ``refuse_blanks`` (grouped
+blank refusals), ``warn_no_level`` and ``warn_blanks`` (fit and prediction
+warnings), ``cap_on_level`` and ``level_in_cap`` (relativity cap extension), and
+``record_claims`` (observed and fitted response totals).
 
 One rule governs every term and both model classes:
-- A blank is ``NaN``, ``None``, pandas ``NA``, Polars ``null``, or—for categorical
+- A blank is ``NaN``, ``NaT``, ``None``, pandas ``NA``, Polars ``null``, or—for categorical
   and ordered terms—the label ``"(missing)"`` (including raw labels that a
   grouping maps into ``"(missing)"``).
 - Evidence for a level is counted separately against each separating boundary
@@ -55,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._row_arrays import as_numbers
+from superglm._row_arrays import LAST_SECOND, as_numbers, holds_dates, typed_end
 from superglm.types import LinearConstraintSet
 
 if TYPE_CHECKING:
@@ -201,15 +202,130 @@ def without_level(groups: Iterable[Any]) -> list:
 
 
 def numbers_of(spec: Any, x: Any) -> NDArray[np.float64]:
-    """Return a numeric column as 1-D float64 with blanks as ``NaN``.
+    """Return ``x`` as 1-D float64 with blanks as ``NaN``, on ``spec``'s fitted date axis.
 
-    When ``spec`` does not opt in, datetime and timedelta blanks keep their raw
-    float64 cast (``-2**63``).
+    Reads dates in the unit recorded on ``spec`` by ``mark_dates``, or as raw column counts
+    when ``spec`` has no recorded unit (see ``_said_of_dates``). Closed terms refuse dates.
     """
-    x = np.asarray(x)
-    if x.dtype.kind in "mM" and not takes_blanks(spec):
-        return x.astype(np.float64).ravel()
-    return as_numbers(x).ravel()
+    if getattr(spec, "period", None) is not None:
+        from superglm.features._spline_runtime import closed_numbers
+
+        return closed_numbers(np.asarray(x)).ravel()
+    return as_numbers(x, getattr(spec, "_dates_in", None)).ravel()
+
+
+def numbers_at_fit(spec: Any, x: Any) -> NDArray[np.float64]:
+    """Return ``x`` as 1-D float64 on the date axis a fit of declared ``spec`` will use (seconds unless already marked)."""
+    return as_numbers(x, getattr(spec, "_dates_in", "s")).ravel()
+
+
+def number_readers(designs: Designs) -> list[tuple[Any, Any]]:
+    """Return ``(column, spec)`` pairs for columns read as numbers by built-in terms; user subclasses read their own columns."""
+    from superglm.features.factor_smooth import FactorSmooth
+
+    read = []
+    for terms, crossed, *_ in designs:
+        read += [(name, spec) for name, spec in terms.items() if reads_numbers(spec)]
+        read += [
+            (spec.variable, spec)
+            for spec in crossed
+            if type(spec) is FactorSmooth
+            and getattr(terms.get(spec.variable), "_term_kind", None) != "ordered"
+        ]
+    return read
+
+
+def reads_numbers(spec: Any) -> bool:
+    """Return whether ``spec`` is a built-in numeric-axis term."""
+    own = type(spec).__module__.partition(".")[0] == "superglm"
+    return own and getattr(spec, "_term_kind", None) in NUMBER_KINDS
+
+
+def _other_columns(designs: Designs) -> list[Any]:
+    """Return column names read as labels, as grouping columns, or by user-defined term classes."""
+    groups = [getattr(spec, "group", None) for _, crossed, *_ in designs for spec in crossed]
+    named = [name for name, spec in _terms(designs) if not reads_numbers(spec)]
+    return named + [group for group in groups if group is not None]
+
+
+def unrecorded_dates(frame: Any, designs: Designs) -> list[tuple[Any, Any, str]]:
+    """Return ``(column, spec, unit)`` for date columns read by numeric terms with no recorded unit.
+
+    Matches terms loaded from models saved by 0.45.0 or earlier without a training frame, or
+    terms fitted on plain numbers; ``unit`` is the column's own NumPy datetime/timedelta unit.
+    """
+    found, columns = [], frame.columns
+    for name, spec in number_readers(designs):
+        if name in columns and not hasattr(spec, "_dates_in"):
+            held = frame.column_array(name).dtype
+            if held.kind in "mM":
+                found.append((name, spec, np.datetime_data(held)[0]))
+    return found
+
+
+def mark_dates(frame: Any, designs: Designs) -> None:
+    """Record ``_dates_in`` on numeric terms whose column holds dates, defaulting to ``"s"``.
+
+    Preserves any unit already recorded on a term, refuses out-of-range numeric knots or ends
+    for date columns read in seconds, and clears ``_dates_in`` when the column holds numbers.
+    """
+    for name, spec in number_readers(designs):
+        if holds_dates(frame.column_array(name)):
+            spec._dates_in = getattr(spec, "_dates_in", "s")
+            refuse_counts(spec, name, _typed_places(spec))
+        else:
+            spec.__dict__.pop("_dates_in", None)
+
+
+def _typed_places(spec: Any) -> list[float]:
+    """Return explicit knots and range boundaries declared on ``spec``, converted to float."""
+    typed = [getattr(spec, "lower", None), getattr(spec, "upper", None)]
+    for name in ("_explicit_boundary", "boundary", "_explicit_knots"):
+        given = getattr(spec, name, None)
+        typed.extend(() if given is None else given)
+    return [typed_end(end) for end in typed if end is not None]
+
+
+def refuse_counts(
+    spec: Any, column: Any, numbers: Any, instead: str = "pass dates or seconds since 1970-01-01"
+) -> None:
+    """Raise ``ValueError`` if a seconds-axis date term receives plain numbers past the year 9999.
+
+    Guards against millisecond, microsecond, or nanosecond timestamp counts passed as plain
+    numbers (the convention of 0.45.0 and earlier) being silently misread as seconds.
+    """
+    if getattr(spec, "_dates_in", None) != "s":
+        return
+    furthest = np.nanmax(np.abs(numbers), initial=0.0)
+    if furthest > LAST_SECOND:
+        raise ValueError(
+            f"X column {column!r} holds dates, which are read in seconds since 1970-01-01; "
+            f"{furthest:.7g} lies past the year 9999 (as from millisecond, microsecond, or "
+            f"nanosecond timestamps); {instead}."
+        )
+
+
+def check_numbers(frame: Any, designs: Designs) -> None:
+    """Validate every built-in numeric column and refuse unsupported Polars label dtypes.
+
+    Raises ``ValueError`` naming the column for non-numeric text, non-finite values,
+    unhandled blanks, or out-of-range numeric counts on date terms, before any spline or
+    curve can clamp an infinite value to its boundary.
+    """
+    if frame.backend == "polars":
+        for name in _other_columns(designs):
+            frame.refuse_unsupported(name)
+    for name, spec in number_readers(designs):
+        checked = name, takes_blanks(spec)
+        if checked in frame._finite_columns:
+            continue
+        values, dated = frame.column_array(name), hasattr(spec, "_dates_in")
+        if dated or values.dtype.kind not in "biuf" or not np.isfinite(values).all():
+            # Lazy import so scoring numeric-dtype finite rows does not import ``superglm.model``.
+            from superglm.model.input_validation import validate_x_columns
+
+            validate_x_columns(frame, [name], terms={name: spec}, numbers=True)
+        frame._finite_columns.add(checked)
 
 
 def rows_at(
@@ -219,7 +335,7 @@ def rows_at(
     blank = getattr(spec, "_blank", None)
     if blank is None:
         return evaluate(spec, x)
-    x = as_numbers(x).ravel()
+    x = numbers_of(spec, x)
     gap = np.isnan(x)
     if not gap.any():
         return evaluate(spec, x)
@@ -497,7 +613,7 @@ def blanks_pass(designs: Designs) -> set:
 
 def _is_text(values: Any) -> bool:
     try:
-        np.asarray(values, dtype=np.float64)
+        as_numbers(values)
     except (TypeError, ValueError):
         return True
     return False
@@ -597,11 +713,11 @@ def warn_no_level(designs: Designs) -> None:
 
 
 def warn_blanks(frame: Any, designs: Designs, reference: Any = None) -> None:
-    """Emit one prediction warning for unheld blank levels or all-blank columns.
+    """Emit one prediction warning for unheld blank levels, all-blank columns, or unrecorded date units.
 
     When ``reference`` is given, warnings for the reference rows are reported separately.
     """
-    said = _said_of_blanks(frame, designs)
+    said = _said_of_blanks(frame, designs) + _said_of_dates(frame, designs)
     if reference is not None:
         said += [
             f"In the reference, {text[0].lower()}{text[1:]}"
@@ -634,6 +750,17 @@ def _said_of_blanks(frame: Any, designs: Designs) -> list[str]:
     if empty:
         said.append(f"Every row is blank in {_counted(empty)}: did a join fail?")
     return said
+
+
+def _said_of_dates(frame: Any, designs: Designs) -> list[str]:
+    units = {name: unit for name, _, unit in unrecorded_dates(frame, designs)}
+    return [
+        f"X column {name!r} holds dates, but the model has no record of the unit of its dates "
+        f"(either saved by 0.45.0 or earlier without its training frame, or fitted on numbers). "
+        f"Values were read as raw {unit!r} counts, which is right only if the fit used that "
+        f"unit; refit the model to record the date unit."
+        for name, unit in units.items()
+    ]
 
 
 def record_claims(

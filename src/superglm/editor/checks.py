@@ -113,6 +113,7 @@ from superglm.distributional.posterior import (
     posterior_draws,
     posterior_parameters,
 )
+from superglm.distributional.predictor import on_fitted_axis
 from superglm.distributional.residuals import (
     _PROBABILITY_CEILING,
     _PROBABILITY_FLOOR,
@@ -651,12 +652,16 @@ def _calibration_body(
     return _answered(body, outside=outside, cells=len(QUANTILE_GRID))
 
 
-def _ae_covariate(column: NDArray, levelled: bool) -> NDArray:
-    """``column``'s retained values as actual over expected groups them, read as the fit reads
-    them: by level, as objects, so integer labels sort as numbers and are never cut into
-    ranges; otherwise as numbers, so text-backed numbers are cut into ranges and never read as
-    levels."""
-    return np.asarray(column, dtype=object if levelled else np.float64)
+def _ae_covariate(fitted: Any, name: str, column: NDArray) -> NDArray:
+    """Return ``name``'s retained values formatted as actual-over-expected groups them.
+
+    Levelled terms stay as object arrays so integer labels sort numerically rather than
+    binning into ranges; numeric terms convert to float64 (with dates on their fitted axis)
+    so text-backed numbers bin into ranges rather than reading as levels.
+    """
+    if name in _levelled(fitted):
+        return np.asarray(column, dtype=object)
+    return on_fitted_axis(_predictors(fitted), name, column)
 
 
 def _ae_bins(values: NDArray, bins: int = AE_BINS) -> int:
@@ -753,10 +758,9 @@ def _ae_tables(fitted, dataset: EvaluationDataset, y, inputs: Sequence[str]) -> 
     if not np.all(np.isfinite(band)):
         raise CheckUnavailable(_NO_FINITE_MEAN)
     # Each input is grouped as the fit reads it, by level or as a number, whatever its dtype.
-    levelled = _levelled(fitted)
     # Only the retained rows are read, so a value in a row the split ignores is never parsed.
     covariates = [(band, "predicted Mean", "band")] + [
-        (_ae_covariate(rows.frame.column_array(name), name in levelled), name, "input")
+        (_ae_covariate(fitted, name, rows.frame.column_array(name)), name, "input")
         for name in inputs
         if name in rows.frame.columns
     ]
@@ -834,9 +838,8 @@ def _residual_binnings(
             mean = None
         if mean is not None and np.all(np.isfinite(mean)):
             covariates.append(("prediction", "predicted Mean", mean))
-    levelled = _levelled(fitted)
     covariates += [
-        ("input", name, _ae_covariate(frame.column_array(name), name in levelled))
+        ("input", name, _ae_covariate(fitted, name, frame.column_array(name)))
         for name in inputs
         if name in frame.columns
     ]
@@ -923,9 +926,9 @@ def _residuals_body(
     return _answered(body, outside=outside, cells=cells)
 
 
-def _input_axis(frame: EagerFrame, sample: _ResidualSample, name: str, levelled, bins: int):
+def _input_axis(fitted, frame: EagerFrame, sample: _ResidualSample, name: str, bins: int):
     """The bins of input ``name`` over the occurrences ``sample`` reads, as the fit reads it."""
-    return _binning(_ae_covariate(frame.column_array(name), name in levelled)[sample.rows], bins)
+    return _binning(_ae_covariate(fitted, name, frame.column_array(name))[sample.rows], bins)
 
 
 def _replicate_level(
@@ -952,9 +955,8 @@ def _replicate_level(
 def _map_body(
     fitted, frame: EagerFrame, sample: _ResidualSample, names: Sequence[str], simulated
 ) -> dict[str, Any]:
-    levelled = _levelled(fitted)
     x_bins, y_bins = (
-        _input_axis(frame, sample, name, levelled, bins)
+        _input_axis(fitted, frame, sample, name, bins)
         for name, bins in zip(names, MAP_BINS, strict=True)
     )
     if x_bins.n_groups * y_bins.n_groups > MAP_MAX_CELLS:
@@ -1096,7 +1098,7 @@ def _interval_labels(intervals: Sequence[tuple[float, float]]) -> list[str]:
 def _worm_body(
     fitted, frame: EagerFrame, sample: _ResidualSample, name: str, simulated
 ) -> dict[str, Any]:
-    groups = _input_axis(frame, sample, name, _levelled(fitted), WORM_GROUPS)
+    groups = _input_axis(fitted, frame, sample, name, WORM_GROUPS)
     # A group no occurrence falls in has no panel.
     kept = np.flatnonzero(np.bincount(groups.codes, minlength=groups.n_groups)).tolist()
     if len(kept) > WORM_MAX_PANELS:

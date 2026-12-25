@@ -67,12 +67,15 @@ from superglm.features.missing import (
     blank_rows,
     cap_of,
     cap_on_level,
+    check_numbers,
     check_values,
     coded_support,
     has_level,
     labelled,
     level_in_cap,
     level_of_a_blank,
+    mark_dates,
+    naming_blanks,
     numbers_of,
     placed,
     refuse_blanks,
@@ -781,6 +784,8 @@ def _main_effect(
         spec._weighted_centre = build.weighted_centre
     codes_labels = getattr(spec.build, "__func__", None) is _CATEGORICAL_BUILD
     x_col = build.X.column_labels(name) if codes_labels else build.X.column_array(name)
+    if getattr(spec, "_dates_in", None):
+        x_col = numbers_of(spec, x_col)
     scan = bool(build.separation_boundaries) and isinstance(spec, Categorical)
     _adopt_level_universe(build, name, spec)
     weight = build.weight(spec)
@@ -1627,7 +1632,11 @@ def compile_predictor_design(
         response_ends=response_ends,
         least_blank_rows=least_blank_rows,
     )
-    refuse = partial(refuse_blanks, X, [(specs, interaction_specs.values())])
+    designs = [(specs, interaction_specs.values())]
+    refuse = partial(refuse_blanks, X, designs)
+    mark_dates(X, designs)
+    with naming_blanks(X, designs):
+        check_numbers(X, designs)
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}
     for ispec in interaction_specs.values():

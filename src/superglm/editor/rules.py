@@ -45,6 +45,7 @@ from superglm.features.constraint import (
     rules_of,
 )
 from superglm.features.interaction import SplineNumeric
+from superglm.features.missing import numbers_of
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
 from superglm.features.points import of_term, points_of, with_point
 from superglm.features.rebuild import (
@@ -356,7 +357,8 @@ def _kept_mean(model, name: str, spec, reach: bool) -> NDArray | None:
     slope = any(isinstance(model._interaction_specs[user], SplineNumeric) for user in users)
     if slope and isinstance(model, LSSModelView):
         kept = as_eager_frame(model.X_train)
-        return training_basis_mean(spec, kept.column_array(column_of(model, name)))
+        column = kept.column_array(column_of(model, name))
+        return training_basis_mean(spec, numbers_of(spec, column))
     rows = getattr(model, "_fit_X_ref", None)
     if rows is None or not (slope or model_weight_semantics(model) == "frequency"):
         return None
@@ -369,7 +371,7 @@ def _kept_mean(model, name: str, spec, reach: bool) -> NDArray | None:
             "fitted on, and this model now holds other rows; refit it, or declare the cap in "
             "code and refit."
         )
-    x, weight = as_eager_frame(rows).column_array(name), given_weights(model)
+    x, weight = numbers_of(spec, as_eager_frame(rows).column_array(name)), given_weights(model)
     return training_basis_mean(spec, x if weight is None else x[np.asarray(weight) > 0.0])
 
 

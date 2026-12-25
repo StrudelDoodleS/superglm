@@ -25,7 +25,7 @@ from superglm._frame import FrameLike, as_eager_frame
 from superglm.features._spline_runtime import circle, on_table, period_of, turned
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import SplineCategorical, SplineNumeric
-from superglm.features.missing import paired, require_value, valued
+from superglm.features.missing import numbers_of, paired, require_value, valued
 from superglm.features.points import points_of
 from superglm.offset_input import offset_frame
 
@@ -1667,7 +1667,8 @@ def discretization_impact(
         ]
 
     for name in target_features:
-        x_raw = on_table(model._specs[name], frame.column_array(name, dtype=np.float64))
+        x_raw = numbers_of(model._specs[name], frame.column_array(name))
+        x_raw = on_table(model._specs[name], x_raw)
         # Blank rows sit outside every rating band and incur no banding error.
         rows = valued(model._specs[name], x_raw)
         x_raw, band_geometry, band_weight = (
@@ -1871,7 +1872,8 @@ def discretization_impact(
         _, right_spec = term.get("parent_specs", (None, None))
         _, labels = resolve_interaction_parent_of(ispec, right_spec, frame.column_array(parent2))
         axis = axis_term(ispec)
-        x_values = on_table(model._specs.get(axis), frame.column_array(parent1, dtype=np.float64))
+        parent = model._specs.get(axis)
+        x_values = on_table(parent, numbers_of(parent or ispec, frame.column_array(parent1)))
         rows = paired(ispec, x_values)
         x_values, labels, log_rel_exact = x_values[rows], labels[rows], log_rel_exact[rows]
         if bin_strategy == "exact":

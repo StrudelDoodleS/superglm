@@ -17,7 +17,7 @@ from superglm.distributions import (
     scale_is_known,
 )
 from superglm.features.constraint import rules_of
-from superglm.features.missing import curve_alone, record_claims
+from superglm.features.missing import curve_alone, numbers_of, record_claims
 from superglm.group_matrix import DesignMatrix, GroupMatrix
 from superglm.links import IdentityLink
 from superglm.model import fit_method
@@ -1621,7 +1621,7 @@ def _repair_axis_column(pending_repair, frame) -> tuple[NDArray, NDArray]:
     spec = pending_repair.spec
     if isinstance(spec, OrderedCategorical):
         return spec.shape_axis(frame.column_array(pending_repair.name))
-    column = frame.column_array(pending_repair.name, dtype=np.float64)
+    column = numbers_of(spec, frame.column_array(pending_repair.name))
     valued = ~np.isnan(column)
     return column[valued], valued
 

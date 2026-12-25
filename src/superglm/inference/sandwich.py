@@ -247,6 +247,8 @@ def _feed_state(digest: Any, value: Any, enclosing: frozenset[int] = frozenset()
         elif not isinstance(value, type):
             inner_enclosing = enclosing | {id(value)}
             for key, attribute in sorted(getattr(value, "__dict__", {}).items()):
+                if key == "_dates_in":
+                    continue  # Added on load for 0.45.0-and-earlier saves; must not invalidate a saved covariance digest.
                 digest.update(f"{key}=".encode())
                 _feed_state(digest, attribute, inner_enclosing)
         digest.update(b">")

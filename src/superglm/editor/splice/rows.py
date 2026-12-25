@@ -252,7 +252,7 @@ def _inputs_reason(
             continue
         try:
             validate_x_columns(kept, (column,))
-            numbers = np.asarray(kept.column_array(column), dtype=np.float64)
+            numbers = kept.column_array(column, dtype=np.float64)
         except (TypeError, ValueError, OverflowError):
             return NOT_FINITE_INPUT.format(split=split, column=column, piece=piece)
         if not np.all(np.isfinite(numbers)):

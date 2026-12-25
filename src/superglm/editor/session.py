@@ -98,6 +98,7 @@ from superglm.editor.terms import (
 from superglm.editor.timeline import Timeline
 from superglm.editor.unseen import UnseenChoice
 from superglm.features._spline_runtime import prepare_eval_points
+from superglm.features.missing import numbers_of
 from superglm.features.piecewise import Piecewise
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
 from superglm.features.spline import _SplineBase
@@ -961,7 +962,9 @@ class EditorSession:
                 # holds flat or continues its end slopes past the knot vector.
                 term.metadata["extrapolation"] = model._specs[name].extrapolation
             term.weights = (
-                term_weights_from_data(train_X, train_data.sample_weight, name, term)
+                term_weights_from_data(
+                    train_X, train_data.sample_weight, name, term, model._specs[name]
+                )
                 if train_data is not None
                 else term_weights_from_fit(model, name, term)
             )
@@ -1791,6 +1794,8 @@ class EditorSession:
         offset = np.zeros(n, dtype=np.float64)
         for name in names:
             values, spec = frame.column_array(name), self.model._specs[name]
+            if self.terms[name].levels is None:
+                values = numbers_of(spec, values)
             if isinstance(spec, _SplineBase):
                 # Enforce extrapolation="error" as predict() does; the return value is
                 # discarded, so "extend" still holds the end values here.

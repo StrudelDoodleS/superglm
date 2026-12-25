@@ -15,6 +15,7 @@ from superglm._frame import as_eager_frame
 from superglm.editor._types import EditableTerm
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.features._spline_runtime import on_axis
+from superglm.features.missing import numbers_of
 from superglm.features.ordered_categorical import _declared_matcher
 from superglm.model import fit_method
 
@@ -89,7 +90,7 @@ def term_weights_from_fit(model, name: str, term: EditableTerm) -> NDArray:
     # retained, fall back to equal weights so the editor remains usable.
     X_ref = getattr(model, "_fit_X_ref", None)
     fit_weights = getattr(model, "_fit_weights", None)
-    return term_weights_from_data(X_ref, fit_weights, name, term)
+    return term_weights_from_data(X_ref, fit_weights, name, term, model._specs[name])
 
 
 def _drawn_at(term: EditableTerm, values) -> NDArray:
@@ -100,8 +101,14 @@ def _drawn_at(term: EditableTerm, values) -> NDArray:
     return np.asarray(values, dtype=np.float64)
 
 
-def term_weights_from_data(X_ref, sample_weight, name: str, term: EditableTerm) -> NDArray:
-    """Compute editable-term exposure weights from row-level feature data."""
+def term_weights_from_data(
+    X_ref, sample_weight, name: str, term: EditableTerm, spec=None
+) -> NDArray:
+    """Compute editable-term exposure weights from row-level feature data.
+
+    When ``spec`` is given, date columns are read on that fitted term's axis; when ``None``,
+    dates are read as raw column counts.
+    """
     fallback = np.ones(term.size, dtype=np.float64)
     if X_ref is None:
         return fallback
@@ -127,7 +134,7 @@ def term_weights_from_data(X_ref, sample_weight, name: str, term: EditableTerm) 
         return np.array([float(np.sum(weights))], dtype=np.float64)
 
     try:
-        raw_x = _drawn_at(term, values)
+        raw_x = _drawn_at(term, numbers_of(spec, values))
     except (TypeError, ValueError):
         return fallback
     if raw_x.size != weights.size:

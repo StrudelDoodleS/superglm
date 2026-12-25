@@ -40,7 +40,7 @@ from superglm.distributional.prediction_design import DesignReader, DesignRows, 
 from superglm.distributional.predictor import designs_of
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.factor_smooth import FactorSmooth
-from superglm.features.missing import blanks_pass, naming_blanks, warn_blanks
+from superglm.features.missing import blanks_pass, check_numbers, naming_blanks, warn_blanks
 from superglm.features.random_effect import RandomEffect
 from superglm.inference import undetermined
 from superglm.inference._ordered_reference import ordered_reference_beta_contrast
@@ -718,6 +718,7 @@ def _glm_rows(
     frame.require_columns(needed)
     with naming_blanks(frame, designs):
         validate_x_columns(frame, needed, terms)
+        check_numbers(frame, designs)
     added = validate_prediction_offset(offset, len(frame), frame=frame)
     if reference is None:
         if reference_offset is not None:
@@ -740,6 +741,7 @@ def _glm_rows(
         try:
             with naming_blanks(beside, designs):
                 validate_x_columns(beside, needed, terms)
+                check_numbers(beside, designs)
         except ValueError as refused:
             raise ValueError(f"Invalid reference: {refused}") from refused
         if its_offset is None:

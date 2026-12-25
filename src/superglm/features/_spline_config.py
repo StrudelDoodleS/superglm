@@ -14,6 +14,7 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from superglm._row_arrays import as_numbers, typed_end
 from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_knots import QUANTILE_STRATEGIES
 from superglm.features._spline_ranges import PolynomialRange
@@ -543,7 +544,7 @@ def configure_knots(
         spec._explicit_knots = None
         spec._named_knots = named
     elif knots is not None:
-        explicit_knots = np.asarray(knots, dtype=np.float64).ravel()
+        explicit_knots = as_numbers(knots).ravel()
         if explicit_knots.ndim != 1 or len(explicit_knots) < 1:
             raise ValueError("knots must be a non-empty 1D array")
         if not np.all(np.diff(explicit_knots) > 0):
@@ -574,7 +575,7 @@ def _coerce_boundary(
     if boundary is None:
         return None
 
-    lo_bound, hi_bound = float(boundary[0]), float(boundary[1])
+    lo_bound, hi_bound = typed_end(boundary[0]), typed_end(boundary[1])
     if lo_bound >= hi_bound:
         raise ValueError(f"boundary must satisfy lo < hi, got boundary=({lo_bound}, {hi_bound})")
     if explicit_knots is not None:

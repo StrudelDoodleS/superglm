@@ -53,7 +53,6 @@ from superglm.distributional.prediction_design import (
     _score_feature,
     _score_interaction,
     _term_indices,
-    check_numbers,
     group_level_values,
     interaction_parent_columns,
     label_columns,
@@ -108,7 +107,14 @@ from superglm.distributional.weights import (
 )
 from superglm.features._change_point_rows import change_points_of, check_combinations
 from superglm.features.change_point import Placements
-from superglm.features.missing import naming_blanks, record_claims, warn_blanks, warn_no_level
+from superglm.features.missing import (
+    check_numbers,
+    mark_dates,
+    naming_blanks,
+    record_claims,
+    warn_blanks,
+    warn_no_level,
+)
 from superglm.features.points import finds_points, note_stretches, support, to_find
 
 
@@ -1316,8 +1322,9 @@ def _fit_once(
                 curves_read = curve_scan(family, bound_rows, links, *curves_read)
         separation_boundaries = None if separation_policy == "ignore" else response_ends
         read = [(t.features, t.interaction_specs.values(), t.name) for t in templates]
+        mark_dates(retained_frame, read)
         with naming_blanks(retained_frame, read):
-            check_numbers(retained_frame, ((t.features, t.interaction_specs) for t in templates))
+            check_numbers(retained_frame, read)
             compiled = compile_predictors(
                 retained_frame,
                 resolved_weights,

@@ -1381,6 +1381,56 @@ Without a fit-time rule or exact rating bands, `boundary=` does not affect
 fitting or prediction. For a numeric slope that varies smoothly along a curve,
 see [A yearly trend that varies along a curve](specify-interactions.md#a-yearly-trend-that-varies-along-a-curve).
 
+## Date columns
+
+Date and duration columns can be passed to numeric terms (`Spline`, `s()`,
+`Numeric`, `Polynomial`, `Piecewise`, or `FactorSmooth`) in both `SuperGLM` and
+`SuperLSS`, provided the column is named explicitly in `terms=` or `features=`:
+
+- **Explicit declaration only:** feature auto-detection refuses date columns.
+  Closed seasonal terms (`period=`) also refuse date columns; extract a numeric
+  cycle position such as `.dt.month` instead.
+- **Seconds since 1970-01-01:** every date is read as seconds since
+  `1970-01-01`, and every duration (`timedelta`) is read in seconds. Pandas and
+  NumPy `s`, `ms`, `us`, and `ns` dtypes, Python `date` and `datetime` objects,
+  pandas `Timestamp` objects, Arrow days/`us`/`ns`, and Polars `Date`/`ms`/`us`/`ns`
+  all give the same fit and predictions. Timezone-aware dates are refused;
+  convert and drop the time zone first, for example with
+  `.dt.tz_convert("UTC").dt.tz_localize(None)`.
+- **Blank dates:** `NaT` and `None` are refused by column name with the blank
+  row count unless the term sets `missing="level"` or `missing="average"` (or
+  the blanks are filled; `FactorSmooth` refuses blanks); see
+  [Rate policies with a blank value](rate-blank-values.md).
+- **Axes and outputs:** rating tables, plots, `term_inference()`,
+  `relativities()`, `summary()`, the browser editor, and `to_python()` all show
+  seconds rather than formatted dates. A `Numeric` slope is per second:
+  multiply the log-scale coefficient by `86400`, or raise the per-second
+  relativity to the power `86400`, for a change per day.
+- **Explicit knots and boundaries:** `knots=`, `boundary=`, `Piecewise` breaks,
+  `lower=`, and `upper=` accept dates as well as seconds. Plain numbers past
+  the year 9999 (such as raw `ms`, `us`, or `ns` counts) are refused.
+- **Shape rules and feature points:** rule endpoints (`.below()`, `.above()`,
+  `.within()`), anchors, jumps, kinks, and change points take seconds only,
+  such as `pd.Timestamp("2024-01-01").timestamp()`.
+- **Plain numbers at prediction:** numeric arrays passed at prediction to a
+  date-fitted term are read as seconds; values past the year 9999 are refused
+  by column name as counts of another unit.
+- **Models saved by 0.45.0 or earlier:** older saves keep the raw-count axis
+  of the unit they were fitted on. A default `SuperGLM` (which retains its
+  training frame) recovers that unit on load and converts predictions from any
+  supported date format. A `SuperGLM(retain_fit_state=False)` or a `SuperLSS`
+  has no record of the unit: predictions read the column's own raw counts with
+  a warning naming the column, and unitless `date` objects or whole-day columns
+  are refused; refit the model to record the date unit.
+
+```python
+import pandas as pd
+import superglm as sg
+
+start = sg.s("start", knots=pd.to_datetime(["2022-01-01", "2024-01-01"]))
+model = sg.SuperGLM(family="poisson", terms=[start, sg.cat("Area")])
+```
+
 ## Interactions
 
 Interactions are declared separately via `interactions=[(...)]`, and the type

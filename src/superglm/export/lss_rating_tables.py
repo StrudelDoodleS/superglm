@@ -67,7 +67,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     interaction_cells,
 )
-from superglm.features.missing import labelled, valued
+from superglm.features.missing import labelled, numbers_of, valued
 from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
@@ -333,7 +333,7 @@ def _parameter_table(
                     f"its spline {name!r} continues past its last knot, and a table clips there; "
                     "refit it with extrapolation='clip' to export."
                 )
-            values = on_table(spec, frame.column_array(column, dtype=np.float64))
+            values = on_table(spec, numbers_of(spec, frame.column_array(column)))
             rows = valued(spec, values)
             main_effects.append(
                 _continuous_ppform_block(curves, name, "native", weights[rows], values[rows])

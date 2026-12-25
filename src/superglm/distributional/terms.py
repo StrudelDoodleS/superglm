@@ -124,6 +124,7 @@ from superglm.distributional.prediction_design import (
     build_predictor_design,
     map_blocks,
 )
+from superglm.distributional.predictor import on_fitted_axis
 from superglm.features._interaction_rules import rules_outcome
 from superglm.features._spline_runtime import circle, closes
 from superglm.features._stretch import stretch_texts
@@ -141,8 +142,7 @@ from superglm.features.factor_smooth import (
     population_curve_terms,
 )
 from superglm.features.interaction import SplineNumeric, declared_group_names
-from superglm.features.missing import BLOCK, LEVEL
-from superglm.features.numeric import _numeric_values
+from superglm.features.missing import BLOCK, LEVEL, numbers_of
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
 from superglm.features.random_effect import RandomEffect
@@ -761,9 +761,14 @@ def _column_levels(fitted: Any, frame: EagerFrame, name: Hashable) -> list[Any] 
     return list(pd.factorize(frame.column_array(name), sort=True)[1])
 
 
-def _numeric_range(frame: EagerFrame, name: Hashable, n_points: int) -> NDArray[np.float64]:
-    """Return ``n_points`` points spanning a numeric column's range, missing values ignored."""
-    values = frame.column_array(name, dtype=np.float64)
+def _numeric_range(
+    frame: EagerFrame, name: Hashable, n_points: int, spec: Any = None
+) -> NDArray[np.float64]:
+    """Return ``n_points`` evenly spaced points spanning ``name``'s non-missing range.
+
+    Date columns are converted onto ``spec``'s fitted date axis.
+    """
+    values = numbers_of(spec, frame.column_array(name))
     return np.linspace(float(np.nanmin(values)), float(np.nanmax(values)), n_points)
 
 
@@ -812,7 +817,7 @@ def _reference_value(fitted: Any, frame: EagerFrame, name: Hashable) -> Any:
         present = values[~pd.isna(values)]
         if present.size == 0:
             raise ValueError(empty)
-        numeric = _numeric_values(present)
+        numeric = on_fitted_axis(fitted.compiled_predictors, name, present)
         if np.all(np.isnan(numeric)):
             raise ValueError(empty)
         return float(np.nanmedian(numeric))
@@ -854,7 +859,7 @@ def _term_grid(
     """Return the sweep grid for a non-level main effect, including its declared points."""
     # Draw a closed curve over one turn regardless of how many turns the data span.
     drawn = (
-        _numeric_range(frame, column, n_points)
+        _numeric_range(frame, column, n_points, spec)
         if getattr(spec, "period", None) is None
         else np.linspace(*circle(spec), n_points)
     )

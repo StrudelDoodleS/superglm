@@ -304,10 +304,13 @@ def test_the_workbooks_summary_says_which_rows_are_a_free_level():
     assert not any("free" in row.kind for row in payload.summary.terms)
 
 
-@pytest.mark.parametrize(("kind", "lss"), [("polynomial", False), ("line", False), ("slope", True)])
-def test_dates_with_blanks_are_priced_and_reported_as_their_seconds(kind, lss):
+@pytest.mark.parametrize(
+    ("kind", "lss", "unit"),
+    [("polynomial", False, "s"), ("line", False, "us"), ("slope", True, "ns")],
+)
+def test_dates_with_blanks_are_priced_and_reported_as_their_seconds(kind, lss, unit):
     X, y, _ = book(600)
-    dates = pd.to_datetime(X.age, unit="s").dt.as_unit("s")
+    dates = pd.to_datetime(X.age, unit="s").dt.as_unit(unit)
     found = []
     for data in (X, X.assign(age=dates)):
         terms = NUMBER[kind](missing="level"), sg.cat("area")

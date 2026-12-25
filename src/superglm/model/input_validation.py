@@ -21,7 +21,7 @@ from superglm.distributions import (
     Poisson,
     validate_response,
 )
-from superglm.features.missing import check_values, numbers_of, takes_blanks
+from superglm.features.missing import check_values, numbers_of, refuse_counts, takes_blanks
 from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
 
 
@@ -313,9 +313,9 @@ def validate_x_columns(
     """Validate configured model columns before feature construction or scoring.
 
     With ``numbers=True``, columns are validated as numeric inputs so string
-    spellings such as ``"inf"`` and ``"nan"`` are rejected while non-numeric
-    strings are left to the consuming term to reject. ``terms`` maps each
-    column to its feature spec; ``NaN`` is accepted on columns whose term opts in.
+    spellings such as ``"inf"`` and ``"nan"`` and non-numeric text are rejected
+    with the column name. ``terms`` maps each column to its feature spec; ``NaN``
+    is accepted on columns whose term opts in.
     """
     for name in tuple(dict.fromkeys(columns)):
         if not numbers and frame.arrow_strings(name) is not None:
@@ -351,7 +351,12 @@ def validate_x_columns(
                 numeric = numbers_of(spec, values)
             except (TypeError, ValueError, OverflowError) as exc:
                 if not numeric_column:
-                    continue
+                    said = (
+                        f"X column {name!r} must contain only values convertible to numbers: {exc}"
+                    )
+                    if inferred_dtype == "string" and getattr(spec, "period", None) is None:
+                        said += f"; for text labels use cat({name!r}) or Categorical()"
+                    raise ValueError(said) from exc
                 raise ValueError(
                     f"X column {name!r} must contain only real numeric values"
                 ) from exc
@@ -362,6 +367,10 @@ def validate_x_columns(
                     f"X column {name!r} must contain only finite values; "
                     "non-finite or missing values are not allowed"
                 )
+            if numeric_column:
+                refuse_counts(spec, name, numeric)
+            if spec is not None:
+                frame._finite_columns.add((name, takes_blanks(spec)))
 
 
 def check_offset_index(

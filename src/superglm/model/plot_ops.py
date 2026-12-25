@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from superglm._frame import as_eager_frame
+from superglm._row_arrays import holds_dates
 from superglm.features.interaction import SplineNumeric
+from superglm.features.missing import number_readers, numbers_of
 
 
 class TermsUnset:
@@ -68,6 +70,17 @@ def _locked_selection(model, terms, n_points):
     asked = list(terms)
     chosen = [panel for panel in panels if panel.name in names and panel.name in asked]
     return [term for term in asked if term not in names], chosen
+
+
+def _plotted_rows(model, X):
+    """Return ``X`` as an ``EagerFrame`` with numeric-term date columns converted to each term's axis, or ``None`` if ``X`` is ``None``."""
+    if X is None:
+        return None
+    frame = as_eager_frame(X)
+    for name, spec in number_readers([(model._specs, model._interaction_specs.values())]):
+        if name in frame.columns and holds_dates(frame.column_array(name)):
+            frame._arrays[name] = numbers_of(spec, frame.column_array(name))
+    return frame
 
 
 def resolve_ci(ci):
@@ -187,7 +200,7 @@ def plot(
     if mode == "interaction":
         if engine not in ("matplotlib", "plotly"):
             raise ValueError(f"Unknown engine {engine!r}. Expected 'matplotlib' or 'plotly'.")
-        frame = None if X is None else as_eager_frame(X)
+        frame = _plotted_rows(model, X)
         slope = isinstance(model._interaction_specs[interaction_name], SplineNumeric)
         if slope and interval in ("simultaneous", "both"):
             raise NotImplementedError(
@@ -240,7 +253,7 @@ def plot(
     if engine == "plotly":
         from superglm.plotting.main_effects_plotly import plot_main_effects_plotly
 
-        frame = None if X is None else as_eager_frame(X)
+        frame = _plotted_rows(model, X)
         return plot_main_effects_plotly(
             model,
             [*term_inferences, *locked],
@@ -260,7 +273,7 @@ def plot(
         )
 
     if mode == "single_main":
-        frame = None if X is None else as_eager_frame(X)
+        frame = _plotted_rows(model, X)
         return plot_term(
             term_inferences[0],
             model=model,
@@ -275,7 +288,7 @@ def plot(
             grouped_level_display=grouped_level_display,
         )
 
-    frame = None if X is None else as_eager_frame(X)
+    frame = _plotted_rows(model, X)
     return plot_relativities(
         [*term_inferences, *locked],
         X=frame,
@@ -376,7 +389,7 @@ def plot_data(
             raise ValueError(
                 f"plot_data() supports one interaction at a time. Got {len(names)}: {names}."
             )
-        frame = None if X is None else as_eager_frame(X)
+        frame = _plotted_rows(model, X)
         return build_interaction_plot_data(
             model,
             names[0],
@@ -399,7 +412,7 @@ def plot_data(
         )
         for name in names
     ]
-    frame = None if X is None else as_eager_frame(X)
+    frame = _plotted_rows(model, X)
     payload = build_main_effect_plot_data(
         model,
         term_inferences,

@@ -17,6 +17,7 @@ from superglm.editor.knots import placed_geometry
 from superglm.editor.lss.view import column_of, interaction_users
 from superglm.features._spline_ranges import NARROWEST_GAP, SHAPE_NAMES, PolynomialRange
 from superglm.features._spline_runtime import bin_knots, fit_support, period_of, place_knots
+from superglm.features.missing import numbers_of
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.rebuild import (
     RESHAPE_USED_BY_INTERACTION,
@@ -260,7 +261,7 @@ def _refit_support(model, name: str, spec, X, sample_weight) -> NDArray:
         positive = np.asarray(sample_weight, dtype=np.float64) > 0.0
         column = column[positive]
         weights = np.asarray(sample_weight, dtype=np.float64)[positive]
-    x = np.asarray(column, dtype=np.float64)
+    x = numbers_of(model._specs[name], column)
     if not should_discretize(spec, model._discrete):
         return fit_support(x)
     n_bins = resolve_discrete_n_bins(column_of(model, name), spec, model._n_bins)

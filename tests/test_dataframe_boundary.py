@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 import numpy as np
@@ -17,6 +17,7 @@ from superglm import (
     NegativeBinomial,
     Numeric,
     Poisson,
+    RandomEffect,
     Spline,
     SuperGLM,
     Tweedie,
@@ -188,6 +189,7 @@ def test_dataframe_boundary_extracts_each_polars_column_once_per_compile(monkeyp
     assert calls == Counter({"left": 1, "right": 1})
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("X", "dtype_name"),
     [
@@ -203,14 +205,16 @@ def test_dataframe_boundary_extracts_each_polars_column_once_per_compile(monkeyp
             ),
             "Array",
         ),
-        (pl.DataFrame({"x": [date(2024, 1, day) for day in (1, 2, 3)]}), "Date"),
+        (pl.DataFrame({"x": [time(hour) for hour in (1, 2, 3)]}), "Time"),
+        (pl.DataFrame({"x": [datetime(2024, 1, day, tzinfo=UTC) for day in (1, 2, 3)]}), "UTC"),
     ],
-    ids=["one-field-struct", "two-field-struct", "list", "array", "temporal"],
+    ids=["one-field-struct", "two-field-struct", "list", "array", "time-of-day", "time-zone"],
 )
 def test_dataframe_boundary_rejects_unsupported_polars_dtype_before_fit_state(
     X: pl.DataFrame,
     dtype_name: str,
 ) -> None:
+    """Pins refusal by column name and dtype for Polars types a numeric term cannot read (structs, lists, arrays, times of day, and timezone-aware datetimes)."""
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -222,6 +226,21 @@ def test_dataframe_boundary_rejects_unsupported_polars_dtype_before_fit_state(
 
     assert dtype_name in str(exc_info.value)
     assert model._fit_state is None
+
+
+@pytest.mark.pins_behaviour
+def test_polars_dates_in_a_column_of_labels_are_refused() -> None:
+    """Pins refusal by column name and dtype when Polars dates are passed to a label term at fit or prediction, so they are not silently treated as unseen levels."""
+    X = pl.DataFrame({"x": [date(2024, 1, day) for day in (1, 1, 2, 2, 3, 3)]})
+    texts, y = X.with_columns(pl.col("x").cast(pl.String)), np.array([1.0, 2, 3, 4, 5, 7])
+
+    def fit(rows):
+        model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"x": RandomEffect()})
+        return model.fit_reml(rows, y)
+
+    for call in (lambda: fit(X), lambda: fit(texts).predict(X)):
+        with pytest.raises(ValueError, match="X column 'x' has unsupported dtype.*Date"):
+            call()
 
 
 def test_dataframe_boundary_preserves_explicit_pandas_temporal_numeric_feature() -> None:

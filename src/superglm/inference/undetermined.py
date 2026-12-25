@@ -42,7 +42,7 @@ from superglm.features.interaction import (
     PolynomialCategorical,
     SplineCategorical,
 )
-from superglm.features.missing import LEVEL, averaged_codes, reads_average
+from superglm.features.missing import LEVEL, averaged_codes, numbers_of, reads_average
 from superglm.features.random_effect import RandomEffect
 
 #: Sentinel key for whole-row figures; per-term figures are keyed by term name.
@@ -610,7 +610,8 @@ def _new_levels(found, predictor, name, sides, codes, curve: FactorSmooth | None
     for side, code in zip(sides, codes, strict=True):
         rows = np.ones((len(at), 1))
         if curve is not None:
-            rows = curve.marginal_basis(side.values(curve.variable, at).astype(np.float64))
+            x = numbers_of(curve, side.column(curve.variable))
+            rows = curve.marginal_basis(np.broadcast_to(x, found.n)[at])
         loadings.append(rows * np.broadcast_to(code < 0, found.n)[at, None])
     if len(sides) == 2:
         both = np.all([np.broadcast_to(code < 0, found.n)[at] for code in codes], axis=0)

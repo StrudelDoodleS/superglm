@@ -725,12 +725,12 @@ def rebased_spline(
 
 
 def _carry_marks(source: _SplineBase, spline: _SplineBase) -> None:
-    """Mark ``spline`` with the editor's marks ``source`` carries, and its jumps and kinks.
+    """Copy editor marks, jumps, kinks, and recorded date unit from ``source`` onto ``spline``.
 
-    A P-spline rebuilt from one fitted on SCOP keeps that mark, so its build
-    warns that the constraint now fits on the QP.
+    Preserves ``_dates_in`` so ``spline`` keeps the unit its knots are expressed in, and keeps
+    the SCOP mark on rebuilt P-splines so the next build warns that the constraint fits on QP.
     """
-    for mark in EDITOR_MARKS:
+    for mark in (*EDITOR_MARKS, "_dates_in"):
         if getattr(source, mark, False):
             setattr(spline, mark, getattr(source, mark))
     spline._points = source._points

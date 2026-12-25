@@ -14,9 +14,11 @@ from numpy.polynomial.chebyshev import chebpts1, chebval, chebvander
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import linprog
 
+from superglm._row_arrays import PER_SECOND, as_numbers
 from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_runtime import on_axis, period_of
 from superglm.features.constraint import _fmt, rules_of
+from superglm.features.missing import refuse_counts
 from superglm.features.numeric import NumberScale, number_scale
 from superglm.features.points import points_of
 from superglm.links import _is_shifted_log_link
@@ -148,7 +150,8 @@ def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
         for name, spec in {**specs, **interactions}.items() if _is_shifted_log_link(link) else ():
             own = np.concatenate([beta[g.sl] for g in groups if g.feature_name == name])
             if isinstance(spec, _SplineBase):
-                curves[parameter, name] = _spline_curve(spec, partial(spec.score, beta=own))
+                curve = _spline_curve(spec, partial(spec.score, beta=own))
+                curves[parameter, name] = _in_seconds(curve, spec)
             elif isinstance(spec, Categorical | OrderedCategorical):
                 levels[parameter, name] = _level_logs(spec, own)
             elif name in interactions:
@@ -172,7 +175,8 @@ def _parts(ispec: Any, specs: Mapping[Hashable, Any], beta: NDArray) -> tuple[An
         spec = specs[column]
         if spec._term_kind == "ordered":
             return dict(zip(_levels(spec), level_rows(spec, spline, read), strict=True))
-        return _spline_curve(spline, read, np.clip(np.ravel(held), *spline.fitted_boundary))
+        curve = _spline_curve(spline, read, np.clip(np.ravel(held), *spline.fitted_boundary))
+        return _in_seconds(curve, spec)
 
     if isinstance(ispec, kinds.CategoricalInteraction):
         read = ispec.reconstruct(beta)
@@ -251,6 +255,11 @@ def _spline_curve(
     return replace(curve, period=spec.period)
 
 
+def _in_seconds(curve: GivenCurve, spec: Any) -> GivenCurve:
+    """Rescale ``curve``'s axis endpoints from ``spec``'s recorded date unit to seconds."""
+    return replace(curve, ends=curve.ends / PER_SECOND[getattr(spec, "_dates_in", "s")])
+
+
 def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
     """The log relativities a fitted term gives its levels, less those its rows did not determine."""
     from superglm.model.separated_levels import separated_labels
@@ -284,11 +293,12 @@ def _from_table(table: pd.Series) -> Given:
         )
     logs, curves = np.log(table.to_numpy()), {}
     if bands:
-        at = index.left[1:]
+        left, right = as_numbers(index.left), as_numbers(index.right)
+        at = left[1:]
         steps = GivenCurve.read(
             lambda x: logs[np.searchsorted(at, x)], at, 0, True, index.closed == "right"
         )
-        curves[None] = replace(steps, span=(index[0].left, index[-1].right))
+        curves[None] = replace(steps, span=(left[0], right[-1]))
     elif pd.api.types.is_numeric_dtype(index):
         curves[None] = GivenCurve.read(lambda x: np.interp(x, index, logs), index, 1)
     return Given("table", curves, {None: dict(zip(index, logs, strict=True))}, {})
@@ -376,6 +386,10 @@ def read_given(
             f"{cap.describe()} has no {found} for this term on the {parameter}. Give against= a model that has, "
             f"on a log link, or a table of relativities by {by}"
         )
+    if isinstance(spec._given, GivenCurve):
+        table = cap.against.label == "table"
+        remedy = "the table's values in seconds" if table else "a refitted comparator model"
+        refuse_counts(spec, name, spec._given.cuts, f"pass {remedy}")
     crossed = [
         (other, parts[name], part)
         for (owner, _), parts in cap.against.crossed.items()

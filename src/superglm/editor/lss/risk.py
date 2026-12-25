@@ -41,6 +41,7 @@ from numpy.typing import NDArray
 from superglm._frame import as_eager_frame
 from superglm.distributional.family import AtomFamily
 from superglm.distributional.prediction_design import _required_columns
+from superglm.distributional.predictor import on_fitted_axis
 from superglm.distributional.terms import _held_as_number
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import _native_levels
@@ -67,7 +68,6 @@ from superglm.editor.lss.panel import (
     tabulate,
 )
 from superglm.editor.lss.view import LSSModelView, lss_key
-from superglm.features.numeric import _numeric_values
 
 MAX_RISKS = 8
 # A refusal names this many of a column's levels.
@@ -95,7 +95,8 @@ def _scan(view: LSSModelView, column: str) -> tuple:
         frame = as_eager_frame(view.X_train)
         values = frame.column_array(column)
         if _takes_numbers(view, frame, column):
-            numbers = _numeric_values(values[~pd.isna(values)])
+            present = values[~pd.isna(values)]
+            numbers = on_fitted_axis(view._fitted.compiled_predictors, column, present)
             view._column_scans[column] = (float(np.nanmin(numbers)), float(np.nanmax(numbers)))
         else:
             seen = {str(v): v for v in pd.unique(values) if pd.notna(v)}
@@ -366,8 +367,11 @@ def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
         )
     elif not complete[index]:
         raise EditorValueError(f"Row {index} has a missing value; choose another row.")
+    terms, at = view._fitted.compiled_predictors, slice(index, index + 1)
     values = {
-        column: float(array[index]) if _takes_numbers(view, frame, column) else str(array[index])
+        column: float(on_fitted_axis(terms, column, array[at])[0])
+        if _takes_numbers(view, frame, column)
+        else str(array[index])
         for column, array in arrays.items()
     }
     return {"values": values, "index": index}
