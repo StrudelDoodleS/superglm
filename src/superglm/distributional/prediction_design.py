@@ -611,8 +611,8 @@ def label_columns(
     file. The column is read through the spec's own checks, so it raises and warns as a
     whole-frame ``score`` does (``quiet`` drops the unseen-level warning, for a caller whose
     whole-frame prediction gives it); the rows of a block are then a slice of it. Keyed by
-    ``(predictor, term)``; a term that groups levels, or routes unseen ones to a group, is not
-    here and is read from its labels. The frame keeps what it coded: a second call over it, the
+    ``(predictor, term)``; a grouped categorical term is coded by its groups and includes
+    its grouping map in the cache key. The frame keeps what it coded: a second call over it, the
     standard errors after the point predictions, reads the columns back, and a quiet entry
     never stands in for a call that is to warn. The key holds each level's type beside its value:
     ``False == 0``, yet pandas matches a bool only against bool levels, so equal universes of
@@ -623,11 +623,8 @@ def label_columns(
     for predictor in predictors:
         for name in predictor.compiled.feature_order:
             spec = predictor.compiled.specs[name]
-            if (
-                type(spec) is Categorical
-                and spec._grouping is None
-                and spec.unseen in ("error", "base")
-            ):
+            if type(spec) is Categorical:
+                grouping = spec._grouping
                 key: tuple = (
                     name,
                     "label",
@@ -635,6 +632,7 @@ def label_columns(
                     tuple(spec._levels),
                     tuple(map(type, spec._levels)),
                     tuple(spec._non_base),
+                    None if grouping is None else tuple(grouping.original_to_group.items()),
                 )
             elif type(spec) is RandomEffect:
                 key = (

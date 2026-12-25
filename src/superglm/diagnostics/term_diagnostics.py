@@ -97,7 +97,7 @@ def term_importance(
     )
 
     def _diag_lambda(g_name):
-        return _resolve_group_lambda(g_name, reml_lam, lambda2)
+        return _resolve_group_lambda(g_name, reml_lam, lambda2, group_edf)
 
     rows = []
     for g in model._groups:

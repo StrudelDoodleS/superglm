@@ -1,6 +1,7 @@
 """Tests for the sklearn-compatible SuperGLMRegressor wrapper."""
 
 import pickle
+import warnings
 
 import narwhals.stable.v2 as nw
 import numpy as np
@@ -40,6 +41,17 @@ class TestFitPredict:
         preds = model.predict(X)
         assert preds.shape == (len(X),)
         assert np.all(preds > 0)
+
+    @pytest.mark.parametrize("estimator_type", [SuperGLMRegressor, SuperGLMClassifier])
+    def test_spline_features_warn_of_no_option_the_caller_did_not_type(
+        self, sample_data, estimator_type
+    ):
+        """Passing ``spline_features=`` to scikit-learn wrappers emits no ``splines=`` warning."""
+        X, y, _ = sample_data
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            model = estimator_type(spline_features=["age"]).fit(X, np.minimum(y, 1.0))
+        assert model._model._splines == ["age"]
 
     def test_sklearn_attributes(self, sample_data):
         X, y, sample_weight = sample_data

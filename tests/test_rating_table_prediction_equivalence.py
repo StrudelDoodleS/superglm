@@ -2653,6 +2653,49 @@ def test_the_spline_categorical_table_reproduces_predict_at_the_bin_representati
     assert np.max(np.abs(without / model.predict(rows) - 1.0)) > 0.1
 
 
+def test_more_bands_and_bin_counts_read_the_rows_no_more_often(monkeypatch):
+    """Rating-table exports score each curve twice whatever the number of impact bin counts.
+
+    If this fails, exporting with multiple ``impact_bins`` re-scores curves for each bin
+    count or computes wrong rating-band mean relativities.
+    """
+    from superglm.model import base
+
+    model, X, y, sample_weight = _spline_categorical_fit()
+    scored, averaged = [], []
+
+    def counted(function, calls):
+        def call(*args, **kwargs):
+            calls.append(len(args[1]) if len(args) > 1 else 0)
+            return function(*args, **kwargs)
+
+        return call
+
+    def export(*impact_bins):
+        scored.clear()
+        payload = build_rating_table_payload(
+            model, X, y, sample_weight=sample_weight, impact_bins=impact_bins
+        )
+        return payload, scored.count(len(X))
+
+    with monkeypatch.context() as patch:
+        for name in ("_score_feature", "_score_interaction"):
+            patch.setattr(base, name, counted(getattr(base, name), scored))
+        patch.setattr(np, "average", counted(np.average, averaged))
+        payload, times = export(20)
+        assert export(20, 50, 100, 200, 250)[1] == times
+        assert len(averaged) < 20
+
+    main = next(block for block in payload.main_effects if block.name == "age")
+    age, edges = X["age"].to_numpy(), _printed_edges(main)
+    band = np.clip(np.digitize(age, edges), 1, len(edges) - 1) - 1
+    beta = np.concatenate([model.result.beta[g.sl] for g in model._groups if g.name == "age"])
+    mass = _geometry_weight(model, sample_weight)
+    curve = base._score_feature(model._specs["age"], age, beta)
+    mean = np.bincount(band, weights=mass * curve) / np.bincount(band, weights=mass)
+    np.testing.assert_allclose(np.log(main.table["Relativity"]), mean, rtol=0, atol=1e-12)
+
+
 def test_the_spline_categorical_ratio_to_the_base_level_is_exact_under_binned_mains():
     """With a binned ``age`` the product is approximate, but a level-to-base ratio is not.
 

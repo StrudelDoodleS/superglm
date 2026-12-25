@@ -155,6 +155,51 @@ def test_what_no_curve_meets_is_refused_and_says_by_how_much():
         _ordered(C.cap(0.9, 1.1, against=old), base="C", data=(X[kept], y[kept]))
 
 
+def test_a_cap_other_knots_cannot_meet_is_met_on_last_years():
+    """Refusing a narrow cap on different knots advises matching knots and boundary.
+
+    If this fails, a curve with fewer knots than the comparator omits the knot-matching
+    advice or still misses the cap when given the comparator's ``knot_summary()`` knots.
+    """
+    old, (X, y) = _last_year(), _this_year()
+
+    def fit(**knots):
+        term = sg.s("age", constraint=C.cap(0.999, 1.001, against=old), **knots)
+        return sg.SuperGLM(family="poisson", terms=[term]).fit(X, y)
+
+    with pytest.raises(ValueError, match="nothing meets cap.* same knots= and boundary= in both"):
+        fit(k=6)
+    own = old.knot_summary()["age"]
+    model = fit(knots=own["interior_knots"], boundary=own["boundary"])
+    _inside(_over(model, old.predict, X), 0.999, 1.001)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("what", ["a factor", "another rule"])
+def test_the_knots_are_not_blamed_where_they_cannot_help(what):
+    """Unmeetable caps on a factor or a combined rule do not blame knots, which cannot help."""
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame(
+        {
+            "region": rng.choice(["North", "South", "West"], 6000),
+            "age": rng.integers(18, 80, 6000).astype(float),
+        }
+    )
+    move = X["region"].map({"North": 0.0, "South": 0.5, "West": -0.3}) + 0.4 * np.sin(X["age"] / 9)
+    y = rng.poisson(np.exp(move - 1.0)).astype(float)
+    knots = {"knots": np.linspace(24, 74, 6), "boundary": (18.0, 79.0)}
+    region, age = sg.cat("region", base="North"), sg.s("age", **knots)
+    cap = C.cap(0.95, 1.05, against=sg.SuperGLM(family="poisson", terms=[region, age]).fit(X, y))
+    if what == "a factor":
+        rest = sg.collapse_levels(X["region"], groups={"rest": ["South", "West"]})
+        region = sg.cat("region", base="North", grouping=rest, constraint=cap)
+    else:
+        age = sg.s("age", **knots, constraint=C.increasing & cap)
+    with pytest.raises(ValueError, match="nothing meets") as refusal:
+        sg.SuperGLM(family="poisson", terms=[region, age]).fit(X, y)
+    assert "knots=" not in str(refusal.value)
+
+
 # --- in every slice -----------------------------------------------------------------------------
 
 AT = {"age": np.linspace(17, 90, 147), "power": np.linspace(1, 5, 21)}

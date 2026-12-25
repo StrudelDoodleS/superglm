@@ -178,7 +178,7 @@ FRAME = np.zeros((N, 1))
         (
             {"groups": [1, 2, None, 1, 2, np.nan]},
             ValueError,
-            "2 missing labels, the first at row 2",
+            "2 missing labels, the first at row 2; .*a label of its own",
         ),
         ({"cv": KFold(2), "groups": np.arange(N + 1)}, ValueError, "one label per row"),
         ({"neighbours": [[]] * (N - 1)}, ValueError, "has 5 entries for 6 rows"),

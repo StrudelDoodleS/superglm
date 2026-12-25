@@ -25,6 +25,7 @@ from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional import GaussianLS, Predictor
 from superglm.distributional import posterior as posterior_module
 from superglm.distributional import prediction_design as design_module
+from superglm.distributional import terms as terms_module
 from superglm.distributional.posterior import (
     link_standard_errors,
     posterior_covariance,
@@ -38,6 +39,7 @@ from superglm.distributional.prediction_design import (
     map_design_blocks,
 )
 from superglm.distributional.solver import chunks
+from superglm.distributional.terms import summary_table
 from superglm.features import (
     Categorical,
     FactorSmooth,
@@ -63,6 +65,7 @@ from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import CubicRegressionSpline
 from superglm.solvers._structured.arrow import Arrow, ArrowInverse, kept
+from superglm.stats.wood_pvalue import term_test_basis, wood_test_smooth
 from tests._prediction_reference import errors_of
 from tests.bound_predictor_fixtures import model_from_templates
 
@@ -88,6 +91,12 @@ def _frame(n: int, seed: int, *, wide: bool = False) -> tuple[pd.DataFrame, np.n
     )
     mean = 0.5 * np.sin(2 * frame.x) + 0.3 * frame.z + 0.2 * (frame.g == "a") + 0.1 * frame.p**2
     return frame, (mean + np.exp(-1 + 0.3 * frame.x) * rng.standard_normal(n)).to_numpy()
+
+
+def _grouped(**groups: str) -> sg.LevelGrouping:
+    """Return a ``LevelGrouping`` for ``r0`` to ``r8`` with each group given by its digits."""
+    members = {name: [f"r{digit}" for digit in digits] for name, digits in groups.items()}
+    return sg.collapse_levels([f"r{digit}" for digit in range(9)], groups=members)
 
 
 def _terms() -> dict[str, tuple[dict, dict]]:
@@ -144,6 +153,14 @@ def _terms() -> dict[str, tuple[dict, dict]]:
         "fs": (
             {"x": Spline("cr", k=6)},
             {"x:g:fs": FactorSmooth("x", group="g", basis="fs", k=5)},
+        ),
+        "grouped levels": (
+            {
+                "x": Spline("cr", k=6),
+                "g": Categorical(base="a"),
+                "r": Categorical(grouping=_grouped(low="012", mid="34"), base="low", unseen="mid"),
+            },
+            {},
         ),
     }
 
@@ -334,7 +351,9 @@ def test_a_frame_is_priced_in_blocks_and_each_term_is_read_once_per_block(monkey
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
-@pytest.mark.parametrize("case", ["spline cat re tensor", "spline by level", "level pairs", "sz"])
+@pytest.mark.parametrize(
+    "case", ["spline cat re tensor", "spline by level", "level pairs", "sz", "grouped levels"]
+)
 def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch):
     """A term read by each row's level, not by its columns, beside every kind that shares a factor with it.
 
@@ -380,6 +399,107 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
     known = slice(10 if between else 0, None)
     expected = (location + offsets["location"])[:, known]
     np.testing.assert_allclose(drawn[:, known, 0], expected, atol=1e-11)
+
+
+@pytest.mark.parametrize("case", [case for case, (_, pairs) in _terms().items() if pairs])
+def test_a_summary_reads_the_training_rows_once_and_a_block_at_a_time(case, monkeypatch):
+    """Interaction summary tests match Wood's test on the full design while streaming rows once.
+
+    If this fails, SuperLSS interaction summaries either report wrong test statistics and
+    p-values, materialise the full training matrix, or re-read rows per interaction.
+    """
+    model = _fit(case, discrete=True)
+    fitted, (frame, _) = model._require_fitted(), _frame(500, 1)
+    whole = _dense(model, frame)[0][0]
+    laid, original = [], design_module._predictor_rows
+    monkeypatch.setattr(terms_module, "DESIGN_BLOCK_ROWS", 128)
+    monkeypatch.setattr(terms_module, "_reference_value", None)
+    monkeypatch.setattr(
+        design_module, "_predictor_rows", lambda *read: (laid.append(read[-1]), original(*read))[1]
+    )
+    table = summary_table(fitted, frame).set_index(["parameter", "term"])
+    assert [rows.stop - rows.start for rows in laid] == [128, 128, 128, 116]
+
+    compiled, inference = fitted.compiled_predictors[0].compiled, fitted.inference
+    influence, covariance = np.asarray(inference.influence), np.asarray(inference.covariance)
+    for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
+        if group.feature_name not in compiled.interaction_specs:
+            continue
+        at = fitted.layout.term_slices[f"location:{group.name}"]
+        statistic, p_value, _ = wood_test_smooth(
+            np.asarray(fitted.coefficients)[at],
+            whole[:, at],
+            covariance[at, at],
+            2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at]),
+            term_basis=term_test_basis(group, matrix),
+        )
+        row = table.loc["location", group.name]
+        np.testing.assert_allclose(row["statistic"], statistic, rtol=1e-9)
+        np.testing.assert_allclose(row["p_value"], p_value, rtol=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_a_summary_read_on_no_rows_answers():
+    """Pin that ``summary(X_train=)`` on a zero-row frame answers for a factor-and-interaction model.
+
+    If this fails, summarising a model with only categoricals and their interaction on an
+    empty frame errors instead of reporting statistic 0 and p-value 1 for the interaction.
+    """
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"g": rng.choice(list("ABC"), 600), "h": rng.choice(["u", "v"], 600)})
+    family = sg.GammaLS()
+    g, h = sg.cat("g"), sg.cat("h")
+    model = SuperLSS(family, family.mean(g, h, sg.interaction(g, h)), family.scale())
+    model.fit(X, rng.gamma(3.0, 1.0, 600))
+    row = model.summary(X_train=X.iloc[:0]).set_index("term").loc["g:h"]
+    assert row["statistic"] == 0 and row["p_value"] == 1
+
+
+@pytest.mark.pins_behaviour
+def test_a_main_effects_statistic_is_read_on_its_whole_grid():
+    """Main-effect summary tests match Wood's test over the full 200-point grid and declared points.
+
+    If this fails, a continuous main effect's summary statistic or p-value is evaluated on
+    the wrong grid or misses declared jump points.
+    """
+    rng = np.random.default_rng(3)
+    age, bonus = rng.integers(18, 80, 3000).astype(float), rng.normal(size=3000)
+    X = pd.DataFrame({"age": age, "bonus": bonus})
+    y = rng.gamma(4.0, np.exp(0.3 * (age < 25) + 0.2 * np.sin(age / 9)) / 4.0)
+    family = sg.GammaLS()
+    mean = family.mean(sg.s("age", k=8).jump(at=25), sg.s("bonus", k=6))
+    model = SuperLSS(family, mean, family.scale(sg.s("bonus", k=6))).fit_reml(X, y)
+    fitted, inference = model._require_fitted(), model._require_fitted().inference
+    influence, covariance = np.asarray(inference.influence), np.asarray(inference.covariance)
+    table = summary_table(fitted, X).set_index(["parameter", "term"])
+    points = {"age": [np.nextafter(25.0, -np.inf), 25.0], "bonus": []}
+    read = [
+        (index, state, group, matrix)
+        for index, (built, state) in enumerate(
+            zip(fitted.compiled_predictors, fitted.layout.predictors, strict=True)
+        )
+        for group, matrix in zip(
+            built.compiled.groups, built.compiled.design.group_matrices, strict=True
+        )
+        if group.name in points  # Exclude the jump's separate parametric group.
+    ]
+    assert len(read) == 3
+    for index, state, group, matrix in read:
+        column = X[group.name]
+        grid = np.union1d(np.linspace(column.min(), column.max(), 200), points[group.name])
+        rows = X.iloc[np.zeros(len(grid), dtype=int)].assign(**{group.name: grid})
+        at = fitted.layout.term_slices[f"{state.name}:{group.name}"]
+        start = state.coefficient_slice.start
+        statistic, p_value, _ = wood_test_smooth(
+            np.asarray(fitted.coefficients)[at],
+            _dense(model, rows)[0][index][:, at.start - start : at.stop - start],
+            covariance[at, at],
+            2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at]),
+            term_basis=term_test_basis(group, matrix),
+        )
+        row = table.loc[state.name, group.name]
+        np.testing.assert_allclose(row["statistic"], statistic, rtol=1e-9)
+        np.testing.assert_allclose(row["p_value"], p_value, rtol=1e-8)
 
 
 def test_a_large_effects_rows_are_never_written_out(monkeypatch):
@@ -1187,6 +1307,38 @@ def test_a_bool_and_an_integer_universe_on_one_column_code_it_apart():
             _, se = model.predict_link(test, se_fit=True)
         np.testing.assert_allclose(link[-2:], expected_link, rtol=64 * U, atol=0.0)
         np.testing.assert_allclose(se.to_numpy()[-2:], expected_se, rtol=64 * U, atol=0.0)
+
+
+def test_two_groupings_of_one_column_are_coded_apart():
+    """Two predictors grouping the same column differently keep separate codes, links and SEs.
+
+    If this fails, a cached label coding from one predictor silently leaks into another
+    predictor that shares the same group names for different underlying levels.
+    """
+    frame, y = _frame(400, 5)
+    parts = {
+        "location": _grouped(low="0123", high="45678"),
+        "scale": _grouped(low="02468", high="1357"),
+    }
+    model = model_from_templates(
+        family=GaussianLS(),
+        predictors=[
+            Predictor(name, {"r": Categorical(grouping=grouping, base="low")})
+            for name, grouping in parts.items()
+        ],
+        discrete=False,
+    ).fit_reml(frame, y)
+    fitted = model._require_fitted()
+    coded = design_module.label_columns(as_eager_frame(frame), fitted.compiled_predictors)
+    link, se = model.predict_link(frame, se_fit=True)
+    for state, (name, grouping) in zip(fitted.layout.predictors, parts.items(), strict=True):
+        high = frame["r"].map(grouping.original_to_group).eq("high").to_numpy()
+        np.testing.assert_array_equal(coded[name, "r"], np.where(high, 0, -1))
+        at = state.coefficient_slice
+        base, step = np.asarray(fitted.prediction_coefficients)[at]
+        rows, block = np.column_stack([np.ones(len(high)), high]), model.covariance_[at, at]
+        np.testing.assert_allclose(link[name], base + step * high, rtol=1e-12)
+        np.testing.assert_allclose(se[name], np.sqrt(((rows @ block) * rows).sum(1)), rtol=1e-12)
 
 
 def test_bool_levels_are_not_found_by_the_numbers_they_equal():

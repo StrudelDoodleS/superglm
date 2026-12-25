@@ -329,7 +329,7 @@ def warn_on_separated_prediction(
         for predictor in compiled
         if parameters is None or predictor.name in parameters
         for name, spec in predictor.compiled.specs.items()
-        if getattr(spec, "_separated_levels_at_fit", ())
+        if getattr(spec, "_separated_levels_at_fit", ()) or getattr(spec, "_censored_at_fit", ())
     ]
     if not recorded:
         return
@@ -341,11 +341,18 @@ def warn_on_separated_prediction(
 
     frame = as_eager_frame(X)
     hits: list[str] = []
+    censored: list[SeparatedTerm] = []
     for parameter, name, spec in recorded:
-        hit = predicted_separated_levels(f"{parameter}:{name}", spec, frame.column_array(name))
+        values = frame.column_array(name)
+        hit = predicted_separated_levels(f"{parameter}:{name}", spec, values)
         if hit:
             hits.append(hit)
+        if held := getattr(spec, "_censored_at_fit", ()):
+            met = spec._predicted_levels(values)
+            censored += [finding for finding in held if met.intersection(finding.labels)]
     warn_separated_predictions(hits)
+    if censored:
+        warn_caller(format_censored_separation_message(censored), SeparationWarning)
 
 
 def record_factor_smooth_levels(
@@ -566,6 +573,14 @@ def scan_censored_separation(
                     weights,
                     intercept=predictor.intercept,
                 )
+            )
+    for predictor in compiled:
+        for name, spec in predictor.compiled.specs.items():
+            # Record affected levels for prediction warnings, dropping training row indices.
+            spec._censored_at_fit = tuple(
+                replace(finding, rows=())
+                for finding in findings
+                if finding.term == f"{predictor.name}:{name}"
             )
     return findings
 

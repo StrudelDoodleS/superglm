@@ -998,6 +998,31 @@ class TestCRSelectInteraction:
                 f"Expected interaction group size {expected_ncols}, got {g.size}"
             )
 
+    def test_a_curve_prints_the_mean_of_its_own_smoothing_values(self):
+        """A multi-penalty main curve reports the geometric mean of its own lambdas, excluding interactions.
+
+        If this fails, ``summary()``, ``diagnostics()`` and ``term_importance()`` mix an
+        interaction's smoothing parameters into the main curve's reported lambda.
+        """
+        from superglm.features.categorical import Categorical
+
+        rng = np.random.default_rng(42)
+        X = pd.DataFrame({"x": rng.uniform(0, 10, 800), "cat": rng.choice(["A", "B", "C"], 800)})
+        y = rng.poisson(np.exp(-0.5 + 0.3 * np.sin(X["x"]) + 0.2 * (X["cat"] == "B")))
+        spline = Spline(kind="cr", n_knots=8, select=True)
+        model = SuperGLM(
+            family="poisson",
+            features={"x": spline, "cat": Categorical()},
+            interactions=[("x", "cat")],
+        ).fit_reml(X, y)
+        lambdas = model._reml_lambdas
+        own = np.sqrt(lambdas["x:null"] * lambdas["x:wiggle"])
+        assert any(key.startswith("x:cat") for key in lambdas)
+        printed = next(row for row in model.summary()._coef_rows if row.name == "x")
+        importance = model.term_importance(X).set_index("term")["lambda"]
+        values = [printed.smoothing_lambda, model.diagnostics()["x"]["smoothing_lambda"]]
+        assert [*values, importance["x"]] == pytest.approx([own] * 3)
+
     def test_cr_select_interaction_full_rank(self):
         """CR select=True + spline x categorical must produce a full-rank design."""
         from superglm.features.categorical import Categorical

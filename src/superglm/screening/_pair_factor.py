@@ -50,10 +50,8 @@ from superglm.screening._factor_kernels import (
 )
 
 # Peak doubles allowed in one reduction temporary, matching
-# ``_structured._TRACE_CHUNK_DOUBLES``.  It bounds the inner batched QR's
-# operand only; the merge chunk is sized by ``w`` instead, because a merge that
-# sees fewer than about ``w`` new rows pays a full ``O(w**3)`` factorization for
-# them and the reduction stops being linear in the support.
+# ``_structured._TRACE_CHUNK_DOUBLES``. Bounds both the inner batched QR's
+# operand and each merge's new rows (unless ``width`` rows alone exceed it).
 _FACTOR_CHUNK_DOUBLES = 262_144
 
 
@@ -108,14 +106,16 @@ def _working_response(S_cell: NDArray, root_w: NDArray) -> NDArray:
 
 
 def _merge_chunk(n_outer: int, block_rows: int, width: int) -> int:
-    """Outer points per merge, sized so each merge sees about ``width`` new rows.
+    """Return outer points per merge, filling ``_FACTOR_CHUNK_DOUBLES`` or at least ``width`` rows.
 
-    A merge is a ``(width + rows, width)`` QR and costs ``O(width**3)`` however
-    few rows it is given, so a chunk much shorter than ``width`` makes the
-    reduction cubic in the SUPPORT rather than linear in it.  A chunk much
-    longer buys nothing and grows the temporary past the accumulator.
+    A ``(width + rows, width)`` QR costs ``O((width + rows) * width**2)``, so at
+    least ``O(width**3)`` however few rows it is given. Taking at least ``width``
+    rows keeps total work linear in the row count, and filling
+    ``_FACTOR_CHUNK_DOUBLES`` keeps narrow pairs with many outer points to a few
+    merges.
     """
-    return max(1, min(int(n_outer), -(-int(width) // max(int(block_rows), 1))))
+    rows = max(int(width), _FACTOR_CHUNK_DOUBLES // int(width))
+    return max(1, min(int(n_outer), -(-rows // max(int(block_rows), 1))))
 
 
 def _inner_batch(inner_rows: int, inner_cols: int) -> int:
@@ -522,14 +522,11 @@ def numeric_cat_factor(
     # at the ``(k_g + 2)**2 <= max_cells`` gate's own frontier of 2234.  (The
     # second figure read 240 MB before, which is the same byte count taken as
     # a decimal megabyte; every other size in this package is the binary one
-    # the kernel reports, so both are stated that way.)  A
-    # chunk sized so each merge sees about ``width`` new rows caps it at the
-    # accumulator's own shape instead, which is the ``(width, width)`` this
-    # pair has to hold in any case.
+    # the kernel reports, so both are stated that way.) A merge chunk of
+    # ``width`` new rows caps the temporary at the accumulator's own
+    # ``(width, width)`` shape for wide pairs, while narrower pairs fill up to
+    # ``_FACTOR_CHUNK_DOUBLES``.
     merge = _merge_chunk(n_g, own + 1, width)
-    # A spline parent can have thousands of distinct cells; fill the chunk buffer to limit QR merges.
-    if square:
-        merge = max(merge, _FACTOR_CHUNK_DOUBLES // ((own + 1) * width))
     joint = np.zeros((0, width), dtype=np.float64)
     for start in range(0, n_g, merge):
         stop = min(start + merge, n_g)

@@ -386,7 +386,8 @@ def _group_labels(groups: Any, n_rows: int) -> NDArray:
     if missing.size:
         raise ValueError(
             f"`groups` has {missing.size} missing labels, the first at row {int(missing[0])}; "
-            "give every row a group."
+            "give each unlabelled row a label of its own, as reusing one label for all of them "
+            "holds them out together as a single group."
         )
     return values
 

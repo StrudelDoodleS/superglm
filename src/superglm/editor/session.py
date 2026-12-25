@@ -97,8 +97,10 @@ from superglm.editor.terms import (
 )
 from superglm.editor.timeline import Timeline
 from superglm.editor.unseen import UnseenChoice
+from superglm.features._spline_runtime import prepare_eval_points
 from superglm.features.piecewise import Piecewise
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
+from superglm.features.spline import _SplineBase
 from superglm.inference.information import carry_estimates
 from superglm.model import fit_method
 from superglm.model.fit_state import given_weights
@@ -1787,7 +1789,12 @@ class EditorSession:
         n = len(frame)
         offset = np.zeros(n, dtype=np.float64)
         for name in names:
-            offset += term_offset_values(self.terms[name], frame.column_array(name))
+            values, spec = frame.column_array(name), self.model._specs[name]
+            if isinstance(spec, _SplineBase):
+                # Enforce extrapolation="error" as predict() does; the return value is
+                # discarded, so "extend" still holds the end values here.
+                prepare_eval_points(spec, values)
+            offset += term_offset_values(self.terms[name], values)
         return offset
 
     def edited_offset_factor(

@@ -1228,13 +1228,13 @@ class SuperGLM:
         count each positive-weight row once for geometry.
 
         Fitted mains with no screenable margin — ``Polynomial``,
-        ``RandomEffect``, spline parents with ``polynomial_ranges``, step-mode
-        ``OrderedCategorical`` and any ``OrderedCategorical`` carrying
-        ``specials=`` — are excluded from the sweep and reported in
-        ``table.attrs["deferred_features"]``, a
-        ``{feature: reason}`` mapping that is empty when everything fitted was
-        screened.  Naming one of them in ``candidates`` raises with the same
-        reason.
+        ``RandomEffect``, splines with ``polynomial_ranges`` or multiple
+        penalty orders such as ``m=(1, 2)``, step-mode ``OrderedCategorical``,
+        and ``OrderedCategorical`` terms carrying ``specials=`` or such an
+        inner spline — are excluded from the sweep and reported in
+        ``table.attrs["deferred_features"]``, a ``{feature: reason}`` mapping
+        that is empty when everything fitted was screened. Naming one of them
+        in ``candidates`` raises with the same reason.
 
         A ``spline_numeric`` row profiles out the numeric parent's squared term
         first on the fitted model's working scale. That absorbs a mild bend (such

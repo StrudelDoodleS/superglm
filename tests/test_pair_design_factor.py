@@ -51,6 +51,7 @@ import numpy as np
 import pytest
 import scipy.linalg
 
+from superglm.screening import _pair_factor as pair_factor
 from superglm.screening._factor_kernels import _factor_rank_floor
 from superglm.screening._pair_factor import (
     PairFactor,
@@ -314,6 +315,30 @@ def test_the_numeric_numeric_factor_reproduces_its_own_moments():
     np.testing.assert_allclose(um_f[order], u_m, rtol=1e-10, atol=1e-10 * np.abs(u_m).max())
     np.testing.assert_allclose(V_f, V, rtol=1e-11, atol=1e-10 * np.abs(V).max())
     np.testing.assert_allclose(U_f, U, rtol=1e-10, atol=1e-10 * np.abs(U).max())
+
+
+def test_a_factor_fills_its_merges_and_reads_every_chunk(monkeypatch):
+    """Narrow pair factors fill the merge buffer and reproduce the same Gram matrix across chunks.
+
+    If this fails, narrow pairs perform excessive QR merges or drop rows on a ragged final chunk.
+    """
+    merges, merge = [], pair_factor._combine_row_factors
+    monkeypatch.setattr(
+        pair_factor, "_combine_row_factors", lambda *rows: merges.append(1) or merge(*rows)
+    )
+    for build, case, chunks in (
+        (pair_design_factor, _gridded_case(0), 4),
+        (numeric_cat_factor, _numeric_cat_case(0), 2),
+    ):
+        merges.clear()
+        whole = build(*case).joint
+        assert len(merges) == 1
+        with monkeypatch.context() as small:
+            small.setattr(pair_factor, "_FACTOR_CHUNK_DOUBLES", 1)
+            parts = build(*case).joint
+        assert len(merges) == 1 + chunks
+        gram = whole.T @ whole
+        np.testing.assert_allclose(parts.T @ parts, gram, rtol=0.0, atol=1e-12 * np.abs(gram).max())
 
 
 def _row_space_numeric_cat_factor(codes, n_g, menu, z, score, weights):

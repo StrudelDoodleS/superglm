@@ -884,6 +884,8 @@ class DenseDistributionalModel:
                 "this distributional family has no default prediction; use predict_parameters()"
             )
         theta, outside = self._predicted_parameters(X, offsets)
+        if not len(theta):
+            return _readonly(np.empty((0, *response_spec(self.family).shape)))
         values = self.family.default_prediction(theta)
         return _readonly_default_prediction(np.asarray(values, dtype=np.float64), outside.any(1))
 
@@ -905,6 +907,8 @@ class DenseDistributionalModel:
         theta, outside = self._predicted_parameters(X, offsets)
         amounts = np.broadcast_to(np.asarray(values, dtype=np.float64), (len(theta),))
         missing = outside.any(axis=1)
+        if not len(theta):  # Families need not accept zero-row parameter arrays.
+            return amounts, missing
         has_law = getattr(self.family, "has_law", None)
         lawful = None if has_law is None else has_law(theta)
         if lawful is None or np.all(lawful):

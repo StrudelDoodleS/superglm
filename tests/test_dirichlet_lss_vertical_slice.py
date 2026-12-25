@@ -59,6 +59,7 @@ def test_public_mean_labels_index_and_alpha_order(fitted):
     np.testing.assert_allclose(mean.sum(axis=1), 1, atol=5e-16)
     assert (mean > 0).all().all()
     assert not model._model.predict(X).flags.writeable
+    pd.testing.assert_frame_equal(model.predict(X.iloc[:0]), mean.iloc[:0])
 
 
 def test_joint_log_scores_canonicalize_before_retained_conversion(fitted):
