@@ -476,7 +476,18 @@ credibility and curve tables, and `credibility_demo.png`.
 - FS/SZ construct the marginal in bounded QR chunks before evaluating the
   final support basis, for every `m` and null-component policy.
 - `fit()` and `fit_path()` reject factor smooths.
-- Factor-smooth `k` must be at least 5.
+- Factor-smooth `k` must be at least 5, and the numeric column needs at least
+  `k` distinct values on rows of positive weight. A gap (a range of the column
+  that no row falls in, such as no policy with an excess between 0 and 500) is
+  allowed while the wiggle is penalised and sets the curve across it (at high
+  difference orders, `m >= 6`, a gap that leaves the curve undetermined is
+  refused and the error names the largest `m` that fits). With the wiggle's
+  smoothing parameter fixed at zero via
+  `lambda_policy={"wiggle": LambdaPolicy.fixed(0.0)}`, a gap is allowed only up
+  to the `k` that the rows alone can determine, which the error names. (Passing
+  a zero wiggle smoothing parameter through `SuperLSS.fit(lambdas=...)` over a
+  gap is not refused; the curve there can grow very large, with a warning that
+  coefficients were dropped.)
 - `basis="fs"` refuses a difference order `m` that float64 does not reliably
   represent, where a closed-form lower bound on its penalty's condition number
   reaches 2^47 (none below `k=73`; at `k=100`, `17 <= m <= 75`), unless the

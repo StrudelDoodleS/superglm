@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import os
 import warnings
@@ -124,6 +125,67 @@ def _fs_coordinates(
     return natural_map, row_norms[::-1] ** 2
 
 
+# Maximum entrywise error in ``natural_map.T @ S @ natural_map`` allowed for ``sz`` to keep
+# its eigenbasis instead of taking ``fs`` coordinates. This rule preserves well-conditioned
+# ``sz`` fits bit for bit and is not an error bound on the fitted curve.
+_SZ_PENALTY_TOLERANCE = 1e-6
+
+
+def _sz_coordinates(R: NDArray, S: NDArray, rank: int) -> tuple[NDArray, NDArray] | None:
+    """Return ``sz`` coordinates from the eigenbasis of ``S`` whitened by ``R``, or ``None``.
+
+    Precondition: the caller has checked that ``R`` has full numerical rank. Inverting ``R``
+    squares its condition number, so a poorly informed column can return a map whose
+    recovered penalty ``natural_map.T @ S @ natural_map`` drifts from ``diag(I_rank, 0)``;
+    returns ``None`` when any positive eigenvalue is lost or the largest entrywise difference
+    from that target exceeds ``_SZ_PENALTY_TOLERANCE``.
+    """
+    k = R.shape[0]
+    R_inv = la.solve_triangular(R, np.eye(k), lower=False)
+    transformed_penalty = R_inv.T @ S @ R_inv
+    eigenvalues, eigenvectors = la.eigh(
+        0.5 * (transformed_penalty + transformed_penalty.T),
+        driver="evr",
+    )
+    order = np.argsort(eigenvalues)[::-1]
+    eigenvalues = eigenvalues[order]
+    eigenvectors = eigenvectors[:, order]
+    positive = eigenvalues[:rank]
+    if np.any(positive <= 0.0):
+        return None
+    natural_map = R_inv @ eigenvectors
+    natural_map[:, :rank] /= np.sqrt(positive)
+    error = natural_map.T @ S @ natural_map - np.diag(np.arange(k) < rank)
+    if np.max(np.abs(error)) > _SZ_PENALTY_TOLERANCE:
+        return None
+    return natural_map, 1.0 / positive
+
+
+def _fixes_curve(R: NDArray, m: int) -> bool:
+    """Decide whether the row factor ``R`` and order-``m`` difference penalty determine all coefficients.
+
+    Normalising each block before stacking prevents row count from drowning out the penalty.
+    """
+    k = R.shape[1]
+    pair = [R, np.diff(np.eye(k), n=m, axis=0)]
+    return np.linalg.matrix_rank(np.vstack([each / np.linalg.norm(each) for each in pair])) == k
+
+
+def _values_fix_curve(values: NDArray, spline: Any) -> bool:
+    """Decide whether sorted, distinct ``values`` determine a curve on cubic ``spline`` without a penalty.
+
+    Checks the Schoenberg-Whitney condition on evenly spaced knots by matching each basis
+    function in order to the earliest free value inside its basis-function support
+    ``(t_j, t_{j+4})``. Both ends are trimmed where a cubic B-spline sits below float64
+    rounding, so knot roundoff cannot treat a boundary value as interior.
+    """
+    knots, j = spline._knots, np.arange(spline._n_basis)
+    edge = np.cbrt(np.finfo(np.float64).eps) * (knots[1] - knots[0])
+    first = np.searchsorted(values, knots[:-4] + edge, side="right")
+    taken = j + np.maximum.accumulate(first - j)
+    return taken[-1] < len(values) and bool(np.all(values[taken] < knots[4:] - edge))
+
+
 def _natural_parameterization_from_r(
     R: NDArray,
     penalty: NDArray,
@@ -134,15 +196,15 @@ def _natural_parameterization_from_r(
     difference_order: int | None = None,
     penalized_wiggle: bool = True,
 ) -> tuple[NDArray, tuple[tuple[str, NDArray], ...]]:
-    """Build a QR-whitened natural parameterization without materializing ``Q``.
+    """Build a QR-whitened natural parameterisation without materialising ``Q``.
 
-    ``difference_order`` (fs's ``m``) sets the null coordinates by degree, for a penalty
-    that gives each its own smoothing parameter, and requires ``penalty`` to be the
-    standard difference penalty ``D'D`` of that order, which fs's evenly spaced knots
-    give and ``_fs_coordinates`` rebuilds ``D`` for.  Without it any basis of the null
-    space gives the same model (``sz`` penalizes it as one block), and the eigenbasis
-    is kept.  ``penalized_wiggle`` False says fs's wiggle smoothing parameter is fixed
-    at zero (``_fs_coordinates``).
+    When ``difference_order`` is set (``fs``, or rank-deficient ``sz``), ``_fs_coordinates``
+    orders the null coordinates by degree because ``fs`` gives each its own smoothing
+    parameter. When it is ``None`` (full-rank ``sz``), ``sz`` penalises the null space as one
+    block, so ``_sz_coordinates`` tries the whitened eigenbasis and falls back to
+    ``_fs_coordinates`` if that loses the penalty. Every ``_fs_coordinates`` path requires
+    ``penalty`` to be the standard ``D'D``, since ``_fs_coordinates`` rebuilds ``D`` itself.
+    ``penalized_wiggle=False`` means the wiggle smoothing parameter is fixed at zero.
     """
     R_array = np.asarray(R, dtype=np.float64)
     S = np.asarray(penalty, dtype=np.float64)
@@ -151,11 +213,6 @@ def _natural_parameterization_from_r(
     if S.shape != R_array.shape:
         raise ValueError("factor-smooth QR factor and penalty dimensions do not agree")
     k = R_array.shape[0]
-    if n_rows < k or np.linalg.matrix_rank(R_array) < k:
-        raise ValueError(
-            "FactorSmooth marginal basis is rank deficient; use more distinct numeric values "
-            "or a smaller k, or choose a suitable non-smooth feature."
-        )
     mass = float(n_rows) if normalization_mass is None else float(normalization_mass)
     if not np.isfinite(mass) or mass <= 0.0:
         raise ValueError("factor-smooth normalization mass must be finite and positive")
@@ -163,34 +220,17 @@ def _natural_parameterization_from_r(
         raise ValueError("FactorSmooth marginal penalty has an invalid numerical rank")
 
     null_dim = k - rank
-    if difference_order is not None:
+    natural = _sz_coordinates(R_array, S, rank) if difference_order is None else None
+    if natural is None:
         from superglm.features._spline_penalties import build_difference_penalty
 
-        if null_dim != difference_order or not np.array_equal(
-            S, build_difference_penalty(k, difference_order)
-        ):
+        order = null_dim if difference_order is None else difference_order
+        if null_dim != order or not np.array_equal(S, build_difference_penalty(k, order)):
             raise ValueError(
                 "FactorSmooth fs coordinates need the standard difference penalty of order m"
             )
-        natural_map, wiggle_squared_norms = _fs_coordinates(
-            R_array, difference_order, penalized_wiggle=penalized_wiggle
-        )
-    else:
-        R_inv = la.solve_triangular(R_array, np.eye(k), lower=False)
-        transformed_penalty = R_inv.T @ S @ R_inv
-        eigenvalues, eigenvectors = la.eigh(
-            0.5 * (transformed_penalty + transformed_penalty.T),
-            driver="evr",
-        )
-        order = np.argsort(eigenvalues)[::-1]
-        eigenvalues = eigenvalues[order]
-        eigenvectors = eigenvectors[:, order]
-        positive = eigenvalues[:rank]
-        if np.any(positive <= 0.0):
-            raise ValueError("FactorSmooth marginal penalty has an invalid numerical rank")
-        natural_map = R_inv @ eigenvectors
-        natural_map[:, :rank] /= np.sqrt(positive)
-        wiggle_squared_norms = 1.0 / positive
+        natural = _fs_coordinates(R_array, order, penalized_wiggle=penalized_wiggle)
+    natural_map, wiggle_squared_norms = natural
     penalized_scale = np.sqrt(mass * rank / np.sum(wiggle_squared_norms))
     natural_map[:, :rank] *= penalized_scale
     if null_dim:
@@ -407,7 +447,16 @@ class FactorSmooth:
     kind : {"ps"}, default "ps"
         The marginal basis, a cubic P-spline.
     k : int, default 6
-        Basis functions per level, at least 5.
+        Basis functions per level, at least 5. ``variable`` needs at least ``k``
+        distinct values on rows with positive ``sample_weight``. Over a gap (a
+        range of ``variable`` that no row falls in, such as no policy with an
+        excess between 0 and 500), the wiggle smoothing penalty joins the two
+        sides smoothly for every level with rows on both sides, and standard
+        errors there assume the curve is as smooth as where rows are observed
+        (under ``basis="sz"`` without ``select=True``, a level whose rows all sit
+        at one value still has an unidentified line away from it). When the
+        wiggle smoothing parameter is fixed at zero, the observed values alone
+        must determine the curve.
     m : int, default 2
         Difference order of the wiggle penalty, between 1 and ``k - 1``; each
         level's polynomial part has ``m`` coordinates.  ``basis="fs"`` refuses an
@@ -820,23 +869,16 @@ class FactorSmooth:
             else None
         )
 
-        if (
-            qr_r.shape != (self.k, self.k)
-            or len(x) < self.k
-            or np.linalg.matrix_rank(qr_r) < self.k
-        ):
-            raise ValueError(
-                "FactorSmooth marginal basis is rank deficient; use more distinct "
-                "numeric values or a smaller k, or choose a suitable non-smooth feature."
-            )
+        penalized_wiggle = not _fixed_at_zero(_declared_policy(self._lambda_policy, "wiggle"))
+        full_rank = self._check_stretch_without_rows(qr_r, x, weights, penalized_wiggle)
         natural_map, components = _natural_parameterization_from_r(
             qr_r,
             penalty,
             rank=self.k - self.m,
             n_rows=len(x),
             normalization_mass=normalization_mass,
-            difference_order=self.m if self.basis == "fs" else None,
-            penalized_wiggle=not _fixed_at_zero(_declared_policy(self._lambda_policy, "wiggle")),
+            difference_order=None if self.basis == "sz" and full_rank else self.m,
+            penalized_wiggle=penalized_wiggle,
         )
         if self.basis == "sz":
             # sz takes a natural parameterization like fs's, from the eigenbasis: its
@@ -856,6 +898,59 @@ class FactorSmooth:
         self._natural_map = natural_map
         self._base_penalty_components = components
         return exact_basis
+
+    def _check_stretch_without_rows(
+        self, R: NDArray, x: NDArray, weights: NDArray | None, penalized_wiggle: bool
+    ) -> bool:
+        """Return whether ``R`` has full numerical rank, or raise if the curve is underdetermined.
+
+        Requires at least ``k`` distinct values on positive-weight rows; when ``penalized_wiggle``
+        is ``False``, the values alone must determine the curve. Raises ``ValueError`` naming the
+        widest gap (a range of ``x`` that no row falls in) and the largest ``k`` (or ``m``) that
+        fits when rows and penalty leave coefficients free.
+        """
+        # Scaling the cutoff by row count prevents margins with fewer than k distinct values from
+        # passing in any row order, so ordinary full-rank margins skip counting distinct values.
+        rounding = max(len(x), self.k) * np.finfo(np.float64).eps
+        if penalized_wiggle and np.linalg.matrix_rank(R, rtol=rounding) == self.k:
+            return True
+        values = np.unique(x if weights is None else x[weights > 0.0])
+        trial = copy.copy(self)
+
+        def fits(k: int, m: int) -> bool:
+            trial.k = k
+            spline, _ = trial._initialize_marginal_spline(values, None)
+            if not (penalized_wiggle or _values_fix_curve(values, spline)):
+                return False
+            rows = R if k == self.k else np.linalg.qr(spline._raw_basis_matrix(values), mode="r")
+            return np.linalg.matrix_rank(rows) == k or (penalized_wiggle and _fixes_curve(rows, m))
+
+        tries = [(k, self.m) for k in range(min(self.k, len(values)), max(4, self.m), -1)]
+        if penalized_wiggle and len(values) >= self.k:
+            tries = [(self.k, m) for m in range(self.m, 0, -1)]
+        k, m = next((each for each in tries if fits(*each)), (None, None))
+        if (k, m) == (self.k, self.m):
+            return np.linalg.matrix_rank(R) == self.k
+        held = f"{self.variable!r} has one distinct value on rows of positive weight"
+        if len(values) > 1:
+            widest = int(np.argmax(np.diff(values)))
+            held = (
+                f"{self.variable!r} has {len(values)} distinct values on rows of positive "
+                f"weight, none between {values[widest]:g} and {values[widest + 1]:g}"
+            )
+        if not penalized_wiggle:
+            held += (
+                ", and with the wiggle smoothing parameter fixed at 0 nothing sets the curve "
+                "over a gap"
+            )
+        asked, advice = f"k={self.k}", "No smaller k fits; use"
+        if k == self.k:
+            asked, advice = f"k={k} with m={self.m}", f"Use a smaller m, at most {m}, or"
+        elif k is not None:
+            advice = f"Use a smaller k, at most {k}, or"
+        raise ValueError(
+            f"FactorSmooth {self.name!r} cannot fit {asked}: {held}. {advice} a non-smooth term."
+        )
 
     def _group_info(
         self,

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import FactorSmooth, LambdaPolicy, SuperGLM
+from superglm import FactorSmooth, LambdaPolicy, Spline, SuperGLM
 from superglm.reml.penalty_algebra import build_penalty_matrix
 
 
@@ -511,3 +511,147 @@ def test_estimated_null_lambdas_keep_their_names_in_any_row_order() -> None:
         fits[1].predict(test), fits[0].predict(test), rtol=0.0, atol=forecast_bound
     )
     assert abs(fits[1].result.effective_df - fits[0].result.effective_df) <= edf_bound
+
+
+def _gap_book(low: float, high: float) -> tuple[pd.DataFrame, np.ndarray, pd.DataFrame]:
+    """Build a 4-level dataset with a gap in ``x`` between ``low`` and ``high``, plus a grid.
+
+    The returned grid spans both observed ranges and the gap (a range of ``x`` that no row
+    falls in) inside every level's observed range.
+    """
+    rng = np.random.default_rng(1223)
+    n = 480
+    code = np.arange(n) % 4
+    x = np.where(rng.random(n) < 0.5, low * rng.random(n), high + (1.0 - high) * rng.random(n))
+    x = np.round(x, 2)
+    group = np.array(["a", "b", "c", "d"], dtype=object)
+    y = np.sin(3.0 * x) * (1.0 + 0.3 * code) + 0.4 * code + 0.2 * rng.standard_normal(n)
+    own = pd.Series(x).groupby(code)
+    at = np.r_[own.min().max(), low, np.linspace(low, high, 7)[1:-1], high, own.max().min()]
+    grid = pd.DataFrame({"x": np.tile(at, 4), "group": np.repeat(group, len(at))})
+    return pd.DataFrame({"x": x, "group": group[code]}), y, grid
+
+
+def _raw_curves(model, X, y, grid, *, basis, k):
+    """Refit ``model`` on raw cubic B-splines at the same smoothing parameters without natural coordinates.
+
+    Stacks the data rows with the per-level second-difference penalties (plus each ``null_j``
+    for ``fs``) and the main spline's penalty, using a sum-to-zero level contrast for ``sz``.
+    Returns predictions on ``grid``, unscaled standard errors, and total EDF.
+    """
+    from scipy.interpolate import BSpline
+    from scipy.linalg import block_diag
+
+    x, levels = X["x"].to_numpy(), sorted(X["group"].unique())
+    edge = 0.001 * np.ptp(x)
+    step = (np.ptp(x) + 2.0 * edge) / (k - 3)
+    knots, main = x.min() - edge + step * np.arange(-3, k + 1), model._specs["x"]._knots
+    contrast = np.eye(4) if basis == "fs" else np.vstack([np.eye(3), -np.ones(3)])
+
+    def design(frame):
+        at, level = frame["x"].to_numpy(), pd.Index(levels).get_indexer(frame["group"])
+        raw = BSpline.design_matrix(at, knots, 3).toarray()
+        curves = np.einsum("ij,ik->ijk", contrast[level], raw).reshape(len(at), -1)
+        return np.hstack([BSpline.design_matrix(at, main, 3).toarray(), curves])
+
+    lambdas = model.factor_smooth(f"x:group:{basis}").lambdas
+    rows = np.sqrt(lambdas["wiggle"]) * np.diff(np.eye(k), n=2, axis=0)
+    if basis == "fs":
+        margin = BSpline.design_matrix(x, knots, 3).toarray()
+        q, _ = np.linalg.qr(margin @ np.vander(np.linspace(-1.0, 1.0, k), 2, increasing=True))
+        lines = np.sqrt([[lambdas["null_0"]], [lambdas["null_1"]]]) * q.T @ margin
+        rows = np.vstack([rows, lines / np.sqrt(len(x))])
+    smooth = np.sqrt(model._reml_lambdas["x"]) * np.diff(np.eye(len(main) - 4), n=2, axis=0)
+    data, at = design(X), design(grid)
+    solve = np.linalg.pinv(np.vstack([data, block_diag(smooth, np.kron(contrast, rows))]))
+    spread = np.linalg.norm(at @ solve, axis=1)
+    return at @ solve[:, : len(y)] @ y, spread, float(np.trace(data @ solve[:, : len(y)]))
+
+
+def _gap_model(basis, k, **options):
+    return SuperGLM(
+        family="gaussian",
+        features={"x": Spline(kind="ps", k=8)},
+        interactions=[FactorSmooth("x", group="group", basis=basis, k=k)],
+        selection_penalty=0.0,
+        tol=1e-12,
+        **options,
+    )
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "k"),
+    [(0.0, 0.5, 7), (0.0, 0.5, 13), (0.3, 0.7, 13), (0.11, 0.55, 12), (0.1, 0.6, 13)],
+    ids=["one_unset", "four_unset", "curve_lost", "penalty_off_by_5e-5", "eigenvalue_lost"],
+)
+@pytest.mark.parametrize("basis", ["fs", "sz"])
+def test_a_stretch_without_rows_takes_the_curve_the_wiggle_penalty_gives(basis, low, high, k):
+    """A factor smooth over a gap in ``x`` matches a raw penalised B-spline fit.
+
+    If this fails, a model over a gap (a range of ``x`` that no row falls in) either refuses
+    to fit or returns wrong curves, standard errors or EDF (including where inverting the
+    marginal row factor loses the penalty).
+    """
+    X, y, grid = _gap_book(low, high)
+    model = _gap_model(basis, k).fit_reml(X, y)
+    expected, spread, edf = _raw_curves(model, X, y, grid, basis=basis, k=k)
+    fitted, error = model.predict_link(grid, se_fit=True)
+
+    # Tolerances reflect float64 rounding between the two solves (scale ~1, cond < 1e6).
+    np.testing.assert_allclose(fitted, expected, rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(error, np.sqrt(model.result.phi) * spread, rtol=1e-7)
+    assert model.result.effective_df == pytest.approx(edf, abs=1e-8)
+    # Because these curves bend across the data, standard errors widen inside the gap
+    # (this does not hold for straight or nearly straight curves).
+    error = error.reshape(4, -1)
+    assert np.all(error[:, 2:-2].max(axis=1) > error[:, [1, -2]].max(axis=1))
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("basis", ["fs", "sz"])
+def test_rows_of_no_weight_leave_a_stretch_without_rows(basis, discrete) -> None:
+    """Zero-weight rows inside a gap leave factor-smooth predictions unchanged.
+
+    If this fails, zero-weight observations alter the fitted curve across a gap in ``x``.
+    """
+    X, y, grid = _gap_book(0.0, 0.5)
+    inside = pd.DataFrame({"x": np.linspace(0.05, 0.45, 8), "group": np.resize([*"abcd"], 8)})
+    fits = [
+        _gap_model(basis, 8, discrete=discrete, n_bins=600).fit_reml(rows, target, sample_weight=w)
+        for rows, target, w in (
+            (X, y, np.ones(480)),
+            (pd.concat([X, inside]), np.r_[y, np.full(8, 50.0)], np.r_[np.ones(480), np.zeros(8)]),
+        )
+    ]
+    np.testing.assert_allclose(fits[1].predict(grid), fits[0].predict(grid), rtol=0.0, atol=1e-9)
+
+
+def test_superlss_bridges_a_stretch_without_rows_on_both_parameters() -> None:
+    """``SuperLSS`` fits factor smooths over a gap on both location and scale.
+
+    If this fails, a distributional model with a gap in ``x`` refuses to fit or diverges from
+    the penalised smooth obtained when the gap is filled with negligible case weight (1e-8).
+    """
+    from superglm import GaussianLS, SuperLSS, interaction, s
+
+    X, y, grid = _gap_book(0.0, 0.5)
+    inside = pd.DataFrame({"x": np.tile([0.1, 0.2, 0.3, 0.4], 4), "group": np.repeat([*"abcd"], 4)})
+    parameters = []
+    for rows, target, w in (
+        (X, y, np.ones(480)),
+        (pd.concat([X, inside]), np.r_[y, np.zeros(16)], np.r_[np.ones(480), np.full(16, 1e-8)]),
+    ):
+        family = GaussianLS()
+        terms = [
+            (s("x", k=8, kind="ps"), interaction(FactorSmooth("x", group="group", basis="sz", k=8)))
+            for _ in range(2)
+        ]
+        model = SuperLSS(
+            family,
+            family.location(*terms[0]),
+            family.scale(*terms[1]),
+            weight_semantics="case",
+        )
+        model.fit_reml(rows, target, sample_weight=w, reml_tol=1e-8)
+        parameters.append(model.predict_parameters(grid).to_numpy(dtype=float))
+    np.testing.assert_allclose(parameters[0], parameters[1], rtol=1e-5)

@@ -113,6 +113,19 @@ def test_predictors_must_match_family_names_and_order(
         )
 
 
+def test_a_predictor_sends_a_typed_specification_to_interaction_specs() -> None:
+    """``Predictor(interactions=...)`` rejects an interaction specification and names ``interaction_specs=``.
+
+    If this fails, passing a specification to ``Predictor(interactions=...)`` does not tell
+    the user to move it to ``interaction_specs=`` or ``interaction_specs=`` stops accepting it.
+    """
+    features = {"x": Spline(), "z": Spline()}
+    tensor = TensorInteraction("x", "z")
+    with pytest.raises(ValueError, match="two-name tuple.*interaction_specs="):
+        Predictor("location", features, interactions=(tensor,))
+    assert Predictor("location", features, interaction_specs={"x:z": tensor}).interaction_order
+
+
 def test_predictor_configuration_and_offsets_are_immutable_owned_state() -> None:
     location_offset = np.linspace(-0.2, 0.3, 18)
     predictors = (

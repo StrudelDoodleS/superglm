@@ -652,6 +652,37 @@ def interaction(
     return BoundInteraction(name, spec)
 
 
+def typed_interaction(entry: object) -> tuple[str, Any]:
+    """Return ``(name, spec)`` for an explicit entry in ``SuperGLM(interactions=...)``.
+
+    An entry carrying a 2-tuple ``parent_names`` and a non-empty ``name`` (such as
+    ``FactorSmooth`` or a user-defined interaction class) is kept as given after checking its
+    column labels. An exported interaction class without ``name`` is resolved through
+    ``interaction(entry)``; bound interactions and unsupported objects raise ``TypeError``.
+    """
+    parents, name = getattr(entry, "parent_names", None), getattr(entry, "name", None)
+    if isinstance(parents, tuple) and len(parents) == 2 and isinstance(name, str) and name:
+        for parent in parents:
+            check_column_label(parent)
+        return name, entry
+    if isinstance(entry, BoundInteraction):
+        written = f"{type(entry._spec).__name__}({entry._spec.parent_names[0]!r}, ...)"
+        raise TypeError(
+            f"{entry.name!r} was created with ti(...) or interaction(...), which go in "
+            f"terms=[...] beside the main terms; pass the specification itself in "
+            f"interactions=, such as {written}"
+        )
+    if not isinstance(entry, _INTERACTION_TYPES):
+        raise TypeError(
+            "interactions= expects (left, right) column-name pairs or interaction "
+            "specifications such as TensorInteraction('x', 'z') or "
+            "FactorSmooth('x', group='g') (custom interaction classes must define a "
+            f"two-element parent_names tuple and a non-empty name); got {entry!r}"
+        )
+    declared = interaction(entry)
+    return declared.name, declared._spec
+
+
 def _interaction_of_terms(
     first: object,
     second: object,
@@ -965,8 +996,8 @@ def normalize_terms(
             if parent not in features:
                 raise ValueError(
                     f"Interaction {name!r} requires declared parent {parent!r}; declare it "
-                    f"in the same list, as in s({parent!r}), cat({parent!r}) or "
-                    f"sg.term({parent!r}, sg.Numeric())"
+                    f"in the same set of terms, as in s({parent!r}), cat({parent!r}) or "
+                    f"sg.term({parent!r}, sg.Numeric()), or in features= when using interactions="
                 )
             if key is not None and keys.get(parent) != key:
                 raise ValueError(

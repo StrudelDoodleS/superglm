@@ -61,6 +61,22 @@ model = sg.SuperGLM(
 model.fit(df, claims, offset=np.log(exposure))
 ```
 
+With `features=` and `interactions=`, pass any exported interaction
+specification directly in `interactions=`, without `sg.interaction(...)` around
+it; it fits identically to `sg.interaction(spec)` in `terms=`. Keep
+`sg.ti(...)` and `sg.interaction(...)` for `terms=` only:
+
+```python
+import superglm as sg
+
+model = sg.SuperGLM(
+    family="poisson",
+    features={"age": sg.Spline(k=8), "value": sg.Spline(k=8)},
+    interactions=[sg.TensorInteraction("age", "value", n_knots=(3, 3))],
+    selection_penalty=0.0,
+)
+```
+
 See [Declaring terms](specify-features.md#declaring-terms). For shape rules on
 or across interactions, see
 [Shape rules on and across interactions](constrain-interactions.md).
@@ -665,6 +681,26 @@ data identify, whatever value the fit left it. The group term's
 `term_importance()` read a held level there too, and `factor_smooth()` lists
 held levels in its diagnostics as `held_levels`. The term's coefficients for a
 held level are not an estimate; drop the redundant term to avoid reading them.
+
+### Gaps without training rows
+
+A wide gap in the numeric column — a range of the column that no row falls in,
+such as many policies at zero excess and none between 0 and 500 — does not stop
+a `FactorSmooth` fit. Across the gap, the wiggle smoothing penalty (which holds
+a curve back from bending) joins the two sides smoothly for every level with
+rows on both sides. A level with rows on one side only has nothing to join on
+the other, and under `basis="sz"` without `select=True` a level whose rows all
+sit at one value still has an unidentified line away from that value (see
+[SZ levels the data cannot identify](#sz-levels-the-data-cannot-identify)
+below).
+
+Standard errors inside the gap assume the curve is as smooth there as where
+rows are observed, with no rows to check that: they widen across the gap when
+the curve bends clearly among the observed rows, stay narrow when the curve is
+nearly straight, and need not cover a bend hidden inside the gap. The numeric
+column still needs at least `k` distinct values on rows of positive weight;
+otherwise the fit refuses and names the largest `k` that fits (or a non-smooth
+term when none fits).
 
 ## Level universes are inherited, never redeclared
 

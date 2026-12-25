@@ -230,6 +230,103 @@ def test_factor_smooth_reports_clear_rank_error_when_rows_are_fewer_than_k(
             spec.build(x, group, {})
 
 
+_FEW = np.resize([0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0], 70)
+_GAP = np.r_[np.zeros(20), np.linspace(0.5, 1.0, 50)]
+_ALIKE = np.resize([0.0, 1e-17, 0.3, 0.5, 0.6, 0.7, 0.9, 1.0], 16)
+
+
+@pytest.mark.parametrize(
+    ("x", "weight", "wiggle", "k", "largest", "words"),
+    [
+        (_FEW, None, None, 9, 7, r"7 distinct values.*between 0 and 0\.5\. "),
+        (np.r_[_FEW, 0.2, 0.3], np.r_[np.ones(70), 0, 0], None, 9, 7, r"7 distinct.*0 and 0\.5\. "),
+        (_GAP, None, 0.0, 8, 6, r"51 distinct values.*between 0 and 0\.5, .*fixed at 0"),
+        (_ALIKE, None, 0.0, 8, 7, r"8 distinct values.*between 1e-17 and 0\.3, .*fixed at 0"),
+    ],
+    ids=["few_values", "few_values_with_weight", "wiggle_fixed_at_zero", "two_values_as_one"],
+)
+@pytest.mark.parametrize("basis", ["fs", "sz"])
+def test_a_refused_margin_names_its_empty_stretch_and_the_largest_k_that_fits(
+    basis, x, weight, wiggle, k, largest, words
+) -> None:
+    """A refused factor-smooth margin reports its widest gap and the largest ``k`` that fits.
+
+    If this fails, users hitting too few distinct values or an unpenalised wiggle over a gap
+    (a range of ``x`` that no row falls in) get inaccurate ``k`` advice or no gap range.
+    """
+    policy = None if wiggle is None else {"wiggle": LambdaPolicy.fixed(wiggle)}
+
+    def build(k):
+        smooth = FactorSmooth("x", group="g", basis=basis, k=k, lambda_policy=policy)
+        smooth.build(x, np.resize([*"ab"], len(x)), {}, sample_weight=weight)
+
+    for refused in range(largest + 1, k + 1):
+        with pytest.raises(ValueError, match=rf"'x' has {words}.*smaller k, at most {largest}"):
+            build(refused)
+    build(largest)
+
+
+@pytest.mark.parametrize(
+    ("x", "k", "m", "wiggle", "words"),
+    [
+        (np.repeat(np.arange(4.0), 300), 5, 1, None, "4 distinct values.*No smaller k fits"),
+        *(
+            (
+                np.r_[np.zeros(2000), np.linspace(top / 2, top, 2000)],
+                7,
+                2,
+                {"wiggle": LambdaPolicy.fixed(0.0)},
+                "2001 distinct values.*fixed at 0.*smaller k, at most 6",
+            )
+            for top in (1.0, 0.7)
+        ),
+    ],
+    ids=["fewer_values_than_k", "wiggle_fixed_at_zero", "knot_rounded_past_a_value"],
+)
+@pytest.mark.parametrize("basis", ["fs", "sz"])
+def test_rows_that_leave_the_curve_free_are_refused_whatever_rounding_says(
+    basis, x, k, m, wiggle, words, monkeypatch
+) -> None:
+    """Underdetermined margins are refused regardless of row order or marginal QR roundoff.
+
+    If this fails, shuffling rows or a marginal QR factor with a tiny spurious singular value
+    (forced to ``4 * k * eps`` of the largest) lets an unidentifiable factor smooth fit through.
+    """
+    from superglm.features import factor_smooth
+
+    combine = factor_smooth._combine_qr_r
+
+    def rounded_up(R, rows):
+        left, values, right = np.linalg.svd(combine(R, rows))
+        values[-1] = 4 * k * np.finfo(np.float64).eps * values[0]
+        return np.linalg.qr(left * values @ right, mode="r")
+
+    shuffled = np.random.default_rng(42).permutation(x)
+    for rows, factor in ((x, combine), (x[::-1], combine), (shuffled, combine), (x, rounded_up)):
+        monkeypatch.setattr(factor_smooth, "_combine_qr_r", factor)
+        smooth = FactorSmooth("x", group="g", basis=basis, k=k, m=m, lambda_policy=wiggle)
+        with pytest.raises(ValueError, match=words):
+            smooth.build(rows, np.resize([*"ab"], len(x)), {})
+
+
+@pytest.mark.parametrize("basis", ["fs", "sz"])
+def test_a_difference_order_that_leaves_the_curve_free_is_told_the_largest_that_fits(basis) -> None:
+    """A high difference order that leaves the curve underdetermined names the largest ``m`` that fits.
+
+    If this fails, a column with at least ``k`` distinct values and large ``m`` either fits an
+    underdetermined curve or tells the user to lower ``k`` instead of ``m``.
+    """
+    x = np.r_[np.resize(np.linspace(0.0, 1.0, 11), 110), 50.0, 50.0]
+
+    def build(m):
+        smooth = FactorSmooth("x", group="g", basis=basis, k=9, m=m)
+        smooth.build(x, np.resize([*"ab"], len(x)), {})
+
+    with pytest.raises(ValueError, match="k=9 with m=6: .*1 and 50. Use a smaller m, at most 5"):
+        build(6)
+    build(5)
+
+
 def test_factor_smooth_basis_defaults_and_names() -> None:
     fs = FactorSmooth("age", group="region")
     sz = FactorSmooth("age", group="region", basis="sz")

@@ -174,9 +174,12 @@ class SuperGLM:
             ``"first"``, or an explicit level name.
         interactions : list[tuple[str, str] or interaction spec], optional
             Pairs of feature names to interact, or explicit interaction
-            specifications such as ``FactorSmooth``. Tuple interaction types
-            are auto-detected from their parent feature specs. Mutually
-            exclusive with *terms*.
+            specifications such as ``FactorSmooth`` or
+            ``TensorInteraction("age", "value", n_knots=(3, 3))``. Each exported
+            interaction class fits identically to ``interaction(spec)`` in
+            *terms*; custom interaction classes carrying ``parent_names`` and
+            ``name`` work here too. Tuple interaction types are auto-detected
+            from their parent feature specs. Mutually exclusive with *terms*.
         terms : list of str, BoundTerm, BoundInteraction or mapping, optional
             Keyword only. The model's terms as one list, in the form the
             ``SuperLSS`` family helpers such as ``family.location`` take: a
