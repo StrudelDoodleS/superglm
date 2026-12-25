@@ -4,11 +4,12 @@ import re
 import shutil
 import subprocess
 import tomllib
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 import yaml
+from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from tests.test_ci_contracts import _check_run_names, _compatibility_cases, _jobs
@@ -216,6 +217,52 @@ def test_security_workflow_avoids_hash_unpinned_pip_installs():
 
     assert "pip install" not in workflow
     assert "python -m pip" not in workflow
+
+
+def test_locked_audit_includes_docs_even_if_the_metadata_audit_failed():
+    job = yaml.safe_load(_read(".github/workflows/security.yml"))["jobs"]["pip-audit"]
+    steps = job["steps"]
+    (locked,) = [step for step in steps if "uv export" in step.get("run", "")]
+    assert locked["if"] == "${{ !cancelled() }}"
+    docs = tomllib.loads(_read("pyproject.toml"))["tool"]["uv"]["dependency-groups"]["docs"]
+    assert locked["env"]["UV_PYTHON"] in SpecifierSet(docs["requires-python"])
+    for flag in ("--locked", "--all-extras", "--all-groups", "--require-hashes", "--disable-pip"):
+        assert flag in locked["run"].split()
+
+
+def test_only_the_unpatched_pillow_finding_can_warn_temporarily(capsys):
+    from scripts.run_pip_audit import audit_status
+
+    advisory = {"id": "GHSA-rr9w-vmjp-9cg9", "fix_versions": []}
+    pillow = {"name": "pillow", "version": "13.0.0", "vulns": [advisory]}
+    clean = {"name": "docutils", "version": "0.23.1", "vulns": []}
+    today = date(2027, 1, 9)
+
+    def report(*packages):
+        return json.dumps({"dependencies": packages, "fixes": []})
+
+    known = report(clean, pillow)
+    for event in ("pull_request", "push"):
+        assert audit_status(1, known, event, today) == 0
+        warning = capsys.readouterr().out
+        assert "::warning::" in warning and advisory["id"] in warning
+        assert audit_status(1, known, event, date(2027, 1, 10)) == 1
+    for event in ("schedule", "workflow_dispatch", ""):
+        assert audit_status(1, known, event, today) == 1
+
+    other = {"id": "another-finding", "fix_versions": []}
+    for changed in (
+        report({**pillow, "vulns": [other]}),
+        report(pillow, {**clean, "vulns": [other]}),
+        report({**pillow, "vulns": [advisory, other]}),
+        report({**pillow, "vulns": [{**advisory, "fix_versions": ["13.1.0"]}]}),
+        report({**pillow, "version": "12.3.0"}),
+        report({**pillow, "name": "another-package"}),
+    ):
+        assert audit_status(1, changed, "pull_request", today) == 1
+    assert audit_status(0, report(clean), "push", today) == 0
+    assert audit_status(1, "", "push", today) == 1
+    assert audit_status(2, known, "push", today) == 2
 
 
 def test_release_workflow_publishes_checked_artifacts_from_version_tags():
@@ -735,6 +782,7 @@ def test_security_policy_and_codeowners_cover_governance_surfaces():
     assert ".github/CODEOWNERS" in codeowners
     assert "SECURITY.md" in codeowners
     assert "pyproject.toml" in codeowners
+    assert "scripts/run_pip_audit.py" in codeowners
     assert "scripts/verify_release_artifacts.py" in codeowners
     assert "src/superglm/" in codeowners
     for release_surface in (

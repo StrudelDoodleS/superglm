@@ -27,6 +27,15 @@ Current controls include:
 - Restricted GitHub Actions token permissions.
 - CODEOWNERS coverage for workflow, packaging, and package-source changes.
 
+### Temporary Pillow advisory
+
+Matplotlib installs Pillow. SuperGLM does not call the ImageMath operations in
+[GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
+Until 10 January 2027 UTC, pull requests and pushes report a warning only when
+that advisory on Pillow 13.0.0 is the audit's sole finding and has no listed fix.
+Scheduled and manual audits still fail on it. When a fix is available, update
+the lock and remove the exception from [the audit script](scripts/run_pip_audit.py).
+
 ## Release Provenance
 
 Release artifact attestation and signed provenance should be added when the project has a
