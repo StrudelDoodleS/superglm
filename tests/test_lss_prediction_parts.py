@@ -29,6 +29,7 @@ from superglm import (
 from superglm.distributional import Predictor
 from superglm.distributional.link_predictors import _NewLevels
 from superglm.distributional.posterior import posterior_draws, posterior_parameters
+from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.solver import chunks
 from superglm.features.interaction import CategoricalInteraction
 from superglm.links import PowerLink, SqrtLink
@@ -158,6 +159,27 @@ def test_a_difference_is_one_prediction_less_the_other_with_that_differences_err
     last_year = quotes.assign(age=quotes.age - 1.0, broker="b3")
     change = model.predict_link(quotes, reference=last_year)
     np.testing.assert_allclose(change, link - model.predict_link(last_year), atol=1e-12)
+
+
+def test_a_row_compared_with_itself_has_no_difference_and_no_error(monkeypatch):
+    """A row equal to its reference would show a non-zero difference or standard error.
+
+    Even when the reference's design columns round by one step, the matching row gives 0
+    with standard error 0 in every term, while rows with different inputs stay unchanged.
+    """
+    model, X = _amounts()
+    quotes = _quotes(X)
+    want, its_errors = model.term_contributions(quotes, reference=quotes.iloc[0], se_fit=True)
+    subtract = DesignRows.minus
+
+    def one_step_off(self, other):
+        return subtract(self, dataclasses.replace(other, dense=np.nextafter(other.dense, np.inf)))
+
+    monkeypatch.setattr(DesignRows, "minus", one_step_off)
+    parts, errors = model.term_contributions(quotes, reference=quotes.iloc[0], se_fit=True)
+    assert not parts.iloc[0].any() and (errors.iloc[0] == 0.0).all()
+    np.testing.assert_allclose(parts, want, atol=1e-12)
+    np.testing.assert_allclose(errors, its_errors, atol=1e-12)
 
 
 def test_a_reference_takes_its_own_offsets_a_parameter():

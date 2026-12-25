@@ -301,12 +301,21 @@ def fill(
             single = its_design(first)
     open_rows = np.zeros(len(frame), dtype=np.bool_)
 
-    def figures_of(predictor, rows, contrast, its_rows, its) -> dict[Any, DesignRows]:
+    def figures_of(predictor, rows, contrast, its_rows, its, sides) -> dict[Any, DesignRows]:
         common = predictor.common_curves(read, rows)
         if beside is not None:
             contrast = contrast.minus(its[predictor.name])
             for name, curve in predictor.common_curves(beside, its_rows).items():
                 common[name] = common[name] - curve
+            # Zero terms with equal inputs on both sides. Separate evaluations can leave
+            # rounding noise that is flagged as an undetermined contrast.
+            for name, own in predictor.columns.items():
+                spec = predictor.predictor.compiled.interaction_specs.get(name)
+                inputs = (name,) if spec is None else spec.parent_names
+                alike = ~undetermined.rows_differ(sides, inputs, len(contrast.dense))
+                contrast.dense[np.ix_(alike, own[contrast.columns])] = 0.0
+                if name in common:
+                    common[name][alike] = 0.0
         elif parts and np.any(predictor.origin):
             at = np.flatnonzero(predictor.origin)
             contrast = contrast.plus(at, -predictor.origin[at])
@@ -328,7 +337,7 @@ def fill(
             )
             figures = {}
             if predictor.name in local:
-                figures = figures_of(predictor, rows, local[predictor.name], its_rows, its)
+                figures = figures_of(predictor, rows, local[predictor.name], its_rows, its, sides)
             undetermined.read_directions(found, predictor, figures)
             for column, (figure, contrast) in enumerate(figures.items()):
                 if values is not None:
