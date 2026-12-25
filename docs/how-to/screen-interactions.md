@@ -2,7 +2,7 @@
 
 `SuperGLM.screen_interactions` ranks candidate interactions to help choose
 which models to refit. It probes residual structure using the interaction
-terms SuperGLM would fit for each pair. Five pair kinds screen today:
+terms SuperGLM would fit for each pair. Six pair kinds screen:
 
 - **`ti`** — spline x spline: a `ti()`-style tensor deviation surface.
 - **`spline_cat`** — spline x factor: a reference-coded deviation curve for
@@ -11,10 +11,13 @@ terms SuperGLM would fit for each pair. Five pair kinds screen today:
   non-base level.
 - **`cat_cat`** — factor x factor: the cross-level cells of the two-way table.
 - **`numeric_numeric`** — numeric x numeric: a single product tilt.
+- **`spline_numeric`** — spline x numeric: a slope of the number that varies
+  smoothly along the spline, such as a yearly trend that differs by vehicle value.
 
 An `OrderedCategorical` margin screens as a spline **on its mapped
 level scores** — the axis its own refit builds — so an OC x spline pair is a
-`ti` row and an OC x factor pair a `spline_cat` row.
+`ti` row, an OC x factor pair a `spline_cat` row and an OC x numeric pair a
+`spline_numeric` row.
 
 PSST stands for Penalized Smooth Score Test. It uses the fitted mains model
 to score candidate interactions without fitting a complete new model for each
@@ -102,11 +105,12 @@ implementation. Both screens avoid the complete candidate-model refits.
 | `numeric_cat` | the numeric's column on each non-base level | none | `L - 1` | `NumericCategorical` |
 | `cat_cat` | level contrasts ⊗ level contrasts | none | `(L1 - 1) * (L2 - 1)` | `CategoricalInteraction` |
 | `numeric_numeric` | the two numerics' product | none | 1 | `NumericInteraction` |
+| `spline_numeric` | centred spline times standardised number | the spline's | `edf0` ladder | `SplineNumeric` |
 
 For the three unpenalized kinds the probe columns *are* the refit term's
 columns: the kron of two contrast menus on a level-pair cell is that cell's
 indicator, and the per-level slope columns are exactly what a
-`NumericCategorical` builds. For `ti` and `spline_cat` the probe spans the
+`NumericCategorical` builds. For `ti`, `spline_cat` and `spline_numeric` the probe spans the
 refit term's identifiable deviation space — the part the pair's own mains
 cannot absorb.
 
@@ -145,20 +149,26 @@ would need a composite margin. Each deferred feature is reported in
 one in `candidates` raises with that same reason. A `Categorical` carrying a
 `grouping=` is eligible too: screening and
 the confirmatory interaction refit both validate original labels and apply the
-same grouping once. Spline x numeric has both margins but no refit target yet,
-and is deferred until a varying-coefficient term exists.
+same grouping once. A spline with several penalty orders (such as `m=(1, 2)`) cannot be paired by
+the screen; screen with a single penalty order, or name the other pairs in
+`candidates=`.
 
-The deferral has two remedies, and which one applies is a modelling question
-rather than a screening one. If the `Numeric` margin is really curved, respec
-it as a `Spline` and the pair screens as `ti` — that is usually the right
-answer, and the mis-specification was the larger problem anyway. If the margin
-is genuinely linear, as `log1p(Density)` is in the example below, respeccing it
-would be over-fitting to dodge a deferral: leave it, and the pair waits.
-Reaching for the first remedy by reflex is how a deferral gets "fixed" by
-introducing a worse mains model. Both cases drop out of the default sweep
-rather than reporting a null result, and naming one in `candidates=` raises
-that deferral specifically, not a generic "unknown feature" error. Pairs the
-model already fits as an interaction — of any class, `FactorSmooth`
+When a numeric column moves with a spline column (for example, vehicle values
+rising over calendar years), a bend in the number's own effect — such as a
+single unusual year — can masquerade as a slope that varies along the curve, or
+cancel out a real one. To guard against that, `spline_numeric` profiles out the
+number's squared term on the fitted model's working scale before scoring the
+interaction. That absorbs most of a mild bend, though not a strong curve (on
+synthetic books whose log rate falls with the square of the number and no
+interaction exists, `z` still exceeds 15). Neither `numeric_cat` and
+`numeric_numeric` nor the refitted model's `summary()` test profile out the
+square, so check the shape of the number first: if the `Numeric` margin is
+genuinely curved, respecify it as a `Spline` so the pair screens as `ti` — that
+usually fixes a larger main-effect misspecification. For a calendar year with
+uneven years, see [Is the number a straight line?](specify-interactions.md#is-the-number-a-straight-line).
+If the margin is genuinely linear, as `log1p(Density)` is in the example below,
+leave it as `Numeric`.
+Pairs the model already fits as an interaction — of any class, `FactorSmooth`
 included — are excluded too: the screen profiles only the parent mains, so it
 cannot re-screen a term already in the model.
 
@@ -220,24 +230,26 @@ features = {
 ```python
 table = model.screen_interactions(df, y, sample_weight=exposure)
 print(table.to_string(index=False))
-#  feature_a  feature_b        kind  statistic         z       edf0      lambda0  n_cells  approx
-#     VehAge BonusMalus          ti   7.871294  3.760159   2.000001 1.902571e+02     5220   False
-#    DrivAge BonusMalus          ti  15.043391  2.251744   7.999999 3.121002e+01     7200   False
-# BonusMalus   VehBrand  spline_cat  22.106512  1.216701  16.000000 4.542683e+03      990   False
-#    DrivAge     VehAge          ti   1.162569 -0.534497   2.000000 3.443127e+01     4640   False
-# BonusMalus     Region  spline_cat  16.813313 -0.646021  21.000009 7.392606e+09     1980   False
-#    DrivAge   VehBrand  spline_cat   5.821920 -0.934241   9.999957 9.855343e+09      880   False
-# LogDensity   VehBrand numeric_cat   3.902437 -1.363456  10.000000 0.000000e+00       11   False
-#     VehAge   VehBrand  spline_cat   2.264169 -1.729773   9.999786 2.972079e+09      638   False
-#     VehAge     Region  spline_cat   7.177852 -2.132735  20.998707 1.820207e+09     1276   False
-#    DrivAge     Region  spline_cat   6.265211 -2.273618  20.999794 5.166309e+09     1760   False
-# LogDensity     Region numeric_cat   5.959582 -2.320787  21.000000 0.000000e+00       22   False
-#   VehBrand     Region     cat_cat  59.946820 -7.258904 208.000000 0.000000e+00      242   False
+#  feature_a  feature_b           kind  statistic         z       edf0      lambda0  n_cells  approx
+#     VehAge BonusMalus             ti   7.871294  3.760159   2.000001 1.902571e+02     5220   False
+#    DrivAge BonusMalus             ti  15.043391  2.251744   7.999999 3.121002e+01     7200   False
+# BonusMalus LogDensity spline_numeric   4.980994  1.763988   2.000001 4.436975e+04       90   False
+# BonusMalus   VehBrand     spline_cat  22.106512  1.216701  16.000000 4.542683e+03      990   False
+#     VehAge LogDensity spline_numeric   8.388459  0.101681   7.999999 1.737203e-02       58   False
+#    DrivAge     VehAge             ti   1.162569 -0.534497   2.000000 3.443127e+01     4640   False
+# BonusMalus     Region     spline_cat  16.813313 -0.646021  21.000009 7.392606e+09     1980   False
+#    DrivAge LogDensity spline_numeric   0.800933 -0.689233   2.000000 7.770548e+02       80   False
+#    DrivAge   VehBrand     spline_cat   5.821920 -0.934241   9.999957 9.855343e+09      880   False
+# LogDensity   VehBrand    numeric_cat   3.902437 -1.363456  10.000000 0.000000e+00       11   False
+#     VehAge   VehBrand     spline_cat   2.264169 -1.729773   9.999786 2.972079e+09      638   False
+#     VehAge     Region     spline_cat   7.177852 -2.132735  20.998707 1.820207e+09     1276   False
+#    DrivAge     Region     spline_cat   6.265211 -2.273618  20.999794 5.166309e+09     1760   False
+# LogDensity     Region    numeric_cat   5.959582 -2.320787  21.000000 0.000000e+00       22   False
+#   VehBrand     Region        cat_cat  59.946820 -7.258904 208.000000 0.000000e+00      242   False
 ```
 
-Every eligible pair, four kinds, one ranking by `z` alone. Twelve rows, not
-fifteen: the three spline x numeric pairs are deferred, so they never enter
-the sweep.
+Every eligible pair, five kinds, one ranking by `z` alone: fifteen rows,
+including the three spline x numeric pairs.
 
 Read the top two rows together, because they show what `z` actually ranks.
 Confirming each by refit — the gate, not the score:
@@ -261,7 +273,7 @@ costs. A holdout study of this ranking, against confirmatory refits on a
 `statistic` is not comparable down that column: the `cat_cat` row's 59.9 is a
 208-dimensional block and the `numeric_cat` row's 3.9 a 10-dimensional one. The
 large `lambda0` values are bracket edges at clamped rungs, not fitted smoothing
-parameters. Nine of the twelve rows carry a negative `z`, which is ordinary: a
+parameters. Ten of the fifteen rows carry a negative `z`, which is ordinary: a
 statistic can land below its rung's noise floor, and on this book most pairs
 do. The `cat_cat` row's -7.26 is the extreme case — a 208-df block whose
 statistic, scaled by the *whole model's* dispersion, lands at 59.9, so the
@@ -281,9 +293,9 @@ must beat, and the confirmatory refit is what settles the question.
   refit to confirm the row. Kinds share one sorted table, but the current `z`
   does not give them identical null distributions. Read the reference-law
   limitation and measured floors below before comparing kinds.
-- **Rank by `z`, and only `z`.** For the penalized kinds (`ti`, `spline_cat`)
-  `statistic`, `edf0` and `lambda0` describe the pair's *winning rung*, so
-  they are not comparable between rows; at a clamped rung `edf0` holds the
+- **Rank by `z`, and only `z`.** For the penalized kinds (`ti`, `spline_cat`,
+  `spline_numeric`) `statistic`, `edf0` and `lambda0` describe the pair's
+  *winning rung*, so they are not comparable between rows; at a clamped rung `edf0` holds the
   achieved value and `lambda0` is a bracket edge rather than an interpretable
   smoothing parameter. For the unpenalized kinds (`numeric_cat`, `cat_cat`,
   `numeric_numeric`) there is a single rung: `edf0` reports the block's
@@ -298,8 +310,9 @@ must beat, and the confirmatory refit is what settles the question.
 - **`n_cells` is the grid the probe assembled**: the product of the two
   margins' grid sizes, where a spline or OC margin contributes its support
   size, a factor contributes its level count `L`, and a numeric contributes 1
-  (so a `numeric_cat` row reports the factor's levels and a `numeric_numeric`
-  row reports 1).
+  (so a `numeric_cat` row reports the factor's levels, a `numeric_numeric`
+  row reports 1 and a `spline_numeric` row reports the spline's distinct values,
+  or its bin count when binned).
 - **The winning `edf0` is a shape diagnostic** for penalized rows with
   material `z`. A win at rung 2 means tilt-level evidence (a simple in-in
   surface); wins at 8-16 mean genuinely curved or high-frequency structure.
@@ -322,11 +335,16 @@ must beat, and the confirmatory refit is what settles the question.
   *solve* budget, which at the default is the binding one and admits 1710.
   Raising `max_cells` lifts both and computes the pair exactly.
   `numeric_numeric` contracts to 3x3 blocks whatever the supports and is never
-  refused. All such rows sort last.
+  refused. A `spline_numeric` pair gets a NaN row when either column has only
+  one distinct value (such as one year of data), when the number takes one value
+  per level of an ordered term so no slope direction remains after profiling out
+  the mains and the number's square, or when the spline basis exceeds the
+  budget. All such rows sort last.
 - **`approx=True` means the row's probe basis differs from what a confirmatory
   refit would build** — either a spline margin was quantile-binned for the
   screen, or that pair's refit would discretize *lossily*. Only rows with a
-  spline or OC margin can carry it: `cat_cat`, `numeric_cat` and
+  spline or OC margin can carry it (including `spline_numeric` when its refit
+  would bin the numeric column): `cat_cat`, `numeric_cat` and
   `numeric_numeric` rows are always `approx=False`, and refusal is not
   approximation.
 
@@ -347,6 +365,9 @@ records both normalizations.
 | `numeric_cat` | 960 | 0.00 | 1.19 | 7.54 | 1-3 |
 | `cat_cat` | 480 | -0.01 | 1.20 | 3.98 | 2-6 |
 | `numeric_numeric` | 160 | -0.07 | 1.07 | 4.91 | 1 |
+
+`spline_numeric` was added after this null battery was run and has no measured
+floor in the table above.
 
 Nine of every ten rows fall below 1.1-1.9, depending on kind, yet the maxima
 reach 3.98-9.48. A `z` of 5 is therefore not evidence by itself. The correction
@@ -424,7 +445,10 @@ validator rather than screening quietly.
 
 Parent smooths must be single-penalty: mains fitted with `select=True` raise
 up front, because `ti()` terms cannot be built on such parents either. For an
-`OrderedCategorical` margin the same check applies to its inner spline.
+`OrderedCategorical` margin the same check applies to its inner spline. A
+`spline_numeric` pair is the one exception: it screens with `select=True`
+parents, and when the model also has other pairs you can screen it by naming it
+in `candidates=`.
 
 Screening always probes the exact-basis tensor, including for parents
 that discretize (whose confirmatory refit uses binned marginal
@@ -436,7 +460,8 @@ discretize lossily carries `approx=True`**, applying the gate that refit
 itself uses: a `ti()` refit bins its marginal supports only when BOTH parents
 resolve to fit-time discretization (per-spec `discrete` overriding the model
 flag), while a `SplineCategorical` refit bins whenever its ONE spline parent
-does. Either way the row is flagged only when some margin that refit would bin
+does, while a `SplineNumeric` refit bins both the spline and the numeric column
+whenever its spline parent does. Either way the row is flagged only when some margin that refit would bin
 has a cardinality exceeding its resolved bin count — lossless binning returns
 the exact unique support, so low-cardinality rating factors stay
 `approx=False`. An OC margin lives on at most one score point per level: it
@@ -584,10 +609,14 @@ discretize at all, so OC pairs stay exact on both sides.
   margin never grids at all: it enters its probe linearly, so moments of the
   numeric accumulated over the other margin's cells are its exact sufficient
   statistics, at any cardinality — reduced, level by level, to a factor of the
-  same design rather than to its curvature. Neither margin can raise `approx`. The one
-  degradation available to a numeric-margin pair is refusal (`numeric_cat`
-  with a factor wider than its blocks), and a refused row is a NaN row, never
-  an approximated one.
+  same design rather than to its curvature. For `numeric_cat` and
+  `numeric_numeric`, neither margin can raise `approx`: the one degradation is
+  refusal (`numeric_cat` with a factor wider than its blocks), and a refused row
+  is a NaN row, never an approximated one. In `spline_numeric`, the numeric
+  margin likewise never grids, while the spline's distinct values form the cells
+  and are binned to `screen_bins` if they exceed `max_cells` — raising
+  `approx=True` (as does a confirmatory refit that would bin the curve or the
+  number).
 
 ## Provenance
 

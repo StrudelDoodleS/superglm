@@ -664,6 +664,7 @@ def term_inference(
     centering: str = "native",
     determines=None,
     placements=None,
+    within: tuple[float, float] | None = None,
 ) -> TermInference | InteractionInference:
     """Build a per-term inference object.
 
@@ -713,6 +714,9 @@ def term_inference(
         itself.  ``None`` reports every one.
     placements : Placements or None
         Where the fit put its change points.
+    within : tuple or None
+        For a ``SplineNumeric`` term, explicit ``(lo, hi)`` grid endpoints
+        replacing the curve's full drawn range.
 
     Returns
     -------
@@ -734,6 +738,10 @@ def term_inference(
             groups=groups,
             interaction_specs=interaction_specs,
             specs=specs,
+            n_points=n_points,
+            within=within,
+            covariance_fn=covariance_fn if with_se else None,
+            determines=as_determinacy(determines, len(result.beta)),
         )
         owners = reach.held.get(name)
         if owners is None:

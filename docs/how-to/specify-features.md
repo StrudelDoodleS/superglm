@@ -1314,6 +1314,16 @@ linearly.
 Numeric()
 ```
 
+Pass `Numeric(boundary=(2019, 2025))` to declare a range extending beyond the
+training data — for example, to include years you will rate. Fit-time rules on
+interactions with that term hold from the lower of the two lower ends to the
+higher of the two upper ends of `boundary=` and the training range, and exact
+rating bands check both pairs of endpoints together with the training average
+(see [A rule on a pair with a number](constrain-interactions.md#a-rule-on-a-pair-with-a-number)).
+Without a fit-time rule or exact rating bands, `boundary=` does not affect
+fitting or prediction. For a numeric slope that varies smoothly along a curve,
+see [A yearly trend that varies along a curve](specify-interactions.md#a-yearly-trend-that-varies-along-a-curve).
+
 ## Interactions
 
 Interactions are declared separately via `interactions=[(...)]`, and the type

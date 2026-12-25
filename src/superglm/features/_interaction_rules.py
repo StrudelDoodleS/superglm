@@ -23,7 +23,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._roundoff import SQRT_EPS
-from superglm.features._reach import _CLEARANCE, _REACH_INTERVALS, _solver_map
+from superglm._warn import warn_caller
+from superglm.features._reach import _BOUNDS, _CLEARANCE, _REACH_INTERVALS, _solver_map
 from superglm.features._shape_rule_rows import clamped_coefficients, knot_rounding, rows_beside
 from superglm.features._stretch import _inside
 from superglm.features.constraint import (
@@ -33,6 +34,7 @@ from superglm.features.constraint import (
     rules_of,
 )
 from superglm.features.given_curve import refuse_unmeetable
+from superglm.features.numeric import Numeric
 from superglm.types import GroupSlice, LinearConstraintSet
 
 # A pair of levels that the other interaction lacks is free this far from 1.0, on the log scale:
@@ -44,10 +46,12 @@ def interaction_rules(
     constraint: ConstraintSpec | ConstraintRules,
     parents: tuple[Hashable, Hashable],
     stretches: Mapping[Any, Any],
+    number: Hashable = None,
 ) -> ConstraintRules:
     """The rules an interaction of ``parents`` stores, refusing the ones it cannot keep.
 
-    ``stretches`` gives the stretch of each parent that is a curve, None where it is whole.
+    ``stretches`` gives the stretch of each curve parent, or ``None`` when whole.
+    ``number`` names a linear numeric parent (which takes no stretch) so it is checked first.
     """
     rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
     on = f"interaction '{parents[0]}:{parents[1]}'"
@@ -65,11 +69,14 @@ def interaction_rules(
         for parent, stretch in stretches.items():
             if stretch is None and rule.kind == "cap" and 1.0 in (rule.bounds or ()):
                 only = "1.0" if rule.against is None else "what it is against"
+                stretched = (
+                    f"Put {parent!r} on a stretch, as in interaction(age.below(30), other, "
+                    "constraint=...), which makes the interaction 1.0 outside it, or move"
+                )
                 raise ValueError(
                     f"{rule.describe()} on {on} has a bound at 1.0, and the interaction averages "
-                    f"1.0 along {parent!r}, so it could only be {only} everywhere. Put {parent!r} on "
-                    "a stretch, as in interaction(age.below(30), other, constraint=...), which "
-                    "makes the interaction 1.0 outside it, or move the bound away from 1.0"
+                    f"1.0 along {parent!r}, so it could only be {only} everywhere. "
+                    f"{'Move' if parent == number else stretched} the bound away from 1.0"
                 )
             if stretch is not None and None not in stretch and rule.kind in DIFFERENCES_KINDS:
                 raise ValueError(
@@ -210,8 +217,13 @@ def attach_interaction_rows(
     interaction_specs: Mapping[str, Any],
     groups: Sequence[GroupSlice],
     matrices: Sequence[Any],
+    warn: bool = True,
 ) -> None:
-    """State each interaction's own rules as rows on its groups, in current solver coordinates."""
+    """State each interaction's own rules as rows on its groups, in current solver coordinates.
+
+    When ``warn`` is true, warns where a bound on a numeric-partner interaction stops being
+    enforced outside the training range.
+    """
     for group, matrix in zip(groups, matrices, strict=True):
         ispec: Any = interaction_specs.get(group.feature_name)
         rules = rules_of(ispec)
@@ -223,6 +235,12 @@ def attach_interaction_rows(
         refuse_unmeetable(group.name, ispec, rows)
         if rows.n_constraints:
             group.monotone_engine, group.constraints = "qp", rows
+        number, bounds = specs.get(ispec.parent_names[1]), rules._split(_BOUNDS)[0]
+        if warn and bounds and isinstance(number, Numeric) and number.boundary is None:
+            warn_caller(
+                f"Interaction {group.feature_name!r}: {bounds.describe()} holds along "
+                f"{ispec.feat1_name!r} for {ispec._held_text()}"
+            )
 
 
 def _refuse_unordered(

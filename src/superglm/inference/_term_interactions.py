@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from superglm.features._stretch import stretch_texts
+from superglm.features.interaction import SplineNumeric
+from superglm.inference._number_slope import number_slope
 from superglm.inference._term_types import InteractionInference
 from superglm.solvers.rank import selected_group_name_set
 
@@ -22,11 +24,13 @@ def _interaction_inference(
     groups: list[GroupSlice],
     interaction_specs: dict[str, Any],
     specs: dict[str, Any] | None = None,
+    **slope_options: Any,
 ) -> InteractionInference:
     """Build an InteractionInference from a fitted interaction.
 
     ``specs`` (the main effects) lets a crossed term flag the cells a separated level
-    or cell moves (``separated_levels.pair_flags``).
+    or cell moves (``separated_levels.pair_flags``). ``slope_options`` are forwarded to
+    ``number_slope`` for ``SplineNumeric`` interactions.
     """
     ispec = interaction_specs[name]
     feature_groups = [g for g in groups if g.feature_name == name]
@@ -34,8 +38,14 @@ def _interaction_inference(
     selected_names = selected_group_name_set(result, groups)
     active = any(group.name in selected_names for group in feature_groups)
 
-    raw = ispec.reconstruct(beta_combined)
     stretch = stretch_texts({name: ispec}).get(name)
+    if isinstance(ispec, SplineNumeric):
+        assert specs is not None
+        slope = number_slope(name, specs, interaction_specs, groups, result.beta, **slope_options)
+        return InteractionInference(
+            name=name, kind="spline_numeric", active=active, stretch=stretch, **slope
+        )
+    raw = ispec.reconstruct(beta_combined)
 
     if "per_level" in raw and "x" in raw:
         return InteractionInference(

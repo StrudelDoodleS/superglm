@@ -134,7 +134,7 @@ from superglm.features.factor_smooth import (
     population_curve_terms,
     population_intercept,
 )
-from superglm.features.interaction import declared_group_names
+from superglm.features.interaction import SplineNumeric, declared_group_names
 from superglm.features.numeric import _numeric_values
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
@@ -812,6 +812,14 @@ def _sweep(
     """Build the one-term evaluation frame, and the grid or levels it sweeps."""
     spec = _compiled_spec(fitted, parameter, term)
     if spec is None:
+        ispec = _compiled_predictor(fitted, parameter).compiled.interaction_specs.get(term)
+        if isinstance(ispec, SplineNumeric):
+            curve, number = ispec.parent_names
+            raise NotImplementedError(
+                f"term {parameter}:{term!r} is a slope showing how the effect of {number!r} varies "
+                f"along {curve!r}, which SuperLSS does not plot or tabulate yet; compare two "
+                f"predictions of {parameter!r} one step of {number!r} apart at any {curve!r}"
+            )
         raise NotImplementedError(
             f"term {parameter}:{term!r} is an interaction and has no one-dimensional "
             "effect grid; report it as a surface instead"

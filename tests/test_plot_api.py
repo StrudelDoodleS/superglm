@@ -1378,6 +1378,25 @@ class TestDrawnValuesMatchFit:
         _assert_exp_close(band_y.min(), eta - _Z_95 * se)
         _assert_exp_close(band_y.max(), eta + _Z_95 * se)
 
+    @pytest.mark.parametrize("term, bands", [("age", 2), ("density", 1)])
+    def test_matplotlib_bands_carry_the_level_asked_for(self, unpenalised_model, term, bands):
+        """Check that matplotlib labels spline and numeric confidence bands with the requested level.
+
+        If this failed, passing ``alpha=0.2`` would still label bands ``95%`` or keep 95% width.
+        """
+        import matplotlib
+
+        matplotlib.use("Agg")
+
+        def widths(level, **asked):
+            ax = unpenalised_model.plot(term, ci="both", **asked).axes[0]
+            drawn = [c for c in ax.collections if str(c.get_label()).startswith(level)]
+            return [np.ptp(c.get_paths()[0].vertices[:, 1]) for c in drawn]
+
+        usual, asked = widths("95%"), widths("80%", alpha=0.2)
+        assert len(usual) == len(asked) == bands
+        assert all(a < b for a, b in zip(asked, usual, strict=True))
+
     def test_matplotlib_categorical_panel_puts_each_level_over_its_label(
         self, unpenalised_model, reference
     ):

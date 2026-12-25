@@ -71,6 +71,9 @@ def _model(name):
     elif name == "numeric":
         xn, zn = sg.term("x", sg.Numeric()), sg.term("z", sg.Numeric())
         terms = [xn, band, zn, sg.interaction(xn, band), sg.interaction(xn, zn)]
+    elif name == "slope":
+        number = sg.term("n", sg.Numeric())
+        terms = [x, band, number, sg.interaction(x, number)]
     elif name in ("grouped", "grouped_fs"):
         groups = sg.collapse_levels(X.band, groups={"G": ["A", "B"]})
         grouped = sg.cat("band", base="D", grouping=groups)
@@ -132,7 +135,8 @@ def _column(model, X, column, values):
 
 
 KINDS = (
-    "gamma poly logit identity lss numeric grouped integers sparse released grouped_fs separated"
+    "gamma poly logit identity lss numeric grouped integers sparse released grouped_fs separated "
+    "slope"
 ).split()
 # One parent left out of the editor, and a band's main term edited before Refit.
 OUT = [("identity", ["x"]), ("identity", ["band"]), ("lss", ["x"])]
@@ -168,6 +172,9 @@ def test_each_interaction_opens_as_a_view_whose_gap_is_the_models_own(name, how)
         along, across = view["x_label"], view["band_label"]
         if name == "grouped_fs":
             assert set(view["bands"]) == set(X.band) and view["reference"] == "D"
+        # Slices come from observed column values rather than interpolated grid points.
+        if name == "slope":
+            assert view["bands"] == [10.0, 20.0, 30.0] and "slope" in view["kind"]
         rows = X.iloc[np.zeros(len(view["x"]), dtype=int)].reset_index(drop=True)
         rows[along] = _column(model, X, along, view["levels"] or view["x"])
         at = {}

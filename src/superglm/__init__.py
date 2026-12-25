@@ -118,6 +118,9 @@ if _typing.TYPE_CHECKING:
         SplineCategorical as SplineCategorical,
     )
     from superglm.features.interaction import (
+        SplineNumeric as SplineNumeric,
+    )
+    from superglm.features.interaction import (
         TensorInteraction as TensorInteraction,
     )
     from superglm.features.numeric import Numeric
@@ -334,6 +337,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "PolynomialCategorical",
         "PolynomialInteraction",
         "SplineCategorical",
+        "SplineNumeric",
         "TensorInteraction",
     ),
     "superglm.features.numeric": ("Numeric",),

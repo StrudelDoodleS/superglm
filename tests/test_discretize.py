@@ -1767,6 +1767,7 @@ class TestExactlyTabulatedInteractionIsNotDiscretized:
                 ("n1", "c1"),  # NumericCategorical
                 ("c1", "c2"),  # CategoricalInteraction
                 ("n1", "n2"),  # NumericInteraction
+                ("sp", "n1"),  # SplineNumeric
                 FactorSmooth("xs", group="fs", k=5),  # FactorSmooth
             ],
         )
@@ -1787,7 +1788,7 @@ class TestExactlyTabulatedInteractionIsNotDiscretized:
         ships the term, and the sweep then refuses it as not
         continuous-by-continuous.
 
-        One fit carries all six, so a type added to the list without a way to
+        One fit carries all seven, so a type added to the list without a way to
         build it here fails on the coverage assertion rather than passing
         unexamined.
         """

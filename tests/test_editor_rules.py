@@ -340,6 +340,7 @@ def _defaults_case(case):
     )
     x, b, top = sg.s("x", k=7, constraint=C.increasing.with_interactions), sg.cat("b"), X.x.max()
     reach = ((x, b, sg.interaction(x, b)), 0.12 * X.x + 0.04 * X.x * (X.b == "B"), {})
+    z = sg.term("z", sg.Numeric(boundary=(0, 10)))
     term, log_mean, opened = {
         "kink": (sg.s("x", k=7).kink(at=5), 0.6 * np.maximum(X.x - 5, 0) - 0.05 * X.x, {}),
         "jump": (sg.s("x", k=16).jump(at=5), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= 5), {}),
@@ -347,6 +348,8 @@ def _defaults_case(case):
         "reach": reach,
         # Frequency weights centre the interaction on them, and a cap on the rows, each once.
         "weighted": reach,
+        # Prior weights centre SplineNumeric on fitting weights, unlike other interaction types.
+        "slope": ((x, z, sg.interaction(x, z)), 0.12 * X.x + 0.03 * X.x * (X.z - 5.0), {}),
         "tensor": (
             (
                 sg.s("x", kind="ps", k=7, constraint=C.increasing.with_interactions),
@@ -364,23 +367,33 @@ def _defaults_case(case):
         "mean": (sg.s("q", k=10), 0.4 * np.log(X.q), {"centering": "mean"}),
         "grouped": (sg.term("b", ordered), 1.3 * X.b.isin(["B", "C"]), {}),
         "categorical": (sg.cat("b", base="first"), 0.22 * X.b.map(ord), {"centering": "mean"}),
-    }[case]
+    }[case.partition(" ")[0]]
     y = rng.gamma(8, np.exp(log_mean) / 8)
     terms = list(term) if isinstance(term, tuple) else [term]
-    w = np.where(X.x > 5, 50.0, 1.0) if case in ("weighted", "tensor") else None
-    semantics = "frequency" if w is not None else "prior"
+    weighted = case.startswith(("weighted", "tensor", "slope"))
+    w = np.where(X.x > 5, 50.0, 1.0) if weighted else None
+    if case == "slope SuperLSS":
+        family, lambdas = sg.GammaLS(), {"mean:x#wiggle": 1.0, "mean:x:z#wiggle": 1.0}
+        model = sg.SuperLSS(family, family.mean(*terms), family.scale())
+        model.fit(X, y, sample_weight=w, lambdas=lambdas, inner_tol=1e-10)
+        session = open_case(FitCase(model, X, y, w, None))
+        read = lambda: session.model._fitted.predict_parameters(X)  # noqa: E731
+        return session, ["mean:x"], [(None, None)], read
+    semantics = "frequency" if case in ("weighted", "tensor") else "prior"
     model = sg.SuperGLM(
         family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms, weight_semantics=semantics
     ).fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w), **opened)
     # A jump at the top of the range leaves no stretch above it.
     sides = {"jump": [(None, 5.0), (5.0, None)], "top": [(None, top)]}.get(case, [(None, None)])
-    return session, list(model._specs), sides, lambda: session.model.predict(X)
+    named = [name for name, spec in model._specs.items() if not isinstance(spec, sg.Numeric)]
+    return session, named, sides, lambda: session.model.predict(X)
 
 
 @pytest.mark.parametrize(
     "case",
-    "steep kink jump top quantile mean grouped categorical theta reach weighted tensor".split(),
+    "steep kink jump top quantile mean grouped categorical theta reach weighted tensor slope".split()
+    + ["slope SuperLSS"],
 )
 def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(case):
     """The defaults the Rules row stages for a cap and a step limit do not bind.

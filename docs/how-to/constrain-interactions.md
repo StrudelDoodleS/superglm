@@ -48,8 +48,11 @@ model.fit_reml(df, y)
 Interaction rules apply to interactions of splines, ordered terms and
 categoricals, whole or [on a stretch](specify-interactions.md#an-interaction-on-part-of-a-term),
 and to explicit interaction classes such as
-`SplineCategorical("DrivAge", "Region", constraint=C.cap(0.8, 1.25))`. For a
-numeric or polynomial parent, use a spline.
+`SplineCategorical("DrivAge", "Region", constraint=C.cap(0.8, 1.25))`. A spline
+or ordered term paired with a numeric term (`SplineNumeric`) accepts rules as
+well — see [A rule on a pair with a number](#a-rule-on-a-pair-with-a-number).
+For a number paired with a factor, two numbers, or a polynomial parent, use a
+spline instead.
 
 The `freMTPL2` figures below are claim frequency fits on all 678,007 rows from
 `docs/scripts/interaction_rules_figures.py`.
@@ -137,7 +140,9 @@ Limits:
 - A bound of exactly 1.0 (`C.cap(1, None)` or `C.cap(None, 1)`) needs a point
   where the interaction *is* 1.0 (a base level or outside a stretch). Along a
   whole spline or ordered term the interaction only averages 1.0, so a bound at
-  1.0 is refused there.
+  1.0 is refused there. A pair with a number is always refused a bound at 1.0:
+  it equals 1.0 at the average of the number, so whenever it rises above 1.0 on
+  one side it falls below 1.0 on the other.
 
 ### A cap against last year's interaction
 
@@ -179,7 +184,9 @@ Limits:
 
 - Last year's interaction is measured as this year's is printed: averaging 1.0
   over this year's fitted rows along a spline or ordered term, and 1.0 at a
-  factor's base level and outside a stretch.
+  factor's base level and outside a stretch. Beside a number, the curve is
+  centred over this year's fitting weights and the pair equals 1.0 at this
+  year's average of the number.
 - Knots, base levels and the order of the two terms may differ between years.
 - Refused before the fit: a pair last year did not cross, a stretch it was not
   on, a level of a spline's factor that it lacks, or an unmeetable cap (which
@@ -219,6 +226,65 @@ Limits:
   (for example, 2% per year of age and 2% per unit of power).
 - On an ordered term inside an interaction, steps are always from one level to
   the next regardless of `per=`.
+
+### A rule on a pair with a number
+
+`sg.interaction(value, year)` fits a yearly change at each value, so the pair's
+own factor is 1.0 in the average year and continues as a straight line beyond
+the last training year. Each rule enforces a different property:
+
+| Rule on the pair | What it enforces |
+|---|---|
+| `C.increasing_differences`, `C.decreasing_differences` | The yearly change only rises, or only falls, along `value` in every year |
+| `C.cap(0.95, 1.05)` | The pair's own extra factor stays inside `[0.95, 1.05]` at every value across the enforced years |
+| `C.cap(0.97, 1.03, against=last_year)` | The same band relative to last year's pair, both measured from this year's average year |
+| `C.max_step(0.02, per=1)` | Keeps the yearly change within about 2 percentage points of the average at every value in every year (no boundary needed), and limits change along `value` to 2% per unit across the enforced years |
+
+To keep the trend close to the average, use `max_step`. A relativity cap acts on
+the pair's own factor at the first and last enforced years instead: on five
+years spanning two years either side of the average, `C.cap(0.98, 1.02)` leaves
+roughly 1 percentage point per year rather than 2.
+
+**Enforced years.** A relativity cap — and the `value` direction of `max_step`
+— is enforced over the number's training range, and the fit warns that the rule
+stops outside it. Declare the range you will rate with `Numeric(boundary=...)`
+to enforce the rule across those years as well and silence the warning:
+
+```python
+year = sg.term("year", sg.Numeric(boundary=(2019, 2025)))
+```
+
+- Rules are enforced from the lower of the two lower ends to the higher of the
+  two upper ends of `boundary=` and the training range (for example, training
+  2019–2023 with `boundary=(2021, 2025)` enforces 2019–2025; a boundary inside
+  the training range changes nothing except silencing the warning).
+- The same `boundary=` range governs a reaching rule on the curve
+  (`C.increasing.with_interactions` on `value`), a reaching cap on a factor
+  paired with the number, and exact rating bands.
+- Without a fit-time rule or exact rating bands, `boundary=` changes neither
+  fitting nor prediction.
+- Because the pair's factor grows with distance from the average year, holding a
+  cap to a later year leaves the pair less room at every earlier year: 3% in
+  2026 corresponds to about 1.2% in 2023 when the average year is 2021. Set
+  `boundary=` to the last year you will actually rate rather than a distant
+  round number, or the tighter cap will flatten the difference between values
+  unnecessarily (the average trend itself is not held by the cap).
+- For a continuous amount with a long upper tail, a rule must hold at the
+  largest value in the column; cap extreme inputs before fitting just as your
+  rating process does.
+
+**Capping against last year's model:**
+
+- **First year adding the pair** (`last_year` has no `value:year` term): put one
+  reaching cap `C.cap(0.97, 1.03, against=last_year).with_interactions` on
+  `value` together with `sg.Numeric(boundary=...)` on `year`. Putting
+  `against=last_year` directly on the pair is refused because `last_year` has no
+  matching interaction to follow.
+- **Later years** (both models include the pair): put separate caps on `value`
+  and on `sg.interaction(value, year)`, each with `against=last_year` and
+  without `.with_interactions` (which is refused when `last_year` already pairs
+  the curve with a number). The two caps multiply: 3% on each allows up to about
+  6% combined away from the average year.
 
 ### Reading the summary of an interaction rule
 
@@ -336,7 +402,11 @@ What `.with_interactions` promises:
   use `extrapolation="clip"` to stay inside it. Under clipping, direction rules
   continue into the flat tail while curvature rules and `cap(against=)` stop at
   the fitted range. For a capped categorical with a numeric slope per level,
-  the cap holds on the numeric training range and warns beyond it.
+  the cap holds on the numeric training range and warns beyond it. The same
+  applies to a reaching rule on a curve paired with a number (such as
+  `C.increasing.with_interactions` on `value` beside
+  `sg.interaction(value, year)`): it holds over the training years, and over
+  later years only when declared via `sg.term("year", sg.Numeric(boundary=(2019, 2025)))`.
 
 ### A cap against last year in every slice
 
@@ -395,7 +465,7 @@ option):
 |---|---|
 | Interactions with two partners, or two stretches of one partner | Drop an interaction |
 | An interaction last year had that this model lacks | Add the interaction |
-| Interactions declared differently in the two models (such as a factor smooth or numeric partner) | Cross alike with a spline, ordered term or factor |
+| Interactions declared differently in the two models (such as a factor smooth or numeric partner) | Cross alike with a spline, ordered term or factor. Where `last_year` pairs the curve with a number, put separate `against=last_year` caps on the curve and on the pair ([A rule on a pair with a number](#a-rule-on-a-pair-with-a-number)) |
 | A level last year's interaction has no estimate for | Give both models the same levels |
 | Two factors crossed | Cap the term and the interaction separately against last year |
 | `against=` given a table | Pass a fitted model (a table gives one curve for every slice) |

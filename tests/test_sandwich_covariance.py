@@ -1169,6 +1169,18 @@ class TestFitBindingAndRoundTrip:
         assert sandwich._terms_digest(model).hex() == terms
         assert model.sandwich_covariance().binding.specification_digest.hex() == specification
 
+    @pytest.mark.pins_behaviour
+    def test_a_number_without_a_boundary_keeps_its_digests(self):
+        """Pin that a default Numeric() term keeps its saved covariance digests unchanged."""
+        from superglm.inference import sandwich
+
+        X = pd.DataFrame({"x": np.repeat([1.0, 2.0, 4.0], 4)})
+        y = np.repeat([1.0, 2.0, 3.0], 4) * np.tile([-1.0, 1.0], 6)
+        model = SuperGLM(family="gaussian", features={"x": Numeric()}).fit(X, y)
+        assert sandwich._terms_digest(model).hex() == "99d972d9e61e9811725c4e7c65be56b1"
+        specification = model.sandwich_covariance().binding.specification_digest.hex()
+        assert specification == "c1dd9a88a4a5984459654891268a3775"
+
     def test_a_terms_encoding_is_part_of_the_fit(self, monkeypatch):
         """Equal coefficients on the same rows, two encodings: two covariances.
 

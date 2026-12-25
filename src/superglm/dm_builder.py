@@ -336,10 +336,10 @@ def should_discretize_tensor_interaction(
 
     if _has_ordered_parent(ispec, specs) or not isinstance(ispec, TensorInteraction):
         return False
-    p1, p2 = ispec.parent_names
-    return should_discretize(specs[p1], model_discrete) and should_discretize(
-        specs[p2], model_discrete
-    )
+    parents = [specs[name] for name in ispec.parent_names]
+    # A numeric partner is a straight line binned alongside its curve parent.
+    curves = [spec for spec in parents if getattr(spec, "_term_kind", None) != "numeric"]
+    return all(should_discretize(spec, model_discrete) for spec in curves)
 
 
 def should_discretize_spline_categorical_interaction(
@@ -1318,6 +1318,9 @@ def build_design_matrix(
         emit_curve_separation(curves, separation)
         emit_level_curve_separation(level_curves)
 
+    from superglm.inference._number_slope import keep_averages
+
+    keep_averages(X, compiled.specs, compiled.interaction_specs, sample_weight)
     certify_level_partitions(compiled.design.group_matrices, compiled.design.n)
     certify_binned_codes(compiled.design.group_matrices, compiled.design.n)
     return BuildResult(

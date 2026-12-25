@@ -777,6 +777,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "features/interaction.py::_rows_repeat": (
         "test_support_compression.py::test_rows_repeat_compares_every_block"
     ),
+    "features/interaction.py::SplineNumeric.average_slope_row": (
+        "test_varying_slope.py::test_the_slope_read_is_what_a_step_does_to_the_predictions"
+    ),
     "features/piecewise.py::Piecewise._weighted_gram": (
         "test_chunk_boundaries_design.py::test_piecewise_weighted_gram_sums_every_row_chunk"
     ),

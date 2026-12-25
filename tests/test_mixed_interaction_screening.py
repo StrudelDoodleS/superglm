@@ -1,8 +1,13 @@
 """Mixed-type PSST: eligibility, pair kinds, and per-kind screening."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.interpolate import BSpline
+from scipy.linalg import eigh, null_space
+from scipy.optimize import brentq
 
 from superglm import Categorical, SuperGLM
 from superglm.features._spline_ranges import PolynomialRange
@@ -77,16 +82,16 @@ def test_default_sweep_covers_every_eligible_kind():
     assert (frozenset(("region", "brand")), "cat_cat") in got
     # numeric_numeric needs two Numerics; single bm pairs with nothing numeric
     assert not any(k == "numeric_numeric" for _, k in got)
-    # deferred: spline x numeric absent from the default sweep
-    assert (frozenset(("age", "bm"))) not in {p for p, _ in got}
+    assert (frozenset(("age", "bm")), "spline_numeric") in got
+    assert (frozenset(("band", "bm")), "spline_numeric") in got
 
 
 def test_candidates_rejects_deferred_and_ineligible_kinds():
     df, rng = _mixed_frame()
     y = _null_y(df, rng)
-    model = _fit_mixed(df, y)
-    with pytest.raises(ValueError, match="deferred"):
-        model.screen_interactions(df, y, candidates=[("age", "bm")])
+    # Spline-by-numeric pairs screen directly when named in candidates.
+    named = _fit_mixed(df, y).screen_interactions(df, y, candidates=[("age", "bm")])
+    assert list(named["kind"]) == ["spline_numeric"] and np.isfinite(named["z"]).all()
     df2 = df.assign(poly=np.linspace(0.0, 1.0, len(df)))
     model2 = SuperGLM(
         family="poisson",
@@ -184,17 +189,24 @@ def test_fitted_pairs_of_every_class_are_excluded():
     rather than TensorInteraction alone: a fitted pair of any class drops out
     of the default sweep and is refused as a candidate.  The class names are
     pinned below: a rename or a re-dispatch that quietly stopped building one
-    of these four would otherwise leave the exclusion untested for it."""
+    of these five would otherwise leave the exclusion untested for it."""
     # The fit is the whole cost here and nothing below reads the row count.
     df, rng = _mixed_frame(n=2000)
     y = _null_y(df, rng)
-    fitted = [("age", "power"), ("age", "region"), ("region", "brand"), ("bm", "region")]
+    fitted = [
+        ("age", "power"),
+        ("age", "region"),
+        ("region", "brand"),
+        ("bm", "region"),
+        ("power", "bm"),
+    ]
     model = _fit_mixed(df, y, interactions=fitted)
     assert {type(spec).__name__ for spec in model._interaction_specs.values()} == {
         "TensorInteraction",
         "SplineCategorical",
         "CategoricalInteraction",
         "NumericCategorical",
+        "SplineNumeric",
     }
     table = model.screen_interactions(df, y)
     pairs = {frozenset((a, b)) for a, b in zip(table["feature_a"], table["feature_b"])}
@@ -469,6 +481,186 @@ def test_numeric_numeric_planted_product_ranks_first():
     assert top["z"] > 5.0
 
 
+def _rising_slope(n=20000, seed=7):
+    """Generate synthetic counts where the slope of ``bm`` increases along ``age``."""
+    df, rng = _mixed_frame(n=n, seed=seed)
+    slope = 0.8 * (df["age"] - 49.0) / 31.0
+    return df, rng.poisson(np.exp(-1.6 + slope * (df["bm"] - 1.25))).astype(np.float64)
+
+
+def test_spline_numeric_planted_slope_ranks_first_and_confirms():
+    df, y = _rising_slope()
+    model = _fit_mixed(df, y)
+    top = model.screen_interactions(df, y).iloc[0]
+    assert {top["feature_a"], top["feature_b"]} == {"age", "bm"}
+    assert top["kind"] == "spline_numeric"
+    assert top["z"] > 8.0
+    assert top["n_cells"] == df["age"].nunique()
+    assert not top["approx"]
+    swapped = model.screen_interactions(df, y, candidates=[("bm", "age")]).iloc[0]
+    assert swapped["z"] == top["z"]
+    # Above max_cells the distinct spline values are binned and flagged approx=True.
+    binned = model.screen_interactions(df, y, candidates=[("age", "bm")], max_cells=5000).iloc[0]
+    assert binned["approx"] and binned["n_cells"] == 256
+    assert binned["z"] == pytest.approx(top["z"], rel=0.01)
+    short = model.screen_interactions(df, y, candidates=[("age", "bm")], max_cells=100).iloc[0]
+    assert np.isnan(short["z"])
+    confirm = _fit_mixed(df, y, interactions=[("age", "bm")])
+    assert model._result.deviance - confirm._result.deviance > 50.0
+
+
+@pytest.mark.parametrize("unit", [1.0, 365.25])
+def test_spline_numeric_is_the_dense_score_from_the_rows(unit):
+    """Check ``spline_numeric`` against a dense row-by-row P-spline score test.
+
+    If this failed, screening scores or rankings for varying slopes would disagree
+    with the direct score statistic or change when the numeric column is rescaled.
+    """
+    df, y = _rising_slope(n=3000)
+    z = (df["bm"] * 4.0).round()
+    df = pd.DataFrame({"age": df["age"].round(), "year": unit * (2019.0 + z)})
+    w = np.random.default_rng(1).uniform(0.5, 2.0, len(df))
+    features = {"age": Spline(kind="ps", n_knots=6), "year": Numeric()}
+    model = SuperGLM(family="poisson", features=features).fit_reml(df, y, sample_weight=w)
+    table = model.screen_interactions(df, y)
+
+    B = BSpline.design_matrix(df["age"].to_numpy(), model._specs["age"]._knots, 3).toarray()
+    # Remove the constant column, which belongs to the numeric main effect.
+    free = null_space(np.ones((1, B.shape[1])))
+    mu = model.predict(df)
+    root, z = np.sqrt(w * mu), z.to_numpy()
+    main = np.linalg.qr(root[:, None] * np.column_stack([B, z, z**2]))[0]
+    pair = (root * z)[:, None] * (B @ free)
+    pair -= main @ (main.T @ pair)
+    second = np.diff(free, 2, axis=0)
+    d, vectors = eigh(second.T @ second, pair.T @ pair)
+    d = np.where(d > 1e-10 * d[-1], d, 0.0)
+    u = vectors.T @ (pair.T @ (np.sqrt(w / mu) * (y - mu)))
+    rungs = []
+    for budget in (2.0, 4.0, 8.0, 16.0):
+
+        def shrunk(log_lambda):
+            return 1.0 / (1.0 + np.exp(log_lambda) * d)
+
+        a = np.ones(len(d))
+        if budget < len(d):
+            a = shrunk(brentq(lambda at: shrunk(at).sum() - budget, -60.0, 60.0, xtol=1e-12))
+        statistic = a @ u**2 / table.attrs["phi"]
+        rungs.append((statistic, a.sum(), (statistic - a.sum()) / np.sqrt(2.0 * a @ a)))
+    best = max(rungs, key=lambda rung: rung[2])
+    assert np.allclose(table[["statistic", "edf0", "z"]].iloc[0].to_numpy(float), best, rtol=1e-5)
+
+
+def test_a_slope_along_a_spline_stops_no_screen_that_ran():
+    """Check screening exclusions and ``select=True`` handling for ``spline_numeric``.
+
+    Multi-order splines (``m=(1, 2)``) are reported in ``deferred_features`` and
+    refused by name, while ``select=True`` splines screen with numerics without
+    lifting the restriction on other interaction kinds.
+    """
+    df, y = _rising_slope(n=2000)
+    numbers = {"bm": Numeric(), "dens": Numeric()}
+
+    def screened(spline, *more, rows=df, **options):
+        features = {"age": spline, **numbers, **{name: Categorical() for name in more}}
+        model = SuperGLM(family="poisson", features=features).fit_reml(df, y)
+        return model.screen_interactions(rows, y, **options)
+
+    two_orders = Spline(kind="ps", n_knots=6, m=(1, 2))
+    table = screened(two_orders)
+    assert list(table["kind"]) == ["numeric_numeric"]
+    assert "m=(1, 2)" in table.attrs["deferred_features"]["age"]
+    with pytest.raises(ValueError, match="one penalty order"):
+        screened(two_orders, candidates=[("age", "bm")])
+
+    selected = Spline(kind="ps", n_knots=6, select=True)
+    beside = screened(selected).set_index("kind")
+    assert list(beside.index).count("spline_numeric") == 2 and np.isfinite(beside["z"]).all()
+    alone = screened(selected, candidates=[("bm", "dens")])
+    assert beside.loc["numeric_numeric", "z"] == alone["z"].iloc[0]
+    with pytest.raises(ValueError, match="select=True"):
+        screened(selected, "region")
+
+    # A constant spline column yields NaN for its pairs without disturbing other pairs.
+    one = screened(Spline(n_knots=6), rows=df.assign(age=40.0)).set_index("kind")["z"]
+    assert one.loc["spline_numeric"].isna().all() and np.isfinite(one.loc["numeric_numeric"])
+
+
+@pytest.mark.parametrize("decimals, lossy", [(1, False), (9, True)])
+def test_spline_numeric_flags_approx_where_its_refit_bins_the_number(decimals, lossy):
+    df, y = _rising_slope(n=2000)
+    df = df.assign(age=df["age"].round(), bm=df["bm"].round(decimals))
+    features = {"age": Spline(kind="ps", n_knots=6), "bm": Numeric()}
+    model = SuperGLM(family="poisson", features=features, discrete=True).fit_reml(df, y)
+    assert bool(model.screen_interactions(df, y)["approx"].iloc[0]) == lossy
+
+
+def test_a_bend_of_the_number_neither_scores_as_a_slope_nor_hides_one():
+    """Check that numeric curvature neither triggers false alarms nor hides a true slope.
+
+    Profiling out ``z**2`` suppresses spurious scores from a curved numeric main
+    effect correlated with the spline, while two-valued numbers still score and
+    constant numbers return NaN.
+    """
+    rng = np.random.default_rng(1)
+    v = rng.uniform(0.0, 10.0, 20000).round(1)
+    df = pd.DataFrame({"v": v, "t": (0.3 * v + rng.uniform(0.0, 8.0, len(v))).round(1)})
+    df["new"], df["one"] = rng.integers(0, 2, len(v)).astype(float), 1.0
+    t = df["t"] - 5.5
+    bend, slope = -0.015 * t**2, 0.009 * (v - 5.0) * t
+
+    def screened(number, eta):
+        y = rng.poisson(np.exp(-0.5 + 0.1 * v + eta)).astype(np.float64)
+        features = {"v": Spline(kind="ps", n_knots=6), number: Numeric()}
+        model = SuperGLM(family="poisson", features=features).fit_reml(df, y)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            return model.screen_interactions(df, y)["z"].iloc[0]
+
+    assert screened("t", bend) < 3.0
+    assert screened("t", bend + slope) > 10.0
+    assert np.isfinite(screened("new", 0.0))
+    assert np.isnan(screened("one", 0.0))
+
+
+def test_a_slope_with_no_direction_of_its_own_has_no_score():
+    """Check that a numeric column determined by the spline returns NaN instead of a huge score.
+
+    When the pair adds no direction beyond the main effects and ``z**2``, the
+    screen returns NaN rather than scoring floating-point rounding noise.
+    """
+    rng = np.random.default_rng(42)
+    grade = rng.integers(1, 7, 4000)
+    rate = np.array([0.85, 0.89, 0.92, 0.95, 0.97, 1.0])[grade - 1]
+    moved = rate + 0.02 * ((grade <= 4) & (rng.random(len(grade)) < 0.4))
+    y = rng.poisson(np.exp(-1.0 + 0.14 * grade)).astype(np.float64)
+    spline = Spline(kind="cr", knots=[2.0, 3.0, 4.0, 5.0], boundary=(1.0, 6.0))
+
+    def screened(rate):
+        df = pd.DataFrame({"grade": grade.astype(float), "rate": rate})
+        features = {"grade": spline, "rate": Numeric()}
+        model = SuperGLM(family="poisson", features=features).fit_reml(df, y)
+        return model.screen_interactions(df, y).iloc[0]
+
+    assert np.isnan(screened(rate)["z"])
+    assert screened(moved)["edf0"] == pytest.approx(2.0) and abs(screened(moved)["z"]) < 4.0
+
+
+def test_a_slope_is_scored_in_few_merges_however_many_values_the_curve_takes(monkeypatch):
+    """Check that high-cardinality spline columns merge in large chunks rather than a few cells at a time."""
+    from superglm.screening import _pair_factor as pair_factor
+
+    df, y = _rising_slope(n=6000)
+    model = SuperGLM(family="poisson", features={"age": Spline(n_knots=6), "bm": Numeric()})
+    model.fit_reml(df, y)
+    merges, merge = [], pair_factor._combine_row_factors
+    monkeypatch.setattr(
+        pair_factor, "_combine_row_factors", lambda *rows: merges.append(1) or merge(*rows)
+    )
+    assert model.screen_interactions(df, y)["n_cells"].iloc[0] == df["age"].nunique() > 5000
+    assert len(merges) < 10
+
+
 def _wide_numeric_cat(L, reps=2):
     """A fitted numeric x factor model whose factor has ``L`` levels."""
     rng = np.random.default_rng(31)
@@ -645,7 +837,8 @@ def test_mixed_null_z_stays_bounded_poisson(seed):
     table = model.screen_interactions(df, y)
     # every kind of the full mixed sweep is under the gate, not just the
     # kinds that happen to survive a NaN row
-    assert set(table["kind"]) == {"ti", "spline_cat", "numeric_cat", "cat_cat"}
+    kinds = {"ti", "spline_cat", "numeric_cat", "cat_cat", "spline_numeric"}
+    assert set(table["kind"]) == kinds
     finite = table["z"][np.isfinite(table["z"])]
     assert len(finite) == len(table)  # no degenerate margin in this frame
     assert (finite < 10.0).all()
@@ -673,7 +866,8 @@ def test_mixed_null_z_stays_bounded_dispersed_gaussian(seed):
     table = model.screen_interactions(df, y)
     # every kind of this sweep is under the gate, not just the kinds that
     # happen to survive a NaN row (no ti: one spline margin, so no pair of them)
-    assert set(table["kind"]) == {"spline_cat", "numeric_cat", "cat_cat", "numeric_numeric"}
+    kinds = {"spline_cat", "numeric_cat", "cat_cat", "numeric_numeric", "spline_numeric"}
+    assert set(table["kind"]) == kinds
     finite = table["z"][np.isfinite(table["z"])]
     assert len(finite) == len(table)
     assert (finite < 10.0).all()
@@ -699,8 +893,7 @@ def _fremtpl_features():
     # BonusMalus is strongly curved on this book (splined under the guide's
     # frequency contract it reports edf 8.6; linearising it costs 132
     # deviance), so specifying it as a Numeric would both mis-fit the margin
-    # and demote every BonusMalus pair to the deferred spline x numeric kind --
-    # the sweep would then screen fewer kinds than it can.  LogDensity is the
+    # and screen its pairs as slopes along a spline.  LogDensity is the
     # honest linear margin: give it a spline and the smooth collapses to a
     # straight line (edf 1.0).
     return {
@@ -749,9 +942,7 @@ def test_fremtpl_mixed_sweep_end_to_end(subtests):
     pair refits and improves.  And the specification holds up, because the
     guide's worked example is an exemplar: two of its claims are load-bearing
     and measurable -- BonusMalus is curved (so specifying it as a Numeric
-    would be wrong, and would demote its pairs to the deferred spline x
-    numeric kind), and LogDensity is not (so it is an honest Numeric rather
-    than one chosen to dodge a deferral).
+    would be wrong), and LogDensity is not (so it is an honest Numeric).
     """
     df, y, exposure = _fremtpl_frame()
     model = SuperGLM(family="poisson", features=_fremtpl_features())
@@ -760,12 +951,10 @@ def test_fremtpl_mixed_sweep_end_to_end(subtests):
     with subtests.test(msg="sweep end to end"):
         table = model.screen_interactions(df, y, sample_weight=exposure)
         # every v1 kind this feature set can produce shows up and computes
-        assert {"ti", "spline_cat", "numeric_cat", "cat_cat"} <= set(table["kind"])
+        kinds = {"ti", "spline_cat", "numeric_cat", "cat_cat", "spline_numeric"}
+        assert kinds == set(table["kind"])
         assert np.isfinite(table["z"]).any()
-        # Six features make fifteen pairs; the three LogDensity x spline pairs
-        # are deferred, so the sweep reports twelve.  This pins the deferral as
-        # a silent drop from the default sweep rather than a NaN row.
-        assert len(table) == 12
+        assert len(table) == 15  # Every pair of the six features is screened.
         # the queue is workable on a real book: the top pair refits and improves
         top = table.iloc[0]
         confirm = SuperGLM(

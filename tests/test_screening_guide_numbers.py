@@ -1,6 +1,6 @@
 """The screening guide's worked freMTPL example is a published measurement.
 
-``docs/how-to/screen-interactions.md`` prints a twelve-row sweep table and then reasons
+``docs/how-to/screen-interactions.md`` prints a fifteen-row sweep table and then reasons
 about individual cells of it: the top row's ``z`` against the measured ``ti``
 noise maximum, the ``cat_cat`` row's ``z`` and ``statistic``, how many rows
 carry a negative ``z``, and two confirmatory refit gains.  Every one of those
@@ -67,6 +67,9 @@ _WORD_NUMBERS = {
     "ten": 10,
     "eleven": 11,
     "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
 }
 
 

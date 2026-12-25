@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm.features._spline_runtime import circle, on_table, period_of, turned
+from superglm.features.interaction import SplineCategorical, SplineNumeric
 from superglm.features.points import points_of
 from superglm.offset_input import offset_frame
 
@@ -65,6 +66,9 @@ class DiscretizationResult:
         the spline parent is an ordered categorical
         the table is exact, so the rows are its levels: ``parent_level``,
         ``level``, ``relativity`` and ``log_relativity``, and nothing moves.
+        A varying slope along the covariate uses the same layout, with
+        ``level`` naming each endpoint of the number's training range and
+        ``Numeric(boundary=)``; between endpoints the log factor varies linearly.
     predictions : NDArray
         Predictions using discretized (binned) curves.
     original_predictions : NDArray
@@ -291,9 +295,14 @@ def stretch_ends(model, covariate: str, x: NDArray, n_bins: int) -> StretchEnds:
     whole-number covariate, gives each integer of the turn its own band (such as ``[12, 13)``
     for December), seen or not, whenever ``n_bins`` has room for a full turn.
     """
+    terms = [
+        model._interaction_specs[name] for name in banding_companions(model).get(covariate, [])
+    ]
     inside = [
-        model._interaction_specs[name]._spline_spec._stretch_inside
-        for name in banding_companions(model).get(covariate, [])
+        term._marginal1.inside
+        if isinstance(term, SplineNumeric)
+        else term._spline_spec._stretch_inside
+        for term in terms
     ]
     before, past = (
         np.unique([ends[side] for ends in inside if ends is not None and np.isfinite(ends[side])])
@@ -440,7 +449,8 @@ class _TotalCurveSE:
         for interaction, ispec in terms:
             by_name = {g.name: g for g in active_groups if g.feature_name == interaction}
             for level, level_rows in ispec.level_design_rows(x):
-                group = by_name.get(f"{interaction}[{level}]")
+                # A varying slope forms one group named after the interaction term.
+                group = by_name.get(f"{interaction}[{level}]", by_name.get(interaction))
                 self.live[(interaction, level)] = group is not None
                 if group is not None:
                     level_indices[(interaction, level)] = np.arange(group.start, group.end)
@@ -607,13 +617,17 @@ def _joint_exact_bands(
     for companion, ispec, beta, _ in companions:
         deviation = deviations[companion] = ispec.level_log_deviations(at, beta)
         kept = [
-            j for j, level in enumerate(ispec._non_base) if standard_errors.live[(companion, level)]
+            j
+            for j, level in enumerate(ispec.banded_levels)
+            if standard_errors.live[(companion, level)]
         ]
         live_levels[companion] = np.array(kept, dtype=np.intp)
         total = deviation if main_curve is None else main_curve[:, None] + deviation
         curves.append(total[:, live_levels[companion]])
         errors.append(
-            np.column_stack([standard_errors.se([(companion, ispec._non_base[j])]) for j in kept])
+            np.column_stack(
+                [standard_errors.se([(companion, ispec.banded_levels[j])]) for j in kept]
+            )
             if kept
             else np.zeros((len(values), 0))
         )
@@ -623,16 +637,27 @@ def _joint_exact_bands(
     # levels the fit kept (a dropped level is the base: no deviation).
     combinations = np.empty((0, len(companions)), dtype=np.intp)
     if len(companions) > 1:
+        slopes = [isinstance(ispec, SplineNumeric) for _, ispec, _, _ in companions]
         codes = np.column_stack(
             [
                 np.where(np.isin(index, live_levels[companion]), index, -1)
                 for companion, index in (
-                    (companion, ispec.level_index(labels()))
-                    for companion, ispec, _, labels in companions
+                    (companion, np.full(len(x_raw), -1) if slope else ispec.level_index(labels()))
+                    for slope, (companion, ispec, _, labels) in zip(slopes, companions, strict=True)
                 )
             ]
         )[positive]
-        combinations = np.unique(codes[(codes >= 0).sum(axis=1) > 1], axis=0)
+        if not any(slopes):  # Rows at the base of all partners but one form no combination.
+            codes = codes[(codes >= 0).sum(axis=1) > 1]
+        seen = np.unique(codes, axis=0)
+        # Pair every observed combination of categorical partners with each numeric
+        # endpoint and the number's average (-1), since rows may sit at intermediate values.
+        for column in np.flatnonzero(slopes):
+            at_ends = [seen] * (1 + len(live_levels[companions[column][0]]))
+            ends = np.repeat(np.arange(len(at_ends)) - 1, len(seen))
+            seen = np.vstack(at_ends)
+            seen[:, column] = ends
+        combinations = seen[(seen >= 0).sum(axis=1) > 1]
     combination_columns: dict[str, list[int]] = {companion: [] for companion, *_ in companions}
     for combination in combinations:
         total = np.zeros(len(values)) if main_curve is None else main_curve.copy()
@@ -640,7 +665,7 @@ def _joint_exact_bands(
         for (companion, ispec, _, _), code in zip(companions, combination, strict=True):
             if code >= 0:
                 total += deviations[companion][:, code]
-                picked.append((companion, ispec._non_base[code]))
+                picked.append((companion, ispec.banded_levels[code]))
                 combination_columns[companion].append(width)
         curves.append(total[:, None])
         errors.append(standard_errors.se(picked)[:, None])
@@ -704,7 +729,7 @@ def _joint_exact_bands(
     # every combination of levels it takes part in.
     reported = dict(columns)
     for companion, ispec, _, _ in companions:
-        dropped = main_curve is not None and len(live_levels[companion]) < len(ispec._non_base)
+        dropped = main_curve is not None and len(live_levels[companion]) < len(ispec.banded_levels)
         reported[companion] = np.concatenate(
             [
                 columns[companion],
@@ -721,7 +746,7 @@ def _joint_exact_bands(
         factors = banding.factors[:, columns[companion]]
         if main_curve is not None:
             factors = factors - banding.factors[:, [0]]
-        cell = np.zeros((len(banding.starts), len(ispec._non_base)))
+        cell = np.zeros((len(banding.starts), len(ispec.banded_levels)))
         cell[:, live_levels[companion]] = factors
         cells[companion] = cell
     return _ExactBands(
@@ -834,11 +859,11 @@ def _non_grid_builtin_interactions() -> tuple[type, ...]:
         NumericCategorical,
         NumericInteraction,
         PolynomialCategorical,
-        SplineCategorical,
     )
 
     return (
         SplineCategorical,
+        SplineNumeric,
         PolynomialCategorical,
         NumericCategorical,
         CategoricalInteraction,
@@ -988,11 +1013,10 @@ def is_spline_categorical(ispec) -> bool:
     Exact for the reason ``_grid_reconstruction`` matches exact types: a
     subclass can override ``reconstruct`` to return a surface, and the exporter
     then ships it as a grid on the contract.  Both the exporter and the sweep
-    ask this, so the two cannot route one term differently.
+    ask this, so the two cannot route one term differently. ``SplineNumeric``
+    is included too, using the endpoints of its numeric ranges as levels.
     """
-    from superglm.features.interaction import SplineCategorical
-
-    return type(ispec) is SplineCategorical
+    return type(ispec) in (SplineCategorical, SplineNumeric)
 
 
 @dataclass(frozen=True)
@@ -1064,7 +1088,7 @@ def spline_categorical_bins(
     return SplineCategoricalBins(
         edges=edges,
         representatives=representatives,
-        levels=[str(level) for level in ispec._non_base],
+        levels=[str(level) for level in ispec.banded_levels],
         log_deviation=ispec.level_log_deviations(ends.on_curve(representatives), beta),
     )
 
@@ -1119,7 +1143,7 @@ def ordinal_parent_cells(model, ispec, beta: NDArray) -> tuple[list, NDArray]:
     level's score, so a cell is the level's curve at that score and nothing is
     binned.  The labels come from the main effect and the scores through the
     resolver ``predict`` uses.  ``log_deviation[i, j]`` is non-base level
-    ``ispec._non_base[j]`` at ``labels[i]``.
+    ``ispec.banded_levels[j]`` at ``labels[i]``.
     """
     from superglm.features.ordered_categorical import resolve_interaction_parent
 
@@ -1387,7 +1411,7 @@ def discretization_impact(
         ``model._interaction_order``. None means every one of both. A
         spline-by-categorical interaction is discretized only when named: its
         rating-table block bins the spline covariate, and the sweep measures
-        that table.
+        that table. A varying slope along a spline covariate behaves the same way.
     band_se : float, default 1.0
         Under ``"exact"``: the tolerance in pointwise standard errors of the
         term's log relativity (native centering).
@@ -1759,7 +1783,7 @@ def discretization_impact(
             # Tabulated per level of the ordinal parent, at its scores: the
             # table is the term itself, so the replacement moves nothing.
             ordinal_labels, log_deviation = ordinal_parent_cells(model, term["spec"], beta_term)
-            non_base = [str(level) for level in term["spec"]._non_base]
+            non_base = [str(level) for level in term["spec"].banded_levels]
             interaction_tables[name] = pd.DataFrame(
                 {
                     "parent_level": np.repeat(
@@ -1803,7 +1827,7 @@ def discretization_impact(
             log_deviation = joint_bands[parent1].cells[name]
             band = np.clip(np.digitize(x_values, edges, right=False), 1, len(edges) - 1) - 1
             total_delta += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact
-            levels = [str(level) for level in ispec._non_base]
+            levels = [str(level) for level in ispec.banded_levels]
         else:
             bins = spline_categorical_bins(
                 ispec,

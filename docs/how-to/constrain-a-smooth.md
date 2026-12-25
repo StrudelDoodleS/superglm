@@ -284,6 +284,16 @@ Limits:
 - Splines are measured from their average over this year's fitted rows (both
   years alike). Levels are measured from the base level; any level missing from
   a table is left free with a warning.
+- When `last_year` pairs the curve with a numeric term
+  (`sg.interaction(value, year)`), its curve is evaluated at this year's
+  training average of that number (the plain average over positive-weight rows,
+  weighted only under `weight_semantics="frequency"`) rather than its own, so
+  both curves represent the same year. Count years from one fixed origin across
+  models (such as calendar year or years since 2020), never relative to the year
+  being rated; otherwise both models share the same average and the cap silently
+  compares different years. If the two models' training ranges share no value
+  (for instance, calendar years in `last_year` and years since 2020 here), the
+  fit warns and names both ranges.
 - An unmeetable cap is refused before the fit (reporting how far the closest
   curve misses), as is a term absent from `last_year`.
 - This holds the main curve alone. To cap an interaction or every slice against

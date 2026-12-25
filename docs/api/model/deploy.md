@@ -165,7 +165,12 @@ With several such interactions on one covariate, a policy in a non-base level
 of two of them is predicted at the main effect plus both levels' curves, and that
 sum is held to its own limit (from the standard error of the sum) for every
 combination of levels that occurs in the training data; a combination that
-does not occur there is not certified.
+does not occur there is not certified. A varying slope along the covariate
+(`SplineNumeric`) is banded alongside it: the error limit is checked with the
+number at the minimum and maximum of its training range, at both ends of
+`Numeric(boundary=)` and at its training average — the plain average over
+positive-weight rows, weighted only under `weight_semantics="frequency"` — not
+at intermediate values.
 An interaction [on a stretch of a term](../../how-to/specify-interactions.md#rating-tables)
 puts a band edge at each end of the stretch, under every `bin_strategy`.
 A model carrying editor edits, or a term with a post-fit shape repair, is

@@ -233,6 +233,7 @@ IMPORTABLE_NOT_EXPORTED = {
     "SmoothCurve": "superglm.inference",
     "SplineCategorical": "superglm.features",
     "SplineMetadata": "superglm.inference",
+    "SplineNumeric": "superglm.features",
     "TensorInteraction": "superglm.features.interaction",
 }
 

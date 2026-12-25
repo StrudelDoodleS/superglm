@@ -232,8 +232,16 @@ def numeric_cat_factor(
     z: NDArray,
     score: NDArray,
     working_weights: NDArray,
+    square: bool = False,
 ) -> PairFactor:
     """Factor the ``menu_g[codes] * z`` probe with overlap ``[1 | z | menu]``.
+
+    When ``square=True``, ``z**2`` is added to the overlap block so curvature in
+    the numeric main effect is profiled out before scoring the pair (Matuschek &
+    Kliegl, 2018, *On the ambiguity of interaction and nonlinear main effects in
+    a regime of dependent covariates*, arXiv:1512.02834). Each level's factor
+    gains one row and column for the component of ``z**2`` orthogonal to
+    ``[1, z]`` within that level (zero when ``z`` takes at most two values).
 
     A numeric margin has no grid, so the pair's cells ARE the factor margin's
     levels and the numeric side enters each of them as a two-column geometry
@@ -468,12 +476,13 @@ def numeric_cat_factor(
     root_w0 = np.sqrt(w0)
     root_m2 = np.sqrt(m2)
     spread = m2 > 0.0
-    factors = np.zeros((n_g, 3, 3), dtype=np.float64)
+    own = 3 if square else 2  # Per-level polynomial columns in z: [1, z] or [1, z, z**2].
+    factors = np.zeros((n_g, own + 1, own + 1), dtype=np.float64)
     factors[:, 0, 0] = root_w0
     factors[:, 0, 1] = root_w0 * zbar * scale
-    factors[:, 0, 2] = np.divide(s0, root_w0, out=np.zeros_like(s0), where=positive)
+    factors[:, 0, -1] = np.divide(s0, root_w0, out=np.zeros_like(s0), where=positive)
     factors[:, 1, 1] = root_m2 * scale
-    factors[:, 1, 2] = np.divide(c1, root_m2, out=np.zeros_like(c1), where=spread)
+    factors[:, 1, -1] = np.divide(c1, root_m2, out=np.zeros_like(c1), where=spread)
     # THE RESIDUAL, ACCUMULATED RATHER THAN SUBTRACTED, AND IT COSTS NO EXTRA
     # PASS.  ``rho`` closes the level's factor: the level's response energy
     # splits by Pythagoras into the two projected terms above and this one.
@@ -487,10 +496,22 @@ def numeric_cat_factor(
     residual = np.divide(score, root_w, out=np.zeros_like(score), where=root_w > 0.0) - root_w * (
         level_mean[codes_g] + slope[codes_g] * centered
     )
-    factors[:, 2, 2] = np.sqrt(cell(residual * residual))
+    if square:
+        # Orthogonalise centred z**2 against [1, z] within each level via Gram-Schmidt.
+        mean2 = np.divide(m2, w0, out=np.zeros_like(m2), where=positive)
+        lean = np.divide(cell(w * centered**3), m2, out=np.zeros_like(m2), where=spread)
+        bend = centered**2 - mean2[codes_g] - lean[codes_g] * centered
+        m4, c2 = cell(w * bend * bend), cell(score * bend)
+        root_m4, bends = np.sqrt(m4), m4 > 0.0
+        factors[:, 0, 2] = root_w0 * (zbar**2 + mean2)
+        factors[:, 1, 2] = root_m2 * (2.0 * zbar + lean)
+        factors[:, 2, 2] = root_m4
+        factors[:, 2, 3] = np.divide(c2, root_m4, out=np.zeros_like(c2), where=bends)
+        residual -= root_w * np.divide(c2, m4, out=np.zeros_like(c2), where=bends)[codes_g] * bend
+    factors[:, -1, -1] = np.sqrt(cell(residual * residual))
 
     k = menu_g.shape[1]
-    overlap_width, tensor_width = 2 + k, k
+    overlap_width, tensor_width = own + k, k
     width = overlap_width + tensor_width + 1
     # CHUNKED FOR THE SAME REASON THE GRIDDED BUILDER IS, AND THE CEILING IS
     # WHY IT MATTERS HERE.  Emitting every level at once costs
@@ -505,19 +526,22 @@ def numeric_cat_factor(
     # chunk sized so each merge sees about ``width`` new rows caps it at the
     # accumulator's own shape instead, which is the ``(width, width)`` this
     # pair has to hold in any case.
-    merge = _merge_chunk(n_g, 3, width)
+    merge = _merge_chunk(n_g, own + 1, width)
+    # A spline parent can have thousands of distinct cells; fill the chunk buffer to limit QR merges.
+    if square:
+        merge = max(merge, _FACTOR_CHUNK_DOUBLES // ((own + 1) * width))
     joint = np.zeros((0, width), dtype=np.float64)
     for start in range(0, n_g, merge):
         stop = min(start + merge, n_g)
         rows = stop - start
         local = factors[start:stop]
         menu = menu_g[start:stop, None, :]
-        block = np.empty((rows, 3, width), dtype=np.float64)
-        block[:, :, :2] = local[:, :, :2]
-        block[:, :, 2:overlap_width] = menu * local[:, :, 0:1]
+        block = np.empty((rows, own + 1, width), dtype=np.float64)
+        block[:, :, :own] = local[:, :, :own]
+        block[:, :, own:overlap_width] = menu * local[:, :, 0:1]
         block[:, :, overlap_width : overlap_width + tensor_width] = menu * local[:, :, 1:2]
         block[:, :, -1] = local[:, :, -1]
-        joint = _combine_row_factors(joint, block.reshape(rows * 3, width))
+        joint = _combine_row_factors(joint, block.reshape(rows * (own + 1), width))
     return PairFactor(
         joint=_square(joint, width),
         overlap_width=overlap_width,

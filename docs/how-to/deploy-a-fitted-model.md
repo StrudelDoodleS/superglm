@@ -143,6 +143,13 @@ proportionality is verified on every row before the block is written. Read that
 equation carefully: taking `Relativity` to be `scale × Term` and then applying
 the documented multiply rule computes `scale × Term²`.
 
+A `Numeric` *term* uses a power rule instead: its `per_unit` row gives the
+factor `Relativity ^ year`. A number paired with a curve or factor uses a
+centred power rule, printed as
+`factor = Relativity ^ (year - 2021.000533333), on top of the 'year' row`. Each
+block's note in the workbook states which rule applies
+(see [The factor of a number is a power](read-a-summary-and-plot-effects.md#the-factor-of-a-number-is-a-power)).
+
 If no `offset_source` is supplied, the `Offset Multiplier` block follows the same
 rule, keyed on the multiplier itself because no column was named: exact levels up
 to `offset_max_exact_levels`, and a single `per_unit` row above that. Neither is

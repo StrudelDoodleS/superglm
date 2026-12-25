@@ -9,7 +9,11 @@ from functools import partial
 import numpy as np
 
 from superglm._warn import warn_caller
-from superglm.inference._term_covariance import simultaneous_band_and_critical_value
+from superglm.features.interaction import SplineNumeric
+from superglm.inference._term_covariance import (
+    Determinacy,
+    simultaneous_band_and_critical_value,
+)
 from superglm.inference._term_model_ops import (
     drop1 as _drop1,
 )
@@ -24,10 +28,19 @@ from superglm.inference._term_ops import (
 )
 from superglm.model.fit_state import fitted_lambda2, given_weights
 
+# Standard-error columns in relativity tables: main effects and varying slopes.
+_ERROR_COLUMNS = ("se_log_relativity", "se_log_total_relativity", "se_log_extra_relativity")
+
 _EDITOR_STALE_INFERENCE_MESSAGE = (
     "Editor coefficient edits make fitted standard errors and confidence "
     "intervals reference-only; returning term inference without SE/CI."
 )
+
+
+def _main_terms_read(model, name) -> tuple:
+    """Return the main terms whose fit status affects ``name`` (both parents for ``SplineNumeric``)."""
+    ispec = model._interaction_specs.get(name)
+    return ispec.parent_names if isinstance(ispec, SplineNumeric) else (name,)
 
 
 def _shape_repaired_features(model) -> set[str]:
@@ -59,7 +72,8 @@ def _shape_repaired(model, name) -> bool:
     Fernandez-Val & Galichon, *Biometrika* 96(3):559-575, 2009, Prop. 1); the
     band around them belongs to a model that was not fitted.
     """
-    return str(name) in _shape_repaired_features(model)
+    repaired = _shape_repaired_features(model)
+    return not repaired.isdisjoint(map(str, _main_terms_read(model, name)))
 
 
 _SHAPE_REPAIRED_INFERENCE_MESSAGE = (
@@ -104,7 +118,6 @@ def _default_determinacy(model, names):
     to a result that keeps it (``fit_data_contrast_estimable``).
     """
     from superglm.inference._term_covariance import (
-        Determinacy,
         FitRule,
         reads_determinacy,
     )
@@ -123,6 +136,21 @@ def _default_determinacy(model, names):
 
     rule = FitRule(decide, partial(fit_data_contrast_estimable, model))
     return Determinacy(fit_coefficient_mask(model), rule)
+
+
+def _determinacy(model, name, covariance):
+    """Return the estimability rule applied to ``name``'s standard errors.
+
+    Uses ``_default_determinacy`` for model-based covariance. Under a robust
+    ``covariance``, applies its coefficient estimability mask to interactions
+    (currently ``SplineNumeric``) and returns ``None`` for main effects, whose
+    aliasing is handled term-wide by ``_aliased_features``.
+    """
+    if covariance is None:
+        return _default_determinacy(model, _main_terms_read(model, name))
+    if name in model._interaction_specs:
+        return Determinacy(covariance.coefficient_estimable, None)
+    return None
 
 
 _ALIASED_INFERENCE_MESSAGE = (
@@ -249,6 +277,13 @@ def relativities(model, with_se=False, centering="native", *, covariance=None):
         if (with_se and robust_cov is not None)
         else ((lambda: model._coef_covariance) if with_se else None)
     )
+    determines = None
+    if with_se:
+        determines = (
+            _default_determinacy(model, model._feature_order)
+            if robust_cov is None
+            else partial(_determinacy, model, covariance=covariance)
+        )
     frames = _relativities(
         model._feature_order,
         model._interaction_order,
@@ -259,18 +294,13 @@ def relativities(model, with_se=False, centering="native", *, covariance=None):
         with_se=with_se,
         covariance_fn=cov_fn,
         centering=centering,
-        determines=(
-            _default_determinacy(model, model._feature_order)
-            if with_se and robust_cov is None
-            else None
-        ),
+        determines=determines,
     )
     # Per FEATURE, not for the whole call: this returns every term at once, and
     # dropping the band on unrepaired terms because one term was projected
     # would be the over-reach the repair record already avoids. Only the
     # repaired frames lose their SE column; the curve stays in all of them.
     if with_se:
-        repaired = _shape_repaired_features(model)
         # Iterate the FRAMES and normalize on the way in, rather than
         # intersecting the two key sets: `_shape_repaired_features` stringifies
         # so that one spelling answers for every surface, while `_relativities`
@@ -278,19 +308,20 @@ def relativities(model, with_se=False, centering="native", *, covariance=None):
         # string. A feature named `0` or `None` would make that intersection
         # empty and leave this guard silently inert, which is the failure mode
         # the whole PR is about.
-        for name in [key for key in frames if str(key) in repaired]:
+        for name in [key for key in frames if _shape_repaired(model, key)]:
             frame = frames[name]
-            if "se_log_relativity" in frame.columns:
+            if columns := [column for column in _ERROR_COLUMNS if column in frame.columns]:
                 warnings.warn(_SHAPE_REPAIRED_INFERENCE_MESSAGE, UserWarning, stacklevel=2)
-                frames[name] = frame.drop(columns=["se_log_relativity"])
+                frames[name] = frame.drop(columns=columns)
         aliased = _aliased_features(model, covariance) if robust_cov is not None else set()
         withheld = [
             key
             for key in frames
-            if str(key) in aliased and "se_log_relativity" in frames[key].columns
+            if str(key) in aliased and frames[key].columns.isin(_ERROR_COLUMNS).any()
         ]
         for name in withheld:
-            frames[name] = frames[name].assign(se_log_relativity=np.nan)
+            blank = frames[name].columns.intersection(_ERROR_COLUMNS)
+            frames[name] = frames[name].assign(**dict.fromkeys(blank, np.nan))
         if withheld:
             terms = ", ".join(repr(name) for name in withheld)
             warnings.warn(_ALIASED_INFERENCE_MESSAGE.format(terms=terms), UserWarning, stacklevel=2)
@@ -362,8 +393,13 @@ def term_inference(
     seed=42,
     centering="native",
     covariance=None,
+    within=None,
 ):
-    """Per-term inference: curve, uncertainty, and metadata in one object."""
+    """Per-term inference: curve, uncertainty, and metadata in one object.
+
+    ``within`` sets explicit ``(lo, hi)`` grid endpoints for a ``SplineNumeric``
+    plot instead of the curve's full drawn range.
+    """
     if model._result is None:
         raise RuntimeError("Model must be fitted before calling term_inference().")
     robust_cov = (
@@ -406,10 +442,9 @@ def term_inference(
         n_sim=n_sim,
         seed=seed,
         centering=centering,
-        determines=(
-            _default_determinacy(model, [name]) if robust_cov is None and with_se else None
-        ),
+        determines=_determinacy(model, name, covariance) if with_se else None,
         placements=getattr(model, "_change_points", None),
+        within=within,
     )
     if covariance is not None and hasattr(inference, "covariance_method"):
         inference = dataclasses.replace(
@@ -422,7 +457,7 @@ def term_inference(
     # with a comment inviting the caller to override. This is that caller: a
     # consumer that reads the object rather than the summary text has no other
     # way to learn the curve came out of a projection.
-    if repaired and not inference.monotone_repaired:
+    if repaired and not getattr(inference, "monotone_repaired", True):
         inference = dataclasses.replace(inference, monotone_repaired=True)
     # A path fits the term without the rows its build made; the rule line says so. An
     # interaction's line is its parents' rules that reach it, so it takes theirs.

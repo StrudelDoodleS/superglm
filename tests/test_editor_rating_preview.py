@@ -23,7 +23,7 @@ from superglm import (
 from superglm.editor import EditorSession
 from superglm.editor.rating_preview import EXPORT_REFUSED, UNSUPPORTED_TERMS
 
-TERMS = ["x_spline", "x_piece", "region", "band"]
+TERMS = ["x_spline", "x_piece", "region", "band", "score"]
 
 
 def _frame(seed=20261003, n=600):
@@ -43,7 +43,8 @@ def _frame(seed=20261003, n=600):
         + 0.25 * (X["region"].to_numpy() == "B")
         + 0.3 * (X["band"].to_numpy() == "high")
     )
-    return X, rng.poisson(np.exp(eta)).astype(np.float64)
+    y = rng.poisson(np.exp(eta)).astype(np.float64)
+    return X.assign(score=rng.integers(0, 5, n).astype(float)), y
 
 
 def _features():
@@ -54,6 +55,7 @@ def _features():
         "band": OrderedCategorical(
             order=["low", "medium", "high"], basis=Spline(kind="ps", n_knots=2), base="first"
         ),
+        "score": Numeric(),
     }
 
 

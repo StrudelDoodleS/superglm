@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from superglm._frame import as_eager_frame
+from superglm.features.interaction import SplineNumeric
 
 
 class TermsUnset:
@@ -187,6 +188,13 @@ def plot(
         if engine not in ("matplotlib", "plotly"):
             raise ValueError(f"Unknown engine {engine!r}. Expected 'matplotlib' or 'plotly'.")
         frame = None if X is None else as_eager_frame(X)
+        slope = isinstance(model._interaction_specs[interaction_name], SplineNumeric)
+        if slope and interval in ("simultaneous", "both"):
+            raise NotImplementedError(
+                f"{interaction_name!r} supports pointwise confidence bands only "
+                f"(ci='pointwise' or None); simultaneous bands apply only to main-effect curves, "
+                f"not ci={ci!r}."
+            )
         return plot_interaction(
             model,
             interaction_name,
@@ -196,6 +204,7 @@ def plot(
             n_points=n_points,
             X=frame,
             sample_weight=sample_weight,
+            alpha=alpha,
             **kwargs,
         )
 

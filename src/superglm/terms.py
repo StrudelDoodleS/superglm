@@ -28,6 +28,7 @@ from superglm.features.interaction import (
     PolynomialCategorical,
     PolynomialInteraction,
     SplineCategorical,
+    SplineNumeric,
     TensorInteraction,
     interaction_class,
 )
@@ -551,8 +552,9 @@ def interaction(
     ``interaction(a, b)`` takes two terms of the same predictor and builds the
     interaction their kinds pair as, whichever is written first: a spline and a
     categorical term give a curve per level (``SplineCategorical``), two
-    splines a tensor (``TensorInteraction``), and so on, as a ``(left, right)``
-    pair in ``interactions=`` does. Pass the term objects that are in the
+    splines a tensor (``TensorInteraction``), a spline or an ordered term and a
+    number a slope that varies along the curve (``SplineNumeric``), and so on, as a
+    ``(left, right)`` pair in ``interactions=`` does. Pass the term objects that are in the
     predictor's list, so each column is declared once::
 
         age, area = s("DrivAge"), cat("Area")
@@ -587,10 +589,12 @@ def interaction(
         name or join the two parents' column names with ``":"``, in the order
         the interaction's class takes them.
     constraint : ConstraintSpec or ConstraintRules, optional
-        Rules on an interaction of splines, ordered terms and factors, joined with
+        Rules on an interaction of splines, ordered terms and factors, or of a spline or
+        an ordered term with a number, joined with
         ``&``: ``Constraint.fit.cap(lo, hi)`` bounds its own relativities (``None``
-        leaves a side open), ``max_step(up, down=None)`` its steps between adjacent
-        levels of an ordered term, and ``increasing_differences`` or
+        leaves a side open), ``max_step(up, down=None)`` limits its steps between adjacent
+        levels of an ordered term (or, with ``per=1``, per unit of a curve's column or of a
+        number), and ``increasing_differences`` or
         ``decreasing_differences`` lets the difference between the linear predictors
         at two values of one term only rise, or only fall, along the other.
 
@@ -663,11 +667,12 @@ def _interaction_of_terms(
     # Without a stretch or a rule the specification is the one a (left, right) tuple builds.
     options: dict[str, Any] = {"stretch": tuple(stretches)} if any(stretches) else {}
     if constraint is not None:
-        if cls not in (SplineCategorical, CategoricalInteraction, TensorInteraction):
+        ruled = SplineCategorical, CategoricalInteraction, TensorInteraction, SplineNumeric
+        if cls not in ruled:
             raise TypeError(
-                f"interaction({left.column!r}, {right.column!r}) takes no constraint=: a rule is "
-                "on an interaction of splines, ordered terms and factors. Declare a number or a "
-                "polynomial with s(...), or drop the rule"
+                f"interaction({left.column!r}, {right.column!r}) takes no constraint=: rules apply "
+                "to interactions of splines, ordered terms and factors, or of a spline or ordered "
+                "term with a number. Declare a number or polynomial with s(...), or drop the rule"
             )
         options["constraint"] = constraint
     return BoundInteraction(
@@ -806,7 +811,10 @@ def _ti_parent_message(parent: str, spec: FeatureSpec, parents: tuple[str, str])
             f"ti takes two s(...) splines; parent {parent!r} is an OrderedCategorical "
             "without a spline basis, which cannot parent a tensor"
         )
-    return f"ti parent {parent!r} must be a declared spline; use s({parent!r})"
+    said = f"ti parent {parent!r} must be a declared spline; use s({parent!r})"
+    if isinstance(spec, Numeric):
+        said += "; for a number whose slope varies along a curve, use sg.interaction(a, b)"
+    return said
 
 
 # Warnings about a declaration point at the first frame outside the package.
@@ -937,7 +945,8 @@ def normalize_terms(
             if parent not in features:
                 raise ValueError(
                     f"Interaction {name!r} requires declared parent {parent!r}; declare it "
-                    f"in the same list, as in s({parent!r}) or cat({parent!r})"
+                    f"in the same list, as in s({parent!r}), cat({parent!r}) or "
+                    f"sg.term({parent!r}, sg.Numeric())"
                 )
             if key is not None and keys.get(parent) != key:
                 raise ValueError(

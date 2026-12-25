@@ -21,7 +21,7 @@ import superglm.model_selection
 import superglm.structure
 import superglm.validation
 from superglm.editor import EditorSession
-from superglm.export.rating_tables import RatingTableBlock
+from superglm.export.rating_tables import InteractionTableBlock, RatingTableBlock
 from superglm.features.spline import CardinalCRSpline
 from superglm.inference._term_types import SplineMetadata, TermInference
 from superglm.inference.factor_smooths import FactorSmoothResult
@@ -290,10 +290,13 @@ def _execution_results() -> dict[str, object]:
         std_scores={},
     )
     rating_block = RatingTableBlock(name="Term", kind="offset", table=pd.DataFrame())
+    bands = pd.DataFrame({"value": ["[1, 60)"], "Relativity": [1.0]})
+    value_block = RatingTableBlock(name="value", kind="spline", table=bands)
+    slope_block = InteractionTableBlock(name="value:year", table=bands, centre=2021.0, per=1.0)
     rating_payload = type(
         "_RatingPayload",
         (),
-        {"main_effects": [rating_block]},
+        {"main_effects": [rating_block, value_block], "interactions": [slope_block]},
     )()
     plot_payload = {
         "terms": [{"effect": pd.DataFrame(), "density": pd.DataFrame(), "knots": pd.DataFrame()}],
@@ -606,6 +609,7 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "ClaimNb": index % 3,
             "ID_policy": index % 5,
             "period": 2017 + (index % 3),
+            "year": 2019 + (index % 5),
             "policy_id": index % 5,
             "x": np.linspace(0.0, 1.0, n_rows),
             "x1": np.linspace(0.0, 1.0, n_rows),
@@ -631,6 +635,8 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "power": superglm.s("VehPower", k=6),
             "area": superglm.cat("Area", base="A"),
             "region": superglm.cat("Region", base="R24"),
+            "value": superglm.s("value", k=10),
+            "year": superglm.term("year", superglm.Numeric()),
             "X": frame,
             "X_train": frame,
             "X_validation": frame,

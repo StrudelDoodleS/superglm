@@ -259,7 +259,7 @@ class InteractionInference:
     """
 
     name: str
-    kind: str  # "spline_categorical", "categorical", "numeric_categorical", etc.
+    kind: str  # "spline_categorical", "categorical", "numeric_categorical", "spline_numeric", etc.
     active: bool
 
     # For spline×categorical: per-level curves
@@ -296,6 +296,16 @@ class InteractionInference:
     monotone: str | None = None
     # Where an interaction on a stretch applies and where it is 1.0; None on whole terms.
     stretch: str | None = None
+
+    # For spline×numeric: slope of the numeric term along ``x`` (curve values or
+    # ordered levels), matching the columns of ``SuperGLM.relativities()``.
+    per: float | None = None
+    total_relativity: NDArray | None = None
+    log_total_relativity: NDArray | None = None
+    se_log_total_relativity: NDArray | None = None
+    extra_relativity: NDArray | None = None
+    log_extra_relativity: NDArray | None = None
+    se_log_extra_relativity: NDArray | None = None
 
 
 __all__ = [

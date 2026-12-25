@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,8 +17,9 @@ from superglm.export._ppform import extract_ppform
 from superglm.export.summary import SummaryExportPayload, build_summary_export_payload
 from superglm.features._spline_runtime import on_table, period_of
 from superglm.features.categorical import Categorical
-from superglm.features.constraint import rules_of
-from superglm.features.numeric import Numeric
+from superglm.features.constraint import _fmt, rules_of
+from superglm.features.interaction import NumericCategorical, SplineCategorical, SplineNumeric
+from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
@@ -49,6 +50,13 @@ class RatingTableBaseNotRepresentableError(OverflowError):
 # is not the number the model asked for -- see ``_base_relativity``.
 _SMALLEST_EXACT_BASE = float(np.finfo(np.float64).tiny)
 
+# Appended to overflow refusals where a numeric column far from zero can cause extreme bases.
+_COUNT_FROM_NEARBY = (
+    " A numeric column far from 0, such as a calendar year, can also cause this: count it "
+    "from a fixed value near the data (for example, years since 2020, kept the same across "
+    "models) and refit."
+)
+
 
 @dataclass(frozen=True)
 class RatingTableBlock:
@@ -66,8 +74,8 @@ class RatingTableBlock:
     # ``OrderedCategorical``, a single-valued ``Numeric`` -- which is why the total is summed from the blocks rather
     # than assumed to run over every exported term.
     centering_shift: float = 0.0
-    # Block-level note for separated categorical factors (``separated_block_note``) or closed
-    # curves (``one_turn_note``).
+    # Block note: separation (``separated_block_note``) and/or average-number text on
+    # categoricals, per-unit power formula on numerics, or ``one_turn_note`` on closed curves.
     note: str | None = None
 
 
@@ -83,16 +91,32 @@ class InteractionTableBlock:
     tabulated per covariate bin and categorical level (evaluated at each bin's
     representative, or as the band's weighted mean under
     ``bin_strategy="exact"``; not exact between representatives or at unobserved
-    values). Recording ``kind`` here lets ``_gridded_interaction_names`` read
+    values). A varying slope along a spline or ordered term uses the same two
+    kinds with a single ``Relativity`` column giving the factor per ``per`` step
+    of the number (documented in ``note``).
+    Recording ``kind`` here lets ``_gridded_interaction_names`` read
     the approximation set directly from the built blocks.
     """
 
     name: str
     table: pd.DataFrame
     kind: str = "cells"
-    # Block-level note for separated cells (``separated_block_note``) or closed margins
-    # (``one_turn_note``).
+    # Block note: separation (``separated_block_note``), slope power formula (parameters in
+    # ``centre`` and ``per``), and/or closed-margin wrap text (``one_turn_note``).
     note: str | None = None
+    # For numeric-slope blocks: apply ``Relativity ** ((number - centre) / per)``.
+    centre: float | None = None
+    per: float | None = None
+
+
+def per_unit_note(number, centre: float = 0.0, per: float = 1.0) -> str:
+    """Return a spreadsheet-ready power formula for a factor per ``per`` of ``number``."""
+    power = str(number)
+    if centre:
+        power = f"({power} {'-' if centre > 0 else '+'} {_fmt(abs(centre))})"
+    if per != 1.0:
+        power = f"({power} / {_fmt(per)})"
+    return f"factor = Relativity ^ {power}"
 
 
 def one_turn_note(curves: Mapping[str, Any], x: NDArray | None = None) -> str | None:
@@ -709,19 +733,57 @@ def _categorical_block(
 
     flags = [False] * len(levels) if ti.separated is None else list(ti.separated)
     marked = [str(lv) for lv, flag in zip(levels, flags, strict=True) if flag and not fixed(lv)]
+    note = separated_block_note(model, name, marked)
+    relativity, shift = np.asarray(ti.relativity, dtype=np.float64), float(ti.centering_shift)
+    keys = levels if grouping is None else [grouping.original_to_group.get(lv, lv) for lv in levels]
+    added, where = _at_average_numbers(model, name, keys, X, sample_weight)
+    if where:
+        log_relativity = np.asarray(ti.log_relativity, dtype=np.float64) + shift + added
+        note, shift = f"{where} {note or ''}".strip(), 0.0
+        if centering == "mean":  # Mean over estimated levels, counting each group once.
+            every = dict(zip(keys, log_relativity, strict=True))
+            out = {key for key, flag in zip(keys, flags, strict=True) if flag}
+            own = [value for key, value in every.items() if key not in out]
+            shift = float(np.mean(own or list(every.values())))
+        relativity = np.exp(log_relativity - shift)
     return RatingTableBlock(
         name=name,
         kind="categorical",
         table=pd.DataFrame(
             {
                 name: levels,
-                "Relativity": np.asarray(ti.relativity, dtype=np.float64),
+                "Relativity": relativity,
                 "Weight": _weights_by_level(X, name, levels, sample_weight),
             }
         ),
-        centering_shift=float(ti.centering_shift),
-        note=separated_block_note(model, name, marked),
+        centering_shift=shift,
+        note=note,
     )
+
+
+def _scale_of(model, number: str, frame: EagerFrame, sample_weight: NDArray | None) -> NumberScale:
+    from superglm.diagnostics.discretize import _validated_discretization_weights
+
+    _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
+    return number_scale(frame.column_array(number, dtype=np.float64), geometry_weight)
+
+
+def _at_average_numbers(
+    model, name: str, keys, frame: EagerFrame, sample_weight: NDArray | None
+) -> tuple[NDArray, str | None]:
+    """Return log offsets added to factor ``name`` at the averages of its numeric partners.
+
+    Also returns the note stating those averages, or ``None`` when no
+    ``NumericCategorical`` pairs with ``name``.
+    """
+    added, at = np.zeros(len(keys)), []
+    for pair, ispec in model._interaction_specs.items():
+        if isinstance(ispec, NumericCategorical) and ispec.cat_name == name:
+            centre = _scale_of(model, ispec.num_name, frame, sample_weight).centre
+            slopes = dict(zip(ispec._non_base, _interaction_beta(model, pair), strict=True))
+            added += centre * np.array([slopes.get(key, 0.0) for key in keys])
+            at.append(f"{ispec.num_name} = {_fmt(centre)}, where {pair} is 1")
+    return added, f"Factors at {'; '.join(at)}." if at else None
 
 
 def _piecewise_block(model: SuperGLM, name: str, centering: str) -> RatingTableBlock:
@@ -768,6 +830,7 @@ def _numeric_block(model: SuperGLM, name: str, centering: str) -> RatingTableBlo
         # agree with what the block's values actually carry, and a lie here
         # moves every prediction in the workbook.
         centering_shift=float(ti.centering_shift),
+        note=per_unit_note(name),
     )
 
 
@@ -812,11 +875,9 @@ def _require_distinct_level_texts(model: SuperGLM) -> None:
     Two levels with one text (``1`` and ``"1"``) would share a column and price
     one level with the other's curve, on every route the block takes.
     """
-    from superglm.diagnostics.discretize import is_spline_categorical
-
     for name in model._interaction_order:
         ispec = model._interaction_specs[name]
-        if not is_spline_categorical(ispec):
+        if type(ispec) is not SplineCategorical:
             continue
         levels = [str(level) for level in ispec._cat_levels]
         shared = sorted({text for text in levels if levels.count(text) > 1})
@@ -837,11 +898,11 @@ def _require_tables_with_stretch_ends(model: SuperGLM) -> None:
     interaction outside its stretch.
     """
     from superglm.features._stretch import stretch_texts
-    from superglm.features.interaction import SplineCategorical, TensorInteraction
+    from superglm.features.interaction import TensorInteraction
 
     for name, text in stretch_texts(model._interaction_specs).items():
         kind = type(model._interaction_specs[name])
-        if kind not in (SplineCategorical, TensorInteraction):
+        if kind not in (SplineCategorical, SplineNumeric, TensorInteraction):
             raise NotImplementedError(
                 f"Interaction {name!r} cannot be exported: it is {text}, and the table of a "
                 f"{kind.__name__} has no edge at a stretch end, so it would apply the "
@@ -1076,7 +1137,7 @@ def _require_usable_relativities_export(
             "bounding box and cannot be narrowed: if the data occupies only part of "
             "that box, the corner cells are extrapolation with no exposure behind "
             "them, and the remedy is to refit the parents at a lower degree or with "
-            "fewer knots."
+            "fewer knots." + _COUNT_FROM_NEARBY
         )
 
 
@@ -1587,6 +1648,51 @@ def _continuous_interaction_block(
     return InteractionTableBlock(name=name, table=table, kind="grid", note=note)
 
 
+def _per_step_block(
+    name, parent, keys, log_relativity: NDArray, number, centre: float, per: float, kind: str
+) -> InteractionTableBlock:
+    """Build a single-column interaction block with per-step factors and a power-rule note."""
+    header = _row_key_header(parent, ["Relativity"])
+    return InteractionTableBlock(
+        name=name,
+        table=pd.DataFrame({header: keys, "Relativity": np.exp(log_relativity)}),
+        kind=kind,
+        note=f"{per_unit_note(number, centre, per)}, on top of the {number!r} row",
+        centre=centre,
+        per=per,
+    )
+
+
+def _number_by_factor_block(
+    model: SuperGLM,
+    name: str,
+    raw,
+    frame: EagerFrame | None,
+    sample_weight: NDArray | None,
+) -> InteractionTableBlock:
+    """Build a per-step interaction block for a numeric-by-categorical term (1.0 at the base)."""
+    ispec = model._interaction_specs[name]
+    number, parent = ispec.parent_names
+    assert frame is not None
+    scale = _scale_of(model, number, frame, sample_weight)
+    levels, slopes = list(ispec._cat_levels), raw["log_relativities_per_unit"]
+    log_relativity = scale.step * np.array([slopes.get(level, 0.0) for level in levels])
+    block = _per_step_block(
+        name, parent, levels, log_relativity, number, scale.centre, scale.step, "cells"
+    )
+    if held := raw["held_ranges"]:
+        # Predictions clamp the numeric column to a separated level's observed range.
+        ranges = ", ".join(f"{_fmt(lo)} to {_fmt(hi)} at {at}" for at, (lo, hi) in held.items())
+        block = replace(
+            block,
+            note=(
+                f"{block.note}. That row takes the value as given. "
+                f"In this block's power alone, limit {number!r} to {ranges}."
+            ),
+        )
+    return block
+
+
 def _spline_categorical_block(
     model: SuperGLM,
     name: str,
@@ -1630,7 +1736,7 @@ def _spline_categorical_block(
         keys, log_deviation = ordinal_parent_cells(model, ispec, _interaction_beta(model, name))
         kind = "cells"
     elif banded is not None:
-        edges, log_deviation = banded_cells(banded, len(ispec._non_base))
+        edges, log_deviation = banded_cells(banded, len(ispec.banded_levels))
         keys = _interval_keys(edges[:-1], edges[1:], closed=closed)
         kind = "spline_cells"
     else:
@@ -1653,13 +1759,19 @@ def _spline_categorical_block(
         keys = _interval_keys(bins.edges[:-1], bins.edges[1:], closed=closed)
         log_deviation = bins.log_deviation
         kind = "spline_cells"
+    note = None if frame is None else _banded_note(model, frame, parent1, n_bins)
+    if isinstance(ispec, SplineNumeric):  # One column: factor for one display step of the number.
+        slopes, scale = ispec.per_step(log_deviation), ispec._number
+        block = _per_step_block(
+            name, parent1, keys, slopes, ispec.feat2_name, scale.centre, scale.step, kind
+        )
+        return block if note is None else replace(block, note=f"{block.note}. {note}")
     factor = dict(zip(map(str, ispec._non_base), np.exp(log_deviation).T, strict=True))
     ones = np.ones(len(keys))
     levels = [str(level) for level in ispec._cat_levels]
     columns = {_row_key_header(parent1, levels): keys}
     for level in levels:
         columns[level] = factor.get(level, ones)
-    note = None if frame is None else _banded_note(model, frame, parent1, n_bins)
     return InteractionTableBlock(name=name, table=pd.DataFrame(columns), kind=kind, note=note)
 
 
@@ -1723,6 +1835,10 @@ def _interaction_blocks(
             parent2 = ispec.parent_names[1]
             note = one_turn_note({p: model._specs[p] for p in (parent1, parent2)})
             blocks.append(_continuous_interaction_block(name, raw, parent1, parent2, note))
+            continue
+
+        if "log_relativities_per_unit" in raw:
+            blocks.append(_number_by_factor_block(model, name, raw, frame, sample_weight))
             continue
 
         if "pairs" not in raw:
@@ -1798,7 +1914,7 @@ def _base_relativity(log_base: float) -> float:
             "leaves the range float64 represents exactly (roughly [-708.4, 709.8]) is "
             "quasi-separated or mis-scaled, and the export refuses rather than emit a "
             "clipped, subnormal or infinite multiplier that would silently mis-rate "
-            "every row."
+            "every row." + _COUNT_FROM_NEARBY
         )
     return base
 
@@ -1945,11 +2061,14 @@ def _impact_sweep(
         # which for a grid is its CELLS, so an interaction swept at 20 reports
         # 400 where a main effect reports 20.
         for interaction, table in result.interaction_tables.items():
+            ispec = model._interaction_specs[interaction]
+            # A slope block has one row per band; discretisation tabulates one row per endpoint.
+            ends = len(ispec.banded_levels) if isinstance(ispec, SplineNumeric) else 1
             row = {
                 "n_bins": int(n_bins),
                 "exported": int(n_bins) == exported_n_bins,
                 "feature": interaction,
-                "actual_bins": int(len(table)),
+                "actual_bins": int(len(table)) // ends,
             }
             row.update(result.metrics)
             if bin_strategy == "exact":
@@ -2008,6 +2127,17 @@ def build_rating_table_payload(
     multiplicative product contract holds for ungrouped interaction parents), and
     continuous grids with a spline-mode ``OrderedCategorical`` parent print
     mapped-score axes rather than level labels.
+
+    A varying slope along a spline or ordered term exports one factor per rating
+    band or level for one display step of the number (such as 1 for years or
+    100,000 for sum insured), applied on top of the number's own row. Its
+    ``note`` states the power formula (for example
+    ``factor = Relativity ^ (year - 2021)``) and ``centre`` and ``per`` carry
+    the numeric parameters. The factor is exact in the number and per level of
+    an ordered term, and approximate across spline rating bands. A numeric-by-
+    factor interaction exports in the same format (exact at every level), with
+    the factor's main-effect block evaluated at the number's average (stated in
+    its ``note``) rather than at zero as in ``relativities()``.
 
     .. rubric:: Offsets
 
@@ -2076,7 +2206,11 @@ def build_rating_table_payload(
       band's weighted mean of the level's deviation; with multiple such
       interactions on one covariate, every combination of levels observed among
       the positive-weight rows of ``X`` is certified too (unobserved level
-      combinations are not certified). If ``n_bins`` is too small, every limit
+      combinations are not certified). A varying slope on the covariate is
+      banded alongside them: the error limit is checked at both ends of the
+      number's training range, at both ends of ``Numeric(boundary=)`` and at its
+      average (not at intermediate values) for every observed combination of the
+      other partners' levels. If ``n_bins`` is too small, every limit
       is widened by one common factor with a warning per covariate and recorded
       in the impact sheet's ``band_*`` columns on its main and interaction rows.
       A term with a ``Constraint.postfit`` repair or a model with editor
