@@ -205,17 +205,18 @@ def test_polars_floor_job_runs_the_declared_floor_with_the_matrix_extras() -> No
 
 
 def test_dependency_floor_job_runs_the_quick_suite_at_lowest_direct_on_the_oldest_python() -> None:
-    """One job installs every direct dependency at its declared floor, with the
-    matrix's extras, on the oldest Python pyproject.toml admits, and runs the
-    quick suite in that environment, against the committed lock, without letting
-    uv re-sync it."""
+    """The dependency-floors job installs every direct dependency at its declared
+    floor, with the matrix's extras, on the oldest Python pyproject.toml admits,
+    and runs the quick suite there, against the committed lock, without letting
+    uv re-sync it. Its parts are numbered 1 to n, the suite is split into
+    exactly that many, and one failing part does not stop the others."""
     job = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][
         "dependency-floors"
     ]
     project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     oldest = project["requires-python"].removeprefix(">=")
     runs = [" ".join(step["run"].split()) for step in job["steps"] if "run" in step]
-    assert job["runs-on"] == "ubuntu-latest" and "strategy" not in job
+    assert job["runs-on"] == "ubuntu-latest" and job["strategy"]["fail-fast"] is False
     assert f"Python {oldest} " in job["name"]
     (sync,) = [run for run in runs if run.startswith("uv sync ")]
     assert sync == (
@@ -227,6 +228,9 @@ def test_dependency_floor_job_runs_the_quick_suite_at_lowest_direct_on_the_oldes
     # The suite's lock checks read the committed lock, not the floor resolution.
     assert runs.index("git checkout -- uv.lock") in range(runs.index(sync) + 1, runs.index(suite))
     assert '-m "not slow and not browser and not docs"' in suite
+    groups = job["strategy"]["matrix"]["group"]
+    assert groups == list(range(1, len(groups) + 1))
+    assert f"--splits {len(groups)} --group ${{{{ matrix.group }}}}" in suite
     assert all(run.startswith("uv run --no-sync ") for run in runs if run.startswith("uv run"))
 
 
