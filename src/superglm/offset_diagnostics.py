@@ -878,6 +878,7 @@ def _lss_check(
     from superglm.distributional.checks.binned import _Binning
     from superglm.distributional.checks.calibration import (
         _actual_expected,
+        _count_weights,
         _retained_rows,
         _row_variance,
     )
@@ -891,6 +892,7 @@ def _lss_check(
     index = _offset_parameter(fitted, offsets, parameter)
     name = fitted.fit_state.predictor_templates[index].name
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
+    _count_weights(fitted.family, rows)  # Refuse non-integer outcomes for count families.
     resolved_offsets = prediction_offsets(
         fitted.fit_state.predictor_templates, rows.frame, rows.offsets
     )
@@ -915,7 +917,8 @@ def _lss_check(
         centers=np.zeros(count),
     )
     variance = functools.partial(_row_variance, fitted, rows, theta, n_draws=200, seed=42)
-    table_ae = _actual_expected(fitted, rows, theta, binning, name=name, variance=variance)
+    mean = np.asarray(fitted.family.default_prediction(theta), dtype=np.float64)
+    table_ae = _actual_expected(rows, mean, binning, name=name, variance=variance)
     band_level = alpha / count
     ratio = np.asarray(table_ae.ratio, dtype=np.float64)
     with np.errstate(invalid="ignore"):

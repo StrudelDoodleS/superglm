@@ -75,13 +75,18 @@ _NEAR_ONE = 2.0**-26
 
 
 class Windows(NamedTuple):
-    """A family's windows over the rows ``_log_tails`` reads. ``read(rows)`` gives each row's
-    ``log P(Y <= y)`` and ``log P(Y > y)`` under its law, NaN where the family refuses that
-    row; ``empty_below(rows)``, for a family with atoms, whether its law puts no mass below
-    ``y``, so that a lower end of 0 is the law's own (``None`` for one without)."""
+    """Window-probability readers supplied to ``_log_tails``.
+
+    ``read(rows)`` returns ``(log P(Y <= y), log P(Y > y))`` per row, with ``NaN`` where the
+    family refuses a row. ``empty_below(rows)`` flags rows with no mass below ``y`` so a
+    lower endpoint of 0 is treated as the law's own (``None`` for continuous and count families).
+    ``read_left(rows)`` returns ``(log P(Y < y), log P(Y >= y))`` for count families whose
+    every value carries mass (``None`` otherwise).
+    """
 
     read: Callable[[NDArray[np.intp]], tuple[NDArray, NDArray]]
     empty_below: Callable[[NDArray[np.intp]], NDArray[np.bool_]] | None
+    read_left: Callable[[NDArray[np.intp]], tuple[NDArray, NDArray]] | None = None
 
 
 def _validated_kind(kind: str) -> ResidualKind:
@@ -237,11 +242,12 @@ def compute_residuals(
         truncation=truncation,
         censored=censored,
     )
-    lower, upper = evaluation.pit_lower, evaluation.pit_upper
-    atoms = _jumps(lower, upper, evaluation.log_tails)
-    r = np.where(atoms, _residual_rng(seed, 0).uniform(size=len(lower)), 1.0)
-    u = np.where(atoms, lower + (upper - lower) * r, upper)
-    quantile, clipped = _quantiles(u, r, evaluation.log_tails)
+    u, quantile, clipped, atoms = _drawn(
+        evaluation.pit_lower,
+        evaluation.pit_upper,
+        evaluation.log_tails,
+        lambda atoms: _residual_rng(seed, 0).uniform(size=len(atoms)),
+    )
     return ResidualSet(
         pit=np.clip(u, _PROBABILITY_FLOOR, _PROBABILITY_CEILING),
         quantile=quantile,
@@ -260,30 +266,48 @@ def _jumps(lower: NDArray, upper: NDArray, log_tails: NDArray | None) -> NDArray
     return jumps
 
 
+def _drawn(
+    lower: NDArray,
+    upper: NDArray,
+    log_tails: NDArray,
+    uniforms: Callable[[NDArray[np.bool_]], NDArray],
+) -> tuple[NDArray, NDArray, NDArray[np.bool_], NDArray[np.bool_]]:
+    """Draw each row's PIT and quantile residual, returning clip and jump masks.
+
+    Rows with a jump are drawn at ``uniforms(atoms)`` across ``[lower, upper]``; continuous
+    rows take ``upper``. Used for both observed residuals and simulated replicates.
+    """
+    atoms = _jumps(lower, upper, log_tails)
+    r = np.where(atoms, uniforms(atoms), 1.0)
+    u = np.where(atoms, lower + (upper - lower) * r, upper)
+    return u, *_quantiles(u, r, log_tails), atoms
+
+
 def _log_tails(
     lower: NDArray,
     upper: NDArray,
     windows: Windows | None,
     own: tuple[NDArray, NDArray] | None = None,
 ) -> NDArray[np.float64]:
-    """Each row's ``log F(y-)``, ``log F(y)``, ``log P(Y >= y)`` and ``log P(Y > y)``, a
-    ``(rows, 4)`` block, from its jump ``[lower, upper] = [F(y-), F(y)]``.
+    """Return ``(rows, 4)`` log-probabilities ``[log F(y-), log F(y), log P(Y>=y), log P(Y>y)]``.
 
-    ``own`` marks the ends that are the law's own 0 and 1 (a censored row's open side); by
-    default, and besides, an end of a jump that is exactly 0 or 1 is one (an atom at the bottom
-    of the support), as is a lower end of 0 below which ``windows`` find no mass (such an atom
-    whose own mass rounds to 0). Every other end is ``F(y)``. An end float64 cannot hold as a
-    probability (below the least normal float, or within ``_NEAR_ONE`` of 1) is read again from
-    ``windows``; where there are none, or they refuse that row, it keeps its probability's.
+    ``own`` marks endpoints that are the law's own 0 or 1 (such as an open censoring side);
+    a lower jump endpoint of 0 always counts as the law's own, and an upper jump endpoint of 1
+    does too except for count families (which have no upper support limit, so an upper 1 is
+    rounded and both ends are read separately via ``windows.read_left``). Any other endpoint
+    below ``TINY`` or within ``_NEAR_ONE`` of 1 is recomputed from ``windows`` when available,
+    falling back to the raw probability where a row is refused.
     """
     lower = np.asarray(lower, dtype=np.float64)
     upper = np.asarray(upper, dtype=np.float64)
     with np.errstate(divide="ignore"):
         tails = np.column_stack([np.log(lower), np.log(upper), np.log1p(-lower), np.log1p(-upper)])
     interval = lower < upper
+    read_left = None if windows is None else windows.read_left
+    top = interval & (upper == 1.0) & (read_left is None)
     own = (
         (interval & (lower == 0.0)) | (False if own is None else own[0]),
-        (interval & (upper == 1.0)) | (False if own is None else own[1]),
+        top | (False if own is None else own[1]),
     )
     tails[own[0], 0], tails[own[0], 2] = -np.inf, 0.0
     tails[own[1], 1], tails[own[1], 3] = 0.0, -np.inf
@@ -298,9 +322,11 @@ def _log_tails(
         bottom = asked[windows.empty_below(asked)] if asked.size else asked
         own[0][bottom] = True
         tails[bottom, 0], tails[bottom, 2] = -np.inf, 0.0
-    below, above = windows.read(rows)
-    answered = ~np.isnan(below) & ~np.isnan(above)
-    for column, law in enumerate(own):
+    ends = [windows.read(rows)] * 2
+    if read_left is not None:
+        ends[0] = read_left(rows)
+    answered = ~np.isnan(ends).any(axis=(0, 1))
+    for column, (law, (below, above)) in enumerate(zip(own, ends, strict=True)):
         at = answered & ~law[rows]
         tails[rows[at], column] = below[at]
         tails[rows[at], column + 2] = above[at]
@@ -351,8 +377,8 @@ def _law_windows(
     def law(rows: NDArray[np.intp]) -> tuple[NDArray, NDArray | None]:
         return theta[rows], None if prior_law is None else prior_law[rows]
 
-    def read(rows: NDArray[np.intp]) -> tuple[NDArray, NDArray]:
-        y = values[rows]
+    def read(rows: NDArray[np.intp], y: NDArray | None = None) -> tuple[NDArray, NDArray]:
+        y = values[rows] if y is None else y
         if bounds is None:
             low, high, log_mass = np.full(len(rows), -np.inf), np.full(len(rows), np.inf), 0.0
         else:
@@ -370,6 +396,8 @@ def _law_windows(
         below = np.nextafter(values[rows], -np.inf)
         return np.isneginf(_log_windows(family, np.full(len(rows), -np.inf), below, *law(rows)))
 
+    if getattr(family, "count_response", False):
+        return Windows(read, None, lambda rows: read(rows, np.nextafter(values[rows], -np.inf)))
     return Windows(read, empty_below if isinstance(family, AtomFamily) else None)
 
 
@@ -495,10 +523,10 @@ def _evaluate_residuals(
     prior = contract.semantics == "prior"
     resolved_weights = np.asarray(resolved.values, dtype=np.float64)
     unit = np.ones(len(values), dtype=np.float64)
-    if prior or bounds is not None:
-        # The family owns the refusal: this is the call the fit makes, and the
-        # families that cannot represent a prior weight or bounded rows raise
-        # from it.  The plan returns the bounds on the family's support.
+    if prior or bounds is not None or getattr(family, "count_response", False):
+        # The family owns the refusal: this matches the fit call, so families that
+        # reject prior weights, bounded rows, or non-integer counts raise here.
+        # The plan returns the bounds clipped to the family's support.
         plan = family.bind_likelihood(values, resolved, bounded_observation(bounds))
         bounds = plan_observation(plan).bounds
     if prior:
@@ -541,6 +569,13 @@ def _evaluate_residuals(
         )
     window = own = None
     if bounds is not None:
+        if getattr(family, "count_response", False):
+            raise NotImplementedError(
+                f"Residuals of a count model ({type(family).__name__}) are not available "
+                "for censored or truncated rows. Score bounded rows with "
+                "scores(..., which=('log',)) or check conditional probabilities directly "
+                "with predict_cdf()."
+            )
         if not isinstance(family, ResponseWindowFamily) or isinstance(family, AtomFamily):
             raise NotImplementedError(
                 f"{type(family).__name__} has no tail-safe window probability for continuous "

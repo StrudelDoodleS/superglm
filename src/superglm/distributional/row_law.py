@@ -131,7 +131,7 @@ def require_row_law(family: object, caller: str, *, mean_excess: bool = False) -
     vector = bool(response_spec(family).shape)
     if vector:
         reason = f"{name} describes several values at once, so it has no {what} of one amount"
-    elif isinstance(family, AtomFamily):
+    elif isinstance(family, AtomFamily) and not getattr(family, "count_response", False):
         reason = f"{name} puts a point mass on an amount, so it has no {what} there"
     elif (
         getattr(family, "response_support", None) is None

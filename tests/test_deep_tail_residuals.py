@@ -139,6 +139,27 @@ def test_a_count_far_above_a_tiny_negative_binomial_mean_reads_its_small_tail():
     assert 9.0 < found < 10.5
 
 
+@pytest.mark.pins_behaviour
+def test_a_client_without_a_claim_where_hundreds_are_expected_reads_its_lower_tail():
+    """Pins the lower-tail quantile residual for a zero count at a large negative binomial mean.
+
+    At mean near 500 (size 50, offset 6), nothing lies below 0 so ``P(N >= 0) = 1`` and the
+    residual (about -15) equals ``Phi^-1`` of the uniform draw inside ``P(N = 0)``. Mutation
+    check: treating ``P(N > -1)`` as 0 clips the residual to +38.47 instead.
+    """
+    size = 50.0
+    model, X, y = _book(
+        NegativeBinomial(theta=size),
+        lambda rng, mean: rng.negative_binomial(size, size / (size + mean)).astype(float),
+    )
+    offset = np.zeros(len(y))
+    offset[0], y[0] = 6.0, 0.0
+    metrics = model.metrics(X, y, offset=offset)
+    r = np.random.default_rng(SEED).random(len(y))[0]
+    want = special.ndtri_exp(np.log(r) - size * np.log1p(metrics._mu[0] / size))
+    assert metrics.residuals("quantile", seed=SEED)[0] == pytest.approx(want, rel=1e-12)
+
+
 def test_a_held_non_event_reads_its_stored_log_tail():
     """A binomial row 740 logits up (an offset) with response 0: its draw lies on
     ``[0, 1 - p]``, so its log lower tail is ``log(1 - p) + log r``, with ``log(1 - p)``

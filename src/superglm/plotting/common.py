@@ -531,6 +531,21 @@ def _finish_matplotlib_figure(fig, handles, labels, title, subtitle):
     fig.set_layout_engine("constrained", rect=(0, 0, 1, top), h_pad=0.08, w_pad=0.08)
 
 
+def actual_expected_bars(payload) -> tuple[NDArray[np.float64], str, str]:
+    """Return bar heights, bar axis label and title prefix for an actual-expected plot.
+
+    Totals tables plot ``weight``; tables with ``above=`` plot row counts (replicated by
+    frequency weights, or summed weights labelled ``"case weight"`` under case semantics)
+    and prefix the title with the threshold.
+    """
+    if payload.above is None:
+        return np.asarray(payload.weight, dtype=np.float64), "exposure", ""
+    rows = payload.n if payload.weight_semantics == "prior" else payload.weight
+    name = "case weight" if payload.weight_semantics == "case" else "rows"
+    amount = "each row's own amount" if payload.above == "per_row" else f"{payload.above:,.10g}"
+    return np.asarray(rows, dtype=np.float64), name, f"rows above {amount}, "
+
+
 def _make_effect_axes(fig, main_spec, support_spec=None):
     """Create an effect panel and optional support strip with linked x limits."""
     ax = fig.add_subplot(main_spec)

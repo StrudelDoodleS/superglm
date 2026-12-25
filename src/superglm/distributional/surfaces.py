@@ -552,7 +552,8 @@ def density_fan(
     require_scalar_response(family, "density_fan")
     if isinstance(family, AtomFamily):
         raise NotImplementedError(
-            "density fans support continuous families only; this family has atoms"
+            "density_fan supports continuous families only; this family has point masses. "
+            "Use predict_cdf() to inspect its probabilities."
         )
     if not isinstance(family, DistributionFunctionFamily):
         raise NotImplementedError(

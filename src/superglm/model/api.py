@@ -2637,7 +2637,8 @@ class SuperGLM:
           predicted mean, in 30 bins.
         - ``"residuals_by"``: the same against ``covariate=``, a column of ``X``.
         - ``"actual_expected"``: :func:`~superglm.actual_expected_table`, by
-          band of the predicted mean or by ``covariate=``.
+          band of the predicted mean or by ``covariate=`` (with ``above=``,
+          counting rows whose outcome exceeds an amount instead of totals).
 
         Parameters
         ----------

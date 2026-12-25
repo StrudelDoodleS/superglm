@@ -393,9 +393,25 @@ observed curvature. For complete observations, `NegativeBinomialLS` supplies Fis
 fit is not a proper maximum, and says so with a `ConvergenceWarning` kept in
 `result_.warnings`; `coefficient_curvature="fisher"` can request it. Its
 starting smoothing parameters stay at the 0.1 start rather than the
-information-scaled one. This family is not zero-inflated and does not claim an
-exact Poisson active face, CDF or quantile methods, random generation, or
-complete-fit speed.
+information-scaled one. This family does not claim an
+exact Poisson active face, random generation, or complete-fit speed.
+
+A fitted `NegativeBinomialLS` model exposes its own count distribution:
+`predict_cdf(new, 0)` gives each policy's probability of no claim,
+`1 - predict_cdf(new, 1)` the probability of two or more claims, and
+`predict_quantile(new, 0.99)` a whole number of claims. Residuals, diagnostic
+checks, calibration, posterior bounds and `portfolio` all read the same law. A
+model fitted to claims per year (`claims / exposure` in float64 with
+`sample_weight=exposure`) answers `predict_cdf` and `predict_quantile` for a
+full year; for a policy's own future cover, pass its log-exposure offsets
+explicitly, `predict_cdf(new, 1, offsets={"mean": log_e, "theta": log_e})`.
+The fit and every check of the whole distribution refuse outcomes that are not
+whole counts on their row (the most common slip is forgetting `sample_weight`)
+and explain both supported ways to pass count data; `sg.mean_reliability`,
+which compares means only, does not. This family has no
+zero-inflated variant: [Check claim-free policies](check-claim-free-policies.md)
+shows how to diagnose excess claim-free policies and what to fit when a single
+model cannot account for them.
 
 ## Generalized gamma mean–scale–shape model
 
@@ -1506,8 +1522,9 @@ limits need not themselves be lattice points. Positive continuous laws accept
 right-censor limits at or below zero, while exact responses retain their own
 support validation. Bounds are validated before clipping to support.
 
-NB still has no CDF/quantile protocol, and bounded Tweedie atom residuals
-explicitly refuse. Their bounded log scores are available; a probability
+Residuals of bounded rows are refused for the two families with point masses,
+`NegativeBinomialLS` and `TweedieLSS`. Their bounded log scores are available;
+a probability
 window capability alone does not promise PIT, QQ, worm or CRPS diagnostics.
 Numerically unresolved finite-probability trials may exhaust a range or work
 limit and be declined. This is different from a data-impossible empty event;
@@ -2414,7 +2431,9 @@ order you are likely to meet them.
   the core likelihood.
 - **Bounded rows have no CRPS.** The log score covers truncated and censored
   rows; the CRPS scores, `actual_expected`, `calibration` and `compare` do not.
-- **Negative binomial has no zero-inflated variant**, and its size parameter
+- **Negative binomial has no zero-inflated variant** (see
+  [Check claim-free policies](check-claim-free-policies.md)), and its size
+  parameter
   cannot run to infinity to become an exact Poisson.
 - **Tweedie has no Fisher approximation.** Dense, chunked and discrete
   designs all work. If a fit ends where the exact curvature does not describe

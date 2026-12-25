@@ -151,9 +151,12 @@ def amount_scale(family: Any) -> Scale:
 
 
 def draws_amounts(family: Any) -> bool:
-    """Whether the family has the cdf and quantile a law table is made from."""
+    """Return whether ``family`` supports continuous law tables (CDF and quantile, not counts).
+
+    Count families are drawn as discrete probability bars instead.
+    """
     capabilities = family.capabilities
-    return bool(capabilities.cdf and capabilities.quantile)
+    return bool(capabilities.cdf and capabilities.quantile) and not draws_counts(family)
 
 
 def draws_counts(family: Any) -> bool:

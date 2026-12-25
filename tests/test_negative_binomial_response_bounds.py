@@ -182,25 +182,29 @@ def test_prior_threshold_neighbors_use_recorded_rate_comparisons():
     assert np.isposinf(U).all()
 
 
-def test_window_endpoints_evaluate_each_distinct_boundary_once(monkeypatch):
-    """A boundary shared by many rows, as a threshold is, is one evaluation, and every row's
-    endpoints equal its own evaluation; the refusal still names the first row it reaches in
-    row order. Mutation check: evaluating row by row makes 2 n calls."""
+@pytest.mark.pins_behaviour
+def test_window_endpoints_are_the_counts_a_search_over_recorded_rates_finds():
+    """Pins ``count_window_endpoints`` boundaries and first-row refusal against brute-force search.
+
+    Verifies that every rate boundary (on and adjacent to float64 lattice points) maps to the
+    largest count whose recorded rate reaches it, and that counts past ``2**53`` refuse naming
+    the first offending row.
+    """
     windows = _windows()
     rng = np.random.default_rng(3)
     n = 3000
-    lower = np.where(rng.uniform(size=n) < 0.5, 1.5, rng.choice([0.0, 2.0, 7.0], n))
-    weights = rng.choice([1.0, 3.0], n)
-    count = windows._boundary_count
-    calls = []
-    monkeypatch.setattr(windows, "_boundary_count", lambda c, w: calls.append(c) or count(c, w))
+    weights = rng.choice([1.0, 3.0, 0.7, 250.0 / 365.0], n)
+    rate = rng.integers(0, 40, n) / weights
+    lower = np.where(rng.uniform(size=n) < 0.5, rate, np.nextafter(rate, rng.choice([-9, 99], n)))
+    lower[::50] = -np.inf
     L, U, empty = windows.count_window_endpoints(lower, np.inf, weights)
-    pairs = len(set(zip(lower, weights, strict=True)))
-    assert len(calls) == pairs + 2  # every lower pair, and the infinite upper end at each weight
-    expected = [count(c, w) + 1.0 for c, w in zip(lower, weights, strict=True)]
-    np.testing.assert_array_equal(L, expected)
+    counts = np.arange(-1.0, 60.0)
+    reached = np.array(
+        [counts[np.append(True, counts[1:] / w <= b)].max() for b, w in zip(lower, weights)]
+    )
+    np.testing.assert_array_equal(L, reached + 1.0)
     assert np.isposinf(U).all() and not empty.any()
-    lower[[7, 9]] = 2.0**53
+    lower[[7, 9]] = 2.0**60
     with pytest.raises(windows.CountWindowRepresentationError, match="boundary row 7"):
         windows.count_window_endpoints(lower, np.inf, weights)
 

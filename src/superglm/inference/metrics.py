@@ -14,8 +14,10 @@ import scipy.spatial
 from numpy.typing import NDArray
 from scipy.special import gammaln
 
+from superglm._count_lattice import negative_binomial_tail
 from superglm._quantile_tails import LOG_LEAST_TAIL, drawn_log_tails, normal_scores
 from superglm._roundoff import UNIT_ROUNDOFF
+from superglm._tweedie import _compound_survival
 from superglm._weight_units import (
     dispersion_standard_deviation,
     likelihood_scale,
@@ -506,52 +508,6 @@ def _point_mass_pit(y: NDArray, mu: NDArray, rng: np.random.Generator) -> NDArra
 #: A GLM quantile residual reads ``Phi^-1`` of its PIT inside ``[_PIT_CLIP, 1 - _PIT_CLIP]``
 #: and its log tails outside it.
 _PIT_CLIP = 1e-10
-
-
-def _compound_survival(y, rate, shape, scale):
-    """``P(Y > y)`` of compound Poisson-gamma rows at ``y > 0``: ``sum_{k >= 1} P(N = k)
-    Q(k shape, y / scale)``, ``N ~ Poisson(rate)``.
-
-    Summed as Dunn and Smyth (2005, *Statistics and Computing* 15(4)) sum the density's series:
-    from the Poisson mode ``m = max(1, floor(rate))`` outward, both ways at once, each Poisson
-    mass from its neighbour's. Every term is nonnegative. Above ``k`` the terms left are at most
-    ``P(N > k)``; below it at most ``Q(k shape, x) P(N < k)``, ``Q`` growing with its shape.
-    Each Poisson tail is bounded by its first term over one less the masses' ratio beyond it,
-    and each direction stops once its bound is below ``u`` of the sum, or 0: a row near its
-    median reads of order ``sqrt(rate)`` terms, not ``rate``.
-    """
-    from scipy import special
-    from scipy.stats import poisson
-
-    x = y / scale
-    mode = np.maximum(np.floor(rate), 1.0)
-    mass = poisson.pmf(mode, rate)
-    total = mass * special.gammaincc(mode * shape, x)
-    # Each direction's order ``k`` and Poisson mass, starting at the mode.
-    k_up, k_down, mass_up, mass_down = mode.copy(), mode.copy(), mass.copy(), mass.copy()
-    up, down = np.arange(len(y)), np.flatnonzero(mode > 1.0)
-    while up.size or down.size:
-        k_up[up] += 1.0
-        mass_up[up] *= rate[up] / k_up[up]
-        mass_down[down] *= k_down[down] / rate[down]
-        k_down[down] -= 1.0
-        orders = np.r_[k_up[up], k_down[down]]
-        tail = special.gammaincc(orders * shape, np.r_[x[up], x[down]])
-        upper, lower = tail[: up.size], tail[up.size :]
-        total[up] += mass_up[up] * upper
-        total[down] += mass_down[down] * lower
-        with np.errstate(divide="ignore", invalid="ignore"):
-            # P(N > k) <= P(N = k + 1) / (1 - rate / (k + 2)), once k + 2 > rate.
-            ratio = rate[up] / (k_up[up] + 2.0)
-            next_up = mass_up[up] * rate[up] / (k_up[up] + 1.0)
-            left_up = np.where(ratio < 1.0, next_up / (1.0 - ratio), np.inf)
-            # P(N < k) <= P(N = k - 1) / (1 - (k - 1) / rate), and k <= rate.
-            k, lam = k_down[down], rate[down]
-            left_down = lower * mass_down[down] * (k / lam) / (1.0 - (k - 1.0) / lam)
-        # A bound that is NaN (a rate float64 cannot hold) stops its row too.
-        up = up[left_up > UNIT_ROUNDOFF * total[up]]
-        down = down[(k > 1.0) & (left_down > UNIT_ROUNDOFF * total[down])]
-    return total
 
 
 def _large_shape_gamma_rows(probability, shape, log_ratio, *, upper=False):
@@ -1286,25 +1242,16 @@ class ModelMetrics:
             saturated = ~np.isfinite(count)
             w_eff = np.broadcast_to(w if prior else 1.0, y.shape)
             n_param = np.broadcast_to(w_eff * theta, y.shape)
-            # Beta-symmetry NB2 CDF/SF without p -> 1 or q -> 1 cancellation:
-            # P(K <= k) = betaincc(k + 1, n, q) for mu <= theta (q = mu / (mu + theta) <= 0.5)
-            #           = betainc(n, k + 1, p)  for mu >  theta (p = theta / (mu + theta) < 0.5).
-            use_q = mu <= theta
             q_nb = mu / (mu + theta)
             p_nb = theta / (mu + theta)
             with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
                 mean_nb = w_eff * mu
                 sd_nb = np.sqrt(mean_nb * (1.0 + mu / theta))
 
-            def nb_cdf(k, size, q, p, q_side, mean_v, sd_v):
+            def nb_tail(k, rows, *, above=False):
+                size, mean_v, sd_v = n_param[rows], mean_nb[rows], sd_nb[rows]
                 with np.errstate(invalid="ignore", divide="ignore"):
-                    k_pos = np.maximum(k, 0.0)
-                    val = np.where(
-                        q_side,
-                        special.betaincc(k_pos + 1.0, size, q),
-                        special.betainc(size, k_pos + 1.0, p),
-                    )
-                    val = np.where(k < 0.0, 0.0, val)
+                    val = negative_binomial_tail(k, size, p_nb[rows], q_nb[rows], above=above)
                     # Above size >= 1e16 and mean >= 1e14, skewness <= 3e-7 while
                     # SciPy's betainc/betaincc either loses digits (SciPy 1.15) or
                     # returns NaN (SciPy 1.18), so route directly to the CLT normal.
@@ -1316,40 +1263,18 @@ class ModelMetrics:
                         & (~np.isfinite(val) | ((mean_v >= 1e14) & (size >= 1e16)))
                     )
                     if bool(np.any(use_clt)):
-                        val = np.where(use_clt, norm.cdf(((k - mean_v) + 0.5) / sd_v), val)
+                        limit = norm.sf if above else norm.cdf
+                        val = np.where(use_clt, limit(((k - mean_v) + 0.5) / sd_v), val)
                     return val
 
-            def nb_survival(k, size, q, p, q_side, mean_v, sd_v):
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    k_pos = np.maximum(k, 0.0)
-                    val = np.where(
-                        q_side,
-                        special.betainc(k_pos + 1.0, size, q),
-                        special.betaincc(size, k_pos + 1.0, p),
-                    )
-                    val = np.where(k < 0.0, 1.0, val)
-                    use_clt = (
-                        (k >= 0.0)
-                        & np.isfinite(k)
-                        & (sd_v > 0.0)
-                        & np.isfinite(sd_v)
-                        & (~np.isfinite(val) | ((mean_v >= 1e14) & (size >= 1e16)))
-                    )
-                    if bool(np.any(use_clt)):
-                        val = np.where(use_clt, norm.sf(((k - mean_v) + 0.5) / sd_v), val)
-                    return val
-
-            a = nb_cdf(count - 1.0, n_param, q_nb, p_nb, use_q, mean_nb, sd_nb)
-            b = np.maximum(a, nb_cdf(count, n_param, q_nb, p_nb, use_q, mean_nb, sd_nb))
+            a = nb_tail(count - 1.0, slice(None))
+            b = np.maximum(a, nb_tail(count, slice(None)))
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
             def tails(rows):
-                k, size = count[rows], n_param[rows]
-                q, p, q_side = q_nb[rows], p_nb[rows], use_q[rows]
-                mv, sv = mean_nb[rows], sd_nb[rows]
-                at_or_above = nb_survival(k - 1.0, size, q, p, q_side, mv, sv)
-                above = np.minimum(at_or_above, nb_survival(k, size, q, p, q_side, mv, sv))
+                at_or_above = nb_tail(count[rows] - 1.0, rows, above=True)
+                above = np.minimum(at_or_above, nb_tail(count[rows], rows, above=True))
                 return log(a[rows]), log(b[rows]), log(at_or_above), log(above)
 
         elif isinstance(self._family, Gamma):

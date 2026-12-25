@@ -1670,18 +1670,17 @@ def test_a_tail_table_se_float64_holds_is_read_from_both_tails(gaussian_case) ->
         assert payload.tails.iloc[0]["se"] == pytest.approx(expected, rel=1e-9, abs=0)
 
 
-def test_a_refused_window_sends_back_its_own_row_alone_in_the_tail_table() -> None:
-    """TweedieLSS at mean 1, dispersion 1 and power 1.5 (claim rate 2, unit-shape jumps of scale
-    0.5): ``P(Y > 100)``, near ``3e-73``, against mpmath's series at 50 digits. A second row at
-    mean ``1e-8``, whose window the family refuses, reads its distribution function, and the
-    first reads the same beside it.
+@pytest.mark.pins_behaviour
+def test_a_refused_window_sends_back_its_own_row_alone() -> None:
+    """Pins per-row isolation of ``_log_windows`` when one row in a Tweedie batch is refused.
 
-    Demonstration: at 3205a31ff the one refusal sent both rows to ``1 - F(t)``, and the first read
-    ``6.5e-13``. Mutation check: dropping the windows of the whole call on a refusal does the
-    same.
+    Checks ``log P(Y > 100)`` (near ``log 3e-73``) against a 50-digit mpmath series alongside
+    a refused row at mean ``1e-8``; residual far tails still rely on these windows while tail
+    tables use ``TweedieLSS.survival``. Mutation check: discarding the whole batch on one
+    refusal loses the first row's log probability.
     """
-    from superglm.distributional.checks.calibration import _exceedance
     from superglm.distributional.families.tweedie import TweedieLSS
+    from superglm.distributional.residuals import _log_windows
 
     family = TweedieLSS()
     with mp.workdps(50):
@@ -1690,9 +1689,9 @@ def test_a_refused_window_sends_back_its_own_row_alone_in_the_tail_table() -> No
             mp.exp(-lam) * lam**k / mp.factorial(k) * mp.gammainc(k, x, mp.inf, regularized=True)
             for k in range(1, 600)
         )
-    alone = _exceedance(family, family.cdf, 100.0, np.array([[1.0, 1.0, 1.5]]), None)[0]
-    shared = _exceedance(
-        family, family.cdf, 100.0, np.array([[1.0, 1.0, 1.5], [1e-8, 1.0, 1.5]]), None
-    )[0]
-    assert alone[0] == pytest.approx(float(survival), rel=1e-9)
-    assert shared[0] == alone[0]
+    theta = np.array([[1.0, 1.0, 1.5], [1e-8, 1.0, 1.5]])
+    t, top = np.full(2, 100.0), np.full(2, np.inf)
+    alone = _log_windows(family, t[:1], top[:1], theta[:1], None)
+    shared = _log_windows(family, t, top, theta, None)
+    assert alone[0] == pytest.approx(float(mp.log(survival)), rel=1e-11)
+    assert shared[0] == alone[0] and np.isnan(shared[1])

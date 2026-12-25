@@ -16,7 +16,7 @@ from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from superglm._blas_threads import solver_blas_threads
 from superglm._experimental import warn_experimental
@@ -1649,6 +1649,10 @@ class SuperLSS:
     ) -> NDArray[np.float64]:
         """Return ``P(Y <= y)`` per row; ``y`` is a scalar or one value per row.
 
+        A model fitted to rates with prior ``sample_weight`` evaluates the
+        unit-weight distribution: ``y=0`` is the probability of a zero outcome
+        over one unit of weight, regardless of each row's weight.
+
         Rows whose linear predictor leaves a link's declared domain, or whose
         predicted parameters define no distribution, return ``NaN`` with a
         warning.
@@ -1774,6 +1778,11 @@ class SuperLSS:
         offsets: Mapping[str, NDArray] | None = None,
     ) -> NDArray[np.float64]:
         """Return the ``p``-quantile per row; ``p`` is a scalar or one value per row in (0, 1).
+
+        A model fitted to rates with prior ``sample_weight`` evaluates the
+        unit-weight distribution, as in :meth:`predict_cdf`. For a count
+        family, each quantile is the smallest whole count whose cumulative
+        probability is at least ``p``.
 
         Rows whose linear predictor leaves a link's declared domain, or whose
         predicted parameters define no distribution, return ``NaN`` with a
@@ -2166,6 +2175,7 @@ class SuperLSS:
         name: str | None = None,
         sample_weight: NDArray | None = None,
         offsets: Mapping[str, NDArray] | None = None,
+        above: ArrayLike | None = None,
         **kwargs: Any,
     ) -> ActualExpected:
         """Return the realised against the predicted total per bin of a covariate.
@@ -2176,6 +2186,25 @@ class SuperLSS:
         per-row ratios.  ``sample_weight`` is that aggregation weight, and it
         also fixes the standard error's law: prior weights put the weight
         inside each row's distribution, frequency weights replicate the row.
+
+        With ``above`` set to a scalar or one amount per row of ``X`` (aligned
+        by position), each bin counts rows whose outcome strictly exceeds the
+        amount (``actual``) against the sum of their exceedance probabilities
+        (``expected``); an outcome equal to the amount is not counted. For
+        counts, ``above=0`` counts positive outcomes and ``above=1`` counts
+        outcomes of two or more; on continuous outcomes, ``above=25_000``
+        counts large outcomes and ``above=X["threshold"]`` compares each row
+        against its own threshold.
+
+        For a rate model fitted with prior ``sample_weight``, ``above`` is
+        interpreted on the rate scale: ``above=0`` still counts positive
+        outcomes, whereas ``above=1`` counts rates above one per unit weight;
+        pass ``above=1.5 / sample_weight`` for outcomes of two or more events
+        (halfway between one and two so rate rounding does not affect the
+        count), or ``above=10_000 / sample_weight`` for totals above 10,000.
+        For a count model, outcomes that are not whole counts on their row are
+        refused. ``ratio_se`` reflects outcome variability given the fitted
+        model, not parameter estimation error.
         """
         require_scalar_response(self.family, "actual_expected")
         self._warn_bounds_unread("actual_expected", None, None, takes_bounds=False)
@@ -2188,6 +2217,7 @@ class SuperLSS:
             name=label,
             sample_weight=sample_weight,
             offsets=offsets,
+            above=above,
             **kwargs,
         )
 
@@ -2253,6 +2283,12 @@ class SuperLSS:
         quantiles read a subset of 100,000 drawn without replacement, while
         continuous coverage and the tail totals read every row.  ``levels``,
         ``thresholds`` and ``quantile_grid`` reach the builder.
+
+        For a rate model fitted with prior ``sample_weight``, ``thresholds``
+        are evaluated on the rate scale: for example, on claims per year a
+        threshold of 1 counts rows with more than one claim a year. To count
+        rows with more than one raw event regardless of weight, use
+        :meth:`actual_expected` with ``above=1.5 / sample_weight``.
         """
         require_scalar_response(self.family, "calibration")
         self._warn_bounds_unread("calibration", None, None, takes_bounds=False)
@@ -2612,6 +2648,10 @@ class SuperLSS:
         prior weight, since a quantile of a row at a fifth of a year's exposure
         is the quantile of its own law; under frequency semantics there is no
         such slot and the call is refused.
+
+        For a rate model fitted with prior ``sample_weight``,
+        ``("exceedance", 1)`` is the probability that a row's rate exceeds 1
+        under its own prior weight.
 
         Compared with :meth:`mean_interval`, this method defaults to ``level=0.90``
         (rather than ``0.95``), reports the draws' average in ``mean``, and places

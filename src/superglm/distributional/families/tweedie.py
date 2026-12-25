@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from scipy import special
 from scipy.special import expit
 
+from superglm._tweedie import _compound_survival
 from superglm.distributional.families._base import (
     array_digest,
     composed_second_direction,
@@ -1277,6 +1278,28 @@ class TweedieLSS(TweediePredictors):
         """``P(Y <= y)`` per row at unit prior weight."""
         values = self._distribution_parameters(theta)
         return readonly(self._distribution_function(y, values, np.ones(len(values))))
+
+    def survival(
+        self, y: NDArray, theta: NDArray, weights: NDArray | None = None
+    ) -> NDArray[np.float64]:
+        """Return ``P(Y > y)`` per row as a direct sum of positive terms.
+
+        Prior ``weights`` enter as in :meth:`cdf_prior_weighted`. Summing positive terms avoids
+        cancellation far in the upper tail, and refuses the same large Poisson rates as :meth:`cdf`.
+        """
+        values = self._distribution_parameters(theta)
+        prior = (
+            np.ones(len(values)) if weights is None else _prior_weight_vector(weights, len(values))
+        )
+        response = np.broadcast_to(np.asarray(y, dtype=np.float64), (len(values),))
+        rate, jump_shape, jump_scale = _compound_poisson_parameters(values, prior)
+        result = np.where(response < 0.0, 1.0, -np.expm1(-rate))
+        positive = np.flatnonzero(~(response <= 0.0))
+        if positive.size:
+            _poisson_terms(float(np.max(rate[positive])))
+            parameters = (part[positive] for part in (rate, jump_shape, jump_scale))
+            result[positive] = np.minimum(_compound_survival(response[positive], *parameters), 1.0)
+        return readonly(result)
 
     def log_window_probability(self, lower, upper, theta, weights=None):
         """log P(lower < Y <= upper), including the atom iff lower < 0 <= upper.

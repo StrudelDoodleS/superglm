@@ -36,6 +36,11 @@ it?
 - For a `SuperLSS`, call `model.actual_expected(X, y, covariate)` to check
   actual over expected by segment or covariate band, as a ratio of weighted sums
   with a standard error from the fitted law.
+- To check whether there are more claim-free policies than the model expects, or
+  more large claims, pass `above=0` (or any threshold) to
+  `SuperLSS.actual_expected` or `superglm.actual_expected_table`. It compares
+  the observed and expected counts of rows above that amount across any column;
+  see [Check claim-free policies](../how-to/check-claim-free-policies.md).
 - When the question is a **probability** — "of claims predicted to have a 10%
   chance of exceeding 10,000, do 10% exceed it?" — call
   `model.calibration(X, y, thresholds=(10_000,))` and draw it with

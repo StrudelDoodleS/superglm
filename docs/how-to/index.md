@@ -24,6 +24,7 @@ fit-a-dirichlet-distributional-model
 specify-distributional-offsets
 fit-a-lomax-distributional-model
 check-a-distributional-fit
+check-claim-free-policies
 read-reliability-diagram
 read-murphy-diagram
 read-claim-body-choice

@@ -56,9 +56,12 @@ fact decides how every weight on this page is read; the
 :class: note
 Methods that need a fitted CDF or quantile refuse a family that does not
 implement `DistributionFunctionFamily`; predictive simulation also draws
-through that quantile. In particular, `NegativeBinomialLS` supports log
-scores, the CRPS and parameter-based inference but not distributional residuals,
-calibration, tail surfaces, or predictive simulation. Check the family
+through that quantile. All eleven scalar families implement it,
+`NegativeBinomialLS` included; `DirichletLSS` (a vector of shares) does not,
+and a custom family may not either. A count model still refuses methods that
+require a continuous density — `predict_pdf`, `density_fan`,
+`plot_distribution` and `predict_mean_excess` — and its error message points
+to `predict_cdf`. Check the family
 guide or the method's documented requirement before choosing a diagnostic.
 ```
 
@@ -126,7 +129,8 @@ tails more often than the model says. A hump in the middle means they are
 too wide. A slope means a systematic bias in location.
 ```
 
-For a family with a point mass — `TweedieLSS` has one at zero — the transform
+For a family with a point mass — `TweedieLSS` has one at zero, and a count law
+has one at every whole count — the transform
 is *randomised* across the jump, which is what keeps it uniform; the payload
 reports how many rows were randomised, and how many had to be clipped away from
 0 or 1.
@@ -180,6 +184,22 @@ payload names which law the standard error was read from, so a table built
 on simulated variance is never mistaken for one built on a closed form.
 ```
 
+Pass `above=` to ask the same table how many rows had an outcome above a given
+amount against how many the model expects (the sum of each row's exceedance
+probability; outcomes equal to the amount are not counted). Use `above=0` for
+policies with a claim, `above=25_000` for large claims, or one amount per row
+such as `above=frame["excess"]`. A model fitted to claims or cost per year with
+exposure as `sample_weight` is asked per year too: `above=1.5 / exposure`
+counts policies with two or more claims (halfway between one and two, so rate
+rounding does not affect the count). Rows far in the tail keep a non-zero
+expected count, ratio and standard error rather than dropping out of the table.
+See [Check claim-free policies](check-claim-free-policies.md) for a worked
+example by column.
+
+```python
+large = model.actual_expected(frame, y, "band", sample_weight=exposure, above=5.0)
+```
+
 Calibration asks the four questions a review asks of the *whole* distribution
 rather than of its mean:
 
@@ -201,7 +221,11 @@ rows is a model that is too confident, and the per-decile rows say for
 which kinds of row (rows sharing a predicted value share a decile, so a
 parameter with few distinct values has fewer, uneven deciles). *Tails*:
 `Σ P(Y > t)` against the realised count, with a Poisson-binomial standard
-error; this is the number a reinsurance conversation actually turns on. *Quantiles*: each predicted `p`-quantile
+error; this is the number a reinsurance conversation actually turns on. For a
+model of claims per year weighted by exposure, `thresholds` (and
+`posterior_bounds` exceedances) are read per year: a threshold of 1 means more
+than one claim a year, whereas more than one claim regardless of exposure is
+`actual_expected(..., above=1.5 / exposure)`. *Quantiles*: each predicted `p`-quantile
 should leave `1 - p` of the rows above it. On a family with a point mass
 (a Tweedie burn-cost model is mostly zeros) both of these are read on the
 randomised PIT rather than on the response: a zero response would
@@ -508,7 +532,10 @@ implements explicit tail corrections for `GeneralizedParetoLSS` and negative-Q
 A CDF/quantile-only law without an applicable tail bound raises
 `NotImplementedError`: a finite grid cannot determine the existence or size of
 an unseen tail. A family without a CDF and quantile has no numeric
-CRPS: `NegativeBinomialLS` has its closed form but no threshold-weighted CRPS.
+CRPS. The numeric quantile-score integral does not support count laws:
+`NegativeBinomialLS` uses its closed form by default and refuses
+`method="numeric"` and `thresholds=`; use `superglm.crps_by_threshold` to
+evaluate threshold scores by count.
 Its CRPS refuses a response of 2**53 or more, and a law whose size is below
 about 1e-154 of its mean, which binary64 cannot score. Every available score follows the
 fitted weight contract. Under prior semantics the weight changes the row's
@@ -643,10 +670,11 @@ A model fitted with `truncation=` or `censored=` (see
 needs the same bounds when its training rows are checked. Pass them to
 `residual_set`, `residuals`, `check`, `check_2d`, `scores` and the diagnostic
 plots when the family supplies the required distribution functions. All eleven
-scalar families support bounded joint log likelihood and log scoring. This
-does not grant a scalar CDF or quantile protocol to `NegativeBinomialLS`;
-its PIT, quantile residuals and the checks depending on them remain unavailable.
-Bounded `TweedieLSS` atom residuals also explicitly refuse. For supported
+scalar families support bounded joint log likelihood and log scoring. Residuals
+of bounded rows are refused for the two families with point masses,
+`NegativeBinomialLS` and `TweedieLSS`; for counts seen only above zero,
+[Check claim-free policies](check-claim-free-policies.md) shows the direct
+check `(F(k) - F(0)) / (1 - F(0))` using `predict_cdf`. For supported
 continuous families, a truncated row's PIT is read inside its window and a censored
 row's is drawn at random beyond its bound, so the PIT of a well-fitted model is
 uniform. Without them every row reads as complete and the PIT is not uniform

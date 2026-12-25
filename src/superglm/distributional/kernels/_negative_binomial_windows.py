@@ -20,6 +20,7 @@ import numpy.random
 from numba import njit
 
 import superglm.distributional.kernels._incomplete_beta as beta
+from superglm._count_lattice import recorded_count
 from superglm.distributional.kernels._incomplete_beta import _beta_log_shape_row, _log1pmx
 from superglm.distributional.kernels._negative_binomial_numba import (
     DOMAIN_MAX,
@@ -45,37 +46,27 @@ class CountWindowRepresentationError(ValueError):
     """A finite recorded-rate boundary has no distinguishable count encoding."""
 
 
-def _boundary_count(c: float, w: float) -> float:
-    if c < 0.0:
-        return -1.0
-    if c == np.inf:
-        return np.inf
-    # Exponent scaling avoids overflow in w*c before testing the encoding
-    # range. The final product has the ordinary binary64 product's rounding.
-    cm, ce = math.frexp(c)
-    wm, we = math.frexp(w)
-    if ce + we > 55:
-        raise CountWindowRepresentationError("NB2 finite boundary counts must be in [0, 2**53)")
-    product = math.ldexp(cm * wm, ce + we)
-    if product >= _MAX_EXACT_COUNT:
-        raise CountWindowRepresentationError("NB2 finite boundary counts must be in [0, 2**53)")
-    k = math.floor(product)
-    # Rounding w*c can place the seed on either side. Membership is defined
-    # by recorded k/w, not by that rounded product or by a tolerance.
-    while k > 0 and k / w > c:
-        k -= 1
-    while (k + 1) / w <= c:
-        k += 1
-        if k >= _MAX_EXACT_COUNT:
-            raise CountWindowRepresentationError("NB2 boundary count reaches 2**53")
-    recorded = k / w
-    below = (k - 1) / w if k else -1.0
-    above = (k + 1) / w
-    if not (math.isfinite(recorded) and below < recorded < above):
-        raise CountWindowRepresentationError(
+def _boundary_counts(bounds, weights):
+    """Return the largest count whose recorded rate is at most each row's boundary.
+
+    Maps negative boundaries to ``-1`` and keeps infinite endpoints unchanged. Raises
+    :class:`CountWindowRepresentationError` naming the row if a finite boundary's count reaches
+    ``2**53`` or shares its float64 rate with an adjacent count.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        counts = np.maximum(recorded_count(bounds, weights), -1.0)
+        distinct = (counts - 1.0) / weights < counts / weights
+        distinct &= counts / weights < (counts + 1.0) / weights
+    encoded = np.isinf(bounds) | (counts < 0.0) | ((counts < _MAX_EXACT_COUNT) & distinct)
+    if not np.all(encoded):
+        row = int(np.argmin(encoded))
+        reason = (
             "NB2 boundary has indistinguishable adjacent recorded counts"
+            if counts[row] < _MAX_EXACT_COUNT
+            else "NB2 finite boundary counts must be in [0, 2**53)"
         )
-    return float(k)
+        raise CountWindowRepresentationError(f"{reason} (boundary row {row})")
+    return counts
 
 
 def count_window_endpoints(lower, upper, prior_weights):
@@ -92,34 +83,8 @@ def count_window_endpoints(lower, upper, prior_weights):
         raise ValueError("count windows need row vectors with lower <= upper and no NaN")
     if np.any(~np.isfinite(weights) | (weights <= 0)):
         raise ValueError("prior weights must be finite and positive")
-    try:
-        L = _distinct_boundary_counts(lo, weights) + 1.0
-        U = _distinct_boundary_counts(hi, weights)
-    except CountWindowRepresentationError:
-        _refused_boundary_row(lo, hi, weights)
-        raise
+    L, U = _boundary_counts(lo, weights) + 1.0, _boundary_counts(hi, weights)
     return L, U, (L > U) | (lo == hi)
-
-
-def _distinct_boundary_counts(bounds, weights):
-    """``_boundary_count`` of every row, evaluated once per distinct ``(bound, weight)`` pair:
-    a threshold or a recorded count shared by many rows is one evaluation. A pair is keyed as
-    one complex number, ``bound + i weight``, exactly, whose sort is far cheaper than a row's."""
-    keys = np.empty(len(bounds), dtype=np.complex128)
-    keys.real, keys.imag = bounds, weights
-    distinct, inverse = np.unique(keys, return_inverse=True)
-    counts = np.array([_boundary_count(k.real, k.imag) for k in distinct.tolist()], dtype=float)
-    return counts[inverse.reshape(-1)]
-
-
-def _refused_boundary_row(lo, hi, weights):
-    """Raise the refusal of the first row, in row order, whose boundary has no count encoding."""
-    for row, (a, b, w) in enumerate(zip(lo, hi, weights, strict=True)):
-        try:
-            _boundary_count(float(a), float(w))
-            _boundary_count(float(b), float(w))
-        except CountWindowRepresentationError as exc:
-            raise CountWindowRepresentationError(f"{exc} (boundary row {row})") from exc
 
 
 @njit(cache=True, nogil=True)

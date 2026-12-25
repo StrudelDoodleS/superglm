@@ -72,7 +72,7 @@ responses additionally require matching row indices and component identities.
 | --- | --- | --- | --- |
 | `GaussianLS` | Variance divided by weight | yes | built-in links |
 | `GammaLS` | CV squared divided by weight | yes | built-in log links |
-| `NegativeBinomialLS` | Counts `wY ~ NB2(w mean, w theta)` | no | refused |
+| `NegativeBinomialLS` | Counts `wY ~ NB2(w mean, w theta)` | yes | refused |
 | `TweedieLSS` | Dispersion divided by weight | yes | refused |
 | `LogNormalLS` | refused | yes | built-in links |
 | `GeneralizedGammaLSS` | refused | yes | within numerical admission |

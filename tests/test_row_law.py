@@ -539,10 +539,11 @@ def test_a_family_without_a_density_is_refused_by_every_call(family, call, n_row
     model, X = _no_density(family)
     what = "mean excess" if call.endswith("mean_excess") else "density"
     # predict_cdf is named only for a family that has one.
-    remedy = "predict_cdf" if family == "TweedieLSS" else "predict_parameters"
+    remedy = "predict_parameters" if family == "DirichletLSS" else "predict_cdf"
     with pytest.raises(NotImplementedError, match=rf"^{family} .*{what}.*{remedy}\(\)") as refused:
         _CALLS[call](model, X.iloc[:n_rows])
     assert "predict_parameters()" in str(refused.value)
+    assert ("point mass" in str(refused.value)) == (family == "TweedieLSS")
 
 
 @pytest.mark.parametrize("method", ["distribution_curve", "plot_distribution"])

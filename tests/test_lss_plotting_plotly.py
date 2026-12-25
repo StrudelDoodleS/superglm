@@ -445,6 +445,19 @@ def test_actual_expected_draws_the_model_the_data_the_ratio_and_the_exposure(
     assert list(weight.y) == list(actual_expected.weight)
 
 
+def test_actual_expected_above_an_amount_bars_its_rows(case) -> None:
+    """``plotly_actual_expected`` with ``above=`` bars row counts and displays the threshold instead of exposure."""
+    fitted, X, y, _ = case
+    payload = actual_expected_check(fitted, X, y, X["x"].to_numpy(), name="x", n_bins=8, above=1.25)
+    fig = dp.plotly_actual_expected(payload)
+    assert list(fig.data[4].y) == payload.n.tolist()
+    years = dp.plotly_actual_expected(replace(payload, weight=0.5 * payload.weight))
+    assert list(years.data[4].y) == payload.n.tolist()
+    titles = [str(note.text) for note in fig.layout.annotations]
+    assert any("1.25" in title for title in titles)
+    assert "exposure" not in titles
+
+
 def test_actual_expected_flags_the_bins_further_than_two_standard_errors(
     actual_expected,
 ) -> None:

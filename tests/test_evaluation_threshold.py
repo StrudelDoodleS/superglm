@@ -2314,11 +2314,13 @@ def test_a_curve_without_a_luck_line_names_no_source(amount_glms):
 
 
 def test_distribution_function_reason_is_lss_cdfs_rule():
-    """One rule says which SuperLSS families give ``P(Y <= z)``: the negative binomial and any
-    distribution function family at unit weights, a prior-weighted one under prior weights.
-    Where it gives one, ``_lss_cdf`` reads the family's law (SciPy's here); where it gives a
-    reason, ``_lss_cdf``'s distribution function refuses with that reason. Mutation check:
-    dropping the negative binomial's branch refuses it at unit weights."""
+    """``distribution_function_reason`` and ``_lss_cdf`` enforce one CDF rule across all families.
+
+    Any ``DistributionFunctionFamily`` answers at unit weight and any
+    ``PriorWeightedDistributionFunctionFamily`` answers under prior weights (matching SciPy),
+    while unsupported families refuse with the exact reason text. Mutation check: evaluating
+    negative binomial rates at unit weight disagrees with SciPy.
+    """
     from superglm.evaluation._law import _lss_cdf, distribution_function_reason
 
     at = np.arange(3)
@@ -2329,6 +2331,10 @@ def test_distribution_function_reason_is_lss_cdfs_rule():
         ("NegativeBinomialLS", None): (
             sg.NegativeBinomialLS(), nb, 2.0,
             stats.nbinom.cdf(2, nb[:, 1], nb[:, 1] / (nb[:, 1] + nb[:, 0])),
+        ),
+        ("NegativeBinomialLS", "prior"): (
+            sg.NegativeBinomialLS(), nb, 2.0,
+            stats.nbinom.cdf(2 * prior, prior * nb[:, 1], nb[:, 1] / (nb[:, 1] + nb[:, 0])),
         ),
         ("GammaLS", None): (
             sg.GammaLS(), gamma, 2.0,
@@ -2347,16 +2353,15 @@ def test_distribution_function_reason_is_lss_cdfs_rule():
         got = _lss_cdf(family, theta, weighted)(level, at)
         np.testing.assert_allclose(got, expected, rtol=1e-12, atol=0)
     assert distribution_function_reason(sg.LogNormalLS(), None) is None
-    for family in (sg.LogNormalLS(), sg.NegativeBinomialLS()):
-        reason = distribution_function_reason(family, prior)
-        assert reason == (
-            f"{type(family).__name__} under prior weights other than 1 gives no distribution "
-            "function here, and the Brier score of each threshold reads one; compare the "
-            "models' CRPS with superglm.compare(..., which='crps') instead"
-        )
-        with pytest.raises(ValueError) as refused:
-            _lss_cdf(family, np.ones((3, 2)), prior)(1.0, at)
-        assert str(refused.value) == reason
+    reason = distribution_function_reason(sg.LogNormalLS(), prior)
+    assert reason == (
+        "LogNormalLS under prior weights other than 1 gives no distribution "
+        "function here, and the Brier score of each threshold reads one; compare the "
+        "models' CRPS with superglm.compare(..., which='crps') instead"
+    )
+    with pytest.raises(ValueError) as refused:
+        _lss_cdf(sg.LogNormalLS(), np.ones((3, 2)), prior)(1.0, at)
+    assert str(refused.value) == reason
 
 
 def test_a_crps_that_is_not_finite_is_its_own_refusal(gamma_book, monkeypatch):
@@ -2806,9 +2811,9 @@ def test_a_count_law_reads_one_f_at_each_count_whatever_its_weight_grid_or_block
     ``F`` differently on different grids."""
     from itertools import product
 
+    from superglm._count_lattice import recorded_count
     from superglm.evaluation._law import (
         _binomial_law,
-        _lattice_count,
         _negative_binomial_cdf,
         _poisson_law,
         _read_grid,
@@ -2836,7 +2841,7 @@ def test_a_count_law_reads_one_f_at_each_count_whatever_its_weight_grid_or_block
             block = np.vstack([_read_grid(cdf, z, rows[i : i + 1]) for i in rows])
         else:
             block = _read_grid(cdf, z, rows)
-        counts = _lattice_count(z[None, :], w[:, None])
+        counts = recorded_count(z[None, :], w[:, None])
         law = np.broadcast_to((100 * family + rows // repeats)[:, None], block.shape)
         parts.append(
             pd.DataFrame(

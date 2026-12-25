@@ -63,6 +63,7 @@ from superglm.distributional.revision import CORRECTED_COVARIANCE_NEEDS_THE_FIT
 from superglm.distributional.smoothing.derivatives import LamlDerivatives, laml_derivatives
 from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.distributional.solver.binned_rows import binned_layout
+from superglm.evaluation._tail import row_chance_above
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.links import SqrtLink, _declared_with
 from superglm.reml.multi_penalty import (
@@ -1228,7 +1229,7 @@ def _distribution_quantity(
     if name == "cdf":
         return lambda theta: np.asarray(cdf(_levels(theta, value), theta), dtype=np.float64)
     if name == "exceedance":
-        return lambda theta: 1.0 - np.asarray(cdf(_levels(theta, value), theta), dtype=np.float64)
+        return lambda theta: row_chance_above(family, cdf, value, theta, weights)[0]
 
     _validated_probability(name, value)
     if name == "quantile":

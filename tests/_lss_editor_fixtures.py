@@ -226,15 +226,15 @@ def tweedie_case() -> FitCase:
 
 
 def _negative_binomial_draws(rng: np.random.Generator, natural: np.ndarray) -> np.ndarray:
-    """Counts with mean ``natural[:, 0]`` and size ``natural[:, 1]``; the family has no quantile."""
+    """Counts with mean ``natural[:, 0]`` and size ``natural[:, 1]``."""
     size = natural[:, 1]
     return rng.negative_binomial(size, size / (size + natural[:, 0])).astype(np.float64)
 
 
 # The example table: one entry per exported scalar SuperLSS family, each the natural
 # parameters, in the family's declared order, of the intercept-only law its rows are
-# drawn from (the first two vary with age, and the first with region when asked). A
-# family without ``quantile`` brings a sampler ``(rng, natural) -> y``.
+# drawn from (the first two vary with age, and the first with region when asked), and a
+# sampler ``(rng, natural) -> y`` where they are not drawn through the family's quantile.
 _SCALAR_LAWS = {
     "GaussianLS": (GaussianLS, {}, (50.0, 200.0), None),
     "GeneralizedGammaLSS": (GeneralizedGammaLSS, {}, (1000.0, 0.6, 1.0), None),
@@ -304,6 +304,8 @@ def scalar_family_case(
 
 class _NoDistributionGaussianLS(GaussianLS):
     """A GaussianLS that declares neither a cdf nor a quantile."""
+
+    cdf = quantile = cdf_prior_weighted = quantile_prior_weighted = None
 
     @property
     def capabilities(self):

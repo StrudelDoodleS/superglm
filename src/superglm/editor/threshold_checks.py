@@ -317,7 +317,7 @@ def _calibration(
     posterior = scored if fit is None else fit
     source = _source(scored, posterior, dataset, split, count=THRESHOLD_REDRAWS)
     scores, fields = _luck_line(scored, dataset, split, source)
-    kind = response_kind(scored.family)
+    kind = response_kind(scored.family, split.rows.prior_law)
     body = {
         **fields,
         "scores": _scores_json(scores),
@@ -449,7 +449,7 @@ def _compare(
         "overall": comparison.to_json()["overall"],
         "by": segments,
         "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
-        "kind": response_kind(scored.family),
+        "kind": response_kind(scored.family, split.rows.prior_law),
         "threshold_mark": _threshold_mark(scored),
         "unit_label": "per row",
         "notes": _notes(report, scores),

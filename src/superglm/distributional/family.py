@@ -599,6 +599,20 @@ class PriorWeightedDistributionFunctionFamily(Protocol):
 
 
 @runtime_checkable
+class SurvivalFunctionFamily(Protocol):
+    """Optional row-wise survival probability ``P(Y > y)`` from natural parameters.
+
+    Evaluates the upper tail directly instead of ``1 - cdf(y, theta)``, avoiding
+    cancellation far in the tail. ``y`` broadcasts to ``n``; ``weights`` carries non-unit
+    prior weights as in :class:`PriorWeightedDistributionFunctionFamily`. Implement this
+    when ``log_window_probability`` is too costly to call across an entire dataset;
+    ``evaluation._tail.row_chance_above`` checks it before ``1 - cdf`` and the window fallback.
+    """
+
+    def survival(self, y: NDArray, theta: NDArray, weights: NDArray | None = None) -> NDArray: ...
+
+
+@runtime_checkable
 class ExpectedShortfallFamily(Protocol):
     """Optional row-wise upper conditional tail mean from natural parameters.
 
