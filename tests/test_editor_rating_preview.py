@@ -12,6 +12,7 @@ import pytest
 
 from superglm import (
     Categorical,
+    FactorSmooth,
     LambdaPolicy,
     Numeric,
     OrderedCategorical,
@@ -22,6 +23,7 @@ from superglm import (
 )
 from superglm.editor import EditorSession
 from superglm.editor.rating_preview import EXPORT_REFUSED, UNSUPPORTED_TERMS
+from superglm.export.rating_tables import ANY_OTHER
 
 TERMS = ["x_spline", "x_piece", "region", "band", "score"]
 
@@ -198,26 +200,52 @@ def test_a_refused_export_gives_a_fixed_sentence_not_backend_text():
     assert preview["reason"] == EXPORT_REFUSED
 
 
-def test_a_model_with_a_random_effect_says_rating_tables_do_not_cover_it():
+def _session_with_groups(terms, *, without_weight=(), **model):
     rng = np.random.default_rng(20260726)
     codes = np.repeat(np.arange(8), 12)
     X = pd.DataFrame({"x": rng.normal(size=codes.size), "group": [f"g{c}" for c in codes]})
     y = rng.poisson(np.exp(0.1 * X["x"].to_numpy() + 0.05 * codes)).astype(np.float64)
-    model = SuperGLM(
-        family="poisson",
-        features={"x": Numeric(), "group": RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0))},
-        selection_penalty=0.0,
-        direct_solve="structured",
-    ).fit_reml(X, y)
-    session = EditorSession.from_model(model, terms=["x"])
+    weight = (~X["group"].isin(without_weight)).to_numpy(dtype=np.float64)
+    fitted = SuperGLM(family="poisson", selection_penalty=0.0, **model).fit_reml(X, y, weight)
+    return EditorSession.from_model(fitted, terms=terms)
+
+
+def test_a_random_effect_is_shown_as_the_workbook_has_it():
+    """Users would see the editor's Table view disagree with the exported workbook for a random effect."""
+    policy = LambdaPolicy.fixed(1.0)
+    session = _session_with_groups(
+        ["x", "group"], features={"x": Numeric(), "group": RandomEffect(lambda_policy=policy)}
+    )
     widget = session.widget()
     try:
-        preview = widget._rating_table("x")
+        columns, rows, _, note = _workbook_block(widget._export_bytes("xlsx").data, "group")
+        preview = widget._rating_table("group")
     finally:
         widget.close()
 
-    assert preview["available"] is False
-    assert preview["reason"] == UNSUPPORTED_TERMS
+    assert (preview["columns"], preview["note"]) == (columns, note)
+    assert [row[0] for row in preview["rows"]] == [*(f"g{c}" for c in range(8)), ANY_OTHER]
+    for sent, written in zip(preview["rows"], rows, strict=True):
+        _assert_same_cells(sent, written)
+
+
+def test_a_sum_to_zero_smooth_has_tables_until_the_data_leave_a_level_open():
+    """Users would lose Table view on valid sz factor smooths, or miss the refusal when a level lacks weight."""
+    for without_weight, reason in (([], None), (["g7"], UNSUPPORTED_TERMS)):
+        session = _session_with_groups(
+            ["x"],
+            without_weight=without_weight,
+            features={"x": Spline(k=5)},
+            interactions=[FactorSmooth("x", group="group", basis="sz", k=5, select=True)],
+        )
+        widget = session.widget()
+        try:
+            preview = widget._rating_table("x")
+        finally:
+            widget.close()
+
+        assert preview["available"] is (reason is None)
+        assert preview["reason"] == reason
 
 
 def test_the_rating_table_route_answers_in_the_contract_shape(poisson_session):

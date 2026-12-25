@@ -182,7 +182,9 @@ refused, because its standard errors are not the published curve's.
 A spline-by-categorical interaction's table keys each level's column by the
 level's text, so a categorical with two levels of one text, such as `1` and
 `"1"`, is refused under every `bin_strategy`; recode it so that its levels'
-texts are distinct.
+texts are distinct. A `FactorSmooth` heads each column with the level value
+itself (so a whole number stays a number rather than text), but still refuses
+two levels that share the same text, and refuses `bin_strategy="exact"`.
 
 `export_rating_tables` writes the same payload as an Excel workbook: one sheet
 of rating tables laid out side by side for a rater to key on, one for the

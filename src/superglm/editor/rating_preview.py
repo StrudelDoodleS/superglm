@@ -23,7 +23,8 @@ PREVIEW_IMPACT_BINS: tuple[int, ...] = ()
 
 # One fixed sentence per reason there is no table to show.
 UNSUPPORTED_TERMS = (
-    "Rating tables do not cover random-effect or factor-smooth terms, so this model has none."
+    "Rating tables cannot be built when a factor smooth has levels whose curves the data "
+    "do not identify, so this model has no table to preview."
 )
 EXPORT_REFUSED = "The Excel export refuses this model, so there is no rating table to preview."
 NO_BLOCK = "The rating table has no block for this term."
@@ -98,9 +99,9 @@ class RatingPreview:
 
 def refusal_reason(model) -> str:
     """The fixed sentence for an export the builder refused."""
-    from superglm.export.rating_tables import _unsupported_structured_export_terms
+    from superglm.diagnostics.discretize import unidentified_factor_smooths
 
-    return UNSUPPORTED_TERMS if _unsupported_structured_export_terms(model) else EXPORT_REFUSED
+    return UNSUPPORTED_TERMS if unidentified_factor_smooths(model) else EXPORT_REFUSED
 
 
 def term_rating_table(preview: RatingPreview, term: str) -> dict[str, Any]:

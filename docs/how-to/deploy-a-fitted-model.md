@@ -244,6 +244,50 @@ Rules a loader must implement (and one it must not assume):
    [20.0, 20.0]    0.600714  5354.0
       (missing)    0.982691 33757.0
    ```
+6. **Handle `(any other level)` on random effects and factor smooths, and match
+   each level by the workbook's type.** A `RandomEffect` table ends with a
+   trailing `(any other level)` row, and a `FactorSmooth` grid ends with a
+   trailing `(any other level)` column. Match that label by its text (available
+   in code as `superglm.export.rating_tables.ANY_OTHER`), just like `(missing)`.
+   Any unlisted level — including a level never seen during training — reads
+   that entry: `1.0` under the default `centering="native"` (matching
+   `predict()` for an unseen level; under `centering="mean"`, a hand-edited
+   random effect shifts every row of its table together), with `Weight` equal
+   to the weight of unlisted non-blank rows in the exported data.
+
+   Look up every listed level using the type stored in the sheet, because a
+   missed lookup silently falls through to `(any other level)`:
+
+   - In a `SuperGLM` workbook, look up by the level's value — numbers stay
+     numbers, dates stay dates, and booleans stay booleans (in Python, `100`
+     and `100.0` match the same row, while `"100"` does not — the same rule
+     `predict()` uses). Both `RandomEffect` rows and `FactorSmooth` column
+     headings keep their raw values; only a spline-by-categorical interaction
+     uses text headings.
+   - In a `SuperLSS` workbook, every level is stored as text (`str(level)`, so
+     `"100"` for a whole number and `"100.0"` for a decimal): compare as text.
+
+   Always rate the training data once from the workbook and compare with
+   `predict()` (or `predict_parameters()` for `SuperLSS`): a training level that
+   falls through to `(any other level)` is a lookup mistake, not an unseen
+   level.
+
+   Under `unseen="error"`, there is no `(any other level)` row or column because
+   the model refuses unseen levels, and the loader should refuse them too.
+   Blanks have no row or column because `predict()` refuses them; give a blank
+   grouping value a label first (such as `.fillna("unknown")`) so it reads
+   `(any other level)`, and fill a blank numeric value in a factor smooth with a
+   number. Keep the literal label `(any other level)` out of your data: export
+   refuses a fitted level with that name whenever `unseen="population"`. The
+   `(any other level)` factor is the middle level, not the average new customer;
+   see [RandomEffect](specify-features.md#randomeffect).
+
+   ```text
+              Region  Relativity   Weight
+                 R91    0.946157  35799.0
+                 R93    1.093381  79315.0
+   (any other level)    1.000000      0.0
+   ```
 
 Each row's `Relativity` is the curve at the row's lower bound. Months (`k=12`),
 weekdays with `k=7` and hours with `k=24` start a row at every whole number, so

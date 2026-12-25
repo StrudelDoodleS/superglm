@@ -54,7 +54,9 @@ from superglm.export.rating_tables import (
     _weights_array,
     _weights_by_level,
     per_unit_note,
+    require_no_level_named_any_other,
     separated_block_note,
+    with_any_other,
     with_blank_cells,
     with_blanks,
 )
@@ -66,6 +68,7 @@ from superglm.features.interaction import (
     interaction_cells,
 )
 from superglm.features.missing import labelled, valued
+from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
 from superglm.links import _LOG_LINK_PROBE, _is_shifted_log_link
@@ -93,6 +96,10 @@ _PARAMETER_LABELS = {
 _WEIGHT_NOTE = (
     "Weight is the sum of the sample weights of the rows in a bin or level, or the number of rows "
     "when no sample weights were given."
+)
+_LEVELS_ARE_TEXT = (
+    "Levels in this table are stored as text, including numbers: compare as text. "
+    "A training level that is not found is a lookup mismatch, not a new level."
 )
 
 
@@ -293,6 +300,7 @@ def _parameter_table(
 
     beta = np.asarray(fitted.prediction_coefficients, dtype=np.float64)
     compiled = _compiled_predictor(fitted, parameter).compiled
+    require_no_level_named_any_other(compiled.specs)
     curves = _SignedCurves(fitted, frame, parameter, sign)
     log_base = 0.0 if state.intercept_index is None else float(beta[state.intercept_index])
     main_effects: list[RatingTableBlock] = []
@@ -357,6 +365,10 @@ def _parameter_table(
             contrast = _blank_contrast(fitted, parameter, name, state, spec)
             value, values = sign * contrast.value(beta), frame.column_array(column)
             main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights)
+        if isinstance(spec, RandomEffect):
+            values = frame.column_array(column)
+            block = with_any_other(main_effects[-1], spec, values, weights)
+            main_effects[-1] = replace(block, note=f"{block.note} {_LEVELS_ARE_TEXT}")
 
     interactions: list[InteractionTableBlock] = []
     for name in compiled.interaction_order:
@@ -483,10 +495,13 @@ def build_lss_rating_table_payload(
 
     A parameter whose link is not a log or a floored log is left out, with a sentence in
     ``omitted`` that gives its value where it has no terms; so is one holding a term that has
-    no exact table (a ``Polynomial`` or
-    ``Piecewise`` term, a surface interaction, a spline-by-categorical interaction, a random
-    effect).  Splines are always the exact piecewise-polynomial form.  A model with no
-    parameter that has a table raises ``ValueError`` with every sentence.
+    no exact table (a ``Polynomial`` or ``Piecewise`` term, a surface interaction, a
+    spline-by-categorical interaction, a ``FactorSmooth``, or a grouped categorical). A
+    ``RandomEffect`` exports one row per fitted level, stored as text, followed by a trailing
+    ``ANY_OTHER`` row at ``1.0`` for any unlisted level (omitted under ``unseen="error"``; a
+    fitted level named ``ANY_OTHER`` leaves the parameter out). Splines always use the exact
+    piecewise-polynomial form. A model with no qualifying parameter raises ``ValueError`` with
+    every omission sentence.
     """
     if offset_kind not in _OFFSET_KINDS:
         raise ValueError(f"offset_kind must be one of {_OFFSET_KINDS}, got {offset_kind!r}")
