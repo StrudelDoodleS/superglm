@@ -8,6 +8,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
+import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
 
@@ -353,7 +354,6 @@ class _CoefTable:
     result: Any
     X_a: Any
     W: NDArray
-    XtWX_inv: NDArray
     XtWX_inv_aug: Any
     active_groups: list[GroupSlice]
     known_scale: bool
@@ -369,6 +369,7 @@ class _CoefTable:
     precomputed_design_moments: tuple[NDArray, NDArray, NDArray] | None
     test_bases: dict[str, NDArray] | None
     closed_influence: dict[str, NDArray] | None
+    fit_inverse: Any
     coefficient_estimable_override: NDArray | None
     selected_group_names: set[str] | None
     group_matrices: list | None
@@ -388,6 +389,8 @@ class _CoefTable:
 
         result, sandwich = self.result, self.sandwich_covariance
         self.beta = result.beta
+        if self.fit_inverse is None:
+            self.fit_inverse = self.XtWX_inv_aug
         self.selected = _selected_names(result, self.groups, self.selected_group_names)
         self.estimable = _coefficient_mask(result, self.coefficient_estimable_override)
         if self.contrast_estimable is None and self.coefficient_estimable_override is None:
@@ -672,19 +675,29 @@ class _CoefTable:
         """Return the Wood (2013) Wald test for a closed curve or full-circle interaction.
 
         Evaluates ``b' V^-1 b`` against ``sum(F_j chi2_1)`` over the eigenvalues of the term's own
-        influence block (Wood 2013, *Biometrika* 100(4), 1005-1010).
+        influence block (Wood 2013, *Biometrika* 100(4), 1005-1010). Beside grouped terms with a
+        separate dispersion, the chi-square mixture uses the generalised eigenvalues of ``(N, V)``
+        where ``N = V - phi (I - F) B`` is the null variance of ``b``; with one dispersion both match.
         """
         from superglm.stats.wood_pvalue import shrunk_tail
 
         own = (self.closed_influence or {}).get(name)
         if own is None:
-            own = own_influence(self.XtWX_inv_aug, self.R_factor(), columns)
+            own = own_influence(self.fit_inverse, self.R_factor(), columns)
         try:
             stat = covariance_wald_statistic(coef, covariance)
+            if self.fit_inverse is self.XtWX_inv_aug:
+                shares = np.linalg.eigvals(own).real
+            else:
+                read, plain = (
+                    covariance_selected_block(matrix, np.r_[columns] + 1)
+                    for matrix in (self.XtWX_inv_aug, self.fit_inverse)
+                )
+                null = read - plain + own @ plain
+                shares = scipy.linalg.eigvalsh(0.5 * (null + null.T), read)
         except np.linalg.LinAlgError:
             return self.untested(len(coef))
         residual_df = self.wood_residual_df(self.influence_edf()[0])
-        shares = np.linalg.eigvals(own).real
         return _GroupTest(stat, shrunk_tail(stat, shares, residual_df), float(np.trace(own)))
 
     def group_wood_test(self, g: GroupSlice) -> _GroupTest:
@@ -756,7 +769,7 @@ class _CoefTable:
             if self.X_a.shape[1] == 0:
                 self._influence = (np.array([]), np.array([]))
             else:
-                F = self.XtWX_inv_aug[1:, 1:] @ self.design_moments()[2]
+                F = self.fit_inverse[1:, 1:] @ self.design_moments()[2]
                 edf = np.diag(F)
                 self._influence = (edf, 2.0 * edf - diagonal_of_square(F))
         return self._influence
@@ -1432,7 +1445,6 @@ def build_coef_rows(
     result: Any,
     X_a: NDArray | MetricsDesign,
     W: NDArray,
-    XtWX_inv: NDArray,
     XtWX_inv_aug: NDArray,
     active_groups: list[GroupSlice],
     known_scale: bool,
@@ -1449,6 +1461,7 @@ def build_coef_rows(
     precomputed_design_moments: tuple[NDArray, NDArray, NDArray] | None = None,
     test_bases: dict[str, NDArray] | None = None,
     closed_influence: dict[str, NDArray] | None = None,
+    fit_inverse: Any = None,
     coefficient_estimable_override: NDArray | None = None,
     selected_group_names: set[str] | None = None,
     group_matrices: list | None = None,
@@ -1470,12 +1483,15 @@ def build_coef_rows(
 
     Parameters
     ----------
-    XtWX_inv : (p_active, p_active) inverse used for EDF computation.
     XtWX_inv_aug : (p_active+1, p_active+1) augmented inverse including
         intercept row/column, used for SE computation.
     closed_influence : Mapping from group name to the own influence block of
         each closed curve, used when covariance is structured; formed from
         ``precomputed_R_a`` when omitted.
+    fit_inverse : optional
+        The fit's own augmented inverse when ``XtWX_inv_aug`` carries the
+        two-dispersion group covariance (``state_ops.unscaled_covariance``);
+        EDF and closed-curve influence blocks are read from it.
     selection_shrunk_group_names : groups the fitted penalty's lambda1 term
         shrinks (``penalties.base.selection_shrunk_group_names``).  Rows whose
         Wald validity is conditional on being unshrunk -- today the Piecewise

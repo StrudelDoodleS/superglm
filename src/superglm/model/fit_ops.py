@@ -64,6 +64,7 @@ from superglm.model.reml_finalize import (
     _build_reml_reporting_support_state,
     disclose_held_weak_identification,
     finalize_reml_fit,
+    has_group_spread,
 )
 from superglm.model.reml_ops import model_optimize_direct_reml
 from superglm.model.reml_setup import (
@@ -84,11 +85,15 @@ from superglm.solvers.clip_rows import (
     unheld_weights,
     weighted_deviance_sum,
 )
-from superglm.solvers.dispersion import model_weight_semantics, observation_count
+from superglm.solvers.dispersion import (
+    FREQUENCY_WEIGHTS,
+    model_weight_semantics,
+    observation_count,
+)
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import linear_predictor
 from superglm.solvers.pirls import fit_pirls
-from superglm.solvers.working_rows import pearson_chi2
+from superglm.solvers.working_rows import pearson_chi2, score_dispersion
 from superglm.types import FitStats
 
 if TYPE_CHECKING:
@@ -2013,9 +2018,12 @@ def _compute_fit_stats(
     solver_result=None,
     likelihood_eta: NDArray | None = None,
     null_held: HeldRows | None = None,
+    row_noise: bool = False,
 ) -> FitStats:
     """Compute scalar fit statistics from training arrays.
 
+    When ``row_noise`` is true, also computes ``FitStats.row_noise`` in a row
+    pass used only when the model has a between-level spread.
     ``likelihood_eta`` is the unclipped predictor of a fit on the likelihood's
     rows (``clip_rows.on_likelihood_rows``), else ``None``.  With it, every
     statistic reads the rows the working clip holds from the likelihood
@@ -2122,6 +2130,13 @@ def _compute_fit_stats(
     if null_held is not None:
         null_ll += null_held.log_likelihood_sum(physical_weights)
     expl_dev = _explained_deviance(dev, null_dev, y, null_mu, weights)
+    noise = None
+    if row_noise and not scale_is_known(distribution):
+        copies = weight_semantics == FREQUENCY_WEIGHTS
+        noise = score_dispersion(
+            distribution=distribution, link=link, y=y, mu=mu, sample_weight=weights, copies=copies
+        )
+        noise = float(np.ldexp(noise, 0 if copies else -exponent))
 
     return FitStats(
         log_likelihood=ll,
@@ -2135,6 +2150,7 @@ def _compute_fit_stats(
             weight_semantics=weight_semantics,
         ),
         weighted=bool(not np.all(physical_weights == 1.0)),
+        row_noise=noise,
     )
 
 
@@ -2825,6 +2841,7 @@ def _publish_fit_statistics(
         solver_result=model._result,
         likelihood_eta=likelihood_eta,
         null_held=null_held,
+        row_noise=has_group_spread(model),
     )
     model._solver_result = model._result
     _prime_fit_caches(
@@ -2852,15 +2869,9 @@ def _maybe_release_fit_state(model) -> None:
 
     inf["term_test_bases"] = term_test_bases(model)
     model.__dict__["_group_edf"] = dict(inf["group_edf_map"])
-    augmented = inf["XtWX_inv_aug"]
-    from superglm._weight_units import coefficient_covariance
+    from superglm.model.state_ops import recorded_coef_covariance
 
-    slopes = augmented.slopes if hasattr(augmented, "slopes") else augmented[1:, 1:]
-    covariance = coefficient_covariance(slopes, model._solver_pirls_result())
-    model.__dict__["_coef_covariance"] = (
-        covariance,
-        inf["active_groups"],
-    )
+    model.__dict__["_coef_covariance"] = recorded_coef_covariance(model)
     inf["W"] = np.empty(0, dtype=np.float64)
     from superglm.inference.prediction_errors import keep_unclaimed
 

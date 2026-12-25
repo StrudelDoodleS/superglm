@@ -126,6 +126,13 @@ region_age.curves[["level", "DrivAge", "effect", "posterior_se", "lower", "upper
 
 See [Credibility terms](../explanation/credibility-as-smoothing.md) for the definitions and interpretation.
 
+For robust standard errors by row or by cluster, pass
+`covariance=model.sandwich_covariance(...)` to `summary`, `relativities`,
+`term_inference`, `simultaneous_bands`, `predict_link`, `mean_interval` or
+`term_contributions`; the note under `summary()` reports how many levels of
+each term lie in too few clusters for the clusters to judge. See
+[Robust errors for brokers and regions](../explanation/credibility-as-smoothing.md#robust-errors-for-brokers-and-regions).
+
 ## Plotting
 
 All plotting goes through `model.plot()`:

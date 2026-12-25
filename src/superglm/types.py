@@ -558,3 +558,6 @@ class FitStats:
     #: Whether the fit carried non-unit weights, which ``likelihood_size``
     #: cannot say under "prior".
     weighted: bool | None = None
+    #: Score-based row dispersion (``working_rows.score_dispersion``); ``None``
+    #: for known-scale families, fits without group spreads and older saved models.
+    row_noise: float | None = None

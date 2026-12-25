@@ -136,6 +136,8 @@ def _robust_covariance_note(info: dict[str, Any], *, has_smooth: bool) -> str:
         )
     else:
         parts.append("Parametric tests and intervals use a large-sample normal Wald reference.")
+    if info.get("covariance_message"):
+        parts.append(str(info["covariance_message"]))
     return "\n".join(parts)
 
 

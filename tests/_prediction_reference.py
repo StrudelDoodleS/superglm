@@ -34,13 +34,28 @@ def design_by_predict(model, X, offset=None):
 
 
 def dense_covariance(model):
-    """Return the dense fitted covariance over ``(intercept, all coefficients)``, zeroing dropped groups."""
+    """Return the fitted covariance over ``(intercept, all coefficients)``, zeroing dropped groups.
+
+    Computes ``phi * B + sum((phi_REML - phi) * B @ S_g @ B)`` over REML-smoothed
+    random-effect and factor-smooth penalties.
+    """
     from superglm._weight_units import coefficient_covariance
 
     record = model._fit_inference_info
     active = np.asarray(
         coefficient_covariance(record["XtWX_inv_aug"], model._solver_pirls_result())
     )
+    phi, reml = model.result.phi, getattr(model.result, "phi_likelihood", None)
+    if reml not in (None, phi):
+        terms, noise = {**model._specs, **model._interaction_specs}, active
+        position = {group.name: group for group in record["active_groups"]}
+        for component in model._reml_penalties or ():
+            term = terms[model._groups[component.group_index].feature_name]
+            if getattr(term, "requires_reml", False):
+                its = position[component.group_name]
+                moved = dataclasses.replace(component, group_sl=slice(its.start, its.end))
+                S = model._reml_lambdas[component.name] * penalty_matrix(moved, len(noise))
+                active = active + (reml - phi) * noise @ S @ noise / phi**2
     start = {group.name: group.start for group in model._groups}
     at = [0]
     for group in record["active_groups"]:
@@ -79,9 +94,20 @@ def errors_of(T, V):
     return np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", T, V, T), 0.0))
 
 
-def penalised_rows(model, X, design):
-    """Stack weighted Poisson log-link design rows over penalty square roots so ``A' A = X' W X + S``."""
-    rows = [np.sqrt(model.predict(X))[:, None] * design]
+def penalty_matrix(component, width):
+    """Place a penalty component's ``Omega`` into a ``(width, width)`` matrix with the intercept first."""
+    at = np.arange(component.group_sl.start, component.group_sl.stop) + 1
+    omega = np.eye(len(at)) if component.penalty_kind == "identity" else component.omega_ssp
+    levels = len(at) // len(omega)
+    across = np.eye(levels) + (component.penalty_kind == "sum_to_zero")
+    full = np.zeros((width, width))
+    full[np.ix_(at, at)] = np.kron(across, omega)
+    return full
+
+
+def penalised_rows(model, X, design, power=1.0):
+    """Stack weighted log-link design rows over penalty square roots so ``A' A = X' W X + S`` for ``V(mu) = mu**power``."""
+    rows = [model.predict(X)[:, None] ** (1.0 - 0.5 * power) * design]
     for component in model._reml_penalties:
         at = np.arange(component.group_sl.start, component.group_sl.stop) + 1
         weight = model._reml_lambdas[component.name]

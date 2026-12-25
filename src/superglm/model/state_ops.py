@@ -10,7 +10,12 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._weight_units import coefficient_covariance, scale_penalties, solver_weights
+from superglm._weight_units import (
+    coefficient_covariance,
+    scale_penalties,
+    solver_dispersion,
+    solver_weights,
+)
 from superglm.features._spline_runtime import closes
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import MappedColumnFactor, factor_from_gram
@@ -18,6 +23,7 @@ from superglm.inference.covariance import (
     BinaryScaledCovariance,
     StructuredCovarianceAccessor,
     StructuredSlopeCovarianceAccessor,
+    penalty_times,
 )
 from superglm.model.fit_state import fitted_lambda2, fitted_penalty
 from superglm.model.reml_level_hold import (
@@ -480,8 +486,69 @@ def _structured_covariance_state(
     return augmented.slopes, augmented, active_groups
 
 
-def coef_covariance(model):
-    """Phi-scaled Bayesian covariance for active coefficients."""
+def with_group_part(model, inverse, active_groups, exponent=None):
+    """Return ``B + B M B`` so scaling by ``phi`` gives the two-dispersion covariance.
+
+    ``M`` sums ``(phi_spread / phi - 1) * lambda * Omega`` over random-effect
+    and factor-smooth penalties so row noise scales by ``phi`` while each group
+    spread scales by its own ``variance_component_scale``. ``inverse`` covers
+    the active coefficients (with or without a leading intercept) in weight
+    unit ``2**exponent`` (defaulting to the fit's unit) and is returned
+    unchanged when every penalty uses ``phi``.
+    """
+    from superglm.model.reml_finalize import variance_component_scale
+
+    components = getattr(model, "_reml_penalties", None)
+    if not components:
+        return inverse
+    solver = model._solver_pirls_result()
+    if exponent is None:
+        exponent = getattr(
+            solver, "_geometry_weight_exponent", getattr(solver, "weight_exponent", 0)
+        )
+    noise, lambdas = solver_dispersion(solver), scale_penalties(fitted_lambda2(model), exponent)
+    lead = inverse.shape[0] - sum(group.size for group in active_groups)
+    at = {group.name: slice(lead + group.start, lead + group.end) for group in active_groups}
+    pieces = []
+    for component in components:
+        spread = solver_dispersion(variance_component_scale(model, component))
+        if component.group_name in at and spread != noise and noise > 0.0:
+            weight = (spread / noise - 1.0) * lambdas[component.name]
+            pieces.append((replace(component, group_sl=at[component.group_name]), weight))
+    if not pieces:
+        return inverse
+    if isinstance(inverse, StructuredCovarianceAccessor):
+        return inverse.with_group_part(pieces)
+    result = np.array(inverse, dtype=np.float64)
+    for component, weight in pieces:
+        own = inverse[component.group_sl]
+        result += weight * (own.T @ penalty_times(component, own))
+    return result
+
+
+def unscaled_covariance(model):
+    """Return the inference record's unscaled ``with_group_part`` inverse (callers multiply by ``phi``), cached once."""
+    record = model._fit_inference_info
+    if "unscaled_covariance" not in record:
+        record["unscaled_covariance"] = with_group_part(
+            model, record["XtWX_inv_aug"], record["active_groups"]
+        )
+    return record["unscaled_covariance"]
+
+
+def recorded_coef_covariance(model):
+    """Return the phi-scaled active-slope covariance and groups from the inference record (used by structured and released fits)."""
+    augmented = unscaled_covariance(model)
+    slopes = augmented.slopes if hasattr(augmented, "slopes") else augmented[1:, 1:]
+    covariance = coefficient_covariance(slopes, model._solver_pirls_result())
+    return covariance, model._fit_inference_info["active_groups"]
+
+
+def coefficient_solve_inverse(model):
+    """Return the unscaled solve inverse over active coefficients in solver weight units and the active groups.
+
+    For structured fits the returned accessor includes the intercept (``.slopes`` drops it).
+    """
     solver = model._solver_pirls_result()
     scop_inference = getattr(solver, "scop_inference", None)
     if scop_inference is not None:
@@ -494,19 +561,25 @@ def coef_covariance(model):
                 {group.name for group in model._groups},
             )
         mapped_covariance = np.asarray(scop_inference.augmented_inverse)[1:, 1:]
-        covariance = coefficient_covariance(mapped_covariance[np.ix_(selected, selected)], solver)
-        return covariance, active_groups
+        return mapped_covariance[np.ix_(selected, selected)], active_groups
     linear_state = retained_linear_state(model)
     if isinstance(linear_state, StructuredLinearSystemState):
-        _, augmented, active_groups = _structured_covariance_state(model, linear_state)
-        return coefficient_covariance(augmented.slopes, solver), active_groups
+        return _structured_covariance_state(model, linear_state)[1:]
     if solver.rank_info is not None:
         _, active_groups = _rank_active_state(model, solver.rank_info)
-        covariance = coefficient_covariance(solver.rank_info.covariance_inverse(), solver)
-        return covariance, active_groups
+        return solver.rank_info.covariance_inverse(), active_groups
     W = _solver_space_working_weights(model)
     _, active_groups, _, _, _, profile_inverse, _ = _legacy_active_state(model, solver, W)
-    return coefficient_covariance(profile_inverse, solver), active_groups
+    return profile_inverse, active_groups
+
+
+def coef_covariance(model):
+    """Phi-scaled Bayesian covariance for active coefficients."""
+    if isinstance(retained_linear_state(model), StructuredLinearSystemState):
+        return recorded_coef_covariance(model)
+    inverse, active_groups = coefficient_solve_inverse(model)
+    inverse = with_group_part(model, inverse, active_groups)
+    return coefficient_covariance(inverse, model._solver_pirls_result()), active_groups
 
 
 def augmented_covariance(model):
@@ -517,12 +590,9 @@ def augmented_covariance(model):
     """
     solver = model._solver_pirls_result()
     state, rank_info = retained_linear_state(model), solver.rank_info
-    if isinstance(state, StructuredLinearSystemState):
-        _, augmented, active_groups = _structured_covariance_state(model, state)
-        return coefficient_covariance(augmented, solver), active_groups
-    if rank_info is None:
-        inference = model._fit_inference_info
-        return coefficient_covariance(inference["XtWX_inv_aug"], solver), inference["active_groups"]
+    if isinstance(state, StructuredLinearSystemState) or rank_info is None:
+        active_groups = model._fit_inference_info["active_groups"]
+        return coefficient_covariance(unscaled_covariance(model), solver), active_groups
     slopes, active_groups = model._coef_covariance
     own = coefficient_covariance(np.array([[1.0 / rank_info.sum_w]]), solver)
     centre = rank_intercept_centre(model, rank_info)[rank_info.selected_columns]

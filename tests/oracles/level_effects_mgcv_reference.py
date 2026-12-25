@@ -1,8 +1,8 @@
-"""Export pinned rows for the ``sz`` and random-effect mgcv oracle scripts, and merge their fits.
+"""Export pinned rows for the ``sz``, random-effect and group-error mgcv oracle scripts, and merge their fits.
 
-    uv run python tests/oracles/level_effects_mgcv_reference.py export {sz,re} DIR
-    Rscript tests/oracles/{factor_smooth_sz,random_effect}_mgcv_reference.R DIR
-    uv run python tests/oracles/level_effects_mgcv_reference.py merge {sz,re} DIR
+    uv run python tests/oracles/level_effects_mgcv_reference.py export {sz,re,errors} DIR
+    Rscript tests/oracles/{factor_smooth_sz,random_effect,group_errors}_mgcv_reference.R DIR
+    uv run python tests/oracles/level_effects_mgcv_reference.py merge {sz,re,errors} DIR
 
 The data rows stay as pinned in the fixture; only the R script's outputs, the
 recorded R and mgcv versions, and ``generated_at`` are rewritten.
@@ -21,6 +21,7 @@ FIXTURES = Path(__file__).parents[1] / "fixtures"
 FIXTURE = {
     "sz": FIXTURES / "factor_smooth_sz_mgcv_reference.json",
     "re": FIXTURES / "random_effect_mgcv_reference.json",
+    "errors": FIXTURES / "group_errors_mgcv_reference.json",
 }
 
 

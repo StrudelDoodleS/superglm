@@ -799,8 +799,11 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "inference/_sandwich_core.py::ClusterScoreAccumulator.cancelled_clusters": (
         "test_sandwich_covariance.py::TestNumericalStabilityInvariances::test_cluster_score_accumulator_cancellation_and_refinement_match_across_chunk_boundaries"
     ),
-    "inference/_sandwich_core.py::ClusterScoreAccumulator.refine_cancelled": (
-        "test_sandwich_covariance.py::TestNumericalStabilityInvariances::test_cluster_score_accumulator_cancellation_and_refinement_match_across_chunk_boundaries"
+    "inference/_sandwich_prior.py::_parts": (
+        "test_group_robust_errors.py::test_a_robust_covariance_is_its_dense_formula"
+    ),
+    "inference/covariance.py::_WithGroupPart._rows": (
+        "test_group_errors.py::test_a_factor_reads_a_weighted_penalty_between_its_inverses"
     ),
     "inference/sandwich.py::_centred_rmatvec": (
         "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_unclustered_centered_replay_matches_single_chunk_across_chunk_boundary"

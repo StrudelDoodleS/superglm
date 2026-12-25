@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._parallel import parallel_config, pool_workers
+from superglm._warn import warn_caller
 from superglm._weight_units import scale_penalties
 from superglm.distributions import (
     _VARIANCE_FLOOR,
@@ -41,6 +42,13 @@ from superglm.inference._sandwich_core import (
     resolve_workspace_budget,
     small_sample_multiplier,
 )
+from superglm.inference._sandwich_prior import (
+    GROUPED,
+    Bread,
+    LevelShares,
+    add_penalties,
+    covariance_beside_groups,
+)
 from superglm.inference.covariance import _active_penalty_components, _active_penalty_matrix
 from superglm.links import (
     IdentityLink,
@@ -59,6 +67,7 @@ from superglm.model.state_ops import (
     _names_an_unpriced_level,
     _public_intercept_shift,
     _rank_active_state,
+    _solver_space_working_weights,
 )
 from superglm.penalties.base import (
     penalty_can_zero_groups,
@@ -1016,6 +1025,10 @@ def compute_superglm_sandwich_covariance(
     exponent = int(getattr(solver, "weight_exponent", 0))
     w_solver = np.ldexp(w_phys, exponent) if exponent else w_phys
     h_solver = np.where(pos, w_solver * h_unit, 0.0)
+    # Clustered covariances beside grouped terms use the expected Fisher weights behind the model covariance.
+    beside_groups = clustered and any(isinstance(gm, GROUPED) for gm in model._dm.group_matrices)
+    if beside_groups:
+        h_solver, curvature_label = _solver_space_working_weights(model), "fisher"
     if not np.all(np.isfinite(h_solver)):
         return build_unavailable_covariance(
             unavailable_reason="non_finite_scores",
@@ -1069,14 +1082,16 @@ def compute_superglm_sandwich_covariance(
             weight_semantics=weight_semantics,
         )
 
-    if _dense_workspace_bytes(q, n_clusters, 1) > workspace_cap:
-        return over_budget(_dense_workspace_bytes(q, n_clusters, 1))
+    held_clusters = None if beside_groups else n_clusters
+    if _dense_workspace_bytes(q, held_clusters, 1) > workspace_cap:
+        return over_budget(_dense_workspace_bytes(q, held_clusters, 1))
 
     lam2_solver = scale_penalties(fitted_lambda2(model), exponent)
     penalized_group_names, ridge_lam = _penalized_active_groups(
         model, active_groups, lam2_solver, exponent
     )
     penalized = bool(penalized_group_names)
+    fits_own = beside_groups or (is_canonical and ridge_lam == 0.0 and not clip_held)
 
     # ── Observed bread reuse or certified assembly ─────────────────
     bread_solver: Any = None
@@ -1088,7 +1103,7 @@ def compute_superglm_sandwich_covariance(
 
     if backend == "structured":
         assert isinstance(linear_state, StructuredLinearSystemState)
-        if is_canonical and ridge_lam == 0.0 and not clip_held:
+        if fits_own:
             profiled_factor = linear_state.profiled_factor
             bread_solver = profiled_factor
             bread_sum_h = float(profiled_factor.sum_w)
@@ -1132,9 +1147,7 @@ def compute_superglm_sandwich_covariance(
         bread_reused = True
     else:
         can_reuse_rank = (
-            is_canonical
-            and ridge_lam == 0.0
-            and not clip_held
+            fits_own
             and solver.rank_info is not None
             and solver.rank_info.face is None
             and len(solver.rank_info.selected_columns) == p_active
@@ -1153,7 +1166,7 @@ def compute_superglm_sandwich_covariance(
             bread_reused = True
         else:
             bread_columns = p_active
-            needed = _dense_workspace_bytes(q, n_clusters, 1, bread_columns=bread_columns)
+            needed = _dense_workspace_bytes(q, held_clusters, 1, bread_columns=bread_columns)
             if needed > workspace_cap:
                 return over_budget(needed)
             # The Gram pass is counted before anything it holds is allocated.
@@ -1326,7 +1339,7 @@ def compute_superglm_sandwich_covariance(
     parts_tuple = () if leaf_parts is None else leaf_parts.parts
     held_design_bytes = 0 if leaf_parts is None else int(leaf_parts.held)
     fixed_bytes = held_design_bytes + _dense_workspace_bytes(
-        q, n_clusters, 0, bread_columns=bread_columns
+        q, held_clusters, 0, bread_columns=bread_columns
     )
     chunk_rows = min(
         _MAX_CHUNK_ROWS,
@@ -1338,8 +1351,29 @@ def compute_superglm_sandwich_covariance(
     peak_bytes = max(fixed_bytes + 48 * chunk_rows * q, factor_peak, gram_peak)
 
     n_chunks = 0
+    bread = Bread(bread_solver, bread_sum_h, delta_shift)
+    levels = None
+    if clustered:
+        assert cluster_codes is not None
+        expected = h_solver if beside_groups else _solver_space_working_weights(model)
+        levels = LevelShares(model, X_active, active_groups, cluster_codes, expected)
 
-    if not clustered:
+    if beside_groups:
+        assert cluster_codes is not None and levels is not None
+        cov_pub = covariance_beside_groups(
+            model,
+            X_active,
+            active_groups,
+            levels,
+            cluster_codes,
+            np.where(pos, w_solver * s_unit, 0.0),
+            h_solver,
+            bread,
+            centre,
+            lam2_solver,
+            spare=48 * chunk_rows * q,
+        )
+    elif not clustered:
         # Unclustered HC0 / HC1
         final_power_shift = exponent if is_freq else 0
         gram_acc = ScaledGramAccumulator(q, final_power_shift=final_power_shift)
@@ -1515,6 +1549,9 @@ def compute_superglm_sandwich_covariance(
 
         cov_pub = gram_acc.finalize(multiplier=correction_factor)
 
+    if penalized and not beside_groups and cov_pub is not None:
+        add_penalties(cov_pub, bread, model, X_active, active_groups, lam2_solver, ridge_lam)
+
     if cov_pub is None or not np.all(np.isfinite(cov_pub)):
         return build_unavailable_covariance(
             unavailable_reason="non_finite_scores",
@@ -1554,8 +1591,12 @@ def compute_superglm_sandwich_covariance(
         retained_bytes=retained_bytes,
     )
 
+    note = None if levels is None else levels.note(beside_groups)
+    if note and not beside_groups:
+        warn_caller(note)
     return build_available_covariance(
         binding=binding,
+        message=note,
         cov_type=cov_type,
         clustered=clustered,
         correction=correction,

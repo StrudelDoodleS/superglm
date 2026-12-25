@@ -624,7 +624,6 @@ def summary(
 
     inf = model._fit_inference_info
     if covariance is not None:
-        XtWX_inv = covariance.slope_covariance
         XtWX_inv_aug = covariance.covariance
         active_groups = list(covariance.active_groups)
         coef_estimable_override = covariance.coefficient_estimable
@@ -639,17 +638,18 @@ def summary(
         model_info["covariance_n_units"] = covariance.n_units
         model_info["covariance_n_clusters"] = covariance.n_clusters
         model_info["covariance_bread_curvature"] = covariance.bread_curvature
+        model_info["covariance_message"] = covariance.message
     else:
-        XtWX_inv = inf["XtWX_inv"]
-        XtWX_inv_aug = inf["XtWX_inv_aug"]
         active_groups = inf["active_groups"]
         coef_estimable_override = inf.get("coefficient_estimable")
         from superglm.model.state_ops import (
             fit_contrast_estimable,
             fit_intercept_centre,
             saved_standard_error_note,
+            unscaled_covariance,
         )
 
+        XtWX_inv_aug = unscaled_covariance(model)
         contrast_estimable = fit_contrast_estimable(model, inf)
         # read only beside a coefficient the mask leaves open (``contrast_determined``)
         intercept_centre = (
@@ -667,7 +667,6 @@ def summary(
         result=res,
         X_a=np.empty((0, 0)),
         W=inf["W"],
-        XtWX_inv=XtWX_inv,
         XtWX_inv_aug=XtWX_inv_aug,
         active_groups=active_groups,
         known_scale=known_scale,
@@ -684,6 +683,7 @@ def summary(
         precomputed_edf1=inf["edf1"],
         test_bases=term_test_bases(model),
         closed_influence=inf.get("closed_influence"),
+        fit_inverse=inf["XtWX_inv_aug"],
         coefficient_estimable_override=coef_estimable_override,
         selected_group_names=selected_names,
         group_matrices=model._dm.group_matrices if model._dm is not None else None,
@@ -718,10 +718,6 @@ def summary(
                     1 + ag.end,
                     dtype=np.intp,
                 )
-                var_diag = covariance_selected_diagonal(
-                    XtWX_inv_aug,
-                    augmented_indices,
-                )
                 if covariance is not None:
                     # the result's own errors: blank where the fit determines nothing
                     se_vals = np.array(covariance.se[augmented_indices])
@@ -731,10 +727,15 @@ def summary(
                     # blank where the fit does not determine the coefficient, as the table
                     # and ``metrics().summary()`` are
                     shown = np.asarray(inf["coefficient_estimable"], dtype=bool)[g.sl]
-                    se_raw_dict[g.name] = np.where(
-                        shown, standard_errors(var_diag, res, raw=True), np.nan
+                    # Raw standard errors use unit dispersion for row noise and group spreads alike.
+                    raw, read = (
+                        covariance_selected_diagonal(matrix, augmented_indices)
+                        for matrix in (inf["XtWX_inv_aug"], XtWX_inv_aug)
                     )
-                    se_dict[g.name] = np.where(shown, standard_errors(var_diag, res), np.nan)
+                    se_raw_dict[g.name] = np.where(
+                        shown, standard_errors(raw, res, raw=True), np.nan
+                    )
+                    se_dict[g.name] = np.where(shown, standard_errors(read, res), np.nan)
 
     if covariance is not None:
         data["standard_errors"] = {

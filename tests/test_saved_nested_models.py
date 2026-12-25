@@ -23,6 +23,7 @@ import pandas as pd
 import pytest
 
 from superglm import RandomEffect, Spline, SuperGLM
+from superglm.solvers._structured import nested
 
 _INPUTS = (
     "operator",
@@ -187,3 +188,45 @@ def test_a_retired_raw_coordinate_factor_is_restored_inert():
     assert restored.intercept is False  # first use restores the saved dictionary, no factorization
     with pytest.raises(AttributeError):
         _ = restored.border_certificate
+
+
+@pytest.mark.parametrize("retained", [True, False])
+@pytest.mark.parametrize("by", ["this release", "0.45"])
+def test_group_errors_survive_a_change_of_the_nested_format(monkeypatch, by, retained):
+    """Group and prediction standard errors must survive a nested-factor state-format change on load.
+
+    Checks both v0.45-style saves (which drop single-dispersion cached errors on load)
+    and current-release saves (whose cached penalty halves are cleared before pickling
+    and rebuilt after the format bump), with and without retained fit state.
+    """
+    rng = np.random.default_rng(0)
+    n = 1200
+    X = pd.DataFrame(
+        {"x": rng.uniform(size=n), "g": rng.integers(0, 40, n), "h": rng.integers(0, 20, n)}
+    )
+    effect = 0.3 * np.sin(4 * X["x"]) + rng.normal(0, 0.3, 40)[X["g"]]
+    y = np.exp(effect) * rng.lognormal(-0.5, 1.0, n)
+    features = {"x": Spline(kind="ps", k=6), "g": RandomEffect(), "h": RandomEffect()}
+    model = SuperGLM(
+        family="gamma", features=features, direct_solve="structured", retain_fit_state=retained
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(X, y)
+        model.summary()
+        levels = model.random_effects("g").table["posterior_se"]
+        quotes = model.predict_link(X.iloc[:50], se_fit=True)[1]
+        if by == "0.45":
+            model.__dict__.pop("_coef_covariance", None)
+            del model._fit_inference_info["unscaled_covariance"]
+            model.__dict__["_two_scale_errors"] = False
+        else:
+            factor = model._fit_inference_info["unscaled_covariance"].augmented_factor
+            factor.__dict__["_halves"] = None
+        saved = pickle.dumps(model)
+        monkeypatch.setattr(nested, "_NESTED_STATE_FORMAT", nested._NESTED_STATE_FORMAT + 1)
+        opened = pickle.loads(saved)
+        shown = opened.random_effects("g").table["posterior_se"]
+        np.testing.assert_allclose(shown, levels, rtol=1e-10)
+        shown = opened.predict_link(X.iloc[:50], se_fit=True)[1]
+        np.testing.assert_allclose(shown, quotes, rtol=1e-10)

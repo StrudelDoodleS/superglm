@@ -58,6 +58,11 @@ diagnostics and smooth curves for random-effect and factor-smooth terms, while
 {py:attr}`~superglm.SuperGLM.result` property expose what was actually built
 and fitted.
 
+{py:meth}`~superglm.SuperGLM.sandwich_covariance` computes robust standard
+errors by row or by cluster for `covariance=`; see
+[Robust errors for brokers and regions](../../explanation/credibility-as-smoothing.md#robust-errors-for-brokers-and-regions)
+for how clusters interact with `RandomEffect` and `FactorSmooth` levels.
+
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated

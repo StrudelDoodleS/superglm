@@ -48,6 +48,7 @@ from superglm.inference._sandwich_core import (
     build_unavailable_covariance,
 )
 from tests._r_harness import R_PROBE_TIMEOUT
+from tests.test_group_robust_errors import _robust
 
 
 @functools.cache
@@ -141,7 +142,7 @@ def _independent_penalized_sandwich(
     weight_semantics: str = "prior",
     ridge_lam: float = 0.0,
 ) -> np.ndarray:
-    """Independent reference computing A^-1 B A^-1 directly from model._dm, y, w, S."""
+    """Independent reference computing A^-1 (B + phi S) A^-1 directly from model._dm, y, w, S."""
     from superglm.inference.covariance import _active_penalty_matrix
     from superglm.model.fit_state import fitted_lambda2
     from superglm.model.state_ops import _public_intercept_shift
@@ -198,6 +199,7 @@ def _independent_penalized_sandwich(
         if centered:
             U = U - np.mean(U, axis=0, keepdims=True)
         B = U.T @ U
+    B[1:, 1:] += model.result.phi * S_total
 
     V_solver = A_inv @ B @ A_inv
     m_shift = _public_intercept_shift(model, model._groups, p)
@@ -649,7 +651,9 @@ class TestMgcvBlackBoxParity:
 
         Checks the live R output against SCOPE.md's recorded figures and compares
         SuperGLM's fitted-value sandwich SEs against mgcv. mgcv is GPL: invoked
-        strictly as an external black-box Rscript command.
+        strictly as an external black-box Rscript command. Adds the smoothing
+        penalty's prior contribution from mgcv's sandwich minus its frequentist
+        sandwich (at scale 1), scaled by Pearson's dispersion.
         """
         _require_r_mgcv()
 
@@ -665,6 +669,12 @@ class TestMgcvBlackBoxParity:
         cen <- inv %*% crossprod(u) %*% inv
         cat("COEF_RAW:", sprintf("%.15g", sqrt(diag(raw))), "\n")
         cat("COEF_CEN:", sprintf("%.15g", sqrt(diag(cen))), "\n")
+        phi <- sum((d$y - fitted(m))^2) / (8 - sum(m$edf))
+        prior <- phi * (vcov(m, sandwich=TRUE) - vcov(m, sandwich=TRUE, freq=TRUE))
+        raw <- raw + prior
+        cen <- cen + prior
+        cat("SE_RAW:", sprintf("%.15g", sqrt(diag(raw))), "\n")
+        cat("SE_CEN:", sprintf("%.15g", sqrt(diag(cen))), "\n")
         cat("FIT_RAW:", sprintf("%.15g", sqrt(diag(X %*% raw %*% t(X)))), "\n")
         cat("FIT_CEN:", sprintf("%.15g", sqrt(diag(X %*% cen %*% t(X)))), "\n")
         cat("S_PEN:", sprintf("%.15g", as.numeric(m$smooth[[1]]$S[[1]])), "\n")
@@ -683,9 +693,10 @@ class TestMgcvBlackBoxParity:
                 f"R with mgcv did not finish the reference fit within {R_PROBE_TIMEOUT} seconds"
             )
 
+        figures = ("COEF_RAW:", "COEF_CEN:", "SE_RAW:", "SE_CEN:", "FIT_RAW:", "FIT_CEN:")
         parsed: dict[str, np.ndarray] = {}
         for line in proc.stdout.splitlines():
-            for key in ("COEF_RAW:", "COEF_CEN:", "FIT_RAW:", "FIT_CEN:", "S_PEN:", "X_FLAT:"):
+            for key in (*figures, "S_PEN:", "X_FLAT:"):
                 if line.startswith(key):
                     parsed[key[:-1]] = np.fromstring(line[len(key) :], sep=" ")
 
@@ -730,8 +741,8 @@ class TestMgcvBlackBoxParity:
         M = Q / scale[None, :]
         se_raw_mgcv_coords = np.sqrt(np.diag(M @ cov_raw.slope_covariance @ M.T))
         se_cen_mgcv_coords = np.sqrt(np.diag(M @ cov_cen.slope_covariance @ M.T))
-        np.testing.assert_allclose(se_raw_mgcv_coords, parsed["COEF_RAW"][1:], rtol=1e-6, atol=1e-8)
-        np.testing.assert_allclose(se_cen_mgcv_coords, parsed["COEF_CEN"][1:], rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(se_raw_mgcv_coords, parsed["SE_RAW"][1:], rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(se_cen_mgcv_coords, parsed["SE_CEN"][1:], rtol=1e-6, atol=1e-8)
 
 
 class TestNumericalStabilityInvariances:
@@ -763,7 +774,7 @@ class TestNumericalStabilityInvariances:
     def test_cluster_score_accumulator_cancellation_and_refinement_match_across_chunk_boundaries(
         self,
     ):
-        """Multi-batch cancellation checks and Shewchuk refinement match the single-chunk answer."""
+        """Multi-batch cancellation checks and compensated sums must match the single-chunk answer."""
         scores = np.array(
             [
                 # Cluster 0 (5 rows -> 3 refinement chunks at max_chunk_rows=2), exact sum [1.0, -0.75]
@@ -947,6 +958,38 @@ class TestNumericalStabilityInvariances:
             c_tiny = m_tiny.sandwich_covariance(**kwargs)
             assert c_tiny.available
             np.testing.assert_allclose(c_tiny.covariance, c_unit.covariance, rtol=1e-11, atol=1e-12)
+
+    @pytest.mark.pins_behaviour
+    @pytest.mark.parametrize(
+        ("family", "semantics"), [("gaussian", "prior"), ("poisson", "frequency")]
+    )
+    def test_tiny_weights_move_a_penalised_covariance_by_their_unit_alone(self, family, semantics):
+        """Pins weight-unit scaling for penalised robust covariances under weights far below 1 (2**-600).
+
+        Scaling every weight and fixed smoothing parameter by ``2**-600`` must leave
+        Gaussian prior-weight prediction errors unchanged (by row and by cluster) and
+        scale Poisson frequency-weight errors by ``2**300``; omitting the unit exponent
+        from the penalty contribution breaks both.
+        """
+        rng = np.random.default_rng(608)
+        X = pd.DataFrame({"x": rng.uniform(size=80)})
+        y = rng.poisson(np.exp(np.sin(6 * X["x"]))).astype(float)
+        weights = rng.integers(1, 4, 80).astype(float)
+        layouts = [None, np.repeat(np.arange(16), 5)] if semantics == "prior" else [None]
+        shown = []
+        for unit in (1.0, 2.0**-600):
+            model = SuperGLM(
+                family=family,
+                selection_penalty=0.0,
+                spline_penalty=0.5 * unit,
+                features={"x": Spline(kind="ps", k=6)},
+                weight_semantics=semantics,
+            ).fit(X, y, sample_weight=weights * unit)
+            covariances = [model.sandwich_covariance(labels) for labels in layouts]
+            errors = [model.predict_link(X, se_fit=True, covariance=c)[1] for c in covariances]
+            shown.append(np.array(errors) * (np.sqrt(unit) if semantics == "frequency" else 1.0))
+        assert model._solver_pirls_result().weight_exponent > 0
+        np.testing.assert_allclose(shown[1], shown[0], rtol=1e-9)
 
 
 class TestClusterAlignmentAndValidation:
@@ -1698,9 +1741,10 @@ class TestReadersAndStructuredFits:
         assert cov.available
         assert cov.telemetry is not None
         assert cov.telemetry.backend == "structured"
-        assert cov.telemetry.bread_reused is (family_name == "poisson")
-        ref = _independent_penalized_sandwich(model, y, np.ones(n), cluster=grp, centered=True)
-        np.testing.assert_allclose(cov.covariance, ref, atol=_cov_tol(ref, extra=1e-7), rtol=1e-7)
+        assert cov.telemetry.bread_reused
+        ref = _robust(model, X, y, 1.0 if family_name == "poisson" else 2.0)[1](grp)
+        size = np.sqrt(np.outer(np.diag(ref), np.diag(ref)))
+        np.testing.assert_allclose(cov.covariance / size, ref / size, atol=1e-6)
 
         # Structured summary and term_inference work with robust covariance
         s = model.summary(covariance=cov)

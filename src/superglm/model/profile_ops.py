@@ -477,6 +477,7 @@ def _reprofile_published_dispersion(result, y_arr, weights, mu) -> None:
 def _synchronize_tweedie_profile_refit(model, y, public_mu, profile_result) -> None:
     """Atomically synchronize a retained final refit to the profiled dispersion."""
     from superglm.model.fit_ops import _compute_fit_stats, _compute_null_mu
+    from superglm.model.reml_finalize import has_group_spread
     from superglm.solvers.dispersion import REML_PROFILE
 
     distribution = model._distribution
@@ -510,6 +511,7 @@ def _synchronize_tweedie_profile_refit(model, y, public_mu, profile_result) -> N
         null_mu=null_mu,
         weight_semantics=model_weight_semantics(model),
         solver_result=replacement_solver,
+        row_noise=has_group_spread(model),
     )
     reml_result = getattr(model, "_reml_result", None)
     # A REML publication refit's own profile, which its lambda was selected against.

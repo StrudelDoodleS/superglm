@@ -78,6 +78,7 @@ from superglm.model.state_ops import (
     _grouped_active_state,
     _legacy_active_state,
     _rank_centered_data_gram,
+    coefficient_solve_inverse,
 )
 from superglm.solvers.irls_direct import _binding_rank, _binding_rows
 from superglm.solvers.mode_score import linear_predictor
@@ -848,8 +849,7 @@ def _influence(model, name: str) -> _Influence | str:
         else np.asarray(model._fit_weights, dtype=np.float64)
     )
     from superglm._family_link import working_mean
-    from superglm._weight_units import solver_dispersion, solver_weights
-    from superglm.inference.covariance import BinaryScaledCovariance
+    from superglm._weight_units import solver_weights
     from superglm.solvers.irls_state import working_eta
 
     prior = solver_weights(prior, solver)
@@ -883,29 +883,20 @@ def _influence(model, name: str) -> _Influence | str:
         width = inverse.shape[0]
     else:
         curvature, data_gram = fisher, None
-        covariance, active = model._coef_covariance
+        inverse, active = coefficient_solve_inverse(model)
+        inverse = getattr(inverse, "slopes", inverse)
         X, _active, _columns = _grouped_active_state(model, {group.name for group in active})
-        scale = float(solver_dispersion(solver))
-        if isinstance(covariance, BinaryScaledCovariance):
-            from superglm._weight_units import covariance_exponent
-
-            # The wrapper can carry part of phi as well as the objective unit.
-            # Divide its base by the same dispersion mantissa, not all of phi.
-            dispersion_exponent = covariance.exponent - covariance_exponent(solver)
-            scale = float(np.ldexp(scale, -dispersion_exponent))
-            covariance = covariance.base
         if getattr(solver.rank_info, "face", None) is not None:
             # The response moves the fit along its binding rows' face, so the
             # influence takes the face fit's inverse (``RankInfo.augmented_inverse``);
             # the covariance holds no row (``RankInfo.covariance_inverse``).
-            covariance, scale = solver.rank_info.augmented_inverse(), 1.0
+            inverse = solver.rank_info.augmented_inverse()
 
         def apply(contrast: np.ndarray) -> np.ndarray:
-            if hasattr(covariance, "solve"):
-                return np.asarray(covariance.solve(contrast), dtype=np.float64) / scale
-            return np.asarray(covariance @ contrast, dtype=np.float64) / scale
+            solved = inverse.solve(contrast) if hasattr(inverse, "solve") else inverse @ contrast
+            return np.asarray(solved, dtype=np.float64)
 
-        width = covariance.shape[0]
+        width = inverse.shape[0]
     if X.p != width:
         return _UNMEASURED
     # the face fit's inverse is already restricted (``RankInfo.augmented_inverse``)

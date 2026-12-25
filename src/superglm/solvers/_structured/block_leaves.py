@@ -2419,30 +2419,11 @@ class FactorSmoothLeafFactor:
         Leverage is ``w_i`` times this. Pass ``data=False`` for arbitrary contrasts
         that are not data rows (routes to ``BorderFactor.quadratic``).
         """
-        import scipy.sparse
-
-        values = scipy.sparse.csr_array(rows, dtype=np.float64)
-        if values.shape[1] != self.shape[0]:
-            raise ValueError(f"rows must have shape (m, {self.shape[0]}), got {values.shape}.")
-        m = values.shape[0]
-        K, k = self.n_levels, self.block_size
-        border = values[:, self.small_indices].toarray()
-        # R' a: the centred border columns lose c0 times the intercept entry
-        border[:, 1:] -= border[:, :1] * self._center[None, :]
-        pieces = values[:, self.structured_indices.ravel()].tocoo()
-        row, column = (np.asarray(index, dtype=np.intp) for index in pieces.coords)
-        keys, slot = np.unique(row * K + column // k, return_inverse=True)
-        Z = np.zeros((len(keys), k))
-        np.add.at(Z, (slot, column % k), pieces.data)
-        tree = np.empty(len(keys))
-        cross = np.empty((len(keys), border.shape[1]))
-        _level_row_forms(self._U, np.ascontiguousarray(self._F_centred), keys % K, Z, tree, cross)
-        owner = keys // K
-        np.subtract.at(border, owner, cross)
+        border, owner, _, _, tree = self._row_halves(rows)
         rest = border[:, 1:] - border[:, :1] * self._center_star[None, :]
         form = self._border.quadratic_data if data else self._border.quadratic
         # Avoid in-place addition: bincount on an empty owner array returns int64.
-        result = np.bincount(owner, weights=tree, minlength=m) + (
+        result = np.bincount(owner, weights=tree, minlength=len(border)) + (
             border[:, 0] ** 2 / self._intercept_pivot + form(rest)
         )
         if not np.all(np.isfinite(result)):
@@ -2450,6 +2431,57 @@ class FactorSmoothLeafFactor:
                 f"FactorSmooth term {self.term_name!r} row quadratic forms are not representable."
             )
         return result
+
+    def _row_halves(self, rows) -> tuple[NDArray, NDArray, NDArray, NDArray, NDArray]:
+        """Return centred border rows ``y = a - F' z`` and per-reached-level ``(owner, level, Z, ||U_l^-T z||^2)``."""
+        import scipy.sparse
+
+        values = scipy.sparse.csr_array(rows, dtype=np.float64)
+        if values.shape[1] != self.shape[0]:
+            raise ValueError(f"rows must have shape (m, {self.shape[0]}), got {values.shape}.")
+        K, k = self.n_levels, self.block_size
+        border = values[:, self.small_indices].toarray()
+        # R' a: the centred border columns lose c0 times the intercept entry
+        border[:, 1:] -= border[:, :1] * self._center[None, :]
+        pieces = values[:, self.structured_indices.ravel()].tocoo()
+        row, column = (np.asarray(index, dtype=np.intp) for index in pieces.coords)
+        keys, slot = np.unique(row * K + column // k, return_inverse=True)
+        owner, level = keys // K, keys % K
+        Z = np.zeros((len(keys), k))
+        np.add.at(Z, (slot, column % k), pieces.data)
+        tree, cross = np.empty(len(keys)), np.empty((len(keys), border.shape[1]))
+        _level_row_forms(self._U, np.ascontiguousarray(self._F_centred), level, Z, tree, cross)
+        np.subtract.at(border, owner, cross)
+        return border, owner, level, Z, tree
+
+    def penalty_halves(self, pieces) -> tuple[NDArray, NDArray, NDArray]:
+        """Precompute structured pieces of ``M = sum(weight * Omega)`` for ``row_penalty_forms``.
+
+        Returns per-level ``M_0``, cross terms ``M_0 F_l Q^+``, and border quadratic
+        matrix ``Q^+ (sum F_l' M_0 F_l + M_b) Q^+`` where ``M_b`` is the border block of ``M``.
+        """
+        parts = [self._penalty_operator(component, weight) for component, weight in pieces]
+        own = np.sum([part.D for part in parts], axis=0)
+        F, Q = self._F_centred, self._Q_inverse_centred
+        beside = own @ F
+        middle = sum(part.A for part in parts) + np.tensordot(F, beside, axes=([0, 1], [0, 1]))
+        return own, beside @ Q, Q @ middle @ Q
+
+    def row_penalty_forms(self, rows, halves) -> NDArray:
+        """Return ``t' H^+ M H^+ t`` for each row ``t`` of ``rows`` ``(m, p)`` using ``penalty_halves``.
+
+        Evaluates ``v' M_0 v - 2 v' M_0 F_l Q^+ y`` per reached level (with
+        ``v = D_l^-1 z``) plus ``y' Q^+ (sum F_l' M_0 F_l + M_b) Q^+ y`` in
+        ``O(nnz * k + m * q^2)`` work.
+        """
+        own, beside, middle = halves
+        border, owner, level, Z, unread = self._row_halves(rows)
+        v, cross = np.einsum("nij,nj->ni", self._D_inv[level], Z), np.empty((len(Z), len(middle)))
+        _level_row_forms(self._U, beside, level, v, unread, cross)
+        its = np.einsum("nij,ni,nj->n", own[level], v, v)
+        its -= 2.0 * np.einsum("nj,nj->n", cross, border[owner])
+        forms = np.einsum("ij,ij->i", border @ middle, border)
+        return forms + np.bincount(owner, weights=its, minlength=len(border))
 
     def scaled_schur_eigenvalues(self) -> NDArray:
         """Ascending eigenvalues of the scaled deflated border matrix, cached (``NestedSchurFactor``)."""

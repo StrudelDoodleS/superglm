@@ -27,7 +27,7 @@ from superglm.solvers._structured.state import (
     StructuredLinearSystemState,
 )
 from superglm.solvers.working_rows import fisher_working_weights
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, PenaltyComponent
 
 #: Effective degrees of freedom below which an estimated random effect is treated as collapsed
 #: (flat-criterion stops leave 0.0001 to 0.01 EDF, while a small real spread leaves 0.1 or more).
@@ -181,7 +181,7 @@ def _resolve_random_effect(model, name: Hashable) -> tuple[GroupSlice, RandomEff
     return matches[0]
 
 
-def _lambda_for_group(model, group: GroupSlice) -> float:
+def _spread_component(model, group: GroupSlice) -> PenaltyComponent:
     lambdas = getattr(model, "_reml_lambdas", None)
     penalties = getattr(model, "_reml_penalties", None)
     if lambdas is None or penalties is None:
@@ -195,7 +195,7 @@ def _lambda_for_group(model, group: GroupSlice) -> float:
         raise RuntimeError(
             f"RandomEffect term {group.name!r} does not have one identity REML component."
         )
-    return float(lambdas[matching[0].name])
+    return matching[0]
 
 
 def _support_from_retained_design(
@@ -322,13 +322,18 @@ def random_effect_result(
     if model._result is None:
         raise RuntimeError("random_effects() requires a fitted model")
     group, spec = _resolve_random_effect(model, name)
-    lambda_value = _lambda_for_group(model, group)
+    component = _spread_component(model, group)
+    lambda_value = float(model._reml_lambdas[component.name])
     from superglm._weight_units import scale_penalties, standard_errors
-    from superglm.model.reml_finalize import variance_component, variance_component_scale
+    from superglm.model.reml_finalize import (
+        variance_component,
+        variance_component_scale,
+        warn_overstated_spread,
+    )
+    from superglm.model.state_ops import unscaled_covariance
 
     solver = model._solver_pirls_result()
-    # A variance component pairs lambda with the scale REML profiled it against.
-    scale = variance_component_scale(model)
+    scale = variance_component_scale(model, component)
     phi = float(scale.phi)
     solver_lambda = scale_penalties(lambda_value, solver.weight_exponent)
     tau_squared = variance_component(scale, lambda_value, solver.weight_exponent)
@@ -428,14 +433,13 @@ def random_effect_result(
         1 + active_group.end,
         dtype=np.intp,
     )
-    inverse_diagonal = covariance_selected_diagonal(
-        inference["XtWX_inv_aug"],
-        augmented_indices,
-    )
+    inverse_diagonal = covariance_selected_diagonal(unscaled_covariance(model), augmented_indices)
     posterior_se = standard_errors(inverse_diagonal, solver)
 
     information = np.asarray(support.information, dtype=np.float64)
     credibility = information / (information + solver_lambda)
+    if not collapsed:
+        warn_overstated_spread(model, group.name, [component], credibility)
     credibility_violation = bool(
         np.any(credibility < -1.0e-10) or np.any(credibility > 1.0 + 1.0e-10)
     )

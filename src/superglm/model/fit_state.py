@@ -343,6 +343,8 @@ class ModelConfig:
             "_fit_revision": 0,
             "_fit_state": None,
             "_free_levels_model": None,
+            # Marker absent on older saved models (checked by retired_state.release_single_scale_errors).
+            "_two_scale_errors": True,
             "_selection_penalty_fitted": None,
             "_distribution_fitted": None,
             "_resolved_penalty": None,
