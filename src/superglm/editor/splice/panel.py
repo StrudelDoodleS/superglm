@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from superglm._frame import as_eager_frame
+from superglm.distributional.predictor import on_fitted_axis
 from superglm.distributional.terms import _fitted_level_specs
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import _native_levels
@@ -125,7 +126,8 @@ def _numeric_sweep(view: SpliceModelView, column: str) -> dict[str, Any]:
     ]
     if readers:
         return _value_sweep(view, column, readers)
-    values = np.asarray(_counted_values(view, column), dtype=np.float64)
+    terms = _every_piece_terms(view._reading.models).compiled_predictors
+    values = on_fitted_axis(terms, column, _counted_values(view, column))
     low, high = float(np.nanmin(values)), float(np.nanmax(values))
     rows = np.linspace(low, high, N_ROWS).tolist()
     columns = np.linspace(low, high, N_COLUMNS).tolist()

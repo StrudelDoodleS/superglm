@@ -35,9 +35,9 @@ def blanked(rows, *columns):
     return rows.assign(**empty)
 
 
-def fitted(engine, terms, X, y, weight):
+def fitted(engine, terms, X, y, weight, fit="fit"):
     if engine == "glm":
-        return model(*terms).fit(X, y, sample_weight=weight)
+        return getattr(model(*terms), fit)(X, y, sample_weight=weight)
     family = NegativeBinomialLS()
     built = sg.SuperLSS(family, family.mean(*terms), family.theta(terms[0]))
     return built.fit_reml(X, y, weight, max_reml_iter=3)
@@ -166,16 +166,19 @@ def test_a_reference_is_blank_only_where_every_term_of_its_column_takes_blanks(e
         fit.predict_link(quotes, reference=quotes.assign(age=np.nan, power=np.nan))
 
 
-@in_turn("engine, column", ENGINES, ["band", "region"])
+@in_turn("engine, column", ENGINES, ["band", "region", "age"])
 def test_a_blank_that_no_term_takes_is_refused_in_the_words_of_predict(engine, column):
-    """Opted-out label terms raise identical refusals in ``predict``, ``predict_link``, and ``mean_interval``.
+    """Opted-out terms raise identical refusals in ``predict``, ``predict_link``, and ``mean_interval``.
 
-    Users see one consistent blank-column error regardless of which prediction method they call.
+    Users see one consistent blank-column error regardless of which prediction method they call,
+    including when a main curve opts in on ``age`` beside a ``FactorSmooth`` that does not.
     """
     X, y, rows = book()
-    seen = X[["band", "region"]].notna().all(axis=1).to_numpy()
+    seen = X[["age", "band", "region"]].notna().all(axis=1).to_numpy()
     weight = np.ceil(rows["sample_weight"])[seen]
-    fit = fitted(engine, [band("band"), sg.cat("region")], X[seen], y[seen], weight)
+    smooth = sg.interaction(sg.FactorSmooth("age", group="region", k=5, basis="sz"))
+    terms = [band("band"), cubic("age", missing="average"), smooth]
+    fit = fitted(engine, terms, X[seen], y[seen], weight, "fit_reml")
     quotes = X[seen][:5]
     quotes = quotes.assign(**{column: [None, None, *quotes[column][2:]]})
     said = set()

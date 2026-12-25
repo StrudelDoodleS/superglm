@@ -1,6 +1,6 @@
 # Rate policies with a blank value
 
-By default, `superglm` refuses any blank value (`NaN`, `None`, pandas `NA`, or Polars `null`) in a rating column at fit and prediction time. In a plain factor that has not opted in, literal `"(missing)"` is an ordinary level; once a factor or ordered term opts in, literal `"(missing)"` counts as blank too. Opt in on a term with `missing="level"` for a number of its own, or `missing="average"` to read the term's average.
+By default, `superglm` refuses any blank value (`NaN`, `NaT`, `None`, pandas `NA`, or Polars `null`) in a rating column at fit and prediction time. In a plain factor that has not opted in, literal `"(missing)"` is an ordinary level; once a factor or ordered term opts in, literal `"(missing)"` counts as blank too. Opt in on a term with `missing="level"` for a number of its own, or `missing="average"` to read the term's average.
 
 The examples below use the public French motor book `freMTPL2` (678,007 policies, 26,383 claims recounted from `freMTPL2sev`):
 
@@ -141,7 +141,9 @@ When the blank rows' whole confidence interval lies below every value the term g
 
 **Numeric codes:** a code such as `999` is read as a value until you replace it with `np.nan` in training and new rows. When an opted-in term sees no blank row with positive weight during fitting, `summary()` notes `no row was blank with positive weight at fit time (codes such as 999 are read as values); blank rows read the term's average.` Nothing is noted if `999` sits beside real `NaN` values, or if the term did not opt in.
 
-**Text spellings in a factor:** group text spellings under `(missing)` with `sg.collapse_levels(df["Region"], groups={"(missing)": ["", "N/A"]})` where `df["Region"]` holds both spellings, and pass the result as `grouping=` alongside `missing=`. List only spellings present in the column, because any absent spelling raises an error. Convert date columns to numbers before fitting, as date columns otherwise depend on timestamp units.
+**Text spellings in a factor:** group text spellings under `(missing)` with `sg.collapse_levels(df["Region"], groups={"(missing)": ["", "N/A"]})` where `df["Region"]` holds both spellings, and pass the result as `grouping=` alongside `missing=`. List only spellings present in the column, because any absent spelling raises an error.
+
+**Dates:** a date column under a numeric term (`Spline`, `s()`, `Numeric`, `Polynomial`, `Piecewise`, or `FactorSmooth`) is read in seconds since 1970-01-01, regardless of its storage unit. `NaT` and `None` are treated as blanks just like `NaN`: without `missing=`, fitting and prediction refuse them by column name with the blank row count; pass `missing="level"` or `missing="average"` on the term (or fill the blanks) to handle them, except on `FactorSmooth`, which refuses blanks. See [Date columns](specify-features.md#date-columns).
 
 **Unseen blanks:** when `missing="level"` has neither a fitted nor a held level, predictions of every kind warn once and read the term's average: `Blank values in 'VehAge' (1 row): the fit had no level for them, so they read the term's average.` That covers `predict()`, `predict_link()`, `mean_interval()`, `term_contributions()`, and `SuperLSS` distribution predictions, `scores()` and `compare()`. Reports by segment (`actual_expected_table`, `SuperLSS.actual_expected` and `residuals`) do not warn.
 

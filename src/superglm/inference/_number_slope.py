@@ -23,7 +23,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     _categorical_build_labels,
 )
-from superglm.features.missing import off_every_level, valued, without_level
+from superglm.features.missing import numbers_of, off_every_level, valued, without_level
 from superglm.features.ordered_categorical import resolve_interaction_parent
 from superglm.inference._term_covariance import Determinacy, withhold_undetermined
 from superglm.inference._term_types import _safe_exp
@@ -48,7 +48,7 @@ def keep_averages(X: Any, specs: Mapping, interaction_specs: Mapping, weight: ND
     slopes = [ispec for ispec in interaction_specs.values() if isinstance(ispec, SplineNumeric)]
     for number in {slope.feat2_name for slope in slopes}:
         own = [slope for slope in slopes if slope.feat2_name == number]
-        z = X.column_array(number, dtype=np.float64)
+        z = numbers_of(specs[number], X.column_array(number))
         there = valued(specs[number], z)
         z, its = z[there], weight[there]
         columns: dict[Hashable, NDArray] = {}

@@ -1,4 +1,6 @@
-"""SuperLSS rejects non-finite or missing numeric covariates with a column-naming ValueError."""
+"""Non-finite values, unhandled blanks, and non-numeric text in numeric columns raise ``ValueError`` naming the column in ``SuperLSS`` and ``SuperGLM``."""
+
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -121,13 +123,23 @@ def test_a_term_drawn_over_an_infinite_range_is_refused_by_name(fitted):
         fitted.term_inference("mean", "x", X_train=_with(np.inf))
 
 
-@pytest.mark.parametrize("word", ["inf", "nan"])
-def test_a_text_is_read_as_the_number_it_spells(fitted, word):
-    """String-encoded 'inf' and 'nan' are refused by column name, while finite numeric strings score normally."""
-    texts = _with(word)  # np.where casts the column to strings.
-    with pytest.raises(ValueError, match=REFUSED):
-        fitted.predict(texts)
-    np.testing.assert_array_equal(fitted.predict(texts[3:]), fitted.predict(X[3:]))
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+@pytest.mark.parametrize("terms", TERMS.values(), ids=TERMS)
+def test_a_text_is_read_as_the_number_it_spells(terms, engine):
+    """Numeric strings predict as the finite numbers they spell; ``"inf"``, ``"nan"``, and non-numeric text raise ``ValueError`` naming the column at fit and prediction."""
+
+    def declared():
+        if engine == "lss":
+            return _model(*terms())
+        return sg.SuperGLM(family="gamma", selection_penalty=0.0, terms=terms())
+
+    fit = declared().fit_reml(X, Y)
+    for word in ("inf", "nan", "unknown", ""):
+        texts = _with(word)  # np.where casts the column to strings.
+        for read in (partial(declared().fit_reml, y=Y), fit.predict, fit.predict_link):
+            with pytest.raises(ValueError, match="X column 'x' must contain only"):
+                read(texts)
+    np.testing.assert_array_equal(fit.predict(texts[3:]), fit.predict(X[3:]))
 
 
 def test_a_reader_in_chunks_checks_a_column_once(fitted, monkeypatch):

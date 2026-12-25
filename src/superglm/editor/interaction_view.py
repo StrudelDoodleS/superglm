@@ -41,6 +41,7 @@ from superglm.features.factor_smooth import (
     population_curve_terms,
 )
 from superglm.features.interaction import SplineCategorical, SplineNumeric
+from superglm.features.missing import numbers_of
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.features.points import points_of
 from superglm.model.fit_state import FittedStateRevision
@@ -203,14 +204,16 @@ def _axis(session: Any, key: str, column: str) -> Axis | None:
         # A standalone factor smooth keeps its fitted range even after releasing the rows.
         grid = np.linspace(spline._lo, spline._hi, _GRID)
         return Axis(grid, grid, None, np.ones(_GRID))
-    read = _column(session, column)
+    read = _column(session, key, column)
     return None if read is None else Axis(read[0], read[0], None, read[1])
 
 
-def _column(session: Any, column: str) -> tuple[NDArray, NDArray, NDArray] | None:
-    """An input no term grids, read from the session's rows once (the session keeps it): an even
-    grid over its range, the rows' weight at each point, and the weighted quantiles at
-    ``SLICES`` drawn from the column's actual values. Returns ``None`` without rows."""
+def _column(session: Any, key: str, column: str) -> tuple[NDArray, NDArray, NDArray] | None:
+    """Cache and return an even grid, histogram weights, and ``SLICES`` quantiles for ``column``.
+
+    Used for interaction inputs with no main-effect grid; converts date columns using the
+    main-effect spec on ``column`` or else interaction ``key``. Returns ``None`` without rows.
+    """
     grids = session._interaction_grids
     if column not in grids:
         train = session._evaluation_data.get("train")
@@ -228,7 +231,10 @@ def _column(session: Any, column: str) -> tuple[NDArray, NDArray, NDArray] | Non
         if X is not None:
             frame = as_eager_frame(X)
             if column in frame.columns:
-                values = np.asarray(frame.column_array(column), dtype=np.float64)
+                model = session.model
+                spec = model._specs.get(_term_key(model, key, column))
+                spec = model._interaction_specs[key] if spec is None else spec
+                values = numbers_of(spec, frame.column_array(column))
                 grid = np.linspace(values.min(), values.max(), _GRID)
                 share = np.histogram(values, grid_edges(grid), weights=weights)[0]
                 mass = np.ones(len(values)) if weights is None else weights
@@ -255,7 +261,7 @@ def _bands(session: Any, key: str, column: str) -> Bands | None:
         first = len(axis.levels) == 2 or getattr(spec, "_term_kind", None) == "ordered"
         return Bands(axis.levels, axis.values, 0 if first else _base_index(spec, axis.values) or 0)
     slope = isinstance(session.model._interaction_specs[key], SplineNumeric)
-    if slope and (read := _column(session, column)) is not None:
+    if slope and (read := _column(session, key, column)) is not None:
         at = read[2]  # Slice at observed numeric values (e.g. actual years), not grid nodes.
     else:
         share = np.cumsum(axis.weights) / np.sum(axis.weights)

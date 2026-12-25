@@ -11,9 +11,11 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._link_display import transform_for_link
+from superglm._row_arrays import holds_dates
 from superglm.features.categorical import Categorical
 from superglm.features.factor_smooth import population_curve_shift
 from superglm.features.grouping import native_by_text
+from superglm.features.missing import numbers_of
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
@@ -103,6 +105,14 @@ def _shared_continuous_domain(
     """Build a shared continuous x-grid from the passed comparison data."""
     values = X.column_array(term, dtype=np.float64)
     return {"x": np.linspace(*value_range(values), n_points)}
+
+
+def _points_on(spec: Any, X: EagerFrame, term: str, x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return ``x``, or an equal-length grid over ``X[term]`` on ``spec``'s own date axis when ``term`` holds dates."""
+    values = X.column_array(term)
+    if not holds_dates(values):
+        return x
+    return np.linspace(*value_range(numbers_of(spec, values)), len(x))
 
 
 def _model_level_order(spec) -> list[str]:
@@ -284,22 +294,16 @@ def _build_term_comparison_data(
         if family == "continuous":
             domain = _shared_continuous_domain(domain_frame, term, n_points)
             x = np.asarray(domain["x"], dtype=np.float64)
-            series = {
-                label: {
-                    "link": np.asarray(
-                        model._specs[term].score(x, _feature_beta(model, term)), dtype=np.float64
-                    )
-                    + population_curve_shift(
-                        term,
-                        model._specs[term],
-                        x,
-                        model._interaction_specs,
-                        model._groups,
-                        np.asarray(model.result.beta),
-                    ),
-                }
-                for label, model in normalized_models.items()
-            }
+            series = {}
+            for label, model in normalized_models.items():
+                spec = model._specs[term]
+                at = _points_on(spec, domain_frame, term, x)
+                link = np.asarray(spec.score(at, _feature_beta(model, term)), dtype=np.float64)
+                beta = np.asarray(model.result.beta)
+                shift = population_curve_shift(
+                    term, spec, at, model._interaction_specs, model._groups, beta
+                )
+                series[label] = {"link": link + shift}
         else:
             domain = _shared_level_domain(normalized_models, domain_frame, term)
             levels = _native_level_values(domain_frame, term, domain["levels"])

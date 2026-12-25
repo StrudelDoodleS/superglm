@@ -52,7 +52,7 @@ from superglm._warn import quiet_warnings
 from superglm.features._spline_ranges import SHAPE_NAMES, PolynomialRange, RangeError
 from superglm.features.constraint import declared_rules, read_rules, rules_data
 from superglm.features.grouping import native_by_text
-from superglm.features.missing import LEVEL, takes_blanks
+from superglm.features.missing import LEVEL, numbers_at_fit, takes_blanks
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
 from superglm.features.points import with_point
 from superglm.features.rebuild import (
@@ -931,7 +931,7 @@ def _rebuilt_spline(model, name: str, spec, entry: FeatureStructure, column):
     if column is None or not ranges:
         return placed_at(boundary)
     try:
-        x = np.asarray(column, dtype=np.float64).ravel()
+        x = numbers_at_fit(spec, column)
     except (TypeError, ValueError):
         return placed_at(boundary)  # not a numeric column: the fit says so
     x = x[np.isfinite(x)]

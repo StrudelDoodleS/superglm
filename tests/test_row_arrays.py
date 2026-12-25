@@ -7,10 +7,11 @@ import tracemalloc
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from superglm import _row_arrays
-from superglm._row_arrays import frozen, row_array, row_blocks, row_take
+from superglm._row_arrays import as_numbers, frozen, row_array, row_blocks, row_take
 
 HUGE = 1 << 30  # bytes of address space, never written: past any memory the tests gave back
 
@@ -58,6 +59,20 @@ def test_row_take_is_a_gather():
     taken = row_take(values, index)
     np.testing.assert_array_equal(taken, values[index])
     assert taken.dtype == values.dtype
+
+
+@pytest.mark.parametrize("held", ["datetime64[ms]", "datetime64[us]", "datetime64[ns]", object])
+def test_an_instant_is_the_same_second_whatever_holds_it(held):
+    """Dates and durations convert to the same float64 seconds across NumPy units and object arrays, including pre-1970 and sub-second values; blanks become ``NaN`` and time zones raise ``TypeError`` (reference: ``datetime.timestamp``)."""
+    at = pd.DatetimeIndex(["1953-07-01 12:00:00.250", "1970-01-01", None, "2024-02-29 23:59:59.75"])
+    seconds = [np.nan if day is pd.NaT else day.timestamp() for day in at]
+    dates = np.asarray(at.astype(held))
+    np.testing.assert_array_equal(as_numbers(dates), seconds)
+    lengths = at.to_numpy() - np.datetime64("1970-01-01")
+    lengths = pd.Index(lengths).astype(held) if held is object else lengths.astype(f"m8{held[10:]}")
+    np.testing.assert_array_equal(as_numbers(lengths), seconds)
+    with pytest.raises(TypeError, match="time zone"):
+        as_numbers(at.tz_localize("UTC").astype(object))
 
 
 def test_a_result_takes_a_frozen_array_and_copies_any_other():

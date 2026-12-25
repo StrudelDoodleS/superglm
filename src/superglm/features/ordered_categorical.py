@@ -23,7 +23,7 @@ import pandas as pd
 import scipy.sparse as sp
 from numpy.typing import ArrayLike, NDArray
 
-from superglm._row_arrays import as_numbers
+from superglm._row_arrays import holds_dates
 from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_config import (
     PERIODIC_N_KNOTS,
@@ -50,8 +50,10 @@ from superglm.features.missing import (
     covering_blanks,
     has_level,
     labelled,
+    numbers_of,
     option_text,
     own_columns,
+    reads_numbers,
     set_option,
     shares,
     takes_blanks,
@@ -2120,9 +2122,9 @@ def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:
     if not isinstance(spec, OrderedCategorical):
         if takes_blanks(spec) and spec._term_kind == "categorical":
             x = labelled(spec, x)
-        elif takes_blanks(spec):
-            x = as_numbers(x).ravel()
-            if spec._term_kind == "numeric":
+        elif takes_blanks(spec) or (reads_numbers(spec) and holds_dates(np.asarray(x))):
+            x = numbers_of(spec, x)
+            if takes_blanks(spec) and spec._term_kind == "numeric":
                 x = np.where(np.isnan(x), spec._blank.row[0], x)
         return spec, on_axis(spec, x)
     if spec.has_specials:
@@ -2164,5 +2166,5 @@ def resolve_interaction_parent_of(ispec: Any, spec: Any, x: NDArray) -> tuple[An
     if isinstance(ispec, FactorSmooth):
         return spec, x
     if isinstance(ispec, SplineNumeric) and takes_blanks(spec) and spec._term_kind == "numeric":
-        return spec, as_numbers(x).ravel()
+        return spec, numbers_of(spec, x)
     return resolve_interaction_parent(spec, x)

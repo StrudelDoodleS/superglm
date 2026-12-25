@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from itertools import compress
@@ -29,7 +29,12 @@ from superglm.features.interaction import (
     SplineNumeric,
     TensorInteraction,
 )
-from superglm.features.missing import naming_blanks, reads_average, takes_blanks
+from superglm.features.missing import (
+    check_numbers,
+    naming_blanks,
+    reads_average,
+    takes_blanks,
+)
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -547,47 +552,13 @@ ROW_INDEPENDENT_TERMS = (
 )
 
 
-def check_numbers(
-    frame: EagerFrame, predictors: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]
-) -> None:
-    """Raise ``ValueError`` if any column read as numeric by a built-in term has non-finite values.
-
-    Uses ``SuperGLM``'s column validator (``validate_x_columns``) so the error
-    names the offending column before a spline or curve could clamp an infinite
-    value to its boundary. ``predictors`` yields ``(features, interactions)``
-    pairs; label-based terms and user-defined term classes validate their own
-    columns. ``NaN`` passes when the column's first reader opts in; any other
-    reader that does not opts out when scored.
-    """
-    terms: dict[str, Any] = {}
-    for features, interactions in predictors:
-        read = [(name, s) for name, s in features.items() if type(s) in ROW_INDEPENDENT_TERMS]
-        read += [
-            (spec.variable, spec)
-            for spec in interactions.values()
-            if type(spec) is FactorSmooth
-            and not isinstance(features.get(spec.variable), OrderedCategorical)
-        ]
-        for name, spec in read:
-            terms.setdefault(name, spec)
-    for name, spec in terms.items():
-        if name in frame._finite_columns:
-            continue
-        values = frame.column_array(name)
-        if values.dtype.kind not in "biuf" or not np.isfinite(values).all():
-            # Lazy import so scoring numeric-dtype finite rows does not import ``superglm.model``.
-            from superglm.model.input_validation import validate_x_columns
-
-            validate_x_columns(frame, [name], terms={name: spec}, numbers=True)
-        frame._finite_columns.add(name)
-
-
 def require_columns(frame: EagerFrame, predictors: Sequence[CompiledPredictor]) -> tuple[str, ...]:
     """Return required column names after checking that none is missing and numeric columns are finite."""
     names = _required_columns(predictors)
     frame.require_columns(names)
-    with naming_blanks(frame, designs_of(predictors)):
-        check_numbers(frame, ((p.compiled.specs, p.compiled.interaction_specs) for p in predictors))
+    designs = designs_of(predictors)
+    with naming_blanks(frame, designs):
+        check_numbers(frame, designs)
     return names
 
 

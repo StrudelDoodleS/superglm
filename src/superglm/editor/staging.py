@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._frame import as_eager_frame
 from superglm.editor._types import (
     EditableTerm,
     EditRecord,
@@ -60,6 +61,7 @@ from superglm.features._spline_ranges import (
     UndeterminedRangeError,
     UndeterminedStretchError,
 )
+from superglm.features.missing import unrecorded_dates
 from superglm.features.ordered_categorical import GroupNamedAsSpecialError
 from superglm.model_code import term_block
 from superglm.offset_input import OFFSET, offset_frame
@@ -274,6 +276,7 @@ def stage_structural(
             raise
         raise EditorValueError(sentence) from exc
     require_group_kept(term, replacement)
+    _keep_unit(session.model, term, replacement, X_ref)
     metadata["python"] = term_block(column_of(session.model, term), replacement)
     _require_fits(session, operation, term, replacement, metadata, X_ref, weights)
     step = PendingStep(
@@ -646,6 +649,15 @@ def _carry_edits(
     label = f"Hand edits carried over: {', '.join(carried)}"
     session._timeline.push_step(StructuralStep(refitted, "carry_edits", None, label))
     session._advance_model_revision()
+
+
+def _keep_unit(model, term: str, draft, X) -> None:
+    """Preserve the training rows' raw date unit on ``draft`` when ``term`` has no recorded date unit."""
+    if X is None:
+        return
+    shown = {column_of(model, term): model._specs[term]}
+    for _, _, unit in unrecorded_dates(as_eager_frame(X), [(shown, ())]):
+        draft._dates_in = unit
 
 
 def _require_fits(session, operation, term, replacement, metadata, X, sample_weight) -> None:

@@ -25,6 +25,7 @@ from superglm.features.missing import (
     LEVEL,
     NUMBER_KINDS,
     labelled,
+    numbers_of,
     paired,
     reads_average,
     require_value,
@@ -786,7 +787,7 @@ def _scale_of(model, number: str, frame: EagerFrame, sample_weight: NDArray | No
     from superglm.diagnostics.discretize import _validated_discretization_weights
 
     _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
-    z = frame.column_array(number, dtype=np.float64)
+    z = numbers_of(model._specs[number], frame.column_array(number))
     rows = valued(model._specs[number], z)
     require_value(number, geometry_weight[rows])
     return number_scale(z[rows], geometry_weight[rows])
@@ -1892,7 +1893,8 @@ def _spline_categorical_block(
                 "are read from the training frame; pass frame=."
             )
         _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
-        x = on_table(model._specs.get(axis), frame.column_array(parent1, dtype=np.float64))
+        parent = model._specs.get(axis)
+        x = on_table(parent, numbers_of(parent or ispec, frame.column_array(parent1)))
         rows = paired(ispec, x)
         x = x[rows]
         edges, log_deviation = spline_categorical_bins(
@@ -2659,7 +2661,7 @@ def build_rating_table_payload(
             # ``centering="mean"`` the shift is that call's grid mean; a
             # constant computed here, on a differently sized grid, would be
             # the wrong constant for the curve the block emits.
-            values = on_table(spec, frame.column_array(name, dtype=np.float64))
+            values = on_table(spec, numbers_of(spec, frame.column_array(name)))
             rows = valued(spec, values)
             main_effects.append(
                 _continuous_ppform_block(model, name, centering, export_weights[rows], values[rows])

@@ -36,6 +36,7 @@ import pandas as pd
 
 from superglm._frame import as_eager_frame
 from superglm.distributional.prediction_design import _required_columns
+from superglm.distributional.predictor import on_fitted_axis
 from superglm.distributional.terms import _held_as_number
 from superglm.editor.errors import EditorValueError
 from superglm.editor.evaluation import default_metrics_dataset
@@ -59,7 +60,6 @@ from superglm.editor.splice.view import (
     global_key,
     splice_key,
 )
-from superglm.features.numeric import _numeric_values
 
 NOT_SPLICE = "This view reads a splice session."
 NOT_DRAWN = (
@@ -260,7 +260,8 @@ def _describe(
     head = {"column": column, "terms": terms}
     values = frame.column_array(column)
     if frame.column_kind(column) == "numeric" or _held_as_number(fitted, frame, column):
-        numbers = _numeric_values(values[~pd.isna(values)])
+        present = values[~pd.isna(values)]
+        numbers = on_fitted_axis(fitted.compiled_predictors, column, present)
         return (
             {
                 **head,
@@ -574,8 +575,11 @@ def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
         raise EditorValueError(f"Row {index} has a missing value or no count; choose another row.")
     elif (met := unread(models, frame.take_rows(np.array([index])))).rows.any():
         raise EditorValueError(_not_read(met))
+    terms, at = fitted.compiled_predictors, slice(index, index + 1)
     values = {
-        column: float(array[index]) if numeric[column] else str(array[index])
+        column: float(on_fitted_axis(terms, column, array[at])[0])
+        if numeric[column]
+        else str(array[index])
         for column, array in arrays.items()
     }
     return {"values": values, "index": index}

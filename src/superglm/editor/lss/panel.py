@@ -54,6 +54,7 @@ from superglm.distributional.families import (
 )
 from superglm.distributional.families.tweedie import BoundedPowerLink
 from superglm.distributional.family import AtomFamily, ParameterSpec
+from superglm.distributional.predictor import on_fitted_axis
 from superglm.editor._types import EditableTerm
 from superglm.editor.display import (
     DisplayTransform,
@@ -343,7 +344,8 @@ def _kind(terms: list[EditableTerm]) -> str | None:
 
 
 def _numeric_sweep(view: LSSModelView, column: str) -> dict[str, Any]:
-    values = np.asarray(as_eager_frame(view.X_train).column_array(column), dtype=np.float64)
+    values = as_eager_frame(view.X_train).column_array(column)
+    values = on_fitted_axis(view._fitted.compiled_predictors, column, values)
     low, high = float(np.nanmin(values)), float(np.nanmax(values))
     rows = np.linspace(low, high, N_ROWS).tolist()
     columns = np.linspace(low, high, N_COLUMNS).tolist()

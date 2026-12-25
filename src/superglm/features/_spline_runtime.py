@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 from scipy.interpolate import BSpline as BSpl
 
 from superglm._group_matrix._group_matrix_bins import discretize_column
-from superglm._row_arrays import as_numbers
+from superglm._row_arrays import as_numbers, holds_dates
 from superglm.features import _basis_kernels, _spline_knots
 from superglm.features._spline_ranges import (
     NARROWEST_GAP,
@@ -80,7 +80,7 @@ def on_axis(spec: Any, x: NDArray) -> NDArray:
     if getattr(spec, "period", None) is None:
         return x
     lo, hi = circle(spec)
-    x = _as_numbers(np.asarray(x)).ravel()
+    x = numbers_of(spec, x)
     return np.where(x == lo, hi, x) if spec.extrapolation == "error" else turned(x, lo, hi)
 
 
@@ -97,9 +97,9 @@ def on_table(spec: Any, x: NDArray) -> NDArray:
     return np.where(read == hi, lo, read) if np.any(given == lo) and hi not in given else read
 
 
-def _as_numbers(x: NDArray) -> NDArray:
+def closed_numbers(x: NDArray) -> NDArray:
     """Convert a closed term's column to float64, or raise with the numeric conversion to use."""
-    if x.dtype.kind not in "mM":
+    if not holds_dates(x):
         try:
             return as_numbers(x)
         except (TypeError, ValueError):
@@ -159,7 +159,7 @@ def read_elsewhere(spec: Any, x: NDArray, read: NDArray, of: str = "rows") -> st
 
 def prepare_eval_points(spec: Any, x: NDArray) -> tuple[NDArray, bool]:
     """Apply the configured extrapolation policy for basis evaluation."""
-    x = np.asarray(on_axis(spec, x), dtype=np.float64).ravel()
+    x = numbers_of(spec, on_axis(spec, x))
     if spec.extrapolation == "clip":
         return np.clip(x, spec._lo, spec._hi), False
     if spec.extrapolation == "extend":
@@ -196,7 +196,7 @@ def basis_matrix(spec: Any, x: NDArray):
 
 def raw_basis_matrix(spec: Any, x: NDArray) -> NDArray:
     """Evaluate the raw (pre-projection) basis at points clipped to training range."""
-    x = np.asarray(on_axis(spec, x), dtype=np.float64).ravel()
+    x = numbers_of(spec, on_axis(spec, x))
     x_clip = np.clip(x, spec._lo, spec._hi)
     return _bspline_design(spec, x_clip, extrapolate=False).toarray()
 

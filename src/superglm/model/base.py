@@ -30,7 +30,7 @@ from superglm.dm_builder import (
 from superglm.features._change_point_rows import check_combinations
 from superglm.features._spline_config import refuse_rules_off_circle, warn_open_factor_smooths
 from superglm.features.interaction import declared_group_names
-from superglm.features.missing import has_level, naming_blanks, warn_blanks
+from superglm.features.missing import check_numbers, has_level, naming_blanks, warn_blanks
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.features.points import support, to_find
 from superglm.group_matrix import DesignMatrix
@@ -493,6 +493,7 @@ def _predict_eta(
     designs = [(terms, [term["spec"] for term in plan["interactions"]])]
     with naming_blanks(frame, designs):
         validate_x_columns(frame, required_columns, terms)
+        check_numbers(frame, designs)
         offset = validate_prediction_offset(offset, len(frame), frame=frame)
         eta = _scored_eta(model, frame, plan, offset, random_effects, fitted, warn)
     if warn:

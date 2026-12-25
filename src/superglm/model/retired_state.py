@@ -171,6 +171,27 @@ def release_uncounted_summaries(model) -> None:
         model.__dict__["_summary_cache"] = None
 
 
+def mark_saved_dates(model) -> None:
+    """Infer date units from the retained training frame on ``SuperGLM`` models saved by 0.45.0 or earlier.
+
+    Fits saved before terms recorded ``_dates_in`` read date columns as raw counts in the
+    column's own unit. When ``_fit_X_ref`` is present, both fitted and declared numeric terms
+    are marked with that unit on load; without a retained frame, terms remain unmarked and
+    prediction warns (see ``features.missing._said_of_dates``).
+    """
+    from superglm._frame import as_eager_frame
+    from superglm.features.missing import unrecorded_dates
+
+    X, config = model.__dict__.get("_fit_X_ref"), model.__dict__.get("_config")
+    if X is None or config is None:
+        return
+    fitted = (model._specs, model._interaction_specs.values())
+    declared = dict(config.feature_templates), dict(config.interaction_templates).values()
+    row = as_eager_frame(as_eager_frame(X).take_rows(np.arange(1)))
+    for _, spec, unit in unrecorded_dates(row, [fitted, declared]):
+        spec._dates_in = unit
+
+
 def count_saved_held_levels(model) -> None:
     """Count claim-free held levels on saved REML fits whose ``effective_df`` omitted them.
 

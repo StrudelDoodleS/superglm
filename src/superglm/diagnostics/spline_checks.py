@@ -99,7 +99,13 @@ def spline_redundancy(
     geometry summarized here. ``offset`` is the rows' offset, which a smooth of
     the model's own offset (``offset_smooth``) reads.
     """
-    from superglm.features.missing import curve_alone, require_value, valued, without_level
+    from superglm.features.missing import (
+        curve_alone,
+        numbers_of,
+        require_value,
+        valued,
+        without_level,
+    )
     from superglm.features.spline import _SplineBase
     from superglm.offset_input import offset_frame
 
@@ -116,7 +122,7 @@ def spline_redundancy(
         if not isinstance(spec, _SplineBase):
             continue
 
-        x_col = on_axis(spec, frame.column_array(name, dtype=np.float64))
+        x_col = on_axis(spec, numbers_of(spec, frame.column_array(name)))
         # Evaluate knot support on non-blank rows only; blanks lie near no knot.
         rows = valued(spec, x_col)
         x_col, geometry_weight = x_col[rows], row_weight[rows]

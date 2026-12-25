@@ -126,7 +126,7 @@ def lss_editable_terms(
             # Shown against its column's training centre; a Refit's carry puts this back.
             term.metadata["anchor_log_effect"] = view.reference_log_effect(key)
         term.weights = term_weights_from_data(
-            train.X, train.sample_weight, view.column_of(key), term
+            train.X, train.sample_weight, view.column_of(key), term, view._specs[key]
         )
         term.metadata["shape_support"] = shape_support(
             view, key, term.x, train.X, train.sample_weight

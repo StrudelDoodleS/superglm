@@ -23,7 +23,7 @@ from superglm.distributional.weights import ResolvedLikelihoodWeights
 from superglm.features._spline_config import clear_shape_rules, set_shape_rules
 from superglm.features.constraint import ConstraintRules, RuledTerm, rules_of
 from superglm.features.factor_smooth import FactorSmooth
-from superglm.features.missing import BLOCK
+from superglm.features.missing import BLOCK, number_readers, numbers_of
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
 from superglm.features.random_effect import validate_declared_nesting
@@ -484,6 +484,12 @@ def designs_of(compiled: Sequence[Any]) -> list[tuple[Any, ...]]:
         + ((p.name,) if isinstance(p, CompiledPredictor) else ())
         for p in compiled
     ]
+
+
+def on_fitted_axis(compiled: Sequence[Any], column: Any, values: Any) -> NDArray[np.float64]:
+    """Return ``values`` as float64, reading dates on the axis of the first numeric term in ``compiled`` on ``column``."""
+    readers = (spec for name, spec in number_readers(designs_of(compiled)) if name == column)
+    return numbers_of(next(readers, None), values)
 
 
 @dataclass(frozen=True)

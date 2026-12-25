@@ -44,6 +44,13 @@ def _select_pandas_columns(
     return frame.iloc[:, positions]
 
 
+def _holds_plain_dates(dtype: Any) -> bool:
+    """Return whether a Polars dtype holds timezone-naive dates or durations."""
+    return isinstance(dtype, nw.Date | nw.Duration) or (
+        isinstance(dtype, nw.Datetime) and dtype.time_zone is None
+    )
+
+
 @dataclass
 class EagerFrame:
     """One operation-local view of a supported native eager dataframe."""
@@ -61,7 +68,7 @@ class EagerFrame:
     _row_factors: dict[tuple[int, Any], tuple[Any, NDArray]] = field(
         default_factory=dict, repr=False
     )
-    # Columns already verified by ``prediction_design.check_numbers`` (checked once across chunks),
+    # Columns already verified by ``features.missing.check_numbers`` (checked once across chunks),
     # keyed by ``(name, blanks_allowed)``.
     _finite_columns: set[object] = field(default_factory=set, init=False, repr=False)
     _schema: Mapping[str, Any] | None = field(default=None, init=False, repr=False)
@@ -167,14 +174,20 @@ class EagerFrame:
         column = cast(Any, self.native).get_column(cast(str, name))
         return np.asarray(column.to_numpy())
 
+    def refuse_unsupported(self, name: object, *, dates: bool = False) -> None:
+        """Raise ``ValueError`` for a Polars column outside numeric, boolean, and label dtypes; ``dates=True`` also allows timezone-naive dates and durations."""
+        if self.backend != "polars" or self.column_kind(name) != "unsupported":
+            return
+        if not (dates and _holds_plain_dates(self._polars_schema[cast(str, name)])):
+            raise ValueError(
+                f"X column {name!r} has unsupported dtype {self.column_dtype(name)!r}; "
+                "convert it to numeric, boolean, string, categorical, or enum data"
+            )
+
     def column_array(self, name: object, *, dtype=None) -> NDArray:
         """Return one logical column, extracting its native data at most once."""
         if name not in self._arrays:
-            if self.backend == "polars" and self.column_kind(name) == "unsupported":
-                raise ValueError(
-                    f"X column {name!r} has unsupported dtype {self.column_dtype(name)!r}; "
-                    "convert it to numeric, boolean, string, categorical, or enum data"
-                )
+            self.refuse_unsupported(name, dates=True)
             values = self._extract_column(name)
             if values.ndim != 1:
                 raise ValueError(
