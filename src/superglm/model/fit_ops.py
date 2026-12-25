@@ -2901,8 +2901,13 @@ def _maybe_release_fit_state(model) -> None:
     model._summary_cache = None
 
 
-def _maybe_estimate_nb_theta(model, X, y, sample_weight=None, offset=None) -> None:
-    """Resolve auto-theta negative-binomial fits before building the design matrix."""
+def _maybe_estimate_nb_theta(model, X, y, sample_weight=None, offset=None, *, final=True) -> None:
+    """Resolve auto-theta negative-binomial fits before building the design matrix.
+
+    With ``final=False``, this supplies a starting value for REML alternation:
+    search-bound and convergence warnings are recorded on ``_nb_profile_result``
+    without warning the caller yet.
+    """
     family = configured_family(model)
     if isinstance(family, NegativeBinomial) and family.theta == "auto":
         from superglm.profiling.nb import estimate_nb_theta
@@ -2910,7 +2915,9 @@ def _maybe_estimate_nb_theta(model, X, y, sample_weight=None, offset=None) -> No
         # The trial means share this workspace but precede the published fit's
         # design and weights. Leave its one scan for the outer fit.
         with initial_precision_advisory(model, enabled=False):
-            nb_result = estimate_nb_theta(model, X, y, sample_weight=sample_weight, offset=offset)
+            nb_result = estimate_nb_theta(
+                model, X, y, sample_weight=sample_weight, offset=offset, announce=final
+            )
         model.family = NegativeBinomial(theta=nb_result.theta_hat)
         model._nb_profile_result = nb_result
         logger.info(f"NB theta estimated: {nb_result.theta_hat:.4f}")
@@ -2959,6 +2966,26 @@ def _theta_moves(to: float, theta: float) -> bool:
     return not abs(to - theta) <= _NB_JOINT_RELATIVE_TOL * max(abs(theta), 1e-12)
 
 
+def _next_theta(theta: float, to: float, last: tuple[float, float] | None, bounds) -> float:
+    """Return the next theta for alternation: ``to`` (the score root at ``theta``) or a secant step.
+
+    ``last`` is the previous ``(theta, to)`` pair. Where a random effect and
+    theta explain the same dispersion, plain alternation converges linearly and
+    slowly. A secant step on ``1 / theta`` — where the Poisson limit is 0
+    (Lawless 1987) — jumps toward their fixed point within ``bounds``. It falls
+    back to ``to`` unless the two pairs close in (``moved * closed > 0``), and
+    stays within a factor of four of ``to`` against noisy near-equal pairs.
+    """
+    if last is None:
+        return to
+    (at, root), (at_last, root_last) = ((1.0 / a, 1.0 / b) for a, b in ((theta, to), last))
+    moved = at - at_last
+    closed = moved - (root - root_last)
+    meet = at + (root - at) * moved / closed if moved * closed > 0.0 else root
+    meet = min(max(meet, root / 4.0, 1.0 / bounds[1]), 4.0 * root, 1.0 / bounds[0])
+    return 1.0 / meet
+
+
 def _refine_nb_theta_to_reml_fixed_point(
     model,
     X,
@@ -2980,8 +3007,9 @@ def _refine_nb_theta_to_reml_fixed_point(
     model's configured smoothing, where lack of fit biases theta downward.
     This alternates a theta profile solve at the REML fitted mean with a
     warm-started ``fit_reml`` until theta is stationary: the alternating
-    scheme of Venables & Ripley (2002, ch. 7.4) with the penalized fit in
-    place of the GLM fit. On exit ``family.theta`` and ``_nb_profile_result``
+    scheme of Venables & Ripley (2002, ch. 7.4) with the penalised fit in
+    place of the GLM fit, using a secant step (``_next_theta``) from the
+    second refit. On exit, ``family.theta`` and ``_nb_profile_result``
     describe the installed final refit.
     """
 
@@ -2991,12 +3019,18 @@ def _refine_nb_theta_to_reml_fixed_point(
     from superglm.profiling.nb import (
         _THETA_DEFAULT_BOUNDS,
         NBThetaBoundWarning,
+        bound_meaning,
         nb_nll,
         solve_theta,
+        warn_unsettled,
     )
 
     nb_seed = getattr(model, "_nb_profile_result", None)
-    if nb_seed is None or getattr(model, "_reml_result", None) is None:
+    if nb_seed is None:
+        return debug_recorder
+    if getattr(model, "_reml_result", None) is None:
+        # No REML search ran, so the initial theta estimate is published as-is.
+        warn_unsettled(nb_seed)
         return debug_recorder
     family = configured_family(model)
     if not isinstance(family, NegativeBinomial):
@@ -3011,6 +3045,7 @@ def _refine_nb_theta_to_reml_fixed_point(
     weight_semantics = model_weight_semantics(model)
     rows = nb_seed.evaluations.to_dict("records")
     refits = 0
+    last: tuple[float, float] | None = None
     exhausted: list[str] = []
     joint_converged = False
     while True:
@@ -3035,7 +3070,9 @@ def _refine_nb_theta_to_reml_fixed_point(
             break
         # Round to the same six significant digits the calibration estimate
         # publishes so family.theta and theta_hat stay exactly equal.
-        theta = float(f"{solve.theta:.6g}")
+        pair = theta, solve.theta
+        theta = float(f"{_next_theta(*pair, last, _THETA_DEFAULT_BOUNDS):.6g}")
+        last = pair
         refits += 1
         model.family = NegativeBinomial(theta=theta)
         warm_lambdas = live_reml_lambdas(model)
@@ -3058,13 +3095,14 @@ def _refine_nb_theta_to_reml_fixed_point(
         )
         rows.append({"theta": theta, "nll": nll})
 
-    warned = list(nb_seed.warnings) + exhausted
+    # Discard the initial estimate's warnings: it is only a start, and ``solve`` judges this fit.
+    warned = list(exhausted)
     if solve.at_bound:
         side = "lower" if solve.at_lower else "upper"
         warned.append(
             f"NB2 theta re-estimated at the REML fit sits on the {side} "
-            "search bound; theta_hat is a constrained boundary value and the "
-            "profile result reports converged=False."
+            f"search bound: {bound_meaning(solve)}; theta_hat is a constrained boundary value "
+            "and the profile result reports converged=False."
         )
         warn_caller(warned[-1], NBThetaBoundWarning)
     # Converged only at a joint fixed point: theta stationary at a REML fit
@@ -3074,7 +3112,7 @@ def _refine_nb_theta_to_reml_fixed_point(
     refreshed = replace(
         nb_seed,
         theta_hat=theta,
-        converged=nb_seed.converged and joint_converged and not solve.at_bound and reml_converged,
+        converged=joint_converged and not solve.at_bound and reml_converged,
         evaluations=pd.DataFrame(rows, columns=["theta", "nll"]),
         warnings=warned,
         _bound_side=solve.side,
@@ -3986,7 +4024,7 @@ def _fit_reml_in_workspace(
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _validate_rule_fit_conflicts(model)
     _await_change_points(model, X, y, lambda first: _fit_reml_in_workspace(first, **given))
-    _maybe_estimate_nb_theta(model, X, y, sample_weight=sample_weight, offset=offset)
+    _maybe_estimate_nb_theta(model, X, y, sample_weight=sample_weight, offset=offset, final=False)
     configured_smoothing = configured_lambda2(model)
 
     import time as _time

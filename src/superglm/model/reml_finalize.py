@@ -5,6 +5,7 @@ from __future__ import annotations
 import time as _time
 import warnings
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 
@@ -86,6 +87,7 @@ from superglm.solvers._structured.state import (
     centred_data_operator,
 )
 from superglm.solvers.clip_rows import clip_rows_after, on_likelihood_rows
+from superglm.solvers.constrained_qp import NullSpaceDescentError
 from superglm.solvers.dispersion import (
     DEVIANCE_FORM,
     REML_PROFILE,
@@ -486,7 +488,8 @@ def maybe_qp_passthrough_refit(
         return pirls_result
 
     restore_qp_group_state(model, qp_saved_state)
-    qp_output = fit_irls_direct(
+    refit = partial(
+        fit_irls_direct,
         X=model._dm,
         y=y,
         weights=sample_weight,
@@ -495,8 +498,6 @@ def maybe_qp_passthrough_refit(
         groups=model._groups,
         lambda2=lambdas,
         offset=offset_arr,
-        beta_init=pirls_result.beta,
-        intercept_init=float(pirls_result.intercept),
         max_iter=max_pirls_iter,
         tol=pirls_tol,
         convergence="deviance",
@@ -508,6 +509,13 @@ def maybe_qp_passthrough_refit(
         weight_semantics=model_weight_semantics(model),
         _published=True,
     )
+    try:
+        qp_output = refit(beta_init=pirls_result.beta, intercept_init=float(pirls_result.intercept))
+    except NullSpaceDescentError:
+        # ``pirls_result`` ran unconstrained, so an unbounded direction can drift to
+        # vanishing working weights and lose curvature at the warm start; a cold start
+        # restores positive working weights for the constrained refit.
+        qp_output = refit()
     return change_point_ops.search(
         model,
         qp_output[0],

@@ -10,7 +10,7 @@ import pytest
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from superglm import Numeric, PSpline, SuperGLM
+from superglm import Numeric, PSpline, SuperGLM, Tweedie
 from superglm._group_matrix._group_matrix_execution import MatrixExecutionPlan
 from superglm.distributions import Gamma, Gaussian
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
@@ -21,10 +21,11 @@ from superglm.inference.metrics import (
     _certified_profile_rank,
 )
 from superglm.links import IdentityLink, LogLink
-from superglm.model.state_ops import _legacy_active_state
+from superglm.model.state_ops import _legacy_active_state, _solver_space_working_weights
 from superglm.penalties.group_lasso import GroupLasso
 from superglm.penalties.ridge import Ridge
 from superglm.reml.observed_geometry import build_observed_reml_geometry
+from superglm.solvers import rank
 from superglm.solvers.centered_system import (
     grouped_augmented_factor,
     grouped_weighted_factor,
@@ -1231,3 +1232,60 @@ def test_penalty_factor_keeps_the_unscaled_cut_where_scaling_certifies_nothing(S
     assert R.shape == (1, 2)
     bound = abs(values[0]) + 2.0 * len(S) * eps * values[-1]
     assert np.linalg.norm(R.T @ R - S, 2) <= bound
+
+
+@pytest.mark.parametrize("family", ["poisson", Tweedie(p=1.5)], ids=["poisson", "tweedie"])
+@pytest.mark.parametrize("method", ["fit", "fit_reml", "select"])
+@pytest.mark.parametrize("retained", [True, False], ids=["kept", "released"])
+def test_an_alias_whose_gram_rounds_below_zero_is_fitted_and_reported(
+    monkeypatch, family, method, retained
+) -> None:
+    """When forming ``X'WX`` from non-negative working weights rounds a collinear pair's zero
+    eigenvalue below the eigensolver bar, fitting or reporting would raise an indefinite-Gram
+    error instead of deferring rank to the weighted rows. Forcing that rounding leaves
+    predictions, EDF and standard errors unchanged across fit, REML, selection, summary, metrics,
+    sandwich covariance and legacy state reconstruction.
+    """
+    rng = np.random.default_rng(3)
+    x, pounds = rng.uniform(size=1_500), rng.normal(size=1_500)
+    X = pd.DataFrame({"x": x, "pounds": pounds, "thousands": pounds / 1_000})
+    y = rng.poisson(np.exp(-0.5 + np.sin(6 * x) + 0.2 * pounds)).astype(float)
+
+    def reported():
+        model = SuperGLM(
+            family=family,
+            # Selection leaves the aliased pair unpenalised so its Gram stays singular.
+            penalty=GroupLasso(lambda1=0.01 * (method == "select"), features=["x"]),
+            retain_fit_state=retained,
+            features={"x": PSpline(n_knots=6), "pounds": Numeric(), "thousands": Numeric()},
+        )
+        getattr(model, "fit" if method == "select" else method)(X, y)
+        curve = model.relativities(with_se=True)["x"]["se_log_relativity"]
+        numbers = [model.predict(X), curve, model.result.effective_df]
+        str(model.summary())
+        if retained:
+            # Metrics on held-out rows and legacy rank reconstruction (repaired or older saves).
+            numbers += list(model.metrics(X.iloc[::2], y[::2]).coefficient_se.values())
+            solver, W = model._solver_pirls_result(), _solver_space_working_weights(model)
+            rebuilt = _legacy_active_state(model, solver, W)
+            numbers += [rebuilt[2], rebuilt[5]]
+            if method != "select":
+                numbers.append(model.sandwich_covariance().se)
+        return model, numbers
+
+    model, expected = reported()
+    width, decompose, moved = model.result.beta.size, rank._decompose_gram, []
+
+    def rounded(matrix, **options):
+        size = np.sqrt(np.maximum(np.diag(matrix), 0.0))
+        if len(matrix) == width and size.all():
+            if np.linalg.eigvalsh(matrix / np.outer(size, size))[0] < 1e-12:
+                moved.append(options)
+                matrix = matrix - 1e-11 * np.diag(np.diag(matrix))
+        return decompose(matrix, **options)
+
+    monkeypatch.setattr(rank, "_decompose_gram", rounded)
+    _, numbers = reported()
+    assert moved
+    for forced, number in zip(numbers, expected, strict=True):
+        np.testing.assert_allclose(forced, number, rtol=1e-6, atol=1e-9)

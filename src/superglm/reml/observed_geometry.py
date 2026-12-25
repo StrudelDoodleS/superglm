@@ -96,7 +96,11 @@ from superglm.solvers.mode_score import (
     penalized_mode_residual,
 )
 from superglm.solvers.pirls import PIRLSResult
-from superglm.solvers.rank import decompose_factor, decompose_gram, needs_factor_certification
+from superglm.solvers.rank import (
+    decompose_factor,
+    decompose_gram,
+    decompose_gram_if_authoritative,
+)
 from superglm.types import GroupSlice, PenaltyComponent
 
 
@@ -1329,13 +1333,19 @@ def build_observed_reml_geometry(
     decomposition = None
     if column_error is None:
         try:
-            decomposition = decompose_gram(hessian)
+            # With non-negative working weights the Hessian is PSD by construction:
+            # a negative eigenvalue is formation rounding and defers to the factor below.
+            decomposition = (
+                decompose_gram_if_authoritative(hessian, psd_by_construction=True)
+                if nonnegative
+                else decompose_gram(hessian)
+            )
         except ValueError as error:
             raise ObservedGeometryInfeasibleError(
                 "observed REML coefficient Hessian is indefinite; "
                 "the fitted coefficients do not define a valid Laplace mode"
             ) from error
-    if decomposition is None or (nonnegative and needs_factor_certification(decomposition)):
+    if decomposition is None:
         # As above: the inputs are validated, so a refusal is the iterate's.
         from superglm.inference.covariance import declared_penalty_factor
 

@@ -790,7 +790,8 @@ def test_the_observed_mode_takes_the_rank_a_null_columns_rounding_decides(monkey
             return decompose_gram(matrix, **options)
         raise ValueError("matrix is materially indefinite")
 
-    monkeypatch.setattr(observed_geometry, "decompose_gram", hessian_reads_indefinite)
+    for asked in ("decompose_gram", "decompose_gram_if_authoritative"):
+        monkeypatch.setattr(observed_geometry, asked, hessian_reads_indefinite)
     geometry = observed_geometry.build_observed_reml_geometry(
         dm=model._dm,
         distribution=model._distribution,

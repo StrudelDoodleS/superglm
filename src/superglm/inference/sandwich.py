@@ -1236,7 +1236,7 @@ def compute_superglm_sandwich_covariance(
 
             if nonnegative:
                 try:
-                    decomp = decompose_gram_if_authoritative(hessian)
+                    decomp = decompose_gram_if_authoritative(hessian, psd_by_construction=True)
                     if decomp is None:
                         # The QR route's leaves run under what the rest of the cap
                         # leaves them, so the leaf pool's workers fit it too.

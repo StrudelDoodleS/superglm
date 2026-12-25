@@ -1166,7 +1166,10 @@ small, and the curve then falls toward a zero mean on those rows.
 The build finds such ranges, with or without `discrete=True` and at any
 `n_bins`, and holds the curve there. Below, a response "off the boundary" is a
 nonzero one. A range where every response of a binomial is 1 is held the same
-way, and off the boundary is then a response other than 1.
+way, and off the boundary is then a response other than 1. When a binomial
+level's 0s and 1s are completely separated along the curve and its rarer
+outcome lies in one contiguous block that random ordering would produce at
+least once in 1,000, the curve is held at one value across the level.
 
 - Before the first and past the last covariate value where the level has a
   response off the boundary, the curve keeps its value at that point, in the

@@ -1417,6 +1417,62 @@ def test_capped_reml_with_a_flat_monotone_term_at_zero_returns_a_certified_mode(
         assert _is_feasible(A, model.result.beta[group.sl], b, 1e-12)
 
 
+def _capped_slopes_fit(base: str, rule) -> tuple[SuperGLM, pd.DataFrame, np.ndarray]:
+    """Fit a relativity-capped region-by-bonus model where S has non-zero counts at bonus 0 only."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(
+        {
+            "age": rng.integers(18, 80, 3_000).astype(float),
+            "region": rng.choice(list("NSEW"), 3_000),
+            "bonus": rng.integers(1, 101, 3_000).astype(float),
+        }
+    )
+    y = rng.poisson(np.exp(-1.0 + 0.3 * np.sin(X["age"] / 9.0))).astype(float)
+    south = (X["region"] == "S").to_numpy()
+    X.loc[south & (rng.random(3_000) < 0.2), "bonus"] = 0.0
+    y[south & (X["bonus"] > 0.0)] = 0.0
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={
+            "age": Spline(kind="cr", k=7),
+            "bonus": Numeric(),
+            "region": Categorical(base=base, constraint=rule),
+        },
+        interactions=[("bonus", "region")],
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(X, y)
+    return model, X, y
+
+
+def test_a_capped_reml_fit_is_solved_from_cold_where_the_search_ran_off() -> None:
+    """Fitting a relativity-capped model by REML whose base level has an unbounded slope raises
+    ``H is rank-deficient`` instead of recovering from a cold start. Predictions match the same
+    model fitted with an interior base level (``N``).
+    """
+    rule = Constraint.fit.cap(0.5, 2.0)
+    south, X, _ = _capped_slopes_fit("S", rule)
+    north, _, _ = _capped_slopes_fit("N", rule)
+    # Predictions for S past bonus 0 approach zero at each fit's own stopping distance.
+    np.testing.assert_allclose(south.predict(X), north.predict(X), rtol=2e-3, atol=1e-3)
+
+
+def test_a_cap_that_reaches_its_slopes_stops_a_slope_without_a_claim() -> None:
+    """A relativity cap reaching interaction slopes (``.with_interactions``) bounds an otherwise
+    unbounded base slope at the requested ratio instead of failing from the unconstrained REML
+    start. Total predicted counts still match observed counts.
+    """
+    model, X, y = _capped_slopes_fit("S", Constraint.fit.cap(0.5, 2.0).with_interactions)
+    at = pd.DataFrame({"age": 40.0, "bonus": 100.0, "region": list("SNEW")})
+    price = model.predict(at)
+    ratio = price[1:] / price[0]
+    assert np.max(ratio) == pytest.approx(2.0, rel=1e-6) and np.min(ratio) >= 0.5
+    # The intercept is free, so total predictions match observed counts.
+    assert np.sum(model.predict(X)) == pytest.approx(np.sum(y), rel=1e-5)
+
+
 def _restricted_link_book(link: str, seed: int, n: int = 400) -> tuple[pd.DataFrame, np.ndarray]:
     """A log-scale trend increasing in ``x1``, a wave in ``x2`` and a six-level factor.
 

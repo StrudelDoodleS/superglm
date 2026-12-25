@@ -2373,6 +2373,7 @@ def _fit_pirls_inner(
             selected_dm, W_final, center=centre, center_lo=centre_lo
         ),
         rows=selected_dm.n,
+        psd_by_construction=True,
         certify=not np.any(selected_penalty),
     )
     # Reusing ``data_rank`` cannot need certifying: unpenalized, it is either
@@ -2380,7 +2381,7 @@ def _fit_pirls_inner(
     augmented_rank = (
         data_rank
         if not np.any(selected_penalty)
-        else decompose_gram_if_authoritative(centered.hessian)
+        else decompose_gram_if_authoritative(centered.hessian, psd_by_construction=True)
     )
     if augmented_rank is None:
         certified = decompose_factor(
@@ -2395,7 +2396,9 @@ def _fit_pirls_inner(
         )
         augmented_rank = certified
     raw_gram, _, _, _ = centered.raw_weighted_moments()
-    coefficient_rank = decompose_gram_if_authoritative(raw_gram + selected_penalty)
+    coefficient_rank = decompose_gram_if_authoritative(
+        raw_gram + selected_penalty, psd_by_construction=True
+    )
     if coefficient_rank is None:
         certified = decompose_factor(
             grouped_augmented_factor(

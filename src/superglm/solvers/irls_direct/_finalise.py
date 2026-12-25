@@ -277,7 +277,11 @@ def _retained_rank_info(
             )
         )
 
-    coefficient_rank = decompose_gram_if_authoritative(M_beta)
+    # Fisher working weights (when not returning the working system) are non-negative,
+    # so M_beta is PSD by construction and formation rounding defers to ``raw_factor``.
+    coefficient_rank = decompose_gram_if_authoritative(
+        M_beta, psd_by_construction=not _return_working_system
+    )
     if coefficient_rank is None:
         coefficient_rank = decompose_factor(raw_factor())
     if step_data_rank is not None:

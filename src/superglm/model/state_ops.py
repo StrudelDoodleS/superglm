@@ -232,7 +232,11 @@ def _legacy_rank_state(model, solver, W: NDArray):
     )
     centered = replace(centered, penalty_rows=rows)
     raw_gram, _, _, _ = centered.raw_weighted_moments()
-    coefficient_rank = decompose_gram_if_authoritative(raw_gram + curvature)
+    # Working weights are non-negative, so an indefinite Gram is formation rounding
+    # and the weighted factor decides the rank.
+    coefficient_rank = decompose_gram_if_authoritative(
+        raw_gram + curvature, psd_by_construction=True
+    )
     # rows centred about the system's exact centre pair
     centre, centre_lo = centered.centre_pair()
     # The fit's route (``rank.decide_data_rank``); unpenalized, the data rank
@@ -248,6 +252,7 @@ def _legacy_rank_state(model, solver, W: NDArray):
         ),
         structural=lambda: grouped_structural_nulls(design, W, center=centre, center_lo=centre_lo),
         rows=design.n,
+        psd_by_construction=True,
         certify=not np.any(curvature),
     )
     if coefficient_rank is None:
@@ -260,7 +265,9 @@ def _legacy_rank_state(model, solver, W: NDArray):
     if not np.any(curvature):
         profile_rank = data_rank
     else:
-        profile_rank = decompose_gram_if_authoritative(centered.data_gram + curvature)
+        profile_rank = decompose_gram_if_authoritative(
+            centered.data_gram + curvature, psd_by_construction=True
+        )
         if profile_rank is None:
             certified = decompose_factor(
                 grouped_augmented_factor(
