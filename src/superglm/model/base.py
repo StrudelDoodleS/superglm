@@ -70,7 +70,14 @@ from superglm.solvers.clip_rows import (
 )
 from superglm.solvers.dispersion import model_weight_semantics, validate_weight_semantics
 from superglm.solvers.pirls import PIRLSResult
-from superglm.terms import TermInput, check_column_label, check_column_texts, normalize_terms
+from superglm.terms import (
+    BoundInteraction,
+    TermInput,
+    check_column_label,
+    check_column_texts,
+    normalize_terms,
+    typed_interaction,
+)
 from superglm.types import FeatureSpec, FitStats, GroupSlice
 
 logger = logging.getLogger(__name__)
@@ -1367,6 +1374,38 @@ def resolve_knots(model, spline_cols: list[str]) -> dict[str, int]:
     return dict(zip(spline_cols, model._n_knots))
 
 
+def _check_typed_interactions(model) -> None:
+    """Validate unnamed ``interactions=`` specifications under the same rules as ``terms=``.
+
+    Checks that parent features are declared, no pair collides with a ``(left, right)`` tuple
+    or repeats an interaction class on the same stretch, and stretches are valid for their
+    parents. Self-named specifications (those carrying ``name``) are validated during design
+    build instead.
+    """
+    typed = {
+        name: BoundInteraction(name, spec)
+        for name, spec in model._interaction_specs.items()
+        if not getattr(spec, "name", None)
+    }
+    for left, right in model._pending_interactions:
+        if beside := typed.get(f"{left}:{right}") or typed.get(f"{right}:{left}"):
+            raise ValueError(_already_added(f"{left}:{right}", (left, right), beside._spec))
+    if typed:
+        normalize_terms([model._specs, *typed.values()])
+
+
+def _already_added(name: str, *entries: Any) -> str:
+    """Return the duplicate-name error for ``interactions=`` entries.
+
+    Advises naming each entry in ``terms=`` only when their stretches differ.
+    """
+    first, second = (getattr(entry, "_stretch", (None, None)) for entry in entries)
+    advice = "Both entries share this name; declare one"
+    if first != second:
+        advice = "To keep both, name each in terms=[...], as in interaction(spec, name=...)"
+    return f"Interaction already added: {name}. {advice}"
+
+
 def validate_factor_smooth_configuration(
     model, *, features_resolved: bool, terms_form: bool = False
 ) -> None:
@@ -1628,25 +1667,10 @@ def init_model(
                 check_column_label(name)
             pending_interactions.append(interaction)
             continue
-        parent_names = getattr(interaction, "parent_names", None)
-        interaction_name = getattr(interaction, "name", None)
-        if (
-            not isinstance(parent_names, tuple)
-            or len(parent_names) != 2
-            or not isinstance(interaction_name, str)
-            or not interaction_name
-        ):
-            raise TypeError(
-                "interactions entries must be (left, right) tuples or explicit "
-                "interaction specs with parent_names and name"
-            )
-        for parent in parent_names:
-            check_column_label(parent)
-        if interaction_name in model._interaction_specs or any(
-            name == interaction_name for name, _ in explicit_interactions
-        ):
-            raise ValueError(f"Interaction already added: {interaction_name}")
-        explicit_interactions.append((interaction_name, interaction))
+        interaction_name, spec = typed_interaction(interaction)
+        if interaction_name in (taken := dict(explicit_interactions)):
+            raise ValueError(_already_added(interaction_name, taken[interaction_name], spec))
+        explicit_interactions.append((interaction_name, spec))
     model._pending_interactions = tuple(pending_interactions)
 
     # Register explicit features dict, under the column-label rule terms= keeps.
@@ -1664,6 +1688,8 @@ def init_model(
         model._interaction_order.append(interaction_name)
 
     validate_term_name_namespace(model._specs, model._interaction_specs)
+    if terms is None and model._splines is None:
+        _check_typed_interactions(model)
     validate_factor_smooth_configuration(
         model,
         features_resolved=model._splines is None,
@@ -1875,6 +1901,7 @@ def auto_detect(model, X: EagerFrame, sample_weight: NDArray | None) -> None:
         feature_order=model._feature_order,
     )
     validate_term_name_namespace(model._specs, model._interaction_specs)
+    _check_typed_interactions(model)
     validate_factor_smooth_configuration(model, features_resolved=True)
 
 

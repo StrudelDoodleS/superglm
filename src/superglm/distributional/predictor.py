@@ -242,7 +242,10 @@ class Predictor:
         interactions: list[tuple[str, str]] = []
         for pair in self.interactions:
             if not isinstance(pair, tuple) or len(pair) != 2:
-                raise ValueError("each interaction must be a two-name tuple")
+                raise ValueError(
+                    "each interaction must be a two-name tuple; pass an interaction "
+                    "specification in interaction_specs=, as in {'x:z': TensorInteraction('x', 'z')}"
+                )
             left, right = pair
             check_column_label(left)
             check_column_label(right)

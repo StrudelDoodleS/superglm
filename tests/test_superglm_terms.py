@@ -11,11 +11,20 @@ from sklearn.model_selection import KFold
 import superglm.model.base as model_base
 from superglm import (
     Categorical,
+    CategoricalInteraction,
     FactorSmooth,
+    Numeric,
+    NumericCategorical,
+    NumericInteraction,
+    Polynomial,
+    PolynomialCategorical,
+    PolynomialInteraction,
     RandomEffect,
     Spline,
+    SplineNumeric,
     Structure,
     SuperGLM,
+    TensorInteraction,
     cat,
     cross_validate,
     interaction,
@@ -26,6 +35,7 @@ from superglm import (
 from superglm.editor import EditorSession
 from superglm.features.interaction import SplineCategorical
 from superglm.terms import NormalizedTerms
+from superglm.types import GroupInfo
 
 
 @pytest.fixture(scope="module")
@@ -77,6 +87,149 @@ def test_terms_list_fits_bit_identically_to_the_features_dict(data, method, disc
     getattr(as_dict, method)(X, y)
     getattr(as_list, method)(X, y)
     _assert_same_fit(as_dict, as_list, X, reml=method == "fit_reml")
+
+
+@pytest.mark.parametrize(
+    ("spec", "main"),
+    [
+        (TensorInteraction("x", "z", n_knots=(3, 3)), {"x": Spline(k=6), "z": Spline(k=6)}),
+        (SplineCategorical("x", "g"), {"x": Spline(k=6), "g": Categorical()}),
+        (
+            SplineCategorical("x", "g", stretch=((None, 0.4), None)),
+            {"x": Spline(k=6), "g": Categorical()},
+        ),
+        (SplineNumeric("x", "z"), {"x": Spline(k=6), "z": Numeric()}),
+        (PolynomialCategorical("x", "g"), {"x": Polynomial(2), "g": Categorical()}),
+        (PolynomialInteraction("x", "z"), {"x": Polynomial(2), "z": Polynomial(2)}),
+        (NumericCategorical("x", "g"), {"x": Numeric(), "g": Categorical()}),
+        (NumericInteraction("x", "z"), {"x": Numeric(), "z": Numeric()}),
+        (CategoricalInteraction("g", "b"), {"g": Categorical(), "b": Categorical()}),
+    ],
+    ids=lambda value: type(value).__name__ if hasattr(value, "parent_names") else "",
+)
+def test_a_specification_fits_through_interactions_as_through_terms(data, spec, main):
+    """Exported interaction specs in ``interactions=`` match ``terms=[..., interaction(spec)]``.
+
+    If this fails, passing an explicit interaction class in ``interactions=`` raises ``TypeError``
+    or differs from ``terms=`` in fitted values or ``to_python()`` output.
+    """
+    X, y = data
+    as_dict = SuperGLM(features=main, interactions=[spec], selection_penalty=0.0).fit(X, y)
+    as_list = SuperGLM(terms=[main, interaction(spec)], selection_penalty=0.0).fit(X, y)
+    _assert_same_fit(as_dict, as_list, X, reml=False)
+    assert as_dict.to_python() == as_list.to_python()
+    assert as_dict._interaction_order == [":".join(spec.parent_names)]
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_a_specification_beside_splines_meets_its_parents_at_the_fit(data):
+    """Explicit specs beside ``splines=`` validate against auto-detected parents at fit time.
+
+    If this fails, an interaction spec paired with ``splines=`` either fails before fit or skips
+    duplicate-interaction checks once parents are resolved.
+    """
+    X, y = data[0][["x", "z"]], data[1]
+    tensor = TensorInteraction("x", "z", n_knots=(3, 3))
+    detected = SuperGLM(splines=["x", "z"], n_knots=4, interactions=[tensor]).fit(X, y)
+    knots = {name: Spline(kind="ps", n_knots=4) for name in ("x", "z")}
+    declared = SuperGLM(features=knots, interactions=[tensor]).fit(X, y)
+    assert np.array_equal(detected.result.beta, declared.result.beta)
+    twice = SuperGLM(splines=["x", "z"], interactions=[tensor, TensorInteraction("z", "x")])
+    with pytest.raises(ValueError, match="over the same two columns"):
+        twice.fit(X, y)
+
+
+@pytest.mark.parametrize(
+    ("interactions", "error", "words"),
+    [
+        (
+            [TensorInteraction("x", "w")],
+            ValueError,
+            "requires declared parent 'w'; declare it in the same set of terms.*in features= when using interactions=",
+        ),
+        (
+            [TensorInteraction("x", "z"), TensorInteraction("z", "x")],
+            ValueError,
+            "both TensorInteraction over the same two columns",
+        ),
+        ([("z", "x"), TensorInteraction("x", "z")], ValueError, "added: z:x.*declare one$"),
+        (
+            [TensorInteraction("x", "z", n_knots=n) for n in ((3, 3), (6, 6))],
+            ValueError,
+            "added: x:z.*declare one$",
+        ),
+        (
+            [("x", "g"), SplineCategorical("x", "g", stretch=((0.7, None), None))],
+            ValueError,
+            "added: x:g.*in terms=",
+        ),
+        (
+            [
+                SplineCategorical("x", "g", stretch=((None, 0.3), None)),
+                SplineCategorical("x", "g", stretch=((0.7, None), None)),
+            ],
+            ValueError,
+            r"already added: x:g.*in terms=.*interaction\(spec, name=",
+        ),
+        ([ti("x", "z")], TypeError, r"go in terms=.*TensorInteraction\('x', \.\.\.\)"),
+        (["x:z"], TypeError, r"TensorInteraction\('x', 'z'\).*parent_names.*got 'x:z'"),
+    ],
+    ids=[
+        "no_parent",
+        "reversed",
+        "pair_beside_it",
+        "two_knot_settings",
+        "pair_beside_a_stretch",
+        "two_stretches",
+        "bound",
+        "text",
+    ],
+)
+def test_an_interactions_entry_that_cannot_stand_says_what_to_type(interactions, error, words):
+    """Invalid or colliding ``interactions=`` entries raise an error naming what to write instead.
+
+    If this fails, a misdeclared interaction either goes through or gives wrong advice
+    (such as pointing to ``terms=`` when only one entry is valid).
+    """
+    features = {"x": Spline(), "z": Spline(), "g": Categorical()}
+    with pytest.raises(error, match=words):
+        SuperGLM(features=features, interactions=interactions)
+
+
+class _Ratio:
+    """Minimal user-defined interaction class computing the single column ``x / (1 + z)``."""
+
+    parent_names, name = ("x", "z"), "x over z"
+
+    def build(self, x1, x2, parent_specs, sample_weight=None):
+        return GroupInfo(columns=self.transform(x1, x2), n_cols=1)
+
+    def transform(self, x1, x2):
+        return (x1 / (1.0 + x2))[:, None]
+
+    def score(self, x1, x2, beta):
+        return self.transform(x1, x2) @ beta
+
+
+@pytest.mark.pins_behaviour
+def test_an_interaction_that_names_itself_is_taken_as_it_stands(data):
+    """Pins support for any ``interactions=`` object defining ``parent_names`` and ``name``.
+
+    If this fails, custom interaction classes or explicitly named exported specs stop fitting
+    through ``interactions=`` (including alongside a column-name tuple on the same parents).
+    """
+    X, y = data
+    X = X.assign(ratio=X["x"] / (1.0 + X["z"]))
+    main = {"x": Numeric(), "z": Numeric()}
+    own = SuperGLM(features=main, interactions=[_Ratio()], selection_penalty=0.0).fit(X, y)
+    column = SuperGLM(features={**main, "ratio": Numeric()}, selection_penalty=0.0).fit(X, y)
+    np.testing.assert_allclose(own.predict(X), column.predict(X), rtol=1e-9)
+
+    surface = TensorInteraction("x", "z", n_knots=(3, 3))
+    surface.name = "surface"
+    curves = {"x": Spline(k=6), "z": Spline(k=6)}
+    both = SuperGLM(features=curves, interactions=[("x", "z"), surface, _Ratio()]).fit(X, y)
+    assert both._interaction_order == ["surface", "x over z", "x:z"]
 
 
 @pytest.mark.parametrize("mutation", ["reorder", "drop"])
