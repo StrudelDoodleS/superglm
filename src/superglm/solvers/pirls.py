@@ -426,6 +426,11 @@ class PIRLSResult:
     # The held separated sets' directions, ``(1 + p, k)`` with the intercept part first
     # (``REMLLevelHold.directions``): no contrast along one is determined.
     held_directions: NDArray | None = None
+    # Redundant held-set directions, ``(p, m)`` (``REMLLevelHold.repeats``):
+    # ``effective_df`` adds ``len(held_level_columns) - m`` beyond the free
+    # design's rank record (distributed by ``held_level_edf``). ``None`` on
+    # results saved before this field, whose ``effective_df`` omitted them.
+    held_level_repeats: NDArray | None = None
 
     def __setattr__(self, name: str, value: object) -> None:
         if self.__dict__.get("_publication_locked", False):

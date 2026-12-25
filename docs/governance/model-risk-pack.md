@@ -23,6 +23,10 @@ SuperGLM telemetry includes:
 - REML smoothing parameters, lambda history, optional objective history,
   optional inner iteration history, and REML profile fields when available.
 - EDF by solver group and by feature term.
+- `aic_df`, the parameter count used by AIC: `-2 * log_likelihood + 2 * aic_df`
+  reproduces the AIC printed by `summary()`. It is also included in
+  `metrics_for_logging()`; using `effective_df` in its place produces a lower
+  number.
 
 Project code should add run-level context that SuperGLM cannot know, such as:
 

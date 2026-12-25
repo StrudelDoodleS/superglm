@@ -42,7 +42,15 @@ and {py:meth}`~superglm.SuperGLM.drop1` the drop-one deviance per feature;
 {py:meth}`~superglm.SuperGLM.term_importance` scores each term by the weighted
 variance of its contribution to the linear predictor, and
 {py:meth}`~superglm.SuperGLM.term_drop_diagnostics` by what dropping it costs
-in AIC, BIC or holdout loss. {py:meth}`~superglm.SuperGLM.random_effects` and
+in AIC, BIC or holdout loss. In `"refit"` mode, positive `delta_aic` and
+`delta_bic` values favour keeping the term under that criterion, with the other
+terms' smoothing held fixed. Pass the `y`, `sample_weight` and `offset` used to
+fit the model, or both columns return `NaN` with a warning (only those three
+vectors are compared, so a wrong `X` is not noticed). Like `drop1`, it refuses
+models with a random effect or a curve per level. On claim amounts
+that vary more than the family allows, `delta_aic` favours keeping terms that do
+nothing; use `p_value` or `cross_validate()` there.
+{py:meth}`~superglm.SuperGLM.random_effects` and
 {py:meth}`~superglm.SuperGLM.factor_smooth` report variance components, level
 diagnostics and smooth curves for random-effect and factor-smooth terms, while
 {py:meth}`~superglm.SuperGLM.knot_summary`,
@@ -200,6 +208,12 @@ effects.round(3)
 training numbers here and holdout numbers on a validation split. The fields are
 plain attributes.
 
+`aic_df` is the parameter count used by `aic` and `aicc`: `effective_df`, plus
+what choosing the smoothing cost, plus 1 for each family parameter the fit
+estimated, so `aic` equals `-2 * log_likelihood + 2 * aic_df`. `bic` and
+`ebic()` omit the smoothing's part. See
+[What AIC and BIC count](../../explanation/families-and-weights.md#what-aic-and-bic-count).
+
 With an offset, the null model behind the null deviance, null log-likelihood
 and `explained_deviance` is a one-parameter minimisation of the deviance in the
 intercept. Under extreme offsets (logit offsets beyond about ±24, log offsets
@@ -215,6 +229,7 @@ pd.DataFrame(
         "value": [
             fit_metrics.n_obs,
             fit_metrics.effective_df,
+            fit_metrics.aic_df,
             fit_metrics.deviance,
             fit_metrics.explained_deviance,
             fit_metrics.log_likelihood,
@@ -225,6 +240,7 @@ pd.DataFrame(
     index=[
         "n_obs",
         "effective_df",
+        "aic_df",
         "deviance",
         "explained_deviance",
         "log_likelihood",

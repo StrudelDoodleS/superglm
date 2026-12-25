@@ -219,11 +219,7 @@ function renderFinalSummary(summary) {
         <tbody>
           <tr><th>Family</th><td>${escapeHTML(formatValue(model.family))}</td></tr>
           <tr><th>Link</th><td>${escapeHTML(formatValue(model.link))}</td></tr>
-          <tr><th>Method</th><td>${escapeHTML(formatValue(model.method))}</td></tr>
-          <tr><th>Total EDF</th><td>${escapeHTML(formatValue(model.effective_df))}</td></tr>
-          <tr><th>Deviance</th><td>${escapeHTML(formatValue(model.deviance))}</td></tr>
-          <tr><th>AIC</th><td>${escapeHTML(formatValue(model.aic))}</td></tr>
-          <tr><th>BIC</th><td>${escapeHTML(formatValue(model.bic))}</td></tr>
+          ${summaryRows(model)}
         </tbody>
       </table>
     </section>
@@ -282,7 +278,8 @@ function summaryRows(model) {
           <tr><th>Total EDF</th><td>${escapeHTML(formatValue(model.effective_df))}</td></tr>
           <tr><th>Deviance</th><td>${escapeHTML(formatValue(model.deviance))}</td></tr>
           <tr><th>AIC</th><td>${escapeHTML(formatValue(model.aic))}</td></tr>
-          <tr><th>BIC</th><td>${escapeHTML(formatValue(model.bic))}</td></tr>`;
+          <tr><th>BIC</th><td>${escapeHTML(formatValue(model.bic))}</td></tr>
+          ${model.aic_df == null ? "" : `<tr><th>Df (AIC)</th><td>${escapeHTML(formatValue(model.aic_df))}</td></tr>`}`;
 }
 
 function formatValue(value) {

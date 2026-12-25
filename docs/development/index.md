@@ -21,5 +21,6 @@ migrations/default-spline-kind-cr
 migrations/spline-factor-separation-hold
 migrations/exact-reml-040
 migrations/tabmat-removal
+migrations/aic-count
 internals/index
 ```

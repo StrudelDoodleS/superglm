@@ -22,6 +22,7 @@ import pytest
 
 from superglm import Categorical, NegativeBinomial, Spline, SuperGLM
 from superglm.editor.terms import resolve_refit_method
+from superglm.model.fit_state import FittedStateRevision
 from superglm.model.profile_ops import _resolve_profile_fit_mode
 from superglm.model.report_ops import rules_enforced
 
@@ -244,6 +245,16 @@ def test_a_model_saved_without_fit_metadata_is_not_checked_against_its_result(fi
     assert fit_method.method_of(old) is None
     assert fit_method.traits_of(old) is fit_method.FIT_METHODS["fit"]
     fit_method.check_search_result(old)
+
+
+def test_a_revision_carries_its_counts_in_a_record_of_its_own(fitted):
+    """A revision copy must carry its parameter counts in its own metadata without mutating the source."""
+    fit_method = _owner()
+    for source in (fitted["fit_reml"], _saved_without_meta(fitted["fit_reml"])):
+        revised = FittedStateRevision.start(source).model
+        assert fit_method.method_of(revised) == fit_method.method_of(source)
+        assert set(fit_method.carried_estimates(revised)) == {"smoothing", "family", "held"}
+        assert fit_method.carried_estimates(source) == {}
 
 
 # ── readers of a fit or fit_reml model ─────────────────────────

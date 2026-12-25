@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from superglm.distributional.api import SuperLSS
 from superglm.editor.errors import EditorValueError
 from superglm.editor.terms import resolve_refit_method
+from superglm.inference.information import carry_estimates
 from superglm.model import fit_method
 from superglm.model.fit_state import configured_lambda2, fitted_lambda2
 
@@ -27,6 +28,7 @@ def fit_refit_model(
     sample_weight=None,
     offset=None,
     fit_kwargs: dict[str, Any] | None = None,
+    held_terms: Collection = (),
 ) -> str:
     """Fit a refit model with the same fit/fit_reml mode resolution everywhere.
 
@@ -34,6 +36,8 @@ def fit_refit_model(
     arguments from the source call are carried over (``fit_method.refit_arguments``),
     excluding ``lambda2_init`` (which only seeds the search for the source's own
     smoothing parameters); explicit ``fit_kwargs`` take precedence.
+    Pass ``held_terms`` for source terms moved into ``offset`` so ``carry_estimates``
+    preserves their parameter count.
     A SuperLSS replays the fit its source was made with; ``fit_kwargs`` and
     ``method`` do not apply (``editor.lss.refit``).
     """
@@ -65,6 +69,7 @@ def fit_refit_model(
     else:
         raise EditorValueError("method must be 'auto', 'fit', or 'fit_reml'.")
     _record_held_smoothing(source_model, refit_model, resolved_method)
+    carry_estimates(source_model, refit_model, y, offset=held_terms)
     return resolved_method
 
 

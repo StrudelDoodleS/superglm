@@ -347,13 +347,16 @@ def summary(
     covariance=None,
 ):
     """Rich model summary with coefficient table (statsmodels-style)."""
-    from scipy.special import gammaln
-
     from superglm.inference.coef_tables import (
         build_basis_detail,
         build_coef_rows,
         rule_reach_record,
         term_test_bases,
+    )
+    from superglm.inference.information import (
+        counted_parameters,
+        ebic_term,
+        information_criteria,
     )
     from superglm.inference.summary import ModelSummary
     from superglm.inference.summary_levels import (
@@ -417,26 +420,17 @@ def summary(
             weight_semantics=model_weight_semantics(model),
         )
 
-    aic = -2 * ll + 2 * edf
-    bic = -2 * ll + np.log(likelihood_size) * edf
-    denom = likelihood_size - edf - 1.0
-    aicc = aic + 2 * edf * (edf + 1) / denom if denom > 0 else np.inf
+    counted = counted_parameters(model)
+    criteria = information_criteria(ll, counted, likelihood_size)
     selected_names = selected_group_name_set(res, model._groups, penalty=fitted_penalty(model))
     n_active = len(selected_names)
-    p_total = len(model._groups)
-
-    ebic = bic + 2 * 0.5 * (
-        gammaln(p_total + 1) - gammaln(n_active + 1) - gammaln(p_total - n_active + 1)
-    )
+    criteria["ebic"] = criteria["bic"] + ebic_term(len(model._groups), n_active)
 
     data = {
         "information_criteria": {
             "log_likelihood": ll,
             "null_log_likelihood": fs.null_log_likelihood,
-            "aic": aic,
-            "bic": bic,
-            "aicc": aicc,
-            "ebic": ebic,
+            **criteria,
         },
         "deviance": {
             "deviance": res.deviance,
@@ -447,6 +441,7 @@ def summary(
             "phi": res.phi,
             "phi_likelihood": _scale_info(res)["phi_likelihood"],
             "effective_df": edf,
+            "aic_df": counted.aic_df,
             "pearson_chi2": fs.pearson_chi2,
             "n_obs": n,
             "n_active_groups": n_active,
@@ -495,6 +490,7 @@ def summary(
         "method": method_str,
         "n_obs": n,
         "effective_df": edf,
+        **counted.summary_info(likelihood_size),
         # Named only where it can matter.  At unit weight the two contracts
         # publish the same numbers, so a row saying which one produced them
         # would be noise on the majority of summaries.
@@ -515,10 +511,7 @@ def summary(
         "pearson_chi2": fs.pearson_chi2,
         "deviance": res.deviance,
         "log_likelihood": ll,
-        "aic": aic,
-        "aicc": aicc,
-        "bic": bic,
-        "ebic": ebic,
+        **criteria,
         "converged": (
             model._reml_result.converged
             if getattr(model, "_reml_result", None) is not None

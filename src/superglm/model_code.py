@@ -20,6 +20,7 @@ from __future__ import annotations
 import builtins
 import inspect
 import keyword
+import math
 import re
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
@@ -42,6 +43,7 @@ from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
 from superglm.features.rebuild import clone_with_replaced_features, freed_levels, pristine_basis
 from superglm.features.spline import _SplineBase
+from superglm.inference.information import counted_parameters
 from superglm.links import resolve_link
 from superglm.model import fit_method
 from superglm.model.fit_state import configured_lambda2
@@ -83,6 +85,11 @@ _HAND_EDITS = (
 _CALL_UNKNOWN = (
     "This saved model does not record the arguments of its fit call, so the call below uses the "
     "defaults. Pass any non-default fit arguments by hand."
+)
+_COUNTED = (
+    "This model's AIC counts {df:.4g} df for values estimated on the data and written below as "
+    "fixed inputs (smoothing, a family size or power, or terms held in the offset). Running "
+    "this script on the same data reproduces the fit with a lower AIC."
 )
 # Names the text itself uses, which a term's variable must not take.
 _TAKEN = frozenset({"sg", "model", "y", "sample_weight", "offset", "family"})
@@ -218,6 +225,15 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
     arguments = fit_method.refit_arguments(model)
     if fit_method.arguments_unrecorded(model):
         text.head.append(_CALL_UNKNOWN)
+    if model._result is not None:
+        counted = counted_parameters(model)
+        shares = counted.smoothing  # A ``fit_reml`` script re-searches all but carried holds.
+        if method != "fit":
+            shares = fit_method.carried_estimates(model).get("smoothing")
+        df = math.fsum((shares or {}).values()) + (counted.held or 0.0)
+        df += len([name for name in counted.family if name != "dispersion"])
+        if df > 0.005:
+            text.head.append(_COUNTED.format(df=df))
     if (beside := model.free_levels_model_) is not None:
         written = [(name, model._specs[c], beside._specs[c]) for c, name in variables.items()]
         arguments["compare_free_levels"] = _compared(written)

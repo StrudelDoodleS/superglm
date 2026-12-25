@@ -19,6 +19,11 @@ from superglm.inference._term_covariance import as_determinacy, feature_se_from_
 from superglm.inference._term_helpers import _VALID_CENTERING
 from superglm.inference._term_types import _safe_exp
 from superglm.inference.covariance import covariance_selected_block, own_influence
+from superglm.inference.information import (
+    carry_estimates,
+    counted_parameters,
+    information_criteria,
+)
 from superglm.stats.wood_pvalue import shrunk_tail
 
 if TYPE_CHECKING:
@@ -323,6 +328,58 @@ def _dropped_tail(model, dropped: set, statistic: float, res_df: float = -1.0) -
     return shrunk_tail(statistic, shares, res_df, dropped=True)
 
 
+def _criteria_moved(model, reduced) -> dict[str, float]:
+    """Return ``delta_aic`` and ``delta_bic`` for ``reduced`` minus ``model``.
+
+    Both likelihoods use ``model``'s dispersion estimator so AIC is not shifted
+    (by roughly ``effective_df**2 / (2 * n)``) by reading one fit at a REML
+    dispersion and the other at a maximum-likelihood dispersion.
+    """
+    from superglm.model.fit_ops import _compute_fit_stats
+    from superglm.model.reml_finalize import profiled_likelihood_scale
+    from superglm.model.reml_setup import fitted_penalties
+    from superglm.solvers import dispersion as scales
+
+    carry_estimates(model, reduced)
+    counted, y = counted_parameters(model), np.asarray(reduced._fit_y_ref, dtype=np.float64)
+    stats, result = reduced._fit_stats, reduced._solver_pirls_result()
+    method = scales.likelihood_scale_method(model.result)
+    if method != scales.ML_AT_MEAN and not scale_is_known(model._distribution):
+        phi = None  # Falls back to Pearson's dispersion when the model's likelihood uses it.
+        if method in (scales.REML_PROFILE, scales.DEVIANCE_FORM):
+            penalties = fitted_penalties(reduced) or []
+            phi, _ = profiled_likelihood_scale(
+                reduced,
+                y=y,
+                sample_weight=reduced._fit_weights,
+                lambdas={component.name: value for component, value in penalties},
+                reml_penalties=[component for component, _ in penalties],
+                pirls_result=result,
+            )
+        stats = _compute_fit_stats(
+            y,
+            reduced._fit_mu,
+            reduced._fit_weights,
+            reduced._fit_offset,
+            reduced._distribution,
+            reduced._link,
+            result.phi if phi is None else phi,
+            null_mu=reduced._fit_null_mu,
+            weight_semantics=scales.model_weight_semantics(reduced),
+            solver_result=result,
+        )
+    # A model edited without evaluation rows carries no stored log-likelihood.
+    before, size = getattr(model._fit_stats, "log_likelihood", np.nan), stats.likelihood_size
+    full = information_criteria(before, counted, cast(float, size))
+    less = information_criteria(
+        stats.log_likelihood, counted_parameters(reduced), cast(float, size)
+    )
+    moved = {f"delta_{name}": less[name] - full[name] for name in ("aic", "bic")}
+    if counted.smoothing is None:
+        moved["delta_aic"] = np.nan  # Smoothing shares are unavailable for the full fit.
+    return moved
+
+
 def drop1(
     model,
     X: FrameLike,
@@ -331,6 +388,7 @@ def drop1(
     offset: NDArray | None = None,
     *,
     test: str = "Chisq",
+    criteria: bool = False,
 ) -> pd.DataFrame:
     """Drop-one deviance analysis for each feature.
 
@@ -348,6 +406,8 @@ def drop1(
     Dropping a closed curve, or an interaction with the whole of one, refers the
     deviance drop to the chi-square mixture of its own shrinkage rather than to
     ``delta_df``.
+    Pass ``criteria=True`` to append ``delta_aic`` and ``delta_bic`` columns
+    (via ``_criteria_moved``).
     """
     import scipy.spatial
     from scipy.stats import chi2
@@ -445,6 +505,8 @@ def drop1(
         # publish its runtime separation finding (``capture_fit_state``); the
         # table does, naming the dropped feature, below.
         reduced._discarded_fit = True
+        if criteria:  # Keep fit rows on the reduced fit to score its likelihood scale.
+            reduced._config = reduced._config.with_value(retain_fit_state=True)
         reduced_X = _drop1_reduced_frame(reduced, X)
         reduced.fit(reduced_X, y, sample_weight=sample_weight, offset=offset)
         if reduced.result.separation_message is not None:
@@ -514,6 +576,7 @@ def drop1(
                 "delta_df": delta_df,
                 "statistic": stat,
                 "p_value": p_value,
+                **(_criteria_moved(model, reduced) if criteria else {}),
             }
         )
 
@@ -580,6 +643,7 @@ def refit_unpenalised(
         sample_weight=sample_weight,
         offset=offset,
     )
+    carry_estimates(model, new_model, y)
     return new_model
 
 

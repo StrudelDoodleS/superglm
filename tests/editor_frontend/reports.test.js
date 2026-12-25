@@ -122,6 +122,18 @@ test("a Final fit of a SuperLSS model with no summary lists its rows and not emp
 
 const FINAL = { available: true, stale: false, n_rows: 678007, splits: ["train"], carried: [], pending: 0, summary: null };
 
+test("both summary tables of the Final report show Df (AIC) when the model provides aic_df", () => {
+  const html = (/** @type {number | null} */ aicDf) => {
+    const model = { deviance: 445.3, aic: 1125.7, bic: 1177.3, effective_df: 12.93, aic_df: aicDf };
+    return render({
+      report: "final", available: true, metric_labels: LSS_LABELS, splits: LSS_REPORT.splits,
+      summary: { compact: { model } }, final_fit: { ...FINAL, summary: { model } },
+    });
+  };
+  assert.equal(html(15.3).match(/Df \(AIC\)<\/th><td>15\.3<\/td>/g)?.length, 2);
+  assert.doesNotMatch(html(null), /Df \(AIC\)/);
+});
+
 test("a Final fit says the test split stays held out only when there is one", () => {
   const section = (finalFit) => render({ report: "final", available: true, metric_labels: LSS_LABELS, splits: LSS_REPORT.splits, final_fit: finalFit });
   const none = section({ ...FINAL, has_test_split: false });

@@ -5,7 +5,8 @@ recorded (``"discrete"``, the direct backend, the smoothing strategy, the initia
 precision findings, and under ``"arguments"`` the non-default arguments of
 its fit call, or ``{}`` if none differed). Only this module writes it: ``record`` makes the moves,
 ``annotate`` adds facts to the recorded fit and ``copy_record`` gives another model
-a copy. Every other module reads the tag through ``method_of`` and what it implies
+a copy. ``carry`` records carried parameter estimates read by ``carried_estimates``.
+Every other module reads the tag through ``method_of`` and what it implies
 through ``traits_of``.
 
 The moves (``MOVES``): from any state, a successful ``fit``, ``fit_path``,
@@ -171,6 +172,28 @@ def smoothing_held_from(model) -> FitMethod | None:
     smoothing the analyst set.
     """
     return (getattr(model, "_last_fit_meta", None) or {}).get("smoothing_held_from")
+
+
+def carry(model, **estimated: Any) -> None:
+    """Record carried parameter counts read by ``carried_estimates`` on ``model``'s own metadata.
+
+    Writes a fresh metadata mapping so revision copies do not mutate their source
+    and models saved without fit metadata still accept carried counts.
+    """
+    recorded = getattr(model, "_last_fit_meta", None) or {}
+    model._last_fit_meta = {**recorded, "estimated": estimated}
+
+
+def carried_estimates(model) -> Mapping[str, Any]:
+    """Return parameter estimates carried from a source fit onto ``model``.
+
+    Keys are ``"smoothing"`` (per-parameter smoothing costs), ``"family"``
+    (estimated family parameter names) and ``"held"`` (degrees of freedom of
+    terms held in an offset); ``None`` marks an unrecoverable part, and an empty
+    mapping indicates a standalone fit. Written by
+    ``inference.information.carry_estimates``.
+    """
+    return (getattr(model, "_last_fit_meta", None) or {}).get("estimated", {})
 
 
 def check_search_result(model) -> None:

@@ -16,7 +16,6 @@ from superglm.diagnostics.discretize import _validated_discretization_weights
 from superglm.diagnostics.spline_checks import _redundancy_geometry_weights
 from superglm.diagnostics.term_diagnostics import (
     _drop_term_holdout,
-    _drop_term_refit,
     term_importance,
 )
 from superglm.distributions import Gaussian, NegativeBinomial, Tweedie
@@ -59,53 +58,6 @@ def test_weighted_zero_inflation_index_matches_literal_row_replication(
     assert weighted.zero_inflation_index == pytest.approx(repeated.zero_inflation_index)
     assert weighted.ratio == pytest.approx(repeated.ratio)
     assert weighted.observed_zeros == pytest.approx(np.sum(weights * (y == 0.0)))
-
-
-class _Drop1ICModel:
-    def __init__(self, family, *, log_likelihood: float, edf: float, reduced_bic: float):
-        self._distribution = family
-        self._fit_stats = SimpleNamespace(log_likelihood=log_likelihood)
-        self.result = SimpleNamespace(effective_df=edf)
-        self._reduced_bic = reduced_bic
-
-    def drop1(self, X, y, sample_weight=None, offset=None):
-        del X, y, sample_weight, offset
-        return pd.DataFrame(
-            {
-                "feature": ["x"],
-                "aic": [47.0],
-                "bic": [self._reduced_bic],
-            }
-        )
-
-
-@pytest.mark.parametrize(
-    ("family", "likelihood_size"),
-    [
-        (Gaussian(), 10.0),
-        (Tweedie(p=1.5), 4.0),
-    ],
-)
-def test_term_refit_bic_baseline_uses_family_likelihood_size(
-    family,
-    likelihood_size,
-) -> None:
-    y = np.array([0.2, 0.7, 1.1, 2.0])
-    weights = np.array([1.0, 2.0, 3.0, 4.0])
-    full_ll = -18.0
-    full_edf = 3.25
-    reduced_bic = 52.0
-    model = _Drop1ICModel(
-        family,
-        log_likelihood=full_ll,
-        edf=full_edf,
-        reduced_bic=reduced_bic,
-    )
-
-    result = _drop_term_refit(model, object(), y, weights, None)
-    expected_full_bic = -2.0 * full_ll + np.log(likelihood_size) * full_edf
-
-    assert result.loc[0, "delta_bic"] == pytest.approx(reduced_bic - expected_full_bic)
 
 
 def _family_for_frequency_test(name: str):

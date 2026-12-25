@@ -518,26 +518,49 @@ A model saved before the split has one `phi`, which it keeps for both readers
 (`phi_method == "legacy"`). SuperLSS is separate: its standard errors come from
 the joint likelihood's Hessian.
 
-## What AIC/BIC count — and what they do not
+## What AIC and BIC count
 
-`metrics().aic` is `−2·loglik(mu_hat, phi_hat) + 2·edf` with `edf = tr(F)`,
-and BIC uses the same likelihood with a `log(n)·edf` complexity term (`n` is
-the family's likelihood size: `sum(w)` for frequency-weighted families,
-the row count for Tweedie prior weights). Two deliberate limitations:
+AIC compares models by how well they fit, minus a charge of 2 for each parameter spent. A smooth curve or a random effect also estimates how smooth to be from the same data. If AIC counts only `effective_df`, choosing that smoothing is free, and AIC keeps a useless random effect in 46% to 49% of simulated Poisson books with 40 or 200 levels. Charging for the smoothing's part brings that rate down to about 9%, and brings a useless curve from about 24% down to about 16% on simulated curve books (matching the rate at which AIC keeps one plain useless parameter, because a curve carries its straight line).
 
-- **No estimated family parameter is counted.** An auto-estimated NB2 theta,
-  an estimated Tweedie power `p`, and the estimated dispersion `phi` add
-  zero to the complexity term. Within one family this matches statsmodels
-  (which never counts the scale) though not R's `logLik.glm` (which counts
-  the Gaussian sigma); across families it means a
-  `Poisson` vs `NegativeBinomial("auto")` comparison, or a fixed-`p` vs
-  `estimate_p` comparison, gives the model with the extra estimated
-  parameter that parameter for free. Penalize such comparisons by hand
-  (one parameter ≈ 2 AIC points) or compare on held-out deviance.
-- **No smoothing-uncertainty correction.** `edf = tr(F)` is the conditional
-  effective dimension given the selected lambdas; the Wood–Pya–Säfken (2016)
-  corrected AIC, which accounts for smoothing-parameter estimation, is not
-  implemented.
+`metrics().aic` equals `-2 * log_likelihood + 2 * aic_df`, where `metrics().aic_df` adds three parts (plus the `effective_df` of any terms held in the offset by an editor refit). Whenever `aic_df` prints differently from `Df (effective)`, `summary()` prints it beside the log-likelihood and lists the parts under the table; the editor shows it on hover over **Total EDF** with the breakdown above the terms, and the workbook overview sheet always includes a **Df (AIC)** row.
+
+| Part | What it is | AIC, AICc | BIC, EBIC |
+| --- | --- | --- | --- |
+| The fit | `effective_df`, `tr(F)` at the fitted smoothing | Yes | Yes |
+| The smoothing | What choosing each smoothing parameter on the same data cost (0 for a fixed value) | Yes | No |
+| The family | 1 for each dispersion, Tweedie power or negative binomial size this fit estimated | Yes | Yes |
+
+- **Why the smoothing costs degrees of freedom:** `fit_reml` and `fit_ncv` (Gaussian identity and Poisson log only) select how much to smooth from the same data, so the fitted curve follows noise slightly more than `effective_df` reflects. Where the dispersion is known (Poisson, binomial, or negative binomial with a fixed size), each smoothing parameter costs between 0 and about 2 (0 to 4 points on AIC for each): nearly 2 for a term that is barely there, and nearly 0 for one the data settle. One parameter's own share can end slightly below 0 or slightly above 2; only the total stays within 0 to 2 for each smoothing parameter. Where the dispersion is estimated alongside the smoothing (Gaussian, Gamma, Tweedie), the cost is larger when rows per level are few: up to 3 with three rows per level and up to 4 with two, and next to nothing extra when rows are plentiful. With one row per level, nothing separates the levels from noise, so they count as free levels. The calculation is the first-order term of Wood, Pya and Säfken (2016, *JASA* 111(516), arXiv:1511.03864); it is an approximation, for Gaussian data too.
+- **BIC, EBIC and AICc:** BIC and EBIC omit the smoothing's part because BIC charges `log(n)` per parameter while the smoothing's part does not grow with `n`. Here `n` is the weight contract's observation count (`sum(w)` under `"frequency"`, positive-weight row count under `"prior"` and `"case"`). AICc uses `aic_df` and returns `inf` when `n <= aic_df + 1`.
+- **Comparing with other packages:** mgcv's `gam()` adds a second-order term that SuperGLM omits, so its AIC differs slightly; its `bam()` uses the same first-order term and agrees with SuperGLM within 0.02 across six families. mgcv's `BIC()` uses the same count as its `AIC()`, so the two packages' BICs differ. Counting 1 for an estimated family parameter matches R's `logLik`; statsmodels omits the scale, so a Gaussian `fit()` reads 2 above statsmodels. After `fit()`, Gamma matches glmmTMB and gamlss and Tweedie matches glmmTMB, whereas most other programs read the likelihood at another dispersion and differ (on freMTPL2 severities, Gamma AIC is 449,449 here, 449,885 in R's `glm` and 495,050 in statsmodels): compare differences within one program.
+- **Weights and offsets across programs:** With weights or an offset, even AIC differences do not compare between programs. In SuperGLM and statsmodels, a prior weight on an average claim represents how many claims that average summarises; in mgcv, R's `glm` and glum it acts as `w` copies of the row. Dropping one factor from a weighted severity model moves AIC by 58.7 here and by 86.4 in mgcv. In addition, mgcv's `bam(offset=...)` and glum's `aic()` omit the offset from their likelihoods.
+- **Fixed versus carried estimates:** Passing a fitted size, power or smoothing value into a fresh model (`SuperGLM(family=fitted.distribution_)`) counts nothing for choosing it, because the new model cannot tell where that value came from. After `NegativeBinomial("auto")`, `fitted.family` remains `"auto"`, so a new model using it estimates and counts the size again. Refits and edits that SuperGLM builds from a fitted model on the same rows — hand edits, post-fit shape repairs, `refit_unpenalised()` and editor refits — carry the source fit's smoothing and family costs forward. `to_python()` adds a comment at the top of the generated script whenever estimated quantities are written as fixed arguments, stating how many degrees of freedom that accounts for.
+
+### Reading AIC
+
+- **Small differences:** A difference under 2 points is no basis to choose. Keep the term if domain knowledge supports it, or run `cross_validate()`. Held-out rows decide between close models; AIC is a quick first look.
+- **False positives remain:** Even with the smoothing's part counted, AIC keeps a useless random effect in about 9% of simulated Poisson books with 40 or 200 levels (46% to 49% before) and a useless curve in about 16% of simulated curve books (about 24% before, matching one plain useless parameter).
+- **What the count buys:** The count is calibrated on average, which reduces how often AIC keeps useless terms. It does not promise better out-of-sample predictions: on 15,000-policy books, selections guided by `aic_df` priced no better out of sample than selections guided by `effective_df`.
+- **When to read AICc:** AICc is intended for an unpenalised Gaussian `fit()` on small samples. On Gamma amounts with few claims per level, AICc helps but stays too low: 40 territories of six amounts each (true shape 0.5) need a charge of 136, while AIC gives 78 and AICc gives 95. For thin categories use `cross_validate()` or a `RandomEffect`. After `fit_reml()`, read AIC.
+- **Settle the family first, then the terms:** AIC compares likelihoods, so a family that allows less variation than the data contain rewards a useless many-level random effect for absorbing the extra spread. On freMTPL2's 678,007 policies, claim counts vary about 5% more than Poisson allows; the table below shows how often Poisson AIC drops by more than 0.1 and keeps a random effect whose levels were dealt out at random:
+
+| Levels | 40 | 200 | 1,000 | 2,000 | 5,000 | 20,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AIC keeps the useless random effect in | 12% | 18% | 39% | 62% | 78% | 100% |
+| Without the smoothing's part | 44% | 61% | 82% | 95% | 98% | 100% |
+
+  `summary()` gives no overdispersion warning for Poisson or negative binomial fits (its `Scale (phi)` stays fixed at 1); check Pearson's dispersion via `Pearson chi2` in `summary()` or `metrics().pearson_chi2` divided by `n - effective_df`, which sits near 1 when Poisson fits. For overdispersed counts, `NegativeBinomial("auto")` cures this, and AIC itself prefers it over Poisson.
+- **Overdispersed claim amounts and QAIC:** Claim amounts often vary several times more than a Gamma or Tweedie likelihood allows, and `SuperGLM` has no quasi-likelihood family to absorb that. For Gamma and Tweedie fits only, `summary()` warns whenever Pearson's dispersion exceeds 1.3 times the likelihood scale — rescaled to `n - effective_df` after `fit()`, or as printed after `fit_reml()`. In that regime AIC often keeps terms that do nothing while BIC mostly does not: on one set of 6,000 freMTPL2 amounts with three useless terms dealt out at random 60 times, AIC kept a factor whose 40 levels were dealt out at random, a useless curve and a 5-level factor in 100%, 97% and 73% of deals, whereas BIC kept them in 0%, 25% and 5%. The tests in `summary()` use Pearson's scale and `cross_validate()` evaluates held-out rows, so neither suffers from this fault; `term_drop_diagnostics()` reports `delta_aic` without that warning. To adjust AIC on such amounts, compute quasi-AIC (QAIC) for each model's `metrics()` `m` as `-2 * m.log_likelihood + 2 * r * m.aic_df`, using one `r` from the largest fitted model `large`: `(large.result.phi / large.result.phi_likelihood) * (n - large.result.effective_df) / n` after `fit()`, or the plain ratio `large.result.phi / large.result.phi_likelihood` after `fit_reml()`, matching the warning's number in both cases.
+- **`fit_ncv()` versus `fit_reml()`:** Compare these with `cross_validate()`, not AIC. For a `fit_ncv()` fit, `aic_df` counts roughly half of what refitting shows its smoothing choice cost.
+- **Read compared AICs from the same place:** Compare `metrics()` with `metrics()`, or `summary()` with `summary()`. For a binned fit (`discrete=True`), `metrics()` scores the raw rows while `summary()` uses the binned fit, so their AICs can differ by up to 4 on a large book even though the *change* from adding a term agrees closely (within 0.07).
+
+### What the count leaves out
+
+- **Estimated change points or jumps:** Finding the location of a change point or jump adds no degrees of freedom to `aic_df`.
+- **Searches with more than one best smoothing:** If the smoothing search can jump between separate minima, a local approximation misses the jump. For a tensor-product interaction this leaves the count about 0.7 degrees of freedom too low.
+- **Binding shape rules:** Under a fit-time shape rule (`increasing`, a relativity cap) that binds, the smoothing's part is evaluated on the constrained active face while the smoothing search ran without the rule. In roughly one small book in nine this shifts AIC by more than 0.5 up or down, and in rare fits AIC can be a few points off, mostly too low (5.5 too low and 3.4 too high were the worst of twelve books held against refits); compare constrained models on held-out rows.
+- **Few observations per level with estimated dispersion:** On amounts with few claims per level, it still reads too low by up to 4 points on AIC with two claims a level, 2.6 with three, and 0.6 with ten.
+- **`drop1()` p-values:** `drop1()` holds the smoothing fixed when refitting reduced models, so its chi-square p-value for a smooth ignores smoothing uncertainty (a useless curve falls below 5% in 11.5% of simulated books, against 6.0% for the test in `summary()`). A term with a found change point has no p-value in `drop1()`, while `term_drop_diagnostics()` still reports its `delta_aic` without counting the change point's location.
 
 ## No quasi families
 

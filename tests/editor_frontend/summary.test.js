@@ -531,6 +531,29 @@ test("the header shows the model as chips and four tiles and steps aside for a s
   assert.equal(nodes.summaryHeader.hidden, true);
 });
 
+test("the Total EDF tile says what AIC counts where that is another number", () => {
+  const nodes = {
+    ...compactSummaryNodes(),
+    summaryHeader: { hidden: false },
+    summaryModelChips: { innerHTML: "" },
+    summaryTiles: { innerHTML: "" },
+    summaryView: () => ({ query: "", termNames: [] })
+  };
+  const help = (/** @type {number | undefined} */ aicDf) => {
+    const payload = bonusSummary();
+    payload.compact.model = { aic: 1125.7, effective_df: 12.93, aic_df: aicDf };
+    renderSummary(payload, nodes);
+    const [, title, body] = nodes.summaryTiles.innerHTML
+      .match(/tabindex="0" data-popover-title="([^"]*)" data-popover-body="([^"]*)"/) ?? [];
+    assert.equal(title, "Total EDF");
+    return body;
+  };
+  assert.match(help(15.41), /AIC counts 15\.4\b/);
+  // Same rounded display value as Total EDF, and an older payload without aic_df.
+  assert.doesNotMatch(help(12.94), /AIC/);
+  assert.doesNotMatch(help(undefined), /AIC/);
+});
+
 test("expanded compact summary shows group indicators without a membership legend", () => {
   const nodes = compactSummaryNodes();
 

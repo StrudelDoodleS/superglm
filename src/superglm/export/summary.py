@@ -22,6 +22,7 @@ from superglm.inference.summary import (
     _LOW_CREDIBILITY_NOTE_BODY,
     _SEPARATED_NOTE_BODY,
     _editor_notes,
+    information_notes,
 )
 from superglm.model.fit_state import fitted_penalty
 from superglm.solvers.rank import selected_group_name_set
@@ -186,6 +187,12 @@ def _overview_rows(source: _CompactSummarySource) -> tuple[SummaryOverviewRow, .
             "Information Criteria",
             "EBIC",
             _finite_float(info.get("ebic", criteria.get("ebic"))),
+        ),
+        # Placed after the criteria so spreadsheets linked to those cells keep their positions.
+        SummaryOverviewRow(
+            "Information Criteria",
+            "Df (AIC)",
+            _finite_float(info.get("aic_df", info.get("effective_df"))),
         ),
     ]
 
@@ -430,6 +437,7 @@ def _summary_notes(
     notes.extend(info.get("left_out_rows") or ())
     if info.get("standard_error_note"):
         notes.append(info["standard_error_note"])
+    notes.extend(note for _, note in information_notes(info))
     if not inference_stale:
         if any(row.kind.startswith("smooth") for row in terms):
             notes.append(_SMOOTH_WOOD_NOTE)

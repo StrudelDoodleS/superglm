@@ -19,6 +19,13 @@ it with `fit_mode="fit_reml"` so each fold uses the same fitting story as the
 final model. It takes a `SuperLSS` too; see
 [Check a distributional fit](check-a-distributional-fit.md#5-how-do-candidates-compare).
 
+For claim counts and for choosing the family, AIC is a quick first look that
+needs no folds; a difference under 2 points is no basis to choose. For claim
+amounts use `cross_validate()` (or the tests in `summary()`, which do not cover
+random effects), and to choose between `fit_ncv` and `fit_reml` use
+`cross_validate()`. See
+[Reading AIC](../explanation/families-and-weights.md#reading-aic).
+
 The fitting examples on this page assume a Poisson rate response
 (`y = claim_count / exposure`) fitted with `weight_semantics="frequency"`, for
 which exposure is a replication weight. The contract is declared per model and

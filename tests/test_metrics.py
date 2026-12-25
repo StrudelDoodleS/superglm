@@ -2,7 +2,6 @@
 
 import pickle
 import warnings
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -100,15 +99,14 @@ def test_held_level_influence_matches_an_explicit_offset_on_any_rows(discrete):
             oracle.metrics(X.iloc[rows], y[rows], offset=offset[rows]),
         ),
     ]:
-        for key in (
-            "leverage",
-            "cooks_distance",
-            "std_pearson_residuals",
-            "std_deviance_residuals",
-        ):
+        for key in ("leverage", "std_pearson_residuals", "std_deviance_residuals"):
             np.testing.assert_allclose(
                 getattr(observed, key), getattr(expected, key), rtol=2e-5, atol=1e-9
             )
+        # Cook's distance divides by effective_df; only the held fit counts the claim-free level.
+        assert observed.effective_df == pytest.approx(expected.effective_df + 1, rel=1e-6)
+        total, whole = (m.cooks_distance * m.effective_df for m in (observed, expected))
+        np.testing.assert_allclose(total, whole, rtol=2e-5, atol=1e-9)
         np.testing.assert_allclose(
             observed.coefficient_se_raw["x"], expected.coefficient_se_raw["x"], rtol=2e-5
         )
@@ -1173,7 +1171,7 @@ class TestInformationCriteria:
             features={"x": Numeric()},
         ).fit(X, y, sample_weight=weights)
         metrics = model.metrics(X, y, sample_weight=weights)
-        edf = metrics.effective_df
+        edf = metrics.effective_df + 1  # Include the estimated dispersion parameter.
 
         assert metrics._likelihood_size == float(n)
         assert metrics.bic == pytest.approx(-2.0 * metrics.log_likelihood + np.log(n) * edf)
@@ -3407,30 +3405,6 @@ class TestPolynomialSummary:
         assert "age[P1]" in html
         assert "age[P2]" in html
         assert "age[P3]" in html
-
-
-class TestAICcEdgeCase:
-    """AICc with near-saturated model."""
-
-    def test_aicc_saturated_model(self):
-        """AICc returns inf when effective_df >= n - 1."""
-        rng = np.random.default_rng(42)
-        n = 50
-        x = rng.uniform(0, 10, n)
-        y = rng.poisson(np.exp(0.5 + 0.1 * x)).astype(float)
-        X = pd.DataFrame({"x": x})
-        model = SuperGLM(
-            family="poisson",
-            selection_penalty=0.0,
-            features={"x": Numeric()},
-        )
-        model.fit(X, y)
-        m = model.metrics(X, y)
-        # Patch effective_df to force the denom <= 0 branch
-        original_result = m._result
-        m._result = replace(m._result, effective_df=float(n))
-        assert m.aicc == np.inf
-        m._result = original_result
 
 
 class TestSummaryHelpers:

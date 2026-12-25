@@ -12,7 +12,6 @@ import numpy as np
 import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
-from scipy.special import gammaln
 
 from superglm._count_lattice import negative_binomial_tail
 from superglm._quantile_tails import LOG_LEAST_TAIL, drawn_log_tails, normal_scores
@@ -54,6 +53,12 @@ from superglm.inference.covariance import (  # noqa: F401
     covariance_selected_block,
     covariance_selected_diagonal,
     covariance_slope_view,
+)
+from superglm.inference.information import (
+    CountedParameters,
+    counted_parameters,
+    ebic_term,
+    information_criteria,
 )
 from superglm.inference.summary import ModelSummary, _CoefRow
 from superglm.model.fit_state import fitted_lambda2, fitted_penalty, given_weights
@@ -692,6 +697,7 @@ class ModelMetrics:
             )
             or (retained_linear_state(model) is not None and self._fit_geometry_matches)
         )
+        self._counted  # Capture eagerly in case the model is refitted before AIC is read.
 
         if _mu is not None:
             self._mu = _mu
@@ -951,10 +957,29 @@ class ModelMetrics:
             self._weights,
         )
 
+    @cached_property
+    def _counted(self) -> CountedParameters:
+        return counted_parameters(self._model)
+
+    @property
+    def aic_df(self) -> float:
+        """Parameter count used by AIC and AICc.
+
+        Sums ``effective_df``, what choosing the smoothing cost, 1 for each
+        family parameter the fit estimated (dispersion, Tweedie power or
+        negative binomial size), and the ``effective_df`` of any terms held in
+        an editor refit's offset.
+        """
+        return self._counted.aic_df
+
+    @property
+    def _information_criteria(self) -> dict[str, float]:
+        return information_criteria(self.log_likelihood, self._counted, self._likelihood_size)
+
     @property
     def aic(self) -> float:
-        """Akaike information criterion, ``-2 * log_likelihood + 2 * effective_df``."""
-        return -2.0 * self.log_likelihood + 2.0 * self.effective_df
+        """Akaike information criterion, ``-2 * log_likelihood + 2 * aic_df``."""
+        return self._information_criteria["aic"]
 
     @cached_property
     def _likelihood_size(self) -> float:
@@ -968,26 +993,22 @@ class ModelMetrics:
 
     @property
     def bic(self) -> float:
-        """Bayesian information criterion using the contract-consistent sample size."""
-        return -2.0 * self.log_likelihood + np.log(self._likelihood_size) * self.effective_df
+        """Bayesian information criterion, ``-2 * log_likelihood + log(n) * df``.
+
+        Here ``df`` is ``effective_df`` plus 1 for each family parameter the fit
+        estimated (plus any offset-held terms, omitting the smoothing's part)
+        and ``n`` is the weight contract's observation count.
+        """
+        return self._information_criteria["bic"]
 
     @property
     def aicc(self) -> float:
-        """Small-sample corrected AIC (``inf`` when ``n <= effective_df + 1``)."""
-        edf = self.effective_df
-        n = self._likelihood_size
-        denom = n - edf - 1.0
-        if denom <= 0:
-            return np.inf
-        return self.aic + 2.0 * edf * (edf + 1.0) / denom
+        """Small-sample corrected AIC (``inf`` when ``n <= aic_df + 1``)."""
+        return self._information_criteria["aicc"]
 
     def ebic(self, gamma: float = 0.5) -> float:
         """Extended BIC (Chen & Chen 2008)."""
-        p_total = len(self._groups)
-        n_active = self.n_active_groups
-        return self.bic + 2.0 * gamma * (
-            gammaln(p_total + 1) - gammaln(n_active + 1) - gammaln(p_total - n_active + 1)
-        )
+        return self.bic + ebic_term(len(self._groups), self.n_active_groups, gamma)
 
     def _pearson_chi2(self, weights: NDArray) -> float:
         held = self._held
@@ -2457,6 +2478,10 @@ class ModelMetrics:
         )
 
         repaired = shape_repaired_feature_names(self._model)
+        group_edf_map = dict(self._result.rank_info.group_edf) if uses_fitted_rank else None
+        if uses_fitted_rank and self._model._result is self._result:
+            # Include levels held by a REML fit, which its rank record omits.
+            group_edf_map = dict(self._model._fit_inference_info["group_edf_map"])
         rows = build_coef_rows(
             groups=self._groups,
             specs=self._model._specs,
@@ -2468,7 +2493,7 @@ class ModelMetrics:
             XtWX_inv_aug=XtWX_inv_aug,
             active_groups=active_groups,
             known_scale=self._known_scale,
-            group_edf_map=(dict(self._result.rank_info.group_edf) if uses_fitted_rank else None),
+            group_edf_map=group_edf_map,
             reml_lambdas=getattr(self._model, "_reml_lambdas", None),
             lambda2=fitted_lambda2(self._model),
             n_obs=self.n_obs,
@@ -2572,6 +2597,7 @@ class ModelMetrics:
                 "phi": self.phi,
                 "phi_likelihood": self.phi_likelihood,
                 "effective_df": self.effective_df,
+                "aic_df": self.aic_df,
                 "pearson_chi2": self.pearson_chi2,
                 "n_obs": self.n_obs,
                 "n_active_groups": self.n_active_groups,
@@ -2613,6 +2639,7 @@ class ModelMetrics:
             "penalty": self._penalty_name(penalty),
             "n_obs": self.n_obs,
             "effective_df": self.effective_df,
+            **self._counted.summary_info(self._likelihood_size),
             "lambda1": penalty.lambda1,
             "phi": self.phi,
             "phi_method": scale_method(self._result),

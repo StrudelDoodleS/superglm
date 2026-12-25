@@ -41,7 +41,10 @@ model](../../how-to/deploy-a-fitted-model.md) shows the export end to end. A fit
 {py:class}`~superglm.SuperLSS` has its own, described in the [how-to on its rating
 tables](../../how-to/export-distributional-rating-tables.md).
 {py:meth}`~superglm.SuperGLM.to_python` writes the model as Python that refits it on the
-same rows.
+same rows. Whenever estimated quantities — a family size or power, a held smoothing
+parameter or an offset term — are written as fixed inputs, running the script reproduces
+the fit with a lower AIC and a `#` comment at the top states how many degrees of freedom
+that accounts for.
 
 ```{eval-rst}
 .. autosummary::

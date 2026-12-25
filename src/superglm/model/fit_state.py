@@ -500,6 +500,9 @@ class FittedStateRevision:
 
         work_model = copy.copy(model)
         work_model.__dict__ = dict(model.__dict__)
+        from superglm.inference.information import carry_estimates
+
+        carry_estimates(model, work_model)
         _copy_revision_results(model, work_model)
 
         if not (
