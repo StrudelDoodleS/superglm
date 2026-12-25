@@ -537,7 +537,7 @@ def read_inputs(
 
 def _empty_specials(found, name, spec, sides) -> None:
     """Flag rows falling on declared ordered special levels with no training rows."""
-    differ = _differ(sides, [name], found.n)
+    differ = rows_differ(sides, [name], found.n)
     for side in sides:
         empty = np.delete(spec._special_mask(side.column(name)), spec._active_special_cols, axis=1)
         at = np.flatnonzero(empty.any(axis=1) & differ)
@@ -549,7 +549,7 @@ def _unseen_stretch(found, predictor, name, spec, sides) -> None:
     """Flag rows on a stretch of a level's curve reached by no training rows."""
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
-    differ = _differ(sides, spec.parent_names, found.n)
+    differ = rows_differ(sides, spec.parent_names, found.n)
     for side in sides:
         parents = map(side.column, spec.parent_names)
         parents = interaction_parent_columns(predictor.predictor, spec, *parents)
@@ -559,7 +559,7 @@ def _unseen_stretch(found, predictor, name, spec, sides) -> None:
         found.name("stretch", name, side.values(spec.cat_name, at), at)
 
 
-def _differ(sides: Sequence[Side], names: Iterable[Any], n: int) -> NDArray[np.bool_]:
+def rows_differ(sides: Sequence[Side], names: Iterable[Any], n: int) -> NDArray[np.bool_]:
     """Return rows where ``sides`` differ on any column in ``names``, or all rows if there is no reference."""
     if len(sides) == 1:
         return np.ones(n, dtype=np.bool_)
@@ -586,7 +586,7 @@ def _curve_by_group(found, predictor, name, spec: FactorSmooth, sides) -> None:
         )
         for level in getattr(spec, kind, ())
     ]
-    differ = _differ(sides, spec.parent_names, found.n)
+    differ = rows_differ(sides, spec.parent_names, found.n)
     for side, code in zip(sides, codes, strict=True):
         for cause, mask in (("common", code < 0), ("thin", np.isin(code, held))):
             at = np.flatnonzero(mask & differ)

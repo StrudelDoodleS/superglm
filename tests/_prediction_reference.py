@@ -139,7 +139,8 @@ def solved(A):
     def read(T):
         T = T / scale
         along = T @ right.T
-        left_open = np.linalg.norm(along[:, ~kept], axis=1) > 1e-7 * np.linalg.norm(T, axis=1)
+        size, outside = np.linalg.norm(T, axis=1), np.linalg.norm(along[:, ~kept], axis=1)
+        left_open = (outside > 1e-7 * size) & (size > 1e-12 * size.max(initial=0.0))
         return left_open, np.linalg.norm(along[:, kept] / values[kept], axis=1)
 
     return read
