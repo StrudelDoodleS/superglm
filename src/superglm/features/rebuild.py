@@ -184,6 +184,7 @@ def rebuilt_categorical(
         levels=_declared_universe(spec, grouping) if levels is None else levels,
         unseen=spec.unseen if unseen is None else unseen,
         constraint=(rules_of(spec) if rules is None else rules) or None,
+        missing=spec.missing,
     )
     rebuilt._base_is_level = named and str(base) in SYMBOLIC_BASE_POLICIES
     if rules is not None or getattr(spec, EDITOR_RULES_ATTRIBUTE, False):
@@ -312,6 +313,7 @@ def rebuilt_ordered_spec(
             base=native_base,
             grouping=grouping,
             specials=specials or None,
+            missing=spec.missing,
         )
     rebuilt._base_is_level = named and str(base) in SYMBOLIC_BASE_POLICIES
     rebuilt._spaced_by_order = spec._spaced_by_order
@@ -689,6 +691,7 @@ def shaped_spline(source: _SplineBase, ranges, *, knots, boundary) -> _SplineBas
         lambda_policy=source._lambda_policy,
         polynomial_ranges=ranges,
         period=source.period,
+        missing=source.missing,
     )
     _carry_marks(source, shaped)
     if knots is not None and stated_knots(source) is None:
@@ -750,6 +753,7 @@ def rebased_spline(
         lambda_policy=source._lambda_policy,
         polynomial_ranges=source.polynomial_ranges or None,
         period=source.period,
+        missing=source.missing,
     )
     _carry_marks(source, spline)
     if given:

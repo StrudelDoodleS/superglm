@@ -78,6 +78,7 @@ PUBLIC_API = [
     "LossRatioChartResult",
     "MeanExcessResult",
     "MeanReliability",
+    "MissingLevel",
     "ModelMetrics",
     "ModelSummary",
     "MomentBands",

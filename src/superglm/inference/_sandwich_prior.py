@@ -39,6 +39,7 @@ from superglm._group_matrix._group_matrix_core import (
     RandomEffectGroupMatrix,
 )
 from superglm._weight_units import covariance_exponent, solver_dispersion
+from superglm.features.missing import averaged_codes
 from superglm.group_matrix import DesignMatrix
 from superglm.inference.covariance import _active_penalty_components
 from superglm.model.fit_state import fitted_penalty
@@ -195,7 +196,12 @@ class LevelShares:
         by_factor: dict[Any, dict[Any, tuple[NDArray, list]]] = {}
         for group, matrix in zip(groups, design.group_matrices, strict=True):
             name = group.feature_name
-            if type(matrix) in ONE_HOT_CODE_TYPES or isinstance(matrix, FactorSmoothGroupMatrix):
+            averaged = averaged_codes(matrix, model._specs.get(name))
+            if averaged is not None:  # Averaged blank rows belong to no level.
+                n_levels = matrix.shape[1] + 1
+                first = add(np.where(averaged < 0, n_levels, averaged), n_levels + 1)
+                self.terms.append((name, first, n_levels, True))
+            elif type(matrix) in ONE_HOT_CODE_TYPES or isinstance(matrix, FactorSmoothGroupMatrix):
                 first = add(matrix.codes, matrix.n_levels + 1)
                 # The code past a factor's non-base levels is its base level; past an interaction's cells, no cell.
                 based = name in model._specs and not isinstance(matrix, GROUPED)

@@ -52,11 +52,13 @@ from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, R
 from superglm.distributional.predictor import CompiledPredictor
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import CategoricalInteraction, driven_curves
-from superglm.features.numeric import Numeric
+from superglm.features.missing import numbers_of, valued
+from superglm.features.numeric import Numeric, two_values
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent_of,
 )
+from superglm.group_matrix import CategoricalGroupMatrix
 from superglm.links import (
     CauchitLink,
     CloglogLink,
@@ -158,21 +160,23 @@ def _scan_other_levels(
         for group, matrix in zip(design.groups, design.design.group_matrices, strict=True):
             if group.feature_name == name and group.subgroup_type == "special":
                 specials = [spec._special_display[j] for j in spec._active_special_cols]
-                places = cast(Any, matrix).codes
+                # Averaged blank rows store the block by distinct rows rather than one-hot codes.
+                coded = isinstance(matrix, CategoricalGroupMatrix)
+                places = matrix.codes if coded else cast(Any, matrix).bin_idx
                 codes = np.where(places < len(specials), places, -1)
                 return scan_levels(
                     name, specials, codes, response, weights, boundaries, kind="specials"
                 )
     if isinstance(spec, Numeric) and boundaries:
         column = frame.column_array(name)
-        x = np.asarray(column, dtype=np.float64).ravel()
-        ends = x.min(), x.max()
-        if ends[0] < ends[1] and np.all((x == ends[0]) | (x == ends[1])):
+        x = numbers_of(spec, column)
+        ends = two_values(x[valued(spec, x)])
+        if ends is not None:
             shown = column if column.dtype.kind in "biuf" else x
             values = shown[[np.argmax(x == end) for end in ends]].tolist()
             # Without an intercept, one value's rows can move alone only when the other value is 0.
             bounded = [] if intercept else [v for v, other in zip(values, ends[::-1]) if other]
-            codes = (x == ends[1]).astype(np.intp)
+            codes = np.where(np.isnan(x), -1, x == ends[1])
             return scan_levels(
                 name, values, codes, response, weights, boundaries, bounded=bounded, kind="values"
             )

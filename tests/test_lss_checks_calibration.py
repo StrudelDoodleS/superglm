@@ -398,15 +398,12 @@ def test_binned_check_validates_its_inputs(gaussian_residuals: ResidualSet) -> N
     with pytest.raises(ValueError, match="finite"):
         binned_check(
             gaussian_residuals,
-            np.where(np.arange(gaussian_residuals.n_rows) == 0, np.nan, 1.0),
+            np.where(np.arange(gaussian_residuals.n_rows) == 0, np.inf, 1.0),
             name="x",
         )
-    with pytest.raises(ValueError, match="missing"):
-        binned_check(
-            _residual_set(np.array([0.1, 0.2, 0.3])),
-            np.array(["a", "b", None], dtype=object),
-            name="g",
-        )
+    labels = np.array(["a", "b", None], dtype=object)
+    check = binned_check(_residual_set(np.array([0.1, 0.2, 0.3])), labels, name="g")
+    assert list(check.levels) == ["a", "b", "(missing)"]
 
 
 def test_binned_payloads_round_trip_through_json(

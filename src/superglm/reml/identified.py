@@ -45,6 +45,7 @@ from superglm.group_matrix import (
     DenseGroupMatrix,
     DesignMatrix,
     RandomEffectGroupMatrix,
+    SupportCompressedSSPGroupMatrix,
 )
 
 _CHUNK = 8192
@@ -160,8 +161,8 @@ def laplace_excluded_coefficients(
     (entries 0 and 1 about a centre in [0, 1] cannot cancel); a
     ``DenseGroupMatrix`` column is centred row by row in fixed chunks about its
     shifted prior-weighted mean, so its rounding scales with ``|x - c|`` and
-    not with a column offset; any other unpenalized column is formed once by a
-    design product.  A column with no centred mass on the weighted rows is an
+    not with a column offset; a distinct-row support block weighs each distinct
+    row once; any other unpenalized column is formed once by a design product.  A column with no centred mass on the weighted rows is an
     exact alias of the intercept, a rank decision, and is never in the set.
     """
     weights = np.asarray(sample_weight, dtype=np.float64)
@@ -215,6 +216,11 @@ def laplace_excluded_coefficients(
                 squares = centred**2
                 curvature[columns] += weights[lo:hi] @ squares
                 mass[columns] += positive[lo:hi].astype(np.float64) @ squares
+        elif isinstance(matrix, SupportCompressedSSPGroupMatrix):
+            # Accumulate each distinct row once using total weight and row count.
+            table, sums = matrix.distinct_rows(positive, weights, positive)
+            centre = table[0] + sums[0] @ (table - table[0]) / total
+            curvature[columns], mass[columns] = sums @ (table - centre) ** 2
         else:
             for column in columns[take]:
                 unit = np.zeros(dm.p)
@@ -893,7 +899,10 @@ def _column_label(spec: Any, group, column: int) -> str:
     """
     from superglm.features.categorical import Categorical
     from superglm.features.interaction import CategoricalInteraction
+    from superglm.features.missing import BLOCK, LEVEL
 
+    if group.subgroup_type == BLOCK:
+        return f"{group.feature_name}[{LEVEL}]"
     if isinstance(spec, Categorical) and group.size == len(spec._non_base):
         return f"{group.name}[{spec._non_base[column]}]"
     if isinstance(spec, CategoricalInteraction) and group.size == len(spec._pairs):

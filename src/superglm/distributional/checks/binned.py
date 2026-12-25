@@ -13,7 +13,7 @@ are already inside each row's law).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 import pandas as pd
@@ -31,6 +31,7 @@ from superglm.distributional.surfaces import (
     _json_matrix,
     _json_vector,
 )
+from superglm.features.missing import LEVEL, blanks_last
 
 #: Percentiles of the bootstrap distribution reported as a band.
 _BAND_PERCENTILES = (0.025, 0.975)
@@ -59,14 +60,14 @@ def _level_key(level: Any) -> str:
 
 
 def _covariate_bins(
-    values: Any, n_bins: int, *, name: str = "covariate", missing: str | None = None
+    values: Any, n_bins: int, *, name: str = "covariate", missing: str = LEVEL
 ) -> _Binning:
     """Split rows into equal-count bins of a numeric covariate, or one bin per level.
 
     Numeric quantile edges are deduplicated, so ties give fewer non-empty
     bins. Other types group by sorted level, or by their text where the levels
-    have no common order; a missing level is refused, or with ``missing`` is
-    one more bin after every level, labelled ``missing``.
+    have no common order. Blank rows form a final bin labelled ``missing``, and
+    numeric bins are then labelled by range as well.
     """
     bins = int(n_bins)
     if bins < 1:
@@ -86,8 +87,6 @@ def _covariate_bins(
         levels = tuple(str(level) for level in uniques)
         keys = tuple(_level_key(level) for level in uniques)
         if np.any(codes < 0):
-            if missing is None:
-                raise ValueError(f"{name} must not contain missing values")
             codes = np.where(codes < 0, len(levels), codes)
             levels += (missing,)
             keys += ("missing",)
@@ -101,6 +100,21 @@ def _covariate_bins(
         )
 
     numeric = array.astype(np.float64, copy=False)
+    if (gap := np.isnan(numeric)).any():
+        codes, ends = np.empty(0), []
+        if not gap.all():
+            some = _covariate_bins(numeric[~gap], bins, name=name)
+            edges = cast(NDArray[np.float64], some.edges).tolist()
+            codes, ends = some.codes, list(zip(edges[:-1], edges[1:], strict=True))
+        codes, labels = blanks_last(gap, codes, [f"[{a:.6g}, {b:.6g})" for a, b in ends])
+        return _Binning(
+            codes=codes,
+            n_groups=len(labels),
+            edges=None,
+            levels=(*labels[:-1], missing),
+            centers=np.arange(len(labels), dtype=np.float64),
+            keys=(*(f"band:{a!r}:{b!r}" for a, b in ends), "missing"),
+        )
     if not np.all(np.isfinite(numeric)):
         raise ValueError(f"{name} must be finite")
     edges = np.unique(np.quantile(numeric, np.linspace(0.0, 1.0, bins + 1)))

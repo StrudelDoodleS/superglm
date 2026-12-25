@@ -23,12 +23,14 @@ from superglm.dm_builder import (
     add_interaction,
     auto_detect_features,
     build_design_matrix,
+    knot_geometry_weight,
     rebuild_design_matrix_with_lambdas,
     validate_term_name_namespace,
 )
 from superglm.features._change_point_rows import check_combinations
 from superglm.features._spline_config import refuse_rules_off_circle, warn_open_factor_smooths
 from superglm.features.interaction import declared_group_names
+from superglm.features.missing import has_level, naming_blanks, warn_blanks
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.features.points import support, to_find
 from superglm.group_matrix import DesignMatrix
@@ -381,8 +383,10 @@ def scores_centred(spec) -> bool:
     Only a raw numeric column (and the product of two) can sit at an offset
     far above its spread; every other column type is bounded by its basis, so
     its centre is folded into the intercept instead and it is scored as it is.
+    A linear numeric term with a fitted blank-row level has two columns and is
+    scored directly too.
     """
-    return callable(getattr(spec, "_score_centred", None))
+    return callable(getattr(spec, "_score_centred", None)) and not has_level(spec)
 
 
 def _centred_term_contribution(
@@ -469,9 +473,6 @@ def _predict_eta(
     """
     check_random_effects(random_effects)
 
-    from superglm.features.factor_smooth import SZ_POPULATION_PREDICTION, FactorSmooth
-    from superglm.features.random_effect import RandomEffect
-
     frame = as_eager_frame(offset_frame(model, X, offset))
     plan = _prediction_plan(model)
     required_columns = tuple(
@@ -481,8 +482,30 @@ def _predict_eta(
         )
     )
     frame.require_columns(required_columns)
-    validate_x_columns(frame, required_columns)
-    offset = validate_prediction_offset(offset, len(frame), frame=frame)
+    terms = {term["name"]: term["spec"] for term in plan["features"]}
+    designs = [(terms, [term["spec"] for term in plan["interactions"]])]
+    with naming_blanks(frame, designs):
+        validate_x_columns(frame, required_columns, terms)
+        offset = validate_prediction_offset(offset, len(frame), frame=frame)
+        eta = _scored_eta(model, frame, plan, offset, random_effects, fitted, warn)
+    if warn:
+        warn_blanks(frame, designs)
+    return stabilize_eta(eta, model._link) if stabilize else eta
+
+
+def _scored_eta(
+    model,
+    frame: EagerFrame,
+    plan: dict[str, list[dict[str, Any]]],
+    offset: NDArray | None,
+    random_effects: str,
+    fitted: bool,
+    warn: bool,
+) -> NDArray[np.floating]:
+    """Evaluate the raw linear predictor on a validated frame by summing the plan's terms."""
+    from superglm.features.factor_smooth import SZ_POPULATION_PREDICTION, FactorSmooth
+    from superglm.features.random_effect import RandomEffect
+
     beta_all = model.result.beta
     # The fit's centred predictor (one-engine design §3.8) when it carries one:
     # a dense column's offset would otherwise cancel between X beta and the
@@ -568,9 +591,7 @@ def _predict_eta(
         warn_separated_predictions(separated_levels)
 
     total = eta.finish(consume=True)
-    if offset is not None:
-        total = total + offset
-    return stabilize_eta(total, model._link) if stabilize else total
+    return total if offset is None else total + offset
 
 
 def predict_eta_exact(
@@ -1970,9 +1991,10 @@ def model_build_design_matrix(
     if result.compiled.again is not None and awaited is not None and not awaited.reports:
         model._compiled = result.compiled
     if caps_enforced:
+        weight = knot_geometry_weight(result.sample_weight, model_weight_semantics(model))
         for name, spec in model._specs.items():
             if to_find(spec):
-                spec._support = support(spec, frame.column_array(name), result.sample_weight)
+                spec._support = support(spec, frame.column_array(name), weight)
         check_combinations(model._specs)
     # Every fit path funnels through here, so this is the first point the
     # design width is known: wide designs the structured backend can take

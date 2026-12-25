@@ -15,6 +15,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from superglm.features.missing import LEVEL
+
 
 @dataclass(frozen=True)
 class LevelGrouping:
@@ -83,7 +85,10 @@ def collapse_levels(
         Collapse levels before this position (exclusive) into a single
         ``"<<below>"`` group.
     groups : dict[str, list[str]] or None
-        Explicit mapping of group labels to lists of original levels.
+        Explicit mapping of group labels to lists of original levels. Including
+        ``"(missing)"`` as a member folds blank values into that group on an
+        opted-in term; naming a group ``"(missing)"`` folds its members with
+        blanks.
     order : list[str] or None
         Optional explicit level ordering.  If not given, levels are
         sorted lexicographically.
@@ -100,10 +105,13 @@ def collapse_levels(
         ``from_level``/``below`` are used with ``groups``.
     """
     # Keep native levels beside their text so conversion cannot merge two.
+    # Blanks are dropped here; a grouping places them explicitly via "(missing)".
     if isinstance(data, pd.Series):
-        values, labels = data, data.astype(str)
+        values = data.dropna()
+        labels = values.astype(str)
     else:
-        native = data.ravel() if isinstance(data, np.ndarray) else data
+        native = getattr(data, "drop_nulls", lambda: data)()  # Polars Series support.
+        native = native.ravel() if isinstance(native, np.ndarray) else native
         values = pd.Series(native, dtype=object)
         labels = list(map(str, native))
     levels = pd.DataFrame({"value": values, "label": labels}).drop_duplicates()
@@ -121,6 +129,9 @@ def collapse_levels(
         all_levels = list(order)
     else:
         all_levels = sorted(unique_levels)
+
+    if groups and LEVEL not in all_levels and LEVEL in chain.from_iterable(groups.values()):
+        all_levels.append(LEVEL)
 
     level_set = set(all_levels)
 

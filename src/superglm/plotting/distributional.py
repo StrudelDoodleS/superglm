@@ -38,7 +38,15 @@ from superglm.distributional.residuals import ResidualSet, _sample_residuals
 from superglm.distributional.row_law import DistributionCurve, blank_curve_note
 from superglm.distributional.surfaces import DensityFan, Histogram, Portfolio, RiskCurves, Spread
 from superglm.distributional.terms import ParameterTermEffect
-from superglm.plotting.common import actual_expected_bars, parted_at_jumps
+from superglm.plotting.common import (
+    actual_expected_bars,
+    blank_name,
+    blank_place,
+    drawn_blank,
+    link_interval,
+    mark_blank,
+    parted_at_jumps,
+)
 from superglm.plotting.editor_style import (
     CHART,
     LABEL_PT,
@@ -732,6 +740,26 @@ def _multiplier_axis(ax: Axes, effect: NDArray[np.float64], multiplier: NDArray)
     return twin
 
 
+def _draw_blank(ax: Axes, effect: ParameterTermEffect) -> None:
+    """Draw a continuous term's blank-row marker past the axis end, or a factor's holder legend."""
+    level = drawn_blank(effect)
+    if level is None or (effect.x is None and level.held_by is None):
+        return
+    style = _points(CHART["point_selected"], clip_on=False)
+    if effect.x is None:
+        ax.scatter([], [], label=blank_name(effect.term, level), **style)
+    else:
+        place, line = blank_place(effect.x)
+        ax.axvline(line, **_line(CHART["zero"]))
+        ends = link_interval(level, effect.alpha)
+        mark = mark_blank(effect.term, level, ax.dataLim.intervaly, level.log_relativity, *ends)
+        if np.any(mark.arms):
+            ax.errorbar([place], [mark.at], yerr=mark.arms, **_whiskers(capsize=4.0))
+        ax.scatter([place], [mark.at], marker=mark.shape[0], label=mark.name, **style)
+        ax.set_ylim(mark.axis)
+    ax.legend(fontsize=LABEL_PT)
+
+
 def _draw_term_effect(ax: Axes, effect: ParameterTermEffect, exposure: NDArray | None) -> None:
     values = np.asarray(effect.effect, dtype=np.float64)
     if effect.x is not None:
@@ -772,6 +800,7 @@ def _draw_term_effect(ax: Axes, effect: ParameterTermEffect, exposure: NDArray |
         _level_ticks(ax, positions, effect.levels)
     else:  # pragma: no cover - a term reports a grid or its levels
         raise ValueError("a term effect carries either a grid or a set of levels")
+    _draw_blank(ax, effect)
     _mark_change_points(ax, effect, effect.levels)
     ax.set_xlabel(effect.term)
     ax.set_ylabel(f"effect on the {effect.link} scale")

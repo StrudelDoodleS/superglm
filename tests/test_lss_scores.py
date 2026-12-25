@@ -1563,11 +1563,13 @@ def test_infinite_tail_thresholds_preserve_their_limits(fit_case) -> None:
 
 @pytest.mark.parametrize("missing", [None, np.nan, pd.NA])
 @pytest.mark.parametrize("all_missing", [False, True])
-def test_comparison_rejects_missing_retained_segments(fit_case, missing, all_missing) -> None:
+def test_comparison_has_missing_labels_as_the_last_segment(fit_case, missing, all_missing) -> None:
     fitted, X, y = fit_case
     labels = np.array([missing] * 3 if all_missing else ["a", missing, "b"], dtype=object)
-    with pytest.raises(ValueError, match="segment.*missing"):
-        compare_models(fitted, fitted, X.iloc[:3], y[:3], which="crps", by=labels)
+    compared = compare_models(fitted, fitted, X.iloc[:3], y[:3], which="crps", by=labels)
+    segments = compared.by_segment.n.to_dict()
+    assert segments == ({"(missing)": 3} if all_missing else {"a": 1, "b": 1, "(missing)": 1})
+    assert list(segments)[-1] == "(missing)"
 
 
 def test_comparison_ignores_missing_excluded_segments(frequency_case) -> None:

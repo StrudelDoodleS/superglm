@@ -1,4 +1,8 @@
-"""Arrays as long as a fit's rows, allocated without asking Linux for huge pages."""
+"""Arrays as long as a fit's rows, allocated without asking Linux for huge pages.
+
+``as_numbers`` reads a column as float64 with blanks as ``NaN``, loading pandas only for an
+object column.
+"""
 
 from __future__ import annotations
 
@@ -60,3 +64,18 @@ def row_take(values: NDArray, index: NDArray[np.intp]) -> NDArray[Any]:
     out = row_array(len(index), dtype=values.dtype)
     # NumPy buffers the result under its bounds-checking mode.
     return np.take(values, index, out=out, mode="clip")
+
+
+def as_numbers(values: Any) -> NDArray[np.float64]:
+    """Convert ``values`` to float64 with every blank as ``NaN``.
+
+    Direct float conversion fails on pandas ``NA`` and maps ``NaT`` to ``-2**63``.
+    """
+    values = np.asarray(values)
+    if values.dtype == object:
+        import pandas as pd
+
+        values = np.where(pd.isna(values), np.nan, values)
+    if values.dtype.kind in "mM":
+        return np.where(np.isnat(values), np.nan, values.astype(np.float64))
+    return np.asarray(values, dtype=np.float64)

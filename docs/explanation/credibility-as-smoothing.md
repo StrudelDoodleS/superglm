@@ -270,7 +270,10 @@ population = model.predict(test, random_effects="population")
 contributions while retaining fixed effects and global smooths. By default, an
 unseen factor level also receives this zero-deviation population prediction.
 Use `unseen="error"` on either term when an unknown level must fail instead.
-Missing group values always fail.
+Missing group values always fail on `RandomEffect` and `FactorSmooth`, which
+also refuse `missing=`; replace blanks on the grouping column with a label such
+as `.fillna("unknown")` instead (see
+[Rate policies with a blank value](../how-to/rate-blank-values.md)).
 
 Standard errors and intervals treat an unseen level differently from
 `random_effects="population"`. In conditional mode, `predict_link(se_fit=True)`
@@ -317,7 +320,7 @@ What to distrust:
 - **Clusters that cut each broker in two, where something the model does not know moves only one of the halves:** keep clusters holding whole brokers or many pieces, because *another factor's* error reads 0.72 to 0.84 of the truth in a made linear book.
 - **Unmodelled cluster effects or few clusters:** put the cluster term in the model when a broker sits inside one cluster, and treat few clusters with care (in a made linear model, a shared slope reads 0.85, 0.92 and 0.97 of the truth at 3, 5 and 10 clusters).
 - **Heavy-tailed claim amounts:** cap the largest amounts first, because robust errors do not cure a heavy tail.
-- **Models without `RandomEffect` or `FactorSmooth`:** `Categorical`, factor-pair or factor-by-spline levels in one or two clusters (and the intercept when the base level is affected) read errors that are too small with one warning; factor-by-numeric slopes do the same without a warning.
+- **Models without `RandomEffect` or `FactorSmooth`:** `Categorical`, factor-pair or factor-by-spline levels in one or two clusters — as well as a term's blank-row level (`missing="level"`) and any level of an averaged factor (`missing="average"`), plus the intercept when the base level is affected — read errors that are too small with one warning; factor-by-numeric slopes do the same without a warning.
 
 ## Exact, discrete, and structured fitting
 
@@ -480,7 +483,9 @@ credibility and curve tables, and `credibility_demo.png`.
   wiggle's smoothing parameter is fixed at zero. A fit refuses `null_0` fixed
   at zero beside an intercept, which the levels' constants would alias, and warns
   when it is fixed below the REML floor.
-- Missing numeric or grouping values are rejected.
+- Missing numeric or grouping values are rejected on `RandomEffect` and
+  `FactorSmooth` (other terms can opt in with `missing=`; see
+  [Rate policies with a blank value](../how-to/rate-blank-values.md)).
 - The FS and SZ Gaussian, Poisson, construction, unseen-level, and discrete
   reference cases are pinned against mgcv in the test suite. The FS cases fit
   the same penalties in mgcv 1.9-5 through `paraPen`

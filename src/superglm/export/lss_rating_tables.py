@@ -32,6 +32,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.offsets import prediction_offsets, sources_of
 from superglm.distributional.prediction_design import require_columns
 from superglm.distributional.terms import (
+    _blank_contrast,
     _coefficient_columns,
     _compiled_predictor,
     _feature_label,
@@ -54,6 +55,8 @@ from superglm.export.rating_tables import (
     _weights_by_level,
     per_unit_note,
     separated_block_note,
+    with_blank_cells,
+    with_blanks,
 )
 from superglm.features._spline_runtime import on_table
 from superglm.features.interaction import (
@@ -62,6 +65,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     interaction_cells,
 )
+from superglm.features.missing import labelled, valued
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
 from superglm.links import _LOG_LINK_PROBE, _is_shifted_log_link
@@ -231,11 +235,12 @@ def _categorical_block(
     from superglm.model.separated_levels import separated_labels
 
     levels = list(prepared.levels)
+    labels = labelled(compiled.specs[name], frame.column_array(column))
     table = pd.DataFrame(
         {
             name: levels,
             "Relativity": np.exp(sign * prepared.effect),
-            "Weight": _weights_by_level(frame, column, levels, sample_weight),
+            "Weight": _weights_by_level(labels, levels, sample_weight),
         }
     )
     note = None
@@ -320,8 +325,11 @@ def _parameter_table(
                     f"its spline {name!r} continues past its last knot, and a table clips there; "
                     "refit it with extrapolation='clip' to export."
                 )
-            values = on_table(spec, np.asarray(frame.column_array(column), dtype=np.float64))
-            main_effects.append(_continuous_ppform_block(curves, name, "native", weights, values))
+            values = on_table(spec, frame.column_array(column, dtype=np.float64))
+            rows = valued(spec, values)
+            main_effects.append(
+                _continuous_ppform_block(curves, name, "native", weights[rows], values[rows])
+            )
         elif kind == "numeric":
             prepared = _prepare_term_effect(
                 fitted, frame, parameter, name, n_points=2, simultaneous=False
@@ -345,6 +353,10 @@ def _parameter_table(
                 f"its term {name!r} is a {type(spec).__name__}, which has no exact rating table "
                 "yet; remove it from this parameter to export the rest."
             )
+        if getattr(spec, "_blank", None) is not None:
+            contrast = _blank_contrast(fitted, parameter, name, state, spec)
+            value, values = sign * contrast.value(beta), frame.column_array(column)
+            main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights)
 
     interactions: list[InteractionTableBlock] = []
     for name in compiled.interaction_order:
@@ -364,9 +376,10 @@ def _parameter_table(
                 f"its interaction {name!r} is keyed on grouped levels, which cannot be read "
                 "back to the original levels; ungroup the parents to export."
             )
-        interactions.append(
-            _cell_block(name, ispec, beta[fitted.layout.term_slices[f"{parameter}:{name}"]], sign)
+        block = _cell_block(
+            name, ispec, beta[fitted.layout.term_slices[f"{parameter}:{name}"]], sign
         )
+        interactions.append(with_blank_cells(block, ispec, compiled.specs))
 
     if offset is not None:
         block = _offset_multiplier_block(

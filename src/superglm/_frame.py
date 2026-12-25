@@ -14,6 +14,8 @@ import pandas as pd
 from narwhals.dependencies import get_polars, is_into_dataframe
 from numpy.typing import NDArray
 
+from superglm._row_arrays import as_numbers
+
 # Deliberately the ``TypeAlias`` form, not PEP 695 ``type``: polars is optional,
 # so the runtime branch binds a plain ``object`` while the checked branch names
 # ``pl.DataFrame``; a conditional ``type`` statement resolves less predictably.
@@ -53,7 +55,8 @@ class EagerFrame:
     # Level columns coded for this frame's prediction, kept for the operation (see
     # ``prediction_design.label_columns``): a second pass over the same frame reads them back.
     _label_columns: dict[object, Any] = field(default_factory=dict, repr=False)
-    # Columns already verified finite by ``prediction_design.check_numbers`` (checked once across chunks).
+    # Columns already verified by ``prediction_design.check_numbers`` (checked once across chunks),
+    # keyed by ``(name, blanks_allowed)``.
     _finite_columns: set[object] = field(default_factory=set, init=False, repr=False)
     _schema: Mapping[str, Any] | None = field(default=None, init=False, repr=False)
     _polars_digests: dict[tuple[object, ...], bytes] = field(
@@ -125,6 +128,8 @@ class EagerFrame:
             return "numeric"
         if isinstance(dtype, nw.String | nw.Categorical | nw.Enum):
             return "categorical"
+        if str(cast(Any, self.native).schema[polars_name]) == "Null":
+            return "categorical"  # All-null column: matches pandas object column of None.
         return "unsupported"
 
     def column_dtype(self, name: object) -> str:
@@ -172,7 +177,7 @@ class EagerFrame:
                 )
             self._arrays[name] = values
         values = self._arrays[name]
-        return values if dtype is None else np.asarray(values, dtype=dtype)
+        return values if dtype is None else np.asarray(as_numbers(values), dtype=dtype)
 
     def column_labels(self, name: object) -> Any:
         """One column's labels to be coded: pandas' Arrow strings as they are, else its array.

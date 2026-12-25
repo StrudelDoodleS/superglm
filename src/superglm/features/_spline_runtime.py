@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from scipy.interpolate import BSpline as BSpl
 
 from superglm._group_matrix._group_matrix_bins import discretize_column
+from superglm._row_arrays import as_numbers
 from superglm.features import _basis_kernels, _spline_knots
 from superglm.features._spline_ranges import (
     NARROWEST_GAP,
@@ -21,6 +22,7 @@ from superglm.features._spline_ranges import (
     merged_interior_knots,
     validate_ranges,
 )
+from superglm.features.missing import numbers_of, own_columns, rows_at, with_level
 from superglm.features.points import columns, curve_grid, points_of
 
 _SPLINE_SCORE_CHUNK_SIZE = 8192
@@ -99,7 +101,7 @@ def _as_numbers(x: NDArray) -> NDArray:
     """Convert a closed term's column to float64, or raise with the numeric conversion to use."""
     if x.dtype.kind not in "mM":
         try:
-            return x.astype(np.float64)
+            return as_numbers(x)
         except (TypeError, ValueError):
             pass
     first = next((value for value in x.ravel() if isinstance(value, str)), x.ravel()[0])
@@ -398,7 +400,7 @@ def assemble_clamped_knot_vector(spec: Any, interior: NDArray) -> None:
 
 def transform(spec: Any, x: NDArray) -> NDArray:
     """Build the design matrix using knots learned during build()."""
-    basis = _basis_kernels.dense_basis(spec, x)
+    basis = rows_at(spec, x, _basis_kernels.dense_basis, 0, spec._n_basis)
     distributional_mean = getattr(spec, "_distributional_basis_mean", None)
     if distributional_mean is not None:
         basis = basis - distributional_mean
@@ -410,18 +412,18 @@ def transform(spec: Any, x: NDArray) -> NDArray:
     if spec._R_inv is not None:
         basis = basis @ spec._R_inv
     if points_of(spec):
-        beside = columns(spec, x)
+        beside = rows_at(spec, x, columns, spec._n_basis)
         if spec._point_means is not None:
             beside = beside - spec._point_means
         basis = np.column_stack([basis, beside])
-    return basis
+    return with_level(spec, x, basis)
 
 
 def score(spec: Any, x: NDArray, beta: NDArray) -> NDArray:
     """Score a spline term directly from the public runtime basis."""
     if np.size(x) == 0:
         return np.empty(0, dtype=np.float64)
-    x = np.asarray(on_axis(spec, x), dtype=np.float64).ravel()
+    x = numbers_of(spec, on_axis(spec, x))
     beta = np.asarray(beta, dtype=np.float64).ravel()
 
     sample_step = max(1, len(x) // _SPLINE_SCORE_SAMPLE_SIZE)
@@ -450,7 +452,8 @@ def reconstruct(spec: Any, beta: NDArray, n_points: int = 200) -> dict[str, Any]
     if scop_sigma is not None:
         beta_orig = beta
     else:
-        curve = beta[: len(beta) - len(points_of(spec))]
+        curve = own_columns(spec, beta)
+        curve = curve[: len(curve) - len(points_of(spec))]
         beta_orig = spec._R_inv @ curve if spec._R_inv is not None else curve
     return {
         "x": x_grid,

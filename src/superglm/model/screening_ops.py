@@ -66,6 +66,7 @@ from superglm.features.categorical import (
     _resolve_categorical_labels,
 )
 from superglm.features.constraint import reaches_interactions
+from superglm.features.missing import labelled, numbers_of, require_value, valued
 from superglm.features.numeric import Numeric, number_scale
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -333,7 +334,7 @@ def _categorical_codes(spec, x_raw) -> tuple[np.ndarray, int]:
     so the grid includes the base level and any level pinned to base.
     """
     x = _resolve_categorical_labels(
-        x_raw,
+        labelled(spec, x_raw),
         spec._grouping,
         known_levels=set(spec._levels),
     )
@@ -537,9 +538,13 @@ class _MarginStore:
         self._marginal_cache: dict[tuple[str, bool, bool], tuple[np.ndarray, np.ndarray]] = {}
         self._level_cache: dict[str, tuple[np.ndarray, int]] = {}
         self._contrast_cache: dict[str, np.ndarray] = {}
+        self._refit_sizes: dict[str, int] = {}
+        # Blank-row masks for opted-in numeric columns that contain blanks.
+        self.blank: dict[str, np.ndarray] = {}
 
     def attach_geometry(self, weights: np.ndarray) -> None:
         """Store positive-row geometry weights and clear support/marginal caches."""
+        self.weights = weights
         geometry_weight = knot_geometry_weight(weights, model_weight_semantics(self.model))
         positive_rows = geometry_weight > 0.0
         if np.all(positive_rows):
@@ -548,9 +553,7 @@ class _MarginStore:
             self.positive_rows = positive_rows
             geometry_weight = geometry_weight[positive_rows]
         self.geometry_weight = None if np.all(geometry_weight == 1.0) else geometry_weight
-        self._support_cache.clear()
-        self._marginal_cache.clear()
-        self._spread_cache.clear()
+        self._support_cache, self._marginal_cache, self._spread_cache = {}, {}, {}
 
     def prefetch_pairs(self, pairs) -> None:
         """Read and validate every feature referenced by ``pairs`` ahead of scoring."""
@@ -565,7 +568,8 @@ class _MarginStore:
     def raw_numeric(self, name) -> np.ndarray:
         """Cached finite float64 column array for a numeric or spline feature."""
         if name not in self._raw_x:
-            x = self.frame.column_array(name, dtype=np.float64)
+            x = numbers_of(self.model._specs[name], self.frame.column_array(name))
+            x = self._valued(name, x)
             if not np.all(np.isfinite(x)):
                 raise ValueError(
                     f"screen_interactions requires finite covariates; {name!r} contains "
@@ -586,6 +590,21 @@ class _MarginStore:
             self._spread_cache[name] = (z - scale.centre) / scale.spread if scale.spread else None
         return self._spread_cache[name]
 
+    def _valued(self, name, x: np.ndarray) -> np.ndarray:
+        """Replace blanks in opted-in numeric ``x`` with a placeholder and record ``self.blank[name]``."""
+        rows = valued(self.model._specs[name], x)
+        if isinstance(rows, slice) or rows.all():
+            return x
+        require_value(name, rows)
+        self.blank[name] = ~rows
+        return np.where(rows, x, x[rows][0])
+
+    def leaving_out(self, gap: np.ndarray) -> _MarginStore:
+        """Return a shallow copy of this store with geometry weights zeroed on ``gap``."""
+        margins = copy.copy(self)
+        margins.attach_geometry(np.where(gap, 0.0, self.weights))
+        return margins
+
     def raw_object(self, name) -> np.ndarray:
         """Cached column in native labels without float cast or finiteness gate."""
         if name not in self._raw_labels:
@@ -598,6 +617,7 @@ class _MarginStore:
             spec = self.model._specs[name]
             if isinstance(spec, OrderedCategorical):
                 eff_spec, x = resolve_interaction_parent(spec, self.raw_object(name))
+                x = self._valued(name, x)
                 if not np.all(np.isfinite(x)):
                     raise ValueError(
                         f"screen_interactions requires finite covariates; {name!r} "
@@ -646,10 +666,10 @@ class _MarginStore:
         support = self.support(name, False)
         if self.positive_rows is None:
             return support["n"]
-        if "refit_n" not in support:
+        if name not in self._refit_sizes:
             # Fit-time interaction discretisation bins the full column.
-            support["refit_n"] = np.unique(self.source(name)[1]).size
-        return support["refit_n"]
+            self._refit_sizes[name] = np.unique(self.source(name)[1]).size
+        return self._refit_sizes[name]
 
     def spline_marginal(self, name, binned: bool, own_basis: bool) -> tuple[np.ndarray, np.ndarray]:
         """Cached ``(menu, penalty)`` built on the margin's compact support."""
@@ -756,6 +776,7 @@ class _InteractionScreener:
         max_cells: int,
     ) -> None:
         self.margins = margins
+        self.blank = margins.blank
         self.score = score
         self.working_weights = working_weights
         self.phi_hat = phi_hat
@@ -767,11 +788,25 @@ class _InteractionScreener:
         # Dispatch before any raw-column or support access, so a deferred kind
         # surfaces as its own error rather than a dtype failure downstream.
         kind = _pair_kind(self.margins.margin_kinds[feat_a], self.margins.margin_kinds[feat_b])
+        gap = self.blank_rows(feat_a, feat_b)
+        if gap.any():
+            if not np.any(self.margins.weights[~gap] > 0.0):
+                return _nan_row(feat_a, feat_b, kind, 0, False)
+            both = copy.copy(self)
+            both.margins, both.blank = self.margins.leaving_out(gap), {}
+            both.score = np.where(gap, 0.0, self.score)
+            both.working_weights = np.where(gap, 0.0, self.working_weights)
+            return both.score_pair(feat_a, feat_b)
         if kind == "spline_numeric":
             return self._score_slope(feat_a, feat_b)
         if kind in ("numeric_cat", "numeric_numeric"):
             return self._score_numeric_pair(feat_a, feat_b, kind)
         return self._score_gridded_pair(feat_a, feat_b, kind)
+
+    def blank_rows(self, *names) -> np.ndarray:
+        """Return a boolean mask of rows blank in any numeric column among ``names``."""
+        gaps = [self.blank[name] for name in names if name in self.blank]
+        return np.any(gaps, axis=0) if gaps else np.zeros(1, dtype=bool)
 
     def _finish_pair(
         self,
@@ -1182,6 +1217,12 @@ def screen_interactions(
     but not a strong curve, so check whether a curved numeric column should be a spline
     before trusting the score.
 
+    When any numeric or ordered term opts in to ``missing=`` and has blanks, each
+    pair is screened on rows where both numeric or ordered parents have values and
+    an extra column ``rows_left_out`` counts excluded rows (omitted when only
+    categorical terms have blanks). A categorical term's fitted ``"(missing)"`` is
+    screened as a level.
+
     Returns a frame sorted by ``z`` (descending) with columns ``feature_a,
     feature_b, kind, statistic, z, edf0, lambda0, n_cells, approx``;
     ``statistic``/``edf0``/``lambda0`` describe the winning rung, so
@@ -1412,6 +1453,8 @@ def screen_interactions(
     rows = [screener.score_pair(feat_a, feat_b) for feat_a, feat_b in pairs]
 
     table = pd.DataFrame(rows, columns=_RESULT_COLUMNS)
+    if screener.blank:
+        table["rows_left_out"] = [int(screener.blank_rows(*pair).sum()) for pair in pairs]
     table = table.sort_values("z", ascending=False, ignore_index=True)
     table.attrs["phi"] = phi_hat
     table.attrs["deferred_features"] = deferred_features

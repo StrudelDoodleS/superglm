@@ -10,6 +10,7 @@ recommended-workflows
 choose-a-fitting-path
 choose-smoothing-by-holdout
 specify-features
+rate-blank-values
 check-the-size-of-a-curve
 specify-interactions
 constrain-a-smooth

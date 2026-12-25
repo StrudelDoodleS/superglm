@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -20,6 +21,7 @@ from superglm.distributions import (
     Poisson,
     validate_response,
 )
+from superglm.features.missing import check_values, numbers_of, takes_blanks
 from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
 
 
@@ -302,13 +304,18 @@ def _reject_unhashable_values(name: object, values: NDArray) -> None:
 
 
 def validate_x_columns(
-    frame: EagerFrame, columns: Iterable[object], *, numbers: bool = False
+    frame: EagerFrame,
+    columns: Iterable[object],
+    terms: Mapping[Any, Any] | None = None,
+    *,
+    numbers: bool = False,
 ) -> None:
     """Validate configured model columns before feature construction or scoring.
 
     With ``numbers=True``, columns are validated as numeric inputs so string
     spellings such as ``"inf"`` and ``"nan"`` are rejected while non-numeric
-    strings are left to the consuming term to reject.
+    strings are left to the consuming term to reject. ``terms`` maps each
+    column to its feature spec; ``NaN`` is accepted on columns whose term opts in.
     """
     for name in tuple(dict.fromkeys(columns)):
         if not numbers and frame.arrow_strings(name) is not None:
@@ -339,15 +346,18 @@ def validate_x_columns(
             or numeric_like_object
         )
         if numeric_column or numbers:
+            spec = (terms or {}).get(name)
             try:
-                numeric = np.asarray(values, dtype=np.float64)
+                numeric = numbers_of(spec, values)
             except (TypeError, ValueError, OverflowError) as exc:
                 if not numeric_column:
                     continue
                 raise ValueError(
                     f"X column {name!r} must contain only real numeric values"
                 ) from exc
-            if not np.all(np.isfinite(numeric)):
+            if takes_blanks(spec):
+                check_values(name, numeric)
+            elif not np.all(np.isfinite(numeric)):
                 raise ValueError(
                     f"X column {name!r} must contain only finite values; "
                     "non-finite or missing values are not allowed"
@@ -393,6 +403,7 @@ def validate_fit_input(
     required_columns: Iterable[object],
     check_all_columns: bool = False,
     theta_role: str | None = None,
+    terms: Mapping[Any, Any] | None = None,
 ) -> ValidatedFitInput:
     """Validate a public fit call before any feature is built or learned."""
     frame = as_eager_frame(X)
@@ -402,7 +413,7 @@ def validate_fit_input(
     required = tuple(dict.fromkeys(required_columns))
     frame.require_columns(required)
     columns_to_check = frame.columns if check_all_columns else required
-    validate_x_columns(frame, columns_to_check)
+    validate_x_columns(frame, columns_to_check, terms)
 
     n_rows = len(frame)
     # validate_response() performs the universal finite check together with the

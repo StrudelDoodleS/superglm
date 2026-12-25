@@ -53,7 +53,10 @@ The loaded model can still:
 - rebuild term-level curves with `term_inference()`
 - produce summaries and relativity views
 
-without refitting.
+without refitting. At prediction time, a blank in a column whose term did not
+opt in is refused with the column name and count; on opted-in terms, single-row
+and batch scoring accept `None`, `NaN`, `pd.NA` and Polars `null` alike (see
+[Rate policies with a blank value](rate-blank-values.md)).
 
 > **Upgrading from 0.45 or earlier:** models pickled on 0.45 or earlier with a
 > high-cardinality `Categorical` or `RandomEffect` (>100 retained levels)
@@ -222,6 +225,25 @@ Rules a loader must implement (and one it must not assume):
    the boundary, so every key stays right-open. On a closed curve (`period=`),
    the first row follows the last one turn on, so every key stays right-open
    `[lower, upper)` — including the last row — in both exact and banded tables.
+5. **Check for `(missing)` before parsing bounds.** Any numeric term that opted
+   in with `missing="level"` or `missing="average"` appends a trailing
+   `(missing)` row whose `Weight` is the weight of the blank rows (and in
+   `ppform`, `a` is the log factor with `b = c = d = 0`). It has no numeric
+   bounds: match `(missing)` first and read `Relativity` directly. Interaction
+   blocks whose curve, polynomial, ordered or categorical parent opted in carry
+   a `(missing)` row or column too (`1.0`, except the crossed cells of a
+   factor's fitted `(missing)` level).
+   Pairs with a linear `Numeric` slope carry no `(missing)` row or column for
+   that slope; instead the block note states the training average to substitute
+   for a blank numeric value when evaluating the slope. See
+   [Rate policies with a blank value](rate-blank-values.md):
+
+   ```text
+         VehAge  Relativity  Weight
+   [19.0, 20.0)    0.658867  2524.0
+   [20.0, 20.0]    0.600714  5354.0
+      (missing)    0.982691 33757.0
+   ```
 
 Each row's `Relativity` is the curve at the row's lower bound. Months (`k=12`),
 weekdays with `k=7` and hours with `k=24` start a row at every whole number, so

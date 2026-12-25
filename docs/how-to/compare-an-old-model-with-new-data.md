@@ -31,7 +31,10 @@ Then score all three fitted models **as they stand** on the newest held-out rows
 
 Do not refit both models on the new data (for example with `cross_validate`)
 when measuring drift: refitting the deployed model erases the drift between its
-deployed coefficients and the new period.
+deployed coefficients and the new period. When the held-out rows contain blank
+values and only one of the two models opted in on that column, `sg.compare`
+refuses with a message beginning `model a:` or `model b:` and naming the column
+(see [Rate policies with a blank value](rate-blank-values.md)).
 
 ## Refitting the old specification (`SuperGLM` vs `SuperLSS`)
 

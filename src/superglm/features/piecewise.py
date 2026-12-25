@@ -39,6 +39,15 @@ from superglm.features.constraint import (
     RuledTerm,
     rules_of,
 )
+from superglm.features.missing import (
+    Blank,
+    curve_alone,
+    option_text,
+    own_columns,
+    rows_at,
+    set_option,
+    with_level,
+)
 from superglm.features.points import Point, columns, to_find
 from superglm.types import GroupInfo, LinearConstraintSet
 
@@ -69,9 +78,7 @@ def _finite_x(x: NDArray) -> NDArray[np.float64]:
         n_nan = int(np.count_nonzero(np.isnan(values)))
         n_inf = int(values.size - n_nan - np.count_nonzero(np.isfinite(values)))
         raise ValueError(
-            f"Piecewise requires finite x, got {n_nan} NaN and {n_inf} infinite value(s). "
-            "A genuine missing band is a level, not a point on a line: put it in an "
-            "OrderedCategorical(specials=[...]) rather than a Piecewise term."
+            f"Piecewise requires finite x, got {n_nan} NaN and {n_inf} infinite value(s)."
         )
     return values
 
@@ -258,6 +265,11 @@ class Piecewise(RuledTerm):
         fits identically to ``x.clip(max=u)``; ``"extend"`` continues the boundary
         segments at their slopes; ``"error"`` raises.  The policy binds at
         ``build()`` as well as at prediction.
+    missing : {"error", "level", "average"}, default "error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them. ``"level"`` gives
+        blank rows an unpenalised number of their own, measured from the base
+        knot. ``"average"`` gives them no level and reads the term's average.
 
     Notes
     -----
@@ -276,6 +288,9 @@ class Piecewise(RuledTerm):
     # (``_predictor_compiler._Build.weight``). Breaks and centring follow the model geometry.
     _term_kind = "piecewise"
     _build_weight = "geometry"
+    # Blank-value policy and the built term's blank-row state (``features.missing``).
+    missing: Literal["error", "level", "average"] = "error"
+    _blank: Blank | None = None
 
     # Opt out of the editor's 12-handle default (see `editor/controls.py`): every
     # column is a reported coefficient with a knot to sit on.
@@ -299,7 +314,9 @@ class Piecewise(RuledTerm):
         extrapolation: Literal["clip", "extend", "error"] = "clip",
         degrees: Sequence[int] | None = None,
         constraint: ConstraintSpec | ConstraintRules | None = None,
+        missing: Literal["error", "level", "average"] = "error",
     ):
+        set_option(self, missing)
         # Validated here, not in build(): a typo'd mode must fail where it is
         # written.  The message mirrors Spline's for the same parameter.
         if extrapolation not in EXTRAPOLATIONS:
@@ -384,7 +401,7 @@ class Piecewise(RuledTerm):
             shown = "[" + ", ".join(repr(entry) for entry in breaks) + "]"
         else:
             shown = _format_values(np.asarray(breaks, dtype=np.float64))
-        head = f"Piecewise(breaks={shown}, base={self.base!r})"
+        head = f"Piecewise(breaks={shown}, base={self.base!r}{option_text(self, ', ')})"
         if self.degrees is not None:
             head = f"{head[:-1]}, degrees={list(self.degrees)})"
         if self._knots.size:
@@ -514,6 +531,13 @@ class Piecewise(RuledTerm):
         )
         line._constraint_rules = rules_of(self).at(positions)
         line._base_knot = None
+        if self._blank is not None:
+            # With a fitted level, blank rows sit at zero (the base knot) in the break columns.
+            values, counts = self._support
+            row = np.average(columns(line, values), axis=0, weights=counts)
+            line._blank = replace(
+                self._blank, row=np.zeros_like(row) if self._blank.fitted else row
+            )
         return line
 
     def _settle(self) -> None:
@@ -527,7 +551,8 @@ class Piecewise(RuledTerm):
     def _rows_with(self, line: Piecewise) -> LinearConstraintSet:
         """The rows of ``line``, on this term's columns and one for each break it has placed."""
         line._settle()
-        values = np.hstack([self.transform(line._knots), columns(line, line._knots)])
+        own = curve_alone(self).transform(line._knots)
+        values = np.hstack([own, columns(line, line._knots)])
         rows = line._rule_rows(values - values[line._base_index])
         A, found = np.hsplit(rows.A, [self._non_base_indices.size])
         return replace(rows, A=A, linked=(("found", found),))
@@ -1194,6 +1219,9 @@ class Piecewise(RuledTerm):
         segmented path, the non-base knot-value groups then the curvature
         columns.
         """
+        return with_level(self, x, rows_at(self, x, Piecewise._at))
+
+    def _at(self, x: NDArray) -> NDArray[np.float64]:
         if self._degrees_active:
             return self._segmented_transform(_finite_x(x))
         return self._columns_of(self._hat_basis(_finite_x(x)))
@@ -1206,7 +1234,7 @@ class Piecewise(RuledTerm):
     def reconstruct(self, beta: NDArray[np.floating]) -> dict[str, Any]:
         """Coefficients -> per-knot relativities and derived segment slopes."""
         self._require_fitted()
-        beta = np.asarray(beta, dtype=np.float64).ravel()
+        beta = own_columns(self, np.asarray(beta, dtype=np.float64).ravel())
         if self._degrees_active:
             return self._reconstruct_segmented(beta)
         t = self._knots

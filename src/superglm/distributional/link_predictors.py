@@ -26,6 +26,8 @@ from superglm._utils import declared
 from superglm._warn import warn_caller
 from superglm.distributional._common import row_index
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
+from superglm.distributional.predictor import designs_of
+from superglm.features.missing import blanks_pass, warn_blanks
 from superglm.inference.prediction_errors import (
     INTERCEPT,
     LinkPredictor,
@@ -221,7 +223,9 @@ def _reference(
     reference_offsets: Mapping[str, Any] | None,
 ) -> tuple[EagerFrame, dict[str, NDArray | None]]:
     needed = prediction_design._required_columns(fitted.compiled_predictors)
-    beside = reference_frame(reference, frame, needed)
+    designs = designs_of(fitted.compiled_predictors)
+    beside = reference_frame(reference, frame, needed, blanks_pass(designs))
+    warn_blanks(frame, designs, beside)
     templates = fitted.fit_state.predictor_templates
     return beside, offset_changes(templates, frame, offsets, beside, reference_offsets)
 
@@ -245,6 +249,7 @@ def term_parts(
         added = dict(prediction_offsets(templates, frame, offsets))
         given = {p.name for p in templates if sources_of(p)} | set(offsets or ())
         added = {name: total for name, total in added.items() if name in given}
+        warn_blanks(frame, designs_of(fitted.compiled_predictors))
     else:
         beside, added = _reference(fitted, frame, reference, offsets, reference_offsets)
     values, errors, labels = fill_parts(

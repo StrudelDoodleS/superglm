@@ -197,12 +197,25 @@ def training_basis_mean(spec: Any, x: NDArray, weight: NDArray | None = None) ->
     ``m @ c`` is the average of the curve ``c`` that its printed values leave
     out. Evaluated once per distinct value.
     """
-    support, index = np.unique(np.asarray(x, dtype=np.float64).ravel(), return_inverse=True)
-    counts = np.bincount(index, weights=weight).astype(np.float64)
+    x = np.asarray(x, dtype=np.float64).ravel()
+    if weight is None or np.all(weight == 1.0):  # Unit weights need counts only.
+        support, counts = np.unique(x, return_counts=True)
+    else:
+        support, index = np.unique(x, return_inverse=True)
+        counts = np.bincount(index, weights=weight)
+    counts = counts.astype(np.float64)
     stretch = spec._stretch_inside is not None
     basis = stretch_rows(spec, support) if stretch else spec._basis_matrix(support)
     total = np.asarray(basis.T @ counts, dtype=np.float64).ravel()
     return total / float(counts.sum())
+
+
+def average_row(spec: Any, x: NDArray, weight: NDArray | None) -> NDArray:
+    """Return ``training_basis_mean`` followed by the means of any spline point columns."""
+    mean = training_basis_mean(spec, x, weight)
+    if points_of(spec):
+        mean = np.append(mean, np.average(columns(spec, x), axis=0, weights=weight))
+    return mean
 
 
 def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | None) -> None:
@@ -223,10 +236,7 @@ def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | N
     if sample_weight is not None and not spec._weighted_centre:
         x = np.asarray(x)[np.asarray(sample_weight, dtype=np.float64).ravel() > 0.0]
         sample_weight = None
-    spec._training_basis_mean = training_basis_mean(spec, x, sample_weight)
-    if points_of(spec):
-        means = np.average(columns(spec, x), axis=0, weights=sample_weight)
-        spec._training_basis_mean = np.append(spec._training_basis_mean, means)
+    spec._training_basis_mean = average_row(spec, x, sample_weight)
     if spec._given is not None:
         given = spec._given(np.asarray(x, dtype=np.float64))
         spec._given_mean = float(np.average(given, weights=sample_weight))

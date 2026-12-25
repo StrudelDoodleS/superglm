@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm.features.constraint import _fmt
+from superglm.features.missing import valued
 from superglm.inference._number_slope import average_slope
 from superglm.inference._term_helpers import _build_spline_metadata
 from superglm.inference._term_types import TermInference, _safe_exp
@@ -52,7 +53,9 @@ def slope_panel(
 
         rows = X.column_array(curve, dtype=np.float64)
         weight = np.ones(len(rows)) if sample_weight is None else sample_weight
-        first, last = np.clip(_weighted_quantiles(rows, weight, _ENDS), *ispec.drawn)
+        there = valued(spec, rows)
+        ends = _weighted_quantiles(rows[there], weight[there], _ENDS)
+        first, last = np.clip(ends, *ispec.drawn)
         within = (first, last) if first < last else None
     read = term_inference(model, name, n_points=n_points, alpha=alpha, within=within)
     step = f"{number} up by {_fmt(read.per)}"

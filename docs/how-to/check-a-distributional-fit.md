@@ -200,6 +200,8 @@ example by column.
 large = model.actual_expected(frame, y, "band", sample_weight=exposure, above=5.0)
 ```
 
+In both `SuperGLM` and `SuperLSS`, checks grouped by a column (`by=`) place blank values in a trailing `(missing)` group for text and numeric columns alike (`actual_expected_table` and `SuperLSS.actual_expected` bin numeric columns into named ranges, whereas `compare(by=)` and `portfolio(by=)` group by distinct value), count rows above `above=` on blank rows as on any other group, and draw `(missing)` as the last bar in both plotting engines. Cross-validation folds, `clusters=` and direct calls to `worm.q_statistics` still require a non-blank label on every row; see [Rate policies with a blank value](rate-blank-values.md).
+
 Calibration asks the four questions a review asks of the *whole* distribution
 rather than of its mean:
 

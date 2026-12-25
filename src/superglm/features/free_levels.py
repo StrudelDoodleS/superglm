@@ -64,7 +64,7 @@ def categorical_from_ordered(spec: OrderedCategorical) -> Categorical:
         base = str(spec._base_level)
     else:
         base = spec._base_level
-    free = Categorical(base=base, grouping=grouping, levels=levels)
+    free = Categorical(base=base, grouping=grouping, levels=levels, missing=spec.missing)
     free._base_is_level = True
     free._ordered_level_labels = tuple(levels)
     return free

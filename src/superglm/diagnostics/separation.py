@@ -318,6 +318,8 @@ def _level_codes(
     against the same universe, so coding the column again would only repeat
     them.
     """
+    from superglm.features.missing import reads_average
+
     levels = list(spec._levels)
     if codes is not None:
         source, codes = codes, row_array(len(codes), dtype=np.intp)
@@ -331,6 +333,8 @@ def _level_codes(
     if getattr(spec, "unseen", "error") == "base" and (codes < 0).any():
         base_index = levels.index(spec._base_level)
         codes = np.where(codes < 0, base_index, codes)
+    if reads_average(spec):  # Averaged ``(missing)`` has no fitted column to separate.
+        codes = np.where(codes == len(levels) - 1, -1, codes)
     return codes, levels
 
 

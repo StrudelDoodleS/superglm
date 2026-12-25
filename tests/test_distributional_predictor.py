@@ -297,13 +297,12 @@ def test_support_compressed_select_smooth_centres_instead_of_refusing() -> None:
     assert eta.mean() == pytest.approx(float(coefficients[0]), abs=1e-10)
 
 
-def test_select_centering_refuses_a_hosted_basis_with_an_active_special() -> None:
-    """An active special's rows are zero in the smooth block and must not be shifted.
+@pytest.mark.parametrize("discrete", [False, True])
+def test_select_centering_leaves_the_rows_of_a_free_level_at_zero(discrete: bool) -> None:
+    """An ordered term with ``select=True`` and a free level predicts its fitted link values.
 
-    Named for the branch it covers.  This shape compiles to two groups, so the
-    group-count check refuses it too -- on a message that never says the word
-    ``specials``.  Matching on that word is therefore what makes this a test of
-    the specials refusal rather than of the group-count one.
+    Free-level rows remain zero in the smooth block and the curve is centred over non-special
+    rows; otherwise fitted values disagree with ``predict_link`` and shift the intercept.
     """
     n = 300
     rng = np.random.default_rng(5)
@@ -315,10 +314,15 @@ def test_select_centering_refuses_a_hosted_basis_with_an_active_special() -> Non
     feature = OrderedCategorical(
         order=levels,
         specials=["UNKNOWN"],
-        basis=Spline(kind="ps", n_knots=3, degree=3, penalty="ssp", select=True),
+        basis=Spline(kind="ps", n_knots=3, degree=3, penalty="ssp", select=True, discrete=discrete),
     )
-    with pytest.raises(ValueError, match="specials"):
-        _fit_select_location(feature, frame, y)
+    model = _fit_select_location(feature, frame, y)
+    assert model._model is not None
+    fitted = model._model.fit_state.solver_result.eta[:, 0]
+    eta = model.predict_link(frame)["location"].to_numpy()
+    np.testing.assert_allclose(eta, fitted, atol=1e-10)
+    coefficients = model.coef_by_predictor_["location"]
+    assert eta[40:].mean() == pytest.approx(float(coefficients[0]), abs=1e-10)
 
 
 def test_select_centering_accepts_a_hosted_basis_whose_specials_are_all_pinned() -> None:

@@ -2,8 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, cast
+
 import numpy as np
+import pandas as pd
 from numpy.typing import NDArray
+
+from superglm.features.missing import LEVEL
+
+if TYPE_CHECKING:
+    from superglm._frame import EagerFrame
+    from superglm.distributional.terms import ParameterTermEffect
+    from superglm.inference._term_types import MissingLevel
 
 # ── Matplotlib visual-language constants ───────────────────────────
 _LINE_COLOR = "#1768A6"
@@ -150,6 +162,115 @@ def _level_positions_with_specials(
     return positions
 
 
+def value_range(values: NDArray) -> tuple[float, float]:
+    """Return ``(min, max)`` of ``values``, ignoring blanks."""
+    return float(np.nanmin(values)), float(np.nanmax(values))
+
+
+def level_texts(name: str, X: EagerFrame) -> pd.Series:
+    """Return column ``name`` as text labels with blanks mapped to ``"(missing)"``."""
+    column = pd.Series(X.column_array(name), name=name)
+    return column.astype(str).mask(column.isna(), LEVEL)
+
+
+def level_weights(name: str, X: EagerFrame, sample_weight: NDArray) -> pd.Series:
+    """Sum ``sample_weight`` by ``level_texts``."""
+    return pd.Series(sample_weight).groupby(level_texts(name, X).to_numpy(), sort=False).sum()
+
+
+def blank_place(x: NDArray) -> tuple[float, float]:
+    """Return ``(marker_x, divider_x)`` placing a blank-row marker past the upper end of ``x``."""
+    low, high = value_range(x)
+    step = 0.05 * (high - low) or 1.0
+    return high + 2.0 * step, high + step
+
+
+def blank_name(name: str, level: MissingLevel, value: float | None = None, what: str = "") -> str:
+    """Format the legend label for a term's blank-row level."""
+    if level.held_by is not None:
+        return f"{name}[{LEVEL}]: level in {level.held_by!r}"
+    return LEVEL if value is None else f"{name}[{LEVEL}]: {value:.4g}, {what}"
+
+
+def link_interval(level: MissingLevel, alpha: float) -> tuple[float | None, float | None]:
+    """Return ``(lower, upper)`` for ``level`` on the link scale, or ``(None, None)`` without an SE."""
+    import scipy.spatial
+    from scipy.stats import norm
+
+    if level.se_log_relativity is None:
+        return None, None
+    half = float(norm.isf(alpha / 2.0)) * level.se_log_relativity
+    return level.log_relativity - half, level.log_relativity + half
+
+
+# Marker shapes ``(matplotlib, plotly)`` for in-range, above-axis, and below-axis blank levels.
+_BLANK_SHAPES = (("D", "diamond"), ("^", "triangle-up"), ("v", "triangle-down"))
+
+
+@dataclass(frozen=True)
+class BlankMark:
+    """Plot geometry and legend label for a blank-row marker beside a continuous curve.
+
+    Holds the extended y-axis ``axis``, clipped marker height ``at``, lower/upper
+    whisker lengths ``arms``, ``(matplotlib, plotly)`` marker ``shape``, and legend ``name``.
+    """
+
+    axis: tuple[float, float]
+    at: float
+    arms: list[list[float]]
+    shape: tuple[str, str]
+    name: str
+
+
+def mark_blank(
+    name: str, level: MissingLevel, drawn: Sequence[float], value: float, *ends: float | None
+) -> BlankMark:
+    """Compute a ``BlankMark`` for ``value`` and its optional interval ``ends`` beside ``drawn``.
+
+    Extends the y-axis by at most the curve's own span so the curve keeps at least
+    half the height, clipping further values to the edge (a flat curve expands freely).
+    """
+    held = [value, *(end for end in ends if end is not None and np.isfinite(end))]
+    low, high = drawn
+    if high - low <= 1e-6 * max(1.0, abs(low), abs(high)):
+        low, high = min(low, *held), max(high, *held)
+    low, high = low - 0.05 * (high - low), high + 0.05 * (high - low)
+    height = high - low
+    for inside in (held, held[:1]):
+        lower = min(low, min(inside) - 0.05 * height)
+        upper = max(high, max(inside) + 0.05 * height)
+        if upper - lower <= 2.0 * height:
+            break
+    else:
+        lower, upper = max(lower, low - height), min(upper, high + height)
+    at = min(max(value, lower), upper)
+    below, above = (value if end is None else end for end in ends)
+    return BlankMark(
+        axis=(lower, upper),
+        at=at,
+        arms=[[max(at - max(below, lower), 0.0)], [max(min(above, upper) - at, 0.0)]],
+        shape=_BLANK_SHAPES[1 if value > at else 2 if value < at else 0],
+        name=blank_name(name, level, None if at == value else value, "off the axis"),
+    )
+
+
+def drawn_blank(effect: ParameterTermEffect) -> MissingLevel | None:
+    """Return ``effect.missing`` aligned to the chart's plotting scale.
+
+    For a linear numeric term, shifts the blank-row level beside the plotted line
+    at the column's training average rather than against 0.
+    """
+    level = effect.missing
+    if level is None or level.average is None:
+        return level
+    at = float(np.interp(level.average, cast(NDArray, effect.x), effect.effect))
+    return replace(
+        level,
+        log_relativity=at + cast(float, level.log_against_average),
+        se_log_relativity=level.se_against_average,
+    )
+
+
 #: Kernel values ``_exposure_kde`` forms at once: a block of rows against the whole grid.
 _KDE_BLOCK_VALUES = 2**19
 
@@ -161,9 +282,9 @@ def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03, period=None):
     weight times the kernel at each grid value, however far it lies. The sum runs
     over blocks of rows, each forming at most ``_KDE_BLOCK_VALUES`` kernel values in
     place, so memory stays bounded at any row count while the estimate is the
-    exact one. A strip with no positive peak (no weight near the grid, or a value
-    that is not a number) is empty. With ``period`` set, distances are measured
-    round the circle so both ends of the strip match.
+    exact one. A strip with no positive peak (no weight near the grid) is empty.
+    With ``period`` set, distances are measured round the circle so both ends of
+    the strip match. Blank rows are omitted from the density strip.
     """
     grid = np.asarray(grid, dtype=np.float64)
     bw = bw_factor * (grid[-1] - grid[0])
@@ -172,6 +293,8 @@ def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03, period=None):
         return np.zeros_like(grid, dtype=np.float64)
     values = np.asarray(x_vals, dtype=np.float64)
     weights = np.asarray(sample_weight, dtype=np.float64)
+    if (blank := np.isnan(values)).any():
+        values, weights = values[~blank], weights[~blank]
     step = max(1, _KDE_BLOCK_VALUES // grid.size)
     density = np.zeros(grid.shape, dtype=np.float64)
     for start in range(0, values.size, step):
@@ -308,8 +431,11 @@ def _kde_2d(
 ) -> NDArray:
     """Exposure-weighted 2D KDE evaluated on a meshgrid.
 
-    Returns a (len(x2_grid), len(x1_grid)) array normalised to [0, 1].
+    Returns a (len(x2_grid), len(x1_grid)) array normalised to [0, 1], excluding
+    rows blank in either coordinate.
     """
+    if (blank := np.isnan(x1_vals) | np.isnan(x2_vals)).any():
+        x1_vals, x2_vals, weights = x1_vals[~blank], x2_vals[~blank], weights[~blank]
     bw1 = bw_factor * (x1_grid[-1] - x1_grid[0])
     bw2 = bw_factor * (x2_grid[-1] - x2_grid[0])
 

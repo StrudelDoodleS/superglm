@@ -64,6 +64,7 @@ from superglm.distributional.predictor import (
     CompiledPredictor,
     Predictor,
     compile_predictors,
+    designs_of,
     resolve_predictor_links,
     rows_left_out,
     terms_of,
@@ -107,6 +108,7 @@ from superglm.distributional.weights import (
 )
 from superglm.features._change_point_rows import change_points_of, check_combinations
 from superglm.features.change_point import Placements
+from superglm.features.missing import naming_blanks, record_claims, warn_blanks, warn_no_level
 from superglm.features.points import finds_points, note_stretches, support, to_find
 
 
@@ -678,7 +680,9 @@ class DenseDistributionalModel:
         """Evaluate every predictor at a full coefficient vector in the fit's layout."""
         frame = as_eager_frame(X)
         resolved_offsets = prediction_offsets(self.fit_state.predictor_templates, frame, offsets)
-        return self._predict_eta_resolved(coefficients, frame, resolved_offsets)
+        eta = self._predict_eta_resolved(coefficients, frame, resolved_offsets)
+        warn_blanks(frame, designs_of(self.compiled_predictors))
+        return eta
 
     def _predict_parameters_resolved(self, X, offsets) -> NDArray[np.float64]:
         """Internal prediction with a complete, already-resolved link-scale sum."""
@@ -699,31 +703,32 @@ class DenseDistributionalModel:
         resolved_offsets = _prediction_offsets(offsets, predictor_names, len(frame))
         require_columns(frame, self.compiled_predictors)
         named: list[str] = []
-        if len(frame) >= POOLED_PREDICTION_ROWS:
-            eta = _predict_eta_pooled(
-                frame,
-                self.compiled_predictors,
-                self.layout,
-                coefficients,
-                resolved_offsets,
-                named,
-                dropped,
-            )
-        else:
-            eta = np.column_stack(
-                tuple(
-                    _predict_one_eta(
-                        frame,
-                        predictor,
-                        self.layout,
-                        coefficients,
-                        resolved_offsets[predictor.name],
-                        named,
-                        _dropped_in(predictor, dropped),
-                    )
-                    for predictor in self.compiled_predictors
+        with naming_blanks(frame, designs_of(self.compiled_predictors)):
+            if len(frame) >= POOLED_PREDICTION_ROWS:
+                eta = _predict_eta_pooled(
+                    frame,
+                    self.compiled_predictors,
+                    self.layout,
+                    coefficients,
+                    resolved_offsets,
+                    named,
+                    dropped,
                 )
-            )
+            else:
+                eta = np.column_stack(
+                    tuple(
+                        _predict_one_eta(
+                            frame,
+                            predictor,
+                            self.layout,
+                            coefficients,
+                            resolved_offsets[predictor.name],
+                            named,
+                            _dropped_in(predictor, dropped),
+                        )
+                        for predictor in self.compiled_predictors
+                    )
+                )
         warn_population_levels(named)
         bounded = np.array(
             [
@@ -1302,25 +1307,30 @@ def _fit_once(
         # The scalar scanner reads each Categorical's level universe, so scan the
         # compiled terms before fitting; compile_predictors reports count mismatches.
         scanned = scanned_response(retained_y, bound_rows)
-        separation_boundaries, curves_read = None, (None, scanned)
-        if separation_policy != "ignore" and len(family.parameters) == len(templates):
+        response_ends, curves_read = None, (None, scanned)
+        if len(family.parameters) == len(templates):
             links = resolve_predictor_links(family.parameters, templates)
-            separation_boundaries = predictor_response_boundaries(family, links)
-            curves_read = separation_boundaries, scanned
+            response_ends = predictor_response_boundaries(family, links)
+            curves_read = response_ends, scanned
             if bound_rows is not None:
                 curves_read = curve_scan(family, bound_rows, links, *curves_read)
-        check_numbers(retained_frame, ((p.features, p.interaction_specs) for p in templates))
-        compiled = compile_predictors(
-            retained_frame,
-            resolved_weights,
-            family.parameters,
-            templates,
-            offsets=retained_offsets,
-            model_discrete=discrete,
-            n_bins_config=n_bins,
-            separation_boundaries=curves_read[0],
-            separation_response=curves_read[1],
-        )
+        separation_boundaries = None if separation_policy == "ignore" else response_ends
+        read = [(t.features, t.interaction_specs.values(), t.name) for t in templates]
+        with naming_blanks(retained_frame, read):
+            check_numbers(retained_frame, ((t.features, t.interaction_specs) for t in templates))
+            compiled = compile_predictors(
+                retained_frame,
+                resolved_weights,
+                family.parameters,
+                templates,
+                offsets=retained_offsets,
+                model_discrete=discrete,
+                n_bins_config=n_bins,
+                separation_boundaries=None if separation_boundaries is None else curves_read[0],
+                separation_response=curves_read[1],
+                response_ends=curves_read[0],
+            )
+        warn_no_level(designs_of(compiled))
     if placements is None:
         placements = _awaited_change_points(
             compiled, retained_frame, resolved_weights.geometry_values
@@ -1370,20 +1380,14 @@ def _fit_once(
         likelihood_plan = bind(retained_y, resolved_weights, observation.take(kept))
     if _input_positions is not None:
         _input_positions.append(resolved_weights.input_positions)
-    if len(family.parameters) == len(templates):
+    if response_ends is not None:
         # Recorded under every policy, as SuperGLM records them: "ignore"
         # silences the warning, never the prediction rule.
         record_factor_smooth_levels(
             compiled,
             retained_y,
             resolved_weights.values,
-            boundaries=(
-                separation_boundaries
-                if separation_boundaries is not None
-                else predictor_response_boundaries(
-                    family, resolve_predictor_links(family.parameters, templates)
-                )
-            ),
+            boundaries=response_ends,
             policy=separation_policy,
             stacklevel=4,
         )
@@ -1503,6 +1507,18 @@ def _fit_once(
             rule_free_covariance=rule_free_covariance,
             rule_free_solver_result=rule_free_solver_result,
             change_points=placements,
+        )
+    if (
+        bound_rows is None
+        and np.ndim(retained_y) == 1
+        and isinstance(family, DefaultPredictionFamily)
+    ):
+        record_claims(
+            designs_of(compiled)[:1],  # Observed/expected totals apply to the first parameter only.
+            retained_frame,
+            retained_y,
+            resolved_weights.values,
+            lambda: family.default_prediction(cast(NDArray, result.theta)),
         )
     disclose_predictor_separation(separation_findings, compiled, given_weights)
     disclose_driven_curves(compiled, layout, result.coefficients)

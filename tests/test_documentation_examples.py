@@ -136,6 +136,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "written for freMTPL2; exercised with real fits on simulated frames "
         "in test_the_quote_guide_runs_as_written"
     ),
+    "docs/how-to/rate-blank-values.md": (
+        "fits real models on rows with blank values, which the test doubles do not hold; "
+        "exercised on a synthetic book in test_the_blank_values_guide_runs_as_written"
+    ),
     "docs/how-to/check-the-size-of-a-curve.md": (
         "documents SuperGLM.curve_check on a fitted model, which the doubles do not hold; executed "
         "on a made book in test_curve_size_guide_executes_on_a_made_book"
@@ -861,6 +865,52 @@ def _quote_book() -> dict[str, object]:
         "claims": claims,
         "amount": amount,
     }
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_the_blank_values_guide_runs_as_written(capsys) -> None:
+    """Execute ``rate-blank-values.md`` in order on a synthetic book to verify refusals, segment checks, the two-line fix, and claim-filled fields."""
+    page = _ROOT / "docs/how-to/rate-blank-values.md"
+    rng, n = np.random.default_rng(3), 40_000
+    driver = np.round(rng.uniform(18.0, 85.0, n))
+    bonus = np.clip(np.round(50.0 + 3.0 * (45.0 - driver) + rng.normal(0.0, 20.0, n)), 50.0, 150.0)
+    policies = pd.DataFrame({"VehAge": rng.integers(0, 21, n)})
+    X = pd.DataFrame(
+        {
+            "VehAge": policies["VehAge"].astype(float).mask(rng.random(n) < 0.10),
+            "DrivAge": driver,
+            "BonusMalus": bonus,
+            "VehBrand": rng.choice(["B1", "B2", "B12"], n),
+        }
+    )
+    claims = rng.poisson(0.6 * np.exp((bonus - 50.0) / 40.0)).astype(float)
+    shown = {
+        "np": np,
+        "pd": pd,
+        "sg": superglm,
+        "rng": rng,
+        "n": n,
+        "policies": policies,
+        "X": X,
+        "claims": claims,
+        "offset": np.zeros(n),
+        "train": rng.random(n) < 0.5,
+    }
+    refused, *blocks = _python_blocks(page)
+    with pytest.raises(ValueError, match="'VehAge'.*rows are blank"):
+        exec(compile(refused, f"{page}#python-1", "exec"), shown)
+    for index, block in enumerate(blocks, 2):
+        exec(compile(block, f"{page}#python-{index}", "exec"), shown)
+
+    table, held, rows = (shown[name] for name in ("table", "held", "B"))
+    young = list(table.label).index("18-24")
+    assert table.lower[young] > 1.2
+    expected = shown["two"].predict(rows[held])
+    band = (rows["AgeBand"][held] == "18-24").to_numpy()
+    assert claims[held][band].sum() / expected[band].sum() == pytest.approx(1.0, abs=0.2)
+    assert shown["bad"].term_inference("VehAge").missing.relativity < 0.5
+    printed = capsys.readouterr().out
+    assert "VehAge[(missing)]" in printed and "scale | a blank over the average" in printed
 
 
 @pytest.mark.filterwarnings("ignore")

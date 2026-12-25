@@ -214,7 +214,7 @@ def test_factor_smooth_prediction_policies_validate_unseen_and_missing(
 
     missing_x = X.iloc[:4].copy()
     missing_x.loc[missing_x.index[0], "x"] = np.nan
-    with pytest.raises(ValueError, match="missing|non-finite"):
+    with pytest.raises(ValueError, match="'x' must contain only finite values; 1 of 4 rows is"):
         model.predict(missing_x, random_effects=random_effects)
 
 

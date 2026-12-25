@@ -17,6 +17,7 @@ from superglm.distributions import (
     scale_is_known,
 )
 from superglm.features.constraint import rules_of
+from superglm.features.missing import curve_alone, record_claims
 from superglm.group_matrix import DesignMatrix, GroupMatrix
 from superglm.links import IdentityLink
 from superglm.model import fit_method
@@ -1578,7 +1579,7 @@ def _curve_spec(name: str, spec):
             "states no curve geometry to project. Drop the constraint, or use a "
             "Spline basis."
         )
-    return curve_spec
+    return curve_alone(curve_spec)
 
 
 def _pending_repairs(model) -> list[_PendingRepair]:
@@ -1621,7 +1622,8 @@ def _repair_axis_column(pending_repair, frame) -> tuple[NDArray, NDArray]:
     if isinstance(spec, OrderedCategorical):
         return spec.shape_axis(frame.column_array(pending_repair.name))
     column = frame.column_array(pending_repair.name, dtype=np.float64)
-    return column, np.ones(len(column), dtype=bool)
+    valued = ~np.isnan(column)
+    return column[valued], valued
 
 
 def _repair_changes_coefficients(model, pending_repair: _PendingRepair) -> bool:
@@ -2015,6 +2017,8 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
         # Formed once the repaired scale is (_refresh_repaired_scale_and_statistics).
         statistics=False,
     )
+    given, mean = work_model._fit_weights, work_model._fit_mu
+    record_claims([(work_model._specs, ())], frame, y_ref, given, lambda: mean, again=True)
     # The adapter holds every column the checks and the refreshed means read; nothing
     # after them reads the frame.
     del frame, checked

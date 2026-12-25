@@ -1075,6 +1075,43 @@ def test_a_size_saves_what_a_refit_takes_off_its_own_rows(family, how):
     assert row["saves"] == pytest.approx(saved, rel=0.03)
 
 
+@pytest.mark.parametrize("missing", ["level", "average"])
+def test_a_blank_row_has_no_place_on_the_curve(missing):
+    """``curve_check()`` evaluates deviance savings without treating averaged blank rows as points on the curve.
+
+    Includes ``select=True``, where the curve's average basis row is non-zero and corresponds to no column value.
+    """
+    X, _, mean = _ages(3, 3_000, lambda age: 2 + _wave(age))
+    blank = np.random.default_rng(4).random(len(X)) < 0.15
+    mean[blank] *= 2.0
+    X.loc[blank, "age"] = np.nan
+
+    def fit(k):
+        features = {"z": Spline(k=10), "age": Spline(k=k, select=True, missing=missing)}
+        return SuperGLM(family="poisson", features=features, discrete=True).fit_reml(X, mean)
+
+    model, bigger = fit(10), fit(25)
+    saved = model.result.deviance - bigger.result.deviance
+    assert _row(model.curve_check(k=25), "age")["saves"] == pytest.approx(saved, rel=0.03)
+
+
+def test_blank_rows_far_from_the_average_do_not_change_what_to_type():
+    """Averaged blank rows with elevated claims do not mislead ``curve_check()`` into recommending a per-value random level instead of a larger spline."""
+    X, _, mean = _ages(3, 12_000, lambda age: 0.5 * np.exp(-0.5 * ((age - 47) / 2.5) ** 2))
+    blank = np.random.default_rng(4).random(len(X)) < 0.15
+    claims = np.random.default_rng(5).poisson(np.where(blank, 3.0 * mean, mean)).astype(float)
+
+    def advice(rows, **missing):
+        frame = X.assign(age=X["age"].where(~blank))[rows]
+        features = {"z": Spline(k=10), "age": Spline(k=6, **missing)}
+        model = SuperGLM(family="poisson", features=features, discrete=True)
+        return _row(model.fit_reml(frame, claims[rows]).curve_check(), "age")["try"]
+
+    asked = advice(~blank)
+    assert asked.startswith("Spline(k=")
+    assert advice(np.full(len(X), True), missing="average") == asked
+
+
 @pytest.mark.parametrize(
     ("fit", "how"),
     [

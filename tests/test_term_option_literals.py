@@ -23,6 +23,7 @@ from superglm.editor.knots import STRATEGIES as EDITOR_KNOT_STRATEGIES
 from superglm.features import (
     categorical,
     factor_smooth,
+    missing,
     piecewise,
     random_effect,
     spline,
@@ -57,6 +58,18 @@ _FAMILY_HELPERS = tuple(
 _KNOT_STRATEGIES = set(KNOT_STRATEGIES)
 _TAKE_PERIOD = (superglm.s, superglm.Spline, spline.CubicRegressionSpline)
 _TAKE_NO_PERIOD = tuple(kind for kind in _SPLINE_KINDS if kind not in _TAKE_PERIOD)
+_TAKE_BLANKS = (
+    superglm.s,
+    superglm.cat,
+    superglm.Spline,
+    *_SPLINE_KINDS,
+    superglm.Numeric,
+    superglm.Polynomial,
+    superglm.Piecewise,
+    superglm.Categorical,
+    superglm.OrderedCategorical,
+)
+_TAKE_GROUPS = (superglm.re, superglm.RandomEffect, superglm.FactorSmooth)
 
 # (callables, option, the runtime's set, whether other strings are also taken)
 _CASES = [
@@ -68,11 +81,11 @@ _CASES = [
     ((superglm.cat, superglm.Categorical), "base", set(categorical._BASE_POLICIES), True),
     ((superglm.cat, superglm.Categorical), "unseen", set(categorical._UNSEEN_POLICIES), True),
     ((superglm.re, superglm.RandomEffect), "unseen", set(random_effect.UNSEEN_POLICIES), False),
-    ((superglm.re, superglm.RandomEffect), "missing", set(random_effect.MISSING_POLICIES), False),
+    (_TAKE_BLANKS, "missing", set(missing.POLICIES), False),
+    (_TAKE_GROUPS, "missing", set(missing.GROUP_POLICIES), False),
     ((superglm.FactorSmooth,), "basis", set(factor_smooth.BASES), False),
     ((superglm.FactorSmooth,), "kind", set(factor_smooth.KINDS), False),
     ((superglm.FactorSmooth,), "unseen", set(factor_smooth.UNSEEN_POLICIES), False),
-    ((superglm.FactorSmooth,), "missing", set(factor_smooth.MISSING_POLICIES), False),
     ((*_FAMILY_HELPERS, bind_predictor), "link", set(_LINK_SHORTCUTS), False),
     ((superglm.OrderedCategorical,), "base", set(categorical._BASE_POLICIES), True),
     ((superglm.Piecewise,), "base", set(categorical._BASE_POLICIES), True),

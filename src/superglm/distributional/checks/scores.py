@@ -74,6 +74,7 @@ from superglm.distributional.observation import (
 # These helpers preserve the model boundary's shape-only-then-slice rule, so a
 # row omitted by zero likelihood weight never reaches offset value validation.
 from superglm.distributional.offsets import prediction_offsets
+from superglm.distributional.predictor import designs_of
 from superglm.distributional.response import (
     require_scalar_response,
     response_spec,
@@ -84,6 +85,7 @@ from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     resolve_likelihood_weights,
 )
+from superglm.features.missing import warn_blanks
 
 CrpsMethod = Literal["auto", "closed", "numeric"]
 
@@ -921,6 +923,8 @@ def _scoring_rows(
     )
     positions = np.asarray(resolved.input_positions, dtype=np.intp)
     retained_frame = as_eager_frame(frame.take_rows(positions))
+    # Emit the same blank-row warning as ``predict``; spliced components warn themselves.
+    warn_blanks(retained_frame, designs_of(getattr(fitted, "compiled_predictors", ())))
     retained_response = np.array(response[positions], copy=True)
     if not vector and not np.all(np.isfinite(retained_response)):
         raise ValueError("scoring responses must be finite")

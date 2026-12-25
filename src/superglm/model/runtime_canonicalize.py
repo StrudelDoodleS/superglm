@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, as_eager_frame
+from superglm.features.missing import BLOCK, numbers_of
 from superglm.features.points import points_of
 from superglm.solvers.mode_score import two_sum
 from superglm.solvers.pirls import PIRLSResult
@@ -89,8 +90,15 @@ def _iter_spline_backed_terms(model):
 
 
 def _feature_group_indices(model, feature_name: str) -> tuple[int, ...]:
-    """Return all fitted group indices belonging to one term."""
-    return tuple(i for i, group in enumerate(model._groups) if group.feature_name == feature_name)
+    """Return all fitted group indices belonging to one term.
+
+    Excludes the blank-row level block, which is not centred.
+    """
+    return tuple(
+        i
+        for i, group in enumerate(model._groups)
+        if group.feature_name == feature_name and group.subgroup_type != BLOCK
+    )
 
 
 # The rows a recorded centre averages; a state saved without this entry averaged every row.
@@ -161,16 +169,20 @@ def _runtime_training_feature_column_means(
     frame: EagerFrame | None = None,
     rows: NDArray[np.bool_] | None = None,
 ) -> NDArray[np.float64]:
-    """Exact public runtime column means on the stored training ``rows`` (all when None)."""
+    """Exact public runtime column means on the stored training ``rows`` (all when None).
+
+    Excludes blank rows so curve centring uses only non-blank observations.
+    """
     X_ref = model._fit_X_ref
     if X_ref is None:
         raise RuntimeError("Training feature reference is required for runtime canonicalization")
 
     if frame is None:
         frame = as_eager_frame(X_ref)
-    values = frame.column_array(feature_name, dtype=np.float64)
+    values = numbers_of(spec, frame.column_array(feature_name))
     if rows is not None:
         values = values[rows]
+    values = values[~np.isnan(values)]
     support, counts = np.unique(values, return_counts=True)
     total: NDArray[np.float64] | None = None
     compensation: NDArray[np.float64] | None = None
@@ -196,10 +208,13 @@ def _replace_group_column_means(
     groups: list[dict[str, Any]],
     column_means: NDArray[np.float64],
 ) -> list[dict[str, Any]]:
-    """Return group metadata with the exact runtime column means substituted in."""
+    """Return group metadata with the exact runtime column means substituted in.
+
+    Drops any trailing mean past the reported groups (such as a blank-row level).
+    """
     widths = [len(group["column_means"]) for group in groups]
-    parts = np.split(np.asarray(column_means, dtype=np.float64), np.cumsum(widths)[:-1])
-    return [{**group, "column_means": part} for group, part in zip(groups, parts, strict=True)]
+    parts = np.split(np.asarray(column_means, dtype=np.float64), np.cumsum(widths))
+    return [{**group, "column_means": part} for group, part in zip(groups, parts, strict=False)]
 
 
 def _term_shift_from_groups(

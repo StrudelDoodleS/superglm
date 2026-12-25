@@ -19,7 +19,7 @@ from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
-from superglm.plotting.common import _exposure_kde
+from superglm.plotting.common import _exposure_kde, level_texts, level_weights, value_range
 
 
 def _normalize_models(models: Mapping[str, Any]) -> dict[str, Any]:
@@ -102,7 +102,7 @@ def _shared_continuous_domain(
 ) -> dict[str, NDArray[np.float64]]:
     """Build a shared continuous x-grid from the passed comparison data."""
     values = X.column_array(term, dtype=np.float64)
-    return {"x": np.linspace(float(values.min()), float(values.max()), n_points)}
+    return {"x": np.linspace(*value_range(values), n_points)}
 
 
 def _model_level_order(spec) -> list[str]:
@@ -133,13 +133,7 @@ def _shared_level_domain(
     specs = [model._specs[term] for model in models.values()]
     spec = next((s for s in specs if isinstance(s, OrderedCategorical)), specs[0])
 
-    observed_levels = [
-        str(level)
-        for level in pd.Series(X.column_array(term), name=term)
-        .astype(str)
-        .drop_duplicates()
-        .tolist()
-    ]
+    observed_levels = [str(level) for level in level_texts(term, X).drop_duplicates().tolist()]
     observed = set(observed_levels)
     merged = [level for level in _model_level_order(spec) if level in observed]
     placed = set(merged)
@@ -231,12 +225,7 @@ def _support_payload(
         density = _exposure_kde(values, weights, grid)
         return {"x": grid, "density": density}
 
-    level_series = pd.Series(X.column_array(term), name=term).astype(str)
-    grouped = (
-        pd.DataFrame({"level": level_series, "sample_weight": sample_weight})
-        .groupby("level", sort=False)["sample_weight"]
-        .sum()
-    )
+    grouped = level_weights(term, X, sample_weight)
     levels = list(domain["levels"])
     weights = np.array([float(grouped.get(level, 0.0)) for level in levels], dtype=np.float64)
     return {"levels": levels, "density": weights}

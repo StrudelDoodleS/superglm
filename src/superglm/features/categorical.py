@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import itertools
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -24,6 +25,20 @@ from superglm.features.constraint import (
     RuledTerm,
 )
 from superglm.features.given_curve import cap_shifts
+from superglm.features.missing import (
+    LEVEL,
+    Blank,
+    coded_support,
+    covering_blanks,
+    labelled,
+    level_of_a_blank,
+    option_text,
+    placed,
+    reads_average,
+    set_option,
+    shares,
+    takes_blanks,
+)
 from superglm.types import GroupInfo, LinearConstraintSet
 
 # The named unseen policies; any other `unseen=` text names a group.
@@ -314,9 +329,11 @@ def levels_without_rows(spec: Any) -> NDArray[np.bool_]:
 
     Mask order matches the term's reporting table. Such levels are held fixed at
     fit time (``Categorical._pinned_levels``, ``OrderedCategorical._pinned_specials``),
-    so their reported standard errors are blank.
+    so their reported standard errors are blank; the same holds for ``"(missing)"``
+    when blank rows read the average of the other levels.
     """
     held = {*getattr(spec, "_pinned_levels", ()), *getattr(spec, "_pinned_specials", ())}
+    held |= {LEVEL} if reads_average(spec) else set()
     levels = getattr(spec, "_ordered_levels", None) or spec._levels
     return np.array([level in held for level in levels], dtype=bool)
 
@@ -378,6 +395,15 @@ class Categorical(RuledTerm):
         A relativity cap, ``Constraint.fit.cap(lo, hi)``: every level's printed
         relativity against the base lies in ``[lo, hi]`` (needs a log link).  A
         shape rule needs ordered levels; use ``OrderedCategorical`` for one.
+    missing : {"error", "level", "average"}, default="error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them at fit and predict
+        time (literal ``"(missing)"`` is treated as an ordinary level when
+        ``missing="error"``). ``"level"`` pools blank rows and any literal
+        ``"(missing)"`` into an additional level ``"(missing)"``, placed last
+        and never chosen automatically as the base (a grouping may still fold it
+        into another group). ``"average"`` gives blank rows (and literal
+        ``"(missing)"``) no level and reads the average of the fitted levels.
     """
 
     # What the term is, and the weights its build learns from
@@ -408,6 +434,9 @@ class Categorical(RuledTerm):
     _separated_levels_at_fit: tuple = ()
     # The log relativities its cap is against, read at each fit (``given_curve.read_given``).
     _given: dict | None = None
+    # Blank-value policy and the last fit's blank-row state (``features.missing``).
+    missing: Literal["error", "level", "average"] = "error"
+    _blank: Blank | None = None
 
     def __init__(
         self,
@@ -417,9 +446,11 @@ class Categorical(RuledTerm):
         levels=None,
         unseen: Literal["error", "base"] | str = "error",
         constraint: ConstraintSpec | ConstraintRules | None = None,
+        missing: Literal["error", "level", "average"] = "error",
     ):
         from superglm.features._level_source import resolve_level_source
 
+        set_option(self, missing)
         self._constraint_rules = _categorical_rules(constraint)
 
         # A group label can only be checked against the grouping at fit
@@ -440,11 +471,15 @@ class Categorical(RuledTerm):
                 "Categorical(grouping=collapse_levels(X['region'], groups={'North': ['N1', "
                 "'N2']})), which keeps every level it does not list as its own group."
             )
+        if grouping is not None and takes_blanks(self):
+            grouping = covering_blanks(grouping)
         self.base = base
         self.unseen = unseen
         self._grouping = grouping
         self._declared_levels: list | None = (
-            None if levels is None else resolve_level_source(levels, context="Categorical")
+            None
+            if levels is None
+            else resolve_level_source(levels, context="Categorical", blanks=takes_blanks(self))
         )
         self._level_source: str = "declared" if levels is not None else "inferred"
         if self._declared_levels is not None and grouping is not None:
@@ -461,8 +496,8 @@ class Categorical(RuledTerm):
                 )
             # And the other way: a label the grouping maps but levels= leaves
             # out would be fitted and scored through its group, though the
-            # declaration says it is not a level.
-            declared = {str(lev) for lev in self._declared_levels}
+            # declaration says it is not a level. ``(missing)`` needs no declaration.
+            declared = {LEVEL, *(str(lev) for lev in self._declared_levels)}
             undeclared = [raw for raw in grouping.original_to_group if raw not in declared]
             if undeclared:
                 raise ValueError(
@@ -511,10 +546,10 @@ class Categorical(RuledTerm):
         return [self._base_level, *bounded] if ceiling and self._capped_levels().any() else bounded
 
     def __repr__(self) -> str:
-        n = len(self._levels)
+        n, blanks = len(self._levels), option_text(self, ", ")
         if n:
-            return f"Categorical(base={self.base!r}, {n} levels, ref={self._base_level!r})"
-        return f"Categorical(base={self.base!r})"
+            return f"Categorical(base={self.base!r}, {n} levels, ref={self._base_level!r}{blanks})"
+        return f"Categorical(base={self.base!r}{blanks})"
 
     def adopt_dtype_categories(self, categories: list) -> None:
         """Adopt a dtype-declared universe unless one is already declared."""
@@ -558,7 +593,8 @@ class Categorical(RuledTerm):
         # as the unbound path's `pd.factorize(sort=True)` gives; sorting raws alone would
         # silently permute the design columns and move `base="first"`.
         to_group = self._grouping.original_to_group
-        raws = sorted(set(_grouping_labels(values).tolist()), key=lambda raw: (to_group[raw], raw))
+        labels = _grouping_labels(labelled(self, values))
+        raws = sorted(set(labels.tolist()), key=lambda raw: (to_group[raw], raw))
         return LevelBinding(levels=tuple(raws), base=probe._base_level)
 
     def _working_universe(self) -> list | None:
@@ -571,12 +607,20 @@ class Categorical(RuledTerm):
         if self._declared_levels is None:
             return None
         if self._grouping is None:
-            return list(self._declared_levels)
-        return list(
-            dict.fromkeys(
-                self._grouping.original_to_group[str(lev)] for lev in self._declared_levels
-            )
+            return self._with_blank_last(self._declared_levels)
+        to_group = self._grouping.original_to_group
+        return self._with_blank_last(
+            dict.fromkeys(to_group[str(lev)] for lev in self._declared_levels)
         )
+
+    def _with_blank_last(self, levels: Any) -> list:
+        """Return ``levels`` as a list with ``"(missing)"`` placed last when opted in.
+
+        Leaves ``levels`` unchanged when a grouping folds blanks into another group.
+        """
+        if not takes_blanks(self) or level_of_a_blank(self) != LEVEL:
+            return list(levels)
+        return [*(lev for lev in levels if lev != LEVEL), LEVEL]
 
     def build(
         self,
@@ -593,6 +637,7 @@ class Categorical(RuledTerm):
         *,
         stacklevel: int = 2,
         feature_name: str | None = None,
+        informative: Sequence[NDArray[np.bool_]] = (),
     ) -> tuple[GroupInfo, NDArray]:
         """``build``, and every row's code against the fitted level universe.
 
@@ -600,22 +645,25 @@ class Categorical(RuledTerm):
         negative: a row outside the universe is refused above.  A caller that scans the
         same rows (the separation scan) reads them instead of coding the column again.
         ``stacklevel`` is the frame, counted from this method, that the build's warnings
-        are attributed to.
+        are attributed to. ``informative`` gives per-boundary masks of informative
+        rows (``_predictor_compiler._Build.informative``) used to weight the blank-row
+        average via ``missing.shares``.
         """
         import pandas as pd
 
         universe = self._working_universe()
         names_levels = universe is None and self._grouping is None
+        x = self._canonical_level_labels(x)
         # Arrow strings that name the levels themselves are coded where they lie.
         if not (names_levels and isinstance(x, pd.arrays.ArrowStringArray)):
-            x = _resolve_categorical_labels(
-                self._canonical_level_labels(x), self._grouping, at_fit=True
-            )
+            x = _resolve_categorical_labels(x, self._grouping, at_fit=True)
 
         if universe is None:
-            # Single-pass O(n) factorize — avoids O(n log n) sort + O(n * levels) loop
+            # Single-pass O(n) factorize — avoids O(n log n) sort + O(n * levels) loop.
+            # Separate ``(missing)`` before sorting because the other levels may be numeric.
+            named = np.asarray(x != LEVEL, dtype=bool) if takes_blanks(self) else None
             try:
-                codes, uniques = pd.factorize(x, sort=True)
+                codes, uniques = pd.factorize(x if named is None else x[named], sort=True)
             except TypeError as error:
                 if not _unorderable(x):
                     raise
@@ -630,7 +678,9 @@ class Categorical(RuledTerm):
             if (codes == -1).any():
                 raise ValueError("Categorical column contains missing values (NaN or None).")
 
-            self._levels = uniques.tolist()
+            self._levels = self._with_blank_last(uniques.tolist())
+            if named is not None:
+                codes = placed(codes, named, len(self._levels) - 1)
         else:
             codes = _codes_against(x, universe)
             if (codes == -1).any():
@@ -660,13 +710,21 @@ class Categorical(RuledTerm):
             effective = _bincount_levels(codes, sample_weight, len(self._levels))
         else:
             effective = np.bincount(codes, minlength=len(self._levels)).astype(np.float64)
+        # Without a fitted level of its own, ``(missing)`` has no column and reads the average.
+        averaged = takes_blanks(self) and self._levels[-1] == LEVEL
+        if averaged and self.missing == "level":
+            averaged = not (effective[-1] if self._blank is None else self._blank.fitted)
+        if averaged:
+            effective[-1] = 0.0
         observed = effective > 0.0
 
         self._base_level = self._resolve_base(
             effective, observed, sample_weight, stacklevel=stacklevel + 1, feature_name=feature_name
         )
         self._pinned_levels = [
-            lev for i, lev in enumerate(self._levels) if not observed[i] and lev != self._base_level
+            lev
+            for i, lev in enumerate(self._levels[: len(self._levels) - averaged])
+            if not observed[i] and lev != self._base_level
         ]
         if self._pinned_levels:
             warn_feature(
@@ -700,15 +758,17 @@ class Categorical(RuledTerm):
 
         cat_codes = row_take(remap, codes)
 
-        if not self._constraint_rules:
-            return GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes), codes
-        info = GroupInfo(
-            columns=None,
-            n_cols=n_levels,
-            cat_codes=cat_codes,
-            constraints=self._build_monotone_constraints_raw(),
-            monotone_engine="qp",
-        )
+        info = GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes)
+        if averaged:
+            bounded = self._bounded_levels()
+            held = [level in bounded for level in self._levels]
+            row = shares(effective, codes, informative, held)[emitted]
+            self._blank = replace(self._blank or Blank(False, None, 0), row=row)
+            blank = codes == len(observed) - 1
+            info.row_support = coded_support(cat_codes, blank, row) if blank.any() else None
+        if self._constraint_rules:
+            info.constraints = self._build_monotone_constraints_raw()
+            info.monotone_engine = "qp"
         return info, codes
 
     def _require_unseen_group(self) -> None:
@@ -795,14 +855,17 @@ class Categorical(RuledTerm):
     ) -> Any:
         """Most-exposed observed level, demoting to first-observed unweighted."""
         if sample_weight is not None:
-            return self._levels[int(np.argmax(effective))]
+            # Never choose trailing ``(missing)`` as the automatic base level.
+            stop = -1 if takes_blanks(self) and self._levels[-1] == LEVEL else None
+            return self._levels[int(np.argmax(effective[:stop]))]
         return next(
             (lev for i, lev in enumerate(self._levels) if observed[i]),
             self._levels[0],
         )
 
     def _canonical_level_labels(self, x: NDArray) -> NDArray:
-        """``x`` in the spellings of the ordered levels this term frees; any other term's as given."""
+        """Map ``x`` into the spellings of freed ordered levels, with blanks as ``"(missing)"``."""
+        x = labelled(self, x)
         if self._ordered_level_labels is None:
             return x
         from superglm.features.ordered_categorical import _declared_matcher
@@ -890,6 +953,8 @@ class Categorical(RuledTerm):
         hit = np.flatnonzero(columns >= 0)
         out = np.zeros((len(codes), len(self._non_base)), dtype=np.float64)
         out[hit, columns[hit]] = 1.0
+        if reads_average(self):
+            out[codes == len(self._levels) - 1] = cast(Blank, self._blank).row
         return out
 
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
@@ -902,6 +967,8 @@ class Categorical(RuledTerm):
         # level's effect, which is a wrong prediction rather than a base one.
         level_effects = np.zeros(len(self._levels) + 1, dtype=np.float64)
         level_effects[self._non_base_indices()] = np.asarray(beta)[np.arange(len(self._non_base))]
+        if reads_average(self):
+            level_effects[len(self._levels) - 1] = cast(Blank, self._blank).row @ np.asarray(beta)
         return level_effects[np.where(codes >= 0, codes, len(self._levels))]
 
     def reconstruct(self, beta: NDArray[np.floating]) -> dict[str, Any]:
@@ -916,6 +983,9 @@ class Categorical(RuledTerm):
         for lev in self._pinned_levels:
             log_rels[lev] = 0.0
             relativities[lev] = 1.0
+        if reads_average(self):
+            log_rels[LEVEL] = float(cast(Blank, self._blank).row @ np.asarray(beta))
+            relativities[LEVEL] = float(np.exp(log_rels[LEVEL]))
         return {
             "base_level": self._base_level,
             "levels": self._levels,

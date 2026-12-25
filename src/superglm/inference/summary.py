@@ -214,6 +214,8 @@ class _CoefRow:
     monotone_held: bool = False
     # The jump or kink of a spline term that the row is for.
     point: Point | None = None
+    # On a linear numeric term's blank-row level: (log_against_average, se_against_average).
+    beside_average: tuple[float, float] | None = None
 
 
 @dataclass
@@ -858,6 +860,7 @@ class ModelSummary:
         notes.extend(("change_point", note) for note in info.get("change_point_notes") or ())
         notes.extend(("shared_cell", note) for note in info.get("shared_cell_rows") or ())
         notes.extend(("warning", note) for note in info.get("left_out_rows") or ())
+        notes.extend(("change_point", note) for note in info.get("blank_notes") or ())
         if not info.get("editor_inference_stale", False):
             notes.append(("method", self._method_note()))
         return notes

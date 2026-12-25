@@ -52,6 +52,7 @@ from superglm._warn import quiet_warnings
 from superglm.features._spline_ranges import SHAPE_NAMES, PolynomialRange, RangeError
 from superglm.features.constraint import declared_rules, read_rules, rules_data
 from superglm.features.grouping import native_by_text
+from superglm.features.missing import LEVEL, takes_blanks
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
 from superglm.features.points import with_point
 from superglm.features.rebuild import (
@@ -618,6 +619,8 @@ def _level_structure(name: str, spec, kind: str, frame) -> FeatureStructure:
             )
             universe = [native.get(str(level), level) for level in raws]
         for label in grouping.grouped_levels:
+            if kind == "ordered" and label == LEVEL and _read_as_blanks(spec):
+                continue
             members = [str(member) for member in grouping.group_to_originals[label]]
             # A level grouped alone says nothing a level does not, except as
             # the group new levels go to, which must name a group.
@@ -644,6 +647,16 @@ def _level_structure(name: str, spec, kind: str, frame) -> FeatureStructure:
         knots=_knots_entry(spec) if kind == "ordered" else None,
         basis=_basis_entry(spec) if kind == "ordered" else None,
     )
+
+
+def _read_as_blanks(spec) -> list[str]:
+    """Return text labels grouped into ``"(missing)"`` on an opted-in ordered term.
+
+    These are not ordered bands, so structure serialisation leaves them on the term.
+    """
+    if spec._grouping is None or not takes_blanks(spec):
+        return []
+    return [raw for raw in spec._grouping.group_to_originals.get(LEVEL, ()) if raw != LEVEL]
 
 
 def _declared_by_text(spec, texts: list[str]) -> list:
@@ -695,8 +708,10 @@ def _rebuilt_categorical_term(name: str, spec, entry: FeatureStructure, column):
     declared = accepted_levels(spec)
     # The declared levels must be the structure's exactly: grouped, a level the
     # grouping missed would be refused at fit; ungrouped, the declaration would fit
-    # its own levels in place of the structure's.
-    if declared is not None and _texts(declared) != _texts(levels):
+    # its own levels in place of the structure's. An opted-in term adds the blank
+    # level itself, so neither side need declare it.
+    added = {LEVEL} if takes_blanks(spec) else set()
+    if declared is not None and _texts(declared) | added != _texts(levels) | added:
         raise StructureError(_UNIVERSE.format(feature=name))
     if groups and column is not None:
         levels, groups = _placed_new_levels(name, entry, levels, groups, column, declared)
@@ -786,12 +801,14 @@ def _rebuilt_ordered(model, name: str, spec, entry: FeatureStructure, column):
     declared_specials = [level for level in current if level not in smooth]
     declared = [*smooth, *declared_specials]
     listed = [str(level) for level in entry.levels]
-    if sorted(declared) != sorted(listed):
-        raise StructureError(_UNIVERSE.format(feature=name))
     # A file that names no specials keeps those the declaration makes.
     wanted = (
         declared_specials if entry.specials is None else [str(level) for level in entry.specials]
     )
+    if takes_blanks(spec):  # Opted-in terms add ``(missing)`` themselves regardless of the file.
+        listed, wanted = ([lev for lev in levels if lev != LEVEL] for levels in (listed, wanted))
+    if sorted(declared) != sorted(listed):
+        raise StructureError(_UNIVERSE.format(feature=name))
     for level in declared_specials:
         if level not in wanted:
             raise StructureError(_DECLARED_SPECIAL.format(level=level, feature=name))
@@ -808,7 +825,10 @@ def _rebuilt_ordered(model, name: str, spec, entry: FeatureStructure, column):
     }
     if changes["freed"] and states_positional_breaks(spec):
         raise StructureError(_POSITIONAL_BREAKS.format(feature=name))
-    grouping = _grouping(entry.levels, entry.groups, order=declared)
+    groups, texts = entry.groups, _read_as_blanks(spec)
+    if texts:
+        groups = {**groups, LEVEL: texts}
+    grouping = _grouping([*listed, *texts], groups, order=[*declared, *texts])
     # The reference is a band or group, whatever its name (level=True below).
     base = entry.reference if grouping is None else str(entry.reference)
     data = np.asarray(entry.levels, dtype=object)

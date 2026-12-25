@@ -18,12 +18,14 @@ from superglm.diagnostics.convergence import (
 from superglm.diagnostics.separation import left_out_notes
 from superglm.distributions import scale_is_known
 from superglm.features._stretch import stretch_texts
+from superglm.features.missing import LEVEL
 from superglm.features.points import points_of
 from superglm.inference._term_helpers import (
     ordered_level_fit,
     spline_group_enrichment,
     spline_groups,
 )
+from superglm.inference._term_types import MissingLevel, blank_notes
 from superglm.inference.covariance import covariance_selected_diagonal
 from superglm.inference.summary import _CoefRow
 from superglm.model import fit_method
@@ -698,6 +700,7 @@ def summary(
         intercept_centre=intercept_centre,
     )
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
+    add_blank_notes(model, coef_rows, model_info, alpha)
     mark_interaction_rules(model, coef_rows)
     from superglm._weight_units import standard_errors
 
@@ -1046,6 +1049,32 @@ def add_change_points(model, data: dict, model_info: dict) -> None:
     if found:
         data["change_points"] = [report.to_dict() for report in found]
         model_info["change_point_notes"] = [" ".join(report.sentences) for report in found]
+
+
+def add_blank_notes(model, rows: list[_CoefRow], model_info: dict, alpha: float) -> None:
+    """Populate ``model_info["blank_notes"]`` with one footer note per opted-in term.
+
+    Reads each fitted blank-row level and standard error from the formatted
+    coefficient ``rows`` and delegates note formatting to ``blank_notes``.
+    """
+    import scipy.spatial
+    from scipy.stats import norm
+
+    printed, critical, read = {row.name: row for row in rows}, norm.isf(alpha / 2.0), {}
+    for name, spec in model._specs.items():
+        # Blank rows serving as the base level have no separate non-base note.
+        if getattr(spec, "_blank", None) is None or getattr(spec, "_base_level", 0) == LEVEL:
+            continue
+        beta, level = [model.result.beta[g.sl] for g in feature_groups(model, name)], None
+        if spec._blank.fitted:
+            row = printed[f"{name}[{LEVEL}]"]
+            level = MissingLevel._of(
+                spec, cast(float, row.coef), row.se, critical, beside=row.beside_average
+            )
+        read[name] = spec, level, np.concatenate(beta)
+    notes = blank_notes(read, critical, counted=scale_is_known(model._distribution))
+    if said := [f"{name}[{LEVEL}]: {note}." for name, note in notes.items() if note]:
+        model_info["blank_notes"] = said
 
 
 def rules_enforced(model) -> bool:

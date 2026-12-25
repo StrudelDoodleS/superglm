@@ -26,6 +26,7 @@ from superglm._weight_units import (
     unit_log_likelihood,
 )
 from superglm.diagnostics.separation import left_out_notes
+from superglm.features.missing import without_level
 from superglm.features.points import curve_grid
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import (
@@ -2352,7 +2353,7 @@ class ModelMetrics:
             if phi_unit is not None
             else (self._coefficient_dispersion if phi_scale else 1.0)
         )
-        active_subs = [ag for ag in active_groups if ag.feature_name == name]
+        active_subs = without_level(ag for ag in active_groups if ag.feature_name == name)
         if not active_subs:
             if isinstance(spec, _SplineBase):
                 x_grid = np.linspace(spec._lo, spec._hi, n_points)
@@ -2692,10 +2693,12 @@ class ModelMetrics:
 
         from superglm.model.report_ops import (
             _drop_repaired_basis_detail,
+            add_blank_notes,
             shape_repaired_feature_names,
         )
 
         coef_rows = self._build_coef_rows(alpha=alpha)
+        add_blank_notes(self._model, coef_rows, model_info, alpha)
 
         XtWX_inv_aug, active_groups = self._unscaled_covariance, self._active_info[4]
         specs = self._model._specs

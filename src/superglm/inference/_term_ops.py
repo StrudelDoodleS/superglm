@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from superglm.features.constraint import held_with, rule_reach, rules_of
+from superglm.features.missing import LEVEL, without_level
 from superglm.features.points import TermPoint, points_of
 from superglm.inference._term_covariance import (
     as_determinacy,
+    blank_level,
     feature_se_from_cov,
     piecewise_knot_covariance,
     simultaneous_band_and_critical_value,
@@ -32,6 +34,7 @@ from superglm.inference._term_helpers import (
 from superglm.inference._term_interactions import _interaction_inference
 from superglm.inference._term_types import (
     InteractionInference,
+    MissingLevel,
     SmoothCurve,
     TermInference,
     _safe_exp,
@@ -163,8 +166,37 @@ class _TermReport:
     def inference(self) -> TermInference:
         for kind, report in _term_reports():
             if isinstance(self.spec, kind):
-                return report(self)
+                found = report(self)
+                if getattr(self.spec, "_blank", None) is None:
+                    return found
+                return replace(found, missing=self.missing(found))
         raise TypeError(f"Unknown feature type: {type(self.spec).__name__}")
+
+    def missing(self, found: TermInference) -> MissingLevel:
+        """Build the ``MissingLevel`` matching ``found``'s reporting scale and uncertainty."""
+        if found.levels is not None:
+            at = [str(level) for level in found.levels].index(LEVEL)
+            errors = found.se_log_relativity
+            value = float(cast(NDArray, found.log_relativity)[at])
+            return MissingLevel._of(
+                self.spec, value, None if errors is None else float(errors[at]), self.z_alpha
+            )
+        level = partial(
+            blank_level,
+            self.spec,
+            self.name,
+            self.groups,
+            self.beta,
+            covariance=None
+            if self.Cov_active is None
+            else (self.Cov_active, cast(list, self.active_groups_cov)),
+            determines=self.determines,
+        )
+        value, se = level(centre=found.x if found.centering_mode == "mean" else None)
+        blank = self.spec._blank
+        slope = blank.fitted and found.kind == "numeric"
+        beside = level(centre=blank.row[:1]) if slope else None
+        return MissingLevel._of(self.spec, value, se, self.z_alpha, beside=beside)
 
     # ── Errors ────────────────────────────────────────────────────
 
@@ -322,11 +354,7 @@ class _TermReport:
             )
         assert self.active_groups_cov is not None
         smooth_groups = spline_groups(self.feature_groups)
-        smooth_active_cov = [
-            ag
-            for ag in self.active_groups_cov
-            if not (ag.feature_name == self.name and ag.subgroup_type == "special")
-        ]
+        smooth_active_cov = spline_groups(self.active_groups_cov)
         reference_x = np.array([raw["level_values"][spec._base_level]], dtype=np.float64)
         curve_se = _spline_se(
             inner,
@@ -413,7 +441,7 @@ class _TermReport:
         declared = points_of(self.spec)
         if not declared:
             return ()
-        block = self.feature_groups[-1]
+        block = next(g for g in self.feature_groups if g.subgroup_type == "points")
         sizes, errors = self.beta[block.sl].tolist(), [None] * block.size
         if self.Cov_active is not None and self.active_groups_cov is not None:
             active = next(g for g in self.active_groups_cov if g.name == block.name)
@@ -609,7 +637,9 @@ class _TermReport:
                 inference.se_log_relativity,
                 inference.knot_covariance,
                 self.determines,
-                np.concatenate([np.arange(g.start, g.end) for g in self.feature_groups]),
+                np.concatenate(
+                    [np.arange(g.start, g.end) for g in without_level(self.feature_groups)]
+                ),
                 center=inference.centering_mode == "mean",
             )
             if errors is not inference.se_log_relativity:

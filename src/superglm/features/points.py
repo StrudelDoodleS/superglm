@@ -26,6 +26,7 @@ from superglm.features.constraint import (
     _fmt,
     rules_of,
 )
+from superglm.features.missing import numbers_of
 from superglm.types import GroupInfo, LinearConstraintSet
 
 # The spline degree at which the curve has a step, or a corner, at no knot of its own.
@@ -104,27 +105,34 @@ def with_places(spec: Any, positions: Mapping[ChangePoint, Any]) -> Any:
     spec, typed = copy.copy(spec), points_of(spec)
     found = [replace(p, at=positions[p.at]) for p in spec._points if p.at in positions]
     spec._points = (*typed, *found)
-    if found and spec._training_basis_mean is not None:
-        means = np.average(columns(spec, spec._support[0]), axis=0, weights=spec._support[1])
-        spec._training_basis_mean = np.append(spec._training_basis_mean, means[len(typed) :])
+    if found and not (spec._training_basis_mean is None and spec._blank is None):
+        values, *counts = spec._support
+        block = columns(spec, values)
+        means = [np.average(block, axis=0, weights=count)[len(typed) :] for count in counts]
+        if spec._training_basis_mean is not None:
+            spec._training_basis_mean = np.append(spec._training_basis_mean, means[0])
+        if spec._blank is not None:
+            spec._blank = replace(spec._blank, row=np.append(spec._blank.row, means[-1]))
     return spec
 
 
-def support(spec: Any, x: NDArray, sample_weight: NDArray) -> tuple[NDArray, NDArray]:
+def support(spec: Any, x: NDArray, weight: NDArray) -> tuple[NDArray, ...]:
     """The values of a spline's column on its rows of positive weight, and how much each counts.
 
     That is a row as one, or as its weight where the curve is centred on the weights. A
-    ``Piecewise`` line has read them at its build.
+    ``Piecewise`` line stores these at build time. Blank rows are excluded; the final
+    element holds each distinct value's weight sum for blank-row averaging.
     """
     if spec._term_kind == "piecewise":
         return spec._support
     from superglm.features._spline_runtime import prepare_eval_points
 
-    values, _ = prepare_eval_points(spec, x)
-    weight = np.asarray(sample_weight, dtype=np.float64)
-    kept = weight > 0.0
+    values, _ = prepare_eval_points(spec, numbers_of(spec, x))
+    weight = np.asarray(weight, dtype=np.float64)
+    kept = (weight > 0.0) & ~np.isnan(values)
     values, at = np.unique(values[kept], return_inverse=True)
-    return values, np.bincount(at, weights=weight[kept] if spec._weighted_centre else None)
+    mass = np.bincount(at, weights=weight[kept])
+    return values, mass if spec._weighted_centre else np.bincount(at), mass
 
 
 def jump_places(spec: Any) -> NDArray:
@@ -132,7 +140,7 @@ def jump_places(spec: Any) -> NDArray:
 
     A column of more than 256 values is cut into as many bins, and has the lowest in each.
     """
-    values, _ = spec._support
+    values = spec._support[0]
     _, bins = discretize_column(values)
     return values[np.unique(bins, return_index=True)[1]][1:]
 
@@ -252,7 +260,7 @@ def points_block(spec: Any, x: NDArray, sample_weight: NDArray) -> GroupInfo:
 
     Refused when a point has no row of positive weight on one of its sides.
     """
-    values, _ = support(spec, x, sample_weight)
+    values = support(spec, x, sample_weight)[0]
     lo, hi = values[0], values[-1]
     for point in points_of(spec):
         if not (lo < point.at < hi or point.kind == "jump" and point.at == hi):

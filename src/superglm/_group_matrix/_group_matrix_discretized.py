@@ -762,3 +762,10 @@ class SupportCompressedSSPGroupMatrix(DiscretizedSSPGroupMatrix):
     @property
     def is_lossless_support(self) -> bool:
         return True
+
+    def distinct_rows(self, live: NDArray[np.bool_], *by: NDArray) -> tuple[NDArray, NDArray]:
+        """Return active distinct design rows and per-distinct-row sums of each ``by`` array over ``live``."""
+        n, at = len(self.B_unique), self.bin_idx[live]
+        has = np.bincount(at, minlength=n) > 0
+        sums = [np.bincount(at, weights=each[live], minlength=n)[has] for each in by]
+        return self.B_unique[has] @ self.R_inv, np.array(sums)

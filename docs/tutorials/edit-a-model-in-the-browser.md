@@ -42,7 +42,10 @@ strip.
 The editor opens every fitted SuperGLM, whatever its family and link, and every SuperLSS
 family except `DirichletLSS`, whose response is a set of shares rather than one number. A
 SuperLSS parameter can be on any link, its default or one you chose. It also opens a fitted
-`Splice`, split or layer, as one model: see [A Splice](#a-splice).
+`Splice`, split or layer, as one model: see [A Splice](#a-splice). It refuses to open any model
+with a term that opted in to blank values (`missing="level"` or `missing="average"`), naming those
+terms (see [Rate policies with a blank value](../how-to/rate-blank-values.md)); in the Assess tab,
+blank values of a grouping column are shown as `(missing)`.
 
 Each curve is the term's contribution to one linear predictor, and what the chart draws follows
 the link that predictor was fitted on:

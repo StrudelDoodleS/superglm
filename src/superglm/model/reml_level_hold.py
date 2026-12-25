@@ -10,7 +10,12 @@ from superglm._family_link import pair_of
 from superglm.diagnostics.separation import response_boundaries
 from superglm.distributions import scale_is_known
 from superglm.features.constraint import rule_reach, rules_of
-from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+from superglm.features.missing import averaged_codes
+from superglm.group_matrix import (
+    CategoricalGroupMatrix,
+    DesignMatrix,
+    SupportCompressedSSPGroupMatrix,
+)
 from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 from superglm.model.separated_levels import separated_labels
 from superglm.reml.identified import (
@@ -25,13 +30,18 @@ from superglm.solvers.rank import _earliest_representatives
 
 @dataclass(frozen=True)
 class _HeldIndicators:
-    full: CategoricalGroupMatrix
-    free: CategoricalGroupMatrix
+    full: CategoricalGroupMatrix | SupportCompressedSSPGroupMatrix
+    free: CategoricalGroupMatrix | SupportCompressedSSPGroupMatrix
     levels: np.ndarray
     columns: np.ndarray
 
 
 def _free_indicators(matrix, levels):
+    if isinstance(matrix, SupportCompressedSSPGroupMatrix):
+        # Averaged categorical block stored by distinct rows (``averaged_codes``).
+        rows = matrix.B_unique.copy()
+        rows[:, levels] = 0.0
+        return SupportCompressedSSPGroupMatrix(rows, matrix.R_inv, matrix.bin_idx)
     codes = np.arange(matrix.n_levels + 1)
     codes[levels] = matrix.n_levels
     return CategoricalGroupMatrix(codes[matrix.codes], matrix.n_levels)
@@ -289,9 +299,11 @@ class REMLLevelHold:
         for i, (group, matrix) in enumerate(
             zip(model._groups, model._dm.group_matrices, strict=True)
         ):
-            if type(matrix) is not CategoricalGroupMatrix or bounded[group.sl].all():
-                continue
             spec = model._specs.get(group.feature_name)
+            one_hot = type(matrix) is CategoricalGroupMatrix
+            codes = matrix.codes if one_hot else averaged_codes(matrix, spec)
+            if codes is None or bounded[group.sl].all():
+                continue
             cross = model._interaction_specs.get(group.feature_name)
             labels = set(separated_labels(spec if cross is None else cross))
             if not labels:
@@ -299,7 +311,7 @@ class REMLLevelHold:
             # A crossed cell has its own indicator only on the emitted non-base
             # grid. Margins and pruned cells have no column in this block.
             non_base = spec._non_base if cross is None else cross._pairs
-            if matrix.n_levels != len(non_base):
+            if matrix.shape[1] != len(non_base):
                 continue
             held = [j for j, level in enumerate(non_base) if level in labels]
             n_separated = len(held)
@@ -312,7 +324,9 @@ class REMLLevelHold:
                 # The separated base is held against the first occupied healthy
                 # level: in native coding this fixes that level's contrast to
                 # the base. The intercept and other healthy contrasts stay free.
-                support = np.bincount(matrix.codes[weights > 0], minlength=len(non_base) + 1)
+                support = np.bincount(
+                    codes[(weights > 0) & (codes >= 0)], minlength=len(non_base) + 1
+                )
                 ref = next(
                     (j for j, level in enumerate(non_base) if level not in labels and support[j]),
                     None,
@@ -327,10 +341,11 @@ class REMLLevelHold:
                 blocks[i] = _HeldIndicators(matrix, free, local, group.start + local)
                 separated_columns.extend(blocks[i].columns[:n_separated])
                 # A column held for a separated reference level represents the reference level's rows.
-                own = np.full(matrix.n_levels + 1, -1)
-                own[[*held[:n_separated], matrix.n_levels][: len(held)]] = blocks[i].columns
-                inside = np.flatnonzero(own[matrix.codes] >= 0)
-                owners.append((inside, own[matrix.codes[inside]]))
+                # Blank rows carry code -1, indexing the trailing sentinel outside held columns.
+                own = np.full(matrix.shape[1] + 2, -1)
+                own[[*held[:n_separated], matrix.shape[1]][: len(held)]] = blocks[i].columns
+                inside = np.flatnonzero(own[codes] >= 0)
+                owners.append((inside, own[codes[inside]]))
         held_sets, directions = (
             ((), None)
             if y is None
@@ -372,9 +387,9 @@ class REMLLevelHold:
 
     def _add_offset(self):
         for block in self.blocks.values():
-            shift = np.zeros(block.full.n_levels + 1)
+            shift = np.zeros(block.full.shape[1])
             shift[block.levels] = [self.anchors[j] for j in block.columns]
-            self.offset += shift[block.full.codes]
+            self.offset += block.full.matvec(shift)
 
     def _capture(self, result):
         self.anchors.update(zip(self.columns, result.beta[self.columns], strict=True))

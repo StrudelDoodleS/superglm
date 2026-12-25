@@ -30,6 +30,7 @@ from superglm.features.constraint import (
     ConstraintSpec,
     rules_of,
 )
+from superglm.features.missing import level_in_cap
 from superglm.features.ordered_categorical import _LEVEL_RULE_KINDS, OrderedCategorical
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import (
@@ -297,6 +298,7 @@ def rows_at(
             continue
         rows, name = change_point_rows(spec, positions).rows, group.feature_name
         rows = _shape_rule_rows.with_bends(of_term(rows, name, n_found.get(name, 0)), spec)
+        rows = level_in_cap(spec, name, rows)
         current = getattr(matrices[at], "R_inv", None)
         if current is not None:
             rows = rows.compose(current)

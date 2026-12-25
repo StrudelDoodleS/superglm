@@ -21,7 +21,7 @@ deviance can be checked under the others.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 from superglm.evaluation._bregman import BregmanScore, bregman_score
 from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
 from superglm.evaluation.forecast import Forecast, _read_forecast
+from superglm.features.missing import grouped
 
 if TYPE_CHECKING:
     from superglm.distributional.observation import BoundPair, CensoredRows
@@ -49,7 +50,10 @@ _PASS_BOUNDS = (
 
 
 def _labels(name: str, value: Any, X: Any, forecast: Forecast | RowLaw | BoundedScores) -> NDArray:
-    """A column of ``X`` or one label per input row, at the retained rows."""
+    """Resolve ``value`` (column name or array) at retained rows.
+
+    Clusters require a non-blank label on every row; segments group blanks last via ``grouped``.
+    """
     if isinstance(value, str):
         if X is None:
             raise ValueError(f"{name}={value!r} names a column, but no X was given; pass labels")
@@ -64,7 +68,7 @@ def _labels(name: str, value: Any, X: Any, forecast: Forecast | RowLaw | Bounded
     if labels.ndim != 1 or len(labels) != forecast.n_input:
         raise ValueError(f"{name} needs one label per row ({forecast.n_input})")
     kept = labels[forecast.positions]
-    if np.any(pd.isna(kept)):
+    if name != "by" and np.any(pd.isna(kept)):
         raise ValueError(f"{name} labels must not be missing")
     return kept
 
@@ -124,6 +128,14 @@ def _sweep(
             )
         entries.append(entry)
     return tuple(entries)
+
+
+def _read_as(name: str, read: Callable[..., Any], *args: Any, **given: Any) -> Any:
+    """Call ``read`` for model ``name`` (``"a"`` or ``"b"``), prefixing any ``ValueError``."""
+    try:
+        return read(*args, **given)
+    except ValueError as error:
+        raise ValueError(f"model {name}: {error}") from error
 
 
 def compare(
@@ -287,7 +299,9 @@ def compare(
     forecasts = [
         _read_forecast(model, offset=own_offset, offsets=own_offsets)
         if isinstance(model, Forecast) and either_reads
-        else _read_forecast(
+        else _read_as(
+            name,
+            _read_forecast,
             model,
             None if _is_array(model) else X,
             y,
@@ -296,7 +310,10 @@ def compare(
             offset=offset if offset is not None else own_offset,
             offsets=offsets if offsets is not None else own_offsets,
         )
-        for model, own_offset, own_offsets in ((a, a_offset, a_offsets), (b, b_offset, b_offsets))
+        for name, model, own_offset, own_offsets in (
+            ("a", a, a_offset, a_offsets),
+            ("b", b, b_offset, b_offsets),
+        )
     ]
     fa, fb = forecasts
     _same_rows(fa, fb)
@@ -322,7 +339,7 @@ def compare(
     segments = None
     if by is not None:
         labels = _labels("by", by, X, fa)
-        codes, names = pd.factorize(pd.Series(labels), sort=True)
+        codes, names = grouped(pd.Series(labels))
         table = []
         for code, name in enumerate(names):
             inside = codes == code
@@ -585,8 +602,8 @@ def _law_comparison(
             "a mean; pass the fitted models, or compare the means with a score for the mean"
         )
     la, lb = (
-        row_law(model, X, y, sample_weight=sample_weight, n_nodes=n_nodes, **own)
-        for model, own in zip((a, b), model_offsets, strict=True)
+        _read_as(name, row_law, model, X, y, sample_weight=sample_weight, n_nodes=n_nodes, **own)
+        for name, model, own in zip("ab", (a, b), model_offsets, strict=True)
     )
     same_rows(la, lb)
     if which == "log":
@@ -683,7 +700,7 @@ def _row_comparison(
     segments = None
     if by is not None:
         labels = _labels("by", by, X, rows)
-        codes, names = pd.factorize(pd.Series(labels), sort=True)
+        codes, names = grouped(pd.Series(labels))
         table = []
         for code, name in enumerate(names):
             inside = codes == code

@@ -8,6 +8,9 @@ from typing import BinaryIO
 
 import pandas as pd
 
+from superglm.export.rating_tables import ONE_TURN
+from superglm.features.missing import LEVEL
+
 _TERM_COLUMNS = (
     ("Term", "term"),
     ("Group", "group"),
@@ -223,6 +226,7 @@ def _piecewise_interpolation_note(
     out-of-range rule is the term's ``extrapolation`` parameter: flat beyond the outermost
     knots (default) or extending the boundary segments.
     """
+    table = table[[label != LEVEL for label in table.iloc[:, 0]]]
     knots = [float(value) for value in table.iloc[:, 0]]
     interpolate = (
         "Interpolate linearly on Log relativity (equivalently, geometrically on Relativity). "
@@ -408,11 +412,12 @@ def _annotate_ppform_blocks(ws, main_effects) -> None:
     for idx, block in enumerate(main_effects):
         if block.kind != "continuous_ppform":
             continue
-        ws.cell(
-            row=_MAIN_EFFECT_NOTE_ROW,
-            column=starts[idx],
-            value=_ppform_evaluation_note(block.name, block.extrapolation, block.note),
-        )
+        note = block.note or ""
+        one_turn = note if note.startswith(ONE_TURN) else None
+        said = _ppform_evaluation_note(block.name, block.extrapolation, one_turn)
+        # Append any non-periodic block note (such as blank-row guidance) after the tail note.
+        said = said if one_turn else f"{said} {note}".rstrip()
+        ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=starts[idx], value=said)
 
 
 def _annotate_per_unit_offset_blocks(ws, main_effects) -> None:
@@ -494,7 +499,8 @@ def _write_rating_blocks(ws, main_effects, interactions) -> None:
         main_effects, _main_effect_start_columns(main_effects), strict=True
     ):
         if getattr(block, "note", None):
-            ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=start_col, value=block.note)
+            cell = ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=start_col)
+            cell.value = f"{cell.value} {block.note}" if cell.value else block.note
     _annotate_ppform_blocks(ws, main_effects)
 
     interaction_row = max_main_row + 3

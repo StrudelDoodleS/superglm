@@ -91,6 +91,8 @@ margin already lives on at most one score point per level and there is nothing
 for binning to compress. Such pairs also screen — as `ti`, `spline_cat` and
 `spline_numeric` rows on the mapped scores; see [Interaction Screening](screen-interactions.md).
 
+When interaction parents opt in to blank values (`missing="level"` or `"average"`), a categorical parent's fitted `(missing)` level interacts like any other level (with its own cells or deviation curve), while a categorical blank with no fitted level contributes `1.0`. A blank linear `Numeric` parent evaluates at its training average in the pair, and a blank spline, polynomial or ordered parent contributes `1.0` so the prediction is the two main effects alone. Any pair with no training row holding values in both columns is refused; see [Rate policies with a blank value](rate-blank-values.md).
+
 ## A yearly trend that varies along a curve
 
 Suppose claims rise by 2% a year on low-value vehicles and by 10% a year on
@@ -696,7 +698,11 @@ population curve.
 
 Known levels receive their fitted FS curve or SZ deviation. With the default
 `unseen="population"`, an unseen level receives zero deviation; set
-`unseen="error"` to reject it with its label. Missing values always fail.
+`unseen="error"` to reject it with its label. For `FactorSmooth`, blank values
+in either column always fail (even when a main effect on the numeric column
+opts in) and `missing=` is refused; replace blanks on the grouping column with
+a label such as `.fillna("unknown")`, or fill blank numeric values before
+fitting (see [Rate policies with a blank value](rate-blank-values.md)).
 `FactorSmooth(levels=...)` binds the grouping factor's universe the same way
 `Categorical` does, so folds and refreshes share one set of curves; an empty
 declared level shrinks to the population smooth under `basis="fs"`. Under

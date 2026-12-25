@@ -58,6 +58,7 @@ from superglm.features._spline_knots import QUANTILE_STRATEGIES
 from superglm.features._spline_ranges import _REML_RANK_THRESHOLD
 from superglm.features.constraint import rules_of
 from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.missing import reads_average
 from superglm.features.ordered_categorical import _spline_kind_name
 from superglm.features.random_effect import RandomEffect
 from superglm.features.rebuild import (
@@ -379,6 +380,13 @@ class _Curve:
         mean = np.zeros(len(averages)) if mean is None else mean
         value = np.asarray(basis @ averages).ravel() + mean @ averages
         on = np.asarray(basis.sum(axis=1)).ravel() + mean.sum() > 0.5
+        if getattr(self.spec, "_blank", None) is not None:
+            # Blank rows hold the average basis row rather than a point on the column;
+            # a point reproduces the quadratic test function, whereas an average does not.
+            lo, hi = self.spline.fitted_boundary
+            square = ((averages - lo) / (hi - lo)) ** 2
+            there = self.spline._raw_basis_matrix(value) @ square
+            on &= np.abs(np.asarray(basis @ square).ravel() + mean @ square - there) < 1e-9
         height = np.asarray(basis @ (matrix.R_inv @ beta)).ravel()
         self.whole = getattr(matrix, "is_lossless_support", False) or self.spline._one_value_a_bin
         if code is None or len(value) > _CELLS:
@@ -406,6 +414,10 @@ class _Curve:
         place[kept] = np.arange(len(kept))
         self.cell = place[code]
         self.x, self.count, self.height = value[kept], count[kept], np.append(height[kept], 0.0)
+        if reads_average(self.spec):
+            # Blank rows sit at the curve's weighted mean, which is not zero in every basis;
+            # shift non-blank heights so the trailing 0.0 slot matches that mean.
+            self.height[:-1] -= np.average(self.height[:-1], weights=self.count)
 
     def _tie(self, geometry: NDArray) -> None:
         """Select the categorical factor that explains the largest excess share of column variance.
@@ -606,6 +618,8 @@ class _Basis:
         self.columns = np.zeros((len(curve.height), size))
         self.columns[on, :width] = columns
         self.columns[apart, np.arange(width, size)] = 1.0
+        if reads_average(curve.spec):
+            self.columns[:-1] -= np.average(self.columns[:-1], axis=0, weights=curve.count)
         self.curve, self.spline = curve, spline
         named = info.penalty_components or [("", info.penalty_matrix)]
         named = [(name, S) for name, S in named if S is not None]
@@ -1050,10 +1064,12 @@ def _levels(prices: _Prices, others: list[_Remedy], told: _Remedy | None) -> _Re
 
     Requires settled levels to beat ``told`` and exceed ``_LEVELS_SHARE`` times
     the best smooth-majority remedy (including held-off values combined with a
-    larger curve). Skipped when the term already carries ``specials`` or rules.
+    larger curve). Skipped when the term carries ``specials``, shape rules, or averaged blanks.
     """
     curve, values = prices.curve, len(prices.curve.x)
-    if getattr(curve.spec, "_specials", ()) or curve.ruled:
+    # Blank rows reading the average shift the fitted constant, which would make
+    # every distinct value look offset from the curve under a per-value level check.
+    if getattr(curve.spec, "_specials", ()) or curve.ruled or reads_average(curve.spec):
         return None
     each = prices.one_step("", prices.level_each)
     if not each or not prices.worth(each[0]):

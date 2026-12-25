@@ -10,11 +10,11 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm.features.categorical import _codes_against
+from superglm.features.missing import refuse_option
 from superglm.types import GroupInfo, LambdaPolicy
 
-# The values ``unseen=`` and ``missing=`` take.
+# The values ``unseen=`` takes.
 UNSEEN_POLICIES = ("population", "error")
-MISSING_POLICIES = ("error",)
 
 
 class RandomEffect:
@@ -84,8 +84,7 @@ class RandomEffect:
             raise TypeError("nested_in must be the name of another RandomEffect feature or None")
         if unseen not in UNSEEN_POLICIES:
             raise ValueError(f"unseen must be 'population' or 'error', got {unseen!r}")
-        if missing not in MISSING_POLICIES:
-            raise ValueError(f"missing must be 'error', got {missing!r}")
+        refuse_option(missing)
         if lambda_policy is not None and not isinstance(lambda_policy, LambdaPolicy):
             raise TypeError("lambda_policy must be a LambdaPolicy or None")
 

@@ -309,6 +309,7 @@ def s(
     m: int | tuple[int, ...] = 2,
     lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None,
     period: float | None = None,
+    missing: Literal["error", "level", "average"] = "error",
 ) -> BoundTerm:
     """Describe a smooth effect of one numeric column.
 
@@ -375,6 +376,12 @@ default="uniform"
     period : float, optional
         Units in one turn of a closed curve (for example 24 for hours), so the
         two ends meet in value, slope, and curvature. See :func:`Spline`.
+    missing : {"error", "level", "average"}, default="error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them. ``"level"`` gives
+        blank rows an unpenalised number of their own beside the curve.
+        ``"average"`` gives them no level and reads the curve's average, for
+        blanks explained by another column.
 
     Returns
     -------
@@ -427,6 +434,7 @@ default="uniform"
             m=m,
             lambda_policy=lambda_policy,
             period=period,
+            missing=missing,
         ),
     )
 
@@ -439,6 +447,7 @@ def cat(
     levels: Any = None,
     unseen: Literal["error", "base"] | str = "error",
     constraint: ConstraintSpec | ConstraintRules | None = None,
+    missing: Literal["error", "level", "average"] = "error",
 ) -> BoundTerm:
     """Declare a categorical effect with a reference level.
 
@@ -466,6 +475,12 @@ def cat(
     constraint : ConstraintSpec or ConstraintRules, optional
         Relativity cap, e.g. ``Constraint.fit.cap(0.7, 1.5)``; caps only — use
         an ordered term for shapes.
+    missing : {"error", "level", "average"}, default="error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them (literal
+        ``"(missing)"`` stays an ordinary level). ``"level"`` pools blank rows
+        and literal ``"(missing)"`` into an additional level ``"(missing)"``.
+        ``"average"`` gives them no level and reads the average of the levels.
 
     Returns
     -------
@@ -480,7 +495,12 @@ def cat(
     return term(
         column,
         Categorical(
-            base=base, grouping=grouping, levels=levels, unseen=unseen, constraint=constraint
+            base=base,
+            grouping=grouping,
+            levels=levels,
+            unseen=unseen,
+            constraint=constraint,
+            missing=missing,
         ),
     )
 

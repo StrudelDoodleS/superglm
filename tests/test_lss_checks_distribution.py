@@ -186,10 +186,11 @@ def _stub_residuals(n: int = 8) -> ResidualSet:
 
 
 @pytest.mark.parametrize("labels", [[None] * 8, ["a"] * 7 + [None]])
-def test_worm_and_q_statistics_refuse_missing_groups(labels):
+def test_worm_has_a_panel_of_missing_groups_and_q_statistics_refuse_them(labels):
     residuals = _stub_residuals()
-    with pytest.raises(ValueError, match="missing"):
-        worm_payload(residuals, covariate=pd.Series(labels, dtype=object))
+    panels = worm_payload(residuals, covariate=pd.Series(labels, dtype=object)).panels
+    named = {panel.label: panel.n for panel in panels}
+    assert named == ({"a": 7, "(missing)": 1} if "a" in labels else {"(missing)": 8})
     with pytest.raises(ValueError, match="missing"):
         q_statistics(residuals.quantile, np.array(labels, dtype=object))
 
@@ -538,9 +539,11 @@ def test_worm_payload_validates_its_arguments(gaussian_case):
     with pytest.raises(ValueError, match="n_points"):
         worm_payload(residuals, n_points=1)
     unusable = np.arange(residuals.n_rows, dtype=np.float64)
-    unusable[3] = np.nan
+    unusable[3] = np.inf
     with pytest.raises(ValueError, match="finite"):
         worm_payload(residuals, covariate=unusable)
+    unusable[3] = np.nan
+    assert worm_payload(residuals, covariate=unusable).panels[-1].n == 1
     with pytest.raises(ValueError, match="too many ties"):
         worm_payload(residuals, covariate=np.zeros(residuals.n_rows))
 

@@ -3,22 +3,37 @@
 from __future__ import annotations
 
 import math
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm.features.missing import (
+    Blank,
+    numbers_of,
+    option_text,
+    rows_at,
+    set_option,
+    takes_blanks,
+    with_level,
+)
 from superglm.types import GroupInfo
 
 
-def _numeric_values(x: NDArray) -> NDArray[np.float64]:
+def _numeric_values(x: NDArray, spec: Any = None) -> NDArray[np.float64]:
     try:
-        return np.asarray(x, dtype=np.float64).ravel()
+        return numbers_of(spec, x)
     except (TypeError, ValueError) as error:
         raise ValueError(
             "Numeric features require values convertible to numbers; "
             'use cat("column") or Categorical() for categorical encoding.'
         ) from error
+
+
+def two_values(x: NDArray[np.float64]) -> tuple[float, float] | None:
+    """The lower and the higher of the values in ``x`` where it has exactly two, else None."""
+    low, high = x.min(), x.max()
+    return (low, high) if low < high and np.all((x == low) | (x == high)) else None
 
 
 class NumberScale(NamedTuple):
@@ -54,6 +69,10 @@ def number_scale(z: NDArray, weight: NDArray | None) -> NumberScale:
     return NumberScale(lo, hi, round(centre, 9 - digit), spread, step)
 
 
+def _as_column(spec: Numeric, x: NDArray[np.float64]) -> NDArray[np.float64]:
+    return x.reshape(-1, 1)
+
+
 class Numeric:
     """A single continuous feature used as-is.
 
@@ -75,14 +94,31 @@ class Numeric:
         difference between values unnecessarily if set past the values you will
         predict. Without such a rule or exact rating bands, ``boundary`` has no
         effect on fitting or prediction.
+    missing : {"error", "level", "average"}, default "error"
+        How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
+        ``null``) in this column. ``"error"`` refuses them. ``"level"`` gives
+        blank rows an unpenalised number of their own beside the slope.
+        ``"average"`` gives them no level and reads the slope at the column's
+        average value.
     """
 
     # What the term is.
     _term_kind = "numeric"
     # Class default so terms unpickled from saves without ``boundary`` still read ``None``.
     boundary: tuple[float, float] | None = None
+    # Geometry weights define the column average read by blank rows (``_Build.weight``).
+    _build_weight = "geometry"
+    # Blank-value policy and the built term's blank-row state (``features.missing``).
+    missing: Literal["error", "level", "average"] = "error"
+    _blank: Blank | None = None
 
-    def __init__(self, *, boundary: tuple[float, float] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        boundary: tuple[float, float] | None = None,
+        missing: Literal["error", "level", "average"] = "error",
+    ) -> None:
+        set_option(self, missing)
         # Leave ``boundary`` off ``__dict__`` when None so saved covariance digests stay unchanged.
         if boundary is None:
             return
@@ -98,7 +134,8 @@ class Numeric:
         self.boundary = lo, hi
 
     def __repr__(self) -> str:
-        return "Numeric()" if self.boundary is None else f"Numeric(boundary={self.boundary})"
+        said = [] if self.boundary is None else [f"boundary={self.boundary}"]
+        return f"Numeric({', '.join(said + [option_text(self)] * takes_blanks(self))})"
 
     def held_range(self, lo: float, hi: float) -> tuple[float, float]:
         """Return the span covering both ``boundary`` and ``(lo, hi)`` (min of lower ends, max of upper ends)."""
@@ -111,26 +148,28 @@ class Numeric:
         sample_weight: NDArray[np.floating] | None = None,
     ) -> GroupInfo:
         """Build a single-column design matrix."""
-        x = _numeric_values(x)
+        x = _numeric_values(x, self)
         return GroupInfo(columns=x.reshape(-1, 1), n_cols=1)
 
     def transform(self, x: NDArray) -> NDArray:
         """Transform new data (pass-through)."""
-        x = _numeric_values(x)
-        return x.reshape(-1, 1)
+        x = _numeric_values(x, self)
+        return with_level(self, x, rows_at(self, x, _as_column))
 
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
         """Score the fitted numeric contribution directly on new data."""
-        x = _numeric_values(x)
+        if self._blank is not None:
+            return self.transform(x) @ np.asarray(beta, dtype=np.float64)
+        x = _numeric_values(x, self)
         return x * float(beta[0])
 
     def _predicted_levels(self, x: NDArray) -> set:
         """Return the distinct numeric values present in ``x`` for separation checks."""
-        return set(np.unique(_numeric_values(x)).tolist())
+        return set(np.unique(_numeric_values(x, self)).tolist())
 
     def _centred_values(self, x: NDArray) -> NDArray[np.float64]:
         """The column ``_score_centred`` differences about its centre."""
-        return _numeric_values(x)
+        return rows_at(self, _numeric_values(x, self), _as_column)[:, 0]
 
     def _score_centred(
         self, x: NDArray, beta: NDArray[np.floating], centre: NDArray[np.floating]

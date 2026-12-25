@@ -7,12 +7,12 @@ from functools import partial
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.features._spline_runtime import on_axis
+from superglm.features.missing import LEVEL
 from superglm.inference._term_types import TermInference
 from superglm.plotting.common import (
     _CHANGE_POINT_COLOR,
@@ -39,9 +39,15 @@ from superglm.plotting.common import (
     _level_positions_with_specials,
     _ordered_level_spacing,
     band_outline,
+    blank_name,
+    blank_place,
     change_point_marks,
+    level_weights,
+    link_interval,
+    mark_blank,
     parted_at_jumps,
     piecewise_display_term,
+    value_range,
 )
 from superglm.plotting.group_display import (
     grouped_level_exposure,
@@ -626,8 +632,7 @@ def plot_main_effects_plotly(
             fig.layout.shapes[0].y0 = 0.0
             fig.layout.shapes[0].y1 = 0.0
         fig.update_yaxes(title_text="η (link scale)", row=1, col=1)
-        if x_configs[initial_term].resp_y_type != "linear":
-            fig.update_yaxes(type="linear", autorange=True, row=1, col=1)
+        fig.update_yaxes(type="linear", autorange=True, range=None, row=1, col=1)
 
     return fig
 
@@ -714,6 +719,10 @@ def _add_term_traces(
         resp_vals = np.asarray(ti.relativity)
         pad = (resp_vals.max() - resp_vals.min()) * 0.15
         resp_y_range = [max(0, float(resp_vals.min()) - pad), float(resp_vals.max()) + pad]
+        if ti.missing is not None:
+            resp_y_range = _add_blank_trace(
+                fig, ti, term_idx, entries, link_variants, resp_y_range, style_cfg=style_cfg
+            )
         _add_change_point_traces(fig, ti, term_idx, entries, link_variants, resp_y_range)
         return _XAxisConfig(
             top_x_title=ti.name,
@@ -739,6 +748,10 @@ def _add_term_traces(
                 style_cfg=style_cfg,
             )
         resp_vals = np.asarray(ti.relativity)
+        if ti.missing is not None:  # Whole factor against 0: show in legend, not per-unit axis.
+            value = ti.missing.relativity
+            name = blank_name(ti.name, ti.missing, value, "against a value of 0")
+            _add_legend_entry(fig, name, term_idx, entries, link_variants)
         pad = (resp_vals.max() - resp_vals.min()) * 0.15 or 0.1
         return _XAxisConfig(
             top_x_title="Effect",
@@ -782,6 +795,10 @@ def _add_term_traces(
         style_cfg=style_cfg,
         categorical_display=categorical_display,
     )
+    if ti.missing is not None and ti.missing.held_by is not None:
+        # Categorical blanks plot with the other levels; add a legend entry naming the holder.
+        name = blank_name(ti.name, ti.missing)
+        _add_legend_entry(fig, name, term_idx, entries, link_variants)
     # show_knots for OrderedCategorical spline terms
     if show_knots and ti.spline is not None:
         _add_spline_diagnostic_traces(
@@ -826,6 +843,78 @@ def _add_term_traces(
         top_secondary_y_title="Exposure",
         resp_y_range=resp_y_range,
     )
+
+
+def _add_legend_entry(
+    fig, name: str, term_idx: int, entries: list[_TraceEntry], link_variants: list[_LinkVariant]
+) -> None:
+    """Add a text-only legend entry for ``term_idx`` without plotting a marker."""
+    import plotly.graph_objects as go
+
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=name), row=1, col=1)
+    entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
+    link_variants.append(_LinkVariant())
+
+
+def _add_blank_trace(
+    fig,
+    ti: TermInference,
+    term_idx: int,
+    entries: list[_TraceEntry],
+    link_variants: list[_LinkVariant],
+    y_range: list[float],
+    *,
+    style_cfg: dict[str, Any],
+) -> list[float]:
+    """Add a numeric term's blank-row trace on both scales and return the extended response y-range.
+
+    Hover text reports the confidence interval; the y-range expands via ``mark_blank``.
+    """
+    import plotly.graph_objects as go
+
+    level = ti.missing
+    assert level is not None and level.relativity is not None
+    drawn = [v.y for v, e in zip(link_variants, entries) if e.term_idx == term_idx and v.y]
+
+    def on(label: str, curve: Any, value: float, *ends: float | None):
+        mark = mark_blank(ti.name, level, value_range(curve), value, *ends)
+        text = f"{ti.name}: {LEVEL}<br>{label}: {value:.4f}"
+        if ends[0] is not None and not np.isnan(ends[0]):
+            text += f"<br>{int((1 - ti.alpha) * 100)}% CI: [{ends[0]:.4f}, {ends[1]:.4f}]"
+        text += "<extra></extra>"
+        below, above = mark.arms
+        whiskers = {"error_y_array": above, "error_y_arrayminus": below}
+        return mark, _LinkVariant([mark.at], hovertemplate=text, **whiskers)
+
+    ends = level.ci_lower, level.ci_upper
+    mark, response = on("Relativity", ti.relativity, level.relativity, *ends)
+    ends = link_interval(level, ti.alpha)
+    _, variant = on("η", np.concatenate(drawn).astype(float), level.log_relativity, *ends)
+    fig.add_trace(
+        go.Scatter(
+            x=[blank_place(np.asarray(ti.x))[0]],
+            y=response.y,
+            mode="markers",
+            marker=dict(symbol=mark.shape[1], size=9, color=style_cfg["special_color"]),
+            error_y=dict(
+                visible=level.ci_lower is not None,
+                type="data",
+                symmetric=False,
+                array=response.error_y_array,
+                arrayminus=response.error_y_arrayminus,
+                color=style_cfg["error_bar_color"],
+            ),
+            name=mark.name,
+            legendgroup=f"{ti.name}:{LEVEL}",
+            cliponaxis=False,
+            hovertemplate=response.hovertemplate,
+        ),
+        row=1,
+        col=1,
+    )
+    entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
+    link_variants.append(variant)
+    return [max(0.0, min(y_range[0], mark.axis[0])), max(y_range[1], mark.axis[1])]
 
 
 def _add_change_point_traces(
@@ -1284,6 +1373,12 @@ def _add_categorical_term_trace(
             ci_hi_link = np.log(ci_hi_resp)
             link_err_up = (ci_hi_link - link_y).tolist()
             link_err_down = (link_y - ci_lo_link).tolist()
+        if curve is not None and ti.missing is not None:
+            # Clip the trailing blank level's error bar so the smooth curve keeps half the height.
+            axis = value_range(np.log(np.append(resp_y, curve.relativity)))
+            ends = link_interval(ti.missing, ti.alpha)
+            mark = mark_blank(ti.name, ti.missing, axis, link_y[-1], *ends)
+            (link_err_down[-1],), (link_err_up[-1],) = mark.arms
 
     if is_ordered:
         # OrderedCategorical: markers with error bars + smooth curve overlay.
@@ -1507,7 +1602,7 @@ def _add_numeric_density_trace(
         return
 
     x_vals = X.column_array(ti.name, dtype=np.float64)
-    x_grid = np.linspace(float(x_vals.min()), float(x_vals.max()), 200)
+    x_grid = np.linspace(*value_range(x_vals), 200)
     density = _exposure_kde(x_vals, sample_weight, x_grid)
     fig.add_trace(
         go.Scatter(
@@ -1558,16 +1653,7 @@ def _add_categorical_density_trace(
     levels = list(ti.levels)
     weights = grouped_level_exposure(display, X, sample_weight)
     if weights is None:
-        exp = (
-            pd.DataFrame(
-                {
-                    "level": pd.Series(X.column_array(ti.name), name=ti.name).astype(str),
-                    "sample_weight": sample_weight,
-                }
-            )
-            .groupby("level", sort=False)["sample_weight"]
-            .sum()
-        )
+        exp = level_weights(ti.name, X, sample_weight)
         weights = np.array([float(exp.get(level, 0.0)) for level in levels], dtype=np.float64)
 
     bar_opacity = 0.3

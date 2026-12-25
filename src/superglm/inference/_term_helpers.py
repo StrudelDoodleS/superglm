@@ -9,6 +9,7 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm.features.missing import BLOCK
 from superglm.features.points import curve_grid
 from superglm.inference._term_types import (
     SplineMetadata,
@@ -181,7 +182,8 @@ def _spline_se(
     """Standard errors of a spline-style term's curve, ``sqrt(diag(M V M'))``.
 
     ``M`` is the basis at ``x_eval``, or on a grid of ``n_points``, less its row at
-    ``reference_x`` (the error of ``f(x) - f(reference_x)``; one row, or one per point)
+    ``reference_x`` (the error of ``f(x) - f(reference_x)``; one row, one per point,
+    or their mean on non-spline numeric terms)
     and, with ``center``, less its column means (``f(x) - mean_x f(x)``,
     ``centering="mean"``).  ``determines`` leaves NaN each point whose row of ``M`` the
     covariance does not determine (``_term_covariance.withhold_undetermined``); ``None``
@@ -221,7 +223,7 @@ def _spline_se(
         elif M_ref.shape[0] == M.shape[0]:
             M = M - M_ref
         else:
-            raise ValueError("reference_x must produce one row or match x_eval row count.")
+            M = M - M_ref.mean(axis=0)
     if center:
         M = M - M.mean(axis=0)
     Q = M @ Cov_g
@@ -363,7 +365,7 @@ def _expand_grouped_term(
 
 
 def spline_groups(feature_groups: Sequence[GroupSlice]) -> list[GroupSlice]:
-    """The blocks of a feature that make up its smooth, dropping any free-level or point block.
+    """Return a feature's smooth blocks, dropping free-level, point and blank-level blocks.
 
     An OrderedCategorical with ``specials=``, or a spline with a jump or a kink, owns two
     GroupSlices under one feature name: the penalized spline block and an unpenalized block of
@@ -373,7 +375,7 @@ def spline_groups(feature_groups: Sequence[GroupSlice]) -> list[GroupSlice]:
     use ``feature_groups`` directly. ``subgroup_type`` is read as a plain attribute, so a rename
     raises instead of silently turning the filter into a no-op. Returns a fresh list.
     """
-    return [g for g in feature_groups if g.subgroup_type not in ("special", "points")]
+    return [g for g in feature_groups if g.subgroup_type not in ("special", "points", BLOCK)]
 
 
 def ordered_level_fit(

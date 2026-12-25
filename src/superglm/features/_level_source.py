@@ -31,8 +31,12 @@ def _declared_categories(dtype: Any) -> list | None:
     return None if declared is None else list(declared)
 
 
-def resolve_level_source(source: Any, *, context: str = "") -> list:
+def resolve_level_source(source: Any, *, context: str = "", blanks: bool = False) -> list:
+    """Resolve ``source`` to an ordered list of level labels; drop blanks when ``blanks=True``."""
     import pandas as pd
+
+    def named(values: Any) -> list:
+        return [value for value in values if not (blanks and pd.isna(value))]
 
     if hasattr(source, "categories_"):
         _fail(
@@ -46,7 +50,7 @@ def resolve_level_source(source: Any, *, context: str = "") -> list:
     if isinstance(source, pd.CategoricalDtype):
         labels = source.categories.tolist()
     elif isinstance(source, list | tuple):
-        labels = list(source)
+        labels = named(source)
     elif isinstance(source, pd.Series | np.ndarray) or (
         hasattr(source, "to_numpy") and hasattr(source, "dtype")
     ):
@@ -61,7 +65,7 @@ def resolve_level_source(source: Any, *, context: str = "") -> list:
                 values = np.asarray(
                     source.to_numpy() if hasattr(source, "to_numpy") else source
                 ).ravel()
-                uniques = pd.unique(values).tolist()
+                uniques = named(pd.unique(values).tolist())
                 try:
                     # Natural order matches the inferred pd.factorize(sort=True)
                     # path, so levels=df[col] and full-frame binding agree on

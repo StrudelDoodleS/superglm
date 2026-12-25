@@ -95,7 +95,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 import pandas as pd
@@ -107,6 +107,7 @@ from scipy import special
 from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
+from superglm.features.missing import blanks_last
 from superglm.offset_input import offset_frame
 from superglm.solvers.dispersion import (
     CASE_WEIGHTS,
@@ -1954,16 +1955,25 @@ def _groups(by: ArrayLike, mass: NDArray, n_bins: int, name: str) -> _Groups:
     """Equal-mass score bins of a numeric ``by``, ties kept together, or one group per level.
 
     Empty bins are dropped, so the groups are numbered in order of their values.
+    On a numeric ``by`` with blanks, bins are named by range and blank rows form a final group.
     """
     values = np.asarray(by)
     if values.ndim != 1 or len(values) != len(mass):
         raise ValueError(f"{name} must hold one value per row: {len(mass)}")
     if _numeric(values):
         numbers = values.astype(np.float64)
+        if (gap := np.isnan(numbers)).any():
+            codes, bins = np.empty(0), []
+            if not gap.all():
+                some = _groups(numbers[~gap], mass[~gap], n_bins, name)
+                codes, ends = some.codes, zip(cast(Any, some.lo), cast(Any, some.hi), strict=True)
+                bins = [f"{low:.6g} to {high:.6g}" for low, high in ends]
+            codes, labels = blanks_last(gap, codes, bins)
+            return _Groups(codes, labels, None, None, len(labels))
         if not np.all(np.isfinite(numbers)):
             raise ValueError(
-                f"{name} has missing or infinite values; fill them, or pass the column as "
-                "labels to read each value as its own group"
+                f"{name} contains infinite values; replace or remove them, or pass the column "
+                "as strings to treat each value as its own group."
             )
         raw = score_bins(numbers, mass, int(n_bins))
         filled, codes = np.unique(raw, return_inverse=True)
@@ -1979,8 +1989,9 @@ def _groups(by: ArrayLike, mass: NDArray, n_bins: int, name: str) -> _Groups:
         [_MISSING if gone else str(value) for value, gone in zip(values, missing, strict=True)],
         dtype=object,
     )
-    labels, codes = np.unique(text, return_inverse=True)
-    return _Groups(codes.astype(np.intp), [str(label) for label in labels], None, None, len(labels))
+    names, codes = np.unique(text[text != _MISSING], return_inverse=True)
+    codes, labels = blanks_last(text == _MISSING, codes, names)
+    return _Groups(codes, labels, None, None, len(labels))
 
 
 def _group_sums(codes: NDArray, values: NDArray, count: int) -> NDArray:
