@@ -663,8 +663,9 @@ The fit checks the group, and refuses with a message that says what to do:
   levels no relativity to take.
 
 `OrderedCategorical` has no `unseen=` argument: a level outside its order is
-refused at predict time. A `RandomEffect` gives a level it never saw the
-population average by default; see [RandomEffect](#randomeffect).
+refused at predict time. A `RandomEffect` gives a level it never saw a zero
+group effect by default (not the average unseen level on a log link); see
+[RandomEffect](#randomeffect).
 
 The editor's **New levels →** control makes the same choice on a fitted model
 without refitting; see
@@ -826,6 +827,22 @@ declared level unless the term has `select=True`, because its sum-to-zero
 contrast stops identifying the deviations once a level carries nothing. With
 `select=True` every level's line is penalized, and an empty level is predicted
 at the population curve.
+
+A customer the model has not met gets no customer effect, which on a log link
+is not the average customer (actual over expected on simulated renewals: 1.01
+counts, 1.38 claim amounts, 1.67 pure premium). Work out actual over expected
+on the training rows with every row given a label not in the book —
+`model.predict(X.assign(customer="not in the book"))` — and multiply
+new-customer predictions by it (0.99, 1.02, 1.00). `random_effects="population"`
+drops every random effect, brokers and vehicle models too. An unknown or
+misspelt label is predicted without a message unless the term sets
+`RandomEffect(unseen="error")`.
+
+With `families.nb2()` (`NegativeBinomial("auto")`) beside a customer
+`RandomEffect`, the estimated size comes out too large below about 25 rows a
+customer, up to its upper search limit (Poisson). State the size
+(`families.nb2(theta=...)`) or leave the customer out; predicted means do not
+suffer.
 
 ## OrderedCategorical
 

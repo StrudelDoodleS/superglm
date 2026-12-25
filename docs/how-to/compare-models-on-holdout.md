@@ -59,15 +59,18 @@ Typical metric interpretation:
 | `nll` | negative log-likelihood | lower |
 | `gini` | ranking / segmentation power | higher |
 
+Do not compare two negative binomial models by held-out `deviance` when each
+estimates its own size (`families.nb2()` or `NegativeBinomial("auto")`): each
+deviance uses its own fitted size, so adding a real factor made it worse in 12
+of 12 simulated books. Use `scoring="nll"`, or give both the same stated size.
+
 Out-of-fold predictions are especially useful for challenger analysis because
 they let you compare models on the training portfolio without leaking each row
 into its own fitted mean.
 
-When counts are far more variable than the declared law allows, or when rows
-belong together (repeated policies, fleets, calendar periods or neighbouring
-locations) and you want held-out prediction to choose the smooth terms'
-smoothing parameters inside the fit rather than only measuring a fit
-afterwards, see
+When rows share a customer or a month, try a `RandomEffect` under `fit_reml()`
+first; when counts are far more variable than the declared law allows, or rows
+share overlapping neighbourhoods where a random effect cannot be used, see
 [Choose smoothing by held-out prediction](choose-smoothing-by-holdout.md).
 `cross_validate()` measures models on held-out folds; `fit_ncv()` uses the
 same kind of hold-out to pick the smoothing.
