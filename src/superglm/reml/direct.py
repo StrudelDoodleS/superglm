@@ -173,7 +173,7 @@ _PRESOLVE_MIN_ESTIMATED = 8
 # ``max_reml_iter`` caps the exact loop only, so it never moves the start.
 _PRESOLVE_MAX_UPDATES = 20
 # A linear rate is kept while it can reach the score bar by this outer
-# iteration; past it, two slow reversals take the exact Hessian and a
+# iteration; past it, two slow steps take the exact Hessian and a
 # backtracked crawl within the stop resolution ends the search. A fixed
 # count, not ``max_reml_iter``, so the path below any cap is the same.
 _LINEAR_RATE_HORIZON = 20
@@ -225,49 +225,45 @@ def _carried_geometry(carried: tuple | None, result):
     return geometry if trial_result is result else None
 
 
-def _slow_reversal(
-    delta: NDArray,
-    previous_delta: NDArray | None,
+def _slow_step(
     contraction: float,
     excess_decrease: float,
     obj_change: float,
     obj: float,
     tol: float,
 ) -> bool:
-    """Whether this order-1 Newton step reversed a previous one at a slow, linear rate.
+    """Whether an order-1 outer Newton step contracted at a slow, linear rate.
 
-    All of these hold: a coordinate changed sign against the previous step; the
-    gradient shrank by less than half a step, but shrank; the objective fell by
-    no more than twice what the quadratic model predicted (a larger fall is a
-    moving mode, as a separated level drifting to its bound, not curvature);
-    and the objective has settled to ``sqrt(tol)``, where a Newton step would
-    square the error.
+    Holds when the gradient shrank by less than half (``0.5 < contraction < 1``),
+    the objective fell by at most twice the quadratic model's prediction (a
+    larger drop indicates a moving mode such as a drifting separated level, not
+    curvature error), and the objective has settled to ``sqrt(tol)``, where an
+    exact-Hessian Newton step converges quadratically. Applies regardless of
+    step sign: an underestimated Hessian overshoots and reverses, while an
+    overestimated one creeps toward the optimum from one side.
     """
     return (
-        previous_delta is not None
-        and bool(np.any(delta * previous_delta < 0.0))
-        and 0.5 < contraction < 1.0
+        0.5 < contraction < 1.0
         and excess_decrease <= 0.0
         and obj_change <= math.sqrt(tol) * (1.0 + abs(obj))
     )
 
 
 def _escalates_to_exact_hessian(
-    step_reversals: int,
-    slow_reversal: bool,
+    slow_steps: int,
     tol: float,
     score_scale: float,
     proj_grad_norm: float,
     contraction: float,
     iterations_left: int,
 ) -> bool:
-    """Whether two slow reversals in a row, at a rate that cannot finish in time, switch Hessians.
+    """Whether two slow steps in a row, at a rate that cannot finish in time, switch Hessians.
 
     A linear rate that reaches the score bar within the iterations left keeps
     the order-1 Hessian, as does a gradient already under the bar, which
     needs no iterations at all.
     """
-    if step_reversals < 2 or not slow_reversal or proj_grad_norm <= tol * score_scale:
+    if slow_steps < 2 or proj_grad_norm <= tol * score_scale:
         return False
     steps = math.log(tol * score_scale / max(proj_grad_norm, 1e-300)) / math.log(contraction)
     return steps > iterations_left
@@ -931,7 +927,7 @@ def optimize_direct_reml(
     stop_criterion_frozen = None
     # The order-1 Hessian omits the d2W terms, so its Newton steps converge
     # only linearly where that curvature is real (Nocedal & Wright 2006, thm
-    # 3.6). After two slow reversals in a row (``_slow_reversal``) at a rate
+    # 3.6). After two slow steps in a row (``_slow_step``) at a rate
     # that cannot reach the score bar in time, the search takes the exact
     # Hessian (Wood 2011) where the family and link supply it.
     try:
@@ -940,10 +936,9 @@ def optimize_direct_reml(
             validate_observed_derivative_capability(distribution, link, 2)
     except NotImplementedError:
         exact_hessian_available = False
-    previous_delta: NDArray | None = None
     previous_gradient_norm = np.inf
     previous_model: tuple[NDArray, NDArray, NDArray, float] | None = None
-    step_reversals = 0
+    slow_steps = 0
 
     if verbose:
         boot_lam_str = ", ".join(
@@ -1812,8 +1807,7 @@ def optimize_direct_reml(
             # A step the wall projected is not Newton's own, and the gradient
             # it leaves converges to the wall's normal force, not to zero: no
             # contraction rate is read from it, and the next starts afresh.
-            previous_model, previous_delta = None, None
-            previous_gradient_norm, step_reversals = np.inf, 0
+            previous_model, previous_gradient_norm, slow_steps = None, np.inf, 0
         elif exact_hessian_available:
             contraction = (
                 proj_grad_norm / previous_gradient_norm if previous_gradient_norm > 0.0 else np.inf
@@ -1825,15 +1819,11 @@ def optimize_direct_reml(
                 predicted = -float(grad_before @ taken + 0.5 * taken @ hess_before @ taken)
                 excess_decrease = (obj_before - obj) - 2.0 * predicted
             previous_model = (rho_clipped.copy(), grad.copy(), hess.copy(), obj)
-            slow_reversal = _slow_reversal(
-                delta, previous_delta, contraction, excess_decrease, obj_change, obj, _tol
-            )
-            step_reversals = step_reversals + 1 if slow_reversal else 0
-            previous_delta = delta.copy()
+            slow = _slow_step(contraction, excess_decrease, obj_change, obj, _tol)
+            slow_steps = slow_steps + 1 if slow else 0
             previous_gradient_norm = proj_grad_norm
             if _escalates_to_exact_hessian(
-                step_reversals,
-                slow_reversal,
+                slow_steps,
                 _tol,
                 score_scale,
                 proj_grad_norm,

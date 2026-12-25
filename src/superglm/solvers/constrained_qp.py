@@ -72,6 +72,17 @@ _HUGE_ACTION = np.finfo(np.float64).max / 4
 _TINY_ACTION = np.finfo(np.float64).tiny
 
 
+class NullSpaceDescentError(ValueError):
+    """Raised when the QP gradient has a non-negligible component in ``null(H)``.
+
+    The unconstrained objective decreases along a direction ``H`` does not see,
+    which neither the unconstrained solve nor the active-set loop can follow.
+    Linear inequality constraints may still bound that direction, and in a
+    warm-started direct-IRLS step the rank loss can come solely from starting
+    where the working weights have vanished.
+    """
+
+
 def _maximum(values: NDArray, initial: float) -> float:
     """``np.max(values, initial=initial)``, without its dispatch."""
     return np.maximum.reduce(values, axis=None, initial=initial)
@@ -1763,7 +1774,7 @@ def _solve_qp(
                 if structural_breach
                 else ("a truncated spectral direction", spectral_mass, spectral_floor)
             )
-            raise ValueError(
+            raise NullSpaceDescentError(
                 "solve_constrained_qp: H is rank-deficient (rank "
                 f"{decomposition.rank} of {decomposition.width}) and g has a "
                 f"component in null(H) along {kind} ({mass:.3e} of ||g||, "

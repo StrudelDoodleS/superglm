@@ -1021,16 +1021,17 @@ def test_observed_well_conditioned_inverse_rejects_scale_mutations(
     dm = DesignMatrix([DenseGroupMatrix(X)], n=len(rows), p=2)
     weights = np.ones(len(rows))
     eps = SHARED_RANK_POLICY.gram_rcond
-    injected = decompose_gram(np.array([[1.0, 1.0 - 8.0 * eps], [1.0 - 8.0 * eps, 1.0]]))
+    near_null = np.array([[1.0, 1.0 - 8.0 * eps], [1.0 - 8.0 * eps, 1.0]])
+    injected = decompose_gram(near_null)
     assert injected.rank == injected.width
     assert needs_factor_certification(injected)
-    original_gram = observed_geometry.decompose_gram
+    original_gram = observed_geometry.decompose_gram_if_authoritative
     original_factor = observed_geometry.decompose_factor
     factor_calls = 0
 
     def injected_gram(matrix, *args, **kwargs):
         if np.asarray(matrix).shape == (2, 2) and np.any(matrix):
-            return injected
+            matrix = near_null
         return original_gram(matrix, *args, **kwargs)
 
     def counted_factor(factor, *args, **kwargs):
@@ -1038,7 +1039,7 @@ def test_observed_well_conditioned_inverse_rejects_scale_mutations(
         factor_calls += 1
         return original_factor(factor, *args, **kwargs)
 
-    monkeypatch.setattr(observed_geometry, "decompose_gram", injected_gram)
+    monkeypatch.setattr(observed_geometry, "decompose_gram_if_authoritative", injected_gram)
     monkeypatch.setattr(observed_geometry, "decompose_factor", counted_factor)
     geometry = observed_geometry.build_observed_reml_geometry(
         dm=dm,
@@ -4358,7 +4359,7 @@ def test_dense_geometry_retypes_an_uncertifiable_terminal_factor(monkeypatch):
 
     inputs = _dense_gamma_geometry_inputs()
     monkeypatch.setattr(
-        observed_geometry, "needs_factor_certification", lambda _decomposition: True
+        observed_geometry, "decompose_gram_if_authoritative", lambda *_args, **_options: None
     )
     # With certification demanded and the real factor available, the build is fine.
     assert np.isfinite(build_observed_reml_geometry(**inputs).log_det_H)

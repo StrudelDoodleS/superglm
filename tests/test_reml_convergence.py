@@ -670,6 +670,18 @@ def test_a_reversing_order_one_newton_step_takes_the_exact_hessian() -> None:
     assert capped.termination_reason == "max_reml_iter"
 
 
+def test_an_order_one_newton_step_that_creeps_up_from_one_side_takes_the_exact_hessian() -> None:
+    """When the order-1 outer Hessian overestimates curvature (about 4x here), the smoothing
+    search creeps monotonically toward the optimum and misses a 20-iteration budget instead of
+    escalating to the exact REML Hessian. Escalating on monotone slow steps converges to the
+    order-2 reference objective within 20 iterations, regardless of BLAS rounding.
+    """
+    reference = _noise_spline_fit(49, max_reml_iter=200, w_correction_order=2)._reml_result
+    fit = _noise_spline_fit(49, max_reml_iter=20)._reml_result
+    assert reference.converged and fit.converged
+    assert fit.objective == pytest.approx(reference.objective, rel=1e-9)
+
+
 def test_an_escalation_switches_the_fit_to_the_exact_hessian(monkeypatch) -> None:
     """Wiring, on a forced event: once the gate says escalate, the order becomes 2 and
     the fit goes on to the reference optimum. Mutation check: dropping the
@@ -722,8 +734,6 @@ class TestExactHessianEscalationGates:
 
     TOL = 1e-9
     SLOW = {
-        "delta": np.array([0.02, -0.01]),
-        "previous_delta": np.array([-0.02, 0.01]),
         "contraction": 0.87,
         "excess_decrease": -1e-9,
         "obj_change": 1e-5,
@@ -734,8 +744,6 @@ class TestExactHessianEscalationGates:
     @pytest.mark.parametrize(
         "change",
         [
-            {"previous_delta": None},
-            {"previous_delta": np.array([0.02, -0.01])},
             {"contraction": 0.5},
             {"contraction": 0.3},
             {"contraction": 1.0},
@@ -745,8 +753,6 @@ class TestExactHessianEscalationGates:
             {"obj_change": 0.5},
         ],
         ids=[
-            "no previous step",
-            "no reversal",
             "contraction at one half",
             "fast contraction",
             "no contraction",
@@ -756,18 +762,17 @@ class TestExactHessianEscalationGates:
             "objective not settled to sqrt(tol)",
         ],
     )
-    def test_a_step_missing_one_condition_is_not_a_slow_reversal(self, change):
-        from superglm.reml.direct import _slow_reversal
+    def test_a_step_missing_one_condition_is_not_slow(self, change):
+        from superglm.reml.direct import _slow_step
 
-        assert _slow_reversal(**self.SLOW)
-        assert not _slow_reversal(**{**self.SLOW, **change})
+        assert _slow_step(**self.SLOW)
+        assert not _slow_step(**{**self.SLOW, **change})
 
     @pytest.mark.parametrize(
         ("kwargs", "escalates"),
         [
             ({}, True),
-            ({"step_reversals": 1}, False),  # one reversal is a bounce, not a pattern
-            ({"slow_reversal": False}, False),
+            ({"slow_steps": 1}, False),  # one slow step is no pattern
             ({"iterations_left": 100}, False),  # the linear rate finishes within the budget
             ({"iterations_left": 0}, True),
             # past the horizon the iterations left are negative, and a gradient
@@ -776,21 +781,19 @@ class TestExactHessianEscalationGates:
         ],
         ids=[
             "all gates",
-            "one reversal",
-            "not slow",
+            "one slow step",
             "enough budget",
             "out of budget",
             "gradient under the bar past the horizon",
         ],
     )
-    def test_escalation_needs_two_reversals_and_a_budget_the_rate_cannot_meet(
+    def test_escalation_needs_two_slow_steps_and_a_budget_the_rate_cannot_meet(
         self, kwargs, escalates
     ):
         from superglm.reml.direct import _escalates_to_exact_hessian
 
         arguments = {
-            "step_reversals": 2,
-            "slow_reversal": True,
+            "slow_steps": 2,
             "tol": self.TOL,
             "score_scale": 1.0,
             "proj_grad_norm": 1e-3,

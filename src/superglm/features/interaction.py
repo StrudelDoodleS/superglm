@@ -21,6 +21,7 @@ import warnings
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import partial, wraps
+from math import lgamma, log
 from typing import Any, cast
 
 import numpy as np
@@ -450,6 +451,37 @@ def _anchors(separated: NDArray, flags: tuple) -> NDArray:
     return np.array([low[0], high[-1]] if both else [], dtype=np.intp)
 
 
+def _one_block_by_chance(
+    separated: NDArray, flags: tuple, idx: NDArray, ones: NDArray, weights: NDArray
+) -> bool:
+    """Whether a binomial level's rarer outcome forms one separated block consistent with chance.
+
+    ``ones`` marks which scanned rows, at support points ``idx``, equal 1, with
+    each row contributing ``weights`` trials as in the likelihood. When both
+    outcomes occur and every support point is separated, one contiguous block of
+    a rarer outcome sends lambda toward zero and fitted probabilities to 0 and 1.
+    Multiple blocks let smoothing settle, and a single block below ``_CHANCE``
+    signals a covariate split, so the curve stays in both cases. Both outcomes
+    are checked when equally weighted so flipping 0 and 1 gives the same decision.
+    """
+    lower, upper, inside = flags
+    mixed = lower.any() and upper.any()
+    if not mixed or separated.size < np.count_nonzero(lower | upper | inside):
+        return False
+    order = np.argsort(idx, kind="stable")
+    ones, weights, n = ones[order], weights[order], weights.sum()
+    for rare in (ones, ~ones):
+        k = weights[rare].sum()
+        blocks = np.count_nonzero(np.diff(rare, prepend=False) & rare)
+        # Share of orderings of n trials with all k rare ones contiguous: (n - k + 1) / C(n, k).
+        chance = log(n - k + 1.0) + lgamma(k + 1.0) + lgamma(n - k + 1.0) - lgamma(n + 1.0)
+        # Rounding slack (1e-9) keeps cases sitting on the threshold (such as 2 of 2,000)
+        # from flipping across platforms due to lgamma/log rounding.
+        if 2.0 * k <= n and blocks == 1 and chance >= log(_CHANCE) - 1e-9:
+            return True
+    return False
+
+
 def _level_responses(
     value: NDArray, flags: tuple, idx: NDArray, x: NDArray, weights: NDArray, y: NDArray
 ) -> Any:
@@ -660,6 +692,9 @@ class SplineCategorical:
     # level -> raw directions of its curve that its fitted rows and the penalty do not see
     # (``_declare_curve``).
     _unseen: Mapping = {}
+    # level -> constant value each ``_unseen`` direction takes on the level's fitted rows
+    # (absorbed by its own effect); 0.0 where zero on those rows or when absent.
+    _unseen_constant: Mapping = {}
 
     def __init__(
         self,
@@ -864,13 +899,15 @@ class SplineCategorical:
         *,
         precision_weight: NDArray | None = None,
         margin: Any = None,
+        own_effect: bool = False,
     ) -> list[GroupInfo]:
         """``precision_weight`` is the fit's weight on each row where it is not ``sample_weight``.
 
         ``sample_weight`` places the knots and centres the curves; whether a
         level's rows identify its penalty's null directions is asked of the
         solver's weights (``_declare_level_penalties``). ``margin`` is a
-        stretch's margin (``_resolve_build``).
+        stretch's margin (``_resolve_build``). ``own_effect`` indicates that the
+        model includes the factor's levels as unpenalised main effects.
         """
         from superglm._group_matrix._group_matrix_support import distinct_values
 
@@ -949,12 +986,15 @@ class SplineCategorical:
                 x_spline,
                 sample_weight if precision_weight is None else precision_weight,
             ),
+            own_effect,
         )
         self._separated_curves = ()
         self._level_clip, self._held_means, self._responses = {}, {}, {}
         if separation is None or not separation[2]:
             return groups
-        groups = self._hold_separated_levels(groups, x_cat, x_spline, separation, sample_weight)
+        groups = self._hold_separated_levels(
+            groups, x_cat, x_spline, separation, sample_weight, own_effect
+        )
         self._held_means = self._held_basis_means(x_spline, sample_weight)
         return groups
 
@@ -969,6 +1009,7 @@ class SplineCategorical:
         *,
         precision_weight: NDArray | None = None,
         margin: Any = None,
+        own_effect: bool = False,
     ) -> list[GroupInfo]:
         """Build spline-by-category groups from compressed spline support."""
         spline_spec, x_spline, x_cat = self._resolve_build(
@@ -1018,6 +1059,7 @@ class SplineCategorical:
                 x_spline,
                 sample_weight if precision_weight is None else precision_weight,
             ),
+            own_effect,
         )
         self._separated_curves = ()
         self._level_clip, self._held_means, self._responses = {}, {}, {}
@@ -1029,6 +1071,7 @@ class SplineCategorical:
             x_spline,
             separation,
             sample_weight,
+            own_effect,
             binned=(B_unique, np.asarray(bin_idx, np.intp), np.asarray(support, np.float64)),
         )
         self._held_means = self._held_basis_means(x_spline, sample_weight)
@@ -1041,6 +1084,7 @@ class SplineCategorical:
         x_spline: NDArray,
         separation: tuple,
         geometry_weight: NDArray | None,
+        own_effect: bool,
         binned: tuple[NDArray, NDArray, NDArray] | None = None,
     ) -> list[GroupInfo]:
         """Hold each level's curve where its responses all sit on a boundary.
@@ -1179,6 +1223,15 @@ class SplineCategorical:
                 continue
             rows, support, idx, flags, separated, values = scanned
             anchors = _anchors(separated, flags)
+            read = fitted[rows]
+            apart = upper == "one" and _one_block_by_chance(
+                separated, flags, idx[read], upper_rows[rows[read]], weights[rows[read]]
+            )
+            if apart:
+                # Hold the level's curve at one constant value (its first support point with a 1);
+                # keep all rows, because dropping held ranges would leave only one outcome.
+                anchors = np.repeat(np.flatnonzero(flags[1])[:1], 2)
+                separated = separated[separated != anchors[0]]
             if circle and anchors.size and anchors[0] < anchors[1]:
                 # A closed curve has no boundary ends to hold flat, so an empty season lies
                 # between observed responses and is bridged smoothly across the join.
@@ -1192,13 +1245,11 @@ class SplineCategorical:
             if low.size or high.size:
                 x_rows = x_spline[rows][positive[rows]]
                 idx_rows = idx[positive[rows]]
-                if stretch is None:
+                if stretch is None or apart:
                     clip = (
                         float(x_rows[idx_rows == first].min()) if low.size else -np.inf,
                         float(x_rows[idx_rows == last].max()) if high.size else np.inf,
                     )
-                    bounds = (first if low.size else 0, last if high.size else len(support))
-                    idx = np.clip(idx, *bounds)
                 else:
                     kinds = tuple(kind[rows][positive[rows]] for kind in level_kinds)
                     claim = partial(_outermost_claim, x_rows, idx_rows, kinds, flags)
@@ -1206,6 +1257,10 @@ class SplineCategorical:
                         claim(first, slice(first), np.min) if low.size else -np.inf,
                         claim(last, slice(last + 1, None), np.max) if high.size else np.inf,
                     )
+                if stretch is None:
+                    bounds = (first if low.size else 0, last if high.size else len(support))
+                    idx = np.clip(idx, *bounds)
+                else:
                     # The fit reads the curve at each support point as prediction does there.
                     support = self._held_rows(values, clip)
                 held = replace(
@@ -1260,9 +1315,18 @@ class SplineCategorical:
                         projection=level_projection @ basis,
                     )
                     held.structural_ranks = structural_penalty_ranks(self._spline_spec, held)
+                    # Both bases are orthonormal and each null direction is kept or held whole,
+                    # so this squared Frobenius norm counts the kept unpenalised directions.
+                    if round(np.linalg.norm(projected_null.T @ basis) ** 2) == basis.shape[1]:
+                        # Every remaining direction is unpenalised: non-zero entries in the
+                        # projected penalty are rounding and would push lambda to the search box
+                        # ceiling.
+                        held.penalty_matrix = np.zeros((basis.shape[1],) * 2)
+                        held.structural_ranks = {"": 0}
             if held is not info:
                 mass = np.bincount(idx, weights=weights[rows], minlength=len(support))
-                _declare_curve(self, level, held, support[mass > 0.0], mass[mass > 0.0])
+                read = mass > 0.0
+                _declare_curve(self, level, held, support[read], mass[read], own_effect)
             held_groups.append(held)
             ranges = _separated_ranges(
                 separated,
@@ -1278,7 +1342,9 @@ class SplineCategorical:
             )
             own = rows[fitted[rows]]
             x, responses, shares = x_spline[own], y[own], exposure[own]
-            left_out = [own[_left_out(r, x, responses, shares)] for r in ranges]
+            left_out = [
+                own[:0] if apart else own[_left_out(r, x, responses, shares)] for r in ranges
+            ]
             ranges = tuple(
                 replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
             )
@@ -1606,7 +1672,10 @@ class SplineCategorical:
 
     @_zero_where_unpaired
     def unseen_rows(self, x_spline: NDArray, x_cat: NDArray, tolerance: float) -> NDArray:
-        """Rows whose curve reads a direction ``_unseen`` past ``tolerance`` of the basis row."""
+        """Rows where a curve departs past ``tolerance`` from an ``_unseen`` direction's constant.
+
+        Measured against the Euclidean norm of each held basis row.
+        """
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
         level_of = self.level_index(x_cat)
         found = np.zeros(len(x_spline), dtype=bool)
@@ -1614,7 +1683,8 @@ class SplineCategorical:
             mask = level_of == self._non_base.index(level)
             rows = self._held_rows(x_spline[mask], self._level_clip.get(level, (-np.inf, np.inf)))
             size = np.linalg.norm(rows, axis=1)
-            found[mask] = np.linalg.norm(rows @ unseen, axis=1) > tolerance * size
+            moved = rows @ unseen - self._unseen_constant.get(level, 0.0)
+            found[mask] = np.linalg.norm(moved, axis=1) > tolerance * size
         return found
 
     def _score_resolved(
@@ -2860,7 +2930,7 @@ def _row_kron_dense(B1: NDArray, B2: NDArray) -> NDArray:
     return np.einsum("ij,ik->ijk", B1, B2).reshape(B1.shape[0], B1.shape[1] * B2.shape[1])
 
 
-def _declare_level_penalties(term, groups, rows, index, weights):
+def _declare_level_penalties(term, groups, rows, index, weights, own_effect):
     """The levels share the parent's penalty but identify its null directions on their own rows.
 
     ``rows[index]`` is the raw basis the fit reads on each observation, with
@@ -2870,7 +2940,7 @@ def _declare_level_penalties(term, groups, rows, index, weights):
     value leaves its null direction a constant only the row count would miss.
     """
     ranks = structural_penalty_ranks(term._spline_spec, groups[0]) if groups else None
-    term._unseen = {}
+    term._unseen, term._unseen_constant = {}, {}
     for level, info in zip(term._non_base, groups, strict=True):
         info.structural_ranks = ranks
         mask = info.spline_cat_mask
@@ -2881,16 +2951,18 @@ def _declare_level_penalties(term, groups, rows, index, weights):
             minlength=reached.size,
         )
         seen = mass > 0
-        _declare_curve(term, level, info, rows[reached[seen]], mass[seen])
+        _declare_curve(term, level, info, rows[reached[seen]], mass[seen], own_effect)
 
 
-def _declare_curve(term, level, info: GroupInfo, rows: Any, weights: NDArray) -> None:
+def _declare_curve(term, level, info: GroupInfo, rows: Any, weights: NDArray, own_effect) -> None:
     """Declare ``level``'s curve's null directions (``declared_null_coordinates``), or drop some.
 
-    ``rows`` are the raw basis rows the level reads with positive ``weights``. A direction that
-    they and the penalty both leave at zero has only rounding in its column, which whitening
-    would scale up until a fit counted it. It leaves the block, and the curve is the flattest
-    (raw coefficients' differences) of those that differ by it. ``term._unseen`` keeps it.
+    ``rows`` are the raw basis rows read with positive ``weights``. A smoothing-penalty
+    null direction that ``rows`` leave at zero carries only rounding, which whitening
+    would scale up. With ``own_effect`` active (outside a stretch), any null direction
+    constant across ``rows`` duplicates the level's unpenalised main effect. Such
+    directions leave the block, keeping the flattest representative in raw-coefficient
+    differences, and are stored in ``term._unseen`` (with constants in ``_unseen_constant``).
     """
     info.null_coordinates = declared_null_coordinates(term._spline_spec, info, rows, weights)
     if info.null_coordinates is not None:
@@ -2898,14 +2970,17 @@ def _declare_curve(term, level, info: GroupInfo, rows: Any, weights: NDArray) ->
     omega = np.zeros((info.n_cols,) * 2) if info.penalty_matrix is None else info.penalty_matrix
     projection = np.eye(info.n_cols) if info.projection is None else info.projection
     null = _penalty_null_space(omega, info)
-    seen, turn = 0, np.eye(null.shape[1])
+    seen, turn, constant = 0, np.eye(null.shape[1]), np.zeros(null.shape[1])
     if weights.size:
-        sizes, turn = np.linalg.svd(np.linalg.qr(rows @ (projection @ null), mode="r"))[1:]
+        read = rows @ (projection @ null)
+        if own_effect and term._spline_spec._stretch_inside is None:
+            constant = read.mean(axis=0)
+        sizes, turn = np.linalg.svd(np.linalg.qr(read - constant, mode="r"))[1:]
         seen = int(np.count_nonzero(sizes > SHARED_RANK_POLICY.factor_rcond * abs(rows).max()))
     unseen = projection @ (null @ turn[seen:].T)
     if not 0 < unseen.shape[1] < info.n_cols:
         return
-    term._unseen[level] = unseen
+    term._unseen[level], term._unseen_constant[level] = unseen, constant @ turn[seen:].T
     slopes = np.diff(unseen, axis=0).T @ np.diff(projection, axis=0)
     basis = np.linalg.svd(slopes)[2][unseen.shape[1] :].T
     info.n_cols, info.projection = basis.shape[1], projection @ basis

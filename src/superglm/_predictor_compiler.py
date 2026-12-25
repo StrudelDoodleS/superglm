@@ -1199,6 +1199,16 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     )
 
 
+def _free_levels(build: _Build, ispec: Any) -> bool:
+    """Whether a spline-by-factor term's factor enters the model with unpenalised levels.
+
+    A random effect's levels are shrunk and a selection penalty may shrink any
+    level (``alias_prune=False``), so neither duplicates an unpenalised
+    constant direction from the curve.
+    """
+    return build.alias_prune and isinstance(build.specs.get(ispec.cat_name), Categorical)
+
+
 def _exact_interaction_build(
     build: _Build, ispec: Any, x1: NDArray, x2: NDArray, parent_specs: dict, weight, margins
 ):
@@ -1230,7 +1240,13 @@ def _exact_interaction_build(
         )
     if build_method is _SPLINE_BY_LEVEL_BUILD:
         return ispec.build(
-            x1, x2, parent_specs, precision_weight=build.sample_weight, margin=margins[0], **kwargs
+            x1,
+            x2,
+            parent_specs,
+            precision_weight=build.sample_weight,
+            margin=margins[0],
+            own_effect=_free_levels(build, ispec),
+            **kwargs,
         )
     return ispec.build(x1, x2, parent_specs, **kwargs)
 
@@ -1420,6 +1436,7 @@ def _build_interaction(
             separation=_curve_separation(build, ispec),
             precision_weight=sample_weight,
             margin=margins[0],
+            own_effect=_free_levels(build, ispec),
         )
     else:
         result = _exact_interaction_build(build, ispec, x1, x2, parent_specs, weight, margins)

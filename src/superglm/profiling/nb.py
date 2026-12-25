@@ -341,6 +341,7 @@ def estimate_nb_theta(
     xatol: float = 1e-2,
     maxiter: int = 30,
     on_evaluation: Callable[[dict], None] | None = None,
+    announce: bool = True,
 ) -> NBProfileResult:
     """Alternate the mean fit with the score root until theta moves by at most ``xatol`` relative.
 
@@ -348,7 +349,8 @@ def estimate_nb_theta(
     root starts from a moment estimate at the first mean and later ones from
     the previous theta; the lower bound floors the relative step's scale.
     ``on_evaluation`` receives each step as ``{"theta", "nll"}`` while the
-    alternation runs.
+    alternation runs. With ``announce=False``, convergence and search-bound
+    messages are recorded on ``result.warnings`` without emitting warnings.
     """
     mean = _MeanFit(model, X, y, sample_weight, offset)
     semantics = model_weight_semantics(model)
@@ -371,7 +373,6 @@ def estimate_nb_theta(
             break
     # Published to six significant digits, the precision the family reports.
     theta_hat = float(f"{theta:.6g}")
-    messages = _warn_unsettled(solve, settled, theta_bounds, theta_hat, maxiter)
     # An unsettled theta_hat is the last iterate, not the fixed-mean optimum:
     # the interval inverts the profile from that optimum instead, and says so.
     # A bound is censored instead.
@@ -384,7 +385,15 @@ def estimate_nb_theta(
             "that optimum."
         )
     )
-    return NBProfileResult(
+    messages = [_bound_message(solve, theta_bounds, theta_hat)] if solve.at_bound else []
+    if not settled:
+        # MASS glm.nb warns when its alternation limit is reached; an unsettled
+        # theta_hat is the last iterate, not the fixed point.
+        messages.append(
+            f"NB2 theta alternation did not settle in {maxiter} mean fits; "
+            f"theta_hat={theta_hat:g} is the last iterate and the result reports converged=False."
+        )
+    result = NBProfileResult(
         theta_hat=theta_hat,
         nll=nb_nll(mean.y, mu, mean.w, theta_hat, weight_semantics=semantics),
         converged=settled and not solve.at_bound,
@@ -397,39 +406,37 @@ def estimate_nb_theta(
         _bound_side=solve.side,
         _caution=caution,
     )
+    if announce:
+        warn_unsettled(result)
+    return result
 
 
-def _warn_unsettled(solve, settled, bounds, theta_hat, maxiter) -> list[str]:
-    """Warn about, and return, an estimate on a bound and an alternation out of steps."""
-    messages = []
-    if solve.at_bound:
-        messages.append(_bound_message(solve, bounds, theta_hat))
-        warn_caller(messages[-1], NBThetaBoundWarning)
-    if not settled:
-        # MASS glm.nb warns when its alternation limit is reached; an unsettled
-        # theta_hat is the last iterate, not the fixed point.
-        messages.append(
-            f"NB2 theta alternation did not settle in {maxiter} mean fits; "
-            f"theta_hat={theta_hat:g} is the last iterate and the result reports converged=False."
-        )
-        warn_caller(messages[-1])
-    return messages
+def warn_unsettled(result: NBProfileResult) -> None:
+    """Emit the search-bound and convergence messages recorded on ``result.warnings``.
+
+    Expects a fresh ``estimate_nb_theta`` result, where any search-bound message
+    sits first in ``result.warnings`` and is emitted as ``NBThetaBoundWarning``.
+    """
+    for place, message in enumerate(result.warnings):
+        on_bound = place == 0 and result._bound_side is not None
+        warn_caller(message, NBThetaBoundWarning if on_bound else UserWarning)
+
+
+def bound_meaning(solve: ThetaSolve) -> str:
+    """Return the dispersion interpretation for a theta estimate on a search bound."""
+    if solve.at_lower:
+        return "the data show overdispersion beyond the searchable range"
+    return (
+        "the profile likelihood increases toward the Poisson limit"
+        " (the data are at most Poisson-dispersed at the fitted mean)"
+    )
 
 
 def _bound_message(solve: ThetaSolve, bounds: tuple[float, float], theta_hat: float) -> str:
-    side, bound, interpretation = (
-        ("lower", bounds[0], "the data show overdispersion beyond the searchable range")
-        if solve.at_lower
-        else (
-            "upper",
-            bounds[1],
-            "the profile likelihood increases toward the Poisson limit"
-            " (the data are at most Poisson-dispersed at the fitted mean)",
-        )
-    )
+    side, bound = ("lower", bounds[0]) if solve.at_lower else ("upper", bounds[1])
     return (
         f"NB2 theta estimate hit the {side} search bound {bound:g}: "
-        f"{interpretation}. theta_hat={theta_hat:g} is a constrained "
+        f"{bound_meaning(solve)}. theta_hat={theta_hat:g} is a constrained "
         "boundary value, not an interior optimum, and the result reports "
         "converged=False. Widen theta_bounds to search further, or "
         "reconsider the family."

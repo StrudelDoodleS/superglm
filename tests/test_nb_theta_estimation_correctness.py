@@ -22,9 +22,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import chi2
+from scipy.optimize import minimize_scalar
+from scipy.stats import chi2, nbinom
 
-from superglm import SuperGLM
+from superglm import RandomEffect, SuperGLM
 from superglm.distributions import NegativeBinomial
 from superglm.features.spline import CubicRegressionSpline
 
@@ -429,6 +430,65 @@ class TestJointRefitLimit:
         statistic = ax.lines[0].get_ydata()
         assert min(statistic) == 0.0
         plt.close(ax.figure)
+
+
+class TestThetaBesideARandomEffect:
+    """Joint NB2 theta and REML alternation beside a thin random effect (two rows per level).
+
+    Theta and the random effect compete to explain the same dispersion, so plain
+    alternation contracts linearly and can exhaust the refit budget.
+    """
+
+    @staticmethod
+    def _book() -> tuple[pd.DataFrame, np.ndarray]:
+        rng = np.random.default_rng(1)
+        x = rng.uniform(size=600)
+        broker = rng.permutation(np.arange(600) % 300).astype(str)
+        mu = np.exp(0.4 * np.sin(6 * x))
+        y = rng.poisson(mu * rng.gamma(1.2, 1 / 1.2, 600)).astype(float)
+        return pd.DataFrame({"broker": broker}), y
+
+    @pytest.mark.filterwarnings("error::UserWarning")
+    def test_the_alternation_reaches_the_joint_fixed_point(self):
+        """Without secant acceleration, auto-theta ``fit_reml`` beside a thin random effect
+        exhausts 15 refits at theta 2.33 with ``converged=False`` and leaks a Poisson-limit
+        warning from the initial estimate. The joint fit must converge quietly to the fixed point
+        where theta maximises the profile likelihood at the REML means.
+        """
+        X, y = self._book()
+        model = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial("auto"))
+        model.fit_reml(X, y)
+        result = model._nb_profile_result
+        assert result.converged and result.warnings == []
+        theta, mu = result.theta_hat, model.predict(X)
+
+        # Theta maximises the profile likelihood at the published means, ...
+        def nll(log_theta):
+            size = math.exp(log_theta)
+            return -np.sum(nbinom.logpmf(y, size, size / (size + mu)))
+
+        best = minimize_scalar(nll, bounds=(-3.0, 5.0), method="bounded", options={"xatol": 1e-7})
+        assert theta == pytest.approx(math.exp(best.x), rel=1.1e-3)
+        # ... and those means match a REML fit with theta fixed at that value.
+        given = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial(theta))
+        np.testing.assert_allclose(given.fit_reml(X, y).predict(X), mu, rtol=1e-4)
+
+    def test_a_poisson_limit_the_reml_fit_keeps_is_warned_about_once(self):
+        """When the refitted REML model still places theta on the upper search bound, the fit
+        must emit one ``NBThetaBoundWarning`` naming the Poisson limit and mark
+        ``converged=False``.
+        """
+        from superglm.profiling.nb import NBThetaBoundWarning
+
+        X, _ = self._book()
+        y = np.random.default_rng(2).binomial(3, 0.4, len(X)).astype(float)
+        model = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial("auto"))
+        with pytest.warns(UserWarning) as caught:
+            model.fit_reml(X, y)
+        bound = [str(w.message) for w in caught if issubclass(w.category, NBThetaBoundWarning)]
+        assert bound == model._nb_profile_result.warnings and len(bound) == 1
+        assert "Poisson limit" in bound[0]
+        assert not model._nb_profile_result.converged
 
 
 class TestThetaFrozenBeforeReml:

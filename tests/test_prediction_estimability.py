@@ -67,6 +67,10 @@ ALIASED_NEW = pd.DataFrame(
 # under a score of 1e-4 (#604): 3.4e-6 from the ``reml_tol=1e-12`` price, where master's
 # stop, which held the two flat by-level terms at scores of 1.0e-4 and 1.8e-4, is 9.2e-6
 # from it.  Haswell and SkylakeX agree on it to 1.6e-15 relative.
+# The ("spline", "fit") row is this fit's own price, not master's. E's curve drops the
+# direction constant at x = 5, already carried by E's level, and takes the flattest curve
+# its rows allow: 1.08 and 1.02 at x = 4 and 6, where master split curve and level by
+# rounding to 380 and 0.003.
 MASTER_PRICES = {
     ("numeric", "fit"): [
         "0x1.ff76266bff2d6p-1",
@@ -83,11 +87,11 @@ MASTER_PRICES = {
         "0x1.06b7686fbb86dp+0",
     ],
     ("spline", "fit"): [
-        "0x1.ff76266bff2f5p-1",
-        "0x1.7c3e5525756d4p+8",
-        "0x1.7ce6e4ab73386p-9",
-        "0x1.01c464ccbd8d9p+0",
-        "0x1.bb027f00887e8p-1",
+        "0x1.ff76266bff2d5p-1",
+        "0x1.14f9b07a139fcp+0",
+        "0x1.05758a9f5d86dp+0",
+        "0x1.01c464ccbd8ccp+0",
+        "0x1.bb027f00887c7p-1",
     ],
     ("spline", "fit_reml"): [
         "0x1.ff76266bff2d4p-1",
@@ -136,6 +140,17 @@ def _row_j(x_name, method):
     return _fit(ROW_J, Y, {"x": X_SPECS[x_name](), "f": Categorical()}, [("x", "f")], method=method)
 
 
+def _spline_beside_its_line(method):
+    """Fit a spline beside a linear term of ``x`` and by-level curves, returning ``(model, X)``.
+
+    The spline and ``line`` both contain the linear direction in ``x``, which the smoothing
+    penalty leaves unpenalised, so neither the data nor the smoothing penalty separates them.
+    """
+    X = ROW_J.assign(line=2.0 * ROW_J.x + 3.0)
+    features = {"x": Spline(n_knots=6), "line": Numeric(), "f": Categorical()}
+    return _fit(X, Y, features, [("x", "f")], method=method), X
+
+
 def _disclosures(call):
     """``call``'s value and its off-span warnings, matched by class name."""
     with warnings.catch_warnings(record=True) as caught:
@@ -172,11 +187,13 @@ def _aliased():
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 @pytest.mark.parametrize("x_name", list(X_SPECS))
 def test_row_j_off_its_level_value_is_warned_at_masters_price(x_name, method):
-    """Level E quoted at x = 4 and 6 leans on the alias; the price is master's.
+    """Quoting level E off its single training value (x = 4 and 6) warns on rows 1 and 2 only.
 
-    ``rows`` names 1 and 2 only.  The price is master's to ``1e-9`` relative:
-    every row, the off-span ones included, whose value is the fit's gauge.
-    The fit's own rows sit on the span with the other new rows.
+    Prices match master to ``1e-9`` relative for the numeric fits, for the spline
+    under ``fit_reml``, and on the other rows of the spline under ``fit``. At x = 4
+    and 6 under ``fit``, E's spline drops the direction constant at x = 5 and takes
+    the flattest curve its rows allow (1.08 and 1.02, against 380 and 0.003 on
+    master).
     """
     model = _row_j(x_name, method)
     mu, found = _disclosures(lambda: model.predict(ROW_J_NEW))
@@ -184,6 +201,11 @@ def test_row_j_off_its_level_value_is_warned_at_masters_price(x_name, method):
     assert found[0].rows.tolist() == [1, 2]
     assert "rows 1, 2" in str(found[0])
     np.testing.assert_allclose(mu, _master((x_name, method)), rtol=1e-9)
+    if x_name == "spline":
+        # E's curve drops the direction shared with its level, so the fit has no
+        # undetermined direction left; the warning above reads that dropped direction.
+        assert _shares(model, ROW_J) is None
+        return
     on_span = pd.concat([ROW_J, ROW_J_NEW.iloc[[0, 3, 4]]], ignore_index=True)
     _assert_gap(model, on_span, ROW_J_NEW.iloc[[1, 2]])
 
@@ -265,14 +287,16 @@ def test_a_healthy_random_effect_fit_is_never_warned():
         assert not found
 
 
+@pytest.mark.pins_behaviour
 def test_the_penalty_fixes_a_random_effects_level_sum_and_no_row_is_read(monkeypatch):
     """The data leave the level sum free; the ridge prior curves it; ``predict`` does no extra pass.
 
     The record's data null space has one direction, and the penalised Hessian's
     has none, so its squared sine to that space is one, far above
-    ``FREE_SINE_CUT``.  Row J's penalised spline alias, which no penalty
-    curves, is shared by both records: its squared sine is rounding.  No
-    tested direction means no design pass.
+    ``FREE_SINE_CUT``. By contrast, the linear direction shared by a spline and
+    a linear term of the same column sits in the smoothing penalty's null space,
+    so both records keep it and its squared sine is rounding. No tested
+    direction means no design pass.
     """
     from superglm.model import estimability_ops
 
@@ -285,11 +309,11 @@ def test_the_penalty_fixes_a_random_effects_level_sum_and_no_row_is_read(monkeyp
     scale = np.where(record.column_scale > 0.0, record.column_scale, 1.0)
     _, outside = estimability_ops._penalty_free(model.result.rank_info, dual, scale)
     assert np.min(outside) > cut * MARGIN
-    row_j = estimability_ops.data_null_directions(_row_j("spline", "fit_reml"))
-    shared = row_j.outside[row_j.outside <= cut]
-    assert shared.size == row_j.dual.shape[1] >= 1
+    line = estimability_ops.data_null_directions(_spline_beside_its_line("fit_reml")[0])
+    shared = line.outside[line.outside <= cut]
+    assert shared.size == line.dual.shape[1] >= 1
     assert np.max(shared) < cut / MARGIN
-    assert np.min(row_j.outside[row_j.outside > cut], initial=1.0) > cut * MARGIN
+    assert np.min(line.outside[line.outside > cut], initial=1.0) > cut * MARGIN
 
     def no_pass(*args, **kwargs):
         raise AssertionError("a design pass on a fit with no tested direction")
@@ -553,6 +577,7 @@ def test_a_compact_fits_rows_are_tested_from_its_records(x_name):
         np.testing.assert_allclose(mu, _master((x_name, "fit")), rtol=1e-9)
 
 
+@pytest.mark.pins_behaviour
 def test_the_shares_are_the_same_across_row_blocks(monkeypatch):
     """Rows formed in blocks of a few rows read the shares of one block (``prediction_shares``).
 
@@ -563,8 +588,9 @@ def test_the_shares_are_the_same_across_row_blocks(monkeypatch):
     from superglm.model import estimability_ops
 
     X, y, features = _aliased()
+    beside, its_rows = _spline_beside_its_line("fit")
     fixtures = [
-        (_row_j("spline", "fit"), pd.concat([ROW_J, ROW_J_NEW], ignore_index=True)),
+        (beside, pd.concat([its_rows, ROW_J_NEW.assign(line=13.0)], ignore_index=True)),
         (
             _fit(X, y, features, family=superglm.families.poisson()),
             pd.concat([X, ALIASED_NEW], ignore_index=True),
@@ -578,6 +604,7 @@ def test_the_shares_are_the_same_across_row_blocks(monkeypatch):
         # a share is at most one; the training rows read rounding either way
         np.testing.assert_allclose(blocked, whole, rtol=1e-12, atol=16 * 2.0**-53)
         assert np.array_equal(blocked > TOL, whole > TOL)
+        assert np.any(whole > TOL)
 
 
 # ------------------------------------------------------------ round-2 review reproducers

@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import superglm
 from superglm import (
     Categorical,
     Constraint,
@@ -1382,3 +1383,207 @@ def test_a_binomial_level_is_held_when_no_value_has_both_outcomes(upper, ones, m
     # Both levels read O(1) terms of one basis row, so their odds keep one ratio.
     contrast = np.log(odds[0] / odds[1])
     np.testing.assert_allclose(contrast, contrast[0], rtol=0, atol=1e-9)
+
+
+# ── A level whose claims lie at one or two values ─────────────────────────────
+
+
+def few_ages_book(ages, *, each=1, younger=None, yes_no=False, n=6000, small=60):
+    """Build a two-level book: base A and 60 rows of D with ``each`` claims at each of ``ages``.
+
+    D's remaining rows have response 0 at other ages; ``younger`` keeps that many rows of A
+    below ``ages[0]`` and none of D, shrinking D's constant basis value relative to its basis.
+    """
+    rng = np.random.default_rng(0)
+    x = rng.integers(18, 81, n + small).astype(float)
+    y = rng.poisson(0.25 * np.exp(0.6 * np.cos(x / 12))).astype(float)
+    own, claims = np.arange(n, n + small), each * len(ages)
+    if younger is not None:
+        x[own] = np.maximum(x[own], ages[0])
+        x[np.flatnonzero(x < ages[0])[younger:]] += 40.0
+    x[own] += np.isin(x[own], ages)
+    x[own[:claims]] = np.repeat(ages, each)
+    y[own] = np.arange(small) < claims
+    X = pd.DataFrame({"x": x, "f": np.repeat(["A", "D"], [n, small])})
+    return X, np.minimum(y, 1.0) if yes_no else y
+
+
+ROUTES = pytest.mark.parametrize(
+    "route", [{}, {"direct_solve": "qr"}, {"discrete": True}], ids=["gram", "qr", "binned"]
+)
+
+
+def few_ages_fit(X, y, *, curve=True, family="poisson", **route):
+    """Fit by REML and return the model plus whether it emitted a ``ConvergenceWarning``."""
+    model = SuperGLM(
+        family=family,
+        selection_penalty=0.0,
+        features={"x": Spline(n_knots=4), "f": Categorical(base="A")},
+        interactions=[("x", "f")] if curve else [],
+        **route,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(X, y)
+    return model, any(issubclass(w.category, ConvergenceWarning) for w in caught)
+
+
+@ROUTES
+@pytest.mark.parametrize("younger", [1, 3, 12])
+def test_a_level_with_claims_at_one_age_fits_as_the_level_alone(younger, route):
+    """A level whose non-zero responses lie at a single covariate value has a constant held
+    curve duplicating its own main effect; without dropping that duplicate direction, REML
+    stops short or raises. Varying ``younger`` scales the curve's constant relative to its
+    basis; predictions, EDF and standard errors must match the model without the curve.
+    """
+    X, y = few_ages_book([25.0], younger=younger)
+    held, unsettled = few_ages_fit(X, y, **route)
+    alone, _ = few_ages_fit(X, y, curve=False, **route)
+    assert held.reml_diagnostics()["converged"] and not unsettled
+    assert held.result.effective_df == pytest.approx(alone.result.effective_df, abs=1e-3)
+    np.testing.assert_allclose(held.predict(X), alone.predict(X), rtol=1e-4)
+    errors = [m.relativities(with_se=True)["f"]["se_log_relativity"] for m in (held, alone)]
+    np.testing.assert_allclose(*errors, rtol=1e-3)
+
+
+@ROUTES
+@pytest.mark.parametrize("ages", [[30.0, 50.0], [22.0, 70.0]])
+def test_a_level_with_claims_at_two_ages_has_nothing_to_smooth(ages, route):
+    """A level whose non-zero responses lie at two covariate values has a linear held curve
+    with nothing left for the smoothing penalty to penalise. Dropping rounding noise from the
+    projected penalty keeps REML from pushing lambda to the search box ceiling with a spurious
+    convergence warning.
+    """
+    X, y = few_ages_book(ages, each=4)
+    model, unsettled = few_ages_fit(X, y, **route)
+    assert model.reml_diagnostics()["converged"] and not unsettled
+    ((index, group),) = [(i, g) for i, g in enumerate(model._groups) if g.feature_name == "x:f"]
+    assert group.size == 1 and not model._dm.group_matrices[index].omega.any()
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("ages", [[47.0], [47.0, 47.5]], ids=["one-yes", "two-side-by-side"])
+def test_a_yes_no_level_whose_yeses_are_one_block_is_one_value(ages, discrete, method):
+    """When a binomial level's positive responses form one contiguous block at covariate values
+    with no zeros, a free curve drives fitted probabilities to 0 and 1 and prevents REML from
+    settling. Holding the curve at one value matches the model without the curve and emits one
+    ``SeparationWarning``.
+    """
+    X, y = few_ages_book(ages, yes_no=True)
+
+    def fitted(curve):
+        model = SuperGLM(
+            family="binomial",
+            selection_penalty=0.0,
+            features={"x": Spline(n_knots=4), "f": Categorical(base="A")},
+            interactions=[("x", "f")] if curve else [],
+            discrete=discrete,
+        )
+        return separation_warnings(getattr(model, method), X, y)
+
+    (model, messages), (alone, none) = fitted(True), fitted(False)
+    assert len(messages) == 1 and "held at its value at x 47" in messages[0] and not none
+    np.testing.assert_allclose(model.predict(X), alone.predict(X), rtol=1e-4)
+    if method == "fit_reml":
+        assert model.reml_diagnostics()["converged"]
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("split", ["follows-age", "two-blocks"])
+def test_a_yes_no_level_not_in_one_block_by_chance_keeps_its_curve(split):
+    """Pins the chance threshold and block rule for binomial levels: a covariate split unlikely
+    by chance (30 ones below 50 and 30 zeros above, probability well below 1 in 1,000) or two
+    separate blocks of ones must retain a varying curve rather than collapsing to one value.
+    """
+    X, y = few_ages_book([30.0, 60.0], yes_no=True)
+    own = (X["f"] == "D").to_numpy()
+    if split == "follows-age":
+        X.loc[own, "x"] = np.r_[20.0 + np.arange(30), 80.0 - np.arange(30)]
+        y[own] = np.repeat([1.0, 0.0], 30)
+    model, _ = few_ages_fit(X, y, family="binomial")
+    ages = np.arange(20.0, 81.0)
+    odds = [
+        p / (1.0 - p)
+        for p in (model.predict(pd.DataFrame({"x": ages, "f": level})) for level in "DA")
+    ]
+    assert model.reml_diagnostics()["converged"]
+    assert np.ptp(np.log(odds[0] / odds[1])) > 0.1
+
+
+def yes_no_region(ages, ones):
+    """Build a binary book: 1,260 rows of base A (ages 18-80) and region D at ``ages``.
+
+    Region D takes response 1 at ``ones`` and 0 elsewhere.
+    """
+    base = np.repeat(np.arange(18.0, 81.0), 20)
+    X = pd.DataFrame({"x": np.r_[base, ages], "f": ["A"] * len(base) + ["D"] * len(ages)})
+    draws = np.random.default_rng(42).binomial(1, 0.25, len(base))
+    return X, np.r_[draws, np.isin(ages, ones)].astype(float)
+
+
+@pytest.mark.pins_behaviour
+def test_a_yes_no_level_in_frequency_rows_fits_as_its_policies():
+    """Aggregating 60 frequency-weighted policies into six rows of weight 10 (30 ones below age 40,
+    30 zeros above) would be misread as six policies and flattened to one constant value, hiding a
+    real age split. Fitted probabilities must keep the split and match the 60 single-row policies.
+    """
+    ages = np.array([21.0, 26.0, 31.0, 46.0, 51.0, 56.0])
+    X, y = yes_no_region(ages, ages[:3])
+    count = np.r_[np.ones(len(X) - 6, int), np.full(6, 10)]
+    each = np.repeat(np.arange(len(X)), count)
+
+    def fitted(rows, weight):
+        model = SuperGLM(
+            family="binomial",
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+            features={"x": Spline(n_knots=4), "f": Categorical(base="A")},
+            interactions=[("x", "f")],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit_reml(X.iloc[rows].reset_index(drop=True), y[rows], sample_weight=weight)
+        return model.predict(X)[-6:]
+
+    grouped = fitted(np.arange(len(X)), count)
+    assert grouped[:3].min() > 0.99 and grouped[3:].max() < 0.01
+    np.testing.assert_allclose(grouped, fitted(each, np.ones(len(each))), atol=1e-6)
+
+
+@pytest.mark.pins_behaviour
+def test_a_yes_no_level_with_as_many_yeses_as_noes_does_not_depend_on_the_coding():
+    """When a binomial level has equal counts of 0s and 1s (five ones in the middle of ten ages),
+    checking only one outcome breaks coding symmetry so modelling lapse instead of renewal yields
+    different curves. Predicted probabilities for ``y`` and ``1 - y`` must sum to 1.
+    """
+    ages = np.arange(21.0, 67.0, 5.0)
+    X, y = yes_no_region(ages, ages[2:7])
+    (renewal, _), (lapse, _) = (few_ages_fit(X, z, family="binomial") for z in (y, 1.0 - y))
+    np.testing.assert_allclose(renewal.predict(X), 1.0 - lapse.predict(X), atol=1e-6)
+
+
+def test_a_yes_no_level_in_one_block_inside_a_stretch_is_one_value_there():
+    """A stretched interaction (``x.below(30)``) whose binomial level has its ones in one block
+    inside the stretch (ages 26 and 27) would raise during fitting or miscount rows above 30.
+    Rows outside the stretch are ignored; the fit converges with a constant step beside the main
+    curve up to its first 1 that tapers to zero at 30.
+    """
+    ages = np.r_[18.0:29.0, 39.0, 48.0]
+    X, y = yes_no_region(ages, [26.0, 27.0])
+    x, f = superglm.s("x", kind="cr", k=10), superglm.cat("f", base="A")
+    model = SuperGLM(
+        family="binomial",
+        selection_penalty=0.0,
+        terms=[x, f, superglm.interaction(x.below(30), f)],
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(X, y)
+    assert model.reml_diagnostics()["converged"]
+    young = np.arange(18.0, 27.0)
+    odds = [
+        p / (1.0 - p)
+        for p in (model.predict(pd.DataFrame({"x": young, "f": level})) for level in "DA")
+    ]
+    assert np.ptp(np.log(odds[0] / odds[1])) < 1e-6

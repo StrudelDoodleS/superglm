@@ -272,6 +272,7 @@ def _certified_data_rank(
         # a grouped design's Gram is the fit's (``build_centered_system``);
         # chunked moments also merge one co-moment per chunk, at most ``n``
         rows=rows if isinstance(design, DesignMatrix) else 2 * rows,
+        psd_by_construction=True,
         certify=not np.any(penalty),
     )
 
@@ -310,7 +311,7 @@ def _certified_coefficient_rank(
     root: NDArray | None = None,
 ):
     """Certify ambiguous raw penalized geometry with observation rows."""
-    decomposition = decompose_gram_if_authoritative(raw_gram + penalty)
+    decomposition = decompose_gram_if_authoritative(raw_gram + penalty, psd_by_construction=True)
     if decomposition is not None:
         return decomposition
     return decompose_factor(_penalized_factor(design, W, penalty, root=root))
@@ -329,7 +330,7 @@ def _certified_profile_rank(
     """Return the certified centered Hessian decomposition for covariance."""
     if not np.any(penalty):
         return data_rank
-    decomposition = decompose_gram_if_authoritative(data_gram + penalty)
+    decomposition = decompose_gram_if_authoritative(data_gram + penalty, psd_by_construction=True)
     if decomposition is not None:
         return decomposition
     return decompose_factor(_penalized_factor(design, W, penalty, centred=True, root=root))

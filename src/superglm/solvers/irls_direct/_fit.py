@@ -103,6 +103,7 @@ from superglm.solvers.pirls import (
 from superglm.solvers.rank import (
     RankDecomposition,
     RankInfo,
+    _IndefiniteGramError,
     decompose_factor,
     decompose_gram_if_authoritative,
     decompose_symmetric,
@@ -434,16 +435,15 @@ def _authoritative_gram_rank(
     system: CenteredSystem,
     W: NDArray,
 ) -> RankDecomposition | None:
-    """``decompose_gram_if_authoritative`` of the system's Hessian, taken once per immutable matrix.
+    """``decompose_gram_if_authoritative`` of the system's Hessian, cached per immutable matrix.
 
-    ``None`` where an unpenalised spline column's rounding may decide the rank
-    (``null_column_error``): the weighted factor decides. Otherwise a pure
-    function of the matrix's values. A read-only array that owns its data
-    (every ``CenteredSystem`` Hessian) is never reopened, so the same object
-    has the same verdict: the step and the finaliser's REML slope share it.
-    Owner and lifetime: this solve (``memo`` is the fit's one-entry list); it
-    holds one matrix, replaced by the next. A writeable matrix or a view is
-    never held.
+    Returns ``None`` when ``null_column_error`` flags spline-column rounding or
+    when a Gram with non-negative working weights rounds indefinite, deferring
+    rank to the weighted factor. Otherwise a pure function of the matrix. A
+    read-only array owning its data (every ``CenteredSystem`` Hessian) is cached
+    so the step and finaliser share one verdict. Owner and lifetime: this solve
+    (``memo`` is the fit's one-entry list), replaced by the next matrix;
+    writeable arrays and views are never cached.
     """
     if null_column_error(dm, system, W) is not None:
         return None
@@ -451,7 +451,12 @@ def _authoritative_gram_rank(
     held = memo[0]
     if held is not None and held[0] is matrix:
         return held[1]
-    decomposition = decompose_gram_if_authoritative(matrix)
+    try:
+        decomposition = decompose_gram_if_authoritative(matrix)
+    except _IndefiniteGramError:
+        if np.any(W < 0.0):
+            raise
+        decomposition = None
     if not matrix.flags.writeable and matrix.flags.owndata:
         memo[0] = (matrix, decomposition)
     return decomposition
