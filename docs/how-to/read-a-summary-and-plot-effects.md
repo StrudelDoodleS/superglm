@@ -27,6 +27,10 @@ m = model.metrics(df, y, sample_weight=exposure)
 print(m.summary(level_display="grouped"))
 ```
 
+The summary does not check whether a curve has enough functions; call
+`model.curve_check()` to see which curves miss a pattern their rows leave and
+what to type — see [Check the size of a curve](check-the-size-of-a-curve.md).
+
 ## Diagnostic weight semantics
 
 Quantile residuals and diagnostic simulations follow the same declared

@@ -616,3 +616,15 @@ class TestPenaltyUnits:
         # within u of their places: 64 n u of the largest entry covers both.
         tolerance = 64 * n_basis * u * np.abs(expected).max()
         assert np.abs(penalty - expected).max() <= tolerance
+
+    @pytest.mark.parametrize("n_knots", [8, 80])
+    def test_a_build_reads_each_penaltys_derivatives_in_one_call(self, monkeypatch, n_knots):
+        """Building a B-spline penalty would slow down with knot count if derivative_design were called per interval instead of once each for the penalty, its root and its structural twin."""
+        from superglm.features import _spline_penalties
+
+        calls, read = [], _spline_penalties.derivative_design
+        monkeypatch.setattr(
+            _spline_penalties, "derivative_design", lambda *args: calls.append(args) or read(*args)
+        )
+        Spline(kind="bs", n_knots=n_knots).build(np.linspace(0.0, 1.0, 400))
+        assert len(calls) == 3

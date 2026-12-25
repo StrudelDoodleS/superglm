@@ -167,6 +167,12 @@ Spline(kind="ps", k=14, select=True)      # REML + double-penalty shrinkage
 Spline(kind="cr", k=12, m=(1, 2))         # multi-order penalty
 ```
 
+To check whether `k` is large enough on a fitted model, call
+`model.curve_check()`: without refitting, it reports for each curve whether
+more functions, better placed knots (`knot_strategy="quantile_tempered"` or
+`knots=`), or values held off the curve would save deviance on new rows; see
+[Check the size of a curve](check-the-size-of-a-curve.md).
+
 `kind` defaults to `"cr"`, so `Spline(...)` and `s(...)` with no `kind` give a
 cubic regression spline. Before 0.40 they gave a P-spline; pass `kind="ps"` to
 keep that fit. See the
@@ -987,6 +993,12 @@ The smooth then spans the ordered levels only, and the special reports its own
 base-relative relativity beside them. Use this for levels that are
 *structurally* different, never for merely sparse ones: the penalty already
 handles a sparse band better than a free level does.
+
+A numeric column can also contain values that do not belong on the curve, such
+as the steps of a Bonus-Malus scale; `model.curve_check()` names them. Keep the
+`Spline` unchanged and add a categorical factor beside it with one level for
+each named value and one for all others; see the worked example in
+[Check the size of a curve](check-the-size-of-a-curve.md).
 
 The summary marks each level in a `Fit` column reading `smooth`, `free`, or
 `pinned`, and the exported workbook records the term as `smooth+free` with the

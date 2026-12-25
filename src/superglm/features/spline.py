@@ -178,6 +178,8 @@ class _SplineBase:
     _point_means: NDArray | None = None
     _support: tuple[NDArray, NDArray] | None = None
     _found: Found | None = None
+    # True when every bin of a binned fit holds one distinct column value, read by curve_check().
+    _one_value_a_bin: bool = False
     # The default policy (REML estimates the smoothing parameter), for a spline
     # pickled before the field existed.
     _lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None
@@ -1639,6 +1641,11 @@ def Spline(
     -------
     _SplineBase
         Configured spline specification instance matching ``kind``.
+
+    See Also
+    --------
+    SuperGLM.curve_check : Check on a fitted model whether ``k`` was large enough.
+    SuperLSS.curve_check : Check basis sizes across every parameter of a fitted ``SuperLSS``.
     """
     if shape_engine not in _spline_config.SHAPE_ENGINES:
         raise ValueError(

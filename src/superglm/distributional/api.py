@@ -2260,6 +2260,59 @@ class SuperLSS:
             alpha=alpha,
         )
 
+    def curve_check(self, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
+        """Check whether each parameter's fitted curves miss a pattern their rows leave, without refitting.
+
+        Works as :meth:`superglm.SuperGLM.curve_check`, with one row per smooth
+        term of every distribution parameter (named in ``parameter``). Savings
+        are on the ``-2 * log_likelihood`` scale, estimating the drop in
+        ``-2 * log_likelihood + 2 * effective_df`` on as many new rows from the
+        same book with every other curve and parameter held fixed; where the
+        other parameters would move too, a refit saves more than is said.
+        Nothing is refitted and ``summary()`` does not run this check.
+
+        An empty ``try`` cell does not prove a curve is large enough, and a
+        saving that only just clears the thresholds reads high on average.
+        Curves with multiple penalty orders (``m=(1, 2)``) are left unchecked
+        when smoothing is estimated, because a refit can settle on different
+        smoothing; refit with a larger ``k`` to check them.
+
+        Parameters
+        ----------
+        k : int, optional
+            Evaluate this basis size (at least 3) for every curve instead of
+            searching across sizes and values held off the curve.
+        cluster : array-like, optional
+            Group label for each row passed to the fit when rows are not
+            independent. No saving is reported when a curve would use degrees of
+            freedom for half the clusters or more.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Columns ``parameter``, ``term``, ``k``, ``try``, ``saves``,
+            ``saves_se``, ``values`` (``above`` or ``below`` the parameter
+            curve) and ``note``. Rows with something to type in ``try`` come
+            first, then the remaining rows, each group sorted by descending
+            ``saves``; ``saves`` is always the figure of the best change looked
+            at, typed or not. ``attrs["explained"]`` holds
+            ``-2 * log_likelihood`` saved against the intercept-only model.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is unfitted, was fitted with ``retain_rows=False``, or
+            was edited by hand.
+        TypeError
+            If ``k`` is not an integer.
+        ValueError
+            If ``k`` is smaller than 3, or if ``cluster`` does not match the
+            number of rows passed to the fit.
+        """
+        from superglm.curve_diagnostics import lss_curve_check
+
+        return lss_curve_check(self._require_fitted(), k=k, cluster=cluster)
+
     def calibration(
         self,
         X: FrameLike | EagerFrame,
@@ -2593,6 +2646,10 @@ class SuperLSS:
         the stretch an interaction is on or where a change point landed.  It
         reads the training frame the same way
         :meth:`term_test` does, so a restored model needs ``X_train=``.
+
+        See Also
+        --------
+        curve_check : Check whether each parameter's curves need more functions; not run by ``summary()``.
         """
         table = summary_table(
             self._require_fitted(),

@@ -615,6 +615,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_parallel.py::pooled_row_blocks": (
         "test_chunk_boundaries_design.py::test_pooled_row_blocks_partition_the_rows"
     ),
+    "curve_diagnostics.py::_read": (
+        "test_curve_check.py::test_rows_read_in_blocks_give_the_table_one_reading_gives"
+    ),
     "diagnostics/convergence.py::_scan_initial_precision": (
         "test_fit_precision_advisory.py::test_report_counts_across_blocks_and_bounds_examples_after_fit_state_release"
     ),

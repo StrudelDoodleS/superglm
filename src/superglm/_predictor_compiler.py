@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
-from superglm._group_matrix._group_matrix_bins import discretize_positive_support
+from superglm._group_matrix._group_matrix_bins import discretize_positive_support, one_value_a_bin
 from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller, warn_feature
@@ -555,6 +555,9 @@ def _binned_spline_infos(build: _Build, term: _MainEffect) -> tuple[list[GroupIn
     omega, n_cols, projection, (constraints, monotone_engine, raw_to_solver_map) = term.built
     bin_centers, bin_idx = discretize_positive_support(
         x_col, cast(int, term.n_bins), weight, bin_knots(spec, x_col, weight)
+    )
+    spec._one_value_a_bin = one_value_a_bin(
+        x_col, bin_centers, bin_idx, cast(int, term.n_bins), weight
     )
     # A bin is read on the basis the unbinned build and prediction read
     # their rows on, under the extrapolation policy.

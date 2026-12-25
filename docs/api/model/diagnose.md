@@ -20,6 +20,12 @@ predictions per scored row and summed per group.
 offset scales predictions as assumed, reporting actual over expected by offset
 band and the free slope; see
 [Read the offset check](../../how-to/read-the-offset-check.md).
+{py:meth}`~superglm.SuperGLM.curve_check` checks each smooth term on the fitted
+rows without refitting, reporting whether the curve misses a pattern its rows
+leave, what to type (a larger curve, better placed knots, or values held off the
+curve), and what that change is estimated to save on as many new rows; it runs
+only when called (`summary()` does not run it); see
+[Check the size of a curve](../../how-to/check-the-size-of-a-curve.md).
 {py:meth}`~superglm.SuperGLM.compare` scores this fitted model row by row
 against another fitted model or array of predictions via
 {py:func}`~superglm.compare`, with paired or clustered standard errors,
@@ -34,6 +40,7 @@ optional mean Murphy diagrams and a Tweedie power sweep.
    ~superglm.SuperGLM.spline_redundancy
    ~superglm.SuperGLM.discretization_impact
    ~superglm.SuperGLM.offset_check
+   ~superglm.SuperGLM.curve_check
    ~superglm.SuperGLM.iteration_diagnostics
    ~superglm.SuperGLM.reml_diagnostics
    ~superglm.SuperGLM.ncv_diagnostics

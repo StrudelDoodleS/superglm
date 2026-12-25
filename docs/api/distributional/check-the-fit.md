@@ -44,7 +44,12 @@ covariates. {py:meth}`~superglm.SuperLSS.actual_expected` reports realised
 against predicted totals per bin as a ratio of weighted sums,
 {py:meth}`~superglm.SuperLSS.offset_check` checks one parameter's offset by
 offset band and free slope (see
-[Read the offset check](../../how-to/read-the-offset-check.md)), and
+[Read the offset check](../../how-to/read-the-offset-check.md)),
+{py:meth}`~superglm.SuperLSS.curve_check` checks each parameter's smooth terms
+on request (never from `summary()`) without refitting, reporting what to type
+when a curve misses a pattern its rows leave and what that change is estimated
+to save on as many new rows (see
+[Check the size of a curve](../../how-to/check-the-size-of-a-curve.md)), and
 {py:meth}`~superglm.SuperLSS.calibration` answers the coverage, tail, quantile
 and reliability questions in one payload. {py:meth}`~superglm.SuperLSS.scores`
 gives proper scores per row, the log score and the CRPS, and
@@ -63,6 +68,7 @@ fit](../../how-to/check-a-distributional-fit.md) reads each of these in turn.
    ~superglm.SuperLSS.check_2d
    ~superglm.SuperLSS.actual_expected
    ~superglm.SuperLSS.offset_check
+   ~superglm.SuperLSS.curve_check
    ~superglm.SuperLSS.calibration
    ~superglm.SuperLSS.scores
    ~superglm.SuperLSS.compare

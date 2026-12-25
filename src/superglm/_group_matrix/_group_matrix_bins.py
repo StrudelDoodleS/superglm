@@ -167,6 +167,26 @@ def discretize_positive_support(
     return support, full_index
 
 
+def one_value_a_bin(
+    x: NDArray, support: NDArray, index: NDArray, n_bins: int, geometry_weight: NDArray | None
+) -> bool:
+    """Return True when every bin built by :func:`discretize_positive_support` holds one value of ``x``.
+
+    A column with more than ``n_bins`` distinct values is split into more than
+    ``n_bins / 2`` bins by ``_adaptive_bins``, so smaller supports are always
+    one value per bin; larger supports test the first 1,000 rows before checking
+    the whole column so continuous inputs return early.
+    """
+
+    def own(rows: slice) -> bool:
+        read = support[index[rows]] == x[rows]
+        return bool(
+            np.all(read if geometry_weight is None else read | (geometry_weight[rows] <= 0))
+        )
+
+    return 2 * len(support) <= n_bins or (own(slice(0, 1000)) and own(slice(None)))
+
+
 def _value_mass(inverse: NDArray, n_values: int, weights: NDArray | None, n_rows: int) -> NDArray:
     """Each distinct value's mass: its row count, or the sum of its rows' weights.
 
@@ -327,4 +347,4 @@ def _adaptive_bins(
     return support, cell_of_value
 
 
-__all__ = ["discretize_column", "discretize_positive_support"]
+__all__ = ["discretize_column", "discretize_positive_support", "one_value_a_bin"]

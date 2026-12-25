@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import cache
 from math import comb
 from typing import Any
 
@@ -258,7 +259,10 @@ def build_integrated_derivative_penalty(
     if _collapsed(knots, degree):
         return np.zeros((K, K))
     knots, bounds = _unit_knots(knots, degree, excluded, intervals)
-    return sum(_interval_blocks(knots, degree, order, bounds), np.zeros((K, K)))
+    omega = np.zeros((K, K))
+    for own, block in _interval_blocks(knots, degree, order, bounds):
+        omega[own, own] += block
+    return omega
 
 
 def integrated_derivative_root(
@@ -350,14 +354,22 @@ def structural_derivative_penalty(
     if _collapsed(knots, degree):
         return np.zeros((K, K))
     knots, bounds = _unit_knots(knots, degree, excluded, intervals)
-    blocks = _interval_blocks(knots, degree, order, bounds)
-    return sum((block / np.linalg.norm(block) for block in blocks), np.zeros((K, K)))
+    omega = np.zeros((K, K))
+    for own, block in _interval_blocks(knots, degree, order, bounds):
+        omega[own, own] += block / np.linalg.norm(block)
+    return omega
 
 
 def _interval_blocks(knots, degree, order, excluded):
-    """Each unpinned knot interval's block of the integrated squared ``order``-th derivative."""
+    """Yield ``(column_slice, block)`` of the integrated squared ``order``-th derivative per unpinned interval.
+
+    Each block spans only the at most ``degree + 1`` basis functions active on
+    that interval.
+    """
     for Dm_q, w_q in _interval_nodes(knots, degree, order, excluded):
-        yield Dm_q.T @ (Dm_q * w_q[:, None])
+        live = np.flatnonzero(Dm_q.any(axis=0))
+        own = slice(live[0], live[-1] + 1)
+        yield own, Dm_q[:, own].T @ (Dm_q[:, own] * w_q[:, None])
 
 
 def _interval_nodes(knots, degree, order, excluded):
@@ -368,10 +380,10 @@ def _interval_nodes(knots, degree, order, excluded):
     pinned = (starts[:, None] >= bounds[:, 0]) & (ends[:, None] <= bounds[:, 1])
     kept = (ends - starts >= 1e-15) & ~pinned.any(axis=1)
     xi, wi = np.polynomial.legendre.leggauss(max(order + 1, degree))
-    for a, b in zip(starts[kept], ends[kept]):
-        x_q = 0.5 * (b - a) * xi + 0.5 * (a + b)
-        w_q = 0.5 * (b - a) * wi
-        yield derivative_design(knots, degree, x_q, order), w_q
+    a, b = starts[kept, None], ends[kept, None]
+    points = 0.5 * (b - a) * xi + 0.5 * (a + b)
+    derivatives = derivative_design(knots, degree, points.ravel(), order)
+    return zip(derivatives.reshape(*points.shape, derivatives.shape[1]), 0.5 * (b - a) * wi)
 
 
 def structural_penalty_ranks(spec: Any, info: Any) -> dict[str, int] | None:
@@ -390,12 +402,13 @@ def structural_penalty_ranks(spec: Any, info: Any) -> dict[str, int] | None:
     no components; ``"null"`` (select's identity) is not declared.  Returns ``None``
     when the spec has no structural penalty.
     """
-    if info.penalty_matrix is None or spec._structural_penalty_for_order(spec._m_orders[0]) is None:
+    structural_of = cache(spec._structural_penalty_for_order)
+    if info.penalty_matrix is None or structural_of(spec._m_orders[0]) is None:
         return None
     projection = info.projection
 
     def rank_for(orders: Sequence[int]) -> int | None:
-        structural = sum(spec._structural_penalty_for_order(order) for order in orders)
+        structural = sum(structural_of(order) for order in orders)
         if projection is not None:
             structural = projection.T @ structural @ projection
         return _gapped_rank(np.linalg.eigvalsh(structural))

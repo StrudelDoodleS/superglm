@@ -4110,8 +4110,11 @@ def _starved_bs_pair():
     )
 
 
+@pytest.mark.pins_behaviour
 def test_a_real_starved_geometry_no_longer_leaves_the_filter_factor_bound():
-    """The family this module admits it is up to 22 df wrong on, re-measured.
+    """Pins the outcome on a starved geometry: no value outside ``[0, L k_a]``
+    at any of the 200 smoothing values, no more than a handful of refusals, and
+    every published rung scored.
 
     7 levels x 3 rows against a thirteen-column ``bs(10)`` margin: too few
     rows per level to support the margin, so the overlap arrow's border Schur
@@ -4153,22 +4156,15 @@ def test_a_real_starved_geometry_no_longer_leaves_the_filter_factor_bound():
             assert 0.0 <= edf <= L * k_a, (lam, edf)
             values.append(edf)
 
-    # **THE ZERO THIS USED TO ASSERT IS NOW ONE OR TWO, AND THE KIND OF
-    # REFUSAL CHANGED WITH IT.**  What it was written against is a
-    # cancellation blow-up -- ``local - border`` leaving ``[0, 78]`` at 101 of
-    # these 200 lambdas -- and that is still zero, which is what the range
-    # assertion inside the loop pins.  What refuses now is
-    # ``_ABSORPTION_MARGIN``: at one or two lambdas of 200 a singular value of
-    # the border sits within 1.01x of the absorption floor, so the deflation
-    # count there is not a property of the pair and #329's certify-or-refuse
-    # rule declines it.  Measured across 7 ``OPENBLAS_CORETYPE`` microkernels
-    # x 2 thread settings the count is 1 on four configurations and 2 on ten,
-    # so it is asserted as a range and not as a value -- the number of lambdas
-    # a continuously moving spectrum happens to place inside a fixed band is
-    # not something this suite gets to pin.  The published rungs below are
-    # stable to 1.0e-11 df over the same fourteen under numpy 2.5.2; the
-    # 6e-12 this replaces was the 2.4.2 figure.
-    assert refused <= 2, (refused, min(margins))
+    # A refusal here is ``_ABSORPTION_MARGIN``: a border singular value lies within 1.01
+    # times the absorption floor, so rounding decides how many directions are dropped. How
+    # many of the 200 smoothing values fall in that narrow band is therefore rounding too:
+    # moving only the last digit of the penalty's entries (about 720 random draws over
+    # three OpenBLAS kernels) gives 1 to 4, and one macOS ARM64 runner gave 3. The
+    # published rungs do not move with it: at most 2 parts in 10^11 over the same draws.
+    # The limit of 10 stands well above rounding and far below the 101 of 200 that the
+    # cancelling form refused, which is what the test is here to catch.
+    assert refused <= 10, (refused, min(margins))
     assert len(values) == 200 - refused
     # The curve is flat almost everywhere and steps once, which the difference
     # form was not: over the same bracket ITS worst step UP is measured in

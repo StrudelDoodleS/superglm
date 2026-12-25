@@ -7,7 +7,7 @@ average away a real miss in one corner of the book.
 These charts check **predictions**, never a commercial tariff: expected claim
 frequency, expected claim size, or pure premium (expected loss cost).
 
-## The seven questions at a glance
+## The eight questions at a glance
 
 | Question | Chart to open | Public call | Guide |
 |---|---|---|---|
@@ -18,6 +18,7 @@ frequency, expected claim size, or pure premium (expected loss cost).
 | Where does the tail start? | Threshold stability, mean excess, shape likelihood, tail Q-Q, chance above the threshold, return levels | `threshold_stability` + `plot_threshold_stability`, `mean_excess` + `plot_mean_excess`, `splice_mean_excess`, `shape_likelihood`, `tail_qq`, `chance_above`, `Splice.predict_quantile` + `splice.tail_.posterior_bounds` | [Read a threshold stability plot](../how-to/read-threshold-stability.md), [Read the tail checks](../how-to/read-tail-checks.md), [Read a return-level plot](../how-to/read-return-levels.md) |
 | Old model, new data, new features? | Two-step holdout comparison on the newest period | `SuperGLM.clone_unfitted()`, `SuperLSS(...)`, `superglm.compare(..., clusters=...)`, `superglm.mean_reliability` | [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md) |
 | Is my offset right? | Offset check (actual over expected by offset band and free slope) and locked offset panel | `offset_check`, `SuperGLM.offset_check`, `SuperLSS.offset_check`, `offset_smooth`, `plot` | [Read the offset check](../how-to/read-the-offset-check.md) |
+| Does a curve miss a pattern its rows leave? | Curve-check table (no chart) | `SuperGLM.curve_check`, `SuperLSS.curve_check` | [Check the size of a curve](../how-to/check-the-size-of-a-curve.md) |
 
 ## 1. Do policies with a predicted loss cost of £300 a year cost £300?
 
@@ -202,6 +203,12 @@ exposure.
   that can end early, keep the plain offset even when the check fails.
 
 See [Read the offset check](../how-to/read-the-offset-check.md).
+
+## 8. Does a curve miss a pattern its rows leave?
+
+A curve with `k` functions can bend only so often, and smoothing only removes bends rather than adding them. Calling `model.curve_check()` reads the fitted rows without refitting and reports, for each curve, what to type and how much deviance that change is estimated to save on as many new rows: a larger curve, better placed knots, or individual values held off the curve. Where values differ one by one, as places or customers do, `try` mostly stays empty and the note names `RandomEffect()` beside the curve with what a random level per value would save. It does not look for step jumps (inspect the curve plot first) or for interactions between columns (run `screen_interactions` on `SuperGLM` once the main curves are settled).
+
+See [Check the size of a curve](../how-to/check-the-size-of-a-curve.md).
 
 ## What no overall score can see: the far tail
 

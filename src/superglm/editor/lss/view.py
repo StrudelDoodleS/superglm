@@ -80,7 +80,7 @@ def column_of(model: object, name: str) -> str:
 def interaction_users(model: object, term: str) -> list[str]:
     """The interactions that use ``term`` as a parent; a SuperLSS key looks in its own predictor."""
     if not is_lss(model):
-        return glm_interaction_users(model, term)
+        return glm_interaction_users(getattr(model, "_interaction_specs", {}), term)
     parameter, column = split_key(term)
     return [
         name

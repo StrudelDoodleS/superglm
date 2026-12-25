@@ -941,6 +941,11 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
             level_display=level_display,
         )
 
+    def curve_check(self, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
+        """Delegate to the fitted model's :meth:`superglm.SuperGLM.curve_check`."""
+        check_is_fitted(self)
+        return cast(Any, self)._model.curve_check(k=k, cluster=cluster)
+
     def reconstruct_feature(self, name: str) -> dict[str, Any]:
         """Reconstruct a fitted feature's effect on its original scale."""
         check_is_fitted(self)
@@ -1180,3 +1185,8 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
             detail=detail,
             level_display=level_display,
         )
+
+    def curve_check(self, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
+        """Delegate to the fitted model's :meth:`superglm.SuperGLM.curve_check`."""
+        check_is_fitted(self)
+        return cast(Any, self)._model.curve_check(k=k, cluster=cluster)
