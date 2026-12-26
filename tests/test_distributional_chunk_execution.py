@@ -25,6 +25,7 @@ from superglm import (
     MultinomialLSS,
     NegativeBinomialLS,
     PoissonLS,
+    TiedZeroInflated,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
@@ -246,14 +247,14 @@ _ARRAY_FAMILIES = (
 
 _TAKES = {
     **dict.fromkeys((DirichletLSS, MultinomialLSS), ("a", "b")),
-    ZeroInflated: PoissonLS(),
+    **dict.fromkeys((TiedZeroInflated, ZeroInflated), PoissonLS()),
     Hurdle: GammaLS(),
 }
 
 
 def _family_problem(family_type):
     n = 400
-    zero_law = family_type in (ZeroInflated, Hurdle)
+    zero_law = family_type in (TiedZeroInflated, ZeroInflated, Hurdle)
     x = np.linspace(-0.9, 1.1, n)
     frame = as_eager_frame(pd.DataFrame({"x": x}))
     family = family_type(_TAKES[family_type]) if family_type in _TAKES else family_type()
@@ -267,7 +268,7 @@ def _family_problem(family_type):
         )
     )
     response = 0.5 + np.exp(np.sin(3.0 * x))
-    if family_type in (NegativeBinomialLS, PoissonLS, ZeroInflated):
+    if family_type in (NegativeBinomialLS, PoissonLS, TiedZeroInflated, ZeroInflated):
         response = np.round(response)
     elif family_type in (DirichletLSS, MultinomialLSS):
         response = np.column_stack((response, np.ones(n))) / (1.0 + response)[:, None]

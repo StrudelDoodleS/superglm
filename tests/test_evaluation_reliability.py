@@ -719,7 +719,8 @@ def test_a_binomial_law_without_whole_trials_keeps_its_mean_checks() -> None:
 
 
 #: The law wrapped by each family with a zero part.
-_WRAPPED = {"ZeroInflated": (sg.PoissonLS(),), "Hurdle": (sg.GammaLS(),)}
+_WRAPPED = {"Hurdle": (sg.GammaLS(),)}
+_WRAPPED |= dict.fromkeys(("TiedZeroInflated", "ZeroInflated"), (sg.PoissonLS(),))
 
 
 @pytest.mark.pins_behaviour
@@ -852,8 +853,7 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
         if not isinstance(family, DefaultPredictionFamily):
             continue
         y = _outcomes_for(family, rng, n)
-        helpers = getattr(family, "_predictor_helpers", {})
-        predictors = [getattr(family, helpers.get(p.name, p.name))() for p in family.parameters]
+        predictors = [sg.bind_predictor(family, p.name) for p in family.parameters]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             model = SuperLSS(family, *predictors).fit(X, y)

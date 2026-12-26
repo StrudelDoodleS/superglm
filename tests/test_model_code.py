@@ -155,6 +155,13 @@ def _hurdle():
     return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
 
 
+def _tied():
+    X, y = _counts()
+    family = sg.TiedZeroInflated(sg.PoissonLS())
+    model = sg.SuperLSS(family, family.mean(sg.s("x", k=6), sg.cat("area")))
+    return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
+
+
 def _path():
     model = sg.SuperGLM(family="poisson", terms=[sg.s("x", k=6), sg.cat("area")])
     model.fit_path(*_counts(), n_lambda=5)
@@ -247,6 +254,7 @@ ROUND_TRIPS = {
     "SuperLSS named factor smooth at held smoothing": _named_factor_smooth,
     "TweedieLSS": _tweedie,
     "a law that wraps another": _hurdle,
+    "a law with omitted default constants": _tied,
 }
 
 

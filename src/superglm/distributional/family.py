@@ -799,6 +799,12 @@ class WallDisclosingFamily(Protocol):
     the family says what that does to its functionals (``wall_disclosure``).
     The text is appended to ``result_.warnings``, never raised; a hook that
     raises is dropped.
+
+    Where the bounded quantity is determined by two consecutive predictors (as
+    in ``TiedZeroInflated``), ``walls`` returns the index of the first, the
+    second follows immediately after it, and ``tied_chance(theta)`` returns each
+    row's bounded probability together with the amount a unit increase in the
+    second predictor adds to its log-odds.
     """
 
     def walls(self) -> tuple[int, float, float]:

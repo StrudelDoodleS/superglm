@@ -81,7 +81,13 @@ from superglm.distributional.solver.derivatives import (
 )
 from superglm.distributional.telemetry import AcceptedCurvatureKind, CurvatureTelemetry
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
-from superglm.distributional.walls import PRESSED_STEP, outward_step, predictor_values, wall_rows
+from superglm.distributional.walls import (
+    PRESSED_STEP,
+    limited_slope,
+    outward_step,
+    predictor_values,
+    wall_rows,
+)
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -822,7 +828,7 @@ def _evaluate_fused_trial(
         penalized_optimizing_log_likelihood=optimizing,
         penalized_log_likelihood=reported,
     )
-    return state, _seen(context, geometry)
+    return state, _seen(context, geometry, values)
 
 
 def _repair_initial_domains(
@@ -1028,13 +1034,16 @@ def _projected_start(
     return _repair_initial_domains(context, coefficients, initialized.theta)
 
 
-def _seen(context: _SolverContext, geometry: DenseJointGeometry) -> DenseJointGeometry:
+def _seen(
+    context: _SolverContext, geometry: DenseJointGeometry, coefficients: NDArray
+) -> DenseJointGeometry:
     """Zero data score and curvature on wall-bound coefficients in ``vanishes_at_walls`` predictors.
 
     An all-zero or all-positive level drives these predictors to a boundary where data curvature
     decays each step and may change sign, distorting the smoothing objective and shortening every
     other coefficient's step. Thresholds scale by predictor unit and mean case weight so column
-    units and constant case weights do not change the decision.
+    units and constant case weights do not change the decision. A constant tied slope also leaves
+    the step at ``slope_limit`` while the joint step still pushes it outward.
     """
     if not (vanishing := getattr(context.family, "vanishes_at_walls", ())):
         return geometry
@@ -1046,6 +1055,16 @@ def _seen(context: _SolverContext, geometry: DenseJointGeometry) -> DenseJointGe
     unseen = _UNSEEN * units.unit_scale * size
     out &= np.abs(geometry.data_curvature.diagonal()) < unseen * size
     out &= np.abs(geometry.score_data) < unseen
+    tie = limited_slope(context.family, context.layout)
+    if tie and abs(coefficients[tie[1]]) >= tie[2]:
+        # Hold the slope at its limit only while the joint step still pushes it outward.
+        try:
+            step = _solve_direction(
+                geometry.penalized_curvature, geometry.score_penalized, DenseSolverConfig()
+            ).step
+        except DenseSolverError:
+            step = geometry.score_penalized
+        out[tie[1]] |= coefficients[tie[1]] * step[tie[1]] > 0.0
     if not np.any(out):
         return geometry
     pull = geometry.score_penalized - geometry.score_data
@@ -1128,7 +1147,7 @@ def _measured_geometry(
     phase_recorder: FitPhaseRecorder | None,
 ) -> DenseJointGeometry:
     with measure_phase(phase_recorder, "curvature_gradient_assembly"):
-        return _seen(context, _geometry(context, state, source))
+        return _seen(context, _geometry(context, state, source), state.coefficients)
 
 
 def _half_penalty_quadratic(
@@ -1601,6 +1620,7 @@ def _run_iterations(
             step_relative=0.0 if no_step else step_relative,
         )
 
+    tie = limited_slope(context.family, context.layout)
     for local_iteration in range(config.max_iterations):
         score_relative = _optimization_score_relative(
             context,
@@ -1668,6 +1688,9 @@ def _run_iterations(
         )
         for attempt in range(config.max_backtracks + 1):
             candidate_coefficients = state.coefficients + alpha * capped_step
+            if tie is not None:
+                _, at, limit = tie
+                candidate_coefficients[at] = np.clip(candidate_coefficients[at], -limit, limit)
             if context.coefficient_face is not None:
                 candidate_coefficients = context.coefficient_face.project(candidate_coefficients)
             applied_step = candidate_coefficients - state.coefficients
@@ -2135,6 +2158,32 @@ def _reduced_fit_is_stationary(
     return units.relative(full, objective) <= config.tolerance
 
 
+def _vanished_state(
+    context: _SolverContext, state: _AcceptedState, geometry: DenseJointGeometry
+) -> _AcceptedState | None:
+    """Return ``state`` moved to ``family.vanished_at`` when constant tied predictors have left.
+
+    Applies when both coefficients carry zero data curvature and replacing them with
+    ``vanished_at`` keeps the penalised log-likelihood within ``_UNSEEN`` slack. Without this,
+    a steep stopped slope can reintroduce the vanished probability on new rows outside the
+    training mean range. Returns ``None`` otherwise.
+    """
+    if (tie := limited_slope(context.family, context.layout)) is None:
+        return None
+    at, limit = list(tie[:2]), context.family.vanished_at
+    if np.any(geometry.data_curvature.diagonal()[at]) or np.array_equal(
+        state.coefficients[at], limit
+    ):
+        return None
+    coefficients = state.coefficients.copy()
+    coefficients[at] = limit
+    found = _evaluate_state(context, coefficients)
+    objective = state.penalized_optimizing_log_likelihood
+    slack = _UNSEEN * context.score_units.scale(objective)
+    kept = found is not None and found.penalized_optimizing_log_likelihood >= objective - slack
+    return found if kept else None
+
+
 def _representative_state(
     context: _SolverContext,
     state: _AcceptedState,
@@ -2510,6 +2559,11 @@ def _fit_dense_fixed_lambda_core(
         adopt(continued)
         observed_geometry = continued.observed_geometry
     del continued
+    if (vanished := _vanished_state(context, state, coefficient_geometry)) is not None:
+        state, observed_geometry = vanished, None
+        coefficient_geometry = _measured_geometry(
+            context, state, solver_config.coefficient_curvature, phase_recorder
+        )
 
     with measure_phase(phase_recorder, "terminal_observed_retry_fallback"):
         # The stopped state's decision, and after a rank-deficient one the reduced fit's.

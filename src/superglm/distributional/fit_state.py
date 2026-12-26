@@ -55,7 +55,7 @@ from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.telemetry import CurvatureTelemetry
-from superglm.distributional.walls import PRESSED_STEP, outward_step, wall_rows
+from superglm.distributional.walls import PRESSED_STEP, limited_slope, outward_step, wall_rows
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     WeightContract,
@@ -717,7 +717,7 @@ def _wall_decision(
         # the direction in the rank decision's equilibrated coordinates; a column with no
         # curvature at all counts at face value
         equilibrated = np.where(column_scale > 0.0, column_scale * direction, direction)
-        shape_part = equilibrated[rows.state.coefficient_slice]
+        shape_part = equilibrated[rows.coefficients]
         if float(shape_part @ shape_part) <= threshold * float(equilibrated @ equilibrated):
             continue  # another predictor's direction, in the shape only on round-off
         move = outward_step(rows, direction)
@@ -1111,11 +1111,19 @@ def _disclosures(
             if wall is not None and (any(wall.pressed) or wall.unresolved):
                 try:
                     index, _, _ = family.walls()
-                    state = next(s for s in layout.predictors if s.parameter_index == index)
+                    last = index + hasattr(family, "tied_chance")  # Tied: level and slope.
                     assert excluded is not None
-                    excluded[state.coefficient_slice] = True
+                    for state in layout.predictors:
+                        if index <= state.parameter_index <= last:
+                            excluded[state.coefficient_slice] = True
                 except Exception:  # noqa: BLE001 - a failed lookup must not fail the fit
                     pass
+    if layout is not None and (tie := limited_slope(family, layout)):
+        # Constant slope held at slope_limit by the solver; report it instead of a generic drop.
+        if abs(solver_result.coefficients[tie[1]]) == tie[2]:
+            messages.append(family.slope_disclosure())
+            if excluded is not None:
+                excluded[tie[1]] = True
     if layout is not None:
         try:
             message = _dropped_direction_disclosure(

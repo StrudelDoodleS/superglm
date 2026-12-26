@@ -41,7 +41,7 @@ from superglm.distributional.families.two_piece import (
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
 )
-from superglm.distributional.families.zeros import Hurdle, ZeroInflated
+from superglm.distributional.families.zeros import Hurdle, TiedZeroInflated, ZeroInflated
 from superglm.distributional.family import (
     ObservationContract,
     _likelihood_reuse_contract,
@@ -67,6 +67,7 @@ _BUILTIN_FAMILIES = (
     MultinomialLSS,
     NegativeBinomialLS,
     PoissonLS,
+    TiedZeroInflated,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,

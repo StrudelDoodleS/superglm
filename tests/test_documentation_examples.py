@@ -943,9 +943,9 @@ def test_the_extra_zeros_guide_runs_as_written() -> None:
     shown: dict[str, object] = {}
     for index, block in enumerate(_python_blocks(page), 1):
         exec(compile(block, f"{page}#python-{index}", "exec"), shown)
-        fitted = shown["same_form_as_elsewhere" if index == 2 else "model"]
+        fitted = shown[{2: "same_form_as_elsewhere", 3: "tied"}.get(index, "model")]
         rows, y = (
-            shown[name] for name in (("policies", "cost") if index == 3 else ("people", "visits"))
+            shown[name] for name in (("policies", "cost") if index == 4 else ("people", "visits"))
         )
         assert fitted.result_.converged
         assert fitted.predict(rows).mean() == pytest.approx(y.mean(), rel=0.02)

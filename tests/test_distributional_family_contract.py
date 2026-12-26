@@ -20,6 +20,7 @@ from superglm.distributional import (
     LogNormalLS,
     NegativeBinomialLS,
     PoissonLS,
+    TiedZeroInflated,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
@@ -82,6 +83,7 @@ def _capabilities(**overrides: object) -> FamilyCapabilities:
         (TwoPieceLogNormalLSS(), [2.0, 0.9, 0.2]),
         (PoissonLS(), [2.0]),
         (ZeroInflated(NegativeBinomialLS()), [2.0, 1.5, 0.2]),
+        (TiedZeroInflated(NegativeBinomialLS()), [2.0, 1.5, -0.4, 0.9]),
         (Hurdle(GammaLS()), [2.0, 0.9, 0.2]),
     ],
 )
@@ -347,8 +349,8 @@ def test_which_built_ins_implement_the_limit_row_protocol() -> None:
         for name, cls in built_ins.items()
         if issubclass(cls, distributional.LimitRowDisclosingFamily)
     ]
-    # Hurdle and ZeroInflated implement limit rows for a NegativeBinomialLS base and return 0 otherwise.
-    assert implementers == ["Hurdle", "NegativeBinomialLS", "ZeroInflated"]
+    # Hurdle and the ZeroInflated pair implement limit rows for a NegativeBinomialLS base and return 0 otherwise.
+    assert implementers == ["Hurdle", "NegativeBinomialLS", "TiedZeroInflated", "ZeroInflated"]
 
 
 def test_mandatory_family_protocol_does_not_require_prediction_or_capability_bag() -> None:

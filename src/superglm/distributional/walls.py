@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -30,6 +30,25 @@ class WallRows(NamedTuple):
     values: NDArray[np.float64]
     upper_side: NDArray[np.bool_]
     near: NDArray[np.bool_]
+    # Optional second predictor moving a tied bounded quantity, paired with its per-row log-odds multiplier.
+    slope: tuple[PredictorState, NDArray[np.float64]] | None = None
+
+    @property
+    def coefficients(self) -> slice:
+        """Return the coefficient slice covering the predictor(s) that move the bounded parameter."""
+        last = self.state if self.slope is None else self.slope[0]
+        return slice(self.state.coefficient_slice.start, last.coefficient_slice.stop)
+
+
+def limited_slope(family: Any, layout: StackedLayout) -> tuple[int, int, float] | None:
+    """Return ``(level_index, slope_index, slope_limit)`` for constant tied predictors, or ``None``.
+
+    Returns ``None`` when the family declares no ``slope_limit`` or either predictor carries terms.
+    """
+    if (limit := getattr(family, "slope_limit", None)) is None:
+        return None
+    level, slope = (layout.predictors[i].coefficient_slice for i in family.vanishes_at_walls)
+    return (level.start, slope.start, limit) if slope.stop - level.start == 2 else None
 
 
 def predictor_values(state: PredictorState, coefficients: NDArray) -> NDArray[np.float64]:
@@ -53,24 +72,35 @@ def wall_rows(
     bounded parameter is evaluated from its predictor and offset.
     """
     parameter_index, lower, upper = family.walls()
-    state = next(state for state in layout.predictors if state.parameter_index == parameter_index)
-    if theta is None:
+    states = {state.parameter_index: state for state in layout.predictors}
+    state, slope = states[parameter_index], None
+
+    def fitted(state: PredictorState) -> NDArray[np.float64]:
+        if theta is not None:
+            return np.asarray(theta[:, state.parameter_index], dtype=np.float64)
         eta = predictor_values(state, coefficients[state.coefficient_slice]) + state.offset
         outside = outside_eta_domain(state.link)
         if outside is not None and np.any(outside(eta)):
             raise ValueError(f"linear predictor {state.name!r} left link domain")
-        values = np.asarray(state.link.inverse(eta), dtype=np.float64)
+        return np.asarray(state.link.inverse(eta), dtype=np.float64)
+
+    if (tied := getattr(family, "tied_chance", None)) is None:
+        values = fitted(state)
     else:
-        values = np.asarray(theta[:, parameter_index], dtype=np.float64)
+        values, moves = tied(np.column_stack([fitted(states[at]) for at in sorted(states)]))
+        slope = states[parameter_index + 1], moves
     upper_side = upper - values <= values - lower
     distance = np.where(upper_side, upper - values, values - lower) / (upper - lower)
     near = distance <= LINK_TAIL
     if not np.any(near):
         return None
-    return WallRows(state, lower, upper, values, upper_side, near)
+    return WallRows(state, lower, upper, values, upper_side, near, slope)
 
 
 def outward_step(rows: WallRows, step: NDArray) -> NDArray[np.float64]:
     """How far a full coefficient step moves each row's linear predictor towards its nearer wall."""
     move = predictor_values(rows.state, step[rows.state.coefficient_slice])
+    if rows.slope is not None:
+        state, each = rows.slope
+        move = move + each * predictor_values(state, step[state.coefficient_slice])
     return np.where(rows.upper_side, move, -move)

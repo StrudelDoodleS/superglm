@@ -491,6 +491,7 @@ _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64
     "NegativeBinomialLS": _negative_binomial_crps,
     "PoissonLS": _poisson_crps,
     "ZeroInflated": _zero_part_crps,
+    "TiedZeroInflated": _zero_part_crps,
     "Hurdle": _zero_part_crps,
 }
 

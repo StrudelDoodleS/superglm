@@ -1,7 +1,8 @@
 """Log-likelihood derivatives for zero-inflated and hurdle families composed from their base family.
 
 Entry points: ``zero_part`` (zero-link jets), ``ZeroLaw`` (coordinate-independent
-composition), ``ZeroRows`` (compiled predictor-scale row evaluator for a fit),
+composition, including ``tie`` when the zero part follows the first predictor),
+``ZeroRows`` (compiled predictor-scale row evaluator for a fit),
 ``compose_first`` (first-coordinate chain rule) and ``forget`` (zero derivatives past a
 parameter limit).
 
@@ -32,6 +33,10 @@ from superglm.distributional.kernels._curvature_direction import compose_derivat
 
 # Row block size for compiled evaluations; at least as wide as one solver request.
 BLOCK_ROWS = 2**14
+# Maximum log base mean for uncut overall-mean laws. Because the base mean is E[Y] / (1 - p),
+# a zero probability near 1 can push it beyond the base law's numerical range even though the
+# row's likelihood no longer depends on it.
+BASE_END = 2.0**6
 
 type Jet = Any  # Sequence or stack of (n, cols) derivative arrays by order.
 
@@ -101,13 +106,40 @@ class ZeroLaw(NamedTuple):
 
     ``inflated`` selects a zero-inflated law rather than a hurdle; ``cut`` marks a hurdle whose
     base distribution has its own zero mass truncated away; ``overall`` marks that the first
-    predictor models ``log E[Y]`` rather than the base law's own mean.
+    predictor models ``log E[Y]`` rather than the base law's own mean; ``tied`` marks a zero
+    part driven by the first predictor as ``level - slope * first``, with ``level`` and
+    ``slope`` stored as the last two predictors.
     """
 
     k: int
     inflated: bool
     cut: bool
     overall: bool
+    tied: bool = False
+
+    @property
+    def width(self) -> int:
+        """Return the number of predictors: ``k`` for the base law plus one (or two when tied)."""
+        return self.k + 1 + self.tied
+
+    def zero_predictor(self, eta: NDArray) -> NDArray:
+        """Return the zero-part linear predictor for each row of ``eta`` of shape ``(n, width)``."""
+        zero = eta[:, self.k]
+        return zero - eta[:, -1] * eta[:, 0] if self.tied else zero
+
+    def tie(self, jet: Jet, eta: NDArray) -> list[NDArray]:
+        """Reparametrise a jet from ``(first, ..., zero)`` to ``(first, ..., level, slope)``.
+
+        Applies the chain rule for ``zero = level - slope * first`` (whose sole non-zero second
+        derivative is ``-1`` with respect to ``first`` and ``slope``).
+        """
+        k = self.k
+        inner: dict[int, dict] = {1: {(j, (j,)): 1.0 for j in range(k)}, 2: {(k, (0, k + 1)): -1.0}}
+        inner[1] |= {(k, (0,)): -eta[:, -1], (k, (k,)): 1.0, (k, (k + 1,)): -eta[:, 0]}
+        tied = [jet[0]]
+        for m in range(1, len(jet)):
+            tied.append(compose_derivatives(jet, inner, m, k + 2, components=k + 1))
+        return tied
 
     def base_first(self, first: NDArray, share: Jet, at_zero: Callable) -> NDArray:
         """Return the base log-mean that achieves ``E[Y] = exp(first)``, or ``NaN`` when unattainable.
@@ -118,7 +150,7 @@ class ZeroLaw(NamedTuple):
         """
         target = first + share[0][:, 0]
         if not self.cut:
-            return target
+            return np.minimum(target, BASE_END)
         rows = np.flatnonzero(target > 0.0)
         result, live = np.full(len(target), np.nan), target[rows]
         # log(b) - log(1 - P(0; b)) is increasing and convex in log(b), and target lies above the root.
@@ -275,14 +307,14 @@ class ZeroRows:
         during a gradient or Hessian pass.
         """
         law, weight = self._law, self._weight[self._rows[above][span]]
-        zero = zero_part(self._link, eta[:, -1])
+        zero = zero_part(self._link, law.zero_predictor(eta))
         if not above and not law.inflated:
             if law.cut and law.overall and np.any(eta[:, 0] + zero[1][0][:, 0] <= 0.0):
                 # No truncated count law has E[Y] <= P(Y > 0), even on a zero-response row.
                 return False, 0.0, []
             jet = law.at_zero(None, zero, weight, order)
             return True, float(np.sum(jet[0])), jet
-        base = eta[:, :-1].copy() if held is None else held[0][span]
+        base = eta[:, : law.k].copy() if held is None else held[0][span]
         base[:, 0] = eta[:, 0]
         self._move(base, zero[1])
         served, total, h, third = not np.any(np.isnan(base[:, 0])), 0.0, None, None
@@ -296,11 +328,12 @@ class ZeroRows:
         if not served:
             return False, 0.0, []
         jet = law.above(jet, h, zero[1], weight) if above else law.at_zero(h, zero, weight, order)
-        return True, total + float(np.sum(jet[0])), jet
+        total += float(np.sum(jet[0]))
+        return True, total, law.tie(jet, eta) if law.tied else jet
 
     def evaluate(self, row_start, first, last, stack, derivative_order) -> tuple[bool, float]:
         """Evaluate order-0 or order-2 predictor-scale rows into ``stack``; matches ``PredictorRows.evaluate``."""
-        k, sums = self._law.k + 1, 0.0
+        k, sums = self._law.width, 0.0
         pairs = comb(k + 1, 2)
         with np.errstate(all="ignore"):
             for above, span, rows in self._spans(row_start + first, row_start + last):
@@ -319,13 +352,13 @@ class ZeroRows:
     def _held(self, eta: NDArray):
         """Allocate shared positive-row predictors, order-3 buffer and block evaluator for one pass."""
         # Non-first base predictors stay fixed here; column 0 is overwritten per block in _part.
-        base = np.ascontiguousarray(eta[self._rows[True], :-1])
+        base = np.ascontiguousarray(eta[self._rows[True], : self._law.k])
         third = np.empty((base.shape[1], len(base), comb(base.shape[1] + 1, 2)))
         return base, third, self._base.third.blocks(base, third, np.empty(len(base)))
 
     def blocks(self, eta, values, error=None) -> Callable[[int, int], bool]:
         """Return a block evaluator filling third-derivative curvature arrays; matches ``PredictorRows.blocks``."""
-        k = self._law.k + 1
+        k = self._law.width
         pairs, at, held = packed_tuples(k, 2), packed_tuples(k, 3).index, self._held(eta)
 
         def evaluate(first: int, last: int) -> bool:
@@ -344,7 +377,7 @@ class ZeroRows:
 
     def fourth(self, eta) -> NDArray | None:
         """Return packed fourth derivatives for all rows, or ``None`` if any block declines."""
-        result, held = np.empty((len(eta), comb(self._law.k + 4, 4))), self._held(eta)
+        result, held = np.empty((len(eta), comb(self._law.width + 3, 4))), self._held(eta)
         with np.errstate(all="ignore"):
             for above, span, rows in self._spans(0, len(eta)):
                 served, _, jet = self._part(above, span, eta[rows], 4, held if above else None)

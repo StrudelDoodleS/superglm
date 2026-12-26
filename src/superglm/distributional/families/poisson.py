@@ -73,15 +73,16 @@ class PoissonLS(
     """Poisson count distribution for ``SuperLSS`` with a single log-linked ``mean`` predictor.
 
     Models non-negative integer counts with variance equal to the mean. Primarily
-    intended as a base family for :class:`ZeroInflated` and :class:`Hurdle`, though it
-    also fits standalone Poisson models through ``SuperLSS``. Non-unit prior weights are
-    refused; pass whole counts with a log offset on ``mean``, or use
-    ``weight_semantics="case"`` or ``"frequency"``.
+    intended as a base family for :class:`ZeroInflated`, :class:`TiedZeroInflated` and
+    :class:`Hurdle`, though it also fits standalone Poisson models through ``SuperLSS``.
+    Non-unit prior weights are refused; pass whole counts with a log offset on ``mean``, or
+    use ``weight_semantics="case"`` or ``"frequency"``.
 
     See Also
     --------
     NegativeBinomialLS : Count family with a separate overdispersion (``theta``) predictor.
     ZeroInflated : Add an extra-zero predictor to a count or Tweedie family.
+    TiedZeroInflated : Add an extra-zero probability driven by the mean, with no separate predictor.
     Hurdle : Pair a zero-probability predictor with a zero-truncated count or positive law.
     """
 

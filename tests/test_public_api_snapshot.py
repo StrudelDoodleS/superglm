@@ -151,6 +151,7 @@ PUBLIC_API = [
     "TermStretch",
     "ThresholdScores",
     "ThresholdStabilityResult",
+    "TiedZeroInflated",
     "Tweedie",
     "TweedieLSS",
     "TweedieProfileResult",

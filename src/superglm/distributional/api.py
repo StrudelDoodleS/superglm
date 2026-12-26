@@ -501,6 +501,7 @@ class SuperLSS:
     GammaLS : Positive responses with mean and coefficient of variation.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
     ZeroInflated : Count or Tweedie family with an extra-zero probability predictor.
+    TiedZeroInflated : Count or Tweedie family whose extra-zero probability follows the mean.
     Hurdle : Zero-probability predictor paired with a positive-outcome or truncated-count law.
     bind_predictor : Declare predictors for a custom family.
 
@@ -910,9 +911,9 @@ class SuperLSS:
         With ``truncation`` or ``censored`` the fit estimates the parent law
         of the uncut response, so ``predict`` and the distribution functions
         describe that law, not the law within the bounds. Every built-in
-        scalar family except ``PoissonLS``, ``ZeroInflated`` and ``Hurdle``
-        supports these observations; ``DirichletLSS`` and ``MultinomialLSS``
-        accept complete observations only.
+        scalar family except ``PoissonLS``, ``ZeroInflated``,
+        ``TiedZeroInflated`` and ``Hurdle`` supports these observations;
+        ``DirichletLSS`` and ``MultinomialLSS`` accept complete observations only.
 
         See Also
         --------
@@ -1008,8 +1009,8 @@ class SuperLSS:
         initial_lambda : float, optional
             Starting smoothing strength. ``None`` (default) chooses a
             data-scaled start per penalty component (``1.0`` for
-            ``ZeroInflated`` and ``Hurdle``; ``0.1`` for other families without
-            expected information, under truncation or censoring, or when
+            ``ZeroInflated``, ``TiedZeroInflated`` and ``Hurdle``; ``0.1`` for other
+            families without expected information, under truncation or censoring, or when
             numerical rank is unresolved), clipped to the smoothing bounds. A
             float sets a common start; ``lambdas`` and fixed penalty policies
             take precedence.
@@ -1706,7 +1707,8 @@ class SuperLSS:
         """Return each row's predicted probability of zero, ``P(Y = 0)``, under the unit-weight law.
 
         Available for any scalar family with a point mass at zero (``Hurdle``,
-        ``ZeroInflated``, ``PoissonLS``, ``NegativeBinomialLS`` and ``TweedieLSS``).
+        ``ZeroInflated``, ``TiedZeroInflated``, ``PoissonLS``, ``NegativeBinomialLS`` and
+        ``TweedieLSS``).
         Rows whose predicted parameters leave the link or distribution domain return
         ``NaN`` with a warning, as in :meth:`predict_cdf`.
 
@@ -1721,10 +1723,11 @@ class SuperLSS:
         -------
         pandas.DataFrame
             Indexed like ``X``, with column ``zero`` for ``P(Y = 0)``. For
-            ``ZeroInflated``, also includes ``extra`` (the structural extra-zero
-            probability, equal to ``extra_zero`` from :meth:`predict_parameters`)
-            and ``own`` (the base distribution's zeros among the remaining rows),
-            with ``zero = extra + own``.
+            ``ZeroInflated`` and ``TiedZeroInflated``, also includes ``extra`` (the structural
+            extra-zero probability: equal to ``extra_zero`` from :meth:`predict_parameters` for
+            ``ZeroInflated``, or derived from ``mean``, ``zero_level`` and ``zero_slope`` for
+            ``TiedZeroInflated``) and ``own`` (the base distribution's zeros among the remaining
+            rows), with ``zero = extra + own``.
 
         Raises
         ------
@@ -1772,7 +1775,7 @@ class SuperLSS:
         NotImplementedError
             If the family has no continuous scalar density (``TweedieLSS``,
             ``NegativeBinomialLS``, ``PoissonLS``, ``ZeroInflated``,
-            ``Hurdle``, or ``DirichletLSS``); use
+            ``TiedZeroInflated``, ``Hurdle``, or ``DirichletLSS``); use
             :meth:`predict_cdf` where available or :meth:`predict_parameters`.
         ValueError
             If any amount in ``y`` is missing (``NaN``), or if an in-support
@@ -1826,7 +1829,7 @@ class SuperLSS:
         NotImplementedError
             If the family does not support mean excess (``TweedieLSS``,
             ``NegativeBinomialLS``, ``PoissonLS``, ``ZeroInflated``,
-            ``Hurdle``, or ``DirichletLSS``); use
+            ``TiedZeroInflated``, ``Hurdle``, or ``DirichletLSS``); use
             :meth:`predict_cdf` where available or :meth:`predict_parameters`.
         ValueError
             If any amount in ``v`` is missing (``NaN``) or infinite.

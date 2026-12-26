@@ -22,7 +22,7 @@ from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.families.poisson import PoissonLS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
-from superglm.distributional.families.zeros import Hurdle, ZeroInflated
+from superglm.distributional.families.zeros import Hurdle, TiedZeroInflated, ZeroInflated
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
 from superglm.distributional.kernels import _predictor_rows
 from superglm.distributional.observation import ResponseBounds
@@ -50,6 +50,7 @@ FAMILIES = {
 ZEROS = {
     "poisson": PoissonLS(),
     "zero_inflated": ZeroInflated(NegativeBinomialLS()),
+    "tied_zero_inflated": TiedZeroInflated(NegativeBinomialLS()),
     "hurdle": Hurdle(GammaLS()),
     "hurdle_count": Hurdle(PoissonLS(), "base"),
 }

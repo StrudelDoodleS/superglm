@@ -32,6 +32,7 @@ import numpy as np
 import superglm
 from superglm._row_arrays import label_values
 from superglm.distributional.binding import _helper_names
+from superglm.distributional.predictor import Predictor
 from superglm.distributions import DISTRIBUTION_SHORTCUTS, resolve_distribution
 from superglm.features._spline_runtime import period_of
 from superglm.features.categorical import _BASE_POLICIES, Categorical
@@ -256,6 +257,8 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
     lines, variables = text.declare([(p.name, p.features) for p in predictors])
     helpers, calls = _helper_names(family), []
     for p, mine in zip(predictors, variables, strict=True):
+        if p.name in getattr(family, "constant_unless_given", ()) and p == Predictor(p.name, {}):
+            continue  # Omit intercept-only defaults that the family supplies automatically.
         pairs = [(name, p.interaction_specs[name]) for name in p.interaction_order]
         pairs += [(pair, pair) for pair in p.interactions]
         terms = [*mine.values(), *text.interactions(pairs, p.features, mine)]

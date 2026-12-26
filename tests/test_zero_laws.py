@@ -4,13 +4,14 @@ distribution functions, convergence edge cases, and agreement with two-part fits
 from __future__ import annotations
 
 from functools import cache
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, product
+from math import prod
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import integrate, stats
-from scipy.special import expit
+from scipy.special import expit, logit
 
 import superglm as sg
 from superglm import SuperLSS, cat, s
@@ -21,7 +22,6 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
-from tests._declared_scalar_oracles import jets
 from tests._prediction_reference import said_by
 
 mp = pytest.importorskip("mpmath")
@@ -79,6 +79,9 @@ LAWS = {
     "hurdle Gamma": (sg.Hurdle, sg.GammaLS(), _gamma, (2.0, 0.7), 1.1),
     "hurdle log-normal": (sg.Hurdle, sg.LogNormalLS(), _log_normal, (2.0, 0.9), 1.1),
     "hurdle log-logistic": (sg.Hurdle, sg.LogLogisticLSS(), _log_logistic, (2.0, 1.8), 1.1),
+    "tied Poisson": (sg.TiedZeroInflated, sg.PoissonLS(), _poisson, (1.4,), 3.0),
+    "tied NB": (sg.TiedZeroInflated, sg.NegativeBinomialLS(), _negative_binomial, (1.4, 0.8), 2.0),
+    "tied Tweedie": (sg.TiedZeroInflated, sg.TweedieLSS(), _tweedie, (1.2, 1.5, 1.6), 0.7),
 }
 FORMS = [
     (name, form)
@@ -87,6 +90,12 @@ FORMS = [
     if form == "base" or base.parameters[0].name == "mean"
 ]
 SHARE = 0.35
+LEVEL, SLOPE = -0.3, 0.8  # Extra-zero log-odds = LEVEL - SLOPE * log(mean).
+
+
+def _zero_part_of(name):
+    """Return the test evaluation point for the zero-part natural parameters."""
+    return (LEVEL, SLOPE) if LAWS[name][0] is sg.TiedZeroInflated else (SHARE,)
 
 
 def _family(name, form):
@@ -96,6 +105,8 @@ def _family(name, form):
 
 def _inverse(link, x):
     """A default link's inverse in mpmath."""
+    if isinstance(link, sg.IdentityLink):
+        return x
     if isinstance(link, sg.LogLink):
         return mp.exp(x)
     if isinstance(link, sg.ZeroCloglogLink):
@@ -109,6 +120,9 @@ def _inverse(link, x):
 def _log_density(name, form, y, *theta):
     """The law from its definition: ``theta`` holds the family's own parameters."""
     kind, base, density, *_ = LAWS[name]
+    if kind is sg.TiedZeroInflated:
+        *theta, level, slope = theta
+        theta = (*theta, 1 / (1 + mp.exp(slope * mp.log(theta[0]) - level)))
     (first, *rest), zero = theta[:-1], theta[-1]
     cut = kind is sg.Hurdle and getattr(base, "count_response", False)
     if form == "mean":
@@ -132,13 +146,35 @@ def _plan(family, y, semantics="case", weights=None):
     return family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
 
 
+def _jets(function, at, order):
+    """Return the value and packed partial derivatives up to ``order`` via central differences.
+
+    Evaluates ``function`` on a shared lattice in 100-digit mpmath arithmetic with step ``1e-12``
+    (truncation error near ``1e-24``), caching each lattice point once across all partials.
+    """
+    with mp.workdps(100):
+        step, at = mp.mpf(10) ** -12, [mp.mpf(float(t)) for t in at]
+        value = cache(lambda moves: function(*(t + m * step / 2 for t, m in zip(at, moves))))
+
+        def partial(axes):
+            total = mp.mpf(0)
+            for signs in product((1, -1), repeat=len(axes)):
+                moves = [0] * len(at)
+                for axis, sign in zip(axes, signs):
+                    moves[axis] += sign
+                total += prod(signs) * value(tuple(moves))
+            return float(total / step ** len(axes))
+
+        return [np.array([partial(axes) for axes in _tuples(len(at), d)]) for d in range(order + 1)]
+
+
 @pytest.mark.parametrize(
     "name, form, zero_link",
     [(*each, "logit") for each in FORMS]
     + [(*each, "cloglog") for each in FORMS if LAWS[each[0]][0] is sg.Hurdle],
 )
 def test_derivatives_match_the_definition(name, form, zero_link):
-    family, theta = _family(name, form), (*LAWS[name][3], SHARE)
+    family, theta = _family(name, form), (*LAWS[name][3], *_zero_part_of(name))
     links = [spec.default_link for spec in family.parameters]
     links[-1] = sg.ZeroCloglogLink() if zero_link == "cloglog" else links[-1]
     k, y = len(theta), np.array([LAWS[name][4], 0.0])
@@ -171,7 +207,7 @@ def test_derivatives_match_the_definition(name, form, zero_link):
             theta = [_inverse(link, x) for link, x in zip(links, point)]
             return _log_density(name, form, mp.mpf(response), *theta)
 
-        value, *wanted = jets(density, eta[row], 4)
+        value, *wanted = _jets(density, eta[row], 4)
         found = [
             stack[len(pairs) :, row],
             -stack[: len(pairs), row],
@@ -246,7 +282,10 @@ def test_functions_match_the_whole_law(name):
             for at in points
         ]
     for form, first in (("mean", mean), ("base", own[0])):
-        family, theta = kind(base, form), np.tile([first, *own[1:], SHARE], (4, 1))
+        # Choose zero_level so the tied extra-zero probability equals SHARE at this mean.
+        tied = kind is sg.TiedZeroInflated
+        zero = (logit(SHARE) + SLOPE * np.log(first), SLOPE) if tied else (SHARE,)
+        family, theta = kind(base, form), np.tile([first, *own[1:], *zero], (4, 1))
         close = lambda got, want: np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-12)  # noqa: E731
         close(family.default_prediction(theta), mean)
         close(family.variance(theta), variance)

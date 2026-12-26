@@ -256,7 +256,9 @@ def open_at_an_end(
 
     Marks entries whose fitted parameter lies within ``LINK_TAIL`` of a boundary declared in
     ``family.run_to`` and whose link-scale standard error is missing, non-positive, or above
-    ``_LOOSE_END``. Returns all ``False`` for families without ``run_to``.
+    ``_LOOSE_END``. For a family with ``tied_chance`` whose level and slope are both constant
+    predictors, applies the same boundary and standard-error rule to the tied probability and
+    marks both parameters together. Returns all ``False`` when neither applies.
     """
     loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
     if ends := getattr(fitted.family, "run_to", None):
@@ -268,15 +270,36 @@ def open_at_an_end(
                 fill([(predictors[at], None, error)], frame)
                 near = np.abs(theta[:, [at]] - np.array(limits)).min(axis=1) <= LINK_TAIL
                 loose[:, at] = near & ~((0.0 < error[:, 0]) & (error[:, 0] <= _LOOSE_END))
+    own = [state.coefficient_slice for state in fitted.layout.predictors[-2:]]
+    tied = getattr(fitted.family, "tied_chance", None)
+    if tied and own[1].stop - own[0].start == 2:
+        # Constant tied level and slope: hold both on rows where the tied probability lies
+        # within LINK_TAIL of 0 or 1 and its log-odds standard error is missing or above _LOOSE_END.
+        block = principal_block(
+            kept(fitted.inference, "covariance"), slice(own[0].start, own[1].stop)
+        )
+        with prediction_design.unseen_routing_quiet():
+            chance, each = tied(fitted._predicted_parameters(frame, offsets, warn=False)[0])
+        level, cross, slope = np.asarray(block @ np.eye(2))[[0, 0, 1], [0, 1, 1]]
+        error = level + each * (2.0 * cross + each * slope)
+        near = np.minimum(chance, 1.0 - chance) <= LINK_TAIL
+        loose[:, -2:] = (near & ~((0.0 < error) & (error <= _LOOSE_END**2)))[:, None]
     return loose
 
 
-def kept_at_the_end(n: int, name: str) -> str:
-    """Return the draw warning text for ``n`` rows held at fitted ``name`` by ``open_at_an_end``."""
+def kept_at_the_end(n: int, name: str, tied: bool = False) -> str:
+    """Return the draw warning text for ``n`` rows held at fitted ``name`` by ``open_at_an_end``.
+
+    Pass ``tied=True`` when scalar tied extra-zero parameters are held jointly.
+    """
+    remedy = "simplify that predictor's terms and refit if you need its uncertainty in draws"
+    if tied:
+        # Scalar zero_level and zero_slope have no predictor terms to simplify.
+        name = "chance of an extra zero"
+        remedy = "compare the fit with the base family before you rely on those rows"
     return (
         f"{n} row{'s' * (n != 1)} kept at the fitted {name} in every draw "
-        "(the training data do not determine it precisely there); simplify that "
-        "predictor's terms and refit if you need its uncertainty in draws"
+        f"(the training data do not determine it precisely there); {remedy}"
     )
 
 
@@ -318,10 +341,13 @@ def held_in_draws(
     layout, family = fitted.layout.predictors, fitted.family.parameters
     parameters = zip(family, fitted.compiled_predictors, layout, strict=True)
     for at, (parameter, predictor, state) in enumerate(parameters):
+        if at == len(layout) - 1 and hasattr(fitted.family, "tied_chance"):
+            continue  # Tied slope is held alongside its level, which emits the draw notice.
         if parameter.role in ("mean", "location", "zero"):
             claimless = claimless_rows(predictor.compiled, frame)
             if n := int(np.count_nonzero(held[:, at] & ~claimless)):
-                kept_at_fit.append(kept_at_the_end(n, parameter.name))
+                tied = hasattr(fitted.family, "tied_chance") and parameter.role == "zero"
+                kept_at_fit.append(kept_at_the_end(n, parameter.name, tied))
             held[:, at] |= claimless
             if n := int(claimless.sum()):
                 kept_at_fit.append(
