@@ -1,11 +1,14 @@
 # SuperLSS
 
 `SuperLSS` fits several parameters of a response distribution together, one
-predictor per parameter. Pass a family first, then one predictor declaration
-per parameter using the family's helper methods; build the terms inside each
-declaration with {py:func}`~superglm.s`, {py:func}`~superglm.cat`,
-{py:func}`~superglm.re`, {py:func}`~superglm.ti`, {py:func}`~superglm.term`
-and {py:func}`~superglm.interaction`. Start with the
+predictor per parameter. Pass a family first, then each modelled parameter as a
+keyword mapped to its list of terms (any omitted parameter is estimated as one
+constant across all rows); build terms with {py:func}`~superglm.s`,
+{py:func}`~superglm.cat`, {py:func}`~superglm.re`, {py:func}`~superglm.ti`,
+{py:func}`~superglm.term`, {py:func}`~superglm.interaction` and
+{py:func}`~superglm.offset`. Family helper methods declare the same predictors
+and are needed only for custom links or `intercept=False` (see
+[Fit](distributional/fit.md)). Start with the
 [tutorial](../tutorials/distributional-model.md). The strip below follows a
 model through its life. Each page under it opens with the members you reach
 for first, and its tables list every member in the group, each with its own

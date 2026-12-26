@@ -477,8 +477,10 @@ In the editor, select the thin levels, choose **Collapse** and **Refit**, then c
 under **New levels →**. In Python you can name the group yourself, such as "Other"; see
 [Unseen levels at predict time](../how-to/specify-features.md#unseen-levels-at-predict-time).
 
-A `RandomEffect` term needs no choice: it already gives a level it never saw the population
-average.
+A `RandomEffect` term needs no choice: it predicts a level it never saw at the middle level (zero
+random effect), with intervals widened for the estimated spread between levels. On a log link, that
+middle level sits below the average new level; see
+[A level the book never had](../how-to/how-sure-is-a-quote.md#a-level-the-book-never-had).
 
 ## Shape a Range
 

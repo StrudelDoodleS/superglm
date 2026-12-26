@@ -32,9 +32,11 @@ predictions = model.predict(df)
 print(model.summary())
 ```
 
-Here `claims` is each policy's claim count and `exposure` is its years on risk
-(above 0); `model.predict(df)` gives expected claims in a full year (pass
-`offset=np.log(exposure)` for each policy's own time).
+Here `df` is a pandas DataFrame with one row per policy and columns `DrivAge`,
+`VehAge`, `BonusMalus`, `Area` and `LogDensity`, `claims` is each policy's claim
+count, and `exposure` is its years on risk (above 0); `model.predict(df)` gives
+expected claims in a full year (pass `offset=np.log(exposure)` for each policy's
+own time).
 
 The same model can be declared as one list of terms, the form that `SuperLSS`
 predictors take. Main effects keep the order you list them in.

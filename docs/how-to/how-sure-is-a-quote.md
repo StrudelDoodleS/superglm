@@ -7,7 +7,7 @@ Before reading any interval, keep two boundaries in mind:
 - The interval is for the **average of many such risks** under the fitted model — how far the prediction would move if you refitted the same terms on another sample from the same book. It is never the range of a single claim (for one claim, use {py:meth}`~superglm.SuperLSS.predict_quantile` or {py:meth}`~superglm.SuperLSS.posterior_predictive`).
 - The interval does not tell you whether the model is right for that segment. Check actual claims against predictions first, as in the next section.
 
-The examples below run on the French motor dataset `freMTPL2` (678,007 policies). `book` holds one row per policy, indexed by policy number, alongside `n_claims` and `log_exposure`; `claims` holds one row per claim alongside `amount`.
+The examples below run on the French motor dataset `freMTPL2` (678,007 policies). `book` holds one row per policy, indexed by policy number, alongside `n_claims` and `log_exposure`; `claims` holds one row per claim (joined to the policy table) with `ClaimAmount`.
 
 ## Check claims against predictions first
 
@@ -212,16 +212,17 @@ Q18  0.0330      0.0265      0.0410
 - One warning per call names the term, the unseen level, and how many rows are affected. By contrast, an unseen level of `FactorSmooth(basis="sz")` has no between-level prior and leaves the interval blank (see [When an interval is blank](#when-an-interval-is-blank)).
 - For a `RandomEffect`, in a difference between two quotes in the *same* unseen region, the unknown region effect cancels and adds no variance; for `FactorSmooth(basis="fs")`, the unknown curve cancels only at the same covariate value (two different ages in one unseen region still carry extra curve variance). Across two *different* unseen regions, both spreads enter.
 - **`predict` and `mean` give the middle new level, not the average new level.** On a log link, the average across new levels sits higher than the middle level: in simulated books with a log-scale spread of 0.6, `predict` was 0.76 to 0.88 of the true average new level.
-- **To rate a book of unseen levels**, score the training rows with every row set to an unseen level (`book.assign(Region="R99")`), take observed claims over predicted claims, and scale `predict` by that ratio. On this book the ratio is 1.02; across the simulated books it landed within 0.97 to 1.01 of the true average.
+- **To rate a book of unseen levels**, score the training rows with every row set to an unseen level and the same exposure offset (`frequency.predict(book.assign(Region="R99"), offset=log_exposure)`), take observed claims over predicted claims, and scale `predict` by that ratio. On this book the ratio is 1.02; across the simulated books it landed within 0.97 to 1.01 of the true average.
 - **On `SuperLSS`, posterior draws** (`posterior_bounds`, `posterior_predictive`, `portfolio`) draw a random effect per unseen level from the fitted spread, shared across all rows of that level. On a log link the draws' mean sits around `exp(tau^2 / 2)` times `predict`, where `tau^2` is the estimated link-scale variance between levels (`1` divided by the term's smoothing parameter, such as `smoothing_parameters_["mean:broker#wiggle"]`), and higher when few claims leave other coefficients uncertain too (1.88 against 1.65 with four groups of 45 claims). That sits closer to the average new level than `predict` on simulated claim amounts (0.87 to 1.00) and on counts with more than about one claim per level (1.04 to 1.05), though not on sparse counts averaging under one claim per level (where the draws' mean is 1.19 times the true average against 0.87 for `predict`).
 - **The spread itself is estimated.** With 5, 10, and 30 well-measured levels in training, a 95% interval covers a new level in 88%, 92%, and 94% of cases (and less when training levels are thin).
 - **If the fit found no spread between levels** (effective degrees of freedom near zero), the warning states that standard errors and intervals are too narrow. When you fixed the smoothing parameter yourself, the unseen-level warning still fires, without that clause.
 
 ## Combining frequency and severity
 
-When frequency and severity are fitted separately on log links, their link-scale standard errors add in squares for risks that share no unseen random-effect level across both models:
+When frequency and severity are fitted separately on log links, their link-scale standard errors add in squares for risks that share no unseen random-effect level across both models. Here `amount` limits each claim to 100,000, so the product below is the expected loss cost limited to 100,000 per claim:
 
 ```python
+amount = claims["ClaimAmount"].clip(upper=100_000).to_numpy()
 severity = SuperGLM(
     family="gamma", features={"DrivAge": Spline(), "VehBrand": Categorical()}
 ).fit_reml(claims, amount)
@@ -263,7 +264,7 @@ Q17  332.69  300.05  368.88
 Q18   87.88   75.76  101.94
 ```
 
-Notice the same predicted means (332.69 and 87.88) but noticeably narrower intervals from `SuperLSS` (300.05 to 368.88 against 278.40 to 397.56). `SuperLSS` standard errors assume the fitted distribution matches the data's variance. Here real claim amounts vary more than a `GammaLS` with a single constant CV allows, so single-parameter `mean_interval`, `predict_link(..., se_fit=True)`, `term_contributions(..., se_fit=True)`, and single-parameter `posterior_bounds` warn — and `summary()` adds a note — that standard errors and intervals are **about 2.7 times too narrow over the book as a whole** (least affected for sparse or unseen levels), and p-values are too small (a 10-level factor whose labels were dealt at random appeared significant at 5% in 12 of 12 `GammaLS` fits). That factor is one figure for the whole book, not an upper bound or a multiplier to apply row by row: a single level can need more or less — for instance, on a two-region book where the notice reported 1.6, one region's errors were 2.5 times too narrow while the other's were 0.55 times (too wide). `SuperGLM` absorbs that extra variance into its estimated dispersion.
+Notice the same predicted means (332.69 and 87.88) but noticeably narrower intervals from `SuperLSS` (300.05 to 368.88 against 278.40 to 397.56). `SuperLSS` standard errors assume the fitted distribution matches the data's variance. Here claim amounts — even limited to 100,000 — vary more than a `GammaLS` with a single constant CV allows, so single-parameter `mean_interval`, `predict_link(..., se_fit=True)`, `term_contributions(..., se_fit=True)`, and single-parameter `posterior_bounds` warn — and `summary()` adds a note — that standard errors and intervals are **about 2.7 times too narrow over the book as a whole** (least affected for sparse or unseen levels), and p-values are too small (a 10-level factor whose labels were dealt at random appeared significant at 5% in 12 of 12 `GammaLS` fits). That factor is one figure for the whole book, not an upper bound or a multiplier to apply row by row: a single level can need more or less — for instance, on a two-region book where the notice reported 1.6, one region's errors were 2.5 times too narrow while the other's were 0.55 times (too wide). `SuperGLM` absorbs that extra variance into its estimated dispersion.
 
 When you see that warning, work through these steps in order:
 

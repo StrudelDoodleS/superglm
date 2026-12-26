@@ -40,9 +40,11 @@ model.fit_reml(df, claims, offset=np.log(exposure))
 print(model.summary())
 ```
 
-Here `claims` is each policy's claim count and `exposure` is its years on risk
-(above 0); `model.predict(df)` gives expected claims in a full year (pass
-`offset=np.log(exposure)` for each policy's own time).
+Here `df` is a pandas DataFrame with one row per policy and columns `DrivAge`,
+`VehAge`, `BonusMalus`, `Area` and `LogDensity`, `claims` is each policy's claim
+count, and `exposure` is its years on risk (above 0); `model.predict(df)` gives
+expected claims in a full year (pass `offset=np.log(exposure)` for each policy's
+own time).
 
 REML chooses the smoothness of every spline. Monotone and curvature
 constraints are enforced inside the fit. `SuperLSS` fits location, scale and
