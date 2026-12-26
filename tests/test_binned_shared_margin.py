@@ -179,21 +179,11 @@ def test_uncertified_or_changed_margin_keeps_channel_path_and_correct_values(mon
     np.testing.assert_allclose(actual, expected, rtol=2e-13, atol=2e-13)
 
 
-@pytest.mark.parametrize("weights", ["signed", "extreme", "extreme_factors"])
-def test_signed_and_exceptional_weights_preserve_original_channel_association(monkeypatch, weights):
+@pytest.mark.pins_behaviour
+def test_signed_weights_preserve_original_channel_association(monkeypatch):
+    """Pins that signed weights use the row-channel cross-Gram, bit for bit as without shared bin codes."""
     tensor, category, W = _pair()
-    if weights == "signed":
-        W[::2] *= -1
-    elif weights == "extreme":
-        W *= 2.0**600
-        tensor.B2_unique_t *= 2.0**-600
-    else:
-        # The old route first multiplies W by the tiny second margin. Moving
-        # the huge first margin into H.T @ B1 would overflow before B2 could
-        # rescale it, even though the literal row tensor is exactly one.
-        W[:] = 1.0
-        tensor.B1_unique_t[:] = 2.0**1022
-        tensor.B2_unique_t[:] = 2.0**-1022
+    W[::2] *= -1
     calls = []
     original = algebra._level_tensor_channels
 
@@ -204,8 +194,7 @@ def test_signed_and_exceptional_weights_preserve_original_channel_association(mo
     monkeypatch.setattr(algebra, "_level_tensor_channels", counted)
     actual = algebra._cross_gram_tensor_spline_categorical(tensor, category, W)
     assert calls == [len(category.row_idx)]
-    # Removal of the code certificate forces the old path independently of
-    # range guards; compare its exceptional association bit for bit.
+    # Clearing the shared-code metadata forces the same row-channel path.
     category._bin_code_source = None
     reference = algebra._cross_gram_tensor_spline_categorical(tensor, category, W)
     assert np.all(np.isfinite(actual))

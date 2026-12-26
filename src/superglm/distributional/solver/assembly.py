@@ -14,18 +14,10 @@ from superglm._group_matrix._block_queue import BlockTask, run_block_tasks, scor
 from superglm._group_matrix._group_matrix_algebra import (
     PassFactors,
     PassTables,
-    _active_basis_bounds,
-    _active_support_rows,
-    _block_pair_factor_exp,
     _BlockWeightCache,
-    _cross_gram,
-    _has_nonfinite,
-    _is_native_float64,
-    _operand_exponent_bounds,
     _pass_table,
-    _support_table_bounds,
 )
-from superglm._group_matrix._group_matrix_core import DenseGroupMatrix, OrdinaryPanelGroupMatrix
+from superglm._group_matrix._group_matrix_core import OrdinaryPanelGroupMatrix
 from superglm._parallel import pooled_row_blocks
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.predictor import PredictorExecutionPlan
@@ -476,112 +468,14 @@ def _grouped_predictor_plans(
     return tuple(plans)
 
 
-def _panel_column_upper(plan: PredictorExecutionPlan, panel: PredictorPanel) -> int:
-    """Entry magnitude exponent upper bound across packed panel columns (-1 if unsafe)."""
-    rest = set(panel.rest)
-    upper = 1 if plan.intercept else 0
-    for index, group in enumerate(plan.design.group_matrices):
-        if index in rest:
-            continue
-        if isinstance(group, DenseGroupMatrix):
-            if not _is_native_float64(group.M):
-                return -1
-            lo, hi = _operand_exponent_bounds(group.M)
-            if _has_nonfinite(group.M, lo, hi):
-                return -1
-            upper = max(upper, max(0, hi))
-        else:
-            upper = max(upper, 1)
-    return upper
-
-
 def _accumulation_groups(plan: PredictorExecutionPlan, panel: PredictorPanel | None) -> list:
     """A predictor's groups in accumulation order: its panel (a placeholder) first, if any."""
     if panel is None:
         return list(plan.design.group_matrices)
     placeholder = OrdinaryPanelGroupMatrix(
-        np.broadcast_to(np.float64(0.0), (plan.design.n, panel.width)),
-        column_upper_bound=_panel_column_upper(plan, panel),
+        np.broadcast_to(np.float64(0.0), (plan.design.n, panel.width))
     )
     return [placeholder, *(plan.design.group_matrices[i] for i in panel.rest)]
-
-
-def _group_factor_exps(group) -> tuple[bool, int, int, int]:
-    """``(can_project, proj_exp, b_signed_hi, s_signed_hi)`` for one group (<= 64 KiB scratch)."""
-    if hasattr(group, "B_unique") and hasattr(group, "R_inv"):
-        if _is_native_float64(group.B_unique) and _is_native_float64(group.R_inv):
-            bounds = _support_table_bounds(group)
-            if bounds is not None:
-                return bounds
-            B = group.B_unique
-            R = group.R_inv
-            active = _active_support_rows(group, B.shape[0])
-            _, b_hi, b_nz = _active_basis_bounds(B, active)
-            r_lo, r_hi = _operand_exponent_bounds(R)
-            if not b_nz or (r_lo == 0 and r_hi == 0):
-                return True, 0, 0, 0
-            k_bits = (max(1, B.shape[1]) - 1).bit_length()
-            b_signed = b_hi
-            s_signed = b_hi + r_hi + k_bits
-            raw = max(0, b_hi) + max(0, r_hi) + k_bits
-            return False, raw, b_signed, s_signed
-        return True, 0, 0, 0
-    if isinstance(group, OrdinaryPanelGroupMatrix) and group._column_upper_bound is not None:
-        u = max(0, group._column_upper_bound)
-        return True, u, u, u
-    if isinstance(group, DenseGroupMatrix):
-        if _is_native_float64(group.M):
-            _lo, hi = _operand_exponent_bounds(group.M)
-            u = max(0, hi)
-            return True, u, u, u
-        return True, 0, 0, 0
-    if hasattr(group, "B") and hasattr(group, "R_inv"):
-        data = getattr(group.B, "data", None)
-        if _is_native_float64(data) and _is_native_float64(group.R_inv):
-            b_hi = _operand_exponent_bounds(data.reshape(-1, 1))[1] if data.size else 0
-            _, r_hi = _operand_exponent_bounds(group.R_inv)
-            k_bits = (max(1, group.R_inv.shape[0]) - 1).bit_length()
-            u = max(0, b_hi) + max(0, r_hi) + k_bits
-            return False, u, b_hi, b_hi + r_hi + k_bits
-        return True, 0, 0, 0
-    return True, 1, 1, 1
-
-
-def _pair_upper_exp(a: tuple[bool, int, int, int], b: tuple[bool, int, int, int]) -> int:
-    """Upper intermediate exponent across projected and raw chains of a group pair."""
-    if a[0] and b[0]:
-        return max(0, a[1] + b[1])
-    return max(
-        0,
-        a[1] + b[1],
-        a[2],
-        b[2],
-        a[2] + b[2],
-        a[3] + b[2],
-        a[2] + b[3],
-        a[3] + b[3],
-    )
-
-
-def layout_pair_factor_exps(
-    layout: StackedLayout, panels: tuple[PredictorPanel | None, ...]
-) -> dict[tuple[int, int, int], int]:
-    """Cross-pair factor intermediate exponent for each ``(channel, left, right)`` pair."""
-    plans = _grouped_predictor_plans(layout)
-    groups = [_accumulation_groups(plan, panel) for plan, panel in zip(plans, panels, strict=True)]
-    exps = [[_group_factor_exps(g) for g in pred_groups] for pred_groups in groups]
-    pair_exps: dict[tuple[int, int, int], int] = {}
-    for channel, (left, right) in enumerate(packed_pairs(len(plans))):
-        for i, a in enumerate(exps[left]):
-            gm_i = groups[left][i]
-            start_j = i + 1 if left == right else 0
-            for j in range(start_j, len(exps[right])):
-                gm_j = groups[right][j]
-                equilibrated = _block_pair_factor_exp(gm_i, gm_j)
-                pair_exps[(channel, i, j)] = (
-                    _pair_upper_exp(a, exps[right][j]) if equilibrated is None else equilibrated
-                )
-    return pair_exps
 
 
 def _channel_group_pairs(pairs, groups):
@@ -790,7 +684,6 @@ class GroupedGeometryAccumulator:
         curvature: NDArray,
         *,
         beside: BlockTask | None = None,
-        skip_pairs: frozenset[tuple[int, int, int]] = frozenset(),
     ) -> None:
         """Accumulate one row block's score and every curvature channel.
 
@@ -800,8 +693,6 @@ class GroupedGeometryAccumulator:
         as one queue (``run_block_tasks``), on the pool when their work
         warrants it; each channel's block is the one
         :meth:`add_curvature_channel` adds. ``score_eta`` None adds no score.
-        Pairs in ``skip_pairs`` are omitted so the caller can contract them on
-        smaller row pieces without splitting safe pairs in the same channel.
         """
         plan_tuple = self._validated_plans(plans)
         score = None if score_eta is None else self._validated_score(plan_tuple, score_eta)
@@ -844,16 +735,7 @@ class GroupedGeometryAccumulator:
         for task in side:
             task.index = len(tasks)
             tasks.append(task)
-        base_add = None if self._tables is None else self._tables.add
-        if skip_pairs:
-
-            def add_table(key, gm_i, gm_j, W, cache) -> bool:
-                if key in skip_pairs:
-                    return True
-                return False if base_add is None else base_add(key, gm_i, gm_j, W, cache)
-
-        else:
-            add_table = base_add
+        add_table = None if self._tables is None else self._tables.add
         run_block_tasks(
             tasks,
             _BlockWeightCache(None, self._factors, add_table),
@@ -862,45 +744,7 @@ class GroupedGeometryAccumulator:
             row_visits=True,
         )
         for channel_index, finish in enumerate(finishers):
-            block = finish()
-            if skip_pairs:
-                left_index, right_index = self._pairs[channel_index]
-                skipped = [(lg, rg) for ch, lg, rg in skip_pairs if ch == channel_index]
-                if skipped:
-                    if not block.flags.writeable:
-                        block = block.copy()
-                    left_base = self._layout.predictors[left_index].coefficient_slice.start
-                    right_base = self._layout.predictors[right_index].coefficient_slice.start
-                    for lg, rg in skipped:
-                        ls = self._group_columns[left_index][lg]
-                        rs = self._group_columns[right_index][rg]
-                        r_loc = slice(ls.start - left_base, ls.stop - left_base)
-                        c_loc = slice(rs.start - right_base, rs.stop - right_base)
-                        block[r_loc, c_loc] = 0.0
-                        if left_index == right_index:
-                            block[c_loc, r_loc] = 0.0
-            self._place_channel(channel_index, block)
-
-    def add_pair_block(
-        self,
-        plans: tuple[PredictorExecutionPlan, ...],
-        key: tuple[int, int, int],
-        weights: NDArray,
-    ) -> None:
-        """Contract one cross-group pair ``(channel, left, right)`` on a row piece."""
-        channel_index, left_group, right_group = key
-        left_index, right_index = self._pairs[channel_index]
-        gm_i = plans[left_index].design.group_matrices[left_group]
-        gm_j = plans[right_index].design.group_matrices[right_group]
-        block = _cross_gram(
-            gm_i,
-            gm_j,
-            np.asarray(weights, dtype=np.float64),
-            _BlockWeightCache(None, self._factors),
-        )
-        rows = self._group_columns[left_index][left_group]
-        columns = self._group_columns[right_index][right_group]
-        add_block(self._curvature, rows, columns, block)
+            self._place_channel(channel_index, finish())
 
     def add_joint_rows(self, start: int, stop: int, stack: NDArray) -> None:
         """Add rows ``[start, stop)`` to the joint tables; ``stack``'s columns hold their channels.
@@ -942,29 +786,16 @@ class GroupedGeometryAccumulator:
         )
         self._channel_chunks[channel_index] += 1
 
-    def release_tables(
-        self, predicate: Callable[[tuple[int, ...], int], bool] | None = None
-    ) -> None:
+    def release_tables(self) -> None:
         """Contract the pass tables into the curvature; later blocks contract their own.
 
         One queue over the pairs. A pair's part of the curvature holds nothing
-        else, so the result does not depend on the workers or their order. When
-        ``predicate`` is supplied, only pairs where ``predicate(key, factor_exp)``
-        holds are released; safe pairs remain in the pass tables.
+        else, so the result does not depend on the workers or their order.
         """
-        tables = self._tables
+        tables, self._tables = self._tables, None
         if tables is None:
             return
-        if predicate is None:
-            self._tables = None
-            drained = tables.drain()
-        else:
-            drained = tables.drain_exceeding(predicate)
-            if tables.empty:
-                self._tables = None
-        if not drained:
-            return
-        tasks = [self._table_task(index, *entry) for index, entry in enumerate(drained)]
+        tasks = [self._table_task(index, *entry) for index, entry in enumerate(tables.drain())]
         run_block_tasks(tasks, _BlockWeightCache(None, self._factors), None, dispatch_bound=True)
 
     def _table_task(self, index: int, key, table: NDArray, contract, width: int) -> BlockTask:

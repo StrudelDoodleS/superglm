@@ -1296,8 +1296,9 @@ def test_an_assembly_publishes_the_arrow_of_the_full_curvature(by_the_tables, bo
         np.testing.assert_array_equal(np.asarray(getattr(arrow, name)), getattr(full, name))
 
 
-def test_weights_below_the_tables_range_are_nothing_in_a_curvature(both):
-    """Kills a direction's matrix of levels by levels, formed where the tables decline its rows."""
+@pytest.mark.pins_behaviour
+def test_tiny_weights_are_nothing_in_a_curvature(both):
+    """Pins that ``joint_curvature`` returns an ``Arrow`` and that 1e-60 weights beside ordinary rows equal 0."""
     layout = both[0][0]._model.fit_state.layout
     levels = _effects(layout)
     weights = np.random.default_rng(8).normal(size=(3, ROWS))
@@ -1311,8 +1312,6 @@ def test_weights_below_the_tables_range_are_nothing_in_a_curvature(both):
         np.asarray(chunks.joint_curvature(layout, weights, levels, None)), zeroed
     )
     assert not np.array_equal(zeroed, plain)
-    weights[1, 0] = 1e60
-    assert chunks.joint_curvature(layout, weights, levels, None) is None
 
 
 def test_a_round_reads_an_arrow_s_inverse_by_blocks():

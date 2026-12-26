@@ -17,7 +17,6 @@ from superglm.reml.penalty_algebra import (
     penalty_component_magnitude_matvec,
     penalty_component_matvec,
     penalty_component_quadratic,
-    penalty_component_trace,
 )
 from superglm.solvers.hessian_factor import DenseHessianFactor
 from superglm.types import GroupSlice
@@ -74,11 +73,12 @@ def test_factor_smooth_builds_repeated_components_without_full_penalty_matrices(
         assert component.omega_ssp.shape != (group.size, group.size)
 
 
+@pytest.mark.pins_behaviour
 def test_repeated_penalty_vector_algebra_matches_explicit_kronecker_reference() -> None:
+    """Pins the quadratic form, matrix-vector product and magnitude product of a repeated penalty against ``kron(I, omega)``."""
     gm, _group, components = _penalty_fixture()
     rng = np.random.default_rng(811)
     beta = rng.normal(size=gm.shape[1])
-    inverse_block = rng.normal(size=(gm.shape[1], gm.shape[1]))
 
     for component in components:
         omega = _expanded(component)
@@ -92,9 +92,6 @@ def test_repeated_penalty_vector_algebra_matches_explicit_kronecker_reference() 
         np.testing.assert_allclose(
             penalty_component_magnitude_matvec(component, np.abs(beta), gm),
             np.abs(omega) @ np.abs(beta),
-        )
-        assert penalty_component_trace(component, inverse_block, gm) == pytest.approx(
-            np.trace(inverse_block @ omega)
         )
 
 

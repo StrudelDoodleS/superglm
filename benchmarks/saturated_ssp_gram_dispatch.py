@@ -44,7 +44,6 @@ def _observe(sampler=None):
     }
     codes = {
         gram.__code__: "ssp_gram",
-        core._exact_ssp_moments.__code__: "exact_ssp_moments",
     }
     if blocked is not None:
         codes[blocked.__code__] = "saturated_ssp_gram"

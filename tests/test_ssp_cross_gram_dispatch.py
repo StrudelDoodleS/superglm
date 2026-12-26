@@ -313,19 +313,6 @@ def test_noncanonical_live_storage_keeps_the_column_route(mutation, monkeypatch)
     assert calls == [True]
 
 
-@pytest.mark.parametrize("exponent", [-600, 600])
-@pytest.mark.parametrize("reverse", [False, True])
-def test_outside_range_preserves_the_finite_column_product(exponent, reverse, monkeypatch):
-    left = SparseSSPGroupMatrix(
-        sp.csr_matrix([[np.ldexp(1.0, exponent)]]), np.array([[np.ldexp(1.0, -exponent)]])
-    )
-    right = SparseSSPGroupMatrix(sp.csr_matrix([[1.0]]), np.ones((1, 1)))
-    if reverse:
-        left, right = right, left
-    monkeypatch.setattr(algebra, "_weighted_row_chunk", _forbidden)
-    np.testing.assert_array_equal(algebra._cross_gram(left, right, np.ones(1)), [[1.0]])
-
-
 @pytest.mark.parametrize(
     "decline",
     [
@@ -477,6 +464,7 @@ def test_sparse_categorical_cross_observes_live_changes(change):
         _assert_categorical_target(actual, left, right, weights)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "decline",
     [
@@ -486,11 +474,11 @@ def test_sparse_categorical_cross_observes_live_changes(change):
         "csr_subclass",
         "noncanonical",
         "budget",
-        "extreme",
         "sensitive",
     ],
 )
 def test_sparse_categorical_cross_retains_guarded_column_fallback(monkeypatch, decline):
+    """Pins that ineligible, non-canonical, over-budget or cancellation-sensitive sparse-by-categorical crosses fall back to the column loop."""
     left, right = _categorical_pair()
     weights = np.ones(12)
     if decline == "weights32":
@@ -515,9 +503,6 @@ def test_sparse_categorical_cross_retains_guarded_column_fallback(monkeypatch, d
         left.B.indices[1] = left.B.indices[0]
     elif decline == "budget":
         monkeypatch.setattr(algebra, "_MAX_AGGREGATE_CELLS", 1)
-    elif decline == "extreme":
-        left.B.data *= np.ldexp(1.0, 1020)
-        weights *= np.ldexp(1.0, -1020)
     else:
         raw = np.ones((12, 2))
         raw[:, 1] += np.arange(12) * np.finfo(float).eps

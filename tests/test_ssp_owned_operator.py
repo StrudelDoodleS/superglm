@@ -8,9 +8,11 @@ from superglm._group_matrix import _group_matrix_algebra as algebra
 from superglm.group_matrix import SparseSSPGroupMatrix
 
 
-@pytest.mark.parametrize("exponent", [0, -600, 600])
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("exponent", [0, -100, 100])
 @pytest.mark.parametrize("mutation", ["private", "public", "replace_values", "replace_basis"])
 def test_ssp_mutation_keeps_gram_and_prediction_on_one_operator(exponent, mutation):
+    """Pins that mutating or replacing a sparse SSP basis updates all products consistently across 2**-100 to 2**100 scaling."""
     basis = np.array([[1.0, 0.25], [0.5, 1.0], [0.75, 0.5]])
     group = SparseSSPGroupMatrix(
         sp.csr_matrix(np.ldexp(basis, exponent)), np.ldexp(np.eye(2), -exponent)

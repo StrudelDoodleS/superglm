@@ -677,12 +677,6 @@ class ObservedModeNotCertifiedError(RuntimeError):
         super().__init__(message)
 
 
-#: What a power search records when this error carries no more specific reason:
-#: PIRLS itself never reached a mode. Most raise sites mean exactly this.
-_NO_MODE_REASON = "no converged penalized mode (PIRLS found no mode to certify)"
-_NO_MODE_DETAIL = "no converged penalized mode"
-
-
 class ObservedModeNotConvergedError(ObservedModeNotCertifiedError):
     """No mode score exists here, as opposed to one that missed the bar.
 

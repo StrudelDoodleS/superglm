@@ -221,9 +221,7 @@ def lookup_plan(dm) -> LookupPlan | None:
 
     ``None`` (the callers' other routes) when a group is neither a lookup nor a
     ``DenseGroupMatrix``, when no group is a lookup, when a table does not
-    read as float64, when a support's factors lie outside the range in which
-    ``B R`` may be reassociated (``_ssp_gram_needs_exact``, which sends the
-    established routes to exact moments) or its product is not finite, or
+    read as float64, when a support's product ``B R`` is not finite, or
     when the index and tables would not fit a quarter of ``max_memory``.  A
     zero-width group (an empty categorical) reads no column and is no term.
     """
@@ -328,7 +326,6 @@ def _sweep_bounds(dm) -> tuple[int, int]:
 
 def _build_plan(dm) -> LookupPlan | None:
     from superglm._group_matrix._group_matrix_centered import _reads_as_float64
-    from superglm._group_matrix._group_matrix_kernels import _ssp_gram_needs_exact
     from superglm._parallel import resolve_max_memory
     from superglm.group_matrix import DenseGroupMatrix
 
@@ -349,8 +346,6 @@ def _build_plan(dm) -> LookupPlan | None:
             operand is not None and not _reads_as_float64(np.asarray(operand).dtype)
             for operand in found[:2]
         ):
-            return None
-        if found[1] is not None and _ssp_gram_needs_exact(found[0], found[1]):
             return None
         parts.append(found)
     if all(part is None for part in parts):
@@ -1362,8 +1357,7 @@ def _acc_columns(cx, cy, W, Y, out):  # pragma: no cover - compiled
 @njit(cache=True, nogil=True)
 def _cross_weights(start, stop, first, eta, channel, out):  # pragma: no cover - compiled
     """Row ``r`` of ``[start, stop)``'s weights ``sum_q first[q, r, channel] eta[q, r]`` in ``out``'s
-    row ``r - start``, the predictors added in order; whether all are plain: zero or in
-    ``[2**-128, 2**128]``, the range ``_ssp_gram_needs_exact`` admits.
+    row ``r - start``, the predictors added in order.
     """
     for r in range(start, stop):
         # The predictor loop outside the column loop leaves the column loop to vectorise.
@@ -1374,12 +1368,6 @@ def _cross_weights(start, stop, first, eta, channel, out):  # pragma: no cover -
             weight = first[q, r, channel]
             for j in range(out.shape[1]):
                 out[r - start, j] += weight * eta[q, r, j]
-    plain = True
-    values = out[: stop - start].reshape((stop - start) * out.shape[1])
-    for i in range(values.shape[0]):
-        size = abs(values[i])
-        plain &= ((size >= 2.0**-128) & (size <= 2.0**128)) | (size == 0.0)
-    return plain
 
 
 # A term pair's forms in the Hessian's cross-products (:func:`_pair_cross`), and a group whose
@@ -1672,7 +1660,7 @@ def _add_cross_pair(
 def _cross_job(
     heads, bounds, members, codes, cell_codes, cell_maps, tables, meta, first, eta, out
 ):  # pragma: no cover - compiled
-    """Some groups of term pairs' cross-products; False, adding nothing, if a row weight is not plain.
+    """Some groups of term pairs' cross-products.
 
     One sweep of the rows sums their weights (:func:`_cross_weights`) into every group's table,
     each in row order, and then each pair reads its group's. ``heads``' rows are ``(form, x term,
@@ -1691,8 +1679,7 @@ def _cross_job(
     for start in range(0, eta.shape[1], CROSS_BLOCK_ROWS):
         stop = min(start + CROSS_BLOCK_ROWS, eta.shape[1])
         weights = block[: stop - start]
-        if not _cross_weights(start, stop, first, eta, heads[0, 7], weights):
-            return False
+        _cross_weights(start, stop, first, eta, heads[0, 7], weights)
         for g in range(heads.shape[0]):
             _add_cross_rows(
                 heads[g], members[bounds[g]], start, stop, codes, cell_codes, tables, meta,
@@ -1704,7 +1691,6 @@ def _cross_job(
             _add_cross_pair(
                 heads[g], members[k], codes, cell_codes, cell_maps, tables, meta, own, out
             )
-    return True
 
 
 _POOLED_ROW_KERNELS = (

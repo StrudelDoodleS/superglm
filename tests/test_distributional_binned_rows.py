@@ -12,7 +12,6 @@ import pytest
 from superglm._frame import as_eager_frame
 from superglm._group_matrix import _lookup_tables as lookup_tables
 from superglm._group_matrix._group_matrix_discretized import DiscretizedSSPGroupMatrix
-from superglm._group_matrix._group_matrix_kernels import _ssp_gram_needs_exact
 from superglm._parallel import parallel_config
 from superglm.distributional import GaussianLS, TweedieLSS
 from superglm.distributional._row_design import BoundedPredictorMatrix
@@ -179,8 +178,10 @@ def test_support_compressed_layouts_equal_the_dense_rows():
         assert _within(reader.rows(q, 31, 900), matrix[31:900], matrix.shape[1])
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("support", ["scaled", "float32"])
 def test_binned_rows_admit_supports_outside_the_fast_gram_route(support):
+    """Pins that ``BinnedRows`` reproduces dense predictor rows for scaled and float32 supports."""
     layout, matrices, _slices, _rng = _layout(2)
     group = next(
         group
@@ -190,7 +191,6 @@ def test_binned_rows_admit_supports_outside_the_fast_gram_route(support):
     if support == "scaled":
         group.B_unique = np.ldexp(group.B_unique, 200)
         group.R_inv = np.ldexp(group.R_inv, -200)
-        assert _ssp_gram_needs_exact(group.B_unique, group.R_inv)
     else:
         # Compare products on the same quantized support in both readers.
         group.B_unique = group.B_unique.astype(np.float32).astype(np.float64)
@@ -497,18 +497,15 @@ def test_crosses_equal_the_group_route_for_every_set(case):
     np.testing.assert_array_equal(got, np.transpose(got, (0, 2, 1)))
 
 
-def test_crosses_decline_exact_arithmetic_and_a_small_budget():
-    """The group route keeps weights it must sum exactly (``_ssp_gram_needs_exact``) and
-    scratch past a quarter of ``max_memory``."""
+@pytest.mark.pins_behaviour
+def test_crosses_decline_a_small_budget():
+    """Pins that ``BinnedRows.crosses`` declines when its scratch exceeds a quarter of ``max_memory``."""
     layout, _matrices, slices, rng = _layout(2)
     reader = br.binned_rows(layout)
     weights = _set_weights(layout, rng)
     assert _crosses(reader, weights, slices, layout.n_coefficients) is not None
     with parallel_config(max_memory=1 << 16):
         assert _crosses(reader, weights, slices, layout.n_coefficients) is None
-    weights[0, 5, 1] = 1e-200
-    assert _ssp_gram_needs_exact(weights.reshape(-1, weights.shape[2]))
-    assert _crosses(reader, weights, slices, layout.n_coefficients) is None
 
 
 def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
@@ -558,36 +555,6 @@ def test_direction_rows_are_the_row_products_of_every_row(case, monkeypatch):
     for q, block in enumerate(slices):
         reference = reader.row_products(q, coefficients[block])(slice(0, reader.n))
         np.testing.assert_array_equal(serial[q], reference)
-
-
-def test_crosses_read_the_range_of_the_factors_their_tables_round():
-    """Basis rows ``[1, 1, 1]`` on the coefficient column ``[2**150, 1, -2**150]``: the table
-    rounds the column to zero, while the group route, which reads the factors' range, sums it
-    exactly to the unit-weight Gram entry ``n``. The batched route declines such factors rather
-    than drop that entry. Mutation check: reading the range on the tables admits the zero
-    table and returns 0."""
-    from superglm.distributional.solver.assembly import grouped_curvature
-
-    layout, _matrices, slices, _rng = _layout(2, dense=False)
-    group = next(
-        group
-        for group in layout.predictors[0].design.group_matrices
-        if type(group) is DiscretizedSSPGroupMatrix
-    )
-    group.B_unique = np.zeros_like(group.B_unique)
-    group.B_unique[:, :3] = 1.0
-    group.R_inv = np.zeros_like(group.R_inv)
-    group.R_inv[:3, 0] = [2.0**150, 1.0, -(2.0**150)]
-    weights = np.zeros((len(br.packed_pairs(2)), N, 1))
-    weights[0] = 1.0
-    reader = br.binned_rows(layout)
-    column = next(
-        slices[0].start + term.columns.start
-        for _, term in reader._flat_terms()
-        if term.groups == (group,)
-    )
-    assert grouped_curvature(layout, weights[:, :, 0])[column, column] == N
-    assert _crosses(reader, weights, slices, layout.n_coefficients) is None
 
 
 @pytest.mark.parametrize("reader_pass", ["leverages", "crosses"])
@@ -664,7 +631,7 @@ def _cross_blocks(reader, weights, slices, width, wanted):
     for heads, bounds, members in batches:
         for g in np.flatnonzero([wanted(head) for head in heads]):
             pairs = members[bounds[g] : bounds[g + 1]]
-            assert lookup_tables._cross_job(
+            lookup_tables._cross_job(
                 heads[g : g + 1], np.array([0, len(pairs)]), pairs, reader._index(), *packed,
                 *_row_factors(weights), out,
             )  # fmt: skip
@@ -1159,16 +1126,15 @@ def test_cross_jobs_are_the_layouts_whatever_the_workers(case, groups, monkeypat
     assert len(set(pairs)) == len(pairs) == len(reader._cross_pairs()[0])
 
 
+@pytest.mark.pins_behaviour
 def test_one_row_weight_out_of_range_declines_the_crosses():
-    """A product past the range the group route reads without exact arithmetic, on the last row,
-    in the last channel and of the last set, declines the cross-products, as the weights it
-    comes from would; inside the range they form. Mutation checks: the range read on the
-    first block, on the first channel's jobs, or not at all."""
+    """Pins that a ``nan`` or ``inf`` weight on the last row, channel and set makes ``crosses``
+    return ``None``, sending the caller to the group route to refuse the non-finite weight."""
     n = lookup_tables.CROSS_BLOCK_ROWS + 37
     layout, _matrices, slices, rng = _term_layout(*TERMS["curves_and_lines"][:2], n=n)
     first, eta = _row_factors(_set_weights(layout, rng))
     reader = br.binned_rows(layout)
-    for factor, formed in ((2.0**-64, True), (2.0**-65, False), (np.nan, False), (np.inf, False)):
+    for factor, formed in ((2.0**-64, True), (np.nan, False), (np.inf, False)):
         eta[-1, -1, -1], first[-1, -1, -1] = 2.0**-64, factor
         got = reader.crosses(first, eta, slices, layout.n_coefficients)
         assert (got is not None) is formed

@@ -98,7 +98,7 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSplineCategoricalGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm._group_matrix._group_matrix_kernels import _native, _ssp_gram_needs_exact
+from superglm._group_matrix._group_matrix_kernels import _native
 from superglm._parallel import pooled_for, pooled_row_blocks, resolve_max_memory
 from superglm._row_arrays import row_array
 from superglm.distributional.layout import StackedLayout
@@ -134,10 +134,6 @@ _FIBRE_SHARE = 4
 _SUMS_PER_ADD = 8
 # A one-hot column of as many levels, its sink beside them, is wide.
 _WIDE_LEVELS = 500
-# The largest size a dense column's values may have: no sum of their products with plain
-# channels and plain factors can overflow. They need no floor, as no route gives a dense
-# column exact arithmetic.
-_MAX_DENSE = 2.0**128
 
 
 # One kernel per table width, each channel's row vector its own operand, so a row reads its
@@ -279,23 +275,6 @@ def _majorant_weights(stack, first, last, diagonal, cross_channel, cross_left, c
 
 
 @njit(cache=True, nogil=True)
-def _channels_in_range(stack, channels, first, last) -> bool:
-    """Whether every value of columns ``first..last`` of the leading ``channels`` rows is plain.
-
-    Zero or in ``[2**-128, 2**128]``, the range ``_ssp_gram_needs_exact`` admits;
-    NaN and infinities are not. Inside it no sum of up to 2**63 rows or product
-    with in-range factors can leave float64's normal range.
-    """
-    inside = True
-    for channel in range(channels):
-        values = stack[channel, first:last]
-        for row in range(values.shape[0]):
-            size = abs(values[row])
-            inside &= (2.0**-128 <= size <= 2.0**128) or size == 0.0
-    return inside
-
-
-@njit(cache=True, nogil=True)
 def _rows_finite(stack, rows, first, last) -> bool:
     """Whether the leading ``rows`` rows of columns ``first..last`` are finite: ``x - x`` is 0 then."""
     total = 0.0
@@ -308,16 +287,14 @@ def _rows_finite(stack, rows, first, last) -> bool:
 
 @njit(cache=True, nogil=True)
 def _prepare_rows(
-    stack, first, last, checked, diagonal, cross_channel, cross_left, cross_right, base,
+    stack, first, last, diagonal, cross_channel, cross_left, cross_right, base,
     row_start, dense, sources, factors,
-) -> bool:  # fmt: skip
-    """Test the leading ``checked`` rows of ``stack``, False if not plain; else form the rest.
+):  # fmt: skip
+    """Fill the majorant and derived rows of ``stack`` for columns ``first..last``.
 
-    Rows ``base + k`` of columns ``first..last`` take the majorant weights, and the rows
-    after them the derived rows, each row ``sources[d]`` times dense column ``factors[d]``.
+    Rows ``base + k`` hold the majorant weights; the rows after them hold each
+    ``sources[d]`` row multiplied by dense column ``factors[d]``.
     """
-    if not _channels_in_range(stack, checked, first, last):
-        return False
     _majorant_weights(stack, first, last, diagonal, cross_channel, cross_left, cross_right, base)
     derived = base + diagonal.shape[0]
     for d in range(sources.shape[0]):
@@ -326,7 +303,6 @@ def _prepare_rows(
         target = stack[derived + d, first:last]
         for i in range(target.shape[0]):
             target[i] = source[i] * factor[i]
-    return True
 
 
 @njit(cache=True, nogil=True)
@@ -373,21 +349,19 @@ def _add_totals(totals, stack, first, last):
 @njit(cache=True, nogil=True)
 def _joint_rows(
     flat, totals, starts, widths, lefts, rights, seconds, picks, reads, supports,
-    index, stack, first, last, row_start, checked,
+    index, stack, first, last, row_start,
     diagonal, cross_channel, cross_left, cross_right, base, dense, sources, factors,
 ):  # fmt: skip
-    """Columns ``first..last`` of ``stack`` into one shard's tables; False, adding nothing, if not plain."""
-    if not _prepare_rows(
-        stack, first, last, checked, diagonal, cross_channel, cross_left, cross_right, base,
+    """Add columns ``first..last`` of ``stack`` into one shard's tables."""
+    _prepare_rows(
+        stack, first, last, diagonal, cross_channel, cross_left, cross_right, base,
         row_start, dense, sources, factors,
-    ):  # fmt: skip
-        return False
+    )  # fmt: skip
     _add_tables(
         flat, starts, widths, lefts, rights, seconds, picks, reads, supports,
         index, stack, first, last, row_start, 0, widths.shape[0],
     )  # fmt: skip
     _add_totals(totals, stack, first, last)
-    return True
 
 
 @njit(cache=True, nogil=True)
@@ -471,7 +445,6 @@ def _fibre_rows(
 _POOLED_ROW_KERNELS = (
     _cells_scatter,
     _predictor_rows,
-    _channels_in_range,
     _rows_finite,
     _prepare_rows,
     _add_tables,
@@ -501,12 +474,12 @@ def _warmup_joint_tables() -> None:
         np.zeros((1, 3), dtype=np.intp), np.zeros(0),
     )  # fmt: skip
     derived = (dense, position, position)
-    _prepare_rows(stack, 0, 1, 1, position, position, position, position, 3, 0, *derived)
+    _prepare_rows(stack, 0, 1, position, position, position, position, 3, 0, *derived)
     _add_tables(np.zeros(1), *table_layout, index, stack, 0, 1, 0, 0, 1)
     _add_totals(np.zeros(5), stack, 0, 1)
     _joint_rows(
         np.zeros(1), np.zeros(5), *table_layout,
-        index, stack, 0, 1, 0, 1, position, position, position, position, 3, *derived,
+        index, stack, 0, 1, 0, position, position, position, position, 3, *derived,
     )  # fmt: skip
     _fibre_rows(
         np.zeros((1, 1)), 0, 1, np.zeros((1, 1)), position, np.zeros(1, dtype=np.uint32),
@@ -1217,7 +1190,7 @@ def _tensor_margins(group, column: int, tensors: list[_Margins]) -> _Margins | N
     second = _level_per_cell(group.bin_idx, n_cells, group.idx2)
     if first is None or second is None:
         return None
-    if not all(_plain_float(basis) for basis in bases) or _ssp_gram_needs_exact(*bases):
+    if not all(_plain_float(basis) for basis in bases):
         return None
     bins = (first, second)
     if any(
@@ -1248,8 +1221,7 @@ def _inside(index: NDArray, count: int) -> bool:
 def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | None:
     """The layout's plan, or None where a group is neither one index column nor dense columns.
 
-    None also for a support whose factors need the exact route or dense values past
-    ``_MAX_DENSE``, for tables or a block's derived rows over ``budget`` bytes, for dense
+    None also for tables or a block's derived rows over ``budget`` bytes, for dense
     columns, tensors' partners and wide columns' tables past a quarter of ``max_memory``, and
     for a pair of supports whose row-by-row product is the cheaper (few rows against many bins).
     """
@@ -1289,10 +1261,7 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
             kind = type(group)
             if kind is DenseGroupMatrix:
                 values = group.M
-                if not _plain_float(values) or not (
-                    values.size == 0
-                    or (-_MAX_DENSE <= np.min(values) and np.max(values) <= _MAX_DENSE)
-                ):
+                if not _plain_float(values):
                     return None
                 for at in range(width):
                     row.append(_DenseColumn(len(dense), cursor + at, position))
@@ -1301,9 +1270,7 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
                 continue
             if kind in _SUPPORTS or kind in _CURVES or kind in _TENSORS:
                 factors = (group.B_unique, group.R_inv)
-                if not all(_plain_float(factor) for factor in factors) or _ssp_gram_needs_exact(
-                    *factors
-                ):
+                if not all(_plain_float(factor) for factor in factors):
                     return None
                 support = factors[0] @ factors[1]
                 if kind in _CURVES:
@@ -1357,11 +1324,6 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
             plan.copy_bytes,
         )
     return plan
-
-
-def stack_in_range(stack: NDArray[np.float64], rows: int) -> bool:
-    """Whether every channel of a row block suits the tables' plain float64 route."""
-    return bool(_channels_in_range(stack, stack.shape[0], 0, rows))
 
 
 def _contract(left: _Side, right: _Side, table: NDArray) -> NDArray:
@@ -1477,28 +1439,26 @@ class JointTables:
         self._products = np.empty((0, 0))
         self._fibre_sums: list[NDArray] = []
 
-    def add_block(self, shard, stack, first, last, row_start, checked) -> bool:
+    def add_block(self, shard, stack, first, last, row_start) -> None:
         """Columns ``first..last`` of ``stack`` into ``shard``; see :func:`_joint_rows`."""
         plan = self.plan
         if not self._zeroed[shard]:
             self._shards[shard].fill(0.0)
             self._zeroed[shard] = True
-        plain = _joint_rows(
+        _joint_rows(
             self._shards[shard], self._shard_totals[shard], *plan.table_layout,
-            plan.index, stack, first, last, row_start, checked,
+            plan.index, stack, first, last, row_start,
             plan.diagonal, *plan.cross, plan.n_inputs, plan.dense, *plan.derived_rows,
         )  # fmt: skip
-        if plain:
-            self._add_products(shard, stack, first, last, row_start)
-            if plan.held:
-                self._hold_rows(stack, first, last, row_start)
-        return plain
+        self._add_products(shard, stack, first, last, row_start)
+        if plan.held:
+            self._hold_rows(stack, first, last, row_start)
 
-    def prepare_rows(self, stack, first, last, row_start, checked) -> bool:
-        """Test and form one morsel for :meth:`add_by_table`; see :func:`_prepare_rows`."""
+    def prepare_rows(self, stack, first, last, row_start) -> None:
+        """Form one morsel for :meth:`add_by_table`; see :func:`_prepare_rows`."""
         plan = self.plan
-        return _prepare_rows(
-            stack, first, last, checked, plan.diagonal, *plan.cross, plan.n_inputs,
+        _prepare_rows(
+            stack, first, last, plan.diagonal, *plan.cross, plan.n_inputs,
             row_start, plan.dense, *plan.derived_rows,
         )  # fmt: skip
 
@@ -1571,7 +1531,7 @@ class JointTables:
         pooled_for(task, items, 8 * len(plan.held) * _PIECE_ROWS)
 
     def add_rows(self, start: int, stop: int, stack: NDArray[np.float64]) -> None:
-        """Rows ``[start, stop)``, already found plain, whose channels are ``stack``'s columns."""
+        """Add rows ``[start, stop)``, whose channels are ``stack``'s columns."""
         size = self.plan.shard_rows
         if self.plan.one_table_set:
             filled = stop - start
@@ -1579,7 +1539,7 @@ class JointTables:
                 last = min(first + TABLE_BLOCK_ROWS, filled)
 
                 def morsel(begin: int, end: int, first: int = first) -> None:
-                    self.prepare_rows(stack, first + begin, first + end, start, 0)
+                    self.prepare_rows(stack, first + begin, first + end, start)
 
                 pooled_row_blocks(morsel, last - first, MORSEL_ROWS)
                 self.add_by_table(stack, first, last, start)
@@ -1588,7 +1548,7 @@ class JointTables:
         def task(shard: int) -> None:
             first = max(start, shard * size) - start
             last = min(stop, (shard + 1) * size) - start
-            self.add_block(shard, stack, first, last, start, 0)
+            self.add_block(shard, stack, first, last, start)
 
         shards = list(range(start // size, (stop - 1) // size + 1))
         pooled_for(task, shards, 1 << 12, long_items=True)

@@ -61,11 +61,6 @@ class CachedStructuredSolution:
     state_center: NDArray | None = None
 
 
-CachedBlockStructuredSolution = CachedStructuredSolution
-CachedNestedStructuredSolution = CachedStructuredSolution
-CachedSumToZeroStructuredSolution = CachedStructuredSolution
-
-
 _PENALTIES_REQUIRED = (
     "A structured penalized operator needs the fit's compact penalty components "
     "(reml_penalties) or an authoritative S_override."
@@ -656,10 +651,6 @@ def solve_cached_structured(
         state_center=centre,
     )
 
-
-solve_cached_block_structured = solve_cached_structured
-solve_cached_nested_structured = solve_cached_structured
-solve_cached_sum_to_zero_structured = solve_cached_structured
 
 _KINDS = (
     _StructuredKind(

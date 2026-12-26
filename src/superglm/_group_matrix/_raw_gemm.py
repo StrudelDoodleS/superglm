@@ -23,8 +23,6 @@ from superglm._parallel import (
     section_threads,
 )
 
-from ._group_matrix_kernels import _ssp_gram_needs_exact
-
 # Maximum retained raw (n, p) design matrix size (64 MiB). Admits wide exact
 # spline designs like Energy (25 MiB) and News (52 MiB) while refusing massive
 # designs that belong on binned or streaming routes.
@@ -216,7 +214,10 @@ def _group_construct_bytes(gm, n: int) -> int:
 
 
 def _materialize_raw_matrix(active: list[tuple[int, Any]], n: int, p: int) -> NDArray | None:
-    """Materialize the exact raw ``(n, p)`` float64 matrix if every factor stays in range."""
+    """Build the read-only raw ``(n, p)`` float64 matrix.
+
+    Returns ``None`` if any bin index or category code lies outside its table.
+    """
     from superglm.group_matrix import (
         CategoricalGroupMatrix,
         SparseGroupMatrix,
@@ -226,19 +227,11 @@ def _materialize_raw_matrix(active: list[tuple[int, Any]], n: int, p: int) -> ND
 
     for _, gm in active:
         kind = type(gm)
-        if kind is SparseSSPGroupMatrix:
-            if _ssp_gram_needs_exact(gm.B.data, gm.R_inv):
-                return None
-        elif kind is SupportCompressedSSPGroupMatrix:
+        if kind is SupportCompressedSSPGroupMatrix:
             if int(gm.bin_idx.min()) < 0 or int(gm.bin_idx.max()) >= gm.n_bins:
-                return None
-            if _ssp_gram_needs_exact(gm.B_unique, gm.R_inv):
                 return None
         elif kind is CategoricalGroupMatrix:
             if int(gm.codes.min()) < 0 or int(gm.codes.max()) > gm.n_levels:
-                return None
-        elif kind is SparseGroupMatrix:
-            if _ssp_gram_needs_exact(gm.M.data):
                 return None
 
     try:
@@ -262,8 +255,6 @@ def _materialize_raw_matrix(active: list[tuple[int, Any]], n: int, p: int) -> ND
                     del mask
                 elif kind is SparseGroupMatrix:
                     X[:, offset:stop] = gm.M.toarray()
-            if _ssp_gram_needs_exact(X):
-                return None
     except FloatingPointError:
         return None
     X.setflags(write=False)
@@ -276,7 +267,6 @@ class _RawGemmCache:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._digest: bytes | None = None
-        self._declined_digest: bytes | None = None
         self._shape: tuple[int, int] | None = None
         self._matrix: NDArray | None = None
 
@@ -289,7 +279,6 @@ class _RawGemmCache:
         """Release any retained raw matrix immediately."""
         with self._lock:
             self._digest = None
-            self._declined_digest = None
             self._shape = None
             self._matrix = None
 
@@ -334,24 +323,17 @@ class _RawGemmCache:
         with self._lock:
             if self._matrix is not None and self._shape == (n, p) and self._digest == digest:
                 return self._matrix
-            if self._declined_digest == digest and self._shape == (n, p):
-                return None
             # Release any previous design's raw matrix BEFORE allocating the new
             # one so peak retained memory stays bounded to a single copy.
             self._digest = None
-            self._declined_digest = None
             self._shape = None
             self._matrix = None
 
         matrix = _materialize_raw_matrix(active, n, p)
         if matrix is None:
-            with self._lock:
-                self._declined_digest = digest
-                self._shape = (n, p)
             return None
         with self._lock:
             self._digest = digest
-            self._declined_digest = None
             self._shape = (n, p)
             self._matrix = matrix
         if profile is not None:
@@ -397,7 +379,7 @@ def raw_gemm_cache_scope() -> Iterator[_RawGemmCache]:
 
 
 def _weights_in_raw_gemm_range(W: NDArray, weighted_z: NDArray, n: int) -> bool:
-    """Return whether ``W`` (nonnegative) and ``weighted_z`` stay in float64 GEMM range."""
+    """Return whether ``W`` (non-negative) and ``weighted_z`` are length-``n`` float64 vectors."""
     if (
         W.ndim != 1
         or W.shape[0] != n
@@ -407,9 +389,7 @@ def _weights_in_raw_gemm_range(W: NDArray, weighted_z: NDArray, n: int) -> bool:
         or weighted_z.dtype != np.float64
     ):
         return False
-    if not bool(np.all(W >= 0.0)):
-        return False
-    return not _ssp_gram_needs_exact(W, weighted_z)
+    return bool(np.all(W >= 0.0))
 
 
 def _compute_raw_gemm_moments(
@@ -417,9 +397,6 @@ def _compute_raw_gemm_moments(
 ) -> tuple[NDArray, NDArray, NDArray] | None:
     """Compute ``(X'WX, X'W, X'weighted_z)`` by fixed-chunk symmetric GEMM on nonnegative ``W``."""
     n, p = X.shape
-    if not _weights_in_raw_gemm_range(W, weighted_z, n):
-        return None
-
     unit_weights = bool(np.all(W == 1.0))
     chunk_rows = _raw_gemm_chunk_rows(n, p)
     starts = list(range(0, n, chunk_rows))

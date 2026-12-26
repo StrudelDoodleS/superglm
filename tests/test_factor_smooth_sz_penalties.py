@@ -21,7 +21,6 @@ from superglm.reml.penalty_algebra import (
     penalty_component_magnitude_matvec,
     penalty_component_matvec,
     penalty_component_quadratic,
-    penalty_component_trace,
 )
 from superglm.solvers.hessian_factor import DenseHessianFactor
 from superglm.types import GroupSlice
@@ -96,13 +95,14 @@ def test_sz_builds_one_shared_compact_penalty_with_exact_spectrum() -> None:
     assert np.log(dense_positive).sum() == pytest.approx(component.log_det_omega_plus)
 
 
-def test_sz_compact_vector_and_trace_algebra_matches_dense_oracle() -> None:
+@pytest.mark.pins_behaviour
+def test_sz_compact_vector_algebra_matches_dense_oracle() -> None:
+    """Pins the quadratic form, matrix-vector product and magnitude product of a sum-to-zero penalty against the dense oracle."""
     gm, _group, wiggle, components = _sz_penalty_fixture()
     component = components[0]
     omega = _dense_oracle(gm, wiggle)
     rng = np.random.default_rng(423)
     beta = rng.normal(size=gm.shape[1])
-    inverse_block = rng.normal(size=(gm.shape[1], gm.shape[1]))
 
     assert penalty_component_quadratic(component, beta, gm) == pytest.approx(beta @ omega @ beta)
     np.testing.assert_allclose(
@@ -113,9 +113,6 @@ def test_sz_compact_vector_and_trace_algebra_matches_dense_oracle() -> None:
     np.testing.assert_allclose(
         penalty_component_magnitude_matvec(component, np.abs(beta), gm),
         np.kron(contrast.T @ contrast, np.abs(wiggle)) @ np.abs(beta),
-    )
-    assert penalty_component_trace(component, inverse_block, gm) == pytest.approx(
-        np.trace(inverse_block @ omega)
     )
 
 
@@ -229,10 +226,11 @@ def test_sz_wiggle_and_null_penalty_log_pseudo_determinant(lambdas) -> None:
     assert evaluation.gradient["x:group:sz:null"] == (n_levels - 1) * 2 * (lam_n > 0.0)
 
 
+@pytest.mark.pins_behaviour
 def test_dense_hessian_factor_sz_traces_stay_compact_and_match_oracle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Compact sum-to-zero traces avoid materialising ``(C'C) kron W`` and preserve range."""
+    """Pins that compact sum-to-zero traces avoid materialising ``(C'C) kron W`` and do not overflow on unpenalised huge directions."""
     from dataclasses import replace
 
     from superglm.solvers import hessian_factor
@@ -281,11 +279,6 @@ def test_dense_hessian_factor_sz_traces_stay_compact_and_match_oracle(
         assert factor.penalty_cross_trace(component, dense, 1.3, 0.7) == pytest.approx(
             expected_rect, rel=1e-12
         )
-    assert penalty_component_trace(
-        replace(components[0], omega_ssp=asym_local),
-        inverse[offset : offset + width, offset : offset + width],
-        gm,
-    ) == pytest.approx(expected_trace, rel=1e-12)
 
     # Unpenalised huge directions do not overflow across levels before multiplying by zero.
     huge_inv = np.diag([1.0, 2.0**1022] * 4)

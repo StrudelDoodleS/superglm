@@ -779,33 +779,6 @@ def test_replacing_a_dense_column_rebuilds_the_plan():
     assert rebuilt is not plan and rebuilt.dense[0][2] is dense.M
 
 
-def test_a_support_outside_the_reassociation_range_keeps_the_old_routes():
-    """``B R`` is not formed when a factor lies outside ``[2**-128, 2**128]``.
-
-    The established support routes take exact moments there
-    (``_ssp_gram_needs_exact``); the table plan declines the design, so both
-    the Gram and the leverages keep them.  Here ``B`` carries ``2**600`` and
-    ``R`` ``2**-600``: the represented row is ordinary, yet ``B`` alone is
-    out of range.  On the PR head the plan admitted it.
-    """
-    from superglm.group_matrix import DesignMatrix, SupportCompressedSSPGroupMatrix
-    from superglm.solvers.centered_system import build_centered_system
-
-    base = _hand_built_design()
-    spline = base.group_matrices[2]
-    scaled = SupportCompressedSSPGroupMatrix(
-        spline.B_unique * 2.0**600, spline.R_inv * 2.0**-600, spline.bin_idx
-    )
-    groups = list(base.group_matrices)
-    groups[2] = scaled
-    dm = DesignMatrix(groups, n=base.n, p=base.p)
-    assert leverage_tables.lookup_plan(dm) is None
-    assert leverage_tables.table_gram_plan(dm) is None
-    W = np.random.default_rng(2).uniform(0.1, 2.0, dm.n)
-    system = build_centered_system(dm=dm, W=W, z_off=np.zeros(dm.n), penalty=np.eye(dm.p))
-    assert np.all(np.isfinite(system.data_gram))
-
-
 def test_the_plan_is_released_when_the_fit_publishes_its_state():
     """A fitted model keeps no plan (its ``(T, n)`` index and raw tables).
 

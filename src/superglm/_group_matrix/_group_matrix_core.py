@@ -21,7 +21,6 @@ from ._group_matrix_kernels import (
     _bincount_levels,
     _csr_row_chunk,
     _csr_weighted_gram,
-    _exact_ssp_moments,
     _factor_smooth_csr_dense_cross,
     _factor_smooth_csr_matvec,
     _factor_smooth_csr_rmatvec,
@@ -32,7 +31,6 @@ from ._group_matrix_kernels import (
     _factor_smooth_support_matvec,
     _factor_smooth_support_rmatvec,
     _native,
-    _ssp_gram_needs_exact,
 )
 from ._row_lookup import build_row_lookup
 
@@ -89,11 +87,7 @@ class OrdinaryPanelGroupMatrix(DenseGroupMatrix):
     dense group otherwise.
     """
 
-    __slots__ = ("_column_upper_bound",)
-
-    def __init__(self, M: NDArray, *, column_upper_bound: int | None = None):
-        super().__init__(M)
-        self._column_upper_bound = column_upper_bound
+    __slots__ = ()
 
 
 class SparseGroupMatrix:
@@ -782,13 +776,6 @@ class SparseSSPGroupMatrix:
 
         else:
             csr_gram = _csr_gram
-        if _ssp_gram_needs_exact(self._data, self.R_inv, W):
-            raw_basis = sp.csr_matrix(
-                (self._data, self._indices, self._indptr),
-                shape=(self.shape[0], self._p_b),
-                copy=False,
-            )
-            return _exact_ssp_moments(raw_basis, self.R_inv, W)[0], False
         raw_gram = None
         cells = self.shape[0] * self._p_b
         if (

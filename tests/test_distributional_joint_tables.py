@@ -36,7 +36,7 @@ from superglm.distributional.observation import ResponseBounds
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.solver import _joint_tables
 from superglm.distributional.solver import solver as solver_api
-from superglm.distributional.solver._joint_tables import joint_table_plan, stack_in_range
+from superglm.distributional.solver._joint_tables import joint_table_plan
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Categorical, Spline
@@ -344,34 +344,6 @@ def test_a_zero_row_outside_the_window_takes_the_natural_route(monkeypatch):
     assert (compiled is None) == (natural_route is None)
     if compiled is not None:
         _assert_same_geometry(natural_route, compiled)
-
-
-def test_channels_past_the_plain_range_decline_the_compiled_rows(monkeypatch):
-    """A dispersion predictor near the window's edge sets each zero row's channels past
-    2**128, so the pass declines to the natural route and the group routes read it.
-
-    Mutation checks: a compiled pass that tests no channel, or none of the rows it
-    wrote, keeps channels the tables cannot hold in range.
-    """
-    family, layout, _response, plan, coefficients = _problem(TweedieLSS())
-    response = np.zeros(N)
-    plan = family.bind_likelihood(response, plan.weights, COMPLETE_OBSERVATION)
-    asked = []
-    natural = TweedieLSS.evaluate_natural
-
-    def counted(self, *args, **kwargs):
-        asked.append(kwargs.get("derivative_order"))
-        return natural(self, *args, **kwargs)
-
-    monkeypatch.setattr(TweedieLSS, "evaluate_natural", counted)
-    _geometry((family, layout, response, plan, coefficients))
-    assert not asked
-    coefficients = coefficients.copy()
-    coefficients[layout.predictors[1].intercept_index] = -95.0
-    problem = (family, layout, response, plan, coefficients)
-    declined = _geometry(problem)
-    assert asked
-    _assert_same_geometry(_geometry(problem, joint=False, monkeypatch=monkeypatch), declined)
 
 
 def test_a_row_the_natural_route_refuses_is_refused_the_same_way():
@@ -732,11 +704,11 @@ def test_a_shards_rows_reach_its_tables_in_their_order(monkeypatch):
             next_added.wait(0.5)
         return out
 
-    def recorded(self, shard, stack, first, last, row_start, checked):
+    def recorded(self, shard, stack, first, last, row_start):
         added.append(row_start)
         if row_start == next_start:
             next_added.set()
-        return add_block(self, shard, stack, first, last, row_start, checked)
+        return add_block(self, shard, stack, first, last, row_start)
 
     monkeypatch.setattr(tweedie_kernels.TweediePredictorRows, "evaluate", held_back)
     monkeypatch.setattr(_joint_tables.JointTables, "add_block", recorded)
@@ -879,23 +851,6 @@ def test_a_row_block_holds_what_the_shards_tables_leave(monkeypatch):
     monkeypatch.setattr(_joint_tables.JointTables, "add_rows", recorded)
     _geometry(problem, compiled=False, chunk=chunk)
     assert set(blocks) == {2 * chunk}
-
-
-def test_channels_past_float64s_plain_range_keep_the_group_routes(monkeypatch):
-    """A forced block and a real one. Mutation check: a gate that reads no channel sums
-    weights the tables cannot hold in range."""
-    problem = _problem(GaussianLS(scale_floor=0.02))
-    groups = _geometry(problem, joint=False, monkeypatch=monkeypatch)
-    monkeypatch.setattr(chunking, "stack_in_range", lambda *_args: False)
-    _assert_same_geometry(groups, _geometry(problem, compiled=False))
-    monkeypatch.undo()
-    assert stack_in_range(np.ones((2, 5)), 5)
-    assert stack_in_range(np.zeros((2, 5)), 5)
-    for bad in (2.0**129, 2.0**-129, np.inf, np.nan):
-        stack = np.ones((2, 5))
-        stack[1, 3] = bad
-        assert not stack_in_range(stack, 5)
-        assert stack_in_range(stack, 3)
 
 
 @pytest.mark.pins_behaviour
@@ -1336,12 +1291,11 @@ def test_a_data_value_one_rounding_from_a_knot_keeps_the_fit_on_the_tables():
     assert chunking._joint_plan(layout, PassFactors()) is not None
 
 
-def test_a_spline_predictor_multiplies_its_factors_as_the_row_route_and_prediction_do(monkeypatch):
-    """``B @ (R_inv @ beta)`` and ``(B @ R_inv) @ beta`` differ when large slopes cancel against an
-    offset, so the association decides the published mean and whether the objective read it.
-    Mutation check: read ``B @ R_inv`` here, and the means reach 32 where the row route's are 0.
-    A basis residue can refuse a spline its plan on another platform's rounding, so that is forced."""
-    monkeypatch.setattr(_joint_tables, "_ssp_gram_needs_exact", lambda *_factors: False)
+@pytest.mark.pins_behaviour
+def test_a_spline_predictor_multiplies_its_factors_as_the_row_route_and_prediction_do():
+    """Pins that joint-table terminal predictions associate ``B @ (R_inv @ beta)`` as the row
+    route does, so large cancelling slopes match the published mean. Mutation check: forming
+    ``(B @ R_inv) @ beta`` shifts the means to 32 where the row route gives 0."""
     x = np.repeat(np.random.default_rng(109).uniform(-1, 1, 80), 2)
     frame = as_eager_frame(pd.DataFrame({"x": x}))
     family = GaussianLS(scale_floor=0.0)

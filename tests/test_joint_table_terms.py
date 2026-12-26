@@ -671,24 +671,6 @@ def test_a_tensors_pass_sums_every_block_and_piece(monkeypatch, make, rows):
     np.testing.assert_array_equal(found[0].formed().majorant, found[1].formed().majorant)
 
 
-@pytest.mark.parametrize("rows", ("held_at_once", "held_in_blocks"))
-def test_a_block_the_tables_decline_adds_nothing_to_a_tensors_pass(monkeypatch, rows):
-    """Rows of one chunk whose channels leave the plain range keep the group routes, and the others
-    the tables. Mutation check: rows that are not added and hold what the last block's did."""
-    family, layout, response, plan, coefficients = _problem(GammaLS, TENSORS["sharing_a_margin"])
-    values = plan.weights.values.copy()
-    values[2345] = 2.0**-200
-    plan = family.bind_likelihood(response, resolved_prior(values), COMPLETE_OBSERVATION)
-    problem = family, layout, response, plan, coefficients
-    expected = _geometry(problem, monkeypatch, joint=False)
-    monkeypatch.setattr(chunking, "contraction_block_rows", lambda _n, _bytes, chunk: chunk)
-    if rows == "held_in_blocks":
-        _hold_in_blocks(monkeypatch, layout, 1001)
-    seen = _row_passes(monkeypatch)
-    _assert_same_geometry(_geometry(problem, monkeypatch, chunk=1000), expected)
-    assert seen["natural"] == 5
-
-
 @pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
 @pytest.mark.parametrize("case", WIDE)
 def test_a_wide_column_reads_what_the_group_routes_form(monkeypatch, make, case):
@@ -742,9 +724,11 @@ def test_a_wide_columns_rows_are_held(monkeypatch, make, rows):
     np.testing.assert_array_equal(found[0].data_curvature, found[1].data_curvature)
 
 
-@pytest.mark.parametrize("held", ("cell", "bin", "factor", "transform"))
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("held", ("cell", "bin", "transform"))
 def test_a_tensor_out_of_range_keeps_the_group_routes(held):
-    """Mutation checks: a tensor's cells, bins, margins or transform used as they come."""
+    """Pins that ``joint_table_plan`` declines a tensor with inconsistent cell indices, margin bins
+    or transform shape. Mutation checks: a tensor's cells, bins or transform used unchecked."""
     layout = _problem(GammaLS, TENSORS["beside_intercepts"])[1]
     tensor = layout.predictors[0].design.group_matrices[-1]
     assert type(tensor) is DiscretizedTensorGroupMatrix
@@ -754,8 +738,6 @@ def test_a_tensor_out_of_range_keeps_the_group_routes(held):
         tensor.bin_idx = np.where(tensor.bin_idx == 1, 0, tensor.bin_idx)
     elif held == "bin":
         tensor.B1_unique_t = tensor.B1_unique_t[:-1]
-    elif held == "factor":
-        tensor.B1_unique_t = tensor.B1_unique_t * 2.0**200
     else:
         tensor.R_inv = tensor.R_inv[:-1]
         tensor.B_unique = tensor.B_unique[:, :-1]
@@ -825,10 +807,11 @@ def test_a_curve_on_another_terms_bins_reads_what_the_group_routes_form(monkeypa
     _check_geometry(problem, monkeypatch, compiled=False)
 
 
-@pytest.mark.parametrize("held", ("row", "bin", "factor"))
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("held", ("row", "bin"))
 def test_a_curve_out_of_range_keeps_the_group_routes(held):
-    """A bin past the first curve's is the next curve's level. Mutation checks: a curve's rows,
-    bins or factors used as they come."""
+    """Pins that ``joint_table_plan`` declines a spline-by-category level whose row or bin index
+    lies outside its bounds. Mutation checks: a curve's rows or bins used unchecked."""
     layout = _problem(GammaLS, CURVES["in_two_predictors"])[1]
     curve = next(
         group
@@ -836,13 +819,10 @@ def test_a_curve_out_of_range_keeps_the_group_routes(held):
         if type(group) is DiscretizedSplineCategoricalGroupMatrix
     )
     assert joint_table_plan(layout, BUDGET) is not None
-    if held == "factor":
-        curve.R_inv = curve.R_inv * 2.0**200
-    else:
-        name, past = {"row": ("row_idx", N), "bin": ("bin_idx_level", curve.n_bins)}[held]
-        moved = getattr(curve, name).copy()
-        moved[-1] = past
-        setattr(curve, name, moved)
+    name, past = {"row": ("row_idx", N), "bin": ("bin_idx_level", curve.n_bins)}[held]
+    moved = getattr(curve, name).copy()
+    moved[-1] = past
+    setattr(curve, name, moved)
     assert joint_table_plan(layout, BUDGET) is None
 
 
@@ -933,10 +913,9 @@ def test_a_straight_line_on_the_power_gives_each_row_its_own(monkeypatch):
     _check_geometry(problem, monkeypatch, compiled=True)
 
 
-@pytest.mark.parametrize("bad", (2.0**129, np.inf, np.nan))
-def test_dense_values_past_the_plain_range_keep_the_group_routes(monkeypatch, bad):
-    """A finite column of any smaller size, however small its values, is served.
-    Mutation check: a plan that does not look at a dense column's values."""
+@pytest.mark.pins_behaviour
+def test_a_float32_dense_column_keeps_the_group_routes(monkeypatch):
+    """Pins that joint tables accept a float64 dense column down to ``2**-200`` and decline a float32 one."""
     _, layout, *_ = problem = _problem(TweedieLSS, DENSE["beside_an_intercept"])
     group = next(
         group
@@ -947,8 +926,6 @@ def test_dense_values_past_the_plain_range_keep_the_group_routes(monkeypatch, ba
     group.M = held.copy()
     group.M[::7] = 2.0**-200
     _check_geometry(problem, monkeypatch, compiled=True)
-    group.M[5] = bad
-    assert joint_table_plan(layout, BUDGET) is None
     group.M = held.astype(np.float32)
     assert joint_table_plan(layout, BUDGET) is None
 

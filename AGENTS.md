@@ -256,8 +256,9 @@ dtype is float64 analysis, not a custom arbitrary-precision layer:
   exact result is rounded to float64 once, and everything after that is
   ordinary float64 analysed as such. It never computes, strengthens or
   validates an error bound. The current uses are in `solvers/rank.py`,
-  `distributions.py`, `distributional/solver/derivatives.py` and
-  `_group_matrix/_group_matrix_kernels.py`.
+  `distributions.py`, `distributional/solver/derivatives.py`,
+  `distributional/checks/scores.py` and
+  `distributional/kernels/generalized_gamma.py`.
 - Higher-precision validation (extended dtypes, exact rationals, mpmath)
   belongs in independent test oracles: `tests/_exact_reference.py`, the
   `tests/_*oracle*.py` modules and references a test computes for itself.

@@ -94,15 +94,17 @@ def _group(rows, width, *, full):
     return SparseSSPGroupMatrix(sp.csr_matrix(basis), np.eye(width))
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("full", [True, False], ids=["dense_view", "dense_copy"])
 @pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
 def test_large_saturated_gram_bounds_scratch_and_keeps_blas(monkeypatch, full, index_dtype):
+    """Pins that a saturated sparse spline's Gram uses blocked BLAS within its workspace budget."""
     budget = 64 << 10
     group = _group(8192, 32, full=full)
     group.B.indices = group.B.indices.astype(index_dtype)
     group.B.indptr = group.B.indptr.astype(index_dtype)
     weights = np.linspace(0.25, 1.0, group.shape[0])
-    # Compile the range classifier before measuring Python/NumPy allocations.
+    # Compile before measuring Python/NumPy allocations.
     group.gram(weights)
     monkeypatch.setattr(core, "_MAX_SSP_GRAM_WORKSPACE_BYTES", budget, raising=False)
 
@@ -110,7 +112,6 @@ def test_large_saturated_gram_bounds_scratch_and_keeps_blas(monkeypatch, full, i
         pytest.fail("saturated large Grams must retain bounded BLAS execution")
 
     monkeypatch.setattr(core, "_csr_weighted_gram", forbidden)
-    monkeypatch.setattr(core, "_exact_ssp_moments", forbidden)
     original = sp.csr_matrix.toarray
     rendered = []
     references = []
@@ -140,8 +141,10 @@ def test_large_saturated_gram_bounds_scratch_and_keeps_blas(monkeypatch, full, i
         assert all(rows < group.shape[0] and rows * width * 8 <= budget for rows, width in rendered)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("full", [True, False], ids=["dense_view", "dense_copy"])
 def test_numerical_fixture_dispatches_to_blocked_dense_gram(monkeypatch, full):
+    """Pins that the small saturated fixture dispatches to blocked dense Gram products rather than CSR."""
     group = _group(31, 5, full=full)
     weights = np.linspace(-0.5, 1.0, 31)
     monkeypatch.setattr(core, "_MAX_SSP_GRAM_WORKSPACE_BYTES", 256)
@@ -150,7 +153,6 @@ def test_numerical_fixture_dispatches_to_blocked_dense_gram(monkeypatch, full):
         pytest.fail("the numerical fixture must exercise saturated dense products")
 
     monkeypatch.setattr(core, "_csr_weighted_gram", forbidden)
-    monkeypatch.setattr(core, "_exact_ssp_moments", forbidden)
     original = sp.csr_matrix.toarray
     rendered = []
 

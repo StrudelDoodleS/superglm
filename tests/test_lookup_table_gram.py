@@ -258,7 +258,7 @@ def _common_component_design(kind: str, n: int = 20_480, seed: int = 8):
     column of ``B R`` has a mean near ``2**40 colsum(R)`` and a spread near
     one.  ``cancelling``: ``B = 2**60 + 2**8 m`` (``m`` small integers, exact)
     and ``R`` whose columns sum to zero, so ``R`` cancels ``C`` and ``B R`` is
-    small.  Both sit inside the reassociation range (``_ssp_gram_needs_exact``).
+    small.
     """
     from superglm.group_matrix import (
         CategoricalGroupMatrix,
@@ -287,30 +287,24 @@ def _common_component_design(kind: str, n: int = 20_480, seed: int = 8):
     return DesignMatrix(groups, n=n, p=sum(gm.shape[1] for gm in groups)), common
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("pair_form", [None, "accumulate"])
 @pytest.mark.parametrize("kind", ["offset", "cancelling"])
 def test_a_common_component_of_a_support_never_rounds_into_the_gram(monkeypatch, kind, pair_form):
-    """The table is anchored before ``R`` applies, so ``C`` enters no product (threads 19, 21).
+    """Pins that anchoring a support table before ``R`` applies keeps a large common component ``C``
+    out of the centred Gram.
 
-    The reference centres ``B - C`` (exact: ``B`` lies in ``[C, 2C]``) before
-    projecting, so its rows carry no trace of ``C``; both routes are within
-    the bound of a direct centred Gram on those rows, ``gamma_k sum_r W_r M_r
-    M_r'`` with ``M_r`` the anchored rows' magnitudes ``|B - C| |R|`` plus
-    their largest (the anchor and the centre).  On e62f0c85 the table was
-    ``fl(B R)``, off by ``u C |R|`` in every row: 1e-4 against a spread near
-    one (``offset``: 1.3e-4 of the Gram), 1.2e-2 of the Gram
-    (``cancelling``), where the chunked route is within 1e-15.  Mutation:
-    without the anchoring the ``cancelling`` cases fail.  The ``offset``
-    design's anchor row ``B[a] R`` (near ``2**40 colsum(R)``) dwarfs its rows
-    past ``_SEPARATION_LIMIT``, so it now keeps the chunked route (thread 36).
+    The reference centres ``B - C`` before projecting, so its rows carry no trace of ``C``; both
+    routes stay within ``gamma_k sum_r W_r M_r M_r'``, where ``M_r`` is ``|B - C| |R|`` plus its
+    anchor and centre terms. Mutation: without anchoring, the ``cancelling`` cases fail. The
+    ``offset`` design's anchor row ``B[a] R`` dwarfs its spread past ``_SEPARATION_LIMIT``, so it
+    uses the chunked route.
     """
-    from superglm._group_matrix._group_matrix_kernels import _ssp_gram_needs_exact
     from superglm.solvers.centered_system import build_centered_system
 
     dm, common = _common_component_design(kind)
     monkeypatch.setattr(lookup_tables, "_FORCE_PAIR_FORM", pair_form)
     spline, categorical = dm.group_matrices
-    assert not _ssp_gram_needs_exact(spline.B_unique, spline.R_inv)
     W, z = _working_rows(dm.n)
     with lookup_tables.table_gram_config(True):
         system = build_centered_system(dm=dm, W=W, z_off=z, penalty=np.zeros((dm.p, dm.p)))

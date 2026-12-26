@@ -185,16 +185,6 @@ def test_transform_dtype_selects_the_existing_raw_operation_route(dtype, monkeyp
     assert calls == ([] if transform.dtype == np.dtype(np.float64) else [True])
 
 
-@pytest.mark.parametrize("exponent", [600, -600])
-def test_exact_range_guard_precedes_dense_dispatch(exponent, monkeypatch):
-    group = core.SparseSSPGroupMatrix(
-        sp.csr_matrix([[np.ldexp(1.0, exponent)]]), np.array([[np.ldexp(1.0, -exponent)]])
-    )
-    monkeypatch.setattr(core, "_dense_if_saturated", _forbidden)
-    monkeypatch.setattr(core, "_csr_weighted_gram", _forbidden)
-    np.testing.assert_array_equal(group.gram(np.ones(1)), [[1.0]])
-
-
 def test_gram_reads_live_owned_arrays_without_a_retained_dense_copy(monkeypatch):
     basis = np.array([[1.0, 0.25], [0.5, 1.0], [0.75, 0.5], [0.25, 0.5], [1.0, 0.0]])
     group = core.SparseSSPGroupMatrix(sp.csr_matrix(basis), np.eye(2))

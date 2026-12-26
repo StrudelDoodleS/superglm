@@ -29,7 +29,6 @@ from ._group_matrix_algebra import (
     _runtime_group_matrix_types,
 )
 from ._group_matrix_discretized import DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix
-from ._group_matrix_kernels import _ssp_gram_needs_exact
 from ._level_partition import certified_disjoint
 
 
@@ -202,17 +201,13 @@ class MatrixExecutionPlan:
         left_group = self.group_matrices[left_index]
         diagonal_start = perf_counter() if profile is not None else 0.0
         support = None
-        support_factors_in_range = (
+        if (
             self._support_mask[left_index]
             and left_group.B_unique.dtype == left_group.R_inv.dtype == np.float64
-            and not _ssp_gram_needs_exact(left_group.B_unique, left_group.R_inv)
-        )
-        if support_factors_in_range:
+        ):
             support = cache.solver_support(left_group)
         if self._support_mask[left_index]:
-            block = left_group.gram(
-                weights, _support=support, _support_factors_in_range=support_factors_in_range
-            )
+            block = left_group.gram(weights, _support=support)
         elif self._sparse_mask[left_index]:
             block = cache.sparse_gram(left_group, weights)[0]
         else:
@@ -407,15 +402,11 @@ class MatrixExecutionPlan:
         fusion_vector = rhs_vectors[0] if rhs_vectors else (W if want_xtw else None)
         group_xtw = None
         group_rhs: list = [None] * len(rhs_vectors)
-        # Preserve the exact source-factor route before evaluating a
-        # support product that may itself overflow or cancel to NaN.
         support = None
-        support_factors_in_range = (
+        if (
             self._support_mask[left_index]
             and left_group.B_unique.dtype == left_group.R_inv.dtype == np.float64
-            and not _ssp_gram_needs_exact(left_group.B_unique, left_group.R_inv)
-        )
-        if support_factors_in_range:
+        ):
             support = cache.solver_support(left_group)
         if fusion_vector is not None and self._fused_mask[left_index]:
             if self._tensor_mask[left_index]:
@@ -432,11 +423,7 @@ class MatrixExecutionPlan:
                 )
                 shared = {} if bin_sums is None else {"_bin_sums": bin_sums}
                 group_gram, fused_xtw, fused_rhs = left_group.gram_rmatvec(
-                    W,
-                    fusion_vector,
-                    _support=support,
-                    _support_factors_in_range=support_factors_in_range,
-                    **shared,
+                    W, fusion_vector, _support=support, **shared
                 )
             else:
                 group_gram, fused_xtw, fused_rhs = left_group.gram_rmatvec(W, fusion_vector)
@@ -457,9 +444,7 @@ class MatrixExecutionPlan:
                 level_sums = level_sums[: left_group.n_levels]
                 group_gram = np.diag(level_sums)
             elif self._support_mask[left_index]:
-                group_gram = left_group.gram(
-                    W, _support=support, _support_factors_in_range=support_factors_in_range
-                )
+                group_gram = left_group.gram(W, _support=support)
             elif self._sparse_mask[left_index]:
                 group_gram = cache.sparse_gram(left_group, W)[0]
             else:
