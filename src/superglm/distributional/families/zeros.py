@@ -713,8 +713,7 @@ class TiedZeroInflated(_ZeroFamily):
     """
 
     constant_unless_given: ClassVar[tuple[str, ...]] = ("zero_level", "zero_slope")
-    # NEON: no extra zeros: level and slope leave the step together; a claimless level: mean does.
-    vanishes_at_walls = (0, -2, -1)
+    vanishes_at_walls = (-2, -1)  # NEON: no extra zeros: level and slope leave the step together.
     _BASES = (*_COUNTS, TweedieLSS)
     _ZERO = ParameterSpec(
         "zero_level",

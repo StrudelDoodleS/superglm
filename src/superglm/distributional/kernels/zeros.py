@@ -38,6 +38,10 @@ BLOCK_ROWS = 2**14
 # the slope to infinity (the rows below the lowest mean with a claim hold no claim), each unit
 # adding less, so without this the search never ends.
 SLOPE_END = 2.0**5
+# NEON: largest log base mean a fit's row is read at. With E[Y] as the first predictor the base
+# mean is E[Y] / (1 - p), so a row that is an extra zero for certain (a level without claims) asks
+# for one beyond the base rows' range, though its likelihood no longer depends on it.
+BASE_END = 2.0**6
 
 type Jet = Any  # Sequence or stack of (n, cols) derivative arrays by order.
 
@@ -301,7 +305,8 @@ class ZeroRows:
                 moved[:, 0] = first
                 return self._none_jet(moved, 1)[1]
 
-            base[:, 0] = self._law.base_first(base[:, 0], share, at_zero)
+            moved = self._law.base_first(base[:, 0], share, at_zero)
+            base[:, 0] = np.minimum(moved, BASE_END)
 
     def _part(self, above: bool, span: slice, eta, order: int, held=None):
         """Return ``(served, log_likelihood, jet)`` for one sign group (positive or zero rows).

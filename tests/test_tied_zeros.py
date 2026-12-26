@@ -72,6 +72,25 @@ def test_slope_zero_is_one_chance_for_the_book(name, form):
         np.testing.assert_allclose(got, want, rtol=1e-12)
 
 
+@pytest.mark.parametrize("name", ["tied Poisson", "tied NB", "tied Tweedie"])
+def test_a_certain_extra_zero_asks_nothing_of_the_base_law(name):
+    """NEON: a zero row that is an extra zero for certain (a level without claims under a steep
+    slope): its base mean E[Y] / (1 - p) is exp(160), beyond the base rows' range. The fit's rows
+    serve it with value and derivatives 0; refused, that one row stops the whole fit."""
+    kind, base, _, own, above = LAWS[name]
+    family, y = kind(base, "mean"), np.array([0.0, above])
+    links = [spec.default_link for spec in family.parameters]
+    eta = np.array([link.link(np.array([value]))[0] for link, value in zip(links, (*own, -20, 10))])
+    k, pairs = len(eta), len(eta) * (len(eta) + 1) // 2
+    stack = np.empty((pairs + k, 1))
+    stack[:k, 0] = [-20.0, *eta[1:]]
+    served, value = family.predictor_rows(y, _plan(family, y), links, False).evaluate(
+        0, 0, 1, stack, 2
+    )
+    assert served
+    np.testing.assert_allclose([value, *stack[:, 0]], 0.0, atol=1e-12)
+
+
 # -- fits ------------------------------------------------------------------------------------------
 
 
@@ -130,11 +149,14 @@ def test_one_predictor_is_all_a_user_writes(form):
     declared = SuperLSS(family, mean(), *parts, discrete=True).fit_reml(frame, y)
     assert model.result_.converged and not model.result_.warnings
     np.testing.assert_array_equal(model.predict(frame), declared.predict(frame))
+    assert "zero_" not in model.to_python()
     theta = model.predict_parameters(frame)
     extra = expit(theta["zero_level"] - theta["zero_slope"] * np.log(theta["mean"]))
     np.testing.assert_allclose(model.predict_zero(frame)["extra"], extra, rtol=1e-12)
     kept = 1 - extra if form == "base" else 1.0
     np.testing.assert_allclose(model.predict(frame), theta["mean"] * kept, rtol=1e-12)
+    # NEON: only the base form's rating tables need the chance beside them, and say where it is.
+    assert ["predict_zero" in note for note in family.rating_notes] == [True] * (form == "base")
     estimate = np.array([model.coef_[f"zero_{name}:(intercept)"] for name in ("level", "slope")])
     errors = np.sqrt(np.diag(model.covariance_))[-2:]
     assert np.all(np.abs(estimate - [LEVEL, SLOPE]) < 3 * errors)
@@ -161,7 +183,7 @@ def _beside_poisson(form, y, frame, **options):
 @pytest.mark.parametrize("discrete", [False, True])
 def test_a_book_without_extra_zeros_gets_the_base_law(form, discrete):
     """NEON: fewer zeros than Poisson's, claims at both ends of the mean: chance runs to 0, one
-    notice, predictions and intervals of the plain Poisson fit."""
+    notice; predictions, intervals and effective degrees of freedom of the plain Poisson fit."""
     frame, y = _book(lambda mean: stats.binom(6, mean / 6), extra=False)
     low, high = np.quantile(frame["first"], [0.05, 0.95])
     y = np.where((frame["first"] < low) | (frame["first"] > high), np.maximum(y, 1.0), y)
@@ -170,6 +192,8 @@ def test_a_book_without_extra_zeros_gets_the_base_law(form, discrete):
     assert "no extra zeros in any row" in notice
     assert tied.predict_zero(frame)["extra"].max() < 1e-4
     np.testing.assert_allclose(tied.predict(frame), own.predict(frame), rtol=1e-4)
+    df, plain_df = (model.result_.total_effective_df for model in (tied, own))
+    assert df == pytest.approx(plain_df, abs=1e-6)
     some = frame.iloc[:5]
     np.testing.assert_allclose(tied.mean_interval(some), own.mean_interval(some), rtol=0.02)
 
