@@ -33,6 +33,10 @@ pip install "superglm[bench]"
 The local model editor and its FastAPI/Uvicorn server are included in the
 normal installation.
 
+## Coding-agent skills
+
+SuperGLM ships Agent Skills for Claude Code, Codex and Cursor; see [Work with a coding agent](../how-to/work-with-a-coding-agent.md) to install them in a project.
+
 ## Unreleased development version
 
 ```bash

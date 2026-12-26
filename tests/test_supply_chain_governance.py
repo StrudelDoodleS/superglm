@@ -825,6 +825,8 @@ def _release_verifier():
         (None, None),
         ("wheel_missing_asset", "Missing editor assets"),
         ("sdist_missing_asset", "Missing editor assets"),
+        ("wheel_missing_skill", "Missing agent skills"),
+        ("sdist_missing_skill", "Missing agent skills"),
         ("parent_entry", "Unexpected entries"),
         ("repository_only", "Repository-only entries"),
     ],
@@ -832,8 +834,8 @@ def _release_verifier():
 def test_release_verifier_accepts_complete_archives_and_rejects_each_defect(
     tmp_path, defect, message
 ):
-    """Built archives pass only when every editor asset ships and nothing else is wrong;
-    a verifier that never rejected a missing asset would let a release ship a dead editor."""
+    """Built archives pass only when every editor asset and agent skill ships and nothing else is wrong;
+    a verifier that missed either would let a release ship a broken editor or drop its agent skills."""
     import io
     import tarfile
     import zipfile
@@ -845,18 +847,27 @@ def test_release_verifier_accepts_complete_archives_and_rejects_each_defect(
         path = source / "src/superglm/editor/app" / asset
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
+    skill = "superglm/.agents/skills/superglm/SKILL.md"
+    (source / "src" / skill).parent.mkdir(parents=True)
+    (source / "src" / skill).write_text("x", encoding="utf-8")
     dist = tmp_path / "dist"
     dist.mkdir()
 
-    wheel_names = ["superglm/__init__.py"] + [f"superglm/editor/app/{a}" for a in assets]
+    wheel_names = ["superglm/__init__.py", skill] + [f"superglm/editor/app/{a}" for a in assets]
     root = "superglm-0.0.0"
-    sdist_names = [f"{root}/pyproject.toml", f"{root}/src/superglm/__init__.py"] + [
-        f"{root}/src/superglm/editor/app/{a}" for a in assets
-    ]
+    sdist_names = (
+        [f"{root}/pyproject.toml", f"{root}/src/superglm/__init__.py"]
+        + [f"{root}/src/{skill}"]
+        + [f"{root}/src/superglm/editor/app/{a}" for a in assets]
+    )
     if defect == "wheel_missing_asset":
         wheel_names.remove("superglm/editor/app/main.js")
     elif defect == "sdist_missing_asset":
         sdist_names.remove(f"{root}/src/superglm/editor/app/styles/tokens.css")
+    elif defect == "wheel_missing_skill":
+        wheel_names.remove(skill)
+    elif defect == "sdist_missing_skill":
+        sdist_names.remove(f"{root}/src/{skill}")
     elif defect == "parent_entry":
         wheel_names.append("superglm/../evil.py")
     elif defect == "repository_only":
