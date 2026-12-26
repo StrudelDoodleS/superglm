@@ -269,7 +269,7 @@ def _lifted_together(raised: Sequence[tuple[int, NDArray, NDArray]], there: NDAr
     the reference class alone; ``there`` marks which classes appear in each row (reference
     last). A non-negative combination is a joint recession direction when every present
     class rises at least as much as every other class on each row (Albert and Anderson
-    1984); candidates given zero weight in all such directions have finite estimates.
+    1984); candidates given zero weight in all such combinations are dropped.
     """
     at, rows, moves = zip(*raised)
     shape = len(there), len(raised)
