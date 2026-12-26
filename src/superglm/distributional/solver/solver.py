@@ -1042,8 +1042,8 @@ def _seen(
     An all-zero or all-positive level drives these predictors to a boundary where data curvature
     decays each step and may change sign, distorting the smoothing objective and shortening every
     other coefficient's step. Thresholds scale by predictor unit and mean case weight so column
-    units and constant case weights do not change the decision. NEON: a constant slope of a tied
-    chance leaves too, from the family's ``slope_limit`` on, while the data push it outward.
+    units and constant case weights do not change the decision. A constant tied slope also leaves
+    the step at ``slope_limit`` while the joint step still pushes it outward.
     """
     if not (vanishing := getattr(context.family, "vanishes_at_walls", ())):
         return geometry
@@ -1057,7 +1057,7 @@ def _seen(
     out &= np.abs(geometry.score_data) < unseen
     tie = limited_slope(context.family, context.layout)
     if tie and abs(coefficients[tie[1]]) >= tie[2]:
-        # NEON: outward as the next step goes, that is with every other coefficient following.
+        # Hold the slope at its limit only while the joint step still pushes it outward.
         try:
             step = _solve_direction(
                 geometry.penalized_curvature, geometry.score_penalized, DenseSolverConfig()
@@ -2161,11 +2161,12 @@ def _reduced_fit_is_stationary(
 def _vanished_state(
     context: _SolverContext, state: _AcceptedState, geometry: DenseJointGeometry
 ) -> _AcceptedState | None:
-    """NEON: the state with the family's ``vanished_at`` values, where its ``vanishes_at_walls``
-    predictors are constants that have all left the step and the likelihood stays the same.
+    """Return ``state`` moved to ``family.vanished_at`` when constant tied predictors have left.
 
-    Left where they stopped, a steep slope would bring the vanished quantity back on a new row
-    outside the data's range.
+    Applies when both coefficients carry zero data curvature and replacing them with
+    ``vanished_at`` keeps the penalised log-likelihood within ``_UNSEEN`` slack. Without this,
+    a steep stopped slope can reintroduce the vanished probability on new rows outside the
+    training mean range. Returns ``None`` otherwise.
     """
     if (tie := limited_slope(context.family, context.layout)) is None:
         return None

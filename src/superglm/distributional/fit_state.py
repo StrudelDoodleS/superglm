@@ -1119,7 +1119,8 @@ def _disclosures(
                 except Exception:  # noqa: BLE001 - a failed lookup must not fail the fit
                     pass
     if layout is not None and (tie := limited_slope(family, layout)):
-        if abs(solver_result.coefficients[tie[1]]) == tie[2]:  # NEON: held there by the solver.
+        # Constant slope held at slope_limit by the solver; report it instead of a generic drop.
+        if abs(solver_result.coefficients[tie[1]]) == tie[2]:
             messages.append(family.slope_disclosure())
             if excluded is not None:
                 excluded[tie[1]] = True

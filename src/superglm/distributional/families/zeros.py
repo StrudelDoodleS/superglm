@@ -165,7 +165,7 @@ class _ZeroFamily(
     _TIE: ClassVar[tuple[ParameterSpec, ...]] = ()  # Extra parameter specs after _ZERO when tied.
     _BASE_MEAN: ClassVar[tuple[str, str]]
     _NO_ZEROS: ClassVar[str]
-    # NEON: what _NO_ZEROS ends with where every row, or only some rows, hit zero.
+    # Suffixes appended to _NO_ZEROS when every row, or only some rows, hit zero.
     _EVERY_ROW: ClassVar[str] = ""
     _SOME_LEFT: ClassVar[str] = ""
 
@@ -735,12 +735,12 @@ class TiedZeroInflated(_ZeroFamily):
     constant_unless_given: ClassVar[tuple[str, ...]] = ("zero_level", "zero_slope")
     # When extra zeros vanish, zero_level and zero_slope leave the coefficient step together.
     vanishes_at_walls = (-2, -1)
-    # NEON: what the two become when no row keeps an extra zero: a chance of e**-64 at every mean,
-    # so a new row with a mean outside the data has none either.
+    # Limit values (zero_level, zero_slope) once no row keeps an extra zero: probability e**-64
+    # at every mean, so new rows outside the training mean range stay free of extra zeros too.
     vanished_at: ClassVar[tuple[float, ...]] = (-64.0, 0.0)
-    # NEON: size at which a constant zero_slope stops while the data push it further out. There the
-    # chance falls from 90% to 10% over a 15% rise in the mean: a step. Data without extra zeros can
-    # push it to infinity, each unit adding less.
+    # Maximum magnitude where a constant zero_slope is held while the data still push it outward.
+    # At 32 the extra-zero probability drops from 90% to 10% over a 15% rise in the mean (a step);
+    # data without extra zeros can otherwise drive the slope towards infinity with diminishing gain.
     slope_limit: ClassVar[float] = 32.0
     _BASES = (*_COUNTS, TweedieLSS)
     _ZERO = ParameterSpec(
@@ -772,23 +772,24 @@ class TiedZeroInflated(_ZeroFamily):
         "so the extra-zero probability went to zero and predictions there match {base} alone."
     )
     _EVERY_ROW = (
-        " NEON: zero_level and zero_slope have no finite estimate and no standard error. "
+        " zero_level and zero_slope have no finite estimate and no standard error. "
         "Fit {base} directly."
     )
     _SOME_LEFT = (
-        " NEON: the other rows keep a positive extra-zero probability. Where these are few rows at "
-        "one end of the mean, data without extra zeros behave the same way: compare with {base} "
-        "before you rely on them."
+        " However, the other rows keep a positive extra-zero probability. If these are a few rows "
+        "at one end of the mean, data without extra zeros often behave the same way: compare with "
+        "{base} before relying on them."
     )
 
     def slope_disclosure(self) -> str:
-        """NEON: the notice for a zero_slope the fit stopped at ``slope_limit``."""
+        """Return the fit notice when a constant ``zero_slope`` is held at ``slope_limit``."""
         return (
-            f"SuperLSS {type(self).__name__} fit: NEON: zero_slope stopped at its limit, "
-            f"{self.slope_limit:g}: the data ask for a chance of an extra zero that jumps at one "
-            "value of the mean. Its standard error is not an estimate. Compare the fit with "
-            f"{type(self.base).__name__}(), and with ZeroInflated, whose extra zeros have terms of "
-            "their own."
+            f"SuperLSS {type(self).__name__} fit: zero_slope stopped at its limit, "
+            f"{self.slope_limit:g}: the data ask for an extra-zero probability that jumps from "
+            "almost 0 to almost 1 at one value of the mean. Predictions are usable, but the "
+            "standard error of zero_slope is not an estimate. Compare the fit with "
+            f"{type(self.base).__name__}() (a few rows at one end of the mean often cause this in "
+            "data without extra zeros) and with ZeroInflated."
         )
 
     def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:

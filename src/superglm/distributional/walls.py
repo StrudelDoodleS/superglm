@@ -41,8 +41,10 @@ class WallRows(NamedTuple):
 
 
 def limited_slope(family: Any, layout: StackedLayout) -> tuple[int, int, float] | None:
-    """NEON: the coefficients of a tied chance's level and slope and the slope's largest size, where
-    both are constants and the family gives a ``slope_limit``."""
+    """Return ``(level_index, slope_index, slope_limit)`` for constant tied predictors, or ``None``.
+
+    Returns ``None`` when the family declares no ``slope_limit`` or either predictor carries terms.
+    """
     if (limit := getattr(family, "slope_limit", None)) is None:
         return None
     level, slope = (layout.predictors[i].coefficient_slice for i in family.vanishes_at_walls)
