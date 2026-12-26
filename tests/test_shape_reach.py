@@ -1453,10 +1453,9 @@ def test_capped_levels_hold_against_the_base_everywhere(kind, method, discrete):
 def test_cap_reach_with_empty_and_pruned_cells():
     """Levels and cells the fit holds no rows of predict as the base does, inside any cap.
 
-    One cell has no rows, level S has none at ``q``'s base (so one of its
-    cells is the level's own effect and is left out), ``q = w`` is never seen
-    above ``a = 8``, level Z has rows of weight zero only, and level Q is not
-    in the training rows at all.
+    One cell has no rows, level S has none at ``q``'s base, ``q = w`` is never
+    seen above ``a = 8``, level Z has rows of weight zero only, and level Q is
+    not in the training rows at all.
     """
     df, y, rng = _capped_data()
     keep = ~((df["r"] == "E") & (df["q"] == "v")) & ~((df["r"] == "S") & (df["q"] == "u"))
@@ -1474,7 +1473,7 @@ def test_cap_reach_with_empty_and_pruned_cells():
     assert _against_base(fitted(False), _everywhere()).max() > CAP[1] + 0.1
     model = fitted(True)
     cells = model._interaction_specs["q:r"]
-    assert set(cells._pruned_pairs) >= {("v", "E")} and len(cells._pruned_pairs) == 2
+    assert cells._pruned_pairs == [("v", "E")]
     reach = _against_base(model, _everywhere())
     assert reach.min() >= CAP[0] - 1e-9 and reach.max() <= CAP[1] + 1e-9
     base = model.predict(_everywhere().assign(r="N"))
