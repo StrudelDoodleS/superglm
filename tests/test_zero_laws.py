@@ -4,13 +4,14 @@ distribution functions, convergence edge cases, and agreement with two-part fits
 from __future__ import annotations
 
 from functools import cache
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, product
+from math import prod
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import integrate, stats
-from scipy.special import expit
+from scipy.special import expit, logit
 
 import superglm as sg
 from superglm import SuperLSS, cat, s
@@ -21,7 +22,6 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
-from tests._declared_scalar_oracles import jets
 from tests._prediction_reference import said_by
 
 mp = pytest.importorskip("mpmath")
@@ -146,6 +146,28 @@ def _plan(family, y, semantics="case", weights=None):
     return family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
 
 
+def _jets(function, at, order):
+    """NEON: value and packed partials to ``order``: central differences in mpmath, step 1e-12 at
+    100 digits (error near 1e-24). Every partial reads the points of one lattice, each worked out
+    once."""
+    with mp.workdps(100):
+        step, at = mp.mpf(10) ** -12, [mp.mpf(float(t)) for t in at]
+        value = cache(lambda moves: function(*(t + m * step / 2 for t, m in zip(at, moves))))
+
+        def partial(axes):
+            total = mp.mpf(0)
+            for signs in product((1, -1), repeat=len(axes)):
+                moves = [0] * len(at)
+                for axis, sign in zip(axes, signs):
+                    moves[axis] += sign
+                total += prod(signs) * value(tuple(moves))
+            return float(total / step ** len(axes))
+
+        return [
+            np.array([partial(axes) for axes in _tuples(len(at), d)]) for d in range(order + 1)
+        ]
+
+
 @pytest.mark.parametrize(
     "name, form, zero_link",
     [(*each, "logit") for each in FORMS]
@@ -185,7 +207,7 @@ def test_derivatives_match_the_definition(name, form, zero_link):
             theta = [_inverse(link, x) for link, x in zip(links, point)]
             return _log_density(name, form, mp.mpf(response), *theta)
 
-        value, *wanted = jets(density, eta[row], 4)
+        value, *wanted = _jets(density, eta[row], 4)
         found = [
             stack[len(pairs) :, row],
             -stack[: len(pairs), row],
@@ -260,7 +282,10 @@ def test_functions_match_the_whole_law(name):
             for at in points
         ]
     for form, first in (("mean", mean), ("base", own[0])):
-        family, theta = kind(base, form), np.tile([first, *own[1:], SHARE], (4, 1))
+        # NEON: a tied law is given the level that makes its chance of an extra zero SHARE here.
+        tied = kind is sg.TiedZeroInflated
+        zero = (logit(SHARE) + SLOPE * np.log(first), SLOPE) if tied else (SHARE,)
+        family, theta = kind(base, form), np.tile([first, *own[1:], *zero], (4, 1))
         close = lambda got, want: np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-12)  # noqa: E731
         close(family.default_prediction(theta), mean)
         close(family.variance(theta), variance)

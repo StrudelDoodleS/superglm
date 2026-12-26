@@ -65,7 +65,6 @@ from superglm.distributional.kernels._curvature_direction import (
 from superglm.distributional.kernels._declared_adapter import ScalarJetResult
 from superglm.distributional.kernels.zeros import (
     BLOCK_ROWS,
-    SLOPE_END,
     BaseRows,
     ZeroLaw,
     ZeroRows,
@@ -161,6 +160,7 @@ class _ZeroFamily(
     _TIE: ClassVar[tuple[ParameterSpec, ...]] = ()  # NEON: parameters after _ZERO, when tied.
     _BASE_MEAN: ClassVar[tuple[str, str]]
     _NO_ZEROS: ClassVar[str]
+    _SOME_LEFT: ClassVar[str] = ""  # NEON: follows _NO_ZEROS when the notice is not on every row.
 
     base: Any  # Wrapped base family instance (must belong to _BASES).
     parametrisation: Literal["mean", "base"] | None = None
@@ -226,6 +226,12 @@ class _ZeroFamily(
         """Return rating-table notes when the tabulated mean is the base law's rather than overall ``E[Y]``."""
         if self._overall:
             return ()
+        if self._TIE:
+            return (
+                f"NEON: these rating tables describe {type(self.base).__name__}() alone. A row's "
+                "expected value is that mean times (1 - its chance of an extra zero), which "
+                'falls out of the mean, zero_level and zero_slope: read it with predict_zero(X)["extra"].',
+            )
         zero, kept = self._ZERO.name, f"(1 - {self._ZERO.name})"
         cut = " / P(Y > 0 under the base count law)" if self._law.cut else ""
         return (
@@ -556,7 +562,8 @@ class _ZeroFamily(
         if not none:
             return None
         where = "any row" if none == n_rows else f"{none} of the {n_rows} rows"
-        text = self._NO_ZEROS.format(where=where, base=f"{type(self.base).__name__}()")
+        text = self._NO_ZEROS + self._SOME_LEFT * (none < n_rows)
+        text = text.format(where=where, base=f"{type(self.base).__name__}()")
         return f"SuperLSS {type(self).__name__} fit: {text}"
 
     def _parts(self, theta: NDArray) -> tuple[NDArray, NDArray, NDArray]:
@@ -730,25 +737,15 @@ class TiedZeroInflated(TiedZeroPredictors, _ZeroFamily):
     )
     _BASE_MEAN = ZeroInflated._BASE_MEAN
     _NO_ZEROS = (
-        "NEON: no extra zeros in {where}: {base} already produces at least as many zeros, so the "
-        "chance of an extra zero went to zero there; zero_level and zero_slope then mean nothing, "
-        "their standard errors are unreliable, and predictions match {base} alone. Remedy: fit "
-        "{base} directly."
+        "NEON: no extra zeros in {where}: {base} already produces at least as many zeros there, "
+        "so the chance of an extra zero went to zero and predictions match {base} alone. "
+        "zero_level and zero_slope have no finite estimate: they mean nothing and their standard "
+        "errors are unreliable. Remedy: fit {base} directly."
     )
-
-    def wall_disclosure(
-        self, pressed, clipped, n_rows: int, *, unresolved: bool = False, settled: bool = True
-    ) -> str | None:
-        """NEON: notice when level and slope have no finite estimate: no extra zeros, or a step."""
-        if not pressed[1]:
-            return super().wall_disclosure(pressed, clipped, n_rows)
-        base = f"{type(self.base).__name__}()"
-        return (
-            f"SuperLSS {type(self).__name__} fit: NEON: zero_slope has no finite estimate; the "
-            f"search held it past {SLOPE_END:g}. The extra zeros it finds are the {pressed[1]} "
-            f"of {n_rows} rows at one end of the mean, none with a response above zero, which a "
-            f"book without extra zeros shows too. Remedy: fit {base} directly, or ZeroInflated."
-        )
+    _SOME_LEFT = (
+        " NEON: the other rows keep a chance of an extra zero. If they are a few rows at one end "
+        "of the mean, a book without extra zeros shows the same: compare with {base}."
+    )
 
     def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:
         """NEON: validate natural parameters; level and slope are unbounded, so nothing is nudged."""
