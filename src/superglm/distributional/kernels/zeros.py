@@ -1,7 +1,8 @@
 """Log-likelihood derivatives for zero-inflated and hurdle families composed from their base family.
 
 Entry points: ``zero_part`` (zero-link jets), ``ZeroLaw`` (coordinate-independent
-composition), ``ZeroRows`` (compiled predictor-scale row evaluator for a fit),
+composition, NEON: ``tie`` for a zero part that is a function of the first predictor),
+``ZeroRows`` (compiled predictor-scale row evaluator for a fit),
 ``compose_first`` (first-coordinate chain rule) and ``forget`` (zero derivatives past a
 parameter limit).
 

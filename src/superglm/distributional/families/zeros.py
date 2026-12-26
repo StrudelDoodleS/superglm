@@ -2,13 +2,17 @@
 
 ``ZeroInflated`` adds a structural extra-zero probability beside a base law that already
 puts mass at zero; ``Hurdle`` models ``P(Y = 0)`` separately from a positive-outcome or
-zero-truncated count law.
+zero-truncated count law. NEON: ``TiedZeroInflated`` is ``ZeroInflated`` with the extra-zero
+probability a function of the mean, by one level and one slope.
 
 Not here: row-level derivative composition (``superglm.distributional.kernels.zeros``).
 
 Method: Modelling overall ``E[Y]`` directly is the marginalised parametrisation of
 Long et al. (2014, *Statistics in Medicine*, doi:10.1002/sim.6293) and Smith et al.
-(2014, *Statistics in Medicine*, doi:10.1002/sim.6263).
+(2014, *Statistics in Medicine*, doi:10.1002/sim.6263). NEON: the tie by a level and a slope is
+the COZIGAM of Liu and Chan (2010, *Journal of Statistical Software*, doi:10.18637/jss.v035.i11);
+with level 0, the ZIP(tau) of Lambert (1992, *Technometrics*, doi:10.2307/1269547) and equation
+(17) of So (2024, arXiv:2307.07771).
 """
 
 from __future__ import annotations

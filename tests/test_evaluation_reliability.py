@@ -853,8 +853,7 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
         if not isinstance(family, DefaultPredictionFamily):
             continue
         y = _outcomes_for(family, rng, n)
-        helpers = getattr(family, "_predictor_helpers", {})
-        predictors = [getattr(family, helpers.get(p.name, p.name))() for p in family.parameters]
+        predictors = [sg.bind_predictor(family, p.name) for p in family.parameters]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             model = SuperLSS(family, *predictors).fit(X, y)

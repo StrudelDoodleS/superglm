@@ -973,7 +973,7 @@ class DenseDistributionalModel:
         if not (isinstance(family, AtomFamily) and family.response_support.contains(at)[0]):
             raise NotImplementedError(
                 f"{type(family).__name__} has no point mass at zero. Use Hurdle, ZeroInflated, "
-                "a count family or TweedieLSS."
+                "TiedZeroInflated, a count family or TweedieLSS."
             )
         chances = getattr(family, "zero_chances", lambda theta: {"zero": family.cdf(at, theta)})
         found = {"zero": np.empty(0)}
@@ -1300,8 +1300,8 @@ def _fit_once(
     ):
         raise UnsupportedLikelihoodContractError(
             f"{type(family).__name__} does not fit truncated or censored rows. "
-            "Every built-in scalar family except PoissonLS, ZeroInflated and Hurdle supports "
-            "these observations; use a compatible family or drop "
+            "Every built-in scalar family except PoissonLS, ZeroInflated, TiedZeroInflated and "
+            "Hurdle supports these observations; use a compatible family or drop "
             "truncation= and censored= to read every row as complete"
         )
     # Inherited capability must not bypass a custom family's ordinary binder.
